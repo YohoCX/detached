@@ -71,7 +71,7 @@ impl Transcript {
             rows: None,
             texts: HashMap::new(),
             open: HashSet::new(),
-            list: ListState::new(0, ListAlignment::Top, width::menu()),
+            list: ListState::new(0, ListAlignment::Top, width::tag()),
         };
         view.load(cx);
         view

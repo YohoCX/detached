@@ -341,7 +341,7 @@ impl Pipelines {
         };
         let pick = button("run.branch", label.to_owned())
             .icon(Icon::Branch)
-            .shrinks(width::menu())
+            .shrinks(width::tag())
             .opens()
             .on_click(cx.listener(|this, _, window, cx| this.choose_run_branch(window, cx)));
         named("Branch", row().child(pick)).into_any_element()

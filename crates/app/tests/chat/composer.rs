@@ -28,19 +28,16 @@ fn the_agent_menu_tells_the_plan_and_the_limits(cx: &mut TestAppContext) {
     idle(cx);
     wait_until(cx, |cx| tip_of(cx, "chat.agent").contains("Claude Max"));
     cx.click("chat.agent");
-    cx.click("chat.limits");
-    let week = cx.find("chat.limit.Week").unwrap();
-    assert!(week.visible());
-    assert!(within(cx, "chat.limit.Week").contains("17%, new "));
-    assert!(within(cx, "chat.limit.5h").contains("34%, new "));
+    assert!(cx.find("chat.limits").is_none());
+    cx.press("escape");
 }
 
-/// The last row of the agent's menu.
+/// The last row of the mission's `…` menu.
 fn save_as_default(cx: &mut VisualTestContext) {
-    cx.click("chat.agent");
+    cx.click("mission.more");
     cx.press("up");
-    assert!(cx.find("chat.defaults").unwrap().visible());
-    cx.click("chat.defaults");
+    assert!(cx.find("save").unwrap().visible());
+    cx.click("save");
 }
 
 #[gpui_kit::test]
@@ -63,7 +60,7 @@ fn the_agent_is_picked_in_the_menu_until_the_first_message(cx: &mut TestAppConte
     say(cx, "hello");
     wait_for_item(cx, "said hello");
     cx.click("chat.agent");
-    assert!(cx.find("chat.defaults").is_some());
+    assert!(cx.find("chat.model.opus").is_some());
     assert!(cx.find("chat.provider").is_none());
 }
 
@@ -93,33 +90,44 @@ fn the_box_keeps_its_buttons_in_one_line_at_any_width(cx: &mut TestAppContext) {
         });
         fake(sb, json!({"context": context}));
     });
-    assert_eq!(label(cx, "chat.agent"), Some(format!("{long} High")));
+    assert_eq!(label(cx, "chat.agent").as_deref(), Some(long));
+    assert_eq!(label(cx, "chat.effort").as_deref(), Some("High"));
     assert_eq!(label(cx, "chat.mode").as_deref(), Some("On its own"));
+    cx.simulate_resize(size(px(412.), px(900.)));
+    settle(cx);
+    assert!(tip_of(cx, "chat.agent").contains(long));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    settle(cx);
     say(cx, "hello");
     wait_for_item(cx, "said hello");
     idle(cx);
-    for width in [1400., 700., 480.] {
+    for width in [1400., 700., 480., 412.] {
         cx.simulate_resize(size(px(width), px(900.)));
         settle(cx);
         let mut bounds = |id: &'static str| cx.find(id).unwrap().bounds();
-        let (field, agent, mode) = (
+        let (field, agent, effort, mode) = (
             bounds("chat.composer"),
             bounds("chat.agent"),
+            bounds("chat.effort"),
             bounds("chat.mode"),
         );
         let (attach, send) = (bounds("chat.attach"), bounds("chat.send"));
         assert!(
-            attach.right() <= agent.left() && agent.right() <= mode.left(),
+            attach.right() <= agent.left()
+                && agent.right() <= effort.left()
+                && effort.right() <= mode.left(),
             "{width}"
         );
         assert!(
             mode.right() <= send.left() && send.right() <= field.right(),
             "{width}"
         );
-        assert!(
-            (agent.center().y - send.center().y).abs() <= px(1.),
-            "{width}"
-        );
+        for button in [agent, effort, mode] {
+            assert!(
+                (button.center().y - send.center().y).abs() <= px(1.),
+                "{width}"
+            );
+        }
     }
 }
 
@@ -234,9 +242,7 @@ fn saving_the_current_chat_as_default_persists_its_choices(cx: &mut TestAppConte
     wait_for_item(cx, "said hello");
     idle(cx);
     pick(cx, "chat.effort", "Low");
-    wait_until(cx, |cx| {
-        label(cx, "chat.agent").is_some_and(|l| l.ends_with(" Low"))
-    });
+    wait_until(cx, |cx| label(cx, "chat.effort").as_deref() == Some("Low"));
     say(cx, "effort");
     wait_for_item(cx, "effort low");
     wait_for_item(cx, "sonnet · Low · Done in ");
@@ -289,12 +295,11 @@ fn saving_a_blank_chat_as_default_drops_effort_the_model_does_not_support(cx: &m
         })
         .unwrap();
     });
-    assert_eq!(
-        label(cx, "chat.agent").as_deref(),
-        Some("Default model High")
-    );
+    assert_eq!(label(cx, "chat.agent").as_deref(), Some("Default model"));
+    assert_eq!(label(cx, "chat.effort").as_deref(), Some("High"));
     pick(cx, "chat.model", "old");
     assert_eq!(label(cx, "chat.agent").as_deref(), Some("old"));
+    assert!(cx.find("chat.effort").is_none());
     save_as_default(cx);
     wait_until(cx, |cx| {
         cx.settings(|s| Preset::read(s).providers[CLAUDE.id].model.as_deref() == Some("old"))
@@ -690,7 +695,7 @@ fn a_failed_start_restores_the_prompt_without_taking_focus(cx: &mut TestAppConte
         fake(sb, json!({"init_wait": "go", "init_exit": true}))
     });
     say(cx, "hello");
-    cx.click("chat.agent");
+    cx.click("chat.mode");
     let focus = cx.update(|w, cx| w.focused(cx)).unwrap();
     assert_eq!(composer(cx).focused(), Some(false));
     assert_eq!(composer(cx).value(), Some(""));
@@ -1017,7 +1022,7 @@ fn idle_chat_omits_footer_gap_and_the_working_line_follows_the_last_message(
 }
 
 #[gpui_kit::test]
-fn a_mission_s_agent_menu_opens_its_workers(cx: &mut TestAppContext) {
+fn a_mission_s_agent_menu_leaves_workers_to_the_action(cx: &mut TestAppContext) {
     let mut session = String::new();
     let cx = &mut open_seeded(cx, |sb| {
         let checkout = sb.root().join("topic-worktree").display().to_string();
@@ -1027,12 +1032,93 @@ fn a_mission_s_agent_menu_opens_its_workers(cx: &mut TestAppContext) {
             .unwrap()
             .id;
     });
-    cx.click("chat.agent");
-    assert!(cx.find("chat.defaults").is_some());
-    assert!(cx.find("chat.workers").is_none());
-    cx.press("escape");
     cx.click(SharedString::from(format!("sessions.row.{session}")));
     new_chat(cx);
     cx.click("chat.agent");
-    assert!(cx.find("chat.workers").is_some());
+    assert!(cx.find("chat.workers").is_none());
+    cx.press("escape");
+    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "chat.workers"));
+    wait_until(cx, |cx| cx.find("tab.team").is_some());
+}
+
+#[gpui_kit::test]
+fn twenty_five_models_keep_composer_menus_without_scroll_and_effort_takes_two_clicks(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open_seeded(cx, |sb| {
+        Preset::save(&sb.state, |preset| {
+            let claude = preset.choices("claude");
+            claude.models = [
+                ("opus", "Opus", 4),
+                ("sonnet", "Sonnet", 4),
+                ("haiku", "Haiku", 3),
+                ("nova", "Nova", 2),
+                ("spark", "Spark", 1),
+            ]
+            .into_iter()
+            .flat_map(|(fam, title, major)| {
+                (1..=5).map(move |minor| Model {
+                    value: format!("claude-{fam}-{major}-{minor}"),
+                    label: format!("{title} {major}.{minor}"),
+                    auto: true,
+                    efforts: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
+                    ..Model::default()
+                })
+            })
+            .collect();
+            claude.model = Some("claude-opus-4-5".into());
+            claude.effort = Some("high".into());
+        })
+        .unwrap();
+    });
+    assert_eq!(label(cx, "chat.agent").as_deref(), Some("Opus 4.5"));
+    assert_eq!(label(cx, "chat.effort").as_deref(), Some("High"));
+
+    // Picking an effort takes two clicks, and its menu does not scroll.
+    cx.click("chat.effort");
+    assert!(cx.find("find").is_none());
+    assert!(cx.find(("menu", 0usize)).unwrap().bounds().size.height < kit::tokens::height::menu());
+    cx.click("chat.effort.low");
+    assert_eq!(label(cx, "chat.effort").as_deref(), Some("Low"));
+
+    // The way-to-work menu does not scroll either.
+    cx.click("chat.mode");
+    assert!(cx.find(("menu", 0usize)).unwrap().bounds().size.height < kit::tokens::height::menu());
+    cx.press("escape");
+
+    // The model menu shows only the newest of each family, Older models, and Agent, without scroll.
+    cx.click("chat.agent");
+    assert!(cx.find("find").is_none());
+    assert!(cx.find(("menu", 0usize)).unwrap().bounds().size.height < kit::tokens::height::menu());
+    for newest in [
+        "chat.model.claude-opus-4-5",
+        "chat.model.claude-sonnet-4-5",
+        "chat.model.claude-haiku-3-5",
+        "chat.model.claude-nova-2-5",
+        "chat.model.claude-spark-1-5",
+    ] {
+        assert!(cx.find(newest).is_some(), "missing {newest}");
+    }
+    assert!(cx.find("chat.model.claude-opus-4-2").is_none());
+    let older = cx.find("chat.models.older").unwrap().bounds();
+    let provider = cx.find("chat.provider").unwrap().bounds();
+    assert!(provider.top() > older.bottom(), "Agent is the last row");
+
+    // Older models opens a searchable submenu; picking one remembers it in the main menu.
+    cx.click("chat.models.older");
+    assert!(cx.find(("find", 1usize)).is_some());
+    cx.input("Opus 4.2");
+    assert!(cx.find("chat.older.claude-opus-4-2").is_some());
+    assert!(cx.find("chat.older.claude-spark-1-1").is_none());
+    cx.press("enter");
+    assert_eq!(label(cx, "chat.agent").as_deref(), Some("Opus 4.2"));
+    cx.update(|_, cx| {
+        let recent: Vec<String> = kernel::ui_state::get("chat.models.claude", cx).unwrap();
+        assert_eq!(recent, ["claude-opus-4-2"]);
+    });
+
+    cx.click("chat.agent");
+    assert!(cx.find("chat.model.claude-opus-4-2").is_some());
+    assert!(cx.find(("menu", 0usize)).unwrap().bounds().size.height < kit::tokens::height::menu());
+    cx.press("escape");
 }

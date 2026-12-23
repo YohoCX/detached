@@ -97,7 +97,7 @@ fn message_group_and_wake_survive_closing_and_reopening_a_chat(cx: &mut TestAppC
     cx.update(|_, cx| chat::resume(repo.clone(), &CLAUDE, "old1".into(), cx));
     wait_for_item(cx, "fixed");
     cx.update(|_, cx| kernel::inbox::join(cx, "old1", Some("Group 1".into())));
-    cx.click("chat.agent");
+    cx.click("mission.more");
     cx.click("chat.wake");
     wait_until(cx, |cx| {
         cx.update(|_, cx| {
@@ -113,7 +113,7 @@ fn message_group_and_wake_survive_closing_and_reopening_a_chat(cx: &mut TestAppC
     say(cx, "hello");
     wait_for_item(cx, "said hello");
     idle(cx);
-    cx.click("chat.agent");
+    cx.click("mission.more");
     cx.click("chat.wake");
     wait_until(cx, |cx| {
         cx.update(|_, cx| kernel::inbox::Messages::get(cx).saved.wake.contains("old1"))
@@ -134,7 +134,7 @@ fn message_group_and_wake_survive_closing_and_reopening_a_chat(cx: &mut TestAppC
                 .is_some_and(|g| g.name == "Group 1")
         );
     });
-    cx.click("chat.agent");
+    cx.click("mission.more");
     assert_eq!(cx.find("chat.wake").unwrap().checked(), Some(true));
 }
 

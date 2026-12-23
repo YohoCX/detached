@@ -341,3 +341,108 @@ fn a_menu_opens_at_a_point_without_a_place(cx: &mut TestAppContext) {
     assert_eq!(*ran.borrow(), ["rename"]);
     assert!(!shown(&mut cx, "rename"));
 }
+
+#[gpui_kit::test]
+fn a_four_row_menu_fits_its_words_and_its_rows_have_no_gap(cx: &mut TestAppContext) {
+    use crate::tokens::{HAIR, MENU, height, width};
+
+    let mut cx = stage(cx, move |_, _| {
+        div()
+            .flex()
+            .child(menu_button(button("short", "Effort"), |_| {
+                menu()
+                    .item(item("low", "Low"))
+                    .item(item("medium", "Medium"))
+                    .item(item("high", "High"))
+                    .item(item("extra", "Extra"))
+            }))
+            .child(menu_button(button("wide", "How"), |_| {
+                menu()
+                    .item(item("auto", "On its own").about("asks only before what is dangerous"))
+                    .item(item("ask", "Step by step").about("asks before each change and command"))
+            }))
+    });
+    for text in [11., 13., 17.] {
+        cx.update(|_, cx| {
+            let mut theme = crate::theme::theme(cx).clone();
+            theme.text = text;
+            theme.install(cx);
+        });
+        settle(&mut cx);
+        cx.update(|w, cx| w.click("short", cx));
+        settle(&mut cx);
+        let short_width = cx.update(|w, _| {
+            let card = w.find(("menu", 0_usize)).bounds();
+            let rows: Vec<_> = ["low", "medium", "high", "extra"]
+                .into_iter()
+                .map(|id| w.find(id).bounds())
+                .collect();
+            let row = height::menu_row();
+            for r in &rows {
+                assert_eq!(r.size.height, row, "text {text}: {r:?}");
+            }
+            for pair in rows.windows(2) {
+                assert_eq!(pair[1].top(), pair[0].bottom(), "no gap at text {text}");
+            }
+            let expected = row * 4. + MENU * 2. + HAIR * 2.;
+            assert!(
+                (card.size.height - expected).abs() <= px(1.),
+                "text {text}: {card:?} vs {expected:?}"
+            );
+            assert!(
+                card.size.width <= width::menu_most(),
+                "text {text}: {card:?}"
+            );
+            if text == 13. {
+                assert!(card.size.width < px(200.), "fits its words: {card:?}");
+            }
+            card.size.width
+        });
+        press(&mut cx, &["escape"]);
+
+        cx.update(|w, cx| w.click("wide", cx));
+        settle(&mut cx);
+        cx.update(|w, _| {
+            let card = w.find(("menu", 0_usize)).bounds();
+            let row = w.find("auto").bounds();
+            assert_eq!(row.size.height, height::menu_row(), "text {text}");
+            assert!(
+                card.size.width > short_width && card.size.width <= width::menu_most(),
+                "text {text}: {card:?} vs {short_width:?}"
+            );
+        });
+        press(&mut cx, &["escape"]);
+    }
+}
+
+#[gpui_kit::test]
+fn a_submenu_searches_when_it_has_more_than_its_limit(cx: &mut TestAppContext) {
+    let picked = Rc::new(Cell::new(0_usize));
+    let log = picked.clone();
+    let mut cx = stage(cx, move |_, _| {
+        let log = log.clone();
+        menu_button(button("more", "Models"), move |_| {
+            let older = (1..=12).fold(menu().search_over(6), |m, n| {
+                let log = log.clone();
+                m.item(item(("older", n), format!("model-{n}")).on_click(move |_, _| log.set(n)))
+            });
+            menu()
+                .item(item("top", "Latest"))
+                .line()
+                .item(item("older", "Older models").inside(older))
+        })
+    });
+    click_held(&mut cx, "more");
+    assert!(cx.update(|w, _| w.try_find("find").is_none()));
+    press(&mut cx, &["down", "down", "right"]);
+    assert!(cx.update(|w, _| w.try_find(("find", 1_usize)).is_some()));
+    cx.update(|w, cx| w.input("model-11", cx));
+    settle(&mut cx);
+    cx.update(|w, _| {
+        assert!(w.try_find(("older", 11_usize)).is_some());
+        assert!(w.try_find(("older", 2_usize)).is_none());
+    });
+    press(&mut cx, &["enter"]);
+    assert_eq!(picked.get(), 11);
+    assert!(back_at_the_button(&mut cx));
+}

@@ -5,15 +5,16 @@ use std::rc::Rc;
 
 use detached_core::backend::{Chip, Tool};
 use gpui_kit::{
-    AnyElement, App, ElementId, EntityId, InteractiveElement, IntoElement, ParentElement, Pixels,
-    SharedString, Styled, Window, canvas, div, prelude::FluentBuilder, relative,
+    AnyElement, App, ClipboardItem, ElementId, EntityId, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, SharedString, Styled, Window, canvas, div,
+    prelude::FluentBuilder, relative,
 };
 use kernel::chat::Chat;
 use kernel::doc::Location;
 use kernel::session::Item;
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::controls::{asks, context_menu, item, menu, show_menu};
+use kit::controls::{Menu, asks, context_menu, item, menu, show_menu};
 use kit::patterns::{happened, held};
 use kit::tokens::{prose, space, width};
 
@@ -22,7 +23,7 @@ use super::super::format::resolve_file;
 use super::super::layout::path_items;
 use super::super::{At, ChatView};
 use super::RowCtx;
-use super::said::Ended;
+use super::said::{Ended, answer_text};
 use crate::files;
 use crate::shell::popups::{QuickLookItem, open_quick_look};
 use act::act_text;
@@ -91,11 +92,28 @@ impl ChatView {
         };
         let folder = PathBuf::from(&self.session.read(cx).repo);
         let scope_id = self.session.read(cx).scope().clone();
+        let part = label.to_string();
+        let answer = answer_text(self.session.read(cx).sessions[pos.at.0].read(cx), pos.at.1);
+        let (click_part, click_answer, click_md) = (part.clone(), answer.clone(), md.clone());
         let mut row = self
             .row(pos.i, label)
             .text_size(prose::body())
             .line_height(relative(prose::LEADING))
             .text_color(kit::colors(cx).t1)
+            .on_mouse_up(MouseButton::Right, move |e, window, cx| {
+                let handled = click_md
+                    .as_ref()
+                    .is_some_and(|md| md.update(cx, |m, _| m.took_link_menu(e.position)));
+                if !handled {
+                    cx.stop_propagation();
+                    show_menu(
+                        copy_menu(click_part.clone(), click_answer.clone()),
+                        e.position,
+                        window,
+                        cx,
+                    );
+                }
+            })
             .child(body);
         if let Some(md) = md {
             let bounds = Rc::new(std::cell::Cell::new(gpui_kit::Bounds::<Pixels>::default()));
@@ -103,20 +121,22 @@ impl ChatView {
             row = row
                 .relative()
                 .on_key_down(move |e, window, cx| {
-                    if asks(e)
-                        && let Some(url) = files::first_agent_file_link(md.read(cx).links())
-                        && let Some(scope) = Workspace::get(cx).scope_in(&scope_id).cloned()
-                        && let Some(menu) = files::agent_link_menu(
-                            scope,
-                            folder.clone(),
-                            None,
-                            true,
-                            url.to_owned(),
-                            cx,
-                        )
-                    {
+                    if asks(e) {
                         let b = bounds.get();
                         let at = gpui_kit::point(b.left() + space::MD, b.bottom());
+                        let menu = files::first_agent_file_link(md.read(cx).links())
+                            .and_then(|url| {
+                                let scope = Workspace::get(cx).scope_in(&scope_id).cloned()?;
+                                files::agent_link_menu(
+                                    scope,
+                                    folder.clone(),
+                                    None,
+                                    true,
+                                    url.to_owned(),
+                                    cx,
+                                )
+                            })
+                            .unwrap_or_else(|| copy_menu(part.clone(), answer.clone()));
                         show_menu(menu, at, window, cx);
                         cx.stop_propagation();
                     }
@@ -197,6 +217,20 @@ impl ChatView {
         let repos = chat_repos(chat, cx);
         resolve_file(&repos, &chat.repo, raw, allow_relative)
     }
+}
+
+fn copy_menu(part: String, answer: String) -> Menu {
+    menu()
+        .item(
+            item("chat.copyPart", "Copy this part").on_click(move |_, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(part.clone()));
+            }),
+        )
+        .item(
+            item("chat.copyAnswer", "Copy the answer").on_click(move |_, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(answer.clone()));
+            }),
+        )
 }
 
 fn chat_repos(chat: &Chat, cx: &App) -> Vec<String> {

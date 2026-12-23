@@ -9,7 +9,7 @@ use gpui_kit::{
 
 use super::{Item, Menu, Row};
 use crate::Tone;
-use crate::basis::{Icon, Scroll, divider, panel, scroll, small, tiny};
+use crate::basis::{Icon, Scroll, column, divider, panel, scroll, small, tiny};
 use crate::controls::{keys::chord, tip};
 use crate::theme::colors;
 use crate::tokens::{CHEVRON, ICON, MENU, height, radius, space, width};
@@ -19,21 +19,30 @@ const LONG: usize = 12;
 
 impl Menu {
     pub(super) fn is_long(&self) -> bool {
-        (0..self.0.len()).filter(|n| self.at(*n).is_some()).count() > LONG
+        let over = self.search_over.unwrap_or(LONG);
+        (0..self.rows.len())
+            .filter(|n| self.at(*n).is_some())
+            .count()
+            > over
     }
 
     pub(crate) fn at(&self, n: usize) -> Option<&Item> {
-        match self.0.get(n) {
+        match self.rows.get(n) {
             Some(Row::Item(item)) => Some(item),
             _ => None,
         }
     }
 
-    /// Every row, or the items in whose label `typed` is.
+    /// Every row, or the items in whose label or about `typed` is.
     pub(super) fn found(&self, typed: &str) -> Vec<usize> {
         let typed = typed.trim().to_lowercase();
-        let named = |i: &Item| i.label.to_lowercase().contains(&typed);
-        (0..self.0.len())
+        let named = |i: &Item| {
+            i.label.to_lowercase().contains(&typed)
+                || i.about
+                    .as_ref()
+                    .is_some_and(|a| a.to_lowercase().contains(&typed))
+        };
+        (0..self.rows.len())
             .filter(|n| typed.is_empty() || self.at(*n).is_some_and(named))
             .collect()
     }
@@ -65,18 +74,34 @@ impl Menu {
         let edge = || div().h(MENU);
         let any = |has: fn(&Item) -> bool| shown.iter().any(|n| self.at(*n).is_some_and(has));
         let (checks, icons) = (any(|i| i.checked.is_some()), any(|i| i.icon.is_some()));
-        let rows = shown.iter().map(|n| match &self.0[*n] {
-            Row::Group(name) => (div().px(MENU + space::SM).pt(space::SM).pb(space::XS))
-                .child(tiny(name.clone()).dim())
-                .into_any_element(),
-            Row::Line => (div().px(MENU).py(space::XS))
-                .child(divider(cx))
-                .into_any_element(),
-            Row::Item(item) => {
-                let line = act(*n, item, line(item, checks, icons, lit == Some(*n), cx));
-                div().px(MENU).child(line).into_any_element()
-            }
-        });
+        let rows = shown
+            .iter()
+            .enumerate()
+            .map(|(at, n)| match &self.rows[*n] {
+                Row::Group(name) => {
+                    let needs_line = at > 0 && !matches!(self.rows[shown[at - 1]], Row::Line);
+                    column()
+                        .gap_0()
+                        .children(
+                            needs_line.then(|| div().px(MENU).py(space::XS).child(divider(cx))),
+                        )
+                        .child(
+                            div()
+                                .px(MENU + space::SM)
+                                .pt(space::XS)
+                                .pb(space::XS)
+                                .child(tiny(name.clone()).dim()),
+                        )
+                        .into_any_element()
+                }
+                Row::Line => (div().px(MENU).py(space::XS))
+                    .child(divider(cx))
+                    .into_any_element(),
+                Row::Item(item) => {
+                    let line = act(*n, item, line(item, checks, icons, lit == Some(*n), cx));
+                    div().px(MENU).child(line).into_any_element()
+                }
+            });
         let rows: Vec<AnyElement> = rows.collect();
         let none = rows.is_empty().then(|| {
             div()
@@ -102,7 +127,10 @@ impl Menu {
             cx,
             |_, _, l| l,
         );
-        (panel(cx).min_w(width::menu()).max_w(width::menu_most())).child(rows)
+        panel(cx)
+            .rounded(radius::MENU)
+            .max_w(width::menu_most())
+            .child(rows)
     }
 }
 
@@ -129,14 +157,16 @@ fn line(item: &Item, checks: bool, icons: bool, lit: bool, cx: &App) -> Base {
     let keys = (item.keys.as_ref()).map(|k| SharedString::from(chord(k, cx)));
     let slot = |icon: Option<Icon>| div().flex_none().size(ICON).children(icon);
     let checked = (item.checked == Some(true)).then_some(Icon::Check);
-    let words = (div()
+    let words = div()
         .flex()
         .flex_1()
         .items_baseline()
         .min_w_0()
-        .gap(space::SM))
-    .child(small(item.label.clone()))
-    .children(item.place.clone().map(|p| tiny(p).dim()));
+        .overflow_hidden()
+        .gap(space::SM)
+        .child(small(item.label.clone()))
+        .children(item.about.clone().map(|a| tiny(a).dim()))
+        .children(item.place.clone().map(|p| tiny(p).dim()));
     Base::new(item.id.clone())
         .role(match item.checked {
             Some(_) => Role::MenuItemCheckBox,
@@ -151,7 +181,7 @@ fn line(item: &Item, checks: bool, icons: bool, lit: bool, cx: &App) -> Base {
         .h(height::menu_row())
         .px(space::SM)
         .gap(space::ROW)
-        .rounded(radius::ROW)
+        .rounded(radius::MENU_ROW)
         .text_color(tone.color(cx))
         .when_some(item.checked, |b, on| b.aria_toggled(on.into()))
         .when_some(keys.clone(), |b, k| b.aria_keyshortcuts(k))

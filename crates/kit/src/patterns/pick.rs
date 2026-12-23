@@ -76,14 +76,23 @@ impl RenderOnce for Pick {
             Some(first) => format!("{first} {}", self.words).trim().to_string().into(),
             None => self.words.clone(),
         };
-        let words = (!self.words.is_empty()).then(|| div().flex_none().child(small(self.words)));
+        let words = (!self.words.is_empty()).then(|| {
+            let d = div().child(small(self.words));
+            match self.first.is_some() {
+                true => d.flex_none(),
+                false => d.min_w_0(),
+            }
+        });
         let first = self
             .first
             .map(|f| div().min_w_0().text_color(c.t1).child(small(f).strong()));
+        let tip_text = self.tip;
         let face = unfocused(Base::new(self.id.clone()))
             .accessibility_label(name.clone())
             .track_focus(&focus)
+            .flex_initial()
             .min_w_0()
+            .overflow_hidden()
             .h(height::control())
             .px(space::SM)
             .gap(space::ICON)
@@ -97,16 +106,20 @@ impl RenderOnce for Pick {
             .children(first)
             .children(words)
             .child(div().flex_none().child(Icon::Down.size(CHEVRON)))
-            .when_some(self.tip, |b, t| b.tooltip(tip(t)))
             .when_some(self.on_click, |b, f| b.on_click(f));
         match self.menu {
-            Some(make) => under(self.id, make, window, cx, |open, show, _| {
-                face.aria_expanded(open).on_click(show)
+            Some(make) => under(self.id, make, window, cx, move |open, show, _| {
+                face.aria_expanded(open)
+                    .when(open, |b| b.bg(c.sel).text_color(c.t1))
+                    .when_some(tip_text.filter(|_| !open), |b, t| b.tooltip(tip(t)))
+                    .on_click(show)
             })
             .flex_initial()
             .min_w_0()
             .into_any_element(),
-            None => face.into_any_element(),
+            None => face
+                .when_some(tip_text, |b, t| b.tooltip(tip(t)))
+                .into_any_element(),
         }
     }
 }

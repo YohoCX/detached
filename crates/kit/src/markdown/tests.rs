@@ -413,3 +413,62 @@ fn an_image_is_loaded_once_from_where_the_policy_says(cx: &mut TestAppContext) {
         [("a.png".to_string(), "repo/a.png".to_string())]
     );
 }
+
+#[test]
+fn clean_quote_strips_markdown_keeps_bullets_and_expands_links() {
+    let raw = concat!(
+        "> **Heads up**: run `cargo test` in the workspace.\n",
+        ">\n",
+        "> - *First* check [the guide](https://example.com/guide)\n",
+        "> - Second check ~~old~~ [notes][n]\n",
+        ">   - Nested item\n",
+        "> 1. Numbered step\n",
+        ">\n",
+        "> ```sh\n",
+        "> make check\n",
+        "> ```\n",
+        ">\n",
+        "> [n]: https://example.com/notes",
+    );
+    let want = concat!(
+        "Heads up: run cargo test in the workspace.\n",
+        "\n",
+        "- First check https://example.com/guide\n",
+        "- Second check old https://example.com/notes\n",
+        "  - Nested item\n",
+        "\n",
+        "1. Numbered step\n",
+        "\n",
+        "make check",
+    );
+    assert_eq!(clean_quote(raw), want);
+}
+
+#[gpui_kit::test]
+fn a_multiline_quote_has_copy_in_sight_and_right_click_copies_markdown(cx: &mut TestAppContext) {
+    let (_, mut one) = drawn("> Just one line.", Options::default(), cx);
+    assert!(one.update(|w, _| w.try_find("md.copy").is_none()));
+
+    let md = "> First **bold** line with `code`.\n>\n> - Check [docs](https://example.com/docs)";
+    let (_, mut cx) = drawn(md, Options::default(), cx);
+    let visible = cx.update(|w, _| w.find("md.copy").visible());
+    assert!(visible, "Copy is visible without the pointer");
+    cx.update(|w, cx| w.click("md.copy", cx));
+    settle(&mut cx);
+    let copied = cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(
+        copied.as_deref(),
+        Some("First bold line with code.\n\n- Check https://example.com/docs")
+    );
+
+    cx.update(|w, cx| w.right_click(("md.quote", 0_usize), cx));
+    settle(&mut cx);
+    assert_eq!(
+        cx.update(|w, _| w.find("md.quote.copyMarkdown").label().map(str::to_owned)),
+        Some("Copy as Markdown".to_string())
+    );
+    cx.update(|w, cx| w.click("md.quote.copyMarkdown", cx));
+    settle(&mut cx);
+    let raw = cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(raw.as_deref(), Some(md));
+}

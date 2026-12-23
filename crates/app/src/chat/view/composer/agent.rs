@@ -1,17 +1,15 @@
-//! Who answers and how it works: two buttons under the text with their menus.
+//! Who answers and how it works: the model, its effort and the way to work under the text.
 
 use detached_core::adapters::{LoginStatus, ModeSpec, PROVIDERS, Provider};
-use detached_core::backend::{Limit, Mode, Model, Setting, effort_label};
+use detached_core::backend::{Mode, Model, Setting, effort_label};
 use detached_core::chat_settings::Preset;
-use detached_core::plugins::{Plugin, State as PluginState};
 use gpui_kit::{App, IntoElement, SharedString, Window};
 use kernel::agents::Agents;
 use kernel::calls::ChatAction;
 use kernel::chat::cached_efforts;
-use kernel::inbox::{MessageAction, Messages};
-use kernel::session::{Session, State};
+use kernel::session::State;
 use kernel::settings::Settings;
-use kernel::workspace::Workspace;
+use kernel::ui_state;
 use kit::Tone;
 use kit::basis::small;
 use kit::controls::{Item, Menu, icon_button, item, menu};
@@ -19,11 +17,16 @@ use kit::patterns::{agent, pick};
 
 use super::super::ChatView;
 use super::super::format::model_name;
+use crate::chat::menu::context_percent;
 use crate::chat::settings::WORKS;
 
 /// Under this the context is not worth a word.
 const CONTEXT_SHOWN: u64 = 70;
 const CONTEXT_FULL: u64 = 85;
+/// Models shown directly without an Older models submenu.
+const SHORT_MODELS: usize = 6;
+/// Recently picked models kept in the model menu per provider.
+const RECENT_MODELS: usize = 3;
 
 struct Chosen {
     provider: &'static Provider,
@@ -36,21 +39,37 @@ struct Chosen {
 
 /// Whether it is one of the two ways to work every agent has.
 fn plain(mode: Mode) -> bool {
-    WORKS.iter().any(|(works, _)| works.mode() == mode)
+    WORKS.iter().any(|(works, ..)| works.mode() == mode)
 }
 
-fn how(mode: Mode) -> &'static str {
+fn how(mode: Mode) -> (&'static str, &'static str) {
     match mode {
-        Mode::Auto => WORKS[0].1,
-        Mode::Ask => WORKS[1].1,
-        Mode::Full => "Never asks",
-        Mode::Edits => "Edits by itself",
-        Mode::Plan => "Plans first",
+        Mode::Auto => (WORKS[0].1, WORKS[0].2),
+        Mode::Ask => (WORKS[1].1, WORKS[1].2),
+        Mode::Full => ("Never asks", "runs everything without asking"),
+        Mode::Edits => ("Edits by itself", "asks before commands"),
+        Mode::Plan => (
+            "Plans first",
+            "shows a plan, changes nothing until you agree",
+        ),
     }
 }
 
 fn id(kind: &str, value: &str) -> SharedString {
     format!("chat.{kind}.{value}").into()
+}
+
+fn recent_key(provider: &str) -> String {
+    format!("chat.models.{provider}")
+}
+
+fn remember_model(provider: &str, value: &str, cx: &mut App) {
+    let key = recent_key(provider);
+    let mut recent: Vec<String> = ui_state::get(&key, cx).unwrap_or_default();
+    recent.retain(|m| m != value);
+    recent.insert(0, value.to_owned());
+    recent.truncate(RECENT_MODELS);
+    ui_state::set(&key, recent, cx);
 }
 
 impl ChatView {
@@ -144,29 +163,43 @@ impl ChatView {
         ))
     }
 
-    pub(super) fn agent_button(&self, cx: &App) -> impl IntoElement + use<> {
+    pub(super) fn model_button(&self, cx: &App) -> impl IntoElement + use<> {
         let chosen = self.chosen(cx);
-        // A model without efforts leaves the chosen one unused.
-        let effort = chosen
+        let model = model_name(chosen.model.as_deref(), &chosen.models);
+        let tip = format!("{model}\n{}", self.account(chosen.provider, cx));
+        let me = self.me.clone();
+        agent("chat.agent", model, "").tip(tip).menu(move |cx| {
+            me.upgrade()
+                .map_or_else(Menu::default, |view| view.read(cx).model_menu(cx))
+        })
+    }
+
+    pub(super) fn effort_button(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let chosen = self.chosen(cx);
+        if chosen.efforts.is_empty() {
+            return None;
+        }
+        let label = chosen
             .effort
             .as_deref()
-            .filter(|_| !chosen.efforts.is_empty())
-            .map(effort_label);
-        let model = model_name(chosen.model.as_deref(), &chosen.models);
+            .map_or_else(|| "Effort".into(), effort_label);
+        let tip = chosen.effort.as_deref().map_or_else(
+            || "Effort".into(),
+            |e| format!("Effort: {}", effort_label(e)),
+        );
         let me = self.me.clone();
-        agent("chat.agent", model, effort.unwrap_or_default())
-            .tip(self.account(chosen.provider, cx))
-            .menu(move |cx| {
-                me.upgrade()
-                    .map_or_else(Menu::default, |view| view.read(cx).agent_menu(cx))
-            })
+        Some(pick("chat.effort", label).tip(tip).menu(move |cx| {
+            me.upgrade()
+                .map_or_else(Menu::default, |view| view.read(cx).effort_menu(cx))
+        }))
     }
 
     pub(super) fn how_button(&self, cx: &App) -> impl IntoElement + use<> {
         let mode = self.chosen(cx).mode;
+        let (name, about) = how(mode.mode);
         let me = self.me.clone();
-        pick("chat.mode", how(mode.mode))
-            .tip(mode.about)
+        pick("chat.mode", name)
+            .tip(format!("{name} — {about}"))
             .menu(move |cx| {
                 me.upgrade()
                     .map_or_else(Menu::default, |view| view.read(cx).how_menu(cx))
@@ -177,9 +210,10 @@ impl ChatView {
         let Chosen { provider, mode, .. } = self.chosen(cx);
         let row = |m: &ModeSpec| {
             let value = m.mode.as_str();
+            let (name, about) = how(m.mode);
             let act = self.commands(move || ChatAction::Setting(Setting::Mode(value.into())));
-            item(id("mode", value), how(m.mode))
-                .tip(m.about)
+            item(id("mode", value), name)
+                .about(about)
                 .checked(m.mode == mode.mode)
                 .on_click(act)
         };
@@ -187,11 +221,21 @@ impl ChatView {
         let menu = two.into_iter().map(row).fold(menu(), Menu::item);
         match finer.is_empty() {
             true => menu,
-            false => finer
-                .into_iter()
-                .map(row)
-                .fold(menu.group("More"), Menu::item),
+            false => finer.into_iter().map(row).fold(menu.line(), Menu::item),
         }
+    }
+
+    fn effort_menu(&self, cx: &App) -> Menu {
+        let chosen = self.chosen(cx);
+        chosen.efforts.iter().fold(menu(), |menu, e| {
+            let value = e.clone();
+            let act = self.commands(move || ChatAction::Setting(Setting::Effort(value.clone())));
+            menu.item(
+                item(id("effort", e), effort_label(e))
+                    .checked(chosen.effort.as_ref() == Some(e))
+                    .on_click(act),
+            )
+        })
     }
 
     /// The agent, its plan and whose it is.
@@ -210,157 +254,74 @@ impl ChatView {
         parts.join(", ")
     }
 
-    fn agent_menu(&self, cx: &App) -> Menu {
+    fn model_item(
+        &self,
+        prefix: &str,
+        m: &Model,
+        current: Option<&Model>,
+        tracks_auto: bool,
+        provider: &'static str,
+    ) -> Item {
+        let value = m.value.clone();
+        let act = self.picks(move |this, _, cx| {
+            remember_model(provider, &value, cx);
+            crate::chat::command(
+                &this.session,
+                ChatAction::Setting(Setting::Model(value.clone())),
+                cx,
+            );
+        });
+        let row = item(id(prefix, &m.value), m.label.clone())
+            .checked(current == Some(m))
+            .on_click(act);
+        match tracks_auto && !m.auto {
+            true => row.about("not on its own"),
+            false => row,
+        }
+    }
+
+    fn model_menu(&self, cx: &App) -> Menu {
         let chosen = self.chosen(cx);
         let chat = self.session.read(cx);
-        let mut menu = menu();
-        if chat.is_new(cx) {
-            menu = menu
-                .item(
-                    item("chat.provider", "Agent")
-                        .place(chosen.provider.name)
-                        .inside(self.providers(cx)),
-                )
-                .line();
-        }
         // Only a provider that reports auto for some models is told apart by it.
         let tracks_auto = chosen.models.iter().any(|m| m.auto);
         let current = Model::find(&chosen.models, chosen.model.as_deref().unwrap_or("default"));
-        if !chosen.models.is_empty() {
-            menu = menu.group("Model");
+        let provider = chosen.provider.id;
+        let mut out = menu();
+        if chosen.models.len() <= SHORT_MODELS {
+            for m in &chosen.models {
+                out = out.item(self.model_item("model", m, current, tracks_auto, provider));
+            }
+        } else {
+            let newest = Model::newest(&chosen.models);
+            let recent: Vec<String> = ui_state::get(&recent_key(provider), cx).unwrap_or_default();
+            for m in &chosen.models {
+                let picked = recent.iter().take(RECENT_MODELS).any(|r| m.matches(r));
+                if newest.contains(&m) || picked {
+                    out = out.item(self.model_item("model", m, current, tracks_auto, provider));
+                }
+            }
+            let older = chosen
+                .models
+                .iter()
+                .fold(menu().search_over(SHORT_MODELS), |all, m| {
+                    all.item(self.model_item("older", m, current, tracks_auto, provider))
+                });
+            out = out
+                .line()
+                .item(item("chat.models.older", "Older models").inside(older));
         }
-        for m in &chosen.models {
-            let value = m.value.clone();
-            let act = self.commands(move || ChatAction::Setting(Setting::Model(value.clone())));
-            let row = item(id("model", &m.value), m.label.clone())
-                .checked(current == Some(m))
-                .on_click(act);
-            menu = menu.item(match tracks_auto && !m.auto {
-                true => row.place("not on its own"),
-                false => row,
-            });
-        }
-        if !chosen.efforts.is_empty() {
-            menu = menu.group("Effort");
-        }
-        for e in &chosen.efforts {
-            let value = e.clone();
-            let act = self.commands(move || ChatAction::Setting(Setting::Effort(value.clone())));
-            menu = menu.item(
-                item(id("effort", e), effort_label(e))
-                    .checked(chosen.effort.as_ref() == Some(e))
-                    .on_click(act),
+        if chat.is_new(cx) {
+            if !chosen.models.is_empty() {
+                out = out.line();
+            }
+            out = out.item(
+                item("chat.provider", "Agent")
+                    .place(chosen.provider.name)
+                    .inside(self.providers(cx)),
             );
         }
-        self.agent_menu_rest(menu.line(), &chosen, cx)
-    }
-
-    fn agent_menu_rest(&self, mut menu: Menu, chosen: &Chosen, cx: &App) -> Menu {
-        let chat = self.session.read(cx);
-        let s = chat.current().map(|s| s.read(cx));
-        let plugins = self.plugins_with_tools(s, cx);
-        if !plugins.is_empty() {
-            let on = |p: &&&Plugin| chat.plugin_enabled(&p.manifest.id);
-            let count = plugins.iter().filter(on).count();
-            let inside = plugins.iter().fold(kit::controls::menu(), |menu, p| {
-                let plugin = p.manifest.id.clone();
-                let name = match p.manifest.name.is_empty() {
-                    true => plugin.clone(),
-                    false => p.manifest.name.clone(),
-                };
-                let act = {
-                    let plugin = plugin.clone();
-                    self.commands(move || ChatAction::TogglePlugin(plugin.clone()))
-                };
-                menu.item(
-                    item(id("plugin", &plugin), name)
-                        .checked(chat.plugin_enabled(&plugin))
-                        .on_click(act),
-                )
-            });
-            menu = menu.item(
-                item("chat.plugins", "Plugins")
-                    .place(format!("{count} of {}", plugins.len()))
-                    .inside(inside),
-            );
-        }
-        if let Some(workers) = workers(chat, cx) {
-            let row = item("chat.workers", "Workers")
-                .on_click(self.picks(|_, window, cx| crate::panel::open_tool("team", window, cx)));
-            menu = menu.item(match workers {
-                0 => row,
-                n => row.place(n.to_string()),
-            });
-        }
-        menu = menu.item(self.wake(cx));
-        if let Some(context) = s.and_then(context) {
-            menu = menu.item(context);
-        }
-        let limits = self.limits(chosen.provider, cx);
-        if !limits.is_empty() {
-            let inside = limits.iter().fold(kit::controls::menu(), |menu, l| {
-                let left = match l.resets {
-                    Some(at) => {
-                        let at = crate::util::at(at as i64 / 1000, crate::util::now());
-                        format!("{:.0}%, new {at}", l.used)
-                    }
-                    None => format!("{:.0}%", l.used),
-                };
-                menu.item(item(id("limit", &l.name), l.name.clone()).place(left))
-            });
-            menu = menu.item(item("chat.limits", "Limits").inside(inside));
-        }
-        crate::chat::chat_items(&self.session, cx)
-            .into_iter()
-            .fold(menu.line(), Menu::item)
-    }
-
-    fn plugins_with_tools<'a>(&self, s: Option<&Session>, cx: &'a App) -> Vec<&'a Plugin> {
-        if s.is_some_and(Session::is_worker) {
-            return vec![];
-        }
-        let all = self
-            .plugins
-            .as_ref()
-            .and_then(|r| r.read(cx).value.as_ref());
-        all.into_iter()
-            .flatten()
-            .filter(|p| !p.shadowed && p.state == PluginState::On && p.manifest.mcp.is_some())
-            .collect()
-    }
-
-    fn limits<'a>(&self, p: &'static Provider, cx: &'a App) -> &'a [Limit] {
-        let chat = self.session.read(cx);
-        let Some(read) = self.quota.as_ref().and_then(|q| q.read(cx).value.as_ref()) else {
-            return &[];
-        };
-        match chat.current().map(|s| s.read(cx)) {
-            Some(s) if s.version.is_some() => match s.supports_limits() {
-                true => read.windows(p.id, s.account.as_ref()),
-                false => &[],
-            },
-            _ if kernel::session::limits::supported(p, chat.scope(), cx) => read.current(p.id),
-            _ => &[],
-        }
-    }
-
-    /// Whether new messages wake this chat's agent.
-    fn wake(&self, cx: &App) -> Item {
-        let chat = self.session.read(cx);
-        let run = chat.current().map(|s| s.read(cx));
-        let id = run.and_then(|s| s.id.as_deref());
-        let wake = id.is_some_and(|id| {
-            Messages::in_scope(chat.scope(), cx).is_some_and(|m| m.saved.wake.contains(id))
-        });
-        let on = id.is_some() && crate::chat::connected(chat, cx) && chat.live(cx).is_some();
-        let entry = run.map(|s| s.entry_id().to_owned()).unwrap_or_default();
-        item("chat.wake", "Wake on messages")
-            .checked(wake)
-            .disabled(!on)
-            .on_click(self.commands(move || ChatAction::Messages {
-                entry: entry.clone(),
-                action: MessageAction::Wake(!wake),
-            }))
+        out
     }
 
     fn providers(&self, cx: &App) -> Menu {
@@ -410,7 +371,7 @@ impl ChatView {
     /// How full the context is, once that matters.
     pub(super) fn context_left(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let s = self.session.read(cx).current()?.read(cx);
-        let part = part(s).filter(|p| *p >= CONTEXT_SHOWN)?;
+        let part = context_percent(s).filter(|p| *p >= CONTEXT_SHOWN)?;
         Some(
             small(format!("Context {part}%")).tone(match part >= CONTEXT_FULL {
                 true => Tone::Waits,
@@ -418,38 +379,4 @@ impl ChatView {
             }),
         )
     }
-}
-
-/// How much of the context is used, in percent.
-fn part(s: &Session) -> Option<u64> {
-    let (used, max) = s.usage.filter(|(_, max)| *max > 0)?;
-    Some(used * 100 / max)
-}
-
-fn context(s: &Session) -> Option<Item> {
-    let (used, max) = s.usage?;
-    let count = kit::fmt::tokens;
-    let row = item("chat.context", "Context").place(format!("{}% of {}", part(s)?, count(max)));
-    let all = item("chat.context.all", "All").place(count(used));
-    let inside = s
-        .parts
-        .iter()
-        .enumerate()
-        .fold(menu().item(all), |menu, (i, p)| {
-            let id = SharedString::from(format!("chat.context.{i}"));
-            menu.item(item(id, p.name.clone()).place(count(p.tokens)))
-        });
-    Some(row.inside(inside))
-}
-
-/// How many work beside this chat, when its mission can have workers.
-fn workers(chat: &kernel::chat::Chat, cx: &App) -> Option<usize> {
-    let ws = Workspace::get(cx);
-    let target = chat.owner().map_or_else(|| ws.session_id(), |(_, id)| id);
-    let tab_only = ws
-        .sessions_in(chat.scope())
-        .iter()
-        .any(|s| s.id == target && s.tab_only());
-    (target != detached_core::sessions::MAIN && !tab_only)
-        .then(|| crate::chat::board::cards(chat.scope(), target, cx).len())
 }

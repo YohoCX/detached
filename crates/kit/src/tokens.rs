@@ -55,7 +55,11 @@ pub mod radius {
     pub const JOINT: Pixels = px(3.);
     /// What is no bigger than a letter: a check box, a key.
     pub const LETTER: Pixels = px(5.);
+    /// A row of a menu, a popover, the palette.
+    pub const MENU_ROW: Pixels = px(6.);
     pub const ROW: Pixels = px(8.);
+    /// A menu, a popover, the palette.
+    pub const MENU: Pixels = px(10.);
     /// A small picture to choose by.
     pub const TILE: Pixels = px(10.);
     /// The chat and the panel where they meet the window's edge.
@@ -196,7 +200,7 @@ pub mod height {
 
     /// A row of the menu on the left, of a popover, of the palette.
     pub fn menu_row() -> Pixels {
-        grown(30.)
+        grown(26.)
     }
 
     /// Over a block of code.
@@ -230,12 +234,8 @@ pub mod width {
         grown(180.)
     }
 
-    pub fn menu() -> Pixels {
-        grown(200.)
-    }
-
     pub fn menu_most() -> Pixels {
-        grown(320.)
+        grown(420.)
     }
 
     /// The text of a chat.

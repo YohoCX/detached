@@ -58,10 +58,65 @@ fn the_answer_copies_from_under_the_turn(cx: &mut TestAppContext) {
     say(cx, "hello");
     wait_for_item(cx, "Done in");
     let end = index_of(cx, "Done in");
-    cx.update(|w, cx| w.hover(("chat.item", end - 1), cx));
+    assert!(
+        cx.find(("chat.copy", end)).unwrap().visible(),
+        "Copy is visible without the pointer"
+    );
+    assert!(
+        !cx.find(("chat.end.label", end)).unwrap().visible(),
+        "time and model wait for the pointer"
+    );
     cx.click(("chat.copy", end));
     let copied = cx.read_from_clipboard().and_then(|c| c.text());
     assert_eq!(copied.as_deref(), Some("said hello"));
+    cx.update(|w, cx| w.hover(("chat.item", end - 1), cx));
+    assert!(cx.find(("chat.end.label", end)).unwrap().visible());
+}
+
+#[gpui_kit::test]
+fn a_part_copies_itself_or_the_whole_answer_and_a_quote_copies_clean_text(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    send_script(
+        cx,
+        "say > **Heads up**: run `cargo test`\n>\n> - Check [docs](https://example.com/docs)",
+    );
+    idle(cx);
+    assert!(cx.find("md.copy").unwrap().visible());
+    cx.click("md.copy");
+    assert_eq!(
+        copied(cx),
+        "Heads up: run cargo test\n\n- Check https://example.com/docs"
+    );
+
+    let solo = cx.sb.solo().display().to_string();
+    cx.update(|_, cx| {
+        let session = chat::find(&solo, 0, cx)
+            .unwrap()
+            .read(cx)
+            .current()
+            .unwrap()
+            .clone();
+        session.update(cx, |s, cx| {
+            s.items.push(Item::User("split".into()));
+            s.items.push(Item::Text("First part".into()));
+            s.items.push(Item::Tool(Tool {
+                id: "mid".into(),
+                kind: Some("Read".into()),
+                title: Some("README.md".into()),
+                status: Some("completed".into()),
+                ..Tool::default()
+            }));
+            s.items.push(Item::Text("Second part".into()));
+            cx.notify();
+        });
+    });
+    let first = index_of(cx, "First part");
+    cx.update(|w, cx| w.right_click(("chat.item", first), cx));
+    cx.click("chat.copyPart");
+    assert_eq!(copied(cx), "First part");
+    cx.update(|w, cx| w.right_click(("chat.item", first), cx));
+    cx.click("chat.copyAnswer");
+    assert_eq!(copied(cx), "First part\n\nSecond part");
 }
 
 fn copied(cx: &mut VisualTestContext) -> String {
@@ -272,7 +327,7 @@ fn the_context_shows_by_part(cx: &mut TestAppContext) {
     say(cx, "hello");
     wait_for_item(cx, "said hello");
     idle(cx);
-    cx.click("chat.agent");
+    cx.click("mission.more");
     assert!(within(cx, "chat.context").contains("26% of 200.0k"));
     cx.click("chat.context");
     assert_eq!(within(cx, "chat.context.0"), "System prompt 3.0k");

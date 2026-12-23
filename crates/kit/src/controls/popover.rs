@@ -12,7 +12,7 @@ use super::Button;
 use super::menu::{Place, afloat, behind};
 use crate::basis::{hold, panel};
 use crate::theme::{theme, within};
-use crate::tokens::space;
+use crate::tokens::{radius, space};
 
 type Draw = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
@@ -62,7 +62,7 @@ impl RenderOnce for Popover {
             let focus = hold((id.clone(), "hold"), None, window, cx);
             let face = match self.bare {
                 true => div(),
-                false => panel(cx).p(space::MD),
+                false => panel(cx).rounded(radius::MENU).p(space::MD),
             };
             let place = face
                 .id(id.clone())

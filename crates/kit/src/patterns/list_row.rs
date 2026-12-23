@@ -369,7 +369,11 @@ impl ListRow {
             .min_h(self.on.height())
             .px(space::SM)
             .gap(space::ROW)
-            .rounded(radius::ROW)
+            .rounded(if self.on == On::Raised {
+                radius::MENU_ROW
+            } else {
+                radius::ROW
+            })
             .text_left()
             .when_some(fill, |b, fill| b.bg(fill))
             .when(acts, |b| b.cursor_pointer().hover(move |s| s.bg(over)))

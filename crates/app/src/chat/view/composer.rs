@@ -291,7 +291,11 @@ impl ChatView {
                 .ok();
             });
         if online {
-            field = field.lead(self.agent_button(cx)).lead(self.how_button(cx));
+            field = field.lead(self.model_button(cx));
+            if let Some(effort) = self.effort_button(cx) {
+                field = field.lead(effort);
+            }
+            field = field.lead(self.how_button(cx));
         } else {
             field = field.lead(small("Waits for its machine").dim());
         }

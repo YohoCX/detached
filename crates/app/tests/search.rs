@@ -1397,7 +1397,7 @@ fn checkout_picker_shortens_paths_and_shows_full_path_on_hover(cx: &mut TestAppC
     assert_eq!(detail, &expected);
     assert!(!detail.ends_with("/app") && !detail.ends_with("\\app"));
     let row_bounds = cx.find(row(ix)).unwrap().bounds();
-    assert_eq!(row_bounds.size.height, px(30.));
+    assert_eq!(row_bounds.size.height, kit::tokens::height::menu_row());
 
     cx.update(|w, cx| w.hover(row(ix), cx));
     settle(cx);

@@ -5,6 +5,7 @@ mod diagram;
 mod image;
 mod paint;
 mod prepare;
+mod quote;
 #[cfg(test)]
 mod tests;
 
@@ -24,6 +25,7 @@ use gpui_kit::{
 };
 
 pub use self::image::{data_image, percent_decode};
+pub use self::quote::clean_quote;
 
 use self::diagram::Diagram;
 use self::paint::{Code, Paint};
@@ -118,6 +120,7 @@ pub struct Markdown {
     preparing: Option<Task<()>>,
     pending: Option<SharedString>,
     kept: Vec<Box<dyn Any>>,
+    link_menu_at: Option<Point<Pixels>>,
     _wanted: Task<()>,
     #[cfg(test)]
     reparses: usize,
@@ -156,6 +159,7 @@ impl Markdown {
             preparing: None,
             pending: None,
             kept: vec![],
+            link_menu_at: None,
             _wanted: answer,
             #[cfg(test)]
             reparses: 0,
@@ -241,6 +245,11 @@ impl Markdown {
 
     pub fn links(&self) -> &[String] {
         &self.links
+    }
+
+    /// True once when a secondary click at `at` already opened a link menu.
+    pub fn took_link_menu(&mut self, at: Point<Pixels>) -> bool {
+        self.link_menu_at.take() == Some(at)
     }
 
     pub fn set_image(&mut self, url: String, image: Option<Arc<Image>>, cx: &mut Context<Self>) {
@@ -340,6 +349,7 @@ impl Markdown {
         let own = !is_web(&url);
         if event.is_secondary() {
             if let Some(menu) = self.options.on_link_menu.clone().filter(|_| own) {
+                self.link_menu_at = Some(event.position());
                 menu(&url, event.position(), window, cx);
             }
         } else if let Some(open) = self.options.on_link.clone().filter(|_| own) {
@@ -391,7 +401,7 @@ impl Markdown {
             _ => Paint::new(colors, self.want.clone()),
         };
         let painter = self.paint.insert(paint).painter.clone();
-        let (this, click) = (cx.weak_entity(), cx.weak_entity());
+        let (this, quote_owner, click) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
         TextView::new(&self.state)
             .style(style(self.options.page, cx))
             .text_size(prose::body())
@@ -414,9 +424,14 @@ impl Markdown {
                     .update(cx, |m, cx| m.click(url, event, window, cx))
                     .ok();
             })
-            .markdown_block_parser(|node, _| diagram::block(node))
+            .markdown_block_parser(|node, cx| {
+                diagram::block(node).or_else(|| quote::block(node, cx))
+            })
             .markdown_block_renderer("mermaid", move |node, _, cx| {
                 diagram::diagram(&this, node, cx)
+            })
+            .markdown_block_renderer("quote", move |node, window, cx| {
+                quote::quote(&quote_owner, node, window, cx)
             })
     }
 }

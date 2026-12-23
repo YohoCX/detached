@@ -167,7 +167,7 @@ fn a_host_chat_shows_the_full_permission_card_and_opens_host_files(cx: &mut Test
     });
 
     let conductor = host.read(|cx| chat.read(cx).conversation(cx).unwrap().to_owned());
-    app.click("chat.agent");
+    app.click("mission.more");
     app.click("chat.wake");
     wait_until(app, |app| {
         app.update(|_, cx| {
@@ -487,10 +487,11 @@ fn tip_of(cx: &mut VisualTestContext, id: &'static str) -> String {
 /// Opens `trigger`'s drawn menu and picks `label` in it.
 fn pick(cx: &mut VisualTestContext, trigger: &'static str, label: &str) {
     if let "chat.model" | "chat.effort" | "chat.mode" | "chat.plugin" = trigger {
-        cx.click(if trigger == "chat.mode" {
-            trigger
-        } else {
-            "chat.agent"
+        cx.click(match trigger {
+            "chat.mode" => "chat.mode",
+            "chat.effort" => "chat.effort",
+            "chat.plugin" => "mission.more",
+            _ => "chat.agent",
         });
         if trigger == "chat.plugin" {
             cx.click("chat.plugins");
@@ -805,7 +806,7 @@ fn a_message_is_answered_and_the_turn_ends(cx: &mut TestAppContext) {
     assert_eq!(got.len(), 3);
     // Usage comes after the turn's end.
     wait_until(cx, |cx| {
-        cx.click("chat.agent");
+        cx.click("mission.more");
         let found = cx.find("chat.context").is_some();
         if !found {
             cx.press("escape");
@@ -1034,8 +1035,8 @@ fn continuing_in_a_terminal_uses_the_chat_folder_and_imports_new_turns(cx: &mut 
     let cwd = cx.sb.solo();
     cx.update(|_, cx| chat::resume(cwd.display().to_string(), &CLAUDE, conversation.into(), cx));
     wait_for_item(cx, "fixed");
-    cx.click("chat.agent");
-    cx.click("chat.terminal");
+    cx.click("mission.more");
+    cx.click("terminal");
     wait_until(cx, |cx| cx.find("terminal").is_some());
     cx.update(|_, cx| {
         let terminals = Terminals::global(cx);
@@ -1076,11 +1077,12 @@ fn a_model_without_auto_is_marked_and_the_mode_drop_reported(cx: &mut TestAppCon
     pick(cx, "chat.model", "old");
     wait_for_item(cx, "Asked for Auto, the session runs in Manual.");
     wait_until(cx, |cx| label(cx, "chat.agent").as_deref() == Some("old"));
+    assert!(cx.find("chat.effort").is_none());
     say(cx, "say switched");
     wait_for_item(cx, "old · Done in ");
     idle(cx);
-    cx.click("chat.agent");
-    cx.click("chat.defaults");
+    cx.click("mission.more");
+    cx.click("save");
     wait_until(cx, |cx| {
         cx.settings(|s| {
             let preset = Preset::read(s);
@@ -1111,7 +1113,7 @@ fn a_mode_picked_while_the_session_starts_is_the_one_it_runs_in(cx: &mut TestApp
     cx.click("chat.mode");
     assert_eq!(
         within(cx, ("menu", 0usize)),
-        "On its own Step by step More Edits by itself Plans first"
+        "On its own asks only before what is dangerous Step by step asks before each change and command Edits by itself asks before commands Plans first shows a plan, changes nothing until you agree"
     );
     cx.press("escape");
     pick(cx, "chat.mode", "Plan");
@@ -1386,10 +1388,10 @@ fn chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_o
     let first = id(cx, 0);
     let second = id(cx, 1);
     let wakes = |cx: &mut VisualTestContext| cx.find("chat.wake").unwrap().checked() == Some(true);
-    cx.click("chat.agent");
+    cx.click("mission.more");
     assert!(!wakes(cx));
     cx.press("escape");
-    cx.click("chat.agent");
+    cx.click("mission.more");
     cx.click("chat.wake");
     wait_until(cx, |cx| {
         cx.update(|_, cx| {
@@ -1399,7 +1401,7 @@ fn chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_o
                 .contains(&second)
         })
     });
-    cx.click("chat.agent");
+    cx.click("mission.more");
     assert!(wakes(cx));
     cx.press("escape");
 
@@ -1601,7 +1603,7 @@ fn the_composer_offers_cached_efforts_until_live_configuration_arrives(cx: &mut 
             )
             .unwrap();
     });
-    cx.click("chat.agent");
+    cx.click("chat.effort");
     assert!(cx.find("chat.effort.high").is_some());
     assert!(cx.find("chat.effort.medium").is_none());
     cx.press("escape");
@@ -1609,7 +1611,7 @@ fn the_composer_offers_cached_efforts_until_live_configuration_arrives(cx: &mut 
     say(cx, "say hello");
     drop(gate);
     wait_until(cx, |cx| {
-        label(cx, "chat.agent").is_some_and(|l| l.ends_with(" Medium"))
+        label(cx, "chat.effort").as_deref() == Some("Medium")
     });
     wait_until(cx, |cx| {
         cx.update(|_, cx| {
@@ -1622,9 +1624,7 @@ fn the_composer_offers_cached_efforts_until_live_configuration_arrives(cx: &mut 
     say(cx, "no-effort");
     wait_for_item(cx, "effort withdrawn");
     idle(cx);
-    cx.click("chat.agent");
-    assert!(cx.find("chat.defaults").is_some());
-    assert!(cx.find("chat.effort.high").is_none());
+    assert!(cx.find("chat.effort").is_none());
 }
 
 #[gpui_kit::test]
@@ -1747,10 +1747,8 @@ fn an_empty_chat_switch_uses_the_new_provider_s_preset(cx: &mut TestAppContext) 
             .unwrap();
         warm(sb);
     });
-    assert_eq!(
-        label(cx, "chat.agent").as_deref(),
-        Some("GPT-5.5 mini High")
-    );
+    assert_eq!(label(cx, "chat.agent").as_deref(), Some("GPT-5.5 mini"));
+    assert_eq!(label(cx, "chat.effort").as_deref(), Some("High"));
     assert_eq!(label(cx, "chat.mode").as_deref(), Some("Step by step"));
     pick_agent(cx, "claude");
     say(cx, "model; effort");
@@ -1840,7 +1838,7 @@ fn antigravity_chat_uses_unified_access_labels_and_thought_level(cx: &mut TestAp
     });
     pick(cx, "chat.effort", "xhigh");
     wait_until(cx, |cx| {
-        label(cx, "chat.agent").is_some_and(|l| l.ends_with(" Extra"))
+        label(cx, "chat.effort").as_deref() == Some("Extra")
     });
     say(cx, "model; effort");
     wait_for_item(cx, "gemini-4-neon accept-editsxhigh");
@@ -1891,12 +1889,10 @@ fn antigravity_chat_shows_limits_plan_file_open_and_terminal_resume(cx: &mut Tes
     let read_idx = index_of(cx, "Read README.md");
     assert!(cx.find(("chat.tool.open", read_idx)).is_some());
     cx.click("chat.agent");
-    assert!(cx.find("chat.terminal").is_some());
-    cx.click("chat.limits");
-    assert!(within(cx, "chat.limit.Week").contains("47%, new "));
-    assert!(within(cx, "chat.limit.5h").contains("31%, new "));
-    assert!(within(cx, "chat.limit.Claude and GPT models").contains("25%"));
+    assert!(cx.find("chat.limits").is_none());
     cx.press("escape");
+    cx.click("mission.more");
+    assert_eq!(cx.find("terminal").unwrap().disabled(), None);
     cx.press("escape");
 
     // A second turn with its own plan leaves Turn 1's plan row intact.
@@ -1994,13 +1990,14 @@ fn antigravity_structured_questions_model_efforts_and_skills_forwarding(cx: &mut
 
     pick(cx, "chat.effort", "xhigh");
     wait_until(cx, |cx| {
-        label(cx, "chat.agent").is_some_and(|l| l.ends_with(" Extra"))
+        label(cx, "chat.effort").as_deref() == Some("Extra")
     });
     pick(cx, "chat.model", "gemini-3.8-flash");
     wait_until(cx, |cx| {
-        label(cx, "chat.agent").as_deref() == Some("Gemini 3.8 Flash High")
+        label(cx, "chat.agent").as_deref() == Some("Gemini 3.8 Flash")
+            && label(cx, "chat.effort").as_deref() == Some("High")
     });
-    cx.click("chat.agent");
+    cx.click("chat.effort");
     assert!(cx.find("chat.effort.high").is_some());
     assert!(cx.find("chat.effort.xhigh").is_none());
     cx.press("escape");

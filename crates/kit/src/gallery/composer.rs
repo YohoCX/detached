@@ -54,8 +54,9 @@ pub(super) fn write(
     });
     let field = composer(id, &state, sign)
         .lead(icon_button((id, 1usize), Icon::Plus, "Add files"))
-        .lead(agent((id, 2usize), "Opus 5.6", "High"))
-        .lead(pick((id, 3usize), "On its own"));
+        .lead(agent((id, 2usize), "Opus 5.6", ""))
+        .lead(pick((id, 3usize), "High"))
+        .lead(pick((id, 4usize), "On its own"));
     column()
         .w(width::input())
         .max_w_full()

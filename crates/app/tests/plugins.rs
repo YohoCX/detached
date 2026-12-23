@@ -2087,7 +2087,7 @@ run = ["fake-mcp", "--reject-init"]
 
 fn toggle_notes(app: &mut TestApp) {
     let agents = |cx: &mut gpui_kit::VisualTestContext| {
-        cx.click("chat.agent");
+        cx.click("mission.more");
         let listed = cx.find("chat.plugins").is_some();
         if !listed {
             cx.press("escape");

@@ -95,6 +95,7 @@ impl RenderOnce for Select {
                 .aria_expanded(open)
                 .disabled(off)
                 .track_focus(&focus)
+                .min_w_0()
                 .h(height::control())
                 .max_w(width::menu_most())
                 .px(space::WORDS - HAIR)

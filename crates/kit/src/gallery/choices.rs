@@ -5,7 +5,7 @@ use crate::Tone;
 use crate::basis::{Icon, column, row};
 use crate::controls::*;
 use crate::patterns::{node, tree};
-use crate::tokens::{space, width};
+use crate::tokens::{height, space, window};
 
 pub(super) const SECTIONS: &[Section] = &[
     Section {
@@ -224,8 +224,61 @@ pub(super) const SECTIONS: &[Section] = &[
                             .item(item("m.copy", "Copy path"))
                     };
                     div()
-                        .w(width::menu())
+                        .w(window::rail())
                         .child(lines.menu(make))
+                        .into_any_element()
+                },
+            },
+            Cell {
+                state: "Four rows",
+                draw: |_, cx| {
+                    menu()
+                        .item(item("m.cut", "Cut"))
+                        .item(item("m.copy", "Copy"))
+                        .item(item("m.paste", "Paste"))
+                        .item(item("m.del", "Delete").danger())
+                        .face(1, cx)
+                        .into_any_element()
+                },
+            },
+            Cell {
+                state: "With about",
+                draw: |_, cx| {
+                    menu()
+                        .item(
+                            item("m.auto", "On its own")
+                                .about("asks only before what is dangerous")
+                                .checked(true),
+                        )
+                        .item(
+                            item("m.ask", "Step by step")
+                                .about("asks before each change and command")
+                                .checked(false),
+                        )
+                        .line()
+                        .item(
+                            item("m.edits", "Edits by itself")
+                                .about("asks before commands")
+                                .checked(false),
+                        )
+                        .item(
+                            item("m.plan", "Plans first")
+                                .about("shows a plan, changes nothing until you agree")
+                                .checked(false),
+                        )
+                        .face(0, cx)
+                        .into_any_element()
+                },
+            },
+            Cell {
+                state: "Long",
+                draw: |_, cx| {
+                    (1..=25)
+                        .fold(menu(), |m, n| {
+                            m.item(item(("m.long", n as usize), format!("Model {n}")))
+                        })
+                        .face(2, cx)
+                        .max_h(height::menu())
                         .into_any_element()
                 },
             },

@@ -104,7 +104,6 @@ pub struct ChatView {
     /// The message goes once the agent is installed, and whether past the running turn.
     unsent: Option<bool>,
     quota: Option<Interest<Snapshot>>,
-    plugins: Option<Interest<Vec<detached_core::plugins::Plugin>>>,
     /// The provider the box's placeholder names.
     named: &'static str,
     me: WeakEntity<ChatView>,
@@ -199,8 +198,6 @@ impl ChatView {
         let past = Self::history(&session, cx).map(|past| (p.id, Interest::view(past, cx)));
         let quota = super::route(session.read(cx).scope(), cx)
             .map(|scope| Interest::shared_view(kernel::session::limits::get(cx, scope), cx));
-        let plugins = super::route(session.read(cx).scope(), cx)
-            .map(|scope| Interest::shared_view(kernel::plugins::list(cx, scope), cx));
         let list = ListState::new(0, ListAlignment::Top, px(200.));
         list.set_follow_mode(FollowMode::Tail);
         let me = cx.weak_entity();
@@ -247,7 +244,6 @@ impl ChatView {
             agents,
             unsent: None,
             quota,
-            plugins,
             named: p.id,
             me: cx.weak_entity(),
             unlisted: false,

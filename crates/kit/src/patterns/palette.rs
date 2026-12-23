@@ -14,7 +14,7 @@ use super::sheet::{Close, veil};
 use crate::basis::{Icon, divider, hold, list, panel, row, small, tiny};
 use crate::controls::Field;
 use crate::theme::{theme, within};
-use crate::tokens::{MENU, height, sheet, space};
+use crate::tokens::{MENU, height, radius, sheet, space};
 
 #[derive(IntoElement)]
 pub struct Palette {
@@ -117,7 +117,7 @@ impl Palette {
     pub(crate) fn face(self, cx: &App) -> Div {
         let typed = row()
             .flex_none()
-            .h(height::head())
+            .h(height::code_head())
             .px(MENU + space::SM)
             .child(self.field.lead(Icon::Search).bare())
             .children(self.ends);
@@ -136,7 +136,7 @@ impl Palette {
                 .test_support()
                 .aria_label(hint.clone())
                 .flex_none()
-                .h(height::code_head())
+                .h(height::menu_row())
                 .px(MENU + space::SM)
                 .child(tiny(hint).faint())
         });
@@ -148,6 +148,7 @@ impl Palette {
             .py(MENU)
             .child(self.rows);
         let face = panel(cx)
+            .rounded(radius::MENU)
             .occlude()
             .w(self.width)
             .max_w_full()

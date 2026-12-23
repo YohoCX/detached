@@ -10,7 +10,7 @@ use gpui_kit::{
 
 use crate::basis::{Found, column, panel, press, row, small, targets, tiny};
 use crate::theme::colors;
-use crate::tokens::{height, radius, space, width};
+use crate::tokens::{height, radius, space, window};
 
 struct Label {
     code: String,
@@ -159,7 +159,7 @@ pub fn next_keys(groups: Vec<KeyGroup>, cx: &App) -> Option<Deferred> {
     let group = |group: KeyGroup| {
         column()
             .gap_0()
-            .w(width::menu())
+            .w(window::rail())
             .min_w_0()
             .child(tiny(group.title).dim())
             .children(group.keys.into_iter().map(line))

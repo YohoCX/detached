@@ -22,13 +22,14 @@ pub(super) use open::{Place, afloat, behind};
 
 type Act = Rc<dyn Fn(&mut Window, &mut App)>;
 type Show = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-pub(super) type Make = Rc<dyn Fn(&mut App) -> Menu>;
+pub(crate) type Make = Rc<dyn Fn(&mut App) -> Menu>;
 
 pub struct Item {
     id: ElementId,
     label: SharedString,
     icon: Option<Icon>,
     keys: Option<SharedString>,
+    about: Option<SharedString>,
     place: Option<SharedString>,
     tip: Option<SharedString>,
     checked: Option<bool>,
@@ -45,6 +46,7 @@ pub fn item(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Item {
         label: label.into(),
         icon: None,
         keys: None,
+        about: None,
         place: None,
         tip: None,
         checked: None,
@@ -65,6 +67,12 @@ impl Item {
     /// The chord that does the same, as the keymap writes it.
     pub fn keys(mut self, chord: impl Into<SharedString>) -> Self {
         self.keys = Some(chord.into());
+        self
+    }
+
+    /// A few dim words after its name, in the same row.
+    pub fn about(mut self, words: impl Into<SharedString>) -> Self {
+        self.about = Some(words.into());
         self
     }
 
@@ -122,7 +130,10 @@ enum Row {
 }
 
 #[derive(Default)]
-pub struct Menu(Vec<Row>);
+pub struct Menu {
+    rows: Vec<Row>,
+    search_over: Option<usize>,
+}
 
 pub fn menu() -> Menu {
     Menu::default()
@@ -130,18 +141,24 @@ pub fn menu() -> Menu {
 
 impl Menu {
     pub fn item(mut self, item: Item) -> Self {
-        self.0.push(Row::Item(item));
+        self.rows.push(Row::Item(item));
         self
     }
 
     /// The name of the items after it.
     pub fn group(mut self, name: impl Into<SharedString>) -> Self {
-        self.0.push(Row::Group(name.into()));
+        self.rows.push(Row::Group(name.into()));
         self
     }
 
     pub fn line(mut self) -> Self {
-        self.0.push(Row::Line);
+        self.rows.push(Row::Line);
+        self
+    }
+
+    /// Shows a search field when the menu has more than `count` items.
+    pub fn search_over(mut self, count: usize) -> Self {
+        self.search_over = Some(count);
         self
     }
 }

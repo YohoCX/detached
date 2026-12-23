@@ -2,20 +2,21 @@
 
 use std::rc::Rc;
 
-use gpui_kit::base::ElementExt;
 use gpui_kit::base::input::{Backspace, Enter, MoveDown, MoveLeft, MoveRight, MoveUp};
+use gpui_kit::base::{Button as Base, ElementExt};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, KeyBinding,
-    KeyBindingContextPredicate, ParentElement, Pixels, Point, Render, ScrollStrategy, SharedString,
-    Styled, Subscription, UniformListScrollHandle, Window, div, prelude::FluentBuilder,
+    KeyBindingContextPredicate, MouseButton, ParentElement, Pixels, Point, Render, ScrollStrategy,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle,
+    Window, div, prelude::FluentBuilder,
 };
 
 use super::{found, found_group, found_separator, palette};
 use crate::Tone;
 use crate::basis::{Icon, row};
-use crate::controls::{FieldEvent, FieldState, Spot, button, dot, field, icon_button};
+use crate::controls::{FieldEvent, FieldState, Spot, button, dot, field, tip};
 use crate::theme::colors;
-use crate::tokens::{ICON, height};
+use crate::tokens::{CHEVRON, height};
 
 gpui_kit::actions!(chooser, [Down, Up, NextGroup, PrevGroup, RowMenu]);
 
@@ -587,20 +588,37 @@ impl Chooser {
             .when_some(end, |r, end| r.end(end))
             .when_some(hover_end, |r, (rep, end)| r.hover_end(rep, end))
             .when(arrow && line.inside.is_some() && line.act.is_some(), |r| {
+                let c = colors(cx);
                 let name = format!("More for {}", line.label);
-                let into = icon_button(id("more"), Icon::Chevron, name);
-                r.act(into.on_click(cx.listener(move |this, _, window, cx| {
-                    this.lit = Some(n);
-                    this.enter_lit(window, cx);
-                })))
+                let into = Base::new(id("more"))
+                    .accessibility_label(name.clone())
+                    .focusable(false)
+                    .flex_none()
+                    .size(height::tag())
+                    .rounded_full()
+                    .cursor_pointer()
+                    .text_color(c.t2)
+                    .hover(|s| s.bg(c.hov).text_color(c.t1))
+                    .tooltip(tip(name))
+                    .child(Icon::Chevron.size(CHEVRON))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.lit = Some(n);
+                        this.enter_lit(window, cx);
+                    }));
+                r.end(
+                    div()
+                        .flex_none()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(into),
+                )
             })
             .when(arrow && line.inside.is_some() && line.act.is_none(), |r| {
                 // In one column with the arrows that are buttons.
-                let arrow = row().justify_center().w(height::control());
+                let arrow = row().justify_center().w(height::tag());
                 r.end(
                     arrow
                         .text_color(colors(cx).t2)
-                        .child(Icon::Chevron.size(ICON)),
+                        .child(Icon::Chevron.size(CHEVRON)),
                 )
             })
             .when_some(menu, |r, menu| {

@@ -9,9 +9,17 @@ use kernel::settings::Settings;
 use kit::controls::{segmented, select};
 use kit::patterns::{empty, setting, settings, settings_page};
 
-pub(super) const WORKS: [(Works, &str); 2] = [
-    (Works::OnItsOwn, "On its own"),
-    (Works::StepByStep, "Step by step"),
+pub(super) const WORKS: [(Works, &str, &str); 2] = [
+    (
+        Works::OnItsOwn,
+        "On its own",
+        "asks only before what is dangerous",
+    ),
+    (
+        Works::StepByStep,
+        "Step by step",
+        "asks before each change and command",
+    ),
 ];
 
 const OPINIONS: [(SecondOpinion, &str, &str); 3] = [
@@ -148,13 +156,11 @@ impl Render for Page {
             let id = ids[n];
             save(cx, move |preset| preset.provider = id.into());
         });
+        let works_at = WORKS.iter().position(|w| w.0 == works).unwrap_or(0);
         let how = segmented("chat.defaults.works", "Works", WORKS.map(|w| w.1))
-            .picked(WORKS.iter().position(|w| w.0 == works).unwrap_or(0))
+            .picked(works_at)
             .on_pick(|n, _, cx| save(cx, move |preset| preset.set_works(WORKS[n].0)));
-        let about = match works {
-            Works::OnItsOwn => "It asks only before what is dangerous",
-            Works::StepByStep => "It asks before it changes files or runs commands",
-        };
+        let about = WORKS[works_at].2;
         page.child(
             settings()
                 .child(

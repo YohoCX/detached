@@ -492,7 +492,7 @@ impl JiraView {
     }
 
     fn render_list_split(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let (min_w, max_w) = (width::menu(), width::chat());
+        let (min_w, max_w) = (kit::tokens::window::rail(), width::chat());
         let list_w = self
             .list_width
             .unwrap_or_else(|| {

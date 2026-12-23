@@ -85,6 +85,27 @@ fn clock(ms: i64) -> String {
     crate::util::at(ms / 1000, crate::util::now())
 }
 
+/// Every text part of the turn containing item `at`, joined for copying.
+pub(super) fn answer_text(s: &Session, at: usize) -> String {
+    let boundary = |it: &Item| matches!(it, Item::User(_) | Item::End { .. } | Item::PastTurn(_));
+    let from = s.items[..at]
+        .iter()
+        .rposition(boundary)
+        .map_or(0, |b| b + 1);
+    let to = s.items[at..]
+        .iter()
+        .position(boundary)
+        .map_or(s.items.len(), |off| at + off);
+    s.items[from..to]
+        .iter()
+        .filter_map(|it| match it {
+            Item::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 impl ChatView {
     pub(super) fn mine(&self, i: usize, at: At, text: String, cx: &App) -> AnyElement {
         let session = &self.session.read(cx).sessions[at.0];
@@ -198,18 +219,7 @@ impl ChatView {
 
     pub(super) fn end(&self, i: usize, at: At, turn: Ended<'_>, cx: &App) -> AnyElement {
         let s = self.session.read(cx).sessions[at.0].read(cx);
-        let from = s.items[..at.1]
-            .iter()
-            .rposition(|it| matches!(it, Item::User(_)))
-            .map_or(0, |u| u + 1);
-        let answer = s.items[from..at.1]
-            .iter()
-            .filter_map(|it| match it {
-                Item::Text(text) => Some(text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n");
+        let answer = answer_text(s, at.1);
         let (full, short) = self.turn_words(at, &turn, cx);
         let time = turn.record.map(|r| clock(r.finished_at_ms));
         let shown = time.into_iter().chain(short).collect::<Vec<_>>().join(", ");
@@ -220,9 +230,9 @@ impl ChatView {
             .aria_label(full.clone())
             .h(height::control())
             .gap(space::XS)
-            .when(turn.ok, |d| {
-                d.invisible().group_hover(SAID, |s| s.visible())
-            })
+            .children(
+                (!answer.is_empty()).then(|| copy(("chat.copy", i), "Copy the answer", answer)),
+            )
             .child(
                 div()
                     .id(("chat.end.label", i))
@@ -230,11 +240,11 @@ impl ChatView {
                     .aria_label(shown.clone())
                     .aria_description(full.clone())
                     .min_w_0()
+                    .when(turn.ok, |d| {
+                        d.invisible().group_hover(SAID, |s| s.visible())
+                    })
                     .tooltip(tip(full))
                     .child(tiny(shown).faint()),
-            )
-            .children(
-                (!answer.is_empty()).then(|| copy(("chat.copy", i), "Copy the answer", answer)),
             )
             .into_any_element()
     }

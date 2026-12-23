@@ -188,6 +188,54 @@ pub fn model_label(id: &str, models: &[Model]) -> String {
     Model::find(models, id).map_or_else(|| format_model_id(id), |m| m.label.clone())
 }
 
+/// Splits a model id into its lowercase word runs (family) and number runs (version).
+fn family_version(id: &str) -> (Vec<String>, Vec<u64>) {
+    let (mut words, mut numbers) = (Vec::new(), Vec::new());
+    let bytes = id.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_alphabetic() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            words.push(id[start..i].to_ascii_lowercase());
+        } else if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if let Ok(n) = id[start..i].parse::<u64>() {
+                numbers.push(n);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    (words, numbers)
+}
+
+impl Model {
+    /// The newest model of each family, keeping `models`'s order.
+    pub fn newest(models: &[Self]) -> Vec<&Self> {
+        let mut best: Vec<(Vec<String>, Vec<u64>, usize)> = Vec::new();
+        for (i, m) in models.iter().enumerate() {
+            let (family, version) = family_version(&m.value);
+            if let Some(slot) = best.iter_mut().find(|(f, _, _)| *f == family) {
+                if version > slot.1 {
+                    slot.1 = version;
+                    slot.2 = i;
+                }
+            } else {
+                best.push((family, version, i));
+            }
+        }
+        let mut keep: Vec<usize> = best.into_iter().map(|(_, _, i)| i).collect();
+        keep.sort_unstable();
+        keep.into_iter().map(|i| &models[i]).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -204,6 +252,46 @@ mod tests {
         assert_eq!(format_model_id("claude-fable-5-1"), "Fable 5.1");
         assert_eq!(format_model_id("good"), "Good");
         assert_eq!(format_model_id("gpt-5.4-codex"), "gpt-5.4-codex");
+    }
+
+    #[test]
+    fn newest_keeps_the_latest_of_each_model_family() {
+        let m = |value: &str| Model {
+            value: value.into(),
+            label: value.into(),
+            ..Model::default()
+        };
+        let models = vec![
+            m("default"),
+            m("claude-3-5-sonnet-20241022"),
+            m("claude-opus-4-5-20251101"),
+            m("claude-sonnet-4-5-20250929"),
+            m("claude-opus-4-6"),
+            m("claude-sonnet-5-6"),
+            m("claude-haiku-4-5"),
+            m("gpt-5.4-codex"),
+            m("gpt-5.5-codex"),
+            m("gpt-5.4-mini"),
+            m("gpt-5.5-mini"),
+            m("gemini-2.5-flash"),
+            m("gemini-3.8-flash"),
+        ];
+        let picked: Vec<&str> = Model::newest(&models)
+            .into_iter()
+            .map(|m| m.value.as_str())
+            .collect();
+        assert_eq!(
+            picked,
+            [
+                "default",
+                "claude-opus-4-6",
+                "claude-sonnet-5-6",
+                "claude-haiku-4-5",
+                "gpt-5.5-codex",
+                "gpt-5.5-mini",
+                "gemini-3.8-flash",
+            ]
+        );
     }
 
     #[test]

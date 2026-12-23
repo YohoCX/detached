@@ -144,6 +144,10 @@ fn mission_menu(shell: gpui_kit::WeakEntity<Shell>, cx: &mut App) -> Menu {
     let Some(chat) = shown_chat(cx) else {
         return menu;
     };
+    let extra = chat::chat_items(&chat, cx);
+    if !extra.is_empty() {
+        menu = extra.into_iter().fold(menu.line(), Menu::item);
+    }
     let (entry, continues) = {
         let chat = chat.read(cx);
         let entry = chat.current().map(|s| s.read(cx).entry_id().to_string());
