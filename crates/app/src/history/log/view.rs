@@ -6,7 +6,7 @@ use detached_core::types::LogRefs;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, Bounds, Context, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    Pixels, Render, Role, ScrollStrategy, StatefulInteractiveElement, Styled, Window, canvas, div,
+    Pixels, Render, Role, StatefulInteractiveElement, Styled, Window, canvas, div,
     prelude::FluentBuilder, px,
 };
 use kernel::workspace::Workspace;
@@ -238,7 +238,6 @@ impl Log {
                 let ix = start + next;
                 if ix < log.rows.len() {
                     log.choose(ix, Pick::One, false, cx);
-                    log.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
                 }
             });
         };

@@ -796,6 +796,23 @@ fn an_arrow_scrolls_its_row_into_view(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_picked_commit_stays_in_sight_over_its_details_in_a_narrow_log(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| linear(sb, 40));
+    toggle_log(cx);
+    wait_for_status(cx, "40 commits");
+    cx.simulate_resize(size(px(640.), px(700.)));
+    settle(cx);
+    let last = subjects(cx).len() - 2;
+    click_row(cx, last, Modifiers::none());
+    side(cx);
+    let list = cx.find("log.list").unwrap().bounds();
+    let row = cx.find(("log.row", last)).unwrap();
+    assert_eq!(row.selected(), Some(true));
+    assert!(row.bounds().top() >= list.top() && row.bounds().bottom() <= list.bottom());
+    assert!(cx.find("details").unwrap().bounds().top() >= list.bottom());
+}
+
+#[gpui_kit::test]
 fn a_repo_change_clears_the_selection(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
     toggle_log(cx);

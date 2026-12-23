@@ -403,6 +403,8 @@ impl Log {
             CommitComparison::Range
         };
         self.show(cx);
+        // The details take room from the list.
+        self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
     }
 
     /// Up or down from the anchor, or row 0 when nothing is selected.
@@ -417,7 +419,6 @@ impl Log {
         }
         .min(last);
         self.choose(i, Pick::One, false, cx);
-        self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
     }
 
     fn clear_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
