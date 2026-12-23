@@ -1,18 +1,20 @@
 use std::ops::Range;
 
 use detached_core::plugins::{Plugin, Scope as PluginScope};
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, ClipboardItem, Context, FontWeight, InteractiveElement,
-    IntoElement, ListHorizontalSizingBehavior, ParentElement, Pixels, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window, div,
-    prelude::FluentBuilder, uniform_list,
+    AnyElement, AnyView, App, AppContext, ClickEvent, ClipboardItem, Context, Div,
+    InteractiveElement, IntoElement, ListHorizontalSizingBehavior, ParentElement, Pixels, Render,
+    Stateful, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window,
+    div, prelude::FluentBuilder, uniform_list,
 };
 use kernel::calls::Scope;
 use kernel::resource::Interest;
-use ui::key_hints::HintClick;
-use ui::theme::{mono, space};
-use ui::{self, page, text, theme};
+use kit::basis::{Icon, column, row, small, tiny};
+use kit::controls::{button, icon_button, tag};
+use kit::patterns::{banner, empty};
+use kit::tokens::{height, radius, space, text};
+use kit::{Tone, colors, theme};
 
 pub(super) struct LogView {
     plugin_scope: PluginScope,
@@ -108,8 +110,7 @@ impl LogView {
     }
 
     fn lines_el(&self, cx: &mut Context<Self>) -> AnyElement {
-        let row = cx.processor(|this, range: Range<usize>, _, cx| {
-            let fg = theme(cx).fg;
+        let row = cx.processor(|this, range: Range<usize>, _, _| {
             range
                 .map(|ix| {
                     let line = this.lines[ix].clone();
@@ -117,26 +118,96 @@ impl LogView {
                         .id(("plugin.log.line", ix))
                         .test_support()
                         .aria_label(line.clone())
-                        .h(ui::theme::rail::meta_row())
-                        .px(space::XL)
-                        .text_color(fg)
+                        .h(height::line())
                         .whitespace_nowrap()
                         .child(line)
                 })
                 .collect::<Vec<_>>()
         });
-        uniform_list("plugin.log.lines", self.lines.len(), row)
+        let lines = uniform_list("plugin.log.lines", self.lines.len(), row)
             .track_scroll(&self.scroll)
             .with_width_from_item(Some(self.widest))
             .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
             .flex_1()
             .min_h_0()
-            .bg(theme(cx).code)
-            .font_family(mono(cx))
-            .text_size(text::small())
-            .line_height(ui::theme::rail::meta_row())
+            .font_family(theme(cx).mono.clone())
+            .text_size(text::code())
+            .line_height(height::line());
+        let c = colors(cx);
+        column()
+            .flex_1()
+            .min_h_0()
+            .p(space::SM)
+            .rounded(radius::ROW)
+            .bg(c.code)
+            .text_color(c.t1)
+            .overflow_hidden()
+            .child(lines)
             .into_any_element()
     }
+
+    fn head(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let title = self.title(cx);
+        let whose = match self.plugin_scope {
+            PluginScope::Global => "Every workspace",
+            PluginScope::Workspace(_) => "This workspace",
+        };
+        let named = row()
+            .flex_1()
+            .child(
+                div()
+                    .id("plugin.log.title")
+                    .test_support()
+                    .aria_label(title.clone())
+                    .min_w_0()
+                    .child(small(title).strong()),
+            )
+            .child(said("plugin.log.scope", whose).child(small(whose).faint()))
+            .when(self.plugin(cx).is_some_and(|p| p.dev), |d| {
+                d.child(said("plugin.log.dev", "In development").child(tag("In development")))
+            });
+        let follow = cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.stick = true;
+            this.scroll.scroll_to_bottom();
+            cx.notify();
+        });
+        let refresh = cx.listener(|this, _: &ClickEvent, _, cx| {
+            if let Some(log) = &this.log {
+                log.refresh(cx);
+            }
+        });
+        let text = self.raw.clone();
+        row()
+            .id("plugin.log.header")
+            .test_support()
+            .flex_none()
+            .w_full()
+            .min_h(height::control())
+            .px(space::XS)
+            .child(named)
+            .child(match self.stick {
+                true => said("plugin.log.following", "Following")
+                    .child(tiny("Following").dim())
+                    .into_any_element(),
+                false => button("plugin.log.follow", "Follow")
+                    .quiet()
+                    .on_click(follow)
+                    .into_any_element(),
+            })
+            .child(icon_button("plugin.log.refresh", Icon::Refresh, "Refresh").on_click(refresh))
+            .child(
+                icon_button("plugin.log.copy", Icon::Copy, "Copy the log")
+                    .disabled(text.is_empty())
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    }),
+            )
+    }
+}
+
+/// Words that keep their width.
+fn said(id: &'static str, words: &'static str) -> ObservedElement<Stateful<Div>> {
+    div().id(id).test_support().flex_none().aria_label(words)
 }
 
 impl Render for LogView {
@@ -148,138 +219,23 @@ impl Render for LogView {
         if at != self.offset {
             (self.offset, self.stick) = (at, -at >= max - space::XS);
         }
-        let t = theme(cx);
-        let is_dev = self.plugin(cx).is_some_and(|p| p.dev);
-        let title = self.title(cx);
-        let scope_label = match self.plugin_scope {
-            PluginScope::Global => "Global",
-            PluginScope::Workspace(_) => "Workspace",
-        };
         let error = self.log.as_ref().and_then(|l| l.read(cx).error.clone());
-        let copy_text = self.raw.clone();
-        let has_text = !self.raw.is_empty();
-
-        let header = div()
-            .id("plugin.log.header")
-            .test_support()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_between()
-            .gap(space::MD)
-            .h(ui::theme::forge::bar())
-            .px(space::XL)
-            .border_b_1()
-            .border_color(t.line)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::SM)
-                    .min_w_0()
-                    .child(
-                        div()
-                            .id("plugin.log.title")
-                            .test_support()
-                            .aria_label(title.clone())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(title),
-                    )
-                    .child(page::tag("plugin.log.scope", scope_label, cx))
-                    .when(is_dev, |d| {
-                        d.child(
-                            ui::badge("DEV", t.wait, cx)
-                                .id("plugin.log.dev")
-                                .aria_label("DEV")
-                                .test_support(),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(space::SM)
-                    .when(self.stick, |d| {
-                        d.child(
-                            div()
-                                .id("plugin.log.following")
-                                .test_support()
-                                .aria_label("Following")
-                                .text_size(text::small())
-                                .text_color(t.muted)
-                                .child("Following"),
-                        )
-                    })
-                    .when(!self.stick, |d| {
-                        d.child(
-                            ui::quiet_button("plugin.log.follow", "Follow", cx)
-                                .test_support()
-                                .tab_index(0)
-                                .on_hint_click(cx.listener(|this, _, _, cx| {
-                                    this.stick = true;
-                                    this.scroll.scroll_to_bottom();
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .child(
-                        ui::quiet_button("plugin.log.refresh", "Refresh", cx)
-                            .test_support()
-                            .tab_index(0)
-                            .on_hint_click(cx.listener(|this, _, _, cx| {
-                                if let Some(log) = &this.log {
-                                    log.refresh(cx);
-                                }
-                            })),
-                    )
-                    .child(
-                        ui::disabled(
-                            ui::quiet_button("plugin.log.copy", "Copy", cx)
-                                .role(Role::Button)
-                                .when(!has_text, |b| b.opacity(0.5))
-                                .when(has_text, |b| {
-                                    b.tab_index(0).on_hint_click(move |_, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            copy_text.clone(),
-                                        ));
-                                    })
-                                }),
-                            !has_text,
-                        )
-                        .test_support(),
-                    ),
-            );
-
-        let body = if let Some(err) = error {
-            div()
-                .p(space::XL)
-                .child(page::error("plugin.log.error", err, cx))
+        let body = if let Some(error) = error {
+            banner("plugin.log.error", error)
+                .tone(Tone::Bad)
                 .into_any_element()
         } else if self.lines.is_empty() {
-            div()
+            empty("Nothing in the log yet.")
                 .id("plugin.log.empty")
-                .test_support()
-                .aria_label("No log entries yet.")
-                .flex_1()
-                .p(space::XL)
-                .bg(t.code)
-                .text_color(t.muted)
-                .child(SharedString::from("No log entries yet."))
                 .into_any_element()
         } else {
             self.lines_el(cx)
         };
-
-        div()
+        column()
             .id("plugin.log")
             .test_support()
-            .flex()
-            .flex_col()
             .size_full()
-            .child(header)
+            .child(self.head(cx))
             .child(body)
     }
 }
