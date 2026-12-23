@@ -220,12 +220,13 @@ impl ChatView {
             .map(|(id, label)| act(id, label.into(), Answer::Once).main());
         let always = asked.always.filter(|_| answers.yes.is_some());
         let always = answers.always.zip(always).map(|(id, rule)| {
-            act(
-                id,
-                format!("Always allow {}", clip(rule, RULE)),
-                Answer::Always,
-            )
-            .tip(format!("From now on allows {rule}, with no question"))
+            // The guard's own rule is what it would do: `deploy`, `drop databases`.
+            let (word, tip) = match asked.danger {
+                Some(_) => ("Always let it", "From now on it may"),
+                None => ("Always allow", "From now on allows"),
+            };
+            act(id, format!("{word} {}", clip(rule, RULE)), Answer::Always)
+                .tip(format!("{tip} {rule}, with no question"))
         });
         let (id, label) = answers.no;
         let no = act(id, label.into(), Answer::Rejected).quiet();

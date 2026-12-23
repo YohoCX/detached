@@ -194,7 +194,8 @@ fn cells(n: usize, data: &PriceRow, this: &WeakEntity<Page>) -> Vec<AnyElement> 
                     page.begin_edit(model.clone(), col_ix, window, cx)
                 });
             });
-        out.push(cell.into_any_element());
+        // The words stand under the column's name, the button's edge beside them.
+        out.push(div().mr(-space::WORDS).child(cell).into_any_element());
     }
     let back = data.own.then(|| {
         let model = data.model.clone();
