@@ -101,6 +101,7 @@ pub(crate) fn click(cx: &mut App) {
     if let Some(chats) = cx.global_mut::<Layouts>().chats.get_mut(&key) {
         chats.focused = true;
     }
+    tab.update(cx, super::visit);
     let doc = tab.read(cx).doc.clone();
     Workspace::global(cx).update(cx, |w, cx| w.set_shown(Some(doc), cx));
 }
