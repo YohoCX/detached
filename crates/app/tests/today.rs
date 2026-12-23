@@ -539,6 +539,9 @@ fn seed_fix_round(sb: &Sandbox, tree: &Path, session: &str) {
     };
     rec.append(now, &CouncilEvent::RunStarted(Box::new(started)))
         .unwrap();
+    // An agent's own: findings of a Council the person starts wait for them.
+    let session = "lead".into();
+    rec.append(now, &CouncilEvent::Asker { session }).unwrap();
     rec.append(
         now + 1,
         &CouncilEvent::Finding {

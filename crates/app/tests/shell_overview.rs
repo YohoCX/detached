@@ -155,7 +155,7 @@ fn the_menu_shows_a_row_a_provider_whose_limit_is_near_with_all_of_them_on_hover
             ANTIGRAVITY.id,
             None,
             &[
-                fresh("Week", 60., 72),
+                fresh("Week", 78., 72),
                 fresh("5h", 0., 4),
                 fresh("Claude and GPT models", 40.84, 72),
                 fresh("Claude and GPT models 5h", 81.69, 3),
@@ -195,7 +195,7 @@ fn the_menu_shows_a_row_a_provider_whose_limit_is_near_with_all_of_them_on_hover
     );
     assert_eq!(
         label(app, "rail.limit.antigravity").as_deref(),
-        Some("Antigravity 40% left"),
+        Some("Antigravity 22% left"),
         "its default is a Gemini"
     );
     assert!(
@@ -264,7 +264,7 @@ fn the_menu_shows_a_row_a_provider_whose_limit_is_near_with_all_of_them_on_hover
 
     let agy_tip = hover_tip(app, "rail.limit.antigravity");
     assert!(
-        agy_tip.contains("Antigravity · Week, 40% left"),
+        agy_tip.contains("Antigravity · Week, 22% left"),
         "{agy_tip}"
     );
     assert!(
@@ -301,7 +301,7 @@ fn the_menu_shows_the_active_models_limit_when_another_group_is_used_up(cx: &mut
             ANTIGRAVITY.id,
             None,
             &[
-                bucket("Week", 69., &["gemini"]),
+                bucket("Week", 74., &["gemini"]),
                 bucket("5h", 1., &["gemini"]),
                 bucket("Claude and GPT models", 100., &["claude", "gpt"]),
             ],
@@ -317,7 +317,7 @@ fn the_menu_shows_the_active_models_limit_when_another_group_is_used_up(cx: &mut
     wait_until(app, |app| label(app, "rail.limit.antigravity").is_some());
     assert_eq!(
         label(app, "rail.limit.antigravity").as_deref(),
-        Some("Antigravity 31% left")
+        Some("Antigravity 26% left")
     );
     let tip = app
         .find("rail.limit.antigravity")
@@ -325,7 +325,7 @@ fn the_menu_shows_the_active_models_limit_when_another_group_is_used_up(cx: &mut
         .description()
         .unwrap()
         .to_owned();
-    assert!(tip.contains("Antigravity · Week, 31% left"), "{tip}");
+    assert!(tip.contains("Antigravity · Week, 26% left"), "{tip}");
     assert!(
         tip.contains("Antigravity · Claude and GPT models, 0% left"),
         "{tip}"

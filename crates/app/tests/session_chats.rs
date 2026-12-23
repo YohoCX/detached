@@ -334,7 +334,7 @@ fn a_mission_says_what_its_chats_need_first(cx: &mut TestAppContext) {
         });
     };
     cx.update(|_, cx| chat::ask(repo.clone(), "wait allow; ask".into(), cx));
-    says(cx, "Working");
+    says(cx, "1 agent");
     cx.click("page.today");
     let working = SharedString::from(format!("today.working.{session}"));
     wait_until(cx, |cx| cx.find(working.clone()).is_some());

@@ -889,8 +889,8 @@ fn strip_at_panel_least_width_keeps_standing_tabs_with_four_opened_tabs(cx: &mut
     cx.click("sessions.row.main");
     cx.update(|_, cx| chat::new_chat(root.display().to_string(), cx));
     settle(cx);
-    // Menu (250) + margins (10) + chat least (420) + panel least (320) = 1000.
-    cx.simulate_resize(gpui_kit::size(px(1004.), px(900.)));
+    // Menu (250) + margins (10) + chat least (420) + panel least (400) = 1080.
+    cx.simulate_resize(gpui_kit::size(px(1084.), px(900.)));
     settle(cx);
     for name in ["alpha.txt", "beta.txt", "gamma.txt", "delta.txt"] {
         let doc = Doc::Diff(DiffDoc {
@@ -940,7 +940,7 @@ fn strip_at_panel_least_width_keeps_standing_tabs_with_four_opened_tabs(cx: &mut
         },
     );
     assert!(
-        cx.find("mission.panel.sheet").unwrap().bounds().size.width <= px(330.),
+        cx.find("mission.panel.sheet").unwrap().bounds().size.width <= px(410.),
         "panel is at its least width"
     );
     // Standing tabs never leave the strip and carry tips when iconified.
