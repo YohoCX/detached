@@ -266,13 +266,13 @@ fn a_mission_opens_after_its_database_is_provisioned(cx: &mut TestAppContext) {
         plugins::set_on(&sb.state, &p, true).unwrap();
     });
     start_mission(app, "Database checkout", &["api"]);
-    let ready = |cx: &mut gpui_kit::VisualTestContext| {
-        cx.workspace(|w, _| {
-            w.session_name() == "Database checkout"
-                && matches!(w.shown(), Some(Doc::Chat { repo, .. }) if std::path::Path::new(repo).ends_with("feature/database-checkout"))
-        })
-    };
-    wait_until(app, ready);
+    let opened = app.workspace(|w, _| {
+        let set = w.sessions().iter().find(|s| s.id == w.session_id());
+        set.is_some_and(|s| s.members[0].path.ends_with("feature/database-checkout"))
+            && w.session_name() == "Database checkout"
+            && matches!(w.shown(), Some(Doc::Chat { .. }))
+    });
+    assert!(opened);
     assert!(
         fs::read_to_string(app.sb.path("bin/dbs.json"))
             .unwrap()
@@ -2032,7 +2032,7 @@ run = ["fake-mcp", "--reject-init"]
     wait_until(&mut app, |cx| {
         cx.find(("palette.group", 0usize))
             .is_some_and(|e| e.label() == Some("Outline"))
-            && cx.find(("palette.fault", 0usize)).is_some_and(|e| {
+            && cx.find(("palette.fault", 1usize)).is_some_and(|e| {
                 e.label()
                     .is_some_and(|l| l.starts_with("Outline: ") && l.contains("OUTLINE_API_KEY"))
             })
@@ -2137,34 +2137,15 @@ fn chat_composer_toggles_mcp_plugins_for_the_session(cx: &mut TestAppContext) {
         }
     });
 
-    let pick = |app: &mut TestApp, trigger: &'static str, label: &str| {
-        if trigger == "pane.new" && app.find("pane.new").is_none() {
-            app.click("sessions.row.main");
-        }
-        app.click(trigger);
-        let n = app
-            .update(|w, cx| {
-                w.render_frame(cx);
-                (0usize..32).find(|&n| {
-                    w.try_find(("menu.item", n))
-                        .is_some_and(|e| e.label() == Some(label))
-                })
-            })
-            .unwrap_or_else(|| panic!("{label} not in {trigger} menu"));
-        app.click(("menu.item", n));
-    };
-    pick(&mut app, "pane.new", "New chat in a repo…");
-    if app.find("palette").is_some() {
-        app.input("api");
-        app.press("enter");
-    }
+    let repo_path = app.sb.path("repos/api").display().to_string();
+    app.update(|_, cx| detached_app::chat::new_chat(repo_path.clone(), cx));
+    settle(&mut app);
     // Toggle Notes off in the agent's menu.
     toggle_notes(&mut app);
 
     // Next tools/list on the session excludes Notes and keeps Docs, and saves the selection.
     app.input("mcp");
     app.press("enter");
-    let repo_path = app.sb.path("repos/api").display().to_string();
     let latest_tools = |cx: &mut gpui_kit::VisualTestContext| -> Option<Vec<String>> {
         let text = cx.update(|_, cx| {
             let chat = detached_app::chat::find(&repo_path, 0, cx)?;

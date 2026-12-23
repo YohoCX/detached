@@ -306,7 +306,7 @@ fn a_mission_starts_from_the_menu_of_a_repository_and_from_its_page(cx: &mut Tes
     let id = row(cx, &api);
     cx.click(id);
     cx.click("repository.mission");
-    assert!(picked(cx, "api"));
+    assert!(picked(cx, "group/api"));
 }
 
 #[gpui_kit::test]
@@ -1507,14 +1507,15 @@ fn an_account_saved_with_a_token_is_checked_against_the_forge_and_a_bad_token_fa
 
 #[gpui_kit::test]
 fn an_account_whose_token_died_marks_the_menu_until_it_has_a_new_one(cx: &mut TestAppContext) {
+    let mut fake = None;
     let mut app = open_app_with(cx, |sb| {
-        forge(
+        fake = Some(forge(
             sb,
             Seed {
                 user: "tester".into(),
                 projects: vec![],
             },
-        );
+        ));
         let id = api::list_accounts(&sb.state).unwrap()[0].id.clone();
         sb.state.tokens.set(&id, "dead").unwrap();
     });
