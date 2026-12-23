@@ -312,7 +312,7 @@ fn workspace_finish_keeps_the_other_workspace_running_and_preserves_its_own_repo
 
     switch_workspace(&mut app, "Neighbor", &other);
     app.click("sessions.row.main");
-    app.update(|w, cx| panel::open_tool("files", w, cx));
+    app.update(|w, cx| panel::open_tool("project", w, cx));
     assert!(app.find("doc.file.neighbor.txt").is_some());
     assert!(running(&mut app, &neighbor_scope, neighbor_path));
     let stopped = app.update(|_, cx| kernel::proc::stop(cx, neighbor_path, PROCESS, false));
