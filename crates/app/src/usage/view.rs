@@ -6,21 +6,24 @@ use std::rc::Rc;
 use detached_core::usage::{Period, Report, SessionRow, today_iso};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
-    ParentElement, PathPromptOptions, Render, SharedString, Styled, Subscription, Window, div,
-    prelude::FluentBuilder,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
+    ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString, Styled, Subscription,
+    Window, div, prelude::FluentBuilder,
 };
 use kernel::blocking;
 use kernel::calls::Scope;
 use kernel::settings::Settings;
-use kit::basis::{Icon, column, row, scroll, small};
+use kernel::workspace::Workspace;
+use kit::basis::{Icon, column, heading, row, scroll, small};
 use kit::controls::{FieldEvent, FieldState, button, field, icon_button, segmented, select};
 use kit::patterns::{banner, empty};
 use kit::theme::Tone;
 use kit::tokens::{space, width};
 
+use super::council::{Asked, Reviews};
 use super::table::{Group, Order};
 use super::{chart, table};
+use crate::repos::{RepoScope, repo_menu};
 use crate::settings;
 
 const PERIODS: [(&str, Option<Period>); 5] = [
@@ -59,7 +62,12 @@ pub struct UsageView {
     report: Option<Rc<Report>>,
     error: Option<String>,
     generation: u64,
-    _subs: [Subscription; 3],
+    body: ScrollHandle,
+    repo: RepoScope,
+    /// The numbers of Council in a repository of the open workspace.
+    reviews: Option<(String, Entity<Reviews>, Subscription)>,
+    asked: bool,
+    _subs: [Subscription; 5],
 }
 
 impl EventEmitter<Picked> for UsageView {}
@@ -91,7 +99,13 @@ impl UsageView {
             report: None,
             error: None,
             generation: 0,
+            body: ScrollHandle::new(),
+            repo: RepoScope::default(),
+            reviews: None,
+            asked: false,
             _subs: [
+                Workspace::observe(cx, |this: &mut Self, cx| this.follow(cx)),
+                cx.observe_global::<Asked>(Self::answer),
                 cx.observe(&Settings::global(cx), |this, _, cx| this.reload(cx)),
                 cx.subscribe(&from, apply),
                 cx.subscribe(&to, apply),
@@ -100,7 +114,34 @@ impl UsageView {
             to,
         };
         view.reload(cx);
+        view.follow(cx);
+        view.answer(cx);
         view
+    }
+
+    /// Goes to the numbers of the repository that was asked for.
+    fn answer(&mut self, cx: &mut Context<Self>) {
+        let asked = cx.try_global::<Asked>().and_then(|asked| asked.0.clone());
+        if let Some(repo) = asked {
+            cx.global_mut::<Asked>().0 = None;
+            self.asked = true;
+            self.repo = RepoScope::Pinned(repo);
+            self.follow(cx);
+            self.body.scroll_to_top_of_item(1);
+        }
+    }
+
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let repo = self.repo.resolve(Workspace::get(cx)).map(str::to_owned);
+        if self.reviews.as_ref().map(|(repo, ..)| repo) == repo.as_ref() {
+            return;
+        }
+        self.reviews = repo.map(|repo| {
+            let reviews = cx.new(|cx| Reviews::new(&repo, cx));
+            let drawn = cx.observe(&reviews, |_, _, cx| cx.notify());
+            (repo, reviews, drawn)
+        });
+        cx.notify();
     }
 
     /// The machines now; the one that is shown stays if it is there.
@@ -292,6 +333,32 @@ impl UsageView {
             .into_any_element()
     }
 
+    fn council(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (_, reviews, _) = self.reviews.as_ref()?;
+        let here = Workspace::get(cx).scope().id().machine == self.scope()?.id().machine;
+        if !here || !(self.asked || reviews.read(cx).any(cx)) {
+            return None;
+        }
+        let this = cx.weak_entity();
+        let pick = move |to, _: &mut Window, cx: &mut App| {
+            _ = this.update(cx, |v, cx| {
+                v.repo = to;
+                v.follow(cx);
+            });
+        };
+        let head = row()
+            .justify_between()
+            .child(heading("Council"))
+            .children(repo_menu("usage.council.repo", &self.repo, false, pick, cx));
+        let council = column().id("usage.council").test_support().gap(space::SM);
+        Some(
+            council
+                .child(head)
+                .child(reviews.clone())
+                .into_any_element(),
+        )
+    }
+
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {
         if let Some(error) = &self.error {
             return banner("usage.error", error.clone())
@@ -320,6 +387,7 @@ impl Render for UsageView {
         let bar = self.bar(cx);
         let dates = (self.picked == CUSTOM).then(|| self.dates(cx));
         let body = self.body(cx);
+        let council = self.council(cx);
         let page = |inner: AnyElement| {
             row()
                 .w_full()
@@ -335,6 +403,10 @@ impl Render for UsageView {
             .gap(space::MD)
             .child(page(bar))
             .when_some(dates, |c, dates| c.child(page(dates)))
-            .child(scroll("usage.body", page(body).pb(space::XL)))
+            .child(
+                scroll("usage.body", page(body).pb(space::XL))
+                    .track(&self.body)
+                    .children(council.map(|council| page(council).pb(space::XL))),
+            )
     }
 }

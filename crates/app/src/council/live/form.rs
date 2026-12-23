@@ -8,10 +8,9 @@ use std::time::Duration;
 use detached_core::council::mode;
 use detached_core::council::run::{Over, Preview, Start};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
+    Styled, Subscription, Task, Window,
 };
 use kernel::calls::{Scope, ScopeId};
 use kernel::council::Rounds;
@@ -19,13 +18,17 @@ use kernel::repo::Repo;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
-use ui::overlay::{Kind, Layer, size};
-use ui::theme::GAP;
+use kit::basis::{column, scroll};
+use kit::controls::{FieldEvent, FieldState, button};
+use kit::patterns::sheet;
+use kit::tokens::space;
 
 use super::current_route;
+use crate::window;
 
 use modes::SUBJECTS;
 
+const SHEET: &str = "council.form.sheet";
 const DEBOUNCE: Duration = Duration::from_millis(300);
 
 /// Subject prefilled when opening Council's start form from another view.
@@ -43,16 +46,7 @@ enum Initial {
 /// Opens Council's start form in a sheet with `scope`, `repo` and `prefill` selected.
 pub fn open_form(scope: Scope, repo: String, prefill: Prefill, window: &mut Window, cx: &mut App) {
     let form = cx.new(|cx| Form::prefilled(scope, repo, prefill, window, cx));
-    let shown = form.clone();
-    let layer = Layer::new(
-        "council.form.sheet",
-        "Start Council",
-        Kind::sheet(size::SHEET),
-        move |_, _| shown.clone().into_any_element(),
-    )
-    .fixed()
-    .watch(&form);
-    crate::window::show_overlay(layer, window, cx);
+    window::float(SHEET, form, window, cx);
 }
 
 fn repo_branch(cx: &App, scope: &ScopeId, repo: &str) -> String {
@@ -62,18 +56,18 @@ fn repo_branch(cx: &App, scope: &ScopeId, repo: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The start form in four steps: the subject, the mode, who works, the trust; the estimate and Start below.
+/// The start form: the subject, the mode, who works, the trust; the estimate and Start below.
 pub(in crate::council) struct Form {
     repo: String,
     scope: Scope,
     /// Its index in `SUBJECTS`.
     kind: usize,
     mode: &'static str,
-    branch: Entity<InputState>,
-    base: Entity<InputState>,
+    branch: Entity<FieldState>,
+    base: Entity<FieldState>,
     /// An MR's or an issue's number, a document's path or the question.
-    item: Entity<InputState>,
-    budget: Entity<InputState>,
+    item: Entity<FieldState>,
+    budget: Entity<FieldState>,
     untrusted: bool,
     /// Codex verifies first.
     codex: bool,
@@ -87,7 +81,8 @@ pub(in crate::council) struct Form {
     synced_branch: Option<String>,
     typing: Option<Task<()>>,
     pub(in crate::council) done: bool,
-    on_done: Option<fn(&mut Window, &mut App)>,
+    /// Stands in a sheet of its own.
+    floats: bool,
     _repo: Option<Subscription>,
     _settings: Subscription,
     _inputs: Vec<Subscription>,
@@ -102,7 +97,7 @@ impl Form {
         cx: &mut Context<Self>,
     ) -> Self {
         let scope = Workspace::get(cx).scope().clone();
-        Self::init(scope, repo, Initial::Branch(branch), None, window, cx)
+        Self::init(scope, repo, Initial::Branch(branch), false, window, cx)
     }
 
     fn prefilled(
@@ -112,21 +107,14 @@ impl Form {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::init(
-            scope,
-            repo,
-            Initial::Prefill(prefill),
-            Some(ui::overlay::close),
-            window,
-            cx,
-        )
+        Self::init(scope, repo, Initial::Prefill(prefill), true, window, cx)
     }
 
     fn init(
         scope: Scope,
         repo: String,
         initial: Initial,
-        on_done: Option<fn(&mut Window, &mut App)>,
+        floats: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -142,7 +130,7 @@ impl Form {
         let input = |text: &str, hint: &str, window: &mut Window, cx: &mut Context<Self>| {
             let (text, hint) = (text.to_string(), hint.to_string());
             cx.new(|cx| {
-                InputState::new(window, cx)
+                FieldState::new(window, cx)
                     .placeholder(hint)
                     .default_value(text)
             })
@@ -161,8 +149,8 @@ impl Form {
         let _inputs = [&branch, &base, &item]
             .into_iter()
             .map(|i| {
-                cx.subscribe(i, |f: &mut Form, input, e: &InputEvent, cx| {
-                    if matches!(e, InputEvent::Change) {
+                cx.subscribe(i, |f: &mut Form, input, e: &FieldEvent, cx| {
+                    if matches!(e, FieldEvent::Change) {
                         if input == f.branch
                             && f.synced_branch.take().as_deref()
                                 == Some(input.read(cx).value().as_str())
@@ -218,7 +206,7 @@ impl Form {
             synced_branch: None,
             typing: None,
             done: false,
-            on_done,
+            floats,
             _repo,
             _settings: cx.observe(&Settings::global(cx), |this: &mut Form, _, cx| {
                 this.check(cx)
@@ -231,7 +219,7 @@ impl Form {
     }
 
     fn start(&self, cx: &App) -> Result<Start, String> {
-        let text = |i: &Entity<InputState>| i.read(cx).value().trim().to_string();
+        let text = |i: &Entity<FieldState>| i.read(cx).value().trim().to_string();
         let (item, branch) = (text(&self.item), text(&self.branch));
         let number = || item.trim_start_matches(['!', '#']).parse::<u64>();
         let over = match self.kind {
@@ -352,36 +340,33 @@ impl Form {
 }
 
 impl Render for Form {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let steps = column()
+            .id("council.form.steps")
+            .min_w_0()
+            .gap(space::LG)
+            .child(self.subject(cx))
+            .child(self.modes(cx))
+            .child(self.who(cx))
+            .child(self.access(cx));
+        let form = column()
             .id("council.form")
             .test_support()
-            .flex()
-            .flex_col()
-            .flex_shrink_1()
-            .w_full()
             .min_w_0()
-            .min_h_0()
-            .overflow_hidden()
-            .gap(GAP)
-            .p(GAP)
-            .child(
-                div()
-                    .id("council.form.steps")
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .min_w_0()
-                    .gap(GAP)
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(self.subject(window, cx).into_any_element())
-                    .child(self.modes(cx).into_any_element())
-                    .child(self.who(cx).into_any_element())
-                    .child(self.access(cx).into_any_element()),
-            )
-            .child(self.bar(cx).into_any_element())
+            .min_h_0();
+        if self.floats {
+            let cancel = button("council.form.cancel", "Cancel").quiet();
+            let face = sheet(SHEET, "Start a Council", |w, cx| window::sink(w, cx))
+                .child(steps)
+                .child(self.estimated(cx))
+                .act(cancel.on_click(|_, window, cx| window::sink(window, cx)))
+                .act(self.starts(cx));
+            return form.child(face);
+        }
+        let steps = steps.px(space::SM).pb(space::MD);
+        form.flex_1()
+            .child(scroll("council.form.scroll", steps))
+            .child(self.bar(cx))
     }
 }
 

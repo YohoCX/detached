@@ -45,6 +45,7 @@ pub struct ListRow {
     under: Option<SharedString>,
     folder: Option<SharedString>,
     tip: Option<SharedString>,
+    says: Option<SharedString>,
     leading: Option<AnyElement>,
     facts: Option<AnyElement>,
     aside: Option<SharedString>,
@@ -70,6 +71,7 @@ pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Lis
         under: None,
         folder: None,
         tip: None,
+        says: None,
         leading: None,
         facts: None,
         aside: None,
@@ -110,6 +112,12 @@ impl ListRow {
     /// The whole of what the row has in short, such as a path.
     pub fn tip(mut self, tip: impl Into<SharedString>) -> Self {
         self.tip = Some(tip.into());
+        self
+    }
+
+    /// What is read out in place of the title.
+    pub fn says(mut self, words: impl Into<SharedString>) -> Self {
+        self.says = Some(words.into());
         self
     }
 
@@ -291,7 +299,8 @@ impl ListRow {
         let (fill, over) = fills(self.picked, c);
         let place = self.folder.clone().unwrap_or_default();
         let unread = if self.unread { ", unread" } else { "" };
-        let name = format!("{place}{}{unread}", self.title);
+        let name = self.says.as_ref().unwrap_or(&self.title);
+        let name = format!("{place}{name}{unread}");
         let reached = acts.then(|| target(None, Some(name.clone().into())));
         let room = height::control() * self.actions.len() as f32;
         let acting = !self.actions.is_empty();
