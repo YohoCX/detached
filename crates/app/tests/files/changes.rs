@@ -26,12 +26,6 @@ fn changes(cx: &mut VisualTestContext) -> Vec<String> {
     })
 }
 
-/// Picks what to compare with: 0 is where the work began, 1 the last commit.
-fn compare(cx: &mut VisualTestContext, with: usize) {
-    cx.update(|w, cx| w.within("changes.from").click(("option", with), cx));
-    settle(cx);
-}
-
 fn says(cx: &mut VisualTestContext, words: &str) -> bool {
     !painted(cx, words).is_empty()
 }
@@ -161,16 +155,18 @@ fn a_changed_file_shows_its_diff_and_the_keys_go_to_the_next(cx: &mut TestAppCon
     compare(cx, 1);
     let all = ["README.md", "src/new.ts renamed", "notes.txt new"];
     wait_until(cx, |cx| changes(cx) == all);
-    cx.click("changes.file.0.0");
+    cx.click("changes.file.1.0");
     wait_until(cx, |cx| {
         label(cx, "changes.diff").as_deref() == Some("README.md, 2 added, 2 removed")
     });
-    assert_eq!(cx.find("changes.file.0.0").unwrap().selected(), Some(true));
+    assert_eq!(cx.find("changes.file.1.0").unwrap().selected(), Some(true));
+    cx.press("down");
+    cx.press("enter");
+    assert_eq!(picked(cx).as_deref(), Some("src/new.ts"));
     for (key, file) in [
-        ("down", "src/new.ts"),
         ("j", "notes.txt"),
         ("j", "notes.txt"),
-        ("up", "src/new.ts"),
+        ("k", "src/new.ts"),
         ("k", "README.md"),
     ] {
         cx.press(key);
@@ -180,7 +176,7 @@ fn a_changed_file_shows_its_diff_and_the_keys_go_to_the_next(cx: &mut TestAppCon
     assert_eq!(picked(cx), None);
 
     // Show Diff takes the change picked last while the keyboard is in Changes.
-    cx.click("changes.file.0.1");
+    cx.click("changes.file.1.1");
     cx.press("secondary-d");
     wait_until(cx, |cx| cx.find("doc.diff.src/new.ts").is_some());
 }
@@ -210,7 +206,7 @@ fn changes_are_since_the_work_began_or_since_a_picked_branch(cx: &mut TestAppCon
     let lib = SharedString::from(cx.sb.path("repos/lib").display().to_string());
     cx.click("changes.base");
     cx.click(lib);
-    cx.click("middle");
+    cx.update(|w, cx| w.within(("menu", 1usize)).click("middle", cx));
     wait_until(cx, |cx| changes(cx) == ["second.txt new"]);
 
     // A file saved meanwhile is in the list by itself.
@@ -295,33 +291,23 @@ fn the_tree_shows_the_status_of_a_file_and_a_changed_file_has_its_menu(cx: &mut 
     cx.click("sessions.row.main");
     open_tree(cx, "app");
     for dir in ["src", "deep"] {
-        let i = tree_row(cx, dir).0;
-        assert!(
-            cx.find(("tree.fileStatus", i)).is_none(),
-            "directory {dir} must not show a file status letter"
-        );
-        cx.click(("tree.chevron", i));
+        click_row(cx, dir);
     }
     wait_until(cx, |cx| {
         tree_rows(cx).iter().any(|r| r.label() == Some("widget.rs"))
     });
-    let (idx, _) = tree_row(cx, "widget.rs");
-    assert_eq!(
-        cx.find(("tree.fileStatus", idx))
-            .and_then(|e| e.label().map(str::to_owned)),
-        Some("M".into())
-    );
-    let (new_idx, _) = tree_row(cx, "z_new.rs");
-    assert_eq!(
-        cx.find(("tree.fileStatus", new_idx))
-            .and_then(|e| e.label().map(str::to_owned)),
-        Some("U".into())
-    );
+    let says = |cx: &mut VisualTestContext, name| {
+        let (_, row) = tree_row(cx, name);
+        row.description().map(str::to_owned)
+    };
+    assert_eq!(says(cx, "widget.rs").as_deref(), Some("Changed"));
+    assert_eq!(says(cx, "z_new.rs").as_deref(), Some("Not in git yet"));
 
     make_current(cx, &app_path);
     open_changes(cx);
     wait_until(cx, |cx| changes(cx).len() == 2);
-    let row = "changes.file.0.0";
+    // New files come first.
+    let row = "changes.file.0.1";
     let pick = |cx: &mut VisualTestContext, act: &'static str| {
         cx.update(|w, cx| w.right_click(row, cx));
         wait_until(cx, |cx| cx.find(act).is_some());

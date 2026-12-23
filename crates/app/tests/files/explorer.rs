@@ -147,6 +147,15 @@ fn collapsing_a_folder_folds_its_descendants(cx: &mut TestAppContext) {
     assert!(!tree(cx).iter().any(|name| name == "c"));
 }
 
+/// Folds or unfolds what is under a file; a click on its line opens the file.
+fn click_arrow(cx: &mut VisualTestContext, name: &str) {
+    let i = tree_row(cx, name).0;
+    cx.update(|w, cx| {
+        (w.within("tree.files").within(("line", i))).click("fold", cx);
+    });
+    settle(cx);
+}
+
 /// The layout, with related files in lib's src.
 fn nest_layout(sb: &Sandbox) {
     layout(sb);
@@ -176,7 +185,7 @@ fn related_files_nest_under_their_main_file_and_the_switch_flattens_the_tree(
     assert_eq!(tree_row(cx, "src").1.expanded(), Some(true));
     assert_eq!(tree_row(cx, "a.ts").1.expanded(), Some(false));
 
-    click_row(cx, "a.ts");
+    click_arrow(cx, "a.ts");
     assert_eq!(&tree(cx)[2..5], ["a.ts", "a.spec.ts", "b.ts"]);
 
     cx.click("tree.more");
@@ -363,6 +372,7 @@ fn open_folders_outlive_the_tool(cx: &mut TestAppContext) {
     open_tree(cx, "lib");
     click_row(cx, "src");
     assert_eq!(tree(cx)[1], "components");
+    click_row(cx, "README.md");
     cx.click("files.tree");
     assert!(cx.find("tree").is_none());
     cx.click("files.tree");
@@ -459,10 +469,6 @@ fn a_renamed_nesting_rule_moves_its_children_in_the_tree(cx: &mut TestAppContext
             .iter()
             .any(|r| r.label() == Some(name) && r.expanded() == Some(false))
     };
-    let click_arrow = |app: &mut TestApp, name: &str| {
-        let i = tree_row(app, name).0;
-        app.click(("tree.chevron", i));
-    };
     open_tree(app, "lib");
     change(app, None, ".css", ".map");
     wait_until(app, |app| shut(app, "widget.css"));
@@ -545,6 +551,7 @@ fn the_menu_keys_open_the_menu_of_the_line(cx: &mut TestAppContext) {
     open_tree(cx, "app");
     wait_until(cx, |cx| tree(cx).contains(&"hello.txt".into()));
     click_row(cx, "hello.txt");
+    wait_until(cx, |cx| editor_text(cx).as_deref() == Some("hi\n"));
     let copied = |cx: &mut VisualTestContext| cx.read_from_clipboard()?.text();
     cx.press("shift-f10");
     cx.click("copy-path");

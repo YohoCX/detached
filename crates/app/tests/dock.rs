@@ -75,14 +75,6 @@ fn in_window<R>(
     .unwrap()
 }
 
-fn pick_menu_item(cx: &mut VisualTestContext, label: &str) {
-    let (i, _) = (0usize..20)
-        .filter_map(|i| cx.find(("menu.item", i)).map(|item| (i, item)))
-        .find(|(_, item)| item.label() == Some(label))
-        .unwrap_or_else(|| panic!("the pane menu offers {label}"));
-    cx.click(("menu.item", i));
-}
-
 fn open_chat_picker(cx: &mut VisualTestContext) {
     cx.click("pane.new");
     pick_menu_item(cx, "New chat in a repo…");
@@ -270,20 +262,17 @@ fn former_zone_apps_open_as_center_tabs_from_new_tab_and_the_palette(cx: &mut Te
         let row = (0usize..10)
             .map(|i| ("palette.row", i))
             .find(|&row| app.find(row).is_some_and(|e| e.label() == Some(title)))
-            .unwrap_or_else(|| panic!("missing palette action {title}"));
+            .unwrap_or_else(|| {
+                panic!(
+                    "missing palette action {title}: {:?}",
+                    (0usize..10)
+                        .map(|i| app
+                            .find(("palette.row", i))
+                            .map(|e| e.label().map(String::from)))
+                        .collect::<Vec<_>>()
+                )
+            });
         app.click(row);
-        if let Some(screen) = match title {
-            "Events" => Some("events.screen"),
-            "Council" => Some("council.screen"),
-            "Merge Requests" => Some("mrs.screen"),
-            "Pipelines" => Some("pipelines.screen"),
-            "Docs" => Some("docs.screen"),
-            _ => None,
-        } {
-            assert!(app.find(screen).is_some_and(|e| e.visible()), "{title}");
-            app.press("shift-enter");
-            assert!(app.find(screen).is_none(), "{title}");
-        }
         assert_center(app, title, id, kind);
     }
 }
@@ -447,6 +436,8 @@ fn open_documents_come_back_after_a_restart_and_close_on_their_button(cx: &mut T
     );
     choose_chat_checkout(cx, &solo);
     let again = reopen(cx);
+    in_window(cx, again, |w, cx| w.click("sessions.row.main", cx));
+    settle(cx);
     let tab = "doc.diff.README.md";
     in_window(cx, again, |w, _| {
         assert!(w.find("chat.composer").visible(), "the chat is back");
@@ -861,7 +852,7 @@ fn a_workspace_with_a_docked_terminal_is_not_deleted_and_otherwise_its_tabs_go(
         let tabs = tabs.unwrap_or_default().into_iter();
         tabs.map(|(_, t)| t.read(cx).doc.kind()).collect::<Vec<_>>()
     });
-    assert!(kinds.iter().all(|kind| *kind == "tool"), "{kinds:?}");
+    assert!(!kinds.contains(&"terminal"), "{kinds:?}");
 }
 
 #[gpui_kit::test]

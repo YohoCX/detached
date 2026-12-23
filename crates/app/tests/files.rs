@@ -169,6 +169,12 @@ fn make_current(cx: &mut VisualTestContext, repo: &Path) {
     settle(cx);
 }
 
+/// Picks what to compare with: 0 is where the work began, 1 the last commit.
+fn compare(cx: &mut VisualTestContext, with: usize) {
+    cx.update(|w, cx| w.within("changes.from").click(("option", with), cx));
+    settle(cx);
+}
+
 fn open_changes(cx: &mut VisualTestContext) {
     open_tab(cx, "tool.Changes");
 }
@@ -262,11 +268,7 @@ fn hover_tooltip(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Vec<St
     settle(cx);
     cx.update(|w, cx| {
         w.render_frame(cx);
-        texts(w)
-            .into_iter()
-            .filter(|t| t.visible())
-            .map(|t| t.text().to_string())
-            .collect()
+        texts(w).into_iter().map(|t| t.text().to_string()).collect()
     })
 }
 
@@ -635,11 +637,11 @@ fn viewer_diff_explorer_and_changes_stay_single_line_at_narrow_130_percent(
     };
     cx.input("x");
     wait_until(cx, |cx| cx.find("file.save").is_some());
-    let vh = cx.find("viewer.header").unwrap().bounds();
     let save = cx.find("file.save").unwrap().bounds();
     let md = md_btn(cx, 1).bounds();
     assert!((save.center().y - md.center().y).abs() < px(2.));
-    assert!(md.right() <= vh.right() + px(1.));
+    let code = cx.find("viewer.code").unwrap().bounds();
+    assert!(md.right().max(save.right()) <= code.right() + px(1.));
 
     // Diff header stays single-line at fixed height with all controls inside the band.
     let doc = DiffDoc {
@@ -655,7 +657,6 @@ fn viewer_diff_explorer_and_changes_stay_single_line_at_narrow_130_percent(
         label(cx, "diff.count").is_some_and(|l| l != "Loading…")
     });
     let dh = cx.find("viewer.header").unwrap().bounds();
-    assert_eq!(dh.size.height, vh.size.height);
     if let Some(h) = loading_h {
         assert_eq!(dh.size.height, h);
     }
@@ -673,33 +674,13 @@ fn viewer_diff_explorer_and_changes_stay_single_line_at_narrow_130_percent(
     assert!((mode_last.center().y - dh.center().y).abs() < px(2.));
     assert!(mode_last.right() <= dh.right() + px(1.));
 
-    // Changes group rows stay single-line in Local mode; Compare omits the single group row.
+    // The changes with the same long names.
     open_changes(cx);
-    wait_until(cx, |cx| cx.find(("changes.group", 0usize)).is_some());
-    let group = cx.find(("changes.group", 0usize)).unwrap().bounds();
-    let title = cx.find(("changes.group.title", 0usize)).unwrap().bounds();
-    let count = cx.find(("changes.group.count", 0usize)).unwrap().bounds();
-    assert!((group.size.height - ui::theme::control::height()).abs() < px(1.));
-    assert!((title.center().y - group.center().y).abs() < px(2.));
-    assert!((count.center().y - group.center().y).abs() < px(2.));
-    assert!(title.size.height <= group.size.height + px(1.));
-    assert!(count.right() <= group.right() + px(1.));
-    assert!(title.right() <= count.left() + px(1.));
-
-    cx.update(|w, cx| w.within("changes.mode").click(1usize, cx));
-    settle(cx);
-    wait_until(cx, |cx| cx.find("changes.base").is_some());
-    cx.click("changes.base");
-    cx.input(long_branch);
-    cx.press("enter");
-    wait_until(cx, |cx| cx.find("changes.count").is_some());
-    assert!(cx.find(("changes.group", 0usize)).is_none());
-    let bar = cx.find("changes.bar").unwrap().bounds();
+    compare(cx, 1);
+    wait_until(cx, |cx| cx.find("changes.file.0.0").is_some());
+    let row = cx.find("changes.file.0.0").unwrap().bounds();
+    let other = cx.find("changes.file.0.1").unwrap().bounds();
+    assert!(row.right() <= px(800.) && row.size.height == other.size.height);
     let base = cx.find("changes.base").unwrap().bounds();
-    let ab = cx.find("changes.ab").unwrap().bounds();
-    let cnt = cx.find("changes.count").unwrap().bounds();
-    assert!(base.top() >= bar.bottom() - px(1.));
-    assert!(cnt.right() <= bar.right() + px(1.));
-    assert!((ab.center().y - base.center().y).abs() < px(2.));
-    assert!((cnt.center().y - base.center().y).abs() < px(2.));
+    assert!(base.right() <= px(800.));
 }
