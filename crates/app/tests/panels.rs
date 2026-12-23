@@ -1,5 +1,5 @@
 use crate::common::*;
-use detached_app::{actions, dock};
+use detached_app::{dock, pages};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{TestAppContext, VisualTestContext};
 
@@ -153,8 +153,8 @@ fn repo_picker_follows_current_until_pinned_and_reports_active_repo(cx: &mut Tes
     assert_eq!(app.find("probe.shown").unwrap().label(), Some("web"));
     assert_eq!(app.update(|_, cx| dock::active_repo(cx)), Some(web.clone()));
 
-    // Leaving the session for Overview hides the pinned dock tab from dock::active_repo.
-    app.update(|w, cx| actions::dispatch(w, cx, "waiting.show"));
+    // Another page hides the pinned tab from dock::active_repo.
+    app.update(|w, cx| pages::open(pages::TODAY, w, cx));
     settle(app);
     assert_eq!(app.update(|_, cx| dock::active_repo(cx)), Some(api.clone()));
     app.update(|w, cx| dock::open("repo-probe", w, cx));

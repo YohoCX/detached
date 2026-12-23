@@ -69,7 +69,7 @@ fn the_docs_app_shows_the_index_sections_their_cites_staleness_and_decisions_by_
     let main = cx.sb.path("repos/main");
     show_docs(cx, &main);
     wait_until(cx, |cx| cx.find("docs.doc.docs/src.md").is_some());
-    assert_eq!(label(cx, "docs.doc.docs/src.md"), "src");
+    assert_eq!(label(cx, "docs.doc.docs/src.md"), "docs · src");
     assert_eq!(
         label(cx, "docs.stale.docs/src.md"),
         "Possibly stale: 1 newer commit"

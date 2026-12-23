@@ -12,13 +12,14 @@ use gpui_kit::{
     ParentElement, Pixels, Render, SharedString, Styled, Subscription, Window, div,
     prelude::FluentBuilder, px,
 };
-use kernel::doc::DiffDoc;
+use kernel::doc::{DiffDoc, Doc, Location};
+use kernel::invalidate;
 use kernel::repo::Repo;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, column, row, scroll};
-use kit::controls::{button, icon_button, item, menu, menu_button, segmented};
+use kit::controls::{Menu, button, icon_button, item, menu, menu_button, segmented};
 use kit::patterns::{ListRow, Section, banner, empty, section};
 use kit::theme::colors;
 use kit::tokens::{ICON_SMALL, space};
@@ -27,6 +28,7 @@ use super::changed::{Changed, ChangedFile};
 use super::mission;
 use crate::pages::Badge;
 use crate::panel::{self, Shelf, ToolSpec};
+use crate::repos::{self, RepoTab};
 use crate::{chat, files};
 use pane::Pane;
 
@@ -57,6 +59,13 @@ pub(super) fn register(cx: &mut App) {
         }),
     };
     panel::register_tool(cx, tool);
+    let tab = RepoTab {
+        name: NAME,
+        title: "Changes",
+        order: 20,
+        view: |repo, _, cx| cx.new(|cx| Changes::of_repo(repo.to_owned(), cx)).into(),
+    };
+    repos::register_tab(cx, tab);
 }
 
 /// What another view asked for.
@@ -109,6 +118,8 @@ struct Changes {
     repos: Vec<RepoChanges>,
     /// The one repository shown.
     only: Option<String>,
+    /// It is the only one there can be: the tab of its page.
+    fixed: bool,
     picked: Option<DiffDoc>,
     pane: Entity<Pane>,
     width: Pixels,
@@ -124,26 +135,39 @@ fn place(file: &ChangedFile) -> String {
 }
 
 impl Changes {
+    fn of_repo(repo: String, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::empty(cx);
+        (this.only, this.fixed, this.from) = (Some(repo), true, From::Commit);
+        this.follow(cx);
+        this
+    }
+
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::empty(cx);
+        let wanted = cx.observe_global_in::<Wanted>(window, |this, _, cx| this.take(cx));
+        this._subscriptions.push(wanted);
+        this.follow(cx);
+        this.take(cx);
+        this
+    }
+
+    fn empty(cx: &mut Context<Self>) -> Self {
         let pane = cx.new(Pane::new);
-        let mut this = Self {
+        Self {
             from: From::Base,
             of: String::new(),
             repos: Vec::new(),
             only: None,
+            fixed: false,
             picked: None,
             _subscriptions: vec![
                 Workspace::observe(cx, follow),
                 chat::observe_open(cx),
                 cx.observe(&pane, |_, _, cx| cx.notify()),
-                cx.observe_global_in::<Wanted>(window, |this, _, cx| this.take(cx)),
             ],
             pane,
             width: px(0.),
-        };
-        this.follow(cx);
-        this.take(cx);
-        this
+        }
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
@@ -152,10 +176,11 @@ impl Changes {
         if self.of != of {
             self.of = of;
             self.repos.clear();
-            self.only = None;
+            self.only = self.only.take().filter(|_| self.fixed);
             self.pick(None, cx);
         }
         let listed: Vec<_> = (Workspace::get(cx).session_repos().iter())
+            .filter(|r| !self.fixed || self.only.as_ref() == Some(&r.path))
             .map(|r| (r.path.clone(), r.name.clone()))
             .collect();
         let mut old = std::mem::take(&mut self.repos);
@@ -268,7 +293,7 @@ impl Changes {
     fn file(&self, id: String, file: &ChangedFile, seen: &Seen, cx: &Context<Self>) -> ListRow {
         let is_seen = seen.get(&place(file)).is_some_and(|at| *at == file.lines);
         let picked = self.picked.as_ref() == Some(&file.doc);
-        let (one, doc) = (file.clone(), file.doc.clone());
+        let (one, doc, of) = (file.clone(), file.doc.clone(), file.doc.clone());
         let mark = match is_seen {
             true => ("Mark as not seen", Icon::EyeOff),
             false => ("Mark as seen", Icon::Check),
@@ -284,6 +309,7 @@ impl Changes {
             .leading(check)
             .picked(picked)
             .action(mark)
+            .menu(move |cx| acts(&of, cx))
             .on_click(cx.listener(move |this, _, _, cx| this.pick(Some(doc.clone()), cx)))
     }
 
@@ -310,9 +336,16 @@ impl Changes {
             Some(format!("{}: {}", repo.name, since.or(status)?))
         });
         let faults: Vec<_> = faults.collect();
+        let repos: Vec<_> = self.repos.iter().map(|repo| repo.path.clone()).collect();
+        let again = button("changes.again", "Try again").on_click(move |_, _, cx| {
+            for repo in &repos {
+                invalidate::status(cx, repo).detach();
+            }
+        });
         (!faults.is_empty()).then(|| {
             banner("changes.trouble", faults.join("\n"))
                 .tone(Tone::Bad)
+                .button(again)
                 .into_any_element()
         })
     }
@@ -351,8 +384,27 @@ impl Changes {
     }
 }
 
+/// What can be done with a changed file.
+fn acts(doc: &DiffDoc, cx: &App) -> Menu {
+    let at = Location {
+        repo: doc.repo.clone(),
+        rev: None,
+        path: doc.path.clone(),
+        line: None,
+        doc: None,
+    };
+    let edit = item("edit", "Edit")
+        .on_click(move |window, cx| panel::open_doc(Doc::File(at.clone()), window, cx));
+    let all = menu()
+        .item(edit)
+        .item(files::history_item(&doc.repo, &doc.path))
+        .line();
+    let full = ui::menu::checkout_path(&doc.repo, &doc.path);
+    files::path_items(all, Some(&doc.path), &full, cx)
+}
+
 /// Every branch the work can be compared with, by repository.
-fn branches(repos: &[(String, String)], cx: &App) -> kit::controls::Menu {
+fn branches(repos: &[(String, String)], cx: &App) -> Menu {
     repos.iter().fold(menu(), |all, (path, name)| {
         let Some(repo) = Repo::get(cx, path) else {
             return all;
@@ -461,8 +513,8 @@ impl Render for Changes {
                     return;
                 }
                 match e.keystroke.key.as_str() {
-                    "j" => this.step(1, cx),
-                    "k" => this.step(-1, cx),
+                    "j" | "down" => this.step(1, cx),
+                    "k" | "up" => this.step(-1, cx),
                     "escape" => this.pick(None, cx),
                     _ => return,
                 }

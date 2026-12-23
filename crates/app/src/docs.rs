@@ -33,7 +33,7 @@ use crate::actions::{self, Group, Registration};
 use crate::dock;
 use crate::pages;
 use crate::panel::{self, Shelf, ToolSpec};
-use crate::repos::{RepoScope, apply_repo_scope};
+use crate::repos::{self, RepoScope, RepoTab, apply_repo_scope};
 use crate::window;
 use rows::{at, doc_folder, doc_title, screen_detail, stale_note};
 
@@ -51,6 +51,13 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         repo: Some(|v, cx| v.clone().downcast::<DocsApp>().ok()?.read(cx).repo.clone()),
     };
     panel::register_tool(cx, docs);
+    let tab = RepoTab {
+        name: "docs",
+        title: "Docs",
+        order: 60,
+        view: |repo, w, cx| cx.new(|cx| DocsApp::of_repo(repo.to_owned(), w, cx)).into(),
+    };
+    repos::register_tab(cx, tab);
     window::overlay(cx, preview::overlay);
     vec![actions::register(
         cx,
@@ -247,6 +254,8 @@ impl DocsScreenState {
 struct DocsApp {
     scope: Option<ScopeId>,
     repo_scope: RepoScope,
+    /// A tab of the repository's page, which does not choose another.
+    fixed: bool,
     repo: Option<String>,
     docs: Option<Interest<Docs>>,
     filter: Entity<FieldState>,
@@ -257,6 +266,13 @@ struct DocsApp {
 }
 
 impl DocsApp {
+    fn of_repo(repo: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut app = Self::new(window, cx);
+        app.fixed = true;
+        app.set_repo_scope(RepoScope::Pinned(repo), cx);
+        app
+    }
+
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| FieldState::new(window, cx).placeholder("Filter docs"));
         let _filter = cx.subscribe(&filter, |_, _, event: &FieldEvent, cx| {
@@ -267,6 +283,7 @@ impl DocsApp {
         let mut app = DocsApp {
             scope: None,
             repo_scope: RepoScope::Follow,
+            fixed: false,
             repo: None,
             docs: None,
             filter,
@@ -288,7 +305,7 @@ impl DocsApp {
     fn follow(&mut self, cx: &mut Context<Self>) {
         let workspace = Workspace::get(cx);
         let scope = workspace.scope().id().clone();
-        if self.scope.as_ref() != Some(&scope) {
+        if self.scope.as_ref() != Some(&scope) && !self.fixed {
             self.repo_scope = RepoScope::Follow;
         }
         let repo = self.repo_scope.resolve(workspace).map(String::from);
@@ -328,7 +345,7 @@ impl DocsApp {
         let right = row()
             .flex_none()
             .gap(space::XS)
-            .children(self.repo_picker(cx))
+            .children((!self.fixed).then(|| self.repo_picker(cx)).flatten())
             .child(refresh);
         row().gap(space::LG).child(left).child(right)
     }

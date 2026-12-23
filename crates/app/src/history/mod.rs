@@ -20,6 +20,7 @@ use gpui_kit::{
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, DocKind};
 use crate::panel::{self, Shelf, ToolSpec};
+use crate::repos::{self, RepoTab};
 use kernel::{doc::Doc, workspace::Workspace};
 use ui::space;
 
@@ -37,6 +38,16 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         repo: Some(|v, cx| v.clone().downcast::<Log>().ok()?.read(cx).picked_repo()),
     };
     panel::register_tool(cx, log);
+    let tab = RepoTab {
+        name: "log",
+        title: "Log",
+        order: 30,
+        view: |repo, w, cx| {
+            let repo = Some(repo.to_owned());
+            cx.new(|cx| Log::for_repo(w, repo, cx)).into()
+        },
+    };
+    repos::register_tab(cx, tab);
     dock::register_doc(cx, "log", LogDoc);
     vec![
         log::register(cx),

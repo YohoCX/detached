@@ -1,90 +1,79 @@
-//! Local changes, branch compare, and explorer changes tests.
+//! The Changes tool over the main checkouts: what each repository changed.
+
+use gpui_kit::SharedString;
 
 use super::*;
 
-/// The Changes list as drawn: "title: N files" for a group, "name status" for a file.
+/// The files in sight with the words beside them, by repository.
 fn changes(cx: &mut VisualTestContext) -> Vec<String> {
     cx.update(|w, cx| {
         w.render_frame(cx);
-        let text = |e: ElementSnapshot, sep| {
-            let (label, desc) = (e.label().unwrap_or(""), e.description().unwrap_or(""));
-            format!("{label}{sep}{desc}")
-        };
-        (0usize..)
-            .map_while(|i| match w.try_find(("changes.group", i)) {
-                Some(g) => Some(text(g, ": ")),
-                None => w.try_find(("changes.row", i)).map(|r| text(r, " ")),
-            })
-            .collect()
+        let words = texts(w);
+        let mut all = vec![];
+        for (repo, i) in (0..9).flat_map(|repo| (0..99).map(move |i| (repo, i))) {
+            let id = ElementId::from(SharedString::from(format!("changes.file.{repo}.{i}")));
+            let Some(row) = w.try_find(id.clone()) else {
+                continue;
+            };
+            let beside = ["new", "deleted", "renamed", "conflict"];
+            let word = (words.iter())
+                .filter(|t| t.path().contains(&id))
+                .find(|t| beside.contains(&t.text()));
+            let word = word.map_or(String::new(), |t| format!(" {}", t.text()));
+            all.push(format!("{}{word}", row.label().unwrap_or_default()));
+        }
+        all
     })
 }
 
-fn row_focused(cx: &mut VisualTestContext) -> Option<bool> {
-    cx.find("changes.rows").and_then(|e| e.focused())
+/// Picks what to compare with: 0 is where the work began, 1 the last commit.
+fn compare(cx: &mut VisualTestContext, with: usize) {
+    cx.update(|w, cx| w.within("changes.from").click(("option", with), cx));
+    settle(cx);
+}
+
+fn says(cx: &mut VisualTestContext, words: &str) -> bool {
+    !painted(cx, words).is_empty()
+}
+
+fn picked(cx: &mut VisualTestContext) -> Option<String> {
+    let diff = label(cx, "changes.diff")?;
+    Some(diff.split(',').next().unwrap_or_default().to_owned())
+}
+
+fn trouble(cx: &mut VisualTestContext) -> String {
+    label(cx, "changes.trouble").unwrap_or_default()
 }
 
 #[gpui_kit::test]
-fn local_changes_wait_for_each_checkout_and_keep_the_list_during_refresh(cx: &mut TestAppContext) {
+fn changes_wait_for_the_status_and_say_why_there_is_none(cx: &mut TestAppContext) {
     let mut app = open_app_with(cx, |sb| {
-        repo(sb, "clean");
         write(&repo(sb, "dirty"), [("draft.txt", "draft\n")]);
     });
     wait_until(&mut app, |app| {
         app.update(|_, cx| !invalidate::rescanning(cx))
     });
-    let [dirty, clean] = ["dirty", "clean"].map(|name| app.sb.path(&format!("repos/{name}")));
-    for path in [&dirty, &clean] {
-        app.repo(path.to_str().unwrap(), |r, cx| {
-            r.status = None;
-            cx.notify();
-        });
-    }
-    make_current(&mut app, &dirty);
+    let dirty = app.sb.path("repos/dirty").display().to_string();
     open_changes(&mut app);
-    assert_eq!(
-        label(&mut app, "changes.empty").as_deref(),
-        Some("Loading status…")
-    );
-    app.click("changes.refresh");
-    let draft = ["Unversioned Files: 1 file", "draft.txt untracked"];
-    wait_until(&mut app, |app| changes(app) == draft);
-
-    app.update(|w, cx| {
-        w.click("changes.refresh", cx);
-        w.render_frame(cx);
-        assert!(w.try_find("changes.status").is_none());
-        assert_eq!(w.find(("changes.row", 1usize)).label(), Some("draft.txt"));
+    compare(&mut app, 1);
+    wait_until(&mut app, |app| changes(app) == ["draft.txt new"]);
+    app.repo(&dirty, |r, cx| {
+        r.status = None;
+        cx.notify();
     });
-    wait_until(&mut app, |app| {
-        app.update(|_, cx| !invalidate::status_loading(cx, dirty.to_str().unwrap()))
-    });
-    make_current(&mut app, &clean);
-    assert!(changes(&mut app).is_empty());
-    assert_eq!(
-        label(&mut app, "changes.empty").as_deref(),
-        Some("Loading status…")
-    );
-    app.repo(clean.to_str().unwrap(), |r, cx| {
+    assert!(says(&mut app, "Reading the changes…"));
+    app.repo(&dirty, |r, cx| {
         r.status = Some(Err("Cannot read index".into()));
         cx.notify();
     });
-    assert_eq!(
-        label(&mut app, "changes.empty").as_deref(),
-        Some("Status unavailable · Cannot read index")
-    );
-    app.click("changes.refresh");
-    wait_until(&mut app, |app| {
-        label(app, "changes.empty").as_deref() == Some("No local changes")
-    });
-    app.workspace(|w, cx| w.set_current(None, cx));
-    assert_eq!(
-        label(&mut app, "changes.empty").as_deref(),
-        Some("No local changes")
-    );
+    assert!(trouble(&mut app).contains("dirty: Cannot read index"));
+    app.click("changes.again");
+    wait_until(&mut app, |app| changes(app) == ["draft.txt new"]);
+    assert!(app.find("changes.trouble").is_none());
 }
 
 #[gpui_kit::test]
-fn reopening_local_changes_offline_keeps_the_host_list_until_reconnect(cx: &mut TestAppContext) {
+fn the_changes_of_a_host_stay_while_it_is_offline(cx: &mut TestAppContext) {
     use detached_core::error::Error;
     use futures::StreamExt;
     use kernel::calls::{Pipe, serve_local};
@@ -92,17 +81,11 @@ fn reopening_local_changes_offline_keeps_the_host_list_until_reconnect(cx: &mut 
 
     let mut host = cx.new_app();
     let mut home = open_app_with(&mut host, |sb| {
-        repo(sb, "clean");
         write(&repo(sb, "dirty"), [("draft.txt", "draft\n")]);
     });
-    let [dirty, clean] = ["dirty", "clean"].map(|name| home.sb.path(&format!("repos/{name}")));
+    let dirty = home.sb.path("repos/dirty");
     let workspace = home.workspace(|w, _| w.local_id().workspace.clone());
     let mut client = open_app(cx);
-    open_changes(&mut client);
-    assert_eq!(
-        label(&mut client, "changes.empty").as_deref(),
-        Some("No repository")
-    );
     let online = Rc::new(Cell::new(true));
     let pipes = Rc::new(RefCell::new(Vec::new()));
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<Pipe>();
@@ -140,40 +123,15 @@ fn reopening_local_changes_offline_keeps_the_host_list_until_reconnect(cx: &mut 
     wait_until(&mut client, connected);
     let scope = client.update(|_, cx| remote.read(cx).scope().id().clone());
     client.workspace(|w, cx| w.switch_scope(&scope, cx));
-    client.click("sessions.row.main");
-    make_current(&mut client, &dirty);
     open_changes(&mut client);
-    let draft = ["Unversioned Files: 1 file", "draft.txt untracked"];
-    let rail = "sessions.row.main.changed";
-    wait_until(&mut client, |app| {
-        changes(app) == draft && label(app, rail).as_deref() == Some("1 changed file")
-    });
+    compare(&mut client, 1);
+    let draft = ["draft.txt new"];
+    wait_until(&mut client, |app| changes(app) == draft);
     online.set(false);
     pipes.borrow_mut().clear();
     wait_until(&mut client, |app| !connected(app));
-    client.update(|w, cx| w.within("tool.Changes").click("tab.close", cx));
-    wait_until(&mut client, |app| app.find("tool.Changes").is_none());
-    client.click("sessions.row.main");
-    assert!(client.find(rail).is_none());
-    for i in 0..2usize {
-        assert_eq!(
-            client.find(("overview.status", i)).unwrap().label(),
-            Some("Host offline")
-        );
-    }
-    open_changes(&mut client);
-    assert_eq!(changes(&mut client), draft);
-    assert_eq!(
-        label(&mut client, "changes.status").as_deref(),
-        Some("Host offline · Showing last known changes")
-    );
-    make_current(&mut client, &clean);
-    assert_eq!(
-        label(&mut client, "changes.empty").as_deref(),
-        Some("Host offline · No changes at last check")
-    );
+    assert_eq!(changes(&mut client), draft, "the last known ones");
 
-    make_current(&mut client, &dirty);
     home.workspace(|w, cx| {
         let local = w.local_id().clone();
         w.project_status(
@@ -186,433 +144,141 @@ fn reopening_local_changes_offline_keeps_the_host_list_until_reconnect(cx: &mut 
     online.set(true);
     client.update(|_, cx| remote.read(cx).retry());
     wait_until(&mut client, |app| {
-        connected(app)
-            && label(app, "changes.empty").as_deref()
-                == Some("Status unavailable · Host index unavailable")
+        connected(app) && trouble(app).contains("Host index unavailable")
     });
-    assert!(changes(&mut client).is_empty());
-    client.click("changes.refresh");
+    client.click("changes.again");
     wait_until(&mut client, |app| {
-        changes(app) == draft
-            && app.find("changes.status").is_none()
-            && label(app, rail).as_deref() == Some("1 changed file")
+        changes(app) == draft && app.find("changes.trouble").is_none()
     });
-    make_current(&mut client, &clean);
-    assert_eq!(
-        label(&mut client, "changes.empty").as_deref(),
-        Some("No local changes")
-    );
 }
 
 #[gpui_kit::test]
-fn changes_show_a_diff_on_click_the_file_on_cmd_down_and_focus_the_diff_on_double_click(
-    cx: &mut TestAppContext,
-) {
+fn a_changed_file_shows_its_diff_and_the_keys_go_to_the_next(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
-    open_changes(cx);
     let app = cx.sb.repo("app");
     make_current(cx, &app);
-    let want = [
-        "Changes: 2 files",
-        "README.md modified",
-        "new.ts renamed",
-        "Unversioned Files: 1 file",
-        "notes.txt untracked",
-    ];
-    wait_until(cx, |cx| changes(cx) == want);
-    cx.click(("changes.row", 1usize));
-    wait_until(cx, |cx| cx.find("diff.pill").is_some());
-    assert_eq!(
-        label(cx, "diff.pill").as_deref(),
-        Some("HEAD ↔ Working tree")
-    );
-    assert_eq!(label(cx, "viewer.name").as_deref(), Some("README.md"));
-    assert_eq!(row_focused(cx), Some(true));
-    cx.press("secondary-down");
-    wait_until(cx, |cx| cx.find("diff.pill").is_none());
-    assert_eq!(label(cx, "viewer.name").as_deref(), Some("README.md"));
-
-    double_click(cx, ("changes.row", 1usize));
-    wait_until(cx, |cx| focused(cx) == Some(true));
-    assert_eq!(
-        label(cx, "diff.pill").as_deref(),
-        Some("HEAD ↔ Working tree")
-    );
-    assert_eq!(current_line(cx), "line 5 changed");
-    cx.press("f7");
-    assert_eq!(current_line(cx), "line 50 changed");
-}
-
-#[gpui_kit::test]
-fn compare_lists_the_branchs_changes_since_the_merge_base(cx: &mut TestAppContext) {
-    let cx = &mut open_app_with(cx, layout);
     open_changes(cx);
-    let lib = cx.sb.repo("lib");
-    make_current(cx, &lib);
-    cx.update(|w, cx| w.within("changes.mode").click(1usize, cx));
-    settle(cx);
-    wait_until(cx, |cx| cx.find("changes.ab").is_some());
-    assert_eq!(label(cx, "changes.ab").as_deref(), Some("↑2 ↓1"));
-    let want = ["feature.txt added", "index.ts modified"];
-    assert_eq!(changes(cx), want);
-    assert_eq!(label(cx, "changes.count").as_deref(), Some("2 files"));
-    let field = |cx: &mut VisualTestContext| {
-        cx.update(|w, cx| {
-            w.render_frame(cx);
-            w.within("changes.base").find("input-state")
-        })
-    };
-    assert_eq!(field(cx).placeholder(), Some("origin/main"));
-    assert_eq!(field(cx).value(), Some(""));
-
-    cx.click(("changes.row", 1usize));
+    compare(cx, 1);
+    let all = ["README.md", "src/new.ts renamed", "notes.txt new"];
+    wait_until(cx, |cx| changes(cx) == all);
+    cx.click("changes.file.0.0");
     wait_until(cx, |cx| {
-        text(cx, "new", 1).as_deref() == Some("export const touched = true")
+        label(cx, "changes.diff").as_deref() == Some("README.md, 2 added, 2 removed")
     });
-    let base = cx.sb.git(&lib, &["merge-base", "HEAD", "origin/main"]);
-    let pill = format!("{} ↔ Working tree", &base[..10]);
-    assert_eq!(label(cx, "diff.pill"), Some(pill));
+    assert_eq!(cx.find("changes.file.0.0").unwrap().selected(), Some(true));
+    for (key, file) in [
+        ("down", "src/new.ts"),
+        ("j", "notes.txt"),
+        ("j", "notes.txt"),
+        ("up", "src/new.ts"),
+        ("k", "README.md"),
+    ] {
+        cx.press(key);
+        assert_eq!(picked(cx).as_deref(), Some(file), "after {key}");
+    }
+    cx.press("escape");
+    assert_eq!(picked(cx), None);
 
-    cx.click("changes.base");
-    wait_until(cx, |cx| cx.find(("suggest", 0usize)).is_some());
-    let names: Vec<_> = (0usize..)
-        .map_while(|i| cx.find(("suggest", i)))
-        .filter_map(|e| e.label().map(String::from))
-        .collect();
-    assert!(names.contains(&"feature".to_string()), "{names:?}");
-    assert!(names.contains(&"origin/main".to_string()), "{names:?}");
-    cx.input("HEAD~1");
-    cx.press("enter");
-    let want = ["index.ts modified"];
-    wait_until(cx, |cx| changes(cx) == want);
-    assert_eq!(label(cx, "changes.ab").as_deref(), Some("↑1 ↓0"));
-    assert_eq!(label(cx, "changes.count").as_deref(), Some("1 file"));
-
-    // Reopened, the tool is still in Compare with the base, as Compare with Base Branch opens it.
-    cx.click("doc.session-overview");
-    assert!(changes(cx).is_empty());
-    open_tab(cx, "tool.Changes");
-    wait_until(cx, |cx| changes(cx) == want);
-    assert_eq!(field(cx).value(), Some("HEAD~1"));
-
-    cx.update(|w, cx| w.within("changes.mode").click(0usize, cx));
-    settle(cx);
-    assert!(cx.find("changes.base").is_none());
-    wait_until(cx, |cx| {
-        label(cx, "changes.empty").as_deref() == Some("No local changes")
-    });
-    assert!(changes(cx).is_empty());
-}
-
-#[gpui_kit::test]
-fn a_repo_returned_to_compares_again_before_it_lists_changes(cx: &mut TestAppContext) {
-    let cx = &mut open_app_with(cx, layout);
-    open_changes(cx);
-    let lib = cx.sb.repo("lib");
-    make_current(cx, &lib);
-    cx.update(|w, cx| w.within("changes.mode").click(1usize, cx));
-    wait_until(cx, |cx| cx.find("changes.ab").is_some());
-    let solo = cx.sb.solo();
-    make_current(cx, &solo);
-    write(&lib, [("README.md", "changed\n")]);
-    let path = lib.display().to_string();
-    cx.workspace(|w, cx| w.set_current(Some(path), cx));
-    let empty = label(cx, "changes.empty");
-    assert!(
-        empty.is_some_and(|text| text.starts_with("Comparing with ")),
-        "{:?}",
-        changes(cx)
-    );
-    wait_until(cx, |cx| changes(cx).len() == 3);
-    assert_eq!(label(cx, "changes.count").as_deref(), Some("3 files"));
-}
-
-#[gpui_kit::test]
-fn arrows_step_through_files_enter_focuses_the_diff_and_cmd_d_shows_the_selection(
-    cx: &mut TestAppContext,
-) {
-    let cx = &mut open_app_with(cx, layout);
-    open_changes(cx);
-    let app = cx.sb.repo("app");
-    make_current(cx, &app);
-    wait_until(cx, |cx| changes(cx).len() == 5);
-    let diff_of = |cx: &mut VisualTestContext, name: &str| {
-        wait_until(cx, |cx| {
-            label(cx, "viewer.name").as_deref() == Some(name) && focused(cx).is_some()
-        });
-    };
-    cx.click(("changes.row", 1usize));
-    cx.press("down");
-    diff_of(cx, "new.ts");
-    cx.press("down");
-    diff_of(cx, "notes.txt");
-    cx.press("down");
-    let selected = |cx: &mut VisualTestContext, i: usize| {
-        cx.find(("changes.row", i)).and_then(|e| e.selected())
-    };
-    assert_eq!(selected(cx, 4), Some(true), "the last stays selected");
-    assert_eq!(row_focused(cx), Some(true));
-    assert_eq!(focused(cx), Some(false));
-    cx.press("up");
-    diff_of(cx, "new.ts");
-    cx.press("enter");
-    wait_until(cx, |cx| focused(cx) == Some(true));
-
-    // A diff is shown: Show Diff gives the selected change.
-    let doc = readme(cx);
-    show(cx, doc, false);
-    diff_of(cx, "README.md");
+    // Show Diff takes the change picked last while the keyboard is in Changes.
+    cx.click("changes.file.0.1");
     cx.press("secondary-d");
-    diff_of(cx, "new.ts");
-    assert_eq!(
-        label(cx, "diff.pill").as_deref(),
-        Some("HEAD ↔ Working tree")
-    );
-    // A file is shown: Show Diff gives the file's own.
-    open(cx, &app, None, "src/index.ts", None);
-    shown(cx, "export {}");
-    cx.press("secondary-d");
-    diff_of(cx, "index.ts");
-    // Focus in Changes: the selected change again.
-    open(cx, &app, None, "src/index.ts", None);
-    shown(cx, "export {}");
-    cx.click(("changes.group", 0usize));
-    assert_eq!(row_focused(cx), Some(true));
-    cx.press("secondary-d");
-    diff_of(cx, "new.ts");
+    wait_until(cx, |cx| cx.find("doc.diff.src/new.ts").is_some());
 }
 
 #[gpui_kit::test]
-fn the_change_of_a_diff_shown_from_elsewhere_is_selected_in_changes(cx: &mut TestAppContext) {
-    let cx = &mut open_app_with(cx, layout);
-    open_changes(cx);
-    let app = cx.sb.repo("app");
-    make_current(cx, &app);
-    wait_until(cx, |cx| changes(cx).len() == 5);
-    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "pane.splitDown"));
-    settle(cx);
-    let doc = readme(cx);
-    show(cx, doc, false);
-    let selected: Vec<_> = cx.update(|w, cx| {
-        w.render_frame(cx);
-        (0usize..5)
-            .filter_map(|i| w.try_find(("changes.row", i)))
-            .filter(|e| e.selected() == Some(true))
-            .filter_map(|e| e.label().map(String::from))
-            .collect()
-    });
-    assert_eq!(selected, ["README.md"]);
-}
-
-#[gpui_kit::test]
-fn changes_group_conflicts_changes_and_unversioned_files_and_collapse(cx: &mut TestAppContext) {
+fn changes_are_since_the_work_began_or_since_a_picked_branch(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
-        let r = repo(sb, "c");
-        sb.git(&r, &["switch", "-qc", "side"]);
-        sb.commit_files(
-            &r,
-            "side",
-            [("README.md", "side\n"), ("side.txt", "side\n")],
-        );
-        sb.git(&r, &["switch", "-q", "main"]);
-        sb.commit(&r, "README.md", "main\n", "main");
-        // Exits 1 on the conflict.
-        run(
-            &sb.state.env(),
-            &r,
-            &["merge", "side"],
-            Kind::Write,
-            Opts::default(),
-        )
-        .unwrap();
-        write(&r, [("u.txt", "u\n")]);
+        let lib = repo(sb, "lib");
+        sb.git(&lib, &["branch", "-M", "main"]);
+        sb.git(&lib, &["switch", "-qc", "feature"]);
+        sb.commit(&lib, "first.txt", "one\n", "first");
+        sb.git(&lib, &["branch", "middle"]);
+        sb.commit(&lib, "second.txt", "two\n", "second");
     });
     open_changes(cx);
-    let want = [
-        "Conflicts: 1 file",
-        "README.md conflict",
-        "Changes: 1 file",
-        "side.txt added",
-        "Unversioned Files: 1 file",
-        "u.txt untracked",
-    ];
-    wait_until(cx, |cx| changes(cx) == want);
-    cx.click(("changes.group", 0usize));
-    let collapsed = &want[..1]
-        .iter()
-        .chain(&want[2..])
-        .copied()
-        .collect::<Vec<_>>();
-    assert_eq!(&changes(cx), collapsed);
-    assert_eq!(
-        cx.find(("changes.group", 0usize))
-            .and_then(|e| e.expanded()),
-        Some(false)
-    );
-    cx.click(("changes.group", 0usize));
-    assert_eq!(changes(cx), want);
+    wait_until(cx, |cx| changes(cx) == ["first.txt new", "second.txt new"]);
+    let against = cx.update(|w, cx| {
+        w.render_frame(cx);
+        let option = w.within("changes.from").find(("option", 0usize));
+        option.label().map(str::to_owned)
+    });
+    assert_eq!(against.as_deref(), Some("Against main"));
+    compare(cx, 1);
+    assert!(says(cx, "Everything is committed."));
+    compare(cx, 0);
+
+    let lib = SharedString::from(cx.sb.path("repos/lib").display().to_string());
+    cx.click("changes.base");
+    cx.click(lib);
+    cx.click("middle");
+    wait_until(cx, |cx| changes(cx) == ["second.txt new"]);
+
+    // A file saved meanwhile is in the list by itself.
+    cx.update(|_, cx| invalidate::watch(cx));
+    wait_until(cx, |cx| cx.update(|_, cx| invalidate::watching(cx)));
+    write(&cx.sb.path("repos/lib"), [("draft.txt", "x\n")]);
+    wait_watched(cx, |cx| changes(cx) == ["draft.txt new", "second.txt new"]);
 }
 
 #[gpui_kit::test]
-fn compare_without_a_default_branch_says_so_and_refresh_reloads(cx: &mut TestAppContext) {
+fn without_a_main_branch_changes_say_so_until_one_is_picked(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         let r = repo(sb, "solo");
         sb.git(&r, &["branch", "-m", "trunk"]);
     });
     open_changes(cx);
     wait_until(cx, |cx| {
-        label(cx, "changes.empty").as_deref() == Some("No local changes")
+        trouble(cx).contains("solo: no default branch found")
     });
-    write(&cx.sb.path("repos/solo"), [("new.txt", "x\n")]);
-    cx.click("changes.refresh");
-    wait_until(cx, |cx| {
-        changes(cx) == ["Unversioned Files: 1 file", "new.txt untracked"]
-    });
-
-    cx.update(|w, cx| w.within("changes.mode").click(1usize, cx));
-    settle(cx);
-    let error = "no default branch found; type one to compare with";
-    wait_until(cx, |cx| {
-        label(cx, "changes.empty").as_deref() == Some(error)
-    });
+    let solo = SharedString::from(cx.sb.path("repos/solo").display().to_string());
     cx.click("changes.base");
-    cx.input("trunk");
-    cx.press("enter");
-    let empty = "No changes since trunk";
-    wait_until(cx, |cx| {
-        label(cx, "changes.empty").as_deref() == Some(empty)
-    });
+    cx.click(solo);
+    cx.click("trunk");
+    wait_until(cx, |cx| says(cx, "Nothing has changed yet."));
+    assert!(cx.find("changes.trouble").is_none());
 }
 
 #[gpui_kit::test]
-fn a_file_saved_in_the_current_repo_shows_in_changes_by_itself(cx: &mut TestAppContext) {
-    let cx = &mut open_app_with(cx, |sb| _ = repo(sb, "solo"));
+fn files_say_what_became_of_them_and_clean_repositories_stay_away(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let r = repo(sb, "c");
+        repo(sb, "clean");
+        sb.commit(&r, "gone.txt", "gone\n", "gone");
+        sb.git(&r, &["switch", "-qc", "side"]);
+        let side = [("README.md", "side\n"), ("side.txt", "side\n")];
+        sb.commit_files(&r, "side", side);
+        sb.git(&r, &["switch", "-q", "main"]);
+        sb.commit(&r, "README.md", "main\n", "main");
+        // Exits 1 on the conflict.
+        let merge = ["merge", "side"];
+        run(&sb.state.env(), &r, &merge, Kind::Write, Opts::default()).unwrap();
+        write(&r, [("u.txt", "u\n")]);
+        std::fs::remove_file(r.join("gone.txt")).unwrap();
+    });
     open_changes(cx);
-    cx.update(|_, cx| invalidate::watch(cx));
-    wait_until(cx, |cx| {
-        cx.update(|_, cx| invalidate::watching(cx)) && cx.find("changes.empty").is_some()
-    });
-    write(&cx.sb.path("repos/solo"), [("new.txt", "x\n")]);
-    wait_watched(cx, |cx| {
-        changes(cx) == ["Unversioned Files: 1 file", "new.txt untracked"]
-    });
-}
-
-#[gpui_kit::test]
-fn the_changes_switch_counts_only_the_current_sessions_changes(cx: &mut TestAppContext) {
-    use detached_core::sessions;
-
-    let mut id = String::new();
-    let mut app = open_app_with(cx, |sb| {
-        let outside = repo(sb, "outside");
-        write(
-            &outside,
-            [
-                ("one.txt", "dirty\n"),
-                ("two.txt", "dirty\n"),
-                ("three.txt", "dirty\n"),
-            ],
-        );
-        let trees = ["api", "web"].map(|name| {
-            let repo = repo(sb, name);
-            let tree = sb.path(&format!("{name}-tree"));
-            let path = tree.display().to_string();
-            sb.git(&repo, &["worktree", "add", "-b", "work", &path]);
-            write(&tree, [("dirty.txt", "dirty\n")]);
-            path
-        });
-        let ws = &sb.state.get_settings().workspaces[0].id;
-        id = sessions::adopt(&sb.state, ws, "Work", &trees).unwrap().id;
-    });
-    app.click("sessions.row.main");
-    assert_changes_count(&mut app, "3");
-    app.workspace(|w, cx| w.switch_session(&id, cx));
-    assert_changes_count(&mut app, "2");
-
-    for (name, count) in [("web-tree", "1"), ("api-tree", "0")] {
-        let tree = detached_core::os::canonical(&app.sb.path(name)).unwrap();
-        std::fs::remove_file(tree.join("dirty.txt")).unwrap();
-        app.update(|_, cx| invalidate::status(cx, &tree.to_string_lossy()).detach());
-        assert_changes_count(&mut app, count);
-    }
-    app.workspace(|w, cx| w.switch_session(sessions::MAIN, cx));
-    assert_changes_count(&mut app, "3");
-}
-
-fn assert_changes_count(cx: &mut VisualTestContext, count: &str) {
-    wait_until(cx, |cx| {
-        cx.find("tree.changes")
-            .is_some_and(|e| e.description() == Some(count))
-    });
-    assert!(
-        painted(cx, count)
-            .iter()
-            .any(|t| { t.visible() && t.path().contains(&ElementId::from("tree.changes")) })
+    compare(cx, 1);
+    let mut want = [
+        "README.md conflict",
+        "gone.txt deleted",
+        "side.txt new",
+        "u.txt new",
+    ];
+    want.sort();
+    wait_until_or(
+        cx,
+        |cx| {
+            let mut all = changes(cx);
+            all.sort();
+            all == want
+        },
+        |cx| format!("{:?}", changes(cx)),
     );
+    assert!(cx.find(("changes.repo", 0usize)).is_some());
+    assert!(cx.find(("changes.repo", 1usize)).is_none());
 }
 
 #[gpui_kit::test]
-fn checkout_aliases_count_once_in_the_changes_badge_and_overview(cx: &mut TestAppContext) {
-    let cx = &mut open_app_with(cx, |sb| {
-        let repo = repo(sb, "app");
-        write(&repo, [("dirty.txt", "dirty\n")]);
-        let alias = repo.join("../app").display().to_string();
-        detached_core::api::add_folder(&sb.state, None, alias).unwrap();
-    });
-    cx.click("sessions.row.main");
-    cx.workspace(|w, _| {
-        let repos = w.session_repos();
-        assert_eq!(repos.len(), 2);
-        assert_eq!(w.repo(&repos[0].path), w.repo(&repos[1].path));
-    });
-    assert_eq!(cx.find("tree.changes").unwrap().description(), Some("1"));
-    assert_changes_count(cx, "1");
-    assert!(painted(cx, "1 changed file").iter().any(|t| {
-        t.visible()
-            && t.path()
-                .contains(&ElementId::from("overview.checkoutSummary"))
-    }));
-}
-
-#[gpui_kit::test]
-fn the_session_pane_opens_the_compare_tool(cx: &mut TestAppContext) {
-    let cx = &mut open_app_with(cx, layout);
-    let lib = cx.sb.repo("lib");
-    make_current(cx, &lib);
-    cx.click("sessions.row.main");
-    cx.click("pane.new");
-    let item = (0usize..16)
-        .map(|n| ("menu.item", n))
-        .find(|&id| {
-            cx.find(id)
-                .is_some_and(|row| row.label() == Some("Compare changes"))
-        })
-        .expect("compare launcher");
-    cx.click(item);
-    assert_eq!(cx.find("tool.Changes").unwrap().checked(), Some(true));
-    cx.update(|w, cx| w.within("changes.mode").click(1usize, cx));
-    wait_until(cx, |cx| cx.find("changes.ab").is_some());
-}
-
-#[gpui_kit::test]
-fn a_change_row_spans_the_explorer(cx: &mut TestAppContext) {
-    let cx = &mut open_app_with(cx, |sb| {
-        let repo = repo(sb, "app");
-        write(&repo, [("README.md", "dirty\n")]);
-    });
-    cx.click("sessions.row.main");
-    cx.click("tree.changes");
-    wait_until(cx, |cx| cx.find(("tree.change", 0usize)).is_some());
-    let (rows, row) = (
-        cx.find("tree.rows").unwrap(),
-        cx.find(("tree.change", 0usize)).unwrap(),
-    );
-    assert!(row.bounds().size.width > rows.bounds().size.width - px(16.));
-    assert_eq!(label(cx, "tree.changeStatus").as_deref(), Some("M"));
-}
-
-#[gpui_kit::test]
-fn change_rows_share_context_menu_and_tree_shows_file_status(cx: &mut TestAppContext) {
+fn the_tree_shows_the_status_of_a_file_and_a_changed_file_has_its_menu(cx: &mut TestAppContext) {
     let mut app_path = std::path::PathBuf::new();
     let cx = &mut open_app_with(cx, |sb| {
         let r = repo(sb, "app");
@@ -652,213 +318,42 @@ fn change_rows_share_context_menu_and_tree_shows_file_status(cx: &mut TestAppCon
         Some("U".into())
     );
 
-    cx.click("tree.changes");
-    wait_until(cx, |cx| cx.find(("tree.change", 0usize)).is_some());
-    cx.update(|w, cx| w.right_click(("tree.change", 0usize), cx));
-    assert!(cx.update(|w, cx| ui::menu::pick("Copy Relative Path", w, cx)));
-    assert_eq!(
-        cx.read_from_clipboard()
-            .and_then(|c| c.text().map(|s| s.to_string()))
-            .as_deref(),
-        Some("src/deep/widget.rs")
-    );
-    cx.update(|w, cx| w.right_click(("tree.change", 0usize), cx));
-    assert!(cx.update(|w, cx| ui::menu::pick("Open File", w, cx)));
-    wait_until(cx, |cx| cx.find("doc.file.src/deep/widget.rs").is_some());
-
     make_current(cx, &app_path);
     open_changes(cx);
-    wait_until(cx, |cx| cx.find(("changes.row", 1usize)).is_some());
-    cx.update(|w, cx| w.right_click(("changes.row", 1usize), cx));
-    assert!(cx.update(|w, cx| ui::menu::pick("File History", w, cx)));
-    wait_until(cx, |cx| {
-        cx.find("log.path")
-            .and_then(|e| e.value().map(str::to_owned))
-            .as_deref()
-            == Some("src/deep/widget.rs")
-    });
-}
-
-#[gpui_kit::test]
-fn changes_repo_picker_all_repos_and_open_compare_for_keep_current_repo(cx: &mut TestAppContext) {
-    let mut app = open_app_with(cx, |sb| {
-        let api = repo(sb, "api");
-        write(&api, [("api.txt", "api change\n")]);
-        let web = repo(sb, "web");
-        sb.git(&web, &["checkout", "-q", "-b", "feature"]);
-        sb.commit(&web, "branch.txt", "branch change\n", "web branch commit");
-        write(&web, [("web.txt", "web change\n")]);
-    });
-    let api = app.sb.path("repos/api").display().to_string();
-    let web = app.sb.path("repos/web").display().to_string();
-    app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
-    open_changes(&mut app);
-    wait_until(&mut app, |app| {
-        changes(app).iter().any(|r| r == "api.txt untracked")
-    });
-
-    // Switch Changes picker to `web`: shows `web.txt`, opens diff for `web`, keeps current `api`.
-    pick_repo(&mut app, "changes.repo", "web");
-    assert_eq!(app.find("changes.repo").unwrap().label(), Some("web"));
-    wait_until(&mut app, |app| {
-        changes(app).iter().any(|r| r == "web.txt untracked")
-            && !changes(app).iter().any(|r| r == "api.txt untracked")
-    });
-    app.click(("changes.row", 1usize));
-    settle(&app);
-    assert_eq!(
-        app.workspace(|w, _| match w.shown() {
-            Some(Doc::Diff(d)) => Some((d.repo.clone(), d.path.clone())),
-            _ => None,
-        }),
-        Some((web.clone(), "web.txt".into()))
-    );
-    assert_eq!(
-        app.workspace(|w, _| w.current().map(String::from)),
-        Some(api.clone())
-    );
-
-    // Switch Changes picker to "All repos": shows both repos' files, acts on clicked row's repo.
-    pick_repo(&mut app, "changes.repo", "All repos");
-    assert_eq!(app.find("changes.repo").unwrap().label(), Some("All repos"));
-    wait_until(&mut app, |app| {
-        let rows = changes(app);
-        rows.iter().any(|r| r == "api.txt untracked")
-            && rows.iter().any(|r| r == "web.txt untracked")
-    });
-    let row_of = |app: &mut VisualTestContext, name: &str| {
-        (0usize..10)
-            .find(|&i| {
-                app.find(("changes.row", i))
-                    .is_some_and(|e| e.label() == Some(name))
-            })
-            .unwrap_or_else(|| panic!("{name} row"))
+    wait_until(cx, |cx| changes(cx).len() == 2);
+    let row = "changes.file.0.0";
+    let pick = |cx: &mut VisualTestContext, act: &'static str| {
+        cx.update(|w, cx| w.right_click(row, cx));
+        wait_until(cx, |cx| cx.find(act).is_some());
+        cx.click(act);
+        settle(cx);
     };
-    let api_row = row_of(&mut app, "api.txt");
-    app.click(("changes.row", api_row));
-    settle(&app);
-    assert_eq!(
-        app.workspace(|w, _| match w.shown() {
-            Some(Doc::Diff(d)) => Some((d.repo.clone(), d.path.clone())),
-            _ => None,
-        }),
-        Some((api.clone(), "api.txt".into()))
-    );
-    let web_row = row_of(&mut app, "web.txt");
-    app.click(("changes.row", web_row));
-    settle(&app);
-    assert_eq!(
-        app.workspace(|w, _| match w.shown() {
-            Some(Doc::Diff(d)) => Some((d.repo.clone(), d.path.clone())),
-            _ => None,
-        }),
-        Some((web.clone(), "web.txt".into()))
-    );
-    assert_eq!(
-        app.workspace(|w, _| w.current().map(String::from)),
-        Some(api.clone())
-    );
-
-    // `files::open_compare_for` pins Changes to `web` in Compare mode without changing `current()`.
-    app.update(|w, cx| detached_app::files::open_compare_for(web.clone(), w, cx));
-    wait_until(&mut app, |app| {
-        changes(app).iter().any(|r| r == "branch.txt added")
-    });
-    assert_eq!(app.find("changes.repo").unwrap().label(), Some("web"));
-    assert_eq!(
-        app.workspace(|w, _| w.current().map(String::from)),
-        Some(api)
-    );
-}
-
-#[gpui_kit::test]
-fn explorer_changes_folds_clean_repos_omits_zero_detail_and_drops_working_tree_caption(
-    cx: &mut TestAppContext,
-) {
-    let cx = &mut open_app_with(cx, |sb| {
-        let api = repo(sb, "api");
-        write(&api, [("README.md", "dirty\n")]);
-        repo(sb, "lib");
-        repo(sb, "web");
-    });
-    cx.click("sessions.row.main");
-    cx.click("tree.changes");
-    wait_until(cx, |cx| cx.find("tree.clean").is_some());
-
-    assert!(painted(cx, "Working tree").is_empty());
-    assert!(painted(cx, "No changes").is_empty());
-    assert_eq!(label(cx, "tree.clean").as_deref(), Some("2 clean"));
-    assert_eq!(
-        cx.find("tree.clean").and_then(|e| e.expanded()),
-        Some(false)
-    );
-    assert_eq!(
-        cx.find(("tree.root.detail", 0usize))
-            .and_then(|e| e.label().map(String::from)),
-        Some("1".into())
-    );
-    assert!(cx.find(("tree.root", 1usize)).is_none());
-
-    let tip = hover_tooltip(cx, "tree.clean");
-    assert!(
-        tip.iter().any(|t| t.contains("lib") && t.contains("web")),
-        "{tip:?}"
-    );
-
-    // Expanding reveals clean roots without a "0" detail or "No changes" rows.
-    cx.click("tree.clean");
-    wait_until(cx, |cx| cx.find(("tree.root", 2usize)).is_some());
-    assert!(cx.find(("tree.root.detail", 1usize)).is_none());
-    assert!(cx.find(("tree.root.detail", 2usize)).is_none());
-    assert!(painted(cx, "No changes").is_empty());
-
-    // When no clean repos remain, the clean group row disappears.
-    for name in ["lib", "web"] {
-        let p = cx.sb.path(&format!("repos/{name}"));
-        write(&p, [("README.md", "dirty\n")]);
-        let path = p.display().to_string();
-        cx.update(|_, cx| invalidate::status(cx, &path).detach());
-    }
-    wait_until(cx, |cx| cx.find("tree.clean").is_none());
-}
-
-#[gpui_kit::test]
-fn changes_toolbar_is_slim_places_base_inline_when_wide_and_hides_compare_group(
-    cx: &mut TestAppContext,
-) {
-    let cx = &mut open_app_with(cx, layout);
+    pick(cx, "copy-path");
+    let copied = cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied.as_deref(), Some("src/deep/widget.rs"));
+    pick(cx, "edit");
+    wait_until(cx, |cx| cx.find("doc.file.src/deep/widget.rs").is_some());
     open_changes(cx);
-    let lib = cx.sb.repo("lib");
-    make_current(cx, &lib);
-
-    let bar = cx.find("changes.bar").unwrap().bounds();
-    assert_eq!(
-        bar.size.height,
-        ui::theme::control::height() + ui::space::XS
-    );
-    assert!(
-        !painted(cx, "Changes")
-            .iter()
-            .any(|t| t.path().contains(&ElementId::from("changes.bar"))),
-        "redundant Changes heading must be dropped"
-    );
-
-    cx.update(|w, cx| w.within("changes.mode").click(1usize, cx));
-    wait_until(cx, |cx| cx.find("changes.count").is_some());
-    assert!(cx.find(("changes.group", 0usize)).is_none());
-    assert_eq!(label(cx, "changes.count").as_deref(), Some("2 files"));
-    let mode = cx.update(|w, cx| {
-        w.render_frame(cx);
-        w.within("changes.mode").find(1usize).bounds()
+    pick(cx, "history");
+    wait_until(cx, |cx| {
+        let path = cx
+            .find("log.path")
+            .and_then(|e| e.value().map(str::to_owned));
+        path.as_deref() == Some("src/deep/widget.rs")
     });
-    let base = cx.find("changes.base").unwrap().bounds();
-    let cnt = cx.find("changes.count").unwrap().bounds();
-    assert!((base.center().y - mode.center().y).abs() < px(2.));
-    assert!((cnt.center().y - mode.center().y).abs() < px(2.));
+}
 
-    let tip = hover_tooltip(cx, "changes.count");
-    assert!(
-        tip.iter().any(|t| t == "Changes since origin/main"),
-        "{tip:?}"
-    );
+#[gpui_kit::test]
+fn the_page_of_a_repository_has_its_own_changes(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        write(&repo(sb, "api"), [("api.txt", "api\n")]);
+        write(&repo(sb, "web"), [("web.txt", "web\n")]);
+    });
+    let web = cx.sb.path("repos/web").display().to_string();
+    cx.update(|w, cx| detached_app::repos::open_tab(&web, "changes", w, cx));
+    settle(cx);
+    wait_until(cx, |cx| changes(cx) == ["web.txt new"]);
+    assert!(cx.find("changes.all").is_none());
+    cx.click("changes.file.0.0");
+    wait_until(cx, |cx| picked(cx).as_deref() == Some("web.txt"));
 }

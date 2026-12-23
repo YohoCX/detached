@@ -52,6 +52,7 @@ fn root(cx: &mut VisualTestContext, name: &str) -> usize {
     let line = |cx: &mut VisualTestContext| {
         cx.update(|w, cx| {
             w.render_frame(cx);
+            w.try_find("tree.files")?;
             (0usize..200).find(|i| {
                 let line = w.within("tree.files").try_find(("line", *i));
                 line.is_some_and(|e| {
@@ -486,7 +487,9 @@ fn the_tree_of_a_mission_never_changes_the_current_repository(cx: &mut TestAppCo
         sb.commit(&web, "extra.txt", "extra\n", "extra");
     });
     let web = cx.sb.path("repos").join("web").display().to_string();
-    open_tree(cx, "api");
+    let api = cx.sb.path("repos/api");
+    make_current(cx, &api);
+    wide_files(cx);
     let current = |cx: &mut TestApp| cx.workspace(|w, _| w.current().map(String::from));
     let api = current(cx);
     open_root(cx, "web");

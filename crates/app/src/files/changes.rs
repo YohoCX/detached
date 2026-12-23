@@ -8,10 +8,8 @@ use gpui_kit::{App, Entity, Global, Window};
 
 use super::api::{DiffDoc, Side};
 use super::content::file_input;
-use crate::panel;
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
-use kernel::repo::Repo;
 use kernel::resource::{self, On, Policy, Resource};
 use kernel::workspace::Workspace;
 
@@ -25,15 +23,6 @@ struct Selected(HashMap<ScopeId, (String, FileChange)>);
 impl Global for Selected {}
 
 pub(crate) type Compared = (CompareBase, Vec<FileChange>);
-
-/// Opens Changes with `repo` compared with its base branch.
-pub fn open_compare_for(repo: String, window: &mut Window, cx: &mut App) {
-    Repo::update(cx, &repo, |r, cx| {
-        r.compare.get_or_insert_default();
-        cx.notify();
-    });
-    panel::open_tool("changes", window, cx);
-}
 
 pub(crate) fn select_change(repo: &str, change: FileChange, cx: &mut App) {
     let scope = Workspace::get(cx).scope().id().clone();

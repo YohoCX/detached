@@ -1,5 +1,4 @@
 use crate::common::*;
-use detached_app::chat;
 use detached_app::dock::{self, DocKind};
 use detached_app::files::{self, DiffDoc, Side};
 use detached_app::panel::{self, Shelf, ToolSpec};
@@ -111,7 +110,6 @@ fn choose_chat_checkout(cx: &mut VisualTestContext, repo: &str) {
             n: 0
         })
     );
-    assert_eq!(cx.find("doc.chat").unwrap().checked(), Some(true));
 }
 
 #[gpui_kit::test]
@@ -163,10 +161,11 @@ fn new_tab_tools_choose_a_checkout_by_keyboard_and_open_in_the_triggering_pane(
             "Create merge request…",
             "Pipelines",
             "Find in session",
-            "Project",
+            "Files",
             "Docs",
-            "Repositories",
-            "Events",
+            "Second tool under this one",
+            "Over the whole window",
+            "Close",
         ]
     );
     let assert_in_bottom = |cx: &mut VisualTestContext| {
@@ -187,27 +186,11 @@ fn new_tab_tools_choose_a_checkout_by_keyboard_and_open_in_the_triggering_pane(
         });
     };
     cx.press("escape");
-    // Plain "New chat" opens a session-level chat on the workspace root without the picker.
-    cx.click("doc.session-overview");
-    open_menu(cx);
-    pick_menu_item(cx, "New chat");
-    assert!(cx.find("palette").is_none());
-    let root = cx.sb.path("repos");
-    assert_eq!(
-        cx.update(|_, cx| Workspace::get(cx).shown().cloned()),
-        Some(Doc::Chat {
-            repo: root.display().to_string(),
-            n: 0,
-        })
-    );
-    assert_in_bottom(cx);
     for (label, title) in [
-        ("New chat in a repo…", "Choose checkout for new chat"),
         ("Terminal", "Choose checkout for terminal"),
         ("Log", "Choose checkout for log"),
         ("Processes", "Choose checkout for processes"),
     ] {
-        cx.click("doc.session-overview");
         open_menu(cx);
         pick_menu_item(cx, label);
         assert_eq!(cx.find("palette").unwrap().label(), Some(title));
@@ -219,8 +202,7 @@ fn new_tab_tools_choose_a_checkout_by_keyboard_and_open_in_the_triggering_pane(
         cx.press("enter");
         let doc = cx.update(|_, cx| Workspace::get(cx).shown().cloned().unwrap());
         let path = match (label, doc) {
-            ("New chat in a repo…", Doc::Chat { repo, .. })
-            | ("Terminal", Doc::Terminal { cwd: repo, .. })
+            ("Terminal", Doc::Terminal { cwd: repo, .. })
             | ("Log", Doc::Log { repo })
             | ("Processes", Doc::Process { repo }) => repo,
             (_, doc) => panic!("{label} opened {doc:?}"),
@@ -238,11 +220,10 @@ fn former_zone_apps_open_as_center_tabs_from_new_tab_and_the_palette(cx: &mut Te
     let tools = [
         ("Council", Some("Council"), "tab.council", "tool"),
         ("Compare changes", None, "tool.Changes", "tool"),
-        ("Project", None, "tool.Project", "tool"),
+        ("Files", None, "tool.Project", "tool"),
         ("Merge requests", Some("Merge Requests"), "tool.MRs", "tool"),
         ("Pipelines", Some("Pipelines"), "bottom.Pipelines", "tool"),
         ("Log", Some("Git Log"), "bottom.Log", "log"),
-        ("Events", Some("Events"), "bottom.Events", "tool"),
         ("Terminal", Some("Terminal"), "", "terminal"),
         (
             "Processes",
@@ -466,82 +447,15 @@ fn open_documents_come_back_after_a_restart_and_close_on_their_button(cx: &mut T
     );
     choose_chat_checkout(cx, &solo);
     let again = reopen(cx);
-    in_window(cx, again, |w, cx| actions::dispatch(w, cx, "session.next"));
-    settle(cx);
+    let tab = "doc.diff.README.md";
     in_window(cx, again, |w, _| {
-        assert_eq!(
-            w.find("doc.chat").checked(),
-            Some(true),
-            "the last active tab is restored"
-        );
-        assert!(
-            w.find("doc.diff.README.md").visible(),
-            "the diff shares its strip"
-        );
+        assert!(w.find("chat.composer").visible(), "the chat is back");
+        assert!(w.find(tab).visible(), "the diff is back in the panel");
     });
-    in_window(cx, again, |w, cx| {
-        w.within("doc.chat").click("tab.close", cx)
-    });
+    in_window(cx, again, |w, cx| w.within(tab).click("tab.close", cx));
     settle(cx);
-    let left = in_window(cx, again, |w, _| w.try_find("doc.chat").is_none());
+    let left = in_window(cx, again, |w, _| w.try_find(tab).is_none());
     assert!(left, "closed");
-}
-
-#[gpui_kit::test]
-fn a_running_chat_moves_to_another_pane_with_its_turn_going_on(cx: &mut TestAppContext) {
-    let cx = &mut open_app_with(cx, |sb| {
-        layout(sb);
-        claude(sb, &detached_core::testutil::claude::fake());
-    });
-    let solo = cx.sb.solo().display().to_string();
-    cx.workspace(|w, cx| w.set_current(Some(solo.clone()), cx));
-    let readme = diff(cx, "README.md");
-    show_diff(cx, &readme);
-    open_chat_picker(cx);
-    choose_chat_checkout(cx, &solo);
-    cx.update(|w, cx| {
-        w.within("chat.composer")
-            .input("say Working; wait never", cx)
-    });
-    cx.update(|w, cx| w.within("chat.composer").press("enter", cx));
-    settle(cx);
-    let has_message = |cx: &mut VisualTestContext, expected: &str| {
-        cx.update(|w, cx| {
-            w.render_frame(cx);
-            (0usize..)
-                .map_while(|i| w.try_find(("chat.item", i)))
-                .any(|e| e.label() == Some(expected))
-        })
-    };
-    wait_until(cx, |cx| has_message(cx, "You: say Working; wait never"));
-    wait_until(cx, |cx| has_message(cx, "Working"));
-    let session = cx.update(|_, cx| chat::find(&solo, 0, cx).unwrap().entity_id());
-    let original = cx.find("doc.chat").unwrap().bounds();
-    let overview = cx.find("doc.session-overview").unwrap().bounds();
-    assert_eq!(
-        original.top(),
-        overview.top(),
-        "the chat initially shares the Overview strip"
-    );
-
-    run(cx, "pane.splitDown");
-    drag_tab(cx, "doc.chat", "doc.new-tab");
-    assert!(
-        cx.find("doc.chat").unwrap().bounds().top() > original.bottom(),
-        "in the lower pane"
-    );
-    assert!(has_message(cx, "Working"), "the same feed");
-    assert!(cx.find("chat.stop").is_some(), "the turn goes on");
-    let now = cx.update(|_, cx| chat::find(&solo, 0, cx).unwrap().entity_id());
-    assert_eq!(now, session, "the same session");
-    run(cx, "pane.close");
-    assert!(
-        !cx.cx.has_pending_prompt(),
-        "closing the tab does not stop the chat"
-    );
-    wait_until(cx, |cx| cx.find("doc.chat").is_none());
-    let working = cx.update(|_, cx| chat::find(&solo, 0, cx).map(|c| c.read(cx).busy(cx)));
-    assert_eq!(working, Some(true));
 }
 
 fn file(repo: &Path, path: &str) -> Doc {
@@ -942,13 +856,12 @@ fn a_workspace_with_a_docked_terminal_is_not_deleted_and_otherwise_its_tabs_go(
             && cx.update(|_, cx| dock::tabs_of(&other, cx).is_empty())
     });
     let again = reopen(cx);
-    let n = in_window(cx, again, |_, cx| {
-        let tabs = dock::current_area(cx)
-            .map(|a| dock::docs(a.read(cx)))
-            .unwrap_or_default();
-        tabs.len()
+    let kinds = in_window(cx, again, |_, cx| {
+        let tabs = dock::current_area(cx).map(|a| dock::docs(a.read(cx)));
+        let tabs = tabs.unwrap_or_default().into_iter();
+        tabs.map(|(_, t)| t.read(cx).doc.kind()).collect::<Vec<_>>()
     });
-    assert_eq!(n, 1, "only the current workspace overview comes back");
+    assert!(kinds.iter().all(|kind| *kind == "tool"), "{kinds:?}");
 }
 
 #[gpui_kit::test]
