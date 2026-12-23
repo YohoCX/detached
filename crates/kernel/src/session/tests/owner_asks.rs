@@ -1,7 +1,6 @@
 //! What waits for the owner in every mode, and the routine that does not ask.
 
 use detached_core::asks::{self, Danger, Record, Row, Rule};
-use detached_core::processes::{self, Agents, Definition};
 
 use super::resilience::{conductor, work};
 use super::*;
@@ -204,6 +203,7 @@ fn a_worker_s_force_push_waits_for_the_owner_and_not_for_its_lead(cx: &mut TestA
 #[cfg(unix)]
 #[gpui::test]
 fn stopping_a_process_asks_unless_the_chat_started_it(cx: &mut TestAppContext) {
+    use detached_core::processes::{self, Agents, Definition};
     let f = boot_fake(cx, Fake::Claude);
     f.list(cx);
     for name in ["ours", "mine"] {

@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use detached_core::error::{Error, Result};
+use detached_core::error::Result;
 use detached_remote::{EndpointAddr, EndpointId, Link, PathKind, RelayUrl, Relays, TransportAddr};
 use gpui_kit::{App, AppContext, Entity, Task, Window};
 use kernel::calls::{Machine, Pipe, ScopeId};
@@ -634,7 +634,7 @@ pub fn set_start_at_login(enabled: bool, cx: &App) -> Task<Result<()>> {
     #[cfg(target_os = "macos")]
     {
         if cx.is_test() {
-            return Task::ready(Err(Error::Other(
+            return Task::ready(Err(detached_core::error::Error::Other(
                 "Missing launch agent test runner.".into(),
             )));
         }
@@ -651,7 +651,7 @@ pub fn set_start_at_login(enabled: bool, cx: &App) -> Task<Result<()>> {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (enabled, cx);
-        Task::ready(Err(Error::Other(
+        Task::ready(Err(detached_core::error::Error::Other(
             "Start at login service is available on macOS and Linux hosts.".into(),
         )))
     }

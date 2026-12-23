@@ -9,7 +9,6 @@ use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Subscription,
     Task, Window, prelude::FluentBuilder,
 };
-use kernel::blocking;
 use kernel::calls::{Scope, SettingsEdit, WriteOutcome};
 use kernel::remote::LinkState;
 use kernel::remote::devices::{self, Command, Devices};
@@ -80,9 +79,9 @@ impl Network {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if page.start_at_login.is_none() {
             #[cfg(target_os = "linux")]
-            let login = blocking::run(cx, crate::owner::service::starts_at_login);
+            let login = kernel::blocking::run(cx, crate::owner::service::starts_at_login);
             #[cfg(target_os = "macos")]
-            let login = blocking::run(cx, detached_core::launchd::starts_at_login);
+            let login = kernel::blocking::run(cx, detached_core::launchd::starts_at_login);
             kernel::spawn_entity(cx, async move |this, cx| {
                 let login = login.await;
                 _ = this.update(cx, |this, cx| {
