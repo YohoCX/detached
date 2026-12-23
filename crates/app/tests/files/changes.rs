@@ -322,9 +322,7 @@ fn the_tree_shows_the_status_of_a_file_and_a_changed_file_has_its_menu(cx: &mut 
     open_changes(cx);
     pick(cx, "history");
     wait_until(cx, |cx| {
-        let path = cx
-            .find("log.path")
-            .and_then(|e| e.value().map(str::to_owned));
+        let path = text_in(cx, "log.path").and_then(|e| e.value().map(str::to_owned));
         path.as_deref() == Some("src/deep/widget.rs")
     });
 }

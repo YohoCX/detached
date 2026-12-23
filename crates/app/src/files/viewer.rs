@@ -3,11 +3,9 @@
 use std::path::PathBuf;
 
 use detached_core::drafts::Draft;
-use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, Context, Div, Entity, FontWeight, Global,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder,
+    AnyElement, AnyView, App, AppContext, Context, Entity, Global, IntoElement, ParentElement,
+    Render, SharedString, Task, Window, div,
 };
 
 use super::api::{DiffDoc, DiffOptions, DiffView, Side, show_diff};
@@ -15,12 +13,11 @@ use super::changes;
 use super::file::FileView;
 use crate::actions::{Group, Registration, register};
 use crate::dock::{DocKind, ViewPosition};
-use crate::util::{base_name, dir_name};
+use crate::util::base_name;
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
-use ui::{self, text, theme};
 
 /// Set by `show_diff`, read by the next show.
 pub(super) struct FocusDiff(pub(super) bool);
@@ -156,84 +153,15 @@ pub(super) fn is_single_repo(scope: &ScopeId, repo: &str, cx: &App) -> bool {
     w.scope().id() == scope && matches!(w.session_repos(), [only] if only.path == repo)
 }
 
-/// Slim `repo / dir / name` header shared by file and diff viewers.
+/// The head of a diff: a file's, with `extra` after its name.
 pub(super) fn header(
     path: &str,
-    repo: impl Into<SharedString>,
+    repo: String,
     show_repo: bool,
     extra: Option<AnyElement>,
-    cx: &App,
-) -> ObservedElement<Stateful<Div>> {
-    let t = theme(cx);
-    let name: SharedString = base_name(path).to_string().into();
-    let dir: SharedString = dir_name(path).to_string().into();
-    let repo: SharedString = repo.into();
-    let full_tip: SharedString = if repo.is_empty() || std::path::Path::new(path).is_absolute() {
-        path.to_string().into()
-    } else {
-        format!("{repo} / {path}").into()
-    };
-    let sep = || div().flex_none().text_color(t.muted).child("/");
-    let muted = |id: &'static str, s: SharedString, hint: SharedString| {
-        div()
-            .id(id)
-            .aria_label(s.clone())
-            .min_w_0()
-            .map(|mut d| {
-                // Folder and repo give way before the filename.
-                d.style().flex_shrink = Some(3.);
-                d
-            })
-            .truncate()
-            .text_color(t.muted)
-            .tooltip(ui::tooltip::for_text(hint))
-            .test_support()
-            .child(s)
-    };
-    let show_repo = show_repo && !repo.is_empty();
-    let show_dir = !dir.is_empty();
-    let name_tip = full_tip.clone();
-    ui::band(div(), cx)
-        .id("viewer.header")
-        .test_support()
-        .flex()
-        .flex_none()
-        .min_w_0()
-        .overflow_hidden()
-        .items_center()
-        .gap(ui::space::SM)
-        .h(ui::theme::control::height() + ui::space::XS)
-        .px(ui::space::LG)
-        .child(
-            div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .gap(ui::space::XS)
-                .overflow_hidden()
-                .text_size(text::small())
-                .when(show_repo, |d| {
-                    d.child(muted("viewer.repo", repo.clone(), repo.clone()))
-                        .child(sep())
-                })
-                .when(show_dir, |d| {
-                    d.child(muted("viewer.dir", dir, full_tip.clone()))
-                        .child(sep())
-                })
-                .child(
-                    div()
-                        .id("viewer.name")
-                        .aria_label(name.clone())
-                        .min_w_0()
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .tooltip(ui::tooltip::for_text(name_tip))
-                        .test_support()
-                        .child(name),
-                )
-                .children(extra),
-        )
+    _: &App,
+) -> impl ParentElement + IntoElement + use<> {
+    super::head::head(path, show_repo.then_some(&*repo), false).children(extra)
 }
 
 /// Files and diffs: they share the center's preview tab, whose viewer shows the next in place.

@@ -2,7 +2,7 @@
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use kit::Tone;
@@ -14,14 +14,17 @@ use kit::tokens::{height, space};
 use crate::util::{base_name, dir_name};
 
 /// Where the file is, dim, and its name; what is put in after them stands at the right.
-pub(super) fn head(path: &str, place: Option<&str>, read_only: bool) -> Div {
+pub(super) fn head(
+    path: &str,
+    place: Option<&str>,
+    read_only: bool,
+) -> impl ParentElement + IntoElement + use<> {
     let name: SharedString = base_name(path).to_owned().into();
     let folder = dir_name(path);
     let place = [place.unwrap_or_default(), folder].join(" / ");
     let place = place.trim_matches([' ', '/']).to_owned();
     let words = row()
-        .id("viewer.header")
-        .test_support()
+        .id("viewer.path")
         .flex_1()
         .min_w_0()
         .overflow_hidden()
@@ -34,6 +37,11 @@ pub(super) fn head(path: &str, place: Option<&str>, read_only: bool) -> Div {
                     .test_support()
                     .aria_label(place.clone())
                     .min_w_0()
+                    // The folder is cut to nothing before a letter of the name is.
+                    .map(|mut d| {
+                        d.style().flex_shrink = Some(1000.);
+                        d
+                    })
                     .child(small(format!("{place} /")).faint()),
             )
         })
@@ -42,7 +50,7 @@ pub(super) fn head(path: &str, place: Option<&str>, read_only: bool) -> Div {
                 .id("viewer.name")
                 .test_support()
                 .aria_label(name.clone())
-                .flex_none()
+                .min_w_0()
                 .child(small(name).strong()),
         )
         .when(read_only, |d| {
@@ -56,6 +64,8 @@ pub(super) fn head(path: &str, place: Option<&str>, read_only: bool) -> Div {
             )
         });
     row()
+        .id("viewer.header")
+        .test_support()
         .flex_none()
         .w_full()
         .min_w_0()
