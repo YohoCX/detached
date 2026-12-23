@@ -192,6 +192,20 @@ mod tests {
     }
 
     #[test]
+    fn a_mission_kept_with_a_date_in_seconds_shows_the_same_day() {
+        let sb = Sandbox::new();
+        let (ws, set) = new_mission(&sb.state, None).unwrap();
+        assert!(set.created > 1_000_000_000_000);
+        let file = root(&sb.state).join(&ws).join("sessions").join(&set.id);
+        let file = file.join(MANIFEST);
+        let saved = fs::read_to_string(&file).unwrap();
+        let seconds = (set.created / 1000).to_string();
+        fs::write(&file, saved.replace(&set.created.to_string(), &seconds)).unwrap();
+        let line = &lines(&sb.state).unwrap()[0];
+        assert_eq!(line.created, set.created / 1000 * 1000);
+    }
+
+    #[test]
     fn a_mission_whose_line_cannot_be_written_is_not_deleted() {
         let sb = Sandbox::new();
         let (ws, set) = new_mission(&sb.state, None).unwrap();
