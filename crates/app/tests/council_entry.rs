@@ -266,7 +266,7 @@ fn starts_council_from_a_markdown_file(cx: &mut TestAppContext) {
         );
     });
     wait_until(&mut app, |cx| {
-        cx.find("viewer.repo")
+        cx.find("viewer.place")
             .is_some_and(|e| e.label() == Some("reviewed @ HEAD"))
     });
     assert!(app.find("viewer.council").is_none());

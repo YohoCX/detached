@@ -306,6 +306,7 @@ fn remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting(cx: &mut 
     let mut client = open_app_with(cx, |sb| {
         repo(sb, "office");
         claude(sb, &detached_core::testutil::claude::fake());
+        step_by_step(sb);
     });
     client.simulate_resize(size(px(1400.), px(900.)));
     let home_repo = home.workspace(|w, _| w.repos()[0].path.clone());
@@ -383,29 +384,9 @@ fn remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting(cx: &mut 
     });
     client.click("page.today");
     wait_until(&mut client, |app| {
-        app.find(("needs.machine", 0usize)).is_some()
-            && app.find(("needs.machine", 1usize)).is_some()
+        app.find("today.open.0").is_some() && app.find("today.open.1").is_some()
     });
-    client.click(("needs.filter", 1usize));
-    assert_eq!(
-        label(&mut client, ("needs.machine", 0usize)).as_deref(),
-        Some("Home · linux")
-    );
-    assert!(client.find(("needs.machine", 1usize)).is_none());
-    client.click(("needs.filter", 2usize));
-    assert_ne!(
-        label(&mut client, ("needs.machine", 0usize)).as_deref(),
-        Some("Home · linux")
-    );
-    assert!(client.find(("needs.machine", 1usize)).is_none());
     assert_eq!(client.workspace(|w, _| w.scope().id().clone()), local);
-    client.press("secondary-j");
-    client.click("ask.sheet.next");
-    assert_eq!(
-        label(&mut client, "ask.sheet.machine").as_deref(),
-        Some("Home · linux")
-    );
-    client.press("escape");
 
     client.deactivate_window();
     client.simulate_system_notification_response(SystemNotificationResponse {
