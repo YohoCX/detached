@@ -7,16 +7,17 @@ use detached_core::report::{self, Source};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     App, AppContext, AsyncWindowContext, Context, InteractiveElement, IntoElement, ParentElement,
-    PathPromptOptions, Render, StatefulInteractiveElement, Styled, Task, Window, div,
-    prelude::FluentBuilder, px,
+    PathPromptOptions, Render, StatefulInteractiveElement, Task, Window, div,
 };
 use kernel::blocking;
 use kernel::calls::Scope;
 use kernel::workspace::Workspace;
+use kit::basis::{body, row, small, spinner};
+use kit::controls::button;
+use kit::patterns::sheet;
+use kit::{Tone, colors};
 
-use ui::overlay::{Kind, Layer};
-use ui::page::{button, muted, primary};
-use ui::{self, space};
+use crate::window;
 
 pub fn open(scope: Scope, path: PathBuf, window: &mut Window, cx: &mut App) {
     let session = Workspace::get(cx).session_id_in(scope.id()).into();
@@ -39,16 +40,7 @@ pub fn open(scope: Scope, path: PathBuf, window: &mut Window, cx: &mut App) {
         state: State::Idle,
         transfer: None,
     });
-    let shown = view.clone();
-    let layer = Layer::new(
-        "report.save",
-        "Save report",
-        Kind::sheet(px(520.)),
-        move |_, _| shown.clone().into_any_element(),
-    )
-    .fixed()
-    .watch(&view);
-    crate::window::show_overlay(layer, window, cx);
+    window::float("report.save", view, window, cx);
 }
 
 enum State {
@@ -229,114 +221,60 @@ async fn transfer(
         .await
 }
 
+/// Words that a screen reader finds by `id`.
+fn said(id: &'static str, words: String) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(words.clone())
+        .child(small(words).dim().wraps())
+}
+
 impl Render for Sheet {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let source = format!("Source · {}", self.host);
-        let mut out = div()
-            .flex()
-            .flex_col()
-            .gap(space::MD)
-            .p(space::LG)
-            .child(div().child(self.name.clone()))
-            .child(
-                muted(source.clone(), cx)
-                    .id("report.save.source")
-                    .test_support()
-                    .aria_label(source),
-            )
-            .when_some(self.destination.as_ref(), |d, destination| {
-                let caption = format!("Destination · {}", destination.display());
-                d.child(
-                    muted(caption.clone(), cx)
-                        .id("report.save.destination")
-                        .test_support()
-                        .aria_label(caption),
-                )
-            });
-        let mut actions = vec![];
+        let to = (self.destination.as_ref())
+            .map(|to| said("report.save.destination", format!("To {}", to.display())));
+        let mut sheet = sheet("report.save", "Save report", |w, cx| window::sink(w, cx))
+            .child(body(self.name.clone()).wraps())
+            .child(said("report.save.source", format!("From {}", self.host)))
+            .children(to);
         match &self.state {
             State::Idle => {}
-            State::Choosing => out = out.child(muted("Choose a folder on this computer…", cx)),
+            State::Choosing => {
+                sheet = sheet.child(small("Choose a folder on this computer…").dim());
+            }
             State::Transferring { bytes, total } => {
-                let text = total.map_or_else(
-                    || "Reading report contents…".into(),
-                    |total| {
-                        format!(
-                            "Transferring · {} of {} KiB",
-                            bytes / 1024,
-                            total.div_ceil(1024)
-                        )
-                    },
+                let words = total.map_or_else(
+                    || "Reading the report…".into(),
+                    |total| format!("Saved {} of {} KiB", bytes / 1024, total.div_ceil(1024)),
                 );
-                out = out.child(
-                    div()
-                        .id("report.save.progress")
-                        .test_support()
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .child(ui::spinner(ui::theme(cx).accent))
-                        .child(text),
-                );
+                let line = row().child(spinner(colors(cx).t2));
+                sheet = sheet.child(line.child(said("report.save.progress", words)));
             }
             State::Failed(why) => {
-                out = out.child(ui::page::error("report.save.error", why.clone(), cx));
-                actions.push(
-                    button("report.save.retry", "Retry", true, cx, |s, w, cx| {
-                        s.start(false, w, cx)
-                    })
-                    .into_any_element(),
-                );
+                let again = button("report.save.retry", "Try again")
+                    .on_click(cx.listener(|s, _, w, cx| s.start(false, w, cx)));
+                let error = div().id("report.save.error").test_support();
+                let error = error.child(small(why.clone()).tone(Tone::Bad).wraps());
+                sheet = sheet.child(error).act(again);
             }
             State::Saved(path) => {
+                let saved = format!("Saved to {}", path.display());
                 let local = url::Url::from_file_path(path).ok();
-                out = out.child(
-                    div()
-                        .id("report.save.complete")
-                        .test_support()
-                        .child(format!("Saved · {}", path.display())),
-                );
-                actions.push(
-                    button(
-                        "report.save.open",
-                        "Open in browser",
-                        local.is_some(),
-                        cx,
-                        move |_, _, cx| {
-                            if let Some(url) = &local {
-                                crate::util::open_link(url.as_str(), cx);
-                            }
-                        },
-                    )
-                    .into_any_element(),
-                );
+                let open = button("report.save.open", "Open in browser")
+                    .disabled(local.is_none())
+                    .on_click(move |_, _, cx| {
+                        if let Some(url) = &local {
+                            crate::util::open_link(url.as_str(), cx);
+                        }
+                    });
+                sheet = sheet.child(said("report.save.complete", saved)).act(open);
             }
         }
-        if !self.busy() {
-            actions.push(
-                primary(
-                    "report.save.choose",
-                    "Save to this computer…",
-                    true,
-                    cx,
-                    |s, w, cx| s.start(true, w, cx),
-                )
-                .into_any_element(),
-            );
-        }
-        let footer = (!actions.is_empty()).then(|| {
-            div()
-                .px(space::LG)
-                .py(space::MD)
-                .flex()
-                .flex_wrap()
-                .justify_end()
-                .gap(space::SM)
-                .children(actions)
-                .into_any_element()
-        });
-        ui::pinned(out, footer, cx)
-            .id("report.save.sheet")
-            .test_support()
+        let choose = button("report.save.choose", "Save to this computer…")
+            .main()
+            .disabled(self.busy())
+            .on_click(cx.listener(|s, _, w, cx| s.start(true, w, cx)));
+        sheet.act(choose)
     }
 }
