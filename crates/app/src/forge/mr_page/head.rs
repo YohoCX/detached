@@ -12,22 +12,12 @@ use kit::controls::{button, dot, icon_button, segmented, tag, tip};
 use kit::tokens::{space, width};
 
 use super::super::mr::{bare_title, is_gitlab};
-use super::super::{mr_council, name, now};
+use super::super::{mr_council, name, now, pipeline_tone};
 use super::{MrPage, TABS, Tab};
 use crate::util::{ago, when};
 
 /// Fewer letters of width than this have no room for the state beside the title.
 const NARROW: usize = 60;
-
-fn tone(status: &PipelineStatus) -> Tone {
-    match status {
-        PipelineStatus::Success => Tone::Good,
-        PipelineStatus::Failed => Tone::Bad,
-        PipelineStatus::Running => Tone::Runs,
-        PipelineStatus::Pending => Tone::Waits,
-        _ => Tone::Dim,
-    }
-}
 
 impl MrPage {
     pub(super) fn header(
@@ -120,7 +110,7 @@ impl MrPage {
         row()
             .flex_none()
             .gap_0()
-            .child(dot(tone(status), name(status)))
+            .child(dot(pipeline_tone(status), name(status)))
             .child(
                 button("mr.pipeline", format!("Pipeline {}", name(status)))
                     .quiet()

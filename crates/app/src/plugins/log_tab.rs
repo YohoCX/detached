@@ -1,20 +1,19 @@
-use std::ops::Range;
-
 use detached_core::plugins::{Plugin, Scope as PluginScope};
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, ClickEvent, ClipboardItem, Context, Div,
-    InteractiveElement, IntoElement, ListHorizontalSizingBehavior, ParentElement, Pixels, Render,
-    Stateful, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window,
-    div, prelude::FluentBuilder, uniform_list,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, Stateful,
+    StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window, div,
+    prelude::FluentBuilder,
 };
 use kernel::calls::Scope;
 use kernel::resource::Interest;
+use kit::Tone;
 use kit::basis::{Icon, column, row, small, tiny};
+use kit::code::log;
 use kit::controls::{button, icon_button, tag};
 use kit::patterns::{banner, empty};
-use kit::tokens::{height, radius, space, text};
-use kit::{Tone, colors, theme};
+use kit::tokens::{height, space};
 
 pub(super) struct LogView {
     plugin_scope: PluginScope,
@@ -110,40 +109,17 @@ impl LogView {
     }
 
     fn lines_el(&self, cx: &mut Context<Self>) -> AnyElement {
-        let row = cx.processor(|this, range: Range<usize>, _, _| {
-            range
-                .map(|ix| {
-                    let line = this.lines[ix].clone();
-                    div()
-                        .id(("plugin.log.line", ix))
-                        .test_support()
-                        .aria_label(line.clone())
-                        .h(height::line())
-                        .whitespace_nowrap()
-                        .child(line)
-                })
-                .collect::<Vec<_>>()
+        let line = cx.processor(|this, ix: usize, _, _| {
+            let line = this.lines[ix].clone();
+            div()
+                .id(("plugin.log.line", ix))
+                .test_support()
+                .aria_label(line.clone())
+                .h(height::line())
+                .child(line)
         });
-        let lines = uniform_list("plugin.log.lines", self.lines.len(), row)
-            .track_scroll(&self.scroll)
-            .with_width_from_item(Some(self.widest))
-            .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-            .flex_1()
-            .min_h_0()
-            .font_family(theme(cx).mono.clone())
-            .text_size(text::code())
-            .line_height(height::line());
-        let c = colors(cx);
-        column()
-            .flex_1()
-            .min_h_0()
-            .p(space::SM)
-            .rounded(radius::ROW)
-            .bg(c.code)
-            .text_color(c.t1)
-            .overflow_hidden()
-            .child(lines)
-            .into_any_element()
+        let size = (self.lines.len(), self.widest);
+        log("plugin.log.lines", size, &self.scroll, line, cx).into_any_element()
     }
 
     fn head(&self, cx: &Context<Self>) -> impl IntoElement + use<> {

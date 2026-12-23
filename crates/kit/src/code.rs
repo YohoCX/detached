@@ -3,6 +3,7 @@
 mod card;
 mod find;
 mod indent;
+mod log;
 
 use std::{rc::Rc, sync::Arc};
 
@@ -20,6 +21,7 @@ use gpui_kit::{
 pub use gpui_kit::base::input::EditorState;
 
 pub use card::{Card, Lines, card, lines};
+pub use log::log;
 
 use crate::controls::{edits, look};
 use crate::theme::{colors, theme};

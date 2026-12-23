@@ -17,7 +17,7 @@ use kit::controls::button;
 use kit::patterns::{banner, empty};
 use kit::tokens::space;
 
-use super::{action_notice, color, glyph, middle, name};
+use super::{action_notice, middle};
 use crate::repos::{self, RepoScope};
 use kernel::calls::{ForgeEdit, PipelineHosts, Scope};
 use kernel::forge;
@@ -29,6 +29,8 @@ mod keys;
 mod rows;
 mod run;
 mod toolbar;
+
+pub(super) use item::status_dot;
 
 const PREFETCH_JOBS: usize = 3;
 
@@ -630,15 +632,4 @@ impl Render for Pipelines {
                 div().id("modal.panel").child(self.run_sheet(f, cx))
             }))
     }
-}
-
-/// A status glyph in its color, the status as its tooltip (still used by `job_log`).
-pub(super) fn status(s: &PipelineStatus, cx: &App) -> impl IntoElement + use<> {
-    let tip = name(s);
-    div()
-        .id("status")
-        .flex_none()
-        .text_color(color(s, cx))
-        .tooltip(ui::tooltip::for_text(tip))
-        .child(glyph(s))
 }

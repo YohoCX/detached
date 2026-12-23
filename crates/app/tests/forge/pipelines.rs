@@ -426,8 +426,9 @@ fn github_job_log_via_the_blob_redirect_and_steps_while_running(cx: &mut TestApp
     cx.click(job);
     let note = "GitHub serves the log once the job has finished.";
     assert_eq!(label(cx, "job.steps").as_deref(), Some(note));
-    let step = label_in(cx, "job.steps", ("step", 0usize));
-    assert_eq!(step.as_deref(), Some("○Run"));
+    let step = ("step", 0usize);
+    assert_eq!(label(cx, step).as_deref(), Some("Run"));
+    assert_eq!(label_in(cx, step, "status").as_deref(), Some("Pending"));
     cx.click("job.open");
     let url = format!("{}/ghe/owner/app/actions/runs/200/job/201", forge.url());
     assert_eq!(cx.opened_url(), Some(url));

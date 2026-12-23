@@ -79,6 +79,22 @@ pub fn draw(out: &Path) {
         }
         pictures(cx, window, out, tab);
     }
+    click(cx, window, ("pipeline", 1420u64));
+    click(cx, window, ("job", 14201u64));
+    pictures(cx, window, out, "job");
+    cx.update_window(window, |_, w, cx| {
+        detached_app::actions::dispatch(w, cx, "panel.pipelines")
+    })
+    .unwrap();
+    settle(cx);
+    click(cx, window, "pipelines.run");
+    pictures(cx, window, out, "run");
+    click(cx, window, "run.branch");
+    pictures(cx, window, out, "run-branch");
+    click(cx, window, ("run.branches.row", 0usize));
+    click(cx, window, "run.cancel");
+    cx.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.show(doc.clone(), cx)));
+    settle(cx);
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
         w.within("mr.tabs").click(("option", 0usize), cx)
