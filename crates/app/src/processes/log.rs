@@ -1,17 +1,15 @@
-use std::ops::Range;
-
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, IntoElement, ListHorizontalSizingBehavior, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window,
-    prelude::FluentBuilder, uniform_list,
+    AnyElement, ClipboardItem, Context, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, prelude::FluentBuilder,
 };
 use kernel::proc::{self as procs, Proc};
 use kernel::resource::Interest;
+use kit::Tone;
 use kit::basis::{Icon, column, row, tiny};
+use kit::code::log;
 use kit::controls::button;
 use kit::patterns::banner;
-use kit::tokens::{height, radius, space, text};
-use kit::{Tone, colors, theme};
+use kit::tokens::{height, space};
 
 use super::{Processes, Row, tracked};
 
@@ -175,7 +173,7 @@ impl Processes {
         a11y_label: Option<SharedString>,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let row = cx.processor(|this, range: Range<usize>, _, cx| {
+        let line = cx.processor(|this, ix: usize, _, cx| {
             let local_log = this
                 .scope
                 .id()
@@ -195,35 +193,21 @@ impl Processes {
                         .and_then(|(_, r)| r.read(cx).value.as_ref())
                 })
                 .flatten();
-            range
-                .map(|ix| {
-                    let line = if let Some(p) = local_log {
-                        let start = p.log.len().saturating_sub(SHOWN);
-                        p.log.get(start + ix).cloned().unwrap_or_default()
-                    } else if let Some(lines) = remote_log {
-                        let start = lines.len().saturating_sub(SHOWN);
-                        lines.get(start + ix).cloned().unwrap_or_default()
-                    } else {
-                        String::new()
-                    };
-                    tracked(("processes.log.line", ix))
-                        .h(height::line())
-                        .whitespace_nowrap()
-                        .child(line)
-                })
-                .collect::<Vec<_>>()
+            let line = if let Some(p) = local_log {
+                let start = p.log.len().saturating_sub(SHOWN);
+                p.log.get(start + ix).cloned().unwrap_or_default()
+            } else if let Some(lines) = remote_log {
+                let start = lines.len().saturating_sub(SHOWN);
+                lines.get(start + ix).cloned().unwrap_or_default()
+            } else {
+                String::new()
+            };
+            tracked(("processes.log.line", ix))
+                .h(height::line())
+                .child(line)
         });
-        let lines = uniform_list("processes.log.lines", count, row)
-            .track_scroll(&self.log_scroll)
-            .with_width_from_item(Some(widest))
-            .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-            .flex_1()
-            .w_full()
-            .min_h_0()
-            .font_family(theme(cx).mono.clone())
-            .text_size(text::code())
-            .line_height(height::line());
-        let c = colors(cx);
+        let size = (count, widest);
+        let lines = log("processes.log.lines", size, &self.log_scroll, line, cx);
         // Fixed height keeps uniform_list from collapsing inside the scrolling page.
         let box_height = height::line() * count.clamp(1, MAX_VISIBLE_LINES) as f32 + space::SM * 2.;
         tracked("processes.log")
@@ -233,11 +217,6 @@ impl Processes {
             .flex_none()
             .w_full()
             .h(box_height)
-            .p(space::SM)
-            .rounded(radius::ROW)
-            .bg(c.code)
-            .text_color(c.t1)
-            .overflow_hidden()
             .child(lines)
     }
 }

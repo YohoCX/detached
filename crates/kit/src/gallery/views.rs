@@ -1,8 +1,10 @@
-use gpui_kit::{AnyElement, App, IntoElement, ParentElement, Styled, Window, div};
+use gpui_kit::{
+    AnyElement, App, IntoElement, ParentElement, Styled, UniformListScrollHandle, Window, div,
+};
 
 use super::{Cell, Section};
 use crate::basis::{column, small};
-use crate::code::{Code, EditorState, card, code, lines};
+use crate::code::{Code, EditorState, card, code, lines, log};
 use crate::diff::{File, Line, Mode, Side, State, diff};
 use crate::highlight::Language;
 use crate::tokens::{height, sheet, space};
@@ -23,6 +25,12 @@ pub fn retry(invoice: &Invoice, client: &Client) -> Result<Receipt> {
     }
 }
 ";
+
+const LOG: [&str; 3] = [
+    "$ cargo test",
+    "   Compiling billing v0.3.1",
+    "test result: ok. 41 passed",
+];
 
 const CARD: &str = "\
 pub fn query(&self, text: &str) -> Vec<Hit> {
@@ -136,6 +144,21 @@ pub(super) const SECTIONS: &[Section] = &[
                 let card = card("card", "retry.rs").counts(3, 9).copy(CARD);
                 (div().w(sheet::USUAL))
                     .child(card.child(text))
+                    .into_any_element()
+            },
+        }],
+    },
+    Section {
+        name: "A program's log",
+        cells: &[Cell {
+            state: "Usual",
+            draw: |_, cx| {
+                let line = |n: usize, _: &mut Window, _: &mut App| div().child(LOG[n]);
+                let scroll = UniformListScrollHandle::new();
+                column()
+                    .w(sheet::USUAL)
+                    .h(height::line() * 5.)
+                    .child(log("log", (LOG.len(), 1), &scroll, line, cx))
                     .into_any_element()
             },
         }],
