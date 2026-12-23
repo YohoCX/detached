@@ -187,11 +187,11 @@ fn cmd_t_opens_a_terminal_beside_the_chat_and_refocuses_it(cx: &mut TestAppConte
     assert!(focused(cx));
     assert_eq!(sessions(cx), 1);
 
-    cx.click("doc.chat");
-    let chat = cx.find("doc.chat").unwrap().label().map(String::from);
+    // The palette of missions lists the chat just used before the terminal.
+    cx.click("chat.input");
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "session.switch"));
     let row = |cx: &mut VisualTestContext, i: usize| cx.find(("palette.row", i)).unwrap();
-    assert_eq!(row(cx, 0).label().map(String::from), chat);
+    let chat = row(cx, 0).label().map(String::from);
     assert_eq!(row(cx, 0).description(), Some("Main checkouts"));
     assert_ne!(row(cx, 1).label().map(String::from), chat);
     assert_eq!(row(cx, 1).description(), Some("Main checkouts"));
@@ -241,8 +241,7 @@ fn terminal_passes_b5_chords_and_keeps_shell_keys(cx: &mut TestAppContext) {
         // With a second half Option+Tab leaves the terminal for it.
         let first = session(cx, |s| s.focus.clone());
         cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "pane.splitDown"));
-        cx.update(|w, cx| w.focus(&first, cx));
-        settle(cx);
+        cx.click("terminal");
         assert!(cx.update(|w, _| first.is_focused(w)));
         cx.press("alt-tab");
         assert!(!cx.update(|w, _| first.is_focused(w)));

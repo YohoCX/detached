@@ -30,8 +30,11 @@ fn desc(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> 
 fn machine(cx: &mut VisualTestContext) -> (String, String, String) {
     let (name, full) = (label(cx, "menu.machine"), desc(cx, "menu.machine"));
     let short = cx.update(|w, _| {
-        let aside = w.within("menu.machine").try_find("aside");
-        aside.and_then(|e| e.label().map(String::from))
+        let row = ElementId::from("menu.machine");
+        let words = texts(w);
+        let mut words = words.iter().filter(|t| t.path().contains(&row));
+        let short = words.find(|t| Some(t.text()) != name.as_deref());
+        short.map(|t| t.text().to_string())
     });
     (
         name.unwrap(),
