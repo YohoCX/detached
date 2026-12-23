@@ -82,8 +82,8 @@ scrolling or a focus change dismisses the labels.
 | `diff.next` / `diff.prev` | Next / previous change | F7 / Shift+F7, N / P in a diff | M1 | V2 |
 | `app.settings` | Settings (accounts, removed repos, git) | Cmd+, | M1 | V1 |
 | `app.quit` | Quit | Ctrl+Q on Linux and Windows (Cmd+Q menu on macOS) | 0.9.0 | F |
-| `panel.mergeRequests` | Merge Requests app | Cmd+Shift+Space M | M2 | V5 |
-| `panel.pipelines` | Pipelines app | Cmd+Shift+Space G | M2 | F |
+| `panel.mergeRequests` | The page of merge requests; in its list ↑ ↓ pick, Enter opens, R refreshes, C creates | Cmd+Shift+Space M | M2 | V5 |
+| `panel.pipelines` | The page of pipelines | Cmd+Shift+Space G | M2 | F |
 | `vcs.fileHistory` | History of the open file | — | M2 | V4 |
 | `vcs.lineHistory` | History of selected lines in the file editor | — | | V4 |
 | `mr.create` | Create a merge request from the current branch | — | M2 | V5 |
@@ -134,7 +134,7 @@ scrolling or a focus change dismisses the labels.
 | `ports.open` | Ports screen | Cmd+Shift+Space P | 0.9.0 | RM31 |
 | `tour.welcome` | Show welcome tour | — | 0.9.3 | tour |
 | `tour.whatsNew` | What's new | — | 0.9.3 | tour |
-| `panel.jira` | Issues (Jira and tracker plugins) | Cmd+Shift+Space L | 0.9.3 | Jira |
+| `panel.jira` | The page of issues (Jira and tracker plugins) | Cmd+Shift+Space L | 0.9.3 | Jira |
 | `jira.board.up` / `jira.board.down` | Previous / next card on Jira board | Up / Down | 0.9.4 | Jira |
 | `jira.board.left` / `jira.board.right` | Previous / next column on Jira board | Left / Right | 0.9.4 | Jira |
 | `jira.board.open` | Open selected Jira card detail pane | Enter | 0.9.4 | Jira |
@@ -170,6 +170,9 @@ size, and `keymap.json`'s `"terminal": {"shell": [...], "app": [...]}` moves act
 In a list (missions and tabs, workspaces, branches, Find Action, Git operations, shortcuts), Mod+1
 through Mod+9 pick the visible rows. Tab in the list of missions takes the query over to the
 workspaces.
+
+Merge requests, Pipelines and Issues are pages: their keys open them and do not close them again. As
+tabs beside a chat they are added with the panel's +.
 
 ## Popup screens
 

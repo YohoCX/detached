@@ -110,9 +110,13 @@ impl Default for Open {
     }
 }
 
+/// The one repository picked on a page's view; none for all of them.
+pub type PickedRepo = fn(&AnyView, &App) -> Option<String>;
+
 #[derive(Default)]
 struct Pages {
     specs: Vec<PageSpec>,
+    picks: HashMap<&'static str, PickedRepo>,
     windows: HashMap<WindowId, Open>,
 }
 
@@ -127,6 +131,20 @@ pub fn register(cx: &mut App, page: PageSpec) {
         Some(old) => *old = page,
         None => specs.push(page),
     }
+}
+
+/// Says that a repository is picked on the page `id`, and which.
+pub fn picks_repo(cx: &mut App, id: &'static str, repo: PickedRepo) {
+    cx.default_global::<Pages>().picks.insert(id, repo);
+}
+
+/// What the page open in `window` is on: one repository, or none for all; nothing when none is
+/// picked there.
+pub fn picked_repo(window: WindowId, cx: &App) -> Option<Option<String>> {
+    let pages = cx.try_global::<Pages>()?;
+    let open = pages.windows.get(&window)?;
+    let repo = pages.picks.get(open.now.id.as_ref())?;
+    Some(repo(open.views.get(&open.now)?, cx))
 }
 
 /// Drops the pages `keep` refuses, as those of a plugin that was turned off.
