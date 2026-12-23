@@ -197,20 +197,22 @@ fn the_process_list_fits_a_wide_page_and_a_narrow_split(cx: &mut TestAppContext)
         web.size.width <= px(741.),
         "wide column exceeded 740px: {web:?}"
     );
-    assert!(cx.find("processes.start").is_none());
+    assert!(cx.find("processes.detail").is_none());
     cx.click("processes.row.web");
-    wait_until(cx, |cx| cx.find("processes.start").is_some());
+    wait_until(cx, |cx| cx.find("processes.detail").is_some());
     let web = cx.find("processes.row.web").unwrap().bounds();
-    let start = cx.find("processes.start").unwrap().bounds();
+    let detail = cx.find("processes.detail").unwrap().bounds();
     let worker = cx.find("processes.row.worker").unwrap().bounds();
-    assert!(web.bottom() <= start.top() + px(1.));
-    assert!(start.bottom() <= worker.top() + px(1.));
+    assert!(web.bottom() <= detail.top() + px(1.));
+    assert!(detail.bottom() <= worker.top() + px(1.));
 
     cx.simulate_resize(size(px(800.), px(900.)));
     settle(cx);
     let pane = cx.find("processes").unwrap().bounds();
-    let start = cx.find("processes.start").unwrap();
-    assert!(start.visible() && start.bounds().right() <= pane.right() + px(1.));
+    for button in ["processes.start.web", "processes.delete"] {
+        let button = cx.find(button).unwrap();
+        assert!(button.visible() && button.bounds().right() <= pane.right() + px(1.));
+    }
 }
 
 #[gpui_kit::test]
@@ -229,8 +231,8 @@ fn two_process_splits_keep_independent_row_selection(cx: &mut TestAppContext) {
     wait_until(cx, |cx| cx.find("processes.row.worker").is_some());
 
     cx.click("processes.row.worker");
-    wait_until(cx, |cx| cx.find("processes.detail.name").is_some());
-    assert_eq!(label(cx, "processes.detail.name"), "worker");
+    wait_until(cx, |cx| cx.find("processes.detail").is_some());
+    assert_eq!(label(cx, "processes.detail"), "worker");
     assert_eq!(
         cx.find("processes.row.web").unwrap().selected(),
         Some(false)
@@ -372,12 +374,11 @@ fn a_defined_process_runs_to_ready_stops_and_another_shows_its_exit_and_error(
     cx.click("processes.save");
     wait_row(cx, "web", "Stopped");
     assert!(cx.find("processes.dot.web").is_none());
-    wait_until(cx, |cx| cx.find("processes.start").is_some());
-    cx.click("processes.start");
-    wait_label(cx, "processes.state", "Running · ready");
+    cx.click("processes.start.web");
+    wait_label(cx, "processes.state.web", "Running · ready");
     assert_eq!(label(cx, "processes.dot.web"), "Running");
     assert_eq!(label(cx, "processes.log").trim(), "listening on 3000");
-    cx.click("processes.stop");
+    cx.click("processes.stop.web");
     wait_until(cx, |cx| !row_has(cx, "processes.row.web", "Running"));
     cx.click("processes.new");
     settle(cx);
@@ -389,9 +390,8 @@ fn a_defined_process_runs_to_ready_stops_and_another_shows_its_exit_and_error(
     );
     cx.click("processes.save");
     wait_row(cx, "fail", "Stopped");
-    wait_until(cx, |cx| cx.find("processes.start").is_some());
-    cx.click("processes.start");
-    wait_label(cx, "processes.state", "Exited with 3");
+    cx.click("processes.start.fail");
+    wait_label(cx, "processes.state.fail", "Exited with 3");
     assert_eq!(label(cx, "processes.dot.fail"), "Failed");
     assert_eq!(label(cx, "processes.log").trim(), "Error: port 3000 in use");
     let def = processes::get(&core(cx), &cx.sb.path("repos/main"), "fail").unwrap();
@@ -440,9 +440,8 @@ fn the_process_panel_uses_the_selected_host_for_edits_controls_and_logs(cx: &mut
     type_in(cx, "processes.ready", "from-host");
     cx.click("processes.save");
     wait_row(cx, "web", "Stopped");
-    wait_until(cx, |cx| cx.find("processes.start").is_some());
-    cx.click("processes.start");
-    wait_label(cx, "processes.state", "Running · ready");
+    cx.click("processes.start.web");
+    wait_label(cx, "processes.state.web", "Running · ready");
     wait_label(cx, "processes.log", "from-host");
     host.read(|cx| {
         assert!(
@@ -453,7 +452,7 @@ fn the_process_panel_uses_the_selected_host_for_edits_controls_and_logs(cx: &mut
         )
     });
 
-    cx.click("processes.stop");
+    cx.click("processes.stop.web");
     wait_until(cx, |cx| !row_has(cx, "processes.row.web", "Running"));
     host.read(|cx| {
         let host = kernel::core(cx);
@@ -561,9 +560,8 @@ fn a_run_keeps_its_stop_when_its_definition_changes_or_goes(cx: &mut TestAppCont
     for (name, change) in [("web", true), ("api", false)] {
         let row = format!("processes.row.{name}");
         wait_until(cx, |cx| cx.find(row.clone()).is_some());
-        cx.click(row.clone());
-        cx.click("processes.start");
-        wait_label(cx, "processes.state", "Running");
+        cx.click(format!("processes.start.{name}"));
+        wait_label(cx, &format!("processes.state.{name}"), "Running");
         match change {
             true => std::fs::write(file(name), "command = \"echo changed\"\n").unwrap(),
             false => std::fs::remove_file(file(name)).unwrap(),
@@ -573,7 +571,7 @@ fn a_run_keeps_its_stop_when_its_definition_changes_or_goes(cx: &mut TestAppCont
             defs.update(cx, |d, cx| d.refresh(cx));
         });
         wait_until(cx, |cx| cx.find("processes.untrusted").is_some());
-        cx.click("processes.stop");
+        cx.click(format!("processes.stop.{name}"));
         let p = cx.update(|_, cx| kernel::proc::get(cx, &path, name).unwrap());
         wait_until(cx, |cx| {
             cx.update(|_, cx| !p.read(cx).running()) && !row_has(cx, &row, "Running")
@@ -600,13 +598,19 @@ fn long_process_names_and_errors_stay_bounded_at_narrow_130_percent(cx: &mut Tes
     let row_id = format!("processes.row.{long_name}");
     wait_until(cx, |cx| cx.find(row_id.clone()).is_some());
     cx.click(row_id);
-    wait_until(cx, |cx| cx.find("processes.detail.name").is_some());
+    wait_until(cx, |cx| cx.find("processes.detail").is_some());
 
     let panel = cx.find("processes").unwrap().bounds();
     let bar_before = cx.find("processes.bar").unwrap().bounds();
     let new_btn = cx.find("processes.new").unwrap().bounds();
-    let name_b = cx.find("processes.detail.name").unwrap().bounds();
-    let state_b = cx.find("processes.state").unwrap().bounds();
+    let start_b = cx
+        .find(format!("processes.start.{long_name}"))
+        .unwrap()
+        .bounds();
+    let state_b = cx
+        .find(format!("processes.state.{long_name}"))
+        .unwrap()
+        .bounds();
     let del_b = cx.find("processes.delete").unwrap().bounds();
     assert_eq!(cx.find("processes.restart").unwrap().disabled(), Some(true));
 
@@ -615,8 +619,8 @@ fn long_process_names_and_errors_stay_bounded_at_narrow_130_percent(cx: &mut Tes
         "New button clipped in bar: {new_btn:?} in {bar_before:?}"
     );
     assert!(
-        (name_b.center().y - state_b.center().y).abs() <= px(2.),
-        "detail name and state wrapped: {name_b:?} vs {state_b:?}"
+        (start_b.center().y - state_b.center().y).abs() <= px(2.),
+        "the state left the button's line: {start_b:?} vs {state_b:?}"
     );
     assert!(
         state_b.right() <= panel.right() + px(0.5),
@@ -628,7 +632,7 @@ fn long_process_names_and_errors_stay_bounded_at_narrow_130_percent(cx: &mut Tes
     );
 
     // Triggering processes.error keeps processes.bar single-line with New unclipped.
-    cx.click("processes.start");
+    cx.click(format!("processes.start.{long_name}"));
     wait_until(cx, |cx| cx.find("processes.error").is_some());
     let bar_after = cx.find("processes.bar").unwrap().bounds();
     let new_after = cx.find("processes.new").unwrap().bounds();
@@ -756,11 +760,14 @@ fn processes_form_and_check_setup_pin_actions_at_720x480_with_large_text(cx: &mu
     });
     let missing = label(cx, "processes.check.missing");
     assert_eq!(missing, "No check. Finished work goes on unchecked.");
-    cx.click(("processes.check.preview", 0usize));
+    let preview = ("processes.check.preview", 0usize);
+    reveal(cx, "processes.body", preview);
+    cx.click(preview);
     wait_until(cx, |cx| cx.find("processes.check.save").is_some());
     assert_reachable(cx, "processes.check.save");
     assert_reachable(cx, "processes.check.cancel");
 
+    reveal(cx, "processes.body", "processes.new");
     cx.click("processes.new");
     wait_until(cx, |cx| cx.find("processes.save").is_some());
     assert_reachable(cx, "processes.save");

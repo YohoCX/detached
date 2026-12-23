@@ -313,14 +313,15 @@ impl DocsApp {
         }
     }
 
-    fn head(&self, loading: bool, cx: &mut Context<Self>) -> Div {
+    fn head(&self, has_docs: bool, loading: bool, cx: &mut Context<Self>) -> Div {
         let refresh = icon_button("docs.refresh", Icon::Refresh, "Refresh docs")
             .on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.refresh(cx)));
         let left = row()
             .flex_1()
             .min_w_0()
             .gap(space::SM)
-            .child(title("Docs"))
+            .when(!self.fixed, |r| r.child(title("Docs")))
+            .when(self.fixed && has_docs, |r| r.child(self.finder(cx)))
             .when(loading, |r| {
                 r.child(
                     div()
@@ -338,6 +339,11 @@ impl DocsApp {
             .children((!self.fixed).then(|| self.repo_picker(cx)).flatten())
             .child(refresh);
         row().gap(space::LG).child(left).child(right)
+    }
+
+    fn finder(&self, cx: &App) -> Div {
+        let find = search("docs.search", &self.filter, "Filter docs", cx);
+        div().flex_1().min_w_0().child(find)
     }
 
     fn doc_row(&self, repo: &str, d: &Doc, expandable: bool, cx: &mut Context<Self>) -> ListRow {
@@ -536,11 +542,12 @@ impl Render for DocsApp {
         let has_docs = docs.as_ref().is_some_and(|d| !d.all.is_empty());
         let query = self.filter.read(cx).value().trim().to_lowercase();
         let body = self.body(docs.as_ref(), error, loading, &query, cx);
-        let head = self.head(loading, cx);
+        let head = self.head(has_docs, loading, cx);
         let middle = |inner: Div| {
             let inner = inner.w_full().max_w(width::page());
             row().w_full().justify_center().px(space::XL).child(inner)
         };
+        let top = if self.fixed { space::MD } else { space::XL };
         column()
             .id("docs.app")
             .test_support()
@@ -549,10 +556,13 @@ impl Render for DocsApp {
             .size_full()
             .min_h_0()
             .gap_0()
-            .child(middle(head).flex_none().pt(space::XL).pb(space::LG))
-            .when(has_docs, |d| {
-                let find = search("docs.search", &self.filter, "Filter docs", cx);
-                d.child(middle(div().w_full().child(find)).flex_none().pb(space::MD))
+            .child(middle(head).flex_none().pt(top).pb(space::LG))
+            .when(has_docs && !self.fixed, |d| {
+                d.child(
+                    middle(row().child(self.finder(cx)))
+                        .flex_none()
+                        .pb(space::MD),
+                )
             })
             .child(scroll("docs.list", middle(body).pb(space::XL)))
     }

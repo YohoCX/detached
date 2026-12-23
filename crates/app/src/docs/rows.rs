@@ -262,8 +262,8 @@ impl DocsApp {
                         f.focus(window, cx);
                     });
                 });
-            let none = empty("No matching docs.").id("docs.no-matches");
-            out.push(none.button(clear).into_any_element());
+            let state = empty("No matching docs.").id("docs.no-matches");
+            out.push(state.button(clear).into_any_element());
         }
         out
     }

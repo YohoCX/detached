@@ -114,11 +114,9 @@ fn processes_log_virtualizes_off_screen_lines(cx: &mut TestAppContext) {
     cx.workspace(|w, cx| w.set_current(Some(main), cx));
     open_tab(cx, "bottom.Processes");
     wait_until(cx, |cx| cx.find("processes.row.burst").is_some());
-    cx.click("processes.row.burst");
-    wait_until(cx, |cx| cx.find("processes.start").is_some());
-    cx.click("processes.start");
+    cx.click("processes.start.burst");
     wait_until(cx, |cx| {
-        label(cx, "processes.state").as_deref() == Some("Exited with 0")
+        label(cx, "processes.state.burst").as_deref() == Some("Exited with 0")
             && cx.find(("processes.log.line", 0usize)).is_some()
     });
     assert!(

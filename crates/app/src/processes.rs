@@ -21,10 +21,10 @@ use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::{Icon, column, divider, row, scroll, title};
-use kit::controls::button;
+use kit::basis::{Icon, column, divider, row, scroll, small, title};
+use kit::controls::{Button, button};
 use kit::patterns::{banner, empty};
-use kit::tokens::{space, width};
+use kit::tokens::{height, space, width};
 
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, DocKind};
@@ -146,7 +146,7 @@ fn middle(inner: impl IntoElement) -> Div {
     row()
         .w_full()
         .justify_center()
-        .px(space::LG)
+        .px(space::XL)
         .gap_0()
         .child(slot)
 }
@@ -441,36 +441,62 @@ impl Processes {
         .detach();
     }
 
-    fn header(&self, no_check: bool, cx: &mut Context<Self>) -> AnyElement {
-        let mut right = row().flex_none().gap(space::XS);
-        if let Some(picker) = self.repo_picker(cx) {
-            right = right.child(picker);
+    /// The page's name, or how many processes there are on a tab that has the name already.
+    fn header(&self, count: usize, no_check: bool, cx: &mut Context<Self>) -> Div {
+        let listed = self.form.is_none() && count > 0;
+        if self.fixed.is_some() && !listed {
+            return div().flex_none().h(space::LG);
         }
-        if no_check {
-            right = right.child(
-                button("processes.check.show", "Set up a check")
-                    .quiet()
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.selected = None;
-                        cx.notify();
-                    })),
-            );
-        }
-        if self.repo.is_some() {
-            right = right.child(
-                button("processes.new", "New")
-                    .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.edit(None, w, cx))),
-            );
-        }
-        tracked("processes.bar")
+        let name = match (&self.fixed, count) {
+            (None, _) => title("Processes"),
+            (Some(_), 1) => small("1 process").dim(),
+            (Some(_), n) => small(format!("{n} processes")).dim(),
+        };
+        let right = row()
+            .flex_none()
+            .gap(space::XS)
+            .children(self.repo_picker(cx))
+            .when(listed && no_check, |d| {
+                d.child(
+                    button("processes.check.show", "Set up a check")
+                        .quiet()
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.selected = None;
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(listed, |d| d.child(self.new_button(false, cx)));
+        let bar = tracked("processes.bar")
             .flex()
             .flex_none()
             .items_center()
             .w_full()
+            .h(height::control())
             .gap(space::SM)
             .overflow_hidden()
-            .child(div().flex_1().min_w_0().child(title("Processes")))
-            .child(right)
+            .child(div().flex_1().min_w_0().child(name))
+            .child(right);
+        let top = match self.fixed {
+            Some(_) => space::MD,
+            None => space::XL,
+        };
+        middle(bar).flex_none().pt(top).pb(space::LG)
+    }
+
+    fn new_button(&self, first: bool, cx: &mut Context<Self>) -> Button {
+        let new = button("processes.new", "New process")
+            .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.edit(None, w, cx)));
+        if first { new.main() } else { new }
+    }
+
+    /// What a process is, and the button that adds the first.
+    fn none_yet(&self, cx: &mut Context<Self>) -> AnyElement {
+        let what =
+            "A process is a command this repository runs, such as a dev server or a watcher.";
+        empty(what)
+            .id("processes.empty")
+            .button(self.new_button(true, cx))
             .into_any_element()
     }
 
@@ -500,26 +526,18 @@ impl Processes {
             };
             return (empty(note).into_any_element(), None);
         }
-        if entries.is_empty() {
-            if has_load_error {
-                return (div().into_any_element(), None);
-            }
-            if missing && let Some(repo) = &self.repo {
-                return self.check_setup(true, repo, cx);
-            }
-            let none = tracked("processes.empty")
-                .aria_label("No processes defined.")
-                .w_full()
-                .child(empty("No processes defined."))
-                .into_any_element();
-            return (none, None);
+        if entries.is_empty() && has_load_error {
+            return (div().into_any_element(), None);
         }
-        let list = self.list_section(entries, window, cx);
+        let list = match entries.is_empty() {
+            true => self.none_yet(cx),
+            false => self.list_section(entries, window, cx),
+        };
         if missing
             && !has_selected
             && let Some(repo) = &self.repo
         {
-            let (setup, footer) = self.check_setup(false, repo, cx);
+            let (setup, footer) = self.check_setup(repo, cx);
             let combined = column()
                 .w_full()
                 .gap(space::LG)
@@ -556,7 +574,7 @@ impl Render for Processes {
             let scripts = procs::check_scripts(cx, self.scope.clone(), repo);
             self.scripts = Some(Interest::shared_view(scripts, cx));
         }
-        let bar = self.header(missing && has_selected && self.form.is_none(), cx);
+        let bar = self.header(entries.len(), missing && has_selected, cx);
         let (body, footer) = self.content(&entries, load_error.is_some(), window, cx);
         tracked("processes")
             .role(Role::Main)
@@ -566,7 +584,7 @@ impl Render for Processes {
             .size_full()
             .min_h_0()
             .gap_0()
-            .child(middle(bar).flex_none().pt(space::LG).pb(space::MD))
+            .child(bar)
             .when_some(self.error.clone(), |d, e| {
                 d.child(
                     middle(banner("processes.error", e).tone(Tone::Bad))
