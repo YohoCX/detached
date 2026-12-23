@@ -2,8 +2,8 @@
 
 use detached_core::types::{Edge, LogRow};
 use gpui_kit::{Bounds, IntoElement, PathBuilder, Pixels, Styled, canvas, fill, point, px, size};
+use kit::theme;
 use kit::tokens::{DOT, LINE};
-use ui::theme::theme;
 
 const LANE: f32 = 14.;
 
