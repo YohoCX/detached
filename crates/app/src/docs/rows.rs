@@ -14,7 +14,7 @@ use kit::controls::{button, item, menu, menu_button};
 use kit::patterns::{banner, empty, section};
 use kit::tokens::space;
 
-use super::{DocsApp, empty_block, preview};
+use super::{DocsApp, preview};
 use crate::repos::RepoScope;
 
 pub(super) fn doc_title(d: &Doc) -> &str {
@@ -174,7 +174,7 @@ impl DocsApp {
                 Some(act) => empty(text).button(act),
                 None => empty(text),
             };
-            empty_block("docs.no-index", "No index", state)
+            state.id("docs.no-index").into_any_element()
         } else {
             let note = match action {
                 Some(act) => banner("docs.no-index", text).button(act),
@@ -262,11 +262,8 @@ impl DocsApp {
                         f.focus(window, cx);
                     });
                 });
-            out.push(empty_block(
-                "docs.no-matches",
-                "No matching docs.",
-                empty("No matching docs.").button(clear),
-            ));
+            let none = empty("No matching docs.").id("docs.no-matches");
+            out.push(none.button(clear).into_any_element());
         }
         out
     }

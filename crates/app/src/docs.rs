@@ -68,16 +68,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     )]
 }
 
-fn empty_block(id: &'static str, label: &'static str, state: Empty) -> AnyElement {
-    div()
-        .id(id)
-        .test_support()
-        .aria_label(label)
-        .w_full()
-        .child(state)
-        .into_any_element()
-}
-
 fn task_box(text: &'static str, cx: &App) -> AnyElement {
     div()
         .id("docs.index-preview.task")
@@ -492,7 +482,7 @@ impl DocsApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let Some(repo) = self.repo.clone() else {
-            let mut state = empty("Select a repository.");
+            let mut state = empty("Select a repository.").id("docs.message");
             if Workspace::get(cx).repos().is_empty() {
                 state =
                     state
@@ -500,11 +490,7 @@ impl DocsApp {
                             |_, window, cx| pages::open(pages::REPOSITORIES, window, cx),
                         ));
             }
-            return column().gap(space::LG).child(empty_block(
-                "docs.message",
-                "Select a repository.",
-                state,
-            ));
+            return column().gap(space::LG).child(state);
         };
         let mut items = Vec::new();
         if let Some(err) = error {
@@ -519,8 +505,8 @@ impl DocsApp {
         }
         let Some(docs) = docs else {
             if items.is_empty() && loading {
-                let state = empty("Loading docs…");
-                items.push(empty_block("docs.message", "Loading docs…", state));
+                let state = empty("Loading docs…").id("docs.message");
+                items.push(state.into_any_element());
             }
             return column().gap(space::LG).children(items);
         };
@@ -529,8 +515,7 @@ impl DocsApp {
         }
         if docs.all.is_empty() {
             if docs.index {
-                let state = empty("No docs yet.");
-                items.push(empty_block("docs.empty", "No docs yet.", state));
+                items.push(empty("No docs yet.").id("docs.empty").into_any_element());
             }
             return column().gap(space::LG).children(items);
         }

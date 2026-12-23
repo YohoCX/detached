@@ -69,16 +69,6 @@ fn middle(inner: impl IntoElement) -> Div {
     row().w_full().justify_center().px(space::XL).child(inner)
 }
 
-fn empty_block(id: &'static str, label: impl Into<SharedString>, state: Empty) -> AnyElement {
-    div()
-        .id(id)
-        .test_support()
-        .aria_label(label)
-        .w_full()
-        .child(state)
-        .into_any_element()
-}
-
 fn focus_ring(cx: &App) -> BoxShadow {
     BoxShadow {
         color: colors(cx).run.opacity(0.6),
@@ -602,7 +592,7 @@ impl MrList {
         }
     }
 
-    fn setup_empty(&self, repo: String, problem: String) -> AnyElement {
+    fn setup_empty(&self, repo: String, problem: String) -> Empty {
         let text = if problem.starts_with("No account for ") {
             "Connect GitLab or GitHub to see merge requests".to_owned()
         } else {
@@ -611,16 +601,16 @@ impl MrList {
         let connect = button("mrs.settings", "Connect…").on_click(move |_, _, cx| {
             settings::open_repo(cx, "repository", repo.clone());
         });
-        empty_block("mrs.setup", text.clone(), empty(text).button(connect))
+        empty(text).button(connect)
     }
 
-    fn error_empty(&self, err: String, cx: &mut Context<Self>) -> AnyElement {
+    fn error_empty(&self, err: String, cx: &mut Context<Self>) -> Empty {
         let retry = button("mrs.retry", "Try again")
             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
-        empty_block("mrs.note", err.clone(), empty(err).button(retry))
+        empty(err).button(retry)
     }
 
-    fn no_match_empty(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn no_match_empty(&self, cx: &mut Context<Self>) -> Empty {
         let clear = button("mrs.clear", "Clear search")
             .quiet()
             .on_click(cx.listener(|this, _, window, cx| {
@@ -633,11 +623,7 @@ impl MrList {
                 this.scroll = UniformListScrollHandle::new();
                 cx.notify();
             }));
-        empty_block(
-            "mrs.note",
-            "No merge requests match",
-            empty("No merge requests match").button(clear),
-        )
+        empty("No merge requests match").button(clear)
     }
 
     fn render_rows(
@@ -743,20 +729,20 @@ impl Render for MrList {
         let body = match items {
             MrItems::Rows(rows) => self.render_rows(rows, shown, window, cx),
             other => {
+                let id = match other {
+                    MrItems::Setup(..) => "mrs.setup",
+                    _ => "mrs.note",
+                };
                 let state = match other {
-                    MrItems::NoRepo => {
-                        empty_block("mrs.note", "No repository", empty("No repository"))
-                    }
-                    MrItems::Loading => empty_block("mrs.note", "Loading…", empty("Loading…")),
+                    MrItems::NoRepo => empty("No repository"),
+                    MrItems::Loading => empty("Loading…"),
                     MrItems::Setup(repo, problem) => self.setup_empty(repo, problem),
                     MrItems::Error(err) => self.error_empty(err, cx),
-                    MrItems::Empty => {
-                        empty_block("mrs.note", "No merge requests", empty("No merge requests"))
-                    }
+                    MrItems::Empty => empty("No merge requests"),
                     MrItems::NoMatch => self.no_match_empty(cx),
                     MrItems::Rows(_) => unreachable!(),
                 };
-                scroll("mrs.empty", middle(state).pb(space::XL)).into_any_element()
+                scroll("mrs.empty", middle(state.id(id)).pb(space::XL)).into_any_element()
             }
         };
         let stale = stale_error.map(|e| {
