@@ -15,7 +15,7 @@ pub(super) fn register(cx: &mut App) -> Vec<crate::actions::Registration> {
         active_host(cx).map(|h| (h.name, h.state == LinkState::Online))
     });
     crate::dock::register_new_tab(cx, "ports", 40, |menu, target, cx| {
-        let ports = item("ports", "Ports").icon(Icon::Server);
+        let ports = item("ports", "Ports").icon(Icon::Share);
         let keys = crate::keymap::chord_for("ports.open", cx);
         menu.item(ports.keys(keys).on_click(move |w, cx| {
             target.focus(w, cx);

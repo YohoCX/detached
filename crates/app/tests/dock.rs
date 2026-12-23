@@ -143,7 +143,7 @@ fn the_palette_brings_a_tool_into_the_panel(cx: &mut TestAppContext) {
     cx.click("sessions.row.main");
     for (title, kind) in [
         ("Council", "tool"),
-        ("Merge Requests", "tool"),
+        ("Merge requests", "tool"),
         ("Pipelines", "tool"),
         ("Log", "tool"),
         ("Terminal", "terminal"),

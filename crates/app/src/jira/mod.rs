@@ -33,7 +33,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         name: "jira",
         id: "tool.Jira",
         title: "Issues",
-        icon: kit::basis::Icon::Overview,
+        icon: kit::basis::Icon::Issue,
         shelf: Shelf::Add(80),
         action: Some("panel.jira"),
         badge: None,
