@@ -348,13 +348,13 @@ fn the_pipelines_tab_lists_the_mr_heads_pipelines(cx: &mut TestAppContext) {
         cx.find(("pipeline", 150u64)).is_none(),
         "main's pipeline is not the MR's"
     );
-    assert!(cx.find("pipelines.run").is_none() && cx.find("pipelines.scope").is_none());
+    assert!(cx.find("pipelines.run").is_none() && cx.find("pipelines.branch").is_none());
     let requests = || requested(&forge, &format!("{GL_MR}/pipelines"));
     assert_eq!(requests(), 1);
     cx.click(("pipeline", 100u64));
     wait_until(cx, |cx| cx.find(("job", 101u64)).is_some());
     open_tab(cx, "bottom.Pipelines");
-    click_in(cx, "pipelines.scope", 1usize);
+    choose(cx, "pipelines.branch", "All branches");
     let gitlab = repo_path(cx, "gitlab");
     cx.click(mr_tab_id(&gitlab, 1));
     assert!(cx.find(("job", 101u64)).is_some());

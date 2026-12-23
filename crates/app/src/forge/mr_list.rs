@@ -17,14 +17,14 @@ use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, column, divider, list, row, scroll, tiny, title};
 use kit::controls::{FieldEvent, FieldState, button, dot, icon_button, search, select, tag, tip};
-use kit::patterns::{Empty, ListRow, banner, empty, list_row};
+use kit::patterns::{ListRow, banner, empty, list_row};
 use kit::tokens::{RING, height, radius, space, width};
 use kit::{Tone, colors};
 
 use super::mr::{bare_title, location, number};
-use super::{name, now};
+pub(super) use super::pipeline_tone;
+use super::{empty_block, middle, name, now, setup_empty};
 use crate::repos::{self, RepoScope};
-use crate::settings;
 use crate::util::{ago, fuzzy};
 
 const FILTERS: [(MrFilter, &str); 5] = [
@@ -34,16 +34,6 @@ const FILTERS: [(MrFilter, &str); 5] = [
     (MrFilter::Assigned, "Assigned to me"),
     (MrFilter::All, "All states"),
 ];
-
-pub(super) fn pipeline_tone(s: &PipelineStatus) -> Tone {
-    match s {
-        PipelineStatus::Success => Tone::Good,
-        PipelineStatus::Failed => Tone::Bad,
-        PipelineStatus::Running => Tone::Runs,
-        PipelineStatus::Pending | PipelineStatus::Manual => Tone::Waits,
-        PipelineStatus::Canceled | PipelineStatus::Skipped => Tone::Dim,
-    }
-}
 
 fn open_mr(repo: String, number: u64, window: &mut Window, cx: &mut App) {
     let loc = location(repo, number);
@@ -62,21 +52,6 @@ fn pipeline_explanation(status: Option<&PipelineStatus>) -> &'static str {
         Some(PipelineStatus::Manual) => "The CI pipeline needs manual action.",
         None => "No CI pipeline is reported for this merge request.",
     }
-}
-
-fn middle(inner: impl IntoElement) -> Div {
-    let inner = div().w_full().min_w_0().max_w(width::page()).child(inner);
-    row().w_full().justify_center().px(space::XL).child(inner)
-}
-
-fn empty_block(id: &'static str, label: impl Into<SharedString>, state: Empty) -> AnyElement {
-    div()
-        .id(id)
-        .test_support()
-        .aria_label(label)
-        .w_full()
-        .child(state)
-        .into_any_element()
 }
 
 fn focus_ring(cx: &App) -> BoxShadow {
@@ -603,15 +578,14 @@ impl MrList {
     }
 
     fn setup_empty(&self, repo: String, problem: String) -> AnyElement {
-        let text = if problem.starts_with("No account for ") {
-            "Connect GitLab or GitHub to see merge requests".to_owned()
-        } else {
-            problem
-        };
-        let connect = button("mrs.settings", "Connect…").on_click(move |_, _, cx| {
-            settings::open_repo(cx, "repository", repo.clone());
-        });
-        empty_block("mrs.setup", text.clone(), empty(text).button(connect))
+        setup_empty(
+            "mrs.setup",
+            "mrs.settings",
+            repo,
+            problem,
+            "merge requests",
+            true,
+        )
     }
 
     fn error_empty(&self, err: String, cx: &mut Context<Self>) -> AnyElement {

@@ -1,27 +1,30 @@
 use detached_core::error::Result;
 use detached_core::types::{Project, RunPipeline, Workflow};
-use gpui_kit::base::{TestSupportExt, TestTextExt};
-use gpui_kit::component::input::{Escape, InputEvent, InputState, MoveDown, MoveUp};
+use gpui_kit::base::input::{Escape, MoveDown, MoveUp};
+use gpui_kit::base::{POPUP_PRIORITY, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, InteractiveElement, IntoElement,
-    MouseDownEvent, ParentElement, Pixels, Point, Role, ScrollHandle, SharedString,
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, Focusable, InteractiveElement,
+    IntoElement, MouseDownEvent, ParentElement, Pixels, Point, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, deferred, div,
-    prelude::FluentBuilder, relative,
+    prelude::FluentBuilder,
 };
-
-use super::Pipelines;
 use kernel::calls::{ForgeEdit, ForgeRead, ForgeView, PipelineRunOptions};
 use kernel::repo::Repo;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
-use ui::key_hints::HintClick;
-use ui::{self, DrawnMenu, Icon, Menu, radius, text, theme};
+use kit::basis::{Icon, column, panel, row, small};
+use kit::colors;
+use kit::controls::{FieldEvent, FieldState, button, field, icon_button, select};
+use kit::patterns::sheet;
+use kit::tokens::{height, radius, space, width};
+
+use super::Pipelines;
 
 pub(super) struct RunForm {
     pub(super) repo: String,
     project: Project,
     github: bool,
-    branch: Entity<InputState>,
+    branch: Entity<FieldState>,
     branch_text: String,
     branch_open: bool,
     branch_filtering: bool,
@@ -31,12 +34,12 @@ pub(super) struct RunForm {
     workflows: Vec<Workflow>,
     workflow: usize,
     vars: Vec<RunVariable>,
-    _branch: Subscription,
+    _branch: [Subscription; 3],
 }
 
 struct RunVariable {
-    key: Entity<InputState>,
-    value: Entity<InputState>,
+    key: Entity<FieldState>,
+    value: Entity<FieldState>,
     _changes: [Subscription; 2],
 }
 
@@ -48,6 +51,12 @@ impl RunVariable {
 
 fn var_keys_key(project: &Project) -> String {
     format!("pipelines.varKeys.{}:{}", project.host, project.path)
+}
+
+fn close_branch_menu(f: &mut RunForm) {
+    f.branch_open = false;
+    f.branch_filtering = false;
+    f.branch_hi = None;
 }
 
 impl Pipelines {
@@ -69,9 +78,7 @@ impl Pipelines {
     fn pick_run_branch(&mut self, chosen: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = &mut self.run else { return };
         f.branch_text = chosen.clone();
-        f.branch_open = false;
-        f.branch_filtering = false;
-        f.branch_hi = None;
+        close_branch_menu(f);
         let branch = f.branch.clone();
         branch.update(cx, |input, cx| input.set_value(chosen, window, cx));
         cx.notify();
@@ -177,6 +184,28 @@ impl Pipelines {
         .detach();
     }
 
+    fn make_var(
+        default_key: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> RunVariable {
+        let key = cx.new(|cx| {
+            let f = FieldState::new(window, cx).placeholder("Key");
+            match default_key {
+                Some(k) => f.default_value(k),
+                None => f,
+            }
+        });
+        let value = cx.new(|cx| FieldState::new(window, cx).placeholder("Value"));
+        let changes =
+            [&key, &value].map(|input| cx.subscribe(input, |_, _, _: &FieldEvent, cx| cx.notify()));
+        RunVariable {
+            key,
+            value,
+            _changes: changes,
+        }
+    }
+
     fn mount_run_form(
         &mut self,
         repo: String,
@@ -185,20 +214,27 @@ impl Pipelines {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let branch = cx.new(|cx| InputState::new(window, cx).default_value(branch_name.clone()));
-        let _branch = cx.subscribe_in(
+        let branch = cx.new(|cx| FieldState::new(window, cx).default_value(branch_name.clone()));
+        let focus = branch.focus_handle(cx);
+        let on_focus = cx.on_focus(&focus, window, |this, _, cx| {
+            if let Some(f) = &mut this.run {
+                f.branch_open = true;
+                f.branch_filtering = false;
+                f.branch_hi = None;
+                cx.notify();
+            }
+        });
+        let on_blur = cx.on_blur(&focus, window, |this, _, cx| {
+            if let Some(f) = &mut this.run {
+                close_branch_menu(f);
+                cx.notify();
+            }
+        });
+        let on_event = cx.subscribe_in(
             &branch,
             window,
-            |this, input, e: &InputEvent, window, cx| match e {
-                InputEvent::Focus => {
-                    if let Some(f) = &mut this.run {
-                        f.branch_open = true;
-                        f.branch_filtering = false;
-                        f.branch_hi = None;
-                    }
-                    cx.notify();
-                }
-                InputEvent::Change => {
+            |this, input, e: &FieldEvent, window, cx| match e {
+                FieldEvent::Change => {
                     if let Some(f) = &mut this.run {
                         let val = input.read(cx).value().to_string();
                         if val != f.branch_text {
@@ -210,15 +246,7 @@ impl Pipelines {
                     }
                     cx.notify();
                 }
-                InputEvent::Blur => {
-                    if let Some(f) = &mut this.run {
-                        f.branch_open = false;
-                        f.branch_filtering = false;
-                        f.branch_hi = None;
-                    }
-                    cx.notify();
-                }
-                InputEvent::PressEnter { .. } => {
+                FieldEvent::PressEnter { .. } => {
                     let chosen = this.run.as_ref().and_then(|f| {
                         let i = f.branch_open.then_some(f.branch_hi).flatten()?;
                         this.branch_matches(f, cx).into_iter().nth(i)
@@ -227,13 +255,12 @@ impl Pipelines {
                         this.pick_run_branch(chosen, window, cx);
                     } else {
                         if let Some(f) = &mut this.run {
-                            f.branch_open = false;
-                            f.branch_filtering = false;
-                            f.branch_hi = None;
+                            close_branch_menu(f);
                         }
                         cx.notify();
                     }
                 }
+                _ => {}
             },
         );
         let saved_keys: Vec<String> =
@@ -241,21 +268,7 @@ impl Pipelines {
         let vars = saved_keys
             .into_iter()
             .filter(|k| !k.trim().is_empty())
-            .map(|k| {
-                let key = cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .placeholder("Key")
-                        .default_value(k)
-                });
-                let value = cx.new(|cx| InputState::new(window, cx).placeholder("Value"));
-                let changes = [&key, &value]
-                    .map(|input| cx.subscribe(input, |_, _, _: &InputEvent, cx| cx.notify()));
-                RunVariable {
-                    key,
-                    value,
-                    _changes: changes,
-                }
-            })
+            .map(|k| Self::make_var(Some(k), window, cx))
             .collect();
         self.run = Some(RunForm {
             repo,
@@ -271,107 +284,16 @@ impl Pipelines {
             workflows: form.workflows,
             workflow: 0,
             vars,
-            _branch,
+            _branch: [on_focus, on_blur, on_event],
         });
-    }
-
-    pub(super) fn quick_run(
-        &mut self,
-        repo: String,
-        branch: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.read_only || self.busy || self.mr.is_some() {
-            return;
-        }
-        let listed = self
-            .lists
-            .get(&repo)
-            .and_then(|(l, _)| Some(l.read(cx).value.as_ref()?.first()?.project.clone()));
-        let scope = self.scope.id().clone();
-        self.run_seq += 1;
-        let seq = self.run_seq;
-        let form =
-            self.scope.forge_read(
-                cx,
-                repo.clone(),
-                ForgeRead::RunOptions(listed),
-                |view| match view {
-                    ForgeView::RunOptions(form) => Some(form),
-                    _ => None,
-                },
-            );
-        crate::spawn_entity_in(window, cx, async move |this, cx| {
-            let form = form.await;
-            cx.update(|window, cx| {
-                this.update(cx, |this, cx| {
-                    if this.scope.id() != &scope || this.run_seq != seq {
-                        return;
-                    }
-                    match form {
-                        Ok(None) => this.note = Some(this.setup_note_text(&repo, cx)),
-                        Ok(Some(form)) if !form.github || form.workflows.len() == 1 => {
-                            let workflow = form
-                                .workflows
-                                .first()
-                                .filter(|_| form.github)
-                                .map(|w| w.id.clone());
-                            let input = RunPipeline {
-                                project: form.project,
-                                branch,
-                                workflow,
-                                variables: vec![],
-                            };
-                            this.act(repo, ForgeEdit::Run(input), None, cx);
-                        }
-                        Ok(Some(form)) => {
-                            this.note = None;
-                            this.ensure_branches(&repo, true, cx);
-                            this.mount_run_form(repo, form, branch, window, cx);
-                        }
-                        Err(e) => this.note = Some(e.to_string()),
-                    }
-                    cx.notify();
-                })
-            })
-            .ok();
-        })
-        .detach();
     }
 
     fn add_var(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let key = cx.new(|cx| InputState::new(window, cx).placeholder("Key"));
-        let value = cx.new(|cx| InputState::new(window, cx).placeholder("Value"));
+        let var = Self::make_var(None, window, cx);
         if let Some(f) = &mut self.run {
-            let changes = [&key, &value]
-                .map(|input| cx.subscribe(input, |_, _, _: &InputEvent, cx| cx.notify()));
-            f.vars.push(RunVariable {
-                key,
-                value,
-                _changes: changes,
-            });
+            f.vars.push(var);
         }
         cx.notify();
-    }
-
-    fn pick_workflow(&mut self, e: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(f) = &self.run else { return };
-        let this = cx.weak_entity();
-        let items = f.workflows.iter().enumerate();
-        let menu = items.fold(Menu::default(), |menu, (i, w)| {
-            let this = this.clone();
-            menu.item(w.name.clone(), move |_, cx| {
-                this.update(cx, |this, cx| {
-                    if let Some(f) = &mut this.run {
-                        f.workflow = i;
-                    }
-                    cx.notify();
-                })
-                .ok();
-            })
-        });
-        menu.show(e.position(), window, cx);
     }
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -416,336 +338,273 @@ impl Pipelines {
         self.act(repo, ForgeEdit::Run(input), None, cx);
     }
 
-    pub(super) fn form(
-        &self,
-        f: &RunForm,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let t = theme(cx);
-        let branch_text = f.branch.read(cx).value().to_string();
-        let blank = branch_text.trim().is_empty();
+    pub(super) fn run_sheet(&self, f: &RunForm, cx: &mut Context<Self>) -> AnyElement {
+        let blank = f.branch.read(cx).value().trim().is_empty();
         let can_submit = !self.busy && !blank && (!f.github || !f.workflows.is_empty());
-        let has_invalid_key = f.vars.iter().any(|var| var.missing_key(cx));
-        let field = |label: &'static str, e: AnyElement| {
-            div()
-                .flex()
-                .items_center()
-                .min_w_0()
-                .max_w_full()
-                .gap(ui::space::XS)
-                .child(div().flex_none().child(label))
-                .child(e)
+        let close_this = cx.weak_entity();
+        let close = move |_: &mut Window, cx: &mut App| {
+            close_this
+                .update(cx, |this, cx| {
+                    this.run = None;
+                    cx.notify();
+                })
+                .ok();
         };
-        let (session_repos, current_name) = {
-            let w = Workspace::get(cx);
-            (
-                w.session_repos().to_vec(),
-                SharedString::from(w.name_of(&f.repo).to_owned()),
-            )
-        };
-        let project_picker = (self.fixed.is_none() && session_repos.len() >= 2).then(|| {
-            let this = cx.weak_entity();
-            let mut menu = DrawnMenu::default();
-            for repo in &session_repos {
-                let checked = repo.path == f.repo;
-                let path = repo.path.clone();
-                let this = this.clone();
-                menu = menu
-                    .item(repo.name.clone(), move |window, cx| {
-                        this.update(cx, |this, cx| {
-                            this.open_run_for(Some(path.clone()), window, cx);
-                        })
-                        .ok();
-                    })
-                    .checked(checked);
-            }
-            let tip = current_name.clone();
-            let trigger = ui::pressable_shrink("run.project")
-                .test_support()
-                .role(Role::ComboBox)
-                .aria_value(current_name.clone())
-                .max_w(theme::forge::run_project_max())
-                .gap(ui::space::XS)
-                .h(theme::forge::sub_row())
-                .px(ui::space::MD)
-                .border_1()
-                .border_color(t.line)
-                .rounded(radius::ITEM)
-                .bg(t.input)
-                .tooltip(ui::tooltip::for_text(tip))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .child(current_name.clone().test_text(current_name)),
-                )
-                .child(Icon::Down.size(theme::control::SMALL_ICON));
-            field(
-                "Project",
-                menu.button("run.project.menu", trigger, window, cx)
-                    .into_any_element(),
-            )
-        });
+        let cancel =
+            button("run.cancel", "Cancel")
+                .quiet()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.run = None;
+                    cx.notify();
+                }));
+        let start = button("run.start", "Run")
+            .main()
+            .busy(self.busy)
+            .disabled(!can_submit)
+            .on_click(cx.listener(|this, _, window, cx| this.start(window, cx)));
+        sheet("run.form", "Run pipeline", close)
+            .children(self.run_project_field(f, cx))
+            .child(self.run_branch_field(f, cx))
+            .children(self.run_workflow_field(f, cx))
+            .child(self.run_vars_section(f, cx))
+            .act(cancel)
+            .act(start)
+            .into_any_element()
+    }
 
-        let matching_branches: Vec<String> = if f.branch_open {
+    fn run_project_field(&self, f: &RunForm, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let session_repos = Workspace::get(cx).session_repos().to_vec();
+        if self.fixed.is_some() || session_repos.len() < 2 {
+            return None;
+        }
+        let picked = session_repos.iter().position(|r| r.path == f.repo);
+        let names: Vec<SharedString> = session_repos
+            .iter()
+            .map(|r| r.name.clone().into())
+            .collect();
+        let paths: Vec<String> = session_repos.into_iter().map(|r| r.path).collect();
+        let this = cx.weak_entity();
+        let picker = select("run.project", "Repository", names)
+            .picked(picked)
+            .on_pick(move |ix, window, cx| {
+                if let Some(path) = paths.get(ix).cloned() {
+                    this.update(cx, |this, cx| this.open_run_for(Some(path), window, cx))
+                        .ok();
+                }
+            });
+        Some(
+            column()
+                .w_full()
+                .gap(space::XS)
+                .child(small("Repository").dim())
+                .child(picker)
+                .into_any_element(),
+        )
+    }
+
+    fn run_branch_field(&self, f: &RunForm, cx: &mut Context<Self>) -> AnyElement {
+        let matches = if f.branch_open {
             self.branch_matches(f, cx)
         } else {
             vec![]
         };
-        let n_branches = matching_branches.len();
-        let hi = f.branch_hi;
-        let branch_field = div()
+        let n = matches.len();
+        let toggle = icon_button("run.branch.toggle", Icon::Down, "Choose branch").on_click(
+            cx.listener(|this, e: &ClickEvent, window, cx| {
+                if let Some(f) = &mut this.run {
+                    let down = match e {
+                        ClickEvent::Mouse(m) => Some(m.down.position),
+                        _ => None,
+                    };
+                    if down.is_some() && f.branch_dismissed_at.take() == down {
+                        return;
+                    }
+                    f.branch_open = !f.branch_open;
+                    f.branch_filtering = false;
+                    f.branch_hi = None;
+                    if f.branch_open {
+                        f.branch.update(cx, |input, cx| input.focus(window, cx));
+                    }
+                }
+                cx.notify();
+            }),
+        );
+        let input_row = row()
             .relative()
-            .flex()
-            .items_center()
-            .gap(ui::space::XXS)
+            .w_full()
+            .gap(space::XS)
             .capture_action(cx.listener(|this, _: &Escape, _, cx| {
                 if let Some(f) = &mut this.run
                     && f.branch_open
                 {
-                    f.branch_open = false;
-                    f.branch_filtering = false;
-                    f.branch_hi = None;
+                    close_branch_menu(f);
                     cx.notify();
                     cx.stop_propagation();
                 }
             }))
-            .when(n_branches > 0, |d| {
+            .when(n > 0, |d| {
                 d.capture_action(cx.listener(move |this, _: &MoveDown, _, cx| {
-                    this.step_run_branch(true, n_branches, cx);
+                    this.step_run_branch(true, n, cx);
                     cx.stop_propagation();
                 }))
                 .capture_action(cx.listener(move |this, _: &MoveUp, _, cx| {
-                    this.step_run_branch(false, n_branches, cx);
+                    this.step_run_branch(false, n, cx);
                     cx.stop_propagation();
                 }))
             })
             .child(
-                ui::input(&f.branch, cx)
-                    .id("run.branch")
-                    .w(theme::forge::run_branch()),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(field("run.branch", &f.branch, "Branch")),
             )
-            .child(
-                ui::icon_button(
-                    "run.branch.toggle",
-                    Icon::Down.size(theme::control::SMALL_ICON),
-                    cx,
-                )
-                .test_support()
-                .tooltip(ui::tooltip::for_text("Choose branch"))
-                .on_hint_click(cx.listener(|this, e: &ClickEvent, window, cx| {
-                    if let Some(f) = &mut this.run {
-                        let down = match e {
-                            ClickEvent::Mouse(m) => Some(m.down.position),
-                            _ => None,
-                        };
-                        if down.is_some() && f.branch_dismissed_at.take() == down {
-                            return;
-                        }
-                        f.branch_open = !f.branch_open;
-                        f.branch_filtering = false;
-                        f.branch_hi = None;
-                        if f.branch_open {
-                            f.branch.update(cx, |input, cx| input.focus(window, cx));
-                        }
-                    }
-                    cx.notify();
-                })),
-            )
-            .when(n_branches > 0, |d| {
-                let rows = matching_branches.into_iter().enumerate().map(|(i, name)| {
-                    let chosen = name.clone();
-                    ui::pressable(("run.branch.item", i))
-                        .test_support()
-                        .aria_label(name.clone())
-                        .h(theme::forge::sub_row())
-                        .px(ui::space::MD)
-                        .rounded(radius::ITEM)
-                        .map(|r| match hi == Some(i) {
-                            true => r.bg(t.selected),
-                            false => r.hover(|s| s.bg(t.hover)),
-                        })
-                        .child(div().min_w_0().truncate().child(name))
-                        .on_hint_click(cx.listener(move |this, _, window, cx| {
-                            this.pick_run_branch(chosen.clone(), window, cx);
-                        }))
-                });
-                d.child(deferred(
-                    ui::glass(div(), cx)
-                        .bg(t.code)
-                        .id("run.branch.list")
-                        .test_support()
-                        .occlude()
-                        .on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                            if let Some(f) = &mut this.run
-                                && f.branch_open
-                            {
-                                f.branch_open = false;
-                                f.branch_filtering = false;
-                                f.branch_hi = None;
-                                f.branch_dismissed_at = Some(e.position);
-                                cx.notify();
-                            }
-                        }))
-                        .absolute()
-                        .top_full()
-                        .left_0()
-                        .w(theme::forge::run_branch())
-                        .mt(ui::space::XS)
-                        .p(ui::space::XS)
-                        .max_h(theme::forge::branch_menu_max())
-                        .overflow_y_scroll()
-                        .track_scroll(&f.branch_scroll)
-                        .text_size(text::small())
-                        .children(rows),
-                ))
-            });
-
-        let workflow: SharedString = f
-            .workflows
-            .get(f.workflow)
-            .map_or("".into(), |w| w.name.clone().into());
-        let vars = f.vars.iter().enumerate().map(|(i, var)| {
-            let missing = var.missing_key(cx);
-            div()
-                .flex()
-                .items_start()
-                .gap(ui::space::XS)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(ui::space::XS)
-                        .child(
-                            ui::input(&var.key, cx)
-                                .id(("run.key", i))
-                                .w(theme::forge::run_var()),
-                        )
-                        .when(missing, |d| {
-                            d.child(
-                                div()
-                                    .id(("run.key.error", i))
-                                    .test_support()
-                                    .aria_label("Enter a key for this value")
-                                    .text_color(t.error)
-                                    .child("Key required"),
-                            )
-                        }),
-                )
-                .child(
-                    ui::input(&var.value, cx)
-                        .id(("run.value", i))
-                        .w(theme::forge::run_var()),
-                )
-                .child(
-                    ui::icon_button(
-                        ("run.remove", i),
-                        Icon::Close.size(theme::control::SMALL_ICON),
-                        cx,
-                    )
-                    .test_support()
-                    .tooltip(ui::tooltip::for_text("Remove"))
-                    .on_hint_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(f) = &mut this.run {
-                            f.vars.remove(i);
-                        }
-                        cx.notify();
-                    })),
-                )
-        });
-        let fields = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .min_w_0()
-            .gap(ui::space::SM)
-            .px(ui::space::MD)
-            .py(ui::space::SM)
-            .children(project_picker)
-            .child(field("Branch", branch_field.into_any_element()))
-            .when(f.github, |d| {
-                let tip = workflow.clone();
-                let pick = ui::pressable_shrink("run.workflow")
-                    .test_support()
-                    .role(Role::ComboBox)
-                    .aria_value(workflow.clone())
-                    .max_w(theme::forge::workflow_max())
-                    .gap(ui::space::XS)
-                    .h(theme::forge::sub_row())
-                    .px(ui::space::MD)
-                    .border_1()
-                    .border_color(t.line)
-                    .rounded(radius::ITEM)
-                    .bg(t.input)
-                    .tooltip(ui::tooltip::for_text(tip))
-                    .on_hint_click(
-                        cx.listener(|this, e, window, cx| this.pick_workflow(e, window, cx)),
-                    )
-                    .child(div().min_w_0().truncate().child(workflow))
-                    .child(Icon::Down.size(theme::control::SMALL_ICON));
-                d.child(field("Workflow", pick.into_any_element()))
-            })
-            .children(vars);
-        let footer = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(ui::space::SM)
-            .px(ui::space::MD)
-            .py(ui::space::SM)
-            .child(
-                ui::icon_button("run.add", Icon::Plus.size(theme::control::SMALL_ICON), cx)
-                    .test_support()
-                    .child(if f.github { "Input" } else { "Variable" })
-                    .on_hint_click(cx.listener(|this, _, window, cx| this.add_var(window, cx))),
-            )
+            .child(toggle)
+            .when(n > 0, |d| d.child(self.run_branch_dropdown(f, matches, cx)));
+        column()
+            .w_full()
+            .gap(space::XS)
             .child(
                 div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_end()
-                    .gap(ui::space::SM)
-                    .child(
-                        ui::disabled(
-                            ui::primary_button("run.start", "Run", cx)
-                                .when(!can_submit || has_invalid_key, |b| b.opacity(0.5))
-                                .when(can_submit, |b| {
-                                    b.tab_index(0).on_hint_click(cx.listener(
-                                        |this, _, window, cx| {
-                                            this.start(window, cx);
-                                        },
-                                    ))
-                                }),
-                            !can_submit,
-                        )
-                        .test_support(),
-                    )
-                    .child(
-                        ui::button("run.cancel", "Cancel", cx)
-                            .test_support()
-                            .on_hint_click(cx.listener(|this, _, _, cx| {
-                                this.run = None;
-                                cx.notify();
-                            })),
-                    ),
+                    .id("run.branch.label")
+                    .test_support()
+                    .child(small("Branch").dim()),
             )
-            .into_any_element();
-        div()
-            .id("run.form")
-            .test_support()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .min_w_0()
-            .min_h_0()
-            .max_h(relative(0.6))
-            .overflow_hidden()
-            .border_b_1()
-            .border_color(t.line)
-            .text_size(text::small())
-            .child(ui::pinned(fields, footer, cx))
+            .child(input_row)
+            .into_any_element()
+    }
+
+    fn run_branch_dropdown(
+        &self,
+        f: &RunForm,
+        matches: Vec<String>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let c = colors(cx);
+        let hi = f.branch_hi;
+        let rows = matches.into_iter().enumerate().map(|(i, name)| {
+            let chosen = name.clone();
+            let lit = hi == Some(i);
+            div()
+                .id(("run.branch.item", i))
+                .test_support()
+                .role(Role::MenuItem)
+                .aria_label(name.clone())
+                .aria_selected(lit)
+                .flex()
+                .items_center()
+                .w_full()
+                .h(height::row())
+                .px(space::SM)
+                .rounded(radius::ROW)
+                .cursor_pointer()
+                .when(lit, |r| r.bg(c.sel))
+                .when(!lit, |r| r.hover(|s| s.bg(c.hov)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.pick_run_branch(chosen.clone(), window, cx);
+                }))
+                .child(small(name))
+        });
+        deferred(
+            panel(cx)
+                .id("run.branch.list")
+                .test_support()
+                .occlude()
+                .on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                    if let Some(f) = &mut this.run
+                        && f.branch_open
+                    {
+                        close_branch_menu(f);
+                        f.branch_dismissed_at = Some(e.position);
+                        cx.notify();
+                    }
+                }))
+                .absolute()
+                .top_full()
+                .left_0()
+                .w_full()
+                .mt(space::XS)
+                .p(space::XS)
+                .max_h(width::menu())
+                .overflow_y_scroll()
+                .track_scroll(&f.branch_scroll)
+                .children(rows),
+        )
+        .with_priority(POPUP_PRIORITY)
+        .into_any_element()
+    }
+
+    fn run_workflow_field(&self, f: &RunForm, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !f.github {
+            return None;
+        }
+        let names: Vec<SharedString> = f.workflows.iter().map(|w| w.name.clone().into()).collect();
+        let picked = (!names.is_empty()).then_some(f.workflow);
+        let this = cx.weak_entity();
+        let picker = select("run.workflow", "Workflow", names)
+            .picked(picked)
+            .disabled(f.workflows.is_empty())
+            .on_pick(move |ix, _, cx| {
+                this.update(cx, |this, cx| {
+                    if let Some(f) = &mut this.run {
+                        f.workflow = ix;
+                    }
+                    cx.notify();
+                })
+                .ok();
+            });
+        Some(
+            column()
+                .w_full()
+                .gap(space::XS)
+                .child(small("Workflow").dim())
+                .child(picker)
+                .into_any_element(),
+        )
+    }
+
+    fn run_vars_section(&self, f: &RunForm, cx: &mut Context<Self>) -> AnyElement {
+        let (heading, add_label) = if f.github {
+            ("Inputs", "Add input")
+        } else {
+            ("Variables", "Add variable")
+        };
+        let vars = f.vars.iter().enumerate().map(|(i, var)| {
+            let missing = var.missing_key(cx);
+            let remove = icon_button(("run.remove", i), Icon::Close, "Remove").on_click(
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(f) = &mut this.run
+                        && i < f.vars.len()
+                    {
+                        f.vars.remove(i);
+                    }
+                    cx.notify();
+                }),
+            );
+            row()
+                .w_full()
+                .items_start()
+                .gap(space::XS)
+                .child(div().flex_1().min_w_0().child(
+                    field(("run.key", i), &var.key, "Key").fault(missing.then_some("Key required")),
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(field(("run.value", i), &var.value, "Value")),
+                )
+                .child(remove)
+        });
+        let add = button("run.add", add_label)
+            .quiet()
+            .icon(Icon::Plus)
+            .on_click(cx.listener(|this, _, window, cx| this.add_var(window, cx)));
+        column()
+            .w_full()
+            .gap(space::XS)
+            .child(small(heading).dim())
+            .children(vars)
+            .child(row().child(add))
+            .into_any_element()
     }
 }

@@ -258,12 +258,8 @@ pub(crate) async fn local_invitation(
         let id = match host_id {
             Some(id) => id,
             None => {
-                cx.update(|cx| {
-                    blocking::run(cx, move || {
-                        host_key_id(&data_dir)
-                    })
-                })
-                .await?
+                cx.update(|cx| blocking::run(cx, move || host_key_id(&data_dir)))
+                    .await?
             }
         };
         (

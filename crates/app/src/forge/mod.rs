@@ -17,11 +17,17 @@ mod thread;
 pub use api::*;
 
 use detached_core::error::Result;
+use detached_core::types::PipelineStatus;
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Div, Hsla, InteractiveElement, IntoElement,
     ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
 };
+use kit::Tone;
+use kit::basis::row;
+use kit::controls::button;
+use kit::patterns::{Empty, empty};
+use kit::tokens::{space, width};
 
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, DocKind};
@@ -32,9 +38,7 @@ use crate::window::{self, Foot};
 use kernel::activity::{Level, Notice};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
-use ui::key_hints::HintClick;
 use ui::page::labeled;
-use ui::{self, theme};
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let mrs = ToolSpec {
@@ -95,12 +99,18 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             Group::View,
             screens::toggle_pipelines,
         ),
-        actions::register(cx, "pipeline.run", "Run Pipeline…", Group::Vcs, |w, cx| {
-            let target = dock::active_repo(cx);
-            if let Some(view) = dock::open_view::<Pipelines>("pipelines", w, cx) {
-                view.update(cx, |p, cx| p.open_run_for(target, w, cx));
-            }
-        }),
+        actions::register(
+            cx,
+            "pipeline.run",
+            "Run Pipeline…",
+            Group::Vcs,
+            |w, cx| {
+                let target = dock::active_repo(cx);
+                if let Some(view) = dock::open_view::<Pipelines>("pipelines", w, cx) {
+                    view.update(cx, |p, cx| p.open_run_for(target, w, cx));
+                }
+            },
+        ),
     ]
 }
 
@@ -248,28 +258,52 @@ fn note(id: &'static str, text: impl Into<SharedString>, color: Hsla) -> AnyElem
         .into_any_element()
 }
 
-/// Why a repo's forge view is empty, and the way to Settings.
-fn setup_note(
-    id: &'static str,
-    button: &'static str,
-    text: String,
-    repo: String,
-    cx: &App,
-) -> AnyElement {
-    labelled(id, text.clone())
-        .flex()
-        .flex_col()
-        .items_start()
-        .gap(ui::space::MD)
-        .px(ui::space::XL)
-        .py(ui::space::LG)
-        .child(div().text_color(theme(cx).muted).child(text))
-        .child(
-            ui::button(button, "Open Settings", cx)
-                .test_support()
-                .on_hint_click(move |_, _, cx| {
-                    settings::open_repo(cx, "repository", repo.clone());
-                }),
-        )
+fn pipeline_tone(s: &PipelineStatus) -> Tone {
+    match s {
+        PipelineStatus::Success => Tone::Good,
+        PipelineStatus::Failed => Tone::Bad,
+        PipelineStatus::Running => Tone::Runs,
+        PipelineStatus::Pending | PipelineStatus::Manual => Tone::Waits,
+        PipelineStatus::Canceled | PipelineStatus::Skipped => Tone::Dim,
+    }
+}
+
+fn middle(inner: impl IntoElement) -> Div {
+    let inner = div().w_full().min_w_0().max_w(width::page()).child(inner);
+    row().w_full().justify_center().px(space::XL).child(inner)
+}
+
+fn empty_block(id: &'static str, label: impl Into<SharedString>, state: Empty) -> AnyElement {
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(label)
+        .w_full()
+        .child(state)
         .into_any_element()
+}
+
+/// Why a repo's forge view is empty, and the way to Settings.
+fn setup_empty(
+    id: &'static str,
+    button_id: &'static str,
+    repo: String,
+    problem: String,
+    what: &str,
+    can_setup: bool,
+) -> AnyElement {
+    let text = if problem.starts_with("No account for ") {
+        format!("Connect GitLab or GitHub to see {what}")
+    } else {
+        problem
+    };
+    let state = if can_setup {
+        let connect = button(button_id, "Connect…").on_click(move |_, _, cx| {
+            settings::open_repo(cx, "repository", repo.clone());
+        });
+        empty(text.clone()).button(connect)
+    } else {
+        empty(text.clone())
+    };
+    empty_block(id, text, state)
 }

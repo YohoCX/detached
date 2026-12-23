@@ -1,19 +1,22 @@
 use detached_core::types::{Job, JobAction, Pipeline, PipelineAction, PipelineStatus, Stage};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, Context, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Role, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
+    AnyElement, Context, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
-
-use super::super::{color, glyph, name, now, took};
-use super::{Pipelines, status, status_word};
-use crate::util;
 use kernel::doc::{DocRef, Location};
 use kernel::nav;
 use kernel::resource::Resource;
 use kernel::workspace::Workspace;
-use ui::key_hints::HintClick;
-use ui::{self, Icon, radius, text, theme};
+use kit::Tone;
+use kit::basis::{Icon, column, row, small, tiny};
+use kit::controls::{dot, icon_button, tag, tip};
+use kit::patterns::{ListRow, list_row};
+use kit::tokens::{ICON_SMALL, height, space};
+
+use super::super::{name, now, pipeline_tone, took};
+use super::{Pipelines, status_word};
+use crate::util::{ago, when};
 
 fn clock(secs: u64) -> String {
     let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
@@ -33,22 +36,50 @@ fn status_label(p: &Pipeline) -> String {
     status_word(&p.status).into()
 }
 
+fn pipeline_ref(ref_: &str) -> SharedString {
+    if let Some(rest) = ref_.strip_prefix("refs/merge-requests/")
+        && let Some((num, _)) = rest.split_once('/')
+    {
+        return format!("!{num}").into();
+    }
+    if let Some(rest) = ref_.strip_prefix("refs/pull/")
+        && let Some((num, _)) = rest.split_once('/')
+    {
+        return format!("#{num}").into();
+    }
+    ref_.to_owned().into()
+}
+
+fn status_dot(status: &PipelineStatus) -> AnyElement {
+    if *status == PipelineStatus::Skipped {
+        return div().flex_none().size(ICON_SMALL).into_any_element();
+    }
+    let word = status_word(status);
+    div()
+        .id("status")
+        .test_support()
+        .aria_label(word)
+        .flex_none()
+        .child(dot(pipeline_tone(status), word))
+        .into_any_element()
+}
+
 impl Pipelines {
     pub(super) fn row(
         &self,
         repo: &str,
-        repo_chip: Option<String>,
+        repo_name: Option<String>,
         row_id: ElementId,
         p: &Pipeline,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let t = theme(cx);
         let sha = ui::fmt::short_sha(&p.sha, 8).to_string();
         let end = p.finished.unwrap_or_else(now);
         let dur_text = p.started.map(|s| took(Some((end - s).max(0) as u64)));
+        let age_text = (p.created > 0).then(|| ago(p.created, now()));
         let mut meta = p.source.clone();
         if p.created > 0 {
-            meta.push_str(&format!(" · {}", util::when(p.created)));
+            meta.push_str(&format!(" · {}", when(p.created)));
         }
         if let Some(d) = dur_text.as_deref() {
             meta.push_str(&format!(" · {d}"));
@@ -57,56 +88,10 @@ impl Pipelines {
         let subject = self
             .subjects
             .get(&(repo.to_string(), p.sha.clone()))
-            .and_then(|s| s.clone());
-        let failed = p.status == PipelineStatus::Failed;
-        let github = self
-            .hosts
-            .get(repo)
-            .and_then(|hosts| hosts.read(cx).value.as_ref())
-            .is_some_and(|hosts| hosts.github.contains(&p.project.host));
-        let retry_failed = github && p.retryable && failed;
-        let button = |id: &'static str, label: &'static str, a: PipelineAction| {
-            let (repo, project, n) = (repo.to_string(), p.project.clone(), p.id);
-            let run = move |this: &mut Self, cx: &mut Context<Self>| {
-                this.pipeline_action(repo.clone(), project.clone(), n, a.clone(), cx)
-            };
-            self.act_button(id, label, run, cx)
-        };
-        let key = (repo.to_string(), p.id);
-        let is_expanded = self.expanded.contains(&key);
-        let manual_jobs: Vec<Job> = self
-            .jobs
-            .get(&key)
-            .and_then(|(_, _, j)| j.read(cx).value.as_ref())
-            .into_iter()
-            .flatten()
-            .flat_map(|stage| stage.jobs.iter())
-            .filter(|j| j.playable)
-            .cloned()
-            .collect();
-        let play_buttons = (!self.read_only).then(|| {
-            manual_jobs.into_iter().map(|j| {
-                let (repo, project, pid, jid) = (repo.to_string(), p.project.clone(), p.id, j.id);
-                let run = move |this: &mut Self, cx: &mut Context<Self>| {
-                    this.job_action(repo.clone(), pid, project.clone(), jid, JobAction::Play, cx)
-                };
-                self.act_button(("pipeline.play", j.id), format!("▶ {}", j.name), run, cx)
-            })
-        });
-        let subject_part = subject
-            .as_deref()
-            .map(|s| format!(" {s}"))
-            .unwrap_or_default();
-        let chip_part = repo_chip
-            .as_deref()
-            .map(|r| format!(" [{r}]"))
-            .unwrap_or_default();
-        let aria = format!(
-            "{}#{} {} {status_text} {sha} {meta}{subject_part}{chip_part}",
-            glyph(&p.status),
-            p.id,
-            p.ref_,
-        );
+            .and_then(|s| s.as_deref())
+            .and_then(|s| s.lines().next())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         let row_tip = match &subject {
             Some(s) => format!(
                 "#{} {} · {status_text} · {sha} · {meta} · {s}",
@@ -114,105 +99,99 @@ impl Pipelines {
             ),
             None => format!("#{} {} · {status_text} · {sha} · {meta}", p.id, p.ref_),
         };
+        let key = (repo.to_string(), p.id);
+        let is_expanded = self.expanded.contains(&key);
+        let age_tone = if is_expanded { Tone::Dim } else { Tone::Faint };
+        let trailing = row()
+            .flex_none()
+            .gap(space::SM)
+            .when_some(dur_text, |r, d| {
+                r.child(div().flex_none().child(tiny(d).dim()))
+            })
+            .when_some(age_text, |r, a| {
+                r.child(div().flex_none().child(tiny(a).tone(age_tone)))
+            });
+
         let toggle_repo = repo.to_string();
         let p1 = p.clone();
-        div()
-            .id(row_id)
-            .test_support()
-            .role(Role::ListItem)
-            .aria_label(aria)
-            .flex()
-            .items_center()
-            .min_w_0()
-            .overflow_hidden()
-            .gap(ui::space::XS)
-            .px(ui::space::MD)
-            .py(ui::space::XS)
-            .border_b_1()
-            .border_color(t.line.opacity(0.4))
-            .hover(|s| s.bg(t.hover))
-            .child(
-                div()
-                    .id("toggle")
-                    .test_support()
-                    .flex()
-                    .items_center()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .gap(ui::space::SM)
-                    .px(ui::space::XS)
-                    .tooltip(ui::tooltip::for_text(row_tip))
-                    .on_hint_click(
-                        cx.listener(move |this, _, _, cx| this.toggle(&toggle_repo, &p1, cx)),
-                    )
-                    .child(match is_expanded {
-                        true => Icon::Down.size(theme::control::SMALL_ICON),
-                        false => Icon::Chevron.size(theme::control::SMALL_ICON),
-                    })
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(color(&p.status, cx))
-                            .child(glyph(&p.status)),
-                    )
-                    .children(repo_chip.map(|r| ui::repo_chip(r, cx)))
-                    .child(
-                        div()
-                            .flex_none()
-                            .whitespace_nowrap()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("#{}", p.id)),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .max_w(theme::forge::branch_max())
-                            .truncate()
-                            .child(p.ref_.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(text::small())
-                            .text_color(t.muted)
-                            .children(subject),
-                    )
-                    .when_some(dur_text, |d, dur| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .font_family(theme::mono(cx))
-                                .text_size(text::label())
-                                .text_color(t.muted)
-                                .child(dur),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(ui::space::XXS)
-                    .children(play_buttons.into_iter().flatten())
-                    .when(!self.read_only && retry_failed, |d| {
-                        d.child(button(
-                            "retry-failed",
-                            "Retry Failed",
-                            PipelineAction::RetryFailed,
-                        ))
-                    })
-                    .when(!self.read_only && p.retryable, |d| {
-                        d.child(button("retry", "Retry", PipelineAction::Retry))
-                    })
-                    .when(!self.read_only && p.cancellable, |d| {
-                        d.child(button("cancel", "Cancel", PipelineAction::Cancel))
-                    }),
-            )
+        let mut item_row = list_row(row_id, pipeline_ref(&p.ref_))
+            .leading(status_dot(&p.status))
+            .tip(row_tip)
+            .trailing(trailing)
+            .picked(is_expanded)
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_repo, &p1, cx)));
+        if let Some(name) = repo_name {
+            item_row = item_row.folder(format!("{name} · "));
+        }
+        if let Some(line) = subject {
+            item_row = item_row.under(line);
+        }
+        if !self.read_only {
+            item_row = self.pipeline_actions(item_row, repo, p, &key, cx);
+        }
+        item_row
+    }
+
+    fn pipeline_actions(
+        &self,
+        mut item_row: ListRow,
+        repo: &str,
+        p: &Pipeline,
+        key: &(String, u64),
+        cx: &Context<Self>,
+    ) -> ListRow {
+        let manual_jobs: Vec<Job> = self
+            .jobs
+            .get(key)
+            .and_then(|(_, _, j)| j.read(cx).value.as_ref())
+            .into_iter()
+            .flatten()
+            .flat_map(|stage| stage.jobs.iter())
+            .filter(|j| j.playable)
+            .cloned()
+            .collect();
+        for j in manual_jobs {
+            let (r, project, pid, jid) = (repo.to_string(), p.project.clone(), p.id, j.id);
+            item_row = item_row.action(
+                icon_button(
+                    ("pipeline.play", j.id),
+                    Icon::Chevron,
+                    format!("Play {}", j.name),
+                )
+                .disabled(self.busy)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.job_action(r.clone(), pid, project.clone(), jid, JobAction::Play, cx);
+                })),
+            );
+        }
+        let github = self
+            .hosts
+            .get(repo)
+            .and_then(|hosts| hosts.read(cx).value.as_ref())
+            .is_some_and(|hosts| hosts.github.contains(&p.project.host));
+        let act = |id: &'static str, icon: Icon, label: &'static str, a: PipelineAction| {
+            let (r, project, n) = (repo.to_string(), p.project.clone(), p.id);
+            icon_button(id, icon, label)
+                .disabled(self.busy)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.pipeline_action(r.clone(), project.clone(), n, a.clone(), cx);
+                }))
+        };
+        if github && p.retryable && p.status == PipelineStatus::Failed {
+            item_row = item_row.action(act(
+                "retry-failed",
+                Icon::Refresh,
+                "Retry failed",
+                PipelineAction::RetryFailed,
+            ));
+        }
+        if p.retryable {
+            item_row = item_row.action(act("retry", Icon::Refresh, "Retry", PipelineAction::Retry));
+        }
+        if p.cancellable {
+            item_row = item_row.action(act("cancel", Icon::Stop, "Cancel", PipelineAction::Cancel));
+        }
+        item_row
     }
 
     fn job(
@@ -223,7 +202,6 @@ impl Pipelines {
         inline_stage: Option<(usize, &Stage)>,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let t = theme(cx);
         let duration = took(j.duration);
         let doc = DocRef::Job {
             repo: repo.to_string(),
@@ -240,29 +218,21 @@ impl Pipelines {
             doc: Some(doc),
         };
         let scope = self.scope.id().clone();
-        let button = |id: &'static str, label: &'static str, a: JobAction| {
-            let (repo, project, pid, n) = (repo.to_string(), p.project.clone(), p.id, j.id);
-            let run = move |this: &mut Self, cx: &mut Context<Self>| {
-                this.job_action(repo.clone(), pid, project.clone(), n, a.clone(), cx)
-            };
-            self.act_button(id, label, run, cx)
-        };
-        let indent = if inline_stage.is_some() {
-            ui::space::XL
-        } else {
-            ui::space::XXL
-        };
         let inline_name = inline_stage.filter(|(_, g)| !g.name.eq_ignore_ascii_case(&j.name));
-        let stage_prefix = inline_name.map(|(i, g)| {
-            div()
-                .id(("stage", i))
-                .test_support()
-                .aria_label(format!("{}{}", glyph(&g.status), g.name))
-                .flex_none()
-                .text_size(text::small())
-                .text_color(t.muted)
-                .child(format!("{} /", g.name))
-        });
+        let lead = row()
+            .flex_none()
+            .gap(space::SM)
+            .child(status_dot(&j.status))
+            .when_some(inline_name, |r, (i, g)| {
+                r.child(
+                    div()
+                        .id(("stage", i))
+                        .test_support()
+                        .aria_label(g.name.clone())
+                        .flex_none()
+                        .child(tiny(format!("{} /", g.name)).dim()),
+                )
+            });
         let mut job_tip = match inline_name {
             Some((_, g)) => format!("{} / {} · {}", g.name, j.name, name(&j.status)),
             None => format!("{} · {}", j.name, name(&j.status)),
@@ -271,67 +241,45 @@ impl Pipelines {
             job_tip.push_str(" · ");
             job_tip.push_str(&duration);
         }
-        div()
-            .id(("job", j.id))
-            .test_support()
-            .role(Role::ListItem)
-            .aria_label(format!("{}{} {duration}", glyph(&j.status), j.name))
-            .flex()
-            .items_center()
-            .min_w_0()
-            .overflow_hidden()
-            .gap(ui::space::XXS)
-            .h(ui::theme::control::height())
-            .pl(indent)
-            .pr(ui::space::MD)
-            .hover(|s| s.bg(t.hover))
-            .child(
-                div()
-                    .id("open")
-                    .test_support()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .h_full()
-                    .items_center()
-                    .gap(ui::space::SM)
-                    .px(ui::space::XS)
-                    .tooltip(ui::tooltip::for_text(job_tip))
-                    .on_hint_click(move |_, w, cx| {
-                        if Workspace::get(cx).scope().id() == &scope {
-                            nav::visit(cx, &loc);
-                            crate::dock::open_beside(loc.clone().into(), true, w, cx);
-                        }
-                    })
-                    .child(status(&j.status, cx))
-                    .children(stage_prefix)
-                    .child(div().min_w_0().truncate().child(j.name.clone()))
-                    .when(j.allow_failure, |d| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .px(ui::space::SM)
-                                .border_1()
-                                .border_color(t.line)
-                                .rounded(radius::KBD)
-                                .text_size(text::label())
-                                .text_color(t.warning)
-                                .whitespace_nowrap()
-                                .child("allowed to fail"),
-                        )
-                    })
-                    .child(ui::metric(duration, theme::forge::dur_min(), cx).text_color(t.muted)),
-            )
-            .when(!self.read_only && j.playable, |d| {
-                d.child(button("play", "Play", JobAction::Play))
+        let trailing = row()
+            .flex_none()
+            .gap(space::SM)
+            .when(j.allow_failure, |r| {
+                r.child(tag("allowed to fail").tone(Tone::Waits))
             })
-            .when(!self.read_only && j.retryable, |d| {
-                d.child(button("retry", "Retry", JobAction::Retry))
-            })
-            .when(!self.read_only && j.cancellable, |d| {
-                d.child(button("cancel", "Cancel", JobAction::Cancel))
-            })
+            .when(!duration.is_empty(), |r| {
+                r.child(div().flex_none().child(tiny(duration).dim()))
+            });
+        let mut item_row = list_row(("job", j.id), j.name.clone())
+            .leading(lead)
+            .tip(job_tip)
+            .trailing(trailing)
+            .on_click(move |_, w, cx| {
+                if Workspace::get(cx).scope().id() == &scope {
+                    nav::visit(cx, &loc);
+                    crate::dock::open_beside(loc.clone().into(), true, w, cx);
+                }
+            });
+        if !self.read_only {
+            let act = |id: &'static str, icon: Icon, label: &'static str, a: JobAction| {
+                let (r, project, pid, n) = (repo.to_string(), p.project.clone(), p.id, j.id);
+                icon_button(id, icon, label)
+                    .disabled(self.busy)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.job_action(r.clone(), pid, project.clone(), n, a.clone(), cx);
+                    }))
+            };
+            if j.playable {
+                item_row = item_row.action(act("play", Icon::Chevron, "Play", JobAction::Play));
+            }
+            if j.retryable {
+                item_row = item_row.action(act("retry", Icon::Refresh, "Retry", JobAction::Retry));
+            }
+            if j.cancellable {
+                item_row = item_row.action(act("cancel", Icon::Stop, "Cancel", JobAction::Cancel));
+            }
+        }
+        item_row
     }
 
     pub(super) fn expanded(
@@ -342,54 +290,31 @@ impl Pipelines {
         jobs: &Resource<Vec<Stage>>,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let t = theme(cx);
-        let sub = || {
-            div()
-                .flex()
-                .items_center()
-                .min_w_0()
-                .overflow_hidden()
-                .gap(ui::space::SM)
-                .h(theme::forge::sub_row())
-                .pl(ui::space::XL)
-                .pr(ui::space::MD)
-                .text_size(text::small())
-        };
+        let sub = || row().h(height::row()).px(space::SM).gap(space::SM);
         let error = jobs
             .error
             .as_ref()
             .filter(|_| self.scope.is_connected() || jobs.value.is_none());
         let rows: Vec<AnyElement> = match (&jobs.value, error) {
-            (_, Some(e)) => {
-                let tip = e.clone();
-                vec![
-                    sub()
-                        .text_color(t.error)
-                        .child(
-                            div()
-                                .id(("jobs.error", p.id))
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .tooltip(ui::tooltip::for_text(tip))
-                                .child(e.clone()),
-                        )
-                        .into_any_element(),
-                ]
-            }
-            (None, None) => vec![
+            (_, Some(e)) => vec![
                 sub()
-                    .text_color(t.muted)
-                    .child("Loading…")
+                    .child(
+                        div()
+                            .id(("jobs.error", p.id))
+                            .flex_1()
+                            .min_w_0()
+                            .tooltip(tip(e.clone()))
+                            .child(small(e.clone()).tone(Tone::Bad)),
+                    )
                     .into_any_element(),
             ],
+            (None, None) => vec![sub().child(small("Loading…").dim()).into_any_element()],
             (Some(stages), None) if stages.is_empty() => vec![
                 sub()
                     .id(("jobs.empty", p.id))
                     .test_support()
                     .aria_label("No jobs yet")
-                    .text_color(t.muted)
-                    .child("No jobs yet")
+                    .child(small("No jobs yet").dim())
                     .into_any_element(),
             ],
             (Some(stages), None) => stages
@@ -399,35 +324,39 @@ impl Pipelines {
                     if let [only] = g.jobs.as_slice() {
                         return vec![self.job(repo, p, only, Some((i, g)), cx).into_any_element()];
                     }
-                    let tip = g.name.clone();
                     let stage = sub()
                         .id(("stage", i))
                         .test_support()
-                        .aria_label(format!("{}{}", glyph(&g.status), g.name))
-                        .text_color(t.muted)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .tooltip(ui::tooltip::for_text(tip))
+                        .aria_label(g.name.clone())
+                        .tooltip(tip(g.name.clone()))
+                        .child(status_dot(&g.status))
                         .child(
                             div()
-                                .flex_none()
-                                .text_color(color(&g.status, cx))
-                                .child(glyph(&g.status)),
+                                .flex_1()
+                                .min_w_0()
+                                .child(tiny(g.name.clone()).strong().dim()),
                         )
-                        .child(div().flex_1().min_w_0().truncate().child(g.name.clone()))
-                        .when(g.jobs.is_empty(), |d| {
-                            d.child(div().flex_none().whitespace_nowrap().child("0 jobs"))
+                        .when(g.jobs.is_empty(), |r| {
+                            r.child(div().flex_none().child(tiny("0 jobs").faint()))
                         });
                     let mut out = Vec::with_capacity(1 + g.jobs.len());
                     out.push(stage.into_any_element());
-                    out.extend(
-                        g.jobs
-                            .iter()
-                            .map(|j| self.job(repo, p, j, None, cx).into_any_element()),
-                    );
+                    out.extend(g.jobs.iter().map(|j| {
+                        div()
+                            .pl(space::MD)
+                            .child(self.job(repo, p, j, None, cx))
+                            .into_any_element()
+                    }));
                     out
                 })
                 .collect(),
         };
-        div().id(jobs_id).children(rows)
+        column()
+            .id(jobs_id)
+            .w_full()
+            .gap_0()
+            .pl(space::LG)
+            .pb(space::XS)
+            .children(rows)
     }
 }

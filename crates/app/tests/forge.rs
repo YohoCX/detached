@@ -6,7 +6,7 @@ use detached_app::files::{self, DiffDoc, Side};
 use detached_core::api;
 use detached_core::types::{AccountInput, MrAction, Provider};
 use detached_forge_fake::{Forge, Kind, Pipeline, Request, Status};
-use gpui_kit::test::{ElementSnapshot, TestWindowExt};
+use gpui_kit::test::{ElementSnapshot, TestQueryExt, TestWindowExt};
 use gpui_kit::{
     ElementId, ScrollDelta, SharedString, TestAppContext, VisualContext, VisualTestContext,
     WindowVisibility, point, px,
@@ -106,6 +106,18 @@ fn click_in(cx: &mut VisualTestContext, scope: impl Into<ElementId>, id: impl In
     settle(cx);
 }
 
+/// Hovers a `list_row` so its hover actions are shown, then clicks `id` inside it.
+fn click_action(cx: &mut VisualTestContext, row: impl Into<ElementId>, id: impl Into<ElementId>) {
+    let (row, id) = (row.into(), id.into());
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        w.hover(row.clone(), cx);
+        w.render_frame(cx);
+        w.within(row).click(id, cx)
+    });
+    settle(cx);
+}
+
 fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
     cx.find(id)?.label().map(String::from)
 }
@@ -119,7 +131,11 @@ fn label_in(
 }
 
 fn value(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
-    cx.find(id)?.value().map(String::from)
+    let id = id.into();
+    cx.find(id.clone())?
+        .value()
+        .map(String::from)
+        .or_else(|| text_in(cx, id)?.value().map(String::from))
 }
 
 fn type_into(cx: &mut VisualTestContext, id: impl Into<ElementId>, text: &str) {
@@ -171,16 +187,31 @@ fn pane_item(cx: &mut VisualTestContext, name: &str) {
 }
 
 fn pick_pane_item(cx: &mut VisualTestContext, name: &str) {
-    let item = (0usize..20)
-        .map(|n| ("menu.item", n))
-        .find(|&id| label(cx, id).as_deref() == Some(name))
-        .expect("tool in New tab");
+    let menu = ElementId::from(("menu", 0usize));
+    let item = cx
+        .update(|w, cx| {
+            w.render_frame(cx);
+            w.elements()
+                .into_iter()
+                .find(|e| {
+                    e.path().contains(&menu)
+                        && e.label().is_some_and(|l| l.eq_ignore_ascii_case(name))
+                })
+                .and_then(|e| e.path().last().cloned())
+        })
+        .unwrap_or_else(|| panic!("tool {name:?} in New tab"));
     // In a low window the menu scrolls.
-    let bottom = cx.find("menu").unwrap().bounds().bottom();
-    while cx.find(item).unwrap().bounds().bottom() > bottom {
+    let bottom = cx.find(("menu", 0usize)).unwrap().bounds().bottom();
+    while find_in(cx, ("menu", 0usize), item.clone())
+        .unwrap()
+        .bounds()
+        .bottom()
+        > bottom
+    {
         cx.press("down");
     }
-    cx.click(item);
+    cx.update(|w, cx| w.within(("menu", 0usize)).click(item, cx));
+    settle(cx);
 }
 
 /// Opens all runs of `repo` from Checks.
@@ -200,9 +231,9 @@ fn open_pipeline(cx: &mut VisualTestContext, id: u64) {
     assert!(on_screen(cx, "bottom.Pipelines"));
     let row = ("pipeline", id);
     wait_until(cx, |cx| label(cx, row).is_some());
-    let l = label(cx, row).unwrap();
-    assert!(l.starts_with(&format!("✓#{id} feature ")), "{l}");
-    click_in(cx, row, "toggle");
+    assert_eq!(label(cx, row).as_deref(), Some("feature"));
+    assert_eq!(label_in(cx, row, "status").as_deref(), Some("Passed"));
+    cx.click(row);
     wait_until(cx, |cx| {
         label_in(cx, ("jobs", id), ("job", id + 1)).is_some()
     });
@@ -500,7 +531,7 @@ fn the_live_frame_opens_failed_pipelines_and_merge_requests(cx: &mut TestAppCont
     });
     show_runs(cx, "gitlab");
     wait_until(cx, |cx| {
-        label(cx, ("pipeline", 100u64)).is_some_and(|l| l.starts_with("✕"))
+        label_in(cx, ("pipeline", 100u64), "status").as_deref() == Some("Failed")
     });
     assert!(on_screen(cx, "bottom.Pipelines"));
 
@@ -670,10 +701,10 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
     click_in(cx, "mr.tabs", 3usize);
     let pipeline = ("pipeline", 100u64);
     wait_until(cx, |cx| cx.find(pipeline).is_some());
-    click_in(cx, pipeline, "toggle");
+    cx.click(pipeline);
     let job = ("job", 101u64);
     wait_until(cx, |cx| cx.find(job).is_some());
-    click_in(cx, job, "open");
+    cx.click(job);
     wait_until(cx, |cx| label(cx, line(0)).as_deref() == Some("host λ"));
     assert!(cx.find("job.following").is_some());
     cx.click("job.open");
@@ -730,7 +761,7 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
     wait_until(cx, |cx| cx.find("run.branch").is_none());
     assert!(wrote(&forge, &format!("{project}/pipeline"), None));
     wait_until(cx, |cx| ready_in(cx, pipeline, "cancel"));
-    click_in(cx, pipeline, "cancel");
+    click_action(cx, pipeline, "cancel");
     wait_until(cx, |_| {
         wrote(&forge, &format!("{project}/pipelines/100/cancel"), None)
     });
@@ -743,9 +774,9 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
         "failed\n",
         Some(Status::Failed),
     );
-    click_in(cx, pipeline, "toggle");
+    cx.click(pipeline);
     wait_until(cx, |cx| ready_in(cx, job, "retry"));
-    click_in(cx, job, "retry");
+    click_action(cx, job, "retry");
     wait_until(cx, |_| {
         wrote(&forge, &format!("{project}/jobs/101/retry"), None)
     });
@@ -956,7 +987,7 @@ fn forge_headers_merge_thread_and_run_form_stay_stable_at_narrow_130_text(cx: &m
     assert!(run_cancel.right() <= run_form.right() + px(1.));
     cx.click("run.cancel");
 
-    click_in(cx, ("job", 101u64), "open");
+    cx.click(("job", 101u64));
     wait_until(cx, |cx| {
         cx.find("job.header").is_some() && cx.find("job.open").is_some()
     });
@@ -1118,24 +1149,19 @@ fn mr_list_repo_picker_all_repos_disambiguated_tabs_and_settings(cx: &mut TestAp
     let host = host.strip_prefix("http://").unwrap();
     open_tab(cx, "bottom.Pipelines");
     wait_until(cx, |cx| cx.find(("pipeline", 100u64)).is_some());
-    click_in(cx, ("pipeline", 100u64), "toggle");
-    wait_until(cx, |cx| find_in(cx, ("job", 101u64), "open").is_some());
-    click_in(cx, ("job", 101u64), "open");
+    cx.click(("pipeline", 100u64));
+    wait_until(cx, |cx| cx.find(("job", 101u64)).is_some());
+    cx.click(("job", 101u64));
     let gl_job = job_tab(&gitlab, host, "group/app");
     wait_until(cx, |cx| cx.find(gl_job.clone()).is_some());
 
-    let github_idx = cx.workspace(|w, _| {
-        w.session_repos()
-            .iter()
-            .position(|r| r.name == "github")
-            .unwrap()
-    });
     cx.click("bottom.Pipelines");
-    cx.click(("pipelines.project", github_idx));
+    cx.click("pipelines.repo");
+    pick_menu_item(cx, "github");
     wait_until(cx, |cx| cx.find(("pipeline", 200u64)).is_some());
-    click_in(cx, ("pipeline", 200u64), "toggle");
-    wait_until(cx, |cx| find_in(cx, ("job", 101u64), "open").is_some());
-    click_in(cx, ("job", 101u64), "open");
+    cx.click(("pipeline", 200u64));
+    wait_until(cx, |cx| cx.find(("job", 101u64)).is_some());
+    cx.click(("job", 101u64));
     let gh_job = job_tab(&github, host, "owner/app");
     wait_until(cx, |cx| {
         cx.find(gl_job.clone()).is_some() && cx.find(gh_job.clone()).is_some()
