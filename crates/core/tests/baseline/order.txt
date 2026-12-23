@@ -35,7 +35,6 @@ settings repos 2
 settings sessions 1
 settings shell 1
 settings terminal 2
-status_bar shell 1
 terminal remote 4
 tour keymap 1
 tour settings 2
