@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.11.0"
@@ -41,3 +42,7 @@ lto = false
 codegen-units = 16
 strip = false
 split-debuginfo = "unpacked"
+
+# GPUI with one addition, `Window::magnify`; see vendor/README.md.
+[patch.crates-io]
+gpui-pre = { path = "vendor/gpui-pre" }
