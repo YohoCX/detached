@@ -18,9 +18,9 @@ use detached_app::history::CommitDetails;
 use detached_app::util::when;
 use detached_core::types::Side;
 use gpui_kit::base::test_support::texts;
-use gpui_kit::test::TestWindowExt;
+use gpui_kit::test::{ElementSnapshot, TestQueryExt, TestWindowExt};
 use gpui_kit::{
-    AppContext, ElementId, Modifiers, ScrollDelta, TestAppContext, VisualTestContext,
+    AppContext, ElementId, Modifiers, Role, ScrollDelta, TestAppContext, VisualTestContext,
     WindowOptions, point, px, size,
 };
 use kernel::activity::Level;
@@ -73,6 +73,10 @@ fn refs(cx: &mut VisualTestContext, subject: &str) -> BTreeSet<String> {
     })
 }
 
+fn commits(n: usize) -> String {
+    ui::fmt::count(n, "commit", "commits")
+}
+
 /// What the log should count for `repo`.
 fn count(sb: &Sandbox, repo: &Path) -> String {
     let all = [
@@ -83,7 +87,7 @@ fn count(sb: &Sandbox, repo: &Path) -> String {
         "--tags",
         "HEAD",
     ];
-    format!("{} commits", sb.git(repo, &all))
+    commits(sb.git(repo, &all).parse().unwrap())
 }
 
 fn wait_for_status(cx: &mut VisualTestContext, want: &str) {
@@ -92,7 +96,7 @@ fn wait_for_status(cx: &mut VisualTestContext, want: &str) {
 
 /// Waits for the query to finish with `want` on screen.
 fn wait_for_rows(cx: &mut VisualTestContext, want: &[&str]) {
-    let done = format!("{} commits", want.len());
+    let done = commits(want.len());
     wait_until(cx, |cx| {
         status(cx) == Some(done.clone()) && subjects(cx) == want
     });
@@ -100,6 +104,21 @@ fn wait_for_rows(cx: &mut VisualTestContext, want: &[&str]) {
 
 fn value(cx: &mut VisualTestContext, id: &'static str) -> Option<String> {
     cx.find(id).and_then(|e| e.value().map(String::from))
+}
+
+/// The input inside the field `id`.
+fn input(cx: &mut VisualTestContext, id: &'static str) -> ElementSnapshot {
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        w.find_all_by_role(Role::TextInput)
+            .into_iter()
+            .find(|e| e.path().contains(&id.into()))
+            .unwrap()
+    })
+}
+
+fn typed(cx: &mut VisualTestContext, id: &'static str) -> Option<String> {
+    input(cx, id).value().map(String::from)
 }
 
 /// Whether the top row draws its slice of the graph.
@@ -132,13 +151,13 @@ fn pick(cx: &mut VisualTestContext, title: &str) {
         .chain(names.iter().map(String::as_str))
         .collect();
     let at = |t: &str| titles.iter().position(|x| *x == t).unwrap();
-    let from = at(&value(cx, "log.refs").unwrap());
-    cx.update(|w, cx| w.within("log.refs").click("input", cx));
-    settle(cx);
-    for _ in 0..(at(title) + titles.len() - from) % titles.len() {
+    cx.click("log.refs");
+    // Without a lit row the first key goes to the top.
+    for _ in 0..=at(title) {
         cx.press("down");
     }
     cx.press("enter");
+    settle(cx);
     assert_eq!(value(cx, "log.refs").as_deref(), Some(title));
 }
 
@@ -479,8 +498,8 @@ fn a_repo_change_resets_refs_and_path_and_keeps_text(cx: &mut TestAppContext) {
     set_current(cx, &lib);
     wait_for_rows(cx, &["add feature"]);
     assert_eq!(value(cx, "log.refs").as_deref(), Some("All branches"));
-    assert_eq!(value(cx, "log.path").as_deref(), Some(""));
-    assert_eq!(value(cx, "log.text").as_deref(), Some("feature"));
+    assert_eq!(typed(cx, "log.path").as_deref(), Some(""));
+    assert_eq!(typed(cx, "log.text").as_deref(), Some("feature"));
 }
 
 #[gpui_kit::test]
@@ -497,8 +516,8 @@ fn filters_survive_closing_and_opening_the_log(cx: &mut TestAppContext) {
     toggle_log(cx);
     wait_for_rows(cx, &["upstream change"]);
     assert_eq!(value(cx, "log.refs").as_deref(), Some("HEAD"));
-    assert_eq!(value(cx, "log.path").as_deref(), Some("CHANGELOG.md"));
-    assert_eq!(value(cx, "log.text").as_deref(), Some("upstream"));
+    assert_eq!(typed(cx, "log.path").as_deref(), Some("CHANGELOG.md"));
+    assert_eq!(typed(cx, "log.text").as_deref(), Some("upstream"));
 }
 
 fn file_history(cx: &mut VisualTestContext, doc: Doc) {
@@ -520,7 +539,7 @@ fn file_history_opens_the_log_on_the_shown_files_path(cx: &mut TestAppContext) {
     file_history(cx, Doc::File(file));
     assert!(cx.find("doc.log").is_some_and(|e| e.visible()));
     wait_for_rows(cx, &["upstream change"]);
-    assert_eq!(value(cx, "log.path").as_deref(), Some("CHANGELOG.md"));
+    assert_eq!(typed(cx, "log.path").as_deref(), Some("CHANGELOG.md"));
 }
 
 #[gpui_kit::test]
@@ -564,7 +583,7 @@ fn line_history_from_the_editor_omits_changes_to_other_lines(cx: &mut TestAppCon
     cx.press("shift-end");
     assert!(cx.update(|w, cx| actions::run(w, cx, "vcs.lineHistory")));
     wait_for_rows(cx, &["change second", "add lines"]);
-    assert_eq!(value(cx, "log.path").as_deref(), Some("lines.txt"));
+    assert_eq!(typed(cx, "log.path").as_deref(), Some("lines.txt"));
     assert_eq!(label(cx, "log.lineRange").as_deref(), Some("Lines 2–2"));
 }
 
@@ -589,7 +608,7 @@ fn file_history_of_a_diff_opens_repo_bound_log_without_changing_current_repo(
     );
     assert!(cx.find("doc.log").is_some_and(|e| e.visible()));
     wait_for_rows(cx, &["other readme", "initial"]);
-    assert_eq!(value(cx, "log.path").as_deref(), Some("README.md"));
+    assert_eq!(typed(cx, "log.path").as_deref(), Some("README.md"));
     assert_eq!(value(cx, "log.refs").as_deref(), Some("All branches"));
 }
 
@@ -624,19 +643,20 @@ fn side_open(cx: &mut VisualTestContext) -> bool {
     cx.find("details").is_some() || cx.find("grip.log.side").is_some()
 }
 
-/// Hovers `id` inside `details` and returns the visible tooltip popup text.
+/// Hovers `id` inside `details` and returns the words that come up.
 fn details_tooltip(cx: &mut VisualTestContext, id: &'static str) -> Option<String> {
+    let said = |cx: &mut VisualTestContext| -> Vec<String> {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            texts(w).iter().map(|t| t.text().to_string()).collect()
+        })
+    };
+    let before = said(cx);
     cx.update(|w, cx| w.within("details").hover(id, cx));
     settle(cx);
     cx.executor().advance_clock(Duration::from_secs(1));
     settle(cx);
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        texts(w)
-            .into_iter()
-            .find(|t| t.visible() && t.path().contains(&"tooltip-popup".into()))
-            .map(|t| t.text().to_string())
-    })
+    said(cx).into_iter().find(|t| !before.contains(t))
 }
 
 /// What the side panel shows once loaded: one commit's full SHA, or
@@ -773,6 +793,23 @@ fn an_arrow_scrolls_its_row_into_view(cx: &mut TestAppContext) {
     assert_eq!(row.selected(), Some(true));
     let b = row.bounds();
     assert!(b.top() >= list.top() && b.bottom() <= list.bottom());
+}
+
+#[gpui_kit::test]
+fn a_picked_commit_stays_in_sight_over_its_details_in_a_narrow_log(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| linear(sb, 40));
+    toggle_log(cx);
+    wait_for_status(cx, "40 commits");
+    cx.simulate_resize(size(px(640.), px(700.)));
+    settle(cx);
+    let last = subjects(cx).len() - 2;
+    click_row(cx, last, Modifiers::none());
+    side(cx);
+    let list = cx.find("log.list").unwrap().bounds();
+    let row = cx.find(("log.row", last)).unwrap();
+    assert_eq!(row.selected(), Some(true));
+    assert!(row.bounds().top() >= list.top() && row.bounds().bottom() <= list.bottom());
+    assert!(cx.find("details").unwrap().bounds().top() >= list.bottom());
 }
 
 #[gpui_kit::test]
@@ -979,7 +1016,7 @@ fn a_root_commit_is_diffed_against_the_empty_tree(cx: &mut TestAppContext) {
     });
     let head = cx.sb.git(&cx.sb.path("repos/root"), &["rev-parse", "HEAD"]);
     open_tall(cx);
-    wait_for_status(cx, "1 commits");
+    wait_for_status(cx, "1 commit");
     click_row(cx, 0, Modifiers::none());
     assert_eq!(side(cx), head);
     assert_eq!(field(cx, "Parent"), None);
@@ -1289,7 +1326,7 @@ fn new_branch_without_checkout_creates_it_at_the_row_and_reloads(cx: &mut TestAp
     right_click(cx, 1, &format!("New branch from {}…", &sha[..8]));
     let at = format!("New branch at {}", &sha[..10]);
     assert_eq!(label(cx, "log.new"), Some(at));
-    let focused = cx.find("log.branch").and_then(|e| e.focused());
+    let focused = input(cx, "log.branch").focused();
     assert_eq!(focused, Some(true), "the name has focus");
     let checked = |cx: &mut VisualTestContext| cx.find("log.checkout").and_then(|e| e.checked());
     assert_eq!(checked(cx), Some(true));
@@ -1322,7 +1359,7 @@ fn the_new_branch_bar_cancels_on_escape_needs_a_name_and_creates_on_enter(cx: &m
     assert!(cx.find("log.new").is_none(), "Escape cancels");
 
     right_click(cx, 0, &format!("New branch from {}…", &head[..8]));
-    assert_eq!(value(cx, "log.branch").as_deref(), Some(""), "a fresh name");
+    assert_eq!(typed(cx, "log.branch").as_deref(), Some(""), "a fresh name");
     cx.click("log.create");
     assert!(
         cx.find("log.new").is_some(),
@@ -1588,18 +1625,27 @@ fn log_toolbar_and_new_branch_bar_stay_bounded_when_narrow_at_130_percent(cx: &m
 
     cx.simulate_resize(size(px(640.), px(700.)));
     settle(cx);
-    let bar = cx.find("log.bar").unwrap().bounds();
-    let refresh = cx.find("log.refresh").unwrap().bounds();
-    let status = cx.find("log.status").unwrap().bounds();
-    assert!(refresh.right() <= bar.right() + px(1.));
-    assert!((status.center().y - refresh.center().y).abs() < px(2.));
-    for id in ["log.text", "log.author", "log.path"] {
-        let b = cx.find(id).unwrap().bounds();
-        assert!((b.center().y - refresh.center().y).abs() < px(2.), "{id}");
-        assert!(b.right() <= status.left() + px(1.), "{id}");
+    let place = |cx: &mut VisualTestContext, id: &'static str| cx.find(id).unwrap().bounds();
+    let bar = place(cx, "log.bar");
+    let [refs, status, refresh] = ["log.refs", "log.status", "log.refresh"].map(|id| place(cx, id));
+    assert!(refs.right() <= status.left() && status.right() <= refresh.left());
+    assert!(refresh.right() <= bar.right());
+    let fields = ["log.text", "log.author", "log.path"].map(|id| place(cx, id));
+    for b in fields {
+        assert!(
+            b.top() >= refresh.bottom(),
+            "the filters have a line of their own"
+        );
+        assert!(b.left() >= bar.left() && b.right() <= bar.right());
     }
-    let path = cx.find("log.path").unwrap().bounds();
-    assert!(status.left() - path.right() <= px(16.));
+    assert!(fields[0].right() <= fields[1].left() && fields[1].right() <= fields[2].left());
+    click_row(cx, 0, Modifiers::none());
+    side(cx);
+    let list = place(cx, "log.list");
+    assert!(
+        place(cx, "details").top() >= list.bottom(),
+        "the details are under the list"
+    );
 
     right_click(cx, 0, &format!("New branch from {}…", &sha[..8]));
     wait_until(cx, |cx| cx.find("log.newBar").is_some());
@@ -1652,7 +1698,7 @@ fn log_repo_picker_and_file_history_keep_current_repo(cx: &mut TestAppContext) {
     assert!(cx.find("doc.log").is_some_and(|e| e.visible()));
     assert!(cx.find("log.repo").is_none());
     wait_for_rows(cx, &["web commit"]);
-    assert_eq!(value(cx, "log.path").as_deref(), Some("web.txt"));
+    assert_eq!(typed(cx, "log.path").as_deref(), Some("web.txt"));
     assert_eq!(
         cx.workspace(|w, _| w.current().map(String::from)),
         Some(api)
@@ -1668,7 +1714,7 @@ fn side_pane_opens_on_selection_closes_to_full_width_and_bar_is_slim(cx: &mut Te
     assert!(cx.find("log.select").is_none());
     assert_eq!(
         cx.find("log.bar").unwrap().bounds().size.height,
-        ui::theme::history::bar()
+        kit::tokens::height::bar()
     );
     let full_width = cx.find("log.list").unwrap().bounds().size.width;
 
@@ -1707,7 +1753,7 @@ fn commit_metadata_is_two_compact_lines_with_copy_sha_and_tooltips(cx: &mut Test
 
     let info = cx.find("details.info").unwrap().bounds();
     let subject = cx.find("details.subject").unwrap().bounds();
-    assert_eq!(subject.left() - info.left(), ui::space::MD);
+    assert_eq!(subject.left() - info.left(), kit::tokens::space::MD);
     let meta = cx.find("details.meta").unwrap().bounds();
     let links = cx.find("details.links").unwrap().bounds();
     assert!(meta.size.height <= px(24.), "meta is one line: {meta:?}");

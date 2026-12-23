@@ -11,10 +11,11 @@ use log::Log;
 use std::collections::HashSet;
 
 use detached_core::types::LogRow;
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
-    AnyView, App, AppContext, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div,
+    AnyView, App, AppContext, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Role,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder,
 };
 
 use crate::actions::{self, Group, Registration};
@@ -22,7 +23,9 @@ use crate::dock::{self, DocKind};
 use crate::panel::{self, Shelf, ToolSpec};
 use crate::repos::{self, RepoTab};
 use kernel::{doc::Doc, workspace::Workspace};
-use ui::space;
+use kit::basis::{row, small, target};
+use kit::tokens::{height, radius, space};
+use kit::{Tone, colors};
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let log = ToolSpec {
@@ -106,17 +109,45 @@ enum Chip {
 }
 
 /// A state, an error or a hint in place of a list.
-fn message(id: &'static str, label: impl Into<SharedString>, color: Hsla) -> impl IntoElement {
+fn message(id: &'static str, label: impl Into<SharedString>, tone: Tone) -> impl IntoElement {
     let label = label.into();
     div()
         .id(id)
         .test_support()
         .aria_label(label.clone())
-        .flex_1()
-        .px(space::XL)
-        .py(space::LG)
-        .text_color(color)
-        .child(label)
+        .w_full()
+        .p(space::XL)
+        .text_center()
+        .child(small(label).tone(tone).wraps())
+}
+
+/// A row of a list whose keyboard is the list's: a commit, a file of it.
+fn line(
+    id: impl Into<ElementId>,
+    name: &str,
+    picked: bool,
+    focused: bool,
+    cx: &App,
+) -> ObservedElement<Stateful<Div>> {
+    let c = colors(cx);
+    let name = SharedString::from(name.to_owned());
+    row()
+        .id(id)
+        .test_support()
+        .role(Role::ListBoxOption)
+        .aria_label(name.clone())
+        .aria_selected(picked)
+        .relative()
+        .w_full()
+        .h(height::row())
+        .px(space::SM)
+        .rounded(radius::ROW)
+        .cursor_pointer()
+        .map(|d| match picked {
+            true => d.bg(if focused { c.sel } else { c.hov }),
+            false => d.hover(move |s| s.bg(c.hov)),
+        })
+        .child(target(None, Some(name)))
 }
 
 /// `HEAD -> main` and a detached `HEAD` mark the current commit; `tag: v1` is a tag.

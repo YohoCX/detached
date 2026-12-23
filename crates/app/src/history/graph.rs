@@ -38,7 +38,7 @@ pub fn paint(row: &LogRow) -> impl IntoElement {
                 }
             }
             let dot = Bounds::centered_at(at(column, height / 2.), size(DOT, DOT));
-            window.paint_quad(fill(dot, t.lane(color)).corner_radii(DOT));
+            window.paint_quad(fill(dot, t.lane(color)).corner_radii(DOT / 2.));
         },
     )
     .size_full()

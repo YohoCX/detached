@@ -5,34 +5,28 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use detached_core::types::{LogQuery, LogRefs, LogRow};
-use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::IndexPath;
-use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Pixels, Render, Role, ScrollStrategy, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, Window,
-    canvas, div, prelude::FluentBuilder, px, uniform_list,
+    App, AppContext, Context, Entity, FocusHandle, Pixels, ScrollStrategy, Subscription, Task,
+    UniformListScrollHandle, Window, px,
 };
 
 mod acts;
 mod filters;
 mod rows;
+mod view;
 
 use acts::NewBranch;
-use filters::{FIELDS, Filters, LogFilters, PATH, Refs, choices};
+use filters::{FIELDS, Filters, LogFilters, PATH};
 
-use super::{CommitDetails, Pick, lanes, message, pick};
+use super::{CommitDetails, Pick, lanes, pick};
 use crate::actions::{self, Group, Registration};
-use crate::repos::{self, RepoScope};
+use crate::repos::RepoScope;
 use kernel::blocking::QueryId;
 use kernel::calls::{CommitComparison, Scope, ScopeId};
 use kernel::doc::Doc;
 use kernel::repo::Repo;
 use kernel::workspace::{Event, Workspace};
-use ui::key_hints::HintClick;
-use ui::{self, Edge, Icon, space, text, theme};
+use kit::controls::{FieldEvent, FieldState};
 
 const DEBOUNCE: Duration = Duration::from_millis(300);
 
@@ -80,12 +74,13 @@ pub struct Log {
     scroll: UniformListScrollHandle,
     /// The list's width, which decides whether rows show the author.
     width: Pixels,
+    /// The whole log's width: a narrow one stacks its parts.
+    room: Pixels,
     filters: Filters,
     own: Option<Filters>,
     repo_scope: RepoScope,
-    refs: Entity<SelectState<Vec<Refs>>>,
     names: Vec<String>,
-    inputs: [Entity<InputState>; 3],
+    inputs: [Entity<FieldState>; 3],
     /// A field's pending change, applied when its timer fires.
     timers: [Option<Task<()>>; 3],
     /// The selected rows by SHA, so a reload keeps them.
@@ -98,7 +93,7 @@ pub struct Log {
     /// The side panel's commits, newest first, its comparison and the view.
     details: Option<(Vec<String>, CommitComparison, Entity<CommitDetails>)>,
     branch: Option<NewBranch>,
-    name: Entity<InputState>,
+    name: Entity<FieldState>,
     jira: crate::jira::JiraKeyCache,
     _subscriptions: Vec<Subscription>,
 }
@@ -111,10 +106,8 @@ impl Log {
     pub fn for_repo(window: &mut Window, repo: Option<String>, cx: &mut Context<Self>) -> Self {
         let workspace = Workspace::global(cx);
         let inputs =
-            FIELDS.map(|(_, hint, _)| cx.new(|cx| InputState::new(window, cx).placeholder(hint)));
-        let first = Some(IndexPath::default());
-        let refs = cx.new(|cx| SelectState::new(choices(&[]), first, window, cx));
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Branch name"));
+            FIELDS.map(|(_, hint, _)| cx.new(|cx| FieldState::new(window, cx).placeholder(hint)));
+        let name = cx.new(|cx| FieldState::new(window, cx).placeholder("Branch name"));
         let mut subscriptions = vec![
             cx.observe_in(&workspace, window, |this, _, window, cx| {
                 this.sync(window, cx)
@@ -128,20 +121,14 @@ impl Log {
                 }
                 this.sync(window, cx);
             }),
-            cx.subscribe_in(&refs, window, |this, _, e: &SelectEvent<_>, window, cx| {
-                if let SelectEvent::Confirm(Some(refs)) = e {
-                    this.edit_filters(cx).refs = refs.clone();
-                    this.sync(window, cx);
-                }
-            }),
-            cx.subscribe(&name, |this, _, e: &InputEvent, cx| match e {
-                InputEvent::PressEnter { .. } => this.create(cx),
+            cx.subscribe(&name, |this, _, e: &FieldEvent, cx| match e {
+                FieldEvent::PressEnter { .. } => this.create(cx),
                 _ => cx.notify(),
             }),
         ];
         for (i, input) in inputs.iter().enumerate() {
             let typed = cx.subscribe_in(input, window, move |this, input, e, window, cx| {
-                if !matches!(e, InputEvent::Change) {
+                if !matches!(e, FieldEvent::Change) {
                     return;
                 }
                 let value = input.read(cx).value().to_string();
@@ -174,13 +161,13 @@ impl Log {
             query: None,
             scroll: UniformListScrollHandle::new(),
             width: px(0.),
+            room: px(0.),
             filters: Filters::default(),
             own: repo.map(|repo| Filters {
                 repo: Some(repo),
                 ..Filters::default()
             }),
             repo_scope,
-            refs,
             names: vec![],
             inputs,
             timers: Default::default(),
@@ -231,32 +218,17 @@ impl Log {
         let names = repo
             .as_ref()
             .and_then(|r| Repo::get_in(cx, self.scope.id(), r)?.branch_names.as_ref());
-        let names = (names.map_or(&[][..], Vec::as_slice) != self.names)
-            .then(|| names.cloned().unwrap_or_default());
+        let names = names.map_or(&[][..], Vec::as_slice);
+        if names != self.names {
+            self.names = names.to_vec();
+            cx.notify();
+        }
         let f = self.edit_filters(cx);
         if f.repo != repo {
             (f.repo, f.refs) = (repo, LogRefs::All);
             f.fields[PATH].clear();
         }
         let f = f.clone();
-        let ranged = matches!(&f.refs, LogRefs::Lines { .. });
-        let was_ranged = matches!(&self.filters.refs, LogRefs::Lines { .. });
-        if names.is_some() || ranged != was_ranged || (ranged && f.refs != self.filters.refs) {
-            if let Some(names) = names {
-                self.names = names;
-            }
-            let mut items = choices(&self.names);
-            if ranged {
-                items.push(Refs("Selected lines".into(), f.refs.clone()));
-            }
-            self.refs.update(cx, |r, cx| {
-                r.set_items(items, window, cx);
-                r.set_selected_value(&f.refs, window, cx);
-            });
-        } else if f.refs != self.filters.refs {
-            self.refs
-                .update(cx, |r, cx| r.set_selected_value(&f.refs, window, cx));
-        }
         if f == self.filters && !switched {
             return;
         }
@@ -431,6 +403,8 @@ impl Log {
             CommitComparison::Range
         };
         self.show(cx);
+        // The details take room from the list.
+        self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
     }
 
     /// Up or down from the anchor, or row 0 when nothing is selected.
@@ -445,7 +419,6 @@ impl Log {
         }
         .min(last);
         self.choose(i, Pick::One, false, cx);
-        self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
     }
 
     fn clear_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -490,276 +463,5 @@ impl Log {
             (shas, comparison, view)
         });
         cx.notify();
-    }
-}
-
-impl Render for Log {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
-        if self.filters.repo.is_none() {
-            return message("log.message", "No repository", t.muted).into_any_element();
-        }
-        let status = match self.loading {
-            true => "Loading…".to_string(),
-            false => format!("{} commits", ui::fmt::thousands(self.rows.len())),
-        };
-        let repo_picker = self
-            .own
-            .is_none()
-            .then(|| {
-                let entity = cx.entity();
-                repos::repo_picker(
-                    "log.repo",
-                    &self.repo_scope,
-                    false,
-                    move |next, window, cx| {
-                        entity.update(cx, |this, cx| {
-                            if this.repo_scope != next {
-                                this.repo_scope = next;
-                                this.timers = Default::default();
-                                this.sync(window, cx);
-                                cx.notify();
-                            }
-                        });
-                    },
-                    window,
-                    cx,
-                )
-            })
-            .flatten();
-        let refs = ui::page::select(&self.refs, "log.refs", cx);
-        let range = match &self.filters.refs {
-            LogRefs::Lines { start, end, .. } => Some(format!("Lines {start}–{end}")),
-            _ => None,
-        };
-        let ranged = range.is_some();
-        let inputs = self.inputs.iter().zip(FIELDS).map(|(input, (id, _, w))| {
-            ui::input(input, cx)
-                .id(id)
-                .disabled(ranged)
-                .flex_1()
-                .min_w(theme::history::FILTER_MIN)
-                .max_w(theme::scale(px(w)))
-        });
-        let bar = ui::band(div(), cx)
-            .id("log.bar")
-            .test_support()
-            .flex()
-            .flex_none()
-            .min_w_0()
-            .overflow_hidden()
-            .items_center()
-            .gap(space::SM)
-            .h(theme::history::bar())
-            .px(space::LG)
-            .text_size(text::small())
-            .children(repo_picker)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(theme::history::FILTER_MIN)
-                    .max_w(theme::history::refs_max())
-                    .child(refs),
-            )
-            .children(inputs)
-            .when_some(range.clone(), |bar, range| {
-                bar.child(
-                    div()
-                        .id("log.lineRange")
-                        .test_support()
-                        .aria_label(range.clone())
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .text_color(t.muted)
-                        .child(range),
-                )
-            })
-            .child(
-                ui::metric(status.clone(), theme::history::status_min(), cx)
-                    .id("log.status")
-                    .test_support()
-                    .aria_label(status)
-                    .ml_auto()
-                    .text_right()
-                    .text_color(t.muted),
-            )
-            .when(self.truncated, |b| {
-                let notice: SharedString = "History truncated at 100,000 commits".into();
-                let tip = notice.clone();
-                b.child(
-                    div()
-                        .id("log.truncated")
-                        .test_support()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(t.warning)
-                        .tooltip(ui::tooltip::for_text(tip))
-                        .child(notice),
-                )
-            })
-            .child(
-                ui::titled(ui::icon_button("log.refresh", Icon::Refresh, cx), "Refresh")
-                    .test_support()
-                    .on_hint_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-            );
-        let active_filters = match &self.filters.refs {
-            LogRefs::Head => Some("Revision: HEAD".into()),
-            LogRefs::Branch { name } => Some(format!("Branch: {name}")),
-            LogRefs::Lines { .. } => range,
-            LogRefs::All => None,
-        }
-        .into_iter()
-        .chain(
-            FIELDS
-                .iter()
-                .zip(&self.filters.fields)
-                .enumerate()
-                .filter_map(|(i, ((_, label, _), value))| {
-                    let value = match (ranged, i) {
-                        (true, PATH) => value.as_str(),
-                        (true, _) => return None,
-                        (false, _) => value.trim(),
-                    };
-                    (!value.is_empty()).then(|| format!("{label}: {value}"))
-                }),
-        )
-        .collect::<Vec<_>>();
-        let body: AnyElement = if let Some(e) = &self.error {
-            message("log.message", e.clone(), t.error).into_any_element()
-        } else if self.rows.is_empty() && self.loading {
-            ui::loading(cx).id("log.loading").into_any_element()
-        } else if self.rows.is_empty() && active_filters.is_empty() {
-            message("log.message", "No commits in this repository", t.muted).into_any_element()
-        } else if self.rows.is_empty() {
-            let label = format!("No commits match · {}", active_filters.join(" · "));
-            div()
-                .track_focus(&self.focus)
-                .flex()
-                .flex_1()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(space::MD)
-                .child(message("log.message", label, t.muted))
-                .child(
-                    ui::button("log.clearFilters", "Clear filters", cx)
-                        .test_support()
-                        .tab_index(0)
-                        .on_hint_click(
-                            cx.listener(|this, _, window, cx| this.clear_filters(window, cx)),
-                        ),
-                )
-                .into_any_element()
-        } else {
-            let list = cx.processor(|this, range, window, cx| this.rows(range, window, cx));
-            let this = cx.weak_entity();
-            let measure = move |b: gpui_kit::Bounds<Pixels>, _: &mut Window, cx: &mut App| {
-                this.update(cx, |log, cx| {
-                    if log.width != b.size.width {
-                        log.width = b.size.width;
-                        cx.notify();
-                    }
-                })
-                .ok();
-            };
-            div()
-                .id("log.list")
-                .test_support()
-                .track_focus(&self.focus)
-                .role(Role::ListBox)
-                .relative()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .child(canvas(measure, |_, _, _, _| {}).absolute().size_full())
-                .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
-                    let m = &e.keystroke.modifiers;
-                    let key = e.keystroke.key.as_str();
-                    if ui::menu::is_trigger(e) {
-                        this.keyboard_menu(w, cx);
-                        cx.stop_propagation();
-                        return;
-                    }
-                    if key == "space"
-                        && !m.control
-                        && !m.alt
-                        && !m.platform
-                        && !this.rows.is_empty()
-                        && let Some(repo) = this.filters.repo.clone()
-                    {
-                        let idx = this
-                            .rows
-                            .iter()
-                            .position(|r| this.sel.contains(&r.sha))
-                            .unwrap_or_else(|| this.anchor.min(this.rows.len() - 1));
-                        let repo_name = Workspace::get(cx).name_of(&repo).to_string();
-                        let start = idx.saturating_sub(50);
-                        let end = (idx + 50).min(this.rows.len());
-                        let slice = &this.rows[start..end];
-                        let items: Vec<_> = slice
-                            .iter()
-                            .map(|r| crate::shell::popups::QuickLookItem::Commit {
-                                repo: repo.clone(),
-                                repo_name: repo_name.clone(),
-                                sha: r.sha.clone(),
-                                subject: r.subject.clone(),
-                            })
-                            .collect();
-                        let weak = cx.weak_entity();
-                        let on_select =
-                            std::rc::Rc::new(move |next: usize, _: &mut Window, cx: &mut App| {
-                                let row = start + next;
-                                weak.update(cx, |log, cx| {
-                                    if row < log.rows.len() {
-                                        log.choose(row, Pick::One, false, cx);
-                                        log.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
-                                    }
-                                })
-                                .ok();
-                            });
-                        crate::shell::popups::open_quick_look(
-                            items,
-                            idx - start,
-                            Some(on_select),
-                            w,
-                            cx,
-                        );
-                        cx.stop_propagation();
-                        return;
-                    }
-                    let down = match e.keystroke.key.as_str() {
-                        "down" => true,
-                        "up" => false,
-                        _ => return,
-                    };
-                    cx.stop_propagation();
-                    this.step(down, cx);
-                }))
-                .child(
-                    uniform_list("log.rows", self.rows.len(), list)
-                        .track_scroll(&self.scroll)
-                        .flex_1()
-                        .px(space::SM),
-                )
-                .into_any_element()
-        };
-        let side = self.details.as_ref().map(|(_, _, view)| {
-            ui::pane("log.side", Edge::Left, 420., 260., 1000.)
-                .named("Commit details divider")
-                .flex()
-                .flex_col()
-                .border_l_1()
-                .border_color(t.line)
-                .child(view.clone())
-        });
-        let branch = self.branch.as_ref().map(|b| self.bar(b, cx));
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .child(bar)
-            .children(branch)
-            .child(div().flex().flex_1().min_h_0().child(body).children(side))
-            .into_any_element()
     }
 }
