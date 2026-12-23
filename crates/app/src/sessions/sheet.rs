@@ -31,17 +31,13 @@ pub(super) fn overlay(window: &mut Window, cx: &mut App) -> AnyView {
 }
 
 pub(super) fn adopt(window: &mut Window, cx: &mut App) {
-    open(None, window, cx);
-}
-
-fn open(rename: Option<(String, String)>, window: &mut Window, cx: &mut App) {
     let w = Workspace::get(cx);
     if w.id().is_none() {
         return;
     }
     let scope = w.scope().clone();
     if let Some(sheet) = cx.try_global::<Controller>().and_then(|c| c.0.upgrade()) {
-        sheet.update(cx, |s, cx| s.open(scope, rename, window, cx));
+        sheet.update(cx, |s, cx| s.open(scope, window, cx));
     }
 }
 
@@ -52,7 +48,6 @@ struct Sheet {
 
 struct Form {
     scope: Scope,
-    rename: Option<String>,
     rows: Vec<Candidate>,
     selected: HashMap<String, String>,
     error: Option<String>,
@@ -61,48 +56,36 @@ struct Form {
 }
 
 impl Sheet {
-    fn open(
-        &mut self,
-        scope: Scope,
-        rename: Option<(String, String)>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn open(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
         if self.form.as_ref().is_some_and(|f| f.saving) {
             return;
         }
         self.name.update(cx, |input, cx| {
-            let name = rename.as_ref().map_or("", |(_, name)| name);
-            input.set_value(name, window, cx);
+            input.set_value("", window, cx);
             input.focus(window, cx);
-            input.select_all(window, cx);
         });
-        let mut form = Form {
-            scope: scope.clone(),
-            rename: rename.map(|(id, _)| id),
+        let candidates = scope.worktree_candidates(cx);
+        let load = cx.spawn(async move |this, cx| {
+            let result = candidates.await;
+            _ = this.update(cx, |s, cx| {
+                if let Some(f) = &mut s.form {
+                    match result {
+                        Ok(rows) => f.rows = rows,
+                        Err(e) => f.error = Some(e.to_string()),
+                    }
+                    f.load = None;
+                }
+                cx.notify();
+            });
+        });
+        self.form = Some(Form {
+            scope,
             rows: vec![],
             selected: HashMap::new(),
             error: None,
             saving: false,
-            load: None,
-        };
-        if form.rename.is_none() {
-            let load = scope.worktree_candidates(cx);
-            form.load = Some(cx.spawn(async move |this, cx| {
-                let result = load.await;
-                _ = this.update(cx, |s, cx| {
-                    if let Some(f) = &mut s.form {
-                        match result {
-                            Ok(rows) => f.rows = rows,
-                            Err(e) => f.error = Some(e.to_string()),
-                        }
-                        f.load = None;
-                    }
-                    cx.notify();
-                });
-            }));
-        }
-        self.form = Some(form);
+            load: Some(load),
+        });
         cx.notify();
     }
 
@@ -118,21 +101,15 @@ impl Sheet {
             return;
         };
         let name = self.name.read(cx).value().trim().to_string();
-        if name.is_empty() || form.saving || (form.rename.is_none() && form.selected.is_empty()) {
+        if name.is_empty() || form.saving || form.selected.is_empty() {
             return;
         }
         form.saving = true;
         form.error = None;
         let scope = form.scope.clone();
-        let edit = match &form.rename {
-            Some(id) => EditSession::Rename {
-                id: id.clone(),
-                name,
-            },
-            None => EditSession::Adopt {
-                name,
-                paths: form.selected.values().cloned().collect(),
-            },
+        let edit = EditSession::Adopt {
+            name,
+            paths: form.selected.values().cloned().collect(),
         };
         let work = scope.edit_session(cx, edit);
         crate::spawn_entity_in(window, cx, async move |this, cx| {
@@ -176,12 +153,7 @@ impl Render for Sheet {
             return div();
         };
         let t = theme(cx);
-        let adopting = form.rename.is_none();
-        let title = if adopting {
-            "Adopt worktrees"
-        } else {
-            "Rename session"
-        };
+        let title = "Adopt worktrees";
         let header = div()
             .flex_none()
             .px(GAP * 2.)
@@ -199,99 +171,93 @@ impl Render for Sheet {
                     div()
                         .text_size(text::small())
                         .text_color(t.muted)
-                        .child("Session name"),
+                        .child("Mission name"),
                 )
                 .child(ui::input(&self.name, cx).id("sessions.name")),
         );
-        let body = if adopting {
-            let mut list = div()
-                .id("sessions.candidates")
-                .flex()
-                .flex_col()
-                .gap(GAP / 2.);
-            for (i, row) in form.rows.iter().enumerate() {
-                let checked = form.selected.get(&row.repo) == Some(&row.path);
-                let (repo, path) = (row.repo.clone(), row.path.clone());
-                let branch = row.branch.as_deref().unwrap_or("Detached HEAD");
-                let detail = row.refusal.clone().unwrap_or_else(|| match row.changes {
-                    None => "Status unavailable".into(),
-                    Some(0) => "Clean".into(),
-                    Some(1) => "1 changed file".into(),
-                    Some(n) => format!("{n} changed files"),
-                });
-                list = list.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(GAP / 3.)
-                        .px(GAP)
-                        .py(GAP / 2.)
-                        .border_b_1()
-                        .border_color(t.line)
-                        .child(
-                            Checkbox::new(("sessions.candidate", i))
-                                .checked(checked)
-                                .disabled(row.refusal.is_some() || form.saving)
-                                .label(format!("{} · {branch}", row.name))
-                                .on_hint_change(
-                                    row.refusal.is_none() && !form.saving,
-                                    cx.listener(move |s, checked: &bool, _, cx| {
-                                        if let Some(f) = &mut s.form {
-                                            if *checked {
-                                                f.selected.insert(repo.clone(), path.clone());
-                                            } else {
-                                                f.selected.remove(&repo);
-                                            }
+        let mut list = div()
+            .id("sessions.candidates")
+            .flex()
+            .flex_col()
+            .gap(GAP / 2.);
+        for (i, row) in form.rows.iter().enumerate() {
+            let checked = form.selected.get(&row.repo) == Some(&row.path);
+            let (repo, path) = (row.repo.clone(), row.path.clone());
+            let branch = row.branch.as_deref().unwrap_or("Detached HEAD");
+            let detail = row.refusal.clone().unwrap_or_else(|| match row.changes {
+                None => "Status unavailable".into(),
+                Some(0) => "Clean".into(),
+                Some(1) => "1 changed file".into(),
+                Some(n) => format!("{n} changed files"),
+            });
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(GAP / 3.)
+                    .px(GAP)
+                    .py(GAP / 2.)
+                    .border_b_1()
+                    .border_color(t.line)
+                    .child(
+                        Checkbox::new(("sessions.candidate", i))
+                            .checked(checked)
+                            .disabled(row.refusal.is_some() || form.saving)
+                            .label(format!("{} · {branch}", row.name))
+                            .on_hint_change(
+                                row.refusal.is_none() && !form.saving,
+                                cx.listener(move |s, checked: &bool, _, cx| {
+                                    if let Some(f) = &mut s.form {
+                                        if *checked {
+                                            f.selected.insert(repo.clone(), path.clone());
+                                        } else {
+                                            f.selected.remove(&repo);
                                         }
-                                        cx.notify();
-                                    }),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .pl(GAP * 2.)
-                                .text_size(text::label())
-                                .font_family(ui::theme::mono(cx))
-                                .text_color(t.muted)
-                                .child(row.path.clone()),
-                        )
-                        .child(
-                            div()
-                                .pl(GAP * 2.)
-                                .text_size(text::small())
-                                .text_color(if row.refusal.is_some() {
-                                    t.warning
-                                } else {
-                                    t.muted
-                                })
-                                .child(detail)
-                                .when(row.outside_root, |d| d.child(" · outside worktrees/")),
-                        ),
-                );
-            }
-            section
-                .child(div().text_size(text::small()).text_color(t.muted)
-                    .child("Each repository keeps its branch. Adopting records ownership of the selected worktrees."))
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .pl(GAP * 2.)
+                            .text_size(text::label())
+                            .font_family(ui::theme::mono(cx))
+                            .text_color(t.muted)
+                            .child(row.path.clone()),
+                    )
+                    .child(
+                        div()
+                            .pl(GAP * 2.)
+                            .text_size(text::small())
+                            .text_color(if row.refusal.is_some() {
+                                t.warning
+                            } else {
+                                t.muted
+                            })
+                            .child(detail)
+                            .when(row.outside_root, |d| d.child(" · outside worktrees/")),
+                    ),
+            );
+        }
+        let body = section
+                .child(
+                    div().text_size(text::small()).text_color(t.muted).child(
+                        "Each repository keeps its branch. The mission takes the picked worktrees as its own.",
+                    ),
+                )
                 .when(form.load.is_some(), |d| d.child(ui::spinner(t.accent)))
                 .when(form.load.is_none() && form.rows.is_empty() && form.error.is_none(), |d| {
                     d.child(div().text_color(t.muted).child("No linked worktrees in this workspace."))
                 })
-                .child(list)
-        } else {
-            section
-        };
+                .child(list);
         let n = form.selected.len();
-        let label = if adopting {
-            match n {
-                0 => "Adopt worktrees".into(),
-                1 => "Adopt 1 worktree".into(),
-                n => format!("Adopt {n} worktrees"),
-            }
-        } else {
-            "Rename".into()
+        let label = match n {
+            0 => "Adopt worktrees".into(),
+            1 => "Adopt 1 worktree".into(),
+            n => format!("Adopt {n} worktrees"),
         };
-        let disabled =
-            form.saving || self.name.read(cx).value().trim().is_empty() || (adopting && n == 0);
+        let disabled = form.saving || self.name.read(cx).value().trim().is_empty() || n == 0;
         let body = body.when_some(form.error.clone(), |d, e| {
             d.child(
                 div()
