@@ -12,7 +12,7 @@ use gpui_kit::{
     ElementId, ScrollDelta, SharedString, TestAppContext, VisualTestContext, point, px, size,
 };
 use kernel::doc::Doc;
-use ui::theme::rail;
+use kit::tokens::height;
 
 fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
     cx.find(id).and_then(|e| e.label().map(String::from))
@@ -65,7 +65,7 @@ fn the_menu_shows_a_saved_limit_near_its_end_and_hides_an_unsupported_backend(
         let limit = app.find("rail.limit.claude").unwrap();
         assert!(limit.visible());
         assert!(
-            limit.bounds().size.height <= rail::meta_row() + px(1.),
+            limit.bounds().size.height <= height::menu_row() + px(1.),
             "quota summary stays one line: {:?}",
             limit.bounds()
         );

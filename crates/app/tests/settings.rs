@@ -846,13 +846,13 @@ fn settings_repo_picker_switches_repository_env_and_follows_focused_view(cx: &mu
     open_tab(app, "bottom.Log");
     wait_until(app, |cx| cx.find("log.repo").is_some());
     app.click("log.repo");
-    let item = (0usize..4)
+    let item = (1usize..4)
         .find(|&i| {
-            app.find(("menu.item", i))
+            app.find(("repo", i))
                 .is_some_and(|e| e.label() == Some("web"))
         })
         .expect("web menu item");
-    app.click(("menu.item", item));
+    app.click(("repo", item));
     wait_until(app, |cx| {
         cx.find("log.repo")
             .is_some_and(|e| e.label() == Some("web"))
