@@ -323,7 +323,7 @@ impl Shell {
             })
             .relative()
             .size_full()
-            .text_color(ui::theme(cx).fg)
+            .text_color(kit::colors(cx).t1)
             .child(framed)
             .children(jobs)
             .children(self.overlays.iter().cloned())

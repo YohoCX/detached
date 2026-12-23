@@ -19,10 +19,13 @@ use gpui_kit::base::{ElementExt, ResizeHandleContext, ResizeHandleState, TestSup
 use gpui_kit::{
     AnyElement, AnyView, App, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, ParentElement, Pixels, Render, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder,
 };
-use ui::key_hints::HintClick;
-use ui::{self, TAB_TITLE, radius, space, text, theme};
+use kit::basis::{column, panel, small};
+use kit::colors;
+use kit::patterns::list_row;
+use kit::tokens::{height, radius, space, text, width};
+use ui::{self, TAB_TITLE};
 
 pub struct Skin {
     area: WeakEntity<DockArea>,
@@ -104,7 +107,7 @@ fn estimate(
 ) -> f32 {
     let title = SharedString::from(title.replace('\n', " "));
     let mut run = window.text_style().to_run(title.len());
-    run.font = gpui_kit::font(ui::theme::sans(cx));
+    run.font = gpui_kit::font(kit::theme(cx).font.clone());
     run.font.weight = FontWeight::MEDIUM;
     let text = window
         .text_system()
@@ -131,10 +134,10 @@ impl DockAreaRenderer for Skin {
         _: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
-        let t = theme(cx);
+        let c = colors(cx);
         let lit = handle.state() != ResizeHandleState::Idle;
-        let color = if lit { t.selected_ring } else { t.line };
-        let focus_color = t.accent;
+        let color = if lit { c.ring } else { c.line };
+        let focus_color = c.run;
         Some(
             div()
                 .id("pane.splitter")
@@ -264,7 +267,7 @@ impl TabGroupRenderer for Group {
         cx: &mut App,
     ) -> AnyElement {
         let labels = labels(group, cx);
-        let t = theme(cx);
+        let c = colors(cx);
         let active = group.active_ix();
         let count = group.panels().len();
         let mut meta = tab_bar::collect_meta(group, &labels, cx);
@@ -315,10 +318,10 @@ impl TabGroupRenderer for Group {
             .items_center()
             .gap(space::XS)
             .overflow_hidden()
-            .h(kit::tokens::height::head())
+            .h(height::head())
             .px(space::MD)
             .drag_over::<DragDoc>({
-                let hover = t.hover;
+                let hover = c.hov;
                 move |d, _, _, _| d.bg(hover)
             })
             .on_drop(move |d: &DragDoc, window, cx| {
@@ -331,14 +334,8 @@ impl TabGroupRenderer for Group {
                     .0
                     .upgrade()
                     .map_or(0, |a| panes::count(a.read(cx)).saturating_sub(1));
-                d.child(
-                    div()
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .text_size(text::small())
-                        .text_color(t.muted)
-                        .child(format!("{hidden} panes hidden")),
-                )
+                let words = small(format!("{hidden} panes hidden")).dim();
+                d.child(div().flex_none().child(words))
             })
             .child(panes::new_menu(node))
             .children(trail)
@@ -370,7 +367,7 @@ impl TabGroupRenderer for Group {
             .size_full()
             .child(panel)
             .map(|d| {
-                let style = theme(cx);
+                let c = colors(cx);
                 d.relative()
                     .on_drag_move::<panes::Drag>(move |e, w, _| {
                         let inside = e.bounds.contains(&e.event.position);
@@ -393,10 +390,10 @@ impl TabGroupRenderer for Group {
                         let band = gpui_kit::relative(0.35);
                         let overlay = div()
                             .absolute()
-                            .bg(style.selected.opacity(0.55))
+                            .bg(c.sel)
                             .border_1()
                             .border_dashed()
-                            .border_color(style.selected_ring);
+                            .border_color(c.ring);
                         let overlay = match side {
                             Some(Top) => overlay.top_0().left_0().right_0().h(band),
                             Some(Bottom) => overlay.bottom_0().left_0().right_0().h(band),
@@ -415,7 +412,7 @@ impl TabGroupRenderer for Group {
         _: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
-        let (to, t) = (indicator.to(), theme(cx));
+        let (to, c) = (indicator.to(), colors(cx));
         Some(
             div()
                 .absolute()
@@ -423,10 +420,10 @@ impl TabGroupRenderer for Group {
                 .top(to.origin().y)
                 .w(to.size().width)
                 .h(to.size().height)
-                .bg(t.selected)
+                .bg(c.sel)
                 .border_1()
-                .border_color(t.selected_ring)
-                .rounded(radius::PANEL)
+                .border_color(c.ring)
+                .rounded(radius::PANE)
                 .into_any_element(),
         )
     }
@@ -436,49 +433,28 @@ struct Preview(SharedString);
 
 impl Render for Preview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        ui::glass(div(), cx)
-            .px(ui::theme::segment::PAD)
+        panel(cx)
+            .px(space::TAB)
             .py(space::XS)
-            .child(self.0.clone())
+            .child(small(self.0.clone()))
     }
 }
 
 /// Rows that run their action, each with its chord.
 pub(super) fn hints(cx: &App) -> Div {
-    let t = theme(cx);
     let hints = [
         ("Go to file", "file.goto"),
         ("Search everywhere", "search.everywhere"),
         ("Find in files", "find.inFiles"),
     ];
     let row = |(i, (label, id)): (usize, (&'static str, &'static str))| {
-        let chord = keymap::chord_for(id, cx);
-        div()
-            .id(("dock.hint", i))
-            .test_support()
-            .role(Role::Button)
-            .aria_label(label)
-            .aria_description(chord.clone())
-            .flex()
-            .items_center()
-            .gap(space::XL)
-            .w(px(260.))
-            .h(ui::theme::control::height())
-            .px(ui::theme::segment::PAD)
-            .rounded(radius::ITEM)
-            .hover(|s| s.bg(t.hover))
-            .on_hint_click(move |_, window, cx| actions::dispatch(window, cx, id))
-            .child(div().flex_1().child(label))
-            .child(div().font_family(ui::theme::mono(cx)).child(chord))
+        list_row(("dock.hint", i), label)
+            .aside(keymap::chord_for(id, cx))
+            .on_click(move |_, window, cx| actions::dispatch(window, cx, id))
     };
-    div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(space::XS)
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(t.muted)
+    column()
+        .gap_0()
+        .w(width::menu_most())
         .children(hints.into_iter().enumerate().map(row))
 }
 

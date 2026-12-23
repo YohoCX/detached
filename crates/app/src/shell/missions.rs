@@ -11,7 +11,9 @@ use kernel::calls::EditSession;
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 use kit::basis::{On, column, tiny};
-use kit::controls::{FieldEvent, FieldState, Menu, State, context_menu, field, item, mark, menu};
+use kit::controls::{
+    FieldEvent, FieldState, Menu, State, context_menu, field, item, mark, menu, tip,
+};
 use kit::patterns::list_row;
 use kit::tokens::{height, space};
 
@@ -213,12 +215,12 @@ fn mission(
     let row = row.on_click(move |_, window, cx| {
         sessions::resume(&open, window, cx);
     });
-    let tip = SharedString::from(format!("{name}\n{about}"));
+    let words = SharedString::from(format!("{name}\n{about}"));
     let row = div()
         .id(SharedString::from(format!("sessions.about.{id}")))
         .test_support()
         .aria_label(SharedString::from(about))
-        .tooltip(ui::tooltip::for_text(tip))
+        .tooltip(tip(words))
         .child(row);
     let shell = cx.entity().downgrade();
     let about = set.cloned();
