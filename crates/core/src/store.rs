@@ -10,9 +10,15 @@ use crate::git::git_common_dir;
 use crate::hash::Sha256;
 use crate::state::AppState;
 
+mod private;
 mod tiers;
 mod tracked;
+mod trust;
+pub use private::PrivateItem;
 pub use tiers::Tiers;
+pub(crate) use trust::{TRUST, remember};
+use trust::{accept_hash, accepted};
+pub use trust::{accepted_items, revoke};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -655,44 +661,6 @@ fn create(path: &Path, files: &Files) -> Result<()> {
         publish(tmp.path(), path)?;
     }
     Ok(())
-}
-
-pub(crate) const TRUST: &str = "storeTrust";
-
-pub fn accepted_items(settings: &crate::settings::Settings) -> BTreeMap<String, String> {
-    settings.block(TRUST).unwrap_or_default()
-}
-
-fn accepted(state: &AppState, path: &Path, hash: &str) -> bool {
-    accepted_items(&state.get_settings())
-        .get(path.to_string_lossy().as_ref())
-        .is_some_and(|h| h == hash)
-}
-
-pub(crate) fn remember(state: &AppState, path: &Path, hash: &str) -> Result<()> {
-    let settings = state.get_settings();
-    if settings.other.contains_key(TRUST)
-        && settings.block::<BTreeMap<String, String>>(TRUST).is_none()
-    {
-        return Ok(());
-    }
-    accept_hash(state, path, hash)
-}
-
-fn accept_hash(state: &AppState, path: &Path, hash: &str) -> Result<()> {
-    state
-        .change_block(TRUST, |all: &mut BTreeMap<String, String>| {
-            all.insert(path.to_string_lossy().into(), hash.into());
-        })
-        .map(drop)
-}
-
-pub fn revoke(state: &AppState, path: &str) -> Result<()> {
-    state
-        .change_block(TRUST, |all: &mut BTreeMap<String, String>| {
-            all.remove(path);
-        })
-        .map(drop)
 }
 
 pub(crate) fn parent_dir(path: &Path) -> &Path {

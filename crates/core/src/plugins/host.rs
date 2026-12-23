@@ -1,0 +1,299 @@
+//! What a plugin with files asks of Detached: environments, HTTP with secrets, private files.
+
+mod allow;
+mod env;
+mod redact;
+mod send;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde_json::{Value, json};
+
+pub use env::names as environments;
+
+use super::files::{ReadResult, RunResult};
+use super::{Plugin, Scope};
+use crate::error::{Error, Result};
+use crate::state::{AppState, Cancel};
+use crate::store::RepoStore;
+
+const READ_CACHE_CAP: usize = 256;
+
+/// Asks the owner whether a secret may go to an address. Watches the call's cancel itself.
+pub type AskFn<'a> = dyn FnMut(&str, &str) -> Result<bool> + 'a;
+
+enum Caller<'a> {
+    /// The app reads a file that is open; nobody asked to send or write.
+    Reading,
+    Person,
+    Agent {
+        workspace: Option<&'a str>,
+        ask: &'a mut AskFn<'a>,
+    },
+}
+
+/// Answers `host/*` during one call of a plugin.
+pub struct Host<'a> {
+    state: &'a AppState,
+    plugin: &'a Plugin,
+    /// The open file, or the repository of the agent's chat.
+    base: PathBuf,
+    /// Where the environments were asked for; requests are sent from there.
+    place: PathBuf,
+    caller: Caller<'a>,
+    cancel: &'a Cancel,
+    /// What stands for `⟦name⟧` on the person's screen.
+    hidden: BTreeMap<String, String>,
+}
+
+impl<'a> Host<'a> {
+    fn new(
+        state: &'a AppState,
+        plugin: &'a Plugin,
+        base: &Path,
+        cancel: &'a Cancel,
+        caller: Caller<'a>,
+    ) -> Self {
+        Self {
+            state,
+            plugin,
+            base: base.to_owned(),
+            place: base.to_owned(),
+            caller,
+            cancel,
+            hidden: BTreeMap::new(),
+        }
+    }
+
+    pub fn reading(
+        state: &'a AppState,
+        plugin: &'a Plugin,
+        file: &Path,
+        cancel: &'a Cancel,
+    ) -> Self {
+        Self::new(state, plugin, file, cancel, Caller::Reading)
+    }
+
+    /// The person runs a mark of `file`.
+    pub fn person(
+        state: &'a AppState,
+        plugin: &'a Plugin,
+        file: &Path,
+        cancel: &'a Cancel,
+    ) -> Self {
+        Self::new(state, plugin, file, cancel, Caller::Person)
+    }
+
+    pub fn agent(
+        state: &'a AppState,
+        plugin: &'a Plugin,
+        repo: &Path,
+        workspace: Option<&'a str>,
+        cancel: &'a Cancel,
+        ask: &'a mut AskFn<'a>,
+    ) -> Self {
+        let caller = Caller::Agent { workspace, ask };
+        Self::new(state, plugin, repo, cancel, caller)
+    }
+
+    pub fn handle(&mut self, method: &str, params: Value) -> Result<Value> {
+        if self.plugin.manifest.files.is_empty() {
+            return Err(Error::Other("Only a plugin with [[files]] may ask".into()));
+        }
+        let reading = matches!(self.caller, Caller::Reading);
+        match method {
+            "host/environments" => {
+                self.place = self.place_of(&params)?;
+                let all = env::load_all(self.state, &self.place)?;
+                let all = all.into_iter().map(|env| {
+                    let secrets: Vec<_> = env.secrets.into_keys().collect();
+                    json!({"name": env.name, "values": env.values, "secrets": secrets})
+                });
+                Ok(json!({ "environments": all.collect::<Vec<_>>() }))
+            }
+            "host/send" if reading => Err(Error::Other("Only a run sends requests".into())),
+            "host/send" => {
+                let _busy = self.state.plugin_files.enter(self.plugin, None);
+                self.send(params)
+            }
+            "host/private/list" => self.private_list(),
+            "host/private/write" if reading => Err(Error::Other("Only a run writes files".into())),
+            "host/private/write" => self.private_write(&params),
+            _ => Err(Error::Other("method not found".into())),
+        }
+    }
+
+    /// Puts the values of secrets back, for the person's screen and nothing else.
+    pub fn unmask(&self, result: &mut RunResult) {
+        redact::unmask_run(result, &self.hidden);
+    }
+
+    /// `path` of the plugin, when it lies in the repository of the call or in one that an agent's
+    /// workspace has.
+    fn place_of(&self, params: &Value) -> Result<PathBuf> {
+        let path = params["path"].as_str().filter(|path| !path.is_empty());
+        let Some(path) = path.map(|path| self.base.join(path)) else {
+            return Ok(self.base.clone());
+        };
+        if path == self.base {
+            return Ok(path);
+        }
+        let key = env::repo_key(self.state, &path);
+        if key == env::repo_key(self.state, &self.base) {
+            // A private file has no environments of its own.
+            let private = env::repo_root(&self.base).is_some()
+                && crate::os::canonical(&path).is_ok_and(|path| path.starts_with(&key));
+            return Ok(if private { self.base.clone() } else { path });
+        }
+        if let Caller::Agent { workspace, .. } = &self.caller {
+            let settings = self.state.get_settings();
+            let mut folders = (settings.workspaces.iter())
+                .filter(|w| Some(w.id.as_str()) == *workspace)
+                .flat_map(|w| &w.folders);
+            if folders.any(|f| crate::os::canonical(Path::new(f)).is_ok_and(|f| key.starts_with(f)))
+            {
+                return Ok(path);
+            }
+        }
+        Err(Error::Other(format!(
+            "{} is outside of the repositories open here",
+            path.display()
+        )))
+    }
+
+    fn private_kind(&self) -> Result<&str> {
+        let mut kinds = self.plugin.manifest.files.iter();
+        kinds
+            .find_map(|f| f.private.as_deref())
+            .ok_or_else(|| Error::Other("The plugin has no private files".into()))
+    }
+
+    fn store(&self) -> Result<RepoStore> {
+        let root = env::repo_root(&self.place)
+            .ok_or_else(|| Error::Other("Private files need a git repository".into()))?;
+        RepoStore::open(self.state, &root)
+    }
+
+    fn private_list(&self) -> Result<Value> {
+        let files = self.store()?.list_private(self.private_kind()?)?;
+        let files = files.into_iter().filter(|file| !file.overridden);
+        let files: Vec<_> = files
+            .map(|file| json!({"name": file.name, "path": file.path}))
+            .collect();
+        Ok(json!({ "files": files }))
+    }
+
+    fn private_write(&self, params: &Value) -> Result<Value> {
+        let (Some(name), Some(text)) = (params["name"].as_str(), params["text"].as_str()) else {
+            return Err(Error::Other(
+                "host/private/write takes name and text".into(),
+            ));
+        };
+        let kind = self.private_kind()?;
+        let path = self.store()?.write_private(self.state, kind, name, text)?;
+        Ok(json!({ "path": path }))
+    }
+}
+
+type Key = (Scope, String);
+
+fn key(plugin: &Plugin) -> Key {
+    (plugin.scope.clone(), plugin.manifest.id.clone())
+}
+
+/// Plugins that wait for a server or the owner, and what they last read: a plugin serves one call at
+/// a time, and other files must not wait for that.
+#[derive(Default)]
+pub struct FilesState {
+    /// Each call that waits, with its question to the owner.
+    busy: Mutex<HashMap<Key, Vec<Option<String>>>>,
+    reads: Mutex<HashMap<(Key, PathBuf), ReadResult>>,
+}
+
+pub struct Busy<'a> {
+    files: &'a FilesState,
+    key: Key,
+    question: Option<String>,
+}
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        let mut busy = self.files.busy.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(all) = busy.get_mut(&self.key) {
+            if let Some(at) = all.iter().position(|q| *q == self.question) {
+                all.remove(at);
+            }
+            if all.is_empty() {
+                busy.remove(&self.key);
+            }
+        }
+    }
+}
+
+impl FilesState {
+    /// Until the guard is dropped, `plugin` waits: with a `question` for the owner, else for a server.
+    pub fn enter(&self, plugin: &Plugin, question: Option<String>) -> Busy<'_> {
+        let key = key(plugin);
+        let mut busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        busy.entry(key.clone()).or_default().push(question.clone());
+        Busy {
+            files: self,
+            key,
+            question,
+        }
+    }
+
+    pub(super) fn is_busy(&self, plugin: &Plugin) -> bool {
+        let busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        busy.contains_key(&key(plugin))
+    }
+
+    /// What a call of the plugin `id` waits for the owner to answer.
+    pub fn question(&self, workspace: Option<&str>, id: &str) -> Option<String> {
+        let busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        let scopes = [
+            workspace.map(|ws| Scope::Workspace(ws.into())),
+            Some(Scope::Global),
+        ];
+        let mut all = scopes
+            .into_iter()
+            .flatten()
+            .filter_map(|scope| busy.get(&(scope, id.to_owned())));
+        all.find_map(|calls| calls.iter().flatten().next_back().cloned())
+    }
+
+    pub(super) fn remember_read(&self, plugin: &Plugin, path: &Path, read: ReadResult) {
+        let mut reads = self.reads.lock().unwrap_or_else(|e| e.into_inner());
+        if reads.len() >= READ_CACHE_CAP {
+            reads.clear();
+        }
+        reads.insert((key(plugin), path.to_owned()), read);
+    }
+
+    pub(super) fn last_read(&self, plugin: &Plugin, path: &Path) -> Option<ReadResult> {
+        let reads = self.reads.lock().unwrap_or_else(|e| e.into_inner());
+        reads.get(&(key(plugin), path.to_owned())).cloned()
+    }
+}
+
+/// Active plugin private kinds `(kind_name, default_extension)` in `ws`, sorted by kind name.
+pub fn private_kinds(state: &AppState, ws: Option<&str>) -> Result<Vec<(String, Option<String>)>> {
+    let mut kinds: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for plugin in super::list(state, ws)? {
+        if plugin.shadowed || plugin.state != super::State::On {
+            continue;
+        }
+        for handler in &plugin.manifest.files {
+            if let Some(kind) = &handler.private {
+                kinds
+                    .entry(kind.clone())
+                    .or_insert_with(|| handler.extensions.first().cloned());
+            }
+        }
+    }
+    Ok(kinds.into_iter().collect())
+}

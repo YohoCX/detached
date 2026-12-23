@@ -42,6 +42,7 @@ fn adds(p: &Plugin) -> String {
         (count(m.mcp.is_some()), "tool server"),
         (m.hooks.len(), "hook"),
         (count(m.docs.is_some()), "source of docs"),
+        (m.files.len(), "file type"),
     ];
     let parts: Vec<_> = (parts.into_iter())
         .filter(|(n, _)| *n > 0)

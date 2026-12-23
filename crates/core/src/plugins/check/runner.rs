@@ -266,16 +266,7 @@ pub(super) fn check_files(
                 temporary_dir: None,
             };
             let daemon = Daemon::spawn(&spec, String::new(), env_cfg.redact.clone())?;
-            let res = daemon.call_with(
-                RpcCall {
-                    method: "files/read",
-                    params,
-                    timeout,
-                    cancel,
-                    alone: false,
-                },
-                None,
-            );
+            let res = daemon.call_with(RpcCall::new("files/read", params, timeout, cancel), None);
             let err_out = daemon.finish();
             if !err_out.trim().is_empty() {
                 if !stderr.is_empty() {

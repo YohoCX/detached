@@ -23,6 +23,7 @@ mod lists;
 mod mission;
 mod open_files;
 mod panels;
+mod plugin_files;
 mod plugins;
 mod popups;
 // Ports are listed on Linux and macOS only.

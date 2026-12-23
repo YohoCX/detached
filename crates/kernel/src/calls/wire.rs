@@ -163,6 +163,8 @@ pub enum Call {
         mark: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         environment: Option<String>,
+        #[serde(default)]
+        screen: bool,
     },
     PluginFileComplete {
         plugin: String,
@@ -170,6 +172,26 @@ pub enum Call {
         text: String,
         line: u32,
         column: u32,
+    },
+    PluginFileEnvironments {
+        path: String,
+    },
+    PluginFileWaiting {
+        plugin: String,
+    },
+    PluginPrivateFiles {
+        repo: String,
+    },
+    PluginPrivateNew {
+        repo: String,
+        kind: String,
+        name: String,
+    },
+    PluginPrivateMove {
+        repo: String,
+        kind: String,
+        name: String,
+        share: bool,
     },
     EnvOverrides {
         checkout: String,
@@ -403,6 +425,9 @@ impl Call {
             | Self::PluginFileRead { .. }
             | Self::PluginFileRun { .. }
             | Self::PluginFileComplete { .. }
+            | Self::PluginFileEnvironments { .. }
+            | Self::PluginFileWaiting { .. }
+            | Self::PluginPrivateFiles { .. }
             | Self::EnvOverrides { .. }
             | Self::ProcessDefinitions { .. }
             | Self::CheckScripts { .. }
@@ -435,6 +460,8 @@ impl Call {
             | Self::EditSettings(_)
             | Self::EditSkills(_)
             | Self::EditPlugin(_)
+            | Self::PluginPrivateNew { .. }
+            | Self::PluginPrivateMove { .. }
             | Self::SavePluginSecrets { .. }
             | Self::RunPluginAction { .. }
             | Self::RunPluginGlobalAction { .. }
@@ -610,6 +637,10 @@ pub(crate) enum Reply {
     PluginFileRead(detached_core::plugins::files::ReadResult),
     PluginFileRun(detached_core::plugins::files::RunResult),
     PluginFileComplete(detached_core::plugins::files::CompleteResult),
+    PluginFileEnvironments(Vec<String>),
+    PluginFileWaiting(Option<String>),
+    PluginPrivateFiles(Vec<crate::plugins::files::PrivateGroup>),
+    PluginPrivatePath(PathBuf),
     EnvOverrides([detached_core::secrets::Profiles; 2]),
     ProcessDefinitions(Vec<detached_core::processes::Entry>),
     ProcessExists(String),

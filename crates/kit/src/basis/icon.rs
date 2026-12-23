@@ -40,6 +40,7 @@ icons! {
     Plus "<path d='M5 12h14M12 5v14'/>"
     Minus "<path d='M5 12h14'/>"
     Close "<path d='M18 6 6 18M6 6l12 12'/>"
+    Play "<path d='M6 4l14 8-14 8z'/>"
     Stop "<rect width='12' height='12' x='6' y='6' rx='2' fill='#000'/>"
     Square "<rect width='18' height='18' x='3' y='3' rx='2'/>"
     Folder "<path d='M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z'/>"

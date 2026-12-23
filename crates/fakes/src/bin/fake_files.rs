@@ -52,9 +52,15 @@ fn main() {
                 }]
             })),
             "tools/call" => {
-                let text = match params["arguments"].get("ask") {
-                    Some(ask) => ask_host(&mut lines, &mut stdout, "t1", "host/echo", ask.clone())
-                        .map(|reply| reply["result"].to_string()),
+                let args = &params["arguments"];
+                let method = args["method"].as_str().unwrap_or("host/echo");
+                let text = match args.get("ask") {
+                    Some(ask) => ask_host(&mut lines, &mut stdout, "t1", method, ask.clone()).map(
+                        |mut reply| match reply["error"]["message"].take() {
+                            Value::String(error) => error,
+                            _ => reply["result"].to_string(),
+                        },
+                    ),
                     None => Some(std::process::id().to_string()),
                 };
                 Ok(json!({ "content": [{ "type": "text", "text": text }] }))

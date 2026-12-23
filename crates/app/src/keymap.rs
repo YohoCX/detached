@@ -73,6 +73,8 @@ pub(crate) fn in_terminal(window: &Window, cx: &App) -> bool {
 
 /// Around the viewer's read-only editor, where the app's chords beat the editor's own.
 pub const VIEWER: &str = "Viewer";
+/// The viewer while a plugin has marks in its file.
+pub const MARKED: &str = "Viewer Marks";
 
 /// Default chords in the order bindings are tried.
 pub const DEFAULTS: &[(&str, &str)] = &[
@@ -83,6 +85,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("file.recent", "Cmd+E"),
     ("editor.gotoLine", "Cmd+L"),
     ("file.save", "Cmd+S"),
+    ("file.run", "Cmd+Enter"),
     ("file.reveal", "Cmd+Shift+R"),
     ("nav.back", "Cmd+["),
     ("nav.forward", "Cmd+]"),
@@ -464,6 +467,7 @@ pub fn bind_config(config: &Keymap, cx: &mut App) {
     // Bound after the kit's, so in the viewer they beat its editor's Outdent, Indent and Replace.
     let viewer = format!("{VIEWER} > Input");
     let contexts = parse_contexts([CONTEXT, &viewer]);
+    let marks = parse_contexts(["Marks", "Marks > Input"]);
     let terminal = parse_contexts(["Terminal", "Terminal > Input"]);
     let diff = parse_contexts(["Diff && !Input && !Terminal"]);
     let jira_board = parse_contexts(["JiraBoard && !Input && !Terminal && !DrawnMenu"]);
@@ -481,7 +485,9 @@ pub fn bind_config(config: &Keymap, cx: &mut App) {
                 .join(" "),
         };
         let nav_only = is_navigation_only(c);
-        let scopes = if id.starts_with("terminal.") {
+        let scopes = if *id == "file.run" {
+            &marks[..]
+        } else if id.starts_with("terminal.") {
             &terminal[..]
         } else if id.starts_with("jira.board.") {
             &jira_board[..]

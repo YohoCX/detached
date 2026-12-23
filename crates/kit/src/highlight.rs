@@ -13,6 +13,7 @@ mod tests;
 pub(crate) use colors::Colors;
 pub use colors::{Styles, flatten};
 pub use editor::factory;
+pub(crate) use editor::make;
 pub use language::Language;
 pub(crate) use pairs::{closing, init};
 pub(crate) use syntax::Capture;

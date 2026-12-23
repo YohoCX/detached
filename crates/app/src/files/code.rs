@@ -5,12 +5,14 @@ use detached_core::git::diff::{format_text, text_version};
 use detached_core::types::Content;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, point, px,
+    AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas,
+    div, point, px,
 };
 use kit::input::{Position, RopeExt};
 
 use super::content::{self, Loaded, TabContent};
+use super::plugin::PluginFile;
 use crate::dock::ViewPosition;
 use crate::keymap;
 use kernel::blocking;
@@ -20,6 +22,7 @@ use kit::Tone;
 use kit::code::{EditorState, code};
 use kit::controls::{Button, FieldEvent as InputEvent, button};
 use kit::diff::{File, Mode, State as DiffState, diff};
+use kit::frame::split;
 use kit::highlight::Language;
 use kit::patterns::{Banner, banner};
 use kit::tokens::radius;
@@ -42,19 +45,25 @@ pub(super) struct Code {
     compare: Option<Entity<DiffState>>,
     _compare: Task<()>,
     reload_requested: bool,
-    _change: Subscription,
+    plugin: Entity<PluginFile>,
+    _subs: [Subscription; 2],
 }
 
 impl Code {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let editor = cx.new(|cx| EditorState::new(window, cx));
+        let plugin = cx.new(|cx| PluginFile::new(editor.clone(), cx));
         let change = cx.subscribe(&editor, |this, _, e: &InputEvent, cx| {
-            if matches!(e, InputEvent::Change) && this.editable {
-                this.reload_requested = false;
-                this.dirty = true;
+            if matches!(e, InputEvent::Change) {
+                if this.editable {
+                    this.reload_requested = false;
+                    this.dirty = true;
+                }
+                this.plugin.update(cx, |p, cx| p.text_changed(cx));
                 cx.notify();
             }
         });
+        let plugin_sub = cx.observe(&plugin, |_, _, cx| cx.notify());
         Code {
             editor,
             center: None,
@@ -69,8 +78,40 @@ impl Code {
             compare: None,
             _compare: Task::ready(()),
             reload_requested: false,
-            _change: change,
+            plugin,
+            _subs: [change, plugin_sub],
         }
+    }
+
+    pub(super) fn attach_plugin(
+        &mut self,
+        scope: Scope,
+        path: String,
+        repo: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.plugin
+            .update(cx, |p, cx| p.attach(scope, path, repo, cx));
+    }
+
+    pub(super) fn detach_plugin(&mut self, cx: &mut Context<Self>) {
+        self.plugin.update(cx, |p, cx| p.detach(cx));
+    }
+
+    pub(super) fn has_plugin_marks(&self, cx: &App) -> bool {
+        self.plugin.read(cx).has_marks()
+    }
+
+    pub(super) fn run_at_caret(&mut self, cx: &mut Context<Self>) {
+        self.plugin.update(cx, |p, cx| p.run_at_caret(cx));
+    }
+
+    pub(super) fn plugin_controls(&self, cx: &App) -> Vec<AnyElement> {
+        PluginFile::head_controls(&self.plugin, cx)
+    }
+
+    pub(super) fn plugin_bar(&self, cx: &App) -> Option<Banner> {
+        PluginFile::bar(&self.plugin, cx)
     }
 
     pub(super) fn set_file(&mut self, file: Option<(Scope, FileSource)>) {
@@ -563,17 +604,71 @@ impl Render for Code {
                 .id("code.diff")
                 .test_support()
                 .aria_label("On disk and yours")
-                .child(diff("On disk and yours", state)),
-            None => div()
-                .id("viewer.code")
-                .test_support()
-                .key_context(keymap::VIEWER)
-                .child(code("Text of the file", &self.editor).editable(self.editable)),
+                .size_full()
+                .min_h_0()
+                .child(diff("On disk and yours", state))
+                .into_any_element(),
+            None => {
+                let p = self.plugin.read(cx);
+                let plugin = self.plugin.clone();
+                let view = div()
+                    .id("viewer.code")
+                    .test_support()
+                    .key_context(match p.has_marks() {
+                        true => keymap::MARKED,
+                        false => keymap::VIEWER,
+                    })
+                    .size_full()
+                    .min_h_0()
+                    .child(
+                        code("Text of the file", &self.editor)
+                            .editable(self.editable)
+                            .notes(p.notes())
+                            .on_run(move |line, _, cx| {
+                                plugin.update(cx, |p, cx| p.run_mark(line, cx));
+                            }),
+                    );
+                if let Some(pane) = p.pane() {
+                    let plugin = self.plugin.clone();
+                    let resize = move |size, _: &mut Window, cx: &mut App| {
+                        plugin.update(cx, |p, cx| p.set_split_size(size, cx));
+                    };
+                    let (main, side) = PluginFile::min_sizes();
+                    let layout = split("plugin.split", p.split_size(), view, pane.clone(), resize)
+                        .least(main, side);
+                    let layout = match p.is_narrow() {
+                        true => layout.below(),
+                        false => layout,
+                    };
+                    let plugin_width = self.plugin.clone();
+                    let measure = canvas(
+                        |bounds, _, _| bounds.size.width,
+                        move |_, width, _, cx| {
+                            let plugin_width = plugin_width.clone();
+                            cx.defer(move |cx| {
+                                plugin_width.update(cx, |p, cx| p.set_width(width, cx));
+                            });
+                        },
+                    )
+                    .absolute()
+                    .inset_0();
+                    div()
+                        .relative()
+                        .size_full()
+                        .min_h_0()
+                        .child(measure)
+                        .child(layout)
+                        .into_any_element()
+                } else {
+                    view.into_any_element()
+                }
+            }
         };
-        shown
+        div()
             .size_full()
             .min_h_0()
             .rounded(radius::ROW)
             .overflow_hidden()
+            .child(shown)
     }
 }

@@ -53,6 +53,14 @@ impl Viewer {
                 none,
             ),
             register(cx, "file.save", "Save", Group::View, none),
+            crate::actions::register_when(
+                cx,
+                "file.run",
+                "Run Mark at Caret",
+                Group::View,
+                |_| false,
+                none,
+            ),
         ];
         Viewer {
             shown: None,

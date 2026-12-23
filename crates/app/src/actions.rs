@@ -200,6 +200,7 @@ pub const ACTIONS: &[Action] = &[
         Group::Search,
     ),
     a("terminal.rename", "Rename Terminal Tab", Group::View),
+    a("file.run", "Run Mark at Caret", Group::View),
 ];
 
 pub fn find(id: &str) -> Option<&'static Action> {

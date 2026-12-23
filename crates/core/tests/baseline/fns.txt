@@ -28,7 +28,7 @@ crates/core/src/processes/gate.rs run_check 159
 crates/core/src/sessions/acceptance.rs accept 125
 crates/core/src/sessions/acceptance/draft.rs one_turn 195
 crates/core/src/skills.rs load_in 129
-crates/kernel/src/calls/dispatch.rs dispatch_write 182
+crates/kernel/src/calls/dispatch.rs dispatch_write 171
 crates/kernel/src/calls/serve.rs serve_request 139
 crates/kernel/src/council.rs history 126
 crates/kernel/src/council/fixes.rs action 159

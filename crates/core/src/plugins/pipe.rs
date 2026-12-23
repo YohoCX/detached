@@ -17,6 +17,7 @@ use crate::state::Cancel;
 pub(super) const MAX_ASKS: usize = 64;
 const MAX_QUEUED: usize = 256;
 const TICK: Duration = Duration::from_millis(50);
+const SETTLE: Duration = Duration::from_secs(2);
 
 /// Answers what a plugin asks during a call. A long one watches the call's cancel itself.
 pub type HostFn<'a> = dyn FnMut(&str, Value) -> Result<Value> + 'a;
@@ -28,6 +29,48 @@ pub(crate) struct RpcCall<'a> {
     pub(crate) cancel: &'a Cancel,
     /// An ask does not name its call, so calls of a plugin that may ask go one at a time.
     pub(crate) alone: bool,
+    /// While it holds, the call does not wait for its turn and ends as cancelled.
+    pub(crate) gives_way: Option<&'a dyn Fn() -> bool>,
+}
+
+impl<'a> RpcCall<'a> {
+    pub(crate) fn new(
+        method: &'a str,
+        params: Value,
+        timeout: Duration,
+        cancel: &'a Cancel,
+    ) -> Self {
+        Self {
+            method,
+            params,
+            timeout,
+            cancel,
+            alone: false,
+            gives_way: None,
+        }
+    }
+
+    /// Waits for the calls before this one.
+    pub(super) fn take_turn<'t>(
+        &self,
+        turn: &'t Mutex<()>,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Option<MutexGuard<'t, ()>>> {
+        if !self.alone {
+            return Ok(None);
+        }
+        loop {
+            match turn.try_lock() {
+                Ok(guard) => return Ok(Some(guard)),
+                Err(TryLockError::Poisoned(e)) => return Ok(Some(e.into_inner())),
+                Err(TryLockError::WouldBlock) => {}
+            }
+            if stopped() || self.gives_way.is_some_and(|gives| gives()) {
+                return Err(Error::Cancelled);
+            }
+            thread::sleep(TICK);
+        }
+    }
 }
 
 pub(super) struct Ask {
@@ -48,21 +91,6 @@ pub(super) enum Broken {
     TimedOut,
     TooManyAsks,
     Closed,
-}
-
-/// Waits for the calls before this one.
-pub(super) fn take_turn<'a>(
-    turn: &'a Mutex<()>,
-    stopped: &dyn Fn() -> bool,
-) -> Result<MutexGuard<'a, ()>> {
-    loop {
-        match turn.try_lock() {
-            Ok(guard) => return Ok(guard),
-            Err(TryLockError::Poisoned(e)) => return Ok(e.into_inner()),
-            Err(TryLockError::WouldBlock) if stopped() => return Err(Error::Cancelled),
-            Err(TryLockError::WouldBlock) => thread::sleep(TICK),
-        }
-    }
 }
 
 /// A plugin's stdin on its own thread, so one that does not read holds up no caller.
@@ -93,10 +121,14 @@ impl Outbox {
     }
 
     pub(super) fn send(&self, frame: &Value) -> Result<()> {
-        let mut line = serde_json::to_vec(frame)?;
+        let line = serde_json::to_vec(frame)?;
         if line.len() as u64 >= MAX {
             return Err(Error::Other("Message to the plugin exceeded 8 MB".into()));
         }
+        self.push(line)
+    }
+
+    fn push(&self, mut line: Vec<u8>) -> Result<()> {
         line.push(b'\n');
         let lines = self.lines.lock().unwrap();
         let sent = lines.as_ref().is_some_and(|tx| tx.try_send(line).is_ok());
@@ -112,8 +144,9 @@ impl Outbox {
             Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
             Err(e) => error_frame(id, -32000, &e.to_string()),
         };
-        if let Err(e) = self.send(&frame) {
-            let _ = self.send(&error_frame(id, -32000, &e.to_string()));
+        // Not held to `MAX`: the body of a response may be larger.
+        if let Ok(line) = serde_json::to_vec(&frame) {
+            let _ = self.push(line);
         }
     }
 
@@ -212,13 +245,24 @@ pub(super) fn wait(
                 let asked = Instant::now();
                 let answer = host(&ask.method, ask.params);
                 deadline += asked.elapsed();
-                if stopped() {
-                    return Err(Broken::Stopped);
-                }
                 outbox.answer(&ask.id, answer);
             }
             Err(RecvTimeoutError::Timeout) if !outbox.broken.load(Ordering::SeqCst) => {}
             Err(_) => return Err(Broken::Closed),
+        }
+    }
+}
+
+/// Whether the plugin soon ends a call that nobody waits for, with its asks refused: one that goes on
+/// would ask during the next call.
+pub(super) fn settles(rx: &Receiver<Incoming>, outbox: &Outbox) -> bool {
+    let deadline = Instant::now() + SETTLE;
+    loop {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Incoming::Ask(ask)) => outbox.not_found(&ask.id),
+            Ok(Incoming::TooManyAsks) => {}
+            Ok(Incoming::Reply(_)) => return true,
+            Err(_) => return false,
         }
     }
 }

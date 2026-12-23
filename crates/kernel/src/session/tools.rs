@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
@@ -34,6 +35,7 @@ pub(super) struct WarmState {
 pub(super) struct SessionPlugins {
     pub(super) core: Arc<AppState>,
     pub(super) workspace: Option<String>,
+    pub(super) repo: PathBuf,
     pub(super) filter: Arc<RwLock<PluginFilter>>,
     pub(super) cancel: Arc<Mutex<Cancel>>,
     pub(super) me: WeakEntity<Session>,
@@ -211,12 +213,89 @@ impl tools::PluginHost for SessionPlugins {
         if info.always_confirm || !info.read_only {
             self.confirm(&plugin, tool, &arguments, info.always_confirm, &cancel)?;
         }
-        detached_core::plugins::mcp::call_tool(&self.core, &plugin, tool, arguments, &cancel)
-            .map_err(|e| e.to_string())
+        let mut ask =
+            |secret: &str, origin: &str| self.ask_secret(&plugin, secret, origin, &cancel);
+        let mut host = detached_core::plugins::host::Host::agent(
+            &self.core,
+            &plugin,
+            &self.repo,
+            self.workspace.as_deref(),
+            &cancel,
+            &mut ask,
+        );
+        let mut handle = |method: &str, params: serde_json::Value| host.handle(method, params);
+        detached_core::plugins::mcp::call_tool_with_host(
+            &self.core,
+            &plugin,
+            tool,
+            arguments,
+            &cancel,
+            Some(&mut handle),
+        )
+        .map_err(|e| e.to_string())
     }
 }
 
 impl SessionPlugins {
+    fn ask_secret(
+        &self,
+        plugin: &Plugin,
+        secret: &str,
+        origin: &str,
+        cancel: &Cancel,
+    ) -> detached_core::error::Result<bool> {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(Error::Cancelled);
+        }
+        let what = format!("Send {secret} to {origin}");
+        let _wait = self.core.plugin_files.enter(plugin, Some(what.clone()));
+        let card = backend::Tool {
+            id: backend::random(),
+            kind: Some("Secret".into()),
+            title: Some(what.clone()),
+            ..Default::default()
+        };
+        let (said, answer) = std::sync::mpsc::channel();
+        let me = self.me.clone();
+        let job: Job = Box::new(move |cx| {
+            let Some(session) = me.upgrade() else {
+                _ = said.send(Err("The session is gone.".into()));
+                return;
+            };
+            let reply = backend::Reply::new(move |a| _ = said.send(Ok(a)));
+            session.update(cx, |s, cx| {
+                if s.cancelled || matches!(s.state, State::Ended(_)) {
+                    return;
+                }
+                let why = "A secret has not been sent to this address before";
+                let danger = Danger::new(Row::Access, &what, why).what(&what);
+                s.ask_owner(card, danger, reply, cx);
+            });
+        });
+        let gone = || Error::Other(CLOSED.into());
+        self.tx.unbounded_send(job).map_err(|_| gone())?;
+        loop {
+            match answer.recv_timeout(Duration::from_millis(50)) {
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    if cancel.load(Ordering::SeqCst) =>
+                {
+                    return Err(Error::Cancelled);
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if backend::call_ended() => {
+                    return Err(Error::Other(
+                        "The agent exited before the call finished".into(),
+                    ));
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(_) => return Err(Error::Cancelled),
+                Ok(Ok(backend::Answer::Allow)) => return Ok(true),
+                Ok(Ok(backend::Answer::Reject | backend::Answer::Refuse(_))) => return Ok(false),
+                Ok(Ok(_)) => return Err(Error::Cancelled),
+                Ok(Err(e)) => return Err(Error::Other(e)),
+            }
+        }
+    }
+
     fn confirm(
         &self,
         plugin: &detached_core::plugins::Plugin,

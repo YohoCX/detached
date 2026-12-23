@@ -44,6 +44,7 @@ pub(super) struct Loose {
     preview: Option<Entity<Markdown>>,
     repo: Option<PathBuf>,
     _load: (Interest<TabContent>, Subscription),
+    _code: Subscription,
     _actions: Vec<Registration>,
 }
 
@@ -75,8 +76,20 @@ impl Loose {
             })
             .ok();
         };
+        let code = cx.new(|cx| Code::new(window, cx));
+        let _code = cx.observe(&code, |_, _, cx| cx.notify());
+        let run_check = cx.weak_entity();
+        let this = cx.weak_entity();
+        let run_mark = move |_: &mut Window, cx: &mut App| {
+            this.update(cx, |v, cx| {
+                if v.preview.is_none() && matches!(v.body, Body::Text) {
+                    v.code.update(cx, |c, cx| c.run_at_caret(cx));
+                }
+            })
+            .ok();
+        };
         Loose {
-            code: cx.new(|cx| Code::new(window, cx)),
+            code,
             path,
             scope,
             editable,
@@ -84,8 +97,24 @@ impl Loose {
             preview: None,
             repo: None,
             _load: (load, sub),
+            _code,
             _actions: vec![
                 actions::register(cx, "file.save", "Save", Group::View, save),
+                actions::register_when(
+                    cx,
+                    "file.run",
+                    "Run Mark at Caret",
+                    Group::View,
+                    move |cx| {
+                        run_check.upgrade().is_some_and(|v| {
+                            let v = v.read(cx);
+                            v.preview.is_none()
+                                && matches!(v.body, Body::Text)
+                                && v.code.read(cx).has_plugin_marks(cx)
+                        })
+                    },
+                    run_mark,
+                ),
                 actions::register_when(
                     cx,
                     "markdown.preview",
@@ -138,6 +167,8 @@ impl Loose {
             } else if let Some(text) = observed {
                 c.set(&self.path, text, true, window, cx);
             }
+            let repo = self.repo.as_ref().map(|r| r.to_string_lossy().into_owned());
+            c.attach_plugin(self.scope.clone(), self.path.clone(), repo, cx);
         });
         self.body = Body::Text;
         if let (Some(preview), Some(previous)) = (&self.preview, previous) {
@@ -247,16 +278,24 @@ impl Render for Loose {
         });
         let shown = self.path.replace('\\', "/");
         let resource = self._load.0.resource();
+        let plugin_controls = matches!(self.body, Body::Text)
+            .then(|| self.code.read(cx).plugin_controls(cx))
+            .unwrap_or_default();
+        let bar = matches!(self.body, Body::Text)
+            .then(|| self.code.read(cx).plugin_bar(cx))
+            .flatten();
         column()
             .size_full()
             .min_h_0()
             .gap(space::SM)
             .child(
                 head::head(&shown, None, false)
+                    .children(plugin_controls)
                     .children(Code::save_button(&self.code, resource, window, cx))
                     .children(reading)
                     .children(add),
             )
+            .children(bar)
             .children(Code::conflict_bar(&self.code, resource, window, cx))
             .child(div().flex().flex_col().flex_1().min_h_0().child(body))
     }

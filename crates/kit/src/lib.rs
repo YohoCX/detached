@@ -20,6 +20,7 @@ pub mod theme;
 pub mod tokens;
 
 /// The state of a field and the actions of its keys.
+pub use gpui_kit::base::TestSupportExt;
 pub use gpui_kit::base::input;
 pub use theme::{Theme, Tone, colors, theme};
 

@@ -323,6 +323,7 @@ impl Session {
                 Arc::new(SessionPlugins {
                     core: crate::core(cx).clone(),
                     workspace,
+                    repo: std::path::PathBuf::from(&spec.repo),
                     filter: plugin_filter.clone(),
                     cancel: plugin_cancel.clone(),
                     me: cx.weak_entity(),

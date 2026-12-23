@@ -42,6 +42,25 @@ pub(super) fn prompt(plugin: &Plugin, local: bool) -> (String, String) {
         "Secrets",
         plugin.manifest.secrets.iter().map(Secret::summary),
     );
+    if !plugin.manifest.files.is_empty() {
+        let mut names = Vec::new();
+        for handler in &plugin.manifest.files {
+            for ext in &handler.extensions {
+                names.push(format!(".{ext}"));
+            }
+            for name in &handler.names {
+                names.push(name.clone());
+            }
+        }
+        append_section(
+            &mut extra,
+            "Files",
+            [
+                "Sends requests with your secrets to addresses you allow".into(),
+                format!("Reads {} files you open", names.join(", ")),
+            ],
+        );
+    }
     append_section(&mut extra, "Skills", plugin.skills.iter().cloned());
     append_section(&mut extra, "Playbooks", plugin.playbooks.iter().cloned());
 
@@ -68,4 +87,51 @@ fn append_section(out: &mut String, heading: &str, items: impl IntoIterator<Item
     out.push_str(heading);
     out.push_str(":\n");
     out.push_str(&lines.join("\n"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use detached_core::plugins::{Exposure, FileHandler, Manifest, Mcp, State};
+
+    #[test]
+    fn consent_for_files_plugin_names_secrets_and_extensions() {
+        let plugin = Plugin {
+            scope: Scope::Global,
+            dir: "/tmp/http".into(),
+            hash: String::new(),
+            state: State::Consent,
+            shadowed: false,
+            dev: false,
+            from_catalog: false,
+            has_source: false,
+            git: None,
+            settings: Default::default(),
+            skills: vec![],
+            playbooks: vec![],
+            manifest: Manifest {
+                detached: 3,
+                id: "http".into(),
+                name: "HTTP".into(),
+                files: vec![FileHandler {
+                    extensions: vec!["http".into(), "rest".into()],
+                    names: vec![],
+                    run: None,
+                    private: Some("Requests".into()),
+                }],
+                mcp: Some(Mcp {
+                    run: vec!["detached-http".into()],
+                    prefix: None,
+                    tools: None,
+                    always_confirm: vec![],
+                    exposure: Exposure::Direct,
+                    binary: Default::default(),
+                }),
+                ..Default::default()
+            },
+        };
+        let (_, detail) = prompt(&plugin, true);
+        assert!(detail.contains("Sends requests with your secrets to addresses you allow"));
+        assert!(detail.contains("Reads .http, .rest files you open"));
+    }
 }

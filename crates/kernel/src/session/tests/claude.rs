@@ -1361,6 +1361,72 @@ fn plugin_mcp_tools_scope_by_role_and_workspace_and_confirm_writes(cx: &mut Test
 }
 
 #[gpui::test]
+fn a_secret_to_a_new_address_asks_the_owner_and_the_answer_holds(cx: &mut TestAppContext) {
+    use detached_core::plugins;
+
+    let f = boot(cx, &[]);
+    let vars = [("TOKEN".to_string(), "long-secret-value".to_string())];
+    detached_core::secrets::save(&f.core, "dev", &vars).unwrap();
+    let src = f.dir.path().join("demo");
+    std::fs::create_dir_all(&src).unwrap();
+    let bin = detached_core::testutil::fake_files();
+    let old = f.core.env().path.clone();
+    let paths = std::env::split_paths(&old).chain([bin.parent().unwrap().into()]);
+    let paths = std::env::join_paths(paths).unwrap();
+    f.core.env.write().unwrap().path = paths.into_string().unwrap();
+    let run = json!([bin.file_name().unwrap().to_str()]);
+    let toml = format!(
+        "detached = 3\nid = \"demo\"\nname = \"Demo\"\n\
+         [[files]]\nextensions = [\"demo\"]\n[mcp]\nrun = {run}\n"
+    );
+    std::fs::write(src.join("plugin.toml"), toml).unwrap();
+    let p = plugins::install(&f.core, &src, &plugins::Scope::Global).unwrap();
+    plugins::set_on(&f.core, &p, true).unwrap();
+    plugins::accept(&f.core, &p).unwrap();
+    plugins::mcp::test(&f.core, &p, &detached_core::state::Cancel::default()).unwrap();
+
+    let chat = open(&f, Kind::Chat, cx);
+    let place = "http://127.0.0.1:1";
+    let args = json!({"method": "host/send", "ask": {
+        "environment": "dev", "method": "GET", "url": place, "headers": [["A", "{{TOKEN}}"]],
+    }});
+    let msg = json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+        "params": {"name": "demo__demo_ping", "arguments": args}});
+    let mut answer = |answer: Answer| {
+        let start = chat.read_with(cx, |s, _| s.items.len());
+        chat.update(cx, |s, cx| s.prompt(format!("mcp {msg}"), cx));
+        wait_until(cx, |cx| asked(&chat, start, cx).is_some());
+        let question = format!("Send TOKEN to {place}");
+        let files = &f.core.plugin_files;
+        assert_eq!(files.question(None, "demo"), Some(question.clone()));
+        let (id, _) = cx.read(|cx| asked(&chat, start, cx)).unwrap();
+        chat.read_with(cx, |s, _| {
+            let danger = s.ask_danger(&id).unwrap();
+            assert_eq!(danger.row, detached_core::asks::Row::Access);
+            assert_eq!(danger.what, question);
+        });
+        chat.update(cx, |s, cx| s.answer(&id, answer, cx)).unwrap();
+        wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+        assert_eq!(files.question(None, "demo"), None);
+        chat.read_with(cx, |s, _| {
+            let mut texts = s.items.iter().rev().filter_map(|item| match item {
+                Item::Text(text) => Some(text.clone()),
+                _ => None,
+            });
+            texts.next().unwrap()
+        })
+    };
+    let refused = answer(Answer::Rejected);
+    assert!(refused.contains("The owner refused to send TOKEN"));
+    let sent = answer(Answer::Once);
+    assert!(sent.contains("onnect"), "{sent}");
+
+    let start = chat.read_with(cx, |s, _| s.items.len());
+    call(&chat, "demo__demo_ping", args, cx);
+    assert!(cx.read(|cx| asked(&chat, start, cx)).is_none());
+}
+
+#[gpui::test]
 fn plugin_skills_load_natively_in_claude_and_respect_overrides(cx: &mut TestAppContext) {
     use detached_core::plugins;
     use detached_core::skills::{BLOCK, Config, Skills};

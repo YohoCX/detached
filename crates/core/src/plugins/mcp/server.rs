@@ -149,17 +149,7 @@ impl Server {
         cancel: &Cancel,
         stop: Option<&Cancel>,
     ) -> Result<Value> {
-        self.request_with_host(
-            RpcCall {
-                method,
-                params,
-                timeout,
-                cancel,
-                alone: false,
-            },
-            stop,
-            None,
-        )
+        self.request_with_host(RpcCall::new(method, params, timeout, cancel), stop, None)
     }
 
     pub(in crate::plugins) fn request_with_host(
@@ -171,10 +161,7 @@ impl Server {
         let cancelled =
             || call.cancel.load(Ordering::SeqCst) || stop.is_some_and(|s| s.load(Ordering::SeqCst));
         let stopped = || cancelled() || backend::call_ended();
-        let _turn = call
-            .alone
-            .then(|| pipe::take_turn(&self.turn, &stopped))
-            .transpose()?;
+        let _turn = call.take_turn(&self.turn, &stopped)?;
         if cancelled() {
             return Err(Error::Cancelled);
         }
@@ -193,6 +180,13 @@ impl Server {
         let msg = json!({"jsonrpc": "2.0", "id": id, "method": call.method, "params": call.params});
         let sent = self.outbox.send(&msg);
         let reply = sent.map(|()| pipe::wait(&rx, &self.outbox, call.timeout, &stopped, host));
+        if let Ok(Err(_)) = &reply {
+            let _ = self.notify("notifications/cancelled", Some(json!({"requestId": id})));
+            if call.alone && !pipe::settles(&rx, &self.outbox) {
+                self.dead.store(true, Ordering::SeqCst);
+                self.proc.kill();
+            }
+        }
         self.asks.end(id);
         self.pending.lock().unwrap().remove(&id);
         pipe::refuse_rest(&rx, &self.outbox);
@@ -202,7 +196,6 @@ impl Server {
             Ok(Err(broken)) => broken,
             Err(e) => return Err(self.exit_error(&format!("Failed to write to MCP server: {e}"))),
         };
-        let _ = self.notify("notifications/cancelled", Some(json!({"requestId": id})));
         Err(match broken {
             Broken::Stopped if cancelled() => Error::Cancelled,
             Broken::Stopped => Error::Other("The agent exited before the call finished".into()),

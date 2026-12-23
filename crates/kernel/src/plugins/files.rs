@@ -1,16 +1,29 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use detached_core::error::Result;
 use detached_core::plugins;
 use detached_core::plugins::files::{
     CompleteInput, CompleteResult, ReadResult, RunInput, RunResult, Taker,
 };
+use detached_core::plugins::host::{self, Host};
 use detached_core::state::{AppState, Cancel};
+use detached_core::store::{PrivateItem, RepoStore, Scope as StoreScope};
 use gpui::{App, Task};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::workspace_id;
 use crate::blocking::QueryId;
 use crate::calls::{Call, Reply, Scope, invalid};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrivateGroup {
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_ext: Option<String>,
+    #[serde(default)]
+    pub items: Vec<PrivateItem>,
+}
 
 impl Scope {
     pub fn plugin_files_takers(&self, cx: &App, path: String) -> Task<Result<Vec<Taker>>> {
@@ -63,6 +76,7 @@ impl Scope {
                 text,
                 mark,
                 environment,
+                screen: true,
             },
             |reply| match reply {
                 Reply::PluginFileRun(run) => Ok(run),
@@ -98,6 +112,90 @@ impl Scope {
             },
         )
     }
+
+    pub fn plugin_file_environments(&self, cx: &App, path: String) -> Task<Result<Vec<String>>> {
+        if let Err(err) = self.check_plugin_files("") {
+            return Task::ready(Err(err));
+        }
+        self.query(
+            cx,
+            Call::PluginFileEnvironments { path },
+            |reply| match reply {
+                Reply::PluginFileEnvironments(envs) => Ok(envs),
+                _ => Err(invalid()),
+            },
+        )
+    }
+
+    pub fn plugin_file_waiting(&self, cx: &App, plugin: String) -> Task<Result<Option<String>>> {
+        if let Err(err) = self.check_plugin_files("") {
+            return Task::ready(Err(err));
+        }
+        self.query(
+            cx,
+            Call::PluginFileWaiting { plugin },
+            |reply| match reply {
+                Reply::PluginFileWaiting(waiting) => Ok(waiting),
+                _ => Err(invalid()),
+            },
+        )
+    }
+
+    pub fn plugin_private_files(&self, cx: &App, repo: String) -> Task<Result<Vec<PrivateGroup>>> {
+        if let Err(err) = self.check_plugin_files("") {
+            return Task::ready(Err(err));
+        }
+        self.query(cx, Call::PluginPrivateFiles { repo }, |reply| match reply {
+            Reply::PluginPrivateFiles(groups) => Ok(groups),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn plugin_private_new(
+        &self,
+        cx: &App,
+        repo: String,
+        kind: String,
+        name: String,
+    ) -> Task<Result<PathBuf>> {
+        if let Err(err) = self.check_plugin_files("") {
+            return Task::ready(Err(err));
+        }
+        self.edit(
+            cx,
+            Call::PluginPrivateNew { repo, kind, name },
+            |reply| match reply {
+                Reply::PluginPrivatePath(path) => Ok(path),
+                _ => Err(invalid()),
+            },
+        )
+    }
+
+    pub fn plugin_private_move(
+        &self,
+        cx: &App,
+        repo: String,
+        kind: String,
+        name: String,
+        share: bool,
+    ) -> Task<Result<PathBuf>> {
+        if let Err(err) = self.check_plugin_files("") {
+            return Task::ready(Err(err));
+        }
+        self.edit(
+            cx,
+            Call::PluginPrivateMove {
+                repo,
+                kind,
+                name,
+                share,
+            },
+            |reply| match reply {
+                Reply::PluginPrivatePath(path) => Ok(path),
+                _ => Err(invalid()),
+            },
+        )
+    }
 }
 
 pub(crate) fn takers(core: &AppState, workspace: &str, path: &Path) -> Result<Reply> {
@@ -113,7 +211,10 @@ pub(crate) fn read(
     cancel: &Cancel,
 ) -> Result<Reply> {
     let plugin = plugins::active(core, workspace_id(workspace), plugin_id)?;
-    plugins::files::read(core, &plugin, path, text, cancel, None).map(Reply::PluginFileRead)
+    let mut host = Host::reading(core, &plugin, path, cancel);
+    let mut handle = |method: &str, params: Value| host.handle(method, params);
+    plugins::files::read(core, &plugin, path, text, cancel, Some(&mut handle))
+        .map(Reply::PluginFileRead)
 }
 
 pub(crate) fn run(
@@ -121,10 +222,19 @@ pub(crate) fn run(
     workspace: &str,
     plugin_id: &str,
     input: &RunInput<'_>,
+    screen: bool,
     cancel: &Cancel,
 ) -> Result<Reply> {
     let plugin = plugins::active(core, workspace_id(workspace), plugin_id)?;
-    plugins::files::run(core, &plugin, input, cancel, None).map(Reply::PluginFileRun)
+    let mut host = Host::person(core, &plugin, input.path, cancel);
+    let mut result = {
+        let mut handle = |method: &str, params: Value| host.handle(method, params);
+        plugins::files::run(core, &plugin, input, cancel, Some(&mut handle))?
+    };
+    if screen {
+        host.unmask(&mut result);
+    }
+    Ok(Reply::PluginFileRun(result))
 }
 
 pub(crate) fn complete(
@@ -135,5 +245,62 @@ pub(crate) fn complete(
     cancel: &Cancel,
 ) -> Result<Reply> {
     let plugin = plugins::active(core, workspace_id(workspace), plugin_id)?;
-    plugins::files::complete(core, &plugin, input, cancel, None).map(Reply::PluginFileComplete)
+    let mut host = Host::reading(core, &plugin, input.path, cancel);
+    let mut handle = |method: &str, params: Value| host.handle(method, params);
+    plugins::files::complete(core, &plugin, input, cancel, Some(&mut handle))
+        .map(Reply::PluginFileComplete)
+}
+
+pub(crate) fn environments(core: &AppState, path: &Path) -> Result<Reply> {
+    host::environments(core, path).map(Reply::PluginFileEnvironments)
+}
+
+pub(crate) fn waiting(core: &AppState, workspace: &str, plugin_id: &str) -> Reply {
+    let question = core
+        .plugin_files
+        .question(workspace_id(workspace), plugin_id);
+    Reply::PluginFileWaiting(question)
+}
+
+pub(crate) fn private_files(core: &AppState, workspace: &str, repo: &Path) -> Result<Reply> {
+    let kinds = host::private_kinds(core, workspace_id(workspace))?;
+    if kinds.is_empty() {
+        return Ok(Reply::PluginPrivateFiles(Vec::new()));
+    }
+    let store = RepoStore::open(core, repo)?;
+    let mut groups = Vec::with_capacity(kinds.len());
+    for (kind, default_ext) in kinds {
+        let items = store.list_private(&kind)?;
+        groups.push(PrivateGroup {
+            kind,
+            default_ext,
+            items,
+        });
+    }
+    Ok(Reply::PluginPrivateFiles(groups))
+}
+
+pub(crate) fn private_new(core: &AppState, repo: &Path, kind: &str, name: &str) -> Result<Reply> {
+    let store = RepoStore::open(core, repo)?;
+    store
+        .new_private(core, kind, name)
+        .map(Reply::PluginPrivatePath)
+}
+
+pub(crate) fn private_move(
+    core: &AppState,
+    repo: &Path,
+    kind: &str,
+    name: &str,
+    share: bool,
+) -> Result<Reply> {
+    let store = RepoStore::open(core, repo)?;
+    let to = if share {
+        StoreScope::Shared
+    } else {
+        StoreScope::Local
+    };
+    store
+        .move_private(core, kind, name, to)
+        .map(Reply::PluginPrivatePath)
 }

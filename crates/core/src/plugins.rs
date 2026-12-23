@@ -7,6 +7,7 @@ pub mod check;
 mod dev;
 pub mod files;
 mod git;
+pub mod host;
 pub mod log;
 pub mod mcp;
 mod pipe;

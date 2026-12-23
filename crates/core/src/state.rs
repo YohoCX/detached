@@ -43,6 +43,7 @@ pub struct AppState {
     pub(crate) plugin_mcp: crate::plugins::mcp::Pool,
     pub(crate) plugin_dev: crate::plugins::DevRegistry,
     pub(crate) plugin_logs: crate::plugins::log::Locks,
+    pub plugin_files: crate::plugins::host::FilesState,
 }
 
 impl AppState {
@@ -89,6 +90,7 @@ impl AppState {
             plugin_mcp: Default::default(),
             plugin_dev: Default::default(),
             plugin_logs: Default::default(),
+            plugin_files: Default::default(),
         }
     }
 

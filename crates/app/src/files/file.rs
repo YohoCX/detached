@@ -51,6 +51,7 @@ pub(super) struct FileView {
     goto: Option<(Entity<GotoLine>, Subscription)>,
     _load: Option<(Interest<TabContent>, Subscription)>,
     _workspace: Subscription,
+    _code: Subscription,
     _actions: Vec<Registration>,
 }
 
@@ -88,8 +89,33 @@ impl FileView {
         let history = move |window: &mut Window, cx: &mut App| {
             this.update(cx, |v, cx| v.line_history(window, cx)).ok();
         };
+        let run_check = cx.weak_entity();
+        let this = cx.weak_entity();
+        let run_mark = move |_: &mut Window, cx: &mut App| {
+            this.update(cx, |v, cx| {
+                if v.preview.is_none() && matches!(v.body, Body::Text { .. }) {
+                    v.code.update(cx, |c, cx| c.run_at_caret(cx));
+                }
+            })
+            .ok();
+        };
         let actions = vec![
             actions::register(cx, "file.save", "Save", Group::View, save),
+            actions::register_when(
+                cx,
+                "file.run",
+                "Run Mark at Caret",
+                Group::View,
+                move |cx| {
+                    run_check.upgrade().is_some_and(|v| {
+                        let v = v.read(cx);
+                        v.preview.is_none()
+                            && matches!(v.body, Body::Text { .. })
+                            && v.code.read(cx).has_plugin_marks(cx)
+                    })
+                },
+                run_mark,
+            ),
             actions::register(
                 cx,
                 "vcs.lineHistory",
@@ -123,12 +149,14 @@ impl FileView {
             }
             cx.notify();
         });
+        let code = cx.new(|cx| Code::new(window, cx));
+        let _code = cx.observe(&code, |_, _, cx| cx.notify());
         let mut view = FileView {
             viewer,
             read_only,
             loc,
             scope,
-            code: cx.new(|cx| Code::new(window, cx)),
+            code,
             body: Body::Loading,
             load_error: None,
             preview: None,
@@ -137,6 +165,7 @@ impl FileView {
             goto: None,
             _load: None,
             _workspace,
+            _code,
             _actions: actions,
         };
         view.load(window, cx);
@@ -224,6 +253,7 @@ impl FileView {
             self.code.update(cx, |c, cx| {
                 c.set_editable(false, cx);
                 c.set_file(None);
+                c.detach_plugin(cx);
             });
         }
         self.load(window, cx);
@@ -297,6 +327,12 @@ impl FileView {
                 c.restore(at, cx);
             } else if reveal {
                 c.reveal(line, 1, shown, window, cx);
+            }
+            if self.loc.rev.is_none() {
+                let full = crate::util::checkout_path(&self.loc.repo, &self.loc.path);
+                c.attach_plugin(self.scope.clone(), full, Some(self.loc.repo.clone()), cx);
+            } else {
+                c.detach_plugin(cx);
             }
         });
         self.body = Body::Text { conflicted };
@@ -404,7 +440,12 @@ impl FileView {
         let save =
             load.and_then(|(load, _)| Code::save_button(&self.code, load.resource(), window, cx));
         let read_only = self.repo_read_only(cx);
-        let head = head::head(&l.path, place.as_deref(), read_only).children(save);
+        let plugin_controls = matches!(self.body, Body::Text { .. })
+            .then(|| self.code.read(cx).plugin_controls(cx))
+            .unwrap_or_default();
+        let head = head::head(&l.path, place.as_deref(), read_only)
+            .children(plugin_controls)
+            .children(save);
         if !self.is_markdown() {
             return head;
         }
@@ -449,12 +490,16 @@ impl Render for FileView {
                 .button(again)
         });
         let changed = resource.and_then(|r| Code::conflict_bar(&self.code, r, window, cx));
+        let bar = matches!(self.body, Body::Text { .. })
+            .then(|| self.code.read(cx).plugin_bar(cx))
+            .flatten();
         let conflicted = matches!(self.body, Body::Text { conflicted: true });
         column()
             .size_full()
             .min_h_0()
             .gap(space::SM)
             .child(self.head(window, cx))
+            .children(bar)
             .children(conflicted.then(head::conflicts))
             .children(changed)
             .children(failed)

@@ -4,6 +4,7 @@ mod card;
 mod find;
 mod indent;
 mod log;
+mod plugin;
 
 use std::{rc::Rc, sync::Arc};
 
@@ -22,6 +23,7 @@ pub use gpui_kit::base::input::EditorState;
 
 pub use card::{Card, Lines, card, lines};
 pub use log::log;
+pub use plugin::{ColorSpan, Mark, Notes, ProblemNote};
 
 use crate::controls::{edits, look};
 use crate::theme::{colors, theme};
@@ -29,6 +31,7 @@ use crate::tokens::{self, height, space};
 use crate::{caret, highlight};
 use find::{Finder, found_in};
 use indent::indent;
+use plugin::{PluginLayer, RunHandler, gutter};
 
 type FoldMark = Rc<dyn Fn(usize, bool) -> AnyElement>;
 
@@ -39,6 +42,8 @@ pub struct Code {
     editable: bool,
     fold_mark: Option<FoldMark>,
     finding: Option<&'static str>,
+    notes: Option<Rc<Notes>>,
+    on_run: Option<RunHandler>,
 }
 
 /// The text of `state`, as large as its place and only to read. `name` is what a screen reader calls
@@ -50,6 +55,8 @@ pub fn code(name: impl Into<SharedString>, state: &Entity<EditorState>) -> Code 
         editable: false,
         fold_mark: None,
         finding: None,
+        notes: None,
+        on_run: None,
     }
 }
 
@@ -73,6 +80,17 @@ impl Code {
         }));
         self
     }
+
+    pub fn notes(mut self, notes: Option<Rc<Notes>>) -> Self {
+        self.notes = notes;
+        self
+    }
+
+    /// Runs the mark on a line.
+    pub fn on_run(mut self, f: impl Fn(u32, &mut Window, &mut App) + 'static) -> Self {
+        self.on_run = Some(Rc::new(f));
+        self
+    }
 }
 
 impl RenderOnce for Code {
@@ -86,6 +104,12 @@ impl RenderOnce for Code {
         if is_new {
             indented.write(cx, true);
         }
+        let plugin = window.use_keyed_state(("plugin_layer", id), cx, |_, cx| {
+            PluginLayer::new(&self.state, cx)
+        });
+        plugin.update(cx, |layer, cx| {
+            layer.sync(&self.state, self.notes.as_ref(), cx);
+        });
         self.state.update(cx, |state, cx| {
             state.ensure_highlighter_factory(highlight::factory());
             state.set_accessibility(role.with_label(Some(self.name)));
@@ -115,6 +139,20 @@ impl RenderOnce for Code {
         let finder = window.use_keyed_state(("finder", id), cx, |window, cx| {
             Finder::new(&self.state, self.finding.map(Into::into), window, cx)
         });
+        let gutter = (self.notes.as_ref())
+            .and_then(|notes| gutter(&self.state, notes, self.on_run.as_ref(), cx));
+        let editor_box = found_in(&finder, text, self.editable, window, cx);
+        let content = match gutter {
+            Some(strip) => div()
+                .flex()
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .child(strip)
+                .child(div().flex_1().min_w_0().h_full().child(editor_box))
+                .into_any_element(),
+            None => editor_box.into_any_element(),
+        };
         div()
             .id(("code", id))
             .test_support()
@@ -124,7 +162,7 @@ impl RenderOnce for Code {
             .font_family(theme(cx).mono.clone())
             .text_size(tokens::text::code())
             .line_height(height::line())
-            .child(found_in(&finder, text, self.editable, window, cx))
+            .child(content)
     }
 }
 

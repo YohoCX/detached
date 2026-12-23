@@ -28,13 +28,15 @@ const DEBOUNCE: Duration = Duration::from_millis(150);
 
 /// Give it to an `EditorState`, whose language is then a `Language`'s name.
 pub fn factory() -> InputHighlighterFactory {
-    Rc::new(|tag| {
-        let language = Language::of_tag(tag)?;
-        Some(Box::new(Highlighter {
-            syntax: Rc::new(Syntax::new(language).into()),
-            parse: None,
-        }))
-    })
+    Rc::new(make)
+}
+
+pub(crate) fn make(tag: &str) -> Option<Box<dyn InputHighlighter>> {
+    let language = Language::of_tag(tag)?;
+    Some(Box::new(Highlighter {
+        syntax: Rc::new(Syntax::new(language).into()),
+        parse: None,
+    }))
 }
 
 struct Highlighter {

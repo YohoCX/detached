@@ -74,10 +74,7 @@ impl Pool {
             .entry(key.clone())
             .or_default()
             .clone();
-        let _turn = call
-            .alone
-            .then(|| pipe::take_turn(&turn, &stopped))
-            .transpose()?;
+        let _turn = call.take_turn(&turn, &stopped)?;
         if stopped() {
             return Err(Error::Cancelled);
         }
@@ -107,13 +104,7 @@ impl Pool {
             state,
             plugin,
             cmd,
-            RpcCall {
-                method,
-                params,
-                timeout,
-                cancel: &cancel,
-                alone: false,
-            },
+            RpcCall::new(method, params, timeout, &cancel),
             None,
         )
     }
@@ -237,16 +228,7 @@ impl Daemon {
 
     pub(super) fn call(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
         let cancel = Cancel::default();
-        self.call_with(
-            RpcCall {
-                method,
-                params,
-                timeout,
-                cancel: &cancel,
-                alone: false,
-            },
-            None,
-        )
+        self.call_with(RpcCall::new(method, params, timeout, &cancel), None)
     }
 
     pub(super) fn call_with(

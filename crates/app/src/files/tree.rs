@@ -28,12 +28,14 @@ use crate::{actions, dock};
 
 mod at;
 mod model;
+mod private;
 mod rows;
 #[cfg(test)]
 mod tests;
 
 use at::{Browse, Done};
 use model::{Dir, Row, build_tree, directory, flatten, rules};
+use private::NewPrivate;
 use rows::{Kind, Line};
 
 const NESTING: &str = "tree.nesting";
@@ -58,6 +60,7 @@ impl Render for DragFile {
 struct Listing {
     rev: Option<String>,
     files: Interest<Dir>,
+    private: Interest<Vec<kernel::plugins::files::PrivateGroup>>,
     children: HashMap<String, Interest<Dir>>,
     prev: Option<Entity<Resource<Dir>>>,
 }
@@ -78,6 +81,7 @@ pub(super) struct Tree {
     only: Option<String>,
     focus: FocusHandle,
     browse: Option<(Entity<Browse>, Subscription)>,
+    new_private: Option<(Entity<NewPrivate>, Subscription)>,
     roots: HashMap<String, Listing>,
     scope: ScopeId,
     hidden: Option<(ScopeId, Option<u64>, HiddenMatcher)>,
@@ -103,6 +107,7 @@ impl Tree {
             only,
             focus: cx.focus_handle().tab_stop(true),
             browse: None,
+            new_private: None,
             roots: HashMap::new(),
             scope: workspace.read(cx).scope().id().clone(),
             hidden: None,
@@ -132,6 +137,7 @@ impl Tree {
             self.scope = scope.clone();
             self.roots.clear();
             self.browse = None;
+            self.new_private = None;
         }
         self.sync_roots(cx);
         cx.notify();
@@ -165,9 +171,12 @@ impl Tree {
             });
             let file = files(cx, &repo, rev.clone());
             let files = Interest::observe_view(file, true, |this, _| this.lines = None, cx);
+            let priv_res = private_files(cx, &repo);
+            let private = Interest::observe_view(priv_res, true, |this, _| this.lines = None, cx);
             let listing = Listing {
                 rev,
                 files,
+                private,
                 children: HashMap::new(),
                 prev,
             };
@@ -283,20 +292,83 @@ impl Tree {
     }
 
     /// Shows the file; `keep` when it is to stay open and take the keyboard.
-    fn open(&self, line: &Line, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(listing) = self.roots.get(&line.repo).filter(|_| line.is_file()) else {
-            return;
+    fn open(&mut self, line: &Line, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let doc = match &line.kind {
+            Kind::PrivateNew {
+                kind, default_ext, ..
+            } => {
+                self.start_new_private(
+                    line.repo.clone(),
+                    kind.clone(),
+                    default_ext.clone(),
+                    window,
+                    cx,
+                );
+                return;
+            }
+            Kind::PrivateFile { item, .. } => match item.scope {
+                detached_core::store::Scope::Shared => Doc::File(Location {
+                    repo: line.repo.clone(),
+                    rev: None,
+                    path: format!(".detached/private/{}/{}", item.kind, item.name),
+                    line: None,
+                    doc: None,
+                }),
+                _ => Doc::Loose(item.path.to_string_lossy().into_owned()),
+            },
+            _ => {
+                let Some(listing) = self.roots.get(&line.repo).filter(|_| line.is_file()) else {
+                    return;
+                };
+                let loc = Location {
+                    repo: line.repo.clone(),
+                    rev: listing.rev.clone(),
+                    path: line.path().into(),
+                    line: None,
+                    doc: None,
+                };
+                kernel::nav::visit(cx, &loc);
+                loc.into()
+            }
         };
-        let loc = Location {
-            repo: line.repo.clone(),
-            rev: listing.rev.clone(),
-            path: line.path().into(),
-            line: None,
-            doc: None,
-        };
-        kernel::nav::visit(cx, &loc);
         cx.emit(Opened);
-        window.defer(cx, move |w, cx| dock::open_doc(loc.into(), keep, w, cx));
+        window.defer(cx, move |w, cx| dock::open_doc(doc, keep, w, cx));
+    }
+
+    pub(super) fn start_new_private(
+        &mut self,
+        repo: String,
+        kind: String,
+        default_ext: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let prompt = cx.new(|cx| NewPrivate::new(repo, kind, default_ext, window, cx));
+        let done = cx.subscribe_in(&prompt, window, |this, _, _: &Done, window, cx| {
+            this.new_private = None;
+            window.focus(&this.focus, cx);
+            cx.notify();
+        });
+        self.new_private = Some((prompt, done));
+        cx.notify();
+    }
+
+    pub(super) fn move_private(
+        &self,
+        repo: String,
+        kind: String,
+        name: String,
+        share: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let scope = Workspace::get(cx).scope().clone();
+        let moved = scope.plugin_private_move(cx, repo, kind, name, share);
+        kernel::spawn(cx, async move |cx| {
+            if let Err(err) = moved.await {
+                cx.update(|cx| kernel::activity::say(err.to_string(), true, cx));
+            }
+        })
+        .detach();
     }
 
     fn choose_ref(&mut self, repo: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -440,6 +512,9 @@ impl Render for Tree {
         if let Some((browse, _)) = &self.browse {
             return panel.child(browse.clone());
         }
+        if let Some((prompt, _)) = &self.new_private {
+            return panel.child(prompt.clone());
+        }
         let lines = self.lines(cx);
         self.sync_children(&lines, cx);
         let repos = self.repos(cx);
@@ -523,6 +598,26 @@ fn root_open(repo: &str, current: Option<&str>, cx: &App) -> bool {
 
 fn files(cx: &mut App, repo: &str, rev: Option<String>) -> Entity<Resource<Dir>> {
     listing(cx, repo, rev, None)
+}
+
+fn private_files(
+    cx: &mut App,
+    repo: &str,
+) -> Entity<Resource<Vec<kernel::plugins::files::PrivateGroup>>> {
+    let key = format!("tree.private\0{repo}");
+    let scope = Workspace::get(cx).scope().clone();
+    let repo = repo.to_string();
+    resource::named_for_view(
+        cx,
+        scope,
+        key,
+        Policy {
+            fresh_for: None,
+            poll: None,
+        },
+        vec![On::Status(repo.clone()), On::Plugins],
+        move |scope, cx| scope.plugin_private_files(cx, repo.clone()),
+    )
 }
 
 fn children(cx: &mut App, repo: &str, path: &str) -> Entity<Resource<Dir>> {

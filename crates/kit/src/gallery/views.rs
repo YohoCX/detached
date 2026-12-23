@@ -4,7 +4,7 @@ use gpui_kit::{
 
 use super::{Cell, Section};
 use crate::basis::{column, small};
-use crate::code::{Code, EditorState, card, code, lines, log};
+use crate::code::{Code, EditorState, Mark, Notes, ProblemNote, card, code, lines, log};
 use crate::diff::{File, Line, Mode, Side, State, diff};
 use crate::highlight::Language;
 use crate::tokens::{height, sheet, space};
@@ -128,6 +128,26 @@ pub(super) const SECTIONS: &[Section] = &[
             Cell {
                 state: "Words found",
                 draw: |w, cx| text("code.found", TEXT, w, cx, |code| code.finding("invoice")),
+            },
+            Cell {
+                state: "Read by a plugin",
+                draw: |w, cx| {
+                    let notes = Notes {
+                        marks: vec![Mark {
+                            line: 2,
+                            title: "Run retry".into(),
+                        }],
+                        colors: Vec::new(),
+                        problems: vec![ProblemNote {
+                            line: 9,
+                            error: false,
+                            message: "The log is long".into(),
+                        }],
+                    };
+                    text("code.notes", TEXT, w, cx, |code| {
+                        code.notes(Some(notes.into()))
+                    })
+                },
             },
             Cell {
                 state: "Empty",

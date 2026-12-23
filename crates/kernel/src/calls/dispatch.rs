@@ -38,24 +38,13 @@ pub(super) fn dispatch_write(
         Call::EditFileSettings(edit) => files::edit_settings(edit, cx),
         Call::EditSettings(edit) => settings::edit(edit, cx),
         Call::EditSkills(edit) => edit_skills(edit, cx),
-        Call::EditPlugin(edit) => crate::plugins::change(edit, scope, remote, cx),
-        Call::SavePluginSecrets {
-            scope: target,
-            id,
-            vars,
-        } => crate::plugins::save_secrets(&scope.workspace, target, &id, vars, cx),
-        Call::RunPluginAction {
-            tab,
-            action,
-            row,
-            preview,
-        } => crate::plugins::run(cx, scope, tab, action, row, preview),
-        Call::RunPluginGlobalAction {
-            target,
-            title,
-            preview,
-        } => crate::plugins::run_global(cx, scope, target, title, preview),
-        Call::OpenPluginTui(tab) => crate::plugins::open_tui(tab, scope, cx),
+        call @ (Call::EditPlugin(_)
+        | Call::PluginPrivateNew { .. }
+        | Call::PluginPrivateMove { .. }
+        | Call::SavePluginSecrets { .. }
+        | Call::RunPluginAction { .. }
+        | Call::RunPluginGlobalAction { .. }
+        | Call::OpenPluginTui(_)) => edit_plugin(call, scope, remote, cx),
         Call::EditAgents(edit) => crate::agents::edit(edit, cx),
         Call::OpenAgentTerminal { cwd, id, install } => {
             crate::agents::open_terminal(cwd, id, install, scope, cx)
@@ -208,6 +197,64 @@ pub(super) fn dispatch_write(
         }
         _ => unreachable!("a write call was checked before dispatch"),
     }
+}
+
+fn edit_plugin(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Task<Result<Reply>> {
+    match call {
+        Call::EditPlugin(edit) => crate::plugins::change(edit, scope, remote, cx),
+        Call::PluginPrivateNew { repo, kind, name } => {
+            edit_private(scope, repo, cx, move |core, path| {
+                crate::plugins::files::private_new(core, path, &kind, &name)
+            })
+        }
+        Call::PluginPrivateMove {
+            repo,
+            kind,
+            name,
+            share,
+        } => edit_private(scope, repo, cx, move |core, path| {
+            crate::plugins::files::private_move(core, path, &kind, &name, share)
+        }),
+        Call::SavePluginSecrets {
+            scope: target,
+            id,
+            vars,
+        } => crate::plugins::save_secrets(&scope.workspace, target, &id, vars, cx),
+        Call::RunPluginAction {
+            tab,
+            action,
+            row,
+            preview,
+        } => crate::plugins::run(cx, scope, tab, action, row, preview),
+        Call::RunPluginGlobalAction {
+            target,
+            title,
+            preview,
+        } => crate::plugins::run_global(cx, scope, target, title, preview),
+        Call::OpenPluginTui(tab) => crate::plugins::open_tui(tab, scope, cx),
+        _ => unreachable!(),
+    }
+}
+
+fn edit_private(
+    scope: &ScopeId,
+    repo: String,
+    cx: &App,
+    op: impl FnOnce(&AppState, &Path) -> Result<Reply> + Send + 'static,
+) -> Task<Result<Reply>> {
+    let core = crate::core(cx).clone();
+    let repo_key = repo.clone();
+    let done = blocking::run(cx, move || op(&core, Path::new(&repo)));
+    let scope = scope.clone();
+    crate::spawn_or(
+        cx,
+        || Err(crate::app_closed()),
+        async move |cx| {
+            let result = done.await;
+            cx.update(|cx| crate::invalidate::status_in(cx, &scope, &repo_key).detach());
+            result
+        },
+    )
 }
 
 fn edit_skills(edit: crate::skills::Edit, cx: &App) -> Task<Result<Reply>> {
@@ -455,6 +502,7 @@ fn dispatch_plugin_read(
             text,
             mark,
             environment,
+            screen,
         } => {
             let input = detached_core::plugins::files::RunInput {
                 path: Path::new(&path),
@@ -462,7 +510,7 @@ fn dispatch_plugin_read(
                 mark,
                 environment: environment.as_deref(),
             };
-            crate::plugins::files::run(core, workspace, &plugin, &input, cancel)
+            crate::plugins::files::run(core, workspace, &plugin, &input, screen, cancel)
         }
         Call::PluginFileComplete {
             plugin,
@@ -478,6 +526,15 @@ fn dispatch_plugin_read(
                 column,
             };
             crate::plugins::files::complete(core, workspace, &plugin, &input, cancel)
+        }
+        Call::PluginFileEnvironments { path } => {
+            crate::plugins::files::environments(core, Path::new(&path))
+        }
+        Call::PluginFileWaiting { plugin } => {
+            Ok(crate::plugins::files::waiting(core, workspace, &plugin))
+        }
+        Call::PluginPrivateFiles { repo } => {
+            crate::plugins::files::private_files(core, workspace, Path::new(&repo))
         }
         _ => unreachable!("plugin read call was matched before dispatch"),
     }
@@ -600,7 +657,10 @@ fn run_read(
         | Call::PluginFilesTakers { .. }
         | Call::PluginFileRead { .. }
         | Call::PluginFileRun { .. }
-        | Call::PluginFileComplete { .. }) => {
+        | Call::PluginFileComplete { .. }
+        | Call::PluginFileEnvironments { .. }
+        | Call::PluginFileWaiting { .. }
+        | Call::PluginPrivateFiles { .. }) => {
             dispatch_plugin_read(ctx, captured.catalog_source, call)
         }
         call => dispatch_workspace_read(ctx, captured, call),

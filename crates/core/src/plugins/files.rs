@@ -1,6 +1,7 @@
 //! Plugins that take files (`[[files]]`): discovery, `files/read`, `files/run`, `files/complete`.
 
 use std::path::Path;
+use std::sync::atomic::Ordering;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -10,7 +11,7 @@ use super::pipe::{HostFn, RpcCall};
 use super::rpc::CALL_TIMEOUT;
 use super::schema::FileHandler;
 use super::{Cmd, Plugin, Scope, State, list, other};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::state::{AppState, Cancel};
 
 pub const MAX_TEXT_BYTES: usize = 2 << 20;
@@ -84,6 +85,9 @@ pub struct ReadResult {
     pub problems: Vec<Problem>,
     #[serde(default)]
     pub environments: bool,
+    /// The plugin is busy and this is its answer to an earlier text, or none: read again later.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub late: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,6 +195,7 @@ pub fn takes(state: &AppState, ws: Option<&str>, path: &Path) -> Result<Vec<Take
         .collect())
 }
 
+/// While the plugin waits for a server or the owner, answers with what it said last.
 pub fn read(
     state: &AppState,
     plugin: &Plugin,
@@ -201,13 +206,29 @@ pub fn read(
 ) -> Result<ReadResult> {
     check_text_size(text)?;
     let (idx, handler) = handler_for(plugin, path)?;
+    let files = &state.plugin_files;
+    let busy = || files.is_busy(plugin);
+    let late = || ReadResult {
+        late: true,
+        ..files.last_read(plugin, path).unwrap_or_default()
+    };
+    if busy() {
+        return Ok(late());
+    }
     let params = json!({
         "path": path.to_string_lossy(),
         "text": text,
     });
-    let call = call("files/read", params, cancel);
-    let val = invoke(state, plugin, (idx, handler), call, host)?;
-    parse_read_result(&val, text)
+    let call = RpcCall {
+        gives_way: Some(&busy),
+        ..call("files/read", params, cancel)
+    };
+    let read = match invoke(state, plugin, (idx, handler), call, host) {
+        Err(Error::Cancelled) if !cancel.load(Ordering::SeqCst) => return Ok(late()),
+        read => parse_read_result(&read?, text)?,
+    };
+    files.remember_read(plugin, path, read.clone());
+    Ok(read)
 }
 
 pub fn run(
@@ -254,11 +275,8 @@ pub fn complete(
 
 fn call<'a>(method: &'a str, params: Value, cancel: &'a Cancel) -> RpcCall<'a> {
     RpcCall {
-        method,
-        params,
-        timeout: CALL_TIMEOUT,
-        cancel,
         alone: true,
+        ..RpcCall::new(method, params, CALL_TIMEOUT, cancel)
     }
 }
 
@@ -354,6 +372,7 @@ pub(super) fn parse_read_result(value: &Value, text: &str) -> Result<ReadResult>
             .take(MAX_LINE_NOTES)
             .collect(),
         environments: field(value, "environments").unwrap_or(false),
+        late: false,
     })
 }
 

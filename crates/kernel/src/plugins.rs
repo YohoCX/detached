@@ -1,4 +1,4 @@
-pub(crate) mod files;
+pub mod files;
 mod output;
 
 use std::collections::{BTreeSet, HashMap};

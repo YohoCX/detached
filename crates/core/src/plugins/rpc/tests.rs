@@ -263,11 +263,8 @@ fn bidirectional_host_asks_handle_results_errors_cap_no_host_and_cancel() {
             &plugin,
             Cmd::Files(0),
             RpcCall {
-                method: "files/run",
-                params: params("hello"),
-                timeout: CALL_TIMEOUT,
-                cancel: &cancel,
                 alone: true,
+                ..RpcCall::new("files/run", params("hello"), CALL_TIMEOUT, &cancel)
             },
             None,
         )
@@ -287,11 +284,8 @@ fn bidirectional_host_asks_handle_results_errors_cap_no_host_and_cancel() {
             &plugin,
             Cmd::Files(0),
             RpcCall {
-                method: "files/run",
-                params: params("hello"),
-                timeout: CALL_TIMEOUT,
-                cancel: &cancel,
                 alone: true,
+                ..RpcCall::new("files/run", params("hello"), CALL_TIMEOUT, &cancel)
             },
             Some(&mut host),
         )
@@ -313,11 +307,8 @@ fn bidirectional_host_asks_handle_results_errors_cap_no_host_and_cancel() {
             &plugin,
             Cmd::Files(0),
             RpcCall {
-                method: "files/run",
-                params: params("hello"),
-                timeout: CALL_TIMEOUT,
-                cancel: &cancel,
                 alone: true,
+                ..RpcCall::new("files/run", params("hello"), CALL_TIMEOUT, &cancel)
             },
             Some(&mut failing),
         )
@@ -337,11 +328,8 @@ fn bidirectional_host_asks_handle_results_errors_cap_no_host_and_cancel() {
             &plugin,
             Cmd::Files(0),
             RpcCall {
-                method: "files/run",
-                params: params("spam"),
-                timeout: CALL_TIMEOUT,
-                cancel: &cancel,
                 alone: true,
+                ..RpcCall::new("files/run", params("spam"), CALL_TIMEOUT, &cancel)
             },
             Some(&mut counter),
         )
@@ -368,11 +356,8 @@ fn bidirectional_host_asks_handle_results_errors_cap_no_host_and_cancel() {
                 &plugin,
                 Cmd::Files(0),
                 RpcCall {
-                    method: "files/run",
-                    params: params("hang"),
-                    timeout: CALL_TIMEOUT,
-                    cancel: &run_cancel,
                     alone: true,
+                    ..RpcCall::new("files/run", params("hang"), CALL_TIMEOUT, &run_cancel)
                 },
                 Some(&mut on_host),
             )
@@ -392,11 +377,13 @@ fn bidirectional_host_asks_handle_results_errors_cap_no_host_and_cancel() {
 
 fn files_call<'a>(method: &'a str, text: &str, cancel: &'a Cancel) -> RpcCall<'a> {
     RpcCall {
-        method,
-        params: json!({"path": "a.demo", "text": text, "mark": 1}),
-        timeout: CALL_TIMEOUT,
-        cancel,
         alone: true,
+        ..RpcCall::new(
+            method,
+            json!({"path": "a.demo", "text": text, "mark": 1}),
+            CALL_TIMEOUT,
+            cancel,
+        )
     }
 }
 

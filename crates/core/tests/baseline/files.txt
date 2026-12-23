@@ -14,12 +14,12 @@ crates/core/src/jira/markup.rs src 813
 crates/core/src/owner.rs src 856
 crates/core/src/plugins/check.rs src 1170
 crates/core/src/plugins/git.rs src 1390
-crates/core/src/plugins/mcp.rs src 1236
+crates/core/src/plugins/mcp.rs src 1232
 crates/core/src/proc.rs src 844
 crates/core/src/processes.rs src 989
 crates/core/src/sessions/acceptance.rs src 968
 crates/core/src/skills.rs src 1060
-crates/core/src/store.rs src 1329
+crates/core/src/store.rs src 1297
 crates/core/src/tracker.rs src 1089
 crates/core/src/trust.rs src 921
 crates/core/src/types.rs src 861

@@ -851,7 +851,7 @@ mod tests {
 
     #[test]
     fn check_accepts_good_manifests_and_reports_all_bad_keys() {
-        for example in ["outline", "slack-ci", "linear"] {
+        for example in ["outline", "slack-ci", "linear", "http"] {
             let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../docs/plugins")
                 .join(example);

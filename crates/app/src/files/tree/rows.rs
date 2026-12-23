@@ -1,8 +1,10 @@
 //! The lines of the tree: what each one is and what can be done with it.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use detached_core::sessions::MemberState;
+use detached_core::store::{PrivateItem, Scope as StoreScope};
 use gpui_kit::{App, Context, SharedString, WeakEntity, Window};
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
@@ -12,7 +14,7 @@ use kit::controls::{Item, Menu, item, menu};
 use kit::patterns::{Node, node};
 
 use super::model::Row;
-use super::{DragFile, Tree, root_open, set_ref};
+use super::{DragFile, Tree, root_open, set_ref, tree_state};
 use crate::util::checkout_path;
 use crate::util::{Status, base_name, folder_name, letter};
 
@@ -28,6 +30,22 @@ pub(super) struct Line {
 pub(super) enum Kind {
     Root(Root),
     File(Row),
+    PrivateGroup {
+        key: String,
+        kind: String,
+        default_ext: Option<String>,
+        depth: usize,
+        open: bool,
+    },
+    PrivateFile {
+        item: PrivateItem,
+        depth: usize,
+    },
+    PrivateNew {
+        kind: String,
+        default_ext: Option<String>,
+        depth: usize,
+    },
 }
 
 /// A repository over its files.
@@ -64,8 +82,10 @@ impl Line {
     /// Empty for a repository.
     pub fn path(&self) -> &str {
         match &self.kind {
-            Kind::Root(_) => "",
+            Kind::Root(_) | Kind::PrivateNew { .. } => "",
             Kind::File(row) => &row.path,
+            Kind::PrivateGroup { key, .. } => key,
+            Kind::PrivateFile { item, .. } => &item.name,
         }
     }
 
@@ -90,6 +110,24 @@ impl Line {
                     } else {
                         tone
                     }));
+            }
+            Kind::PrivateGroup {
+                kind, depth, open, ..
+            } => {
+                return node(kind.clone())
+                    .depth(*depth)
+                    .icon(Icon::Folder)
+                    .open(*open);
+            }
+            Kind::PrivateFile { item, depth } => {
+                let n = node(item.name.clone()).depth(*depth);
+                return match item.scope {
+                    StoreScope::Shared => n.trailing(tiny("shared").faint()),
+                    _ => n,
+                };
+            }
+            Kind::PrivateNew { depth, .. } => {
+                return node("New…").depth(*depth).icon(Icon::Plus).tone(Tone::Dim);
             }
             Kind::File(row) => row,
         };
@@ -121,6 +159,52 @@ impl Line {
 
     pub fn menu(&self, tree: &WeakEntity<Tree>, cx: &App) -> Menu {
         let (repo, path) = (self.repo.clone(), self.path().to_owned());
+        match &self.kind {
+            Kind::PrivateGroup {
+                kind, default_ext, ..
+            } => {
+                let (repo, kind, default_ext, tree) =
+                    (repo, kind.clone(), default_ext.clone(), tree.clone());
+                return menu().item(item("private.new", "New…").on_click(move |w, cx| {
+                    tree.update(cx, |t, cx| {
+                        t.start_new_private(repo.clone(), kind.clone(), default_ext.clone(), w, cx);
+                    })
+                    .ok();
+                }));
+            }
+            Kind::PrivateFile { item: entry, .. } => {
+                let share = entry.scope == StoreScope::Local;
+                let (id, label) = if share {
+                    ("private.share", "Share")
+                } else {
+                    ("private.local", "Make local")
+                };
+                let (repo_m, kind_m, name_m, tree_m) = (
+                    repo.clone(),
+                    entry.kind.clone(),
+                    entry.name.clone(),
+                    tree.clone(),
+                );
+                let move_item = item(id, label).on_click(move |_, cx| {
+                    tree_m
+                        .update(cx, |t, cx| {
+                            t.move_private(
+                                repo_m.clone(),
+                                kind_m.clone(),
+                                name_m.clone(),
+                                share,
+                                cx,
+                            );
+                        })
+                        .ok();
+                });
+                let full = entry.path.to_string_lossy().into_owned();
+                let all = menu().item(move_item).line();
+                return crate::files::path_items(all, None, &full, cx);
+            }
+            Kind::PrivateNew { .. } => return menu(),
+            _ => {}
+        }
         let full = checkout_path(&repo, &path);
         let w = Workspace::get(cx);
         let mut all = menu();
@@ -208,14 +292,55 @@ impl Tree {
             return vec![];
         };
         let rows = self.file_rows(repo, listing, nest, hidden, cx).into_iter();
-        rows.map(|mut row| {
-            row.depth += depth;
-            Line {
-                repo: repo.into(),
-                kind: Kind::File(row),
+        let mut out: Vec<Line> = rows
+            .map(|mut row| {
+                row.depth += depth;
+                Line {
+                    repo: repo.into(),
+                    kind: Kind::File(row),
+                }
+            })
+            .collect();
+        if listing.rev.is_none()
+            && let Some(groups) = listing.private.loaded(cx).and_then(|r| r.value.as_ref())
+        {
+            let expanded: HashSet<String> =
+                tree_state("tree.expanded", repo, cx).unwrap_or_default();
+            for group in groups {
+                let key = format!("__private__/{}", group.kind);
+                let open = expanded.contains(&key);
+                out.push(Line {
+                    repo: repo.into(),
+                    kind: Kind::PrivateGroup {
+                        key,
+                        kind: group.kind.clone(),
+                        default_ext: group.default_ext.clone(),
+                        depth,
+                        open,
+                    },
+                });
+                if open {
+                    for entry in group.items.iter().filter(|i| !i.overridden) {
+                        out.push(Line {
+                            repo: repo.into(),
+                            kind: Kind::PrivateFile {
+                                item: entry.clone(),
+                                depth: depth + 1,
+                            },
+                        });
+                    }
+                    out.push(Line {
+                        repo: repo.into(),
+                        kind: Kind::PrivateNew {
+                            kind: group.kind.clone(),
+                            default_ext: group.default_ext.clone(),
+                            depth: depth + 1,
+                        },
+                    });
+                }
             }
-        })
-        .collect()
+        }
+        out
     }
 
     fn build_roots(&self, cx: &App) -> Vec<(String, Root)> {

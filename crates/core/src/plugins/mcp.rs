@@ -402,11 +402,13 @@ pub fn call_tool_with_host(
         .slot(&plugin.scope, &plugin.manifest.id, Service::Mcp);
     let server = ensure_server(state, plugin, Service::Mcp, &slot, cancel)?;
     let call = RpcCall {
-        method: "tools/call",
-        params: json!({"name": tool, "arguments": arguments}),
-        timeout: state.plugin_mcp.timeout(),
-        cancel,
         alone: !plugin.manifest.files.is_empty(),
+        ..RpcCall::new(
+            "tools/call",
+            json!({"name": tool, "arguments": arguments}),
+            state.plugin_mcp.timeout(),
+            cancel,
+        )
     };
     let started = Instant::now();
     let result = server.request_with_host(call, None, host).inspect_err(|_| {
@@ -443,13 +445,7 @@ pub(crate) fn request(
     params: Value,
     cancel: &Cancel,
 ) -> Result<Value> {
-    let call = RpcCall {
-        method,
-        params,
-        timeout: state.plugin_mcp.timeout(),
-        cancel,
-        alone: false,
-    };
+    let call = RpcCall::new(method, params, state.plugin_mcp.timeout(), cancel);
     request_with_host(state, plugin, service, call, None)
 }
 
