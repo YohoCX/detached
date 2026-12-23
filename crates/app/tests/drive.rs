@@ -2,6 +2,7 @@
 //! (`make drive`) seeds a sandbox with n repos (3), each with a diff, and the fake Claude, or with
 //! nothing for `REPOS=0`, as a new user has it, opens the app over it in a headless window, and
 //! answers one command per connection on `<dir>/sock` with one JSON line; shots go to `<dir>`.
+//! `PLUGIN=<dir>` is installed and allowed, as the system's prompt cannot be answered here.
 //! Without DRIVE it drives itself once, as the test.
 //! macOS and Linux, on the main thread macOS's platform needs.
 
@@ -42,6 +43,7 @@ mod drive {
     use detached_app::appearance::{self, Mode};
     use detached_core::api;
     use detached_core::git::testutil::Sandbox;
+    use detached_core::plugins;
     use gpui_kit::test::{ElementSnapshot, TestEventExt, TestQueryExt, TestWindowExt};
     use gpui_kit::{
         AnyWindowHandle, App, ElementId, HeadlessAppContext, InputEvent, Keystroke, MouseButton,
@@ -146,6 +148,12 @@ mod drive {
         );
         fs::write(tree.join("renewal.txt"), "Notes for the renewal.\n").unwrap();
         common::claude(sb, &detached_core::testutil::claude::fake());
+        if let Some(dir) = std::env::var_os("PLUGIN") {
+            let plugin = plugins::install(&sb.state, Path::new(&dir), &plugins::Scope::Global);
+            let plugin = plugin.unwrap();
+            plugins::accept(&sb.state, &plugin).unwrap();
+            plugins::set_on(&sb.state, &plugin, true).unwrap();
+        }
     }
 
     struct Driver<'a> {
