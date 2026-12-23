@@ -26,6 +26,7 @@ fn gitlab_pipelines_jobs_retry_and_run_with_variables(cx: &mut TestAppContext) {
     let shown = cx.workspace(|w, _| w.shown().cloned());
     assert!(matches!(shown, Some(Doc::Job { id: 101, .. })), "{shown:?}");
 
+    cx.click("bottom.Pipelines");
     click_in(cx, job, "retry");
     wait_until(cx, |_| {
         wrote(&forge, &format!("{api}/jobs/101/retry"), None)
@@ -246,6 +247,7 @@ fn gitlab_job_log_colours_follows_and_stops(cx: &mut TestAppContext) {
     );
     assert!(cx.find("job.following").is_none());
 
+    cx.click("bottom.Pipelines");
     click_in(cx, job, "retry");
     wait_until(cx, |cx| ready_in(cx, job, "cancel"));
     let trace = "/gitlab/api/v4/projects/group/app/jobs/101/trace";
@@ -289,6 +291,7 @@ fn github_job_log_via_the_blob_redirect_and_steps_while_running(cx: &mut TestApp
     let logs = "/ghe/api/v3/repos/owner/app/actions/jobs/201/logs";
     assert_eq!(requested(&forge, logs), 1);
 
+    cx.click("bottom.Pipelines");
     click_in(cx, job, "retry");
     wait_until(cx, |cx| label(cx, job).is_some_and(|l| l.starts_with("○")));
     let refresh = "/ghe/api/v3/repos/owner/app/actions/runs/200/jobs";
@@ -786,6 +789,7 @@ fn the_checks_tab_says_the_worst_across_repositories_and_opens_its_runs(cx: &mut
         seed.projects[1].pipelines[0].status = Status::Failed;
     });
     let cx = &mut app;
+    enter_room(cx, "main");
     show(cx, "gitlab");
     let gitlab = repo_path(cx, "gitlab");
     open_tab(cx, "tab.checks");
@@ -1010,10 +1014,10 @@ fn pipelines_projects_collapse_fold_empty_and_rows_inline_single_job_stages(
     settle(cx);
     cx.update(|w, cx| {
         w.render_frame(cx);
-        assert!(texts(w).iter().any(|t| {
-            t.visible()
-                && t.path().contains(&"tooltip-popup".into())
-                && t.text() == "verify / lint · success"
-        }));
+        assert!(
+            texts(w)
+                .iter()
+                .any(|t| t.visible() && t.text() == "verify / lint · success")
+        );
     });
 }

@@ -5,9 +5,8 @@ use std::collections::{HashMap, HashSet};
 use detached_core::types::{MergeRequest, MrFilter, MrState, Pipeline, PipelineStatus, Stage};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::ScopeId;
 use kernel::doc::{DocRef, Location};
@@ -16,12 +15,19 @@ use kernel::nav;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
+use kit::basis::{code, column, heading, row as line, small, spinner, tiny};
+use kit::controls::{dot, tip};
+use kit::tokens::space;
+use kit::{Tone, colors};
+use ui::Signal;
+use ui::fmt::short_sha;
+use ui::overlay;
 use ui::screen::{self, Row, Screen};
-use ui::{self, Signal, space, text, theme, theme::mono};
 
 use super::mr::{bare_title, location, number};
+use super::mr_list::pipeline_tone;
 use super::pipelines::StatusFilter;
-use super::{color, glyph, name, now, took};
+use super::{name, now, took};
 use crate::util::ago;
 use crate::{actions, dock};
 
@@ -167,7 +173,7 @@ impl MrScreenState {
                         mr.title, mr.author, mr.source_branch, mr.target_branch
                     ))
                     .open(move |window, cx| {
-                        ui::overlay::close(window, cx);
+                        overlay::close(window, cx);
                         let loc = location(open_repo.clone(), open_num);
                         nav::visit(cx, &loc);
                         dock::open_beside(loc.into(), true, window, cx);
@@ -220,7 +226,6 @@ fn mr_detail(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let t = theme(cx);
     let (repo_name, scope) = {
         let w = Workspace::get(cx);
         (w.name_of(repo).to_string(), w.scope().clone())
@@ -249,65 +254,32 @@ fn mr_detail(
         MrState::Merged => "Merged",
         MrState::Closed => "Closed",
     };
-    div()
-        .flex()
-        .flex_col()
+    let mut meta = vec![repo_name, state_text.into()];
+    if !mr.author.is_empty() {
+        meta.push(mr.author.clone());
+    }
+    if mr.updated > 0 {
+        meta.push(ago(mr.updated, now()));
+    }
+    column()
         .gap(space::MD)
+        .child(heading(format!("{} {}", number(mr), bare_title(mr))).wraps())
+        .child(tiny(meta.join(" · ")).dim().wraps())
         .child(
-            div()
-                .text_size(text::heading())
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.fg)
-                .child(format!("{} {}", number(mr), mr.title)),
-        )
-        .child(
-            div()
-                .flex()
+            line()
                 .flex_wrap()
-                .items_center()
-                .gap(space::SM)
-                .text_size(text::small())
-                .text_color(t.muted)
-                .child(repo_name)
-                .child("·")
-                .child(state_text)
-                .child("·")
-                .child(mr.author.clone())
-                .when(mr.updated > 0, |d| {
-                    d.child("·").child(ago(mr.updated, now()))
-                }),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(space::SM)
-                .child(
-                    div()
-                        .font_family(mono(cx))
-                        .text_size(text::small())
-                        .text_color(t.fg)
-                        .child(format!("{} → {}", mr.source_branch, mr.target_branch)),
-                )
+                .child(code(format!("{} → {}", mr.source_branch, mr.target_branch)))
                 .children(jira_chip),
         )
         .when(!mr.approved_by.is_empty(), |d| {
             d.child(
-                div()
-                    .text_size(text::small())
-                    .text_color(t.success)
-                    .child(format!("Approved by {}", mr.approved_by.join(", "))),
+                small(format!("Approved by {}", mr.approved_by.join(", ")))
+                    .tone(Tone::Good)
+                    .wraps(),
             )
         })
         .when_some(mr.pipeline.as_ref(), |d, status| {
-            d.child(
-                div()
-                    .text_size(text::small())
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(color(status, cx))
-                    .child(format!("{} CI {}", glyph(status), name(status))),
-            )
+            d.child(dot(pipeline_tone(status), format!("CI {}", name(status))).worded())
         })
         .into_any_element()
 }
@@ -319,7 +291,7 @@ pub(super) fn toggle_mrs(window: &mut Window, cx: &mut App) {
             let state = cx.new(MrScreenState::new);
             let detail_state = state.clone();
             let refresh_state = state.clone();
-            let mut screen = Screen::new(MR_SCREEN_ID, "Merge Requests")
+            let mut screen = Screen::new(MR_SCREEN_ID, "Merge requests")
                 .action("panel.mergeRequests")
                 .empty("No merge requests.")
                 .open_label("Open MR");
@@ -332,18 +304,18 @@ pub(super) fn toggle_mrs(window: &mut Window, cx: &mut App) {
                     if let Some((repo, mr)) = detail_state.read(cx).find(&row.id, cx) {
                         mr_detail(&detail_state, &repo, &mr, window, cx)
                     } else {
-                        ui::placeholder("Select a merge request.", cx).into_any_element()
+                        small("Select a merge request.").dim().into_any_element()
                     }
                 })
                 .screen_key("r", "Refresh", move |_, cx| {
                     refresh_state.update(cx, |s, cx| s.refresh(cx));
                 })
                 .screen_key("c", "Create MR", |window, cx| {
-                    ui::overlay::close(window, cx);
+                    overlay::close(window, cx);
                     actions::dispatch(window, cx, "mr.create");
                 })
                 .open_tab("Open as tab", |window, cx| {
-                    ui::overlay::close(window, cx);
+                    overlay::close(window, cx);
                     dock::open("mrs", window, cx);
                 })
                 .watch(&state)
@@ -461,7 +433,7 @@ fn open_job_log(
     window: &mut Window,
     cx: &mut App,
 ) {
-    ui::overlay::close(window, cx);
+    overlay::close(window, cx);
     let loc = Location {
         repo: repo.clone(),
         rev: None,
@@ -578,7 +550,7 @@ fn pipeline_rows(state: Entity<PipelinesScreenState>, filter: StatusFilter, cx: 
                             cx,
                         );
                     } else {
-                        ui::overlay::close(window, cx);
+                        overlay::close(window, cx);
                         dock::open("pipelines", window, cx);
                     }
                 })
@@ -592,6 +564,85 @@ fn pipeline_rows(state: Entity<PipelinesScreenState>, filter: StatusFilter, cx: 
             row
         })
         .collect()
+}
+
+fn pipeline_job_row(
+    prefix: Option<&str>,
+    job: detached_core::types::Job,
+) -> impl IntoElement + use<> {
+    let label = match prefix {
+        Some(s) => format!("{s} / {} · {}", job.name, name(&job.status)),
+        None => format!("{} · {}", job.name, name(&job.status)),
+    };
+    line()
+        .id(("pipelines.screen.job", job.id))
+        .test_support()
+        .aria_label(label.clone())
+        .tooltip(tip(label))
+        .child(dot(pipeline_tone(&job.status), name(&job.status)))
+        .when_some(prefix, |r, s| {
+            r.child(div().flex_none().child(small(format!("{s} /")).dim()))
+        })
+        .child(div().flex_1().min_w_0().child(small(job.name)))
+        .when(job.duration.is_some(), |r| {
+            r.child(div().flex_none().child(code(took(job.duration)).dim()))
+        })
+}
+
+fn pipeline_detail(state: &Entity<PipelinesScreenState>, row: &Row, cx: &mut App) -> AnyElement {
+    let Some((repo, p)) = state.read(cx).find(&row.id, cx) else {
+        return small("Select a pipeline.").dim().into_any_element();
+    };
+    state.update(cx, |s, cx| s.ensure_jobs(&repo, &p, cx));
+    let stages = state.read(cx).stages(&repo, p.id, cx);
+    let repo_name = Workspace::get(cx).name_of(&repo).to_string();
+    let sha = short_sha(&p.sha, 8).to_string();
+    let mut meta = line()
+        .flex_wrap()
+        .child(dot(pipeline_tone(&p.status), name(&p.status)).worded())
+        .child(tiny("·").dim())
+        .child(tiny(repo_name).dim())
+        .child(tiny("·").dim())
+        .child(code(sha).dim());
+    if let Some(dur) = pipeline_duration(&p) {
+        meta = meta
+            .child(tiny("·").dim())
+            .child(tiny(took(Some(dur))).dim());
+    }
+    column()
+        .gap(space::MD)
+        .child(heading(format!("#{} {}", p.id, p.ref_)).wraps())
+        .child(meta)
+        .map(|d| match stages {
+            None => d.child(spinner(colors(cx).t3)),
+            Some(stages) if stages.is_empty() => d.child(small("No jobs.").dim()),
+            Some(stages) => d.children(stages.into_iter().enumerate().map(|(idx, mut stage)| {
+                if stage.jobs.len() == 1
+                    && let Some(job) = stage.jobs.pop()
+                {
+                    let prefix = (!stage.name.eq_ignore_ascii_case(&job.name))
+                        .then_some(stage.name.as_str());
+                    return pipeline_job_row(prefix, job).into_any_element();
+                }
+                column()
+                    .gap(space::XS)
+                    .child(
+                        div()
+                            .id(("pipelines.screen.stage", idx))
+                            .test_support()
+                            .aria_label(stage.name.clone())
+                            .child(tiny(stage.name).strong().dim()),
+                    )
+                    .children(
+                        stage
+                            .jobs
+                            .into_iter()
+                            .map(|job| div().pl(space::MD).child(pipeline_job_row(None, job))),
+                    )
+                    .into_any_element()
+            })),
+        })
+        .into_any_element()
 }
 
 pub(super) fn toggle_pipelines(window: &mut Window, cx: &mut App) {
@@ -617,152 +668,16 @@ pub(super) fn toggle_pipelines(window: &mut Window, cx: &mut App) {
                 .section("Failed", move |cx| {
                     pipeline_rows(fail_state.clone(), StatusFilter::Failed, cx)
                 })
-                .detail(move |row, _, cx| {
-                    let Some((repo, p)) = detail_state.read(cx).find(&row.id, cx) else {
-                        return ui::placeholder("Select a pipeline.", cx).into_any_element();
-                    };
-                    detail_state.update(cx, |s, cx| s.ensure_jobs(&repo, &p, cx));
-                    let stages = detail_state.read(cx).stages(&repo, p.id, cx);
-                    let t = theme(cx);
-                    let w = Workspace::get(cx);
-                    let sha = ui::fmt::short_sha(&p.sha, 8).to_string();
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(space::MD)
-                        .child(
-                            div()
-                                .text_size(text::heading())
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.fg)
-                                .child(format!("#{} {}", p.id, p.ref_)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(space::SM)
-                                .text_size(text::small())
-                                .text_color(t.muted)
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(color(&p.status, cx))
-                                        .child(format!("{} {}", glyph(&p.status), name(&p.status))),
-                                )
-                                .child("·")
-                                .child(w.name_of(&repo).to_string())
-                                .child("·")
-                                .child(div().font_family(mono(cx)).child(sha))
-                                .when_some(pipeline_duration(&p), |d, dur| {
-                                    d.child("·").child(took(Some(dur)))
-                                }),
-                        )
-                        .map(|d| match stages {
-                            None => d.child(ui::loading(cx)),
-                            Some(stages) if stages.is_empty() => d.child(
-                                div()
-                                    .text_size(text::small())
-                                    .text_color(t.muted)
-                                    .child("No jobs."),
-                            ),
-                            Some(stages) => {
-                                d.children(stages.into_iter().enumerate().map(|(idx, stage)| {
-                                    let job_row =
-                                        |prefix: Option<&str>, job: detached_core::types::Job| {
-                                            let tip = match prefix {
-                                                Some(s) => format!(
-                                                    "{s} / {} · {}",
-                                                    job.name,
-                                                    name(&job.status)
-                                                ),
-                                                None => {
-                                                    format!("{} · {}", job.name, name(&job.status))
-                                                }
-                                            };
-                                            div()
-                                                .id(("pipelines.screen.job", job.id))
-                                                .test_support()
-                                                .aria_label(tip.clone())
-                                                .flex()
-                                                .items_center()
-                                                .min_w_0()
-                                                .gap(space::SM)
-                                                .text_size(text::small())
-                                                .tooltip(ui::tooltip::for_text(tip))
-                                                .child(ui::signal_dot(
-                                                    pipeline_signal(Some(&job.status)),
-                                                    cx,
-                                                ))
-                                                .when_some(prefix, |r, s| {
-                                                    r.child(
-                                                        div()
-                                                            .flex_none()
-                                                            .text_color(t.muted)
-                                                            .child(format!("{s} /")),
-                                                    )
-                                                })
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_color(t.fg)
-                                                        .child(job.name),
-                                                )
-                                                .when(job.duration.is_some(), |r| {
-                                                    r.child(
-                                                        div()
-                                                            .flex_none()
-                                                            .font_family(mono(cx))
-                                                            .text_size(text::label())
-                                                            .text_color(t.muted)
-                                                            .child(took(job.duration)),
-                                                    )
-                                                })
-                                        };
-                                    let mut jobs = stage.jobs;
-                                    if jobs.len() == 1
-                                        && let Some(job) = jobs.pop()
-                                    {
-                                        let prefix = (!stage.name.eq_ignore_ascii_case(&job.name))
-                                            .then_some(stage.name.as_str());
-                                        return job_row(prefix, job).into_any_element();
-                                    }
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(space::XS)
-                                        .child(
-                                            div()
-                                                .id(("pipelines.screen.stage", idx))
-                                                .test_support()
-                                                .aria_label(stage.name.clone())
-                                                .text_size(text::label())
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(t.muted)
-                                                .child(stage.name),
-                                        )
-                                        .children(
-                                            jobs.into_iter()
-                                                .map(|job| job_row(None, job).pl(space::MD)),
-                                        )
-                                        .into_any_element()
-                                }))
-                            }
-                        })
-                        .into_any_element()
-                })
+                .detail(move |row, _, cx| pipeline_detail(&detail_state, row, cx))
                 .screen_key("r", "Refresh", move |_, cx| {
                     refresh_state.update(cx, |s, cx| s.refresh(cx));
                 })
                 .screen_key("n", "Run pipeline", |window, cx| {
-                    ui::overlay::close(window, cx);
+                    overlay::close(window, cx);
                     actions::dispatch(window, cx, "pipeline.run");
                 })
                 .open_tab("Open as tab", |window, cx| {
-                    ui::overlay::close(window, cx);
+                    overlay::close(window, cx);
                     dock::open("pipelines", window, cx);
                 })
                 .watch(&state)
