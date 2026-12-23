@@ -85,7 +85,7 @@ pub(super) fn chat_is_behind(window: &Window, cx: &App) -> bool {
 }
 
 impl Shell {
-    /// The branch, the merge request, the checks and the ports of the mission.
+    /// The branch, the merge request and the checks of the mission.
     fn foot_of_panel(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let w = Workspace::get(cx);
         (!w.session_repos().is_empty() && !w.session_tab_only()).then(|| {

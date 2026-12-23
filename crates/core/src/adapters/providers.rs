@@ -378,9 +378,9 @@ pub static ANTIGRAVITY: Provider = Provider {
         id: "antigravity-usage",
         since: "0.9.3",
         title: "Antigravity (Gemini) usage",
-        quota_body: "When Antigravity is enabled and signed in, your Gemini 5-hour, weekly, or per-model quota meters appear here in the sidebar alongside Claude.",
+        quota_body: "With Antigravity on and signed in, the limits of Gemini stand here beside those of the other agents. Past 70% the menu shows them too.",
         enable_title: "Enable Antigravity",
-        enable_body: "Turn on Antigravity and sign in to agy here so Detached reads your Gemini usage limits in the sidebar and chat bar.",
+        enable_body: "Turn on Antigravity and sign in to agy here so Detached reads the limits of Gemini.",
     }),
     tool_kind: None,
 };

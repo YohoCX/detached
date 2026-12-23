@@ -117,50 +117,16 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     crate::tour::register_guide(
         cx,
         crate::tour::Guide {
-            id: "files-picker",
-            since: "0.9.0",
+            id: "search",
+            since: "0.11.0",
             welcome: true,
             order: 50,
-            title: "Go to file",
+            title: "Search",
             steps: vec![crate::tour::Step {
-                target: "rail.files",
-                title: "Go to file",
-                body: "Jump straight to any file across your repositories, or toggle the file tree from the rail.",
-                chord: Some(crate::tour::Chord::Action("file.goto")),
-                prepare: Some(crate::tour::prepare_overview),
-            }],
-        },
-    );
-    crate::tour::register_guide(
-        cx,
-        crate::tour::Guide {
-            id: "session-picker",
-            since: "0.9.0",
-            welcome: true,
-            order: 60,
-            title: "Switch sessions",
-            steps: vec![crate::tour::Step {
-                target: "overview.dispatch",
-                title: "Switch sessions & tabs",
-                body: "Jump between sessions, open chats, tabs, or merge requests by number.",
-                chord: Some(crate::tour::Chord::Action("session.switch")),
-                prepare: Some(crate::tour::prepare_overview),
-            }],
-        },
-    );
-    crate::tour::register_guide(
-        cx,
-        crate::tour::Guide {
-            id: "command-palette",
-            since: "0.9.0",
-            welcome: true,
-            order: 70,
-            title: "Find Action",
-            steps: vec![crate::tour::Step {
-                target: "status.bar",
-                title: "Find Action",
-                body: "Run any command in Detached by name, including restarting this tour or checking What's new.",
-                chord: Some(crate::tour::Chord::Action("action.find")),
+                target: "menu.search",
+                title: "Search",
+                body: "Type a few letters of a mission, a chat, a file or a command and press Enter.",
+                chord: Some(crate::tour::Chord::Action("search.everywhere")),
                 prepare: Some(crate::tour::prepare_overview),
             }],
         },

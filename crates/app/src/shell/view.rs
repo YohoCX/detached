@@ -59,7 +59,6 @@ impl Shell {
         }
         self.page = page;
         self.synced = None;
-        self.menu_over = false;
         let on = self.page.id == pages::MISSION;
         cx.defer_in(window, move |shell, window, cx| {
             if !on {
@@ -71,6 +70,10 @@ impl Shell {
             cx.defer(move |cx| dock::set_on_mission(on, cx));
         });
         self.path.update(cx, |_, cx| cx.notify());
+    }
+
+    fn menu_is_over(&self, window: &Window) -> bool {
+        kit::frame::narrow(window) && self.menu_over.as_ref() == Some(&self.page)
     }
 
     fn sync_watchers(&mut self, cx: &mut Context<Self>) {
@@ -259,8 +262,7 @@ impl Shell {
                     .child(div().flex_1().min_h_0().child(page)),
             )
         };
-        let menu = (beside || (kit::frame::narrow(window) && self.menu_over))
-            .then(|| self.menu(window, cx));
+        let menu = (beside || self.menu_is_over(window)).then(|| self.menu(window, cx));
         let has_panel = parts.panel.is_some();
         let framed = frame(parts.page)
             .corner(menu::menu_button())
@@ -295,7 +297,9 @@ impl Shell {
         };
         let labels = self.labels.render(window, cx, label_scroll);
         // Without the menu there is no foot to say it in.
-        let menu = super::menu_beside(window, cx) || self.menu_over || settings::shown(window, cx);
+        let menu = super::menu_beside(window, cx)
+            || self.menu_is_over(window)
+            || settings::shown(window, cx);
         let status = (!menu).then(|| {
             div()
                 .absolute()

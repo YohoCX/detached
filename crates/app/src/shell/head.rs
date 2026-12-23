@@ -15,6 +15,7 @@ use kit::frame::grab;
 use kit::tokens::{height, space};
 
 use super::Shell;
+use super::menu::marked;
 use super::missions::{Spot, acts, main_acts};
 use crate::{actions, chat, dock, util};
 
@@ -61,6 +62,9 @@ pub(super) fn head(
     } else {
         "Show the panel"
     };
+    let panel = icon_button("mission.panel.hide", Icon::PanelRight, word)
+        .plain()
+        .on_click(|_, w, cx| actions::dispatch(w, cx, "panel.rightRail"));
     grab("mission.head", window, cx)
         .test_support()
         .flex_none()
@@ -71,17 +75,13 @@ pub(super) fn head(
         .child(title)
         .children(repos.filter(|_| named || panel_shown))
         .child(div().flex_1())
-        .child(more)
+        .child(marked(more, "mission.more"))
         .child(
             kit::controls::button("mission.terminal", "Terminal")
                 .icon(Icon::Terminal)
                 .on_click(|_, w, cx| actions::dispatch(w, cx, "panel.terminal")),
         )
-        .child(
-            icon_button("mission.panel.hide", Icon::PanelRight, word)
-                .plain()
-                .on_click(|_, w, cx| actions::dispatch(w, cx, "panel.rightRail")),
-        )
+        .child(marked(panel, "mission.panel.hide"))
 }
 
 fn name_of(name: String, id: &str, cx: &mut Context<Shell>) -> AnyElement {

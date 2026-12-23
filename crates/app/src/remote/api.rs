@@ -145,6 +145,32 @@ impl HostView {
         }
     }
 
+    /// How the link is, such as `Online · via relay 48 ms`.
+    pub fn link_line(&self, now: i64) -> String {
+        match &self.state {
+            LinkState::Online => match self.path_label() {
+                Some(path) => format!("Online · {path}"),
+                None => "Online".into(),
+            },
+            LinkState::Connecting => "Connecting…".into(),
+            LinkState::Reconnecting => {
+                if self.attempt > 0 {
+                    format!("Reconnecting… ({})", self.attempt)
+                } else {
+                    "Reconnecting…".into()
+                }
+            }
+            LinkState::Down => match self.last_seen_at {
+                Some(ts) => format!("Offline · seen {}", crate::util::ago_text(ts, now)),
+                None => "Offline".into(),
+            },
+            LinkState::Refused(Access::Revoked) => "Revoked".into(),
+            LinkState::Refused(Access::Off) => "Remote off".into(),
+            LinkState::Refused(Access::Unknown) => "Not paired".into(),
+            LinkState::Incompatible { .. } => "Version mismatch".into(),
+        }
+    }
+
     pub fn shows_banner(&self) -> bool {
         matches!(self.state, LinkState::Connecting | LinkState::Reconnecting)
             || (self.state == LinkState::Down && self.browse_cached)

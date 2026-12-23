@@ -89,9 +89,9 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             order: 10,
             title: "Repositories",
             steps: vec![crate::tour::Step {
-                target: "rail.repos",
+                target: "page.repositories",
                 title: "Repositories",
-                body: "See every repository in your workspace, its branch, and its git status at a glance.",
+                body: "Every repository of the workspace with its branch and what is left to do in it.",
                 chord: None,
                 prepare: Some(crate::tour::prepare_overview),
             }],
@@ -104,11 +104,11 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             since: "0.9.0",
             welcome: true,
             order: 100,
-            title: "Places",
+            title: "Workspaces",
             steps: vec![crate::tour::Step {
                 target: "workspaces",
-                title: "Places",
-                body: "Switch between this machine, paired remote hosts, workspaces, and their sessions.",
+                title: "Workspaces",
+                body: "Go to another workspace, of this machine or of a connected one.",
                 chord: Some(crate::tour::Chord::Action("workspace.switch")),
                 prepare: Some(crate::tour::prepare_overview),
             }],
@@ -124,7 +124,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             title: "Read-only knowledge base",
             steps: vec![
                 crate::tour::Step {
-                    target: "rail.repos",
+                    target: "page.repositories",
                     title: "Mark a repo read-only",
                     body: "Right-click any repository or folder in Repositories and choose \"Use as knowledge base\" to keep it read-only.",
                     chord: None,
@@ -147,12 +147,12 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             since: "0.9.4",
             welcome: false,
             order: 20,
-            title: "Places switcher",
+            title: "Workspaces of all machines",
             steps: vec![
                 crate::tour::Step {
                     target: "workspaces",
-                    title: "Places switcher",
-                    body: "Click the Places pill or press the shortcut to switch machines, workspaces, and sessions from one compact popover.",
+                    title: "Workspaces of all machines",
+                    body: "Press the workspace's name to go to another workspace, machine or mission.",
                     chord: Some(crate::tour::Chord::Action("workspace.switch")),
                     prepare: Some(crate::tour::prepare_overview),
                 },

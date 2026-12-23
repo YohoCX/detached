@@ -38,13 +38,8 @@ pub(crate) fn show_overview(window: &mut Window, cx: &mut App) {
 
 pub(crate) fn enter_session(window: &mut Window, cx: &mut App) {
     pages::open(pages::MISSION, window, cx);
-    if let Some(shell) = shell(window, cx)
-        && shell.read(cx).menu_over
-    {
-        shell.update(cx, |shell, cx| {
-            shell.menu_over = false;
-            cx.notify();
-        });
+    if kit::frame::narrow(window) {
+        set_menu(false, window, cx);
     }
 }
 
@@ -58,9 +53,10 @@ pub(crate) fn current_view(window: &Window, cx: &App) -> Option<ShellView> {
 }
 
 /// Whether the menu is on screen: beside the page, or over it in a narrow window.
-pub(super) fn menu_shown(window: &Window, cx: &App) -> bool {
+pub(crate) fn menu_shown(window: &Window, cx: &App) -> bool {
     if kit::frame::narrow(window) {
-        return shell(window, cx).is_some_and(|shell| shell.read(cx).menu_over);
+        let page = pages::current(window, cx);
+        return shell(window, cx).is_some_and(|s| s.read(cx).menu_over == Some(page));
     }
     !ui_state::get(MENU_HIDDEN, cx).unwrap_or(false)
 }
@@ -79,8 +75,9 @@ pub(crate) fn set_menu(shown: bool, window: &mut Window, cx: &mut App) {
     if !kit::frame::narrow(window) {
         ui_state::set(MENU_HIDDEN, !shown, cx);
     } else if let Some(shell) = shell(window, cx) {
+        let over = shown.then(|| pages::current(window, cx));
         shell.update(cx, |shell, cx| {
-            shell.menu_over = shown;
+            shell.menu_over = over;
             cx.notify();
         });
     }

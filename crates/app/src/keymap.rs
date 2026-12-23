@@ -433,9 +433,9 @@ pub fn register(cx: &mut App) -> Vec<actions::Registration> {
             order: 80,
             title: "Leader key",
             steps: vec![crate::tour::Step {
-                target: "rail.overview",
+                target: "page.today",
                 title: "The leader key",
-                body: "Press the leader anywhere—including text fields and terminals—then a single key to jump to any screen.",
+                body: "Press the leader anywhere, in a text field or a terminal too, then one key to go to a page. A card shows the keys.",
                 chord: Some(crate::tour::Chord::Keys(LEADER)),
                 prepare: Some(crate::tour::prepare_overview),
             }],

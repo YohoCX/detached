@@ -11,7 +11,7 @@ use gpui_kit::{
 use kernel::update::{State as UpdateState, Update};
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, On, column, row, tiny};
-use kit::controls::{Button, button, icon_button, popover};
+use kit::controls::{button, icon_button, popover};
 use kit::frame::{Rail, rail};
 use kit::patterns::{ListRow, agent, list_row};
 use kit::tokens::{height, space};
@@ -71,7 +71,9 @@ impl Shell {
             .children(shown)
             .children(rest.into_iter().flatten())
             .children(tabs.into_iter().flatten())
-            .when(!more.is_empty(), |d| d.child(fold))
+            .when(!more.is_empty(), |d| {
+                d.child(div().relative().child(fold).child(ui::anchor("menu.more")))
+            })
     }
 
     /// The tabs plugins add, after the pages behind More.
@@ -93,10 +95,16 @@ impl Shell {
 
     fn foot(&self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let host = crate::remote::active_host(cx);
-        let machine = host.map_or(LOCAL_NAME.to_string(), |host| host.name);
-        let machine = action_row("menu.machine", machine, Icon::Machine, |w, cx| {
+        let name = host.as_ref().map_or(LOCAL_NAME, |host| &host.name);
+        let machine = action_row("menu.machine", name.to_owned(), Icon::Machine, |w, cx| {
             actions::dispatch(w, cx, "workspace.switch")
         });
+        let machine = match &host {
+            Some(host) => machine
+                .aside(host.chip_meta())
+                .tip(host.link_line(util::now())),
+            None => machine,
+        };
         let ground = icon_button("menu.ground", Icon::Picture, "Background");
         let ground = popover(ground, |_, cx| ground::picker(cx)).bare();
         let settings = icon_button("rail.settings", Icon::Gear, "Settings")
@@ -111,6 +119,7 @@ impl Shell {
                 row()
                     .gap(space::XS)
                     .child(div().flex_1().min_w_0().child(machine))
+                    .children(self.beside_machine.iter().cloned())
                     .child(ground)
                     .child(marked(settings, "rail.settings")),
             )
@@ -180,6 +189,8 @@ fn top(cx: &App) -> impl IntoElement + use<> {
         .min_w_0()
         .child(agent("workspaces", name, "").on_click(move |_, w, cx| places(w, cx)))
         .child(ui::anchor("workspaces"));
+    let search = icon_button("menu.search", Icon::Search, "Search")
+        .on_click(|_, w, cx| actions::dispatch(w, cx, "search.everywhere"));
     let new = icon_button("menu.new", Icon::Edit, "New mission")
         .plain()
         .on_click(|_, w, cx| actions::dispatch(w, cx, "mission.new"));
@@ -192,15 +203,12 @@ fn top(cx: &App) -> impl IntoElement + use<> {
         .child(logo)
         .child(workspace)
         .child(div().flex_1())
-        .child(
-            icon_button("menu.search", Icon::Search, "Search")
-                .on_click(|_, w, cx| actions::dispatch(w, cx, "search.everywhere")),
-        )
-        .child(marked(new, "title.newMission"))
+        .child(marked(search, "menu.search"))
+        .child(marked(new, "menu.new"))
 }
 
 /// `control` with a place for the tour to point at.
-fn marked(control: Button, anchor: &'static str) -> impl IntoElement {
+pub(super) fn marked(control: impl IntoElement, anchor: &'static str) -> impl IntoElement {
     div()
         .relative()
         .flex_none()
@@ -223,7 +231,10 @@ fn place(page: PageSpec, open: &pages::Page, cx: &App) -> AnyElement {
         None => row,
     };
     let id = page.id.clone();
-    row.on_click(move |_, w, cx| pages::open(&id, w, cx))
+    div()
+        .relative()
+        .child(row.on_click(move |_, w, cx| pages::open(&id, w, cx)))
+        .child(ui::anchor(format!("page.{}", page.id)))
         .into_any_element()
 }
 

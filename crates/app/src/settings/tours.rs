@@ -16,8 +16,8 @@ pub(super) fn register(cx: &mut App) {
             title: "Settings",
             steps: vec![tour::Step {
                 target: "rail.settings",
-                title: "Settings & Help",
-                body: "Configure themes, keymaps, agents, remote hosts, and restart tours anytime from Help.",
+                title: "Settings",
+                body: "Themes, keys, agents and accounts. The tour starts again from Updates.",
                 chord: Some(tour::Chord::Action("app.settings")),
                 prepare: Some(tour::prepare_overview),
             }],
@@ -25,10 +25,7 @@ pub(super) fn register(cx: &mut App) {
     );
     super::agents::tours::register_tours(
         cx,
-        |w, cx| {
-            tour::prepare_overview(w, cx);
-            window::show_menu(w, cx);
-        },
+        |w, cx| tour::prepare_settings("usage", w, cx),
         |w, cx| {
             window::close_overlay(w, cx);
             if let Some(p) = tour::active_target(cx).and_then(|target| {

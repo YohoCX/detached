@@ -43,18 +43,13 @@ pub(crate) use crate::window::{
     active_view, close_overlay, main_active, open_overlay, overlay_active,
 };
 pub(crate) use controls::{
-    current_view, enter_session, label_key, set_menu, show_labels_after_palette, show_overview,
+    current_view, enter_session, label_key, menu_shown, set_menu, show_labels_after_palette,
+    show_overview,
 };
 use controls::{menu_beside, shell, toggle_chat_alone, toggle_menu, toggle_panel};
 
 fn register_hosts(cx: &mut App) {
-    window::register_controls(
-        cx,
-        window::Controls {
-            enter_session,
-            show_menu: |window, cx| set_menu(true, window, cx),
-        },
-    );
+    window::register_controls(cx, window::Controls { enter_session });
     dock::register_shell_host(
         cx,
         dock::ShellHost {
@@ -81,27 +76,75 @@ fn register_hosts(cx: &mut App) {
 type Act = fn(&mut Window, &mut App);
 
 fn register_guides(cx: &mut App) {
-    let open_events = |w: &mut Window, cx: &mut App| {
+    let step = |target, title, body, prepare: crate::tour::Prepare| crate::tour::Step {
+        target,
+        title,
+        body,
+        chord: None,
+        prepare: Some(prepare),
+    };
+    let menu = crate::tour::prepare_overview;
+    let events = |w: &mut Window, cx: &mut App| {
         crate::tour::prepare_overview(w, cx);
         pages::open(pages::EVENTS, w, cx);
     };
-    crate::tour::register_guide(
-        cx,
-        crate::tour::Guide {
-            id: "rail-events",
-            since: "0.9.3",
+    let guides = [
+        (
+            "rail-events",
+            "0.9.3",
+            30,
+            "Events",
+            vec![step(
+                "events",
+                "Warnings and actions",
+                "A failed pipeline and open findings of Council stand first. Press a row to read the log or to open the findings. What happened in this run follows, by day.",
+                events,
+            )],
+        ),
+        (
+            "new-window",
+            "0.11.0",
+            10,
+            "The new window",
+            vec![
+                step(
+                    "page.today",
+                    "Start here",
+                    "Say what to do and where. What waits for you, works and is ready stands below.",
+                    menu,
+                ),
+                step(
+                    "missions",
+                    "Your missions",
+                    "They stand by what they need: an answer, time, or nothing. A press opens the chat of one.",
+                    menu,
+                ),
+                step(
+                    "mission.panel.hide",
+                    "Everything of a mission in one panel",
+                    "Its next step, changes and files. A terminal, processes, the log and more are behind +.",
+                    crate::tour::prepare_session,
+                ),
+                step(
+                    "menu.more",
+                    "The rest",
+                    "Issues, merge requests, pipelines, events, docs and processes of the whole workspace.",
+                    menu,
+                ),
+            ],
+        ),
+    ];
+    for (id, since, order, title, steps) in guides {
+        let guide = crate::tour::Guide {
+            id,
+            since,
             welcome: false,
-            order: 30,
-            title: "Events",
-            steps: vec![crate::tour::Step {
-                target: "events",
-                title: "Warnings and actions",
-                body: "A failed pipeline and open findings of Council stand first. Press a row to read the log or to open the findings. What happened in this run follows, by day.",
-                chord: None,
-                prepare: Some(open_events),
-            }],
-        },
-    );
+            order,
+            title,
+            steps,
+        };
+        crate::tour::register_guide(cx, guide);
+    }
 }
 
 /// Registers shell navigation actions before the window opens.
@@ -213,13 +256,14 @@ pub struct Shell {
     which_pending: bool,
     /// The page of the last frame.
     page: pages::Page,
-    /// Whether the menu is over the page of a narrow window.
-    menu_over: bool,
+    /// The page of a narrow window the menu is over.
+    menu_over: Option<pages::Page>,
     renaming: Option<missions::Renaming>,
     content: Option<Entity<view::Content>>,
     branches: Vec<AnyView>,
     center: Vec<AnyView>,
     right: Vec<AnyView>,
+    beside_machine: Vec<AnyView>,
     overlays: Vec<AnyView>,
     overlay_layer: Entity<ui::Overlay>,
     review_bases: HashMap<EntityId, Interest<detached_core::api::SessionBase>>,
@@ -391,12 +435,13 @@ impl Shell {
             labels_after_palette: false,
             which_pending: false,
             page: pages::Page::new(pages::TODAY),
-            menu_over: false,
+            menu_over: None,
             renaming: None,
             content: None,
             branches: bar(Foot::Branch),
             center: bar(Foot::Center),
             right: bar(Foot::Right),
+            beside_machine: bar(Foot::Machine),
             overlays: overlays.iter().map(|view| view(window, cx)).collect(),
             overlay_layer,
             review_bases: HashMap::new(),
