@@ -283,7 +283,7 @@ fn a_long_remote_and_an_untrusted_item_hold_layout_at_130_percent(cx: &mut TestA
         "The remote's choice stays inside page: {remote_b:?} vs {page:?}"
     );
     assert!(
-        remote_b.size.width <= gpui_kit::px(360.),
+        remote_b.size.width <= kit::tokens::width::menu_most(),
         "The remote's choice caps width: {remote_b:?}"
     );
 

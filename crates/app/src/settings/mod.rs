@@ -7,19 +7,15 @@ mod api;
 mod appearance;
 mod asks;
 mod cli;
-mod console;
 mod env;
-mod first;
-pub(crate) mod ground;
+mod ground;
 mod host;
-mod host_update;
-mod machines;
 mod nav;
-mod network;
 mod project;
 mod screen;
 mod sharing;
 mod skills;
+mod tours;
 mod updates;
 mod workspace;
 mod worktrees;
@@ -34,7 +30,6 @@ use kernel::workspace::Workspace;
 
 pub use alerts::{Tell, tell};
 pub use api::*;
-pub use first::welcome;
 
 use crate::actions::Registration;
 use crate::{keymap, window};
@@ -151,9 +146,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     );
     register_page(cx, "asks", "Asks you first", Group::Agents, asks::page);
     accounts::register(cx);
-    machines::register(cx);
-    first::register(cx);
-    register_page(cx, "remote", "Network", Group::Connections, network::page);
     register_page(cx, "env", "Environments", Group::Connections, env::page);
     register_page(
         cx,
@@ -171,73 +163,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         Group::Section,
         worktrees::page,
     );
-    crate::tour::register_guide(
-        cx,
-        crate::tour::Guide {
-            id: "settings",
-            since: "0.9.0",
-            welcome: true,
-            order: 110,
-            title: "Settings",
-            steps: vec![crate::tour::Step {
-                target: "rail.settings",
-                title: "Settings & Help",
-                body: "Configure themes, keymaps, agents, remote hosts, and restart tours anytime from Help.",
-                chord: Some(crate::tour::Chord::Action("app.settings")),
-                prepare: Some(crate::tour::prepare_overview),
-            }],
-        },
-    );
-    agents::tours::register_tours(
-        cx,
-        |w, cx| {
-            crate::tour::prepare_overview(w, cx);
-            window::show_menu(w, cx);
-        },
-        |w, cx| {
-            window::close_overlay(w, cx);
-            if let Some(p) = crate::tour::active_target(cx).and_then(|target| {
-                detached_core::adapters::PROVIDERS
-                    .into_iter()
-                    .find(|p| p.name_anchor == Some(target))
-            }) {
-                open_agent(Workspace::get(cx).scope().clone(), p.id, w, cx);
-            }
-        },
-    );
-    crate::tour::register_guide(
-        cx,
-        crate::tour::Guide {
-            id: "project-settings",
-            since: "0.9.4",
-            welcome: false,
-            order: 30,
-            title: "Project and workspace settings",
-            steps: vec![
-                crate::tour::Step {
-                    target: "settings.nav.workspace",
-                    title: "One page for the workspace",
-                    body: "Workspaces gathers the repositories, the knowledge base and what Councils may trust.",
-                    chord: Some(crate::tour::Chord::Action("app.settings")),
-                    prepare: Some(|w, cx| crate::tour::prepare_settings("workspace", w, cx)),
-                },
-                crate::tour::Step {
-                    target: "settings.nav.filter",
-                    title: "Projects in Settings",
-                    body: "Each repository has a page under Repositories. Search here by page, setting or repository name, or run \"Project Settings…\" from Find Action.",
-                    chord: None,
-                    prepare: Some(|w, cx| crate::tour::prepare_settings("project", w, cx)),
-                },
-                crate::tour::Step {
-                    target: "project.overview",
-                    title: "Everything for one project",
-                    body: "Accounts, worktrees, env profiles, processes, hidden files, skills, and sharing live together on the project page, with a Changed badge on sections that differ from defaults.",
-                    chord: None,
-                    prepare: Some(|w, cx| crate::tour::prepare_settings("project", w, cx)),
-                },
-            ],
-        },
-    );
+    tours::register(cx);
     let mut regs = crate::appearance::register(cx);
     regs.push(crate::actions::register_when(
         cx,

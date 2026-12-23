@@ -1,5 +1,8 @@
 mod api;
+mod host_update;
+mod machines;
 mod nat;
+mod network;
 pub mod pair;
 pub mod ports;
 mod register;

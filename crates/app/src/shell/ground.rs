@@ -6,7 +6,7 @@ use kit::patterns::{GroundPicker, ground_picker};
 use kit::theme::Colors;
 use kit::tokens::{width, window as size};
 
-use crate::settings::ground::{background, tiles};
+use crate::settings::{background, tiles};
 
 /// The ground under everything; `panel` is how wide the panel is.
 pub(super) fn behind(menu: bool, panel: Pixels, c: Colors, cx: &App) -> impl IntoElement + use<> {

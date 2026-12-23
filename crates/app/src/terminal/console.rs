@@ -10,19 +10,19 @@ use kit::controls::{button, copy};
 use kit::theme::colors;
 use kit::tokens::{CONSOLE, radius, space};
 
-use crate::terminal::{Exited, Said, Session};
+use super::{Exited, Said, Session};
 
-pub(super) struct Console {
+pub(crate) struct Console {
     session: Entity<Session>,
     said: Said,
 }
 
 /// The person is done with it, or its shell has ended.
-pub(super) struct Closed;
+pub(crate) struct Closed;
 
 impl EventEmitter<Closed> for Console {}
 
-pub(super) fn console(
+pub(crate) fn console(
     session: Entity<Session>,
     window: &mut Window,
     cx: &mut App,

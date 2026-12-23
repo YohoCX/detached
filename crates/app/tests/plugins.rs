@@ -264,24 +264,9 @@ fn a_new_worktree_chat_opens_after_its_database_is_provisioned(cx: &mut TestAppC
         plugins::accept(&sb.state, &p).unwrap();
         plugins::set_on(&sb.state, &p, true).unwrap();
     });
-    if app.find("pane.new").is_none() {
-        app.click("sessions.row.main");
-    }
-    app.click("pane.new");
-    let i = (0..32usize)
-        .find(|&i| {
-            app.find(("menu.item", i))
-                .is_some_and(|e| e.label() == Some("New chat in a worktree…"))
-        })
-        .expect("worktree chat menu item");
-    app.click(("menu.item", i));
-    app.update(|w, cx| w.within("sessions.new.name").click("input-state", cx));
+    app.press("secondary-n");
     app.input("Database checkout");
-    wait_until(app, |cx| {
-        cx.find("sessions.create.submit")
-            .is_some_and(|e| e.disabled() != Some(true))
-    });
-    app.click("sessions.create.submit");
+    app.press("enter");
     let ready = |cx: &mut gpui_kit::VisualTestContext| {
         cx.workspace(|w, _| {
             w.session_name() == "Database checkout"
@@ -868,7 +853,7 @@ run = ["pg-dev", "args", "pong"]
     app.update(|w, cx| detached_app::actions::dispatch(w, cx, "action.find"));
     wait_until(app, |cx| cx.find("palette.query").is_some());
     assert!((0usize..8).any(|i| {
-        app.find(("palette.section", i))
+        app.find(("palette.group", i))
             .and_then(|e| e.label().map(String::from))
             .as_deref()
             == Some("Plugins")
@@ -2042,7 +2027,7 @@ run = ["fake-mcp", "--reject-init"]
     wait_until(&mut app, |cx| {
         cx.find(("palette.group", 0usize))
             .is_some_and(|e| e.label() == Some("Outline"))
-            && cx.find(("palette.row", 1usize)).is_some_and(|e| {
+            && cx.find(("palette.fault", 0usize)).is_some_and(|e| {
                 e.label()
                     .is_some_and(|l| l.starts_with("Outline: ") && l.contains("OUTLINE_API_KEY"))
             })
@@ -2066,7 +2051,7 @@ run = ["fake-mcp", "--reject-init"]
             cx.find(("palette.row", i))
                 .is_some_and(|e| e.label() == Some("API Rate Limits"))
         }) && (0..16usize).any(|i| {
-            cx.find(("palette.row", i))
+            cx.find(("palette.fault", i))
                 .is_some_and(|e| e.label().is_some_and(|l| l.starts_with("Outline: ")))
         })
     });
@@ -2085,7 +2070,7 @@ run = ["fake-mcp", "--reject-init"]
             cx.find(("palette.group", i))
                 .is_some_and(|e| e.label() == Some("Outline"))
         }) && (0..16usize).any(|i| {
-            cx.find(("palette.row", i)).is_some_and(|e| {
+            cx.find(("palette.fault", i)).is_some_and(|e| {
                 e.label()
                     .is_some_and(|l| l.starts_with("Outline: ") && l.contains("OUTLINE_API_KEY"))
             })

@@ -224,7 +224,7 @@ impl Network {
                         .about("Each with its last visit, and the way to shut it out")
                         .control(button("network.machines.open", "Machines").on_click(
                             |_, window, cx| {
-                                super::close(cx);
+                                crate::settings::close(cx);
                                 crate::pages::open(crate::pages::MACHINES, window, cx);
                             },
                         )),

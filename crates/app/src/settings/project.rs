@@ -15,7 +15,7 @@ use gpui_kit::{
     AnyView, Context, EntityId, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder,
 };
-use kernel::calls::{Machine, Scope, SettingsEdit, SettingsPage, WorkspaceEdit, WorktreeRecipe};
+use kernel::calls::{Scope, SettingsEdit, SettingsPage, WorkspaceEdit, WorktreeRecipe};
 use kernel::doc::Doc;
 use kernel::repo::Repo;
 use kernel::resource::{self, Interest, On, Policy};
@@ -28,7 +28,7 @@ use kit::controls::{button, icon_button, select, tag, toggle};
 use kit::patterns::{Setting, empty, said, setting, settings, settings_page};
 use kit::tokens::space;
 
-use super::notice_failure;
+use super::{notice_failure, on_host};
 use crate::repos::workspace_then;
 
 /// The parts of the page that are views of their own.
@@ -465,13 +465,7 @@ impl Render for Page {
             );
         };
         let name = Workspace::get(cx).name_of_in(scope.id(), &repo).to_owned();
-        let host = match &scope.id().machine {
-            Machine::Host(host) => {
-                let line = format!("On {}", crate::remote::host_name(host, cx));
-                Some(said("settings.project.host", line, Tone::Dim))
-            }
-            Machine::Local => None,
-        };
+        let host = on_host("settings.project.host", scope.id(), cx);
         let of = repo.clone();
         let processes = setting("project.section.processes", "Processes")
             .about("Servers and watchers that run beside its missions")

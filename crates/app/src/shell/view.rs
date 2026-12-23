@@ -270,7 +270,7 @@ impl Shell {
             .when_some(parts.panel, |frame, (view, width)| {
                 frame.panel(view, width, mission::resize)
             });
-        settings::ground::stand(framed, has_panel, cx)
+        settings::on_ground(framed, has_panel, cx)
     }
 
     fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

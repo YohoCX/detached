@@ -4,9 +4,17 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use detached_core::state::AppState;
-use gpui_kit::{AnyView, App, Context, EntityId, Global, Subscription, Task, Window, WindowId};
+use gpui_kit::{
+    AnyView, App, AppContext, Context, EntityId, Global, IntoElement, Render, Subscription, Task,
+    Window, WindowId,
+};
+use kernel::calls::{Machine, ScopeId, SettingsPage};
+use kernel::settings::Settings;
 use kernel::workspace::Workspace;
+use kit::Tone;
+use kit::patterns::said;
 
+pub(crate) use super::ground::{background, on_ground, tiles};
 use super::{Close, GlobalOpener, GlobalPinnedRepo, Open, OpenTarget, Page, Pages, RepoTarget};
 
 /// Where a page is listed, in this order.
@@ -97,6 +105,29 @@ pub(crate) fn notice_failure<T: 'static>(
         }
     })
     .detach();
+}
+
+/// Says whose settings a page changes when that is another machine.
+pub(crate) fn on_host(id: &'static str, scope: &ScopeId, cx: &App) -> Option<impl IntoElement> {
+    let Machine::Host(host) = &scope.machine else {
+        return None;
+    };
+    let line = format!("On {}", crate::remote::host_name(host, cx));
+    Some(said(id, line, Tone::Dim))
+}
+
+pub(crate) fn accounts_in(data: &SettingsPage) -> usize {
+    super::accounts::entries(data).len()
+}
+
+/// A page that shows the settings and nothing of its own.
+pub(crate) fn shows_settings<P: Render>(page: P, cx: &mut App) -> AnyView {
+    cx.new(|cx| {
+        cx.observe(&Settings::global(cx), |_, _, cx| cx.notify())
+            .detach();
+        page
+    })
+    .into()
 }
 
 type Why = fn(&App) -> Option<&'static str>;

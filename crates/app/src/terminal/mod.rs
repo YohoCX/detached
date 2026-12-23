@@ -4,6 +4,7 @@ mod a11y;
 pub(crate) mod api;
 mod beside;
 mod caret;
+mod console;
 mod find;
 mod font;
 mod ghostty;
@@ -18,6 +19,7 @@ mod view;
 
 pub use api::*;
 pub(crate) use beside::{Said, beside, beside_for_agent};
+pub(crate) use console::{Closed, Console, console};
 
 use std::path::PathBuf;
 
