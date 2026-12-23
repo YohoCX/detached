@@ -315,37 +315,19 @@ fn hole(target: Bounds<Pixels>, vp: Size<Pixels>) -> Bounds<Pixels> {
     Bounds::from_corners(from, to)
 }
 
-/// The veil around `hole`, which no press goes through.
+/// The veil around `hole`: an edge past every corner of the window, whose inner corners are round.
 fn veil(hole: Bounds<Pixels>, vp: Size<Pixels>, cx: &App) -> impl IntoElement + use<> {
-    let color = kit::colors(cx).veil();
-    let part = move |x: Pixels, y: Pixels, w: Pixels, h: Pixels| {
-        div()
-            .absolute()
-            .left(x)
-            .top(y)
-            .w(w.max(px(0.)))
-            .h(h.max(px(0.)))
-            .bg(color)
-            .occlude()
-    };
-    let (none, high) = (px(0.), hole.size.height);
+    let edge = vp.width + vp.height;
     div()
         .absolute()
-        .size_full()
-        .child(part(none, none, vp.width, hole.top()))
-        .child(part(
-            none,
-            hole.bottom(),
-            vp.width,
-            vp.height - hole.bottom(),
-        ))
-        .child(part(none, hole.top(), hole.left(), high))
-        .child(part(
-            hole.right(),
-            hole.top(),
-            vp.width - hole.right(),
-            high,
-        ))
+        .left(hole.left() - edge)
+        .top(hole.top() - edge)
+        .w(hole.size.width + edge * 2.)
+        .h(hole.size.height + edge * 2.)
+        .rounded(edge + radius::PANE)
+        .border(edge)
+        .border_color(kit::colors(cx).veil())
+        .occlude()
 }
 
 /// Draws again once the control has moved, so that a resize takes the card along at once.
