@@ -600,7 +600,7 @@ fn viewer_diff_explorer_and_changes_stay_single_line_at_narrow_130_percent(
     }
     let name = cx.find("viewer.name").unwrap().bounds();
     assert!(name.right() <= dh.right() + px(1.), "{name:?} in {dh:?}");
-    let mut left = dh.right();
+    let mut left = name.right();
     for id in ["viewer.name", "diff.pill", "diff.count", "diff.next"] {
         let b = cx.find(id).unwrap().bounds();
         assert!((b.center().y - dh.center().y).abs() < px(2.), "{id}");
