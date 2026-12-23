@@ -1,7 +1,7 @@
 //! One file's diff in Changes, with the notes written on its lines.
 
 use detached_core::git::patch::FilePatch;
-use detached_core::types::{Content, DiffSide, FileDiff};
+use detached_core::types::DiffSide;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
@@ -9,23 +9,15 @@ use gpui_kit::{
     Window, div,
 };
 use kernel::doc::{DiffDoc, Doc, Location};
-use kernel::resource::Interest;
 use kit::basis::{Icon, column, row, small};
 use kit::controls::{AreaState, FieldEvent, button, field, icon_button};
-use kit::diff::{File, Line, Mode, Side, State, diff};
-use kit::highlight::Language;
+use kit::diff::{Line, Side, diff};
 use kit::patterns::empty;
 use kit::tokens::{height, space};
 
 use super::notes::{self, Anchor};
-use crate::{files, panel};
-
-enum Shown {
-    Reading,
-    Diff,
-    /// Why there is no diff to draw.
-    Words(SharedString),
-}
+use crate::files::{Patch, Shown};
+use crate::panel;
 
 struct Draft {
     anchor: Anchor,
@@ -35,138 +27,44 @@ struct Draft {
 }
 
 pub(super) struct Pane {
-    doc: Option<DiffDoc>,
-    patch: Option<Interest<FilePatch>>,
-    /// What `state` shows, by the patch it came from.
-    of: Option<FilePatch>,
-    shown: Shown,
-    state: Entity<State>,
+    patch: Entity<Patch>,
     hovered: Option<Line>,
     draft: Option<Draft>,
-}
-
-fn landed(this: &mut Pane, cx: &mut Context<Pane>) {
-    this.landed(cx);
-}
-
-/// The first line that differs.
-fn first_change(patch: &str) -> Option<Line> {
-    let (mut old, mut new) = (1, 1);
-    let body = patch.lines().skip_while(|l| !l.starts_with("@@")).skip(1);
-    for line in body {
-        match line.as_bytes().first() {
-            Some(b'-') => return Some(Line::new(Side::Old, old)),
-            Some(b'+') => return Some(Line::new(Side::New, new)),
-            _ => (old, new) = (old + 1, new + 1),
-        }
-    }
-    None
-}
-
-fn content(side: &Content) -> &'static str {
-    match side {
-        Content::Binary => "a binary file",
-        Content::TooLarge { .. } => "too large to show",
-        Content::Missing => "not there",
-        Content::Submodule { .. } => "a submodule",
-        _ => "text",
-    }
+    _patch: Subscription,
 }
 
 impl Pane {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let patch = cx.new(Patch::new);
         Self {
-            doc: None,
-            patch: None,
-            of: None,
-            shown: Shown::Reading,
-            state: cx.new(|cx| State::new(Mode::Unified, cx)),
+            _patch: cx.observe(&patch, |_, _, cx| cx.notify()),
+            patch,
             hovered: None,
             draft: None,
         }
     }
 
     pub fn show(&mut self, doc: Option<DiffDoc>, cx: &mut Context<Self>) {
-        if self.doc == doc {
-            return;
+        if self.patch.read(cx).doc != doc {
+            self.draft = None;
+            (self.patch).update(cx, |patch, cx| patch.show(doc, None, cx));
         }
-        self.patch = (doc.as_ref())
-            .map(|doc| Interest::observe_view(files::patch(cx, doc), true, landed, cx));
-        self.doc = doc;
-        self.of = None;
-        self.shown = Shown::Reading;
-        self.draft = None;
-        self.landed(cx);
     }
 
     pub fn split(&self, split: bool, cx: &mut App) {
-        let mode = if split { Mode::Split } else { Mode::Unified };
-        if self.state.read(cx).mode() != mode {
-            self.state.update(cx, |state, cx| state.set_mode(mode, cx));
-        }
+        (self.patch).update(cx, |patch, cx| patch.split(split, cx));
     }
 
-    fn landed(&mut self, cx: &mut Context<Self>) {
-        cx.notify();
-        let (Some(doc), Some(patch)) = (&self.doc, &self.patch) else {
-            return;
-        };
-        let Some(loaded) = patch.loaded(cx) else {
-            return;
-        };
-        let Some(patch) = loaded.value.clone() else {
-            if let Some(error) = &loaded.error {
-                self.shown = Shown::Words(error.clone().into());
-            }
-            return;
-        };
-        if self.of.as_ref() == Some(&patch) {
-            return;
-        }
-        let first = self.of.is_none();
-        let language = Language::of_path(&doc.path);
-        let file = match &patch {
-            FilePatch::Patch(text) => File::parse(text, language).map_err(|e| e.to_string()),
-            FilePatch::Unchanged(text) => Ok(File::unchanged(text, language)),
-            FilePatch::Sides(FileDiff {
-                right: Content::Conflicted { .. },
-                ..
-            }) => Err("It has conflicts to resolve.".into()),
-            FilePatch::Sides(sides) => {
-                let (left, right) = (content(&sides.left), content(&sides.right));
-                Err(format!("Before it was {left}, now it is {right}."))
-            }
-        };
-        self.shown = match file {
-            Ok(file) => {
-                let to = match &patch {
-                    FilePatch::Patch(text) if first => first_change(text),
-                    _ => None,
-                };
-                self.state.update(cx, |state, cx| {
-                    state.set_file(file, cx);
-                    if let Some(line) = to {
-                        // Some of what is before a change shows too.
-                        let from = Line::new(line.side, line.number.saturating_sub(4).max(1));
-                        state.scroll_to(from, cx);
-                    }
-                });
-                Shown::Diff
-            }
-            Err(why) => Shown::Words(why.into()),
-        };
-        self.of = Some(patch);
-    }
-
-    fn anchor(&self, line: Line) -> Option<Anchor> {
+    fn anchor(&self, line: Line, cx: &App) -> Option<Anchor> {
         let side = match line.side {
             Side::Old => DiffSide::Old,
             Side::New => DiffSide::New,
         };
         let number = u32::try_from(line.number).ok()?;
-        let source = self.of.as_ref()?.line(side.clone(), number)?;
+        let patch = self.patch.read(cx);
+        let source = patch.of.as_ref()?.line(side.clone(), number)?;
         Some(Anchor {
-            doc: self.doc.clone()?,
+            doc: patch.doc.clone()?,
             side,
             line: number,
             source: source.into(),
@@ -175,7 +73,7 @@ impl Pane {
 
     /// Opens the field under `line`, with what was written there before.
     fn write(&mut self, line: Line, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(anchor) = self.anchor(line) else {
+        let Some(anchor) = self.anchor(line, cx) else {
             return;
         };
         self.keep(cx);
@@ -193,7 +91,8 @@ impl Pane {
             } = e
             {
                 this.keep(cx);
-                window.focus(&this.state.focus_handle(cx), cx);
+                let lines = this.patch.read(cx).state.focus_handle(cx);
+                window.focus(&lines, cx);
             }
         });
         self.draft = Some(Draft {
@@ -249,16 +148,13 @@ impl Pane {
 
     /// The line to edit: the selected one, else the first that changed.
     fn at(&self, cx: &App) -> Option<u32> {
-        let line = self.state.read(cx).selected_lines().map(|(from, _)| from);
-        let line = line.or_else(|| match self.of.as_ref()? {
-            FilePatch::Patch(text) => first_change(text),
-            _ => None,
-        })?;
-        u32::try_from(line.number).ok()
+        let patch = self.patch.read(cx);
+        let line = patch.state.read(cx).selected_lines().map(|(from, _)| from);
+        u32::try_from(line.or_else(|| patch.first_change())?.number).ok()
     }
 
     fn body(&self, doc: &DiffDoc, cx: &Context<Self>) -> AnyElement {
-        match &self.shown {
+        match &self.patch.read(cx).shown {
             Shown::Reading => empty("Reading the file…").into_any_element(),
             Shown::Words(words) => {
                 let doc = doc.clone();
@@ -274,7 +170,7 @@ impl Pane {
     fn lines(&self, doc: &DiffDoc, cx: &Context<Self>) -> impl IntoElement + use<> {
         let pane = cx.entity();
         let hovered = self.hovered;
-        let mut view = diff(doc.path.clone(), &self.state);
+        let mut view = diff(doc.path.clone(), &self.patch.read(cx).state);
         for (line, note) in notes::of(doc, cx) {
             if self.draft.as_ref().is_some_and(|d| d.line == line) {
                 continue;
@@ -358,10 +254,10 @@ fn counted(patch: &str) -> String {
 impl Render for Pane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pane = column().id("changes.diff").size_full().gap_0();
-        let Some(doc) = self.doc.clone() else {
+        let Some(doc) = self.patch.read(cx).doc.clone() else {
             return pane.test_support();
         };
-        let lines = match &self.of {
+        let lines = match &self.patch.read(cx).of {
             Some(FilePatch::Patch(text)) => counted(text),
             _ => String::new(),
         };
@@ -370,19 +266,5 @@ impl Render for Pane {
             .test_support()
             .child(self.head(&doc, cx))
             .child(div().flex_1().min_h_0().child(self.body(&doc, cx)))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_file_opens_at_its_first_change() {
-        let at = |patch: &str| first_change(patch).map(|l| (l.side, l.number));
-        let head = "--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n";
-        assert_eq!(at(&format!("{head} a\n-b\n+c\n")), Some((Side::Old, 2)));
-        assert_eq!(at(&format!("{head} a\n b\n+c\n")), Some((Side::New, 3)));
-        assert_eq!(at(&format!("{head} a\n")), None);
     }
 }
