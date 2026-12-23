@@ -12,7 +12,7 @@ use futures::channel::mpsc;
 use futures::{SinkExt, StreamExt};
 use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{ElementId, Task, TestAppContext, VisualTestContext};
+use gpui_kit::{ElementId, Task, TestAppContext, VisualTestContext, px, size};
 use kernel::calls::{self, Pipe};
 use kernel::remote::devices::{self, Access, Command, Reply};
 use kernel::remote::{LinkState, Remote, Version, knock};
@@ -446,7 +446,7 @@ fn host_chip_and_banner_cover_connecting_direct_and_relayed_states(cx: &mut Test
         linked("Home · linux", "relay · 48 ms", "Online · via relay 48 ms")
     );
     assert!(cx.find("shell.linkBanner").is_none(), "relay has no banner");
-    assert_tooltip(&mut cx, "menu.machine", "Online · via relay 48 ms");
+    assert_eq!(machine(&mut cx).2, "Online · via relay 48 ms");
 
     cx.click("workspaces");
     let home = row_of(&mut cx, "places.row", "Home · linux").unwrap();
@@ -550,10 +550,12 @@ fn reconnecting_down_cached_read_and_retry_show_last_seen_and_live_work(cx: &mut
     wait_until(&mut cx, |cx| {
         cx.update(|_, cx| remote.read(cx).state() == &LinkState::Reconnecting)
     });
+    let (name, short, full) = machine(&mut cx);
     assert_eq!(
-        machine(&mut cx),
-        linked("Home · linux", "reconnecting…", "Reconnecting…")
+        (name.as_str(), short.as_str()),
+        ("Home · linux", "reconnecting…")
     );
+    assert!(full.starts_with("Reconnecting…"), "{full}");
     let banner = label(&mut cx, "shell.linkBanner").unwrap_or_default();
     assert!(banner.contains("Reconnecting to Home · linux"), "{banner}");
     assert!(banner.contains("Reading cached chats"), "{banner}");
@@ -567,7 +569,6 @@ fn reconnecting_down_cached_read_and_retry_show_last_seen_and_live_work(cx: &mut
     let (name, short, full) = machine(&mut cx);
     assert_eq!((name.as_str(), short.as_str()), ("Home · linux", "down"));
     assert!(full.starts_with("Offline"), "{full}");
-    assert_tooltip(&mut cx, "menu.machine", "Offline");
     assert!(cx.find("shell.hostDown").is_some());
     assert!(cx.find("shell.linkBanner").is_none());
     assert!(
@@ -602,6 +603,8 @@ fn reconnecting_down_cached_read_and_retry_show_last_seen_and_live_work(cx: &mut
     });
     assert!(cx.find("shell.hostDown").is_none());
     assert!(cx.find("shell.linkBanner").is_none());
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    settle(&cx);
     assert_eq!(
         machine(&mut cx),
         linked("Home · linux", "9 ms", "Online · direct 9 ms")

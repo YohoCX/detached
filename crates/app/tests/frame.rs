@@ -374,3 +374,23 @@ fn first_frame_renders_while_env_detection_is_still_running(cx: &mut TestAppCont
         })
     });
 }
+
+#[gpui_kit::test]
+fn a_page_behind_more_is_kept_in_the_menu_and_goes_back(cx: &mut TestAppContext) {
+    let app = &mut open_app(cx);
+    assert!(app.find("page.events").is_none());
+    app.click("menu.more");
+    let turn = |app: &mut VisualTestContext| {
+        app.update(|w, cx| w.right_click("page.events", cx));
+        settle(app);
+        let word = app.find("keep").unwrap().label().map(String::from);
+        app.click("keep");
+        word.unwrap()
+    };
+    assert_eq!(turn(app), "Keep in the menu");
+    app.click("menu.more");
+    assert!(app.find("page.events").is_some());
+    assert!(app.find("page.pipelines").is_none());
+    assert_eq!(turn(app), "Move to More");
+    assert!(app.find("page.events").is_none());
+}

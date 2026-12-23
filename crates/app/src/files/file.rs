@@ -261,6 +261,7 @@ impl FileView {
         cx: &mut Context<Self>,
     ) {
         let reveal = std::mem::take(&mut self.reveal);
+        let first = !matches!(self.body, Body::Text { .. });
         let editable = self.editable(cx);
         let unsaved = self.code.read(cx).unsaved();
         self.load_error = content.as_ref().err().cloned();
@@ -306,7 +307,7 @@ impl FileView {
         if let Some(p) = &self.preview {
             let text = self.code.read(cx).text(cx);
             p.update(cx, |m, cx| m.set_text(text, cx));
-        } else if reveal
+        } else if (reveal || first)
             && restored.is_none()
             && !self.code.read(cx).unsaved()
             && self.is_markdown()

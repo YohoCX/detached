@@ -2,6 +2,7 @@
 
 use gpui_kit::{AnyView, App, AppContext, Empty, Global, Window};
 use kernel::doc::Doc;
+use kernel::ui_state;
 use kit::basis::Icon;
 
 use crate::actions::{self, Group, Registration};
@@ -73,6 +74,25 @@ pub fn register_tool(cx: &mut App, tool: ToolSpec) {
 /// Every tool, in the order registered.
 pub fn tools(cx: &App) -> Vec<ToolSpec> {
     cx.try_global::<Tools>().map_or(vec![], |t| t.tools.clone())
+}
+
+const KEPT: &str = "panel.kept";
+
+/// Whether the person keeps the tool in every mission.
+pub(crate) fn is_kept(name: &str, cx: &App) -> bool {
+    ui_state::has(KEPT, name, cx)
+}
+
+pub(crate) fn keep(name: &str, on: bool, cx: &mut App) {
+    ui_state::keep(KEPT, name, on, cx);
+}
+
+/// What stands in every mission's panel: the pinned tools, then those the person keeps.
+pub(crate) fn standing(cx: &App) -> Vec<ToolSpec> {
+    let mut tools = tools(cx);
+    tools.retain(|tool| matches!(tool.shelf, Shelf::Pinned(_)) || is_kept(tool.name, cx));
+    tools.sort_by_key(|tool| tool.shelf);
+    tools
 }
 
 /// Shows the tool in the current mission's panel.
