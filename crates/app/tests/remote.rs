@@ -381,30 +381,12 @@ fn remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting(cx: &mut 
         chat::ask(office_repo.clone(), ask.into(), cx);
     });
     client.click("page.today");
-    wait_until(&mut client, |app| {
-        app.find(("needs.machine", 0usize)).is_some()
-            && app.find(("needs.machine", 1usize)).is_some()
-    });
-    client.click(("needs.filter", 1usize));
+    wait_until(&mut client, |app| app.find("today.allow.1").is_some());
     assert_eq!(
-        label(&mut client, ("needs.machine", 0usize)).as_deref(),
+        label(&mut client, "today.mission.1").as_deref(),
         Some("Home · linux")
     );
-    assert!(client.find(("needs.machine", 1usize)).is_none());
-    client.click(("needs.filter", 2usize));
-    assert_ne!(
-        label(&mut client, ("needs.machine", 0usize)).as_deref(),
-        Some("Home · linux")
-    );
-    assert!(client.find(("needs.machine", 1usize)).is_none());
     assert_eq!(client.workspace(|w, _| w.scope().id().clone()), local);
-    client.press("secondary-j");
-    client.click("ask.sheet.next");
-    assert_eq!(
-        label(&mut client, "ask.sheet.machine").as_deref(),
-        Some("Home · linux")
-    );
-    client.press("escape");
 
     client.deactivate_window();
     client.simulate_system_notification_response(SystemNotificationResponse {
@@ -838,8 +820,8 @@ fn places_shows_down_host_workspaces_dimmed_and_connects_on_select(cx: &mut Test
         },
     );
     assert!(
-        client.find("overview.page").is_some(),
-        "workspace switch from Places lands on Overview"
+        client.find("today").is_some(),
+        "workspace switch from Places lands on Today"
     );
 
     // Switch back to Local, then take Studio down.

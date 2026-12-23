@@ -380,8 +380,7 @@ fn host_chip_and_banner_cover_connecting_direct_and_relayed_states(cx: &mut Test
     assert!(cx.find("shell.hostRevoked").is_none());
 
     cx.click("page.today");
-    assert!(cx.find("overview.empty").is_none());
-    assert!(cx.find("overview.newMission").is_none());
+    assert!(cx.find("today.addRepo").is_none());
 
     let online = host.read(|server| {
         cx.update(|_, cx| {

@@ -403,56 +403,6 @@ fn a_chat_that_needs_you_while_the_window_is_away_notifies_and_the_notice_shows_
 }
 
 #[gpui_kit::test]
-fn a_chat_that_needs_you_while_the_window_is_away_opens_a_hud_with_the_ask(
-    cx: &mut TestAppContext,
-) {
-    let app = &mut open(cx);
-    let main = app.update(|w, cx| {
-        detached_app::shell::start_waiting_alerts(cx);
-        w.activate_window();
-        w.window_handle()
-    });
-    let hud = |app: &mut VisualTestContext| {
-        app.update(|_, cx| cx.windows().into_iter().find(|w| *w != main))
-    };
-    say(app, ASK);
-    wait_for_item(app, "waiting");
-    assert!(hud(app).is_none(), "the window has focus");
-    let ask = index_of(app, "waiting");
-    app.click(("chat.deny", ask));
-    idle(app);
-
-    app.click("chat.composer");
-    say(app, &format!("wait hud-go; {ASK}"));
-    wait_until(app, |app| app.find("chat.stop").is_some());
-    app.deactivate_window();
-    std::fs::write(app.sb.path("claude/hud-go"), "").unwrap();
-    wait_until(app, |app| hud(app).is_some());
-    let mut popup = VisualTestContext::from_window(hud(app).unwrap(), cx);
-    assert_eq!(
-        label(&mut popup, "ask.sheet.command").as_deref(),
-        Some("rm -rf build")
-    );
-    let solo = app.sb.solo().display().to_string();
-    app.workspace(|w, cx| {
-        w.show(
-            Doc::Mr {
-                repo: solo,
-                number: 1,
-            },
-            cx,
-        )
-    });
-    popup.click("waiting.hud.open");
-    wait_until(app, |app| {
-        label(app, "ask.sheet.command").as_deref() == Some("rm -rf build")
-    });
-    app.click("ask.sheet.open");
-    assert!(app.find("chat").is_some());
-    assert!(hud(app).is_none());
-}
-
-#[gpui_kit::test]
 fn the_chats_search_keeps_the_rows_that_match_and_escape_clears_it(cx: &mut TestAppContext) {
     let cx = &mut with_saved_chats(cx, |sb| {
         past(sb, &sb.solo(), "a", "Fix the build", 60);

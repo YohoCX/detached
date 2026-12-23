@@ -1338,7 +1338,7 @@ fn jira_detail_ordered_actions_people_block_and_authenticated_avatars(cx: &mut T
         label(cx, "jira.detail.key").as_deref() == Some("DET-101")
     });
 
-    // Open in browser sits in the header row; the four actions stay ordered on a single row.
+    // Open in browser sits in the header row; the three actions stay ordered on a single row.
     let key_b = cx.find("jira.detail.key").unwrap().bounds();
     let open_b = cx.find("jira.openBrowser").unwrap().bounds();
     assert!(
@@ -1352,16 +1352,13 @@ fn jira_detail_ordered_actions_people_block_and_authenticated_avatars(cx: &mut T
 
     let ask = cx.find("jira.askAgent").unwrap().bounds();
     let branch = cx.find("jira.createBranch").unwrap().bounds();
-    let session = cx.find("jira.newSession").unwrap().bounds();
     let mission = cx.find("jira.startMission").unwrap().bounds();
     let detail_b = cx.find("jira.board.detail").unwrap().bounds();
     assert!(
-        ask.origin.x < branch.origin.x
-            && branch.origin.x < session.origin.x
-            && session.origin.x < mission.origin.x,
-        "actions must stay ordered primary-first: {ask:?}, {branch:?}, {session:?}, {mission:?}"
+        ask.origin.x < branch.origin.x && branch.origin.x < mission.origin.x,
+        "actions must stay ordered primary-first: {ask:?}, {branch:?}, {mission:?}"
     );
-    for b in [branch, session, mission] {
+    for b in [branch, mission] {
         assert!(
             (f32::from(b.origin.y) - f32::from(ask.origin.y)).abs() < 2.0,
             "actions must not wrap into a second row at normal width: {ask:?} vs {b:?}"

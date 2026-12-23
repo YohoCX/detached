@@ -252,7 +252,7 @@ fn terminal_has(cx: &mut gpui_kit::VisualTestContext, text: &str) -> bool {
 }
 
 #[gpui_kit::test]
-fn a_new_worktree_chat_opens_after_its_database_is_provisioned(cx: &mut TestAppContext) {
+fn a_mission_opens_after_its_database_is_provisioned(cx: &mut TestAppContext) {
     use detached_core::plugins::{self, Scope};
     use kernel::doc::Doc;
 
@@ -264,24 +264,7 @@ fn a_new_worktree_chat_opens_after_its_database_is_provisioned(cx: &mut TestAppC
         plugins::accept(&sb.state, &p).unwrap();
         plugins::set_on(&sb.state, &p, true).unwrap();
     });
-    if app.find("pane.new").is_none() {
-        app.click("sessions.row.main");
-    }
-    app.click("pane.new");
-    let i = (0..32usize)
-        .find(|&i| {
-            app.find(("menu.item", i))
-                .is_some_and(|e| e.label() == Some("New chat in a worktree…"))
-        })
-        .expect("worktree chat menu item");
-    app.click(("menu.item", i));
-    app.update(|w, cx| w.within("sessions.new.name").click("input-state", cx));
-    app.input("Database checkout");
-    wait_until(app, |cx| {
-        cx.find("sessions.create.submit")
-            .is_some_and(|e| e.disabled() != Some(true))
-    });
-    app.click("sessions.create.submit");
+    start_mission(app, "Database checkout", &["api"]);
     let ready = |cx: &mut gpui_kit::VisualTestContext| {
         cx.workspace(|w, _| {
             w.session_name() == "Database checkout"
