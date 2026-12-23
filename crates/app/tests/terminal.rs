@@ -1232,13 +1232,13 @@ fn terminal_keybindings_and_remote_menu_follow_active_repo_and_choose_checkout(
     open_tab(app, "bottom.Log");
     wait_until(app, |cx| cx.find("log.repo").is_some());
     app.click("log.repo");
-    let web_item = (0usize..4)
+    let web_item = (1usize..4)
         .find(|&i| {
-            app.find(("menu.item", i))
+            app.find(("repo", i))
                 .is_some_and(|e| e.label() == Some("web"))
         })
         .expect("web menu item");
-    app.click(("menu.item", web_item));
+    app.click(("repo", web_item));
     wait_until(app, |cx| {
         cx.find("log.repo")
             .is_some_and(|e| e.label() == Some("web"))
