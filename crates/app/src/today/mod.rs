@@ -12,8 +12,7 @@ mod reviews;
 mod start;
 mod work;
 
-pub(crate) use api::*;
-pub use first::welcome;
+pub use api::*;
 
 use gpui_kit::App;
 

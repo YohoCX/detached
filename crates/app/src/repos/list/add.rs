@@ -47,7 +47,8 @@ pub(super) struct Add {
     read_only: bool,
     fault: Option<String>,
     looking: Option<Task<()>>,
-    work: Option<Task<()>>,
+    busy: bool,
+    _clone: Task<()>,
     _subs: Vec<Subscription>,
 }
 
@@ -83,7 +84,8 @@ impl Add {
             read_only: false,
             fault: None,
             looking: None,
-            work: None,
+            busy: false,
+            _clone: Task::ready(()),
             _subs: vec![
                 cx.subscribe(&folder, on_folder),
                 cx.subscribe(&link, |_, _, _: &FieldEvent, cx| cx.notify()),
@@ -192,27 +194,34 @@ impl Add {
         let mut scope = self.scope.clone();
         let left = std::mem::take(&mut self.left);
         let added = scope.edit_workspace(cx, edit);
-        self.work = Some(crate::spawn_entity_in(window, cx, async move |this, cx| {
+        self.busy = true;
+        let this = cx.weak_entity();
+        // Not the window's own task: the first folder makes a workspace, and pages are built anew.
+        crate::spawn_window(window, cx, async move |cx| {
             let done = async {
                 if let Some(id) = added.await? {
                     if scope.id().is_local() {
                         scope = Scope::local(id);
                     } else {
-                        _ = this.update(cx, |_, cx| select_workspace(&scope, id, cx));
+                        _ = cx.update(|_, cx| select_workspace(&scope, id, cx));
                     }
                 }
                 for path in left {
                     let left = WorkspaceEdit::ExcludeRepo(path);
-                    let left = this.update(cx, |_, cx| scope.edit_workspace(cx, left));
-                    if let Ok(left) = left {
+                    if let Ok(left) = cx.update(|_, cx| scope.edit_workspace(cx, left)) {
                         left.await?;
                     }
                 }
                 detached_core::error::Result::Ok(())
             };
             let done = done.await;
-            _ = this.update(cx, |this, cx| this.finish(done, cx));
-        }));
+            _ = cx.update(|_, cx| match (this.upgrade(), done) {
+                (Some(this), done) => this.update(cx, |this, cx| this.finish(done, cx)),
+                (None, Err(e)) => kernel::activity::say(e.to_string(), true, cx),
+                (None, Ok(())) => {}
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -222,7 +231,8 @@ impl Add {
         let path = clone_path(&url, &parent);
         let done = (self.scope).edit_workspace(cx, WorkspaceEdit::Clone { url, parent });
         self.fault = None;
-        self.work = Some(crate::spawn_entity_in(window, cx, async move |this, cx| {
+        self.busy = true;
+        self._clone = crate::spawn_entity_in(window, cx, async move |this, cx| {
             let done = done.await.map(|_| ());
             let cloned = done.is_ok();
             _ = this.update_in(cx, |this, window, cx| {
@@ -236,12 +246,12 @@ impl Add {
                     });
                 }
             });
-        }));
+        });
         cx.notify();
     }
 
     fn finish(&mut self, done: detached_core::error::Result<()>, cx: &mut Context<Self>) {
-        self.work = None;
+        self.busy = false;
         match done {
             Ok(()) => _ = self.page.update(cx, |page, cx| page.close_add(cx)),
             Err(e) => self.fault = Some(e.to_string()),
@@ -360,7 +370,6 @@ impl Add {
     }
 
     fn main_act(&self, cx: &mut Context<Self>) -> Button {
-        let busy = self.work.is_some();
         let ready = match self.by_link {
             true => [&self.link, &self.parent]
                 .into_iter()
@@ -379,8 +388,8 @@ impl Add {
         };
         button("add.go", label)
             .main()
-            .busy(busy)
-            .disabled(!ready || busy)
+            .busy(self.busy)
+            .disabled(!ready || self.busy)
             .on_click(cx.listener(|this, _, w, cx| match this.by_link {
                 true => this.clone_link(w, cx),
                 false => this.add(w, cx),
@@ -421,14 +430,14 @@ impl Render for Add {
         .child(
             segmented("add.from", "From", ["A folder", "A link"])
                 .picked(self.by_link as usize)
-                .disabled(self.work.is_some())
+                .disabled(self.busy)
                 .on_pick(cx.processor(|this, n, _, cx| {
                     (this.by_link, this.fault) = (n == 1, None);
                     cx.notify();
                 })),
         )
         .child(body)
-        .when(self.work.is_some() && self.by_link, |s| {
+        .when(self.busy && self.by_link, |s| {
             s.child(small("It goes on when this window is closed.").tone(Tone::Faint))
         })
         .act(self.main_act(cx))
