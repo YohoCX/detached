@@ -224,7 +224,8 @@ pub fn parse_remote(url: &str) -> Option<RemoteUrl> {
     } else {
         // scp-style needs a colon before any slash, else it is a local path.
         let (a, p) = url.split_once(':')?;
-        if a.contains('/') || url.contains("://") {
+        let drive = a.len() == 1 && p.starts_with(['/', '\\']);
+        if a.contains('/') || url.contains("://") || drive {
             return None;
         }
         (true, a, format!("/{p}"))

@@ -403,6 +403,8 @@ fn parses_https_ssh_and_scp_remotes() {
     for local in [
         "/srv/r.git",
         "./a:b",
+        "C:/srv/r.git",
+        r"C:\srv\r.git",
         "file:///srv/r.git",
         "http://github.com/x/y",
     ] {
