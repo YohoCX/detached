@@ -20,7 +20,7 @@ fast-forwards and branch pushes for an MR set. The host makes the same writes on
   `Activity`, `Doc`, `Session`, the `Settings` snapshot), on gpui-pre alone; it draws nothing. See [the kernel decision](docs/decisions/2026-12-07-kernel.md).
 - `crates/kit`: the app's own components (`detached-kit`, lib `kit`), in place of `ui` and `render` as
   screens move to it; see [the decision](docs/decisions/2026-12-22-own-kit.md).
-- `crates/ui`: the theme and shared widgets (`detached-ui`, lib `ui`) on GPUI (gpui-kit); knows no feature.
+- `crates/ui`: the older theme and widgets (`detached-ui`, lib `ui`) on GPUI (gpui-kit), until the last screens leave it.
 - `crates/render`: the old read-only code view (`detached-render`, lib `render`), until the files move to `kit`.
 - `crates/app`: the client on GPUI (gpui-kit), binary `detached`; see [the native client decision](docs/decisions/2026-12-07-native-client.md).
 - `crates/cli`: `detached-cli`, the console client on `core` alone.
@@ -92,7 +92,7 @@ bundle's `LSHandlerRank`) make Detached their default app.
 - This beats matching the surrounding style: in over-commented code, write the new code short and
   trim comments in what you touch.
 - No duplicated code: one home per helper kind (display text `ui::fmt`, notices
-  `kernel::activity`, tooltips `ui::tooltip`, overlays `window`, git `core::git`); a helper moves
+  `kernel::activity`, tips `kit::controls::tip`, overlays `window`, git `core::git`); a helper moves
   there at its second user, a one-use helper stays private next to its use.
 - One responsibility per module, type and function. Crates depend down the layers of
   [the architecture decision](docs/decisions/2026-12-20-architecture.md); inside `crates/app` a module
@@ -134,24 +134,29 @@ bundle's `LSHandlerRank`) make Detached their default app.
 - What a view loads and others share or reload is a kernel `Resource` the view holds an `Interest`
   in; its policy, not the view, decides when it reloads. A Refresh button calls `refresh()`; a write
   outside a job declares the repo's status stale with `kernel::invalidate::status`.
-- Colors, radii, spacing and fonts come from `ui::theme` tokens, never literals in views.
-- Shared widgets live in `crates/ui` (`ui::`); a vertical adds one there in its own commit.
+- Screens are built from `crates/kit` ([decision](docs/decisions/2026-12-22-own-kit.md), [the look](docs/plans/0.11.0-LOOK.md)):
+  `basis` (text, surfaces, lists), `controls`, `patterns` (page, rows, sheets, settings), `frame`. A piece that is
+  missing is added there in its own commit, with its states in the gallery (`make kit`). `crates/ui` and
+  `crates/render` serve what has not moved yet; nothing new uses them.
+- Colors come from `kit::colors(cx)` and `Tone`, sizes from `kit::tokens`, never literals in views.
+- The window ([decision](docs/decisions/2026-12-22-frame-and-keys.md)): the menu at the left, one page beside it. A page
+  registers in `pages.rs`, a tool of a mission's panel in `panel.rs`; neither paints a ground of its own, so the
+  background shows through.
 - Layout ([decision](docs/decisions/2026-12-20-layout-rules.md)):
-  - Pair `.truncate()` with `.min_w_0()` in flex rows (and `.w_full()` in `items_start` columns).
-  - `ui::pressable` sets `.flex_none()`; shrinkable clickable controls use `ui::pressable_shrink`.
-  - Cap dynamic pills, tags and buttons with `max_w(...)`, inner `.min_w_0().truncate()`, and a tooltip.
-  - Never `.flex_wrap()` beside dynamic text or a `flex_1()` spacer; split toolbars into a shrinking left group and a `flex_none` right group.
-  - Keep ticking numbers (`ui::metric` / `theme::mono(cx)`) and toggling buttons at a stable `min_w`.
-  - Swap spinner/icon in `ui::icon_slot`, disable busy buttons instead of unmounting, and reserve 1-line status slots so rows never jump.
-  - Keep hover actions in `ui::hover_slot` (or `ui::hover_slot_tabbable`) so hover and focus never change row height.
-  - Scale text-coupled widths, heights and breakpoints via `theme::scale(...)`; set `flex_none().whitespace_nowrap()` on fixed-height `Button`s and `.overflow_hidden()` on fixed-height rows.
-  - Build `Overlay` sheets with a scrolling `.flex_1().min_h_0().overflow_y_scroll()` body and `.flex_none()` footer; put >2 Settings row actions on a sub-row.
+  - Pair `.truncate()` with `.min_w_0()` in flex rows (and `.w_full()` in columns that do not stretch).
+  - A dynamic name shrinks with a tip that says it whole; what stands beside it is `.flex_none()`.
+  - Never `.flex_wrap()` beside dynamic text or a `flex_1()` spacer; split a toolbar into a shrinking left group and a `flex_none` right group.
+  - Keep ticking numbers (`kit::controls::counts`) and toggling buttons at a stable `min_w`.
+  - Disable a busy button instead of unmounting it; hover, focus and a spinner never change a row's height.
+  - Text-coupled sizes come from the functions of `kit::tokens`, which follow the text size.
+  - A sheet is `kit::patterns::sheet`: its body scrolls, its foot stays.
 - Repo scope ([decision](docs/decisions/2026-12-20-repo-scope.md)):
-  - Single-repo views use `repos::repo_picker` (`ui::repo_picker`), defaulting to `Workspace::session_current()` until pinned; aggregate views offer "All repos" with `ui::repo_chip`.
-  - Picking a repo in a view never changes `Workspace::current()`; only the Repositories sidebar and title bar change it (Explorer clicks do not).
-  - Item actions act on that item's repo; global single-repo actions act on the focused view's repo (or prompt via `search::choose_checkout` on Overview / "All repos" with 2+ repos); bulk sync acts on `Workspace::session_repos()`.
-  - Title-bar Branch and MR follow `session_current()` (prefixed with repo name at 2+ repos); the CI badge aggregates `session_repos()`; agent GraphQL `workspace.current` is the agent's own repo (`spec.repo`, or null in multi-repo chats).
-- Live sessions own their pane tree, focus and tabs. Switching sessions preserves running work.
+  - Single-repo views use `repos::repo_menu`, defaulting to `Workspace::session_current()` until pinned; aggregate views offer "All repos".
+  - Picking a repo in a view never changes `Workspace::current()`; only opening a repository's page or a place in the chooser does.
+  - Item actions act on that item's repo; global single-repo actions act on the focused view's repo (or prompt via `search::choose_checkout` on Today / "All repos" with 2+ repos); bulk sync acts on `Workspace::session_repos()`.
+  - The panel's foot (branch, merge request) follows `session_current()`; the state of the checks on their tab covers `session_repos()`; agent GraphQL `workspace.current` is the agent's own repo (`spec.repo`, or null in multi-repo chats).
+- A mission is one chat with its tools in a panel at the right; it keeps its tabs, sizes and focus, and switching
+  missions preserves running work.
   History reads the chats of archived missions; tabs closed before missions open read-only in the live center.
 - Keys: built-in ids live in `actions.rs`. Plugins register namespaced ids at runtime without
   default chords. Default chords in `keymap.rs` match docs/KEYMAP.md. Text fields and the editor
@@ -185,8 +190,8 @@ bundle's `LSHandlerRank`) make Detached their default app.
 
 - One vertical per worktree and branch (`native/v1-repos`, ...); `make warm` first. Touch only
   your directory, your test file, and the append-only registration points (`actions.rs`,
-  `keymap.rs`, your feature's `register(cx)` with its apps, document kinds, shell slots and Settings pages, its
-  line in `lib.rs`'s `register`, `crates/ui/` additions). A vertical's `api.rs` is a contract: its owner fills in the
+  `keymap.rs`, your feature's `register(cx)` with its pages, tools, document kinds and Settings pages, its
+  line in `lib.rs`'s `register`, `crates/kit/` additions). A vertical's `api.rs` is a contract: its owner fills in the
   bodies; others only add to it, as below. Need a change elsewhere? Ask the foundation owner, or make it a
   separate commit with a reason.
 - Contracts ([decision](docs/decisions/2026-12-07-vertical-contracts.md)): changing an existing

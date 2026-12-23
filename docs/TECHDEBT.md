@@ -15,7 +15,6 @@ Bugs and shortcuts found after milestone 1, newest first. Features go to [BACKLO
 | A Codex start crash may not return its prompt on Linux | `tests/chat.rs` `a_codex_start_that_crashes_returns_its_message`, `Chat::changed` `returned` | Failed once on Check's Ubuntu job (main 975e40c): the composer did not get `hello` back within 30 s; macOS, Windows and the owner's `make check` pass. Not reproduced yet. |
 | Codex with full rights asks Detached about commands, unchecked on the real CLI | `core::codex::wire::policy` | A guarded chat in Full starts with the `untrusted` approval policy, and Detached allows what is not on the owner's list. Tested on `fake_codex` alone: run `make codex-live`. In Auto Codex's own reviewer answers first, so only an ask it passes on reaches the list. |
 | An ACP agent is held to the owner's list only when it asks | `kernel::session::guard` | The protocol has no hook before a command, so an adapter in a mode that never asks runs it at once; its programs also bear no mark of their mission, as the adapter's process is shared. |
-| Review can open on the second set | `crates/app` `shell/review.rs` `sync_selection` | It picks the first set there is; when another one, sorted before it, loads later, the pick stays: `Queue · 2 of 2`. Follow the first until the user picks; Review is rewritten in 0.11.0. |
 
 ## Windows (resumed 2026-12-16)
 
