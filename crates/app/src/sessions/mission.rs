@@ -38,9 +38,12 @@ pub(super) struct Docs;
 
 pub(super) fn register(cx: &mut App) {
     dock::register_doc(cx, "session-overview", Docs);
-    dock::register_opener(cx, "mission", |w, cx| {
-        dock::open_doc(Doc::SessionOverview, true, w, cx);
-    });
+    dock::register_opener(cx, "mission", open);
+}
+
+/// Opens the panel at what the current mission holds.
+pub(crate) fn open(window: &mut Window, cx: &mut App) {
+    dock::open_doc(Doc::SessionOverview, true, window, cx);
 }
 
 impl DocKind for Docs {

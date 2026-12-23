@@ -142,7 +142,6 @@ path_component crates/app/src/remote/pair/connect.rs 1
 path_component crates/app/src/repos/branches/sheets.rs 1
 path_component crates/app/src/repos/places/sheets.rs 1
 path_component crates/app/src/search/palette.rs 1
-path_component crates/app/src/terminal/mod.rs 1
 path_dock crates/app/src/chat/mod.rs 6
 path_dock crates/app/src/chat/open.rs 7
 path_dock crates/app/src/chat/open/history.rs 6
@@ -185,7 +184,7 @@ path_dock crates/app/src/history/mod.rs 5
 path_dock crates/app/src/lib.rs 1
 path_dock crates/app/src/main.rs 1
 path_dock crates/app/src/nav.rs 1
-path_dock crates/app/src/notices.rs 2
+path_dock crates/app/src/notices.rs 1
 path_dock crates/app/src/plugins/api.rs 2
 path_dock crates/app/src/plugins/ext_doc.rs 1
 path_dock crates/app/src/plugins/mod.rs 8

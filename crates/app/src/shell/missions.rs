@@ -8,7 +8,6 @@ use gpui_kit::{
     WeakEntity, Window, div,
 };
 use kernel::calls::EditSession;
-use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{On, column, tiny};
@@ -251,7 +250,7 @@ pub(super) fn main_acts() -> Menu {
         .line()
         .item(item("room", "Repositories").on_click(|window, cx| {
             sessions::select(MAIN, window, cx);
-            dock::open_doc(Doc::SessionOverview, true, window, cx);
+            sessions::open_mission(window, cx);
         }))
         .item(item("add-repositories", "Add repositories…").on_click(repos::open_add))
         .item(

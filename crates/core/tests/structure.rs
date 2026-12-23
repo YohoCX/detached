@@ -55,6 +55,8 @@ const APP_ORDER: &[&str] = &[
 // Feature verticals in APP_ORDER below frame, excluding `session_cli` and `shell`.
 /// The kit's layers: each names only those before it.
 const KIT_ORDER: &[&str] = &[
+    "fmt",
+    "fuzzy",
     "tokens",
     "theme",
     "basis",

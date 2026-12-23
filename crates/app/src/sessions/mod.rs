@@ -13,6 +13,7 @@ mod team;
 mod tell;
 
 pub(crate) use api::*;
+pub(crate) use mission::open as open_mission;
 
 use detached_core::sessions::MAIN;
 use gpui_kit::{App, Window};

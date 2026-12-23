@@ -2,8 +2,10 @@
 
 use std::rc::Rc;
 
-use gpui_kit::base::ElementExt;
-use gpui_kit::base::input::{Enter, Escape, MoveDown, MoveUp};
+use gpui_kit::base::{
+    ElementExt,
+    input::{Enter, Escape, MoveDown, MoveUp},
+};
 use gpui_kit::{
     Context, InteractiveElement, IntoElement, ParentElement, Render, Window, div,
     prelude::FluentBuilder,

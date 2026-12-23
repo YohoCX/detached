@@ -192,7 +192,7 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
         }
         ToastAction::Session(sid) => {
             sessions::select(&sid, window, cx);
-            dock::open_doc(kernel::doc::Doc::SessionOverview, true, window, cx);
+            sessions::open_mission(window, cx);
         }
         ToastAction::ShowHiddenFile { scope, name } => {
             crate::files::restore_hidden(&scope, name, cx);
