@@ -53,22 +53,6 @@ const LOCAL: &str = if cfg!(target_os = "macos") {
     "This machine"
 };
 
-fn assert_tooltip(cx: &mut VisualTestContext, id: impl Into<ElementId>, want: &str) {
-    cx.update(|w, cx| w.hover(id.into(), cx));
-    settle(cx);
-    cx.executor().advance_clock(Duration::from_secs(1));
-    settle(cx);
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        assert!(
-            texts(w).iter().any(|t| {
-                t.visible() && t.path().contains(&"tooltip-popup".into()) && t.text().contains(want)
-            }),
-            "missing tooltip containing {want:?}"
-        );
-    });
-}
-
 fn frame(value: &impl serde::Serialize) -> Vec<u8> {
     let mut bytes = vec![0; 4];
     serde_json::to_writer(&mut bytes, value).unwrap();
