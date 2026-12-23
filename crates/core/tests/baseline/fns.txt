@@ -104,7 +104,6 @@ crates/core/src/forge/github.rs act 151
 crates/core/src/forge/gitlab.rs act 135
 crates/core/src/git/log.rs stream 173
 crates/core/src/git/runner.rs run 199
-crates/core/src/host/schema.rs tools 359
 crates/core/src/inbox.rs report 123
 crates/core/src/plugins/check.rs check 126
 crates/core/src/plugins/mcp.rs ensure_server 155
@@ -114,7 +113,7 @@ crates/core/src/sessions/acceptance.rs accept 125
 crates/core/src/sessions/acceptance/draft.rs one_turn 195
 crates/core/src/skills.rs load_in 129
 crates/kernel/src/calls/dispatch.rs dispatch_write 182
-crates/kernel/src/calls/serve.rs serve_request 177
+crates/kernel/src/calls/serve.rs serve_request 139
 crates/kernel/src/council.rs history 126
 crates/kernel/src/council/fixes.rs action 159
 crates/kernel/src/council/launch.rs start 182
@@ -127,14 +126,11 @@ crates/kernel/src/plugins.rs change 150
 crates/kernel/src/proc/define.rs define 123
 crates/kernel/src/pty.rs spawn 161
 crates/kernel/src/remote/client.rs follow 190
-crates/kernel/src/remote/devices.rs command_on_host 128
 crates/kernel/src/remote/host.rs subscribe 177
 crates/kernel/src/session/open.rs start 124
-crates/kernel/src/session/plan_loop.rs start 119
 crates/kernel/src/session/plan_loop/run.rs execute 202
 crates/kernel/src/session/plan_loop/worker.rs worker 183
-crates/kernel/src/session/tools.rs host_tools 427
-crates/kernel/src/session/work.rs start 222
+crates/kernel/src/session/work.rs start 147
 crates/kernel/src/workset/acceptance.rs start 129
 crates/kit/src/patterns/list_row.rs draw 123
 crates/ui/src/grip.rs render 181

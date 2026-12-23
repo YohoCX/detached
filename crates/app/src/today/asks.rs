@@ -172,7 +172,8 @@ impl Today {
         let (title, yes) = words(tool);
         let always = rule.or_else(|| run.ask_rule(ask_id)).map(str::to_owned);
         let card = ask(card_id, title);
-        let card = match why(tool) {
+        let listed = run.ask_danger(ask_id).map(|d| format!("{}.", d.why));
+        let card = match listed.or_else(|| why(tool)) {
             Some(why) => card.why(why),
             None => card,
         };

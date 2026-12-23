@@ -7,6 +7,8 @@ use detached_core::adapters::CLAUDE;
 use detached_core::chat_settings::Preset;
 use detached_core::sessions;
 use detached_core::testutil::claude::fake;
+use gpui_kit::base::test_support::texts;
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext, px, size};
 use kernel::doc::Doc;
 use kernel::session::Item;
@@ -151,6 +153,32 @@ fn an_ask_is_answered_in_place_and_the_key_goes_to_where_it_waits(cx: &mut TestA
         label(app, "today").as_deref() == Some("Nothing needs you")
     });
     assert!(app.find("today.allow.0").is_none());
+}
+
+#[gpui_kit::test]
+fn an_act_on_the_list_says_why_it_asks(cx: &mut TestAppContext) {
+    let app = &mut open(cx, &["api"]);
+    let repo = app.workspace(|w, _| w.repos()[0].path.clone());
+    let ask = r#"ask Bash {"command":"git push origin main","description":"Share it"}"#;
+    app.update(|_, cx| chat::ask(repo.clone(), ask.into(), cx));
+    waits(app);
+    app.click("page.today");
+    let why = app.update(|_, cx| {
+        let chat = chat::find(&repo, 0, cx).unwrap();
+        let mut feed = chat.read(cx).feed(cx);
+        feed.find_map(|(_, item)| match item {
+            Item::Ask { danger, .. } => Some(danger.as_ref()?.why.clone()),
+            _ => None,
+        })
+    });
+    let why = format!("{}.", why.expect("a push to main is on the list"));
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(
+            texts(w).iter().any(|text| text.text().contains(&why)),
+            "{why}"
+        );
+    });
 }
 
 #[gpui_kit::test]

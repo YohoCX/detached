@@ -366,9 +366,6 @@ pub(crate) fn execute(cx: &mut App, peer: Option<String>, command: Command) -> T
 }
 
 fn invite(peer: Option<String>, next: &Stored, cx: &AsyncApp) -> Result<Invite> {
-    if !next.enabled {
-        return Err(Access::Off.into());
-    }
     let code = random_code()?;
     let deadline = cx.background_executor().now() + LIFETIME;
     let expires_at = SystemTime::now() + LIFETIME;
@@ -386,8 +383,9 @@ fn invite(peer: Option<String>, next: &Stored, cx: &AsyncApp) -> Result<Invite> 
             approved: None,
             spent: false,
         };
-        let state = cx.global_mut::<Authority>();
-        state.invites.insert(code.clone(), issued);
+        cx.global_mut::<Authority>()
+            .invites
+            .insert(code.clone(), issued);
         expire(cx, code.clone(), deadline);
     });
     Ok(Invite {
@@ -415,6 +413,7 @@ async fn command_on_host(cx: &AsyncApp, peer: Option<String>, command: Command) 
                 .ok_or_else(crate::calls::closed);
         }
         Command::SetEnabled(enabled) => next.enabled = enabled,
+        Command::Invite if !next.enabled => return Err(Access::Off.into()),
         Command::Invite => return invite(peer, &next, cx).map(Reply::Invite),
         Command::Approve { ref knock } | Command::Deny { ref knock } => {
             let now = cx.background_executor().now();
