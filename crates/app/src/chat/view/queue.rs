@@ -5,12 +5,12 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{Enter, Escape};
 use gpui_kit::{
     AnyElement, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use kernel::session::Submission;
 use kit::basis::{Icon, On, column, panel, row, small, tiny};
 use kit::controls::{AreaState, button, field, icon_button};
-use kit::patterns::list_row;
+use kit::patterns::{list_row, movable};
 use kit::tokens::{space, width};
 
 use super::ChatView;
@@ -20,22 +20,9 @@ pub(super) struct QueueEdit {
     input: Entity<AreaState>,
 }
 
-/// A queued message on its way to another place.
+/// A message that waits, by its key.
 #[derive(Clone)]
-struct Dragged {
-    key: u64,
-    title: SharedString,
-}
-
-impl Render for Dragged {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        panel(cx)
-            .px(space::MD)
-            .py(space::XS)
-            .max_w(width::menu_most())
-            .child(small(self.title.clone()))
-    }
-}
+struct Queued(u64);
 
 fn title(prompt: &Prompt) -> String {
     prompt
@@ -199,28 +186,15 @@ impl ChatView {
         ));
         let remove = icon_button(id(".remove"), Icon::Close, "Remove")
             .on_click(cx.listener(move |this, _, _, cx| this.remove_queued(key, cx)));
-        let drag = Dragged {
-            key,
-            title: title.clone().into(),
-        };
-        div()
-            .id(id(".place"))
-            .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
-            .drag_over::<Dragged>({
-                let c = kit::colors(cx);
-                move |s, _, _, _| s.border_t_1().border_color(c.run)
-            })
-            .on_drop(cx.listener(move |this, d: &Dragged, _, cx| this.move_queued(d.key, i, cx)))
-            .child(
-                list_row(id(""), title)
-                    .on(On::Raised)
-                    .leading(small((i + 1).to_string()).faint())
-                    .trailing(row().gap_0().child(now).child(remove))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.edit_queued(key, window, cx)),
-                    ),
-            )
-            .into_any_element()
+        let line = list_row(id(""), title.clone())
+            .on(On::Raised)
+            .leading(small((i + 1).to_string()).faint())
+            .trailing(row().gap_0().child(now).child(remove))
+            .on_click(cx.listener(move |this, _, window, cx| this.edit_queued(key, window, cx)));
+        let to_here = cx.listener(move |this, Queued(key): &Queued, _, cx| {
+            this.move_queued(*key, i, cx);
+        });
+        movable(id(".place"), i, (Queued(key), title.into()), line, to_here).into_any_element()
     }
 
     fn queue_editor(&self, edit: &QueueEdit, cx: &Context<Self>) -> AnyElement {

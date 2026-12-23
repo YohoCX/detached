@@ -344,6 +344,48 @@ fn tasks_are_added_started_and_ticked_off_in_the_mission(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn tasks_are_dragged_to_their_place_or_moved_from_the_menu(cx: &mut TestAppContext) {
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| {
+        let topic = topic(sb, &["api"]);
+        for title in ["Parse", "Test", "Docs"] {
+            topic.add_task(sb, title, Step::Later);
+        }
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    let core = core(app);
+    let order = || -> Vec<u32> {
+        let list = tasks::list(&core, &topic.ws, &topic.set.id).unwrap();
+        list.tasks.iter().map(|t| t.id).collect()
+    };
+    open(app, &topic.set.id, "mission");
+    wait_until(app, |app| app.find(("mission.task", 3usize)).is_some());
+    let drag = |app: &mut TestApp, id: usize, onto: usize| {
+        let [from, to] =
+            [id, onto].map(|id| app.find(("mission.task", id)).unwrap().bounds().center());
+        app.update(|w, cx| w.drag(from, to, cx));
+        settle(app);
+    };
+    drag(app, 1, 3);
+    wait_until(app, |_| order() == [2, 3, 1]);
+    let on_top = |app: &mut VisualTestContext, id: usize| {
+        let tops = [1usize, 2, 3].map(|id| app.find(("mission.task", id)).unwrap().bounds().top());
+        tops.iter().all(|top| *top >= tops[id - 1])
+    };
+    wait_until(app, |app| on_top(app, 2));
+    drag(app, 1, 2);
+    wait_until(app, |_| order() == [1, 2, 3]);
+    wait_until(app, |app| on_top(app, 1));
+
+    app.update(|w, cx| w.right_click(("mission.task", 1usize), cx));
+    wait_until(app, |app| app.find("down").is_some());
+    assert!(app.find("up").is_none(), "the first has nowhere up to go");
+    app.click("down");
+    wait_until(app, |_| order() == [2, 1, 3]);
+}
+
+#[gpui_kit::test]
 fn changes_keep_what_was_seen_and_send_notes_to_the_agent(cx: &mut TestAppContext) {
     let mut of = None;
     let app = &mut open_app_with(cx, |sb| {

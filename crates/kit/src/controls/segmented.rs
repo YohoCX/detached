@@ -5,13 +5,13 @@ use std::rc::Rc;
 use gpui_kit::base::{Radio, RadioGroup};
 use gpui_kit::{
     App, Axis, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, transparent_black,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 
 use super::tip;
-use crate::basis::{edged, ring, small, target, walks};
+use crate::basis::{ring, small, target, walks};
 use crate::theme::colors;
-use crate::tokens::{HAIR, RING, height, space};
+use crate::tokens::{RING, height, space};
 
 type Pick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
@@ -88,11 +88,9 @@ impl RenderOnce for Segmented {
                 .flex()
                 .items_center()
                 .h_full()
-                .px(space::WORDS - HAIR)
+                .px(space::WORDS)
                 .rounded_full()
                 .text_color(if picked { c.t1 } else { c.t2 })
-                // The edge shows it where the ground under it is as light as the fill.
-                .map(|o| edged(o, if picked { c.ring } else { transparent_black() }))
                 .when(picked, |o| o.bg(c.sel).tab_stop(true).track_focus(&held))
                 .when(!picked && !off, |o| {
                     o.cursor_pointer().hover(|s| s.bg(c.hov).text_color(c.t1))

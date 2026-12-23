@@ -1,5 +1,7 @@
 //! The mission's tasks: what is done now, what comes next, and a line to add one.
 
+use std::rc::Rc;
+
 use detached_core::sessions::tasks::{Edit, List, State, Task};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, Styled, Subscription,
@@ -14,7 +16,7 @@ use kit::basis::{Icon, column, row, small, spinner};
 use kit::controls::{
     FieldEvent, FieldState, Menu, button, context_menu, dot, field, icon_button, item, menu,
 };
-use kit::patterns::{ListRow, list_row, section};
+use kit::patterns::{ListRow, list_row, movable, section};
 use kit::tokens::{ICON_SMALL, space};
 
 use super::Mission;
@@ -150,7 +152,9 @@ impl Tasks {
         };
         let hidden = done.len() - shown;
         let rows = open.into_iter().chain(done.into_iter().rev().take(shown));
-        let rows = rows.map(|task| self.row(task, list, cx));
+        let rows = rows
+            .enumerate()
+            .map(|(at, task)| self.row(at, task, list, cx));
         let more = (hidden > 0).then(|| {
             list_row("mission.tasks.done", format!("{hidden} more done"))
                 .leading(Icon::Check.size(ICON_SMALL))
@@ -206,7 +210,7 @@ impl Tasks {
         )
     }
 
-    fn row(&self, task: &Task, list: &List, cx: &Context<Mission>) -> AnyElement {
+    fn row(&self, at: usize, task: &Task, list: &List, cx: &Context<Mission>) -> AnyElement {
         let id = task.id;
         let row = line(task, list, cx);
         let row = match &task.by {
@@ -230,23 +234,63 @@ impl Tasks {
             ),
             State::Now | State::Done => row,
         };
-        let before = neighbour(list, task);
-        let state = task.state;
-        context_menu(("mission.task.menu", id as usize), row, move |_| {
-            acts(id, state, before)
+        let (state, near) = (task.state, neighbours(list, task));
+        let list = Rc::new(list.clone());
+        let for_menu = list.clone();
+        let row = context_menu(("mission.task.menu", id as usize), row, move |_| {
+            acts(id, state, near, &for_menu)
+        });
+        if !waits(state) {
+            return row.into_any_element();
+        }
+        let place = ("mission.task.place", id as usize);
+        let what = (Moved(id), util::first_line(&task.title).into());
+        movable(place, at, what, row, move |Moved(from), _, cx| {
+            if let Some(moved) = to_place_of(&list, *from, id) {
+                edit(moved, cx);
+            }
         })
         .into_any_element()
     }
 }
 
-/// The task before this one among those that wait to start.
-fn neighbour(list: &List, task: &Task) -> Option<u32> {
-    let mut same = list.tasks.iter().filter(|t| t.state == task.state);
-    let at = same.clone().position(|t| t.id == task.id)?;
-    same.nth(at.checked_sub(1)?).map(|t| t.id)
+/// A task that is dragged.
+#[derive(Clone)]
+struct Moved(u32);
+
+/// Whether a task in `state` can be put in another place.
+fn waits(state: State) -> bool {
+    matches!(state, State::Next | State::Later)
 }
 
-fn acts(id: u32, state: State, before: Option<u32>) -> Menu {
+/// Puts task `id` where `on` stands, in its state: after it when it comes from above.
+fn to_place_of(list: &List, id: u32, on: u32) -> Option<Edit> {
+    let place = |id| {
+        let at = list.tasks.iter().position(|t| t.id == id)?;
+        Some((rank(list.tasks[at].state), at))
+    };
+    let (from, to) = (place(id)?, place(on)?);
+    let state = list.task(on)?.state;
+    let after = |t: &&Task| t.state == state && t.id != id;
+    let before = match from < to {
+        true => list.tasks[to.1 + 1..].iter().find(after).map(|t| t.id),
+        false => Some(on),
+    };
+    let mut edit = Edit::place(id, before);
+    edit.items[0].state = (list.task(id)?.state != state).then_some(state);
+    Some(edit)
+}
+
+/// The tasks of the same state right before this one and after it.
+fn neighbours(list: &List, task: &Task) -> [Option<u32>; 2] {
+    let same = list.tasks.iter().filter(|t| t.state == task.state);
+    let same: Vec<_> = same.map(|t| t.id).collect();
+    let at = same.iter().position(|id| *id == task.id).unwrap_or(0);
+    let up = at.checked_sub(1).and_then(|up| same.get(up));
+    [up, same.get(at + 1)].map(|id| id.copied())
+}
+
+fn acts(id: u32, state: State, near: [Option<u32>; 2], list: &Rc<List>) -> Menu {
     let to = move |id_: &'static str, words: &'static str, to: State| {
         item(id_, words).on_click(move |_, cx| edit(Edit::set_state(id, to), cx))
     };
@@ -261,12 +305,19 @@ fn acts(id: u32, state: State, before: Option<u32>) -> Menu {
         State::Done => all,
         _ => all.item(to("done", "It is done", State::Done)),
     };
-    let all = match before.filter(|_| state != State::Done) {
-        Some(before) => all.item(item("up", "Move up").on_click(move |_, cx| {
-            edit(Edit::place(id, Some(before)), cx);
-        })),
+    let ways = [("up", "Move up"), ("down", "Move down")].into_iter();
+    let ways = ways.zip(near).filter(|_| waits(state));
+    let all = ways.fold(all, |all, ((way, words), to)| match to {
+        Some(to) => {
+            let list = list.clone();
+            all.item(item(way, words).on_click(move |_, cx| {
+                if let Some(moved) = to_place_of(&list, id, to) {
+                    edit(moved, cx);
+                }
+            }))
+        }
         None => all,
-    };
+    });
     let drop = item("drop", "Remove").danger();
     all.line()
         .item(drop.on_click(move |_, cx| edit(Edit::drop_task(id), cx)))
@@ -323,5 +374,37 @@ fn open_worker(by: &str, cx: &mut App) {
     let all = chat::chats_of(&scope, &session, cx);
     if let Some(chat) = all.into_iter().find(|chat| chat.key(cx) == by) {
         chat.open(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn list(states: &[State]) -> List {
+        let task = |(i, state): (usize, &State)| Task {
+            id: i as u32 + 1,
+            state: *state,
+            ..Task::default()
+        };
+        let mut list = List::default();
+        list.tasks = states.iter().enumerate().map(task).collect();
+        list
+    }
+
+    #[test]
+    fn a_task_comes_after_the_row_from_above_and_before_it_from_below() {
+        use State::{Later, Next};
+        let list = list(&[Later, Next, Later, Later, Next]);
+        let to = |id, on| {
+            let edit = to_place_of(&list, id, on).unwrap();
+            (edit.items[0].before, edit.items[0].state)
+        };
+        assert_eq!(to(1, 3), (Some(4), None));
+        assert_eq!(to(1, 4), (Some(0), None));
+        assert_eq!(to(4, 1), (Some(1), None));
+        assert_eq!(to(4, 2), (Some(2), Some(Next)));
+        assert_eq!(to(2, 1), (Some(3), Some(Later)));
+        assert_eq!(neighbours(&list, &list.tasks[2]), [Some(1), Some(4)]);
     }
 }
