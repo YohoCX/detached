@@ -11,7 +11,6 @@ mod mr_list;
 mod mr_page;
 mod pipelines;
 mod runs;
-mod screens;
 mod thread;
 
 pub use api::*;
@@ -25,6 +24,7 @@ use gpui_kit::{
 
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, DocKind};
+use crate::pages;
 use crate::panel::{self, Shelf, ToolSpec};
 use crate::settings;
 use crate::util::{first_line, now};
@@ -86,21 +86,23 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             "panel.mergeRequests",
             "Merge Requests",
             Group::View,
-            screens::toggle_mrs,
+            |w, cx| pages::open(pages::MERGE_REQUESTS, w, cx),
         ),
+        actions::register(cx, "panel.pipelines", "Pipelines", Group::View, |w, cx| {
+            pages::open(pages::PIPELINES, w, cx)
+        }),
         actions::register(
             cx,
-            "panel.pipelines",
-            "Pipelines",
-            Group::View,
-            screens::toggle_pipelines,
+            "pipeline.run",
+            "Run Pipeline…",
+            Group::Vcs,
+            |w, cx| {
+                let target = dock::active_repo(cx);
+                if let Some(view) = dock::open_view::<Pipelines>("pipelines", w, cx) {
+                    view.update(cx, |p, cx| p.open_run_for(target, w, cx));
+                }
+            },
         ),
-        actions::register(cx, "pipeline.run", "Run Pipeline…", Group::Vcs, |w, cx| {
-            let target = dock::active_repo(cx);
-            if let Some(view) = dock::open_view::<Pipelines>("pipelines", w, cx) {
-                view.update(cx, |p, cx| p.open_run_for(target, w, cx));
-            }
-        }),
     ]
 }
 

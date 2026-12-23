@@ -8,20 +8,10 @@ use kernel::activity::{Level, Notice};
 use kernel::calls::{JiraEdit, Scope};
 use ui::theme;
 
-use crate::pages::Work;
+use crate::pages::{self, Work};
 
 pub(crate) use super::chip::{JiraKeyCache, issue_chip};
 pub use super::view::JiraView;
-
-pub const SCREEN_ID: &str = "jira.screen";
-
-pub fn toggle_screen(window: &mut Window, cx: &mut App) {
-    if crate::window::overlay_active(window, cx).as_deref() == Some(SCREEN_ID) {
-        crate::window::close_overlay(window, cx);
-        return;
-    }
-    super::open_screen(None, None, window, cx);
-}
 
 /// New work on an issue: its text and a branch named after it.
 pub(crate) fn new_work(issue: &Issue) -> Work {
@@ -32,9 +22,15 @@ pub(crate) fn new_work(issue: &Issue) -> Work {
     }
 }
 
-/// Opens the Issues screen focused on `key` (and `source` when known).
+/// Opens the Issues page on `key` (and `source` when known).
 pub fn open_issue(key: String, source: Option<TrackerSource>, window: &mut Window, cx: &mut App) {
-    super::open_screen(Some(key), source, window, cx);
+    pages::forget(pages::ISSUES, window, cx);
+    cx.set_global(super::PendingIssue {
+        key: Some(key),
+        source,
+    });
+    super::show_page(window, cx);
+    window.refresh();
 }
 
 pub fn status_color(cat: StatusCategory, cx: &App) -> Hsla {

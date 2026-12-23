@@ -1,4 +1,4 @@
-//! The Issues screen & dock app: search, keyboard-navigable issue list, Kanban board, and detail pane.
+//! The Issues page and panel tool: search, keyboard-navigable issue list, Kanban board, and detail pane.
 
 mod avatars;
 mod detail;
@@ -24,7 +24,7 @@ use ui::key_hints::HintClick;
 use ui::{self, DrawnMenu, Icon, radius, space, text, theme, theme::mono};
 
 use super::board::{BoardState, VIEW_STATE_KEY};
-use super::{open_as_tab, open_in_browser, status_bg, status_color};
+use super::{open_in_browser, status_bg, status_color};
 use crate::actions::{self, Group, Registration};
 use crate::settings;
 use crate::util::{ago, now};
@@ -57,7 +57,6 @@ pub struct JiraView {
     avatars: CapMap<AvatarKey, AvatarState, AVATAR_CAP>,
     pub(super) board: BoardState,
     pub(super) focus: FocusHandle,
-    in_overlay: bool,
     _actions: Vec<Registration>,
     _settings: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -67,7 +66,6 @@ impl JiraView {
     pub fn new(
         initial_key: Option<String>,
         initial_source: Option<TrackerSource>,
-        in_overlay: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -118,7 +116,6 @@ impl JiraView {
             avatars: CapMap::default(),
             board,
             focus,
-            in_overlay,
             _actions,
             _settings,
             _subscriptions: subscriptions,
@@ -624,8 +621,6 @@ impl JiraView {
                 .aria_label(cur_name);
             menu.button("jira.account.menu", trigger, window, cx)
         });
-        let selected_for_tab = self.selected_key.clone();
-        let source_for_tab = self.source.clone();
         let mode_view = cx.entity();
         let mode_switch = (!sources.is_empty()).then(|| {
             ui::segmented(
@@ -690,15 +685,6 @@ impl JiraView {
             .children(mode_switch)
             .children(source_picker)
             .child(middle)
-            .when(self.in_overlay, |d| {
-                d.child(
-                    ui::quiet_button("jira.openTab", "Open as tab", cx)
-                        .test_support()
-                        .on_hint_click(move |_, w, cx| {
-                            open_as_tab(selected_for_tab.clone(), source_for_tab.clone(), w, cx);
-                        }),
-                )
-            })
     }
 
     fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
