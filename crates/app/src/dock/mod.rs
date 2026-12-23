@@ -1,6 +1,7 @@
 //! The live session's tabs and panes on the kit's dock.
 
 mod chats;
+mod closing;
 mod doc;
 mod drafts;
 mod file_tabs;
@@ -8,53 +9,55 @@ mod held;
 mod hooks;
 mod panes;
 mod place;
+mod saved;
 mod skin;
 mod tabs;
+mod tools;
 
 use chats::all_tabs;
 pub(crate) use chats::{
     beside_first, chat, chat_focused, click as click_chat, focus as focus_chat, show_first,
 };
+pub(crate) use closing::{close_chat, close_chat_later, close_docs_where, remove_doc, running};
+pub use closing::{close_doc, close_docs, confirm_restart, confirm_window_close, quit};
 pub use doc::{DocKind, DocTab, ViewPosition, doc_kind, register_doc};
 pub(crate) use drafts::pending_drafts;
-use drafts::{confirm_and_discard, discard_tabs, save_drafts, unsaved_tabs};
+use drafts::save_drafts;
 pub(crate) use file_tabs::{close_other_files, file, files, select_file};
-use held::{Held, Saved as SavedHeld};
+use held::Held;
 pub(crate) use hooks::*;
 pub(crate) use panes::open_companion;
 pub(crate) use place::{Fill, columns, hide_panel, place, set_place, show_panel, toggle_fill};
 use place::{Place, widen};
+pub use saved::save_current;
+pub(crate) use saved::session_chats;
+use saved::{SavedLayout, persist, persist_key, saved_focus};
 pub(crate) use tabs::tabs_in;
 pub use tabs::tabs_of;
 pub(crate) use tabs::{close_terminal, unmount_where};
 
-use serde::{Deserialize, Serialize};
+use tools::{Missing, Tab, ToolDocs, ToolStub, missing};
+
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
-    sync::Arc,
 };
 
-use gpui_kit::base::TestSupportExt;
 use gpui_kit::base::dock::{
-    DockArea, DockAreaState, DockEvent, DockPlacement, NodeId, PaneNode, PaneRef, Panel,
-    PanelEvent, PanelId, PanelInfo, PanelState, PanelView, register_panel,
+    DockArea, DockEvent, DockPlacement, NodeId, PaneNode, PaneRef, PanelId, PanelView,
+    register_panel,
 };
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    Global, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Task, WeakEntity, Window, WindowId, div,
-    prelude::FluentBuilder,
+    AnyView, App, AppContext, Context, Entity, EntityId, Global, IntoElement, ParentElement,
+    Render, SharedString, Styled, Window, WindowId, div,
 };
 
 use crate::actions::{self, Group, Registration};
-use crate::pages::Badge;
-use crate::panel::{self, Shelf, ToolSpec};
+use crate::panel::{self, Shelf};
 use kernel::doc::Doc;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
-use ui::key_hints::HintClick;
-use ui::{self, space, theme};
+use ui::{self, space};
 
 const VERSION: usize = 2;
 
@@ -109,267 +112,6 @@ pub(crate) fn forget_workspace_in(id: &kernel::calls::ScopeId, window: &mut Wind
             remove_doc(tab, window, cx);
         }
     }
-}
-
-struct Tab {
-    app: ToolSpec,
-    /// Built when first on screen: a hidden view would load and fetch for nobody.
-    view: Option<AnyView>,
-}
-
-impl Tab {
-    pub fn new(app: ToolSpec, cx: &mut App) -> Entity<Tab> {
-        cx.new(|_| Tab { app, view: None })
-    }
-
-    fn mount(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyView {
-        if let Some(view) = &self.view {
-            return view.clone();
-        }
-        let view = (self.app.view)(window, cx);
-        self.view = Some(view.clone());
-        view
-    }
-}
-
-struct ToolDocs;
-
-fn tool(doc: &Doc, cx: &App) -> Option<ToolSpec> {
-    let Doc::Tool { name, .. } = doc else {
-        return None;
-    };
-    panel::tools(cx).into_iter().find(|a| a.name == name)
-}
-
-impl DocKind for ToolDocs {
-    fn category(&self, _: &Doc) -> &'static str {
-        "code"
-    }
-
-    fn id(&self, doc: &Doc) -> SharedString {
-        match doc {
-            Doc::Tool { tab, .. } => tab.clone().into(),
-            _ => "doc.tool".into(),
-        }
-    }
-
-    fn title(&self, doc: &Doc, _: Option<&AnyView>, cx: &App) -> SharedString {
-        tool(doc, cx).map_or_else(
-            || match doc {
-                Doc::Tool { name, .. } => name.clone().into(),
-                _ => "Unavailable tool".into(),
-            },
-            |app| app.title.into(),
-        )
-    }
-
-    fn tip(&self, doc: &Doc, cx: &App) -> Option<SharedString> {
-        let app = tool(doc, cx)?;
-        Some(crate::keymap::tip(app.title, app.action?, cx).into())
-    }
-
-    fn says(&self, doc: &Doc, cx: &App) -> Option<Badge> {
-        tool(doc, cx)?.badge?(cx)
-    }
-
-    fn view(&self, doc: &mut Doc, read_only: bool, _: &mut Window, cx: &mut App) -> AnyView {
-        let app = tool(doc, cx);
-        if !read_only && let Some(app) = app {
-            return Tab::new(app, cx).into();
-        }
-        let name = self.title(doc, None, cx);
-        cx.new(|_| ToolStub {
-            name,
-            app,
-            owner: None,
-        })
-        .into()
-    }
-    fn activated(&self, view: &AnyView, w: &mut Window, cx: &mut App) {
-        if let Ok(tab) = view.clone().downcast::<Tab>()
-            && let Some(shown) = tab.read(cx).app.shown
-        {
-            shown(w, cx);
-        }
-    }
-    fn repo(&self, view: &AnyView, cx: &App) -> Option<String> {
-        let tab = view.clone().downcast::<Tab>().ok()?;
-        let tab = tab.read(cx);
-        (tab.app.repo?)(tab.view.as_ref()?, cx)
-    }
-    fn all_repos(&self, view: &AnyView, cx: &App) -> bool {
-        let Ok(tab) = view.clone().downcast::<Tab>() else {
-            return false;
-        };
-        let tab = tab.read(cx);
-        let (Some(repo), Some(view)) = (tab.app.repo, tab.view.as_ref()) else {
-            return false;
-        };
-        repo(view, cx).is_none()
-    }
-}
-
-struct ToolStub {
-    name: SharedString,
-    app: Option<ToolSpec>,
-    owner: Option<WeakEntity<DocTab>>,
-}
-
-impl ToolStub {
-    fn live_tool(&self, cx: &App) -> Option<&'static str> {
-        let app = self.app?;
-        let tab = self.owner.as_ref()?.upgrade()?;
-        let w = Workspace::get(cx);
-        (tab.read(cx).machine == w.scope().id().machine
-            && tab.read(cx).workspace.as_deref() == w.id()
-            && !w.session_tab_only()
-            && w.scope().is_connected())
-        .then_some(app.name)
-    }
-}
-
-impl Render for ToolStub {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let reason = if self.app.is_some() {
-            "This tool works only in a live mission."
-        } else {
-            "This tool is unavailable in this build."
-        };
-        div()
-            .id("dock.toolUnavailable")
-            .test_support()
-            .aria_label(format!("{}: {reason}", self.name))
-            .p(space::XL)
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap(space::MD)
-            .child(self.name.clone())
-            .child(div().text_color(theme(cx).muted).child(reason))
-            .when_some(self.live_tool(cx), |d, name| {
-                d.child(
-                    ui::button("dock.tool.openLive", "Open in the mission", cx)
-                        .role(Role::Button)
-                        .aria_label("Open in the mission")
-                        .test_support()
-                        .tab_index(0)
-                        .on_hint_click(cx.listener(move |this, _, w, cx| {
-                            if this.live_tool(cx) == Some(name) {
-                                open(name, w, cx);
-                            }
-                        })),
-                )
-            })
-            .child(
-                ui::quiet_button("dock.tool.close", "Close saved tab", cx)
-                    .role(Role::Button)
-                    .aria_label("Close saved tab")
-                    .test_support()
-                    .tab_index(0)
-                    .on_hint_click(cx.listener(|this, _, w, cx| {
-                        if let Some(tab) = this.owner.as_ref().and_then(WeakEntity::upgrade) {
-                            close_doc(tab, w, cx);
-                        }
-                    })),
-            )
-    }
-}
-
-impl Render for Tab {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = self.mount(window, cx);
-        div().flex().flex_col().size_full().min_h_0().child(view)
-    }
-}
-
-/// A saved panel this build does not have; it saves back what it was given.
-pub(super) struct Missing {
-    state: PanelState,
-    name: &'static str,
-    focus: FocusHandle,
-}
-
-impl Missing {
-    fn title(&self) -> SharedString {
-        if self.name == doc::NAME
-            && let PanelInfo::Panel(v) = &self.state.info
-            && let Some(doc) = v.get("doc").and_then(serde_json::Value::as_object)
-            && let Some((kind, data)) = doc.iter().next()
-        {
-            return data
-                .get("path")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or(kind)
-                .to_string()
-                .into();
-        }
-        self.name.into()
-    }
-}
-
-impl EventEmitter<PanelEvent> for Missing {}
-
-impl Focusable for Missing {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
-    }
-}
-
-impl Render for Missing {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let text = SharedString::from(format!("“{}” is not in this build", self.title()));
-        let missing = cx.weak_entity();
-        div()
-            .id("dock.missing")
-            .test_support()
-            .aria_label(text.clone())
-            .track_focus(&self.focus)
-            .flex()
-            .flex_col()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap(space::MD)
-            .p(space::XL)
-            .text_color(theme(cx).muted)
-            .child(text)
-            .child(
-                ui::quiet_button("dock.missing.close", "Close saved tab", cx)
-                    .role(Role::Button)
-                    .aria_label("Close saved tab")
-                    .test_support()
-                    .tab_index(0)
-                    .on_hint_click(move |_, window, cx| {
-                        if let Some(area) = current_area(cx)
-                            && let Some(missing) = missing.upgrade()
-                        {
-                            let id = missing.panel_id(cx);
-                            panes::confirm_close(area, vec![id], None, window, cx);
-                        }
-                    }),
-            )
-    }
-}
-
-impl Panel for Missing {
-    fn panel_name(&self) -> &'static str {
-        self.name
-    }
-
-    fn dump(&self, _: &App) -> PanelState {
-        self.state.clone()
-    }
-}
-
-fn missing(state: &PanelState, cx: &mut App) -> Arc<dyn PanelView> {
-    // Leaked once per unknown name in a saved layout: `panel_name` is `&'static`.
-    let name = Box::leak(state.panel_name.clone().into_boxed_str());
-    let state = state.clone();
-    Arc::new(cx.new(|cx| Missing {
-        state,
-        name,
-        focus: cx.focus_handle(),
-    }))
 }
 
 #[derive(Default)]
@@ -447,128 +189,6 @@ pub fn area(window: &mut Window, cx: &mut App) -> Entity<DockArea> {
     }
     let key = layout_key(cx);
     build_area(key, window, cx)
-}
-
-#[derive(Deserialize, Serialize)]
-struct SavedLayout {
-    dock: DockAreaState,
-    focus: usize,
-    #[serde(default)]
-    chats: SavedHeld,
-    #[serde(default)]
-    files: SavedHeld,
-    #[serde(default)]
-    place: Place,
-}
-
-impl SavedLayout {
-    /// Before 0.11 the chats and the files stood among the other tabs.
-    fn gather(&mut self, workspace: &str, session: &str) {
-        let center = &mut self.dock.center;
-        let chat = |doc: &Doc| matches!(doc, Doc::Chat { .. });
-        for (held, wanted) in [
-            (&mut self.chats, &chat as &dyn Fn(&Doc) -> bool),
-            (&mut self.files, &file_tabs::is_file),
-        ] {
-            let older = held::take(center, &|p| {
-                saved_doc(p, workspace, session).is_some_and(|doc| wanted(&doc))
-            });
-            held.tabs.extend(older);
-        }
-    }
-}
-
-fn persist(key: &str, area: &Entity<DockArea>, cx: &mut App) {
-    let dock = area.read(cx).dump(cx);
-    let focus = if layout_key(cx) == key {
-        panes::focus_index(area.read(cx), cx)
-    } else {
-        ui_state::get::<SavedLayout>(key, cx).map_or(0, |s| s.focus)
-    };
-    let layouts = cx.try_global::<Layouts>();
-    let dump = |held: Option<&Held>| held.map_or_else(SavedHeld::default, |h| h.dump(cx));
-    let chats = dump(layouts.and_then(|l| l.chats.get(key)));
-    let files = dump(layouts.and_then(|l| l.files.get(key)));
-    let place = layouts.and_then(|l| l.places.get(key)).copied();
-    let saved = SavedLayout {
-        dock,
-        focus,
-        chats,
-        files,
-        place: place.unwrap_or_default(),
-    };
-    ui_state::set(key, saved, cx);
-}
-
-fn persist_key(key: &str, cx: &mut App) {
-    let area = cx.try_global::<Layouts>();
-    if let Some(area) = area.and_then(|l| l.areas.get(key)).cloned() {
-        persist(key, &area, cx);
-    }
-}
-
-pub fn save_current(cx: &mut App) {
-    if let Some(area) = current_area(cx) {
-        persist(&layout_key(cx), &area, cx);
-    }
-}
-
-fn saved_focus(cx: &App) -> usize {
-    ui_state::get::<SavedLayout>(&layout_key(cx), cx).map_or(0, |layout| layout.focus)
-}
-
-fn session_layout(workspace: &str, session: &str, cx: &App) -> Option<SavedLayout> {
-    ui_state::get::<SavedLayout>(&session_key(workspace, session), cx)
-        .filter(|layout| layout.dock.version == Some(VERSION))
-}
-
-/// The document of a tab of this session that was saved open.
-fn saved_doc(panel: &PanelState, workspace: &str, session: &str) -> Option<Doc> {
-    if panel.panel_name == doc::NAME
-        && let PanelInfo::Panel(value) = &panel.info
-        && let Ok(saved) = doc::Saved::deserialize(value)
-        && saved.workspace.as_deref() == Some(workspace)
-        && !saved.archived
-        && saved.session.as_deref() == Some(session)
-    {
-        return Some(saved.doc);
-    }
-    None
-}
-
-pub(crate) fn session_chats(workspace: &str, session: &str, cx: &App) -> Vec<(String, u32)> {
-    let key = session_key(workspace, session);
-    let Some(layouts) = cx.try_global::<Layouts>() else {
-        return vec![];
-    };
-    if let Some(chats) = layouts.chats.get(&key) {
-        return chats
-            .tabs
-            .iter()
-            .filter_map(|tab| match &tab.read(cx).doc {
-                Doc::Chat { repo, n } => Some((repo.clone(), *n)),
-                _ => None,
-            })
-            .collect();
-    }
-    layouts
-        .saved_chats
-        .borrow_mut()
-        .entry(key)
-        .or_insert_with(|| {
-            let Some(mut layout) = session_layout(workspace, session, cx) else {
-                return vec![];
-            };
-            layout.gather(workspace, session);
-            let chats = layout.chats.tabs.iter();
-            chats
-                .filter_map(|state| match saved_doc(state, workspace, session)? {
-                    Doc::Chat { repo, n } => Some((repo, n)),
-                    _ => None,
-                })
-                .collect()
-        })
-        .clone()
 }
 
 fn build_area(key: String, window: &mut Window, cx: &mut App) -> Entity<DockArea> {
@@ -788,201 +408,6 @@ pub fn drop_doc(doc: Doc, node: Option<NodeId>, window: &mut Window, cx: &mut Ap
     }
     with(cx, |a, cx| {
         panes::show_doc(a, doc, kind, panes::Open::Keep, node, window, cx);
-    });
-}
-
-pub fn close_doc(tab: Entity<DocTab>, window: &mut Window, cx: &mut App) {
-    if tab.read(cx).closable(cx)
-        && let Some(area) = current_area(cx)
-    {
-        panes::confirm_close(area, vec![tab.panel_id(cx)], None, window, cx);
-    }
-}
-
-pub(crate) fn running(cx: &App) -> Vec<String> {
-    let mut live = hooks::live_work(cx);
-    live.extend(kernel::workset::running_work(cx));
-    let local = Workspace::get(cx).local_id();
-    live.extend(
-        kernel::proc::all_in(cx, local)
-            .iter()
-            .map(|process| process.read(cx))
-            .filter(|process| process.running())
-            .map(|process| format!("Process: {} · {}", process.name, process.repo)),
-    );
-    live
-}
-
-pub fn confirm_window_close(window: &mut Window, cx: &mut App) -> bool {
-    let tabs = unsaved_tabs(cx);
-    let other_shell = cx
-        .windows()
-        .into_iter()
-        .any(|w| w != window.window_handle() && w.downcast::<gpui_kit::base::Root>().is_some());
-    if !other_shell && hooks::quits_on_close(cx) {
-        let work = running(cx);
-        if !work.is_empty() {
-            panes::confirm_live(
-                work,
-                "Close the last window with work in progress?",
-                &["Keep running in the background", "Stop and quit", "Cancel"],
-                move |choice, w, cx| {
-                    confirm_and_discard(
-                        tabs,
-                        move |w, cx| {
-                            if choice == 0 {
-                                hooks::stay_on_close(cx);
-                            }
-                            w.remove_window();
-                        },
-                        w,
-                        cx,
-                    )
-                },
-                window,
-                cx,
-            );
-            return false;
-        }
-    }
-    if tabs.is_empty() {
-        return true;
-    }
-    confirm_and_discard(tabs, |w, _| w.remove_window(), window, cx);
-    false
-}
-
-pub fn quit(cx: &mut App) {
-    let tabs = unsaved_tabs(cx);
-    let live = running(cx);
-    let window = hooks::main_window(cx);
-    match window.filter(|_| !tabs.is_empty() || !live.is_empty()) {
-        Some(window) => cx.defer(move |cx| {
-            window
-                .update(cx, |_, w, cx| {
-                    panes::confirm_live(
-                        live,
-                        "Quit Detached and stop live work?",
-                        &["Quit", "Cancel"],
-                        move |_, w, cx| confirm_and_discard(tabs, |_, cx| cx.quit(), w, cx),
-                        w,
-                        cx,
-                    )
-                })
-                .ok();
-        }),
-        None => cx.quit(),
-    }
-}
-
-pub fn confirm_restart(
-    run: impl FnOnce(&mut Window, &mut App) -> Task<bool> + 'static,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let tabs = unsaved_tabs(cx);
-    let discard = tabs.clone();
-    panes::confirm_unsaved(
-        tabs,
-        move |discarded, w, cx| {
-            let done = run(w, cx);
-            kernel::spawn(cx, async move |cx| {
-                if done.await {
-                    let tasks = if discarded {
-                        cx.update(|cx| discard_tabs(&discard, cx))
-                    } else {
-                        vec![]
-                    };
-                    futures::future::join_all(tasks).await;
-                    cx.update(|cx| cx.quit());
-                }
-            })
-            .detach();
-        },
-        window,
-        cx,
-    );
-}
-
-pub(crate) fn remove_doc(tab: Entity<DocTab>, window: &mut Window, cx: &mut App) {
-    if chats::remove(&tab, window, cx) || file_tabs::remove(&tab, window, cx) {
-        return;
-    }
-    for area in areas(cx) {
-        if docs(area.read(cx)).iter().any(|(_, t)| *t == tab) {
-            area.update(cx, |a, cx| a.remove_panel(tab.clone(), window, cx));
-            break;
-        }
-    }
-}
-
-pub fn close_docs(gone: impl Fn(&Doc) -> bool, window: &mut Window, cx: &mut App) {
-    let tabs: Vec<_> = all_tabs(cx)
-        .into_iter()
-        .filter(|t| {
-            let tab = t.read(cx);
-            tab.machine.is_local() && !tab.archived() && gone(&tab.doc)
-        })
-        .collect();
-    for tab in tabs {
-        remove_doc(tab, window, cx);
-    }
-}
-
-/// Closes the tabs, in any session, whose built view is `gone`.
-pub(crate) fn close_docs_where(gone: fn(&AnyView, &App) -> bool, cx: &mut App) {
-    let tabs: Vec<_> = all_tabs(cx)
-        .into_iter()
-        .filter(|t| t.read(cx).view.as_ref().is_some_and(|v| gone(v, cx)))
-        .collect();
-    let id = cx.try_global::<Layouts>().and_then(|l| l.window);
-    if let Some(window) = cx.windows().into_iter().find(|w| Some(w.window_id()) == id)
-        && !tabs.is_empty()
-    {
-        _ = window.update(cx, |_, window, cx| {
-            for tab in tabs {
-                remove_doc(tab, window, cx);
-            }
-        });
-    }
-}
-
-pub(crate) fn close_chat(
-    workspace: &str,
-    session: &str,
-    doc: &Doc,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let key = session_key(workspace, session);
-    let Some(layouts) = cx.try_global::<Layouts>() else {
-        return;
-    };
-    if let Some(chats) = layouts.chats.get(&key) {
-        let tab = chats.tabs.iter().find(|t| t.read(cx).doc == *doc).cloned();
-        if let Some(tab) = tab {
-            chats::remove(&tab, window, cx);
-        }
-        return;
-    }
-    if let Some(mut layout) = session_layout(workspace, session, cx) {
-        layout.gather(workspace, session);
-        let keep = |p: &PanelState| saved_doc(p, workspace, session).as_ref() != Some(doc);
-        layout.chats.tabs.retain(keep);
-        layouts.saved_chats.borrow_mut().remove(&key);
-        ui_state::set(&key, layout, cx);
-        cx.refresh_windows();
-    }
-}
-
-pub(crate) fn close_chat_later(workspace: String, session: String, doc: Doc, cx: &mut App) {
-    cx.defer(move |cx| {
-        let id = cx.try_global::<Layouts>().and_then(|l| l.window);
-        if let Some(window) = cx.windows().into_iter().find(|w| Some(w.window_id()) == id) {
-            _ = window.update(cx, |_, window, cx| {
-                close_chat(&workspace, &session, &doc, window, cx);
-            });
-        }
     });
 }
 
