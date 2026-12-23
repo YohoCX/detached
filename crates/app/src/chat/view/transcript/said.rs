@@ -99,7 +99,7 @@ impl ChatView {
             .children(time.map(|t| tiny(t).faint()))
             .child(icon_button(("chat.again", i), Icon::Edit, "Edit").on_click(
                 move |_, window, cx| {
-                    me.update(cx, |this, cx| this.take_back(&mine, window, cx))
+                    me.update(cx, |this, cx| this.put_in_box(&mine, window, cx))
                         .ok();
                 },
             ))
@@ -148,7 +148,7 @@ impl ChatView {
     }
 
     /// Puts a message back in the box, over what is written there.
-    fn take_back(&mut self, text: &str, window: &mut Window, cx: &mut gpui_kit::Context<Self>) {
+    fn put_in_box(&mut self, text: &str, window: &mut Window, cx: &mut gpui_kit::Context<Self>) {
         self.input.update(cx, |s, cx| {
             s.set_selected_range(0..0, cx);
             let after = if s.value().is_empty() { "" } else { "\n" };

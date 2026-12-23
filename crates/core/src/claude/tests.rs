@@ -7,7 +7,7 @@ use std::time::Instant;
 use super::asks::{always_rule, canonical};
 use super::*;
 use crate::adapters::testutil::Fixture;
-use crate::adapters::{CLAUDE, CliRule};
+use crate::adapters::{BLOCK, CLAUDE, CliRule};
 use crate::backend::{self as b, Cause, Probe};
 use crate::git::testutil::Sandbox;
 

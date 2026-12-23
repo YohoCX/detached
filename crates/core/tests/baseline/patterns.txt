@@ -11,7 +11,6 @@ allow_attr crates/ui/src/lib.rs 1
 command_new crates/app/src/main.rs 2
 command_new crates/app/src/owner/service.rs 2
 local_fmt crates/app/src/sessions/mission/next.rs 1
-px_literal crates/app/src/chat/list.rs 1
 px_literal crates/app/src/chat/view.rs 1
 px_literal crates/app/src/chat/view/transcript/status.rs 1
 px_literal crates/app/src/dock/panes.rs 1
@@ -23,7 +22,6 @@ px_literal crates/app/src/sessions/changes.rs 2
 px_literal crates/app/src/sessions/provision/view.rs 1
 px_literal crates/app/src/sessions/sheet.rs 1
 px_literal crates/app/src/shell.rs 6
-px_literal crates/app/src/shell/remote_state.rs 2
 px_literal crates/app/src/status_bar.rs 2
 px_literal crates/app/src/terminal/view.rs 1
 test_sleep crates/core/src/council/run.rs 2

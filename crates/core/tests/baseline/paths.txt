@@ -1,4 +1,3 @@
-path_base crates/app/src/chat/list.rs 2
 path_base crates/app/src/chat/state.rs 1
 path_base crates/app/src/chat/tabs.rs 1
 path_base crates/app/src/chat/view.rs 2
@@ -50,7 +49,6 @@ path_base crates/app/src/forge/chip.rs 1
 path_base crates/app/src/forge/chip/form.rs 2
 path_base crates/app/src/forge/job_log.rs 1
 path_base crates/app/src/forge/merge.rs 1
-path_base crates/app/src/forge/mod.rs 1
 path_base crates/app/src/forge/mr_list.rs 1
 path_base crates/app/src/forge/mr_page.rs 1
 path_base crates/app/src/forge/mr_page/changes.rs 1
@@ -134,7 +132,6 @@ path_base crates/app/src/usage/table.rs 1
 path_base crates/app/src/usage/view.rs 1
 path_base crates/app/src/util/widgets.rs 1
 path_base crates/app/src/window.rs 1
-path_component crates/app/src/chat/list.rs 1
 path_component crates/app/src/chat/open/history.rs 1
 path_component crates/app/src/chat/view.rs 1
 path_component crates/app/src/chat/view/ask.rs 1
@@ -146,7 +143,6 @@ path_component crates/app/src/council/fix/view.rs 1
 path_component crates/app/src/council/round/actions.rs 1
 path_component crates/app/src/council/timeline.rs 1
 path_component crates/app/src/dock/skin/rename.rs 2
-path_component crates/app/src/forge/pipelines/run.rs 1
 path_component crates/app/src/history/log/acts.rs 1
 path_component crates/app/src/jira/board.rs 1
 path_component crates/app/src/jira/view.rs 1

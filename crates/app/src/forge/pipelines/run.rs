@@ -1,7 +1,9 @@
 use detached_core::error::Result;
 use detached_core::types::{Project, RunPipeline, Workflow};
-use gpui_kit::base::input::{Escape, MoveDown, MoveUp};
-use gpui_kit::base::{POPUP_PRIORITY, TestSupportExt};
+use gpui_kit::base::{
+    POPUP_PRIORITY, TestSupportExt,
+    input::{Escape, MoveDown, MoveUp},
+};
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, Focusable, InteractiveElement,
     IntoElement, MouseDownEvent, ParentElement, Pixels, Point, Role, ScrollHandle, SharedString,

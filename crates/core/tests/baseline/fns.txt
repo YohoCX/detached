@@ -1,15 +1,9 @@
-crates/app/src/chat/list.rs line 161
 crates/app/src/chat/open/history.rs chats_of 216
-crates/app/src/chat/view.rs new 163
+crates/app/src/chat/view.rs new 149
 crates/app/src/chat/view/transcript.rs transcript 124
 crates/app/src/council/flow.rs layout 171
 crates/app/src/council/timeline.rs layout 138
 crates/app/src/forge/job_log.rs fetch 127
-crates/app/src/forge/pipelines.rs render 121
-crates/app/src/forge/pipelines/item.rs row 180
-crates/app/src/forge/pipelines/run.rs form 332
-crates/app/src/forge/pipelines/toolbar.rs bar 138
-crates/app/src/forge/pipelines/toolbar.rs projects_col 127
 crates/app/src/jira/board.rs render_board 130
 crates/app/src/jira/board.rs render_card 218
 crates/app/src/jira/board.rs render_filter_row 166
@@ -28,8 +22,6 @@ crates/app/src/sessions/provision/view.rs render_result 213
 crates/app/src/sessions/provision/view.rs repository 172
 crates/app/src/sessions/sheet.rs render 182
 crates/app/src/shell.rs new 175
-crates/app/src/shell/remote_state.rs down_view 136
-crates/app/src/shell/remote_state.rs link_banner 127
 crates/app/src/shell/view.rs sync_watchers 121
 crates/app/src/status_bar.rs render 183
 crates/app/src/terminal/view.rs render 165

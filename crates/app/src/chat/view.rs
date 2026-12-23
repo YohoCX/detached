@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use detached_core::backend::{Past, Prompt};
+use detached_core::backend::Past;
 use detached_core::limits::Snapshot;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::base::input::InputContent;
@@ -166,26 +166,8 @@ impl ChatView {
                 let now = cx.background_executor().now();
                 this.changed.get_or_insert(now);
                 this.keep(cx);
-                if let Some(Prompt { text, parts, .. }) = super::session::returned(&session, cx) {
-                    this.attached
-                        .extend(parts.into_iter().map(Attached::restored));
-                    this.input.update(cx, |s, cx| {
-                        let input = s.value();
-                        if input.is_empty() {
-                            s.set_value(&text, window, cx);
-                        } else {
-                            let offset = text.len() + 1;
-                            let range = s.selected_range();
-                            let reversed = s.is_selection_reversed();
-                            s.set_value(format!("{text}\n{input}"), window, cx);
-                            s.set_selected_range_with_direction(
-                                range.start + offset..range.end + offset,
-                                reversed,
-                                cx,
-                            );
-                        }
-                    });
-                    this.composer_changed(cx);
+                if let Some(prompt) = super::session::returned(&session, cx) {
+                    this.take_back(prompt, window, cx);
                 } else {
                     this.refresh_slash(cx);
                 }

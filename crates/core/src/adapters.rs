@@ -544,6 +544,14 @@ pub fn find_cli(provider: &Provider, setting: Option<&str>, env: &Env) -> Option
     })
 }
 
+pub fn installed_cli(core: &AppState, p: &Provider) -> Result<(PathBuf, Env)> {
+    let config: Config = core.get_settings().block(BLOCK).unwrap_or_default();
+    let (env, name) = (core.env(), p.name);
+    let cli = find_cli(p, config.cli.get(p.id).map(String::as_str), &env);
+    let missing = || format!("{name} is not installed: see Installed agents in Settings");
+    Ok((cli.ok_or_else(|| Error::Other(missing()))?, env))
+}
+
 pub fn resume_arg(provider: &Provider) -> Option<&'static str> {
     match provider.id {
         "claude" | "antigravity" => Some("--resume"),
@@ -558,15 +566,7 @@ pub fn resume_command(core: &AppState, provider: &Provider, id: &str) -> Result<
     if id.is_empty() || id.starts_with('-') {
         return Err(Error::Other("Invalid conversation id.".into()));
     }
-    let config: Config = core.get_settings().block(BLOCK).unwrap_or_default();
-    let env = core.env();
-    let setting = config.cli.get(provider.id).map(String::as_str);
-    let cli = find_cli(provider, setting, &env).ok_or_else(|| {
-        Error::Other(format!(
-            "{} is not installed: see Installed agents in Settings.",
-            provider.name
-        ))
-    })?;
+    let (cli, env) = installed_cli(core, provider)?;
     let mut command = CommandBuilder::new(cli);
     command.args([arg, id]);
     for (key, value) in proc::env(provider.env, proc::parent(&env)) {
