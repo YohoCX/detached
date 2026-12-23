@@ -12,7 +12,8 @@ use detached_core::git::testutil::Sandbox;
 use detached_core::sessions::tasks::State;
 use detached_forge_fake::Status;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{AnyWindowHandle, HeadlessAppContext, point, px, size};
+use gpui_kit::{AnyWindowHandle, ElementId, HeadlessAppContext, point, px, size};
+use kernel::calls::EditSession;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 
@@ -34,8 +35,9 @@ fn widen(cx: &mut HeadlessAppContext, window: AnyWindowHandle, width: f32) {
     common::tick(cx);
 }
 
-fn click(cx: &mut HeadlessAppContext, window: AnyWindowHandle, id: &'static str) {
-    wait_until(cx, |cx| shows(cx, window, id.into(), ""));
+fn click(cx: &mut HeadlessAppContext, window: AnyWindowHandle, id: impl Into<ElementId>) {
+    let id = id.into();
+    wait_until(cx, |cx| shows(cx, window, id.clone(), ""));
     cx.update_window(window, |_, w, cx| w.click(id, cx))
         .unwrap();
     common::tick(cx);
@@ -81,8 +83,10 @@ fn crowd(sb: &Sandbox, topic: &mission::Topic) {
 pub fn draw(out: &Path) {
     let sb = Sandbox::new();
     fs::create_dir_all(sb.path("repos")).unwrap();
+    common::repo(&sb, "mobile");
     let topic = seed(&sb);
-    if std::env::var_os("LONG").is_some() {
+    let long = std::env::var_os("LONG").is_some();
+    if long {
         crowd(&sb, &topic);
     }
     let (mut cx, window) = common::headless(&sb, |cx| {
@@ -105,7 +109,8 @@ pub fn draw(out: &Path) {
     };
     chat("");
     chat("say The delay now doubles after each failure, in both services.");
-    for (width, page) in [(520., 1440.), (800., 1600.), (348., 1440.)] {
+    let widths = [(520., 1440.), (800., 1600.), (348., 1440.)];
+    for (width, page) in widths.into_iter().filter(|_| long) {
         cx.update_window(window, |_, w, _| w.resize(size(px(page), px(900.))))
             .unwrap();
         common::tick(&mut cx);
@@ -143,4 +148,44 @@ pub fn draw(out: &Path) {
     });
     (0..40).for_each(|_| common::tick(&mut cx));
     save(&mut cx, window, out, "finish");
+    sheets(&mut cx, window, out);
+    fs::remove_dir_all(&topic.trees[1]).unwrap();
+    cx.update(|cx| {
+        let name = "Retry payments".into();
+        let edit = EditSession::Rename { id, name };
+        (Workspace::get(cx).scope().clone().edit_session(cx, edit)).detach();
+    });
+    cx.update_window(window, |_, w, cx| w.press("escape", cx))
+        .unwrap();
+    click(&mut cx, window, "mission.recover");
+    (0..20).for_each(|_| common::tick(&mut cx));
+    save(&mut cx, window, out, "sheet-missing");
+}
+
+/// The sheets that add a repository, take worktrees away and make a mission of them.
+fn sheets(cx: &mut HeadlessAppContext, window: AnyWindowHandle, out: &Path) {
+    let act = |cx: &mut HeadlessAppContext, act: &'static str| {
+        cx.update_window(window, |_, w, cx| {
+            w.press("escape", cx);
+            detached_app::actions::dispatch(w, cx, act)
+        })
+        .unwrap();
+    };
+    act(cx, "session.addRepo");
+    click(cx, window, ("sessions.repository", 0usize));
+    click(cx, window, ("sessions.customize", 0usize));
+    (0..40).for_each(|_| common::tick(cx));
+    save(cx, window, out, "sheet-add");
+    act(cx, "session.adopt");
+    (0..40).for_each(|_| common::tick(cx));
+    save(cx, window, out, "sheet-adopt");
+    act(cx, "session.archiveCurrent");
+    (0..20).for_each(|_| common::tick(cx));
+    save(cx, window, out, "sheet-archive");
+    cx.update_window(window, |_, w, cx| w.press("escape", cx))
+        .unwrap();
+    click(cx, window, "mission.more");
+    click(cx, window, "worktrees");
+    (0..40).for_each(|_| common::tick(cx));
+    save(cx, window, out, "sheet-worktrees");
 }
