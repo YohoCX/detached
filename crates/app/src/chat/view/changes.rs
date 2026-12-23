@@ -22,7 +22,7 @@ use kit::tokens::{CHEVRON, space};
 use super::layout::path_items;
 use super::transcript::{FocusSpec, RowCtx, bind_focus};
 use super::{At, ChatView};
-use crate::util::{Status, count_label, letter, status_of};
+use crate::util::{Status, count_label, letter, status_of, tone};
 
 /// The names of files a question about them says.
 const NAMED: usize = 3;
@@ -51,7 +51,7 @@ impl ChatView {
                             if self.changed_files.contains(&at) {
                                 for (k, f) in files.iter().enumerate() {
                                     let reveal = (status_of(f) != Status::Deleted).then(|| {
-                                        PathBuf::from(ui::menu::checkout_path(repo, &f.path))
+                                        PathBuf::from(crate::util::checkout_path(repo, &f.path))
                                     });
                                     specs.push(FocusSpec {
                                         key: format!("chat.file.focus.{session_id:?}.{}.{k}", at.1),
@@ -294,11 +294,6 @@ impl ChatView {
             }
         });
         let status = status_of(f);
-        let tone = match status {
-            Status::Added | Status::Untracked => Tone::Good,
-            Status::Deleted | Status::Conflict => Tone::Bad,
-            Status::Renamed | Status::Modified => Tone::Dim,
-        };
         let (folder, name) = match f.path.rfind('/') {
             Some(at) => f.path.split_at(at + 1),
             None => ("", f.path.as_str()),
@@ -310,16 +305,17 @@ impl ChatView {
         )
         .beside_text()
         .folder(folder.to_owned())
-        .leading(code(letter(status).to_string()).tone(tone))
+        .leading(code(letter(status)).tone(tone(status)))
         .on_click(move |_, w, cx| press(w, cx));
-        let (rel, abs) = (f.path.clone(), ui::menu::checkout_path(repo, &f.path));
+        let (rel, abs) = (f.path.clone(), crate::util::checkout_path(repo, &f.path));
         let on_disk = local && status != Status::Deleted;
         context_menu(("chat.file.menu", i * 1000 + j), line, move |_| {
             let open = open.clone();
             let menu = menu()
                 .item(item("chat.file.diff", "Show the diff").on_click(move |w, cx| open(w, cx)))
                 .item(
-                    item("chat.file.rel", "Copy relative path").on_click(ui::menu::copy_path(&rel)),
+                    item("chat.file.rel", "Copy relative path")
+                        .on_click(crate::util::copy_path(&rel)),
                 );
             path_items(menu, Path::new(&abs), on_disk)
         })

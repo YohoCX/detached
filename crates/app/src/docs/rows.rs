@@ -1,16 +1,17 @@
 //! Doc formatting, filtering, repo picker, no-index prompt and section grouping.
 
 use detached_core::docs::{Doc, Docs, Kind};
-use gpui_kit::{AnyElement, App, Context, IntoElement, ParentElement, SharedString, Styled};
+use gpui_kit::{
+    AnyElement, App, Context, IntoElement, ParentElement, SharedString, Styled, Window,
+};
 use kernel::doc::Location;
-use kernel::repo::Repo;
 use kernel::workspace::Workspace;
 use kit::basis::column;
-use kit::controls::{button, item, menu, menu_button};
+use kit::controls::{MenuButton, button};
 use kit::patterns::{banner, empty, section};
 
 use super::{DocsApp, preview};
-use crate::repos::RepoScope;
+use crate::repos;
 
 pub(super) fn doc_title(d: &Doc) -> &str {
     if d.title.is_empty() {
@@ -86,48 +87,13 @@ pub(super) fn groups<'a>(
 }
 
 impl DocsApp {
-    pub(super) fn repo_picker(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let workspace = Workspace::get(cx);
-        if workspace.session_repos().len() < 2 {
-            return None;
-        }
-        let label: SharedString = self
-            .repo
-            .as_deref()
-            .map(|p| workspace.name_of(p).to_owned())
-            .unwrap_or_else(|| "Repository".to_owned())
-            .into();
-        let (current, entity) = (self.repo.clone(), cx.entity());
-        Some(menu_button(
-            button("docs.repo", label).quiet().opens(),
-            move |cx| {
-                let w = Workspace::get(cx);
-                w.session_repos()
-                    .iter()
-                    .enumerate()
-                    .fold(menu(), |m, (i, repo)| {
-                        let branch = Repo::get(cx, &repo.path)
-                            .and_then(Repo::status)
-                            .and_then(|s| s.branch.clone());
-                        let place = match (branch, repo.read_only) {
-                            (Some(b), true) => Some(format!("{b} · Read only")),
-                            (None, true) => Some("Read only".into()),
-                            (b, false) => b,
-                        };
-                        let (path, entity) = (repo.path.clone(), entity.clone());
-                        let mut row = item(("menu.item", i), repo.name.clone())
-                            .checked(current.as_deref() == Some(repo.path.as_str()))
-                            .on_click(move |_, cx| {
-                                let next = RepoScope::Pinned(path.clone());
-                                entity.update(cx, |this, cx| this.set_repo_scope(next, cx));
-                            });
-                        if let Some(place) = place {
-                            row = row.place(place);
-                        }
-                        m.item(row)
-                    })
-            },
-        ))
+    pub(super) fn repo_picker(&self, cx: &mut Context<Self>) -> Option<MenuButton> {
+        let this = cx.weak_entity();
+        let pick = move |scope, _: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.set_repo_scope(scope, cx))
+                .ok();
+        };
+        repos::repo_menu("docs.repo", &self.repo_scope, false, pick, cx)
     }
 
     pub(super) fn no_index(&self, repo: &str, is_empty: bool, cx: &App) -> AnyElement {

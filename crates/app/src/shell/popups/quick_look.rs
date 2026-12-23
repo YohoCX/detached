@@ -15,7 +15,7 @@ use kernel::blocking;
 use kernel::calls::{CommitComparison, CommitView, FileData, FileSource, Scope};
 use kernel::doc::{DiffDoc, Doc};
 use kernel::workspace::Workspace;
-use kit::basis::{Icon, row, tiny};
+use kit::basis::{Icon, code, row, tiny};
 use kit::code::EditorState;
 use kit::controls::{Button, button, icon_button};
 use kit::highlight::Language;
@@ -25,7 +25,7 @@ use kit::tokens::space;
 
 use crate::dock;
 use crate::files::{DiffOptions, DiffView, Links, image_format, markdown_options_in};
-use crate::util::Status;
+use crate::util::{self, Status};
 use crate::window;
 
 const LOOK: &str = "ql.peek";
@@ -342,7 +342,7 @@ impl QuickLook {
                 .child(step("ql.next", Icon::Next, "Next", 1))
         });
         row()
-            .children(status.map(|s| ui::status(s, cx)))
+            .children(status.map(|s| code(util::letter(s)).tone(util::tone(s))))
             .child(tiny(self.meta()).faint())
             .children(steps)
     }

@@ -279,7 +279,7 @@ fn link_menu(
                 return;
             };
             rev.is_none()
-                .then(|| PathBuf::from(ui::menu::checkout_path(repo, &rel)))
+                .then(|| PathBuf::from(crate::util::checkout_path(repo, &rel)))
         }
         Links::Forge { .. } => return,
     };
@@ -657,7 +657,7 @@ pub(crate) fn reveal_agent_link(url: &str, folder: &Path, cx: &mut App) -> Task<
             }
             match result {
                 Ok(Some(AgentFile::Repo(loc))) => {
-                    let path = PathBuf::from(ui::menu::checkout_path(&loc.repo, &loc.path));
+                    let path = PathBuf::from(crate::util::checkout_path(&loc.repo, &loc.path));
                     Some(super::run_reveal(path, cx))
                 }
                 Ok(Some(AgentFile::External(path))) => Some(super::run_reveal(path, cx)),

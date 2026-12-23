@@ -52,11 +52,11 @@ impl Log {
         self.room >= width::letters(88)
     }
 
-    fn bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let wide = self.wide();
         let first = row()
             .flex_1()
-            .children(self.repo(window, cx))
+            .children(self.repo(cx))
             .child(div().min_w_0().child(self.revisions(cx)))
             .when(wide, |d| d.child(self.fields()))
             .child(div().flex_1())
@@ -83,11 +83,7 @@ impl Log {
             .when(!wide, |d| d.child(self.fields()))
     }
 
-    fn repo(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
+    fn repo(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         if self.own.is_some() {
             return None;
         }
@@ -102,7 +98,7 @@ impl Log {
                 }
             });
         };
-        repos::repo_picker("log.repo", &self.repo_scope, false, pick, window, cx)
+        repos::repo_menu("log.repo", &self.repo_scope, false, pick, cx)
     }
 
     fn revisions(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -288,7 +284,7 @@ impl Render for Log {
             return message("log.message", "No repository", Tone::Dim).into_any_element();
         }
         self.jira.sync(&self.scope, cx);
-        let bar = self.bar(window, cx);
+        let bar = self.bar(cx);
         let branch = self.branch.as_ref().map(|b| self.branch_bar(b, cx));
         let body = self.instead(cx).unwrap_or_else(|| self.list(window, cx));
         let parts = div().flex_1().min_h_0().child(self.parts(body, cx));

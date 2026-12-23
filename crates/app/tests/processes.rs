@@ -679,15 +679,15 @@ fn processes_repo_picker_doc_ids_and_sharing_link_keep_current_repo(cx: &mut Tes
         cx.find("processes.row.api-srv").is_some() && label(cx, "processes.repo") == "api"
     });
     app.click("processes.repo");
-    let item = (0usize..6)
+    let item = (1usize..6)
         .find(|&i| {
-            app.find(("menu.item", i))
+            app.find(("repo", i))
                 .and_then(|e| e.label().map(String::from))
                 .as_deref()
                 == Some("web")
         })
         .expect("web menu item");
-    app.click(("menu.item", item));
+    app.click(("repo", item));
     wait_until(&mut app, |cx| cx.find("processes.row.web-srv").is_some());
     assert!(app.find("processes.row.api-srv").is_none());
     assert_eq!(

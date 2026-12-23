@@ -27,7 +27,7 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, FocusHandle, Global, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, prelude::FluentBuilder,
+    div,
 };
 
 use crate::actions::{self, Group, Registration};
@@ -36,8 +36,9 @@ use kernel::calls::{HostedPty, Machine};
 use kernel::doc::Doc;
 use kernel::pty::Ptys;
 use kernel::workspace::Workspace;
+use kit::Tone;
 use kit::basis::Icon;
-use kit::controls::{Menu, item};
+use kit::controls::{Menu, dot, item};
 use ui::{self, radius, space, text, theme};
 
 struct Global_(Entity<Terminals>);
@@ -278,11 +279,11 @@ impl DocKind for TerminalDocs {
                         .and_then(|path| path.latency_ms)
                         .is_some_and(|ms| ms > 250);
                 let signal = if session.host_status().is_some() {
-                    ui::Signal::Neutral
+                    dot(Tone::Dim, "Not connected")
                 } else if slow {
-                    ui::Signal::Wait
+                    dot(Tone::Waits, "Slow connection")
                 } else {
-                    ui::Signal::Ready
+                    dot(Tone::Good, "Connected")
                 };
                 (
                     name,
@@ -311,7 +312,7 @@ impl DocKind for TerminalDocs {
                 .px(space::XS)
                 .text_color(t.muted)
                 .text_size(text::label())
-                .when_some(signal, |d, signal| d.child(ui::signal_dot(signal, cx)))
+                .children(signal)
                 .child(
                     div()
                         .min_w_0()

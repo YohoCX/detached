@@ -20,7 +20,7 @@ fn repo_picker_follows_current_until_pinned_and_reports_active_repo(cx: &mut Tes
     }
 
     impl Render for Probe {
-        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let w = Workspace::get(cx);
             let shown = match &self.scope {
                 RepoScope::All => "All".to_string(),
@@ -34,13 +34,13 @@ fn repo_picker_follows_current_until_pinned_and_reports_active_repo(cx: &mut Tes
                 self.scope
                     .repos(w)
                     .into_iter()
-                    .map(|p| ui::repo_chip(w.name_of(p).to_string(), cx))
+                    .map(|p| kit::controls::tag(w.name_of(p).to_string()))
                     .collect()
             } else {
                 Vec::new()
             };
             let entity = cx.entity();
-            let picker = repos::repo_picker(
+            let picker = repos::repo_menu(
                 "probe.repo",
                 &self.scope,
                 true,
@@ -50,7 +50,6 @@ fn repo_picker_follows_current_until_pinned_and_reports_active_repo(cx: &mut Tes
                         cx.notify();
                     });
                 },
-                window,
                 cx,
             );
             div()
@@ -129,11 +128,11 @@ fn repo_picker_follows_current_until_pinned_and_reports_active_repo(cx: &mut Tes
         app.click("probe.repo");
         let item = (0usize..6)
             .find(|&i| {
-                app.find(("menu.item", i))
+                app.find(("repo", i))
                     .is_some_and(|e| e.label() == Some(label))
             })
             .expect("repo menu item");
-        app.click(("menu.item", item));
+        app.click(("repo", item));
     };
     pick_item(app, "web");
     assert_eq!(app.find("probe.repo").unwrap().label(), Some("web"));

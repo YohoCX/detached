@@ -10,6 +10,7 @@ use gpui_kit::{
 use kernel::calls::EditSession;
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
+use kit::Tone;
 use kit::basis::{On, column, tiny};
 use kit::controls::{
     FieldEvent, FieldState, Menu, State, context_menu, field, item, mark, menu, tip,
@@ -19,7 +20,6 @@ use kit::tokens::{height, space};
 
 use super::{Shell, data};
 use crate::{actions, chat, dock, pages, repos, sessions, util};
-use ui::Signal;
 
 const GROUPS: [State; 4] = [State::Waiting, State::Running, State::Ready, State::Quiet];
 
@@ -122,11 +122,11 @@ pub(super) fn rename_current(window: &mut Window, cx: &mut App) {
     }
 }
 
-fn state(signal: Signal) -> State {
+fn state(signal: Tone) -> State {
     match signal {
-        Signal::Wait | Signal::Fail => State::Waiting,
-        Signal::Pulse => State::Running,
-        Signal::Ready => State::Ready,
+        Tone::Waits | Tone::Bad => State::Waiting,
+        Tone::Runs => State::Running,
+        Tone::Good => State::Ready,
         _ => State::Quiet,
     }
 }

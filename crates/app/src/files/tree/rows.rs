@@ -13,8 +13,8 @@ use kit::patterns::{Node, node};
 
 use super::model::Row;
 use super::{DragFile, Tree, root_open, set_ref};
+use crate::util::checkout_path;
 use crate::util::{Status, base_name, folder_name, letter};
-use ui::menu::checkout_path;
 
 const NOT_INDEXED: &str = "Ignored by git: search does not look in it";
 

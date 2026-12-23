@@ -235,7 +235,7 @@ impl ChatView {
 }
 
 pub(in crate::chat::view) fn file_menu(loc: &Location, local: bool) -> Menu {
-    let path = PathBuf::from(ui::menu::checkout_path(&loc.repo, &loc.path));
+    let path = PathBuf::from(crate::util::checkout_path(&loc.repo, &loc.path));
     let loc = loc.clone();
     let open = item("chat.file.open", "Open").on_click(move |_, cx| {
         kernel::nav::open(cx, loc.clone());
@@ -252,7 +252,7 @@ pub(in crate::chat::view) fn path_items(menu: Menu, path: &Path, local: bool) ->
         ),
         false => menu,
     };
-    let copy = ui::menu::copy_path(&path.display().to_string());
+    let copy = crate::util::copy_path(&path.display().to_string());
     menu.line()
         .item(item("chat.file.copy", "Copy path").on_click(copy))
 }

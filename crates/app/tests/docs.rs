@@ -203,15 +203,15 @@ fn docs_repo_picker_switches_docs_and_create_index_without_changing_current(
     });
 
     cx.click("docs.repo");
-    let item = (0usize..6)
+    let item = (1usize..6)
         .find(|&i| {
-            cx.find(("menu.item", i))
+            cx.find(("repo", i))
                 .and_then(|e| e.label().map(String::from))
                 .as_deref()
                 == Some("web")
         })
         .expect("web menu item");
-    cx.click(("menu.item", item));
+    cx.click(("repo", item));
     wait_until(cx, |cx| {
         cx.find("docs.doc.docs/plans/W.md").is_some() && cx.find("docs.write-index").is_some()
     });

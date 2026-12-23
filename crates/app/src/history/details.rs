@@ -397,11 +397,6 @@ impl CommitDetails {
             Some(orig) => format!("{orig} → {}", c.path),
             None => c.path.clone(),
         };
-        let tone = match status {
-            Status::Added | Status::Untracked => Tone::Good,
-            Status::Deleted | Status::Conflict => Tone::Bad,
-            Status::Modified | Status::Renamed => Tone::Faint,
-        };
         let name = small(base_name(&c.path).to_owned());
         let name = match status {
             Status::Deleted => name.faint(),
@@ -418,7 +413,7 @@ impl CommitDetails {
                     .test_support()
                     .aria_label(util::letter(status))
                     .flex_none()
-                    .child(code(util::letter(status)).tone(tone)),
+                    .child(code(util::letter(status)).tone(util::tone(status))),
             )
             .child(
                 div()

@@ -23,6 +23,7 @@ pub(crate) use super::tree::DragFile;
 pub(crate) use super::view::register_tell;
 use super::viewer::FocusDiff;
 use super::{RevealRunner, RevealTargets, reveal_error, run_reveal};
+use crate::util::copy_path;
 use kernel::calls::Scope;
 use kernel::doc::Doc;
 pub use kernel::doc::{DiffDoc, DocRef, Location};
@@ -31,7 +32,6 @@ use kernel::workspace::Workspace;
 use kit::controls::{Item, Menu, item};
 use kit::diff::Line;
 use kit::markdown::Markdown;
-use ui::menu::copy_path;
 
 /// The OS-specific label for `file.reveal`.
 pub const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {

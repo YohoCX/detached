@@ -3,34 +3,21 @@
 use detached_core::host::Op;
 use detached_core::processes::{Agents, Definition, gate};
 use detached_core::secrets::Profiles;
-use detached_core::types::RepoInfo;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder,
 };
 use kernel::proc::{self as procs, Proc, State};
-use kernel::repo::Repo;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, code, column, raised, row, small, tiny};
-use kit::controls::{Menu, button, dot, item, menu, menu_button, segmented};
+use kit::controls::{Menu, MenuButton, button, dot, item, menu, segmented};
 use kit::patterns::list_row;
 use kit::tokens::{ICON_SMALL, space};
 
 use super::{Processes, Row, tracked};
-use crate::repos::RepoScope;
-
-fn repo_place(repo: &RepoInfo, cx: &App) -> Option<String> {
-    let branch = Repo::get(cx, &repo.path)
-        .and_then(Repo::status)
-        .and_then(|s| s.branch.clone());
-    match (branch, repo.read_only) {
-        (Some(b), true) => Some(format!("{b} · Read only")),
-        (None, true) => Some("Read only".into()),
-        (b, false) => b,
-    }
-}
+use crate::repos;
 
 fn proc_failed(p: &Proc) -> bool {
     matches!(p.state, State::Failed(_)) || matches!(p.state, State::Exited(Some(c)) if c != 0)
@@ -90,42 +77,16 @@ fn warning(e: &Row, profiles: &Profiles) -> String {
 }
 
 impl Processes {
-    pub(super) fn repo_picker(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn repo_picker(&self, cx: &mut Context<Self>) -> Option<MenuButton> {
         if self.fixed.is_some() {
             return None;
         }
-        let workspace = Workspace::get(cx);
-        if workspace.session_repos().len() < 2 {
-            return None;
-        }
-        let label: SharedString = self
-            .repo
-            .as_deref()
-            .map(|p| workspace.name_of(p).to_owned())
-            .unwrap_or_else(|| "Repository".to_owned())
-            .into();
-        let (current, entity) = (self.repo.clone(), cx.entity());
-        Some(
-            menu_button(button("processes.repo", label).quiet().opens(), move |cx| {
-                let w = Workspace::get(cx);
-                let mut m = menu();
-                for (i, repo) in w.session_repos().iter().enumerate() {
-                    let (path, entity) = (repo.path.clone(), entity.clone());
-                    let mut entry = item(("menu.item", i), repo.name.clone())
-                        .checked(current.as_deref() == Some(repo.path.as_str()))
-                        .on_click(move |_, cx| {
-                            let scope = RepoScope::Pinned(path.clone());
-                            entity.update(cx, |this, cx| this.set_repo_scope(scope, cx));
-                        });
-                    if let Some(place) = repo_place(repo, cx) {
-                        entry = entry.place(place);
-                    }
-                    m = m.item(entry);
-                }
-                m
-            })
-            .into_any_element(),
-        )
+        let this = cx.weak_entity();
+        let pick = move |scope, _: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.set_repo_scope(scope, cx))
+                .ok();
+        };
+        repos::repo_menu("processes.repo", &self.repo_scope, false, pick, cx)
     }
 
     pub(super) fn list_section(

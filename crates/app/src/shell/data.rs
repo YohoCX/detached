@@ -6,11 +6,11 @@ use detached_core::sessions::{MAIN, MemberState, Workset};
 use gpui_kit::App;
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
+use kit::Tone;
 
 use crate::repos::status::{CheckoutStatus, listing_note};
 pub(crate) use crate::today::{has_commits_ahead, session_work};
 use crate::{sessions, util};
-use ui::Signal;
 
 pub(crate) fn workspace_repos(cx: &App) -> Vec<(String, String, String, String)> {
     let w = Workspace::get(cx);
@@ -43,7 +43,7 @@ pub(crate) fn workspace_repos(cx: &App) -> Vec<(String, String, String, String)>
 }
 
 pub struct SessionRowMeta {
-    pub signal: Signal,
+    pub signal: Tone,
     /// What its agents are at.
     pub work: Option<String>,
     pub repositories: String,
@@ -92,31 +92,31 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
         None => repo_label,
     };
     let (state, repo_signal) = if gone {
-        ("Worktree removed".into(), Signal::Wait)
+        ("Worktree removed".into(), Tone::Waits)
     } else if problems {
-        ("Checkout problem".into(), Signal::Fail)
+        ("Checkout problem".into(), Tone::Bad)
     } else if total == 0 {
-        (String::new(), Signal::Neutral)
+        (String::new(), Tone::Dim)
     } else if checked > 0 && checked < total {
         match failed {
             true => (
                 format!("{checked}/{total} checked · Unavailable"),
-                Signal::Fail,
+                Tone::Bad,
             ),
-            false => (format!("{checked}/{total} checked"), Signal::Neutral),
+            false => (format!("{checked}/{total} checked"), Tone::Dim),
         }
     } else if !w.scope().is_connected() {
-        ("Host offline".into(), Signal::Neutral)
+        ("Host offline".into(), Tone::Dim)
     } else if failed {
-        ("Status unavailable".into(), Signal::Fail)
+        ("Status unavailable".into(), Tone::Bad)
     } else if checked < total {
-        ("Loading status…".into(), Signal::Neutral)
+        ("Loading status…".into(), Tone::Dim)
     } else if changed > 0 {
-        (format!("{changed} changed"), Signal::Neutral)
+        (format!("{changed} changed"), Tone::Dim)
     } else if set.is_some_and(|s| has_commits_ahead(s, cx)) {
-        ("Ready for review".into(), Signal::Ready)
+        ("Ready for review".into(), Tone::Good)
     } else {
-        ("clean".into(), Signal::Neutral)
+        ("clean".into(), Tone::Dim)
     };
     let (work_signal, work) = work.unzip();
     SessionRowMeta {

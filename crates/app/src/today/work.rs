@@ -13,12 +13,12 @@ use kernel::session::plan_loop::StepState;
 use kernel::session::{Item, Session, State as RunState};
 use kernel::waiting::{Entry, Kind, Waiting};
 use kernel::workspace::Workspace;
+use kit::Tone;
 use kit::controls::{State, mark};
 use kit::patterns::{ListRow, list_row, section};
 
 use crate::sessions::{self, attention};
 use crate::{chat, dock, util, waiting};
-use ui::Signal;
 
 pub(crate) fn has_commits_ahead(set: &Workset, cx: &App) -> bool {
     set.members
@@ -259,13 +259,13 @@ fn turn_elapsed(s: &Session, cx: &App) -> Option<String> {
     ))
 }
 
-pub(crate) fn session_work(id: &str, cx: &App) -> Option<(Signal, String)> {
+pub(crate) fn session_work(id: &str, cx: &App) -> Option<(Tone, String)> {
     let w = Workspace::get(cx);
     let scope = w.scope().id();
     let asks = session_asks(w.id(), id, cx).count();
     if asks > 0 {
         return Some((
-            Signal::Wait,
+            Tone::Waits,
             format!("{asks} ask{}", if asks == 1 { "" } else { "s" }),
         ));
     }
@@ -274,8 +274,8 @@ pub(crate) fn session_work(id: &str, cx: &App) -> Option<(Signal, String)> {
     for plan in plans {
         use kernel::session::plan_loop::StepState;
         match plan.state {
-            StepState::Paused(_) => return Some((Signal::Wait, "Plan paused".into())),
-            StepState::Sleeping(_) => return Some((Signal::Wait, "Waiting for quota".into())),
+            StepState::Paused(_) => return Some((Tone::Waits, "Plan paused".into())),
+            StepState::Sleeping(_) => return Some((Tone::Waits, "Waiting for quota".into())),
             StepState::Settled(_) => {}
             _ => working = true,
         }
@@ -285,7 +285,7 @@ pub(crate) fn session_work(id: &str, cx: &App) -> Option<(Signal, String)> {
         .filter(|c| c.owned_by(&scope.workspace, id))
     {
         match c.state(cx) {
-            chat::State::Failed => return Some((Signal::Fail, "Chat failed".into())),
+            chat::State::Failed => return Some((Tone::Bad, "Chat failed".into())),
             chat::State::Working => working = true,
             _ => {}
         }
@@ -300,7 +300,7 @@ pub(crate) fn session_work(id: &str, cx: &App) -> Option<(Signal, String)> {
                     .is_some_and(|(_, session)| session == id)
                 && s.busy()
         }))
-    .then(|| (Signal::Pulse, "Working".into()))
+    .then(|| (Tone::Runs, "Working".into()))
 }
 
 fn session_asks<'a>(

@@ -1,15 +1,14 @@
 //! The menu on the left: the workspace, the pages, the missions, what needs a look at its foot.
 
-use detached_core::adapters::QUOTA_PROVIDERS;
 use detached_core::plugins::State as PluginState;
 use detached_core::update::Install;
 use gpui_kit::{
-    AnyElement, App, Context, IntoElement, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    AnyElement, App, Context, IntoElement, ParentElement, SharedString, Styled, Window, div,
+    prelude::FluentBuilder,
 };
 use kernel::update::{State as UpdateState, Update};
 use kernel::workspace::Workspace;
-use kit::basis::{Icon, On, column, row, target, tiny};
+use kit::basis::{Icon, On, column, row, tiny};
 use kit::controls::{button, context_menu, icon_button, item, menu, popover};
 use kit::frame::{Rail, rail};
 use kit::patterns::{ListRow, agent, list_row};
@@ -22,8 +21,6 @@ use crate::repos::LOCAL_NAME;
 use crate::{actions, settings, util};
 
 const MORE: &str = "menu.more";
-/// The part of a limit past which the menu shows it, in percent.
-const LIMIT_SHOWN: f64 = 70.;
 
 impl Shell {
     pub(super) fn menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Rail {
@@ -127,31 +124,6 @@ impl Shell {
                     .child(ground)
                     .child(marked(settings, "rail.settings")),
             )
-    }
-
-    fn limits(&self, cx: &App) -> Vec<impl IntoElement + use<>> {
-        let Some(limits) = self.quota.read(cx).value.as_ref() else {
-            return vec![];
-        };
-        let scope = Workspace::get(cx).scope().id().clone();
-        QUOTA_PROVIDERS
-            .into_iter()
-            .filter(|p| kernel::session::limits::supported(p, &scope, cx))
-            .filter_map(|provider| {
-                let windows = limits.current(provider.id);
-                let near = windows.iter().any(|limit| {
-                    limit.used >= LIMIT_SHOWN
-                        && limit.resets.is_none_or(|at| at as i64 / 1000 > util::now())
-                });
-                let row = near.then(|| util::quota_summary(provider, windows, cx))??;
-                Some(
-                    row.role(Role::Button)
-                        .cursor_pointer()
-                        .on_click(|_, w, cx| actions::dispatch(w, cx, "panel.usage"))
-                        .child(target(None, Some("Limits".into()))),
-                )
-            })
-            .collect()
     }
 }
 

@@ -335,6 +335,30 @@ pub mod window {
     }
 }
 
+/// The tree of files beside an open one.
+pub mod files {
+    use gpui_kit::Pixels;
+
+    use super::{BODY, TEXT, grown};
+
+    pub const TREE: f32 = 240.;
+
+    /// As wide as was asked, within bounds.
+    pub fn tree(at: f32) -> Pixels {
+        grown(at.clamp(200., 320.))
+    }
+
+    /// What to ask `tree` for, to be as wide as `width`.
+    pub fn tree_at(width: Pixels) -> f32 {
+        f32::from(width) * BODY / TEXT.get()
+    }
+
+    /// With less room for the code, it or the tree is in sight.
+    pub fn code_least() -> Pixels {
+        grown(320.)
+    }
+}
+
 /// A theme as a small picture.
 pub mod theme_tile {
     use gpui_kit::{Pixels, px};

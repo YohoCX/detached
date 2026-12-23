@@ -127,10 +127,10 @@ fn resolve_reveal(window: Option<&Window>, cx: &App) -> Option<ResolvedReveal> {
     }
     match workspace.shown() {
         Some(Doc::File(loc)) => Some(ResolvedReveal::Path(PathBuf::from(
-            ui::menu::checkout_path(&loc.repo, &loc.path),
+            crate::util::checkout_path(&loc.repo, &loc.path),
         ))),
         Some(Doc::Diff(diff)) => Some(ResolvedReveal::Path(PathBuf::from(
-            ui::menu::checkout_path(&diff.repo, &diff.path),
+            crate::util::checkout_path(&diff.repo, &diff.path),
         ))),
         Some(Doc::Loose(path)) => Some(ResolvedReveal::Path(PathBuf::from(path))),
         _ => None,
