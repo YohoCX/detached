@@ -220,7 +220,7 @@ mod tests {
                 }
             });
             let find: Entity<FieldState> =
-                window.use_keyed_state("find", cx, |window, cx| FieldState::new(window, cx));
+                window.use_keyed_state("find", cx, FieldState::new);
             let (open, focus) = (shell.read(cx).open, shell.read(cx).focus.clone());
             let face = open.then(|| {
                 let repo = menu_button(button("repo", "All").opens(), |_| {
