@@ -7,8 +7,8 @@ use gpui_kit::base::actions::{SelectLeft, SelectRight};
 use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, ElementId, FocusHandle, InteractiveElement,
-    IntoElement, KeyDownEvent, Keystroke, ParentElement, Render, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    IntoElement, ParentElement, Render, RenderOnce, Role, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, prelude::FluentBuilder,
 };
 
 use super::lines::Lines;
@@ -16,7 +16,7 @@ use super::list_row;
 use super::list_row::{Click, Take};
 use crate::Tone;
 use crate::basis::{Icon, column, list};
-use crate::controls::{Menu, Shared};
+use crate::controls::{Menu, line_menu};
 
 /// One line of a tree.
 pub struct Node {
@@ -187,11 +187,8 @@ impl RenderOnce for Tree {
                 }
             })
         };
-        let keys_menu = self.menu.clone().map(|make| {
-            let at = lines.read(cx).at();
-            let make: Rc<dyn Fn(&mut App) -> Menu> = Rc::new(move |cx| make(at, cx));
-            Shared::of((self.id.clone(), "menu").into(), make, window, cx)
-        });
+        let key_menu = (self.menu.clone().filter(|_| count > 0))
+            .map(|make| (ElementId::from((self.id.clone(), "menu")), make));
         let rows = {
             let (lines, node, act) = (lines.clone(), node.clone(), act.clone());
             let folds = fold.clone();
@@ -199,7 +196,7 @@ impl RenderOnce for Tree {
             move |ix, window: &mut Window, cx: &mut App| {
                 let line = node(ix, cx);
                 let ringed = lines.read(cx).ringed(window) == Some(ix);
-                let under = (lines.read(cx).at() == ix).then(|| lines.read(cx).under.clone());
+                let spot = (lines.read(cx).at() == ix).then(|| lines.read(cx).spot.clone());
                 let (lines, act) = (lines.clone(), act.clone());
                 let arrow = line.open.filter(|_| line.picks).map(|open| {
                     let folds = folds.clone();
@@ -223,8 +220,8 @@ impl RenderOnce for Tree {
                         Lines::go(&lines, ix, cx);
                         act(ix, e.click_count() > 1, window, cx);
                     });
-                div().w_full().child(row).when_some(under, |d, under| {
-                    d.on_prepaint(move |bounds, _, _| under.set(bounds.bottom_left()))
+                div().w_full().child(row).when_some(spot, |d, spot| {
+                    d.on_prepaint(move |bounds, _, _| spot.set(bounds))
                 })
             }
         };
@@ -239,16 +236,9 @@ impl RenderOnce for Tree {
             .child(rows);
         let at = lines.read(cx).at();
         let body = Lines::keyed(&lines, body, move |ix, w, cx| act(ix, true, w, cx), cx);
-        let body = body.when_some(keys_menu.filter(|_| count > 0), |d, menu| {
-            let (under, show) = (lines.read(cx).under.clone(), menu.clone());
-            d.on_key_down(move |e: &KeyDownEvent, window, cx| {
-                let Keystroke { key, modifiers, .. } = &e.keystroke;
-                if key == "menu" || (key == "f10" && modifiers.shift) {
-                    cx.stop_propagation();
-                    show.at(under.get(), window, cx);
-                }
-            })
-            .children(menu.drawn(window, cx))
+        let body = body.when_some(key_menu, |d, (id, make)| {
+            let spot = lines.read(cx).spot.clone();
+            line_menu(id, d, spot, move |cx| make(at, cx), window, cx)
         });
         let (out, folds, out_of) = (node.clone(), fold.clone(), lines.clone());
         body.when(count > 0, |d| {

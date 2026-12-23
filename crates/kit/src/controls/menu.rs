@@ -8,13 +8,14 @@ use std::rc::Rc;
 use gpui_kit::base::actions::SelectDown;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, Entity, FocusHandle, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Point, Refineable, RenderOnce,
-    SharedString, StyleRefinement, Styled, Window, div, prelude::FluentBuilder,
+    IntoElement, KeyDownEvent, Modifiers, MouseButton, ParentElement, Pixels, Point, Refineable,
+    RenderOnce, SharedString, StyleRefinement, Styled, Window, div, prelude::FluentBuilder,
 };
 
 use super::Button;
 use crate::basis::{Icon, KEYS};
 use open::Opener;
+pub use open::Spot;
 pub(super) use open::{Place, afloat, behind};
 
 type Act = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -194,7 +195,39 @@ pub(crate) fn under<E: IntoElement>(
         .children(Opener::drawn(&opener, window, cx))
 }
 
-/// `place` with a menu at the pointer on a right click, or under it on Shift+F10.
+/// Whether the key opens a menu: the menu key, or Shift+F10.
+fn asks(e: &KeyDownEvent) -> bool {
+    let key = &e.keystroke;
+    match key.key.as_str() {
+        "menu" => !key.modifiers.modified(),
+        "f10" => key.modifiers == Modifiers::shift(),
+        _ => false,
+    }
+}
+
+/// `list`, which has the keyboard for its lines, with the menu of the one it is at. The menu opens
+/// under `spot`, which that line sets as it is drawn.
+pub fn line_menu<E: InteractiveElement + ParentElement>(
+    id: impl Into<ElementId>,
+    list: E,
+    spot: Spot,
+    make: impl Fn(&mut App) -> Menu + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> E {
+    let opener = Opener::of(id.into(), window, cx);
+    let drawn = Opener::drawn(&opener, window, cx);
+    list.on_key_down(move |e: &KeyDownEvent, window, cx| {
+        if asks(e) {
+            cx.stop_propagation();
+            let (menu, place) = (make(cx), Place::UnderLine(spot.clone()));
+            opener.update(cx, |o, cx| o.show(menu, place, window, cx));
+        }
+    })
+    .children(drawn)
+}
+
+/// `place` with a menu at the pointer on a right click, or under it from the keyboard.
 pub fn context_menu(
     id: impl Into<ElementId>,
     place: impl IntoElement,
@@ -255,7 +288,7 @@ impl RenderOnce for ContextMenu {
             at_pointer.update(cx, |o, cx| o.show(menu, at, window, cx));
         })
         .on_key_down(move |e: &KeyDownEvent, window, cx| {
-            if e.keystroke.key == "f10" && e.keystroke.modifiers.shift {
+            if asks(e) {
                 cx.stop_propagation();
                 let menu = make_by_key(cx);
                 by_key.update(cx, |o, cx| o.show(menu, Place::Under, window, cx));

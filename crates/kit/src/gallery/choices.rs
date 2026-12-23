@@ -1,10 +1,11 @@
-use gpui_kit::{IntoElement, ParentElement, Styled};
+use gpui_kit::{App, IntoElement, ParentElement, Styled, div};
 
 use super::{Cell, Section};
 use crate::Tone;
 use crate::basis::{Icon, column, row};
 use crate::controls::*;
-use crate::tokens::space;
+use crate::patterns::{node, tree};
+use crate::tokens::{space, width};
 
 pub(super) const SECTIONS: &[Section] = &[
     Section {
@@ -199,6 +200,22 @@ pub(super) const SECTIONS: &[Section] = &[
                             .item(item("delete", "Delete").icon(Icon::Trash).danger())
                     })
                     .into_any_element()
+                },
+            },
+            Cell {
+                state: "Of a line in a list, by right click or the menu key",
+                draw: |_, _| {
+                    let lines = |n, _: &mut App| node(["notes.md", "plan.md", "report.md"][n]);
+                    let lines = tree("m.lines", "Files", 3, lines).picked(Some(1));
+                    let make = |_, _: &mut App| {
+                        menu()
+                            .item(item("m.open", "Open"))
+                            .item(item("m.copy", "Copy path"))
+                    };
+                    div()
+                        .w(width::menu())
+                        .child(lines.menu(make))
+                        .into_any_element()
                 },
             },
             Cell {
