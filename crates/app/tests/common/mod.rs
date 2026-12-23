@@ -1149,7 +1149,10 @@ pub fn choose(cx: &mut VisualTestContext, id: &str, option: &str) {
     let n = names.iter().position(|o| o == option);
     let n = n.unwrap_or_else(|| panic!("{option} is not in {names:?}"));
     cx.click(SharedString::from(id.to_owned()));
-    cx.update(|w, cx| w.within(("menu", 0usize)).click(("option", n), cx));
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        w.within(("menu", 0usize)).click(("option", n), cx);
+    });
     settle(cx);
 }
 

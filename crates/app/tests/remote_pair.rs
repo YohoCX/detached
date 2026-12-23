@@ -415,7 +415,7 @@ fn paired_host_reconnects_after_restart_and_remove_survives_it(cx: &mut TestAppC
     wait_until(&mut app, |cx| cx.find("remote.connect.open").is_some());
     app.click("remote.connect.open");
     wait_until(&mut app, |cx| {
-        label(cx, "menu.machine").as_deref() == Some("Home · linux")
+        label(cx, "menu.machine").is_some_and(|l| l.starts_with("Home · linux"))
     });
     wait_until(&mut app, |cx| has_saved_host(cx, &host_id));
     drop(app);

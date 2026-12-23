@@ -239,6 +239,7 @@ fn settings_lists_seen_models_with_builtin_prices_and_overrides_change_report_co
 
     // Close Settings, reopen Usage, and check the report reflects the overridden cost.
     app.press("escape");
+    assert!(app.find("settings").is_none());
     open_usage(&mut app);
     wait_until(&mut app, |app| {
         label(app, "usage.total.cost").as_deref() == Some("Cost: ~$40.00")

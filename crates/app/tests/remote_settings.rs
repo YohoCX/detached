@@ -244,6 +244,7 @@ fn letting_others_in_starting_at_login_and_relays_change_at_once(cx: &mut TestAp
 
     wait_until(app, |cx| says(cx, "network.access.state", "Off."));
     assert!(!data.join("remote-devices.json").exists());
+    wait_until(app, |cx| ready(cx, "network.access"));
     reveal_setting(app, "network.access");
     app.click("network.access");
     wait_until(app, |cx| says(cx, "network.access.state", "On."));

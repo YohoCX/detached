@@ -289,11 +289,9 @@ fn the_skills_page_lists_a_plugin_skill_and_its_toggle_hides_it_from_agent_read(
         label(app, "skills.state.Plugin.outline.find-docs"),
         "Outline"
     );
-    assert!(
-        label(app, "skills.folder.Plugin.outline").starts_with("Outline: "),
-        "{}",
-        label(app, "skills.folder.Plugin.outline")
-    );
+    assert_eq!(label(app, "skills.folder.Plugin.outline"), "Outline");
+    let folder = label(app, "skills.folder.Plugin.outline.path");
+    assert!(folder.ends_with("skills"), "{folder}");
     assert_eq!(
         label(app, "skills.state.User.find-docs"),
         "~/.claude, the one of plugin is used"
@@ -326,8 +324,8 @@ fn the_skills_page_lists_a_plugin_skill_and_its_toggle_hides_it_from_agent_read(
             == Some(false)
     });
     assert_eq!(
-        label(app, "skills.Plugin.outline.find-docs"),
-        "find-docs · Outline · turned off"
+        label(app, "skills.state.Plugin.outline.find-docs"),
+        "Outline, off"
     );
 
     let after = read_skills(app);
