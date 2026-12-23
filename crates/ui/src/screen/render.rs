@@ -91,13 +91,7 @@ fn row_signal(row: &Row, cx: &App) -> Option<AnyElement> {
     })
 }
 
-fn render_row(
-    ctx: &RowCtx,
-    i: usize,
-    item: &Filtered,
-    window: &mut Window,
-    cx: &mut Context<ScreenView>,
-) -> AnyElement {
+fn render_row(ctx: &RowCtx, i: usize, item: &Filtered, cx: &mut Context<ScreenView>) -> AnyElement {
     let t = active_theme(cx);
     let row = &item.row;
     let sel = i == ctx.selected;
@@ -149,7 +143,6 @@ fn render_row(
                 .gap(space::SM)
                 .overflow_hidden()
                 .child(label_el)
-                .when_some(row.badge.clone(), |d, badge| d.child(badge(i, window, cx)))
                 .when_some(row.detail.clone(), |d, detail| {
                     d.child(
                         div()
@@ -404,9 +397,9 @@ impl ScreenView {
             uniform_list(
                 SharedString::from(format!("{id}.list")),
                 row_count,
-                cx.processor(move |_this, range: std::ops::Range<usize>, window, cx| {
+                cx.processor(move |_this, range: std::ops::Range<usize>, _, cx| {
                     range
-                        .map(|i| render_row(&row_ctx, i, &list_rows[i], window, cx))
+                        .map(|i| render_row(&row_ctx, i, &list_rows[i], cx))
                         .collect()
                 }),
             )

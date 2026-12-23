@@ -206,21 +206,11 @@ fn jira_chip_on_branch_and_mr_row_and_apply_transition(cx: &mut TestAppContext) 
         label(cx, "branch.jira").as_deref() == Some("DET-101 In Progress")
     });
 
-    // Merge Requests popup (Leader M) lazily loads the Jira chip in both the row and detail pane.
-    cx.update(|w, cx| actions::dispatch(w, cx, "panel.mergeRequests"));
-    wait_until(cx, |cx| {
-        label(cx, ("mrs.screen.jira", 0usize)).as_deref() == Some("DET-101 In Progress")
-            && label(cx, "mrs.detail.jira").as_deref() == Some("DET-101 In Progress")
-    });
-    cx.update(|w, cx| actions::dispatch(w, cx, "panel.mergeRequests"));
-    settle(cx);
-
-    // MR row in the MRs tab shows the Jira chip for DET-101 as well.
+    // The row of the request shows the tag too.
     cx.update(|w, cx| dock::open("mrs", w, cx));
     wait_until(cx, |cx| {
         label(cx, ("mr.jira", 1u64)).as_deref() == Some("DET-101 In Progress")
     });
-
     // Apply a transition from the menu of the head's tag and verify both tags and fake Jira update.
     cx.click("branch.jira");
     move_issue(cx, "In Review");
@@ -1496,8 +1486,7 @@ fn branch_issue_chip_uses_branch_name_or_own_non_merge_commits_only(cx: &mut Tes
     wait_until(cx, |cx| cx.find("jira.mode").is_some());
     cx.update(|w, cx| w.within("jira.mode").click(1usize, cx));
     wait_until(cx, |cx| cx.find("jira.board.card.DET-101").is_some());
-    cx.update(|w, cx| actions::dispatch(w, cx, "panel.jira"));
-    settle(cx);
+    cx.click("sessions.row.main");
 
     // Switching to the branch with its own commit naming DET-101 shows the chip.
     cx.sb.git(

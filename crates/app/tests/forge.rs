@@ -162,27 +162,6 @@ fn line(i: usize) -> (&'static str, usize) {
     ("line", i)
 }
 
-fn pane_item(cx: &mut VisualTestContext, name: &str) {
-    if cx.find("pane.new").is_none() {
-        cx.click("sessions.row.main");
-    }
-    cx.click("pane.new");
-    pick_pane_item(cx, name);
-}
-
-fn pick_pane_item(cx: &mut VisualTestContext, name: &str) {
-    let item = (0usize..20)
-        .map(|n| ("menu.item", n))
-        .find(|&id| label(cx, id).as_deref() == Some(name))
-        .expect("tool in New tab");
-    // In a low window the menu scrolls.
-    let bottom = cx.find("menu").unwrap().bounds().bottom();
-    while cx.find(item).unwrap().bounds().bottom() > bottom {
-        cx.press("down");
-    }
-    cx.click(item);
-}
-
 /// Opens all runs of `repo` from Checks.
 fn show_runs(cx: &mut VisualTestContext, repo: &str) {
     cx.click("tab.checks");
@@ -194,10 +173,9 @@ fn show_runs(cx: &mut VisualTestContext, repo: &str) {
     cx.click(("checks.all", at.unwrap()));
 }
 
-/// Opens Pipelines in the current pane and expands pipeline `id`.
+/// Opens the page of pipelines and expands pipeline `id`.
 fn open_pipeline(cx: &mut VisualTestContext, id: u64) {
-    pane_item(cx, "Pipelines");
-    assert!(on_screen(cx, "bottom.Pipelines"));
+    act(cx, "panel.pipelines");
     let row = ("pipeline", id);
     wait_until(cx, |cx| label(cx, row).is_some());
     let l = label(cx, row).unwrap();
@@ -214,7 +192,7 @@ fn the_gitlab_list_row_opens_the_mr(cx: &mut TestAppContext) {
     let (mut app, _forge, _) = open_forge(cx);
     let cx = &mut app;
     show(cx, "gitlab");
-    pane_item(cx, "Merge requests");
+    act(cx, "panel.mergeRequests");
     let row = ("mr", 1u64);
     wait_until(cx, |cx| label(cx, row).is_some());
     assert_eq!(label(cx, row).as_deref(), Some("Add feature"));
@@ -227,6 +205,7 @@ fn the_gitlab_list_row_opens_the_mr(cx: &mut TestAppContext) {
     assert_eq!(cx.find(row).unwrap().selected(), Some(false));
     cx.click(row);
     assert_eq!(shown_mr(cx), Some(1));
+    act(cx, "panel.mergeRequests");
     assert_eq!(cx.find(row).unwrap().selected(), Some(true));
 
     let (core, repo) =
@@ -262,12 +241,12 @@ fn creates_an_mr_from_the_current_branch(cx: &mut TestAppContext) {
     // Until then the create button can show under the old branch, read after the switch.
     wait_until(cx, |cx| upstream(cx).as_deref() == Some("origin/topic"));
 
-    pane_item(cx, "Merge requests");
-    pane_item(cx, "Create merge request…");
+    act(cx, "panel.mergeRequests");
+    act(cx, "mr.create");
     wait_until(cx, |cx| cx.find("mr.form").is_some());
     cx.press("escape");
     assert!(cx.find("mr.form").is_none(), "Escape closes the form");
-    pane_item(cx, "Create merge request…");
+    act(cx, "mr.create");
     wait_until(cx, |cx| cx.find("mr.form").is_some());
     assert!(
         cx.find("overlay.panel").is_some(),
@@ -381,23 +360,6 @@ fn mr_create_without_an_upstream_says_so(cx: &mut TestAppContext) {
     let text = "Create Merge Request needs a branch with an upstream";
     assert_eq!(said(cx).as_deref(), Some(text));
     assert!(cx.find("mr.new").is_none() && cx.find("mr.chip").is_none());
-}
-
-#[gpui_kit::test]
-fn panel_merge_requests_opens_screen_and_shift_enter_opens_tab(cx: &mut TestAppContext) {
-    let mut app = open_app_with(cx, |sb| drop(repo(sb, "solo")));
-    let cx = &mut app;
-    assert!(cx.update(|w, cx| actions::run(w, cx, "panel.mergeRequests")));
-    settle(cx);
-    assert!(cx.find("mrs.screen").is_some_and(|e| e.visible()));
-    cx.press("shift-enter");
-    settle(cx);
-    assert!(cx.find("mrs.screen").is_none());
-    assert!(on_screen(cx, "tool.MRs"));
-    assert!(cx.find("mrs.refresh").is_some());
-    cx.update(|w, cx| detached_app::dock::open("mrs", w, cx));
-    settle(cx);
-    assert!(on_screen(cx, "tool.MRs"));
 }
 
 #[gpui_kit::test]
@@ -751,19 +713,7 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
     });
     wait_until(cx, |cx| said(cx).as_deref() == Some("Job updated"));
 
-    let mr_id = mr_tab_id(&repo, 1);
-    cx.update(|w, cx| {
-        let mr = w.find(mr_id);
-        let tabs = mr
-            .path()
-            .iter()
-            .find(|id| matches!(id, ElementId::NamedInteger(name, _) if name == "tabs"))
-            .unwrap()
-            .clone();
-        w.within(tabs).click("pane.new", cx);
-    });
-    settle(cx);
-    pick_pane_item(cx, "Create merge request…");
+    act(cx, "mr.create");
     wait_until(cx, |cx| {
         value(cx, "mr.title").as_deref() == Some("host feature")
     });
@@ -853,6 +803,7 @@ fn forge_headers_merge_thread_and_run_form_stay_stable_at_narrow_130_text(cx: &m
     cx.update(|w, cx| detached_app::pages::open(detached_app::pages::MISSION, w, cx));
     settle(cx);
     show(cx, "gitlab");
+    cx.click("sessions.row.main");
 
     // MrChip draft toggle keeps identical width.
     wait_until(cx, |cx| cx.find("mr.chip").is_some());
@@ -1025,7 +976,7 @@ fn mr_list_repo_picker_all_repos_disambiguated_tabs_and_settings(cx: &mut TestAp
     show(cx, "gitlab");
     let (gitlab, github) = (repo_path(cx, "gitlab"), repo_path(cx, "github"));
 
-    pane_item(cx, "Merge requests");
+    open_tab(cx, "tool.MRs");
     wait_until(cx, |cx| {
         label(cx, "mrs.repo").as_deref() == Some("gitlab")
             && label(cx, ("mr", 1u64)).as_deref() == Some("Add feature")
@@ -1157,7 +1108,7 @@ fn mr_list_open_settings_targets_picked_repo_without_changing_current(cx: &mut T
     show(cx, "gitlab");
     let gitlab = repo_path(cx, "gitlab");
 
-    pane_item(cx, "Merge requests");
+    act(cx, "panel.mergeRequests");
     wait_until(cx, |cx| cx.find("mrs.repo").is_some());
     cx.click("mrs.repo");
     pick_menu_item(cx, "github");
@@ -1216,7 +1167,7 @@ fn mr_create_targets_focused_view_repo_and_switches_repo_in_form(cx: &mut TestAp
     });
 
     // Focus MrList pinned to github while current repo stays gitlab.
-    pane_item(cx, "Merge requests");
+    open_tab(cx, "tool.MRs");
     wait_until(cx, |cx| cx.find("mrs.repo").is_some());
     cx.click("mrs.repo");
     pick_menu_item(cx, "github");
@@ -1313,8 +1264,8 @@ fn mr_create_asks_checkout_from_all_repos_and_overview(cx: &mut TestAppContext) 
         cx.click(("palette.row", row));
     };
 
-    // Pane '+' -> "Create merge request…" from Session Overview tab asks which checkout to use.
-    pane_item(cx, "Create merge request…");
+    // With nothing in focus it asks which checkout to use.
+    act(cx, "mr.create");
     pick_checkout(cx, "github");
     wait_until(cx, |cx| {
         label(cx, "mr.from").as_deref() == Some("owner/app:topic into owner/app")
@@ -1328,7 +1279,7 @@ fn mr_create_asks_checkout_from_all_repos_and_overview(cx: &mut TestAppContext) 
     wait_until(cx, |cx| cx.find("mr.form").is_none());
 
     // Focus MrList in "All repos" mode: mr.create asks which checkout to use.
-    pane_item(cx, "Merge requests");
+    open_tab(cx, "tool.MRs");
     wait_until(cx, |cx| cx.find("mrs.repo").is_some());
     cx.click("mrs.repo");
     pick_menu_item(cx, "All repos");
@@ -1390,7 +1341,7 @@ fn create_mr_sheet_pins_footer_and_submits_on_mod_enter_at_720x480_with_large_te
             == Some("origin/topic-sheet")
     });
 
-    pane_item(cx, "Merge requests");
+    act(cx, "panel.mergeRequests");
     compact_large_text(cx);
     assert!(cx.update(|w, cx| actions::run(w, cx, "mr.create")));
     wait_until(cx, |cx| cx.find("mr.form").is_some());
@@ -1467,69 +1418,35 @@ fn pipelines_run_form_and_mr_bar_pin_actions_at_720x480_with_large_text(cx: &mut
 }
 
 #[gpui_kit::test]
-fn mrs_and_pipelines_screens_open_on_leader_move_act_and_open_tabs(cx: &mut TestAppContext) {
+fn mrs_and_pipelines_open_their_pages_on_the_leader(cx: &mut TestAppContext) {
+    use detached_app::pages;
+
     let (mut app, _forge, _) = open_forge(cx);
     let cx = &mut app;
     show(cx, "gitlab");
+    let leader = |cx: &mut VisualTestContext, key: &str, page: &str| {
+        cx.press("secondary-shift-space");
+        cx.press(key);
+        settle(cx);
+        assert!(cx.update(|w, cx| pages::is_open(page, w, cx)), "{page}");
+        assert!(cx.find("overlay.panel").is_none());
+    };
 
-    // Leader M opens Merge Requests screen, holds Interest so MRs load, j/k/Ctrl+N/P move, Enter opens MR.
-    cx.press("secondary-shift-space");
-    cx.press("m");
-    assert!(
-        cx.find("mrs.screen").is_some(),
-        "Leader M must open mrs.screen"
-    );
-    wait_until(cx, |cx| cx.find(("mrs.screen.row", 1usize)).is_some());
-    assert_eq!(
-        cx.find(("mrs.screen.row", 0usize)).unwrap().selected(),
-        Some(true)
-    );
-    cx.press("j");
-    assert_eq!(
-        cx.find(("mrs.screen.row", 1usize)).unwrap().selected(),
-        Some(true)
-    );
-    cx.press("ctrl-p");
-    assert_eq!(
-        cx.find(("mrs.screen.row", 0usize)).unwrap().selected(),
-        Some(true)
-    );
-    cx.press("enter");
-    assert!(cx.find("mrs.screen").is_none());
+    leader(cx, "m", pages::MERGE_REQUESTS);
+    wait_until(cx, |cx| cx.find(("mr", 1u64)).is_some());
+    cx.click(("mr", 1u64));
     wait_until(cx, |cx| cx.find("mr.approve").is_some());
+    assert!(cx.update(|w, cx| pages::is_open(pages::MISSION, w, cx)));
 
-    // Leader M + Shift+Enter opens the Merge Requests dock app tab.
-    cx.press("secondary-shift-space");
-    cx.press("m");
-    wait_until(cx, |cx| cx.find("mrs.screen").is_some());
-    cx.press("shift-enter");
-    assert!(cx.find("mrs.screen").is_none());
-    assert!(on_screen(cx, "tool.MRs"));
-
-    // Leader G opens Pipelines screen, holds Interest so pipelines load, moves and drills into jobs.
-    cx.press("secondary-shift-space");
-    cx.press("g");
-    wait_until(cx, |cx| cx.find(("pipelines.screen.row", 0usize)).is_some());
-    cx.press("ctrl-n");
-    cx.press("ctrl-p");
-    cx.press("right");
-    wait_until(cx, |cx| cx.find(("pipelines.jobs.row", 0usize)).is_some());
-    cx.press("enter");
-    assert!(cx.find("pipelines.jobs").is_none());
+    leader(cx, "g", pages::PIPELINES);
+    wait_until(cx, |cx| cx.find(("pipeline", 100u64)).is_some());
+    click_in(cx, ("pipeline", 100u64), "toggle");
+    wait_until(cx, |cx| find_in(cx, ("job", 101u64), "open").is_some());
+    click_in(cx, ("job", 101u64), "open");
     wait_until(cx, |cx| {
-        matches!(
-            cx.workspace(|w, _| w.shown().cloned()),
-            Some(Doc::Job { .. })
-        )
+        cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Job { .. })))
     });
-
-    // Leader G + Shift+Enter opens the Pipelines dock app tab.
-    cx.press("secondary-shift-space");
-    cx.press("g");
-    wait_until(cx, |cx| cx.find("pipelines.screen").is_some());
-    cx.press("shift-enter");
-    assert!(cx.find("pipelines.screen").is_none());
-    assert!(on_screen(cx, "bottom.Pipelines"));
+    assert!(cx.update(|w, cx| pages::is_open(pages::MISSION, w, cx)));
 }
 
 #[gpui_kit::test]

@@ -26,7 +26,7 @@ fn gitlab_pipelines_jobs_retry_and_run_with_variables(cx: &mut TestAppContext) {
     let shown = cx.workspace(|w, _| w.shown().cloned());
     assert!(matches!(shown, Some(Doc::Job { id: 101, .. })), "{shown:?}");
 
-    cx.click("bottom.Pipelines");
+    act(cx, "panel.pipelines");
     click_in(cx, job, "retry");
     wait_until(cx, |_| {
         wrote(&forge, &format!("{api}/jobs/101/retry"), None)
@@ -247,7 +247,7 @@ fn gitlab_job_log_colours_follows_and_stops(cx: &mut TestAppContext) {
     );
     assert!(cx.find("job.following").is_none());
 
-    cx.click("bottom.Pipelines");
+    act(cx, "panel.pipelines");
     click_in(cx, job, "retry");
     wait_until(cx, |cx| ready_in(cx, job, "cancel"));
     let trace = "/gitlab/api/v4/projects/group/app/jobs/101/trace";
@@ -291,7 +291,7 @@ fn github_job_log_via_the_blob_redirect_and_steps_while_running(cx: &mut TestApp
     let logs = "/ghe/api/v3/repos/owner/app/actions/jobs/201/logs";
     assert_eq!(requested(&forge, logs), 1);
 
-    cx.click("bottom.Pipelines");
+    act(cx, "panel.pipelines");
     click_in(cx, job, "retry");
     wait_until(cx, |cx| label(cx, job).is_some_and(|l| l.starts_with("○")));
     let refresh = "/ghe/api/v3/repos/owner/app/actions/runs/200/jobs";
@@ -416,8 +416,7 @@ fn pipelines_projects_column_all_projects_manual_job_filters_and_run(cx: &mut Te
             .unwrap()
     });
 
-    pane_item(cx, "Pipelines");
-    assert!(on_screen(cx, "bottom.Pipelines"));
+    act(cx, "panel.pipelines");
     wait_until(cx, |cx| {
         cx.find("pipelines.projects").is_some()
             && label(cx, ("pipeline", 100u64)).is_some_and(|l| l.contains("Passed"))
@@ -605,7 +604,7 @@ fn pipelines_open_settings_from_other_project_targets_that_repo(cx: &mut TestApp
             .position(|r| r.name == "github")
             .unwrap()
     });
-    pane_item(cx, "Pipelines");
+    act(cx, "panel.pipelines");
     wait_until(cx, |cx| {
         cx.find(("pipelines.project", github_idx)).is_some()
     });
@@ -660,7 +659,7 @@ fn pipelines_branch_filter_reset_run_dropdown_nav_and_manual_job_unlock(cx: &mut
             .unwrap()
     });
 
-    pane_item(cx, "Pipelines");
+    act(cx, "panel.pipelines");
     wait_until(cx, |cx| {
         label(cx, ("pipeline", 100u64)).is_some_and(|l| l.contains("Running"))
     });
@@ -758,7 +757,7 @@ fn pipelines_run_prefers_configured_repo_and_reports_unconfigured_switch(cx: &mu
     });
     let cx = &mut app;
     show(cx, "github");
-    pane_item(cx, "Pipelines");
+    act(cx, "panel.pipelines");
     wait_until(cx, |cx| cx.find("pipelines.project.all").is_some());
 
     // In All projects mode, session_current() (github) has a setup problem, so Run… picks gitlab.
@@ -870,7 +869,7 @@ fn pipelines_projects_collapse_fold_empty_and_rows_inline_single_job_stages(
             .unwrap()
     });
 
-    pane_item(cx, "Pipelines");
+    act(cx, "panel.pipelines");
     wait_until(cx, |cx| {
         cx.find("pipelines.projects").is_some()
             && cx.find("pipelines.projects.empty").is_some()
@@ -991,35 +990,5 @@ fn pipelines_projects_collapse_fold_empty_and_rows_inline_single_job_stages(
                 && t.path().contains(&"tooltip-popup".into())
                 && t.text() == "build · pending"
         }));
-    });
-
-    cx.press("secondary-shift-space");
-    cx.press("g");
-    wait_until(cx, |cx| cx.find(("pipelines.screen.job", 104u64)).is_some());
-    assert!(cx.find(("pipelines.screen.stage", 0usize)).is_none());
-    assert!(cx.find(("pipelines.screen.stage", 2usize)).is_none());
-    let screen_stage = cx.find(("pipelines.screen.stage", 1usize)).unwrap();
-    let screen_j102 = cx.find(("pipelines.screen.job", 102u64)).unwrap().bounds();
-    assert_eq!(screen_stage.label(), Some("deploy"));
-    assert!(screen_stage.bounds().bottom() <= screen_j102.top() + px(1.));
-    assert_eq!(
-        label(cx, ("pipelines.screen.job", 101u64)).as_deref(),
-        Some("verify / lint · success")
-    );
-    assert_eq!(
-        label(cx, ("pipelines.screen.job", 104u64)).as_deref(),
-        Some("build · pending")
-    );
-    cx.update(|w, cx| w.hover(("pipelines.screen.job", 101u64), cx));
-    settle(cx);
-    cx.executor().advance_clock(Duration::from_secs(1));
-    settle(cx);
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        assert!(
-            texts(w)
-                .iter()
-                .any(|t| t.visible() && t.text() == "verify / lint · success")
-        );
     });
 }

@@ -1,4 +1,4 @@
-//! Issues app, overlay screen, actions, and issue-key chips over any tracker provider.
+//! Issues app, page, actions, and issue-key chips over any tracker provider.
 
 mod api;
 mod board;
@@ -17,7 +17,7 @@ use kernel::workspace::Workspace;
 use ui::{self, overlay};
 
 use crate::actions::{self, Group, Registration};
-use crate::dock;
+use crate::pages;
 use crate::panel::{self, Shelf, ToolSpec};
 use crate::window::{self, Foot};
 
@@ -40,7 +40,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         view: |w, cx| {
             let pending = cx.default_global::<PendingIssue>();
             let (key, source) = (pending.key.take(), pending.source.take());
-            cx.new(|cx| JiraView::new(key, source, false, w, cx)).into()
+            cx.new(|cx| JiraView::new(key, source, w, cx)).into()
         },
         shown: None,
         repo: None,
@@ -54,46 +54,18 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         "panel.jira",
         "Issues",
         Group::View,
-        toggle_screen,
+        |w, cx| show_page(w, cx),
     )]
 }
 
-fn open_screen(
-    initial_key: Option<String>,
-    initial_source: Option<TrackerSource>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let view = cx.new(|cx| JiraView::new(initial_key, initial_source, true, window, cx));
-    let body_view = view.clone();
-    let focus_view = view.clone();
-    let layer = ui::Layer::new(
-        SCREEN_ID,
-        "Issues",
-        overlay::Kind::Screen {
-            width: overlay::size::SCREEN_W,
-            height: overlay::size::SCREEN_H,
-        },
-        move |_, _| gpui_kit::IntoElement::into_any_element(body_view.clone()),
-    )
-    .fixed()
-    .watch(&view)
-    .focus_with(move |cx| focus_view.read(cx).focus_handle());
-    window::open_overlay(layer, window, cx);
-}
-
-fn open_as_tab(
-    selected_key: Option<String>,
-    source: Option<TrackerSource>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    cx.set_global(PendingIssue {
-        key: selected_key,
-        source,
-    });
+/// Shows the Issues page with the keyboard in its list.
+fn show_page(window: &mut Window, cx: &mut App) {
     overlay::close(window, cx);
-    dock::open("jira", window, cx);
+    pages::open(pages::ISSUES, window, cx);
+    if let Some(Ok(view)) = pages::view(window, cx).map(|v| v.downcast::<JiraView>()) {
+        let focus = view.read(cx).focus_handle();
+        window.focus(&focus, cx);
+    }
 }
 
 fn open_in_browser(url: String, cx: &mut App) {
@@ -176,5 +148,5 @@ fn ask_agent_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
 
 fn start_mission_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
     overlay::close(window, cx);
-    crate::pages::new_work(new_work(&issue), window, cx);
+    pages::new_work(new_work(&issue), window, cx);
 }
