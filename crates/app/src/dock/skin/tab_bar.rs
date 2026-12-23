@@ -4,6 +4,7 @@ use super::super::{DocTab, hooks, panes};
 use super::{Group, Label, Preview, estimate, measured};
 use crate::actions;
 use crate::pages::Badge;
+use crate::panel::{self, Shelf};
 use gpui_kit::base::dock::{NodeId, PanelId, TabGroupContext};
 use gpui_kit::base::{ElementExt, ObservedElement, TestSupportExt};
 use gpui_kit::{
@@ -145,6 +146,10 @@ impl Group {
             .doc
             .clone()
             .filter(|d| super::rename::is_terminal_tab(d, cx));
+        let tool = l
+            .doc
+            .as_ref()
+            .and_then(|tab| addable(&tab.read(cx).doc, cx));
         let ring = t.selected_ring;
         // A busy chat's state stands in its icon's place.
         let icon = l
@@ -182,6 +187,7 @@ impl Group {
                     &targets,
                     copy_path.as_deref(),
                     rename_doc.clone(),
+                    tool,
                     &menu_select,
                     &menu_closed,
                     cx,
@@ -463,10 +469,22 @@ fn tab_focus_handle(
     tab_focus
 }
 
+/// The name of the tool that `doc` is, when a mission may be without it.
+fn addable(doc: &kernel::doc::Doc, cx: &App) -> Option<&'static str> {
+    let kernel::doc::Doc::Tool { name, .. } = doc else {
+        return None;
+    };
+    let tool = panel::tools(cx)
+        .into_iter()
+        .find(|tool| tool.name == *name)?;
+    matches!(tool.shelf, Shelf::Add(_)).then_some(tool.name)
+}
+
 fn tab_context_menu(
     targets: &CloseTargets,
     copy_path: Option<&str>,
     rename_doc: Option<Entity<DocTab>>,
+    tool: Option<&'static str>,
     select: &TabAction,
     closed: &TabAction,
     cx: &App,
@@ -506,6 +524,17 @@ fn tab_context_menu(
                 actions::dispatch(w, cx, "pane.splitDown");
             }
         });
+    if let Some(tool) = tool {
+        let kept = panel::is_kept(tool, cx);
+        let label = match kept {
+            true => "Only in this mission",
+            false => "Keep in every mission",
+        };
+        menu = menu.item(label, move |w, cx| {
+            panel::keep(tool, !kept, cx);
+            w.refresh();
+        });
+    }
     if let Some(path) = copy_path {
         menu = menu
             .separator()

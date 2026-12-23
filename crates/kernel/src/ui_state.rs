@@ -90,6 +90,23 @@ pub fn value<'a>(key: &str, cx: &'a App) -> Option<&'a Value> {
     cx.try_global::<UiState>()?.values.get(key)
 }
 
+/// Whether the list of names under `key` has `name`.
+pub fn has(key: &str, name: &str, cx: &App) -> bool {
+    value(key, cx)
+        .and_then(Value::as_array)
+        .is_some_and(|names| names.iter().any(|n| n == name))
+}
+
+/// Puts `name` in the list under `key`, or takes it out.
+pub fn keep(key: &str, name: &str, on: bool, cx: &mut App) {
+    let mut names: Vec<String> = get(key, cx).unwrap_or_default();
+    names.retain(|n| n != name);
+    if on {
+        names.push(name.into());
+    }
+    set(key, names, cx);
+}
+
 /// Stores `value` in memory and writes `ui.json` off the UI thread after a short debounce.
 pub fn set(key: &str, value: impl Serialize, cx: &mut App) {
     let Ok(value) = serde_json::to_value(value) else {

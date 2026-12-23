@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use gpui_kit::{AnyView, App, Global, SharedString, Window, WindowId};
+use kernel::ui_state;
 use kit::basis::Icon;
 
 pub const TODAY: &str = "today";
@@ -138,22 +139,40 @@ pub fn spec(id: &str, cx: &App) -> Option<PageSpec> {
     pages.specs.iter().find(|p| p.id == id).cloned()
 }
 
-/// The pages the menu shows itself.
+const KEPT: &str = "menu.kept";
+
+/// Whether the person keeps the page, or the plugin's tab, out of More.
+pub fn is_kept(id: &str, cx: &App) -> bool {
+    ui_state::has(KEPT, id, cx)
+}
+
+pub fn keep(id: &str, on: bool, cx: &mut App) {
+    ui_state::keep(KEPT, id, on, cx);
+    cx.refresh_windows();
+}
+
+/// The pages the menu shows itself, then those the person keeps there.
 pub fn menu(cx: &App) -> Vec<PageSpec> {
-    listed(cx, |place| matches!(place, Place::Menu(_)))
+    listed(cx, |page| match page.place {
+        Place::Menu(_) => true,
+        Place::More(_) => is_kept(&page.id, cx),
+        _ => false,
+    })
 }
 
 /// The pages behind the menu's More.
 pub fn more(cx: &App) -> Vec<PageSpec> {
-    listed(cx, |place| matches!(place, Place::More(_)))
+    listed(cx, |page| {
+        matches!(page.place, Place::More(_)) && !is_kept(&page.id, cx)
+    })
 }
 
-fn listed(cx: &App, wanted: fn(Place) -> bool) -> Vec<PageSpec> {
+fn listed(cx: &App, wanted: impl Fn(&PageSpec) -> bool) -> Vec<PageSpec> {
     let mut pages: Vec<_> = cx
         .try_global::<Pages>()
         .into_iter()
         .flat_map(|pages| &pages.specs)
-        .filter(|page| wanted(page.place))
+        .filter(|page| wanted(page))
         .cloned()
         .collect();
     pages.sort_by_key(|page| page.place);

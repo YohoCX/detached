@@ -10,14 +10,14 @@ use gpui_kit::{
 use kernel::update::{State as UpdateState, Update};
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, On, column, row, tiny};
-use kit::controls::{button, icon_button, popover};
+use kit::controls::{button, context_menu, icon_button, item, menu, popover};
 use kit::frame::{Rail, rail};
 use kit::patterns::{ListRow, agent, list_row};
 use kit::tokens::{height, space};
 
 use super::missions;
 use super::{Shell, ground};
-use crate::pages::{self, Badge, PageSpec};
+use crate::pages::{self, Badge, PageSpec, Place};
 use crate::repos::LOCAL_NAME;
 use crate::{actions, settings, util};
 use ui::key_hints::HintClick;
@@ -45,7 +45,9 @@ impl Shell {
         let place = |page: PageSpec| place(page, &open, cx);
         let shown = pages::menu(cx).into_iter().map(place);
         let rest = unfolded.then(|| more.iter().cloned().map(place));
-        let tabs = unfolded.then(|| self.plugin_rows(cx));
+        let kept = self.plugin_rows(true, cx);
+        let tabs = self.plugin_rows(false, cx);
+        let any = !more.is_empty() || !tabs.is_empty();
         let word = if unfolded { "Less" } else { "More" };
         let hidden_news = !unfolded
             && more
@@ -68,26 +70,29 @@ impl Shell {
         column()
             .gap_0()
             .children(shown)
+            .children(kept)
             .children(rest.into_iter().flatten())
-            .children(tabs.into_iter().flatten())
-            .when(!more.is_empty(), |d| {
+            .children(unfolded.then_some(tabs).into_iter().flatten())
+            .when(any, |d| {
                 d.child(div().relative().child(fold).child(ui::anchor("menu.more")))
             })
     }
 
-    /// The tabs plugins add, after the pages behind More.
-    fn plugin_rows(&self, cx: &App) -> Vec<AnyElement> {
+    /// The tabs plugins add: those kept in the menu, or those behind More.
+    fn plugin_rows(&self, kept: bool, cx: &App) -> Vec<AnyElement> {
         let plugins = self.plugins.1.read(cx).value.as_deref().unwrap_or_default();
         (plugins.iter())
             .filter(|p| p.state == PluginState::On && !p.shadowed)
             .flat_map(|p| p.manifest.tabs.iter().map(move |tab| (&p.manifest.id, tab)))
-            .map(|(plugin, tab)| {
-                let id = format!("plugin.{plugin}.{}", tab.id);
+            .map(|(plugin, tab)| (format!("plugin.{plugin}.{}", tab.id), tab))
+            .filter(|(id, _)| pages::is_kept(id, cx) == kept)
+            .map(|(id, tab)| {
                 let row = list_row(SharedString::from(format!("page.{id}")), tab.title.clone())
                     .on(On::Ground)
                     .leading(Icon::Plugin);
-                row.on_click(move |_, w, cx| actions::dispatch(w, cx, &id))
-                    .into_any_element()
+                let run = id.clone();
+                let row = row.on_click(move |_, w, cx| actions::dispatch(w, cx, &run));
+                movable(id.into(), row, cx)
             })
             .collect()
     }
@@ -216,6 +221,22 @@ pub(super) fn marked(control: impl IntoElement, anchor: &'static str) -> impl In
         .child(ui::anchor(anchor))
 }
 
+/// The row of a page that stands behind More until the person keeps it in the menu.
+fn movable(id: SharedString, row: ListRow, cx: &App) -> AnyElement {
+    let kept = pages::is_kept(&id, cx);
+    let menu_id = SharedString::from(format!("page.menu.{id}"));
+    let word = if kept {
+        "Move to More"
+    } else {
+        "Keep in the menu"
+    };
+    context_menu(menu_id, row, move |_| {
+        let id = id.clone();
+        menu().item(item("keep", word).on_click(move |_, cx| pages::keep(&id, !kept, cx)))
+    })
+    .into_any_element()
+}
+
 fn place(page: PageSpec, open: &pages::Page, cx: &App) -> AnyElement {
     let badge = page.badge.and_then(|badge| badge(cx));
     let row = list_row(
@@ -231,9 +252,13 @@ fn place(page: PageSpec, open: &pages::Page, cx: &App) -> AnyElement {
         None => row,
     };
     let id = page.id.clone();
+    let row = row.on_click(move |_, w, cx| pages::open(&id, w, cx));
     div()
         .relative()
-        .child(row.on_click(move |_, w, cx| pages::open(&id, w, cx)))
+        .child(match page.place {
+            Place::More(_) => movable(page.id.clone(), row, cx),
+            _ => row.into_any_element(),
+        })
         .child(ui::anchor(format!("page.{}", page.id)))
         .into_any_element()
 }

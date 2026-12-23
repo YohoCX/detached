@@ -183,6 +183,49 @@ fn a_terminal_opens_directly_for_a_single_checkout(cx: &mut TestAppContext) {
     assert!(matches!(shown, Some(Doc::Terminal { cwd, .. }) if cwd == expected));
 }
 
+#[gpui_kit::test]
+fn a_tool_kept_in_every_mission_stands_in_the_next_one(cx: &mut TestAppContext) {
+    let mut mission = String::new();
+    let cx = &mut open_app_with(cx, |sb| {
+        let root = repo(sb, "api");
+        let tree = sb.path("topic");
+        sb.git(
+            &root,
+            &["worktree", "add", "-b", "topic", tree.to_str().unwrap()],
+        );
+        let workspace = &sb.state.get_settings().workspaces[0].id;
+        let trees = [tree.display().to_string()];
+        mission = detached_core::sessions::adopt(&sb.state, workspace, "Topic", &trees)
+            .unwrap()
+            .id;
+    });
+    cx.simulate_resize(gpui_kit::size(px(2400.), px(900.)));
+    let docs = |cx: &mut VisualTestContext| {
+        cx.update(|w, cx| dock::open("docs", w, cx));
+        settle(cx);
+    };
+    docs(cx);
+    let turn = |cx: &mut VisualTestContext, word: &str| {
+        cx.update(|w, cx| w.right_click("tab.docs", cx));
+        settle(cx);
+        cx.update(|w, cx| assert!(ui::menu::pick(word, w, cx)));
+        settle(cx);
+    };
+    turn(cx, "Keep in every mission");
+
+    cx.click(gpui_kit::SharedString::from(format!(
+        "sessions.row.{mission}"
+    )));
+    settle(cx);
+    wait_until(cx, |cx| cx.find("tab.docs").is_some());
+    docs(cx);
+    act(cx, "tab.close");
+    assert!(cx.find("tab.docs").is_some(), "a kept tool stays");
+    turn(cx, "Only in this mission");
+    act(cx, "tab.close");
+    assert!(cx.find("tab.docs").is_none());
+}
+
 struct Stub;
 
 impl Render for Stub {

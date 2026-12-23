@@ -53,7 +53,7 @@ use gpui_kit::{
 };
 
 use crate::actions::{self, Group, Registration};
-use crate::panel::{self, Shelf};
+use crate::panel;
 use kernel::doc::Doc;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
@@ -246,17 +246,12 @@ fn build_area(key: String, window: &mut Window, cx: &mut App) -> Entity<DockArea
     area
 }
 
-/// The tools that stand in the panel from the start and cannot be closed.
+/// The tools that stand in every mission's panel and cannot be closed.
 fn pinned(cx: &App) -> Vec<Doc> {
     if Workspace::get(cx).session_tab_only() {
         return vec![];
     }
-    let mut tools: Vec<_> = panel::tools(cx)
-        .into_iter()
-        .filter(|tool| matches!(tool.shelf, Shelf::Pinned(_)))
-        .collect();
-    tools.sort_by_key(|tool| tool.shelf);
-    let tools = tools.into_iter().map(|tool| Doc::Tool {
+    let tools = panel::standing(cx).into_iter().map(|tool| Doc::Tool {
         name: tool.name.into(),
         tab: tool.id.into(),
     });
