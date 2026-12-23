@@ -118,12 +118,16 @@ jobs:
           import json, sys, tomllib
           with open(sys.argv[1], "rb") as f:
               m = tomllib.load(f)
+          with open("plugins/plugins.json", "rb") as f:
+              known = json.load(f)["plugins"]
+          # A version once published keeps the oldest app it runs on.
+          kept = [e["min_app"] for e in known if (e["id"], e["version"]) == (m["id"], m["version"])]
           print(json.dumps({
               "id": m["id"],
               "name": m.get("name", m["id"]),
               "description": m.get("description", ""),
               "version": m["version"],
-              "min_app": m.get("min_app", sys.argv[2]),
+              "min_app": kept[0] if kept else sys.argv[2],
           }))
           PY
           )
