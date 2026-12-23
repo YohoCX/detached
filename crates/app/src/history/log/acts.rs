@@ -2,17 +2,17 @@
 
 use detached_core::error::Error;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Escape;
 use gpui_kit::{
     App, ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Window, div,
 };
 use kernel::activity::{Activity, Level, Notice};
 use kernel::calls::{BranchEdit, BranchResult, CommitComparison};
 use kernel::invalidate;
-use ui::key_hints::{HintChange, HintClick};
-use ui::{self, space, text, theme};
+use kit::basis::{code, row, small};
+use kit::controls::{button, checkbox, field};
+use kit::tokens::{height, space, width};
 
 use super::Log;
 use crate::history::Pick;
@@ -38,7 +38,7 @@ impl Log {
             return;
         };
         let sha = row.sha.clone();
-        let at = ui::menu::list_anchor(&self.scroll, index, kit::tokens::height::row());
+        let at = ui::menu::list_anchor(&self.scroll, index, height::row());
         self.menu(&sha, at, window, cx);
     }
 
@@ -213,77 +213,60 @@ impl Log {
         cx.notify();
     }
 
-    pub(super) fn bar(&self, b: &NewBranch, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = theme(cx);
+    pub(super) fn branch_bar(
+        &self,
+        b: &NewBranch,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let short = ui::fmt::short_sha(&b.sha, 10).to_string();
         let blank = self.name.read(cx).value().trim().is_empty();
-        div()
+        let what = row()
+            .id("log.new")
+            .test_support()
+            .aria_label(format!("New branch at {short}"))
+            .gap(space::XS)
+            .child(small("New branch at").dim())
+            .child(code(short).dim());
+        let name = div()
+            .flex_1()
+            .min_w(width::letters(12))
+            .max_w(width::letters(32))
+            .child(field("log.branch", &self.name, "Branch name"));
+        let this = cx.weak_entity();
+        let checkout = checkbox("log.checkout", "Checkout")
+            .checked(b.checkout)
+            .on_change(move |on, _, cx| {
+                _ = this.update(cx, |this, cx| {
+                    if let Some(b) = &mut this.branch {
+                        b.checkout = on;
+                        cx.notify();
+                    }
+                });
+            });
+        let ends = row()
+            .flex_none()
+            .child(checkout)
+            .child(
+                button("log.cancel", "Cancel")
+                    .quiet()
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+            )
+            .child(
+                button("log.create", "Create")
+                    .main()
+                    .disabled(blank)
+                    .on_click(cx.listener(|this, _, _, cx| this.create(cx))),
+            );
+        row()
             .id("log.newBar")
             .test_support()
-            .flex()
             .flex_none()
             .flex_wrap()
-            .min_w_0()
-            .items_center()
-            .gap(space::SM)
             .px(space::MD)
-            .py(space::SM)
-            .border_b_1()
-            .border_color(t.line)
-            .text_size(text::small())
+            .pb(space::SM)
             .on_action(cx.listener(|this, _: &Escape, _, cx| this.cancel(cx)))
-            .child(
-                div()
-                    .id("log.new")
-                    .test_support()
-                    .aria_label(format!("New branch at {short}"))
-                    .flex()
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .gap(space::XS)
-                    .text_color(t.muted)
-                    .child("New branch at")
-                    .child(div().font_family(theme::mono(cx)).child(short)),
-            )
-            .child(
-                ui::input(&self.name, cx)
-                    .id("log.branch")
-                    .flex_1()
-                    .min_w(theme::history::BRANCH_MIN)
-                    .max_w(theme::history::branch_max()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(space::SM)
-                    .child(
-                        Checkbox::new("log.checkout")
-                            .checked(b.checkout)
-                            .label("Checkout")
-                            .text_size(text::small())
-                            .on_hint_change(
-                                true,
-                                cx.listener(|this, on: &bool, _, cx| {
-                                    if let Some(b) = &mut this.branch {
-                                        b.checkout = *on;
-                                        cx.notify();
-                                    }
-                                }),
-                            ),
-                    )
-                    .child(
-                        ui::primary_button("log.create", "Create", cx)
-                            .test_support()
-                            .when(blank, |b| b.opacity(0.5))
-                            .on_hint_click(cx.listener(|this, _, _, cx| this.create(cx))),
-                    )
-                    .child(
-                        ui::button("log.cancel", "Cancel", cx)
-                            .test_support()
-                            .on_hint_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                    ),
-            )
+            .child(what)
+            .child(name)
+            .child(ends)
     }
 }

@@ -211,29 +211,6 @@ pub mod usage {
     }
 }
 
-pub mod history {
-    use gpui_kit::{Pixels, px};
-
-    pub const FILTER_MIN: Pixels = px(72.);
-    pub const BRANCH_MIN: Pixels = px(120.);
-
-    pub fn bar() -> Pixels {
-        super::scale(px(34.))
-    }
-
-    pub fn refs_max() -> Pixels {
-        super::scale(px(180.))
-    }
-
-    pub fn branch_max() -> Pixels {
-        super::scale(px(240.))
-    }
-
-    pub fn status_min() -> Pixels {
-        super::scale(px(96.))
-    }
-}
-
 pub mod files {
     use gpui_kit::{Pixels, px};
 

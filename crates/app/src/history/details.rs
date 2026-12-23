@@ -1,25 +1,26 @@
 //! Commit details panel for the log and MR Commits tab.
 
-use std::ops::Range;
 use std::rc::Rc;
 
 use detached_core::types;
 use gpui_kit::base::{ObservedElement, SelectableText, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, FocusHandle, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role, ScrollStrategy,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Task, UniformListScrollHandle,
-    Window, div, prelude::FluentBuilder, relative, uniform_list,
+    App, ClickEvent, ClipboardItem, Context, Div, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Render, Role, ScrollStrategy, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Task, UniformListScrollHandle, Window, div,
+    prelude::FluentBuilder, relative,
 };
 
-use super::message;
+use super::{line, message};
 use crate::files::{self, DiffDoc};
 use crate::util::{self, Status, ago_text, base_name, dir_name, now, status_of, when};
 use kernel::calls::{CommitComparison, CommitView, EMPTY_TREE, Scope};
 use kernel::workspace::Workspace;
-use ui::fmt::short_sha;
-use ui::key_hints::HintClick;
-use ui::{self, Icon, radius, space, text, theme};
+use kit::basis::{Icon, code, column, list, row, small, target, tiny};
+use kit::controls::{icon_button, tip};
+use kit::tokens::{height, radius, space, text};
+use kit::{Tone, colors};
+use ui::fmt::{count, short_sha};
 
 const BRANCHES: &str = "Show branches containing this commit";
 
@@ -33,13 +34,42 @@ fn selectable(id: &'static str, s: impl Into<SharedString>) -> ObservedElement<S
         .child(SelectableText::new("text", s))
 }
 
-fn with_tip(
-    d: ObservedElement<Stateful<Div>>,
-    tip: impl Into<SharedString>,
+/// Words with more to say under the pointer.
+fn fact(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    more: impl Into<SharedString>,
 ) -> ObservedElement<Stateful<Div>> {
-    let tip = tip.into();
-    d.aria_description(tip.clone())
-        .tooltip(ui::tooltip::for_text(tip))
+    let more = more.into();
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(label)
+        .aria_description(more.clone())
+        .min_w_0()
+        .tooltip(tip(more))
+}
+
+/// Such words that do something when pressed.
+fn act(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    more: impl Into<SharedString>,
+    cx: &App,
+) -> ObservedElement<Stateful<Div>> {
+    let (label, over) = (label.into(), colors(cx).hov);
+    fact(id, label.clone(), more)
+        .role(Role::Button)
+        .relative()
+        .flex_none()
+        .rounded(radius::LETTER)
+        .cursor_pointer()
+        .hover(move |s| s.bg(over))
+        .child(target(None, Some(label)))
+}
+
+fn dot() -> impl IntoElement {
+    div().flex_none().child(tiny("·").faint())
 }
 
 type OnClose = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -130,35 +160,23 @@ impl CommitDetails {
         self
     }
 
-    fn close_button(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+    fn close_button(&self) -> Option<impl IntoElement + use<>> {
         let on_close = self.on_close.clone()?;
-        Some(
-            ui::titled(
-                ui::icon_button(
-                    "details.close",
-                    Icon::Close.size(ui::theme::control::SMALL_ICON),
-                    cx,
-                ),
-                "Close commit details",
-            )
-            .test_support()
-            .on_hint_click(move |_, window, cx| on_close(window, cx)),
-        )
+        let close = icon_button("details.close", Icon::Close, "Close commit details");
+        Some(close.on_click(move |_, window, cx| on_close(window, cx)))
     }
 
-    fn title_row(&self, title: impl Into<SharedString>, cx: &App) -> Div {
-        div()
-            .flex()
+    fn title_row(&self, title: impl Into<SharedString>) -> Div {
+        row()
             .items_start()
-            .gap(space::SM)
             .child(
                 selectable("details.subject", title)
                     .flex_1()
                     .min_w_0()
-                    .font_weight(FontWeight::BOLD)
-                    .text_size(text::title()),
+                    .py(space::XS)
+                    .font_weight(FontWeight::MEDIUM),
             )
-            .children(self.close_button(cx))
+            .children(self.close_button())
     }
 
     fn find_branches(&mut self, sha: String, cx: &mut Context<Self>) {
@@ -257,284 +275,204 @@ impl CommitDetails {
     }
 
     /// The selected range: its count, then the oldest's first parent to the newest.
-    fn range(&self, c: &types::CommitDetails, cx: &App) -> Div {
+    fn range(&self, c: &types::CommitDetails) -> Div {
         let (base, title) = if self.comparison == CommitComparison::Between {
             (c.sha.as_str(), "Compare revisions".into())
         } else {
             (
                 c.parents.first().map_or(EMPTY_TREE, String::as_str),
-                format!("{} commits", self.shas.len()),
+                count(self.shas.len(), "commit", "commits"),
             )
         };
         let range = format!("{} → {}", short_sha(base, 10), short_sha(&self.shas[0], 10));
-        div().child(self.title_row(title, cx)).child(
-            selectable("details.range", range)
-                .font_family(theme::mono(cx))
-                .text_size(text::small())
-                .text_color(theme(cx).muted),
-        )
+        let words = div()
+            .id("details.range")
+            .test_support()
+            .aria_label(range.clone())
+            .child(code(range).dim());
+        column()
+            .gap(space::XS)
+            .child(self.title_row(title))
+            .child(words)
     }
 
     fn commit(&self, c: &types::CommitDetails, cx: &Context<Self>) -> Div {
-        let t = theme(cx);
-        let mono = theme::mono(cx);
         let message = c.message.trim();
         let (subject, body) = message.split_once('\n').unwrap_or((message, ""));
         let body = body.trim();
+        column()
+            .gap(space::XS)
+            .child(self.title_row(subject.to_owned()))
+            .when(!body.is_empty(), |d| {
+                d.child(selectable("details.body", body.to_owned()))
+            })
+            .child(self.who(c, cx))
+            .child(self.links(c, cx))
+    }
+
+    /// Its revision, who made it and when.
+    fn who(&self, c: &types::CommitDetails, cx: &App) -> impl IntoElement + use<> {
         let person = |(name, email, time): (&String, &String, i64)| {
             format!("{name} <{email}>, {}", when(time))
         };
         let author = (&c.author, &c.author_email, c.author_time);
         let committer = (&c.committer, &c.committer_email, c.committer_time);
-        let author_label = person(author);
-        let author_tip: SharedString = if committer != author {
-            format!("Author: {author_label}\nCommitter: {}", person(committer)).into()
-        } else {
-            author_label.clone().into()
+        let label = person(author);
+        let more = match committer == author {
+            true => label.clone(),
+            false => format!("Author: {label}\nCommitter: {}", person(committer)),
         };
-        let exact_time = when(c.author_time);
-        let rel_time = ago_text(c.author_time, now());
-        let full_sha = c.sha.clone();
-        let sha_tip: SharedString = format!("{full_sha}\nClick to copy").into();
-        let commit = with_tip(
-            div()
-                .id("Commit")
-                .test_support()
-                .role(Role::Button)
-                .aria_label(full_sha.clone())
-                .flex_none()
-                .px(space::XXS)
-                .rounded(radius::BADGE)
-                .font_family(mono.clone())
-                .text_color(t.fg)
-                .cursor_pointer()
-                .hover(|s| s.bg(t.hover))
-                .on_hint_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(full_sha.clone()));
-                    kernel::activity::say(format!("Copied {full_sha}"), false, cx);
-                })
-                .child(short_sha(&c.sha, 10).to_string()),
-            sha_tip,
-        );
-        let author_el = with_tip(
-            div()
-                .id("Author")
-                .test_support()
-                .aria_label(author_label)
-                .min_w_0()
-                .truncate()
-                .text_color(t.fg)
-                .child(c.author.clone()),
-            author_tip,
-        );
-        let date_el = with_tip(
-            div()
-                .id("details.date")
-                .test_support()
-                .aria_label(exact_time.clone())
-                .flex_none()
-                .child(rel_time),
-            exact_time,
-        );
-        let sep = || div().flex_none().child("·");
-        let meta_line = div()
+        let sha = c.sha.clone();
+        let revision = act("Commit", sha.clone(), format!("{sha}\nClick to copy"), cx)
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(sha.clone()));
+                kernel::activity::say(format!("Copied {sha}"), false, cx);
+            })
+            .child(code(short_sha(&c.sha, 10).to_owned()));
+        let at = when(c.author_time);
+        row()
             .id("details.meta")
             .test_support()
-            .flex()
-            .items_center()
             .gap(space::XS)
-            .min_w_0()
-            .whitespace_nowrap()
-            .child(commit)
-            .child(sep())
-            .child(author_el)
-            .child(sep())
-            .child(date_el);
-        let parents: Vec<_> = c.parents.iter().map(|p| short_sha(p, 10)).collect();
-        let parent_id = if parents.len() > 1 {
+            .child(revision)
+            .child(dot())
+            .child(fact("Author", label, more).child(tiny(c.author.clone()).dim()))
+            .child(dot())
+            .child(
+                fact("details.date", at.clone(), at)
+                    .flex_none()
+                    .child(tiny(ago_text(c.author_time, now())).dim()),
+            )
+    }
+
+    /// What it came from and the branches it is in.
+    fn links(&self, c: &types::CommitDetails, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let shown: Vec<_> = c.parents.iter().map(|p| short_sha(p, 10)).collect();
+        let shown = shown.join(" ");
+        let id = if c.parents.len() > 1 {
             "Parents"
         } else {
             "Parent"
         };
-        let parents_el = (!parents.is_empty()).then(|| {
-            let shown = parents.join(" ");
-            let tip: SharedString = c.parents.join("\n").into();
-            div()
-                .flex()
-                .items_center()
+        let parents = (!c.parents.is_empty()).then(|| {
+            row()
                 .gap(space::XS)
-                .when(parents.len() == 1, |d| d.flex_none())
-                .when(parents.len() > 1, |d| d.min_w_0())
-                .whitespace_nowrap()
-                .child(div().flex_none().child(parent_id))
-                .child(with_tip(
-                    div()
-                        .id(parent_id)
-                        .test_support()
-                        .aria_label(shown.clone())
-                        .min_w_0()
-                        .truncate()
-                        .font_family(mono)
-                        .child(shown),
-                    tip,
-                ))
+                .child(div().flex_none().child(tiny(id).faint()))
+                .child(fact(id, shown.clone(), c.parents.join("\n")).child(code(shown).dim()))
+                .child(dot())
         });
-        let branches: AnyElement = match &self.branches {
+        let branches = match &self.branches {
             None => {
                 let sha = c.sha.clone();
-                with_tip(
-                    div()
-                        .id("Branches")
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label(BRANCHES)
-                        .flex_none()
-                        .text_color(t.accent)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .cursor_pointer()
-                        .on_hint_click(
-                            cx.listener(move |this, _, _, cx| this.find_branches(sha.clone(), cx)),
-                        )
-                        .child("Branches…"),
-                    BRANCHES,
-                )
-                .into_any_element()
+                act("Branches", BRANCHES, BRANCHES, cx)
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.find_branches(sha.clone(), cx)),
+                    )
+                    .child(tiny("Branches…").strong())
             }
-            Some(Ok(text) | Err(text)) => with_tip(
-                div()
-                    .id("Branches")
-                    .test_support()
-                    .aria_label(text.clone())
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(text.clone()),
-                text.clone(),
-            )
-            .into_any_element(),
+            Some(Ok(text) | Err(text)) => fact("Branches", text.clone(), text.clone())
+                .flex_1()
+                .child(tiny(text.clone()).dim()),
         };
-        let links_line = div()
+        row()
             .id("details.links")
             .test_support()
-            .flex()
-            .items_center()
             .gap(space::XS)
-            .min_w_0()
-            .whitespace_nowrap()
-            .when_some(parents_el, |d, parents| d.child(parents).child(sep()))
-            .child(branches);
-        let fields = div()
-            .flex()
-            .flex_col()
-            .gap(space::XXS)
-            .mt(space::SM)
-            .text_size(text::small())
-            .text_color(t.muted)
-            .child(meta_line)
-            .child(links_line);
-        div()
-            .child(self.title_row(subject.to_string(), cx))
-            .when(!body.is_empty(), |d| {
-                d.child(selectable("details.body", body.to_string()).mt(space::XS))
-            })
-            .child(fields)
+            .children(parents)
+            .child(branches)
     }
 
-    fn rows(
+    fn file(
         &self,
-        range: Range<usize>,
+        i: usize,
         window: &Window,
         cx: &Context<Self>,
-    ) -> Vec<impl IntoElement + use<>> {
+    ) -> Option<impl IntoElement + use<>> {
         let Some(Ok(d)) = &self.data else {
-            return vec![];
+            return None;
         };
-        let t = theme(cx);
+        let c = d.files.get(i)?;
+        let status = status_of(c);
+        let more = match &c.orig_path {
+            Some(orig) => format!("{orig} → {}", c.path),
+            None => c.path.clone(),
+        };
+        let tone = match status {
+            Status::Added | Status::Untracked => Tone::Good,
+            Status::Deleted | Status::Conflict => Tone::Bad,
+            Status::Modified | Status::Renamed => Tone::Faint,
+        };
+        let name = small(base_name(&c.path).to_owned());
+        let name = match status {
+            Status::Deleted => name.faint(),
+            _ => name,
+        };
+        let picked = self.sel == Some(i);
         let focused = self.focus.is_focused(window);
-        d.files[range.clone()]
-            .iter()
-            .zip(range)
-            .map(|(c, i)| {
-                let status = status_of(c);
-                let tip: SharedString = match &c.orig_path {
-                    Some(orig) => format!("{orig} → {}", c.path).into(),
-                    None => c.path.clone().into(),
-                };
-                let on = self.sel == Some(i);
-                ui::list_row(("details.file", i), on, focused, cx)
+        let row = line(("details.file", i), &c.path, picked, focused, cx)
+            .aria_description(more.clone())
+            .tooltip(tip(more))
+            .child(
+                div()
+                    .id("letter")
                     .test_support()
-                    .role(Role::ListBoxOption)
-                    .aria_label(c.path.clone())
-                    .aria_description(tip.clone())
-                    .aria_selected(on)
-                    .h(ui::theme::control::height())
-                    .px(space::MD)
-                    .whitespace_nowrap()
-                    .tooltip(ui::tooltip::for_text(tip))
-                    .child(
-                        ui::status(status, cx)
-                            .id("letter")
-                            .test_support()
-                            .aria_label(util::letter(status)),
-                    )
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .when(status == Status::Deleted, |d| {
-                                d.line_through().text_color(t.muted)
-                            })
-                            .child(base_name(&c.path).to_string()),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(t.muted)
-                            .child(dir_name(&c.path).to_string()),
-                    )
-                    .on_hint_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
-                        this.open(i, e.click_count() > 1, w, cx)
-                    }))
-            })
-            .collect()
+                    .aria_label(util::letter(status))
+                    .flex_none()
+                    .child(code(util::letter(status)).tone(tone)),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .when(status == Status::Deleted, |d| d.line_through())
+                    .child(name),
+            )
+            .child(small(dir_name(&c.path).to_owned()).faint())
+            .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+                this.focus.focus(w, cx);
+                this.open(i, e.click_count() > 1, w, cx)
+            }));
+        Some(row)
     }
 }
 
 impl Render for CommitDetails {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
-        let root = div()
+        let root = column()
             .id("details")
             .test_support()
-            .flex()
-            .flex_col()
             .size_full()
-            .min_w_0();
+            .gap_0()
+            .text_size(text::small())
+            .line_height(height::words());
         let d = match &self.data {
             Some(Ok(d)) => d,
             other => {
-                let (text, color) = match other {
-                    Some(Err(e)) => (SharedString::from(e.clone()), t.error),
-                    _ => (SharedString::from("Loading…"), t.muted),
+                let (text, tone) = match other {
+                    Some(Err(e)) => (SharedString::from(e.clone()), Tone::Bad),
+                    _ => ("Loading…".into(), Tone::Faint),
                 };
+                let close = self.close_button();
                 return root
-                    .when_some(self.close_button(cx), |r, close| {
-                        r.child(div().flex().justify_end().p(space::MD).child(close))
-                    })
-                    .child(message("details.message", text, color));
+                    .children(close.map(|c| row().justify_end().p(space::SM).child(c)))
+                    .child(message("details.message", text, tone));
             }
         };
         let info = if self.shas.len() > 1 {
-            self.range(&d.commit, cx)
+            self.range(&d.commit)
         } else {
             self.commit(&d.commit, cx)
         };
         let n = d.files.len();
-        let mut head = format!("{n} file{}", if n == 1 { "" } else { "s" });
+        let mut head = count(n, "file", "files");
         if self.comparison == CommitComparison::Worktree {
             head += " changed since, in the working tree";
         }
-        let list = cx.processor(|this, range, window, cx| this.rows(range, window, cx));
+        let this = cx.entity();
+        let files = list("details.rows", n, move |i, window, cx| {
+            this.update(cx, |this, cx| {
+                div().pr(space::SM).children(this.file(i, window, cx))
+            })
+        });
         root.child(
             div()
                 .id("details.info")
@@ -542,9 +480,8 @@ impl Render for CommitDetails {
                 .flex_none()
                 .max_h(relative(0.5))
                 .overflow_y_scroll()
-                .p(space::MD)
-                .border_b_1()
-                .border_color(t.line)
+                .px(space::MD)
+                .py(space::SM)
                 .child(info),
         )
         .child(
@@ -554,33 +491,25 @@ impl Render for CommitDetails {
                 .aria_label(head.clone())
                 .flex_none()
                 .px(space::MD)
-                .py(space::SM)
-                .text_size(text::label())
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.muted)
-                .child(head.to_uppercase()),
+                .py(space::XS)
+                .child(tiny(head).dim().strong()),
         )
         .child(
-            div()
+            column()
                 .id("details.files")
                 .test_support()
                 .track_focus(&self.focus)
                 .role(Role::ListBox)
-                .flex()
                 .flex_1()
                 .min_h_0()
+                .pl(space::SM)
                 .pb(space::SM)
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
                     if this.key(&e.keystroke.key, w, cx) {
                         cx.stop_propagation();
                     }
                 }))
-                .child(
-                    uniform_list("details.rows", n, list)
-                        .track_scroll(&self.scroll)
-                        .flex_1()
-                        .px(space::SM),
-                ),
+                .child(files.track(&self.scroll)),
         )
     }
 }

@@ -3,17 +3,16 @@
 use std::collections::HashMap;
 
 use detached_core::types::LogRefs;
-use gpui_kit::component::select::SelectItem;
 use gpui_kit::{Global, SharedString};
 use kernel::calls::ScopeId;
 
 pub(super) const PATH: usize = 2;
 
-/// The inputs of `Filters::fields`: id, placeholder and width.
-pub(super) const FIELDS: [(&str, &str, f32); 3] = [
-    ("log.text", "Text or hash", 180.),
-    ("log.author", "Author", 120.),
-    ("log.path", "Path", 120.),
+/// The inputs of `Filters::fields`: id, placeholder and the most letters of room.
+pub(super) const FIELDS: [(&str, &str, usize); 3] = [
+    ("log.text", "Text or hash", 24),
+    ("log.author", "Author", 16),
+    ("log.path", "Path", 16),
 ];
 
 /// Filters kept while the panel is closed.
@@ -35,32 +34,50 @@ impl Default for Filters {
     }
 }
 
+impl Filters {
+    /// The lines whose history it shows.
+    pub(super) fn lines(&self) -> Option<String> {
+        match &self.refs {
+            LogRefs::Lines { start, end, .. } => Some(format!("Lines {start}–{end}")),
+            _ => None,
+        }
+    }
+
+    /// What narrows the log, in words.
+    pub(super) fn words(&self) -> Vec<String> {
+        let refs = match &self.refs {
+            LogRefs::Head => Some("Revision: HEAD".into()),
+            LogRefs::Branch { name } => Some(format!("Branch: {name}")),
+            LogRefs::Lines { .. } => self.lines(),
+            LogRefs::All => None,
+        };
+        let ranged = matches!(self.refs, LogRefs::Lines { .. });
+        let fields = FIELDS.iter().zip(&self.fields).enumerate();
+        let fields = fields.filter_map(|(i, ((_, label, _), value))| {
+            let value = match (ranged, i) {
+                (true, PATH) => value.as_str(),
+                (true, _) => return None,
+                (false, _) => value.trim(),
+            };
+            (!value.is_empty()).then(|| format!("{label}: {value}"))
+        });
+        refs.into_iter().chain(fields).collect()
+    }
+}
+
 #[derive(Default)]
 pub(super) struct LogFilters(pub(super) HashMap<ScopeId, Filters>);
 
 impl Global for LogFilters {}
 
-#[derive(Clone)]
-pub(super) struct Refs(pub(super) SharedString, pub(super) LogRefs);
-
-impl SelectItem for Refs {
-    type Value = LogRefs;
-
-    fn title(&self) -> SharedString {
-        self.0.clone()
-    }
-
-    fn value(&self) -> &LogRefs {
-        &self.1
-    }
-}
-
-pub(super) fn choices(names: &[String]) -> Vec<Refs> {
+/// The revisions to pick from: `lines` too, while the log shows the history of some.
+pub(super) fn choices(names: &[String], lines: Option<&LogRefs>) -> Vec<(SharedString, LogRefs)> {
     let fixed = [("All branches", LogRefs::All), ("HEAD", LogRefs::Head)];
-    let fixed = fixed.map(|(title, refs)| Refs(title.into(), refs));
+    let fixed = fixed.map(|(title, refs)| (title.into(), refs));
     let branches = names.iter().map(|name| {
         let refs = LogRefs::Branch { name: name.clone() };
-        Refs(name.clone().into(), refs)
+        (name.clone().into(), refs)
     });
-    fixed.into_iter().chain(branches).collect()
+    let lines = lines.map(|refs| ("Selected lines".into(), refs.clone()));
+    fixed.into_iter().chain(branches).chain(lines).collect()
 }

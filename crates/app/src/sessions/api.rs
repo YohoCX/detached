@@ -51,6 +51,11 @@ pub(crate) fn open_finish(id: &str, window: &mut Window, cx: &mut App) {
     super::finish::open(Some(id.into()), window, cx);
 }
 
+/// Asks once, then deletes the mission.
+pub(crate) fn ask_delete(set: &Workset, cx: &mut App) {
+    super::delete::ask(set, cx);
+}
+
 /// Opens a mission on its chat and the tools it had.
 pub(crate) fn resume(id: &str, window: &mut Window, cx: &mut App) {
     select(id, window, cx);

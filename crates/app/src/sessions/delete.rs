@@ -38,7 +38,7 @@ pub(super) fn overlay(_: &mut Window, cx: &mut App) -> AnyView {
     view.into()
 }
 
-pub(crate) fn ask(set: &Workset, cx: &mut App) {
+pub(super) fn ask(set: &Workset, cx: &mut App) {
     if let Some(view) = cx.try_global::<Shown>().and_then(|s| s.0.upgrade()) {
         view.update(cx, |view, cx| view.ask(set.clone(), cx));
     }

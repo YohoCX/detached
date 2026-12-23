@@ -326,6 +326,6 @@ pub(super) fn acts(set: &Workset, spot: Spot, shell: WeakEntity<Shell>, cx: &App
         .item(
             item("delete", "Delete…")
                 .danger()
-                .on_click(move |_, cx| sessions::delete::ask(&delete, cx)),
+                .on_click(move |_, cx| sessions::ask_delete(&delete, cx)),
         )
 }

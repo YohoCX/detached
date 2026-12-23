@@ -4,7 +4,7 @@ pub(crate) mod attention;
 mod changed;
 mod changes;
 mod checks;
-pub(crate) mod delete;
+mod delete;
 pub(crate) mod finish;
 mod mission;
 pub(crate) mod provision;
