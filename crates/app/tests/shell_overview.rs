@@ -454,28 +454,16 @@ fn the_leader_opens_docs_and_history(cx: &mut TestAppContext) {
         }
     });
 
-    // Leader D opens Docs screen, loads docs via Interest, j/k/Ctrl+N/P move, Enter opens file.
+    // Leader D opens Docs with the keyboard in its filter; Enter opens what is found first.
     app.press("secondary-shift-space");
     app.press("d");
-    wait_until(app, |cx| cx.find(("docs.screen.row", 1usize)).is_some());
-    assert_eq!(
-        app.find(("docs.screen.row", 0usize)).unwrap().selected(),
-        Some(true)
-    );
-    app.press("j");
-    assert_eq!(
-        app.find(("docs.screen.row", 1usize)).unwrap().selected(),
-        Some(true)
-    );
-    app.press("ctrl-p");
-    assert_eq!(
-        app.find(("docs.screen.row", 0usize)).unwrap().selected(),
-        Some(true)
-    );
+    wait_until(app, |cx| cx.find("docs.doc.docs/arch.md").is_some());
+    app.input("choice");
+    wait_until(app, |cx| cx.find("docs.doc.docs/arch.md").is_none());
     app.press("enter");
-    assert!(app.find("docs.screen").is_none());
     wait_until(app, |cx| {
-        matches!(cx.workspace(|w, _| w.shown().cloned()), Some(Doc::File(_)))
+        let shown = cx.workspace(|w, _| w.shown().cloned());
+        matches!(shown, Some(Doc::File(at)) if at.path.ends_with("-choice.md"))
             && cx.find("markdown").is_some()
     });
 

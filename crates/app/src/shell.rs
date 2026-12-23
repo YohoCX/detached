@@ -228,7 +228,6 @@ impl Shell {
         dock::new_window(window, cx);
         let overlay_layer = cx.new(ui::Overlay::new);
         ui::overlay::bind_window(window, &overlay_layer, cx);
-        ui::screen::init(cx);
         let scope = workspace.read(cx).scope().clone();
         let plugin_scope = scope.id().clone();
         let plugins_interest = Interest::observe_view(

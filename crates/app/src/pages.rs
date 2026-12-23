@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use gpui_kit::{AnyView, App, Global, SharedString, Window, WindowId};
+use gpui_kit::{AnyView, App, Focusable, Global, SharedString, Window, WindowId};
 use kernel::ui_state;
 use kit::basis::Icon;
 
@@ -211,6 +211,14 @@ pub fn is_open(id: &str, window: &Window, cx: &App) -> bool {
 
 pub fn open(id: &str, window: &mut Window, cx: &mut App) {
     open_page(Page::new(id.to_owned()), window, cx);
+}
+
+/// Opens the page `id` with the keyboard in it.
+pub fn open_focused<V: Focusable>(id: &'static str, window: &mut Window, cx: &mut App) {
+    open(id, window, cx);
+    if let Some(Ok(list)) = view(window, cx).map(|v| v.downcast::<V>()) {
+        window.focus(&list.focus_handle(cx), cx);
+    }
 }
 
 pub fn open_page(page: Page, window: &mut Window, cx: &mut App) {
