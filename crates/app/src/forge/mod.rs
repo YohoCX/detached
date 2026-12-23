@@ -86,7 +86,12 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             "panel.mergeRequests",
             "Merge Requests",
             Group::View,
-            |w, cx| pages::open(pages::MERGE_REQUESTS, w, cx),
+            |w, cx| {
+                pages::open(pages::MERGE_REQUESTS, w, cx);
+                if let Some(Ok(list)) = pages::view(w, cx).map(|v| v.downcast::<MrList>()) {
+                    list.update(cx, |list, cx| list.focus(w, cx));
+                }
+            },
         ),
         actions::register(cx, "panel.pipelines", "Pipelines", Group::View, |w, cx| {
             pages::open(pages::PIPELINES, w, cx)

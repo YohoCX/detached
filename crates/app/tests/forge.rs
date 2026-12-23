@@ -203,7 +203,6 @@ fn the_gitlab_list_row_opens_the_mr(cx: &mut TestAppContext) {
         texts.iter().any(|t| t == "!1 · tester · feature → main"),
         "{texts:?}"
     );
-    act(cx, "pane.splitDown");
     assert_eq!(cx.find(row).unwrap().selected(), Some(false));
     cx.click(row);
     assert_eq!(shown_mr(cx), Some(1));
@@ -293,19 +292,18 @@ fn an_ambiguous_host_says_so_and_settings_picks_the_account(cx: &mut TestAppCont
     cx.click("mrs.settings");
     let account = ("settings.forgeAccount", 0usize);
     wait_until(cx, |cx| cx.find(account).is_some());
-    let find_opt = |cx: &mut VisualTestContext| {
-        (0usize..10).find(|&n| label(cx, ("option", n)).as_deref() == Some("Fake GitLab"))
-    };
-    let mut picked = None;
-    wait_until(cx, |cx| {
-        picked = find_opt(cx);
-        if picked.is_none() {
-            cx.click(account);
-            picked = find_opt(cx);
-        }
-        picked.is_some()
+    cx.click(account);
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        let menu = w.within(("menu", 0usize));
+        let named = |n: &usize| {
+            let option = menu.try_find(("option", *n));
+            option.is_some_and(|o| o.label() == Some("Fake GitLab"))
+        };
+        let n = (0..10usize).find(named).expect("the account is offered");
+        w.within(("menu", 0usize)).click(("option", n), cx);
     });
-    cx.click(("option", picked.unwrap()));
+    settle(cx);
     let repo = cx.workspace(|w, _| w.current().unwrap().to_string());
     wait_until(cx, |_| {
         api::get_settings(&core).forge_accounts.contains_key(&repo)
@@ -801,7 +799,7 @@ fn forge_headers_merge_thread_and_run_form_stay_stable_at_narrow_130_text(cx: &m
     cx.update(|w, cx| detached_app::pages::open(detached_app::pages::MISSION, w, cx));
     settle(cx);
     show(cx, "gitlab");
-    cx.click("sessions.row.main");
+    enter_room(cx, "main");
 
     // MrChip draft toggle keeps identical width.
     wait_until(cx, |cx| cx.find("mr.chip").is_some());
@@ -1433,7 +1431,7 @@ fn mrs_and_pipelines_open_their_pages_on_the_leader(cx: &mut TestAppContext) {
 
     leader(cx, "m", pages::MERGE_REQUESTS);
     wait_until(cx, |cx| cx.find(("mr", 1u64)).is_some());
-    cx.click(("mr", 1u64));
+    cx.press("enter");
     wait_until(cx, |cx| cx.find("mr.approve").is_some());
     assert!(cx.update(|w, cx| pages::is_open(pages::MISSION, w, cx)));
 
