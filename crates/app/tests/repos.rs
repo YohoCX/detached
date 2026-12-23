@@ -1231,6 +1231,14 @@ fn the_current_branch_opens_its_menu_whose_keys_clamp_run_and_go_back(cx: &mut T
         picker_state,
     );
     assert_eq!(upstream(cx, "lib", "feature"), "origin/main");
+    let told = |cx: &mut VisualTestContext| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let row = w.try_find(("branches.picker.row", 0usize))?;
+            row.description().map(String::from)
+        })
+    };
+    wait_until_or(cx, |cx| told(cx).is_some(), picker_state);
     assert_eq!(picked(cx).as_deref(), Some("feature"));
     cx.press("right");
     let items = labels(cx, "branches.picker.row");

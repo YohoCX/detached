@@ -54,7 +54,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         "panel.jira",
         "Issues",
         Group::View,
-        |w, cx| show_page(w, cx),
+        show_page,
     )]
 }
 

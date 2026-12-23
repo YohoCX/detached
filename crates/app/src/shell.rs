@@ -78,6 +78,7 @@ type Act = fn(&mut Window, &mut App);
 /// Registers shell navigation actions before the window opens.
 pub fn register(cx: &mut App) -> Vec<Registration> {
     register_hosts(cx);
+    popups::quick_look::register(cx);
     dock::register_strip_ends(
         cx,
         dock::StripEnds {

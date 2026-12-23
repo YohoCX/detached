@@ -6,14 +6,15 @@ use gpui_kit::base::input::{Backspace, Enter, MoveDown, MoveLeft, MoveRight, Mov
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, KeyBinding,
     KeyBindingContextPredicate, ParentElement, Pixels, Point, Render, ScrollStrategy, SharedString,
-    Subscription, UniformListScrollHandle, Window, div, prelude::FluentBuilder,
+    Styled, Subscription, UniformListScrollHandle, Window, div, prelude::FluentBuilder,
 };
 
 use super::{found, found_group, palette};
 use crate::Tone;
-use crate::basis::Icon;
+use crate::basis::{Icon, row};
 use crate::controls::{FieldEvent, FieldState, button, dot, field, icon_button};
-use crate::tokens::CHEVRON;
+use crate::theme::colors;
+use crate::tokens::{ICON, height};
 
 gpui_kit::actions!(chooser, [Down, Up, NextGroup, PrevGroup, RowMenu]);
 
@@ -449,7 +450,13 @@ impl Chooser {
                 })))
             })
             .when(line.inside.is_some() && line.act.is_none(), |r| {
-                r.end(Icon::Chevron.size(CHEVRON))
+                // In one column with the arrows that are buttons.
+                let arrow = row().justify_center().w(height::control());
+                r.end(
+                    arrow
+                        .text_color(colors(cx).t2)
+                        .child(Icon::Chevron.size(ICON)),
+                )
             })
             .when_some(menu, |r, menu| {
                 r.on_menu(move |e, window, cx| menu(e.position(), window, cx))

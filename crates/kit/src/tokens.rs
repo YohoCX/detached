@@ -348,6 +348,8 @@ pub mod sheet {
     /// The palette.
     pub const FIND: Pixels = px(640.);
     pub const WIDE: Pixels = px(760.);
+    /// A file or a commit over the page.
+    pub const WHOLE: Pixels = px(1080.);
 }
 
 /// A terminal that stands on a page for one command.

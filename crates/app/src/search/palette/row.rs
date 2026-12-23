@@ -10,7 +10,7 @@ use kit::basis::Icon;
 use kit::controls::{State, dot, icon_button, mark};
 use kit::patterns::{Found, found, found_group};
 
-use super::items::session_name;
+use super::items::{action_icon, session_name};
 use super::{Item, Mode, Palette, Row, at_rev, close};
 use crate::chat::{self, SessionChat};
 use crate::keymap;
@@ -46,7 +46,8 @@ fn icon(item: &Item) -> Option<Icon> {
             _ => Icon::File,
         },
         Item::DockApp { icon, .. } => *icon,
-        Item::Action(..) | Item::Waiting(..) | Item::Group(_) => return None,
+        Item::Action(a, _) => action_icon(a),
+        Item::Waiting(..) | Item::Group(_) => return None,
     })
 }
 

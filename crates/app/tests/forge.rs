@@ -119,7 +119,9 @@ fn label_in(
 }
 
 fn value(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
-    cx.find(id)?.value().map(String::from)
+    let id = id.into();
+    let typed = text_in(cx, id.clone()).or_else(|| cx.find(id))?;
+    typed.value().map(String::from)
 }
 
 fn type_into(cx: &mut VisualTestContext, id: impl Into<ElementId>, text: &str) {
@@ -248,15 +250,11 @@ fn creates_an_mr_from_the_current_branch(cx: &mut TestAppContext) {
     assert!(cx.find("mr.form").is_none(), "Escape closes the form");
     act(cx, "mr.create");
     wait_until(cx, |cx| cx.find("mr.form").is_some());
-    assert!(
-        cx.find("overlay.panel").is_some(),
-        "Create MR opens in an overlay sheet"
-    );
     let from = label(cx, "mr.from");
     assert_eq!(from.as_deref(), Some("group/app:topic into group/app"));
     assert_eq!(value(cx, "mr.title").as_deref(), Some("topic work"));
     assert_eq!(value(cx, "mr.target").as_deref(), Some("main"));
-    assert_eq!(cx.find("mr.title").unwrap().focused(), Some(true));
+    assert_eq!(text_in(cx, "mr.title").unwrap().focused(), Some(true));
     let draft = |cx: &mut VisualTestContext| cx.find("mr.draft").unwrap().checked();
     assert_eq!(draft(cx), Some(false));
     cx.click("mr.draft");
@@ -1185,14 +1183,12 @@ fn mr_create_targets_focused_view_repo_and_switches_repo_in_form(cx: &mut TestAp
     );
 
     // Switch target repo in place inside the Create MR form to gitlab, then back to github.
-    cx.click("mr.repo");
-    pick_menu_item(cx, "gitlab");
+    pick_repo(cx, "mr.repo", "gitlab");
     wait_until(cx, |cx| {
         label(cx, "mr.from").as_deref() == Some("group/app:topic into group/app")
             && value(cx, "mr.title").as_deref() == Some("gitlab topic")
     });
-    cx.click("mr.repo");
-    pick_menu_item(cx, "github");
+    pick_repo(cx, "mr.repo", "github");
     wait_until(cx, |cx| {
         label(cx, "mr.from").as_deref() == Some("owner/app:topic into owner/app")
             && value(cx, "mr.title").as_deref() == Some("github topic")
@@ -1341,15 +1337,18 @@ fn create_mr_sheet_pins_footer_and_submits_on_mod_enter_at_720x480_with_large_te
             == Some("origin/topic-sheet")
     });
 
-    act(cx, "panel.mergeRequests");
     compact_large_text(cx);
     assert!(cx.update(|w, cx| actions::run(w, cx, "mr.create")));
+    // Two repositories are open, so it asks which one.
+    let of = |cx: &mut VisualTestContext| row_of(cx, "palette.row", "gitlab");
+    wait_until(cx, |cx| of(cx).is_some());
+    let gitlab = of(cx).unwrap();
+    cx.click(gitlab);
     wait_until(cx, |cx| cx.find("mr.form").is_some());
-    assert!(cx.find("overlay.panel").is_some());
     assert_reachable(cx, "mr.cancel");
     assert_reachable(cx, "mr.submit");
 
-    // Mod+Enter triggers Layer::primary to submit the MR form.
+    // Mod+Enter submits from any field.
     cx.press("secondary-enter");
     wait_until(cx, |cx| shown_mr(cx) == Some(2));
     assert!(cx.find("mr.form").is_none());

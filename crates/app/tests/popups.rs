@@ -173,7 +173,7 @@ fn quick_look_previews_a_commit(cx: &mut TestAppContext) {
 fn quick_look_steps_through_the_files_of_a_commit_as_diffs_and_whole(cx: &mut TestAppContext) {
     let app = &mut quick_look_log(cx);
     let shows = |cx: &mut VisualTestContext, name: &str| {
-        label(cx, "ql.path").is_some_and(|path| path.ends_with(name))
+        label(cx, "ql.peek").is_some_and(|path| path.ends_with(name))
     };
     wait_until(app, |cx| cx.find(("details.file", 0usize)).is_some());
     app.click(("details.file", 0usize));

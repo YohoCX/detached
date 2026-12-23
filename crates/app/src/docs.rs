@@ -22,7 +22,7 @@ use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, code, column, row, scroll, small, spinner, tiny, title};
 use kit::controls::{FieldEvent, FieldState, button, icon_button, search, tip};
-use kit::patterns::{Empty, ListRow, banner, empty, list_row};
+use kit::patterns::{ListRow, banner, empty, list_row};
 use kit::tokens::{CHEVRON, radius, space, width};
 use kit::{Tone, colors};
 use ui::Signal;

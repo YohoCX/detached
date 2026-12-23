@@ -32,7 +32,7 @@ use crate::dock::RecentTab;
 use crate::keymap;
 use crate::repos::{CheckoutTarget, RepoScope};
 use crate::util::fuzzy;
-pub(super) use items::{GROUPS, action_group};
+pub(super) use items::{GROUPS, action_group, action_icon};
 use items::{mr_number, resolve_sel};
 use kernel::calls::ScopeId;
 use kernel::doc::Location;
