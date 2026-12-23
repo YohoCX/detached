@@ -655,23 +655,6 @@ pub(crate) fn check_client_network(relays: Relays, cx: &App) -> Task<Result<NetE
     check_network(client(cx), relays, cx)
 }
 
-pub(crate) fn try_direct(host_id: &str, cx: &App) -> Task<Result<String>> {
-    if let Some(check) = cx
-        .try_global::<RemoteHooks>()
-        .and_then(|h| h.direct_check.as_ref())
-    {
-        return check(host_id, cx);
-    }
-    let link = cx
-        .try_global::<Transport>()
-        .and_then(|t| t.client.try_lock()?.clone());
-    let id = host_id.parse::<EndpointId>().map_err(other);
-    cx.spawn(async move |_| {
-        let link = link.ok_or_else(|| Error::Other("No live connection to the host".into()))?;
-        link.try_direct(id?).await.map_err(other)
-    })
-}
-
 pub fn set_start_at_login(enabled: bool, cx: &App) -> Task<Result<()>> {
     if let Some(runner) = cx
         .try_global::<RemoteHooks>()

@@ -2,7 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use detached_remote::{PathKind, Relays};
+use detached_core::error::{Error, Result};
+use detached_remote::{EndpointId, PathKind, Relays};
 use gpui_kit::{
     App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Task, Window,
 };
@@ -14,7 +15,8 @@ use kit::patterns::{said, setting, settings};
 
 use super::relays;
 use crate::remote::{
-    self, HostView, PathInfo, host_for, live_path, live_route, relay_display_name,
+    self, HostView, PathInfo, RemoteHooks, Transport, host_for, live_path, live_route, other,
+    relay_display_name,
 };
 
 pub(super) struct Check {
@@ -69,7 +71,7 @@ impl Check {
                 relayed.then(|| {
                     this.busy = Some("Trying the direct way");
                     cx.notify();
-                    remote::try_direct(&host.id, cx)
+                    try_direct(&host.id, cx)
                 })
             });
             if let Ok(Some(direct)) = direct {
@@ -232,6 +234,23 @@ fn speeds(relays: &Relays, latencies: &BTreeMap<String, u32>) -> Vec<(String, St
             (name, line)
         })
         .collect()
+}
+
+fn try_direct(host_id: &str, cx: &App) -> Task<Result<String>> {
+    if let Some(check) = cx
+        .try_global::<RemoteHooks>()
+        .and_then(|h| h.direct_check.as_ref())
+    {
+        return check(host_id, cx);
+    }
+    let link = cx
+        .try_global::<Transport>()
+        .and_then(|t| t.client.try_lock()?.clone());
+    let id = host_id.parse::<EndpointId>().map_err(other);
+    cx.spawn(async move |_| {
+        let link = link.ok_or_else(|| Error::Other("No live connection to the host".into()))?;
+        link.try_direct(id?).await.map_err(other)
+    })
 }
 
 #[cfg(test)]
