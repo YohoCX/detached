@@ -78,6 +78,16 @@ impl State {
 pub fn register(cx: &mut App) -> Vec<Registration> {
     list::register(cx);
     repository::register(cx);
+    let tab = RepoTab {
+        name: "branches",
+        title: "Branches",
+        order: 40,
+        view: |repo, w, cx| {
+            cx.new(|cx| branches::tab::BranchesTab::new(repo, w, cx))
+                .into()
+        },
+    };
+    register_tab(cx, tab);
     window::foot(cx, Foot::Branch, 0, branches);
     window::foot(cx, Foot::Right, 1, |_, cx| sync_buttons(cx));
     vec![]

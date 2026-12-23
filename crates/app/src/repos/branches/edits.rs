@@ -60,6 +60,7 @@ pub(super) fn run_edit(
         cx.update(|window, cx| {
             state.update(cx, |s, cx| {
                 s.busy = false;
+                s.refresh(cx);
                 cx.notify();
             });
             if !scope_id.is_local() {
@@ -75,9 +76,11 @@ pub(super) fn run_edit(
     .detach();
 }
 
-/// Reads the branches again, and shows their list in the place of the sheet that asked.
+/// Shows the list the sheet that asked came from, in its place.
 fn back(state: &Entity<BranchState>, window: &mut Window, cx: &mut App) {
-    state.update(cx, BranchState::load);
+    if !state.read(cx).listed {
+        return;
+    }
     if window::afloat(window, cx).is_some_and(|name| name != LIST && name.starts_with("branches."))
     {
         list::open(state.clone(), window, cx);
@@ -156,8 +159,10 @@ pub(super) fn delete_remote(
     let (remote, name, full) = (b.remote.clone(), b.name.clone(), full.to_string());
     let activity = Activity::global(cx);
     let done = scope.edit_branch(cx, repo, BranchEdit::DeleteRemote { remote, name });
+    let state = state.downgrade();
     kernel::spawn(cx, async move |cx| {
         let done = done.await;
+        state.update(cx, |s, cx| s.refresh(cx)).ok();
         activity.update(cx, |a, cx| match done {
             Ok(_) => a.say(format!("Deleted {full} on the remote"), false, cx),
             Err(e) => {

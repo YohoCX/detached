@@ -1,12 +1,13 @@
 //! The list of a repository's branches, what can be done with one, and the ones it can track.
 
 use detached_core::types::LocalBranch;
-use gpui_kit::{AnyElement, App, AppContext, Entity, IntoElement, Window};
+use gpui_kit::{AnyElement, App, AppContext, ElementId, Entity, IntoElement, SharedString, Window};
 use kit::Tone;
 use kit::basis::Icon;
 use kit::patterns::{Chooser, Level, Line, group, level, line};
 use ui::fuzzy;
 
+use super::acts::{Act, acts};
 use super::edits::{checkout_branch, delete_local, set_upstream};
 use super::state::{Branch, BranchState};
 use super::{Intent, LIST, sheets};
@@ -91,12 +92,12 @@ fn branch(b: &Branch, typed: Vec<usize>, state: &Entity<BranchState>, cx: &App) 
     let line = match s.jira.detect_key(s.commits.texts(&b.id(), b.full()), cx) {
         Some(key) => {
             let state = state.clone();
-            line.end(move |n, window, cx| issue(n, &key, &state, window, cx))
+            line.end(move |n, window, cx| issue(("branches.row.jira", n), &key, &state, window, cx))
         }
         None => line,
     };
-    let (inside, own) = (state.clone(), b.clone());
-    let line = line.inside(move |_| acts(inside.clone(), own.clone()));
+    let (st, own) = (state.clone(), b.clone());
+    let line = line.inside(move |_| inside(st.clone(), own.clone()));
     let (state, b) = (state.clone(), b.clone());
     match (s.intent, b) {
         // Enter goes into it: it can be neither checked out nor deleted.
@@ -111,7 +112,7 @@ fn branch(b: &Branch, typed: Vec<usize>, state: &Entity<BranchState>, cx: &App) 
     }
 }
 
-fn tracked(b: &LocalBranch) -> Option<String> {
+pub(super) fn tracked(b: &LocalBranch) -> Option<String> {
     let upstream = b.upstream.as_ref()?;
     Some(match b.upstream_gone {
         true => format!("{upstream} (gone)"),
@@ -119,15 +120,28 @@ fn tracked(b: &LocalBranch) -> Option<String> {
     })
 }
 
-fn ahead_behind(b: &LocalBranch) -> Option<String> {
+pub(super) fn ahead_behind(b: &LocalBranch) -> Option<String> {
     let counts = [("↑", b.ahead), ("↓", b.behind)];
     let some = counts.into_iter().filter(|(_, n)| *n > 0);
     let words: Vec<_> = some.map(|(sign, n)| format!("{sign}{n}")).collect();
     (!words.is_empty()).then(|| words.join(" "))
 }
 
+/// The chip of the issue the name or the commits of `b` speak of.
+pub(super) fn issue_of(
+    b: &Branch,
+    state: &Entity<BranchState>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let s = state.read(cx);
+    let key = (s.jira).detect_key(s.commits.texts(&b.id(), b.full()), cx)?;
+    let id = SharedString::from(format!("branches.jira.{}", b.id()));
+    Some(issue(id, &key, state, window, cx))
+}
+
 fn issue(
-    n: usize,
+    id: impl Into<ElementId>,
     key: &str,
     state: &Entity<BranchState>,
     window: &mut Window,
@@ -143,8 +157,7 @@ fn issue(
         });
     }
     let chip = state.read(cx).jira.state(key, cx);
-    crate::jira::issue_chip(("branches.row.jira", n), key, &chip, scope, window, cx)
-        .into_any_element()
+    crate::jira::issue_chip(id, key, &chip, scope, window, cx).into_any_element()
 }
 
 fn new_branch(label: String, name: &str, state: &Entity<BranchState>) -> Line {
@@ -173,7 +186,7 @@ fn more(state: &Entity<BranchState>) -> [Line; 3] {
 }
 
 /// What can be done with `b`, under its last commit.
-fn acts(state: Entity<BranchState>, b: Branch) -> Level {
+fn inside(state: Entity<BranchState>, b: Branch) -> Level {
     let name = b.full().to_owned();
     let last = b.last();
     let commit = format!("{} {}", ui::fmt::short_sha(&last.sha, 8), last.subject);
@@ -185,54 +198,26 @@ fn acts(state: Entity<BranchState>, b: Branch) -> Level {
 }
 
 fn acts_of(b: &Branch, state: &Entity<BranchState>) -> Vec<(&'static str, Line)> {
-    let mut acts = Vec::new();
-    if !b.current() {
+    let one = |act: Act| {
         let (state, b) = (state.clone(), b.clone());
-        let act = line("Checkout").on_pick(move |_, cx| checkout_branch(&state, &b, cx));
-        acts.push(("Checkout", act));
-    }
-    let (new, full) = (state.clone(), b.full().to_owned());
-    let from_here = "New branch from here…";
-    let act = line(from_here).on_pick(move |window, cx| {
-        let from = (full.clone(), full.clone());
-        sheets::new_branch(new.clone(), from, "", window, cx);
-    });
-    acts.push((from_here, act));
-    let state = state.clone();
-    match b.clone() {
-        Branch::Remote(r, full) => {
-            let act = line("Delete on Remote…").on_pick(move |window, cx| {
-                sheets::delete_remote(state.clone(), r.clone(), full.clone(), window, cx);
-            });
-            acts.push(("Delete on Remote…", act));
-        }
-        Branch::Local(l) => {
-            let (track, name) = (state.clone(), l.name.clone());
-            let act = line("Set Tracking Branch…")
-                .inside(move |_| upstreams(track.clone(), name.clone()));
-            acts.push(("Set Tracking Branch…", act));
-            if l.upstream.is_some() {
-                let (state, name) = (state.clone(), l.name.clone());
-                let act = line("Unset Tracking Branch").stays();
-                let act = act.on_pick(move |window, cx| {
-                    set_upstream(&state, name.clone(), None, window, cx);
-                });
-                acts.push(("Unset Tracking Branch", act));
-            }
-            if !l.current {
-                let act = line("Delete").stays().on_pick(move |window, cx| {
-                    delete_local(state.clone(), l.name.clone(), false, window, cx);
-                });
-                acts.push(("Delete", act));
-            }
-        }
-    }
-    acts
+        let line = line(act.label());
+        let line = match act {
+            Act::Track => line.inside(move |_| upstreams(state.clone(), b.full().to_owned())),
+            _ => line.on_pick(move |window, cx| act.run(&b, &state, window, cx)),
+        };
+        let line = match act {
+            Act::Untrack | Act::Delete => line.stays(),
+            _ => line,
+        };
+        (act.label(), line)
+    };
+    acts(b).into_iter().map(one).collect()
 }
 
-fn upstreams(state: Entity<BranchState>, name: String) -> Level {
+pub(super) fn upstreams(state: Entity<BranchState>, name: String) -> Level {
     let title = format!("Tracking branch for {name}");
     level(title, "Find a remote branch", move |typed, cx| {
+        let listed = state.read(cx).listed;
         let loaded = &state.read(cx).branches;
         let remote = loaded.as_ref().map_or(&[][..], |(_, remote)| remote);
         let found = fuzzy::filter(remote, typed.trim(), |b| b.full()).into_iter();
@@ -240,7 +225,8 @@ fn upstreams(state: Entity<BranchState>, name: String) -> Level {
             let (state, name) = (state.clone(), name.clone());
             let up = hit.item.full().to_owned();
             let line = line(up.clone()).typed(hit.indices).icon(Icon::Branch);
-            line.stays().on_pick(move |window, cx| {
+            let line = if listed { line.stays() } else { line };
+            line.on_pick(move |window, cx| {
                 set_upstream(&state, name.clone(), Some(up.clone()), window, cx);
             })
         };

@@ -1,0 +1,200 @@
+//! The branches of a repository on its page.
+
+use detached_core::os::now;
+use gpui_kit::base::TestSupportExt;
+use gpui_kit::{
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder,
+};
+use kernel::workspace::Workspace;
+use kit::Tone;
+use kit::basis::{Icon, column, row, tiny};
+use kit::controls::{FieldEvent, FieldState, Menu, button, dot, item, menu, search};
+use kit::patterns::{ListRow, empty, list_row, section};
+use kit::tokens::{ICON_SMALL, space};
+use ui::fuzzy;
+
+use super::Intent;
+use super::acts::{Act, acts};
+use super::list::{ahead_behind, issue_of, tracked};
+use super::sheets;
+use super::state::{Branch, BranchState};
+use crate::util::ago;
+
+/// The most rows of a group; the field finds the rest.
+const MOST: usize = 200;
+
+pub(in crate::repos) struct BranchesTab {
+    state: Entity<BranchState>,
+    find: Entity<FieldState>,
+    _seen: [Subscription; 2],
+}
+
+impl BranchesTab {
+    pub(in crate::repos) fn new(repo: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let state = cx.new(|cx| BranchState::new(Intent::Checkout, Some(repo.to_owned()), cx));
+        let find = cx.new(|cx| FieldState::new(window, cx).placeholder("Find a branch"));
+        Self {
+            _seen: [
+                cx.observe(&state, |_, _, cx| cx.notify()),
+                cx.subscribe(&find, |_, _, e: &FieldEvent, cx| {
+                    if matches!(e, FieldEvent::Change) {
+                        cx.notify();
+                    }
+                }),
+            ],
+            state,
+            find,
+        }
+    }
+
+    fn head(&self, read_only: bool, cx: &App) -> impl IntoElement + use<> {
+        let state = self.state.clone();
+        let find = search("branches.find", &self.find, "Find a branch", cx);
+        let new = button("branches.add", "New branch").icon(Icon::Plus);
+        row()
+            .flex_none()
+            .p(space::LG)
+            .gap(space::LG)
+            .child(div().flex_1().min_w_0().child(find))
+            .when(!read_only, |d| {
+                d.child(new.on_click(move |_, window, cx| {
+                    let from = ("HEAD".into(), state.read(cx).head.clone());
+                    sheets::new_branch(state.clone(), from, "", window, cx);
+                }))
+            })
+    }
+
+    /// How many of `all` are looked for, and those to show.
+    fn found(&self, all: &[Branch], cx: &App) -> (usize, Vec<Branch>) {
+        let typed = self.find.read(cx).value().trim().to_string();
+        if typed.is_empty() {
+            return (all.len(), all.iter().take(MOST).cloned().collect());
+        }
+        let found = fuzzy::filter(all, &typed, |b| b.full());
+        let some = found.iter().take(MOST).map(|hit| hit.item.clone());
+        (found.len(), some.collect())
+    }
+
+    fn group(
+        &self,
+        name: &'static str,
+        (count, shown): (usize, Vec<Branch>),
+        read_only: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        let more = count - shown.len();
+        let rows: Vec<_> = (shown.iter())
+            .map(|b| self.row(b, read_only, window, cx))
+            .collect();
+        let id = SharedString::from(format!("branches.{}", name.to_lowercase()));
+        let list = section(id, name).count(count).rows(rows);
+        let more = (more > 0).then(|| {
+            let words = tiny(format!("{more} more, type to find one")).faint();
+            div().px(space::SM).child(words)
+        });
+        (count > 0).then(|| column().child(list).children(more).into_any_element())
+    }
+
+    fn row(&self, b: &Branch, read_only: bool, window: &mut Window, cx: &mut App) -> ListRow {
+        let last = b.last();
+        let id = SharedString::from(format!("branches.{}", b.id()));
+        let mark = match b.current() {
+            true => dot(Tone::Good, "Current branch").into_any_element(),
+            false => Icon::Branch.size(ICON_SMALL).into_any_element(),
+        };
+        let (place, counts) = match b {
+            Branch::Local(l) => (tracked(l), ahead_behind(l)),
+            Branch::Remote(..) => (None, None),
+        };
+        let facts = row()
+            .gap(space::MD)
+            .children(issue_of(b, &self.state, window, cx))
+            .children(
+                [counts, place]
+                    .into_iter()
+                    .flatten()
+                    .map(|w| tiny(w).faint()),
+            );
+        let row = list_row(id, b.full().to_owned())
+            .leading(mark)
+            .under(last.subject.clone())
+            .facts(facts)
+            .aside(ago(last.time, now()));
+        if read_only {
+            return row;
+        }
+        let (state, own) = (self.state.clone(), b.clone());
+        let row = row.menu(move |_| menu_of(&own, &state));
+        if b.current() {
+            return row;
+        }
+        let (state, own) = (self.state.clone(), b.clone());
+        let id = SharedString::from(format!("branches.checkout.{}", b.id()));
+        let checkout = button(id, Act::Checkout.label());
+        row.action(checkout.on_click(move |_, window, cx| {
+            Act::Checkout.run(&own, &state, window, cx);
+        }))
+    }
+}
+
+fn menu_of(b: &Branch, state: &Entity<BranchState>) -> Menu {
+    acts(b)
+        .into_iter()
+        .enumerate()
+        .fold(menu(), |menu, (n, act)| {
+            let (b, state) = (b.clone(), state.clone());
+            let item = item(act.id(), act.label());
+            let (item, menu) = match act {
+                Act::Delete | Act::DeleteRemote => (item.danger(), menu.line()),
+                _ => (item, menu),
+            };
+            menu.item(item.on_click(move |window, cx| act.run(&b, &state, window, cx)))
+        })
+}
+
+impl Render for BranchesTab {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let s = self.state.read(cx);
+        let read_only = (s.repo.as_deref()).is_some_and(|r| Workspace::get(cx).is_read_only(r));
+        let failed = s.error.is_some();
+        let groups = (s.branches.as_ref())
+            .map(|(local, remote)| (self.found(local, cx), self.found(remote, cx)));
+        let typed = !self.find.read(cx).value().trim().is_empty();
+        let body = match groups {
+            None => empty("Loading…").into_any_element(),
+            Some(((0, _), (0, _))) => {
+                let state = self.state.clone();
+                let again = button("branches.again", "Try again")
+                    .on_click(move |_, _, cx| state.update(cx, |s, cx| s.refresh(cx)));
+                let said = match (failed, typed) {
+                    (true, _) => empty("The branches could not be read.").button(again),
+                    (_, true) => empty("No branches match."),
+                    _ => empty("No branches before the first commit."),
+                };
+                said.id("branches.empty").into_any_element()
+            }
+            Some((local, remote)) => column()
+                .id("branches.groups")
+                .test_support()
+                .size_full()
+                .overflow_y_scroll()
+                .px(space::LG)
+                .pb(space::LG)
+                .gap(space::LG)
+                .children(self.group("Local", local, read_only, window, cx))
+                .children(self.group("Remote", remote, read_only, window, cx))
+                .into_any_element(),
+        };
+        column()
+            .id("branches.tab")
+            .test_support()
+            .size_full()
+            .min_h_0()
+            .gap_0()
+            .child(self.head(read_only, cx))
+            .child(div().flex_1().min_h_0().child(body))
+    }
+}
