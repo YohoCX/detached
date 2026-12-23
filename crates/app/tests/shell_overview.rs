@@ -351,7 +351,8 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
     });
     assert_eq!(label(app, "title.session").as_deref(), Some("New mission"));
     assert!(app.find("mission.chat").is_some());
-    assert!(app.find("mission.panel.sheet").is_none());
+    assert!(app.find("mission.panel.sheet").is_some());
+    assert!(app.find("doc.session-overview").is_some());
     assert!(app.find("sessions.provision").is_none());
     let row = SharedString::from(format!("sessions.row.{id}"));
     assert_eq!(app.find(row.clone()).unwrap().selected(), Some(true));

@@ -1,39 +1,145 @@
-//! The changed files of a mission, by repository.
+//! The changed files of a mission, as one summary section.
 
-use gpui_kit::{App, IntoElement, SharedString, Styled, div};
-use kit::basis::Icon;
+use std::collections::HashSet;
+
+use gpui_kit::{App, Entity, IntoElement, ParentElement, SharedString, Styled, div};
+use kit::basis::{row as hrow, tiny};
 use kit::controls::counts;
 use kit::patterns::{ListRow, Section, list_row, section};
-use kit::tokens::ICON_SMALL;
+use kit::tokens::{ICON_SMALL, space, width};
 
 use super::super::changed::ChangedFile;
 use super::super::changes;
-use super::facts::Facts;
+use super::Mission;
+use super::facts::{Facts, RepoFacts};
 use crate::files::changed_row;
 
-/// More of one repository are in Changes.
-const SHOWN: usize = 8;
-
-pub(super) fn changed(facts: &Facts, cx: &App) -> Vec<Section> {
-    let repo = |(at, repo): (usize, &super::facts::RepoFacts)| {
-        let files = repo.files(cx).filter(|files| !files.is_empty())?;
-        let more = files.len().saturating_sub(SHOWN);
-        let rows = files.iter().take(SHOWN).enumerate();
-        let rows = rows.map(|(i, f)| file(format!("mission.file.{at}.{i}"), f));
-        let more = (more > 0).then(|| {
-            let path = repo.path.clone();
-            list_row(("mission.more", at), format!("{more} more"))
-                .leading(div().size(ICON_SMALL))
-                .on_click(move |_, w, cx| changes::show_work(path.clone(), w, cx))
-        });
-        Some(
-            section(("mission.repo", at), repo.name.clone())
-                .icon(Icon::Repo)
-                .count(files.len())
-                .rows(rows.chain(more)),
-        )
+pub(super) fn changed(
+    facts: &Facts,
+    unfolded: &HashSet<String>,
+    view: Entity<Mission>,
+    cx: &App,
+) -> Option<Section> {
+    let repos: Vec<(usize, &RepoFacts, Vec<ChangedFile>)> = facts
+        .repos
+        .iter()
+        .enumerate()
+        .filter_map(|(at, repo)| {
+            let files = repo.files(cx).filter(|f| !f.is_empty())?;
+            Some((at, repo, files))
+        })
+        .collect();
+    if repos.is_empty() {
+        return None;
+    }
+    let total_files: usize = repos.iter().map(|(.., f)| f.len()).sum();
+    let files_text = kit::fmt::count(total_files, "file", "files");
+    let summary = match repos.len() {
+        1 => files_text,
+        n => format!(
+            "{}, {files_text}",
+            kit::fmt::count(n, "repository", "repositories")
+        ),
     };
-    facts.repos.iter().enumerate().filter_map(repo).collect()
+    let mut rows = Vec::new();
+    if total_files <= super::LIMIT {
+        let several = repos.len() > 1;
+        for (at, repo, files) in &repos {
+            for (i, f) in files.iter().enumerate() {
+                let item = file(format!("mission.file.{at}.{i}"), f);
+                rows.push(match several {
+                    true => item
+                        .folder(format!("{}/{}", repo.name, dir_prefix(&f.doc.path)))
+                        .tip(format!("{}/{}", repo.name, f.doc.path)),
+                    false => item,
+                });
+            }
+        }
+    } else {
+        for (at, repo, files) in repos.iter().take(super::LIMIT) {
+            let is_open = unfolded.contains(&repo.path);
+            let open_path = repo.path.clone();
+            let toggle_path = repo.path.clone();
+            let view_toggle = view.clone();
+            rows.push(
+                list_row(("mission.repo", *at), repo.name.clone())
+                    .tip(repo.name.clone())
+                    .branch(0, Some(is_open))
+                    .on_fold(move |open, _, cx| {
+                        view_toggle.update(cx, |this, cx| {
+                            if open {
+                                this.unfolded_repos.insert(toggle_path.clone());
+                            } else {
+                                this.unfolded_repos.remove(&toggle_path);
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .trailing(repo_counts(files))
+                    .on_click(move |_, w, cx| changes::show_work(open_path.clone(), w, cx)),
+            );
+            if is_open {
+                for (i, f) in files.iter().take(super::LIMIT).enumerate() {
+                    rows.push(file(format!("mission.file.{at}.{i}"), f).branch(1, None));
+                }
+                let more = files.len().saturating_sub(super::LIMIT);
+                if more > 0 {
+                    let path = repo.path.clone();
+                    rows.push(
+                        list_row(("mission.more", *at), format!("{more} more"))
+                            .branch(1, None)
+                            .on_click(move |_, w, cx| changes::show_work(path.clone(), w, cx)),
+                    );
+                }
+            }
+        }
+        rows.push(
+            list_row("mission.changes.all", "All changes")
+                .on_click(|_, w, cx| changes::show_all(w, cx)),
+        );
+    }
+    Some(
+        section("mission.changes", "Changes")
+            .summary(summary)
+            .folded(super::folded("changes", false, cx))
+            .on_fold(|to, w, cx| super::set_folded("changes", to, w, cx))
+            .rows(rows),
+    )
+}
+
+fn dir_prefix(path: &str) -> &str {
+    path.rfind('/').map_or("", |at| &path[..=at])
+}
+
+fn repo_counts(files: &[ChangedFile]) -> impl IntoElement + use<> {
+    let (mut added, mut removed, mut has_lines) = (0, 0, false);
+    for f in files {
+        if let Some((a, r)) = f.lines {
+            added += a;
+            removed += r;
+            has_lines = true;
+        }
+    }
+    let count_col = div()
+        .flex()
+        .flex_none()
+        .justify_end()
+        .min_w(width::count())
+        .child(tiny(files.len().to_string()).faint().mono());
+    let line_cols = match has_lines {
+        true => counts(added, removed).columns().into_any_element(),
+        false => hrow()
+            .flex_none()
+            .gap(space::XS)
+            .child(div().min_w(width::count()))
+            .child(div().min_w(width::count()))
+            .into_any_element(),
+    };
+    hrow()
+        .flex_none()
+        .gap(space::SM)
+        .child(count_col)
+        .child(line_cols)
 }
 
 fn file(id: String, file: &ChangedFile) -> ListRow {

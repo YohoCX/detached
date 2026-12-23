@@ -18,7 +18,7 @@ pub struct Text {
     tone: Option<Tone>,
     mono: bool,
     wraps: bool,
-    keeps_end: bool,
+    elides_middle: bool,
 }
 
 fn text(text: impl Into<SharedString>, size: Pixels, leading: Pixels) -> Text {
@@ -30,7 +30,7 @@ fn text(text: impl Into<SharedString>, size: Pixels, leading: Pixels) -> Text {
         tone: None,
         mono: false,
         wraps: false,
-        keeps_end: false,
+        elides_middle: false,
     }
 }
 
@@ -104,9 +104,9 @@ impl Text {
         self
     }
 
-    /// Loses its beginning, not its end, where it has no room.
-    pub(crate) fn keeps_end(mut self) -> Self {
-        self.keeps_end = true;
+    /// Loses its middle where it has no room, keeping both ends.
+    pub(crate) fn elides_middle(mut self) -> Self {
+        self.elides_middle = true;
         self
     }
 }
@@ -121,15 +121,47 @@ impl RenderOnce for Text {
             .when_some(self.tone, |d, t| d.text_color(t.word(cx)))
             .when(self.mono, |d| d.font_family(theme(cx).mono.clone()))
             .when(!self.wraps, |d| d.truncate())
-            .map(|d| match self.keeps_end {
-                true => ending(d, self.text, self.size, self.leading),
+            .map(|d| match self.elides_middle {
+                true => middle(d, self.text, self.size, self.leading),
                 false => d.child(self.text.clone().test_text(self.text)),
             })
     }
 }
 
-/// `text` against the right edge, its dots at the left one, so that cut rows of a list are even.
-fn ending(d: Div, text: SharedString, size: Pixels, leading: Pixels) -> Div {
+/// Byte indices `(head_end, tail_start)` so `text[..head_end] + "…" + text[tail_start..]` fits `avail`.
+fn middle_cut(text: &str, pts: &[(usize, f32)], avail: f32) -> (usize, usize) {
+    let total = pts.last().map_or(0., |&(_, x)| x);
+    let tail_budget = avail * 0.6;
+    let char_tail = pts
+        .iter()
+        .find(|&&(_, x)| total - x <= tail_budget)
+        .map_or(text.len(), |&(i, _)| i);
+    // Prefer a path separator boundary near the tail when it keeps a meaningful suffix.
+    let seg_tail = pts
+        .iter()
+        .find(|&&(i, x)| {
+            i >= char_tail
+                && i + 1 < text.len()
+                && text.as_bytes()[i] == b'/'
+                && total - x >= avail * 0.25
+        })
+        .map(|&(i, _)| i);
+    let tail = seg_tail.unwrap_or(char_tail);
+    let tail_x = pts
+        .iter()
+        .find(|&&(i, _)| i == tail)
+        .map_or(total, |&(_, x)| x);
+    let head_budget = (avail - (total - tail_x)).max(0.);
+    let head = pts
+        .iter()
+        .take_while(|&&(i, x)| i < tail && x <= head_budget)
+        .last()
+        .map_or(0, |&(i, _)| i);
+    (head, tail)
+}
+
+/// Draws `text` with its middle replaced by `…` when narrower than `bounds`.
+fn middle(d: Div, text: SharedString, size: Pixels, leading: Pixels) -> Div {
     let whole = text.clone();
     let drawn = canvas(
         |_, _, _| (),
@@ -141,22 +173,30 @@ fn ending(d: Div, text: SharedString, size: Pixels, leading: Pixels) -> Div {
             };
             let (all, dots) = (line(text.clone()), line("…".into()));
             let room = bounds.size.width;
+            if room < dots.width() {
+                return;
+            }
             let cut = all.width() > room + px(1.);
             let shown = match cut {
                 true => {
-                    let from = all.width() + dots.width() - room;
-                    let mut starts = text.char_indices().map(|(at, _)| at);
-                    let at = starts.find(|at| all.x_for_index(*at) >= from);
-                    line(text[at.unwrap_or(text.len())..].to_owned().into())
+                    let avail = (room - dots.width()).as_f32().max(0.);
+                    let mut pts: Vec<(usize, f32)> = text
+                        .char_indices()
+                        .map(|(i, _)| (i, all.x_for_index(i).as_f32()))
+                        .collect();
+                    pts.push((text.len(), all.width().as_f32()));
+                    let (head, tail) = middle_cut(&text, &pts, avail);
+                    if head == 0 && tail == text.len() {
+                        dots
+                    } else {
+                        line(format!("{}…{}", &text[..head], &text[tail..]).into())
+                    }
                 }
                 false => all,
             };
-            let right = point(bounds.right() - shown.width(), bounds.top());
+            let x = (bounds.right() - shown.width()).max(bounds.left());
             let align = gpui_kit::TextAlign::Left;
-            let _ = shown.paint(right, leading, align, None, window, cx);
-            if cut {
-                let _ = dots.paint(bounds.origin, leading, align, None, window, cx);
-            }
+            let _ = shown.paint(point(x, bounds.top()), leading, align, None, window, cx);
         },
     );
     d.relative()
@@ -167,4 +207,34 @@ fn ending(d: Div, text: SharedString, size: Pixels, leading: Pixels) -> Div {
                 .child(whole.clone().test_text(whole)),
         )
         .child(drawn.absolute().inset_0())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::middle_cut;
+
+    fn cut(path: &str, max_chars: usize) -> String {
+        let mut pts: Vec<(usize, f32)> = path
+            .char_indices()
+            .enumerate()
+            .map(|(n, (i, _))| (i, n as f32))
+            .collect();
+        pts.push((path.len(), path.chars().count() as f32));
+        let (head, tail) = middle_cut(path, &pts, max_chars as f32);
+        format!("{}…{}", &path[..head], &path[tail..])
+    }
+
+    #[test]
+    fn middle_cut_keeps_both_ends_of_a_path() {
+        let path = "crates/app/src/sessions/mission/";
+        let out = cut(path, 18);
+        assert!(out.starts_with("crates/"), "{out}");
+        assert!(out.ends_with("/mission/"), "{out}");
+        assert!(out.contains('…'), "{out}");
+        assert!(out.chars().count() <= 19, "{out}");
+
+        let tight = cut(path, 6);
+        assert!(tight.starts_with("cr") && tight.ends_with("n/"), "{tight}");
+        assert!(tight.chars().count() <= 7, "{tight}");
+    }
 }

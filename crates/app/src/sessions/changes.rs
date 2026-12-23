@@ -72,6 +72,7 @@ pub(super) fn register(cx: &mut App) {
 /// What another view asked for.
 #[derive(Clone)]
 enum Want {
+    All,
     File(DiffDoc),
     Repo(String),
     /// All that the mission changed in a repository.
@@ -82,6 +83,12 @@ enum Want {
 struct Wanted(Option<Want>);
 
 impl Global for Wanted {}
+
+/// Shows every changed file of the mission in Changes.
+pub(super) fn show_all(window: &mut Window, cx: &mut App) {
+    cx.set_global(Wanted(Some(Want::All)));
+    panel::open_tool(NAME, window, cx);
+}
 
 /// Shows a file's diff in Changes.
 pub(super) fn show(doc: DiffDoc, window: &mut Window, cx: &mut App) {
@@ -227,6 +234,12 @@ impl Changes {
         };
         cx.global_mut::<Wanted>().0 = None;
         let doc = match want {
+            Want::All => {
+                self.from = From::Base;
+                self.only = None;
+                self.follow(cx);
+                return self.pick(None, cx);
+            }
             Want::File(doc) => doc,
             Want::Repo(repo) => {
                 let status = Repo::get(cx, &repo).and_then(Repo::status);

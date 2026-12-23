@@ -144,9 +144,13 @@ pub(in crate::sessions) fn next(stands: &[Stand]) -> Option<Next> {
                 _ => 0,
             });
             let files = plural(files.sum(), "file");
-            match alone {
-                true => format!("{files} changed"),
-                false => format!("{files} in {}", names(on())),
+            match (alone, of.len()) {
+                (true, _) => format!("{files} changed"),
+                (false, 1..=3) => format!("{files} in {}", names(on())),
+                (false, n) => format!(
+                    "{}, {files}",
+                    kit::fmt::count(n, "repository", "repositories")
+                ),
             }
         }
         (Act::Push, At::Unpushed { target, commits }) => {
@@ -320,6 +324,17 @@ mod tests {
             step(&[("api", At::Merged), ("web", At::Unchanged)]),
             is("Merged", Act::Finish)
         );
+        let eight = [
+            ("r1", changed(200)),
+            ("r2", changed(200)),
+            ("r3", changed(200)),
+            ("r4", changed(200)),
+            ("r5", changed(200)),
+            ("r6", changed(150)),
+            ("r7", changed(103)),
+            ("r8", changed(100)),
+        ];
+        assert_eq!(step(&eight), is("8 repositories, 1353 files", Act::Open));
     }
 
     #[test]

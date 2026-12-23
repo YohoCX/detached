@@ -12,6 +12,7 @@ use gpui_kit::{
 use super::ListRow;
 use super::list_row::Hold;
 use crate::basis::{Icon, column, ring_inside, row, small, target, tiny, walks};
+use crate::controls::tip;
 use crate::theme::colors;
 use crate::tokens::{CHEVRON, ICON_SMALL, height, radius, space};
 
@@ -23,8 +24,11 @@ pub struct Section {
     title: SharedString,
     icon: Option<Icon>,
     count: Option<usize>,
+    summary: Option<SharedString>,
+    tip: Option<SharedString>,
     action: Option<AnyElement>,
     rows: Vec<ListRow>,
+    extra: Vec<AnyElement>,
     folded: bool,
     on_fold: Option<Fold>,
 }
@@ -35,8 +39,11 @@ pub fn section(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Sect
         title: title.into(),
         icon: None,
         count: None,
+        summary: None,
+        tip: None,
         action: None,
         rows: Vec::new(),
+        extra: Vec::new(),
         folded: false,
         on_fold: None,
     }
@@ -55,6 +62,17 @@ impl Section {
         self
     }
 
+    /// Right-aligned summary in the heading, kept while folded.
+    pub fn summary(mut self, summary: impl Into<SharedString>) -> Self {
+        self.summary = Some(summary.into());
+        self
+    }
+
+    pub fn tip(mut self, tip: impl Into<SharedString>) -> Self {
+        self.tip = Some(tip.into());
+        self
+    }
+
     pub fn action(mut self, action: impl IntoElement) -> Self {
         self.action = Some(action.into_any_element());
         self
@@ -62,6 +80,16 @@ impl Section {
 
     pub fn rows(mut self, rows: impl IntoIterator<Item = ListRow>) -> Self {
         self.rows.extend(rows);
+        self
+    }
+
+    pub fn child(mut self, el: impl IntoElement) -> Self {
+        self.extra.push(el.into_any_element());
+        self
+    }
+
+    pub fn children(mut self, els: impl IntoIterator<Item = AnyElement>) -> Self {
+        self.extra.extend(els);
         self
     }
 
@@ -91,22 +119,9 @@ impl Walk {
     }
 }
 
-impl RenderOnce for Section {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+impl Section {
+    fn head(&mut self, cx: &App) -> AnyElement {
         let c = colors(cx);
-        let n = self.rows.len();
-        let picked = self.rows.iter().position(ListRow::is_picked);
-        let walk = window.use_keyed_state((self.id.clone(), "walk"), cx, |_, cx| Walk {
-            focus: cx.focus_handle().tab_stop(true),
-            at: 0,
-        });
-        let focus = walk.read(cx).focus.clone();
-        let at = match picked {
-            Some(picked) if !focus.contains_focused(window, cx) => picked,
-            _ => walk.read(cx).at.min(n.saturating_sub(1)),
-        };
-        walk.update(cx, |w, _| w.at = at);
-
         let name = match self.icon {
             Some(icon) => row()
                 .gap(space::ROW)
@@ -120,13 +135,18 @@ impl RenderOnce for Section {
             None => row().child(tiny(self.title.clone()).faint()),
         };
         let words = name.children(self.count.map(|n| tiny(n.to_string()).faint()));
-        let words = match self.on_fold {
+        let summary = self.summary.take();
+        let has_summary = summary.is_some();
+        let action = self.action.take();
+        let tall = self.icon.is_some() || action.is_some();
+        let words = match self.on_fold.take() {
             Some(fold) => {
                 let folded = self.folded;
                 let mark = if folded { Icon::Chevron } else { Icon::Down };
                 Base::new("fold")
                     .accessibility_label(self.title.clone())
                     .aria_expanded(!folded)
+                    .when(has_summary, |b| b.flex_1())
                     .min_w_0()
                     .px(space::SM)
                     .gap(space::XS)
@@ -135,22 +155,68 @@ impl RenderOnce for Section {
                     .text_color(c.t3)
                     .hover(|s| s.text_color(c.t1))
                     .focus_visible(|s| ring_inside(s, c))
+                    .when_some(self.tip.take(), |b, t| {
+                        b.aria_description(t.clone()).tooltip(tip(t))
+                    })
                     .child(target(None, Some(self.title.clone())))
-                    .child(words)
-                    .child(mark.size(CHEVRON))
+                    .child(div().flex_none().child(mark.size(CHEVRON)))
+                    .child(
+                        div()
+                            .when(has_summary, |d| d.flex_none())
+                            .min_w_0()
+                            .child(words),
+                    )
+                    .when_some(summary, |b, s| {
+                        b.child(div().flex_1().min_w(space::SM))
+                            .child(div().min_w_0().child(tiny(s).faint()))
+                    })
                     .on_click(move |_, window, cx| fold(!folded, window, cx))
                     .into_any_element()
             }
-            None => words.px(space::SM).into_any_element(),
+            None => row()
+                .when(has_summary, |r| r.flex_1())
+                .px(space::SM)
+                .gap(space::XS)
+                .child(
+                    div()
+                        .when(has_summary, |d| d.flex_none())
+                        .min_w_0()
+                        .child(words),
+                )
+                .when_some(summary, |r, s| {
+                    r.child(div().flex_1().min_w(space::SM))
+                        .child(div().min_w_0().child(tiny(s).faint()))
+                })
+                .into_any_element(),
         };
-        let tall = self.icon.is_some() || self.action.is_some();
-        let head = row()
+        row()
             .flex_none()
+            .w_full()
             .justify_between()
             .when(tall, |d| d.h(height::control()))
             .when(!tall, |d| d.h(height::words()).mb(space::XS))
             .child(words)
-            .children(self.action);
+            .children(action.map(|a| div().flex_none().child(a)))
+            .into_any_element()
+    }
+}
+
+impl RenderOnce for Section {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let n = self.rows.len();
+        let picked = self.rows.iter().position(ListRow::is_picked);
+        let walk = window.use_keyed_state((self.id.clone(), "walk"), cx, |_, cx| Walk {
+            focus: cx.focus_handle().tab_stop(true),
+            at: 0,
+        });
+        let focus = walk.read(cx).focus.clone();
+        let at = match picked {
+            Some(picked) if !focus.contains_focused(window, cx) => picked,
+            _ => walk.read(cx).at.min(n.saturating_sub(1)),
+        };
+        walk.update(cx, |w, _| w.at = at);
+
+        let head = self.head(cx);
         let rows = self.rows.into_iter().enumerate().map(|(ix, r)| {
             let walk = walk.clone();
             div()
@@ -160,12 +226,17 @@ impl RenderOnce for Section {
                 })
                 .child(r.hold(Hold::Group((ix == at).then(|| focus.clone()))))
         });
-        let rows = (!self.folded).then(|| {
-            let rows = column().gap_0().children(rows);
-            let walk = walk.clone();
-            walks(rows, Axis::Vertical, at, n, move |to, window, cx| {
-                walk.update(cx, |w, cx| w.go(to, window, cx));
-            })
+        let body = (!self.folded && (n > 0 || !self.extra.is_empty())).then(|| {
+            let content = column().gap_0().children(rows).children(self.extra);
+            if n > 0 {
+                let walk = walk.clone();
+                walks(content, Axis::Vertical, at, n, move |to, window, cx| {
+                    walk.update(cx, |w, cx| w.go(to, window, cx));
+                })
+                .into_any_element()
+            } else {
+                content.into_any_element()
+            }
         });
         column()
             .id(self.id)
@@ -175,7 +246,7 @@ impl RenderOnce for Section {
             .w_full()
             .gap_0()
             .child(head)
-            .children(rows)
+            .children(body)
     }
 }
 
@@ -302,5 +373,34 @@ mod tests {
         assert!(!open.get());
         press(&mut cx, &["right"]);
         assert!(open.get());
+    }
+
+    #[gpui_kit::test]
+    fn a_folded_section_keeps_its_summary_and_hides_extra_children(cx: &mut TestAppContext) {
+        let folded = Rc::new(Cell::new(false));
+        let now = folded.clone();
+        let mut cx = stage(cx, move |_, _| {
+            let set = now.clone();
+            section("tasks", "Tasks")
+                .summary("3 of 3")
+                .folded(now.get())
+                .on_fold(move |to, window, _| {
+                    set.set(to);
+                    window.refresh();
+                })
+                .child(div().id("extra").test_support().child("Row"))
+        });
+        cx.update(|w, _| assert!(w.try_find("extra").is_some()));
+        cx.update(|w, cx| w.click("fold", cx));
+        settle(&mut cx);
+        cx.update(|w, _| {
+            assert!(w.try_find("extra").is_none());
+            assert_eq!(w.find("fold").expanded(), Some(false));
+            assert!(
+                gpui_kit::base::test_support::texts(w)
+                    .iter()
+                    .any(|t| t.text() == "3 of 3")
+            );
+        });
     }
 }

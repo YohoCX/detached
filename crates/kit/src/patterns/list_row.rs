@@ -308,7 +308,7 @@ impl ListRow {
             (Some(folder), _) => div()
                 .flex()
                 .min_w_0()
-                .child(small(folder).faint().keeps_end())
+                .child(small(folder).faint().elides_middle())
                 .child(div().flex_none().max_w_full().child(title)),
             (None, Some(n)) => div().w_full().min_w_0().line_clamp(n).child(title),
             (None, None) => div().w_full().min_w_0().child(title),

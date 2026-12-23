@@ -113,7 +113,11 @@ pub(crate) fn hide_panel(window: &mut Window, cx: &mut App) {
 /// Puts the panel on screen with the keyboard in it.
 pub(crate) fn show_panel(window: &mut Window, cx: &mut App) {
     set_place(|place| place.hidden = false, window, cx);
-    super::panes::focus_half(0, window, cx);
+    if current_area(cx).is_none_or(|area| docs(area.read(cx)).is_empty()) {
+        super::open_doc(kernel::doc::Doc::SessionOverview, true, window, cx);
+    } else {
+        super::panes::focus_half(0, window, cx);
+    }
 }
 
 pub(super) fn widen(by: f32, window: &mut Window, cx: &mut App) {

@@ -1,4 +1,4 @@
-//! The Team tool: who works for the mission, and its Councils with what they found.
+//! The Agents tool: who works for the mission, and its Councils with what they found.
 
 mod councils;
 mod messages;
@@ -7,17 +7,20 @@ use std::collections::{HashMap, HashSet};
 
 use detached_core::os::ProcessUsage;
 use detached_core::sessions::MAIN;
+use detached_core::sessions::tasks::List as TasksList;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     App, AppContext, Context, Entity, EntityId, InteractiveElement, IntoElement, ParentElement,
     PromptLevel, Render, Styled, Subscription, Task, Window, prelude::FluentBuilder,
 };
-use kernel::calls::{ChatAction, CouncilAction, Scope};
+use kernel::calls::{ChatAction, CouncilAction, Scope, ScopeId};
 use kernel::council::{fixes, live};
 use kernel::doc::Doc;
 use kernel::inbox::Messages;
+use kernel::resource::Interest;
 use kernel::session::Session;
 use kernel::session::resources::Usage;
+use kernel::workset::tasks::{self, Tasks};
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, column, scroll};
@@ -33,14 +36,11 @@ use councils::Councils;
 
 pub(super) const NAME: &str = "team";
 
-/// Those who ended show in the mission until there are more of them.
-const ENDED: usize = 3;
-
 pub(super) fn register(cx: &mut App) {
     let tool = ToolSpec {
         name: NAME,
         id: "tab.team",
-        title: "Team",
+        title: "Agents",
         icon: Icon::Agent,
         shelf: Shelf::Add(20),
         action: Some("chat.workers"),
@@ -68,6 +68,8 @@ fn cards(cx: &App) -> Vec<Card> {
 
 /// Follows everyone who works for the mission.
 pub(super) struct Members {
+    scope: ScopeId,
+    tasks: Interest<Tasks>,
     followed: HashMap<EntityId, Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -75,7 +77,11 @@ pub(super) struct Members {
 impl Members {
     pub fn new(cx: &mut App) -> Entity<Self> {
         cx.new(|cx| {
+            let scope = Workspace::get(cx).scope().clone();
+            let tasks = Interest::view(tasks::get(cx, scope.clone()), cx);
             let mut this = Self {
+                scope: scope.id().clone(),
+                tasks,
                 followed: HashMap::new(),
                 _subscriptions: vec![
                     chat::observe_open(cx),
@@ -93,6 +99,11 @@ impl Members {
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
+        let scope = Workspace::get(cx).scope().clone();
+        if self.scope != *scope.id() {
+            self.scope = scope.id().clone();
+            self.tasks = Interest::view(tasks::get(cx, scope), cx);
+        }
         let mut seen = HashSet::new();
         let all: Vec<_> = (cards(cx).iter())
             .filter_map(|card| session_of(card, cx))
@@ -107,31 +118,128 @@ impl Members {
         cx.notify();
     }
 
-    /// Who works, with the last ones who are done; none when nobody ever did.
-    pub fn group(&self, cx: &App) -> Option<Section> {
-        let mut all = cards(cx);
-        all.sort_by_key(|card| rank(card.lane));
-        let ended = all.iter().filter(|c| c.lane == Lane::Done).count();
-        let more = ended.saturating_sub(ENDED);
-        all.truncate(all.len() - more);
-        let rows = all
-            .iter()
-            .map(|card| worker("mission.worker", card, false, cx));
-        let mut rows: Vec<_> = rows.chain(fixers("mission.fix", cx)).collect();
-        if more > 0 {
-            let all = list_row("mission.team.more", format!("{more} more done"))
-                .leading(dot(Tone::Dim, "Done"))
-                .on_click(|_, w, cx| panel::open_tool(NAME, w, cx));
-            rows.push(all);
-        }
-        (!rows.is_empty()).then(|| section("mission.team", "Team").rows(rows))
+    fn task_list<'a>(&self, cx: &'a App) -> Option<&'a TasksList> {
+        let all = self.tasks.loaded(cx)?.value.as_ref()?;
+        let id = Workspace::get(cx).session_id();
+        (id != MAIN).then(|| all.get(id)).flatten()
     }
+
+    /// Active agents (working, then waiting), with done counted in the heading.
+    pub fn group(&self, cx: &App) -> Option<Section> {
+        let all = cards(cx);
+        let tasks = self.task_list(cx);
+        let fix_rows = fixers("mission.fix", cx);
+        let working_cards: Vec<_> = all.iter().filter(|c| c.lane == Lane::Working).collect();
+        let waiting_cards: Vec<_> = all.iter().filter(|c| c.lane == Lane::NeedsYou).collect();
+        let done_count = all.iter().filter(|c| c.lane == Lane::Done).count();
+        let planned_count = all.iter().filter(|c| c.lane == Lane::Planned).count();
+        let working = working_cards.len() + fix_rows.len();
+        let waiting = waiting_cards.len();
+        if working == 0 && waiting == 0 && done_count == 0 && planned_count == 0 {
+            return None;
+        }
+        let mut parts = Vec::new();
+        if working > 0 {
+            parts.push(format!("{working} at work"));
+        }
+        if waiting > 0 {
+            parts.push(format!("{waiting} waiting"));
+        }
+        if done_count > 0 {
+            parts.push(format!("{done_count} done"));
+        }
+        if parts.is_empty() && planned_count > 0 {
+            parts.push(format!("{planned_count} planned"));
+        }
+        let all_done = working == 0 && waiting == 0 && planned_count == 0 && done_count > 0;
+        let active_total = working + waiting;
+        let mut rows: Vec<_> = working_cards
+            .into_iter()
+            .map(|c| worker("mission.worker", c, false, tasks, cx))
+            .chain(fix_rows)
+            .chain(
+                waiting_cards
+                    .into_iter()
+                    .map(|c| worker("mission.worker", c, false, tasks, cx)),
+            )
+            .take(super::mission::LIMIT)
+            .collect();
+        if active_total > super::mission::LIMIT || done_count > 0 || planned_count > 0 {
+            rows.push(
+                list_row("mission.team.more", "All agents")
+                    .on_click(|_, w, cx| panel::open_tool(NAME, w, cx)),
+            );
+        }
+        Some(
+            section("mission.team", "Agents")
+                .tip("Agents the lead started, and Councils")
+                .summary(parts.join(", "))
+                .folded(super::mission::folded("agents", all_done, cx))
+                .on_fold(|to, w, cx| super::mission::set_folded("agents", to, w, cx))
+                .rows(rows),
+        )
+    }
+}
+
+fn brief_header(line: &str) -> bool {
+    line.starts_with("Checkout:") || line.starts_with("Mission:")
+}
+
+fn clean_line(text: &str) -> Option<&str> {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !brief_header(line) && *line != "Worker detached")
+}
+
+/// Names an agent by its task, else its chat title, never a `Checkout:` or `Mission:` brief header.
+pub(super) fn agent_name(
+    task_title: Option<&str>,
+    chat_title: Option<&str>,
+    brief: Option<&str>,
+) -> String {
+    task_title
+        .and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty()))
+        .or_else(|| chat_title.and_then(clean_line))
+        .or_else(|| brief.and_then(clean_line))
+        .unwrap_or("Agent")
+        .to_owned()
+}
+
+fn task_title_for<'a>(key: &str, tasks: Option<&'a TasksList>) -> Option<&'a str> {
+    tasks?.tasks.iter().find_map(|t| {
+        let matches = t.by.as_deref() == Some(key)
+            || t.run.as_ref().and_then(|r| r.worker.as_deref()) == Some(key);
+        matches.then_some(t.title.as_str())
+    })
+}
+
+fn display_name(card: &Card, tasks: Option<&TasksList>, cx: &App) -> String {
+    let task = task_title_for(&card.key, tasks);
+    let chat_title = kernel::chat::title_of(&card.key, cx).or_else(|| {
+        let chat = card.conversation.as_ref()?;
+        chat.tab
+            .chat
+            .as_ref()
+            .and_then(|c| c.read(cx).title(cx))
+            .or_else(|| chat.past.as_ref().and_then(|(.., t)| t.as_deref()))
+    });
+    let scope = Workspace::get(cx).scope().id();
+    let dispatch_brief = Messages::in_scope(scope, cx)
+        .and_then(|m| m.saved.dispatches.get(&card.key))
+        .map(|d| d.brief.as_str());
+    let brief = card
+        .conversation
+        .as_ref()
+        .map(|c| c.topic(cx))
+        .or(dispatch_brief)
+        .unwrap_or(&card.title);
+    agent_name(task, chat_title, Some(brief))
 }
 
 fn rank(lane: Lane) -> u8 {
     match lane {
-        Lane::NeedsYou => 0,
-        Lane::Working => 1,
+        Lane::Working => 0,
+        Lane::NeedsYou => 1,
         Lane::Planned => 2,
         Lane::Done => 3,
     }
@@ -153,15 +261,22 @@ fn aside(card: &Card, cx: &App) -> String {
         Lane::Done if card.status == "Cancelled" => "stopped".into(),
         Lane::Done => "done".into(),
         Lane::Working if !scope.is_local() => waiting::machine_name(Some(scope), cx),
-        Lane::Working => {
-            let began = card.started.map(|ms| util::ago(ms / 1000, util::now()));
-            began.unwrap_or_else(|| "works".into())
-        }
+        Lane::Working => card
+            .started
+            .map(|ms| util::ago(ms / 1000, util::now()))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "now".into()),
     }
 }
 
-/// `acts` adds what it does now.
-fn worker(group: &'static str, card: &Card, acts: bool, cx: &App) -> ListRow {
+/// `acts` adds what it does now under the row instead of in its tooltip.
+fn worker(
+    group: &'static str,
+    card: &Card,
+    acts: bool,
+    tasks: Option<&TasksList>,
+    cx: &App,
+) -> ListRow {
     let (tone, word) = match card.lane {
         Lane::NeedsYou => (Tone::Waits, "Waits for you"),
         Lane::Working => (Tone::Runs, "Works"),
@@ -188,17 +303,24 @@ fn worker(group: &'static str, card: &Card, acts: bool, cx: &App) -> ListRow {
             let right = progress.flatten().unwrap_or_else(|| aside(card, cx));
             ("Council".into(), right)
         }
-        _ => (util::first_line(&card.title), aside(card, cx)),
+        (CardKind::Council { .. }, true) => (card.title.clone(), aside(card, cx)),
+        _ => (display_name(card, tasks, cx), aside(card, cx)),
+    };
+    let doing = match card.lane {
+        Lane::NeedsYou => card.ask.as_deref().or(Some(card.status.as_str())),
+        Lane::Working => card.step.as_deref().or(Some(card.status.as_str())),
+        Lane::Planned | Lane::Done => card.report.as_deref().or(Some(card.status.as_str())),
+    };
+    let doing = doing.and_then(|s| s.lines().map(str::trim).find(|l| !l.is_empty()));
+    let tip = match doing.filter(|&d| !acts && d != title) {
+        Some(d) => format!("{title}\n{d}"),
+        None => title.clone(),
     };
     let row = list_row(id, title)
+        .tip(tip)
         .leading(dot(tone, word))
         .aside(aside_text);
-    let act = match card.lane {
-        Lane::NeedsYou => card.ask.as_ref().or(Some(&card.status)),
-        Lane::Working => card.step.as_ref().or(Some(&card.status)),
-        Lane::Planned | Lane::Done => card.report.as_ref().or(Some(&card.status)),
-    };
-    let act = act.filter(|_| acts).map(|act| util::first_line(act));
+    let act = doing.filter(|_| acts).map(str::to_owned);
     let used =
         (acts && card.tokens > 0).then(|| format!("{} tokens", kit::fmt::tokens(card.tokens)));
     let load = session_of(card, cx).filter(|_| acts);
@@ -360,7 +482,7 @@ fn fixers(group: &'static str, cx: &App) -> Vec<ListRow> {
 }
 
 struct Team {
-    _members: Entity<Members>,
+    members: Entity<Members>,
     councils: Councils,
     _subscriptions: [Subscription; 2],
 }
@@ -379,7 +501,7 @@ impl Team {
                 }),
             ],
             councils,
-            _members: members,
+            members,
         }
     }
 }
@@ -388,10 +510,11 @@ impl Render for Team {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut all = cards(cx);
         all.sort_by_key(|card| rank(card.lane));
+        let tasks = self.members.read(cx).task_list(cx);
         let mut workers = Vec::new();
         let mut councils = Vec::new();
         for card in &all {
-            let row = worker("team.worker", card, true, cx);
+            let row = worker("team.worker", card, true, tasks, cx);
             match card.kind {
                 CardKind::Council { .. } => councils.push(row),
                 _ => workers.push(row),
@@ -464,6 +587,42 @@ mod tests {
         assert_eq!(
             told(Some(12), 3 << 29, false, false),
             "CPU 12% · Memory 1.5 GiB"
+        );
+    }
+
+    #[test]
+    fn agent_name_prefers_task_then_chat_and_skips_brief_headers() {
+        assert_eq!(
+            agent_name(
+                Some("Search finds words"),
+                Some("Other title"),
+                Some("Checkout: /repo\nMission: Work\n\nBody"),
+            ),
+            "Search finds words"
+        );
+        assert_eq!(
+            agent_name(
+                None,
+                Some("The docs describe the index"),
+                Some("Checkout: /repo"),
+            ),
+            "The docs describe the index"
+        );
+        assert_eq!(
+            agent_name(
+                None,
+                Some("Checkout: /repo"),
+                Some("Checkout: /repo\nMission: Retry\n\nIndex the markdown files"),
+            ),
+            "Index the markdown files"
+        );
+        assert_eq!(
+            agent_name(None, None, Some("Checkout: /repo\nMission: Retry")),
+            "Agent"
+        );
+        assert_eq!(
+            agent_name(None, Some("Worker detached"), Some("Worker detached")),
+            "Agent"
         );
     }
 }

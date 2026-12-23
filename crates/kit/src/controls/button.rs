@@ -50,6 +50,7 @@ pub struct Button {
     opens: bool,
     aside: Option<SharedString>,
     bare: bool,
+    wide: bool,
     most: Option<Pixels>,
     toggled: Option<Toggled>,
     look: Look,
@@ -71,6 +72,7 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Butto
         opens: false,
         aside: None,
         bare: false,
+        wide: false,
         most: None,
         toggled: None,
         look: Look::Plain,
@@ -135,6 +137,12 @@ impl Button {
     /// A fainter word after its own, which is never cut.
     pub fn aside(mut self, word: impl Into<SharedString>) -> Self {
         self.aside = Some(word.into());
+        self
+    }
+
+    /// Fills the free width of its row.
+    pub fn wide(mut self) -> Self {
+        self.wide = true;
         self
     }
 
@@ -254,9 +262,10 @@ impl RenderOnce for Button {
             .track_focus(&focus)
             .when_some(self.expanded, |b, open| b.aria_expanded(open))
             .when_some(self.toggled, |b, on| b.aria_toggled(on))
-            .map(|b| match self.most {
-                Some(most) => b.flex_initial().min_w_0().max_w(most),
-                None => b.flex_none(),
+            .map(|b| match (self.wide, self.most) {
+                (true, _) => b.flex_1().min_w_0().justify_center(),
+                (false, Some(most)) => b.flex_initial().min_w_0().max_w(most),
+                (false, None) => b.flex_none(),
             })
             .h(size)
             .rounded_full()

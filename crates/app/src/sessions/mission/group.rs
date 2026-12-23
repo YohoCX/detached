@@ -81,24 +81,57 @@ impl Services {
                 of.entry((repo, name)).or_insert(port.port);
             }
         }
-        let mut rows = Vec::new();
+        let mut entries = Vec::new();
         for repo in w.session_repos() {
             for process in procs::runs_in(cx, w.scope().id(), &repo.path) {
                 let p = process.read(cx);
                 if p.running() || broken(p) {
                     let port = of.get(&(repo.path.as_str(), p.name.as_str())).copied();
-                    rows.push(service(rows.len(), &repo.path, p, port));
+                    entries.push((broken(p), repo.path.as_str(), p, port));
                 }
             }
         }
-        (!rows.is_empty()).then(|| section("mission.services", "Services").rows(rows))
+        if entries.is_empty() {
+            return None;
+        }
+        entries.sort_by_key(|(bad, ..)| !bad);
+        let failed = entries.iter().filter(|(bad, ..)| *bad).count();
+        let running = entries.len() - failed;
+        let mut parts = Vec::new();
+        if failed > 0 {
+            parts.push(format!("{failed} failed"));
+        }
+        if running > 0 {
+            parts.push(format!("{running} running"));
+        }
+        let mut rows: Vec<_> = entries
+            .iter()
+            .take(super::LIMIT)
+            .enumerate()
+            .map(|(at, (_, repo, p, port))| service(at, repo, p, *port))
+            .collect();
+        if entries.len() > super::LIMIT {
+            rows.push(
+                list_row("mission.services.all", "All services")
+                    .on_click(|_, w, cx| panel::open_tool("processes", w, cx)),
+            );
+        }
+        Some(
+            section("mission.services", "Services")
+                .summary(parts.join(", "))
+                .folded(super::folded("services", false, cx))
+                .on_fold(|to, w, cx| super::set_folded("services", to, w, cx))
+                .rows(rows),
+        )
     }
 }
 
 fn service(at: usize, repo: &str, p: &Proc, port: Option<u16>) -> ListRow {
+    let status = state(p, port);
     let row = list_row(("mission.service", at), p.name.clone())
+        .tip(format!("{} · {status}", p.name))
         .leading(icon(&p.name).size(ICON_SMALL))
-        .aside(state(p, port));
+        .aside(status);
     let doc = Doc::Process { repo: repo.into() };
     let row = row.on_click(move |_, w, cx| panel::open_doc(doc.clone(), w, cx));
     let (repo, name) = (repo.to_owned(), p.name.clone());

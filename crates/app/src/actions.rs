@@ -94,7 +94,7 @@ pub const ACTIONS: &[Action] = &[
     a("panel.sessions", "Show or Hide the Menu", Group::View),
     a("panel.changes", "Changes", Group::View),
     a("room.processes", "Processes", Group::View),
-    a("chat.workers", "Team", Group::View),
+    a("chat.workers", "Agents", Group::View),
     a("session.switch", "Switch Mission or Tab", Group::View),
     a("waiting.show", "Next That Needs You", Group::View),
     a("session.next", "Next Mission", Group::View),

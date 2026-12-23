@@ -4,7 +4,7 @@
 
 - **Mod+letter does the usual thing:** N new, T terminal, W close, S save, F find, D diff, B branches, J today, E recent files, L line, `,` settings, `.` stop.
 - **The pickers:** Mod+P files, Mod+Shift+P commands, Mod+K missions and tabs, Mod+O workspaces, Ctrl+Tab recent, Shift Shift everything.
-- **Mod+digit opens a part of the window:** 1 files, 2 menu, 3 changes, 5 team, 6 processes, 9 log.
+- **Mod+digit opens a part of the window:** 1 files, 2 menu, 3 changes, 5 agents, 6 processes, 9 log.
 - **Mod+Shift+Space is the leader.** A letter for every page and tool follows it, and which-key lists them.
 - **Arrows:** Alt+↑/↓ switch missions; the parts of the page and tabs move with the platform's own keys.
 - **In a terminal on Linux and Windows, add Shift** (as you do for copy and paste).
@@ -28,7 +28,7 @@ chords.
 
 Press Cmd+Shift+Space (Ctrl+Shift+Space on Linux and Windows) to see the which-key hint. Follow it with:
 - Go to: O Today, S Switch Mission, H Workspaces, R Repositories, Y Machines, A History, Space Find Action.
-- Mission: N New Mission, C Changes, I Checks, K Team, X Processes, B Branches, P Ports, Down for a second
+- Mission: N New Mission, C Changes, I Checks, K Agents, X Processes, B Branches, P Ports, Down for a second
   tool, Z for the panel over the whole window.
 - Tools: T Terminal, M Merge Requests, G Pipelines, L Issues, D Docs, Q Usage.
 - Window: F navigation labels, ? Keyboard Shortcuts.
@@ -98,7 +98,7 @@ scrolling or a focus change dismisses the labels.
 | `panel.changes` | Changes screen | Cmd+3, Cmd+Shift+Space C | Sessions | F |
 | `room.ci` | Checks | Cmd+I, Cmd+Shift+Space I | Sessions | F |
 | `room.processes` | Processes (over a mission, or page) | Cmd+6, Cmd+Shift+Space X | Sessions | F |
-| `chat.workers` | Team of the mission | Cmd+5, Cmd+Shift+Space K | Sessions | F |
+| `chat.workers` | Agents of the mission | Cmd+5, Cmd+Shift+Space K | Sessions | F |
 | `text.increase` | Increase Text Size | Cmd+= / Cmd+Shift+= / Cmd++ | 0.8.0 | F1 |
 | `text.decrease` | Decrease Text Size | Cmd+- | 0.8.0 | F1 |
 | `text.reset` | Reset Text Size | Cmd+0 | 0.8.0 | F1 |

@@ -6,7 +6,7 @@ use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
 use super::{Panes, groups, other_half};
-use crate::dock::{self, DocTab};
+use crate::dock::{self, DocTab, chat};
 
 pub(in crate::dock) fn confirm_close(
     area: gpui_kit::Entity<DockArea>,
@@ -62,12 +62,15 @@ pub(in crate::dock) fn confirm_close(
                 }
             }
         });
+        let area_ref = area.read(cx);
+        let no_closable = area_ref.layout(DockPlacement::Center).is_none_or(|tree| {
+            tree.panels()
+                .all(|id| area_ref.panel(id).is_some_and(|p| !p.closable(cx)))
+        });
         if dock::current_area(cx).as_ref() == Some(&area)
             && Workspace::get(cx).session_tab_only()
-            && area
-                .read(cx)
-                .layout(DockPlacement::Center)
-                .is_none_or(|tree| tree.panels().next().is_none())
+            && chat(cx).is_none()
+            && no_closable
         {
             Workspace::global(cx).update(cx, |w, cx| {
                 w.switch_session(detached_core::sessions::MAIN, cx);

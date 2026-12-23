@@ -13,20 +13,17 @@ use kernel::waiting::{Entry, Kind, Waiting};
 use kernel::workset::tasks::{self, Tasks as All};
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::{Icon, column, row, small, spinner_in};
+use kit::basis::{Icon, row, small, spinner_in};
 use kit::controls::{
     FieldEvent, FieldState, Menu, State as MarkState, button, context_menu, dot, field,
     icon_button, item, mark, menu,
 };
-use kit::patterns::{ListRow, list_row, movable, section};
+use kit::patterns::{ListRow, Section, list_row, movable, section};
 use kit::tokens::{ICON_SMALL, space};
 
 use super::Mission;
 use super::facts::set;
 use crate::{chat, util, waiting};
-
-/// Those done before show on a click.
-const DONE: usize = 3;
 
 /// What the field is for.
 #[derive(Clone, Copy, PartialEq)]
@@ -38,10 +35,11 @@ enum Writes {
 
 pub(super) struct Tasks {
     of: ScopeId,
+    mission: String,
     all: Interest<All>,
     field: Option<(Writes, Entity<FieldState>, Subscription)>,
-    /// Whether every task that is done shows.
-    done: bool,
+    /// Whether every task shows past the summary limit.
+    expanded: bool,
 }
 
 fn watch(cx: &mut Context<Mission>) -> Interest<All> {
@@ -58,18 +56,25 @@ fn edit(edit: Edit, cx: &mut App) {
 
 impl Tasks {
     pub fn new(cx: &mut Context<Mission>) -> Self {
+        let w = Workspace::get(cx);
         Self {
-            of: Workspace::get(cx).scope().id().clone(),
+            of: w.scope().id().clone(),
+            mission: w.session_id().to_owned(),
             all: watch(cx),
             field: None,
-            done: false,
+            expanded: false,
         }
     }
 
     pub fn follow(&mut self, cx: &mut Context<Mission>) {
-        let of = Workspace::get(cx).scope().id().clone();
+        let w = Workspace::get(cx);
+        let of = w.scope().id().clone();
         if self.of != of {
             *self = Self::new(cx);
+        } else if self.mission != w.session_id() {
+            self.mission = w.session_id().to_owned();
+            self.expanded = false;
+            self.field = None;
         }
     }
 
@@ -79,6 +84,7 @@ impl Tasks {
     }
 
     fn write(&mut self, what: Writes, window: &mut Window, cx: &mut Context<Mission>) {
+        super::set_folded("tasks", false, window, cx);
         let hint = match what {
             Writes::Add => "What else is there to do?",
             Writes::Tell(_) => "What should its agent know?",
@@ -138,7 +144,7 @@ impl Tasks {
         }
     }
 
-    pub fn group(&self, cx: &Context<Mission>) -> Option<AnyElement> {
+    pub fn group(&self, cx: &Context<Mission>) -> Option<Section> {
         let none = List::default();
         let list = self.list(cx).unwrap_or(&none);
         if list.tasks.is_empty() && list.decided.is_empty() && self.field.is_none() {
@@ -153,23 +159,27 @@ impl Tasks {
             }
         });
         let done: Vec<_> = list.tasks.iter().filter(|t| t.done()).collect();
-        let shown = if self.done {
-            done.len()
+        let (done_count, total) = (done.len(), list.tasks.len());
+        let all_done = total > 0 && done_count == total && self.field.is_none();
+        let picked: Vec<&Task> = if self.expanded {
+            open.into_iter().chain(done.into_iter().rev()).collect()
+        } else if !open.is_empty() {
+            open.into_iter().take(super::LIMIT).collect()
         } else {
-            DONE.min(done.len())
+            done.into_iter().rev().take(super::LIMIT).collect()
         };
-        let hidden = done.len() - shown;
-        let rows = open.into_iter().chain(done.into_iter().rev().take(shown));
-        let rows = rows
+        let has_more = !self.expanded && picked.len() < total;
+        let rows = picked
+            .into_iter()
             .enumerate()
             .map(|(at, task)| self.row(at, task, list, cx));
-        let more = (hidden > 0).then(|| {
-            list_row("mission.tasks.done", format!("{hidden} more done"))
-                .leading(Icon::Check.size(ICON_SMALL))
+        let more = has_more.then(|| {
+            list_row("mission.tasks.all", "All tasks")
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.tasks.done = true;
+                    this.tasks.expanded = true;
                     cx.notify();
                 }))
+                .into_any_element()
         });
         let plus = icon_button("mission.tasks.add", Icon::Plus, "Add a task")
             .on_click(cx.listener(|this, _, window, cx| this.tasks.add(window, cx)));
@@ -184,38 +194,45 @@ impl Tasks {
             .tasks
             .iter()
             .any(|t| matches!(t.state, State::Now | State::Next));
-        let head = row()
-            .justify_between()
-            .child(section("mission.tasks", "Tasks").action(plus))
-            .children((paused || runs).then_some(hold));
+        let action = row()
+            .gap(space::XS)
+            .children((paused || runs).then_some(hold))
+            .child(plus);
         let field = self.field.as_ref().map(|(_, state, _)| {
             div()
                 .px(space::SM)
                 .py(space::XS)
                 .child(field("mission.tasks.field", state, "A task"))
+                .into_any_element()
         });
         let decided = (!list.decided.is_empty()).then(|| {
             let rows = list.decided.iter().rev().take(5).enumerate();
-            section("mission.decided", "Decided").rows(rows.map(|(i, d)| {
-                list_row(("mission.decided", i), d.text.clone()).aside(util::ago(d.at, util::now()))
-            }))
+            section("mission.decided", "Decided")
+                .rows(rows.map(|(i, d)| {
+                    list_row(("mission.decided", i), d.text.clone())
+                        .aside(util::ago(d.at, util::now()))
+                }))
+                .into_any_element()
         });
         let stopped = (!list.stopped.is_empty() && list.paused).then(|| {
             div()
                 .px(space::SM)
                 .child(small(list.stopped.clone()).dim().wraps())
+                .into_any_element()
         });
-        Some(
-            column()
-                .gap_0()
-                .child(head)
-                .children(stopped)
-                .children(rows)
-                .children(more)
-                .children(field)
-                .children(decided)
-                .into_any_element(),
-        )
+        let s = section("mission.tasks", "Tasks")
+            .action(action)
+            .folded(super::folded("tasks", all_done, cx))
+            .on_fold(|to, w, cx| super::set_folded("tasks", to, w, cx))
+            .children(stopped)
+            .children(rows)
+            .children(more)
+            .children(field)
+            .children(decided);
+        Some(match total > 0 {
+            true => s.summary(format!("{done_count} of {total}")),
+            false => s,
+        })
     }
 
     fn row(&self, at: usize, task: &Task, list: &List, cx: &Context<Mission>) -> AnyElement {
@@ -254,7 +271,7 @@ impl Tasks {
             return row.into_any_element();
         }
         let place = ("mission.task.place", id as usize);
-        let what = (Moved(id), util::first_line(&task.title).into());
+        let what = (Moved(id), task_title(&task.title).into());
         movable(place, at, what, row, move |Moved(from), _, cx| {
             if let Some(moved) = to_place_of(&list, *from, id) {
                 edit(moved, cx);
@@ -335,9 +352,9 @@ fn acts(id: u32, state: State, near: [Option<u32>; 2], list: &Rc<List>) -> Menu 
 
 fn rank(state: State) -> u8 {
     match state {
-        State::Waiting => 0,
-        State::Stuck => 1,
-        State::Now => 2,
+        State::Now => 0,
+        State::Waiting => 1,
+        State::Stuck => 2,
         State::Next => 3,
         State::Later => 4,
         State::Done => 5,
@@ -368,11 +385,13 @@ fn waiting_entry(task: &Task, cx: &App) -> Option<Entry> {
         .cloned()
 }
 
+fn task_title(title: &str) -> String {
+    title.lines().next().unwrap_or_default().trim().to_owned()
+}
+
 fn line(task: &Task, list: &List, wait: Option<&Entry>, cx: &App) -> ListRow {
-    let row = list_row(
-        ("mission.task", task.id as usize),
-        util::first_line(&task.title),
-    );
+    let title = task_title(&task.title);
+    let row = list_row(("mission.task", task.id as usize), title.clone()).tip(title);
     let row = if wait.is_some() {
         row.leading(mark(MarkState::Waiting)).aside("Waits for you")
     } else {
@@ -403,7 +422,7 @@ fn line(task: &Task, list: &List, wait: Option<&Entry>, cx: &App) -> ListRow {
 fn waits_for(task: &Task, list: &List) -> Option<String> {
     let of = task.after.iter().filter_map(|id| list.task(*id));
     let first = of.into_iter().find(|t| !t.done())?;
-    Some(format!("After {}", util::first_line(&first.title)))
+    Some(format!("After {}", task_title(&first.title)))
 }
 
 /// Shows the conversation `by` of one who does a task.

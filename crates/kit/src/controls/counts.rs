@@ -40,12 +40,15 @@ impl RenderOnce for Counts {
         let line = row().flex_none();
         match self.columns {
             true => {
-                let removed = div()
-                    .flex()
-                    .justify_end()
-                    .w(width::count())
-                    .children(removed);
-                line.gap_0().children(added).child(removed)
+                let col = |el| {
+                    div()
+                        .flex()
+                        .flex_none()
+                        .justify_end()
+                        .min_w(width::count())
+                        .children(el)
+                };
+                line.gap(space::XS).child(col(added)).child(col(removed))
             }
             false => line.gap(space::SM).children(added).children(removed),
         }

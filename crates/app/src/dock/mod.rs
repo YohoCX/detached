@@ -254,7 +254,7 @@ fn build_area(key: String, window: &mut Window, cx: &mut App) -> Entity<DockArea
 /// The tools that stand in every mission's panel and cannot be closed.
 fn pinned(cx: &App) -> Vec<Doc> {
     if Workspace::get(cx).session_tab_only() {
-        return vec![];
+        return vec![Doc::SessionOverview];
     }
     let tools = panel::standing(cx).into_iter().map(|tool| Doc::Tool {
         name: tool.name.into(),

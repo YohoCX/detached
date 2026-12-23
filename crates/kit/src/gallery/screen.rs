@@ -301,7 +301,7 @@ fn tools(window: &Window, cx: &App) -> impl IntoElement + use<> {
                     check("s.k3", "Build", "1m 04s", cx),
                 ]))
                 .child(
-                    section("s.team", "Team").rows([
+                    section("s.team", "Agents").rows([
                         list_row("s.w1", "Tests worker")
                             .leading(dot(Tone::Runs, "Works"))
                             .aside("home server"),

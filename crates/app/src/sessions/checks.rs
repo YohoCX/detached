@@ -85,10 +85,14 @@ fn own_check(id: String, facts: &Entity<Facts>, row: &Row, cx: &App) -> Option<L
     if matches!(row.merge, Ok(Merge::NoCommits | Merge::AlreadyMerged)) {
         return None;
     }
-    let (status, words) = match &row.gate {
-        Ok(Status::Needed) => (PipelineStatus::Pending, "not run"),
-        Ok(Status::Passed) => (PipelineStatus::Success, "here"),
-        Ok(Status::Failed(_)) => (PipelineStatus::Failed, "here"),
+    let (lead, tone, words) = match &row.gate {
+        Ok(Status::Needed) => (
+            dot(Tone::Dim, "Not run").into_any_element(),
+            Tone::Dim,
+            "not run",
+        ),
+        Ok(Status::Passed) => (mark(&PipelineStatus::Success, cx), Tone::Ink, "here"),
+        Ok(Status::Failed(_)) => (mark(&PipelineStatus::Failed, cx), Tone::Ink, "here"),
         Err(why) if why == "Accept it on the Sharing page first." => {
             let at = row.checkout.clone();
             let ask = list_row(SharedString::from(id), "Repository's check")
@@ -100,7 +104,8 @@ fn own_check(id: String, facts: &Entity<Facts>, row: &Row, cx: &App) -> Option<L
         Ok(Status::Unconfigured) | Err(_) => return None,
     };
     let own = list_row(SharedString::from(id), "Repository's check")
-        .leading(mark(&status, cx))
+        .tone(tone)
+        .leading(lead)
         .aside(words);
     let own = match &row.gate {
         Ok(Status::Failed(why)) => own.under(why.clone()),
@@ -128,20 +133,181 @@ fn rows(prefix: &str, at: usize, facts: &Entity<Facts>, cx: &App) -> Vec<ListRow
     jobs.chain(own).collect()
 }
 
-/// The checks of the whole mission; with several repositories a row says which.
-pub(super) fn group(facts: &Entity<Facts>, cx: &App) -> Option<Section> {
-    let repos = &facts.read(cx).repos;
-    let several = repos.len() > 1;
-    let mut all = Vec::new();
-    for (at, repo) in repos.iter().enumerate() {
-        for row in rows("mission.check", at, facts, cx) {
-            all.push(match several {
-                true => row.folder(format!("{} ", repo.name)),
-                false => row,
-            });
+fn summary_text(counts: &[(&str, usize)]) -> String {
+    counts
+        .iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(word, n)| format!("{n} {word}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+struct Collected {
+    failed: Vec<((String, String), ListRow)>,
+    running: Vec<ListRow>,
+    unaccepted: Vec<(String, ListRow)>,
+    pending: Vec<ListRow>,
+    passed: Vec<ListRow>,
+    skipped: Vec<ListRow>,
+    not_run: usize,
+    can_run_all: bool,
+}
+
+impl Collected {
+    fn total(&self) -> usize {
+        self.failed.len()
+            + self.running.len()
+            + self.unaccepted.len()
+            + self.pending.len()
+            + self.not_run
+            + self.passed.len()
+            + self.skipped.len()
+    }
+
+    fn all_done(&self) -> bool {
+        !self.passed.is_empty()
+            && self.failed.is_empty()
+            && self.running.is_empty()
+            && self.unaccepted.is_empty()
+            && self.pending.is_empty()
+            && self.not_run == 0
+    }
+}
+
+fn collect_checks(facts: &Entity<Facts>, cx: &App) -> Collected {
+    let all = facts.read(cx);
+    let several = all.repos.len() > 1;
+    let label_repo = |row: ListRow, repo: &RepoFacts| match several {
+        true => row.folder(format!("{} ", repo.name)),
+        false => row,
+    };
+    let mut out = Collected {
+        failed: Vec::new(),
+        running: Vec::new(),
+        unaccepted: Vec::new(),
+        pending: Vec::new(),
+        passed: Vec::new(),
+        skipped: Vec::new(),
+        not_run: 0,
+        can_run_all: false,
+    };
+    for (at, repo) in all.repos.iter().enumerate() {
+        for (i, check) in repo.checks(cx).into_iter().enumerate() {
+            let row = label_repo(
+                job(format!("mission.check.{at}.{i}"), &repo.path, &check, cx),
+                repo,
+            );
+            match check.job.status {
+                PipelineStatus::Failed => {
+                    let key = (check.job.name.to_lowercase(), repo.name.to_lowercase());
+                    out.failed.push((key, row));
+                }
+                PipelineStatus::Running => out.running.push(row),
+                PipelineStatus::Pending | PipelineStatus::Manual => out.pending.push(row),
+                PipelineStatus::Success => out.passed.push(row),
+                PipelineStatus::Canceled | PipelineStatus::Skipped => out.skipped.push(row),
+            }
+        }
+        let Some(row) = all.row(&repo.path, cx) else {
+            continue;
+        };
+        if matches!(row.merge, Ok(Merge::NoCommits | Merge::AlreadyMerged)) {
+            continue;
+        }
+        match &row.gate {
+            Ok(Status::Needed) => {
+                out.not_run += 1;
+                out.can_run_all |= row.can_check();
+            }
+            Ok(Status::Failed(_)) => {
+                if let Some(el) = own_check(format!("mission.check.own.{at}"), facts, row, cx) {
+                    let key = ("repository's check".into(), repo.name.to_lowercase());
+                    out.failed.push((key, label_repo(el, repo)));
+                }
+            }
+            Ok(Status::Passed) => {
+                if let Some(el) = own_check(format!("mission.check.own.{at}"), facts, row, cx) {
+                    out.passed.push(label_repo(el, repo));
+                }
+            }
+            Err(why) if why == "Accept it on the Sharing page first." => {
+                if let Some(el) = own_check(format!("mission.check.own.{at}"), facts, row, cx) {
+                    out.unaccepted
+                        .push((row.checkout.clone(), label_repo(el, repo)));
+                }
+            }
+            Ok(Status::Unconfigured) | Err(_) => {}
         }
     }
-    (!all.is_empty()).then(|| section("mission.checks", "Checks").rows(all))
+    out.failed.sort_by(|(a, _), (b, _)| a.cmp(b));
+    out
+}
+
+/// The checks of the whole mission, collapsed and ordered by urgency.
+pub(super) fn group(facts: &Entity<Facts>, cx: &App) -> Option<Section> {
+    let c = collect_checks(facts, cx);
+    if c.total() == 0 {
+        return None;
+    }
+    let summary = summary_text(&[
+        ("failed", c.failed.len()),
+        ("running", c.running.len()),
+        ("to accept", c.unaccepted.len()),
+        ("pending", c.pending.len()),
+        ("not run", c.not_run),
+        ("passed", c.passed.len()),
+        ("skipped", c.skipped.len()),
+    ]);
+    let all_done = c.all_done();
+    let can_run_all = c.can_run_all;
+    let mut list: Vec<ListRow> = c.failed.into_iter().map(|(_, r)| r).collect();
+    list.extend(c.running);
+    if c.unaccepted.len() > 1 {
+        let first = c.unaccepted[0].0.clone();
+        list.push(
+            list_row(
+                "mission.check.accept",
+                format!("{} checks need approval", c.unaccepted.len()),
+            )
+            .leading(dot(Tone::Waits, "Waits for you"))
+            .on_click(move |_, _, cx| crate::settings::open_sharing_check(first.clone(), cx)),
+        );
+    } else if let Some((_, row)) = c.unaccepted.into_iter().next() {
+        list.push(row);
+    }
+    list.extend(c.pending);
+    if c.not_run > 0 {
+        let label = kit::fmt::count(c.not_run, "check not run", "checks not run");
+        list.push(
+            list_row("mission.check.notRun", label)
+                .tone(Tone::Dim)
+                .leading(dot(Tone::Dim, "Not run"))
+                .on_click(|_, w, cx| panel::open_tool(NAME, w, cx)),
+        );
+    }
+    list.extend(c.passed);
+    list.extend(c.skipped);
+    let more = list.len() > super::mission::LIMIT;
+    list.truncate(super::mission::LIMIT);
+    if more {
+        list.push(
+            list_row("mission.checks.all", "All checks")
+                .on_click(|_, w, cx| panel::open_tool(NAME, w, cx)),
+        );
+    }
+    let mut s = section("mission.checks", "Checks")
+        .summary(summary)
+        .folded(super::mission::folded("checks", all_done, cx))
+        .on_fold(|to, w, cx| super::mission::set_folded("checks", to, w, cx))
+        .rows(list);
+    if can_run_all {
+        let facts = facts.clone();
+        let run = button("mission.checks.runAll", "Run all")
+            .quiet()
+            .on_click(move |_, _, cx| accept(facts.read(cx), Action::Check, Row::can_check, cx));
+        s = s.action(run);
+    }
+    Some(s)
 }
 
 struct ChecksTool {
@@ -207,5 +373,20 @@ impl Render for ChecksTool {
                     .children(runs)
                     .child(more),
             ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::summary_text;
+
+    #[test]
+    fn summary_text_joins_only_nonzero_counts() {
+        assert_eq!(summary_text(&[("not run", 8), ("passed", 0)]), "8 not run");
+        assert_eq!(summary_text(&[("failed", 0), ("passed", 3)]), "3 passed");
+        assert_eq!(
+            summary_text(&[("failed", 1), ("running", 2), ("passed", 4)]),
+            "1 failed, 2 running, 4 passed"
+        );
     }
 }

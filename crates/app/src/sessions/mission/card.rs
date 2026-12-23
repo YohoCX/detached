@@ -10,10 +10,10 @@ use gpui_kit::{
 use kernel::workset::acceptance;
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::{Icon, row, small};
-use kit::controls::{Item, Menu, button, icon_button, item, menu, menu_button, split_button, tip};
+use kit::basis::{Icon, column, row, small};
+use kit::controls::{Item, Menu, button, icon_button, item, menu, menu_button, split_button};
 use kit::theme::colors;
-use kit::tokens::{height, radius, space};
+use kit::tokens::{radius, space};
 
 use super::super::finish;
 use super::super::tell::tell;
@@ -35,6 +35,14 @@ impl Act {
             Act::Finish => ("mission.finish", "Finish", Icon::Check),
             Act::Run | Act::Review | Act::Blocked => return None,
         })
+    }
+
+    fn headline(self) -> Option<&'static str> {
+        match self {
+            Act::Open => Some("Ready for a merge request"),
+            Act::Join => Some("Ready to merge"),
+            _ => None,
+        }
     }
 
     fn tone(self) -> Tone {
@@ -86,33 +94,75 @@ impl Mission {
                 .child(small(words).strong())
                 .on_click(move |_, w, cx| forge::show_mr(cx, w, repo.clone(), n))
         });
-        row()
+        let icon = div()
+            .flex_none()
+            .text_color(next.act.tone().color(cx))
+            .child(Icon::Mr.into_element());
+        let bg = if c.grounded { c.hov } else { c.code };
+        if next.act.button().is_none() {
+            return row()
+                .id("mission.next")
+                .test_support()
+                .aria_label(next.words.clone())
+                .flex_none()
+                .w_full()
+                .p(space::MD)
+                .mb(space::SM)
+                .rounded(radius::CARD)
+                .bg(bg)
+                .child(icon)
+                .children(number)
+                .child(
+                    div()
+                        .id("mission.next.words")
+                        .flex_1()
+                        .min_w_0()
+                        .child(small(next.words.clone()).dim().wraps()),
+                )
+                .child(self.act(next, cx))
+                .into_any_element();
+        }
+        let text = match next.act.headline() {
+            Some(head) => column()
+                .gap_0()
+                .w_full()
+                .child(
+                    row()
+                        .gap(space::XS)
+                        .child(icon)
+                        .child(div().flex_1().min_w_0().child(small(head).strong().wraps())),
+                )
+                .child(
+                    div()
+                        .id("mission.next.words")
+                        .w_full()
+                        .min_w_0()
+                        .child(small(next.words.clone()).dim().wraps()),
+                ),
+            None => column().gap_0().w_full().child(
+                row().gap(space::XS).child(icon).children(number).child(
+                    div()
+                        .id("mission.next.words")
+                        .flex_1()
+                        .min_w_0()
+                        .child(small(next.words.clone()).strong().wraps()),
+                ),
+            ),
+        };
+        column()
             .id("mission.next")
             .test_support()
             .aria_label(next.words.clone())
             .flex_none()
-            .h(height::head() - space::XS / 2.)
-            .pl(space::MD)
-            .pr(space::ROW)
-            .mb(space::ROW)
+            .w_full()
+            .gap(space::SM)
+            .p(space::MD)
+            .mb(space::SM)
             .rounded(radius::CARD)
-            .bg(if c.grounded { c.hov } else { c.code })
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(next.act.tone().color(cx))
-                    .child(Icon::Mr.into_element()),
-            )
-            .children(number)
-            .child(
-                div()
-                    .id("mission.next.words")
-                    .flex_1()
-                    .min_w_0()
-                    .tooltip(tip(next.words.clone()))
-                    .child(small(next.words.clone()).dim()),
-            )
+            .bg(bg)
+            .child(text)
             .child(self.act(next, cx))
+            .into_any_element()
     }
 
     fn act(&self, next: &Next, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -131,7 +181,9 @@ impl Mission {
             .icon(icon)
             .disabled(waits || self.busy || self.joins(cx))
             .on_click(cx.listener(move |this, _, w, cx| this.go(&step, w, cx)));
-        split_button(main, "What else can be done", make).into_any_element()
+        split_button(main, "What else can be done", make)
+            .wide()
+            .into_any_element()
     }
 
     /// Whether work goes into a local branch, is checked or sent just now.

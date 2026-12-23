@@ -2,7 +2,10 @@
 
 use std::rc::Rc;
 
-use gpui_kit::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window};
+use gpui_kit::{
+    App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
+    prelude::FluentBuilder,
+};
 
 use super::button::Joint;
 use super::menu::Make;
@@ -15,6 +18,7 @@ pub struct SplitButton {
     main: Button,
     more: SharedString,
     make: Make,
+    wide: bool,
 }
 
 /// `more` is the name of the menu's half, whose id is `(<that of main>, "more")`.
@@ -27,6 +31,15 @@ pub fn split_button(
         main,
         more: more.into(),
         make: Rc::new(make),
+        wide: false,
+    }
+}
+
+impl SplitButton {
+    /// Stretches the main half to fill the available width.
+    pub fn wide(mut self) -> Self {
+        self.wide = true;
+        self
     }
 }
 
@@ -35,11 +48,17 @@ impl RenderOnce for SplitButton {
         let more = icon_button((self.main.id().clone(), "more"), Icon::Down, self.more)
             .like(&self.main)
             .joint(Joint::Left);
+        let main = if self.wide {
+            self.main.wide()
+        } else {
+            self.main
+        };
         let make = self.make;
         row()
-            .flex_none()
+            .when(self.wide, |r| r.w_full())
+            .when(!self.wide, |r| r.flex_none())
             .gap(HAIR)
-            .child(self.main.joint(Joint::Right))
+            .child(main.joint(Joint::Right))
             .child(menu_button(more, move |cx| make(cx)))
     }
 }

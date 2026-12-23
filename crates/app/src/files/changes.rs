@@ -103,7 +103,9 @@ pub(crate) fn changed_row(id: impl Into<ElementId>, path: &str, change: &FileCha
         Status::Deleted => ("deleted", Tone::Bad),
         Status::Renamed => ("renamed", Tone::Faint),
     };
-    let row = list_row(id, name.to_owned()).facts(tiny(word).tone(tone));
+    let row = list_row(id, name.to_owned())
+        .tip(path.to_owned())
+        .facts(tiny(word).tone(tone));
     match folder {
         "" => row,
         folder => row.folder(folder.to_owned()),

@@ -11,6 +11,8 @@ mod sheets;
 mod tasks;
 mod trouble;
 
+use std::collections::HashSet;
+
 use detached_core::sessions::{MAIN, Overlap};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -19,6 +21,7 @@ use gpui_kit::{
 };
 use kernel::doc::Doc;
 use kernel::resource::Interest;
+use kernel::ui_state;
 use kernel::workset;
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, column, scroll};
@@ -32,6 +35,17 @@ use crate::pages::Badge;
 use acts::How;
 use facts::{Facts, set};
 use sheets::Open;
+
+pub(super) const LIMIT: usize = 5;
+
+pub(super) fn folded(name: &str, all_done: bool, cx: &App) -> bool {
+    ui_state::get(&format!("mission.fold.{name}"), cx).unwrap_or(all_done)
+}
+
+pub(super) fn set_folded(name: &str, folded: bool, window: &mut Window, cx: &mut App) {
+    ui_state::set(&format!("mission.fold.{name}"), folded, cx);
+    window.refresh();
+}
 
 /// The panel's first tab.
 pub(super) struct Docs;
@@ -78,6 +92,8 @@ pub(crate) struct Mission {
     tasks: tasks::Tasks,
     team: Entity<team::Members>,
     services: Entity<group::Services>,
+    mission_id: String,
+    unfolded_repos: HashSet<String>,
     how: How,
     sheet: Option<Open>,
     busy: bool,
@@ -92,6 +108,8 @@ impl Mission {
         let mut this = Self {
             tasks: tasks::Tasks::new(cx),
             overlaps: None,
+            mission_id: String::new(),
+            unfolded_repos: HashSet::new(),
             how: How::default(),
             sheet: None,
             busy: false,
@@ -113,6 +131,11 @@ impl Mission {
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
+        let id = Workspace::get(cx).session_id();
+        if self.mission_id != id {
+            self.mission_id = id.to_owned();
+            self.unfolded_repos.clear();
+        }
         let here = set(cx).filter(|set| !set.members.is_empty());
         let overlaps = here
             .map(|s| s.id.clone())
@@ -163,21 +186,20 @@ impl Render for Mission {
         let card = next.map(|next| self.card(&next, cx).into_any_element());
         let trouble = trouble::banners(cx);
         let plain = Workspace::get(cx).session_id() == MAIN;
-        let checkouts = plain.then(|| checkouts::group(cx)).flatten();
-        let changed = match plain {
-            true => checkouts.into_iter().collect(),
-            false => files::changed(self.facts.read(cx), cx),
-        };
-        let checks = checks::group(&self.facts, cx);
-        let elsewhere = self.elsewhere(cx);
-        let tasks = self.tasks.group(cx);
         let team = self.team.read(cx).group(cx);
+        let tasks = self.tasks.group(cx);
+        let changed = match plain {
+            true => checkouts::group(cx),
+            false => files::changed(self.facts.read(cx), &self.unfolded_repos, cx.entity(), cx),
+        };
+        let elsewhere = self.elsewhere(cx);
+        let checks = checks::group(&self.facts, cx);
         let services = self.services.read(cx).group(cx);
-        let bare = changed.is_empty()
-            && checks.is_none()
-            && elsewhere.is_none()
+        let bare = team.is_none()
             && tasks.is_none()
-            && team.is_none()
+            && changed.is_none()
+            && elsewhere.is_none()
+            && checks.is_none()
             && services.is_none();
         let nothing = (bare && card.is_none() && trouble.is_empty()).then(|| {
             let add = cx.listener(|this, _, window, cx| this.tasks.add(window, cx));
@@ -188,15 +210,15 @@ impl Render for Mission {
             }
         });
         let groups = column()
-            .gap(space::LG)
+            .id("mission.facts.body")
+            .test_support()
+            .gap(space::MD)
             .pb(space::MD)
-            .when(!changed.is_empty(), |d| {
-                d.child(column().gap_0().children(changed))
-            })
+            .children(team)
+            .children(tasks)
+            .children(changed)
             .children(elsewhere)
             .children(checks)
-            .children(tasks)
-            .children(team)
             .children(services);
         column()
             .id("mission.panel")
@@ -204,7 +226,7 @@ impl Render for Mission {
             .size_full()
             .gap_0()
             .px(space::WORDS - space::XS / 2.)
-            .child(column().gap(space::XS).children(trouble).children(card))
+            .child(column().gap(space::XS).children(card).children(trouble))
             .children(nothing)
             .when(!bare, |d| d.child(scroll("mission.facts", groups)))
             .children(self.sheet(cx))
