@@ -305,7 +305,7 @@ pub fn main() {
             detached_app::actions::dispatch(w, cx, "agent.chat")
         })
         .unwrap();
-        turn(&mut cx, "tools", "Edit README.md ok");
+        turn(&mut cx, "tools", "Done in");
         let say = "say Done: `add` now saturates, and **the test** still passes.";
         turn(&mut cx, say, "still passes");
         save(&mut cx, window, &out, "chat");
