@@ -487,9 +487,8 @@ impl Code {
         let keep = window.listener_for(code, |c, _, window, cx| {
             if let Some(disk) = c.external.take() {
                 c.disk = disk;
-                if c.compare.take().is_some() {
-                    c.focus(window, cx);
-                }
+                c.compare = None;
+                c.focus(window, cx);
                 cx.notify();
             }
         });
@@ -502,9 +501,8 @@ impl Code {
         let take = window.listener_for(code, move |c, _, window, cx| {
             if c.external.is_some() {
                 c.reload_requested = true;
-                if c.compare.take().is_some() {
-                    c.focus(window, cx);
-                }
+                c.compare = None;
+                c.focus(window, cx);
                 resource.update(cx, |r, cx| r.refresh(cx));
                 cx.notify();
             }

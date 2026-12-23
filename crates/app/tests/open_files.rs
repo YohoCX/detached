@@ -219,6 +219,14 @@ fn opened(cx: &mut VisualTestContext, name: &str, text: &str) -> PathBuf {
     file
 }
 
+/// The files of Main checkouts, where the ones left open come back.
+fn open_tool(cx: &mut VisualTestContext) {
+    cx.click("sessions.row.main");
+    cx.click("pane.new");
+    pick_menu_item(cx, "Files");
+    settle(cx);
+}
+
 fn close_tab(cx: &mut VisualTestContext, file: &Path) {
     crate::common::close_tab(cx, loose_id(file));
 }
@@ -496,7 +504,7 @@ fn closing_the_window_asks_and_saves_or_discards(outer: &mut TestAppContext) {
     second.quit();
 
     let mut reopened = boot_app(outer, &sb);
-    reopened.click("sessions.row.main");
+    open_tool(&mut reopened);
     reopened.click(loose_id(&file));
     wait_until(&mut reopened, |cx| {
         editor_text(cx).as_deref() == Some("orig")
@@ -549,7 +557,7 @@ fn an_unprompted_quit_keeps_drafts_across_restarts_and_save_or_discard_clears_th
     std::fs::write(&loose, "loose on disk").unwrap();
     let mut second = TestAppContext::single();
     let mut cx = boot_app(&mut second, &sb);
-    cx.click("sessions.row.main");
+    open_tool(&mut cx);
     cx.click(loose_id(&loose));
     wait_until(&mut cx, |cx| {
         editor_text(cx).as_deref() == Some("Lloose text")
@@ -592,7 +600,7 @@ fn an_unprompted_quit_keeps_drafts_across_restarts_and_save_or_discard_clears_th
     second.quit();
 
     let mut third = boot_app(outer, &sb);
-    third.click("sessions.row.main");
+    open_tool(&mut third);
     third.click("doc.file.a.txt");
     wait_until(&mut third, |cx| {
         editor_text(cx).as_deref() == Some("repo text\n")
@@ -623,7 +631,7 @@ fn an_unprompted_window_close_keeps_drafts_for_the_next_window(outer: &mut TestA
 
     let w = cx.cx.update(shell::open).unwrap();
     let mut next = VisualTestContext::from_window(w, &cx.cx);
-    next.click("sessions.row.main");
+    open_tool(&mut next);
     next.click(loose_id(&file));
     wait_until(&mut next, |cx| {
         editor_text(cx).as_deref() == Some("Xbefore")

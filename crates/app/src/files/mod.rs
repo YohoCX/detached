@@ -198,6 +198,13 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         actions::register(cx, "panel.project", "Files", Group::View, |w, cx| {
             show_tree(w, cx);
         }),
+        actions::register(
+            cx,
+            "diff.show",
+            "Show Diff",
+            Group::Diff,
+            viewer::diff_shown,
+        ),
         actions::register_with_context(
             cx,
             "file.reveal",

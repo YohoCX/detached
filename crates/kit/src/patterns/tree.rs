@@ -13,7 +13,7 @@ use gpui_kit::{
 
 use super::lines::Lines;
 use super::list_row;
-use super::list_row::{Hold, Take};
+use super::list_row::{Click, Hold, Take};
 use crate::Tone;
 use crate::basis::{Icon, column, list};
 use crate::controls::{Menu, Shared};
@@ -25,6 +25,7 @@ pub struct Node {
     icon: Option<Icon>,
     tone: Tone,
     open: Option<bool>,
+    picks: bool,
     trailing: Option<AnyElement>,
     tip: Option<SharedString>,
     take: Option<Take>,
@@ -37,6 +38,7 @@ pub fn node(name: impl Into<SharedString>) -> Node {
         icon: None,
         tone: Tone::Ink,
         open: None,
+        picks: false,
         trailing: None,
         tip: None,
         take: None,
@@ -63,6 +65,12 @@ impl Node {
     /// It has lines under it, which are shown or not.
     pub fn open(mut self, open: bool) -> Self {
         self.open = Some(open);
+        self
+    }
+
+    /// A line with others under it that is picked as one without them: only its arrow folds.
+    pub fn picks(mut self) -> Self {
+        self.picks = true;
         self
     }
 
@@ -171,7 +179,8 @@ impl RenderOnce for Tree {
             let (node, fold, pick) = (node.clone(), fold.clone(), self.on_pick);
             let open = self.on_open.unwrap_or_else(|| pick.clone());
             Rc::new(move |ix, again: bool, window: &mut Window, cx: &mut App| {
-                match node(ix, cx).open {
+                let line = node(ix, cx);
+                match line.open.filter(|_| !line.picks) {
                     Some(open) => fold(ix, !open, window, cx),
                     None if again => open(ix, window, cx),
                     None => pick(ix, window, cx),
@@ -185,14 +194,21 @@ impl RenderOnce for Tree {
         });
         let rows = {
             let (lines, node, act) = (lines.clone(), node.clone(), act.clone());
+            let folds = fold.clone();
             let menu = self.menu;
             move |ix, window: &mut Window, cx: &mut App| {
                 let line = node(ix, cx);
                 let ringed = lines.read(cx).ringed(window) == Some(ix);
                 let under = (lines.read(cx).at() == ix).then(|| lines.read(cx).under.clone());
                 let (lines, act) = (lines.clone(), act.clone());
+                let arrow = line.open.filter(|_| line.picks).map(|open| {
+                    let folds = folds.clone();
+                    Box::new(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        folds(ix, !open, window, cx)
+                    }) as Click
+                });
                 let row = list_row(("line", ix), line.name)
-                    .branch(line.depth, line.open)
+                    .branch(line.depth, line.open, arrow)
                     .tone(line.tone)
                     .picked(self.picked == Some(ix))
                     .hold(Hold::Ringed(ringed))
@@ -311,6 +327,23 @@ mod tests {
         cx.update(|w, cx| w.focus_next(cx));
         press(&mut cx, &["enter"]);
         assert_eq!(*did.borrow(), [("pick", 1), ("open", 1)]);
+    }
+
+    #[gpui_kit::test]
+    fn a_file_with_others_under_it_is_picked_and_its_arrow_folds(cx: &mut TestAppContext) {
+        let did = Rc::new(RefCell::new(Vec::new()));
+        let log = did.clone();
+        let mut cx = stage(cx, move |_, _| {
+            let (picked, folded) = (log.clone(), log.clone());
+            tree("files", "Files", 1, |_, _| {
+                node("app.css").open(false).picks()
+            })
+            .on_pick(move |_, _, _| picked.borrow_mut().push("pick"))
+            .on_fold(move |_, _, _, _| folded.borrow_mut().push("fold"))
+        });
+        cx.update(|w, cx| w.click(("line", 0_usize), cx));
+        cx.update(|w, cx| w.within(("line", 0_usize)).click("fold", cx));
+        assert_eq!(*did.borrow(), ["pick", "fold"]);
     }
 
     #[gpui_kit::test]

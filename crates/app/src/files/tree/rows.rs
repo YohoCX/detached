@@ -97,13 +97,10 @@ impl Line {
             return node(error.clone()).depth(row.depth).tone(Tone::Bad);
         }
         let node = node(base_name(&row.path).to_owned()).depth(row.depth);
-        let node = match row.dir || row.kids {
-            true => node.open(row.open),
-            false => node,
-        };
-        let node = match row.dir {
-            true => node.icon(Icon::Folder),
-            false => node,
+        let node = match (row.dir, row.kids) {
+            (true, _) => node.icon(Icon::Folder).open(row.open),
+            (_, true) => node.open(row.open).picks(),
+            _ => node,
         };
         let node = match row.status {
             _ if row.ignored => node.tone(Tone::Faint).tip(NOT_INDEXED),

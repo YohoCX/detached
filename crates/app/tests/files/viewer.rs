@@ -1064,7 +1064,7 @@ fn the_head_of_a_file_names_its_repository_only_among_several(cx: &mut TestAppCo
     shown(cx, "after");
     assert_eq!(label(cx, "viewer.place").as_deref(), Some("src/notes"));
     assert_eq!(label(cx, "viewer.name").as_deref(), Some("todo.txt"));
-    let tip = hover_tooltip(cx, "viewer.name");
+    let tip = hover_tooltip(cx, "viewer.header");
     assert!(tip.iter().any(|t| t == "src/notes/todo.txt"), "{tip:?}");
 
     open(cx, &app, Some("main"), "src/notes/todo.txt", None);

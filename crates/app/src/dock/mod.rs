@@ -1221,6 +1221,10 @@ fn focused_tab(cx: &App) -> Option<Entity<DocTab>> {
     if chat_focused(cx) {
         return chat(cx);
     }
+    let shown = Workspace::get(cx).shown();
+    if let Some(file) = file(cx).filter(|f| shown == Some(&f.read(cx).doc)) {
+        return Some(file);
+    }
     let tab = panes::focused_tab(current_area(cx)?.read(cx), cx)?;
     Some(inner(&tab, cx))
 }
