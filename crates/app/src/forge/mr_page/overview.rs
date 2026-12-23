@@ -12,8 +12,8 @@ use kit::controls::{Button, button, field, icon_button, item, menu, menu_button,
 use kit::tokens::{space, width};
 
 use super::super::mr::is_gitlab;
-use super::MrPage;
 use super::review::PendingReview;
+use super::{MrPage, Tab};
 
 type Press = Box<dyn Fn(&ClickEvent, &mut Window, &mut gpui_kit::App)>;
 
@@ -186,8 +186,7 @@ impl MrPage {
                 .flex_wrap()
                 .gap(space::XS)
                 .p(space::SM)
-                .children(acts)
-                .when(open && !self.closing, |d| d.child(self.more(m, cx))),
+                .children(acts),
         )
     }
 
@@ -267,36 +266,45 @@ impl MrPage {
         ]
     }
 
-    fn more(&self, m: &MergeRequest, cx: &Context<Self>) -> impl IntoElement + use<> {
+    /// Its other acts, while it is open.
+    pub(super) fn more(
+        &self,
+        m: &MergeRequest,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        if self.read_only || self.closing || m.state != MrState::Open {
+            return None;
+        }
         let (page, draft, busy) = (cx.entity(), m.draft, self.busy);
-        menu_button(icon_button("mr.more", Icon::More, "More"), move |_| {
-            let words = if draft {
-                "Mark as ready"
-            } else {
-                "Mark as draft"
-            };
-            let (set, close) = (page.clone(), page.clone());
-            menu()
-                .item(
-                    item("mr.set_draft", words)
-                        .disabled(busy)
-                        .on_click(move |_, cx| {
-                            let action = MrAction::SetDraft { draft: !draft };
-                            set.update(cx, |p, cx| p.act(action, cx).detach());
-                        }),
-                )
-                .line()
-                .item(
-                    item("mr.close", "Close…")
-                        .danger()
-                        .disabled(busy)
-                        .on_click(move |_, cx| {
+        Some(menu_button(
+            icon_button("mr.more", Icon::More, "More"),
+            move |_| {
+                let words = if draft {
+                    "Mark as ready"
+                } else {
+                    "Mark as draft"
+                };
+                let (set, close) = (page.clone(), page.clone());
+                menu()
+                    .item(
+                        item("mr.set_draft", words)
+                            .disabled(busy)
+                            .on_click(move |_, cx| {
+                                let action = MrAction::SetDraft { draft: !draft };
+                                set.update(cx, |p, cx| p.act(action, cx).detach());
+                            }),
+                    )
+                    .line()
+                    .item(item("mr.close", "Close…").danger().disabled(busy).on_click(
+                        move |window, cx| {
                             close.update(cx, |p, cx| {
+                                p.set_tab(Tab::Overview, window, cx);
                                 p.closing = true;
                                 cx.notify();
                             });
-                        }),
-                )
-        })
+                        },
+                    ))
+            },
+        ))
     }
 }

@@ -16,6 +16,9 @@ use super::super::{mr_council, name, now};
 use super::{MrPage, TABS, Tab};
 use crate::util::{ago, when};
 
+/// Fewer letters of width than this have no room for the state beside the title.
+const NARROW: usize = 60;
+
 fn tone(status: &PipelineStatus) -> Tone {
     match status {
         PipelineStatus::Success => Tone::Good,
@@ -43,6 +46,21 @@ impl MrPage {
         let m = self.mr.as_ref();
         let sign = if m.is_some_and(is_gitlab) { '!' } else { '#' };
         let number = format!("{sign}{}", self.number);
+        // A narrow page says how it stands under the title.
+        let narrow = self.width < width::letters(NARROW);
+        let stands = m.map(|m| {
+            let pipeline = m.pipeline.as_ref().map(|s| self.pipeline(s, cx));
+            row()
+                .flex_none()
+                .children(m.draft.then(draft))
+                .child(state(&m.state))
+                .children(issue)
+                .children(pipeline)
+        });
+        let (beside, under) = match narrow {
+            true => (None, stands),
+            false => (stands, None),
+        };
         let names = row()
             .flex_1()
             .min_w_0()
@@ -55,13 +73,8 @@ impl MrPage {
                     .flex_none()
                     .child(small(number).dim()),
             )
-            .when_some(m, |d, m| {
-                d.child(title(m))
-                    .children(m.draft.then(draft))
-                    .child(state(&m.state))
-                    .children(issue)
-                    .children(m.pipeline.as_ref().map(|s| self.pipeline(s, cx)))
-            });
+            .children(m.map(title))
+            .children(beside);
         let page = cx.weak_entity();
         let at = TABS.iter().position(|(tab, _)| *tab == self.tab);
         let tabs = segmented(
@@ -95,8 +108,10 @@ impl MrPage {
                     .child(
                         icon_button("mr.refresh", Icon::Refresh, "Refresh")
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                    ),
+                    )
+                    .children(m.and_then(|m| self.more(m, cx))),
             )
+            .children(under)
             .children(m.map(meta))
             .child(row().pt(space::XS).child(tabs))
     }
@@ -105,7 +120,6 @@ impl MrPage {
         row()
             .flex_none()
             .gap_0()
-            .pl(space::SM)
             .child(dot(tone(status), name(status)))
             .child(
                 button("mr.pipeline", format!("Pipeline {}", name(status)))
