@@ -2,7 +2,8 @@
 
 use detached_core::adapters::Provider;
 use detached_core::backend::{Model, effort_label};
-use detached_core::chat_settings::{Preset, Works};
+use detached_core::chat_settings::{Preset, SecondOpinion, Works};
+use detached_core::settings::WorkLimit;
 use gpui_kit::{AnyView, App, Context, IntoElement, ParentElement, Render, SharedString, Window};
 use kernel::settings::Settings;
 use kit::controls::{segmented, select};
@@ -11,6 +12,24 @@ use kit::patterns::{empty, setting, settings, settings_page};
 const WORKS: [(Works, &str); 2] = [
     (Works::OnItsOwn, "On its own"),
     (Works::StepByStep, "Step by step"),
+];
+
+const OPINIONS: [(SecondOpinion, &str, &str); 3] = [
+    (
+        SecondOpinion::BigChanges,
+        "Big changes",
+        "A Council reviews large work and what touches data, access or money",
+    ),
+    (
+        SecondOpinion::Always,
+        "Always",
+        "A Council reviews all work before it is called ready",
+    ),
+    (
+        SecondOpinion::Off,
+        "Off",
+        "No Council reviews the work by itself",
+    ),
 ];
 
 struct Page;
@@ -88,6 +107,26 @@ fn agent(p: &'static Provider, preset: &Preset) -> impl IntoElement + use<> {
         .child(setting(id("effort.row"), "Effort").control(pick_effort))
 }
 
+fn second_opinion(preset: &Preset, cx: &App) -> impl IntoElement + use<> {
+    let at = (OPINIONS.iter().position(|o| o.0 == preset.second_opinion)).unwrap_or(0);
+    let off = WorkLimit::read(Settings::get(cx)) == WorkLimit::None;
+    let about = match off {
+        true => "Councils are set to None in Limits and prices",
+        false => OPINIONS[at].2,
+    };
+    let pick = segmented(
+        "chat.defaults.opinion",
+        "Second opinion",
+        OPINIONS.map(|o| o.1),
+    )
+    .picked(at)
+    .disabled(off)
+    .on_pick(|n, _, cx| save(cx, move |preset| preset.second_opinion = OPINIONS[n].0));
+    setting("chat.defaults.opinion.row", "Second opinion")
+        .about(about)
+        .control(pick)
+}
+
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = settings_page("settings.chat", "New missions", []);
@@ -127,7 +166,8 @@ impl Render for Page {
                     setting("chat.defaults.works.row", "Works")
                         .about(about)
                         .control(how),
-                ),
+                )
+                .child(second_opinion(&preset, cx)),
         )
         .children(shown.into_iter().map(|p| agent(p, &preset)))
     }

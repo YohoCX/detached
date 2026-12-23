@@ -2013,6 +2013,18 @@ fn finish_session_blocks_on_own_background_task_even_when_unprojected(cx: &mut T
 }
 
 #[gpui::test]
+fn a_lead_opens_with_the_second_opinion_of_the_settings(cx: &mut TestAppContext) {
+    use detached_core::chat_settings::{Preset, SecondOpinion};
+
+    let f = boot_fake(cx, Fake::Claude);
+    Preset::save(&f.core, |p| p.second_opinion = SecondOpinion::Always).unwrap();
+    let (chat, _) = resilience::conductor(&f, cx);
+    chat.read_with(cx, |s, _| {
+        assert_eq!(s.spec.second_opinion, SecondOpinion::Always);
+    });
+}
+
+#[gpui::test]
 fn a_worker_starts_without_an_approval_and_a_repeated_launch_once(cx: &mut TestAppContext) {
     let f = boot_fake(cx, Fake::Claude);
     let (chat, checkout) = resilience::conductor(&f, cx);
