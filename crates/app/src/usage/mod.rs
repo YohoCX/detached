@@ -19,41 +19,4 @@ pub fn register(cx: &mut App) {
         crate::settings::Group::Agents,
         settings::page,
     );
-    crate::tour::register_guide(
-        cx,
-        crate::tour::Guide {
-            id: "usage-report",
-            since: "0.9.4",
-            welcome: false,
-            order: 10,
-            title: "Usage report",
-            steps: vec![
-                crate::tour::Step {
-                    target: "usage.period",
-                    title: "Usage report",
-                    body: "Usage in History has the tokens, turns, time and cost by agent, model, repository, mission and chat. Pick a period or your own dates here.",
-                    chord: Some(crate::tour::Chord::Action("panel.usage")),
-                    prepare: Some(|w, cx| {
-                        crate::tour::prepare_screen("history.page", "panel.usage", w, cx)
-                    }),
-                },
-                crate::tour::Step {
-                    target: "usage.export",
-                    title: "Save as CSV",
-                    body: "Saves the table in sight to a folder of your choice.",
-                    chord: None,
-                    prepare: Some(|w, cx| {
-                        crate::tour::prepare_screen("history.page", "panel.usage", w, cx)
-                    }),
-                },
-                crate::tour::Step {
-                    target: "settings.usage",
-                    title: "Per-model pricing",
-                    body: "Costs are counted by built-in prices. Change the price of a model in Settings › Limits and prices.",
-                    chord: None,
-                    prepare: Some(|w, cx| crate::tour::prepare_settings("usage", w, cx)),
-                },
-            ],
-        },
-    );
 }

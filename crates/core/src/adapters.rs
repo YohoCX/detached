@@ -36,7 +36,7 @@ pub use probe::{
 pub(crate) use providers::parse_tool_kind;
 pub use providers::{
     ANTIGRAVITY, CLAUDE, CODEX, DeletePolicy, FullMode, HostToolMatch, Launch, ModeSpec, PROVIDERS,
-    Provider, QUOTA_PROVIDERS, RepoTrust, UsageTour, default_provider,
+    Provider, QUOTA_PROVIDERS, RepoTrust, default_provider,
 };
 
 /// The asset of the rolling `adapters` release that adapters.yml publishes.

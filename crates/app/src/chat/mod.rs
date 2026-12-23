@@ -14,9 +14,8 @@ mod view;
 
 pub use api::*;
 
-use gpui_kit::{App, AppContext, Window};
+use gpui_kit::{App, AppContext};
 use kernel::chat::{self as model, Chats};
-use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
 use crate::actions::{self, Registration};
@@ -68,29 +67,6 @@ fn register_dock(cx: &mut App) {
 pub fn register(cx: &mut App) -> Vec<Registration> {
     crate::settings::register_page_after(cx, "agents", "chat", "New missions", settings::page);
     register_dock(cx);
-    let prepare_chat = |window: &mut Window, cx: &mut App| {
-        crate::tour::prepare_session(window, cx);
-        if let Some((repo, n, _)) = ensure_session_chat(cx) {
-            dock::open_doc(Doc::Chat { repo, n }, false, window, cx);
-        }
-    };
-    crate::tour::register_guide(
-        cx,
-        crate::tour::Guide {
-            id: "chat",
-            since: "0.9.0",
-            welcome: true,
-            order: 40,
-            title: "The message box",
-            steps: vec![crate::tour::Step {
-                target: "chat.composer",
-                title: "The message box",
-                body: "Say here what to do next. Below the text stand the model with its effort and how the agent works.",
-                chord: Some(crate::tour::Chord::Action("agent.chat")),
-                prepare: Some(prepare_chat),
-            }],
-        },
-    );
     // A chat that ended closes its tab, but in an archived session, whose tabs reopen on Resume.
     cx.observe_global::<Chats>(|cx| {
         let redirects: Vec<_> = model::locals(cx)

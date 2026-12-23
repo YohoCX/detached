@@ -32,46 +32,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         settings::installed,
     );
     crate::settings::register_page_after(cx, "plugins", "catalog", "Catalog", settings::catalog);
-    crate::tour::register_guide(
-        cx,
-        crate::tour::Guide {
-            id: "plugins-v2",
-            since: "0.9.4",
-            welcome: false,
-            order: 40,
-            title: "Plugins v2",
-            steps: vec![
-                crate::tour::Step {
-                    target: "plugins.addGit.global",
-                    title: "Install plugins from Git",
-                    body: "Install plugins from a Git repository pinned to a tag, branch, or commit, or add them from a local folder.",
-                    chord: None,
-                    prepare: Some(|w, cx| crate::tour::prepare_settings("catalog", w, cx)),
-                },
-                crate::tour::Step {
-                    target: "plugins.catalog.browse",
-                    title: "MCP tools and skills for agents",
-                    body: "Browse the signed catalog or enable plugins here to give agents MCP tools, skills, mission playbooks, and external docs.",
-                    chord: None,
-                    prepare: Some(|w, cx| crate::tour::prepare_settings("catalog", w, cx)),
-                },
-                crate::tour::Step {
-                    target: "plugins.section.global",
-                    title: "Dev plugins and live logs",
-                    body: "Add a folder you work on from the Catalog, and open Log under a plugin to watch what it says.",
-                    chord: None,
-                    prepare: Some(|w, cx| crate::tour::prepare_settings("plugins", w, cx)),
-                },
-                crate::tour::Step {
-                    target: "menu.search",
-                    title: "Plugin actions in Find Action",
-                    body: "Enabled plugins register their global actions and tabs in Find Action and the keymap without changing default shortcuts.",
-                    chord: Some(crate::tour::Chord::Action("action.find")),
-                    prepare: Some(crate::tour::prepare_overview),
-                },
-            ],
-        },
-    );
     vec![]
 }
 

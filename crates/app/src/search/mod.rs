@@ -114,23 +114,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_checkout_picker(cx, |title, writable, f, w, cx| {
         choose_checkout_in(title, writable, f, w, cx);
     });
-    crate::tour::register_guide(
-        cx,
-        crate::tour::Guide {
-            id: "search",
-            since: "0.11.0",
-            welcome: true,
-            order: 50,
-            title: "Search",
-            steps: vec![crate::tour::Step {
-                target: "menu.search",
-                title: "Search",
-                body: "Type a few letters of a mission, a chat, a file or a command and press Enter.",
-                chord: Some(crate::tour::Chord::Action("search.everywhere")),
-                prepare: Some(crate::tour::prepare_overview),
-            }],
-        },
-    );
     vec![]
 }
 

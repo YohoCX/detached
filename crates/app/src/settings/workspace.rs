@@ -264,12 +264,7 @@ impl Render for Page {
         settings_page("settings.workspace", "Workspaces", [new])
             .children(host)
             .child(self.all(&all, &scope, cx))
-            .child(
-                div()
-                    .relative()
-                    .child(repositories)
-                    .child(ui::anchor("settings.knowledge")),
-            )
+            .child(repositories)
             .when(!removed.is_empty(), |page| {
                 page.child(settings().title("Taken off the list").children(removed))
             })

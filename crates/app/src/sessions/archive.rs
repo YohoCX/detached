@@ -338,12 +338,7 @@ impl Render for Archive {
             .on_pick(move |n, window, cx| {
                 _ = this.update(cx, |this, cx| this.show(TABS[n].0, window, cx));
             });
-        let head = column()
-            .relative()
-            .gap(space::MD)
-            .child(ui::anchor("history.head"))
-            .child(title("History"))
-            .child(tabs);
+        let head = column().gap(space::MD).child(title("History")).child(tabs);
         let body = match (self.tab, &self.usage) {
             (Tab::Usage, Some((usage, _))) => usage.clone().into_any_element(),
             _ => middle(self.missions(window, cx))

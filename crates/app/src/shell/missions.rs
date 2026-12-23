@@ -5,7 +5,7 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    WeakEntity, Window, div, prelude::FluentBuilder,
+    WeakEntity, Window, div,
 };
 use kernel::calls::EditSession;
 use kernel::doc::Doc;
@@ -219,10 +219,7 @@ fn mission(
         .test_support()
         .aria_label(SharedString::from(about))
         .tooltip(ui::tooltip::for_text(tip))
-        .child(row)
-        .when(set.is_none(), |d| {
-            d.relative().child(ui::anchor("sessions.row.main"))
-        });
+        .child(row);
     let shell = cx.entity().downgrade();
     let about = set.cloned();
     context_menu(

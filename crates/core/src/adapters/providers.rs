@@ -48,17 +48,6 @@ pub struct ModeSpec {
     pub about: &'static str,
 }
 
-/// Optional What's New guide metadata owned by a provider.
-#[derive(Clone, Copy, Debug)]
-pub struct UsageTour {
-    pub id: &'static str,
-    pub since: &'static str,
-    pub title: &'static str,
-    pub quota_body: &'static str,
-    pub enable_title: &'static str,
-    pub enable_body: &'static str,
-}
-
 pub struct Provider {
     pub id: &'static str,
     pub name: &'static str,
@@ -85,14 +74,10 @@ pub struct Provider {
     pub api_host: &'static str,
     /// Env vars whose URL overrides `api_host` for reachability probes.
     pub api_url_env: &'static [&'static str],
-    /// Optional tour anchor placed on this provider's row in Settings › Installed agents.
-    pub name_anchor: Option<&'static str>,
     /// Untrusted Council sandboxes deny the shared temp root rather than per-peer dirs.
     pub shared_sandbox_tmp: bool,
     /// Provider-specific copy when `repo_trust` is `IsolateUntrusted`.
     pub untrusted_note: Option<&'static str>,
-    /// Optional What's New usage tour owned by this provider.
-    pub usage_tour: Option<UsageTour>,
     pub(crate) tool_kind: Option<fn(&str) -> Option<backend::ToolKind>>,
 }
 
@@ -266,13 +251,11 @@ pub static CLAUDE: Provider = Provider {
     host_tool: HostToolMatch::None,
     api_host: "api.anthropic.com",
     api_url_env: &["ANTHROPIC_BASE_URL", "ANTHROPIC_FOUNDRY_BASE_URL"],
-    name_anchor: None,
     shared_sandbox_tmp: false,
     untrusted_note: Some(
         "Until you trust them, sessions here load only your own settings, so the repo's \
          CLAUDE.md and .claude are skipped too.",
     ),
-    usage_tour: None,
     tool_kind: Some(crate::claude::tool::kind),
 };
 
@@ -318,10 +301,8 @@ pub static CODEX: Provider = Provider {
     host_tool: HostToolMatch::InputServer,
     api_host: "api.openai.com",
     api_url_env: &["OPENAI_BASE_URL"],
-    name_anchor: None,
     shared_sandbox_tmp: true,
     untrusted_note: None,
-    usage_tour: None,
     tool_kind: None,
 };
 
@@ -371,17 +352,8 @@ pub static ANTIGRAVITY: Provider = Provider {
     host_tool: HostToolMatch::NamePrefix,
     api_host: "generativelanguage.googleapis.com",
     api_url_env: &["GOOGLE_GEMINI_BASE_URL"],
-    name_anchor: Some("agents.antigravity.name"),
     shared_sandbox_tmp: false,
     untrusted_note: None,
-    usage_tour: Some(UsageTour {
-        id: "antigravity-usage",
-        since: "0.9.3",
-        title: "Antigravity (Gemini) usage",
-        quota_body: "With Antigravity on and signed in, the limits of Gemini stand here beside those of the other agents. Past 70% the menu shows them too.",
-        enable_title: "Enable Antigravity",
-        enable_body: "Turn on Antigravity and sign in to agy here so Detached reads the limits of Gemini.",
-    }),
     tool_kind: None,
 };
 
@@ -427,18 +399,5 @@ mod tests {
         assert_eq!(CLAUDE.parse_mode("workspace-write"), None);
         assert_eq!(CLAUDE.parse_tool_kind("Bash"), Some(ToolKind::Execute));
         assert_eq!(CODEX.parse_tool_kind("Bash"), None);
-    }
-
-    #[test]
-    fn usage_tour_providers_have_unique_name_anchors() {
-        let mut anchors = Vec::new();
-        for p in PROVIDERS {
-            if p.usage_tour.is_some() {
-                let anchor = p.name_anchor.expect("usage_tour requires name_anchor");
-                assert!(!anchors.contains(&anchor), "duplicate anchor {anchor}");
-                anchors.push(anchor);
-            }
-        }
-        assert!(!anchors.is_empty());
     }
 }

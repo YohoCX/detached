@@ -15,7 +15,6 @@ mod project;
 mod screen;
 mod sharing;
 mod skills;
-mod tours;
 mod updates;
 mod workspace;
 mod worktrees;
@@ -163,7 +162,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         Group::Section,
         worktrees::page,
     );
-    tours::register(cx);
     let mut regs = crate::appearance::register(cx);
     regs.push(crate::actions::register_when(
         cx,

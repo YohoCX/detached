@@ -4,8 +4,7 @@ use detached_core::adapters;
 use detached_core::plugins::Scope;
 use detached_core::plugins::catalog::Entry;
 use gpui_kit::{
-    AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div,
-    prelude::FluentBuilder,
+    AnyElement, Context, IntoElement, ParentElement, SharedString, div, prelude::FluentBuilder,
 };
 use kit::Tone;
 use kit::controls::{button, segmented};
@@ -51,12 +50,7 @@ impl Page {
             .child(
                 setting("plugins.own", "Your own")
                     .about("It shows what it runs and what it adds before it is on")
-                    .control(
-                        div()
-                            .relative()
-                            .child(ui::anchor("plugins.addGit.global"))
-                            .child(git),
-                    )
+                    .control(git)
                     .control(add("plugins.add", "From a folder", Change::Add))
                     .when_some(self.git.as_ref(), |r, form| {
                         r.under(self.git_form(form, cx))
@@ -100,16 +94,13 @@ impl Page {
         let rows: Vec<_> = (entries.into_iter().flatten())
             .map(|entry| self.offer(entry, cx))
             .collect();
-        div()
-            .relative()
-            .child(ui::anchor("plugins.catalog.browse"))
-            .child(
-                settings()
-                    .title("Checked by Detached")
-                    .action(refresh)
-                    .children(note.map(|(id, line, tone)| said(id, line, tone)))
-                    .children(rows),
-            )
+        div().child(
+            settings()
+                .title("Checked by Detached")
+                .action(refresh)
+                .children(note.map(|(id, line, tone)| said(id, line, tone)))
+                .children(rows),
+        )
     }
 
     fn offer(&self, entry: &Entry, cx: &Context<Self>) -> AnyElement {

@@ -321,8 +321,6 @@ impl Render for Page {
         .into();
         let fault = self.fault.clone();
         settings_page("settings.usage", "Limits and prices", [])
-            .relative()
-            .child(ui::anchor("settings.usage"))
             .child(self.limits(cx))
             .child(
                 settings()
