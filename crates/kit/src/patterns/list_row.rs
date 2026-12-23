@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use gpui_kit::base::Button as Base;
+use gpui_kit::base::{Button as Base, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, IntoElement,
     MouseButton, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
@@ -15,7 +15,7 @@ use crate::controls::{Button, Menu, Shared, context_menu, icon_button, tip};
 use crate::theme::colors;
 use crate::tokens::{CHEVRON, height, radius, space};
 
-type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+pub(super) type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type Acts = Rc<dyn Fn(&mut App) -> Menu>;
 /// Gives the row what can be dragged off it.
 pub(super) type Take = Box<dyn FnOnce(Base) -> Base>;
@@ -34,6 +34,7 @@ pub(super) enum Hold {
 struct Branch {
     depth: usize,
     open: Option<bool>,
+    fold: Option<Click>,
 }
 
 #[derive(IntoElement)]
@@ -195,14 +196,14 @@ impl ListRow {
         self
     }
 
-    pub(super) fn branch(mut self, depth: usize, open: Option<bool>) -> Self {
-        self.branch = Some(Branch { depth, open });
+    pub(super) fn branch(mut self, depth: usize, open: Option<bool>, fold: Option<Click>) -> Self {
+        self.branch = Some(Branch { depth, open, fold });
         self
     }
 }
 
-/// The room before a row of a tree, and its fold.
-fn fold(branch: &Branch) -> impl IntoElement + use<> {
+/// The room before a row of a tree, and its arrow, which takes clicks of its own when it folds.
+fn arrow(branch: Branch) -> impl IntoElement {
     let icon = match branch.open {
         Some(true) => Some(Icon::Down),
         Some(false) => Some(Icon::Chevron),
@@ -211,6 +212,14 @@ fn fold(branch: &Branch) -> impl IntoElement + use<> {
     (div().flex_none().size(CHEVRON))
         .ml(space::MD * branch.depth as f32)
         .children(icon.map(|i| i.size(CHEVRON)))
+        .id("fold")
+        .test_support()
+        .when_some(branch.fold, |d, fold| {
+            d.on_click(move |e, window, cx| {
+                cx.stop_propagation();
+                fold(e, window, cx);
+            })
+        })
 }
 
 impl RenderOnce for ListRow {
@@ -321,7 +330,7 @@ impl ListRow {
             .child(end)
             .children(actions);
         Base::new(self.id)
-            .role(match self.branch {
+            .role(match &self.branch {
                 Some(_) => Role::TreeItem,
                 None => Role::ListItem,
             })
@@ -353,7 +362,7 @@ impl ListRow {
             .focus_visible(|s| ring_inside(s, c))
             .when(ringed, |b| ring_inside(b, c).aria_active_descendant())
             .children(reached)
-            .children(self.branch.as_ref().map(fold))
+            .children(self.branch.map(arrow))
             .children(
                 self.leading
                     .map(|l| div().flex_none().text_color(c.t3).child(l)),
