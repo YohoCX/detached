@@ -21,6 +21,7 @@ use kit::theme::Tone;
 use kit::tokens::space;
 
 use super::Archive;
+use super::bulk::has_trees;
 use crate::actions;
 use crate::usage::{cost, cost_source};
 
@@ -452,11 +453,14 @@ impl Archive {
                     this.bring_back(&e, w, cx);
                 }))
                 .line()
-                .item(act(
-                    "history.removeTrees",
-                    "Remove worktrees…",
-                    Self::remove_trees,
-                ))
+                .item(
+                    act(
+                        "history.removeTrees",
+                        "Remove worktrees…",
+                        Self::remove_trees,
+                    )
+                    .disabled(!has_trees(entry, cx)),
+                )
                 .item(
                     act("history.delete", "Delete…", |this, e, _, cx| {
                         this.ask_delete(vec![e], cx);

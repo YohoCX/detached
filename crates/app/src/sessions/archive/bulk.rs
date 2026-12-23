@@ -3,7 +3,7 @@
 use detached_core::backend::{Kind, Past, Spec};
 use detached_core::error::Result;
 use detached_core::git::worktree::Cleanup;
-use detached_core::sessions::{Plan, Tree, Workset};
+use detached_core::sessions::{Plan, Stage, Tree, Workset};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, AsyncApp, Context, Div, InteractiveElement, IntoElement, ParentElement,
@@ -277,6 +277,12 @@ fn away(entry: &Entry, cx: &mut App) {
 fn workset(entry: &Entry, cx: &App) -> Option<Workset> {
     let sets = Workspace::get(cx).sessions_in(&entry.scope).iter();
     sets.clone().find(|s| s.id == entry.line.id).cloned()
+}
+
+/// Whether a worktree of it is still there.
+pub(super) fn has_trees(entry: &Entry, cx: &App) -> bool {
+    let gone = |set: Workset| set.members.iter().all(|m| m.stage == Stage::Removed);
+    !workset(entry, cx).is_some_and(gone)
 }
 
 /// Lines by the name they stand under.

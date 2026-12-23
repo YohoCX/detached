@@ -15,6 +15,7 @@ use kit::patterns::{empty, list_row, section};
 use kit::theme::Tone;
 use kit::tokens::space;
 
+use super::bulk::has_trees;
 use super::chats::{Chats, earlier};
 use super::missions::{Entry, State, enter};
 use super::{Archive, reach, transcript};
@@ -226,6 +227,7 @@ impl Archive {
             State::Archived => vec![
                 act("history.removeTrees", "Remove worktrees…")
                     .quiet()
+                    .disabled(!has_trees(&entry, cx))
                     .on_click(cx.listener({
                         let entry = entry.clone();
                         move |this, _, window, cx| this.remove_trees(entry.clone(), window, cx)

@@ -31,7 +31,7 @@ impl Render for Sheet {
             Dialog::Form(f) => format!("Add a repository to {}", f.set.name),
             Dialog::Manage(m) => match m.mode {
                 Manage::Archive => format!("Archive {}?", m.set.name),
-                Manage::Resume(_) => format!("Resume {}?", m.set.name),
+                Manage::Resume(_) => format!("Bring back {}?", m.set.name),
                 Manage::Cleanup(Some(_)) => "Take out of the mission".into(),
                 Manage::Cleanup(None) => "Remove worktrees".into(),
             },
