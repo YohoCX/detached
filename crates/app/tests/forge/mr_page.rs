@@ -754,3 +754,26 @@ fn mr_overview_hides_empty_description_and_activity_and_the_sheet_says_what_a_me
     });
     wait_until(cx, |cx| cx.find("mr.activity").is_some());
 }
+
+#[gpui_kit::test]
+fn a_narrow_page_says_how_the_request_stands_under_its_title(cx: &mut TestAppContext) {
+    let (mut app, ..) = open_forge(cx);
+    let cx = &mut app;
+    open_mr(cx, "gitlab");
+    let under = |cx: &mut VisualTestContext| {
+        let [title, state] = ["mr.title", "mr.state"].map(|id| cx.find(id).unwrap().bounds());
+        state.top() >= title.bottom()
+    };
+    cx.simulate_resize(gpui_kit::size(px(1400.), px(800.)));
+    wait_until(cx, |cx| !under(cx));
+    cx.simulate_resize(gpui_kit::size(px(440.), px(800.)));
+    wait_until(cx, under);
+    assert_reachable(cx, "mr.pipeline");
+    cx.click("mr.pipeline");
+    cx.click("mr.more");
+    cx.click("mr.close");
+    assert!(
+        cx.find("mr.close.confirm").is_some(),
+        "Close asks on the Overview, from any tab"
+    );
+}
