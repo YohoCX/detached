@@ -100,7 +100,10 @@ pub fn read(json: &Value) -> Result<File, String> {
 }
 
 /// A newer token and the older one a file that does not name it had in its place.
-const FOLLOWS: [(&str, &str); 8] = [
+const FOLLOWS: [(&str, &str); 11] = [
+    ("primary", "accent"),
+    ("primary_hover", "accent"),
+    ("primary_fg", "accent_fg"),
     ("faint", "muted"),
     ("ring", "line"),
     ("lift", "card"),

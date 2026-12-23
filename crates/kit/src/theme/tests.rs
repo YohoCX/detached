@@ -62,3 +62,19 @@ fn words_are_readable_over_a_ground() {
         readable(name, &[menu.t1, menu.t2, menu.t3], &[c.popover], mist);
     });
 }
+
+#[test]
+fn an_older_file_keeps_its_accent_on_the_main_button() {
+    let read = |light: serde_json::Value| {
+        let json = serde_json::json!({"name": "Mine", "extends": "Stillness", "light": light});
+        file::read(&json).unwrap()
+    };
+    let usual = file::bundled("Graphite").unwrap();
+    let old = read(serde_json::json!({"accent": "#3574f0"}));
+    let named = read(serde_json::json!({"primary": "#3574f0"}));
+    assert_eq!(old, named);
+    assert_ne!(old.light, usual.light);
+    assert_eq!(old.dark, usual.dark);
+    let both = read(serde_json::json!({"accent": "#ff0000", "primary": "#3574f0"}));
+    assert_eq!(both, named);
+}

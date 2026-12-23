@@ -58,7 +58,7 @@ Other tokens, those of older files among them, are ignored.
 
 A file without a newer token keeps its own color in that place: `faint` follows `muted`, `ring` follows
 `line`, `lift` and `bubble` follow `card`, `lift_hover` follows `card_hover`, `tag` follows `selected`,
-`primary_hover` follows `primary`, `run` follows `modified`.
+`primary_hover` follows `primary`, `run` follows `modified`, and `primary` follows `accent` of files from before 0.11.
 
 With a ground behind the window (Settings › Appearance), the greys of every theme are those of
 `Colors::over_ground` in `crates/kit/src/theme.rs`; its main button, signals and code keep their colors.
