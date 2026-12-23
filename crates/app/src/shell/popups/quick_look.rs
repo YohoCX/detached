@@ -1,4 +1,4 @@
-//! Quick Look: floating in-window peek (no scrim) on Space for files, commits and diff rows.
+//! Quick Look: floating in-window peek (no scrim) on Space for commits and their files.
 //! Renders syntax-highlighted code, Markdown, images, or commit details; ←/→ siblings, ↵ opens tab.
 
 mod sections;
@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 use kernel::blocking;
 use kernel::calls::{CommitComparison, CommitView, FileData, FileSource, Scope};
-use kernel::doc::{DiffDoc, Doc, Location};
+use kernel::doc::{DiffDoc, Doc};
 use kernel::workspace::Workspace;
 
 use crate::dock;
@@ -33,13 +33,6 @@ pub(crate) const ID: &str = "popup.quickLook";
 
 #[derive(Clone, Debug)]
 pub(crate) enum QuickLookItem {
-    File {
-        repo: String,
-        repo_name: String,
-        rev: Option<String>,
-        path: String,
-        status: Option<Status>,
-    },
     Diff {
         doc: DiffDoc,
         repo_name: String,
@@ -58,9 +51,6 @@ pub(crate) enum QuickLookItem {
 impl QuickLookItem {
     fn display_path(&self) -> String {
         match self {
-            Self::File {
-                repo_name, path, ..
-            } => format!("{repo_name} / {path}"),
             Self::Diff { doc, repo_name, .. } => format!("{repo_name} / {}", doc.path),
             Self::Commit {
                 repo_name,
@@ -74,22 +64,13 @@ impl QuickLookItem {
 
     fn status(&self) -> Option<Status> {
         match self {
-            Self::File { status, .. } | Self::Diff { status, .. } => *status,
+            Self::Diff { status, .. } => *status,
             Self::Commit { .. } | Self::Loose { .. } => None,
         }
     }
 
     fn doc(&self) -> Option<Doc> {
         match self {
-            Self::File {
-                repo, rev, path, ..
-            } => Some(Doc::File(Location {
-                repo: repo.clone(),
-                rev: rev.clone(),
-                path: path.clone(),
-                line: None,
-                doc: None,
-            })),
             Self::Diff { doc, .. } => Some(Doc::Diff(doc.clone())),
             Self::Commit { repo, .. } => Some(Doc::Log { repo: repo.clone() }),
             Self::Loose { path, .. } => Some(Doc::Loose(path.clone())),
@@ -254,9 +235,6 @@ impl QuickLook {
                     Err(error) => RawLoaded::Placeholder(error.to_string()),
                 })
             }
-            QuickLookItem::File {
-                repo, rev, path, ..
-            } => load_file(&self.scope, cx, FileSource::Repo { repo, rev, path }),
             QuickLookItem::Loose { path, .. } => {
                 load_file(&self.scope, cx, FileSource::Loose(path))
             }
