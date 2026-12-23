@@ -38,7 +38,7 @@ pub use prepare::{Held, Preparing};
 pub(crate) use index::init;
 pub use index::{
     archived_at, archived_at_cached, entry_title, history_owned, owned_by, placed, restore,
-    title_of,
+    title_of, when_indexed,
 };
 pub use registry::{
     Chats, all, by_host_id, by_id, close, close_under, close_workspace, find, local, locals,

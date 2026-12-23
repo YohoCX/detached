@@ -2,6 +2,8 @@
 
 use detached_core::sessions::{MAIN, Workset};
 use gpui_kit::{AnyView, App, AppContext, Context, Entity, SharedString, Subscription, Window};
+use kernel::calls::ScopeId;
+use kernel::chat::when_indexed;
 use kernel::workspace::Workspace;
 
 use super::mission::facts::Facts;
@@ -78,41 +80,54 @@ pub(super) fn open_bare(id: &str, window: &mut Window, cx: &mut App) {
     let scope = Workspace::get(cx).scope().id().clone();
     let id = id.to_owned();
     window.defer(cx, move |window, cx| {
-        let w = Workspace::get(cx);
-        if *w.scope().id() != scope || w.session_id() != id {
+        if !is_current(&scope, &id, cx) {
             return;
         }
         restore(window, cx);
-        if crate::waiting::asks_in(&scope.workspace, &id, cx)
-            .next()
-            .is_some()
-        {
-            let chats = crate::chat::chats_of(&scope, &id, cx);
-            let lead = chats
-                .iter()
-                .find(|c| c.conductor)
-                .or_else(|| chats.iter().find(|c| c.worker.is_none()));
-            if let Some(chat) = lead {
-                chat.open(cx);
+        when_indexed(cx, move |cx| {
+            if !is_current(&scope, &id, cx) {
                 return;
             }
-        }
-        if chatless(cx) {
-            crate::chat::new_session_chat(cx);
-        }
+            if crate::waiting::asks_in(&scope.workspace, &id, cx)
+                .next()
+                .is_some()
+            {
+                let chats = crate::chat::chats_of(&scope, &id, cx);
+                let lead = chats
+                    .iter()
+                    .find(|c| c.conductor)
+                    .or_else(|| chats.iter().find(|c| c.worker.is_none()));
+                if let Some(chat) = lead {
+                    chat.open(cx);
+                    return;
+                }
+            }
+            if chatless(cx) {
+                crate::chat::new_session_chat(cx);
+            }
+        });
     });
 }
 
 /// Brings back the tabs of the current mission, and its chat when they came without it.
 pub(crate) fn restore(window: &mut Window, cx: &mut App) {
     dock::restore(window, cx);
-    if chatless(cx) {
-        let w = Workspace::get(cx);
-        let chats = crate::chat::chats_of(w.scope().id(), w.session_id(), cx);
-        if let Some(chat) = chats.into_iter().find(|c| c.conductor) {
-            chat.open(cx);
+    let w = Workspace::get(cx);
+    let (scope, id) = (w.scope().id().clone(), w.session_id().to_owned());
+    // The chats of a mission just brought back are archived until the index is read again.
+    when_indexed(cx, move |cx| {
+        if is_current(&scope, &id, cx) && chatless(cx) {
+            let chats = crate::chat::chats_of(&scope, &id, cx);
+            if let Some(chat) = chats.into_iter().find(|c| c.conductor) {
+                chat.open(cx);
+            }
         }
-    }
+    });
+}
+
+fn is_current(scope: &ScopeId, id: &str, cx: &App) -> bool {
+    let w = Workspace::get(cx);
+    w.scope().id() == scope && w.session_id() == id
 }
 
 fn chatless(cx: &App) -> bool {

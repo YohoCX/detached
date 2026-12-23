@@ -1,3 +1,5 @@
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use detached_core::adapters::ANTIGRAVITY;
@@ -177,13 +179,19 @@ fn restore_waits_for_in_flight_index_reload_after_unarchive(cx: &mut TestAppCont
 
     // Unarchive on disk and trigger the async index reload right before restoring the tab.
     chat_index::archive(&state, "resumed-1", false).unwrap();
+    let found = Rc::new(Cell::new(None));
     let chat = cx.update(|cx| {
         crate::session::history_changed(cx);
+        let (found, ws_id) = (found.clone(), ws.clone());
+        when_indexed(cx, move |cx| {
+            found.set(Some(placed(&ws_id, MAIN, cx).len()))
+        });
         let chat = local(ws.clone(), MAIN.into(), cwd.clone(), 0, vec![], cx);
         restore(&chat, cx);
         chat
     });
     wait_until(cx, |cx| chat.read(cx).shows("resumed-1", cx));
+    assert_eq!(found.get(), Some(1));
 }
 
 #[gpui::test]

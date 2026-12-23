@@ -7,7 +7,7 @@ use detached_core::backend::{Kind, Spec};
 use detached_core::chat_index::{self, Entry, Home};
 use detached_core::chat_settings::Choices;
 use detached_core::error::{Error, Result};
-use gpui::{App, Context, Entity, Global, Task, WeakEntity};
+use gpui::{App, Context, Entity, Global, Task};
 
 use super::registry::{Chats, HostChats};
 use super::settings::provider;
@@ -25,11 +25,13 @@ struct Index {
     revision: u64,
     history: u64,
     pending: Option<Task<()>>,
-    /// Restored chats that wait for the index to show their conversation.
-    waiting: Vec<WeakEntity<Chat>>,
+    /// Runs once the index has the last change.
+    waiting: Vec<Then>,
 }
 
 impl Global for Index {}
+
+type Then = Box<dyn FnOnce(&mut App)>;
 
 pub(crate) fn init(cx: &mut App) {
     super::renew::init(cx);
@@ -98,10 +100,8 @@ fn update_index(
             }
             if latest {
                 let waiting = std::mem::take(&mut cx.default_global::<Index>().waiting);
-                for chat in waiting {
-                    if let Some(chat) = chat.upgrade() {
-                        chat.update(cx, Chat::rebind);
-                    }
+                for run in waiting {
+                    run(cx);
                 }
             }
             cx.default_global::<Chats>();
@@ -331,14 +331,24 @@ pub fn owned_by(
 
 /// Shows the conversation a restored tab showed in `chat`, now or once the index is loaded.
 pub fn restore(chat: &Entity<Chat>, cx: &mut App) {
+    let chat = chat.downgrade();
+    when_indexed(cx, move |cx| {
+        if let Some(chat) = chat.upgrade() {
+            chat.update(cx, Chat::rebind);
+        }
+    });
+}
+
+/// Runs `then` now, or once the index has the last change of the past chats.
+pub fn when_indexed(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
     let history = cx
         .try_global::<session::HistoryRevision>()
         .map_or(0, |h| h.0);
     let index = cx.default_global::<Index>();
     if index.all.is_some() && index.pending.is_none() && index.history >= history {
-        chat.update(cx, Chat::rebind);
+        then(cx);
     } else {
-        index.waiting.push(chat.downgrade());
+        index.waiting.push(Box::new(then));
     }
 }
 
