@@ -1,570 +1,348 @@
+//! The findings of a round: a row each, and the picked one open under its row.
+
 use std::path::Path;
 
-use detached_core::council::track::Fate;
-use detached_core::council::{Finding, Run};
-use gpui_kit::base::TestSupportExt;
-use gpui_kit::{
-    AnyElement, App, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder,
-};
-use ui::Edge;
-use ui::key_hints::HintClick;
-use ui::theme::{GAP, space, text};
-use ui::{self, theme};
+use gpui_kit::KeyDownEvent;
+use kit::basis::{scroll, tiny};
+use kit::controls::{button, icon_button};
+use kit::diff::diff;
+use kit::patterns::{ListRow, empty};
+use kit::tokens::{CHEVRON, height, radius};
 
-use super::super::severity;
-use super::{FindingsFilter, RunView};
+use super::*;
+use crate::files::Shown;
 
-fn short_location(file: &str, line: u32) -> String {
-    let name = Path::new(file)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or(file);
-    if line > 0 {
-        format!("{name}:{line}")
-    } else {
-        name.to_string()
+/// The lines of code in sight under a finding.
+const LINES: f32 = 13.;
+
+fn at(f: &Finding, file: &str) -> String {
+    match f.line {
+        0 => file.into(),
+        line => format!("{file}:{line}"),
     }
 }
 
-fn finding_row_marks(
-    f: &Finding,
-    full_loc: String,
-    said: String,
-    fate: Option<&Fate>,
-    verdict: &str,
-    cx: &App,
-) -> AnyElement {
-    let t = theme(cx);
-    let show_mark = verdict != "unverified" || !matches!(fate, None | Some(Fate::Open));
-    let short_mark = match fate {
-        Some(Fate::Fixed) => "fixed",
-        Some(Fate::FixReady) => "fix ready",
-        Some(Fate::Dismissed(_)) => "dismissed",
-        Some(Fate::Deferred) => "deferred",
-        None | Some(Fate::Open) => verdict,
-    };
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .min_h(theme::council::status_button())
-        .max_w(theme::control::repo_chip_max())
-        .overflow_hidden()
-        .gap(space::XS)
-        .text_size(text::small())
-        .text_color(t.muted)
-        .when(!f.file.is_empty(), |d| {
-            d.child(
-                div()
-                    .id(SharedString::from(format!("council.location.{}", f.id)))
-                    .test_support()
-                    .aria_label(full_loc)
-                    .min_w_0()
-                    .truncate()
-                    .font_family(theme::mono(cx))
-                    .child(short_location(&f.file, f.line)),
-            )
-        })
-        .when(show_mark, |d| {
-            d.child(
-                div()
-                    .id(SharedString::from(format!("council.mark.{}", f.id)))
-                    .test_support()
-                    .aria_label(said)
-                    .flex_none()
-                    .max_w(theme::rail::SUB_RIGHT_NARROW_MAX)
-                    .min_w_0()
-                    .truncate()
-                    .child(short_mark.to_string()),
-            )
-        })
-        .into_any_element()
+/// "watch.rs:228".
+fn short_place(f: &Finding) -> String {
+    let name = Path::new(&f.file).file_name().and_then(|s| s.to_str());
+    at(f, name.unwrap_or(&f.file))
+}
+
+fn id(what: &str, f: &Finding) -> SharedString {
+    format!("council.{what}.{}", f.id).into()
 }
 
 impl RunView {
-    fn finding_row_actions(
-        &self,
-        f: &Finding,
-        fate: Option<&Fate>,
-        row_trigger: Option<&FocusHandle>,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let small = |id: SharedString, icon: ui::Icon, title: &'static str| {
-            ui::titled(
-                ui::icon_button(id, icon.size(theme::control::SMALL_ICON), cx)
-                    .h(theme::council::status_button())
-                    .min_w(theme::council::status_button())
-                    .px(space::XXS),
-                title,
-            )
-            .test_support()
-        };
-        let mut actions = div().flex().gap(space::XS);
-        if !f.file.is_empty() {
-            let finding = f.clone();
-            let id = SharedString::from(format!("council.row.open.{}", f.id));
-            actions = actions.child(small(id, ui::Icon::File, "Open").on_hint_click(cx.listener(
-                move |v, _, window, cx| {
-                    cx.stop_propagation();
-                    v.select(&finding, cx);
-                    v.open_finding_file(&finding, window, cx);
-                },
-            )));
-        }
-        if self.can_fix(&f.id, cx) {
-            let finding = f.clone();
-            let id = SharedString::from(format!("council.row.fix.{}", f.id));
-            actions = actions.child(
-                small(id, ui::Icon::Edit, "Fix…")
-                    .when_some(row_trigger, |b, trigger| b.track_focus(trigger))
-                    .on_hint_click(cx.listener(move |v, _, window, cx| {
-                        cx.stop_propagation();
-                        v.select(&finding, cx);
-                        v.open_fix(true, window, cx);
-                    })),
-            );
-        }
-        if !self.read_only && matches!(fate, Some(Fate::Open | Fate::FixReady)) {
-            let finding = f.clone();
-            let id = SharedString::from(format!("council.row.dismiss.{}", f.id));
-            actions = actions.child(small(id, ui::Icon::Close, "Dismiss…").on_hint_click(
-                cx.listener(move |v, _, window, cx| {
-                    cx.stop_propagation();
-                    v.select(&finding, cx);
-                    v.ask_reason(finding.id.clone(), window, cx);
-                }),
-            ));
-        }
-        actions.into_any_element()
-    }
-
-    fn finding_row(&self, f: &Finding, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let t = theme(cx);
-        let on = self.selected.as_ref() == Some(&f.id);
+    fn finding_row(&self, f: &Finding, cx: &Context<Self>) -> ListRow {
+        let picked = self.selected.as_ref() == Some(&f.id);
         let fate = self.mark(&f.id, cx).map(|(_, fate)| fate);
-        let ids = [&*self.repo, &self.task, &self.round, &f.id];
-        let running = kernel::council::fixes::find_in(self.scope.id(), &ids.into(), cx)
-            .is_some_and(|x| {
-                use kernel::council::fixes::Phase;
-                matches!(
-                    x.read(cx).phase,
-                    Phase::Making | Phase::Working | Phase::Checking
-                )
-            });
         let verdict = f.verdict.as_deref().unwrap_or("unverified");
         let said = match &fate {
             Some(fate) => format!("{verdict} · {}", fate.text()),
             None => verdict.to_string(),
         };
-        let full_loc = if f.file.is_empty() {
-            String::new()
-        } else if f.line > 0 {
-            format!("{}:{}", f.file, f.line)
-        } else {
-            f.file.clone()
+        let word = match &fate {
+            Some(Fate::Fixed) => "fixed",
+            Some(Fate::FixReady) => "fix ready",
+            Some(Fate::Dismissed(_)) => "dismissed",
+            Some(Fate::Deferred) => "deferred",
+            None | Some(Fate::Open) if verdict == "unverified" => "",
+            None | Some(Fate::Open) => verdict,
         };
-        let tip = SharedString::from(if full_loc.is_empty() {
-            format!("{}\n{} · {said}", f.title, f.severity)
-        } else {
-            format!("{}\n{full_loc} · {} · {said}", f.title, f.severity)
+        let place = at(f, &f.file);
+        let sort = format!("{} · {said}", f.severity);
+        let tip = match f.file.is_empty() {
+            true => format!("{}\n{sort}", f.title),
+            false => format!("{}\n{place} · {sort}", f.title),
+        };
+        let ids = [&*self.repo, &self.task, &self.round, &f.id];
+        let fix = kernel::council::fixes::find_in(self.scope.id(), &ids.into(), cx);
+        let works = fix.is_some_and(|fix| {
+            use kernel::council::fixes::Phase;
+            let phase = &fix.read(cx).phase;
+            matches!(phase, Phase::Making | Phase::Working | Phase::Checking)
         });
-        let row_trigger = self
-            .fixes
-            .get(&f.id)
-            .map(|(card, _)| &card.read(cx).row_trigger);
-        let actions = self.finding_row_actions(f, fate.as_ref(), row_trigger, cx);
-        let ground = t.on_panel(if on { t.active_bg } else { t.hover });
-        let marks = finding_row_marks(f, full_loc, said, fate.as_ref(), verdict, cx);
-        let finding = f.clone();
-        ui::row(
-            SharedString::from(format!("council.finding.{}", f.id)),
-            on,
-            cx,
-        )
-        .test_support()
-        .aria_selected(on)
-        .aria_label(format!("{} · {verdict} · {}", f.severity, f.title))
-        .aria_description(tip.clone())
-        .tooltip(ui::tooltip::for_text(tip))
-        .group(ui::HOVER)
-        .w_full()
-        .flex_none()
-        .h(theme::room::row())
-        .gap(space::SM)
-        .px(space::MD)
-        .py(space::XS)
-        .when(
-            matches!(fate, Some(Fate::Dismissed(_) | Fate::Deferred)),
-            |r| r.opacity(0.55),
-        )
-        .child(ui::dot(severity(&f.severity, cx)))
-        .child(
-            div()
-                .id("title")
-                .test_support()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .child(f.title.clone()),
-        )
-        .when(running, |d| d.child(ui::spinner(t.accent)))
-        .child(ui::hover_slot_pinned(
-            marks,
-            actions,
-            ground,
-            row_trigger.is_some_and(|trigger| trigger.is_focused(window)),
-        ))
-        .on_hint_click(cx.listener(move |v, _, window, cx| {
-            window.focus(&v.findings_focus, cx);
-            v.select(&finding, cx);
-        }))
-        .into_any_element()
-    }
-
-    fn findings_list(&self, run: &Run, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let t = theme(cx);
-        let filtered: Vec<&Finding> = run
-            .findings
-            .iter()
-            .filter(|f| self.matches_filter(f, cx))
-            .collect();
-        let view = cx.entity().downgrade();
-        let filter_bar = div()
-            .flex()
+        let settled = matches!(
+            fate,
+            Some(Fate::Fixed | Fate::Dismissed(_) | Fate::Deferred)
+        );
+        let shows_place = !f.file.is_empty() && !picked && !self.narrow();
+        let facts = row()
             .flex_none()
-            .items_center()
-            .px(space::SM)
-            .pb(space::XS)
-            .child(ui::segmented(
-                "council.findings.filter",
-                &[
-                    (FindingsFilter::All, "All"),
-                    (FindingsFilter::Open, "Open"),
-                    (FindingsFilter::Verified, "Verified"),
-                ],
-                self.filter,
-                move |filter, window, cx| {
-                    let _ = view.update(cx, |v, cx| v.set_filter(filter, window, cx));
-                },
-                cx,
-            ));
-        let mut first_group = true;
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .min_h_0()
-            .child(filter_bar)
-            .child(
+            .children(works.then(|| kit::basis::spinner(Tone::Runs.color(cx))))
+            .children(shows_place.then(|| {
                 div()
-                    .id("council.findings.list")
+                    .id(id("location", f))
                     .test_support()
-                    .flex_1()
-                    .min_h_0()
-                    .pr(space::SM)
-                    .overflow_y_scroll()
-                    .children(["critical", "major", "minor"].into_iter().map(|s| {
-                        let has = filtered.iter().any(|f| f.severity == s);
-                        let top = if has && first_group {
-                            first_group = false;
-                            space::XS
-                        } else {
-                            space::SM
-                        };
-                        div()
-                            .flex()
-                            .flex_col()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .when(has, |d| {
-                                d.child(
-                                    div()
-                                        .px(space::MD)
-                                        .pt(top)
-                                        .pb(space::XXS)
-                                        .text_size(text::label())
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme(cx).muted)
-                                        .child(s.to_uppercase()),
-                                )
-                            })
-                            .children(
-                                filtered
-                                    .iter()
-                                    .copied()
-                                    .filter(|f| f.severity == s)
-                                    .map(|f| self.finding_row(f, window, cx)),
-                            )
-                    }))
-                    .when(filtered.is_empty() && !run.findings.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .id("council.findings.empty")
-                                .test_support()
-                                .px(space::MD)
-                                .py(space::SM)
-                                .text_size(text::small())
-                                .text_color(t.muted)
-                                .child("No matching findings"),
-                        )
-                    })
-                    .when(!run.set_aside.is_empty(), |d| {
-                        d.child(
-                            ui::row("council.setAside", self.show_aside, cx)
-                                .test_support()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .child(format!("Set aside ({})", run.set_aside.len())),
-                                )
-                                .on_hint_click(cx.listener(|v, _, _, cx| {
-                                    v.show_aside = !v.show_aside;
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .when(self.show_aside, |d| {
-                        d.children(
-                            run.set_aside
-                                .iter()
-                                .map(|f| self.finding_row(f, window, cx)),
-                        )
-                    }),
-            )
-            .into_any_element()
+                    .aria_label(place)
+                    .child(tiny(short_place(f)).faint())
+            }))
+            .children((!word.is_empty()).then(|| {
+                div()
+                    .id(id("mark", f))
+                    .test_support()
+                    .aria_label(said)
+                    .child(tiny(word.to_owned()).dim())
+            }));
+        let fold = if picked { Icon::Down } else { Icon::Chevron };
+        let finding = f.clone();
+        let mut line = super::super::finding::row(id("finding", f), f.title.clone(), &f.severity)
+            .says(format!("{} · {verdict} · {}", f.severity, f.title))
+            .tip(tip)
+            .tone(if settled { Tone::Dim } else { Tone::Ink })
+            .leading(fold.size(CHEVRON))
+            .facts(facts)
+            .picked(picked)
+            .on_click(cx.listener(move |v, _, window, cx| {
+                window.focus(&v.focus, cx);
+                v.select(&finding, cx);
+            }));
+        for act in self.row_actions(f, fate.as_ref(), cx) {
+            line = line.action(act);
+        }
+        line
     }
 
-    fn finding_detail_meta(&self, f: &Finding, cx: &Context<Self>) -> AnyElement {
-        let t = theme(cx);
-        let verdict = f.verdict.as_deref().unwrap_or("unverified");
-        let where_text = SharedString::from(format!("{}:{}", f.file, f.line));
-        let open_finding = f.clone();
-        let location_tip: SharedString = if f.file.is_empty() {
-            where_text.clone()
-        } else {
-            format!("Open {where_text}").into()
+    fn row_actions(
+        &self,
+        f: &Finding,
+        fate: Option<&Fate>,
+        cx: &Context<Self>,
+    ) -> Vec<kit::controls::Button> {
+        type Act = fn(&mut RunView, &Finding, &mut Window, &mut Context<RunView>);
+        let act = |what: &str, icon: Icon, name: &'static str, run: Act| {
+            let finding = f.clone();
+            icon_button(id(what, f), icon, name).on_click(cx.listener(move |v, _, window, cx| {
+                cx.stop_propagation();
+                v.select(&finding, cx);
+                run(v, &finding, window, cx);
+            }))
         };
-        div()
+        let open = (!f.file.is_empty()).then(|| {
+            act("row.open", Icon::File, "Open the file", |v, f, w, cx| {
+                v.open_finding_file(f, w, cx)
+            })
+        });
+        let fix = self.can_fix(&f.id, cx).then(|| {
+            act("row.fix", Icon::Edit, "Fix it", |v, _, w, cx| {
+                v.open_fix(w, cx)
+            })
+        });
+        let undecided = matches!(fate, Some(Fate::Open | Fate::FixReady));
+        let dismiss = (undecided && !self.read_only).then(|| {
+            act("row.dismiss", Icon::Close, "Dismiss", |v, f, w, cx| {
+                v.ask_reason(f.id.clone(), w, cx)
+            })
+        });
+        open.into_iter().chain(fix).chain(dismiss).collect()
+    }
+
+    /// Where it is, how it stands and who found it.
+    fn meta(&self, f: &Finding, cx: &Context<Self>) -> AnyElement {
+        let place = at(f, &f.file);
+        let open = (!f.file.is_empty()).then(|| {
+            let finding = f.clone();
+            button("council.detail.location", short_place(f))
+                .quiet()
+                .icon(Icon::File)
+                .shrinks(kit::tokens::width::tag())
+                .tip(format!("Open {place}"))
+                .on_click(cx.listener(move |v, _, window, cx| {
+                    v.open_finding_file(&finding, window, cx);
+                }))
+        });
+        let stands = self.mark(&f.id, cx).map(|(text, _)| {
+            div()
+                .id("council.disposition")
+                .test_support()
+                .aria_label(text.clone())
+                .min_w_0()
+                .child(tiny(text).dim())
+        });
+        let from = (!f.sources.is_empty()).then(|| {
+            let from = f.sources.join(", ");
+            div()
+                .id("council.detail.sources")
+                .test_support()
+                .min_w_0()
+                .tooltip(kit::controls::tip(from.clone()))
+                .child(tiny(format!("by {from}")).faint())
+        });
+        row()
             .id("council.detail.meta")
             .test_support()
-            .flex()
-            .flex_none()
-            .w_full()
-            .items_center()
-            .gap(space::XS)
             .min_w_0()
             .overflow_hidden()
-            .whitespace_nowrap()
-            .text_size(text::small())
-            .text_color(t.muted)
-            .child(
-                div()
-                    .flex_none()
-                    .child(format!("{} · {verdict} ·", f.severity)),
-            )
-            .child(
-                div()
-                    .id("council.detail.location")
-                    .test_support()
-                    .min_w_0()
-                    .truncate()
-                    .font_family(theme::mono(cx))
-                    .when(!f.file.is_empty(), |d| {
-                        d.cursor_pointer()
-                            .text_color(t.accent)
-                            .hover(|s| s.underline())
-                            .on_hint_click(cx.listener(move |v, _, window, cx| {
-                                v.open_finding_file(&open_finding, window, cx);
-                            }))
-                    })
-                    .tooltip(ui::tooltip::for_text(location_tip))
-                    .child(where_text),
-            )
-            .when(!f.sources.is_empty(), |d| {
-                let from = SharedString::from(format!("· {}", f.sources.join(", ")));
-                let tip = from.clone();
-                d.child(
-                    div()
-                        .id("council.detail.sources")
-                        .test_support()
-                        .max_w(theme::council::sources_max())
-                        .min_w_0()
-                        .truncate()
-                        .tooltip(ui::tooltip::for_text(tip))
-                        .child(from),
-                )
-            })
+            .children(open)
+            .children(stands)
+            .children(from)
             .into_any_element()
     }
 
-    fn findings_detail(&self, has_fix_form: bool, cx: &Context<Self>) -> AnyElement {
-        div()
-            .id("council.findings.detail")
+    /// The code the finding is about, at its line.
+    fn code(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let patch = self.patch.read(cx);
+        let doc = patch.doc.as_ref()?;
+        let words = |words: SharedString| {
+            let doc = doc.clone();
+            let open = button("council.diff.open", "Open it").on_click(
+                cx.listener(move |v, _, window, cx| v.show(Doc::Diff(doc.clone()), window, cx)),
+            );
+            empty(words).button(open).into_any_element()
+        };
+        let body = match &patch.shown {
+            Shown::Reading => empty("Reading the file…").into_any_element(),
+            Shown::Words(why) => words(why.clone()),
+            Shown::Diff => div()
+                .h(height::line() * LINES)
+                .child(diff(doc.path.clone(), &patch.state))
+                .into_any_element(),
+        };
+        let range = match &self.range {
+            Some((a, b)) => format!("Reviewed range: {a}..{b}"),
+            None => "Archive has no pinned revisions. Diff: HEAD → working tree.".into(),
+        };
+        let short = |sha: &str| ui::fmt::short_sha(sha, 8).to_owned();
+        let of = match &self.range {
+            Some((a, b)) => format!("{} → {}", short(a), short(b)),
+            None => "HEAD → working tree".into(),
+        };
+        let code = column()
+            .id("council.diff")
             .test_support()
-            .flex()
-            .flex_col()
-            .size_full()
-            .px(GAP)
-            .overflow_y_scroll()
-            .gap(GAP)
-            .when_some(self.selected_data.as_ref(), |d, f| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .min_w_0()
-                        .text_size(text::heading())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(f.title.clone()),
-                )
-                .child(self.finding_detail_meta(f, cx))
-                .children(self.actions(f, cx))
-                .when(!has_fix_form, |d| {
-                    d.children(self.fixes.get(&f.id).map(|(c, _)| c.clone()))
-                })
-            })
-            .when_some(self.markdown.clone(), |d, m| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .w_full()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .child(m),
-                )
-            })
-            .into_any_element()
-    }
-
-    fn findings_diff(&self, run: &Run, cx: &Context<Self>) -> Option<AnyElement> {
-        let diff = self.diff.clone()?;
-        let range_note = run.reviewed_range.as_ref().map_or_else(
-            || "Archive has no pinned revisions. Diff: HEAD → working tree.".into(),
-            |(a, b)| format!("Reviewed range: {a}..{b}"),
-        );
-        let line = theme(cx).line;
+            .w_full()
+            .gap_0()
+            .overflow_hidden()
+            .rounded(radius::CARD)
+            .bg(kit::theme::colors(cx).code)
+            .child(body);
         Some(
-            ui::pane("council.findings.diff", Edge::Top, 360., 120., 1400.)
-                .named("Finding diff divider")
-                .max_h(gpui_kit::relative(0.45))
-                .flex()
-                .flex_col()
-                .gap(space::SM)
-                .pt(GAP)
-                .px(GAP)
-                .border_t_1()
-                .border_color(line)
+            column()
+                .gap(space::XS)
+                .child(code)
                 .child(
                     div()
                         .id("council.diff.range")
                         .test_support()
-                        .aria_label(range_note.clone())
-                        .flex_none()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(text::small())
-                        .text_color(theme(cx).muted)
-                        .child(range_note),
-                )
-                .child(
-                    div()
-                        .id("council.diff")
-                        .test_support()
-                        .relative()
-                        .flex_1()
-                        .min_h_0()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .child(diff),
+                        .aria_label(range.clone())
+                        .tooltip(kit::controls::tip(range))
+                        .px(space::SM)
+                        .child(tiny(of).faint()),
                 )
                 .into_any_element(),
         )
     }
 
-    pub(super) fn findings(&self, run: &Run, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let fix_form = self
-            .selected_data
-            .as_ref()
-            .and_then(|f| self.fixes.get(&f.id))
-            .map(|(c, _)| c.clone())
-            .filter(|c| !c.read(cx).idle());
-        let line = theme(cx).line;
-        div()
+    fn detail(&self, f: &Finding, cx: &Context<Self>) -> AnyElement {
+        column()
+            .id("council.findings.detail")
+            .test_support()
+            .min_w_0()
+            .gap(space::MD)
+            .pt(space::XS)
+            .pb(space::LG)
+            .px(space::SM)
+            .child(self.meta(f, cx))
+            .children(
+                self.markdown
+                    .clone()
+                    .map(|m| div().w_full().min_w_0().child(m)),
+            )
+            .children(self.fixes.get(&f.id).map(|(card, _)| card.clone()))
+            .children(self.actions(f, cx))
+            .children(self.code(cx))
+            .into_any_element()
+    }
+
+    fn line(&self, f: &Finding, cx: &Context<Self>) -> AnyElement {
+        let picked = self.selected.as_ref() == Some(&f.id);
+        column()
+            .gap_0()
+            .child(self.finding_row(f, cx))
+            .children(picked.then(|| self.detail(f, cx)))
+            .into_any_element()
+    }
+
+    /// `about` and the findings in one scroll, with the keys that walk them.
+    pub(super) fn findings(
+        &mut self,
+        run: &Run,
+        about: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let shown = self.visible_findings(run, cx);
+        if std::mem::take(&mut self.bring)
+            && let Some(at) = shown
+                .iter()
+                .position(|f| self.selected.as_ref() == Some(&f.id))
+        {
+            let aside = run.set_aside.iter().any(|f| f.id == shown[at].id);
+            // `about` comes first, and the row of the aside ones before theirs.
+            self.scroll
+                .scroll_to_top_of_item(at + 1 + usize::from(aside));
+        }
+        let own = shown.len()
+            - if self.show_aside {
+                run.set_aside.len()
+            } else {
+                0
+            };
+        let none = (own == 0 && !run.findings.is_empty()).then(|| {
+            div()
+                .id("council.findings.empty")
+                .test_support()
+                .child(empty("No matching findings"))
+        });
+        let clean = (run.findings.is_empty() && run.set_aside.is_empty())
+            .then(|| empty("Nothing found in this round."));
+        let aside = (!run.set_aside.is_empty()).then(|| {
+            let fold = if self.show_aside {
+                Icon::Down
+            } else {
+                Icon::Chevron
+            };
+            let title = format!("Set aside ({})", run.set_aside.len());
+            kit::patterns::list_row("council.setAside", title)
+                .tone(Tone::Dim)
+                .leading(fold.size(CHEVRON))
+                .on_click(cx.listener(|v, _, _, cx| {
+                    v.show_aside = !v.show_aside;
+                    cx.notify();
+                }))
+        });
+        let list = scroll("council.findings.list", about)
+            .track(&self.scroll)
+            .children(shown[..own].iter().map(|f| self.line(f, cx)))
+            .children(none)
+            .children(clean)
+            .children(aside)
+            .children(shown[own..].iter().map(|f| self.line(f, cx)));
+        column()
             .id("council.findings")
             .test_support()
-            .track_focus(&self.findings_focus)
-            .on_key_down(cx.listener(|v, e: &KeyDownEvent, window, cx| {
-                let m = &e.keystroke.modifiers;
-                if m.control || m.alt || m.platform || !crate::keymap::navigating(window) {
-                    return;
-                }
-                match e.keystroke.key.as_str() {
-                    "j" | "down" => {
-                        v.step_finding(1, cx);
-                        cx.stop_propagation();
-                    }
-                    "k" | "up" => {
-                        v.step_finding(-1, cx);
-                        cx.stop_propagation();
-                    }
-                    "enter" if v.findings_focus.is_focused(window) => {
-                        if let Some(f) = v.selected_data.clone() {
-                            v.open_finding_file(&f, window, cx);
-                            cx.stop_propagation();
-                        }
-                    }
-                    _ => {}
-                }
-            }))
-            .flex()
-            .flex_1()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .size_full()
             .min_h_0()
-            .min_w_0()
-            .overflow_hidden()
-            .child(
-                ui::pane("council.findings.list", Edge::Right, 320., 200., 700.)
-                    .named("Findings list divider")
-                    .max_w(gpui_kit::relative(0.45))
-                    .h_full()
-                    .border_r_1()
-                    .border_color(line)
-                    .child(self.findings_list(run, window, cx)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .h_full()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .child(self.findings_detail(fix_form.is_some(), cx)),
-                    )
-                    .when_some(fix_form, |d, form| {
-                        d.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_none()
-                                .min_h_0()
-                                .max_h(gpui_kit::relative(0.55))
-                                .overflow_hidden()
-                                .px(GAP)
-                                .pb(GAP)
-                                .child(form),
-                        )
-                    })
-                    .children(self.findings_diff(run, cx)),
-            )
+            .gap_0()
+            .child(list)
             .into_any_element()
+    }
+
+    fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let m = &e.keystroke.modifiers;
+        if m.control || m.alt || m.platform || !crate::keymap::navigating(window) {
+            return;
+        }
+        match e.keystroke.key.as_str() {
+            "j" | "down" => self.step_finding(1, cx),
+            "k" | "up" => self.step_finding(-1, cx),
+            "enter" if self.focus.is_focused(window) => match self.selected_data.clone() {
+                Some(f) => self.open_finding_file(&f, window, cx),
+                None => return,
+            },
+            _ => return,
+        }
+        cx.stop_propagation();
     }
 }

@@ -1,11 +1,11 @@
 mod api;
+mod finding;
 mod fix;
 pub mod flow;
 mod list;
 pub mod live;
 mod outcome;
 mod round;
-mod stats;
 mod task;
 pub mod timeline;
 
@@ -13,22 +13,22 @@ pub use api::*;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, ClickEvent, Context, Entity, FontWeight,
+    AnyElement, AnyView, App, AppContext, ClickEvent, Context, ElementId, Entity,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Subscription, Window, div,
 };
 use kernel::calls::ScopeId;
 use kernel::council::Rounds;
-use kernel::doc::{DiffDoc, Doc};
+use kernel::doc::Doc;
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
+use kit::Tone;
+use kit::basis::{Icon, column, row};
+use kit::controls::{Button, button};
+use kit::tokens::space;
 
 use crate::dock::{self, DocKind};
-use crate::files::{DiffOptions, DiffView, Side};
 use crate::panel::{self, Shelf, ToolSpec};
-use ui::key_hints::HintClick;
-use ui::theme::{GAP, space, text};
-use ui::{self, theme};
 
 pub fn register(cx: &mut App) {
     panel::register_tool(
@@ -37,7 +37,7 @@ pub fn register(cx: &mut App) {
             name: "council",
             id: "tab.council",
             title: "Council",
-            icon: kit::basis::Icon::Conductor,
+            icon: Icon::Conductor,
             shelf: Shelf::Hidden,
             action: None,
             badge: None,
@@ -55,7 +55,6 @@ pub fn register(cx: &mut App) {
     );
     dock::register_doc(cx, "council", round::CouncilDocs);
     dock::register_doc(cx, "council-task", task::TaskDocs);
-    dock::register_doc(cx, "council-stats", stats::StatsDocs);
     crate::files::register_plan_council(
         |scope, repo, path, window, cx| {
             open_form(scope, repo, Prefill::Document(path), window, cx);
@@ -64,48 +63,25 @@ pub fn register(cx: &mut App) {
     );
 }
 
-fn count_badges(c: detached_core::council::Counts, cx: &App) -> impl IntoElement {
-    div().flex().gap(GAP).children(
-        [
-            (c.critical, "C", theme(cx).error),
-            (c.major, "M", theme(cx).warning),
-            (c.minor, "m", theme(cx).accent),
-        ]
-        .into_iter()
-        .filter(|(n, _, _)| *n > 0)
-        .map(|(n, label, color)| ui::badge(format!("{n}{label}"), color, cx)),
-    )
-}
-
-/// The second click of a confirm in place: `Cancel`, then `label` as the danger button `id`.
+/// The second click of a confirm in place: `Cancel`, then `label`.
 fn confirm(
-    id: impl Into<gpui_kit::ElementId>,
+    id: impl Into<ElementId>,
     label: &'static str,
     cancel: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     sure: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    cx: &App,
-) -> gpui_kit::Div {
-    div()
-        .flex()
-        .gap(space::SM)
-        .child(
-            ui::button("council.confirm.cancel", "Cancel", cx)
-                .test_support()
-                .on_hint_click(cancel),
-        )
-        .child(
-            ui::danger_button(id, label, cx)
-                .test_support()
-                .on_hint_click(sure),
-        )
+) -> [Button; 2] {
+    [
+        button("council.confirm.cancel", "Cancel")
+            .quiet()
+            .on_click(cancel),
+        button(id, label).bad().on_click(sure),
+    ]
 }
 
-fn severity(s: &str, cx: &App) -> gpui_kit::Hsla {
-    match s {
-        "critical" => theme(cx).error,
-        "major" => theme(cx).warning,
-        _ => theme(cx).accent,
-    }
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
 }
 
 fn selection_key(scope: &kernel::calls::ScopeId, repo: &str, task: &str, round: &str) -> String {

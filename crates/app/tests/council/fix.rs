@@ -32,17 +32,8 @@ fn quiet(sb: &Sandbox) {
     write(&sb.state.config_dir.join("roles"), [("f1.md", role)]);
 }
 
-/// Clicks `id` in the finding's detail, scrolled to the middle of its column first.
 fn fix_click(app: &mut VisualTestContext, id: impl Into<ElementId> + Clone) {
-    let detail = app.find("council.findings.detail").unwrap().bounds();
-    let dy = detail.center().y - app.find(id.clone()).unwrap().bounds().center().y;
-    // On the column's padding: the brief under its middle would take the wheel.
-    app.simulate_event(ScrollEvent {
-        position: point(detail.origin.x + px(4.), detail.center().y),
-        delta: ScrollDelta::Pixels(point(px(0.), dy)),
-        ..Default::default()
-    });
-    settle(app);
+    bring(app, id.clone());
     app.click(id);
 }
 
@@ -424,11 +415,7 @@ fn an_mr_s_triage_from_the_council_app_shows_six_answers_and_its_fix_keeps_its_b
     open_tab(&mut app, "tab.council");
     app.click("council.new");
     wait_until(&mut app, |cx| cx.find("council.form").is_some());
-    app.update(|w, cx| {
-        w.render_frame(cx);
-        w.within("council.form.subject").click(1usize, cx)
-    });
-    settle(&app);
+    subject(&mut app, 1);
     app.click("council.form.item");
     app.input("7");
     wait_until(&mut app, |cx| cx.find("council.form.trust").is_some());
@@ -473,7 +460,7 @@ fn an_mr_s_triage_from_the_council_app_shows_six_answers_and_its_fix_keeps_its_b
 }
 
 #[gpui_kit::test]
-fn fix_diff_button_and_commit_row_open_fix_branch_changes(cx: &mut TestAppContext) {
+fn a_commit_of_a_fix_opens_what_it_changed(cx: &mut TestAppContext) {
     let mut app = open_app_with(cx, |sb| {
         claude(sb, &detached_core::testutil::claude::fake());
         let r = repo(sb, "reviewed");
@@ -514,7 +501,7 @@ fn fix_diff_button_and_commit_row_open_fix_branch_changes(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-fn council_fix_form_pins_actions_at_720x480_with_large_text(cx: &mut TestAppContext) {
+fn every_button_of_the_fix_form_is_reached_at_720x480_with_large_text(cx: &mut TestAppContext) {
     let mut app = open_app_with(cx, |sb| {
         claude(sb, &detached_core::testutil::claude::fake());
         let r = repo(sb, "reviewed");
@@ -570,16 +557,20 @@ fn council_fix_form_pins_actions_at_720x480_with_large_text(cx: &mut TestAppCont
         list_w_before,
         "opening Fix does not jump the findings list width"
     );
+    bring(&mut app, "council.fix.accept");
     assert_reachable(&mut app, "council.fix.accept");
+    bring(&mut app, "council.fix.cancel");
     assert_reachable(&mut app, "council.fix.cancel");
 
-    app.click("council.fix.accept");
+    fix_click(&mut app, "council.fix.accept");
     wait_until(&mut app, |cx| cx.find("council.fix.start").is_some());
+    bring(&mut app, "council.fix.start");
     assert_reachable(&mut app, "council.fix.start");
+    bring(&mut app, "council.fix.cancel");
     assert_reachable(&mut app, "council.fix.cancel");
 
     // Untrusted Fix form also keeps Mark trusted, Fix it yourself, and Cancel pinned.
-    app.click("council.fix.cancel");
+    fix_click(&mut app, "council.fix.cancel");
     wait_until(&mut app, |cx| cx.find("council.fix.form").is_none());
     let path = repo.display().to_string();
     let unmarked = app.update(|_, cx| kernel::council::live::change(cx, |p| p.repos.clear()));
@@ -589,7 +580,10 @@ fn council_fix_form_pins_actions_at_720x480_with_large_text(cx: &mut TestAppCont
     wait_until(&mut app, |cx| cx.find("council.fix.untrusted").is_some());
     app.update(|_, cx| kernel::council::refresh(cx, &path));
     wait_until(&mut app, |cx| cx.find("council.fix.mark").is_some());
+    bring(&mut app, "council.fix.mark");
     assert_reachable(&mut app, "council.fix.mark");
+    bring(&mut app, "council.fix.yourself");
     assert_reachable(&mut app, "council.fix.yourself");
+    bring(&mut app, "council.fix.cancel");
     assert_reachable(&mut app, "council.fix.cancel");
 }

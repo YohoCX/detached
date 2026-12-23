@@ -6,6 +6,7 @@
 
 mod chat_shots;
 mod common;
+mod council_shots;
 mod mission_shots;
 mod shots;
 

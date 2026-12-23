@@ -10,70 +10,125 @@ pub(super) use docs::CouncilDocs;
 
 use std::collections::HashMap;
 
-use super::*;
-use crate::files::{Links, markdown_options_in};
 use detached_core::council::record::State;
 use detached_core::council::track::{Fate, Track};
 use detached_core::council::{Finding, Run};
-use gpui_kit::component::input::InputState;
-use gpui_kit::{AnyElement, FocusHandle};
+use gpui_kit::{AnyElement, FocusHandle, Pixels, ScrollHandle, Task};
 use kernel::calls::Scope;
 use kernel::council::live;
+use kernel::doc::{DiffDoc, Location};
+use kit::controls::FieldState;
+use kit::diff::{Line, Side as LineSide};
 use kit::markdown::Markdown;
 
+use super::fix::FixCard;
+use super::*;
+use crate::files::{Links, Patch, Side, markdown_options_in};
+
+const MODE: &str = "council.mode";
+/// What the round shows, by the number kept in `MODE`.
+const FLOW: usize = 0;
+const TIMELINE: usize = 1;
+const FINDINGS: usize = 2;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum FindingsFilter {
+enum Filter {
     All,
     Open,
     Verified,
 }
 
-type LiveRun = (
-    Entity<live::Council>,
-    Subscription,
-    gpui_kit::Task<()>,
-    Entity<()>,
-);
+type LiveRun = (Entity<live::Council>, Subscription, Task<()>, Entity<()>);
+
+/// Why a finding is dismissed, while it is written.
+struct Reason {
+    finding: String,
+    words: Entity<FieldState>,
+    _events: Subscription,
+}
 
 pub(super) struct RunView {
     scope: Scope,
-    _runs: Subscription,
     read_only: bool,
     live: Option<LiveRun>,
+    /// The kept branch whose discard waits for its second click.
     confirm: Option<String>,
-    reason: Option<(String, Entity<InputState>)>,
-    fixes: HashMap<String, (Entity<super::fix::FixCard>, Subscription)>,
+    reason: Option<Reason>,
+    fixes: HashMap<String, (Entity<FixCard>, Subscription)>,
     pub(super) timeline_events: bool,
-    timeline_toggle: FocusHandle,
-    findings_focus: FocusHandle,
-    filter: FindingsFilter,
-    flow_focus: HashMap<usize, FocusHandle>,
+    focus: FocusHandle,
+    filter: Filter,
     pub(super) flow_selection: Option<usize>,
-    pub repo: String,
+    repo: String,
     task: String,
     round: String,
     rounds: Interest<Rounds>,
-    diff: Option<Entity<DiffView>>,
+    patch: Entity<Patch>,
     show_aside: bool,
-    pub mode: usize,
+    who_folded: bool,
+    mode: usize,
     selected: Option<String>,
     selected_data: Option<Finding>,
     range: Option<(String, String)>,
     markdown: Option<Entity<Markdown>>,
+    scroll: ScrollHandle,
+    /// The picked finding comes to the top with the next frame.
+    bring: bool,
+    width: Pixels,
+    _subscriptions: [Subscription; 3],
 }
 
 impl RunView {
+    fn new(
+        repo: String,
+        task: String,
+        round: String,
+        read_only: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let scope = Workspace::get(cx).scope().clone();
+        let live = (!read_only)
+            .then(|| live::find_in(scope.id(), cx, &repo, &task, &round))
+            .flatten();
+        let patch = cx.new(Patch::new);
+        Self {
+            read_only,
+            scope,
+            live: live.map(|p| Self::attach_live(p, cx)),
+            confirm: None,
+            reason: None,
+            fixes: HashMap::new(),
+            timeline_events: false,
+            focus: cx.focus_handle().tab_stop(true),
+            filter: Filter::All,
+            flow_selection: None,
+            rounds: Interest::view(kernel::council::rounds_view(cx, &repo, read_only), cx),
+            mode: kernel::ui_state::get(MODE, cx).unwrap_or(FINDINGS),
+            repo,
+            task,
+            round,
+            show_aside: false,
+            who_folded: false,
+            selected: None,
+            selected_data: None,
+            range: None,
+            markdown: None,
+            scroll: ScrollHandle::new(),
+            bring: false,
+            width: Pixels::ZERO,
+            _subscriptions: [
+                live::observe_runs(cx),
+                kernel::council::fixes::observe_runs(cx),
+                cx.observe(&patch, |_, _, cx| cx.notify()),
+            ],
+            patch,
+        }
+    }
+
     fn attach_live(p: Entity<live::Council>, cx: &mut Context<Self>) -> LiveRun {
         let watch = cx.observe(&p, |_, _, cx| cx.notify());
         let hold = live::hold(&p, cx);
         (p, watch, super::live::ticking(cx), hold)
-    }
-
-    pub(super) fn flow_focus(&mut self, node: usize, cx: &App) -> gpui_kit::FocusHandle {
-        self.flow_focus
-            .entry(node)
-            .or_insert_with(|| cx.focus_handle().tab_stop(true))
-            .clone()
     }
 
     /// The run: as the live council has it, else as its record or archive reads, with the findings a
@@ -127,7 +182,7 @@ impl RunView {
     }
 
     fn shows_findings(&self, cx: &App) -> bool {
-        self.mode == 2
+        self.mode == FINDINGS
             && self.run(cx).is_some_and(|run| {
                 !run.findings.is_empty()
                     || !run.set_aside.is_empty()
@@ -135,71 +190,67 @@ impl RunView {
             })
     }
 
+    fn set_mode(&mut self, mode: usize, cx: &mut Context<Self>) {
+        self.mode = mode;
+        kernel::ui_state::set(MODE, mode, cx);
+        cx.notify();
+    }
+
     fn matches_filter(&self, f: &Finding, cx: &App) -> bool {
         match self.filter {
-            FindingsFilter::All => true,
-            FindingsFilter::Open => self
+            Filter::All => true,
+            Filter::Open => self
                 .mark(&f.id, cx)
                 .is_none_or(|(_, fate)| matches!(fate, Fate::Open | Fate::FixReady)),
-            FindingsFilter::Verified => {
-                matches!(f.verdict.as_deref(), Some("confirmed" | "refined"))
-            }
+            Filter::Verified => matches!(f.verdict.as_deref(), Some("confirmed" | "refined")),
         }
     }
 
+    /// The findings in sight, the worst first.
     fn visible_findings(&self, run: &Run, cx: &App) -> Vec<Finding> {
-        let mut out: Vec<_> = ["critical", "major", "minor"]
-            .into_iter()
-            .flat_map(|s| {
-                run.findings
-                    .iter()
-                    .filter(move |f| f.severity == s && self.matches_filter(f, cx))
-            })
-            .cloned()
-            .collect();
-        if self.show_aside {
-            out.extend(run.set_aside.iter().cloned());
-        }
-        out
+        let of = |s: &'static str| {
+            let all = run.findings.iter().filter(move |f| f.severity == s);
+            all.filter(|f| self.matches_filter(f, cx))
+        };
+        let aside = run.set_aside.iter().filter(|_| self.show_aside);
+        let all = finding::SEVERITIES.into_iter().flat_map(of);
+        all.chain(aside).cloned().collect()
     }
 
     fn step_finding(&mut self, delta: isize, cx: &mut Context<Self>) {
         let Some(run) = self.run(cx) else { return };
         let items = self.visible_findings(&run, cx);
-        if items.is_empty() {
-            return;
-        }
-        let next = match self
-            .selected
-            .as_deref()
-            .and_then(|id| items.iter().position(|f| f.id == id))
-        {
-            Some(i) => (i as isize + delta).clamp(0, items.len() as isize - 1) as usize,
+        let at = self.selected.as_deref();
+        let at = at.and_then(|id| items.iter().position(|f| f.id == id));
+        let next = match at {
+            Some(i) => i.saturating_add_signed(delta).min(items.len() - 1),
             None if delta > 0 => 0,
-            None => items.len() - 1,
+            None => items.len().saturating_sub(1),
         };
-        self.select(&items[next], cx);
+        if let Some(f) = items.get(next) {
+            self.select(f, cx);
+        }
+    }
+
+    fn selection_key(&self) -> String {
+        selection_key(self.scope.id(), &self.repo, &self.task, &self.round)
     }
 
     fn clear_selection(&mut self, cx: &mut Context<Self>) {
         self.selected = None;
         self.selected_data = None;
         self.markdown = None;
-        self.diff = None;
-        let key = selection_key(self.scope.id(), &self.repo, &self.task, &self.round);
-        kernel::ui_state::set(&key, Option::<String>::None, cx);
+        self.patch.update(cx, |p, cx| p.show(None, None, cx));
+        kernel::ui_state::set(&self.selection_key(), Option::<String>::None, cx);
     }
 
-    fn set_filter(&mut self, filter: FindingsFilter, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_filter(&mut self, filter: Filter, window: &mut Window, cx: &mut Context<Self>) {
         self.filter = filter;
-        window.focus(&self.findings_focus, cx);
+        window.focus(&self.focus, cx);
         if let Some(run) = self.run(cx) {
             let items = self.visible_findings(&run, cx);
-            if !self
-                .selected
-                .as_deref()
-                .is_some_and(|id| items.iter().any(|f| f.id == id))
-            {
+            let picked = self.selected.as_deref();
+            if !picked.is_some_and(|id| items.iter().any(|f| f.id == id)) {
                 match items.first() {
                     Some(f) => self.select(f, cx),
                     None => self.clear_selection(cx),
@@ -209,99 +260,92 @@ impl RunView {
         cx.notify();
     }
 
+    /// Follows the finding another view picked, and what a reload changed in it.
     fn sync_selection(&mut self, cx: &mut Context<Self>) {
-        let key = selection_key(self.scope.id(), &self.repo, &self.task, &self.round);
-        let id: Option<String> = kernel::ui_state::get(&key, cx);
-        if let Some(id) = id {
-            // The run as the view draws it: a live run's state leads its record's reload.
-            let run = self.run(cx);
-            let run = run.as_ref();
-            let range = run.and_then(|r| r.reviewed_range.clone());
-            let f = run
-                .and_then(|r| {
-                    r.findings
-                        .iter()
-                        .chain(&r.set_aside)
-                        .chain(&r.stages.merged)
-                        .chain(&r.stages.raw)
-                        .find(|f| f.id == id)
-                })
-                .cloned();
-            match f {
-                Some(f) if self.selected_data.as_ref() != Some(&f) || self.range != range => {
-                    let mode = self.mode;
-                    self.select(&f, cx);
-                    self.mode = mode;
-                    kernel::ui_state::set("council.mode", mode, cx);
-                }
-                None if run.is_some() => self.clear_selection(cx),
-                _ => {}
+        let Some(id) = kernel::ui_state::get::<String>(&self.selection_key(), cx) else {
+            return;
+        };
+        let Some(run) = self.run(cx) else { return };
+        let all = run.findings.iter().chain(&run.set_aside);
+        let mut all = all.chain(&run.stages.merged).chain(&run.stages.raw);
+        match all.find(|f| f.id == id) {
+            Some(f)
+                if self.selected_data.as_ref() != Some(f) || self.range != run.reviewed_range =>
+            {
+                let mode = self.mode;
+                self.select(f, cx);
+                self.set_mode(mode, cx);
             }
+            None => self.clear_selection(cx),
+            _ => {}
         }
     }
 
-    pub fn select(&mut self, f: &Finding, cx: &mut Context<Self>) {
+    pub(super) fn select(&mut self, f: &Finding, cx: &mut Context<Self>) {
         self.flow_selection = None;
+        self.bring = true;
         let run = self.run(cx);
-        let run = run.as_ref();
-        let range = run.and_then(|r| r.reviewed_range.clone());
+        let range = run.as_ref().and_then(|r| r.reviewed_range.clone());
         if run.is_some_and(|r| r.set_aside.iter().any(|a| a.id == f.id)) {
             self.show_aside = true;
         }
         if !self.read_only && self.record(cx).is_some() && !self.fixes.contains_key(&f.id) {
             let ids = [&*self.repo, &self.task, &self.round, &f.id];
-            let card = cx.new(|cx| {
-                super::fix::FixCard::new(
-                    self.scope.clone(),
-                    ids,
-                    self.rounds.resource().clone(),
-                    cx,
-                )
-            });
+            let (scope, rounds) = (self.scope.clone(), self.rounds.resource().clone());
+            let card = cx.new(|cx| FixCard::new(scope, ids, rounds, self.focus.clone(), cx));
             let watch = cx.observe(&card, |_, _, cx| cx.notify());
             self.fixes.insert(f.id.clone(), (card, watch));
         }
         self.selected = Some(f.id.clone());
         self.selected_data = Some(f.clone());
-        self.mode = 2;
-        kernel::ui_state::set("council.mode", self.mode, cx);
-        kernel::ui_state::set(
-            &selection_key(self.scope.id(), &self.repo, &self.task, &self.round),
-            &f.id,
-            cx,
-        );
+        self.set_mode(FINDINGS, cx);
+        kernel::ui_state::set(&self.selection_key(), &f.id, cx);
         let links = Links::Agent {
             folder: self.repo.clone().into(),
             rev: range.as_ref().map(|(_, head)| head.clone()),
         };
-        let body = format!(
-            "{}\n\n{}",
-            f.body,
-            if f.fix.is_empty() {
-                String::new()
-            } else {
-                format!("### Suggested fix\n\n{}", f.fix)
-            }
-        );
-        let scope = self.scope.clone();
-        let opts = markdown_options_in(scope, links, false);
-        self.markdown = Some(cx.new(|cx| Markdown::new(body, opts, cx)));
+        let body = match f.fix.is_empty() {
+            true => f.body.clone(),
+            false => format!("{}\n\n### Suggested fix\n\n{}", f.body, f.fix),
+        };
+        let options = markdown_options_in(self.scope.clone(), links, false);
+        self.markdown = Some(cx.new(|cx| Markdown::new(body, options, cx)));
         self.range = range.clone();
         let (left, right) = range.map_or((Side::Head, Side::Worktree), |(a, b)| {
             (Side::Rev { rev: a }, Side::Rev { rev: b })
         });
-        let doc = DiffDoc {
+        let doc = (!f.file.is_empty()).then(|| DiffDoc {
             repo: self.repo.clone(),
             path: f.file.clone(),
             orig_path: None,
             left,
             right,
-        };
-        self.diff = Some(cx.new(|cx| {
-            let mut d = DiffView::new(doc, DiffOptions::default(), cx);
-            d.reveal_line(f.line, cx);
-            d
-        }));
+        });
+        let at = (f.line > 0).then(|| Line::new(LineSide::New, f.line as usize));
+        self.patch.update(cx, |p, cx| p.show(doc, at, cx));
         cx.notify();
+    }
+
+    fn open_finding_file(&self, f: &Finding, window: &mut Window, cx: &mut App) {
+        if f.file.is_empty() {
+            return;
+        }
+        let reviewed = self.range.as_ref().map(|(_, head)| head.clone());
+        let doc = Doc::File(Location {
+            repo: self.repo.clone(),
+            rev: reviewed.filter(|_| self.read_only),
+            path: f.file.clone(),
+            line: (f.line > 0).then_some(f.line),
+            doc: None,
+        });
+        self.show(doc, window, cx);
+    }
+
+    fn show(&self, doc: Doc, window: &mut Window, cx: &mut App) {
+        if self.read_only {
+            dock::open_archived(doc, window, cx);
+        } else if Workspace::get(cx).scope().id() == self.scope.id() {
+            Workspace::global(cx).update(cx, |w, cx| w.show(doc, cx));
+        }
     }
 }

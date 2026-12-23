@@ -1,26 +1,24 @@
 //! What can be done with a finding: a Fix, a dismissal with its reason, a deferral.
 
-use super::*;
 use detached_core::council::record::Disposition;
 use detached_core::council::track;
 use gpui_kit::ClipboardItem;
-use gpui_kit::component::input::{Enter, Escape};
+use gpui_kit::component::input::Escape;
 use kernel::calls::{CouncilAction, CouncilRef};
-use ui::key_hints::HintClick;
+use kit::controls::{FieldEvent, button, field};
+
+use super::*;
 
 impl RunView {
-    pub(super) fn dispose(
+    fn dispose(
         &mut self,
         id: &str,
-        d: Disposition,
-        why: Option<String>,
+        disposition: Disposition,
+        reason: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.reason.take().is_some() {
-            window.focus(&self.findings_focus, cx);
-            cx.notify();
-        }
+        self.cancel_dismiss(window, cx);
         let run = CouncilRef {
             repo: self.repo.clone(),
             task: self.task.clone(),
@@ -28,11 +26,11 @@ impl RunView {
         };
         let action = CouncilAction::Dispose {
             finding: id.into(),
-            disposition: d,
-            reason: why,
+            disposition,
+            reason,
         };
-        let t = super::super::live::current_route(&self.scope, cx).council_action(cx, run, action);
-        super::super::live::report(t, cx);
+        let route = super::super::live::current_route(&self.scope, cx);
+        super::super::live::report(route.council_action(cx, run, action), cx);
     }
 
     /// Whether `id` takes a Fix now, and its card, when selected, is not already on its way.
@@ -44,169 +42,128 @@ impl RunView {
         let task = (self.rounds.read(cx).value.as_ref()).and_then(|r| r.tasks.get(&self.task));
         let ids = [&*self.repo, &self.task, &self.round, id];
         idle && (self.record(cx))
-            .is_some_and(|s| super::fix::fixable(&self.scope, ids, s, task, cx))
+            .is_some_and(|s| super::super::fix::fixable(&self.scope, ids, s, task, cx))
     }
 
-    pub(super) fn open_finding_file(&self, f: &Finding, window: &mut Window, cx: &mut App) {
-        if f.file.is_empty() {
-            return;
-        }
-        let doc = Doc::File(kernel::doc::Location {
-            repo: self.repo.clone(),
-            rev: self
-                .read_only
-                .then(|| self.range.as_ref().map(|(_, head)| head.clone()))
-                .flatten(),
-            path: f.file.clone(),
-            line: (f.line > 0).then_some(f.line),
-            doc: None,
-        });
-        if self.read_only {
-            crate::dock::open_archived(doc, window, cx);
-        } else if Workspace::get(cx).scope().id() == self.scope.id() {
-            Workspace::global(cx).update(cx, |w, cx| w.show(doc, cx));
-        }
-    }
-
-    pub(super) fn open_fix(&mut self, from_row: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_fix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.selected.as_deref()
             && self.can_fix(id, cx)
-            && let Some((c, _)) = self.fixes.get(id)
+            && let Some((card, _)) = self.fixes.get(id)
         {
-            c.update(cx, |c, cx| c.open(from_row, window, cx));
+            card.update(cx, |card, cx| card.open(window, cx));
         }
     }
 
-    pub(super) fn ask_reason(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Why dismiss it?"));
-        input.update(cx, |s, cx| s.focus(window, cx));
-        self.reason = Some((id, input));
+    pub(super) fn ask_reason(
+        &mut self,
+        finding: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let words = cx.new(|cx| FieldState::new(window, cx).placeholder("Why dismiss it?"));
+        words.update(cx, |s, cx| s.focus(window, cx));
+        let _events = cx.subscribe_in(&words, window, |v, _, e: &FieldEvent, window, cx| {
+            if matches!(e, FieldEvent::PressEnter { .. }) {
+                v.confirm_dismiss(window, cx);
+            }
+        });
+        self.reason = Some(Reason {
+            finding,
+            words,
+            _events,
+        });
         cx.notify();
     }
 
-    pub(super) fn confirm_dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((id, input)) = self.reason.as_ref() {
-            let (id, why) = (id.clone(), Some(input.read(cx).value().to_string()));
+    fn confirm_dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(reason) = &self.reason {
+            let (id, why) = (reason.finding.clone(), reason.words.read(cx).value());
+            let why = Some(why.to_string());
             self.dispose(&id, Disposition::Dismissed, why, window, cx);
         }
     }
 
-    pub(super) fn cancel_dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn cancel_dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.reason.take().is_some() {
-            window.focus(&self.findings_focus, cx);
+            window.focus(&self.focus, cx);
             cx.notify();
         }
     }
 
-    /// The detail's action bar for a finding of a live run: its mark, then Fix…, Dismiss… with
-    /// its reason and Defer, or Reopen.
+    /// Fix it, Dismiss and Defer, or Reopen; the reason of a dismissal while it is written.
     pub(super) fn actions(&self, f: &Finding, cx: &Context<Self>) -> Option<AnyElement> {
-        let (text, fate) = self.mark(&f.id, cx)?;
-        let verified = self.record(cx)?.found(&f.id)?.verdict.is_some();
-        let id = f.id.clone();
-        let mut row = div()
-            .flex()
-            .flex_wrap()
-            .gap(space::SM)
-            .items_center()
-            .child(
-                div()
-                    .id("council.disposition")
-                    .test_support()
-                    .aria_label(text.clone())
-                    .min_w_0()
-                    .mr(space::XS)
-                    .truncate()
-                    .text_size(text::small())
-                    .text_color(theme(cx).muted)
-                    .child(text),
-            );
-        if self.read_only {
-            return Some(row.into_any_element());
+        let (_, fate) = self.mark(&f.id, cx).filter(|_| !self.read_only)?;
+        if let Some(reason) = self.reason.as_ref().filter(|r| r.finding == f.id) {
+            return Some(self.reason_form(&reason.words, cx));
         }
-        if self.can_fix(&f.id, cx)
-            && let Some((card, _)) = self.fixes.get(&f.id)
-        {
-            row = row.child(
-                ui::primary_button("council.fix", "Fix…", cx)
-                    .test_support()
-                    .track_focus(&card.read(cx).trigger)
-                    .on_hint_click(cx.listener(|v, _, window, cx| v.open_fix(false, window, cx))),
-            );
-        }
-        match fate {
+        let set = |to: Disposition| {
+            let id = f.id.clone();
+            cx.listener(move |v: &mut Self, _: &gpui_kit::ClickEvent, window, cx| {
+                v.dispose(&id, to, None, window, cx)
+            })
+        };
+        let acts = row().gap(space::XS);
+        let acts = match fate {
             Fate::Open | Fate::FixReady => {
-                let reason = (self.reason.as_ref()).filter(|(r, _)| *r == f.id);
-                row = match reason {
-                    Some((_, input)) => row
-                        .child(
-                            div()
-                                .w(theme::graph::CHART)
-                                .capture_action(cx.listener(|v, _: &Enter, window, cx| {
-                                    v.confirm_dismiss(window, cx);
-                                    cx.stop_propagation();
-                                }))
-                                .capture_action(cx.listener(|v, _: &Escape, window, cx| {
-                                    v.cancel_dismiss(window, cx);
-                                    cx.stop_propagation();
-                                }))
-                                .child(ui::input(input, cx)),
-                        )
-                        .child(
-                            ui::button("council.dismiss.confirm", "Dismiss", cx)
-                                .test_support()
-                                .on_hint_click(cx.listener(|v, _, window, cx| {
-                                    v.confirm_dismiss(window, cx);
-                                })),
-                        )
-                        .child(
-                            ui::quiet_button("council.dismiss.cancel", "Cancel", cx)
-                                .test_support()
-                                .on_hint_click(cx.listener(|v, _, window, cx| {
-                                    v.cancel_dismiss(window, cx);
-                                })),
-                        ),
-                    None => row.child(
-                        ui::button("council.dismiss", "Dismiss…", cx)
-                            .test_support()
-                            .on_hint_click(cx.listener(move |v, _, window, cx| {
-                                v.ask_reason(id.clone(), window, cx)
-                            })),
-                    ),
-                };
-                if verified {
-                    let id = f.id.clone();
-                    row = row.child(
-                        ui::button("council.defer", "Defer", cx)
-                            .test_support()
-                            .on_hint_click(cx.listener(move |v, _, window, cx| {
-                                v.dispose(&id, Disposition::Deferred, None, window, cx);
-                            })),
-                    );
-                }
+                let verified = self.record(cx)?.found(&f.id)?.verdict.is_some();
+                let id = f.id.clone();
+                let fix = self.can_fix(&f.id, cx).then(|| {
+                    button("council.fix", "Fix it")
+                        .main()
+                        .on_click(cx.listener(|v, _, window, cx| v.open_fix(window, cx)))
+                });
+                let dismiss = button("council.dismiss", "Dismiss").on_click(
+                    cx.listener(move |v, _, window, cx| v.ask_reason(id.clone(), window, cx)),
+                );
+                let defer = verified.then(|| {
+                    button("council.defer", "Defer")
+                        .quiet()
+                        .on_click(set(Disposition::Deferred))
+                });
+                acts.children(fix).child(dismiss).children(defer)
             }
             Fate::Dismissed(_) | Fate::Deferred => {
-                if matches!(fate, Fate::Deferred) {
-                    let text = track::techdebt(f, &self.round);
-                    row = row.child(
-                        ui::button("council.defer.copy", "Copy TECHDEBT.md row", cx)
-                            .test_support()
-                            .on_hint_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                                kernel::activity::say("Copied a docs/TECHDEBT.md row", false, cx);
-                            }),
-                    );
-                }
-                row = row.child(
-                    ui::button("council.reopen", "Reopen", cx)
-                        .test_support()
-                        .on_hint_click(cx.listener(move |v, _, window, cx| {
-                            v.dispose(&id, Disposition::Open, None, window, cx)
-                        })),
-                );
+                let row = matches!(fate, Fate::Deferred).then(|| track::techdebt(f, &self.round));
+                let copy = row.map(|text| {
+                    button("council.defer.copy", "Copy for TECHDEBT.md")
+                        .quiet()
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                            kernel::activity::say("Copied a docs/TECHDEBT.md row", false, cx);
+                        })
+                });
+                let reopen = button("council.reopen", "Reopen").on_click(set(Disposition::Open));
+                acts.child(reopen).children(copy)
             }
-            Fate::Fixed => {}
-        }
-        Some(row.into_any_element())
+            Fate::Fixed => return None,
+        };
+        Some(acts.into_any_element())
+    }
+
+    fn reason_form(&self, words: &Entity<FieldState>, cx: &Context<Self>) -> AnyElement {
+        column()
+            .gap(space::SM)
+            .capture_action(cx.listener(|v, _: &Escape, window, cx| {
+                v.cancel_dismiss(window, cx);
+                cx.stop_propagation();
+            }))
+            .child(field("council.reason", words, "Why it is dismissed"))
+            .child(
+                row()
+                    .gap(space::XS)
+                    .child(
+                        button("council.dismiss.confirm", "Dismiss")
+                            .main()
+                            .on_click(
+                                cx.listener(|v, _, window, cx| v.confirm_dismiss(window, cx)),
+                            ),
+                    )
+                    .child(
+                        button("council.dismiss.cancel", "Cancel")
+                            .quiet()
+                            .on_click(cx.listener(|v, _, window, cx| v.cancel_dismiss(window, cx))),
+                    ),
+            )
+            .into_any_element()
     }
 }

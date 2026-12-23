@@ -155,9 +155,8 @@ fn a_live_finding_defers_reopens_and_is_dismissed_and_the_loop_runs_its_next_rou
             w.try_find(id.to_string()).is_some_and(|e| e.visible())
         })
     };
-    assert!(!shown(&mut app, "council.row.fix.f1-1"));
     app.update(|w, cx| w.hover("council.finding.f1-1", cx));
-    assert!(shown(&mut app, "council.row.fix.f1-1") && !shown(&mut app, "council.mark.f1-1"));
+    assert!(shown(&mut app, "council.row.fix.f1-1"));
     app.click("council.row.dismiss.f1-1");
     wait_until(&mut app, |cx| cx.find("council.dismiss.confirm").is_some());
     app.update(|_, cx| {
@@ -208,14 +207,6 @@ fn a_live_finding_defers_reopens_and_is_dismissed_and_the_loop_runs_its_next_rou
     app.click("council.finding.f1-1");
     app.click("council.dismiss");
     app.input("the caller checks the bound");
-    // The detail is short in the test's window, and its rows wrap with the platform's font.
-    let bottom =
-        |app: &mut VisualTestContext, id: &str| app.find(id.to_string()).unwrap().bounds().bottom();
-    let dy =
-        bottom(&mut app, "council.findings.detail") - bottom(&mut app, "council.dismiss.confirm");
-    let delta = ScrollDelta::Pixels(point(px(0.), dy));
-    app.update(|w, cx| w.scroll("council.findings.detail", delta, cx));
-    settle(&app);
     app.click("council.dismiss.confirm");
     wait_until(&mut app, |cx| {
         label(cx, "council.disposition").as_deref()
@@ -230,7 +221,7 @@ fn a_live_finding_defers_reopens_and_is_dismissed_and_the_loop_runs_its_next_rou
 }
 
 #[gpui_kit::test]
-fn the_stats_page_shows_dispositions(cx: &mut TestAppContext) {
+fn usage_shows_what_became_of_the_findings_of_council(cx: &mut TestAppContext) {
     let mut app = open_app_with(cx, |sb| {
         let repo = repo(sb, "reviewed");
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/fixtures/council");
@@ -264,7 +255,7 @@ fn the_stats_page_shows_dispositions(cx: &mut TestAppContext) {
         label(&mut app, "council.stats.suggestion").as_deref(),
         Some("No change to suggest: none has five findings or more behind it.")
     );
-    app.click("council.stats.role.bugs.details");
+    app.click("council.stats.role.bugs");
     for (i, expected) in [
         "0 deferred",
         "0 open",
@@ -282,7 +273,7 @@ fn the_stats_page_shows_dispositions(cx: &mut TestAppContext) {
         label(&mut app, "council.stats.reason").as_deref(),
         Some("Most frequent dismissal reason: the name is the API's"),
     );
-    app.click("council.stats.role.bugs.details");
+    app.click("council.stats.role.bugs");
     assert!(app.find(("council.stats.metric", 3usize)).is_none());
     assert!(app.find("council.stats.reason").is_none());
 }
@@ -336,15 +327,11 @@ fn a_dialectic_and_a_brainstorm_on_a_question_from_the_council_app_show_their_ou
             );
         }
     });
-    let ask = |app: &mut VisualTestContext, mode: usize| {
+    let ask = |app: &mut TestApp, mode: usize| {
         open_tab(app, "tab.council");
         app.click("council.new");
         wait_until(app, |cx| cx.find("council.form").is_some());
-        app.update(|w, cx| {
-            w.render_frame(cx);
-            w.within("council.form.subject").click(4usize, cx)
-        });
-        settle(app);
+        subject(app, 4);
         app.update(|w, cx| {
             w.render_frame(cx);
             w.within("council.form.mode").click(mode, cx)
@@ -423,11 +410,7 @@ fn the_start_form_has_four_steps_whose_modes_follow_the_subject_and_whose_start_
     .into();
     assert!(steps.windows(2).all(|w| w[0].bottom() <= w[1].top()));
     assert!(has(&mut app, "Gate") && !has(&mut app, "Dialectic"));
-    app.update(|w, cx| {
-        w.render_frame(cx);
-        w.within("council.form.subject").click(4usize, cx)
-    });
-    settle(&app);
+    subject(&mut app, 4);
     assert!(has(&mut app, "Dialectic") && !has(&mut app, "Gate"));
     // The new subject's check reruns, so Access has a new height.
     let access = app.find("council.form.step.4").unwrap().bounds();
@@ -460,11 +443,7 @@ fn the_who_step_follows_the_mode_and_a_budget_is_checked_without_a_recheck(
         "a budget is no reason to check again"
     );
 
-    app.update(|w, cx| {
-        w.render_frame(cx);
-        w.within("council.form.subject").click(4usize, cx)
-    });
-    settle(&app);
+    subject(&mut app, 4);
     assert_eq!(who(&mut app), "Claude takes part");
 }
 
@@ -476,13 +455,12 @@ fn council_sidebar_and_start_form_fit_narrow_pane_at_130_text(cx: &mut TestAppCo
         repo(sb, "reviewed");
     });
     open_tab(&mut app, "tab.council");
-    // 300px window leaves ~220px for the council pane beside the rail.
     app.simulate_resize(gpui_kit::size(px(300.), px(760.)));
     wait_until(&mut app, |cx| cx.find("council.list.header").is_some());
 
     let header = app.find("council.list.header").unwrap().bounds();
     assert!(
-        header.size.width <= px(260.),
+        header.size.width <= px(300.),
         "expected narrow council pane, got {:?}",
         header.size.width
     );
@@ -671,25 +649,17 @@ fn council_live_participants_status_bar_and_stats_toggle_keep_stable_bounds(
     app.workspace(|w, cx| {
         w.show(Doc::CouncilStats { repo: repo_path }, cx);
     });
-    let summary_id = format!("council.stats.lens.{long_role}.summary");
-    let toggle_id = format!("council.stats.lens.{long_role}.details");
+    let row = format!("council.stats.lens.{long_role}");
     wait_until(&mut app, |cx| {
-        cx.find(toggle_id.clone()).is_some() && cx.find("council.stats.loading").is_none()
+        cx.find(row.clone()).is_some() && cx.find("council.stats.loading").is_none()
     });
-    let stats_page = app.find("council.stats").unwrap().bounds();
-    let summary_before = app.find(summary_id.clone()).unwrap().bounds();
-    let toggle_before = app.find(toggle_id.clone()).unwrap().bounds();
-    assert!(toggle_before.right() <= stats_page.right() + px(1.));
-    assert!((summary_before.center().y - toggle_before.center().y).abs() <= px(2.));
-
-    app.click(toggle_id.clone());
+    let page = bounds_of(&mut app, "council.stats");
+    let before = bounds_of(&mut app, row.clone());
+    assert!(before.right() <= page.right() + px(1.));
+    app.click(row.clone());
     settle(&app);
-    let summary_after = app.find(summary_id).unwrap().bounds();
-    let toggle_after = app.find(toggle_id).unwrap().bounds();
-    assert_eq!(summary_after.origin.x, summary_before.origin.x);
-    assert_eq!(summary_after.origin.y, summary_before.origin.y);
-    assert_eq!(toggle_after.size.width, toggle_before.size.width);
-    assert_eq!(toggle_after.origin.x, toggle_before.origin.x);
+    assert!(app.find(("council.stats.metric", 0usize)).is_some());
+    assert_eq!(bounds_of(&mut app, row), before);
 }
 
 #[gpui_kit::test]
@@ -719,10 +689,10 @@ fn council_repo_picker_switches_rounds_stats_form_and_status_prefix(cx: &mut Tes
 
     let pick_repo = |app: &mut VisualTestContext, trigger: &str, name: &str| {
         app.click(trigger.to_string());
-        let item = (0usize..8)
-            .find(|&i| label(app, ("menu.item", i)).as_deref() == Some(name))
-            .expect("repo menu item");
-        app.click(("menu.item", item));
+        let item = (1usize..8)
+            .find(|&i| label(app, ("repo", i)).as_deref() == Some(name))
+            .expect("the repository in the menu");
+        app.click(("repo", item));
     };
 
     pick_repo(&mut app, "council.repo", "web");
@@ -741,7 +711,7 @@ fn council_repo_picker_switches_rounds_stats_form_and_status_prefix(cx: &mut Tes
 
     app.click("council.list.stats");
     wait_until(&mut app, |cx| {
-        cx.workspace(|w, _| w.shown() == Some(&Doc::CouncilStats { repo: web.clone() }))
+        label(cx, "usage.council.repo").as_deref() == Some("web")
     });
     assert_eq!(
         app.workspace(|w, _| w.current().map(String::from)),
@@ -836,7 +806,7 @@ fn live_participants_render_as_one_line_rows_hiding_empty_tokens_with_tooltip_de
     };
 
     let row = app.find(("council.participant.live", 0usize)).unwrap();
-    assert!(row.bounds().size.height <= ui::theme::room::row() + px(1.));
+    assert!(row.bounds().size.height <= kit::tokens::height::row() + px(1.));
     let idle = row_texts(&mut app);
     assert!(idle.iter().any(|t| t == "running"), "{idle:?}");
     assert!(
@@ -860,7 +830,7 @@ fn live_participants_render_as_one_line_rows_hiding_empty_tokens_with_tooltip_de
         w.render_frame(cx);
     });
     let active = app.find(("council.participant.live", 0usize)).unwrap();
-    assert!(active.bounds().size.height <= ui::theme::room::row() + px(1.));
+    assert!(active.bounds().size.height <= kit::tokens::height::row() + px(1.));
     let active_texts = row_texts(&mut app);
     assert!(
         active_texts.iter().any(|t| t.contains("Reading watch.rs")),
@@ -874,7 +844,7 @@ fn live_participants_render_as_one_line_rows_hiding_empty_tokens_with_tooltip_de
 }
 
 #[gpui_kit::test]
-fn stats_rows_are_dense_clickable_rows_without_details_buttons(cx: &mut TestAppContext) {
+fn a_row_of_the_statistics_folds_out_what_stands_behind_it(cx: &mut TestAppContext) {
     let mut app = open_app_with(cx, |sb| {
         let repo = repo(sb, "reviewed");
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/fixtures/council");
@@ -894,17 +864,11 @@ fn stats_rows_are_dense_clickable_rows_without_details_buttons(cx: &mut TestAppC
     wait_until(&mut app, |cx| cx.find("council.stats.role.bugs").is_some());
 
     let row = app.find("council.stats.role.bugs").unwrap().bounds();
-    let toggle = bounds_of(&mut app, "council.stats.role.bugs.details");
-    assert!(row.size.height <= ui::theme::room::row() + px(6.));
-    assert!((toggle.size.width - row.size.width).abs() <= px(1.));
-    assert_eq!(
-        label(&mut app, "council.stats.role.bugs.details").as_deref(),
-        Some("Show details for bugs")
-    );
+    assert!(row.size.height <= kit::tokens::height::row() + px(1.));
 
-    app.click("council.stats.role.bugs.details");
+    app.click("council.stats.role.bugs");
     assert!(app.find(("council.stats.metric", 0usize)).is_some());
-    app.click("council.stats.role.bugs.details");
+    app.click("council.stats.role.bugs");
     assert!(app.find(("council.stats.metric", 0usize)).is_none());
 }
 

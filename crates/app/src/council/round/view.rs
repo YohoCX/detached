@@ -1,10 +1,147 @@
 //! A round as it is drawn.
 
+use gpui_kit::base::ElementExt;
+use kit::basis::{scroll, tiny};
+use kit::controls::button;
+use kit::patterns::{banner, empty, list_row};
+use kit::tokens::width;
+
 use super::head::participant_label;
 use super::*;
 
+/// From this width the code has two sides.
+const SPLIT: usize = 100;
+
+impl RunView {
+    /// Too narrow for the place of a finding beside its title.
+    pub(super) fn narrow(&self) -> bool {
+        self.width < width::letters(70)
+    }
+
+    /// What there is to know before the findings: how a live run goes, what waits, what came out.
+    fn about(&self, run: &Run, record: Option<&State>, cx: &mut Context<Self>) -> AnyElement {
+        let error = self.rounds.read(cx).error.clone();
+        let compare = self.track(cx).and_then(|t| t.compare(&self.round));
+        let live = self.live.as_ref().map(|(p, ..)| p.clone());
+        let record_actions = record.and_then(|state| {
+            let edit = (!self.read_only).then(|| (&self.scope, cx.weak_entity()));
+            super::super::live::record_actions(
+                [&self.repo, &self.task, &self.round],
+                state,
+                live.is_some(),
+                self.confirm.as_deref(),
+                edit,
+                |v: &mut RunView, c| v.confirm = c,
+            )
+        });
+        let troubled = run.participants.iter().filter(|_| live.is_none());
+        let troubled = troubled.filter(|p| p.degraded || !p.cause.is_empty());
+        let troubled = troubled.enumerate().map(|(i, p)| {
+            let tone = if p.degraded { Tone::Waits } else { Tone::Good };
+            let label = participant_label(p);
+            list_row(("council.participant", i), p.name.clone())
+                .says(label.clone())
+                .tip(label)
+                .leading(kit::controls::dot(tone, "Degraded"))
+                .aside(p.cause.clone())
+        });
+        let outcome = (self.mode == FINDINGS)
+            .then(|| record.and_then(|s| super::super::outcome::render(s, run)))
+            .flatten();
+        let parts = column()
+            .gap(space::SM)
+            .children(error.map(|e| banner("council.stale", e).tone(Tone::Bad)))
+            .children(live.as_ref().map(|p| super::super::live::header(p, cx)))
+            .children(record_actions)
+            .children(compare.map(|c| {
+                div()
+                    .id("council.compare")
+                    .test_support()
+                    .aria_label(c.clone())
+                    .px(space::SM)
+                    .child(tiny(c).dim().wraps())
+            }))
+            .children(live.as_ref().map(|p| {
+                let view = cx.entity();
+                let fold = move |folded, _: &mut Window, cx: &mut App| {
+                    view.update(cx, |v, cx| {
+                        v.who_folded = folded;
+                        cx.notify();
+                    });
+                };
+                super::super::live::participants(p, self.who_folded, fold, cx)
+            }))
+            .child(column().gap_0().children(troubled))
+            .children(run.warnings.iter().map(|w| {
+                div()
+                    .px(space::SM)
+                    .child(tiny(w.clone()).tone(Tone::Waits).wraps())
+            }))
+            .children(outcome);
+        parts.pb(space::SM).into_any_element()
+    }
+
+    fn body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(run) = self.run(cx) else {
+            let rounds = self.rounds.read(cx);
+            let Some(error) = rounds.error.clone() else {
+                return empty(match rounds.loading() {
+                    true => "Loading the round…",
+                    false => "This round is not here any more.",
+                })
+                .into_any_element();
+            };
+            let retry = button("council.retry.load", "Retry")
+                .on_click(cx.listener(|v, _, _, cx| v.rounds.refresh(cx)));
+            return empty(error).button(retry).into_any_element();
+        };
+        let record = self.record(cx).cloned();
+        if self.selected.is_none()
+            && self.mode == FINDINGS
+            && let Some(f) = self.visible_findings(&run, cx).first()
+        {
+            self.select(f, cx);
+            self.bring = false;
+        }
+        let head = self.head(&run, record.as_ref(), cx);
+        let about = self.about(&run, record.as_ref(), cx);
+        let chart = match self.mode {
+            FLOW => Some(super::super::flow::render(&run, self.flow_selection, cx)),
+            TIMELINE => Some(super::super::timeline::render(
+                &run,
+                self.timeline_events,
+                cx,
+            )),
+            _ => None,
+        };
+        let body = match self.shows_findings(cx) {
+            true => self.findings(&run, about, cx),
+            false => {
+                scroll("council.scroll", column().child(about).children(chart)).into_any_element()
+            }
+        };
+        column()
+            .size_full()
+            .min_h_0()
+            .gap(space::XS)
+            .child(head)
+            .child(
+                div()
+                    .id("council.content")
+                    .test_support()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(body),
+            )
+            .into_any_element()
+    }
+}
+
 impl Render for RunView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.read_only {
             let run = live::find_in(self.scope.id(), cx, &self.repo, &self.task, &self.round);
             if run.as_ref() != self.live.as_ref().map(|(p, ..)| p) {
@@ -12,193 +149,29 @@ impl Render for RunView {
             }
         }
         self.sync_selection(cx);
-        let run = self.run(cx);
-        let compare = self.track(cx).and_then(|t| t.compare(&self.round));
-        let resource = self.rounds.read(cx);
-        let error = resource.error.clone();
-        let record = self.record(cx).cloned();
-        let mut band = None;
-        let mut content = div()
-            .id("council.content")
-            .test_support()
-            .flex()
-            .flex_col()
-            .size_full()
-            .min_w_0()
-            .min_h_0()
-            .overflow_hidden()
-            .gap(space::SM);
-        if let Some(run) = run {
-            let has_findings = !run.findings.is_empty() || !run.set_aside.is_empty();
-            let outcome = (record.as_ref())
-                .and_then(|s| super::super::outcome::render(s, &run, !has_findings, cx));
-            let show_findings = has_findings || outcome.is_none();
-            if self.selected.is_none()
-                && self.mode == 2
-                && let Some(f) = self.visible_findings(&run, cx).first()
-            {
-                self.select(f, cx);
-            }
-            band = Some(self.band(&run, record.as_ref(), cx));
-            let troubled: Vec<_> = if self.live.is_none() {
-                run.participants
-                    .iter()
-                    .filter(|p| p.degraded || !p.cause.is_empty())
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            content = content
-                .when_some(error, |d, e| {
-                    d.child(
-                        div()
-                            .id("council.stale")
-                            .test_support()
-                            .aria_label(e.clone())
-                            .text_color(theme(cx).error)
-                            .child(e),
-                    )
-                })
-                .when_some(compare, |d, c| {
-                    d.child(
-                        div()
-                            .id("council.compare")
-                            .test_support()
-                            .aria_label(c.clone())
-                            .flex_none()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(text::small())
-                            .text_color(theme(cx).muted)
-                            .child(c),
-                    )
-                })
-                .when_some(self.live.as_ref(), |d, (p, ..)| {
-                    d.child(super::super::live::header(p, cx))
-                })
-                .children(record.and_then(|state| {
-                    let edit = (!self.read_only).then(|| (&self.scope, cx.weak_entity()));
-                    super::super::live::record_actions(
-                        [&self.repo, &self.task, &self.round],
-                        &state,
-                        self.live.is_some(),
-                        self.confirm.as_deref(),
-                        edit,
-                        |v: &mut RunView, c| v.confirm = c,
-                        cx,
-                    )
-                }))
-                .when(!troubled.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .flex_wrap()
-                            .gap(space::SM)
-                            .children(troubled.into_iter().enumerate().map(|(i, p)| {
-                                let label = participant_label(p);
-                                let t = theme(cx);
-                                let tip = SharedString::from(label.clone());
-                                div()
-                                    .id(("council.participant", i))
-                                    .test_support()
-                                    .aria_label(label)
-                                    .tooltip(ui::tooltip::for_text(tip))
-                                    .min_w_0()
-                                    .max_w_full()
-                                    .h(theme::segment::height())
-                                    .px(space::MD)
-                                    .flex()
-                                    .items_center()
-                                    .gap(space::SM)
-                                    .rounded(theme::radius::PILL)
-                                    .bg(t.hover)
-                                    .text_size(text::small())
-                                    .child(ui::dot(if p.degraded { t.warning } else { t.success }))
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(p.name.clone()),
-                                    )
-                                    .when(!p.cause.is_empty(), |d| {
-                                        d.child(
-                                            div()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_color(t.warning)
-                                                .child(p.cause.clone()),
-                                        )
-                                    })
-                            })),
-                    )
-                })
-                .children(run.warnings.iter().map(|w| {
-                    div()
-                        .flex_none()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(theme(cx).warning)
-                        .child(w.clone())
-                }));
-            content = content.child(match self.mode {
-                0 | 1 => div()
-                    .id("council.scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .overflow_y_scroll()
-                    // The flow and timeline scroll sideways inside: each takes only its own axis.
-                    .restrict_scroll_to_axis()
-                    .child(if self.mode == 0 {
-                        super::super::flow::render(&run, cx)
-                    } else {
-                        super::super::timeline::render(
-                            &run,
-                            self.timeline_events,
-                            &self.timeline_toggle,
-                            cx,
-                        )
-                    })
-                    .into_any_element(),
-                _ => div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .gap(GAP)
-                    .children(outcome)
-                    .when(show_findings, |d| d.child(self.findings(&run, window, cx)))
-                    .into_any_element(),
-            });
-        } else {
-            content = content.child(error.unwrap_or_else(|| "Loading round…".into()));
-        }
-        div()
+        let split = self.width >= width::letters(SPLIT);
+        self.patch.update(cx, |p, cx| p.split(split, cx));
+        let body = self.body(cx);
+        let view = cx.entity();
+        column()
             .id("council.run")
             .test_support()
-            .flex()
-            .flex_col()
             .size_full()
             .min_w_0()
             .overflow_hidden()
-            .children(band)
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .gap(space::MD)
-                    .p(space::SM)
-                    .min_w_0()
-                    .overflow_hidden()
-                    .when_some(self.live.as_ref(), |d, (p, ..)| {
-                        d.child(super::super::live::participants(p, cx))
-                    })
-                    .child(content),
-            )
+            .gap_0()
+            .px(space::XS)
+            .on_prepaint(move |bounds, _, cx| {
+                if view.read(cx).width != bounds.size.width {
+                    let view = view.clone();
+                    cx.defer(move |cx| {
+                        view.update(cx, |v, cx| {
+                            v.width = bounds.size.width;
+                            cx.notify();
+                        })
+                    });
+                }
+            })
+            .child(body)
     }
 }

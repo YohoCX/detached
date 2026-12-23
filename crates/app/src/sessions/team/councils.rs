@@ -3,14 +3,11 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
-use detached_core::council::track::Fate;
 use gpui_kit::{App, Context, SharedString};
 use kernel::council::{self as rounds, Rounds};
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
-use kit::Tone;
-use kit::controls::dot;
-use kit::patterns::{ListRow, list_row};
+use kit::patterns::ListRow;
 
 use super::Team;
 use crate::council;
@@ -50,11 +47,6 @@ impl Councils {
                     let Some((round, id)) = last.into_iter().next() else {
                         continue;
                     };
-                    let (tone, how) = match thread.fate {
-                        Fate::Open => (Tone::Waits, "open"),
-                        Fate::FixReady => (Tone::Good, "fix ready"),
-                        _ => continue,
-                    };
                     if !all.belongs_to(task, round, &repo.path, Some(w.session_id()), cx) {
                         continue;
                     }
@@ -66,13 +58,13 @@ impl Councils {
                         round.clone(),
                         id.to_string(),
                     );
-                    let row = list_row(key, thread.title.clone())
-                        .leading(dot(tone, how))
-                        .aside(how)
-                        .on_click(move |_, _, cx| {
-                            let (repo, task, round, id) = &at;
-                            council::show_finding(repo, task, round, Some(id), cx);
-                        });
+                    let Some(row) = council::thread_row(key, thread) else {
+                        continue;
+                    };
+                    let row = row.on_click(move |_, _, cx| {
+                        let (repo, task, round, id) = &at;
+                        council::show_finding(repo, task, round, Some(id), cx);
+                    });
                     rows.push(match w.session_repos().len() {
                         1 => row,
                         _ => row.under(repo.name.clone()),
