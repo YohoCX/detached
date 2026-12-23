@@ -18,11 +18,10 @@ use super::{Group, waits};
 
 gpui_kit::actions!(settings_nav, [NextPage, PrevPage, FocusFilter]);
 
-const GROUPS: [Group; 5] = [
+const GROUPS: [Group; 4] = [
     Group::General,
     Group::Agents,
     Group::Connections,
-    Group::Repositories,
     Group::Plugins,
 ];
 
@@ -55,11 +54,6 @@ const PAGES: &[(&str, &[&str])] = &[
         &["Repositories", "Knowledge base", "Council trust"],
     ),
     (
-        "remote",
-        &["Devices", "Pairing", "Relay server", "Network check"],
-    ),
-    ("env", &["Variables", "Secrets"]),
-    (
         "repositories",
         &[
             "Fetch in the background",
@@ -72,6 +66,11 @@ const PAGES: &[(&str, &[&str])] = &[
             "Exceptions",
         ],
     ),
+    (
+        "remote",
+        &["Devices", "Pairing", "Relay server", "Network check"],
+    ),
+    ("env", &["Variables", "Secrets"]),
     ("plugins", &["Catalog", "MCP tools", "Hooks"]),
 ];
 
@@ -133,7 +132,7 @@ impl Screen {
                 (titled || setting.is_some()).then_some((NavTarget::Page(p.id), setting))
             })
             .collect();
-        if group == Group::Repositories && !query.is_empty() {
+        if group == Group::Connections && !query.is_empty() {
             let exceptions = self.exception_repos(cx);
             for hit in kit::fuzzy::filter(&exceptions, query, |r| r.name.as_str()) {
                 found.push((

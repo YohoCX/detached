@@ -162,7 +162,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         cx,
         REPOSITORIES_PAGE,
         "Repositories",
-        Group::Repositories,
+        Group::Connections,
         project::page,
     );
     register_page(cx, "sharing", "Sharing", Group::Section, sharing::page);
