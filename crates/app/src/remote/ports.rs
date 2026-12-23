@@ -31,7 +31,7 @@ mod line;
 mod page;
 
 pub use page::open_for;
-pub(super) use page::{register, toggle};
+pub(super) use page::{open, register};
 
 pub const MAX_FORWARDS_PER_HOST: usize = 32;
 
@@ -713,7 +713,7 @@ impl Render for ForwardsPill {
             .quiet()
             .picked(pages::is_open(pages::PORTS, window, cx))
             .tip(words.clone())
-            .on_click(|_, window, cx| page::toggle_forwarded(window, cx));
+            .on_click(|_, window, cx| page::open_forwarded(window, cx));
         row()
             .id("ports.pill")
             .test_support()

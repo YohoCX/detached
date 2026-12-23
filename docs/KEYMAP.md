@@ -131,7 +131,7 @@ scrolling or a focus change dismisses the labels.
 | `pane.resizeDown` | Shorter lower half | Ctrl+Cmd+Down / Alt+Shift+Down on Linux | Sessions | F |
 | `workspace.switch` | Workspaces of every machine, what is in them | Cmd+O, Cmd+Shift+Space H | 0.8.0 | RM31 |
 | `remote.connect` | Connect to a host… | — | 0.8.0 | RM31 |
-| `ports.open` | Ports page; once more goes back | Cmd+Shift+Space P | 0.9.0 | RM31 |
+| `ports.open` | Ports page | Cmd+Shift+Space P | 0.9.0 | RM31 |
 | `tour.welcome` | Show welcome tour | — | 0.9.3 | tour |
 | `tour.whatsNew` | What's new | — | 0.9.3 | tour |
 | `panel.jira` | The page of issues (Jira and tracker plugins) | Cmd+Shift+Space L | 0.9.3 | Jira |
@@ -171,8 +171,8 @@ In a list (missions and tabs, workspaces, branches, Find Action, Git operations,
 through Mod+9 pick the visible rows. Tab in the list of missions takes the query over to the
 workspaces.
 
-Merge requests, Pipelines and Issues are pages: their keys open them and do not close them again. As
-tabs beside a chat they are added with the panel's +.
+Merge requests, Pipelines, Issues and Ports are pages: their keys open them and do not close them again.
+The first three are also tabs beside a chat, added with the panel's +.
 
 Chats have no list among the tools. Mod+K finds a chat by its words, and the menu of its row renames,
 archives, deletes or ends it. Past chats are in History, and a new chat of the main checkouts is in

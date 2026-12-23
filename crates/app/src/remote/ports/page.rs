@@ -49,33 +49,20 @@ pub(in crate::remote) fn register(cx: &mut App) {
     );
 }
 
-/// The ports of the machine the window works on; once more goes back.
-pub(in crate::remote) fn toggle(window: &mut Window, cx: &mut App) {
-    if !back(window, cx) {
-        let machine = Workspace::get(cx).scope().id().machine.clone();
-        open_for(machine, window, cx);
-    }
+/// The ports of the machine the window works on.
+pub(in crate::remote) fn open(window: &mut Window, cx: &mut App) {
+    let machine = Workspace::get(cx).scope().id().machine.clone();
+    open_for(machine, window, cx);
 }
 
-/// Like `toggle`, of a machine that has some forwarded.
-pub(super) fn toggle_forwarded(window: &mut Window, cx: &mut App) {
-    if back(window, cx) {
-        return;
-    }
+/// Those of a machine that has some forwarded.
+pub(super) fn open_forwarded(window: &mut Window, cx: &mut App) {
     let active = Workspace::get(cx).scope().id().machine.clone();
     let machine = match &active {
         Machine::Host(id) if host_count(id, cx) > 0 => active,
         _ => first_forwarded_host(cx).map_or(active, Machine::Host),
     };
     open_for(machine, window, cx);
-}
-
-fn back(window: &mut Window, cx: &mut App) -> bool {
-    let open = pages::is_open(pages::PORTS, window, cx);
-    if open && !pages::step(false, window, cx) {
-        pages::open(pages::TODAY, window, cx);
-    }
-    open
 }
 
 pub fn open_for(machine: Machine, window: &mut Window, cx: &mut App) {
