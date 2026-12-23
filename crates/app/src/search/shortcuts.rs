@@ -28,26 +28,33 @@ fn lines(typed: &str, terminal: bool, cx: &App) -> Vec<Line> {
     let all: Vec<_> = all
         .map(|(action, can)| {
             let keys = keymap::chords(action.id, terminal, cx).join("  ");
-            (action, can, format!("{} {keys}", action.title), keys)
+            (action, can, keys)
         })
         .filter(|(.., keys)| !keys.is_empty())
         .collect();
+    let bare = |keys: &str| keys.to_lowercase().replace([' ', '+'], "");
     let mut lines = Vec::new();
     for name in GROUPS {
         let own: Vec<_> = (all.iter())
             .filter(|(a, ..)| action_group(a) == name)
             .collect();
-        let found = fuzzy::filter(&own, typed, |(_, _, words, _)| words);
+        let mut found = fuzzy::filter(&own, typed, |(a, ..)| a.title);
+        let named: Vec<_> = found.iter().map(|hit| hit.item.0.id).collect();
+        let keyed = (own.iter())
+            .filter(|(a, _, keys)| !named.contains(&a.id) && bare(keys).contains(&bare(typed)));
+        found.extend(keyed.map(|item| fuzzy::Hit {
+            item,
+            indices: vec![],
+        }));
         if !found.is_empty() {
             lines.push(group(name));
         }
         lines.extend(found.into_iter().map(|hit| {
-            let (action, can, _, keys) = hit.item;
+            let (action, can, keys) = hit.item;
             let id = action.id;
-            let letters = hit.indices.into_iter();
             line(action.title)
                 .icon(action_icon(action))
-                .typed(letters.filter(|n| *n < action.title.len()).collect())
+                .typed(hit.indices)
                 .keys(keys.clone())
                 .off((!can).then_some("Not here"))
                 .on_pick(move |window, cx| actions::dispatch(window, cx, id))

@@ -30,11 +30,9 @@ fn served(f: &Fixture) {
 
 /// Someone else's commit on `branch` of the server, which `dir` does not have.
 fn theirs(dir: &str, branch: &str) {
-    let author = "--author=Other <other@example.com>";
-    git(
-        dir,
-        &["commit", "-q", "--allow-empty", author, "-m", "theirs"],
-    );
+    let [name, email] = ["user.name=Other", "user.email=other@example.com"];
+    let commit = ["commit", "-q", "--allow-empty", "-m", "theirs"];
+    git(dir, &[&["-c", name, "-c", email], &commit[..]].concat());
     git(dir, &["push", "-q", "origin", branch]);
     git(dir, &["reset", "-q", "--hard", "HEAD~1"]);
 }

@@ -933,6 +933,11 @@ fn settings_layout_and_multi_button_rows_stay_reachable_at_720x480_with_large_te
     let wt = std::path::PathBuf::from(cx.find("worktrees.path.0").unwrap().label().unwrap());
     std::fs::write(wt.join("dirty"), "uncommitted").unwrap();
     reveal_setting(cx, "worktrees.remove.0");
+    // It is off until the new worktree is done.
+    wait_until(cx, |cx| {
+        let remove = cx.find("worktrees.remove.0");
+        remove.is_some_and(|b| b.disabled().is_none())
+    });
     cx.click("worktrees.remove.0");
     wait_until(cx, |cx| cx.find("worktrees.force.0").is_some());
     reveal_setting(cx, "worktrees.force.0");
