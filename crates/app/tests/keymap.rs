@@ -282,13 +282,13 @@ fn global_vcs_and_panel_chords_target_focused_view_repo_without_changing_current
     open_tab(app, "bottom.Processes");
     wait_until(app, |cx| cx.find("processes.repo").is_some());
     app.click("processes.repo");
-    let web_item = (0usize..4)
+    let web_item = (1usize..4)
         .find(|&i| {
-            app.find(("menu.item", i))
+            app.find(("repo", i))
                 .is_some_and(|e| e.label() == Some("web"))
         })
         .expect("web menu item");
-    app.click(("menu.item", web_item));
+    app.click(("repo", web_item));
     wait_until(app, |cx| {
         cx.find("processes.repo")
             .is_some_and(|e| e.label() == Some("web"))

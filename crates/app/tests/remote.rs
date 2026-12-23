@@ -281,7 +281,7 @@ fn a_mission_of_the_host_shows_its_docs_and_changes_on_both_machines(cx: &mut Te
         wait_until(app, |cx| cx.find(row.clone()).is_some());
         app.click(row.clone());
         act(app, "panel.docs");
-        wait_until(app, |cx| shows(cx, "docs/guide.md"));
+        wait_until(app, |cx| shows(cx, "Read when changing the source."));
         act(app, "panel.changes");
         wait_until(app, |cx| shows(cx, "main.rs"));
     }
