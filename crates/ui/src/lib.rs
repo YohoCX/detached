@@ -2,12 +2,10 @@
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
 mod agent_resources;
-pub mod anchors;
 mod chat_title;
 pub mod chip;
 mod copy;
 pub mod disabled;
-pub mod fmt;
 pub mod graph;
 pub mod grip;
 pub mod host;
@@ -48,7 +46,9 @@ pub use grip::{Edge, pane};
 pub use host::{
     Host, KeyTips, chord_for, key_tip, key_tip_in, keystroke_for, set_host, set_key_tips,
 };
+pub use kit::basis::anchors;
 pub use kit::basis::icon::{Icon, spinner};
+pub use kit::{fmt, fuzzy};
 pub use menu::Menu;
 pub use overlay::{Layer, Overlay, pinned};
 pub use popup::{DrawnMenu, menu_open, popup};
@@ -59,7 +59,7 @@ pub use signal::{Signal, signal_dot, signal_pill};
 pub use step::step;
 pub use suggest::Suggest;
 pub use theme::{GAP, TAB_TITLE, radius, space, text, theme};
-pub use util::{Status, fuzzy};
+pub use util::Status;
 
 use key_hints::HintClick;
 use theme::control;
