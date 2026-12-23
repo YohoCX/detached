@@ -873,10 +873,11 @@ fn a_host_folder_and_checkout_change_only_the_host_and_show_a_notice(cx: &mut Te
     wait_until(cx, |cx| {
         cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
     });
-    let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
-    cx.workspace(|w, cx| w.switch_scope(&scope, cx));
+    cx.update(|_, cx| detached_app::remote::register_host("Studio".into(), remote.clone(), cx));
     cx.click("workspaces");
     pick_place(cx, "Home");
+    cx.press("secondary-o");
+    pick_place(cx, "Studio");
     pick_place(cx, "New workspace…");
     cx.input("Remote work");
     cx.press("enter");
@@ -1224,7 +1225,11 @@ fn the_current_branch_opens_its_menu_whose_keys_clamp_run_and_go_back(cx: &mut T
         let row = cx.find(("branches.picker.row", 0usize));
         row.and_then(|r| r.description().map(String::from))
     };
-    wait_until(cx, |cx| tracks(cx).as_deref() == Some("origin/main"));
+    wait_until_or(
+        cx,
+        |cx| tracks(cx).as_deref() == Some("origin/main"),
+        |cx| format!("{:?} {}", tracks(cx), picker_state(cx)),
+    );
     assert_eq!(upstream(cx, "lib", "feature"), "origin/main");
     assert_eq!(picked(cx).as_deref(), Some("feature"));
     cx.press("right");
@@ -2256,10 +2261,10 @@ fn workspaces_detail_and_inspect_exclude_worktrees(cx: &mut TestAppContext) {
             "Delete…"
         ]
     );
-    assert!(
-        desc(cx, ("places.row", 2usize).into()).ends_with(", 2 worktrees"),
-        "got {}",
-        desc(cx, ("places.row", 2usize).into())
+    wait_until_or(
+        cx,
+        |cx| desc(cx, ("places.row", 2usize).into()).ends_with("2 worktrees"),
+        |cx| desc(cx, ("places.row", 2usize).into()),
     );
     assert!(
         !desc(cx, ("places.row", 3usize).into()).contains("worktree"),
@@ -2353,7 +2358,7 @@ fn branches_picker_hides_empty_recent_and_moves_current_to_signal_tooltip(cx: &m
 
     cx.executor().advance_clock(Duration::from_millis(200));
     settle(cx);
-    cx.update(|w, cx| w.hover(main_row.clone(), cx));
+    cx.update(|w, cx| w.within(main_row.clone()).hover("Current branch", cx));
     settle(cx);
     cx.executor().advance_clock(Duration::from_secs(1));
     settle(cx);

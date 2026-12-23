@@ -68,6 +68,7 @@ impl ui::Host for UiHost {
 /// Registers what each feature adds to the window, before it opens. A zone lists its apps in
 /// this order.
 pub fn register(cx: &mut App) {
+    kit::init(cx);
     ui::set_host(UiHost, cx);
     ui::set_key_tips(keymap::Tips, cx);
     window::register(cx);

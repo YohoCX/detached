@@ -89,7 +89,7 @@ fn labels_activate_the_visible_control_and_leave_text_input_alone(cx: &mut TestA
 #[gpui_kit::test]
 fn labels_follow_the_visible_sheet_and_escape_only_cancels_the_labels(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
-    app.press("secondary-/");
+    act(app, "ports.open");
     assert!(app.find("overlay.panel").is_some());
     app.press("f");
     let sheet = labels(app);
@@ -418,8 +418,8 @@ fn bare_override_stays_out_of_composer_and_leader_opens_find_action(cx: &mut Tes
 
     // Leader works from the composer.
     app.press("secondary-shift-space");
-    app.press("o");
-    wait_until(app, |cx| cx.find("today").is_some());
+    app.press("a");
+    wait_until(app, |cx| cx.find("history.page").is_some());
 
     // Leader + Space opens Find Action; removed legacy aliases do not.
     app.press("secondary-shift-space");
