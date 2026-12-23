@@ -75,6 +75,16 @@ impl Session {
         self.replies.get(id)?.1.as_deref()
     }
 
+    /// Why the ask `id` stands on the owner's list.
+    pub fn ask_danger(&self, id: &str) -> Option<&Danger> {
+        self.items.iter().rev().find_map(|item| match item {
+            Item::Ask {
+                id: ask, danger, ..
+            } if ask == id => danger.as_ref(),
+            _ => None,
+        })
+    }
+
     /// Whether the chat's mode lets its agent start workers, loops and Councils without asking.
     pub(crate) fn free(&self) -> bool {
         matches!(self.mode(), Some(Mode::Auto | Mode::Full))
