@@ -14,13 +14,14 @@ use gpui_kit::{
 use kernel::calls::ScopeId;
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, column, row, small, tiny};
-use kit::controls::{Menu, icon_button, item, menu, menu_button, search, select, tip};
+use kit::controls::{Menu, button, icon_button, item, menu, menu_button, search, select, tip};
 use kit::patterns::{Sort, col, empty, table};
 use kit::theme::Tone;
 use kit::tokens::space;
 use ui::fmt::tokens;
 
 use super::Archive;
+use crate::actions;
 use crate::usage::{cost, cost_source};
 
 const AGES: [(&str, i64); 3] = [
@@ -271,7 +272,11 @@ impl Archive {
         } else if loading {
             empty("Reading the missions…").into_any_element()
         } else if all.is_empty() {
-            empty("Missions show up here once you start one.").into_any_element()
+            let new = button("history.new", "New mission")
+                .on_click(|_, w, cx| actions::dispatch(w, cx, "mission.new"));
+            empty("Missions show up here once you start one.")
+                .button(new)
+                .into_any_element()
         } else {
             empty("No mission matches.").into_any_element()
         };

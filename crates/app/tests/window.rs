@@ -79,7 +79,9 @@ fn in_a_narrow_window_the_menu_slides_over_the_page_and_a_page_closes_it(cx: &mu
 
 #[gpui_kit::test]
 fn the_menu_opens_pages_and_back_returns(cx: &mut TestAppContext) {
-    let app = &mut open_app(cx);
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "app");
+    });
     wide(app);
     let on = |app: &mut VisualTestContext, id: &'static str| {
         assert_eq!(app.find(id).unwrap().selected(), Some(true), "{id}");

@@ -369,7 +369,7 @@ fn send_script(cx: &mut VisualTestContext, text: &str) {
     settle(cx);
 }
 
-fn try_composer(cx: &mut VisualTestContext) -> Option<ElementSnapshot> {
+pub fn try_composer(cx: &mut VisualTestContext) -> Option<ElementSnapshot> {
     let scope = gpui_kit::ElementId::from("chat.composer");
     cx.update(|w, cx| {
         w.render_frame(cx);

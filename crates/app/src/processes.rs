@@ -518,13 +518,14 @@ impl Processes {
             .selected
             .as_ref()
             .is_some_and(|s| entries.iter().any(|e| &e.name == s));
-        if self.repo.is_none() || loading {
-            let note = if self.repo.is_none() {
-                "Select a repository"
-            } else {
-                "Loading processes…"
-            };
-            return (empty(note).into_any_element(), None);
+        if self.repo.is_none() {
+            let add = button("processes.add-repository", "Add a repository")
+                .on_click(|_, w, cx| crate::repos::open_add(w, cx));
+            let none = empty("No repository here yet").button(add);
+            return (none.into_any_element(), None);
+        }
+        if loading {
+            return (empty("Loading processes…").into_any_element(), None);
         }
         if entries.is_empty() && has_load_error {
             return (div().into_any_element(), None);

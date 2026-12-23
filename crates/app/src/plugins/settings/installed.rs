@@ -263,11 +263,12 @@ impl Page {
         let mut parts = vec![];
         let host_path = self.host_path(cx).map(IntoElement::into_any_element);
         parts.extend(host_path);
-        let none = (all.is_empty() && own.is_empty()).then(|| {
-            empty(match list.loading() {
-                true => "Loading",
-                false => "No plugins yet. The Catalog has some, and takes your own",
-            })
+        let none = (all.is_empty() && own.is_empty()).then(|| match list.loading() {
+            true => empty("Loading"),
+            false => empty("No plugins yet. The Catalog has some, and takes your own").button(
+                button("plugins.none.catalog", "Open the Catalog")
+                    .on_click(|_, _, cx| crate::settings::open(cx, "catalog")),
+            ),
         });
         let every = div()
             .children(none)

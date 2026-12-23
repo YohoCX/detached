@@ -2416,7 +2416,7 @@ fn a_new_plugin_goes_to_the_installed_and_its_tab_uses_dense_rows_and_copy_icon(
 
     // One from a folder goes to the list of what is installed.
     let plugin = app.sb.path("local-postgres");
-    app.update(|_, cx| detached_app::settings::open(cx, "catalog"));
+    app.click("plugins.none.catalog");
     wait_until(&mut app, |cx| cx.find("plugins.add").is_some());
     app.click("plugins.add");
     wait_until(&mut app, |_| cx.did_prompt_for_paths());

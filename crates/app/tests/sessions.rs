@@ -868,6 +868,7 @@ fn the_tab_switcher_goes_between_the_tabs_of_the_panel(cx: &mut TestAppContext) 
 fn a_live_layout_keeps_an_unavailable_document_as_a_closable_tab(cx: &mut TestAppContext) {
     let mut key = String::new();
     let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "app");
         key = format!("session.{}.main.layout", workspace(sb));
         let mut dock: serde_json::Value =
             serde_json::from_str(include_str!("fixtures/dock-0.5.0.json")).unwrap();

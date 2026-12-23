@@ -1,7 +1,7 @@
 //! The field for new work: what to do, in which repositories, on which machine, by which model.
 
 use detached_core::adapters::Provider;
-use detached_core::backend::{Model, random};
+use detached_core::backend::Model;
 use detached_core::chat_settings::Preset;
 use detached_core::sessions::Beginning;
 use detached_core::tracker::{Issue, SearchPage, TrackerInfo};
@@ -299,7 +299,6 @@ impl Field {
             provider: provider.into(),
             model,
             effort: None,
-            receipt: random(),
             prompt: text.into(),
         };
         self.starting = true;

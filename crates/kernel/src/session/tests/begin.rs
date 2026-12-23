@@ -17,7 +17,6 @@ fn begin(repos: Vec<String>, cx: &mut TestAppContext) -> (Entity<Chat>, ChatRef)
         provider: CLAUDE.id.into(),
         model: None,
         effort: None,
-        receipt: "first".into(),
         prompt: "say hello".into(),
     };
     let open = cx.read(|cx| scope.open_chat(cx, OpenChat::Start(Box::new(start))));
@@ -46,7 +45,6 @@ fn its_message_waits_for_the_worktrees_and_a_failed_try_goes_on(cx: &mut TestApp
         assert_eq!(preparing.messages[0].text, "say hello");
         assert_eq!(preparing.repos.len(), 1);
         assert_eq!(c.state(cx), ChatState::Working);
-        assert!(c.prompt_state("first", cx).is_some());
     });
     wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Failed);
     let sent = chat.update(cx, |c, cx| c.send("say again", cx));
