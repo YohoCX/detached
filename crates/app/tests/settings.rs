@@ -938,8 +938,17 @@ fn settings_layout_and_multi_button_rows_stay_reachable_at_720x480_with_large_te
         let remove = cx.find("worktrees.remove.0");
         remove.is_some_and(|b| b.disabled().is_none())
     });
+    // What says that it was made may stand over the button.
+    cx.activity(|a, cx| {
+        a.notices.clear();
+        cx.notify();
+    });
     cx.click("worktrees.remove.0");
-    wait_until(cx, |cx| cx.find("worktrees.force.0").is_some());
+    let refused = |cx: &mut VisualTestContext| cx.find("worktrees.force.0").is_some();
+    wait_until_or(cx, refused, |cx| {
+        let error = cx.find("worktrees.error");
+        format!("{:?}", error.and_then(|e| e.label().map(String::from)))
+    });
     reveal_setting(cx, "worktrees.force.0");
     assert_reachable(cx, "worktrees.force.0");
     assert_reachable(cx, "worktrees.remove.0");
