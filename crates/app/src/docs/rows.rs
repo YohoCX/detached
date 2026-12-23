@@ -149,6 +149,7 @@ impl DocsApp {
         repo: &str,
         title: &'static str,
         docs: &[&Doc],
+        ringed: Option<&str>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let count = docs.len();
@@ -156,7 +157,7 @@ impl DocsApp {
         let expandable = docs.iter().any(|d| folds(d));
         let (mut items, mut first_rows, mut started) = (Vec::new(), Vec::new(), false);
         for d in docs {
-            let row = self.doc_row(repo, d, expandable, cx);
+            let row = self.doc_row(repo, d, expandable, ringed == Some(d.path.as_str()), cx);
             let detail = self
                 .open
                 .contains(&d.path)
@@ -192,10 +193,11 @@ impl DocsApp {
         repo: &str,
         docs: &Docs,
         query: &str,
+        ringed: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut out: Vec<_> = groups(docs, query)
-            .map(|(name, docs)| self.doc_section(repo, name, &docs, cx))
+            .map(|(name, docs)| self.doc_section(repo, name, &docs, ringed, cx))
             .collect();
         if out.is_empty() && !query.is_empty() {
             let filter = self.filter.clone();

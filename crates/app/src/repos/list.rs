@@ -67,6 +67,7 @@ pub(super) fn register(cx: &mut App) {
             badge: None,
             view: |_, w, cx| -> AnyView { cx.new(|cx| Repositories::new(w, cx)).into() },
             whole: false,
+            floats: false,
         },
     );
 }

@@ -36,6 +36,7 @@ pub(super) fn register(cx: &mut App) {
             badge: None,
             view,
             whole: false,
+            floats: false,
         },
     );
 }

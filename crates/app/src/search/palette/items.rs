@@ -300,8 +300,13 @@ impl Palette {
         let return_focus = self.return_focus.take();
         let field = self.input.focus_handle(cx);
         let before = return_focus.clone().and_then(|f| f.upgrade());
+        if field.is_focused(window)
+            && let Some(before) = &before
+        {
+            // Restores prior focus before running so a float opened next returns to it.
+            window.focus(before, cx);
+        }
         window.defer(cx, move |window, cx| {
-            // What it did took no keyboard, and the field is gone.
             if field.is_focused(window)
                 && !super::super::overlay_open(cx)
                 && let Some(before) = before
@@ -333,6 +338,9 @@ impl Palette {
                     self.return_focus = return_focus;
                 }
             }
+            Item::DockApp {
+                action: Some(id), ..
+            } => actions::dispatch(window, cx, id),
             Item::DockApp { name, .. } => dock::open(name, window, cx),
             Item::Session(id, _) => crate::sessions::resume(&id, window, cx),
             Item::Archived(id, _) => {

@@ -11,9 +11,9 @@ use detached_core::sessions::ledger::Line;
 use detached_core::usage::SessionRow;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Empty, Entity, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    div,
+    AnyView, App, AppContext, Context, Empty, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div,
 };
 use kernel::calls::{Earlier, Scope, ScopeId};
 use kernel::doc::Doc;
@@ -284,6 +284,105 @@ fn reach(id: &ScopeId, cx: &App) -> Option<Scope> {
         return Some(Scope::local(id.workspace.clone()));
     }
     Remote::get(id, cx).map(|remote| remote.read(cx).scope().clone())
+}
+
+/// Standalone Usage page (and float), keeping machine sync and chat/mission drill-in.
+pub(super) struct UsagePage {
+    usage: Entity<UsageView>,
+    machine_ids: Vec<ScopeId>,
+    _subs: [Subscription; 4],
+}
+
+impl UsagePage {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let list = machines(cx);
+        let machine_ids: Vec<_> = list.iter().map(|m| m.scope.id().clone()).collect();
+        let usage = cx.new(|cx| UsageView::new(list, window, cx));
+        let hosts = crate::remote::Hosts::global(cx);
+        let subs = [
+            Workspace::observe(cx, Self::sync),
+            cx.observe(&Settings::global(cx), |this, _, cx| this.sync(cx)),
+            cx.observe(&hosts, |this, _, cx| this.sync(cx)),
+            cx.subscribe_in(&usage, window, |_, _, picked, window, cx| match picked {
+                Picked::Chat(scope, row) => open_usage_chat(scope, row, window, cx),
+                Picked::Mission(scope, id) => open_usage_mission(scope, id, window, cx),
+            }),
+        ];
+        Self {
+            usage,
+            machine_ids,
+            _subs: subs,
+        }
+    }
+
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        let list = machines(cx);
+        let ids: Vec<_> = list.iter().map(|m| m.scope.id().clone()).collect();
+        if ids != self.machine_ids {
+            self.machine_ids = ids;
+            self.usage.update(cx, |u, cx| u.set_machines(list, cx));
+        } else {
+            self.usage.update(cx, |u, cx| u.sync_links(cx));
+        }
+    }
+}
+
+impl Focusable for UsagePage {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.usage.focus_handle(cx)
+    }
+}
+
+impl Render for UsagePage {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        column()
+            .id("usage.page")
+            .test_support()
+            .aria_label("Usage")
+            .size_full()
+            .min_h_0()
+            .pt(space::XL)
+            .child(self.usage.clone())
+    }
+}
+
+fn open_usage_chat(scope: &Scope, row: &SessionRow, window: &mut Window, cx: &mut App) {
+    if !PROVIDERS.iter().any(|p| p.id == row.provider) {
+        return kernel::activity::say(format!("Unknown agent {}", row.provider), true, cx);
+    }
+    let chat = Earlier {
+        provider: row.provider.clone(),
+        repo: row.cwd.clone().unwrap_or_default(),
+        id: row.id.clone(),
+        title: row.title.clone(),
+    };
+    let at = Some(row.last_at_ms / 1000);
+    if pages::is_floating(window, cx) {
+        let title: SharedString = row.title.clone().into();
+        let scope = scope.clone();
+        let view = cx
+            .new(|cx| PastDoc(cx.new(|cx| Past::new(scope, chat, at, cx))))
+            .into();
+        pages::push_over(title, view, None, window, cx);
+        return;
+    }
+    let scope = scope.clone();
+    with(window, cx, |this, _, cx| {
+        this.tab = Tab::Missions;
+        this.read_chat(scope, chat, at, cx);
+    });
+}
+
+fn open_usage_mission(scope: &Scope, id: &str, window: &mut Window, cx: &mut App) {
+    pages::close_over(window, cx);
+    let w = Workspace::get(cx);
+    if w.scope().id().machine == scope.id().machine
+        && w.sessions().iter().any(|s| s.id == id && s.visible())
+    {
+        super::resume(id, window, cx);
+        return;
+    }
+    open_session(id, window, cx);
 }
 
 /// Opens History, on Usage when `usage`.

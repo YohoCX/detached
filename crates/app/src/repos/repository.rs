@@ -59,6 +59,7 @@ pub(super) fn register(cx: &mut App) {
                 cx.new(|cx| Repository::new(path, cx)).into()
             },
             whole: false,
+            floats: false,
         },
     );
 }

@@ -1,7 +1,7 @@
 //! What other verticals and tests call on `jira`.
 
 use detached_core::tracker::{Issue, TrackerSource, Transition, branch_name, issue_brief};
-use gpui_kit::{App, Window};
+use gpui_kit::{App, AppContext, SharedString, Window};
 use kernel::activity::{Level, Notice};
 use kernel::calls::{JiraEdit, Scope};
 
@@ -19,14 +19,26 @@ pub(crate) fn new_work(issue: &Issue) -> Work {
     }
 }
 
-/// Opens the Issues page on `key` (and `source` when known).
+/// Opens the Issues view on `key` (inside the float when one is open, else as a page).
 pub fn open_issue(key: String, source: Option<TrackerSource>, window: &mut Window, cx: &mut App) {
+    if pages::is_floating(window, cx) {
+        let title: SharedString = key.clone().into();
+        let view = cx.new(|cx| JiraView::new(Some(key), source, window, cx));
+        let focus = view.read(cx).focus_handle();
+        pages::push_over(title, view.into(), Some(focus), window, cx);
+        return;
+    }
     pages::forget(pages::ISSUES, window, cx);
     cx.set_global(super::PendingIssue {
         key: Some(key),
         source,
     });
-    super::show_page(window, cx);
+    crate::window::sink(window, cx);
+    pages::open(pages::ISSUES, window, cx);
+    if let Some(Ok(view)) = pages::view(window, cx).map(|v| v.downcast::<JiraView>()) {
+        let focus = view.read(cx).focus_handle();
+        window.focus(&focus, cx);
+    }
     window.refresh();
 }
 

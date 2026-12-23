@@ -386,7 +386,7 @@ fn gitlab_job_log_colours_follows_and_stops(cx: &mut TestAppContext) {
     let trace = "/gitlab/api/v4/projects/group/app/jobs/101/trace";
     let n = requested(&forge, trace);
     cx.click(job);
-    let empty = label(cx, "job.empty");
+    let empty = label_in(cx, "page.over", "job.empty");
     assert_eq!(empty.as_deref(), Some("Waiting for output…"));
     wait_until(cx, |_| requested(&forge, trace) > n);
     settle(cx);
@@ -400,15 +400,19 @@ fn gitlab_job_log_colours_follows_and_stops(cx: &mut TestAppContext) {
         Some(Status::Running),
     );
     cx.executor().advance_clock(Duration::from_secs(3));
-    wait_until(cx, |cx| label(cx, line(0)).as_deref() == Some("step one"));
+    wait_until(cx, |cx| {
+        label_in(cx, "page.over", line(0)).as_deref() == Some("step one")
+    });
     assert_eq!(
-        label(cx, "job.following").as_deref(),
+        label_in(cx, "page.over", "job.following").as_deref(),
         Some("Following live output…")
     );
     forge.append(gitlab, app, 101, "step two\n", Some(Status::Success));
     cx.executor().advance_clock(Duration::from_secs(3));
-    wait_until(cx, |cx| label(cx, line(1)).as_deref() == Some("step two"));
-    wait_until(cx, |cx| cx.find("job.following").is_none());
+    wait_until(cx, |cx| {
+        label_in(cx, "page.over", line(1)).as_deref() == Some("step two")
+    });
+    wait_until(cx, |cx| find_in(cx, "page.over", "job.following").is_none());
 }
 
 #[gpui_kit::test]
@@ -433,11 +437,14 @@ fn github_job_log_via_the_blob_redirect_and_steps_while_running(cx: &mut TestApp
     let n = requested(&forge, refresh);
     cx.click(job);
     let note = "GitHub serves the log once the job has finished.";
-    assert_eq!(label(cx, "job.steps").as_deref(), Some(note));
+    assert_eq!(
+        label_in(cx, "page.over", "job.steps").as_deref(),
+        Some(note)
+    );
     let step = ("step", 0usize);
-    assert_eq!(label(cx, step).as_deref(), Some("Run"));
+    assert_eq!(label_in(cx, "page.over", step).as_deref(), Some("Run"));
     assert_eq!(label_in(cx, step, "status").as_deref(), Some("Pending"));
-    cx.click("job.open");
+    click_in(cx, "page.over", "job.open");
     let url = format!("{}/ghe/owner/app/actions/runs/200/job/201", forge.url());
     assert_eq!(cx.opened_url(), Some(url));
     // The poll waits from the status read after each chunk.
@@ -447,8 +454,10 @@ fn github_job_log_via_the_blob_redirect_and_steps_while_running(cx: &mut TestApp
     let done = Some(Status::Success);
     forge.append(Kind::Ghe, "owner/app", 201, "rerun done\n", done);
     cx.executor().advance_clock(Duration::from_secs(5));
-    wait_until(cx, |cx| label(cx, line(0)).as_deref() == Some("rerun done"));
-    assert!(cx.find("job.steps").is_none());
+    wait_until(cx, |cx| {
+        label_in(cx, "page.over", line(0)).as_deref() == Some("rerun done")
+    });
+    assert!(find_in(cx, "page.over", "job.steps").is_none());
 }
 
 #[gpui_kit::test]

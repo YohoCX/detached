@@ -18,8 +18,11 @@ fn visible(loc: &Location, cx: &App) -> bool {
     loc.doc.is_some() || work.session_repos().iter().any(|r| r.path == loc.repo)
 }
 
-/// Among the places of the mission first, then among the pages.
+/// Inside a floating page first, then among the places of the mission, then among the pages.
 fn travel(forward: bool, w: &mut Window, cx: &mut App) {
+    if !forward && pages::pop_over(w, cx) {
+        return;
+    }
     if pages::is_open(pages::MISSION, w, cx) {
         while let Some(loc) = nav::step(cx, forward) {
             if visible(&loc, cx) {

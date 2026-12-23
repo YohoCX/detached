@@ -7,8 +7,9 @@ use gpui_kit::base::{
     TableRow,
 };
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, prelude::FluentBuilder,
+    AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
+    prelude::FluentBuilder,
 };
 
 use super::lines::Lines;
@@ -87,6 +88,7 @@ pub struct Table {
     on_sort: Option<Press>,
     picked: Option<usize>,
     on_pick: Option<Press>,
+    focus: Option<FocusHandle>,
 }
 
 /// `cells` gives those of a row, one for each column. The label is read out. Its rows are
@@ -108,6 +110,7 @@ pub fn table(
         on_sort: None,
         picked: None,
         on_pick: None,
+        focus: None,
     }
 }
 
@@ -130,6 +133,11 @@ impl Table {
 
     pub fn on_pick(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_pick = Some(Rc::new(f));
+        self
+    }
+
+    pub fn focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
         self
     }
 }
@@ -194,7 +202,14 @@ fn head(
 impl RenderOnce for Table {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = colors(cx);
-        let lines = Lines::of(self.id.clone(), self.count, self.picked, None, window, cx);
+        let lines = Lines::of(
+            self.id.clone(),
+            self.count,
+            self.picked,
+            self.focus,
+            window,
+            cx,
+        );
         let room = SharedString::from(format!("{}.room", self.id));
         let room = window.use_keyed_state(room, cx, |_, _| None::<Pixels>);
         let kept = kept(&self.columns, *room.read(cx));

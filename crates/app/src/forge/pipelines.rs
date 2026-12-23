@@ -229,7 +229,7 @@ impl Pipelines {
             None => (
                 w.scope().clone(),
                 self.repo_scope
-                    .repos(w)
+                    .mission_repos(w)
                     .into_iter()
                     .map(String::from)
                     .collect(),

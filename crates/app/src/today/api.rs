@@ -18,6 +18,7 @@ pub(super) fn page() -> PageSpec {
         badge: Some(|cx| Some(count(cx)).filter(|n| *n > 0).map(Badge::Count)),
         view: |_, window, cx| cx.new(|cx| Today::new(window, cx)).into(),
         whole: false,
+        floats: false,
     }
 }
 

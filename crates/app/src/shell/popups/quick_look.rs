@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 use kernel::blocking;
 use kernel::calls::{CommitComparison, CommitView, FileData, FileSource, Scope};
-use kernel::doc::{DiffDoc, Doc};
+use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, code, row, tiny};
 use kit::code::EditorState;
@@ -42,6 +42,20 @@ pub(crate) fn register(cx: &mut App) {
         KeyBinding::new("enter", OpenTab, on),
         KeyBinding::new("space", Close, on),
     ]);
+    window::register_quick_look_files(cx, open_files);
+}
+
+fn open_files(repo: String, paths: Vec<String>, index: usize, window: &mut Window, cx: &mut App) {
+    let repo_name = Workspace::get(cx).name_of(&repo).to_owned();
+    let items = paths
+        .into_iter()
+        .map(|path| QuickLookItem::File {
+            repo: repo.clone(),
+            repo_name: repo_name.clone(),
+            path,
+        })
+        .collect();
+    open(items, index, None, window, cx);
 }
 
 #[derive(Clone, Debug)]
@@ -50,6 +64,11 @@ pub(crate) enum QuickLookItem {
         doc: DiffDoc,
         repo_name: String,
         status: Option<Status>,
+    },
+    File {
+        repo: String,
+        repo_name: String,
+        path: String,
     },
     Commit {
         repo: String,
@@ -65,6 +84,9 @@ impl QuickLookItem {
     fn display_path(&self) -> String {
         match self {
             Self::Diff { doc, repo_name, .. } => format!("{repo_name} / {}", doc.path),
+            Self::File {
+                repo_name, path, ..
+            } => format!("{repo_name} / {path}"),
             Self::Commit { subject, .. } => subject.clone(),
             Self::Loose { name, .. } => name.clone(),
         }
@@ -73,13 +95,20 @@ impl QuickLookItem {
     fn status(&self) -> Option<Status> {
         match self {
             Self::Diff { status, .. } => *status,
-            Self::Commit { .. } | Self::Loose { .. } => None,
+            Self::File { .. } | Self::Commit { .. } | Self::Loose { .. } => None,
         }
     }
 
     fn doc(&self) -> Option<Doc> {
         match self {
             Self::Diff { doc, .. } => Some(Doc::Diff(doc.clone())),
+            Self::File { repo, path, .. } => Some(Doc::File(Location {
+                repo: repo.clone(),
+                rev: None,
+                path: path.clone(),
+                line: None,
+                doc: None,
+            })),
             Self::Commit { repo, .. } => Some(Doc::Log { repo: repo.clone() }),
             Self::Loose { path, .. } => Some(Doc::Loose(path.clone())),
         }
@@ -208,6 +237,15 @@ impl QuickLook {
             QuickLookItem::Loose { path, .. } => {
                 load_file(&self.scope, cx, FileSource::Loose(path))
             }
+            QuickLookItem::File { repo, path, .. } => load_file(
+                &self.scope,
+                cx,
+                FileSource::Repo {
+                    repo,
+                    rev: None,
+                    path,
+                },
+            ),
             QuickLookItem::Diff { doc, .. } if !self.full_file => {
                 let view = cx.new(|cx| {
                     DiffView::in_scope(

@@ -3,9 +3,9 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use detached_core::types::{MergeRequest, MrFilter, MrState, PipelineStatus};
-use gpui_kit::base::{TestSupportExt, actions::Confirm};
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AppContext, Axis, Context, Div, ElementId, Entity, FocusHandle, Focusable,
+    AnyElement, App, AppContext, Context, Div, ElementId, Entity, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role, ScrollStrategy,
     SharedString, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle,
     Window, div, prelude::FluentBuilder,
@@ -17,14 +17,17 @@ use kernel::nav;
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::{Icon, column, divider, list, row, scroll, tiny, title, walks};
-use kit::controls::{Button, FieldState, button, dot, icon_button, search, select, tag, tip};
+use kit::basis::{Icon, column, divider, filter_keys, list, list_keys, row, scroll, tiny, title};
+use kit::controls::{
+    Button, FieldEvent, FieldState, button, dot, icon_button, search, select, tag, tip,
+};
 use kit::patterns::{Empty, ListRow, banner, empty, list_row};
 use kit::tokens::{height, space, width};
 
 use super::mr::{bare_title, location, number};
 use super::{middle, name, now, pipeline_tone, setup_empty};
 use crate::actions;
+use crate::pages;
 use crate::repos::{self, RepoScope};
 use crate::util::{ago, fuzzy};
 
@@ -37,6 +40,13 @@ const FILTERS: [(MrFilter, &str); 5] = [
 ];
 
 fn open_mr(repo: String, number: u64, window: &mut Window, cx: &mut App) {
+    if pages::is_floating(window, cx) {
+        let view = cx
+            .new(|cx| super::mr_page::MrPage::new(repo, number, false, window, cx))
+            .into();
+        pages::push_over(format!("!{number}").into(), view, None, window, cx);
+        return;
+    }
     let loc = location(repo, number);
     nav::visit(cx, &loc);
     crate::dock::open_beside(loc.into(), true, window, cx);
@@ -146,11 +156,8 @@ pub struct MrList {
 
 impl MrList {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let query = cx.new(|cx| {
-            FieldState::new(window, cx)
-                .placeholder("Number, title, author or branch")
-                .clean_on_escape()
-        });
+        let query =
+            cx.new(|cx| FieldState::new(window, cx).placeholder("Number, title, author or branch"));
         let focus = cx.focus_handle().tab_stop(true);
         let subscriptions = vec![
             Workspace::observe(cx, |this, cx| {
@@ -165,6 +172,11 @@ impl MrList {
                     this.reset();
                 }
                 cx.notify();
+            }),
+            cx.subscribe_in(&query, window, |this, _, e: &FieldEvent, window, cx| {
+                if matches!(e, FieldEvent::PressEnter { .. }) {
+                    window.focus(&this.focus, cx);
+                }
             }),
         ];
         let mut this = MrList {
@@ -185,15 +197,8 @@ impl MrList {
         this
     }
 
-    pub fn picked_repo(&self, cx: &App) -> Option<String> {
-        let w = Workspace::get(cx);
-        self.repo_scope
-            .resolve(w)
-            .map(String::from)
-            .or_else(|| match w.repos_at_hand() {
-                [only] => Some(only.path.clone()),
-                _ => None,
-            })
+    pub fn picked_repo(&self, _: &App) -> Option<String> {
+        (self.repos.len() == 1).then(|| self.repos[0].clone())
     }
 
     fn refresh(&self, cx: &mut Context<Self>) {
@@ -224,7 +229,7 @@ impl MrList {
         let scope = w.scope().clone();
         let repos: Vec<String> = self
             .repo_scope
-            .repos(w)
+            .mission_repos(w)
             .into_iter()
             .map(String::from)
             .collect();
@@ -255,8 +260,9 @@ impl MrList {
 
     fn head(&self, cx: &mut Context<Self>) -> Div {
         let entity = cx.entity();
-        let picker = repos::repo_menu(
+        let picker = repos::repo_controls(
             "mrs.repo",
+            "mrs.all",
             &self.repo_scope,
             true,
             move |next, _, cx| {
@@ -497,21 +503,24 @@ impl MrList {
     /// `body` with the keys that walk its `rows` and open the one the keyboard is at.
     fn walked(&self, body: Div, rows: Rc<Vec<CachedMr>>, cx: &Context<Self>) -> Div {
         let (at, count) = (self.focused_index(&rows), rows.len());
-        let (repo, number) = (rows[at].repo.clone(), rows[at].mr.number);
-        let focus = self.focus.clone();
+        let go_rows = rows.clone();
         let go = cx.processor(move |this, to: usize, window, cx| {
-            let row = &rows[to];
+            let row = &go_rows[to];
             this.focused_row = Some((row.repo.clone(), row.mr.number));
             this.scroll.scroll_to_item(to, ScrollStrategy::Nearest);
             window.focus(&this.focus, cx);
             cx.notify();
         });
-        walks(body, Axis::Vertical, at, count, go).on_action(move |_: &Confirm, window, cx| {
-            match focus.is_focused(window) {
-                true => open_mr(repo.clone(), number, window, cx),
-                false => cx.propagate(),
+        let run = move |ix: usize, window: &mut Window, cx: &mut App| {
+            if let Some(row) = rows.get(ix) {
+                open_mr(row.repo.clone(), row.mr.number, window, cx);
             }
-        })
+        };
+        list_keys(at, count, &self.focus, go)
+            .on_run(run)
+            .filter(&self.query)
+            .reserved("rc")
+            .on(body)
     }
 
     fn retry(cx: &mut Context<Self>) -> Button {
@@ -628,7 +637,10 @@ impl Render for MrList {
             .on_key_down(cx.listener(Self::on_key));
         let place = match &items {
             MrItems::Rows(rows) => self.walked(place, rows.clone(), cx),
-            _ => place,
+            _ => list_keys(0, 0, &self.focus, |_, _, _| {})
+                .filter(&self.query)
+                .reserved("rc")
+                .on(place),
         };
         let body = match items {
             MrItems::Rows(rows) => self.render_rows(rows, shown, window, cx),
@@ -652,25 +664,29 @@ impl Render for MrList {
                 .flex_none()
                 .pb(space::MD)
         });
-        column()
-            .id("mrs.app")
-            .test_support()
-            .role(Role::Main)
-            .aria_label("Merge requests")
-            .size_full()
-            .min_h_0()
-            .gap_0()
-            .overflow_hidden()
-            .child(
-                middle(self.head(cx))
-                    .flex_none()
-                    .pt(space::XL)
-                    .pb(space::LG),
-            )
-            .when(show_controls, |d| {
-                d.child(middle(self.controls(cx)).flex_none().pb(space::MD))
-            })
-            .children(stale)
-            .child(place.child(body))
+        filter_keys(
+            column()
+                .id("mrs.app")
+                .test_support()
+                .role(Role::Main)
+                .aria_label("Merge requests")
+                .size_full()
+                .min_h_0()
+                .gap_0()
+                .overflow_hidden()
+                .child(
+                    middle(self.head(cx))
+                        .flex_none()
+                        .pt(space::XL)
+                        .pb(space::LG),
+                )
+                .when(show_controls, |d| {
+                    d.child(middle(self.controls(cx)).flex_none().pb(space::MD))
+                })
+                .children(stale)
+                .child(place.child(body)),
+            &self.query,
+            &self.focus,
+        )
     }
 }

@@ -410,6 +410,7 @@ pub(crate) fn show(doc: Doc, window: &mut Window, cx: &mut App) {
 }
 
 pub(crate) fn open_doc(doc: Doc, keep: bool, window: &mut Window, cx: &mut App) {
+    crate::pages::close_over(window, cx);
     if file_tabs::is_file(&doc) {
         file_tabs::open(doc, keep, window, cx);
         return;
@@ -666,8 +667,11 @@ fn focused_doc_tab(cx: &App) -> Option<Entity<DocTab>> {
 
 /// What the page in front is on, when a repository is picked there: one, or none for all.
 fn page_repo(cx: &App) -> Option<Option<String>> {
-    (hooks::active_view(cx)? == HostView::Other).then_some(())?;
-    crate::pages::picked_repo(hooks::main_window(cx)?.window_id(), cx)
+    let window = hooks::main_window(cx)?.window_id();
+    let on_page =
+        hooks::active_view(cx) == Some(HostView::Other) || crate::pages::is_floating_in(window, cx);
+    on_page.then_some(())?;
+    crate::pages::picked_repo(window, cx)
 }
 
 /// Whether the current focus is Overview or an "All repos" view in a multi-repo session.

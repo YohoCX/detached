@@ -45,6 +45,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         repo: None,
     };
     panel::register_tool(cx, app);
+    pages::focuses(cx, pages::ISSUES, pages::focus_for::<JiraView>);
     window::foot(cx, Foot::Head, 0, |w, cx| {
         cx.new(|cx| chip::BranchJiraChip::new(w, cx)).into()
     });
@@ -57,14 +58,10 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     )]
 }
 
-/// Shows the Issues page with the keyboard in its list.
+/// Shows Issues in a float over a mission, or as a page.
 fn show_page(window: &mut Window, cx: &mut App) {
     window::sink(window, cx);
-    pages::open(pages::ISSUES, window, cx);
-    if let Some(Ok(view)) = pages::view(window, cx).map(|v| v.downcast::<JiraView>()) {
-        let focus = view.read(cx).focus_handle();
-        window.focus(&focus, cx);
-    }
+    pages::over(pages::Page::new(pages::ISSUES), window, cx);
 }
 
 fn open_in_browser(url: String, cx: &mut App) {
@@ -125,6 +122,7 @@ fn create_branch_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
 
 fn ask_agent_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
     window::sink(window, cx);
+    pages::close_over(window, cx);
     let brief = issue_brief(&issue);
     let w = Workspace::get(cx);
     if w.session_repos().is_empty() {

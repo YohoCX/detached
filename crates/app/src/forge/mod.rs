@@ -66,6 +66,8 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     panel::register_tool(cx, pipelines);
     pages::picks_repo(cx, pages::MERGE_REQUESTS, mrs_repo);
     pages::picks_repo(cx, pages::PIPELINES, pipelines_repo);
+    pages::focuses(cx, pages::MERGE_REQUESTS, pages::focus_for::<MrList>);
+    pages::focuses(cx, pages::PIPELINES, pages::focus_for::<Pipelines>);
     dock::register_doc(cx, "mr", MrDocs);
     dock::register_doc(cx, "job", JobDocs);
     window::foot(cx, Foot::Center, 0, |w, cx| {
@@ -77,10 +79,10 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             "panel.mergeRequests",
             "Merge Requests",
             Group::View,
-            |w, cx| pages::open_focused::<MrList>(pages::MERGE_REQUESTS, w, cx),
+            |w, cx| pages::over(pages::Page::new(pages::MERGE_REQUESTS), w, cx),
         ),
         actions::register(cx, "panel.pipelines", "Pipelines", Group::View, |w, cx| {
-            pages::open_focused::<Pipelines>(pages::PIPELINES, w, cx)
+            pages::over(pages::Page::new(pages::PIPELINES), w, cx)
         }),
         actions::register(
             cx,
@@ -102,11 +104,13 @@ fn pipelines_repo(view: &AnyView, cx: &App) -> Option<String> {
     list.read(cx).picked_repo(cx)
 }
 
-/// Asks what to run in `repo`: on the page of pipelines when it is open, else in the panel.
+/// Asks what to run in `repo`: on the floating or open Pipelines page, else in the panel.
 fn run_pipeline(repo: String, window: &mut Window, cx: &mut App) {
-    let page = pages::is_open(pages::PIPELINES, window, cx)
-        .then(|| pages::view(window, cx)?.downcast::<Pipelines>().ok())
-        .flatten();
+    let page = pages::floating_view::<Pipelines>(pages::PIPELINES, window, cx).or_else(|| {
+        pages::is_open(pages::PIPELINES, window, cx)
+            .then(|| pages::view(window, cx)?.downcast::<Pipelines>().ok())
+            .flatten()
+    });
     if let Some(view) = page.or_else(|| dock::open_view::<Pipelines>("pipelines", window, cx)) {
         view.update(cx, |p, cx| p.open_run_for(Some(repo), window, cx));
     }

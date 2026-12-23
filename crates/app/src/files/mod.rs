@@ -169,6 +169,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             badge: None,
             view: |_, w, cx| cx.new(|cx| Files::new(Of::Open, w, cx)).into(),
             whole: false,
+            floats: false,
         },
     );
     repos::register_tab(

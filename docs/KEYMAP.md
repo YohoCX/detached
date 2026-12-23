@@ -68,8 +68,8 @@ scrolling or a focus change dismisses the labels.
 | `work.history` | What was finished before | — | Sessions | F |
 | `session.archive` | The History page | Cmd+Shift+Space A | Sessions | F |
 | `panel.log` | Log for the focused repository | Cmd+9 | M2 | F |
-| `panel.docs` | Docs page | Cmd+Shift+Space D | H7 | H7 |
-| `panel.processes` | Processes app | — | H9 | H9 |
+| `panel.docs` | Docs (over a mission, or page) | Cmd+Shift+Space D | H7 | H7 |
+| `panel.processes` | Processes (over a mission, or page) | — | H9 | H9 |
 | `vcs.update` | Update project (pull) | — | M1 | V1 |
 | `vcs.fetch` | Fetch the current repo | — | M1 | V1 |
 | `vcs.fetchAll` / `vcs.pullAll` | Fetch / pull all repos | — | M1 | V1 |
@@ -81,8 +81,8 @@ scrolling or a focus change dismisses the labels.
 | `diff.next` / `diff.prev` | Next / previous change | F7 / Shift+F7, N / P in a diff | M1 | V2 |
 | `app.settings` | Settings (accounts, removed repos, git) | Cmd+, | M1 | V1 |
 | `app.quit` | Quit | Ctrl+Q on Linux and Windows (Cmd+Q menu on macOS) | 0.9.0 | F |
-| `panel.mergeRequests` | The page of merge requests; in its list ↑ ↓ pick, Enter opens, R refreshes, C creates | Cmd+Shift+Space M | M2 | V5 |
-| `panel.pipelines` | The page of pipelines; in its list ↑ ↓ pick a run or a job of an open one, Enter opens, R refreshes, N runs one | Cmd+Shift+Space G | M2 | F |
+| `panel.mergeRequests` | Merge requests (over a mission, or page); ↑ ↓ / j k pick, Enter opens, R refreshes, C creates | Cmd+Shift+Space M | M2 | V5 |
+| `panel.pipelines` | Pipelines (over a mission, or page); ↑ ↓ / j k pick a run or job, Enter opens, R refreshes, N runs | Cmd+Shift+Space G | M2 | F |
 | `vcs.fileHistory` | History of the open file | — | M2 | V4 |
 | `vcs.lineHistory` | History of selected lines in the file editor | — | | V4 |
 | `mr.create` | Create a merge request from the current branch | — | M2 | V5 |
@@ -97,7 +97,7 @@ scrolling or a focus change dismisses the labels.
 | `panel.sessions` | Show or hide the menu | Cmd+2 | Sessions | F |
 | `panel.changes` | Changes screen | Cmd+3, Cmd+Shift+Space C | Sessions | F |
 | `room.ci` | Checks | Cmd+I, Cmd+Shift+Space I | Sessions | F |
-| `room.processes` | Processes of the mission | Cmd+6, Cmd+Shift+Space X | Sessions | F |
+| `room.processes` | Processes (over a mission, or page) | Cmd+6, Cmd+Shift+Space X | Sessions | F |
 | `chat.workers` | Team of the mission | Cmd+5, Cmd+Shift+Space K | Sessions | F |
 | `text.increase` | Increase Text Size | Cmd+= / Cmd+Shift+= / Cmd++ | 0.8.0 | F1 |
 | `text.decrease` | Decrease Text Size | Cmd+- | 0.8.0 | F1 |
@@ -130,16 +130,16 @@ scrolling or a focus change dismisses the labels.
 | `pane.resizeDown` | Shorter lower half | Ctrl+Cmd+Down / Alt+Shift+Down on Linux | Sessions | F |
 | `workspace.switch` | Workspaces of every machine, what is in them | Cmd+O, Cmd+Shift+Space H | 0.8.0 | RM31 |
 | `remote.connect` | Connect to a host… | — | 0.8.0 | RM31 |
-| `ports.open` | Ports page | Cmd+Shift+Space P | 0.9.0 | RM31 |
+| `ports.open` | Ports (over a mission, or page) | Cmd+Shift+Space P | 0.9.0 | RM31 |
 | `tour.welcome` | Show welcome tour | — | 0.9.3 | tour |
 | `tour.whatsNew` | What's new | — | 0.9.3 | tour |
-| `panel.jira` | The page of issues (Jira and tracker plugins) | Cmd+Shift+Space L | 0.9.3 | Jira |
+| `panel.jira` | Issues (over a mission, or page) | Cmd+Shift+Space L | 0.9.3 | Jira |
 | `jira.board.up` / `jira.board.down` | Previous / next card on Jira board | Up / Down | 0.9.4 | Jira |
 | `jira.board.left` / `jira.board.right` | Previous / next column on Jira board | Left / Right | 0.9.4 | Jira |
 | `jira.board.open` | Open selected Jira card detail pane | Enter | 0.9.4 | Jira |
 | `jira.board.moveLeft` / `jira.board.moveRight` | Move selected Jira card left / right one column | Shift+Left / Shift+Right | 0.9.4 | Jira |
 | `settings.project` | Settings of the repository | — | 0.9.4 | Settings |
-| `panel.usage` | Usage report | Cmd+Shift+Space Q | 0.9.4 | Usage |
+| `panel.usage` | Usage (over a mission, or page) | Cmd+Shift+Space Q | 0.9.4 | Usage |
 | `extDoc.attach` | Attach external document to chat | — | 0.9.4 | plugins |
 | `terminal.selectAll` | Select all in the focused terminal | — | 0.10.0 | V7 |
 | `terminal.fontIncrease` | Increase font size in the focused terminal | — | 0.10.0 | V7 |
@@ -170,9 +170,27 @@ In a list (missions and tabs, workspaces, branches, Find Action, Git operations,
 through Mod+9 pick the visible rows. Tab in the list of missions takes the query over to the
 workspaces.
 
-Merge requests, Pipelines, Issues, Docs and Ports are pages: their keys open them and do not close them again.
-All but Ports are also tabs beside a chat, added with the panel's +. Docs starts in its filter, and Enter there opens
-the first doc found.
+## Popup screens
+
+Merge requests, Pipelines, Issues, Ports, Docs, Processes and Usage open in a pop-up over the window when a
+mission is open (on its repositories, with `All` beside), and as a page when no mission is open. The menu on
+the left always opens them as a page; `Open as a page` in the pop-up's head does the same, keeping the same
+view, filter and scroll position.
+
+A row that opens another view (a job's log, a merge request, an issue) goes on inside the pop-up with a Back
+button. Opening a mission or a file closes it.
+
+| Key | Does |
+| --- | --- |
+| ↑ ↓, j / k | Move selection |
+| 1–9 | Pick and run the nth row |
+| Letters | Start the filter |
+| Backspace on an empty filter | Return focus to the list |
+| Enter | Run the selected row |
+| Space | Open Quick Look where available |
+| Tab / Shift+Tab | Jump to the next / previous section |
+| ←, Mod+[ | Back inside a drilled-in view |
+| Esc, opening chord, outside click, × | Close the pop-up and return focus (inner filter text, menu or form takes Esc first) |
 
 Chats have no list among the tools. Mod+K finds a chat by its words, and the menu of its row renames,
 archives, deletes or ends it. Past chats are in History, and a new chat of the main checkouts is in

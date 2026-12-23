@@ -1,5 +1,7 @@
 //! The page of the ports programs listen on, one machine at a time, and of those forwarded here.
 
+use std::rc::Rc;
+
 use detached_remote::PathKind;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -13,7 +15,7 @@ use kernel::ports::{self as kports, Owner, Port};
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::{Icon, column, raised, row, small, tiny};
+use kit::basis::{Icon, column, filter_keys, list_keys, on_escape, raised, row, small, tiny};
 use kit::controls::{
     Button, FieldEvent, FieldState, button, dot, field, icon_button, search, segmented, select,
 };
@@ -45,14 +47,26 @@ pub(in crate::remote) fn register(cx: &mut App) {
                 cx.new(|cx| Ports::new(machine, window, cx)).into()
             },
             whole: false,
+            floats: true,
         },
     );
+    pages::focuses(cx, pages::PORTS, pages::focus_for::<Ports>);
+}
+
+fn page_for(machine: Machine, cx: &App) -> Page {
+    if machine == Workspace::get(cx).scope().id().machine {
+        return Page::new(pages::PORTS);
+    }
+    match machine {
+        Machine::Host(id) => Page::of(pages::PORTS, id),
+        Machine::Local => Page::of(pages::PORTS, ""),
+    }
 }
 
 /// The ports of the machine the window works on.
 pub(in crate::remote) fn open(window: &mut Window, cx: &mut App) {
     let machine = Workspace::get(cx).scope().id().machine.clone();
-    open_for(machine, window, cx);
+    pages::over(page_for(machine, cx), window, cx);
 }
 
 /// Those of a machine that has some forwarded.
@@ -66,10 +80,11 @@ pub(super) fn open_forwarded(window: &mut Window, cx: &mut App) {
 }
 
 pub fn open_for(machine: Machine, window: &mut Window, cx: &mut App) {
-    let page = match machine {
-        Machine::Host(id) => Page::of(pages::PORTS, id),
-        Machine::Local => Page::of(pages::PORTS, ""),
-    };
+    let page = page_for(machine, cx);
+    if pages::floating(window, cx).is_some_and(|p| p.id == pages::PORTS) {
+        pages::replace_over(page, window, cx);
+        return;
+    }
     pages::open_page(page, window, cx);
     // Whoever opens it still gives the focus back to where it was.
     window.defer(cx, |window, cx| {
@@ -288,25 +303,11 @@ impl Ports {
         }
         let lines = self.lines(cx);
         let at = self.at(&lines);
-        let last = lines.len().saturating_sub(1);
         let act = match e.keystroke.key.as_str() {
-            key @ ("j" | "down" | "k" | "up") => {
-                let to = match key {
-                    "j" | "down" => (at + 1).min(last),
-                    _ => at.saturating_sub(1),
-                };
-                self.pick(lines.get(to).map(|l| l.port), cx);
-                None
-            }
-            "/" => {
-                self.query.update(cx, |s, cx| s.focus(window, cx));
-                None
-            }
             "r" => {
                 self.refresh(cx);
                 None
             }
-            "enter" => lines.get(at).and_then(Line::main).map(|(act, _)| act),
             "c" => Some(Act::Copy),
             "e" => Some(Act::Edit),
             "x" => Some(Act::Stop),
@@ -480,6 +481,12 @@ impl Ports {
     }
 }
 
+impl Focusable for Ports {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 impl Render for Ports {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shows = Show::of(&self.machine);
@@ -501,15 +508,34 @@ impl Render for Ports {
             .listening
             .as_ref()
             .and_then(|l| l.read(cx).error.clone());
-        let list = column()
-            .id("ports.list")
-            .test_support()
-            .role(Role::List)
-            .aria_label("Ports")
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::on_key))
-            .child(self.list(cx));
-        page("ports", "Ports")
+        let lines = Rc::new(self.lines(cx));
+        let cur = self.at(&lines);
+        let count = lines.len();
+        let go_lines = lines.clone();
+        let go = cx.processor(move |this, to: usize, window, cx| {
+            this.pick(go_lines.get(to).map(|l| l.port), cx);
+            window.focus(&this.focus, cx);
+        });
+        let run = cx.processor(move |this, to: usize, window, cx| {
+            if let Some(line) = lines.get(to)
+                && let Some((act, _)) = line.main()
+            {
+                this.act(act, line, window, cx);
+            }
+        });
+        let list = list_keys(cur, count, &self.focus, go)
+            .on_run(run)
+            .filter(&self.query)
+            .reserved("cexr")
+            .on(column()
+                .id("ports.list")
+                .test_support()
+                .role(Role::List)
+                .aria_label("Ports")
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(Self::on_key))
+                .child(self.list(cx)));
+        let view = page("ports", "Ports")
             .when_some(self.machines(cx), |p, machines| p.action(machines))
             .action(refresh)
             .child(row().flex_wrap().child(show).child(
@@ -525,7 +551,23 @@ impl Render for Ports {
                 p.child(said("ports.relay", slow, Tone::Dim))
             })
             .children(error.map(|e| banner("ports.failed", e).tone(Tone::Bad)))
-            .child(list)
+            .child(list);
+        let root = filter_keys(div().size_full().child(view), &self.query, &self.focus);
+        let this = cx.weak_entity();
+        on_escape(root, move |window, cx| {
+            this.update(cx, |this, cx| {
+                if this
+                    .edit
+                    .as_ref()
+                    .is_some_and(|e| e.local.focus_handle(cx).is_focused(window))
+                {
+                    this.leave(window, cx);
+                    return true;
+                }
+                false
+            })
+            .unwrap_or(false)
+        })
     }
 }
 

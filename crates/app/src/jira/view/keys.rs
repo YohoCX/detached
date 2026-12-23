@@ -93,22 +93,6 @@ impl JiraView {
         ]
     }
 
-    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let issues = self.issues(cx);
-        if issues.is_empty() {
-            return;
-        }
-        let cur = self
-            .selected_key
-            .as_deref()
-            .and_then(|k| issues.iter().position(|i| i.key == k));
-        let next = match cur {
-            Some(i) => (i as isize + delta).clamp(0, issues.len() as isize - 1) as usize,
-            None => 0,
-        };
-        self.watch_detail(issues[next].key.clone(), cx);
-    }
-
     pub(super) fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.board.pending_choice.is_some() {
             if e.keystroke.key == "escape" {
@@ -162,20 +146,8 @@ impl JiraView {
             return;
         }
         match e.keystroke.key.as_str() {
-            "down" | "j" => {
-                self.step(1, cx);
-                cx.stop_propagation();
-            }
-            "up" | "k" => {
-                self.step(-1, cx);
-                cx.stop_propagation();
-            }
             "r" => {
                 self.refresh(cx);
-                cx.stop_propagation();
-            }
-            "/" => {
-                self.jql_input.update(cx, |s, cx| s.focus(window, cx));
                 cx.stop_propagation();
             }
             "o" => {

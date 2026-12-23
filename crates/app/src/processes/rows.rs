@@ -92,13 +92,15 @@ impl Processes {
     pub(super) fn list_section(
         &self,
         entries: &[Row],
+        ringed: Option<&str>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut items = Vec::with_capacity(entries.len() + 1);
         for entry in entries {
             let picked = self.selected.as_deref() == Some(entry.name.as_str());
-            items.push(self.process_row(entry, picked, cx));
+            let is_ringed = ringed == Some(entry.name.as_str());
+            items.push(self.process_row(entry, picked, is_ringed, cx));
             if picked {
                 items.push(self.detail(entry, window, cx));
             }
@@ -110,7 +112,13 @@ impl Processes {
             .into_any_element()
     }
 
-    fn process_row(&self, e: &Row, picked: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn process_row(
+        &self,
+        e: &Row,
+        picked: bool,
+        ringed: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let repo = self.repo.clone().unwrap_or_default();
         let run = procs::get_in(cx, self.scope.id(), &repo, &e.name);
         let run = run.as_ref().map(|p| p.read(cx));
@@ -151,11 +159,14 @@ impl Processes {
         .under(under)
         .facts(facts)
         .picked(picked)
+        .ringed(ringed)
         .menu(self.row_menu(e, running, port, cx))
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             let open = this.selected.as_ref() == Some(&name);
+            this.at = Some(name.clone());
             this.selected = (!open).then(|| name.clone());
             (this.form, this.preview) = (None, None);
+            window.focus(&this.focus, cx);
             cx.notify();
         }))
         .into_any_element()

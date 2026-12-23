@@ -1460,26 +1460,30 @@ fn mrs_and_pipelines_open_their_pages_on_the_leader(cx: &mut TestAppContext) {
     let (mut app, _forge, _) = open_forge(cx);
     let cx = &mut app;
     show(cx, "gitlab");
-    let leader = |cx: &mut VisualTestContext, key: &str, page: &str| {
+    let leader = |cx: &mut VisualTestContext, key: &str| {
         cx.press("secondary-shift-space");
         cx.press(key);
         settle(cx);
-        assert!(cx.update(|w, cx| pages::is_open(page, w, cx)), "{page}");
     };
 
-    leader(cx, "m", pages::MERGE_REQUESTS);
+    // Without a mission open, leader opens the page; entering an MR opens the mission.
+    leader(cx, "m");
+    assert!(cx.update(|w, cx| pages::is_open(pages::MERGE_REQUESTS, w, cx)));
     wait_until(cx, |cx| cx.find(("mr", 1u64)).is_some());
     cx.press("enter");
     wait_until(cx, |cx| cx.find("mr.approve").is_some());
     assert!(cx.update(|w, cx| pages::is_open(pages::MISSION, w, cx)));
 
-    leader(cx, "g", pages::PIPELINES);
+    // With a mission open, leader floats Pipelines over it and drills into the job log inside.
+    leader(cx, "g");
+    assert!(cx.update(|w, cx| pages::is_open(pages::MISSION, w, cx)));
+    assert!(cx.update(|w, cx| pages::is_floating(w, cx)));
     wait_until(cx, |cx| cx.find(("pipeline", 100u64)).is_some());
     cx.click(("pipeline", 100u64));
     wait_until(cx, |cx| cx.find(("job", 101u64)).is_some());
     cx.click(("job", 101u64));
     wait_until(cx, |cx| {
-        cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Job { .. })))
+        cx.find("page.over.back").is_some() && find_in(cx, "page.over", "job.header").is_some()
     });
     assert!(cx.update(|w, cx| pages::is_open(pages::MISSION, w, cx)));
 }

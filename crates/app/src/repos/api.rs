@@ -8,7 +8,7 @@ use gpui_kit::{App, Task, Window};
 pub use detached_core::types::CheckoutTarget;
 
 pub(crate) use super::list::open_add;
-pub use super::picker::{RepoScope, apply_repo_scope, repo_menu};
+pub use super::picker::{RepoScope, apply_repo_scope, repo_controls, repo_menu};
 pub(crate) use super::places::LOCAL_NAME;
 pub use super::repository::{RepoTab, open, open_tab, register_tab, shown};
 

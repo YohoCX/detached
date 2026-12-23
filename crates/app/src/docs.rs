@@ -5,6 +5,7 @@ mod preview;
 mod rows;
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use detached_core::docs::{Doc, Docs};
 use gpui_kit::base::TestSupportExt;
@@ -17,7 +18,9 @@ use kernel::calls::ScopeId;
 use kernel::doc::Location;
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
-use kit::basis::{Icon, code, column, row, scroll, small, spinner, tiny, title};
+use kit::basis::{
+    Icon, code, column, filter_keys, list_keys, row, scroll, small, spinner, tiny, title,
+};
 use kit::controls::{FieldEvent, FieldState, button, icon_button, search, tip};
 use kit::patterns::{ListRow, banner, empty, list_row};
 use kit::tokens::{CHEVRON, radius, space, width};
@@ -44,6 +47,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         repo: Some(|v, cx| v.clone().downcast::<DocsApp>().ok()?.read(cx).repo.clone()),
     };
     panel::register_tool(cx, docs);
+    pages::focuses(cx, pages::DOCS, pages::focus_for::<DocsApp>);
     let tab = RepoTab {
         name: "docs",
         title: "Docs",
@@ -57,7 +61,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         "panel.docs",
         "Docs",
         Group::View,
-        |window, cx| pages::open_focused::<DocsApp>(pages::DOCS, window, cx),
+        |window, cx| pages::over(pages::Page::new(pages::DOCS), window, cx),
     )]
 }
 
@@ -84,6 +88,8 @@ struct DocsApp {
     repo: Option<String>,
     docs: Option<Interest<Docs>>,
     filter: Entity<FieldState>,
+    focus: FocusHandle,
+    picked: Option<String>,
     /// The docs whose sections show.
     open: HashSet<String>,
     _filter: Subscription,
@@ -105,6 +111,7 @@ impl DocsApp {
             FieldEvent::PressEnter { .. } => v.open_first(cx),
             _ => {}
         });
+        let focus = cx.focus_handle().tab_stop(true);
         let mut app = DocsApp {
             scope: None,
             repo_scope: RepoScope::Follow,
@@ -112,6 +119,8 @@ impl DocsApp {
             repo: None,
             docs: None,
             filter,
+            focus,
+            picked: None,
             open: HashSet::new(),
             _filter,
             _workspace: Workspace::observe(cx, |v: &mut Self, cx| {
@@ -197,7 +206,26 @@ impl DocsApp {
         div().flex_1().min_w_0().child(find)
     }
 
-    fn doc_row(&self, repo: &str, d: &Doc, expandable: bool, cx: &mut Context<Self>) -> ListRow {
+    fn activate_doc(&mut self, repo: &str, path: &str, leaf: bool, cx: &mut Context<Self>) {
+        self.picked = Some(path.to_owned());
+        if leaf {
+            kernel::nav::open(cx, at(repo, path, None));
+        } else {
+            if !self.open.remove(path) {
+                self.open.insert(path.to_owned());
+            }
+            cx.notify();
+        }
+    }
+
+    fn doc_row(
+        &self,
+        repo: &str,
+        d: &Doc,
+        expandable: bool,
+        ringed: bool,
+        cx: &mut Context<Self>,
+    ) -> ListRow {
         let open = self.open.contains(&d.path);
         // One that does not fold opens on a click.
         let leaf = !folds(d);
@@ -205,7 +233,8 @@ impl DocsApp {
             SharedString::from(format!("docs.doc.{}", d.path)),
             doc_title(d).to_owned(),
         )
-        .picked(open);
+        .picked(open)
+        .ringed(ringed);
         if let Some(folder) = doc_folder(d) {
             row = row.folder(folder);
         }
@@ -244,17 +273,8 @@ impl DocsApp {
         }
         let (repo, path, this) = (repo.to_string(), d.path.clone(), cx.weak_entity());
         row.on_click(move |_, _, cx| {
-            if leaf {
-                kernel::nav::open(cx, at(&repo, &path, None));
-            } else {
-                this.update(cx, |v, cx| {
-                    if !v.open.remove(&path) {
-                        v.open.insert(path.clone());
-                    }
-                    cx.notify();
-                })
+            this.update(cx, |v, cx| v.activate_doc(&repo, &path, leaf, cx))
                 .ok();
-            }
         })
     }
 
@@ -326,9 +346,10 @@ impl DocsApp {
         docs: Option<&Docs>,
         error: Option<String>,
         loading: bool,
-        query: &str,
+        ringed: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Div {
+        let query = self.query(cx);
         let Some(repo) = self.repo.clone() else {
             let mut state = empty("Select a repository.").id("docs.message");
             if Workspace::get(cx).repos().is_empty() {
@@ -367,20 +388,19 @@ impl DocsApp {
             }
             return column().gap(space::LG).children(items);
         }
-        items.extend(self.sections_view(&repo, docs, query, cx));
+        items.extend(self.sections_view(&repo, docs, &query, ringed, cx));
         column().gap(space::LG).children(items)
     }
 }
 
-/// The keyboard starts in the filter.
 impl Focusable for DocsApp {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.filter.read(cx).focus_handle(cx)
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
     }
 }
 
 impl Render for DocsApp {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (docs, error, loading) = match (&self.repo, &self.docs) {
             (Some(_), Some(i)) => {
                 let r = i.read(cx);
@@ -388,21 +408,60 @@ impl Render for DocsApp {
             }
             _ => (None, None, false),
         };
-        // There while the docs load, as it has the keyboard.
         let finds = docs.as_ref().map_or(loading, |d| !d.all.is_empty());
         let query = self.query(cx);
-        let body = self.body(docs.as_ref(), error, loading, &query, cx);
+        let mut flat: Vec<(String, bool)> = Vec::new();
+        let mut sections: Vec<usize> = Vec::new();
+        if let Some(docs) = docs.as_ref() {
+            for (_, found) in groups(docs, &query) {
+                sections.push(flat.len());
+                flat.extend(found.into_iter().map(|d| (d.path.clone(), !folds(d))));
+            }
+        }
+        let at = self
+            .picked
+            .as_deref()
+            .and_then(|p| flat.iter().position(|(path, _)| path == p))
+            .unwrap_or(0);
+        let ringed = (self.focus.is_focused(window) && window.last_input_was_keyboard())
+            .then(|| flat.get(at).map(|(p, _)| p.as_str()))
+            .flatten();
+        let body = self.body(docs.as_ref(), error, loading, ringed, cx);
         let head = self.head(finds, loading, cx);
         let middle = |inner: Div| {
             let inner = inner.w_full().max_w(width::page());
             row().w_full().justify_center().px(space::XL).child(inner)
         };
         let top = if self.fixed { space::MD } else { space::XL };
-        column()
+        let flat = Rc::new(flat);
+        let count = flat.len();
+        let go_flat = flat.clone();
+        let go = cx.processor(move |this, to: usize, window, cx| {
+            if let Some((path, _)) = go_flat.get(to) {
+                this.picked = Some(path.clone());
+                window.focus(&this.focus, cx);
+                cx.notify();
+            }
+        });
+        let run_flat = flat.clone();
+        let run = cx.processor(move |this, to: usize, _, cx| {
+            if let (Some(repo), Some((path, leaf))) = (this.repo.clone(), run_flat.get(to)) {
+                this.activate_doc(&repo, path, *leaf, cx);
+            }
+        });
+        let look_repo = self.repo.clone();
+        let look = move |to: usize, window: &mut Window, cx: &mut App| {
+            if let Some(repo) = look_repo.clone() {
+                let paths: Vec<String> = flat.iter().map(|(p, _)| p.clone()).collect();
+                window::quick_look_files(repo, paths, to, window, cx);
+            }
+        };
+        let root = column()
             .id("docs.app")
             .test_support()
             .role(Role::Main)
             .aria_label("Docs")
+            .track_focus(&self.focus)
             .size_full()
             .min_h_0()
             .gap_0()
@@ -414,6 +473,13 @@ impl Render for DocsApp {
                         .pb(space::MD),
                 )
             })
-            .child(scroll("docs.list", middle(body).pb(space::XL)))
+            .child(scroll("docs.list", middle(body).pb(space::XL)));
+        let root = list_keys(at, count, &self.focus, go)
+            .on_run(run)
+            .on_look(look)
+            .sections(sections)
+            .filter(&self.filter)
+            .on(root);
+        filter_keys(root, &self.filter, &self.focus)
     }
 }

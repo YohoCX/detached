@@ -388,7 +388,7 @@ pub mod theme_tile {
 }
 
 pub mod sheet {
-    use gpui_kit::{Pixels, px};
+    use gpui_kit::{Pixels, Size, px, size};
 
     /// A compact chooser, such as workspaces.
     pub const NARROW: Pixels = px(440.);
@@ -398,6 +398,51 @@ pub mod sheet {
     pub const WIDE: Pixels = px(760.);
     /// A file or a commit over the page.
     pub const WHOLE: Pixels = px(1080.);
+
+    pub const OVER_MIN_W: Pixels = px(720.);
+    pub const OVER_MIN_H: Pixels = px(480.);
+    pub const OVER_MAX_W: Pixels = px(1240.);
+    pub const OVER_MAX_H: Pixels = px(900.);
+
+    /// Bounds of a page floating over the window, and whether it takes the whole window.
+    pub fn over(viewport: Size<Pixels>) -> (Size<Pixels>, bool) {
+        if viewport.width < OVER_MIN_W || viewport.height < OVER_MIN_H {
+            return (viewport, true);
+        }
+        let w = (viewport.width * 0.78).clamp(OVER_MIN_W, OVER_MAX_W);
+        let h = (viewport.height * 0.82).clamp(OVER_MIN_H, OVER_MAX_H);
+        (size(w, h), false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{px, size};
+
+    use super::sheet;
+
+    #[test]
+    fn over_size_scales_clamps_and_fills_small_windows() {
+        let (mid, full) = sheet::over(size(px(1400.), px(900.)));
+        assert!(!full);
+        assert_eq!(mid, size(px(1092.), px(738.)));
+
+        let (big, full) = sheet::over(size(px(2000.), px(1400.)));
+        assert!(!full);
+        assert_eq!(big, size(px(1240.), px(900.)));
+
+        let (tight, full) = sheet::over(size(px(800.), px(500.)));
+        assert!(!full);
+        assert_eq!(tight, size(px(720.), px(480.)));
+
+        let (small_w, full) = sheet::over(size(px(700.), px(600.)));
+        assert!(full);
+        assert_eq!(small_w, size(px(700.), px(600.)));
+
+        let (small_h, full) = sheet::over(size(px(900.), px(420.)));
+        assert!(full);
+        assert_eq!(small_h, size(px(900.), px(420.)));
+    }
 }
 
 /// A terminal that stands on a page for one command.

@@ -12,12 +12,17 @@ pub(crate) fn archive_view(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| super::archive::Archive::new(window, cx)).into()
 }
 
+pub(crate) fn usage_view(window: &mut Window, cx: &mut App) -> AnyView {
+    cx.new(|cx| super::archive::UsagePage::new(window, cx))
+        .into()
+}
+
 pub(crate) fn open_archive(window: &mut Window, cx: &mut App) {
     super::archive::open(false, window, cx);
 }
 
 pub(crate) fn open_usage(window: &mut Window, cx: &mut App) {
-    super::archive::open(true, window, cx);
+    crate::pages::over(crate::pages::Page::new(crate::pages::USAGE), window, cx);
 }
 
 pub(crate) fn expanded(cx: &App) -> Vec<String> {

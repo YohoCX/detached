@@ -2,6 +2,8 @@
 //! the selected one's log and what agents may do with it, and a form that defines one. A shell is
 //! not a process: agents never read or type into one.
 
+use std::rc::Rc;
+
 use detached_core::error::Error;
 use detached_core::host::Op;
 use detached_core::processes::{Definition, Entry, gate, scripts::Candidate};
@@ -9,9 +11,9 @@ use detached_core::secrets::{self, Profiles};
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, ClickEvent, Context, Div, ElementId, EntityId,
-    InteractiveElement, IntoElement, ParentElement, PromptLevel, Render, Role, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window,
-    div, prelude::FluentBuilder,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, PromptLevel, Render,
+    Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::{Scope, ScopeId};
 use kernel::doc::Doc;
@@ -21,13 +23,14 @@ use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::{Icon, column, divider, row, scroll, small, title};
+use kit::basis::{Icon, column, divider, list_keys, on_escape, row, scroll, small, title};
 use kit::controls::{Button, button};
 use kit::patterns::{banner, empty};
 use kit::tokens::{height, space, width};
 
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, DocKind};
+use crate::pages;
 use crate::panel::{self, Shelf, ToolSpec};
 
 mod api;
@@ -36,6 +39,11 @@ mod log;
 mod rows;
 
 pub(crate) use api::*;
+
+fn processes_repo(v: &AnyView, cx: &App) -> Option<String> {
+    let view = v.clone().downcast::<Processes>().ok()?;
+    view.read(cx).repo.clone()
+}
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let processes = ToolSpec {
@@ -48,12 +56,11 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         badge: None,
         view: |w, cx| cx.new(|cx| Processes::new(w, None, cx)).into(),
         shown: None,
-        repo: Some(|v, cx| {
-            let view = v.clone().downcast::<Processes>().ok()?;
-            view.read(cx).repo.clone()
-        }),
+        repo: Some(processes_repo),
     };
     panel::register_tool(cx, processes);
+    pages::picks_repo(cx, pages::PROCESSES, processes_repo);
+    pages::focuses(cx, pages::PROCESSES, pages::focus_for::<Processes>);
     let tab = crate::repos::RepoTab {
         name: "processes",
         title: "Processes",
@@ -70,14 +77,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         "panel.processes",
         "Processes",
         Group::View,
-        |w, cx| {
-            dock::with_active_repo(
-                "Choose checkout for processes",
-                |repo, w, cx| dock::open_doc(Doc::Process { repo }, true, w, cx),
-                w,
-                cx,
-            );
-        },
+        |w, cx| pages::over(pages::Page::new(pages::PROCESSES), w, cx),
     )]
 }
 
@@ -167,6 +167,8 @@ struct Processes {
     preview: Option<Candidate>,
     env_overrides: Option<Interest<[Profiles; 2]>>,
     ports: Option<Interest<Vec<Port>>>,
+    focus: FocusHandle,
+    at: Option<String>,
     selected: Option<String>,
     log: Option<(String, Interest<Vec<String>>)>,
     log_scroll: UniformListScrollHandle,
@@ -193,6 +195,8 @@ impl Processes {
             preview: None,
             env_overrides: None,
             ports: None,
+            focus: cx.focus_handle().tab_stop(true),
+            at: None,
             selected: None,
             log: None,
             log_scroll: UniformListScrollHandle::new(),
@@ -504,6 +508,7 @@ impl Processes {
         &self,
         entries: &[Row],
         has_load_error: bool,
+        ringed: Option<&str>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<AnyElement>) {
@@ -532,7 +537,7 @@ impl Processes {
         }
         let list = match entries.is_empty() {
             true => self.none_yet(cx),
-            false => self.list_section(entries, window, cx),
+            false => self.list_section(entries, ringed, window, cx),
         };
         if missing
             && !has_selected
@@ -548,6 +553,42 @@ impl Processes {
             return (combined, footer);
         }
         (list, None)
+    }
+    fn keyed<E: InteractiveElement>(
+        &self,
+        root: E,
+        names: Rc<Vec<String>>,
+        at: usize,
+        cx: &mut Context<Self>,
+    ) -> E {
+        if self.form.is_some() {
+            return root;
+        }
+        let count = names.len();
+        let go_names = names.clone();
+        let go = cx.processor(move |this, to: usize, window, cx| {
+            if let Some(name) = go_names.get(to) {
+                this.at = Some(name.clone());
+                window.focus(&this.focus, cx);
+                cx.notify();
+            }
+        });
+        let run = cx.processor(move |this, to: usize, _, cx| {
+            if let Some(name) = names.get(to) {
+                let open = this.selected.as_ref() == Some(name);
+                this.at = Some(name.clone());
+                this.selected = (!open).then(|| name.clone());
+                (this.form, this.preview) = (None, None);
+                cx.notify();
+            }
+        });
+        list_keys(at, count, &self.focus, go).on_run(run).on(root)
+    }
+}
+
+impl Focusable for Processes {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
     }
 }
 
@@ -575,47 +616,78 @@ impl Render for Processes {
             let scripts = procs::check_scripts(cx, self.scope.clone(), repo);
             self.scripts = Some(Interest::shared_view(scripts, cx));
         }
+        let names: Rc<Vec<String>> = Rc::new(entries.iter().map(|r| r.name.clone()).collect());
+        let at = self
+            .at
+            .as_deref()
+            .and_then(|n| names.iter().position(|x| x == n))
+            .unwrap_or(0);
+        let ringed = (self.focus.is_focused(window) && window.last_input_was_keyboard())
+            .then(|| names.get(at).map(String::as_str))
+            .flatten();
         let bar = self.header(entries.len(), missing && has_selected, cx);
-        let (body, footer) = self.content(&entries, load_error.is_some(), window, cx);
-        tracked("processes")
-            .role(Role::Main)
-            .aria_label("Processes")
-            .flex()
-            .flex_col()
-            .size_full()
-            .min_h_0()
-            .gap_0()
-            .child(bar)
-            .when_some(self.error.clone(), |d, e| {
-                d.child(
-                    middle(banner("processes.error", e).tone(Tone::Bad))
+        let (body, footer) = self.content(&entries, load_error.is_some(), ringed, window, cx);
+        let root = on_escape(
+            tracked("processes")
+                .role(Role::Main)
+                .aria_label("Processes")
+                .track_focus(&self.focus)
+                .flex()
+                .flex_col()
+                .size_full()
+                .min_h_0()
+                .gap_0()
+                .child(bar)
+                .when_some(self.error.clone(), |d, e| {
+                    d.child(
+                        middle(banner("processes.error", e).tone(Tone::Bad))
+                            .flex_none()
+                            .pb(space::SM),
+                    )
+                })
+                .when_some(load_error, |d, why| {
+                    let msg = format!("Could not load processes: {why}");
+                    let retry = button("processes.retry", "Retry").on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| {
+                            if let Some(defs) = &this.defs {
+                                defs.refresh(cx);
+                            }
+                        },
+                    ));
+                    d.child(
+                        middle(
+                            banner("processes.load.error", msg)
+                                .tone(Tone::Bad)
+                                .button(retry),
+                        )
                         .flex_none()
                         .pb(space::SM),
-                )
-            })
-            .when_some(load_error, |d, why| {
-                let msg = format!("Could not load processes: {why}");
-                let retry = button("processes.retry", "Retry").on_click(cx.listener(
-                    |this, _: &ClickEvent, _, cx| {
-                        if let Some(defs) = &this.defs {
-                            defs.refresh(cx);
-                        }
-                    },
-                ));
-                d.child(
-                    middle(
-                        banner("processes.load.error", msg)
-                            .tone(Tone::Bad)
-                            .button(retry),
                     )
-                    .flex_none()
-                    .pb(space::SM),
-                )
-            })
-            .child(scroll("processes.body", middle(body).pb(space::LG)))
-            .when_some(footer, |d, foot| {
-                d.child(divider(cx))
-                    .child(middle(foot).flex_none().py(space::SM))
-            })
+                })
+                .child(scroll("processes.body", middle(body).pb(space::LG)))
+                .when_some(footer, |d, foot| {
+                    d.child(divider(cx))
+                        .child(middle(foot).flex_none().py(space::SM))
+                }),
+            {
+                let this = cx.weak_entity();
+                move |window, cx| {
+                    this.update(cx, |this, cx| {
+                        if this.form.take().is_some() {
+                            window.focus(&this.focus, cx);
+                            cx.notify();
+                            return true;
+                        }
+                        if this.preview.take().is_some() {
+                            cx.notify();
+                            return true;
+                        }
+                        false
+                    })
+                    .unwrap_or(false)
+                }
+            },
+        );
+        self.keyed(root, names, at, cx)
     }
 }

@@ -1,10 +1,11 @@
 use detached_core::types::{Job, JobAction, Pipeline, PipelineAction, PipelineStatus, Stage};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    AnyElement, App, AppContext, Context, ElementId, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder,
 };
-use kernel::doc::{DocRef, Location};
+use kernel::doc::{Doc, DocRef, Location};
 use kernel::nav;
 use kernel::resource::Resource;
 use kernel::workspace::Workspace;
@@ -215,11 +216,20 @@ impl Pipelines {
                 name: j.name.clone(),
             }),
         };
+        let title: SharedString = j.name.clone().into();
         let scope = self.scope.id().clone();
         move |window, cx| {
             if Workspace::get(cx).scope().id() == &scope {
-                nav::visit(cx, &loc);
-                crate::dock::open_beside(loc.clone().into(), true, window, cx);
+                if crate::pages::is_floating(window, cx) {
+                    let doc: Doc = loc.clone().into();
+                    let view = cx
+                        .new(|cx| super::super::job_log::JobLog::new(doc, cx))
+                        .into();
+                    crate::pages::push_over(title.clone(), view, None, window, cx);
+                } else {
+                    nav::visit(cx, &loc);
+                    crate::dock::open_beside(loc.clone().into(), true, window, cx);
+                }
             }
         }
     }

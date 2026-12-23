@@ -111,3 +111,25 @@ pub(crate) fn enter_session(window: &mut Window, cx: &mut App) {
         (c.enter_session)(window, cx);
     }
 }
+
+type QuickLookFiles = fn(String, Vec<String>, usize, &mut Window, &mut App);
+
+struct QuickLookHook(QuickLookFiles);
+
+impl Global for QuickLookHook {}
+
+pub(crate) fn register_quick_look_files(cx: &mut App, open: QuickLookFiles) {
+    cx.set_global(QuickLookHook(open));
+}
+
+pub(crate) fn quick_look_files(
+    repo: String,
+    paths: Vec<String>,
+    index: usize,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(open) = cx.try_global::<QuickLookHook>().map(|h| h.0) {
+        open(repo, paths, index, window, cx);
+    }
+}

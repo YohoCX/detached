@@ -978,3 +978,230 @@ fn places_lists_each_machine_once_folds_offline_and_keeps_head_on_filter(cx: &mu
     wait_until(&mut client, |cx| row_of(cx, "places.row", "Lab").is_some());
     assert_eq!(row_of(&mut client, "places.row", "OldBox"), None);
 }
+
+fn leader(app: &mut VisualTestContext, key: &str) {
+    app.press("secondary-shift-space");
+    app.press(key);
+}
+
+fn focus_composer(app: &mut VisualTestContext) -> Option<gpui_kit::FocusHandle> {
+    wait_until(app, |cx| cx.find("chat.composer").is_some());
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        w.within("chat.composer").click("input-state", cx);
+        w.render_frame(cx);
+        w.focused(cx)
+    })
+}
+
+fn mission_with_mr(cx: &mut TestAppContext) -> (TestApp, crate::common::mission::Topic) {
+    use crate::common::mission::topic;
+    use detached_core::testutil::claude::fake;
+    use detached_forge_fake::Status;
+
+    let mut made = None;
+    let mut app = open_app_with(cx, |sb| {
+        claude(sb, &fake());
+        let mut t = topic(sb, &["api", "web"]);
+        t.open_mr(sb, 0, 142, &[("lint", Status::Success)]);
+        made = Some(t);
+    });
+    let topic = made.unwrap();
+    app.simulate_resize(size(px(1400.), px(900.)));
+    enter_room(&mut app, &topic.set.id);
+    (app, topic)
+}
+
+#[gpui_kit::test]
+fn floating_lists_open_and_close_over_a_mission_and_return_focus_to_the_message_box(
+    cx: &mut TestAppContext,
+) {
+    use detached_app::pages;
+    use gpui_kit::{MouseButton, point};
+
+    let (mut app, _topic) = mission_with_mr(cx);
+    let box_focus = focus_composer(&mut app);
+    assert!(box_focus.is_some());
+
+    let cases: [(&str, Option<&str>, &str); 7] = [
+        ("m", None, "mrs.app"),
+        ("g", None, "pipelines.app"),
+        ("l", None, "jira.view"),
+        ("p", None, "ports"),
+        ("d", None, "docs.app"),
+        ("x", Some("secondary-6"), "processes"),
+        ("q", None, "usage.page"),
+    ];
+    for (key, direct, body) in cases {
+        match direct {
+            Some(chord) => app.press(chord),
+            None => leader(&mut app, key),
+        }
+        wait_until(&mut app, |cx| {
+            cx.find("page.over").is_some_and(|e| e.visible()) && cx.find(body).is_some()
+        });
+        assert!(app.update(|w, cx| pages::is_open(pages::MISSION, w, cx)));
+        app.press("escape");
+        wait_until(&mut app, |cx| cx.find("page.over").is_none());
+        assert_eq!(
+            app.update(|w, cx| w.focused(cx)),
+            box_focus,
+            "focus must return to the message box after closing {body}"
+        );
+    }
+
+    // Pressing the same key again toggles the float closed and restores focus.
+    app.press("secondary-6");
+    wait_until(&mut app, |cx| cx.find("page.over").is_some());
+    app.press("secondary-6");
+    wait_until(&mut app, |cx| cx.find("page.over").is_none());
+    assert_eq!(app.update(|w, cx| w.focused(cx)), box_focus);
+
+    // Clicking beside the float closes it and restores focus.
+    leader(&mut app, "g");
+    wait_until(&mut app, |cx| cx.find("page.over").is_some());
+    app.simulate_mouse_down(point(px(4.), px(4.)), MouseButton::Left, Default::default());
+    settle(&app);
+    wait_until(&mut app, |cx| cx.find("page.over").is_none());
+    assert_eq!(app.update(|w, cx| w.focused(cx)), box_focus);
+}
+
+#[gpui_kit::test]
+fn floating_list_keeps_its_filter_clears_on_first_escape_and_opens_as_a_page(
+    cx: &mut TestAppContext,
+) {
+    use detached_app::pages;
+
+    let (mut app, _topic) = mission_with_mr(cx);
+    let box_focus = focus_composer(&mut app);
+    assert!(box_focus.is_some());
+
+    leader(&mut app, "m");
+    wait_until(&mut app, |cx| {
+        cx.find("page.over").is_some() && cx.find(("mr", 142u64)).is_some()
+    });
+    assert!(app.find("mrs.all").is_some());
+
+    // Letters start the filter; first Esc clears the text without closing the float.
+    app.press("p");
+    app.input("ay");
+    wait_until(&mut app, |cx| {
+        text_in(cx, "mrs.search").and_then(|e| e.value().map(str::to_owned)) == Some("pay".into())
+    });
+    app.press("escape");
+    assert!(app.find("page.over").is_some());
+    assert_eq!(
+        text_in(&mut app, "mrs.search").and_then(|e| e.value().map(str::to_owned)),
+        Some(String::new())
+    );
+    app.press("backspace");
+
+    // Closing and reopening keeps the filter; Open as a page reuses the same view.
+    app.press("p");
+    app.input("ay");
+    leader(&mut app, "m");
+    wait_until(&mut app, |cx| cx.find("page.over").is_none());
+    assert_eq!(app.update(|w, cx| w.focused(cx)), box_focus);
+
+    leader(&mut app, "m");
+    wait_until(&mut app, |cx| cx.find("page.over").is_some());
+    assert_eq!(
+        text_in(&mut app, "mrs.search").and_then(|e| e.value().map(str::to_owned)),
+        Some("pay".into())
+    );
+
+    app.click("page.over.asPage");
+    wait_until(&mut app, |cx| cx.find("page.over").is_none());
+    assert!(app.update(|w, cx| pages::is_open(pages::MERGE_REQUESTS, w, cx)));
+    assert_eq!(
+        text_in(&mut app, "mrs.search").and_then(|e| e.value().map(str::to_owned)),
+        Some("pay".into())
+    );
+}
+
+#[gpui_kit::test]
+fn floating_pipeline_opens_job_log_inside_with_back_by_left_mod_bracket_and_button(
+    cx: &mut TestAppContext,
+) {
+    let (mut app, _topic) = mission_with_mr(cx);
+    let _box_focus = focus_composer(&mut app);
+
+    leader(&mut app, "g");
+    wait_until(&mut app, |cx| {
+        cx.find("page.over").is_some() && cx.find(("pipeline", 1420u64)).is_some()
+    });
+    app.press("enter");
+    wait_until(&mut app, |cx| cx.find(("job", 14200u64)).is_some());
+    app.press("j");
+    app.press("enter");
+    wait_until(&mut app, |cx| {
+        cx.find("page.over").is_some()
+            && cx.find("page.over.back").is_some()
+            && cx.find("job.header").is_some()
+    });
+
+    // Left returns to the pipelines list inside the float.
+    app.press("left");
+    wait_until(&mut app, |cx| {
+        cx.find("page.over").is_some()
+            && cx.find("page.over.back").is_none()
+            && cx.find(("pipeline", 1420u64)).is_some()
+    });
+
+    // Mod+[ (Alt+Left on Linux) returns as well.
+    app.press("enter");
+    wait_until(&mut app, |cx| cx.find("job.header").is_some());
+    let back_chord = if cfg!(target_os = "macos") {
+        "cmd-["
+    } else {
+        "alt-left"
+    };
+    app.press(back_chord);
+    wait_until(&mut app, |cx| {
+        cx.find("page.over").is_some()
+            && cx.find("page.over.back").is_none()
+            && cx.find(("pipeline", 1420u64)).is_some()
+    });
+
+    // The Back button returns too.
+    app.press("enter");
+    wait_until(&mut app, |cx| cx.find("page.over.back").is_some());
+    app.click("page.over.back");
+    wait_until(&mut app, |cx| {
+        cx.find("page.over").is_some()
+            && cx.find("page.over.back").is_none()
+            && cx.find(("pipeline", 1420u64)).is_some()
+    });
+}
+
+#[gpui_kit::test]
+fn left_menu_opens_a_page_and_small_window_fills_with_the_float(cx: &mut TestAppContext) {
+    use detached_app::pages;
+
+    let (mut app, topic) = mission_with_mr(cx);
+    let _box_focus = focus_composer(&mut app);
+
+    if label(&mut app, "menu.more").as_deref() == Some("More") {
+        app.click("menu.more");
+    }
+    wait_until(&mut app, |cx| cx.find("page.pipelines").is_some());
+    app.click("page.pipelines");
+    wait_until(&mut app, |cx| cx.find("pipelines.app").is_some());
+    assert!(app.find("page.over").is_none());
+    assert!(app.update(|w, cx| pages::is_open(pages::PIPELINES, w, cx)));
+
+    enter_room(&mut app, &topic.set.id);
+    leader(&mut app, "g");
+    wait_until(&mut app, |cx| cx.find("page.over").is_some());
+    assert_eq!(
+        app.find("page.over").unwrap().bounds().size,
+        size(px(1092.), px(738.))
+    );
+
+    app.simulate_resize(size(px(640.), px(420.)));
+    settle(&app);
+    assert_eq!(
+        app.find("page.over").unwrap().bounds().size,
+        size(px(640.), px(420.))
+    );
+}

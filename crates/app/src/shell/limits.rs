@@ -14,7 +14,7 @@ use kit::patterns::{ListRow, list_row, meter};
 use kit::tokens::{HAIR, space, text, window as width};
 
 use super::Shell;
-use crate::actions;
+use crate::pages;
 use crate::util::{now, span};
 
 /// The part of a limit past which the menu shows it, in percent.
@@ -120,7 +120,7 @@ fn row(
             .says(format!("{name} {word}"))
             .tip(lines.join("\n"))
             .trailing(bar)
-            .on_click(|_, window, cx| actions::dispatch(window, cx, "panel.usage")),
+            .on_click(|_, window, cx| pages::open(pages::USAGE, window, cx)),
     )
 }
 

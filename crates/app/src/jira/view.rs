@@ -12,9 +12,9 @@ use detached_core::jira::DEFAULT_JQL;
 use detached_core::tracker::{Issue, SearchPage, TrackerInfo, TrackerSource};
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Div, ElementId, Entity, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, Pixels, Render, Role, Stateful, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Context, Div, ElementId, Entity, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, Role, Stateful,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use kernel::calls::{JiraIssueDetail, Scope, ScopeId};
 use kernel::jira as kernel_jira;
@@ -22,7 +22,7 @@ use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
-use kit::basis::{Icon, column, row, scroll, title};
+use kit::basis::{Icon, column, filter_keys, list_keys, row, scroll, title};
 use kit::controls::{
     FieldEvent, FieldState, button, icon_button, item, menu, menu_button, search, segmented,
 };
@@ -524,6 +524,12 @@ impl JiraView {
     }
 }
 
+impl Focusable for JiraView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        JiraView::focus_handle(self)
+    }
+}
+
 impl Render for JiraView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let placeholder = Self::placeholder_for(self.source.as_ref());
@@ -554,7 +560,7 @@ impl Render for JiraView {
         } else {
             self.render_list_split(window, cx)
         };
-        column()
+        let root = column()
             .id("jira.view")
             .test_support()
             .role(Role::Main)
@@ -567,6 +573,36 @@ impl Render for JiraView {
             .overflow_hidden()
             .child(self.render_header(&sources, cx))
             .when(!sources.is_empty(), |d| d.child(self.render_controls(cx)))
-            .child(body)
+            .child(body);
+        let root = if self.mode == ViewMode::List {
+            let keys: std::rc::Rc<Vec<String>> =
+                std::rc::Rc::new(self.issues(cx).into_iter().map(|issue| issue.key).collect());
+            let at = self
+                .selected_key
+                .as_deref()
+                .and_then(|k| keys.iter().position(|x| x == k))
+                .unwrap_or(0);
+            let count = keys.len();
+            let go_keys = keys.clone();
+            let go = cx.processor(move |this, to: usize, window, cx| {
+                if let Some(key) = go_keys.get(to) {
+                    this.watch_detail(key.clone(), cx);
+                    window.focus(&this.focus, cx);
+                }
+            });
+            let run = cx.processor(move |this, to: usize, _, cx| {
+                if let Some(key) = keys.get(to) {
+                    this.watch_detail(key.clone(), cx);
+                }
+            });
+            list_keys(at, count, &self.focus, go)
+                .on_run(run)
+                .filter(&self.jql_input)
+                .reserved("ro")
+                .on(root)
+        } else {
+            root
+        };
+        filter_keys(root, &self.jql_input, &self.focus)
     }
 }

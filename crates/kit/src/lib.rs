@@ -29,6 +29,7 @@ pub fn init(cx: &mut gpui_kit::App) {
     if !cx.has_global::<Theme>() {
         Theme::default().install(cx);
     }
+    basis::init(cx);
     highlight::init(cx);
     find::init(cx);
     diff::init(cx);

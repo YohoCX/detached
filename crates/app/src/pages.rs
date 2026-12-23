@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 
-use gpui_kit::{AnyView, App, Focusable, Global, SharedString, Window, WindowId};
+use gpui_kit::{
+    AnyView, App, Entity, FocusHandle, Focusable, Global, SharedString, Window, WindowId,
+};
 use kernel::ui_state;
 use kit::basis::Icon;
 
@@ -23,6 +25,7 @@ pub const DOCS: &str = "docs";
 pub const PROCESSES: &str = "processes";
 /// Of a machine; `Page::of` is its id, empty for this one.
 pub const PORTS: &str = "ports";
+pub const USAGE: &str = "usage";
 pub const SETTINGS: &str = "settings";
 /// The chat of the current mission with its panel; the window draws it itself.
 pub const MISSION: &str = "mission";
@@ -91,6 +94,8 @@ pub struct PageSpec {
     pub view: fn(&Page, &mut Window, &mut App) -> AnyView,
     /// It takes the whole window, the menu's place too.
     pub whole: bool,
+    /// Opens over the window when a mission is open.
+    pub floats: bool,
 }
 
 struct Open {
@@ -114,10 +119,24 @@ impl Default for Open {
 /// The one repository picked on a page's view; none for all of them.
 pub type PickedRepo = fn(&AnyView, &App) -> Option<String>;
 
+/// What gets keyboard focus when a page's view opens.
+pub type FocusOf = fn(&AnyView, &App) -> Option<FocusHandle>;
+
+#[derive(Clone, Copy)]
+pub(crate) struct OverHost {
+    pub show: fn(Page, SharedString, AnyView, Option<FocusHandle>, &mut Window, &mut App),
+    pub push: fn(SharedString, AnyView, Option<FocusHandle>, &mut Window, &mut App),
+    pub pop: fn(&mut Window, &mut App) -> bool,
+    pub close: fn(&mut Window, &mut App),
+    pub shown: fn(WindowId, &App) -> Option<Page>,
+}
+
 #[derive(Default)]
 struct Pages {
     specs: Vec<PageSpec>,
     picks: HashMap<&'static str, PickedRepo>,
+    focuses: HashMap<&'static str, FocusOf>,
+    over: Option<OverHost>,
     windows: HashMap<WindowId, Open>,
 }
 
@@ -134,9 +153,27 @@ pub fn register(cx: &mut App, page: PageSpec) {
     }
 }
 
+pub(crate) fn set_over_host(cx: &mut App, host: OverHost) {
+    cx.default_global::<Pages>().over = Some(host);
+}
+
 /// Says that a repository is picked on the page `id`, and which.
 pub fn picks_repo(cx: &mut App, id: &'static str, repo: PickedRepo) {
     cx.default_global::<Pages>().picks.insert(id, repo);
+}
+
+/// Registers what takes focus when page `id` opens.
+pub fn focuses(cx: &mut App, id: &'static str, focus: FocusOf) {
+    cx.default_global::<Pages>().focuses.insert(id, focus);
+}
+
+pub fn focus_for<V: Focusable>(view: &AnyView, cx: &App) -> Option<FocusHandle> {
+    Some(view.clone().downcast::<V>().ok()?.focus_handle(cx))
+}
+
+pub fn focus_of(id: &str, view: &AnyView, cx: &App) -> Option<FocusHandle> {
+    let f = cx.try_global::<Pages>()?.focuses.get(id)?;
+    f(view, cx)
 }
 
 /// What the page open in `window` is on: one repository, or none for all; nothing when none is
@@ -144,6 +181,12 @@ pub fn picks_repo(cx: &mut App, id: &'static str, repo: PickedRepo) {
 pub fn picked_repo(window: WindowId, cx: &App) -> Option<Option<String>> {
     let pages = cx.try_global::<Pages>()?;
     let open = pages.windows.get(&window)?;
+    if let Some(shown) = pages.over.and_then(|h| (h.shown)(window, cx))
+        && let Some(repo) = pages.picks.get(shown.id.as_ref())
+        && let Some(view) = open.views.get(&shown)
+    {
+        return Some(repo(view, cx));
+    }
     let repo = pages.picks.get(open.now.id.as_ref())?;
     Some(repo(open.views.get(&open.now)?, cx))
 }
@@ -240,6 +283,7 @@ fn resolve(page: Page, cx: &App) -> Page {
 }
 
 pub fn open_page(page: Page, window: &mut Window, cx: &mut App) {
+    close_over(window, cx);
     let page = resolve(page, cx);
     let open = opened(window, cx);
     if open.now == page {
@@ -252,6 +296,107 @@ pub fn open_page(page: Page, window: &mut Window, cx: &mut App) {
     }
     open.forward.clear();
     window.refresh();
+}
+
+/// Shows `page` in a float over the mission when its spec allows it, or opens it as a page.
+/// Calling it again for the page already floating closes the float.
+pub fn over(page: Page, window: &mut Window, cx: &mut App) {
+    let page = resolve(page, cx);
+    let host = cx.try_global::<Pages>().and_then(|p| p.over);
+    let wid = window.window_handle().window_id();
+    if let Some(host) = host
+        && (host.shown)(wid, cx).is_some_and(|shown| shown.id == page.id)
+    {
+        (host.close)(window, cx);
+        return;
+    }
+    let Some(spec) = spec(&page.id, cx) else {
+        open_page(page, window, cx);
+        return;
+    };
+    if spec.floats
+        && is_open(MISSION, window, cx)
+        && let Some(host) = host
+        && let Some(view) = view_for(&page, window, cx)
+    {
+        let focus = focus_of(&page.id, &view, cx);
+        (host.show)(page, spec.title, view, focus, window, cx);
+        return;
+    }
+    open_page(page, window, cx);
+    if let Some(view) = view(window, cx)
+        && let Some(focus) = focus_of(&spec.id, &view, cx)
+    {
+        window.focus(&focus, cx);
+    }
+}
+
+/// Replaces the currently floating page without toggling it closed.
+pub fn replace_over(page: Page, window: &mut Window, cx: &mut App) {
+    let page = resolve(page, cx);
+    let host = cx.try_global::<Pages>().and_then(|p| p.over);
+    if let Some(spec) = spec(&page.id, cx)
+        && spec.floats
+        && is_floating(window, cx)
+        && let Some(host) = host
+        && let Some(view) = view_for(&page, window, cx)
+    {
+        let focus = focus_of(&page.id, &view, cx);
+        (host.show)(page, spec.title, view, focus, window, cx);
+        return;
+    }
+    open_page(page, window, cx);
+}
+
+/// Shows a detail view inside the currently open float, with a way back.
+pub fn push_over(
+    title: SharedString,
+    view: AnyView,
+    focus: Option<FocusHandle>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(host) = cx.try_global::<Pages>().and_then(|p| p.over) {
+        (host.push)(title, view, focus, window, cx);
+    }
+}
+
+/// Steps back inside an open float; false when nothing is pushed there.
+pub fn pop_over(window: &mut Window, cx: &mut App) -> bool {
+    cx.try_global::<Pages>()
+        .and_then(|p| p.over)
+        .is_some_and(|host| (host.pop)(window, cx))
+}
+
+/// Closes any floating page on `window`.
+pub fn close_over(window: &mut Window, cx: &mut App) {
+    if let Some(host) = cx.try_global::<Pages>().and_then(|p| p.over) {
+        (host.close)(window, cx);
+    }
+}
+
+pub fn floating(window: &Window, cx: &App) -> Option<Page> {
+    floating_in(window.window_handle().window_id(), cx)
+}
+
+pub fn floating_in(window: WindowId, cx: &App) -> Option<Page> {
+    let host = cx.try_global::<Pages>()?.over?;
+    (host.shown)(window, cx)
+}
+
+pub fn is_floating(window: &Window, cx: &App) -> bool {
+    floating(window, cx).is_some()
+}
+
+pub fn is_floating_in(window: WindowId, cx: &App) -> bool {
+    floating_in(window, cx).is_some()
+}
+
+pub fn floating_view<V: 'static>(id: &str, window: &Window, cx: &App) -> Option<Entity<V>> {
+    let page = floating(window, cx).filter(|p| p.id == id)?;
+    let pages = cx.try_global::<Pages>()?;
+    let open = pages.windows.get(&window.window_handle().window_id())?;
+    open.views.get(&page)?.clone().downcast::<V>().ok()
 }
 
 /// Opens Today with `work` in its field.
@@ -289,19 +434,25 @@ pub fn step(forward: bool, window: &mut Window, cx: &mut App) -> bool {
     true
 }
 
+/// The kept view of `page`, built on first use.
+pub fn view_for(page: &Page, window: &mut Window, cx: &mut App) -> Option<AnyView> {
+    if let Some(view) = opened(window, cx).views.get(page) {
+        return Some(view.clone());
+    }
+    let view = (spec(&page.id, cx)?.view)(page, window, cx);
+    opened(window, cx).views.insert(page.clone(), view.clone());
+    Some(view)
+}
+
 /// The view of the open page; none for the mission, which the window draws.
 pub fn view(window: &mut Window, cx: &mut App) -> Option<AnyView> {
     let page = current(window, cx);
-    if let Some(view) = opened(window, cx).views.get(&page) {
-        return Some(view.clone());
-    }
-    let view = (spec(&page.id, cx)?.view)(&page, window, cx);
-    opened(window, cx).views.insert(page, view.clone());
-    Some(view)
+    view_for(&page, window, cx)
 }
 
 /// Forgets the built views, as they show what another workspace had.
 pub fn reset(window: &mut Window, cx: &mut App) {
+    close_over(window, cx);
     opened(window, cx).views.clear();
 }
 
@@ -340,6 +491,7 @@ mod tests {
             badge: None,
             view: |_, _, cx| cx.new(|_| Blank).into(),
             whole: false,
+            floats: false,
         }
     }
 
@@ -397,6 +549,56 @@ mod tests {
             assert_eq!(current(w, cx), Page::new(HISTORY));
             open("events", w, cx);
             assert_eq!(current(w, cx), Page::new(TODAY));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn over_floats_on_mission_toggles_off_and_shares_view_with_page(cx: &mut TestAppContext) {
+        #[derive(Default)]
+        struct Slot(Option<(Page, AnyView)>);
+        impl Global for Slot {}
+
+        let mut floating_spec = page(PIPELINES, "Pipelines", Place::More(10));
+        floating_spec.floats = true;
+        cx.update(|cx| {
+            register(cx, floating_spec);
+            register(cx, page(HISTORY, "History", Place::Menu(10)));
+            set_over_host(
+                cx,
+                OverHost {
+                    show: |page, _, view, _, _, cx| cx.set_global(Slot(Some((page, view)))),
+                    push: |_, _, _, _, _| {},
+                    pop: |_, _| false,
+                    close: |_, cx| cx.set_global(Slot(None)),
+                    shown: |_, cx| cx.try_global::<Slot>()?.0.as_ref().map(|(p, _)| p.clone()),
+                },
+            );
+        });
+        window(cx).update(|w, cx| {
+            // Without a mission, opens as a page.
+            over(Page::new(PIPELINES), w, cx);
+            assert_eq!(current(w, cx), Page::new(PIPELINES));
+            assert!(!is_floating(w, cx));
+            let page_view_id = view(w, cx).unwrap().entity_id();
+
+            // On a mission, floats and reuses the exact same view.
+            open(MISSION, w, cx);
+            over(Page::new(PIPELINES), w, cx);
+            assert_eq!(current(w, cx), Page::new(MISSION));
+            assert_eq!(floating(w, cx), Some(Page::new(PIPELINES)));
+            let float_view_id = cx.global::<Slot>().0.as_ref().unwrap().1.entity_id();
+            assert_eq!(float_view_id, page_view_id);
+
+            // Calling over again closes the float.
+            over(Page::new(PIPELINES), w, cx);
+            assert!(!is_floating(w, cx));
+
+            // Opening a non-floating page opens as a page and closes any float.
+            over(Page::new(PIPELINES), w, cx);
+            assert!(is_floating(w, cx));
+            over(Page::new(HISTORY), w, cx);
+            assert!(!is_floating(w, cx));
+            assert_eq!(current(w, cx), Page::new(HISTORY));
         });
     }
 }

@@ -45,7 +45,7 @@ pub use palette::{Palette, palette};
 pub use pick::{Pick, agent, pick};
 pub use section::{Section, section};
 pub use setting::{Setting, Settings, said, setting, settings, settings_page, stepper};
-pub use sheet::{Sheet, sheet};
+pub use sheet::{Over, Sheet, over, sheet};
 pub use step::{Step, step};
 pub use table::{Column, Sort, Table, col, table};
 pub use tabs::{Tab, Tabs, tab, tabs};

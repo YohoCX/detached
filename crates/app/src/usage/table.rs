@@ -202,6 +202,21 @@ fn cells(n: usize, line: &Shown) -> Vec<AnyElement> {
 }
 
 impl UsageView {
+    pub(super) fn step_group(&mut self, back: bool, cx: &mut Context<Self>) {
+        let len = GROUPS.len();
+        let cur = GROUPS
+            .iter()
+            .position(|(g, _)| *g == self.group)
+            .unwrap_or(0);
+        let next = if back {
+            (cur + len - 1) % len
+        } else {
+            (cur + 1) % len
+        };
+        self.group = GROUPS[next].0;
+        cx.notify();
+    }
+
     pub(super) fn table(&self, report: &Report, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.weak_entity();
         let groups = segmented("usage.group", "Group by", GROUPS.map(|(_, name)| name))

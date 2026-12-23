@@ -21,8 +21,9 @@ impl Pipelines {
     pub(super) fn head(&self, off: bool, cx: &mut Context<Self>) -> Div {
         let entity = cx.entity();
         let picker = self.fixed.is_none().then(|| {
-            repos::repo_menu(
+            repos::repo_controls(
                 "pipelines.repo",
+                "pipelines.all",
                 &self.repo_scope,
                 true,
                 move |next, _, cx| {

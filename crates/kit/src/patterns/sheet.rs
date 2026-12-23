@@ -10,10 +10,10 @@ use gpui_kit::{
 };
 
 use crate::basis::Icon;
-use crate::basis::{heading, hold, panel, row, scroll};
-use crate::controls::{Button, icon_button};
+use crate::basis::{divider, heading, hold, panel, row, scroll};
+use crate::controls::{Button, button, icon_button};
 use crate::theme::{colors, theme, within};
-use crate::tokens::{sheet as width, space};
+use crate::tokens::{height, sheet as width, space};
 
 pub(super) type Close = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -182,6 +182,128 @@ impl RenderOnce for Face {
     }
 }
 
+/// A page floating over the window, with a dimmed backdrop, responsive bounds and its head.
+#[derive(IntoElement)]
+pub struct Over {
+    id: ElementId,
+    name: SharedString,
+    first: Option<FocusHandle>,
+    back: Option<Close>,
+    as_page: Option<Close>,
+    close: Close,
+    body: Option<AnyElement>,
+}
+
+pub fn over(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    close: impl Fn(&mut Window, &mut App) + 'static,
+) -> Over {
+    Over {
+        id: id.into(),
+        name: name.into(),
+        first: None,
+        back: None,
+        as_page: None,
+        close: Rc::new(close),
+        body: None,
+    }
+}
+
+impl Over {
+    pub fn first(mut self, focus: Option<FocusHandle>) -> Self {
+        self.first = focus;
+        self
+    }
+
+    pub fn back(mut self, back: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.back = Some(Rc::new(back));
+        self
+    }
+
+    pub fn as_page(mut self, open: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.as_page = Some(Rc::new(open));
+        self
+    }
+
+    pub fn body(mut self, body: impl IntoElement) -> Self {
+        self.body = Some(body.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for Over {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = hold(self.id.clone(), self.first, window, cx);
+        let close = self.close;
+        let (bounds, full) = width::over(window.viewport_size());
+        let close_btn = close.clone();
+        let has_back = self.back.is_some();
+        let head = row()
+            .flex_none()
+            .h(height::bar())
+            .px(space::MD)
+            .gap(space::SM)
+            // The page says its own name; only what stands over it is named here.
+            .when_some(self.back, |r, back| {
+                r.child(
+                    button("page.over.back", "Back")
+                        .icon(Icon::Back)
+                        .quiet()
+                        .on_click(move |_, window, cx| back(window, cx)),
+                )
+                .child(div().min_w_0().child(heading(self.name.clone())))
+            })
+            .child(div().flex_1())
+            .when_some(self.as_page, |r, open| {
+                r.child(
+                    button("page.over.asPage", "Open as a page")
+                        .quiet()
+                        .on_click(move |_, window, cx| open(window, cx)),
+                )
+            })
+            .child(
+                icon_button("page.over.close", Icon::Close, "Close")
+                    .on_click(move |_, window, cx| close_btn(window, cx)),
+            );
+        let body = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .children(self.body);
+        let surface = match full {
+            true => div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .occlude()
+                .bg(colors(cx).popover)
+                .overflow_hidden(),
+            false => panel(cx).occlude().size_full().overflow_hidden(),
+        }
+        .child(head)
+        .when(has_back, |d| d.child(divider(cx)))
+        .child(body);
+        let frame = div()
+            .id(self.id)
+            .test_support()
+            .role(Role::Dialog)
+            .aria_label(self.name)
+            .flex()
+            .flex_col()
+            .w(bounds.width)
+            .h(bounds.height)
+            .child(within(theme(cx).colors.panel(), surface));
+        Dialog::new(cx)
+            .focus_handle(focus)
+            .backdrop(veil(close.clone(), cx))
+            .on_ok(|_, _, _| false)
+            .request_close(move |_, window, cx| close(window, cx))
+            .popup(frame)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -265,5 +387,65 @@ mod tests {
         assert!(open.get());
         cx.simulate_mouse_down(point(px(4.), px(4.)), MouseButton::Left, Default::default());
         assert!(!open.get());
+    }
+
+    #[gpui_kit::test]
+    fn over_sizes_to_window_fills_when_small_and_restores_focus(cx: &mut TestAppContext) {
+        let open = Rc::new(Cell::new(false));
+        let as_page = Rc::new(Cell::new(false));
+        let backed = Rc::new(Cell::new(false));
+        let (shown, page_hit, back_hit) = (open.clone(), as_page.clone(), backed.clone());
+        let mut cx = stage(cx, move |_, _| {
+            let (show, hide, to_page, go_back) = (
+                shown.clone(),
+                shown.clone(),
+                page_hit.clone(),
+                back_hit.clone(),
+            );
+            div()
+                .child(button("open", "Open").on_click(move |_, window, _| {
+                    show.set(true);
+                    window.refresh();
+                }))
+                .children(shown.get().then(|| {
+                    over("page.over", "Pipelines", move |window, _| {
+                        hide.set(false);
+                        window.refresh();
+                    })
+                    .back(move |_, _| go_back.set(true))
+                    .as_page(move |_, _| to_page.set(true))
+                    .body(div().id("over.body"))
+                }))
+        });
+        cx.simulate_resize(gpui_kit::size(px(1400.), px(900.)));
+        click_held(&mut cx, "open");
+        assert!(open.get());
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("page.over").bounds().size,
+                gpui_kit::size(px(1092.), px(738.))
+            );
+            w.click("page.over.back", cx);
+            w.click("page.over.asPage", cx);
+        });
+        assert!(backed.get() && as_page.get());
+
+        cx.simulate_resize(gpui_kit::size(px(640.), px(420.)));
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("page.over").bounds().size,
+                gpui_kit::size(px(640.), px(420.))
+            );
+            w.press("escape", cx);
+            w.render_frame(cx);
+        });
+        cx.run_until_parked();
+        assert!(!open.get());
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("open").focused(), Some(true));
+        });
     }
 }

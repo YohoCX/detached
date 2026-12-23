@@ -51,7 +51,6 @@ path_base crates/app/src/forge/mr_page/head.rs 1
 path_base crates/app/src/forge/mr_page/overview.rs 1
 path_base crates/app/src/forge/pipelines.rs 1
 path_base crates/app/src/forge/pipelines/item.rs 1
-path_base crates/app/src/forge/pipelines/keys.rs 1
 path_base crates/app/src/forge/pipelines/rows.rs 1
 path_base crates/app/src/forge/pipelines/toolbar.rs 1
 path_base crates/app/src/forge/thread.rs 1
@@ -170,7 +169,7 @@ path_dock crates/app/src/plugins/api.rs 2
 path_dock crates/app/src/plugins/ext_doc.rs 1
 path_dock crates/app/src/plugins/mod.rs 8
 path_dock crates/app/src/plugins/tab.rs 2
-path_dock crates/app/src/processes.rs 4
+path_dock crates/app/src/processes.rs 2
 path_dock crates/app/src/remote.rs 1
 path_dock crates/app/src/remote/api.rs 2
 path_dock crates/app/src/remote/register.rs 1

@@ -9,15 +9,16 @@ use detached_core::usage::{
 };
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
-    ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder,
 };
 use kernel::blocking;
 use kernel::calls::{Machine as CallMachine, Scope, ScopeId};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
-use kit::basis::{Icon, column, heading, row, scroll, small, tiny};
+use kit::basis::{Icon, column, heading, row, scroll, section_keys, small, tiny, title};
 use kit::controls::{FieldEvent, FieldState, button, field, icon_button, segmented, select};
 use kit::patterns::{banner, empty};
 use kit::theme::Tone;
@@ -87,6 +88,7 @@ pub struct UsageView {
     error: Option<String>,
     generation: u64,
     body: ScrollHandle,
+    focus: FocusHandle,
     repo: RepoScope,
     /// The numbers of Council in a repository of the open workspace.
     reviews: Option<(String, Entity<Reviews>, Subscription)>,
@@ -129,6 +131,7 @@ impl UsageView {
             error: None,
             generation: 0,
             body: ScrollHandle::new(),
+            focus: cx.focus_handle().tab_stop(true),
             repo: RepoScope::default(),
             reviews: None,
             asked: false,
@@ -530,6 +533,12 @@ impl UsageView {
     }
 }
 
+impl Focusable for UsageView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 impl Render for UsageView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bar = self.bar(cx);
@@ -543,19 +552,26 @@ impl Render for UsageView {
                 .px(space::XL)
                 .child(div().w_full().min_w_0().max_w(width::page()).child(inner))
         };
-        column()
-            .id("usage")
-            .test_support()
-            .size_full()
-            .min_h_0()
-            .gap(space::MD)
-            .child(page(bar))
-            .when_some(dates, |c, dates| c.child(page(dates)))
-            .child(
-                scroll("usage.body", page(body).pb(space::XL))
-                    .track(&self.body)
-                    .children(council.map(|council| page(council).pb(space::XL))),
-            )
+        let step = cx.processor(|this, back: bool, _, cx| this.step_group(back, cx));
+        section_keys(
+            column()
+                .id("usage")
+                .test_support()
+                .track_focus(&self.focus)
+                .size_full()
+                .min_h_0()
+                .gap(space::MD)
+                .child(page(title("Usage").into_any_element()))
+                .child(page(bar))
+                .when_some(dates, |c, dates| c.child(page(dates)))
+                .child(
+                    scroll("usage.body", page(body).pb(space::XL))
+                        .track(&self.body)
+                        .children(council.map(|council| page(council).pb(space::XL))),
+                ),
+            &self.focus,
+            step,
+        )
     }
 }
 

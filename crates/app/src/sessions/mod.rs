@@ -20,8 +20,7 @@ use gpui_kit::{App, Window};
 
 use crate::actions::{self, Group, Registration};
 use crate::dock;
-use crate::pages::{self, PageSpec, Place};
-use crate::panel;
+use crate::pages::{self, Page, PageSpec, Place};
 use crate::window;
 use kernel::workspace::Workspace;
 
@@ -37,8 +36,23 @@ fn register_dock(cx: &mut App) {
             badge: None,
             view: |_, w, cx| archive_view(w, cx),
             whole: false,
+            floats: false,
         },
     );
+    pages::register(
+        cx,
+        PageSpec {
+            id: pages::USAGE.into(),
+            title: "Usage".into(),
+            icon: kit::basis::Icon::Chart,
+            place: Place::Hidden,
+            badge: None,
+            view: |_, w, cx| usage_view(w, cx),
+            whole: false,
+            floats: true,
+        },
+    );
+    pages::focuses(cx, pages::USAGE, pages::focus_for::<archive::UsagePage>);
     window::overlay(cx, sheet::overlay);
     window::overlay(cx, provision::overlay);
     window::overlay(cx, finish::overlay);
@@ -97,7 +111,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         }),
         ("work.history", "Finished Work", finish::history),
         ("room.processes", "Processes", |w, cx| {
-            panel::open_tool("processes", w, cx)
+            pages::over(Page::new(pages::PROCESSES), w, cx)
         }),
         ("session.next", "Next Mission", |w, cx| step(1, w, cx)),
         ("session.prev", "Previous Mission", |w, cx| step(-1, w, cx)),

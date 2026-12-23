@@ -2,12 +2,11 @@
 
 use std::rc::Rc;
 
-use gpui_kit::base::actions::Confirm;
 use gpui_kit::{
-    AnyElement, App, Axis, Context, Div, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    AnyElement, App, Context, Div, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Styled, Window, canvas, div,
 };
-use kit::basis::{column, walks};
+use kit::basis::{column, list_keys};
 use kit::patterns::ListRow;
 
 use super::Pipelines;
@@ -118,21 +117,22 @@ impl Pipelines {
         let rows = self.cached_rows(cx);
         let places = Rc::new(self.places(&rows, cx));
         let at = self.standing(&places);
-        let Some((ix, here)) = places.get(at).cloned() else {
+        if places.is_empty() {
             return place;
-        };
+        }
         let count = places.len();
+        let go_places = places.clone();
         let go = cx.processor(move |this, to: usize, window, cx| {
-            let (ix, at) = places[to].clone();
+            let (ix, at) = go_places[to].clone();
             this.go(ix, at, cx);
             window.focus(&this.focus, cx);
         });
-        walks(place, Axis::Vertical, at, count, go).on_action(cx.listener(
-            move |this, _: &Confirm, window, cx| match this.focus.is_focused(window) {
-                true => this.open_at(&rows[ix], &here, window, cx),
-                false => cx.propagate(),
-            },
-        ))
+        let run = cx.processor(move |this, to: usize, window, cx| {
+            if let Some((ix, at)) = places.get(to) {
+                this.open_at(&rows[*ix], at, window, cx);
+            }
+        });
+        list_keys(at, count, &self.focus, go).on_run(run).on(place)
     }
 
     fn go(&mut self, ix: usize, at: At, cx: &mut Context<Self>) {
