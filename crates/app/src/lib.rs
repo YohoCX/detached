@@ -74,7 +74,6 @@ pub fn register(cx: &mut App) {
     council::register(cx);
     let kept = [
         shell::register(cx),
-        keymap::register(cx),
         dock::register(cx),
         nav::register(cx),
         repos::register(cx),

@@ -73,6 +73,7 @@ pub struct Line {
     lead: Option<Lead>,
     place: Option<SharedString>,
     aside: Option<SharedString>,
+    keys: SharedString,
     end: Option<Drawn>,
     tip: Option<SharedString>,
     off: Option<SharedString>,
@@ -91,6 +92,7 @@ pub fn line(label: impl Into<SharedString>) -> Line {
         lead: None,
         place: None,
         aside: None,
+        keys: "".into(),
         end: None,
         tip: None,
         off: None,
@@ -132,6 +134,12 @@ impl Line {
 
     pub fn aside(mut self, aside: Option<impl Into<SharedString>>) -> Self {
         self.aside = aside.map(Into::into);
+        self
+    }
+
+    /// The chord that does the same, in signs.
+    pub fn keys(mut self, keys: impl Into<SharedString>) -> Self {
+        self.keys = keys.into();
         self
     }
 
@@ -424,6 +432,7 @@ impl Chooser {
             .lit(lit)
             .off(line.off.clone())
             .aside(line.aside.clone().unwrap_or_default())
+            .keys(line.keys.clone())
             .when_some(line.place.clone(), |r, p| r.place(p, &[]))
             .when_some(line.tip.clone(), |r, t| r.tip(t))
             .when_some(line.lead.clone(), |r, lead| match lead {
