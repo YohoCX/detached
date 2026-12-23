@@ -145,6 +145,7 @@ fn seed_docs(sb: &Sandbox, repo: &str) {
         ("docs/KEYMAP.md", "# Keymap\n\n## Pages\n"),
         ("src/w.rs", "1\n2\n3\n4\n"),
     ] {
+        std::fs::create_dir_all(r.join(path).parent().unwrap()).unwrap();
         sb.commit(r, path, text, &format!("Write {path}"));
     }
 }
