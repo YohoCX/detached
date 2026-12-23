@@ -69,6 +69,11 @@ fn new_work_starts_in_the_chat_with_the_picked_repositories(cx: &mut TestAppCont
     app.click("today.repo.api");
     app.click("today.repo.web");
     assert_eq!(app.find("today.repo.api").unwrap().checked(), Some(true));
+    let model = |app: &mut VisualTestContext, id: &'static str| {
+        app.find(id).and_then(|e| e.label().map(String::from))
+    };
+    let picked = model(app, "today.agent");
+    assert_eq!(picked.as_deref(), Some("Default model"));
     app.press("secondary-n");
     app.input("say Ready to work");
     app.press("enter");
@@ -89,6 +94,7 @@ fn new_work_starts_in_the_chat_with_the_picked_repositories(cx: &mut TestAppCont
             })
         })
     });
+    assert_eq!(model(app, "chat.agent"), picked, "both say it one way");
     app.press("secondary-n");
     assert!(off(app, "today.start"), "the sent words are gone");
     app.input("Next");

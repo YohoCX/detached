@@ -1,6 +1,6 @@
 //! The field for new work: what to do, in which repositories, on which machine, by which model.
 
-use detached_core::backend::{Model, model_label, random};
+use detached_core::backend::{Model, random};
 use detached_core::chat_settings::Preset;
 use detached_core::sessions::Beginning;
 use detached_core::tracker::{Issue, SearchPage, TrackerInfo};
@@ -201,10 +201,7 @@ impl Field {
                 preset.providers.get(usual.id).and_then(|c| c.model.clone()),
             ),
         };
-        let label = match model.as_deref() {
-            None | Some("default") => usual_model(kernel::chat::provider(provider).name),
-            Some(model) => model_label(model, preset.models(provider)),
-        };
+        let label = chat::model_name(model.as_deref(), preset.models(provider));
         Some((provider, model, label))
     }
 
@@ -351,9 +348,10 @@ impl Field {
     }
 
     fn agent_button(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let (_, _, label) = self.agent(cx)?;
+        let (provider, _, label) = self.agent(cx)?;
         let me = self.me.clone();
-        Some(agent("today.agent", label, "").menu(move |cx| {
+        let tip = kernel::chat::provider(provider).name;
+        Some(agent("today.agent", label, "").tip(tip).menu(move |cx| {
             let field = me.upgrade();
             field.map_or_else(Menu::default, |field| field.read(cx).models(cx))
         }))
@@ -372,7 +370,7 @@ impl Field {
             items = items.group(p.name);
             let usual = Model::find(models, "default").is_none();
             let choices = usual
-                .then(|| ("default".to_owned(), usual_model(p.name)))
+                .then(|| ("default".to_owned(), chat::model_name(None, models)))
                 .into_iter()
                 .chain(models.iter().map(|m| (m.value.clone(), m.label.clone())));
             for (value, label) in choices {
@@ -391,10 +389,6 @@ impl Field {
         }
         items
     }
-}
-
-fn usual_model(agent: &str) -> String {
-    format!("{agent}'s usual model")
 }
 
 impl Render for Field {

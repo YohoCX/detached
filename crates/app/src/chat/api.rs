@@ -17,6 +17,8 @@ pub(crate) use super::tabs::{
     visibility, with_untabbed,
 };
 pub use super::tabs::{find, forget, label, live, name_of, open};
-pub(crate) use super::view::{ask_diff_in, ask_input, diff_text, tool_summary_in, tool_title_in};
+pub(crate) use super::view::{
+    ask_diff_in, ask_input, diff_text, model_name, tool_summary_in, tool_title_in,
+};
 pub(crate) use kernel::chat::provider_config;
 pub use kernel::chat::{Chat, State, done, provider, providers};

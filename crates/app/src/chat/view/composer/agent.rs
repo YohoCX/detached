@@ -18,7 +18,7 @@ use kit::controls::{Item, Menu, icon_button, item, menu};
 use kit::patterns::agent;
 
 use super::super::ChatView;
-use super::super::format::model_label;
+use super::super::format::model_name;
 
 /// Under this the context is not worth a word.
 const CONTEXT_SHOWN: u64 = 70;
@@ -31,15 +31,6 @@ struct Chosen {
     model: Option<String>,
     efforts: Vec<String>,
     effort: Option<String>,
-}
-
-impl Chosen {
-    fn model(&self) -> String {
-        self.model
-            .as_deref()
-            .filter(|m| *m != "default")
-            .map_or("Default model".into(), |m| model_label(m, &self.models))
-    }
 }
 
 /// How an agent works, in the words of a person, and what sets it apart from the others so called.
@@ -156,8 +147,9 @@ impl ChatView {
             .as_deref()
             .filter(|_| !chosen.efforts.is_empty())
             .map(effort_label);
+        let model = model_name(chosen.model.as_deref(), &chosen.models);
         let me = self.me.clone();
-        agent("chat.agent", chosen.model(), effort.unwrap_or_default())
+        agent("chat.agent", model, effort.unwrap_or_default())
             .tip(self.account(chosen.provider, cx))
             .menu(move |cx| {
                 me.upgrade()
