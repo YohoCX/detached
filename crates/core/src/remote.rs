@@ -1,6 +1,9 @@
 //! Remote pairing invitations, device roster wire types, and word fingerprints.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read, Write};
+use std::path::Path;
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
@@ -231,6 +234,48 @@ const WORDS: [&str; 256] = [
     "wing", "wolf", "wood", "wren", "yarn", "yew", "zephyr", "zinc",
 ];
 
+/// The key this machine is known by to others, 32 bytes in a file only its owner reads; `make`
+/// gives them the first time.
+pub fn host_key(data: &Path, make: impl FnOnce() -> [u8; 32]) -> Result<[u8; 32]> {
+    let path = data.join("remote-endpoint.key");
+    let read = |mut file: File| {
+        let metadata = file.metadata()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            if metadata.permissions().mode() & 0o077 != 0 {
+                return Err(Error::Other("Host endpoint key must be private".into()));
+            }
+        }
+        if metadata.len() != 32 {
+            return Err(Error::Other("Invalid host endpoint key".into()));
+        }
+        let mut bytes = [0; 32];
+        file.read_exact(&mut bytes)?;
+        Ok(bytes)
+    };
+    match File::open(&path) {
+        Ok(file) => return read(file),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+
+    fs::create_dir_all(data)?;
+    let key = make();
+    let mut temp = tempfile::NamedTempFile::new_in(data)?;
+    temp.write_all(&key)?;
+    temp.as_file().sync_all()?;
+    match temp.persist_noclobber(&path) {
+        Ok(_) => {
+            crate::os::sync_dir(data)?;
+            Ok(key)
+        }
+        Err(error) if error.error.kind() == ErrorKind::AlreadyExists => read(File::open(path)?),
+        Err(error) => Err(error.error.into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,5 +327,21 @@ mod tests {
         assert_eq!(decoded.route_label(), "relay.example.dev");
         assert!(Invitation::decode("").is_err());
         assert!(Invitation::decode("not-an-invite").is_err());
+    }
+
+    #[test]
+    fn the_host_identity_survives_restart_and_a_damaged_key_is_refused() {
+        let data = tempfile::tempdir().unwrap();
+        assert_eq!(host_key(data.path(), || [7; 32]).unwrap(), [7; 32]);
+        assert_eq!(host_key(data.path(), || [8; 32]).unwrap(), [7; 32]);
+        let path = data.path().join("remote-endpoint.key");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        fs::write(path, b"damaged").unwrap();
+        assert!(host_key(data.path(), || [8; 32]).is_err());
     }
 }

@@ -27,7 +27,7 @@ use kernel::{blocking, core};
 use self::confirm::ConfirmSheet;
 use self::connect::ConnectSheet;
 use self::invite::InviteSheet;
-use super::{RELAY_BLOCK, host, host_key};
+use super::{RELAY_BLOCK, host, host_key_id};
 use crate::shell;
 use kit::Tone;
 use kit::basis::{body, column, heading, row, small};
@@ -260,7 +260,7 @@ pub(crate) async fn local_invitation(
             None => {
                 cx.update(|cx| {
                     blocking::run(cx, move || {
-                        host_key(&data_dir).map(|k| k.public().to_string())
+                        host_key_id(&data_dir)
                     })
                 })
                 .await?

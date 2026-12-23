@@ -1,6 +1,5 @@
 mod api;
 mod host_update;
-mod key;
 mod machines;
 mod nat;
 mod network;
@@ -9,9 +8,9 @@ pub mod ports;
 mod register;
 
 pub use api::*;
-use key::host_key;
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex as SyncMutex};
 
@@ -688,6 +687,11 @@ fn install_inner(service: bool, cx: &mut App) {
         }
     })
     .detach();
+}
+
+fn host_key(data: &Path) -> Result<SecretKey> {
+    let key = detached_core::remote::host_key(data, || SecretKey::generate().to_bytes())?;
+    Ok(SecretKey::from_bytes(&key))
 }
 
 fn endpoint(serve: bool, cx: &App) -> Task<Result<Link>> {
