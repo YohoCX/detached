@@ -546,12 +546,14 @@ fn a_late_file_does_not_close_the_choice_of_a_branch(cx: &mut TestAppContext) {
 fn the_menu_keys_open_the_menu_of_the_line(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         let r = repo(sb, "app");
-        sb.commit(&r, "hello.txt", "hi\n", "add hello");
+        sb.commit_files(&r, "files", [("docs/a.md", "a\n"), ("hello.txt", "hi\n")]);
     });
     open_tree(cx, "app");
-    wait_until(cx, |cx| tree(cx).contains(&"hello.txt".into()));
-    click_row(cx, "hello.txt");
-    wait_until(cx, |cx| editor_text(cx).as_deref() == Some("hi\n"));
+    wait_until(cx, |cx| tree(cx).contains(&"docs".into()));
+    click_row(cx, "docs");
+    click_row(cx, "docs");
+    cx.press("down");
+    assert_eq!(at_line(cx).as_deref(), Some("hello.txt"));
     let copied = |cx: &mut VisualTestContext| cx.read_from_clipboard()?.text();
     cx.press("shift-f10");
     cx.click("copy-path");
