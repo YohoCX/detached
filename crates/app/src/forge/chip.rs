@@ -119,7 +119,7 @@ impl MrChip {
         let form_invalid = self
             .form
             .as_ref()
-            .is_some_and(|f| scope_changed || !w.session_repos().iter().any(|r| r.path == f.repo));
+            .is_some_and(|f| scope_changed || !w.repos_at_hand().iter().any(|r| r.path == f.repo));
         if scope_changed || (&repo, &key) != (&self.repo, &self.key) || form_invalid {
             self.scope = scope.clone();
             (self.repo, self.key) = (repo, key);
@@ -383,7 +383,7 @@ impl Render for MrChip {
         };
         let t = theme(cx);
         let w = Workspace::get(cx);
-        let repo_name = (w.session_repos().len() >= 2).then(|| w.name_of(&repo).to_string());
+        let repo_name = (w.repos_at_hand().len() >= 2).then(|| w.name_of(&repo).to_string());
         let num = super::mr::number(&mr);
         let title = super::mr::bare_title(&mr);
         let label = format!("{num} {title}");

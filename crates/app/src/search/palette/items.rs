@@ -108,7 +108,7 @@ impl Palette {
             }
             Some(Mode::Checkout(_, writable)) => {
                 let items: Vec<_> = Workspace::get(cx)
-                    .session_repos()
+                    .repos_at_hand()
                     .iter()
                     .filter(|repo| !writable || !repo.read_only)
                     .map(|repo| Item::Checkout {

@@ -23,7 +23,7 @@ pub(crate) fn choose_checkout_in(
 ) {
     let w = Workspace::get(cx);
     let repos: Vec<_> = w
-        .session_repos()
+        .repos_at_hand()
         .iter()
         .filter(|r| !writable || !r.read_only)
         .collect();
@@ -39,7 +39,7 @@ pub(crate) fn choose_checkout_in(
         let w = Workspace::get(cx);
         if w.id() == owner.0.as_deref()
             && w.session_id() == owner.1
-            && w.session_repos()
+            && w.repos_at_hand()
                 .iter()
                 .any(|r| r.path == repo && (!writable || !r.read_only))
         {
