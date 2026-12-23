@@ -89,7 +89,8 @@ fn labels_activate_the_visible_control_and_leave_text_input_alone(cx: &mut TestA
 #[gpui_kit::test]
 fn labels_follow_the_visible_sheet_and_escape_only_cancels_the_labels(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
-    act(app, "ports.open");
+    app.update(detached_app::remote::open_connect);
+    wait_until(app, |cx| cx.find("overlay.panel").is_some());
     assert!(app.find("overlay.panel").is_some());
     app.press("f");
     let sheet = labels(app);

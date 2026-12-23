@@ -141,18 +141,15 @@ impl BranchesTab {
 }
 
 fn menu_of(b: &Branch, state: &Entity<BranchState>) -> Menu {
-    acts(b)
-        .into_iter()
-        .enumerate()
-        .fold(menu(), |menu, (n, act)| {
-            let (b, state) = (b.clone(), state.clone());
-            let item = item(act.id(), act.label());
-            let (item, menu) = match act {
-                Act::Delete | Act::DeleteRemote => (item.danger(), menu.line()),
-                _ => (item, menu),
-            };
-            menu.item(item.on_click(move |window, cx| act.run(&b, &state, window, cx)))
-        })
+    acts(b).into_iter().fold(menu(), |menu, act| {
+        let (b, state) = (b.clone(), state.clone());
+        let item = item(act.id(), act.label());
+        let (item, menu) = match act {
+            Act::Delete | Act::DeleteRemote => (item.danger(), menu.line()),
+            _ => (item, menu),
+        };
+        menu.item(item.on_click(move |window, cx| act.run(&b, &state, window, cx)))
+    })
 }
 
 impl Render for BranchesTab {

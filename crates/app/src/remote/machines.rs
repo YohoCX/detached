@@ -8,7 +8,7 @@ use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     Render, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
-use kernel::calls::ScopeId;
+use kernel::calls::{Machine, ScopeId};
 use kernel::remote::LinkState;
 use kernel::remote::devices::{self, Access, Command, Devices, Knock};
 use kernel::update;
@@ -185,7 +185,8 @@ impl Machines {
             .when(
                 (host.as_ref()).is_none_or(|h| h.state == LinkState::Online),
                 |r| r.control(terminal(host.as_ref())),
-            );
+            )
+            .control(ports(scope.machine.clone()));
         let devices = match &host {
             Some(host) => host.remote.read(cx).devices().cloned(),
             None => devices::snapshot(cx),
@@ -365,6 +366,12 @@ fn terminal(host: Option<&HostView>) -> Button {
                 crate::actions::dispatch(window, cx, "panel.terminal");
             });
         })
+}
+
+fn ports(machine: Machine) -> Button {
+    button("machine.ports", "Ports")
+        .quiet()
+        .on_click(move |_, window, cx| remote::ports::open_for(machine.clone(), window, cx))
 }
 
 fn turn_on(host: Option<&HostView>) -> Button {

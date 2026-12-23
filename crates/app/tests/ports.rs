@@ -195,19 +195,15 @@ fn ports_screen_forwards_bytes_shows_pill_and_survives_workspace_switch(cx: &mut
     pick_place(&mut client, "Ports");
     wait_until(&mut client, |cx| cx.find("ports").is_some());
 
-    let port_label = format!(":{web_port}");
-    wait_until(&mut client, |cx| {
-        (0..16usize).any(|i| label(cx, ("ports.row", i)).as_deref() == Some(port_label.as_str()))
-    });
-    let row_idx = (0..16usize)
-        .find(|&i| label(&mut client, ("ports.row", i)).as_deref() == Some(port_label.as_str()))
-        .unwrap();
-    assert!(
-        desc(&mut client, ("ports.row", row_idx))
-            .as_deref()
-            .is_some_and(|d| d.contains("web")),
-        "expected owner web on port row"
-    );
+    // The row says the port and whose it is.
+    let port_label = format!(":{web_port}, web ");
+    let row_at = |cx: &mut VisualTestContext| {
+        (0..64usize).find(|&i| {
+            label(cx, ("ports.row", i)).is_some_and(|l| l.starts_with(port_label.as_str()))
+        })
+    };
+    wait_until(&mut client, |cx| row_at(cx).is_some());
+    let row_idx = row_at(&mut client).unwrap();
 
     // Forward the port via Enter; pill appears and bytes flow through the tunnel.
     for _ in 0..row_idx {
@@ -248,7 +244,10 @@ fn ports_screen_forwards_bytes_shows_pill_and_survives_workspace_switch(cx: &mut
     });
     let edited_local = client.update(|_, cx| ports::get(&host_id, web_port, cx).unwrap().local);
     assert_eq!(echo_round_trip(edited_local, "edited port"), "edited port");
-    client.press("escape");
+
+    // Asked for once more, the page goes back to the one before it.
+    client.update(|w, cx| actions::dispatch(w, cx, "ports.open"));
+    wait_until(&mut client, |cx| cx.find("ports").is_none());
 
     // The machine says how many ports are forwarded from it.
     client.press("secondary-o");
@@ -281,7 +280,7 @@ fn ports_screen_forwards_bytes_shows_pill_and_survives_workspace_switch(cx: &mut
         "after workspace switch"
     );
 
-    // Stop the forward from Ports screen opened via leader P (`ports.open`) + `x`.
+    // Stop the forward from the Ports page opened by leader P (`ports.open`) + `x`.
     let leader = if cfg!(target_os = "macos") {
         "cmd-shift-space"
     } else {

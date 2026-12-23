@@ -8,6 +8,7 @@ use super::{active_host, machines, network, ports};
 pub(super) fn register(cx: &mut App) -> Vec<crate::actions::Registration> {
     let _ = ports::Forwards::global(cx);
     machines::register(cx);
+    ports::register(cx);
     crate::settings::register_page_after(cx, "accounts", "remote", "Network", network::page);
     crate::window::foot(cx, crate::window::Foot::Machine, 0, ports::pill);
     crate::terminal::api::register_remote_host(cx, |cx| {
@@ -26,6 +27,6 @@ pub(super) fn register(cx: &mut App) -> Vec<crate::actions::Registration> {
         "ports.open",
         "Ports",
         crate::actions::Group::View,
-        ports::toggle_active,
+        ports::toggle,
     )]
 }
