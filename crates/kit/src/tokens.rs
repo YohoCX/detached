@@ -359,6 +359,15 @@ pub mod files {
     }
 }
 
+/// A chart of bars: its height and how wide a bar is.
+pub mod bars {
+    use gpui_kit::{Pixels, px};
+
+    pub const HIGH: Pixels = px(112.);
+    pub const LEAST: Pixels = px(4.);
+    pub const MOST: Pixels = px(28.);
+}
+
 /// A theme as a small picture.
 pub mod theme_tile {
     use gpui_kit::{Pixels, px};
