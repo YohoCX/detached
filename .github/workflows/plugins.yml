@@ -68,7 +68,7 @@ jobs:
         run: |
           cargo build --release --locked -p detached-plugins-native --target ${{ matrix.rust_target }}
           mkdir -p bins
-          for pair in outline:detached-outline linear:detached-linear slack-ci:detached-slack-ci; do
+          for pair in outline:detached-outline linear:detached-linear slack-ci:detached-slack-ci http:detached-http; do
             id=${pair%%:*}
             bin=${pair#*:}
             version=$(sed -n 's/^version *= *"\(.*\)"$/\1/p' "docs/plugins/$id/plugin.toml" | tr -d '\r')
@@ -141,6 +141,7 @@ jobs:
               outline) bin="detached-outline" ;;
               linear) bin="detached-linear" ;;
               slack-ci) bin="detached-slack-ci" ;;
+              http) bin="detached-http" ;;
             esac
             if [ -n "$bin" ]; then
               targets_json='{}'

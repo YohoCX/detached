@@ -4,10 +4,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::{RpcError, parse_rfc3339, post_json, serve_stdio};
+use crate::{RpcError, mcp_init, mcp_tool_result, parse_rfc3339, post_json, serve_stdio};
 
 const DEFAULT_API_URL: &str = "https://app.getoutline.com/api";
-const PROTOCOL_VERSION: &str = "2025-06-18";
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 pub struct Outline {
@@ -35,14 +34,7 @@ impl Outline {
 
     pub fn handle(&self, method: &str, params: &Value) -> Result<Value, RpcError> {
         match method {
-            "initialize" => Ok(json!({
-                "protocolVersion": params["protocolVersion"].as_str().unwrap_or(PROTOCOL_VERSION),
-                "capabilities": {"tools": {}},
-                "serverInfo": {
-                    "name": "detached-outline",
-                    "version": env!("CARGO_PKG_VERSION"),
-                },
-            })),
+            "initialize" => Ok(mcp_init("detached-outline", params)),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({"tools": tools_list()})),
             "tools/call" => Ok(self.call_tool(params)),
@@ -99,10 +91,7 @@ impl Outline {
             "get_document_backlinks" => self.tool_document_backlinks(args),
             _ => Err(format!("Unknown tool {name}")),
         };
-        match res {
-            Ok(text) => json!({"content": [{"type": "text", "text": text}], "isError": false}),
-            Err(err) => json!({"content": [{"type": "text", "text": err}], "isError": true}),
-        }
+        mcp_tool_result(res)
     }
 
     fn tool_search_documents(&self, args: &Value) -> Result<String, String> {

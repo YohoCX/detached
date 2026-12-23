@@ -1,6 +1,7 @@
 //! Shared JSON-RPC 2.0 stdio transport, rustls HTTP client, and RFC 3339 timestamp parser
 //! for Detached's native plugin binaries.
 
+pub mod http;
 pub mod linear;
 pub mod outline;
 pub mod slack_ci;
@@ -15,6 +16,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 const MAX_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
+const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct RpcError {
@@ -43,6 +45,37 @@ pub struct HttpResponse {
     pub body: Vec<u8>,
 }
 
+pub(crate) fn rpc_reply(id: Value, res: Result<Value, RpcError>) -> Value {
+    match res {
+        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+        Err(err) => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {"code": err.code, "message": err.message},
+        }),
+    }
+}
+
+pub(crate) fn mcp_init(name: &str, params: &Value) -> Value {
+    json!({
+        "protocolVersion": params["protocolVersion"]
+            .as_str()
+            .unwrap_or(MCP_PROTOCOL_VERSION),
+        "capabilities": {"tools": {}},
+        "serverInfo": {
+            "name": name,
+            "version": env!("CARGO_PKG_VERSION"),
+        },
+    })
+}
+
+pub(crate) fn mcp_tool_result(res: Result<String, String>) -> Value {
+    match res {
+        Ok(text) => json!({"content": [{"type": "text", "text": text}], "isError": false}),
+        Err(err) => json!({"content": [{"type": "text", "text": err}], "isError": true}),
+    }
+}
+
 /// Dispatches one JSON-RPC 2.0 line; returns `None` for blank lines, bad JSON, or notifications.
 pub fn dispatch_line(
     line: &str,
@@ -60,15 +93,7 @@ pub fn dispatch_line(
         .unwrap_or_default();
     let empty = json!({});
     let params = msg.get("params").filter(|v| !v.is_null()).unwrap_or(&empty);
-    let reply = match handle(method, params) {
-        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-        Err(err) => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": {"code": err.code, "message": err.message},
-        }),
-    };
-    Some(reply)
+    Some(rpc_reply(id, handle(method, params)))
 }
 
 /// Serves line-delimited JSON-RPC 2.0 over stdin/stdout until EOF.

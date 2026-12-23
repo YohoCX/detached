@@ -17,6 +17,10 @@ path = "src/bin/detached-linear.rs"
 name = "detached-slack-ci"
 path = "src/bin/detached-slack-ci.rs"
 
+[[bin]]
+name = "detached-http"
+path = "src/bin/detached-http.rs"
+
 [dependencies]
 serde_json.workspace = true
 ureq = { version = "3.5", default-features = false, features = ["rustls"] }

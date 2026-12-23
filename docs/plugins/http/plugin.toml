@@ -1,0 +1,13 @@
+detached    = 3
+id          = "http"
+name        = "HTTP"
+description = "Run .http and .rest request files and send requests from agents without exposing secrets."
+version     = "0.1.0"
+
+[[files]]
+extensions = ["http", "rest"]
+private    = "Requests"
+
+[mcp]
+run   = ["detached-http"]
+tools = ["requests", "send", "save"]
