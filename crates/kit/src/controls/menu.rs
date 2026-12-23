@@ -36,6 +36,7 @@ pub struct Item {
     disabled: bool,
     inside: Option<Rc<Menu>>,
     on_click: Option<Act>,
+    on_close: Option<Act>,
 }
 
 pub fn item(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Item {
@@ -51,6 +52,7 @@ pub fn item(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Item {
         disabled: false,
         inside: None,
         on_click: None,
+        on_close: None,
     }
 }
 
@@ -103,6 +105,12 @@ impl Item {
 
     pub fn on_click(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Rc::new(f));
+        self
+    }
+
+    /// What it names can be closed from here, by a × at its end.
+    pub fn on_close(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_close = Some(Rc::new(f));
         self
     }
 }

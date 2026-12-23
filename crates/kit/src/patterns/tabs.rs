@@ -9,10 +9,10 @@ use gpui_kit::{
     Styled, Window, div, prelude::FluentBuilder,
 };
 
-use crate::basis::{Icon, ring_inside, row, small, target, tiny, walks};
-use crate::controls::{Menu, context_menu, tip, wider};
-use crate::theme::{Colors, colors};
-use crate::tokens::{CHEVRON, DOT, height, space, text, width};
+use crate::basis::{ring_inside, row, small, target, tiny, walks};
+use crate::controls::{Menu, context_menu, cross, tip, wider};
+use crate::theme::colors;
+use crate::tokens::{DOT, height, space, text, width};
 
 type OnTab = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 type Acts = Rc<dyn Fn(usize, &mut App) -> Menu>;
@@ -124,7 +124,6 @@ struct Strip {
 
 impl RenderOnce for Tabs {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let c = colors(cx);
         let (n, picked) = (self.tabs.len(), self.picked);
         let strip = window.use_keyed_state(self.id.clone(), cx, |_, cx| Strip {
             focus: cx.focus_handle(),
@@ -147,7 +146,7 @@ impl RenderOnce for Tabs {
                 let close = self
                     .on_close
                     .clone()
-                    .map(|f| cross(ix, &tab, ix == picked, f, c));
+                    .map(|f| close(ix, &tab, ix == picked, f, cx));
                 let (pick, again) = (self.on_pick.clone(), self.on_again.clone());
                 let id = tab.id.clone();
                 let face = face(tab, ix == picked, window, cx)
@@ -230,7 +229,7 @@ fn face(tab: Tab, picked: bool, window: &Window, cx: &App) -> Base {
 }
 
 /// Closes the tab. Until the pointer comes, the mark of what is not saved is in its place.
-fn cross(ix: usize, tab: &Tab, picked: bool, close: OnTab, c: Colors) -> impl IntoElement + use<> {
+fn close(ix: usize, tab: &Tab, picked: bool, act: OnTab, cx: &App) -> impl IntoElement + use<> {
     let shown = if picked && !tab.dirty { 1. } else { 0. };
     let dirty = tab.dirty.then(|| {
         (div()
@@ -240,22 +239,12 @@ fn cross(ix: usize, tab: &Tab, picked: bool, close: OnTab, c: Colors) -> impl In
             .items_center()
             .justify_center())
         .group_hover("tab", |s| s.opacity(0.))
-        .child(div().size(DOT).rounded_full().bg(c.t2))
+        .child(div().size(DOT).rounded_full().bg(colors(cx).t2))
     });
-    let cross = Base::new(("close", ix))
-        .accessibility_label(format!("Close {}", tab.title))
-        .focusable(false)
-        .size(height::letter())
-        .rounded_full()
-        .text_color(c.t2)
+    let name = format!("Close {}", tab.title);
+    let cross = cross(("close", ix), name, move |w, cx| act(ix, w, cx), cx)
         .opacity(shown)
-        .group_hover("tab", |s| s.opacity(1.))
-        .hover(|s| s.bg(c.at).text_color(c.t1))
-        .child(Icon::Close.size(CHEVRON))
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            close(ix, window, cx);
-        });
+        .group_hover("tab", |s| s.opacity(1.));
     div().relative().flex_none().children(dirty).child(cross)
 }
 
