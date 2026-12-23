@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::adapters::{self, BLOCK, Cli, Provider, Version};
+use crate::adapters::{self, Cli, Provider, Version};
 use crate::asks::{Act, Guard};
 use crate::backend::{
     self, Account, Answer, Ask, Backend, Caps, Choice, Config, ContextPart, Event, Events, Exit,
@@ -282,15 +282,7 @@ fn configured_cli(
     p: &'static Provider,
     deadline: Option<Instant>,
 ) -> Result<(OsString, Version)> {
-    let config: adapters::Config = core.get_settings().block(BLOCK).unwrap_or_default();
-    let setting = config.cli.get(p.id).map(String::as_str);
-    let env = core.env();
-    let cli = adapters::find_cli(p, setting, &env).ok_or_else(|| {
-        Error::Other(format!(
-            "{} is not installed: see Installed agents in Settings",
-            p.name
-        ))
-    })?;
+    let (cli, env) = adapters::installed_cli(core, p)?;
     let has = core.cli_version(p, &cli, &env, deadline, false)?;
     Ok((cli.into_os_string(), has))
 }

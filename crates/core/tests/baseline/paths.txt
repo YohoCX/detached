@@ -1,4 +1,3 @@
-path_base crates/app/src/chat/list.rs 2
 path_base crates/app/src/chat/state.rs 1
 path_base crates/app/src/chat/tabs.rs 1
 path_base crates/app/src/chat/view.rs 2
@@ -137,7 +136,6 @@ path_base crates/app/src/usage/table.rs 1
 path_base crates/app/src/usage/view.rs 1
 path_base crates/app/src/util/widgets.rs 1
 path_base crates/app/src/window.rs 1
-path_component crates/app/src/chat/list.rs 1
 path_component crates/app/src/chat/open/history.rs 1
 path_component crates/app/src/chat/view.rs 1
 path_component crates/app/src/chat/view/ask.rs 1

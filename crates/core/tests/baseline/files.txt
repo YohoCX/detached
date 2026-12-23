@@ -1,4 +1,3 @@
-crates/app/src/chat/list.rs src 1212
 crates/app/src/files/diff.rs src 936
 crates/app/src/files/markdown.rs src 1196
 crates/app/src/jira/board.rs src 1732
@@ -11,7 +10,7 @@ crates/app/src/sessions/provision/view.rs src 1157
 crates/app/src/terminal/ghostty.rs src 972
 crates/core/src/adapters.rs src 1252
 crates/core/src/backend.rs src 852
-crates/core/src/claude.rs src 1744
+crates/core/src/claude.rs src 1740
 crates/core/src/codex/session.rs src 879
 crates/core/src/council/record.rs src 1015
 crates/core/src/council/run.rs src 1487

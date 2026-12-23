@@ -11,7 +11,6 @@ allow_attr crates/ui/src/lib.rs 1
 command_new crates/app/src/main.rs 2
 command_new crates/app/src/owner/service.rs 2
 local_fmt crates/app/src/sessions/mission/next.rs 1
-px_literal crates/app/src/chat/list.rs 1
 px_literal crates/app/src/chat/view.rs 1
 px_literal crates/app/src/chat/view/transcript/status.rs 1
 px_literal crates/app/src/dock/panes.rs 1

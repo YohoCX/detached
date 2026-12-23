@@ -176,6 +176,31 @@ impl ChatView {
         }
     }
 
+    /// Puts a message that did not go back into the box, over what is written there.
+    pub(super) fn take_back(
+        &mut self,
+        prompt: Prompt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Prompt { text, parts, .. } = prompt;
+        let parts = parts.into_iter().map(Attached::restored);
+        self.attached.extend(parts);
+        self.input.update(cx, |s, cx| {
+            let input = s.value();
+            if input.is_empty() {
+                return s.set_value(&text, window, cx);
+            }
+            let offset = text.len() + 1;
+            let range = s.selected_range();
+            let reversed = s.is_selection_reversed();
+            s.set_value(format!("{text}\n{input}"), window, cx);
+            let range = range.start + offset..range.end + offset;
+            s.set_selected_range_with_direction(range, reversed, cx);
+        });
+        self.composer_changed(cx);
+    }
+
     pub(super) fn observe_outgoing(entry: &Entity<Outgoing>, cx: &mut Context<Self>) {
         cx.observe(entry, |this, _, cx| {
             this.transcript = None;

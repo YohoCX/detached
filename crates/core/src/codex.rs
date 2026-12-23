@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::adapters::{self, BLOCK, CODEX, Cli};
+use crate::adapters::{self, CODEX, Cli};
 use crate::backend::{
     self, Account, Backend, Caps, Events, History, Kind, Mode, Opened, Past, Prompt, Setting, Spec,
     Update,
@@ -119,12 +119,7 @@ fn connect(
     project: Option<(&Path, bool)>,
     deadline: Instant,
 ) -> Result<(Transport, String, Option<String>)> {
-    let config: adapters::Config = core.get_settings().block(BLOCK).unwrap_or_default();
-    let env = core.env();
-    let setting = config.cli.get(CODEX.id).map(String::as_str);
-    let cli = adapters::find_cli(&CODEX, setting, &env).ok_or_else(|| {
-        Error::Other("Codex is not installed: see Installed agents in Settings".into())
-    })?;
+    let (cli, env) = adapters::installed_cli(core, &CODEX)?;
     let version = core.cli_version(&CODEX, &cli, &env, Some(deadline), false)?;
     if let Cli::Old(need) = adapters::check_own_cli(&CODEX, None, &version) {
         return Err(Error::Other(format!(
