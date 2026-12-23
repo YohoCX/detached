@@ -2,9 +2,7 @@ crates/app/src/files/markdown.rs src 1196
 crates/app/src/jira/board.rs src 1732
 crates/app/src/jira/view.rs src 1014
 crates/app/src/owner.rs src 847
-crates/app/src/plugins/tab.rs src 856
 crates/app/src/remote.rs src 868
-crates/app/src/remote/ports.rs src 1540
 crates/app/src/sessions/provision/view.rs src 1157
 crates/app/src/terminal/ghostty.rs src 972
 crates/core/src/adapters.rs src 1252

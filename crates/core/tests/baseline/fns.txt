@@ -9,10 +9,7 @@ crates/app/src/jira/board.rs render_card 218
 crates/app/src/jira/board.rs render_filter_row 166
 crates/app/src/jira/view.rs render_list 218
 crates/app/src/main.rs main 202
-crates/app/src/plugins/tab.rs render 240
 crates/app/src/remote.rs install_inner 143
-crates/app/src/remote/ports.rs build_screen 127
-crates/app/src/remote/ports.rs detail 215
 crates/app/src/remote/ports.rs start_inner 198
 crates/app/src/repos/mod.rs register_actions 145
 crates/app/src/repos/places.rs open_target 121
@@ -21,9 +18,8 @@ crates/app/src/sessions/provision/view.rs render_management 223
 crates/app/src/sessions/provision/view.rs render_result 213
 crates/app/src/sessions/provision/view.rs repository 172
 crates/app/src/sessions/sheet.rs render 182
-crates/app/src/shell.rs new 175
+crates/app/src/shell.rs new 174
 crates/app/src/shell/view.rs sync_watchers 121
-crates/app/src/status_bar.rs render 183
 crates/app/src/terminal/view.rs render 165
 crates/core/src/claude.rs ended 126
 crates/core/src/claude.rs start_in 155
