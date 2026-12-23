@@ -486,13 +486,13 @@ pub(super) fn council_lines(t: &Tool, shown_repo: Option<&str>) -> Vec<String> {
     lines.extend(get("budget").and_then(|b| b.as_u64()).map(|b| {
         format!(
             "Budget: {} tokens, then it pauses and asks",
-            ui::fmt::tokens(b)
+            kit::fmt::tokens(b)
         )
     }));
     lines.extend(
         get("estimate")
             .and_then(|e| e.as_u64())
-            .map(|e| format!("About {} tokens, from earlier runs", ui::fmt::tokens(e))),
+            .map(|e| format!("About {} tokens, from earlier runs", kit::fmt::tokens(e))),
     );
     let why = text("why");
     lines.push(match get("trusted").and_then(|w| w.as_bool()) {

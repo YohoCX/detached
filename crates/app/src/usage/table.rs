@@ -11,9 +11,9 @@ use gpui_kit::{
 };
 use kit::basis::{column, row, small, tiny};
 use kit::controls::{segmented, tip};
+use kit::fmt::tokens;
 use kit::patterns::{Sort, col, empty, table};
 use kit::tokens::{height, space};
-use ui::fmt::tokens;
 
 use super::format::{
     cache, cache_cell, cache_tip, cost, cost_source, footnote, input_cell, input_tip, spent, time,

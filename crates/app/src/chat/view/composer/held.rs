@@ -60,7 +60,7 @@ impl ChatView {
             if text.lines().count() > PREVIEW {
                 tip.push_str("\n…");
             }
-            let lines = ui::fmt::count(text.lines().count(), "line", "lines");
+            let lines = kit::fmt::count(text.lines().count(), "line", "lines");
             held(
                 SharedString::from(format!("chat.paste.{i}")),
                 format!("Pasted, {lines}"),

@@ -428,7 +428,7 @@ fn part(s: &Session) -> Option<u64> {
 
 fn context(s: &Session) -> Option<Item> {
     let (used, max) = s.usage?;
-    let count = ui::fmt::tokens;
+    let count = kit::fmt::tokens;
     let row = item("chat.context", "Context").place(format!("{}% of {}", part(s)?, count(max)));
     let all = item("chat.context.all", "All").place(count(used));
     let inside = s

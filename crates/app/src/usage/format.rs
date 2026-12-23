@@ -2,7 +2,7 @@
 
 use detached_core::limits::reset_time;
 use detached_core::usage::{Totals, WindowShare};
-use ui::fmt::tokens;
+use kit::fmt::tokens;
 
 const PERIODS_MOST: usize = 10;
 
@@ -147,7 +147,7 @@ pub(super) fn share_tip(s: &WindowShare) -> String {
     if rest > 0 {
         lines.push(format!(
             "… and {} before",
-            ui::fmt::count(rest, "period", "periods")
+            kit::fmt::count(rest, "period", "periods")
         ));
     }
     lines.join("\n")
