@@ -3,13 +3,9 @@
 pub(crate) mod alerts;
 pub(crate) mod quick_look;
 
-use gpui_kit::{
-    AnyElement, App, Div, FontWeight, IntoElement, ParentElement, SharedString, Styled, Window, div,
-};
+use gpui_kit::{App, Window};
 
 pub(crate) use quick_look::{OnSelect, QuickLookItem};
-use ui::theme::mono;
-use ui::{self, radius, space, text, theme};
 
 pub(crate) fn open_quick_look(
     items: Vec<QuickLookItem>,
@@ -19,33 +15,4 @@ pub(crate) fn open_quick_look(
     cx: &mut App,
 ) {
     quick_look::open(items, index, on_select, window, cx);
-}
-
-pub(super) fn section_label(label: impl Into<SharedString>, cx: &App) -> Div {
-    let text = label.into().to_uppercase();
-    div()
-        .text_size(text::label())
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme(cx).muted)
-        .child(text)
-}
-
-pub(super) fn kbd_on_primary(chord: impl Into<SharedString>, cx: &App) -> AnyElement {
-    let t = theme(cx);
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .px(space::XS)
-        .rounded(radius::KBD)
-        .border_1()
-        .border_color(t.primary_fg.opacity(0.28))
-        .bg(t.primary_fg.opacity(0.16))
-        .font_family(mono(cx))
-        .text_size(text::label())
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(t.primary_fg)
-        .child(chord.into())
-        .into_any_element()
 }

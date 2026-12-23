@@ -1,5 +1,4 @@
-//! Quick Look: floating in-window peek (no scrim) on Space for commits and their files.
-//! Renders syntax-highlighted code, Markdown, images, or commit details; ←/→ siblings, ↵ opens tab.
+//! Quick Look over the window, on Space: a commit, a changed file, what was attached to a chat.
 
 mod sections;
 
@@ -8,28 +7,42 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use detached_core::types::{Content, Side};
-use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, Image, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, Role, StatefulInteractiveElement, Styled,
-    Task, Window, div, prelude::FluentBuilder,
+    App, AppContext, Context, Entity, FocusHandle, Image, InteractiveElement, IntoElement,
+    KeyBinding, ParentElement, Render, Styled, Task, Window, div,
 };
 use kernel::blocking;
 use kernel::calls::{CommitComparison, CommitView, FileData, FileSource, Scope};
 use kernel::doc::{DiffDoc, Doc};
 use kernel::workspace::Workspace;
+use kit::basis::{Icon, row, tiny};
+use kit::code::EditorState;
+use kit::controls::{Button, button, icon_button};
+use kit::highlight::Language;
+use kit::markdown::{Markdown, data_image, is_markdown};
+use kit::patterns::sheet;
+use kit::tokens::space;
 
 use crate::dock;
 use crate::files::{DiffOptions, DiffView, Links, image_format, markdown_options_in};
 use crate::util::Status;
-use kit::markdown::{Markdown, data_image, is_markdown};
-use render::{CodeView, language_for};
-use ui::key_hints::HintClick;
-use ui::overlay::{Kind, Layer};
-use ui::theme::{mono, segment};
-use ui::{self, radius, space, text, theme};
+use crate::window;
 
-pub(crate) const ID: &str = "popup.quickLook";
+const LOOK: &str = "ql.peek";
+const CONTEXT: &str = "QuickLook";
+
+gpui_kit::actions!(quick_look, [Before, After, OpenTab, Close]);
+
+pub(crate) fn register(cx: &mut App) {
+    let on = Some(CONTEXT);
+    let before = ["left", "k", "ctrl-p"].map(|key| KeyBinding::new(key, Before, on));
+    let after = ["right", "j", "ctrl-n"].map(|key| KeyBinding::new(key, After, on));
+    cx.bind_keys(before.into_iter().chain(after));
+    cx.bind_keys([
+        KeyBinding::new("enter", OpenTab, on),
+        KeyBinding::new("space", Close, on),
+    ]);
+}
 
 #[derive(Clone, Debug)]
 pub(crate) enum QuickLookItem {
@@ -84,7 +97,7 @@ enum Loaded {
     Code {
         lang: &'static str,
         bytes: usize,
-        view: Entity<CodeView>,
+        state: Entity<EditorState>,
     },
     Markdown {
         bytes: usize,
@@ -116,6 +129,7 @@ pub(crate) struct QuickLook {
     full_file: bool,
     commit_diff: Option<(usize, Entity<DiffView>)>,
     on_select: Option<OnSelect>,
+    focus: FocusHandle,
     _load: Task<()>,
 }
 
@@ -136,6 +150,7 @@ impl QuickLook {
             full_file: false,
             commit_diff: None,
             on_select,
+            focus: cx.focus_handle(),
             _load: Task::ready(()),
         };
         this.load_current(window, cx);
@@ -165,7 +180,7 @@ impl QuickLook {
             return;
         }
         let Some(item) = self.current() else { return };
-        crate::shell::close_overlay(window, cx);
+        window::sink(window, cx);
         match item {
             QuickLookItem::Commit { repo, sha, .. } => {
                 crate::history::open_commit(repo, sha, window, cx);
@@ -175,46 +190,6 @@ impl QuickLook {
                     dock::open_doc(doc, true, window, cx);
                 }
             }
-        }
-    }
-
-    fn handle_key(
-        &mut self,
-        e: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let m = &e.keystroke.modifiers;
-        if m.control && !m.alt && !m.platform && !m.shift {
-            return match e.keystroke.key.as_str() {
-                "p" => {
-                    self.step(-1, window, cx);
-                    true
-                }
-                "n" => {
-                    self.step(1, window, cx);
-                    true
-                }
-                _ => false,
-            };
-        }
-        if m.control || m.alt || m.platform {
-            return false;
-        }
-        match e.keystroke.key.as_str() {
-            "left" | "k" => {
-                self.step(-1, window, cx);
-                true
-            }
-            "right" | "j" => {
-                self.step(1, window, cx);
-                true
-            }
-            "enter" => {
-                self.open_in_tab(window, cx);
-                true
-            }
-            _ => false,
         }
     }
 
@@ -277,8 +252,13 @@ impl QuickLook {
                 ql.loaded = match raw {
                     RawLoaded::Code { lang, text } => {
                         let bytes = text.len();
-                        let view = cx.new(|cx| CodeView::new(lang, text, window, cx));
-                        Loaded::Code { lang, bytes, view }
+                        let state = cx.new(|cx| {
+                            let mut state = EditorState::new(window, cx);
+                            state.set_highlighter(lang, cx);
+                            state.set_value(text, window, cx);
+                            state
+                        });
+                        Loaded::Code { lang, bytes, state }
                     }
                     RawLoaded::Markdown { links, text } => {
                         let bytes = text.len();
@@ -299,20 +279,14 @@ impl QuickLook {
     }
 
     fn select_commit_file(&mut self, index: usize, cx: &mut Context<Self>) {
-        let (Some(QuickLookItem::Commit { repo, .. }), Loaded::Commit(preview)) =
-            (self.current(), &self.loaded)
-        else {
+        let Loaded::Commit(preview) = &self.loaded else {
             return;
         };
         let Some(file) = preview.files.get(index) else {
             return;
         };
-        let doc = DiffDoc {
-            repo: repo.clone(),
-            path: file.path.clone(),
-            orig_path: file.orig_path.clone(),
-            left: preview.left.clone(),
-            right: preview.right.clone(),
+        let Some(doc) = self.commit_doc(file, preview) else {
+            return;
         };
         let view = match self.commit_diff.take() {
             Some((_, view)) => {
@@ -355,146 +329,77 @@ impl QuickLook {
         }
     }
 
-    fn render_header(&self, me: Entity<Self>, cx: &App) -> AnyElement {
-        let t = theme(cx);
-        let Some(item) = self.current() else {
-            return div()
-                .text_size(text::title())
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.fg)
-                .child("Quick Look")
-                .into_any_element();
-        };
-        let path = item.display_path();
-        let meta = self.meta();
+    /// What it is, and the way to the ones beside it.
+    fn beside(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let total = self.items.len();
-        let pos = format!("{} / {total}", self.index + 1);
-        let leading = match item {
-            QuickLookItem::Commit { sha, .. } => Some(
-                div()
-                    .flex_none()
-                    .px(space::SM)
-                    .py(space::XXS)
-                    .rounded(radius::BADGE)
-                    .bg(t.card)
-                    .font_family(mono(cx))
-                    .text_size(text::label())
-                    .text_color(t.muted)
-                    .child(ui::fmt::short_sha(sha, 7).to_string())
-                    .into_any_element(),
-            ),
-            _ => item
-                .status()
-                .map(|st| ui::status(st, cx).into_any_element()),
+        let status = self.current().and_then(QuickLookItem::status);
+        let step = |id: &'static str, icon, name: &'static str, by| {
+            icon_button(id, icon, name)
+                .on_click(cx.listener(move |this, _, window, cx| this.step(by, window, cx)))
         };
-        let prev_me = me.clone();
-        let next_me = me;
-        div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .justify_between()
-            .gap(space::MD)
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .gap(space::MD)
-                    .children(leading)
-                    .child(
-                        div()
-                            .id("ql.path")
-                            .test_support()
-                            .aria_label(path.clone())
-                            .min_w_0()
-                            .truncate()
-                            .font_family(mono(cx))
-                            .text_size(text::small())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.fg)
-                            .child(path),
-                    )
-                    .when(!meta.is_empty(), |h| {
-                        h.child(
-                            div()
-                                .id("ql.meta")
-                                .test_support()
-                                .aria_label(meta.clone())
-                                .flex_none()
-                                .font_family(mono(cx))
-                                .text_size(text::label())
-                                .text_color(t.muted)
-                                .child(meta),
-                        )
-                    }),
-            )
-            .when(total > 1, |h| {
-                h.child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(space::XS)
-                        .child(
-                            div()
-                                .id("ql.pos")
-                                .test_support()
-                                .aria_label(pos.clone())
-                                .font_family(mono(cx))
-                                .text_size(text::label())
-                                .text_color(t.muted)
-                                .child(pos),
-                        )
-                        .child(
-                            ui::quiet_button("ql.prev", "←", cx)
-                                .test_support()
-                                .role(Role::Button)
-                                .aria_label("Previous sibling")
-                                .h(segment::height())
-                                .on_hint_click(move |_, w, cx| {
-                                    prev_me.update(cx, |v, cx| v.step(-1, w, cx));
-                                }),
-                        )
-                        .child(
-                            ui::quiet_button("ql.next", "→", cx)
-                                .test_support()
-                                .role(Role::Button)
-                                .aria_label("Next sibling")
-                                .h(segment::height())
-                                .on_hint_click(move |_, w, cx| {
-                                    next_me.update(cx, |v, cx| v.step(1, w, cx));
-                                }),
-                        ),
-                )
-            })
-            .into_any_element()
+        let steps = (total > 1).then(|| {
+            row()
+                .gap(space::XS)
+                .child(tiny(format!("{} / {total}", self.index + 1)).dim())
+                .child(step("ql.prev", Icon::Back, "Previous", -1))
+                .child(step("ql.next", Icon::Next, "Next", 1))
+        });
+        row()
+            .children(status.map(|s| ui::status(s, cx)))
+            .child(tiny(self.meta()).faint())
+            .children(steps)
+    }
+
+    /// Between a changed file's diff and the whole of it.
+    fn whole_or_diff(&self, cx: &Context<Self>) -> Option<Button> {
+        let Some(QuickLookItem::Diff { status, .. }) = self.current() else {
+            return None;
+        };
+        let label = if self.full_file {
+            "Show diff"
+        } else {
+            "Full file"
+        };
+        (*status != Some(Status::Deleted)).then(|| {
+            button("ql.toggleMode", label)
+                .quiet()
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.full_file = !this.full_file;
+                    this.load_current(window, cx);
+                    cx.notify();
+                }))
+        })
     }
 }
 
 impl Render for QuickLook {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let path_label = self
-            .current()
-            .map(QuickLookItem::display_path)
-            .unwrap_or_default();
-        let body = self.body(&path_label, cx);
-        let footer = self.footer(cx);
-
-        div()
-            .id("ql.peek")
-            .test_support()
-            .aria_label(path_label)
+        let name = self.current().map(QuickLookItem::display_path);
+        let name = name.unwrap_or_default();
+        let body = div()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &Before, window, cx| this.step(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &After, window, cx| this.step(1, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenTab, window, cx| this.open_in_tab(window, cx)))
+            .on_action(|_: &Close, window, cx| window::sink(window, cx))
             .flex()
             .flex_col()
-            .flex_1()
-            .min_h_0()
             .size_full()
-            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
-            .child(footer)
-            .into_any_element()
+            .child(self.body(&name, cx));
+        let open = button("ql.openTab", "Open in a tab")
+            .main()
+            .on_click(cx.listener(|this, _, window, cx| this.open_in_tab(window, cx)));
+        let face = sheet(LOOK, name, |window, cx| window::sink(window, cx))
+            .whole()
+            .first(&self.focus)
+            .beside(self.beside(cx))
+            .child(body);
+        let face = self
+            .whole_or_diff(cx)
+            .into_iter()
+            .fold(face, |f, b| f.act(b));
+        face.act(open)
     }
 }
 
@@ -509,18 +414,7 @@ pub(crate) fn open(
         return;
     }
     let view = cx.new(|cx| QuickLook::new(items, index, on_select, window, cx));
-    let header_view = view.clone();
-    let body_view = view.clone();
-    let key_view = view.clone();
-    let layer = Layer::new(ID, "Quick Look", Kind::peek(), move |_, _| {
-        body_view.clone().into_any_element()
-    })
-    .fixed()
-    .trigger_key("space")
-    .watch(&view)
-    .header(move |_, cx| header_view.read(cx).render_header(header_view.clone(), cx))
-    .on_key(move |e, w, cx| key_view.update(cx, |v, cx| v.handle_key(e, w, cx)));
-    crate::shell::open_overlay(layer, window, cx);
+    window::float(LOOK, view, window, cx);
 }
 
 fn load_file(scope: &Scope, cx: &App, source: FileSource) -> Task<RawLoaded> {
@@ -567,7 +461,7 @@ fn load_file(scope: &Scope, cx: &App, source: FileSource) -> Task<RawLoaded> {
                 }
                 Ok(FileData::Content(Content::Text { text } | Content::Conflicted { text })) => {
                     RawLoaded::Code {
-                        lang: language_for(&path),
+                        lang: Language::of_path(&path).name,
                         text,
                     }
                 }

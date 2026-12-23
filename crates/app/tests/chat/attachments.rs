@@ -154,10 +154,10 @@ fn a_click_on_an_attachment_shows_its_saved_copy_in_quick_look(cx: &mut TestAppC
     assert_eq!(composer(cx).focused(), Some(true));
     cx.click("chat.attachment.File 2 · notes.txt");
     wait_until(cx, |cx| cx.find("ql.code").is_some());
-    assert_eq!(label(cx, "ql.path").as_deref(), Some("File 2 · notes.txt"));
+    assert_eq!(label(cx, "ql.peek").as_deref(), Some("File 2 · notes.txt"));
     cx.press("right");
     wait_until(cx, |cx| {
-        label(cx, "ql.path").as_deref() == Some("Image 1") && cx.find("ql.image").is_some()
+        label(cx, "ql.peek").as_deref() == Some("Image 1") && cx.find("ql.image").is_some()
     });
     cx.press("escape");
     assert!(cx.find("ql.peek").is_none());
@@ -184,7 +184,7 @@ fn a_click_on_an_attachment_shows_its_saved_copy_in_quick_look(cx: &mut TestAppC
         cx.press(&key.to_string());
     }
     wait_until(cx, |cx| {
-        label(cx, "ql.path").as_deref() == Some("File 2 · notes.txt")
+        label(cx, "ql.peek").as_deref() == Some("File 2 · notes.txt")
     });
     cx.press("escape");
     assert!(cx.find("ql.peek").is_none());

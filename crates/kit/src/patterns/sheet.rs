@@ -6,6 +6,7 @@ use gpui_kit::base::{Dialog, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
     Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder,
 };
 
 use crate::basis::Icon;
@@ -28,7 +29,9 @@ pub struct Sheet {
 pub(crate) struct Face {
     name: SharedString,
     width: Pixels,
+    beside: Option<AnyElement>,
     body: Vec<AnyElement>,
+    whole: bool,
     acts: Vec<Button>,
     close: Close,
 }
@@ -44,7 +47,9 @@ pub fn sheet(
         face: Face {
             name: name.into(),
             width: width::USUAL,
+            beside: None,
             body: Vec::new(),
+            whole: false,
             acts: Vec::new(),
             close: Rc::new(close),
         },
@@ -55,6 +60,18 @@ pub fn sheet(
 impl Sheet {
     pub fn wide(mut self) -> Self {
         self.face.width = width::WIDE;
+        self
+    }
+
+    /// Most of the window; its body has all the room and scrolls itself.
+    pub fn whole(mut self) -> Self {
+        (self.face.width, self.face.whole) = (width::WHOLE, true);
+        self
+    }
+
+    /// After its name, before the ×.
+    pub fn beside(mut self, beside: impl IntoElement) -> Self {
+        self.face.beside = Some(beside.into_any_element());
         self
     }
 
@@ -107,13 +124,14 @@ impl RenderOnce for Sheet {
 }
 
 impl RenderOnce for Face {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let close = self.close;
         let head = row()
             .flex_none()
             .p(space::MD)
             .pl(space::LG)
             .child(div().flex_1().min_w_0().child(heading(self.name)))
+            .children(self.beside)
             .child(
                 icon_button("close", Icon::Close, "Close")
                     .on_click(move |_, window, cx| close(window, cx)),
@@ -124,7 +142,12 @@ impl RenderOnce for Face {
             .gap(space::MD)
             .px(space::LG)
             .pb(space::LG)
+            .when(self.whole, |d| d.flex_1().min_h_0())
             .children(self.body);
+        let body = match self.whole {
+            true => body.into_any_element(),
+            false => scroll("body", body).into_any_element(),
+        };
         let foot = (!self.acts.is_empty()).then(|| {
             row()
                 .flex_none()
@@ -138,7 +161,8 @@ impl RenderOnce for Face {
             .max_w_full()
             .min_h_0()
             .child(head)
-            .child(scroll("body", body))
+            .when(self.whole, |d| d.h(window.viewport_size().height * 0.8))
+            .child(body)
             .children(foot)
     }
 }
