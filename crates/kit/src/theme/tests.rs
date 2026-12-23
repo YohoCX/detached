@@ -45,6 +45,7 @@ fn words_are_readable_on_every_surface_they_stand_on() {
         readable(name, &[c.onpri], &[c.pri, c.pri2], c.pane);
         let code = [c.t1, c.t2, c.kw, c.ty, c.func, c.string, c.number];
         readable(name, &code, &[c.code, c.added(), c.removed()], c.code);
+        readable(name, &c.data, &places, c.pane);
     });
 }
 
@@ -58,6 +59,7 @@ fn words_are_readable_over_a_ground() {
         readable(name, &words[..3], &[c.hov, c.at, c.bub, c.lift], mist);
         let code = [c.t1, c.t2, c.kw, c.ty, c.func, c.string, c.number];
         readable(name, &code, &[c.code], mist);
+        readable(name, &c.data, &[c.card, c.popover], mist);
         let menu = c.menu();
         readable(name, &[menu.t1, menu.t2, menu.t3], &[c.popover], mist);
     });

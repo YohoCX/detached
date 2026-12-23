@@ -10,7 +10,7 @@ use crate::state::AppState;
 use crate::{chat_index, jsonl, os, proc};
 use serde_json::Value;
 
-pub(super) fn home(core: &AppState) -> Option<PathBuf> {
+pub(crate) fn home(core: &AppState) -> Option<PathBuf> {
     let env = core.env();
     let var = proc::parent(&env);
     var("CODEX_HOME")
@@ -22,7 +22,7 @@ pub(super) fn home(core: &AppState) -> Option<PathBuf> {
         })
 }
 
-fn rollouts(
+pub(crate) fn rollouts(
     home: &Path,
     errors: &mut Vec<String>,
     include_archived: bool,
@@ -120,7 +120,7 @@ pub(super) fn archived(core: &AppState, id: &str) -> bool {
         .is_some_and(|path| path.starts_with(home.join("archived_sessions")))
 }
 
-fn open(path: &Path) -> Result<Box<dyn BufRead>> {
+pub(crate) fn open(path: &Path) -> Result<Box<dyn BufRead>> {
     let file = File::open(path)?;
     if path.extension().is_some_and(|e| e == "zst") {
         let mut decoder = zstd::stream::read::Decoder::new(file)?;

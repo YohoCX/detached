@@ -39,6 +39,7 @@ pub mod sharing;
 pub mod skills;
 pub mod ui_state;
 pub mod update;
+pub mod usage;
 pub mod waiting;
 pub mod workset;
 pub mod workspace;
@@ -198,6 +199,7 @@ fn init_core(core: Arc<AppState>, detect: Option<EnvDetector>, cx: &mut App) {
     session::plan_loop::recover(cx);
     session::plan::recover(cx);
     retention::init(cx);
+    usage::init(cx);
 }
 
 /// Core's state, for the calls that go through `blocking`.

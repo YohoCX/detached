@@ -52,6 +52,7 @@ The bundled files hold every token with its value.
 | `run`, `run_dot` | Signal: at work, in words and in marks |
 | `ansi` | 16 terminal colors |
 | `lanes` | 8 colors for the log graph |
+| `data` | 6 colors that tell the lines of a chart apart, an agent each |
 | `syntax` | `keyword`, `string`, `type`, `function`, `number` |
 
 Other tokens, those of older files among them, are ignored.

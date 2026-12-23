@@ -24,18 +24,55 @@ pub(super) fn spent(t: &Totals) -> Option<f64> {
 
 /// The whole cost, `~` when a part of it is counted from prices.
 pub fn cost(t: &Totals) -> String {
-    let about = if t.estimated_cost.is_some() { "~" } else { "" };
-    spent(t).map_or_else(|| "—".into(), |sum| format!("{about}{}", usd(sum)))
+    if let Some(sum) = spent(t) {
+        let about = if t.estimated_cost.is_some() { "~" } else { "" };
+        format!("{about}{}", usd(sum))
+    } else if t.unknown_cost_turns > 0 {
+        "cost unknown".into()
+    } else {
+        "—".into()
+    }
 }
 
-/// Where the cost comes from.
+/// Where the cost comes from, plus any unpriced models or unknown-cost turns.
 pub fn cost_source(t: &Totals) -> String {
+    let mut parts = Vec::new();
     match (t.reported_cost, t.estimated_cost) {
-        (Some(r), Some(e)) => format!("{} reported, ~{} from prices", usd(r), usd(e)),
-        (Some(_), None) => "reported by the agent".into(),
-        (None, Some(_)) => "counted from prices".into(),
-        (None, None) => "no cost and no prices".into(),
+        (Some(r), Some(e)) => parts.push(format!("{} reported, ~{} from prices", usd(r), usd(e))),
+        (Some(_), None) => parts.push("reported by the agent".into()),
+        (None, Some(_)) => parts.push("counted from prices".into()),
+        (None, None) if t.unknown_cost_turns > 0 => {
+            parts.push(format!(
+                "cache missing for {}",
+                kit::fmt::count(t.unknown_cost_turns as usize, "older turn", "older turns")
+            ));
+        }
+        (None, None) if !t.unpriced_models.is_empty() => {}
+        (None, None) => parts.push("no cost and no prices".into()),
     }
+    if spent(t).is_some() && t.unknown_cost_turns > 0 {
+        parts.push(format!(
+            "{} cost unknown",
+            kit::fmt::count(t.unknown_cost_turns as usize, "turn", "turns")
+        ));
+    }
+    if !t.unpriced_models.is_empty() {
+        parts.push(format!("not counted: {}", t.unpriced_models.join(", ")));
+    }
+    parts.join(" · ")
+}
+
+/// Local date and 24-hour time, e.g. `21 Dec, 18:40`.
+pub(super) fn as_of_date(ms: i64) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let tm = detached_core::os::local(ms.div_euclid(1_000));
+    let month = MONTHS[tm.tm_mon.clamp(0, 11) as usize];
+    format!(
+        "{} {}, {:02}:{:02}",
+        tm.tm_mday, month, tm.tm_hour, tm.tm_min
+    )
 }
 
 pub(super) fn cache(t: &Totals) -> u64 {

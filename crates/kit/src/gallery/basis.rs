@@ -1,10 +1,11 @@
-use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled};
+use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div};
 
 use super::{Cell, Section};
 use crate::Tone;
 use crate::basis::*;
 use crate::controls::{State, counts, mark};
-use crate::tokens::{TIP, space};
+use crate::theme::colors;
+use crate::tokens::{MARK, TIP, space};
 
 const LONG: &str = "A line much longer than the place it was given, which has to end in dots";
 
@@ -106,6 +107,20 @@ pub(super) const SECTIONS: &[Section] = &[
             Cell {
                 state: "Bad",
                 draw: |_, _| body("Build failed").tone(Tone::Bad).into_any_element(),
+            },
+            Cell {
+                state: "Data",
+                draw: |_, cx| {
+                    let c = colors(cx);
+                    row()
+                        .gap(space::SM)
+                        .children(
+                            c.data
+                                .into_iter()
+                                .map(|color| div().size(MARK).rounded_full().bg(color)),
+                        )
+                        .into_any_element()
+                },
             },
         ],
     },

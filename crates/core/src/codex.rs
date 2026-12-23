@@ -16,7 +16,7 @@ use crate::host::http::Route;
 use crate::state::AppState;
 use crate::{os, proc};
 
-mod history;
+pub(crate) mod history;
 pub(crate) mod isolation;
 mod session;
 pub(crate) mod tool;

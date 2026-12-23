@@ -1,20 +1,23 @@
-//! What the agents spent on one machine: the sums, the days, the limits and a table of what it
+//! What the agents spent across machines: the sums, the days, the limits and a table of what it
 //! went to.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
-use detached_core::usage::{Period, Report, SessionRow, today_iso};
+use detached_core::usage::{
+    Period, Report, SessionRow, load_remote_report, merge_reports, save_remote_report, today_iso,
+};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
-    ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString, Styled, Subscription,
-    Window, div, prelude::FluentBuilder,
+    ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::blocking;
-use kernel::calls::Scope;
+use kernel::calls::{Machine as CallMachine, Scope, ScopeId};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
-use kit::basis::{Icon, column, heading, row, scroll, small};
+use kit::basis::{Icon, column, heading, row, scroll, small, tiny};
 use kit::controls::{FieldEvent, FieldState, button, field, icon_button, segmented, select};
 use kit::patterns::{banner, empty};
 use kit::theme::Tone;
@@ -49,9 +52,27 @@ pub enum Picked {
     Mission(Scope, String),
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum Target {
+    All,
+    One(ScopeId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum MachineNote {
+    AsOf {
+        name: SharedString,
+        saved_at_ms: i64,
+    },
+    Missing {
+        name: SharedString,
+    },
+}
+
 pub struct UsageView {
     machines: Vec<Machine>,
-    machine: usize,
+    connected: Vec<bool>,
+    target: Target,
     picked: usize,
     period: Period,
     pub(super) group: Group,
@@ -60,6 +81,9 @@ pub struct UsageView {
     to: Entity<FieldState>,
     fault: Option<String>,
     report: Option<Rc<Report>>,
+    notes: Vec<MachineNote>,
+    session_scopes: HashMap<String, Scope>,
+    mission_scopes: HashMap<String, Scope>,
     error: Option<String>,
     generation: u64,
     body: ScrollHandle,
@@ -67,7 +91,7 @@ pub struct UsageView {
     /// The numbers of Council in a repository of the open workspace.
     reviews: Option<(String, Entity<Reviews>, Subscription)>,
     asked: bool,
-    _subs: [Subscription; 5],
+    _subs: [Subscription; 6],
 }
 
 impl EventEmitter<Picked> for UsageView {}
@@ -88,15 +112,20 @@ impl UsageView {
                     this.pick_period(CUSTOM, cx);
                 }
             };
+        let connected = machines.iter().map(|m| m.scope.is_connected()).collect();
         let mut view = Self {
             machines,
-            machine: 0,
+            connected,
+            target: Target::All,
             picked: 2,
             period: Period::Days30,
             group: Group::Agent,
             order: Order::default(),
             fault: None,
             report: None,
+            notes: Vec::new(),
+            session_scopes: HashMap::new(),
+            mission_scopes: HashMap::new(),
             error: None,
             generation: 0,
             body: ScrollHandle::new(),
@@ -106,6 +135,7 @@ impl UsageView {
             _subs: [
                 Workspace::observe(cx, |this: &mut Self, cx| this.follow(cx)),
                 cx.observe_global::<Asked>(Self::answer),
+                cx.observe_global::<kernel::usage::Backfilled>(|this, cx| this.reload(cx)),
                 cx.observe(&Settings::global(cx), |this, _, cx| this.reload(cx)),
                 cx.subscribe(&from, apply),
                 cx.subscribe(&to, apply),
@@ -146,20 +176,63 @@ impl UsageView {
 
     /// The machines now; the one that is shown stays if it is there.
     pub fn set_machines(&mut self, machines: Vec<Machine>, cx: &mut Context<Self>) {
-        let shown = self.scope().map(|s| s.id().clone());
-        let same = |m: &Machine| Some(m.scope.id()) == shown.as_ref();
-        let machine = machines.iter().position(same);
+        let reload = match &self.target {
+            Target::All => true,
+            Target::One(id) => !machines.iter().any(|m| m.scope.id() == id),
+        };
+        if reload && matches!(self.target, Target::One(_)) {
+            self.target = Target::All;
+        }
+        self.connected = machines.iter().map(|m| m.scope.is_connected()).collect();
         self.machines = machines;
-        self.machine = machine.unwrap_or(0);
-        if machine.is_none() {
+        if reload {
             self.report = None;
             self.reload(cx);
         }
         cx.notify();
     }
 
-    fn scope(&self) -> Option<&Scope> {
-        self.machines.get(self.machine).map(|m| &m.scope)
+    /// Reloads when a remote host transitions from offline to connected.
+    pub fn sync_links(&mut self, cx: &mut Context<Self>) {
+        let now: Vec<bool> = self
+            .machines
+            .iter()
+            .map(|m| m.scope.is_connected())
+            .collect();
+        let reconnected = now
+            .iter()
+            .zip(&self.connected)
+            .any(|(&live, &was)| live && !was);
+        self.connected = now;
+        if reconnected {
+            self.reload(cx);
+        }
+    }
+
+    fn selected_machines(&self) -> Vec<Machine> {
+        match &self.target {
+            Target::All => self.machines.clone(),
+            Target::One(id) => self
+                .machines
+                .iter()
+                .find(|m| m.scope.id() == id)
+                .or_else(|| self.machines.first())
+                .cloned()
+                .into_iter()
+                .collect(),
+        }
+    }
+
+    fn fallback_scope(&self) -> Option<&Scope> {
+        match &self.target {
+            Target::One(id) => self
+                .machines
+                .iter()
+                .find(|m| m.scope.id() == id)
+                .or_else(|| self.machines.first())
+                .map(|m| &m.scope),
+            Target::All => self.machines.first().map(|m| &m.scope),
+        }
     }
 
     fn pick_period(&mut self, n: usize, cx: &mut Context<Self>) {
@@ -183,20 +256,62 @@ impl UsageView {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
-        let Some(scope) = self.scope() else { return };
-        let loaded = scope.usage(cx, self.period);
+        let targets = self.selected_machines();
+        if targets.is_empty() {
+            return;
+        }
+        let period = self.period;
+        let requests: Vec<_> = targets
+            .iter()
+            .map(|m| (m.clone(), m.scope.usage(cx, period)))
+            .collect();
+        let core = kernel::core(cx).clone();
         self.generation += 1;
         let generation = self.generation;
         self.error = None;
         kernel::spawn_entity(cx, async move |this, cx| {
-            let result = loaded.await;
+            let results = futures::future::join_all(
+                requests
+                    .into_iter()
+                    .map(|(m, task)| async move { (m, task.await) }),
+            )
+            .await;
+            let scopes: Vec<Scope> = results.iter().map(|(m, _)| m.scope.clone()).collect();
+            let raw: Vec<_> = results
+                .into_iter()
+                .enumerate()
+                .map(|(idx, (m, res))| {
+                    let host_id = match &m.scope.id().machine {
+                        CallMachine::Local => None,
+                        CallMachine::Host(id) => Some(id.clone()),
+                    };
+                    (idx, host_id, m.name, res.map_err(|e| e.to_string()))
+                })
+                .collect();
+            let merged = cx
+                .update(|cx| blocking::run(cx, move || combine_reports(&core, period, raw)))
+                .await;
             _ = this.update(cx, |this, cx| {
                 if this.generation != generation {
                     return;
                 }
-                match result {
-                    Ok(report) => this.report = Some(Rc::new(report)),
-                    Err(e) => this.error = Some(e.to_string()),
+                match merged {
+                    Ok((report, notes, session_idx, mission_idx)) => {
+                        this.report = Some(Rc::new(report));
+                        this.notes = notes;
+                        this.session_scopes = session_idx
+                            .into_iter()
+                            .filter_map(|(k, i)| Some((k, scopes.get(i)?.clone())))
+                            .collect();
+                        this.mission_scopes = mission_idx
+                            .into_iter()
+                            .filter_map(|(k, i)| Some((k, scopes.get(i)?.clone())))
+                            .collect();
+                    }
+                    Err(e) => {
+                        this.notes.clear();
+                        this.error = Some(e);
+                    }
                 }
                 cx.notify();
             });
@@ -206,18 +321,25 @@ impl UsageView {
     }
 
     pub(super) fn picked(&self, n: usize, cx: &mut Context<Self>) {
-        let (Some(report), Some(scope)) = (&self.report, self.scope()) else {
-            return;
-        };
+        let Some(report) = &self.report else { return };
         match self.group {
             Group::Chat => {
-                if let Some(row) = table::chats(report, self.order).get(n) {
+                if let Some(row) = table::chats(report, self.order).get(n)
+                    && let Some(scope) = self
+                        .session_scopes
+                        .get(&row.id)
+                        .or_else(|| self.fallback_scope())
+                {
                     cx.emit(Picked::Chat(scope.clone(), Box::new((*row).clone())));
                 }
             }
             Group::Mission => {
                 if let Some(row) = table::rows(report, self.group, self.order).get(n)
                     && !row.key.is_empty()
+                    && let Some(scope) = self
+                        .mission_scopes
+                        .get(&row.key)
+                        .or_else(|| self.fallback_scope())
                 {
                     cx.emit(Picked::Mission(scope.clone(), row.key.clone()));
                 }
@@ -273,19 +395,31 @@ impl UsageView {
             });
         let this = cx.weak_entity();
         let machines = (self.machines.len() > 1).then(|| {
-            select(
-                "usage.machine",
-                "Machine",
-                self.machines.iter().map(|m| m.name.clone()),
-            )
-            .picked(self.machine)
-            .on_pick(move |n, _, cx| {
-                _ = this.update(cx, |v, cx| {
-                    v.machine = n;
-                    v.report = None;
-                    v.reload(cx);
-                });
-            })
+            let options = std::iter::once(SharedString::from("All machines"))
+                .chain(self.machines.iter().map(|m| m.name.clone()));
+            let picked = match &self.target {
+                Target::All => 0,
+                Target::One(id) => self
+                    .machines
+                    .iter()
+                    .position(|m| m.scope.id() == id)
+                    .map_or(0, |i| i + 1),
+            };
+            select("usage.machine", "Machine", options)
+                .picked(picked)
+                .on_pick(move |n, _, cx| {
+                    _ = this.update(cx, |v, cx| {
+                        v.target = match n {
+                            0 => Target::All,
+                            n => v
+                                .machines
+                                .get(n - 1)
+                                .map_or(Target::All, |m| Target::One(m.scope.id().clone())),
+                        };
+                        v.report = None;
+                        v.reload(cx);
+                    });
+                })
         });
         let export = button("usage.export", "Save as CSV")
             .quiet()
@@ -335,7 +469,10 @@ impl UsageView {
 
     fn council(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (_, reviews, _) = self.reviews.as_ref()?;
-        let here = Workspace::get(cx).scope().id().machine == self.scope()?.id().machine;
+        let here = match &self.target {
+            Target::All => true,
+            Target::One(id) => Workspace::get(cx).scope().id().machine == id.machine,
+        };
         if !here || !(self.asked || reviews.read(cx).any(cx)) {
             return None;
         }
@@ -374,7 +511,18 @@ impl UsageView {
         };
         column()
             .gap(space::XL)
-            .child(chart::sums(&report.totals, cx))
+            .child(
+                column()
+                    .gap(space::SM)
+                    .child(
+                        div()
+                            .id("usage.scope")
+                            .test_support()
+                            .aria_label("Work done in Detached")
+                            .child(tiny("Work done in Detached").faint()),
+                    )
+                    .child(chart::sums(&report.totals, &self.notes, cx)),
+            )
             .child(chart::days(report, cx))
             .children(chart::limits(report, cx))
             .child(self.table(report, cx))
@@ -409,4 +557,72 @@ impl Render for UsageView {
                     .children(council.map(|council| page(council).pb(space::XL))),
             )
     }
+}
+
+type RawResult = (usize, Option<String>, SharedString, Result<Report, String>);
+type Combined = (
+    Report,
+    Vec<MachineNote>,
+    HashMap<String, usize>,
+    HashMap<String, usize>,
+);
+
+fn combine_reports(
+    core: &detached_core::state::AppState,
+    period: Period,
+    raw: Vec<RawResult>,
+) -> Result<Combined, String> {
+    let now_ms = detached_core::os::now_ms() as i64;
+    let mut reports = Vec::new();
+    let mut notes = Vec::new();
+    let mut session_idx = HashMap::new();
+    let mut mission_idx = HashMap::new();
+    let mut first_err = None;
+    for (idx, host_id, name, res) in raw {
+        let rep = match res {
+            Ok(report) => {
+                if let Some(id) = &host_id {
+                    let _ = save_remote_report(core, id, period, &report, now_ms);
+                }
+                Some(report)
+            }
+            Err(err) => {
+                let cached = host_id
+                    .as_deref()
+                    .and_then(|id| load_remote_report(core, id, period, now_ms));
+                match cached {
+                    Some(cached) => {
+                        notes.push(MachineNote::AsOf {
+                            name,
+                            saved_at_ms: cached.saved_at_ms,
+                        });
+                        Some(cached.report)
+                    }
+                    None => {
+                        notes.push(MachineNote::Missing { name });
+                        first_err.get_or_insert(err);
+                        None
+                    }
+                }
+            }
+        };
+        if let Some(report) = rep {
+            for s in &report.by_session {
+                session_idx.entry(s.id.clone()).or_insert(idx);
+            }
+            for m in &report.by_mission {
+                if !m.key.is_empty() {
+                    mission_idx.entry(m.key.clone()).or_insert(idx);
+                }
+            }
+            reports.push(report);
+        }
+    }
+    if reports.is_empty()
+        && let Some(err) = first_err
+    {
+        return Err(err);
+    }
+    let report = merge_reports(&reports, &core.usage_pricing());
+    Ok((report, notes, session_idx, mission_idx))
 }

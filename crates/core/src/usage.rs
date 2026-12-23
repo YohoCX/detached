@@ -11,16 +11,22 @@ use serde::{Deserialize, Serialize};
 use crate::adapters::PROVIDERS;
 use crate::chat_index;
 use crate::error::{Error, Result};
-use crate::run_record::{TurnKind, TurnRecord};
+use crate::run_record::{Metrics, TurnKind, TurnRecord};
 use crate::sessions;
 use crate::state::AppState;
 use crate::store::{self, RepoStore};
 
+mod backfill;
 mod global;
+mod merge;
 mod prices;
+mod remote_cache;
+pub use backfill::backfill_once;
+pub use merge::merge_reports;
 pub use prices::{
     BUILTIN_PRICES, BUILTIN_PRICES_AS_OF, BuiltinPrice, ModelPrice, Pricing, lookup_builtin,
 };
+pub use remote_cache::{CachedReport, load_remote_report, save_remote_report};
 
 /// Settings block for per-model token prices.
 pub const BLOCK: &str = "usage";
@@ -136,6 +142,10 @@ pub struct Totals {
     pub cache_unrecorded_turns: u64,
     #[serde(default)]
     pub input_includes_cache_turns: u64,
+    #[serde(default)]
+    pub unknown_cost_turns: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unpriced_models: Vec<String>,
     pub duration_ms: u64,
     pub reported_cost: Option<f64>,
     pub estimated_cost: Option<f64>,
@@ -153,13 +163,22 @@ impl Totals {
         self.prompt_tokens().saturating_add(self.output_tokens)
     }
 
-    fn add(&mut self, record: &TurnRecord, reported_cost: Option<f64>, estimated: Option<f64>) {
+    fn push_unpriced(&mut self, model: &str) {
+        if let Err(pos) = self
+            .unpriced_models
+            .binary_search_by(|m| m.as_str().cmp(model))
+        {
+            self.unpriced_models.insert(pos, model.to_owned());
+        }
+    }
+
+    fn add_item(&mut self, item: &TurnItem, estimated: Option<f64>) {
         self.turns = self.turns.saturating_add(1);
-        if let Some((i, o)) = record.metrics.tokens {
+        if let Some((i, o)) = item.metrics.tokens {
             self.input_tokens = self.input_tokens.saturating_add(i);
             self.output_tokens = self.output_tokens.saturating_add(o);
-            if record.metrics.cache_read.is_none() && record.metrics.cache_write.is_none() {
-                if record.provider == "codex" {
+            if item.metrics.cache_read.is_none() && item.metrics.cache_write.is_none() {
+                if item.provider == "codex" {
                     self.input_includes_cache_turns =
                         self.input_includes_cache_turns.saturating_add(1);
                 } else {
@@ -167,19 +186,32 @@ impl Totals {
                 }
             }
         }
-        if let Some(c) = record.metrics.cache_read {
+        if let Some(c) = item.metrics.cache_read {
             self.cache_read_tokens = self.cache_read_tokens.saturating_add(c);
         }
-        if let Some(c) = record.metrics.cache_write {
+        if let Some(c) = item.metrics.cache_write {
             self.cache_write_tokens = self.cache_write_tokens.saturating_add(c);
         }
-        self.duration_ms = self.duration_ms.saturating_add(record.metrics.duration_ms);
-        if let Some(c) = reported_cost.filter(|c| c.is_finite() && *c >= 0.0) {
+        self.duration_ms = self.duration_ms.saturating_add(item.metrics.duration_ms);
+        if item.cost_unknown {
+            self.unknown_cost_turns = self.unknown_cost_turns.saturating_add(1);
+        } else if let Some(c) = item.reported_cost.filter(|c| c.is_finite() && *c >= 0.0) {
             self.reported_cost = Some(self.reported_cost.unwrap_or(0.0) + c);
         } else if let Some(c) = estimated.filter(|c| c.is_finite() && *c >= 0.0) {
             self.estimated_cost = Some(self.estimated_cost.unwrap_or(0.0) + c);
+        } else if (item.metrics.tokens.is_some()
+            || item.metrics.cache_read.is_some()
+            || item.metrics.cache_write.is_some())
+            && let Some(model) = item
+                .metrics
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+        {
+            self.push_unpriced(model);
         }
-        for share in &record.metrics.limit_share {
+        for share in &item.metrics.limit_share {
             if share.percent.is_finite() && share.percent >= 0.0 {
                 self.limit_share
                     .entry(share.window.clone())
@@ -188,6 +220,69 @@ impl Totals {
             }
         }
     }
+
+    /// Adds the sums of an older host, which names neither unknown costs nor models without a price.
+    fn merge_from(&mut self, other: &Self) {
+        self.turns = self.turns.saturating_add(other.turns);
+        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
+        self.cache_read_tokens = self
+            .cache_read_tokens
+            .saturating_add(other.cache_read_tokens);
+        self.cache_write_tokens = self
+            .cache_write_tokens
+            .saturating_add(other.cache_write_tokens);
+        self.cache_unrecorded_turns = self
+            .cache_unrecorded_turns
+            .saturating_add(other.cache_unrecorded_turns);
+        self.input_includes_cache_turns = self
+            .input_includes_cache_turns
+            .saturating_add(other.input_includes_cache_turns);
+        self.duration_ms = self.duration_ms.saturating_add(other.duration_ms);
+        if let Some(c) = other.reported_cost.filter(|c| c.is_finite() && *c >= 0.0) {
+            self.reported_cost = Some(self.reported_cost.unwrap_or(0.0) + c);
+        }
+        // An older host prices the cached input of Codex's old turns in full.
+        if other.input_includes_cache_turns > 0 {
+            self.unknown_cost_turns = self
+                .unknown_cost_turns
+                .saturating_add(other.input_includes_cache_turns);
+        } else if let Some(c) = other.estimated_cost.filter(|c| c.is_finite() && *c >= 0.0) {
+            self.estimated_cost = Some(self.estimated_cost.unwrap_or(0.0) + c);
+        }
+        for (window, share) in &other.limit_share {
+            let entry = self.limit_share.entry(window.clone()).or_default();
+            for (&resets_at_ms, &percent) in &share.periods {
+                entry.add(resets_at_ms, percent);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TurnItem {
+    pub id: String,
+    pub session: String,
+    pub session_title: String,
+    pub provider: String,
+    #[serde(default)]
+    pub kind: TurnKind,
+    pub finished_at_ms: i64,
+    #[serde(default)]
+    pub repo_key: String,
+    #[serde(default)]
+    pub repo_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mission_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mission_label: Option<String>,
+    pub metrics: Metrics,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_cost: Option<f64>,
+    #[serde(default)]
+    pub cost_unknown: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -226,9 +321,30 @@ pub struct Report {
     #[serde(default)]
     pub by_mission: Vec<Row>,
     pub by_day: Vec<DayRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turns: Vec<TurnItem>,
 }
 
 impl Report {
+    /// None for the report of an older host, which names no turns.
+    fn filter_period(&self, period: Period, now_ms: i64, pricing: &Pricing) -> Option<Self> {
+        if self.turns.is_empty() {
+            return (self.totals.turns == 0).then(Self::default);
+        }
+        let bounds = period.bounds(now_ms);
+        let items: Vec<TurnItem> = self
+            .turns
+            .iter()
+            .filter(|item| {
+                bounds.is_none_or(|(start, end)| {
+                    item.finished_at_ms >= start && item.finished_at_ms <= end
+                })
+            })
+            .cloned()
+            .collect();
+        Some(merge::build_report(items, pricing))
+    }
+
     /// Every day from the first with a turn to the last, those without one too.
     pub fn each_day(&self) -> Vec<DayRow> {
         let at = |row: Option<&DayRow>| {
@@ -339,6 +455,7 @@ struct CachedTurn {
 #[derive(Default)]
 pub struct Cache {
     entries: Mutex<HashMap<PathBuf, CachedTurn>>,
+    remote_lock: Mutex<()>,
 }
 
 struct Source {
@@ -412,110 +529,60 @@ pub fn report_at(core: &AppState, period: Period, now_ms: i64) -> Result<Report>
     let pricing = core.usage_pricing();
     let bounds = period.bounds(now_ms);
     let index = chat_index::index(core);
-    let mut report = Report::default();
-    let mut providers = BTreeMap::<String, Totals>::new();
-    let mut models = BTreeMap::<String, Totals>::new();
-    let mut repos = BTreeMap::<String, (String, Totals)>::new();
-    let mut kinds = BTreeMap::<TurnKind, Totals>::new();
-    let mut chats = HashMap::<String, SessionRow>::new();
-    let mut missions = BTreeMap::<Option<String>, Totals>::new();
-    let mut days = BTreeMap::<String, DayRow>::new();
-
+    let names = sessions::ledger::names(core)?;
     let (srcs, loaded) = global::load_all(core)?;
 
+    let mut items = Vec::new();
     let mut last_legacy_cost = HashMap::<String, f64>::new();
     for (src_idx, rec) in loaded {
-        let reported = turn_cost(&rec, &mut last_legacy_cost);
+        let reported_cost = turn_cost(&rec, &mut last_legacy_cost);
         if let Some((start, end)) = bounds
             && (rec.finished_at_ms < start || rec.finished_at_ms > end)
         {
             continue;
         }
-        let est = if reported.is_some() {
-            None
-        } else {
-            pricing.estimate(&rec.metrics)
-        };
         let src = &srcs[src_idx];
-        let add = |totals: &mut Totals| totals.add(&rec, reported, est);
-        add(&mut report.totals);
-        add(providers.entry(rec.provider.clone()).or_default());
-        add(models
-            .entry(rec.metrics.model.clone().unwrap_or_default())
-            .or_default());
-        add(&mut repos
-            .entry(src.repo_key.clone())
-            .or_insert_with(|| (src.repo_label.clone(), Totals::default()))
-            .1);
-        add(kinds.entry(rec.kind).or_default());
-
         let entry = index.get(&rec.session);
-        let mission = rec
+        let mission_id = rec
             .mission
             .as_ref()
             .or_else(|| Some(&entry?.home.as_ref()?.session))
-            .filter(|id| *id != sessions::MAIN);
-        add(missions.entry(mission.cloned()).or_default());
-
-        let day = day_key(rec.finished_at_ms);
-        let day_row = days.entry(day.clone()).or_insert_with(|| DayRow {
-            day,
-            by_provider: BTreeMap::new(),
-            totals: Totals::default(),
+            .filter(|id| *id != sessions::MAIN)
+            .cloned();
+        let mission_label = mission_id
+            .as_ref()
+            .map(|id| names.get(id).cloned().unwrap_or_else(|| short_id(id)));
+        let session_title = entry
+            .and_then(|e| {
+                e.title
+                    .as_deref()
+                    .or_else(|| e.home.as_ref().and_then(|h| h.title.as_deref()))
+            })
+            .filter(|s| !s.trim().is_empty())
+            .map_or_else(|| short_id(&rec.session), str::to_owned);
+        let repo_known = !src.repo_key.is_empty();
+        let cwd = entry
+            .and_then(|e| e.cwd.clone())
+            .or_else(|| repo_known.then(|| src.repo_key.clone()));
+        let cost_unknown = reported_cost.is_none() && backfill::lacks_cache(&rec);
+        items.push(TurnItem {
+            id: rec.id,
+            session: rec.session,
+            session_title,
+            provider: rec.provider,
+            kind: rec.kind,
+            finished_at_ms: rec.finished_at_ms,
+            repo_key: src.repo_key.clone(),
+            repo_label: src.repo_label.clone(),
+            cwd,
+            mission_id,
+            mission_label,
+            metrics: rec.metrics,
+            reported_cost,
+            cost_unknown,
         });
-        add(&mut day_row.totals);
-        add(day_row.by_provider.entry(rec.provider.clone()).or_default());
-
-        let session = chats
-            .entry(rec.session.clone())
-            .or_insert_with(|| session_row(&rec, src, entry));
-        session.last_at_ms = session.last_at_ms.max(rec.finished_at_ms);
-        add(&mut session.totals);
     }
-
-    report.by_provider = rows(providers.into_iter().map(|(key, totals)| Row {
-        label: provider_label(&key),
-        key,
-        totals,
-    }));
-    report.by_model = rows(models.into_iter().map(|(key, totals)| Row {
-        label: if key.is_empty() {
-            "Unknown".into()
-        } else {
-            key.clone()
-        },
-        key,
-        totals,
-    }));
-    report.by_repo =
-        rows(
-            repos
-                .into_iter()
-                .map(|(key, (label, totals))| Row { key, label, totals }),
-        );
-    report.by_kind = rows(kinds.into_iter().map(|(kind, totals)| Row {
-        key: kind.as_str().into(),
-        label: kind.label().into(),
-        totals,
-    }));
-    let names = sessions::ledger::names(core)?;
-    report.by_mission = rows(missions.into_iter().map(|(id, totals)| Row {
-        label: id.as_ref().map_or_else(
-            || "No mission".into(),
-            |id| names.get(id).cloned().unwrap_or_else(|| short_id(id)),
-        ),
-        key: id.unwrap_or_default(),
-        totals,
-    }));
-    report.by_session = chats.into_values().collect();
-    report.by_session.sort_by(|a, b| {
-        b.totals
-            .total_tokens()
-            .cmp(&a.totals.total_tokens())
-            .then_with(|| b.last_at_ms.cmp(&a.last_at_ms))
-    });
-    report.by_day = days.into_values().collect();
-    Ok(report)
+    Ok(merge::build_report(items, &pricing))
 }
 
 /// Legacy Claude records hold the session's cost so far: the turn's own is the difference.
@@ -526,36 +593,6 @@ fn turn_cost(rec: &TurnRecord, last: &mut HashMap<String, f64>) -> Option<f64> {
     }
     let before = last.insert(rec.session.clone(), cost);
     Some(before.filter(|b| cost >= *b).map_or(cost, |b| cost - b))
-}
-
-/// The largest first.
-fn rows(rows: impl Iterator<Item = Row>) -> Vec<Row> {
-    let mut rows: Vec<_> = rows.collect();
-    rows.sort_by_key(|r| std::cmp::Reverse(r.totals.total_tokens()));
-    rows
-}
-
-fn session_row(rec: &TurnRecord, src: &Source, entry: Option<&chat_index::Entry>) -> SessionRow {
-    let title = entry
-        .and_then(|e| {
-            e.title
-                .as_deref()
-                .or_else(|| e.home.as_ref().and_then(|h| h.title.as_deref()))
-        })
-        .filter(|s| !s.trim().is_empty())
-        .map_or_else(|| short_id(&rec.session), str::to_owned);
-    let repo_known = !src.repo_key.is_empty();
-    SessionRow {
-        id: rec.session.clone(),
-        title,
-        provider: rec.provider.clone(),
-        repo: repo_known.then(|| src.repo_label.clone()),
-        cwd: entry
-            .and_then(|e| e.cwd.clone())
-            .or_else(|| repo_known.then(|| src.repo_key.clone())),
-        last_at_ms: rec.finished_at_ms,
-        totals: Totals::default(),
-    }
 }
 
 fn day_start_ms(ms: i64) -> i64 {

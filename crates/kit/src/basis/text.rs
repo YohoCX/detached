@@ -94,6 +94,11 @@ impl Text {
         self
     }
 
+    pub fn mono(mut self) -> Self {
+        self.mono = true;
+        self
+    }
+
     pub fn wraps(mut self) -> Self {
         self.wraps = true;
         self

@@ -739,3 +739,129 @@ fn cache_prunes_deleted_entries_and_recovers_a_poisoned_lock() {
         1
     );
 }
+
+#[test]
+fn merges_reports_deduplicating_turn_ids_caches_remote_and_lists_unpriced_models() {
+    let sb_a = Sandbox::new();
+    let sb_b = Sandbox::new();
+    let now = crate::utc::rfc3339_ms("2026-12-20T12:00:00Z").unwrap();
+    let old_day = now - 10 * DAY_MS;
+
+    let mut shared = turn(
+        "shared-1",
+        "claude",
+        TurnKind::Chat,
+        Some("claude-sonnet-5-5"),
+        now,
+        Some((1_000, 500)),
+        Some(0.10),
+    );
+    shared.metrics.cache_read = Some(200);
+    let mut only_a = turn(
+        "only-a",
+        "codex",
+        TurnKind::Chat,
+        Some("mystery-model"),
+        now,
+        Some((2_000, 300)),
+        None,
+    );
+    only_a.metrics.cache_read = Some(0);
+    let mut only_b = turn(
+        "only-b",
+        "codex",
+        TurnKind::Chat,
+        Some("gpt-6.2-sol"),
+        old_day,
+        Some((1_000_000, 0)),
+        None,
+    );
+    only_b.metrics.cache_read = Some(0);
+
+    let store_a = Store::open_global(&sb_a.state).unwrap();
+    store_a.save_turn(&shared).unwrap();
+    store_a.save_turn(&only_a).unwrap();
+
+    let store_b = Store::open_global(&sb_b.state).unwrap();
+    store_b.save_turn(&shared).unwrap();
+    store_b.save_turn(&only_b).unwrap();
+
+    let rep_a = report_at(&sb_a.state, Period::Days30, now).unwrap();
+    let rep_b = report_at(&sb_b.state, Period::Days30, now).unwrap();
+    assert_eq!(rep_a.totals.unpriced_models, vec!["mystery-model"]);
+    assert!(rep_b.totals.unpriced_models.is_empty());
+
+    let merged = merge_reports(&[rep_a, rep_b.clone()], &Pricing::default());
+    assert_eq!(merged.totals.turns, 3, "shared-1 must be counted once");
+    assert_eq!(merged.totals.reported_cost, Some(0.10));
+    assert!((merged.totals.estimated_cost.unwrap() - 2.0).abs() < 1e-9);
+    assert_eq!(merged.totals.unpriced_models, vec!["mystery-model"]);
+
+    // Disk cache stores remote host's report with its date and filters narrower periods offline.
+    save_remote_report(&sb_a.state, "studio", Period::Days30, &rep_b, now).unwrap();
+    let exact = load_remote_report(&sb_a.state, "studio", Period::Days30, now).unwrap();
+    assert_eq!(exact.saved_at_ms, now);
+    assert_eq!(exact.report.totals.turns, 2);
+
+    let subset = load_remote_report(&sb_a.state, "studio", Period::Today, now).unwrap();
+    assert_eq!(subset.saved_at_ms, now);
+    assert_eq!(subset.report.totals.turns, 1);
+    assert_eq!(subset.report.totals.reported_cost, Some(0.10));
+
+    // Two days on, what it gave has no turn of that day; the wider report is newer than its own.
+    let later = now + 2 * DAY_MS;
+    let today = rep_b.filter_period(Period::Today, now, &Pricing::default());
+    save_remote_report(
+        &sb_a.state,
+        "studio",
+        Period::Today,
+        &today.unwrap(),
+        now - 1,
+    )
+    .unwrap();
+    let stale = load_remote_report(&sb_a.state, "studio", Period::Today, later).unwrap();
+    assert_eq!((stale.saved_at_ms, stale.report.totals.turns), (now, 0));
+    assert_eq!(
+        load_remote_report(&sb_a.state, "other", Period::Today, now),
+        None
+    );
+}
+
+#[test]
+fn an_older_hosts_report_counts_by_its_rows_without_the_estimate_it_got_wrong() {
+    let (a, b) = (Sandbox::new(), Sandbox::new());
+    let now = crate::utc::rfc3339_ms("2026-12-20T12:00:00Z").unwrap();
+    let save = |sb: &Sandbox, id, provider, model, cost| {
+        let kind = TurnKind::Chat;
+        let turn = turn(id, provider, kind, model, now, Some((1_000_000, 0)), cost);
+        let store = Store::open_global(&sb.state).unwrap();
+        store.save_turn(&turn).unwrap();
+        report_at(&sb.state, Period::Today, now).unwrap()
+    };
+    let new = save(&a, "new", "claude", None, Some(1.));
+    save(&b, "old-1", "claude", None, Some(2.));
+    let mut old = save(&b, "old-2", "codex", Some("gpt-6.2-sol"), None);
+    old.turns.clear();
+    assert!(old.totals.estimated_cost.is_some());
+    let mut sent = serde_json::to_value(&old).unwrap();
+    sent["totals"]
+        .as_object_mut()
+        .unwrap()
+        .remove("unknown_cost_turns");
+    let old: Report = serde_json::from_value(sent).unwrap();
+
+    let merged = merge_reports(&[new, old.clone()], &Pricing::default());
+    let t = &merged.totals;
+    assert_eq!((t.turns, t.unknown_cost_turns), (3, 1));
+    assert_eq!((t.reported_cost, t.estimated_cost), (Some(3.), None));
+    assert_eq!((merged.by_day.len(), merged.by_day[0].totals.turns), (1, 3));
+
+    save_remote_report(&a.state, "old", Period::Today, &old, now).unwrap();
+    let turns = |period, at| {
+        let cached = load_remote_report(&a.state, "old", period, at);
+        cached.map(|c| c.report.totals.turns)
+    };
+    assert_eq!(turns(Period::Today, now), Some(2));
+    assert_eq!(turns(Period::Today, now + DAY_MS), Some(0));
+    assert_eq!(turns(Period::Days7, now), None);
+}

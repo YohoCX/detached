@@ -1,13 +1,21 @@
+use std::cell::{Cell, RefCell};
 use std::fs;
+use std::rc::Rc;
 
 use crate::common::*;
 use detached_app::appearance::{Mode, set_mode};
+use detached_app::remote;
 use detached_core::adapters::CLAUDE;
 use detached_core::backend::{Limit, StopReason};
+use detached_core::error::Error;
 use detached_core::limits;
 use detached_core::run_record::{LimitShare, Metrics, Store, TurnKind, TurnOutcome, TurnRecord};
+use futures::StreamExt;
+use futures::channel::mpsc;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, TestAppContext, VisualTestContext, px, size};
+use kernel::calls;
+use kernel::remote::{LinkState, Remote};
 
 const DAY_MS: i64 = 86_400_000;
 
@@ -324,7 +332,7 @@ fn usage_screen_shows_whole_prompt_cache_notes_and_per_period_limit_shares(
         // Older Claude turn without cache fields + earlier limit period over 100% when summed.
         let mut c_old = seed_turn("c-old", "claude", now - 2_000, 200, 40, Some(0.50));
         c_old.metrics.cache_read = None;
-        c_old.metrics.cache_write = None;
+        c_old.cost_per_turn = false;
         c_old.metrics.limit_share = vec![
             LimitShare {
                 window: "5h".into(),
@@ -342,7 +350,7 @@ fn usage_screen_shows_whole_prompt_cache_notes_and_per_period_limit_shares(
         // Older Codex turn whose input includes cache (cache_read/write omitted).
         let mut x_old = seed_turn("x-old", "codex", now - 3_000, 50_000, 1_000, None);
         x_old.metrics.cache_read = None;
-        x_old.metrics.cache_write = None;
+        x_old.cost_per_turn = false;
         x_old.metrics.limit_share = vec![];
         store.save_turn(&x_old).unwrap();
 
@@ -420,4 +428,261 @@ fn usage_screen_shows_whole_prompt_cache_notes_and_per_period_limit_shares(
             && note.contains("Input includes cache for 1 older turn(s)"),
         "{note}"
     );
+}
+
+#[gpui_kit::test]
+fn all_machines_is_default_merges_deduplicates_and_uses_cached_report_when_offline(
+    cx: &mut TestAppContext,
+) {
+    let now = detached_core::os::now_ms() as i64;
+    let mut host = cx.new_app();
+    let mut studio = open_app_with(&mut host, |sb| {
+        let store = Store::open_global(&sb.state).unwrap();
+        store
+            .save_turn(&seed_turn("shared", "claude", now, 1_000, 200, Some(0.10)))
+            .unwrap();
+        store
+            .save_turn(&seed_turn("studio-only", "codex", now, 2_000, 400, None))
+            .unwrap();
+    });
+    let studio_ws = studio.workspace(|w, _| w.local_id().workspace.clone());
+
+    let mut client = open_app_with(cx, |sb| {
+        let store = Store::open_global(&sb.state).unwrap();
+        store
+            .save_turn(&seed_turn("shared", "claude", now, 1_000, 200, Some(0.10)))
+            .unwrap();
+        store
+            .save_turn(&seed_turn(
+                "local-only",
+                "claude",
+                now,
+                500,
+                100,
+                Some(0.05),
+            ))
+            .unwrap();
+    });
+    client.simulate_resize(size(px(1400.), px(900.)));
+
+    let online = Rc::new(Cell::new(true));
+    let served = Rc::new(RefCell::new(Vec::new()));
+    let (tx, mut rx) = mpsc::unbounded();
+    let _accept = host.update(|cx| {
+        let served = served.clone();
+        kernel::spawn(cx, async move |cx| {
+            while let Some(pipe) = rx.next().await {
+                served
+                    .borrow_mut()
+                    .push(cx.update(|cx| calls::serve_local(cx, pipe)));
+            }
+        })
+    });
+
+    let remote_studio = client.update(|_, cx| {
+        let online = online.clone();
+        let remote = Remote::connect(
+            "studio-usage".into(),
+            studio_ws.clone(),
+            move || {
+                let pipe = if online.get() {
+                    open_test_pipe(&tx)
+                } else {
+                    Err(Error::Other("Test link is down".into()))
+                };
+                std::future::ready(pipe)
+            },
+            cx,
+        );
+        remote::register_host("Studio".into(), remote.clone(), cx);
+        let missing = Remote::connect(
+            "never-usage".into(),
+            studio_ws,
+            || std::future::ready(Err(Error::Other("Offline".into()))),
+            cx,
+        );
+        remote::register_host("Never".into(), missing, cx);
+        remote
+    });
+    wait_until(&mut client, |app| {
+        app.update(|_, cx| remote_studio.read(cx).state() == &LinkState::Online)
+    });
+
+    open_usage(&mut client);
+    wait_until(&mut client, |app| {
+        label(app, "usage.total.turns").as_deref() == Some("Turns: 3")
+    });
+    assert_eq!(
+        client.find("usage.machine").unwrap().value(),
+        Some("All machines")
+    );
+    assert_eq!(
+        label(&mut client, "usage.scope").as_deref(),
+        Some("Work done in Detached")
+    );
+    assert!(client.find("usage.chart.legend").is_some());
+    assert_eq!(
+        label(&mut client, "usage.machines.note").as_deref(),
+        Some("Never: missing")
+    );
+
+    // Take Studio offline and refresh: cached report counts with its date, Never stays missing.
+    online.set(false);
+    served.borrow_mut().clear();
+    wait_until(&mut client, |app| {
+        app.update(|_, cx| remote_studio.read(cx).state() != &LinkState::Online)
+    });
+    client.click("usage.refresh");
+    wait_until(&mut client, |app| {
+        label(app, "usage.machines.note")
+            .is_some_and(|s| s.contains("Studio: as of ") && s.contains("Never: missing"))
+    });
+    assert_eq!(
+        label(&mut client, "usage.total.turns").as_deref(),
+        Some("Turns: 3")
+    );
+
+    // Back online, Studio's own numbers come without a click.
+    studio.update(|_, cx| {
+        let store = Store::open_global(kernel::core(cx)).unwrap();
+        let turn = seed_turn("studio-new", "codex", now, 10, 10, None);
+        store.save_turn(&turn).unwrap();
+    });
+    online.set(true);
+    wait_until(&mut client, |app| {
+        label(app, "usage.total.turns").as_deref() == Some("Turns: 4")
+    });
+    assert_eq!(
+        label(&mut client, "usage.machines.note").as_deref(),
+        Some("Never: missing")
+    );
+}
+
+#[gpui_kit::test]
+fn usage_backfills_old_records_shows_unknown_cost_and_unpriced_models(cx: &mut TestAppContext) {
+    let now = detached_core::os::now_ms() as i64;
+    let old_at = 1_796_896_810_000i64; // 2026-12-10T10:00:10Z
+    let claude_sess = "sess-old-claude";
+    let codex_sess = "00000000-0000-0000-0000-000000000042";
+    let gone_sess = "00000000-0000-0000-0000-000000000099";
+
+    let mut app = open_app_with(cx, |sb| {
+        let claude_dir = sb.path("claude");
+        let codex_dir = sb.path("codex");
+        fs::create_dir_all(claude_dir.join("projects/p")).unwrap();
+        fs::create_dir_all(codex_dir.join("sessions/2026/12/10")).unwrap();
+        {
+            let mut env = sb.state.env.write().unwrap();
+            env.vars
+                .push(("CLAUDE_CONFIG_DIR".into(), claude_dir.display().to_string()));
+            env.vars
+                .push(("CODEX_HOME".into(), codex_dir.display().to_string()));
+        }
+
+        let claude_log = serde_json::json!({
+            "type": "assistant",
+            "timestamp": "2026-12-10T10:00:08Z",
+            "message": {
+                "id": "m1",
+                "usage": {
+                    "input_tokens": 1_000,
+                    "output_tokens": 500,
+                    "cache_read_input_tokens": 40_000,
+                    "cache_creation_input_tokens": 2_000
+                }
+            }
+        });
+        fs::write(
+            claude_dir
+                .join("projects/p")
+                .join(format!("{claude_sess}.jsonl")),
+            format!("{claude_log}\n"),
+        )
+        .unwrap();
+
+        let codex_log = serde_json::json!({
+            "timestamp": "2026-12-10T10:00:09Z",
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "total_token_usage": {
+                        "input_tokens": 500_000,
+                        "cached_input_tokens": 450_000,
+                        "output_tokens": 10_000
+                    },
+                    "last_token_usage": {
+                        "input_tokens": 500_000,
+                        "cached_input_tokens": 450_000,
+                        "output_tokens": 10_000
+                    }
+                }
+            }
+        });
+        fs::write(
+            codex_dir
+                .join("sessions/2026/12/10")
+                .join(format!("rollout-2026-12-10T10-00-00-{codex_sess}.jsonl")),
+            format!("{codex_log}\n"),
+        )
+        .unwrap();
+
+        let store = Store::open_global(&sb.state).unwrap();
+        let mut c_old = seed_turn("c-old", "claude", old_at, 1_000, 500, None);
+        c_old.session = claude_sess.into();
+        c_old.metrics.model = Some("claude-sonnet-5-5".into());
+        c_old.metrics.cache_read = None;
+        c_old.cost_per_turn = false;
+        c_old.metrics.duration_ms = 5_000;
+        store.save_turn(&c_old).unwrap();
+
+        let mut x_old = seed_turn("x-old", "codex", old_at, 500_000, 10_000, None);
+        x_old.session = codex_sess.into();
+        x_old.metrics.model = Some("gpt-6.2-sol".into());
+        x_old.metrics.cache_read = None;
+        x_old.cost_per_turn = false;
+        x_old.metrics.duration_ms = 5_000;
+        store.save_turn(&x_old).unwrap();
+
+        let mut x_gone = seed_turn("x-gone", "codex", old_at, 100_000, 5_000, None);
+        x_gone.session = gone_sess.into();
+        x_gone.metrics.model = Some("gpt-6.2-sol".into());
+        x_gone.metrics.cache_read = None;
+        x_gone.cost_per_turn = false;
+        store.save_turn(&x_gone).unwrap();
+
+        let mut unpriced = seed_turn("unp", "antigravity", now, 5_000, 1_000, None);
+        unpriced.metrics.model = Some("custom-unpriced-v1".into());
+        unpriced.metrics.cache_read = Some(0);
+        store.save_turn(&unpriced).unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+
+    open_usage(&mut app);
+    pick_period(&mut app, 3);
+    // Wait until background backfill finishes and refreshes Usage: total tokens include filled 42k Claude cache.
+    wait_until(&mut app, |app| {
+        label(app, "usage.total.turns").as_deref() == Some("Turns: 4")
+            && label(app, "usage.total.cost").as_deref() == Some("Cost: ~$0.26")
+            && app
+                .find("usage.total.cost")
+                .and_then(|e| e.description().map(String::from))
+                .is_some_and(|d| {
+                    d.contains("not counted: custom-unpriced-v1")
+                        && d.contains("1 turn cost unknown")
+                })
+    });
+    assert_eq!(
+        label(&mut app, "usage.total.tokens").as_deref(),
+        Some("Tokens: 664.5k")
+    );
+
+    // Switch to Chats grouping to verify the unfillable record shows tokens and `cost unknown`.
+    app.update(|w, cx| w.within("usage.group").click(("option", 5usize), cx));
+    wait_until(&mut app, |app| {
+        (0..4usize).any(|i| {
+            label(app, ("usage.row", i))
+                .is_some_and(|s| s.contains("105.0k tokens") && s.contains("cost unknown"))
+        })
+    });
 }

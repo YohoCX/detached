@@ -71,6 +71,8 @@ pub struct Colors {
     pub tog: Hsla,
     pub knob: Hsla,
     pub off: Hsla,
+    /// Distinct colors for charts and series.
+    pub data: [Hsla; 6],
     /// Whether a ground shows through what stands on it.
     pub grounded: bool,
 }
@@ -156,6 +158,11 @@ impl Colors {
     /// Behind a sheet.
     pub fn veil(&self) -> Hsla {
         black().opacity(if self.dark() { 0.5 } else { 0.25 })
+    }
+
+    /// Series color `n`, wrapping around the palette.
+    pub fn data(&self, n: usize) -> Hsla {
+        self.data[n % self.data.len()]
     }
 }
 

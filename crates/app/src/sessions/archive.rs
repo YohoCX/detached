@@ -183,6 +183,8 @@ impl Archive {
             if let Some((usage, _)) = &self.usage {
                 usage.update(cx, |u, cx| u.set_machines(machines, cx));
             }
+        } else if let Some((usage, _)) = &self.usage {
+            usage.update(cx, |u, cx| u.sync_links(cx));
         }
         let sets = Workspace::get(cx).sessions().iter();
         let seen: Vec<_> = sets

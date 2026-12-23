@@ -168,19 +168,25 @@ fn cells(n: usize, line: &Shown) -> Vec<AnyElement> {
         "in {input} · out {} · cache {cache}",
         tokens(t.output_tokens)
     );
+    let name_tip = if line.more.is_empty() {
+        line.name.clone()
+    } else {
+        format!("{} · {}", line.name, line.more).into()
+    };
     let name = row()
         .id(("usage.row", n))
         .test_support()
         .aria_label(words)
         .aria_description(split)
         .flex_1()
-        .when(!line.more.is_empty(), |d| d.tooltip(tip(line.more.clone())))
+        .min_w_0()
+        .tooltip(tip(name_tip))
         .child(small(line.name.clone()))
         .child(tiny(line.more.clone()).faint());
     let number = |id: &'static str, words: String, more: Option<String>| {
         div()
             .id((id, n))
-            .child(small(words).dim())
+            .child(small(words).mono().dim())
             .when_some(more, |d, more| d.tooltip(tip(more)))
             .into_any_element()
     };
@@ -221,7 +227,7 @@ impl UsageView {
             number("Output", 10).yields(2),
             number("Cache", 10).yields(1),
             number("Time", 10).yields(0),
-            number("Cost", 11),
+            number("Cost", 13),
         ];
         let this = cx.weak_entity();
         let sort = move |column, _: &mut _, cx: &mut App| {

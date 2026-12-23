@@ -5,28 +5,27 @@ use detached_core::usage::{DayRow, Report, Totals, provider_label};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, relative,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, relative,
 };
 use kit::basis::{column, row, small, tiny, title};
 use kit::controls::tip;
-use kit::fmt::tokens;
+use kit::fmt::{count, tokens};
 use kit::patterns::empty;
 use kit::theme::Tone;
 use kit::tokens::{DOT, HAIR, bars, radius, space};
 
-use super::format::{cost, cost_source, share, share_tip, time, tokens_split};
-
-/// How strong the ink is, by agent.
-const INKS: [f32; 5] = [0.8, 0.45, 0.25, 0.6, 0.15];
+use super::format::{as_of_date, cost, cost_source, share, share_tip, time, tokens_split};
+use super::view::MachineNote;
 
 fn ink(provider: &str, cx: &App) -> Hsla {
-    let n = PROVIDERS.iter().position(|p| p.id == provider);
-    Tone::Ink
-        .color(cx)
-        .opacity(INKS[n.unwrap_or(INKS.len() - 1) % INKS.len()])
+    let n = PROVIDERS
+        .iter()
+        .position(|p| p.id == provider)
+        .unwrap_or(PROVIDERS.len());
+    kit::colors(cx).data(n)
 }
 
-pub(super) fn sums(t: &Totals, cx: &App) -> AnyElement {
+pub(super) fn sums(t: &Totals, notes: &[MachineNote], cx: &App) -> AnyElement {
     let sum = |id: &'static str, name: &'static str, value: String, more: String| {
         column()
             .id(id)
@@ -35,18 +34,16 @@ pub(super) fn sums(t: &Totals, cx: &App) -> AnyElement {
             .aria_description(more.clone())
             .tooltip(tip(more.clone()))
             .flex_1()
+            .min_w_0()
             .gap(space::XS)
             .child(tiny(name).dim())
             .child(title(value))
             .child(tiny(more).faint())
     };
-    row()
+    let cards = row()
         .id("usage.header")
         .items_start()
         .gap(space::LG)
-        .pb(space::LG)
-        .border_b(HAIR)
-        .border_color(line(cx))
         .child(sum(
             "usage.total.tokens",
             "Tokens",
@@ -65,7 +62,33 @@ pub(super) fn sums(t: &Totals, cx: &App) -> AnyElement {
             "Agent time",
             time(t.duration_ms),
             "while a turn ran".into(),
-        ))
+        ));
+    let machine_note = (!notes.is_empty()).then(|| {
+        let line = notes
+            .iter()
+            .map(|note| match note {
+                MachineNote::AsOf { name, saved_at_ms } => {
+                    format!("{name}: as of {}", as_of_date(*saved_at_ms))
+                }
+                MachineNote::Missing { name } => format!("{name}: missing"),
+            })
+            .collect::<Vec<_>>()
+            .join(" · ");
+        div()
+            .id("usage.machines.note")
+            .test_support()
+            .aria_label(line.clone())
+            .tooltip(tip(line.clone()))
+            .min_w_0()
+            .child(tiny(line).dim())
+    });
+    column()
+        .gap(space::SM)
+        .pb(space::LG)
+        .border_b(HAIR)
+        .border_color(line(cx))
+        .child(cards)
+        .children(machine_note)
         .into_any_element()
 }
 
@@ -84,7 +107,13 @@ pub(super) fn days(report: &Report, cx: &App) -> AnyElement {
     let head = row()
         .justify_between()
         .child(small("Tokens by day").strong())
-        .child(row().gap(space::MD).children(agents));
+        .child(
+            row()
+                .id("usage.chart.legend")
+                .test_support()
+                .gap(space::MD)
+                .children(agents),
+        );
     let (Some(first), Some(last)) = (report.by_day.first(), report.by_day.last()) else {
         return column()
             .id("usage.chart")
@@ -108,6 +137,7 @@ pub(super) fn days(report: &Report, cx: &App) -> AnyElement {
             row()
                 .id("usage.chart.bars")
                 .test_support()
+                .w_full()
                 .h(bars::HIGH)
                 .items_end()
                 .gap(space::XS / 2.)
@@ -123,39 +153,57 @@ pub(super) fn days(report: &Report, cx: &App) -> AnyElement {
 fn bar(n: usize, day: &DayRow, report: &Report, most: u64, cx: &App) -> AnyElement {
     let total = day.totals.total_tokens();
     let part = |n: u64, of: u64| relative((n as f32 / of.max(1) as f32).clamp(0.02, 1.));
-    let mut words = format!("{}: {} tokens", day.day, tokens(total));
+    let mut words = if day.totals.turns > 0 {
+        format!(
+            "{}: {} tokens · {} · {}",
+            day.day,
+            tokens(total),
+            cost(&day.totals),
+            count(day.totals.turns as usize, "turn", "turns"),
+        )
+    } else {
+        format!("{}: 0 tokens", day.day)
+    };
     let mut parts = vec![];
     for agent in &report.by_provider {
-        let spent = day.by_provider.get(&agent.key);
-        let spent = spent.map_or(0, Totals::total_tokens);
-        if spent > 0 {
-            words += &format!("\n{}: {}", provider_label(&agent.key), tokens(spent));
-            parts.push(div().w_full().h(part(spent, total)).bg(ink(&agent.key, cx)));
+        if let Some(agent_totals) = day.by_provider.get(&agent.key) {
+            let spent = agent_totals.total_tokens();
+            if spent > 0 {
+                words += &format!(
+                    "\n{}: {} · {}",
+                    provider_label(&agent.key),
+                    tokens(spent),
+                    cost(agent_totals)
+                );
+                parts.push(div().w_full().h(part(spent, total)).bg(ink(&agent.key, cx)));
+            }
         }
     }
     div()
         .id(("usage.day", n))
         .test_support()
         .aria_label(format!("{} {}", day.day, tokens(total)))
+        .aria_description(words.clone())
         .tooltip(tip(words))
         .flex_1()
         .min_w(bars::LEAST)
-        .max_w(bars::MOST)
         .h_full()
         .flex()
         .flex_col()
         .justify_end()
-        .child(
-            div()
-                .w_full()
-                .h(part(total, most))
-                .rounded_t(radius::JOINT)
-                .overflow_hidden()
-                .flex()
-                .flex_col()
-                .justify_end()
-                .children(parts),
-        )
+        .when(total > 0, |d| {
+            d.child(
+                div()
+                    .w_full()
+                    .h(part(total, most))
+                    .rounded_t(radius::JOINT)
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .children(parts),
+            )
+        })
         .into_any_element()
 }
 

@@ -30,7 +30,7 @@ use crate::state::AppState;
 
 mod asks;
 mod error;
-mod history;
+pub(crate) mod history;
 mod probe;
 pub(crate) mod responder;
 pub(crate) mod tool;

@@ -204,6 +204,7 @@ fn parse(all: &Map<String, Value>, dark: bool) -> Result<Look, String> {
         tog: primary,
         knob: onpri,
         off: pick(dark, (super::WHITE, 14.), (super::BLACK, 15.)),
+        data: self::colors(all, "data")?,
         grounded: false,
     };
     Ok(Look {
