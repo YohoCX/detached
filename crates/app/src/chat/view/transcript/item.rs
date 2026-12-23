@@ -13,7 +13,7 @@ use kernel::doc::Location;
 use kernel::session::Item;
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::controls::{context_menu, item, menu};
+use kit::controls::{asks, context_menu, item, menu, show_menu};
 use kit::patterns::{happened, held};
 use kit::tokens::{prose, space, width};
 
@@ -103,7 +103,7 @@ impl ChatView {
             row = row
                 .relative()
                 .on_key_down(move |e, window, cx| {
-                    if ui::menu::is_trigger(e)
+                    if asks(e)
                         && let Some(url) = files::first_agent_file_link(md.read(cx).links())
                         && let Some(scope) = Workspace::get(cx).scope_in(&scope_id).cloned()
                         && let Some(menu) = files::agent_link_menu(
@@ -116,11 +116,8 @@ impl ChatView {
                         )
                     {
                         let b = bounds.get();
-                        menu.show(
-                            gpui_kit::point(b.left() + space::MD, b.bottom()),
-                            window,
-                            cx,
-                        );
+                        let at = gpui_kit::point(b.left() + space::MD, b.bottom());
+                        show_menu(menu, at, window, cx);
                         cx.stop_propagation();
                     }
                 })

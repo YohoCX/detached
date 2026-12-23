@@ -9,6 +9,7 @@ use kernel::chat::{self as model, State, provider, provider_config};
 use kernel::doc::Doc;
 use kernel::session::Session;
 use kernel::workspace::Workspace;
+use kit::controls::{Menu, item, menu};
 
 use super::{
     command, end, foreground_worker, open_chat, open_gone_in_archive, session_in, show_chat,
@@ -171,23 +172,26 @@ impl SessionChat {
         }
     }
 
-    pub fn menu(&self, cx: &App) -> ui::Menu {
+    pub fn menu(&self, cx: &App) -> Menu {
         let history = self.history(cx);
         let renamable = history.as_ref().is_some_and(|h| h.renamable);
-        let mut menu = history.map_or_else(ui::Menu::default, ConversationHistory::menu);
+        let mut acts = history.map_or_else(menu, ConversationHistory::menu);
         if renamable {
             let chat = self.clone();
-            menu = menu.item("Rename conversation…", move |w, cx| chat.rename(w, cx));
+            let rename = item("chat.rename", "Rename conversation…");
+            acts = acts.item(rename.on_click(move |w, cx| chat.rename(w, cx)));
         }
         if self.can_end() {
             let chat = self.clone();
-            menu = menu.item("End chat", move |window, cx| chat.end(window, cx));
+            acts = acts.item(item("chat.end", "End chat").on_click(move |w, cx| chat.end(w, cx)));
         }
         let chat = self.clone();
-        menu.item("Open conversation", move |window, cx| {
-            crate::shell::enter_session(window, cx);
-            chat.open(cx);
-        })
+        acts.item(
+            item("chat.open", "Open conversation").on_click(move |window, cx| {
+                crate::shell::enter_session(window, cx);
+                chat.open(cx);
+            }),
+        )
     }
 
     pub fn open(&self, cx: &mut App) {
@@ -313,7 +317,7 @@ impl SessionChat {
 }
 
 /// What can be done with a past chat that no tab shows.
-pub(crate) fn history_menu(edit: HistoryEdit, cx: &App) -> ui::Menu {
+pub(crate) fn history_menu(edit: HistoryEdit, cx: &App) -> Menu {
     let scope = Workspace::get(cx).scope().clone();
     ConversationHistory {
         enabled: scope.is_connected(),
@@ -348,7 +352,7 @@ impl ConversationHistory {
         }
     }
 
-    fn menu(self) -> ui::Menu {
+    fn menu(self) -> Menu {
         let archived = self.edit.archived;
         let label = if archived == Some(true) {
             "Archive conversation"
@@ -356,11 +360,14 @@ impl ConversationHistory {
             "Unarchive conversation"
         };
         let archive = self.clone();
-        ui::Menu::default()
-            .item_if(self.enabled, label, move |w, cx| {
-                archive.clone().apply(archived, w, cx)
-            })
-            .item_if(self.enabled, "Delete conversation…", move |window, cx| {
+        let off = !self.enabled;
+        let archive = item("chat.archive", label)
+            .disabled(off)
+            .on_click(move |w, cx| archive.clone().apply(archived, w, cx));
+        let delete = item("chat.delete", "Delete conversation…")
+            .danger()
+            .disabled(off)
+            .on_click(move |window, cx| {
                 let target = self.clone();
                 let prompt = window.prompt(
                     gpui_kit::PromptLevel::Warning,
@@ -375,7 +382,8 @@ impl ConversationHistory {
                     }
                 })
                 .detach();
-            })
+            });
+        menu().item(archive).item(delete)
     }
 }
 

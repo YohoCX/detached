@@ -7,7 +7,7 @@ use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::Icon;
-use kit::controls::{State, dot, icon_button, mark};
+use kit::controls::{State, dot, icon_button, mark, show_menu};
 use kit::patterns::{Found, found, found_group};
 
 use super::items::{action_icon, session_name};
@@ -105,7 +105,7 @@ impl Palette {
     ) {
         self.return_focus = None;
         close(cx);
-        chat.menu(cx).show(at, window, cx);
+        show_menu(chat.menu(cx), at, window, cx);
     }
 
     /// What stands before the name and what can be done beside it.
