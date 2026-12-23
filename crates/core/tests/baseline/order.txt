@@ -6,7 +6,7 @@ docs chat 1
 files chat 1
 files history 2
 files remote 1
-history shell 4
+history shell 3
 jira chat 2
 jira forge 2
 keymap shell 1
