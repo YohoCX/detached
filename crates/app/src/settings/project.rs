@@ -7,13 +7,15 @@ use std::time::Duration;
 use detached_core::council::marks::{self, Council};
 use detached_core::git::pull::auto_fetches;
 use detached_core::secrets::Profiles;
+use detached_core::sessions::tasks::Goes;
 use detached_core::skills::{self as core_skills, Skills, Source as SkillSource};
 use detached_core::store::Scope as StoreScope;
 use detached_core::types::Account;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyView, Context, EntityId, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder,
+    AnyView, AppContext, Context, Entity, EntityId, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div,
+    prelude::FluentBuilder,
 };
 use kernel::calls::{Scope, SettingsEdit, SettingsPage, WorkspaceEdit, WorktreeRecipe};
 use kernel::doc::Doc;
@@ -24,10 +26,11 @@ use kernel::sharing::{Sharing, SharingEdit, TrustEdit, TrustTarget};
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::Icon;
-use kit::controls::{button, icon_button, select, tag, toggle};
+use kit::controls::{button, icon_button, segmented, select, tag, toggle};
 use kit::patterns::{Setting, empty, said, setting, settings, settings_page};
 use kit::tokens::space;
 
+use super::check::Check;
 use super::{notice_failure, on_host};
 use crate::repos::workspace_then;
 
@@ -48,6 +51,7 @@ pub(super) struct Page {
     removing: bool,
     data: Option<SettingsPage>,
     _load: Task<()>,
+    check: Option<Entity<Check>>,
     sharing: Option<Interest<Sharing>>,
     recipe: Option<Interest<Option<WorktreeRecipe>>>,
     env: Option<Interest<[Profiles; 2]>>,
@@ -67,6 +71,7 @@ impl Page {
             removing: false,
             data: None,
             _load: Task::ready(()),
+            check: None,
             sharing: None,
             recipe: None,
             env: None,
@@ -106,9 +111,11 @@ impl Page {
 
     fn watch(&mut self, cx: &mut Context<Self>) {
         let Some((scope, repo)) = self.target.clone() else {
+            self.check = None;
             (self.sharing, self.recipe, self.env, self.skills) = (None, None, None, None);
             return;
         };
+        self.check = Some(cx.new(|cx| Check::new(scope.clone(), repo.clone(), cx)));
         let of = repo.clone();
         let recipe = resource::named(
             cx,
@@ -240,6 +247,33 @@ impl Page {
             .relative()
             .child(rows)
             .child(ui::anchor("project.overview"))
+    }
+
+    /// What finished work passes and where it goes.
+    fn work(&self, scope: &Scope, repo: &str, cx: &Context<Self>) -> impl IntoElement + use<> {
+        const PLACES: [Goes; 2] = [Goes::MergeRequest, Goes::Main];
+        let saved = Settings::in_scope(cx, scope.id());
+        let goes = saved.map_or(Goes::default(), |s| Goes::of(s, repo));
+        let of = (scope.clone(), repo.to_owned());
+        let place = segmented("project.goes", "Finished work", ["Merge request", "main"])
+            .picked(usize::from(goes == Goes::Main))
+            .on_pick(move |n, _, cx| {
+                let edit = SettingsEdit::WorkGoes {
+                    repo: of.1.clone(),
+                    goes: PLACES[n],
+                };
+                notice_failure(of.0.edit_settings(cx, edit), cx);
+            });
+        settings()
+            .child(
+                setting("project.goes.row", "Finished work")
+                    .about(match goes {
+                        Goes::MergeRequest => "It waits for you in a merge request",
+                        Goes::Main => "It joins the local main after the check, nothing is pushed",
+                    })
+                    .control(place),
+            )
+            .children(self.check.clone())
     }
 
     /// Whose accounts git and the merge requests use.
@@ -501,13 +535,14 @@ impl Render for Page {
             });
         let parts = settings().children(self.parts(&scope, &repo, cx));
         let page = settings_page("settings.project", name, []).children(host);
-        let (over, accounts) = (
+        let (over, work, accounts) = (
             self.overview(&scope, &repo, cx),
+            self.work(&scope, &repo, cx),
             self.accounts(&scope, &repo),
         );
         match self.first.is_some_and(|f| f != "repository") {
-            true => page.child(parts).child(over).child(accounts),
-            false => page.child(over).child(accounts).child(parts),
+            true => page.child(parts).child(over).child(work).child(accounts),
+            false => page.child(over).child(work).child(accounts).child(parts),
         }
         .child(settings().child(processes).child(remove))
     }
