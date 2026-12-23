@@ -1,7 +1,7 @@
 crates/app/src/files/markdown.rs src 1195
 crates/app/src/owner.rs src 847
 crates/app/src/remote.rs src 868
-crates/app/src/terminal/ghostty.rs src 972
+crates/app/src/terminal/ghostty.rs src 969
 crates/core/src/adapters.rs src 1252
 crates/core/src/backend.rs src 852
 crates/core/src/claude.rs src 1740
