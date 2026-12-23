@@ -1,6 +1,6 @@
 //! Pictures of the window over a seeded sandbox, for a look by eye:
 //! `SHOTS=<dir> cargo test -p detached-app --test drive` writes `main.png` (a diff), `notices.png`,
-//! `chat.png`, `history.png` with its parts, the panel's tools (`PAGES=mission`), a mission's chat (`PAGES=mission-chat`), a plugin's tabs (`PAGES=plugin`), Council (`PAGES=council`), the issues (`PAGES=issues`), a machine that is away (`PAGES=away`) and each Settings page as `<dir>/<page id>.png` (Chat's as `chat-settings.png`), and
+//! `chat.png`, `history.png` with its parts, the panel's tools (`PAGES=mission`), a mission's chat (`PAGES=mission-chat`), a plugin's tabs (`PAGES=plugin`), Council (`PAGES=council`), the issues (`PAGES=issues`), a machine that is away (`PAGES=away`), the chooser of workspaces (`PAGES=places`) and each Settings page as `<dir>/<page id>.png` (Chat's as `chat-settings.png`), and
 //! `<id>-end.png` scrolled down when the page is taller; `PAGES=main,skills` draws only those ids,
 //! `MODE=light|dark` in that mode, `THEME=<name>` in that theme.
 //! macOS only, on the main thread its platform needs (shares the `drive` test binary).
@@ -220,6 +220,23 @@ fn away(cx: &mut HeadlessAppContext, window: AnyWindowHandle, out: &Path) {
     cx.update(remote::switch_to_local);
 }
 
+/// The chooser of workspaces over this machine and one that is away.
+fn places(cx: &mut HeadlessAppContext, window: AnyWindowHandle, out: &Path) {
+    let gone = || std::future::ready(Err(Error::Other("no answer".into())));
+    cx.update(|cx| {
+        let machine = Remote::connect("studio".into(), "ws".into(), gone, cx);
+        remote::register_host("Studio".into(), machine, cx);
+    });
+    cx.background_executor()
+        .advance_clock(Duration::from_secs(30));
+    cx.update_window(window, |_, w, cx| w.press("secondary-o", cx))
+        .unwrap();
+    wait_until(cx, |cx| shows(cx, window, "places".into(), ""));
+    save(cx, window, out, "places");
+    cx.update_window(window, |_, w, cx| w.press("escape", cx))
+        .unwrap();
+}
+
 pub fn main() {
     let Some(out) = std::env::var_os("SHOTS").filter(|_| cfg!(target_os = "macos")) else {
         return;
@@ -235,6 +252,9 @@ pub fn main() {
         only.as_ref()
             .is_none_or(|o| o.split(',').any(|p| p == page))
     };
+    for name in ["Work", "Open source"] {
+        api::save_workspace(&sb.state, name.into(), None).unwrap();
+    }
     let repo = seed(&sb, wanted("history"));
     if wanted("plugin") {
         plugins::seed(&sb);
@@ -361,6 +381,9 @@ pub fn main() {
                 save(&mut cx, window, &out, &format!("{name}-{width}"));
             }
         }
+    }
+    if wanted("places") {
+        places(&mut cx, window, &out);
     }
     if wanted("away") {
         away(&mut cx, window, &out);

@@ -1,32 +1,36 @@
 //! The list of every machine's workspaces, and what is in one of them.
 
+use std::collections::{HashMap, HashSet};
+
 use gpui_kit::{App, AppContext, Context, Entity, Subscription, Window};
 use kernel::calls::{Machine, ScopeId};
 use kernel::places::{self as kplaces, SessionPlace};
 use kernel::remote::LinkState;
-use kernel::remote::devices::{self, Access, Knock};
-use kernel::resource::{Interest, Resource};
+use kernel::remote::devices::{self, Knock};
+use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::waiting::Waiting;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::Icon;
 use kit::fuzzy;
-use kit::patterns::{Chooser, Level, Line, group, level, line};
+use kit::patterns::{Chooser, Level, Line, group, level, line, separator};
+use kit::tokens::sheet;
 
-use super::sheets::{delete_workspace, new_workspace, remove_host, rename_workspace};
+use super::rows::{host_head, local_head, new_workspace_row, workspace_row};
+use super::sheets::{delete_workspace, rename_workspace};
 use super::{
-    HostView, Hosts, LIST, LOCAL_NAME, Landing, asks_for_machine, asks_for_scope, display_path,
-    fuzzy_indices, host_workspaces, machine_name, open, open_target, open_terminal, remote,
-    workspace_detail, workspace_name,
+    HostView, Hosts, LIST, LOCAL_NAME, Landing, display_path, fuzzy_indices, host_workspaces,
+    machine_name, open, open_target, remote, workspace_name,
 };
 use crate::remote::pair::InviteTarget;
 use crate::util::count_label;
 use crate::{actions, window};
 
-/// Redraws the list when what it shows changes, and holds the missions it reads.
-struct Seen {
-    missions: Option<(Interest<Vec<SessionPlace>>, Subscription)>,
+/// Redraws the list when what it shows changes, and holds session counts and expanded offline hosts.
+pub(super) struct Seen {
+    missions: HashMap<ScopeId, (Interest<Vec<SessionPlace>>, Subscription)>,
+    expanded: HashSet<String>,
     _seen: Vec<Subscription>,
 }
 
@@ -39,22 +43,112 @@ impl Seen {
         let (hosts, forwards) = (Hosts::global(cx), remote::ports::Forwards::global(cx));
         let (settings, workspace) = (Settings::global(cx), Workspace::global(cx));
         let waiting = Waiting::global(cx);
-        Seen {
-            missions: None,
+        let mut seen = Seen {
+            missions: HashMap::new(),
+            expanded: HashSet::new(),
             _seen: vec![
                 devices,
-                cx.observe(&hosts, |_, _, cx| cx.notify()),
+                cx.observe(&hosts, |this, _, cx| {
+                    this.sync_online(cx);
+                    cx.notify();
+                }),
                 cx.observe(&forwards, |_, _, cx| cx.notify()),
-                cx.observe(&settings, |_, _, cx| cx.notify()),
-                cx.observe(&workspace, |_, _, cx| cx.notify()),
+                cx.observe(&settings, |this, _, cx| {
+                    this.sync_online(cx);
+                    cx.notify();
+                }),
+                cx.observe(&workspace, |this, _, cx| {
+                    this.sync_online(cx);
+                    cx.notify();
+                }),
                 cx.observe(&waiting, |_, _, cx| cx.notify()),
+                cx.observe_global::<kernel::chat::Chats>(|_, cx| cx.notify()),
             ],
+        };
+        seen.sync_online(cx);
+        seen
+    }
+
+    fn sync_online(&mut self, cx: &mut Context<Self>) {
+        let ws = Workspace::get(cx);
+        let mut needed: Vec<ScopeId> = Settings::get(cx)
+            .workspaces
+            .iter()
+            .map(|w| ScopeId::local(w.id.clone()))
+            .collect();
+        for host in remote::hosts(cx) {
+            if host.state != LinkState::Online {
+                continue;
+            }
+            for (id, _, _) in host_workspaces(&host, cx) {
+                needed.push(ScopeId {
+                    machine: Machine::Host(host.id.clone()),
+                    workspace: id,
+                });
+            }
+        }
+        needed.retain(|s| !ws.loaded_in(s));
+        self.missions.retain(|s, _| needed.contains(s));
+        for scope in needed {
+            self.watch(scope, cx);
         }
     }
 
-    fn read(&mut self, missions: Entity<Resource<Vec<SessionPlace>>>, cx: &mut Context<Self>) {
-        let redraw = cx.observe(&missions, |_, _, cx| cx.notify());
-        self.missions = Some((Interest::view(missions, cx), redraw));
+    fn watch(&mut self, scope: ScopeId, cx: &mut Context<Self>) {
+        if self.missions.contains_key(&scope) {
+            return;
+        }
+        let res = kplaces::sessions(cx, scope.machine.clone(), scope.workspace.clone());
+        let redraw = cx.observe(&res, |_, _, cx| cx.notify());
+        self.missions
+            .insert(scope, (Interest::view(res, cx), redraw));
+    }
+
+    pub(super) fn toggle_expanded(&mut self, host_id: &str, cx: &mut Context<Self>) {
+        if !self.expanded.remove(host_id) {
+            self.expanded.insert(host_id.to_owned());
+        }
+        cx.notify();
+    }
+
+    pub(super) fn set_expanded(&mut self, host_id: &str, open: bool, cx: &mut Context<Self>) {
+        let changed = match open {
+            true => self.expanded.insert(host_id.to_owned()),
+            false => self.expanded.remove(host_id),
+        };
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn is_expanded(&self, host_id: &str) -> bool {
+        self.expanded.contains(host_id)
+    }
+}
+
+pub(super) struct WsEntry {
+    pub(super) target: ScopeId,
+    pub(super) name: String,
+    pub(super) folders: Option<usize>,
+}
+
+struct Query<'a> {
+    typed: &'a str,
+    lit: bool,
+}
+
+impl Query<'_> {
+    fn active(&self) -> bool {
+        !self.typed.is_empty()
+    }
+
+    fn take(&mut self, matched: bool) -> bool {
+        if matched && !self.lit {
+            self.lit = true;
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -68,6 +162,7 @@ pub(super) fn show(typed: &str, within: Option<&ScopeId>, window: &mut Window, c
     let chooser = cx.new(|cx| {
         cx.observe(&seen, |_, _, cx| cx.notify()).detach();
         Chooser::new(LIST, first, typed, |w, cx| window::sink(w, cx), window, cx)
+            .width(sheet::NARROW)
     });
     window::float(LIST, chooser, window, cx);
 }
@@ -75,62 +170,179 @@ pub(super) fn show(typed: &str, within: Option<&ScopeId>, window: &mut Window, c
 fn all(seen: Entity<Seen>) -> Level {
     level(
         "Workspaces",
-        "Find a workspace or a mission",
+        "Find a workspace or a machine",
         move |typed, cx| {
-            let typed = typed.trim();
-            let hosts = remote::hosts(cx);
+            let mut q = Query {
+                typed: typed.trim(),
+                lit: false,
+            };
             let mut lines = Vec::new();
-            let local = Settings::get(cx).workspaces.iter();
-            let local = local.map(|w| {
-                (
-                    ScopeId::local(w.id.clone()),
-                    w.name.clone(),
-                    Some(w.folders.len()),
-                )
-            });
-            let mut machines = vec![(LOCAL_NAME.to_owned(), None, local.collect::<Vec<_>>())];
+            let local_ws: Vec<WsEntry> = Settings::get(cx)
+                .workspaces
+                .iter()
+                .map(|w| WsEntry {
+                    target: ScopeId::local(w.id.clone()),
+                    name: w.name.clone(),
+                    folders: Some(w.folders.len()),
+                })
+                .collect();
+            let hosts = remote::hosts(cx);
+            let mut online_machines: Vec<(String, Vec<WsEntry>)> = Vec::new();
+
+            append_local(&local_ws, &mut q, &seen, &mut lines, cx);
+            online_machines.push((LOCAL_NAME.to_owned(), local_ws));
+
             for host in &hosts {
-                let scope = |id| ScopeId {
-                    machine: Machine::Host(host.id.clone()),
-                    workspace: id,
-                };
-                let own = host_workspaces(host, cx).into_iter();
-                let own =
-                    own.map(|(id, name, folders)| (scope(id), name, folders.map(|f| f.len())));
-                let word = off_word(&host.state);
-                machines.push((host.name.clone(), word, own.collect()));
-            }
-            for (name, off, workspaces) in &machines {
-                let found = found(workspaces, typed, name, |w| &w.1);
-                if !found.is_empty() {
-                    lines.push(group(name.clone()));
-                }
-                for ((target, name, folders), letters) in found {
-                    let line = workspace(target, name, *folders, *off, &seen, cx);
-                    lines.push(line.typed(letters));
+                let own: Vec<WsEntry> = host_workspaces(host, cx)
+                    .into_iter()
+                    .map(|(id, name, folders)| WsEntry {
+                        target: ScopeId {
+                            machine: Machine::Host(host.id.clone()),
+                            workspace: id,
+                        },
+                        name,
+                        folders: folders.map(|f| f.len()),
+                    })
+                    .collect();
+                append_host(host, &own, &mut q, &seen, &mut lines, cx);
+                if host.state == LinkState::Online {
+                    online_machines.push((host.name.clone(), own));
                 }
             }
-            if !typed.is_empty() {
-                let mut missions = Vec::new();
-                for (machine, _, workspaces) in &machines {
-                    for (target, name, _) in workspaces {
-                        let place = format!("{machine}, {name}");
-                        let own = kplaces::loaded_sessions(cx, target).unwrap_or_default();
-                        for (m, letters) in found(&own, typed, &place, |m| &m.name) {
-                            let line = mission(target, m, cx).place(Some(place.clone()));
-                            missions.push(line.typed(letters));
-                        }
-                    }
-                }
-                if !missions.is_empty() {
-                    lines.push(group("Missions"));
-                    lines.append(&mut missions);
+
+            let knocks = devices::snapshot(cx).map(|d| d.pending).unwrap_or_default();
+            for k in knocks {
+                if let Some(letters) = fuzzy_indices(&k.name, q.typed) {
+                    let lit = q.active() && q.take(true);
+                    lines.push(knock(k).typed(letters).here(lit));
                 }
             }
-            lines.extend(machine_lines(&hosts, typed, cx));
+
+            if q.active() {
+                append_missions(&online_machines, &mut q, &mut lines, cx);
+            }
+
+            if let Some(letters) = fuzzy_indices("Connect a machine…", q.typed) {
+                if !lines.is_empty() {
+                    lines.push(separator());
+                }
+                let lit = q.active() && q.take(true);
+                lines.push(
+                    line("Connect a machine…")
+                        .icon(Icon::Plus)
+                        .section_start()
+                        .typed(letters)
+                        .here(lit)
+                        .on_pick(|w, cx| actions::dispatch(w, cx, "remote.connect")),
+                );
+            }
             lines
         },
     )
+}
+
+fn append_local(
+    workspaces: &[WsEntry],
+    q: &mut Query<'_>,
+    seen: &Entity<Seen>,
+    lines: &mut Vec<Line>,
+    cx: &App,
+) {
+    let m_hit = fuzzy_indices(LOCAL_NAME, q.typed);
+    let ws_hits = found(workspaces, q.typed, LOCAL_NAME, |w| &w.name);
+    let new_hit = fuzzy_indices("New workspace", q.typed);
+    if q.active() && m_hit.is_none() && ws_hits.is_empty() && new_hit.is_none() {
+        return;
+    }
+    let m_found = m_hit.is_some();
+    let head_lit = q.active() && q.take(m_found);
+    lines.push(local_head(
+        workspaces.len(),
+        m_hit.unwrap_or_default(),
+        head_lit,
+    ));
+    for (w, letters) in ws_hits {
+        let direct = !m_found || fuzzy_indices(&w.name, q.typed).is_some();
+        let lit = match q.active() {
+            true => q.take(direct),
+            false => Workspace::get(cx).scope().id() == &w.target,
+        };
+        lines.push(workspace_row(w, false, letters, lit, seen, cx));
+    }
+    if let Some(letters) = new_hit {
+        let lit = q.active() && q.take(true);
+        lines.push(new_workspace_row().typed(letters).here(lit));
+    }
+}
+
+fn append_host(
+    host: &HostView,
+    workspaces: &[WsEntry],
+    q: &mut Query<'_>,
+    seen: &Entity<Seen>,
+    lines: &mut Vec<Line>,
+    cx: &App,
+) {
+    let online = host.state == LinkState::Online;
+    let expanded = host.state == LinkState::Down && seen.read(cx).is_expanded(&host.id);
+    let m_hit = fuzzy_indices(&host.name, q.typed);
+    let ws_hits: Vec<(&WsEntry, Vec<usize>)> = match (q.active(), online || expanded) {
+        (false, true) => workspaces.iter().map(|w| (w, Vec::new())).collect(),
+        (false, false) => Vec::new(),
+        (true, true) => found(workspaces, q.typed, &host.name, |w| &w.name),
+        (true, false) => workspaces
+            .iter()
+            .filter_map(|w| Some((w, fuzzy_indices(&w.name, q.typed)?)))
+            .collect(),
+    };
+    if q.active() && m_hit.is_none() && ws_hits.is_empty() {
+        return;
+    }
+    let m_found = m_hit.is_some();
+    let head_lit = q.active() && q.take(m_found);
+    lines.push(host_head(
+        host,
+        !workspaces.is_empty(),
+        m_hit.unwrap_or_default(),
+        head_lit,
+        seen,
+        cx,
+    ));
+    for (w, letters) in ws_hits {
+        let direct = !m_found || fuzzy_indices(&w.name, q.typed).is_some();
+        let lit = match q.active() {
+            true => q.take(direct),
+            false => online && Workspace::get(cx).scope().id() == &w.target,
+        };
+        lines.push(workspace_row(w, !online, letters, lit, seen, cx));
+    }
+}
+
+fn append_missions(
+    machines: &[(String, Vec<WsEntry>)],
+    q: &mut Query<'_>,
+    lines: &mut Vec<Line>,
+    cx: &App,
+) {
+    let mut missions = Vec::new();
+    for (machine, workspaces) in machines {
+        for w in workspaces {
+            let place = format!("{machine}, {}", w.name);
+            let own = kplaces::loaded_sessions(cx, &w.target).unwrap_or_default();
+            for (m, letters) in found(&own, q.typed, &place, |m| &m.name) {
+                let lit = q.take(true);
+                let row = mission(&w.target, m, cx)
+                    .place(Some(place.clone()))
+                    .typed(letters)
+                    .here(lit);
+                missions.push(row);
+            }
+        }
+    }
+    if !missions.is_empty() {
+        lines.push(group("Missions"));
+        lines.append(&mut missions);
+    }
 }
 
 /// Those `typed` is in the name of, or in the name with `place` before it.
@@ -150,49 +362,6 @@ fn found<'a, T>(
         .collect()
 }
 
-/// Why nothing can be read there now.
-fn off_word(state: &LinkState) -> Option<&'static str> {
-    match state {
-        LinkState::Online => None,
-        LinkState::Connecting => Some("Connecting"),
-        LinkState::Reconnecting => Some("Connecting again"),
-        LinkState::Down => Some("Offline"),
-        LinkState::Refused(Access::Revoked) => Some("Shut this computer out"),
-        LinkState::Refused(Access::Off) => Some("Lets nobody in now"),
-        LinkState::Refused(Access::Unknown) => Some("Not connected yet"),
-        LinkState::Incompatible { .. } => Some("Another version"),
-    }
-}
-
-fn workspace(
-    target: &ScopeId,
-    name: &str,
-    folders: Option<usize>,
-    off: Option<&'static str>,
-    seen: &Entity<Seen>,
-    cx: &App,
-) -> Line {
-    let here = Workspace::get(cx).scope().id() == target;
-    let asks = asks_for_scope(target, cx);
-    let line = line(name.to_owned()).here(here);
-    let line = match (here, asks) {
-        (_, 1..) => line.dot(Tone::Waits, "Needs you"),
-        (true, _) => line.icon(Icon::Check),
-        _ => line.icon(Icon::Case),
-    };
-    let line = match off {
-        Some(word) => line.aside(Some(word)),
-        None => {
-            let (seen, target) = (seen.clone(), target.clone());
-            line.place(workspace_detail(folders, &target, cx))
-                .aside((asks > 0).then(|| format!("{asks} waiting")))
-                .inside(move |cx| inside(target.clone(), &seen, cx))
-        }
-    };
-    let target = target.clone();
-    line.on_pick(move |window, cx| open(target.clone(), None, window, cx))
-}
-
 fn mission(target: &ScopeId, m: &SessionPlace, cx: &App) -> Line {
     let w = Workspace::get(cx);
     let here = w.scope().id() == target && w.session_id() == m.id;
@@ -207,10 +376,10 @@ fn mission(target: &ScopeId, m: &SessionPlace, cx: &App) -> Line {
     line.on_pick(move |window, cx| open(target.clone(), Some(id.clone()), window, cx))
 }
 
-fn inside(target: ScopeId, seen: &Entity<Seen>, cx: &mut App) -> Level {
+pub(super) fn inside(target: ScopeId, seen: &Entity<Seen>, cx: &mut App) -> Level {
     if !Workspace::get(cx).loaded_in(&target) {
-        let own = kplaces::sessions(cx, target.machine.clone(), target.workspace.clone());
-        seen.update(cx, |seen, cx| seen.read(own, cx));
+        let target_watch = target.clone();
+        seen.update(cx, |seen, cx| seen.watch(target_watch, cx));
     }
     let name = workspace_name(&target.machine, &target.workspace, cx);
     let title = match target.machine {
@@ -296,22 +465,6 @@ fn repositories(target: &ScopeId, cx: &App) -> Vec<(String, Line)> {
     .collect()
 }
 
-fn machine_lines(hosts: &[HostView], typed: &str, cx: &App) -> Vec<Line> {
-    let asks = asks_for_machine(&Machine::Local, cx);
-    let local = line(LOCAL_NAME)
-        .icon(Icon::Machine)
-        .aside((asks > 0).then(|| format!("{asks} waiting")))
-        .inside(|_| local_acts());
-    let mut lines = vec![(LOCAL_NAME.to_owned(), local)];
-    lines.extend(hosts.iter().map(|h| (h.name.clone(), host(h, cx))));
-    let knocks = devices::snapshot(cx).map(|d| d.pending).unwrap_or_default();
-    lines.extend(knocks.into_iter().map(|k| (k.name.clone(), knock(k))));
-    let connect = line("Connect a machine…").icon(Icon::Plus);
-    let connect = connect.on_pick(|w, cx| actions::dispatch(w, cx, "remote.connect"));
-    lines.push(("Connect a machine…".into(), connect));
-    grouped([("Machines", lines)], typed)
-}
-
 /// A machine that asks to come in.
 fn knock(knock: Knock) -> Line {
     let line = line(knock.name.clone()).dot(Tone::Waits, "Wants in");
@@ -322,107 +475,5 @@ fn knock(knock: Knock) -> Line {
             workspace: Workspace::get(cx).local_id().workspace.clone(),
         };
         remote::pair::open_confirm(target, knock.clone(), window, cx);
-    })
-}
-
-fn host(host: &HostView, cx: &App) -> Line {
-    let state = host.link_line(crate::util::now());
-    let tone = match &host.state {
-        LinkState::Online => Tone::Good,
-        LinkState::Connecting | LinkState::Reconnecting => Tone::Runs,
-        _ => Tone::Bad,
-    };
-    let asks = asks_for_machine(&host.scope.machine, cx);
-    let ports = remote::ports::host_count(&host.id, cx);
-    let counts = [(asks, "waiting", "waiting"), (ports, "port", "ports")].into_iter();
-    let counts = counts.filter(|(n, ..)| *n > 0);
-    let words: Vec<_> = counts
-        .map(|(n, one, many)| count_label(n, one, many))
-        .collect();
-    let line = line(host.name.clone())
-        .dot(tone, state.clone())
-        .place(Some(state))
-        .aside((!words.is_empty()).then(|| words.join(", ")));
-    let own = host.clone();
-    line.inside(move |_| host_acts(own.clone()))
-}
-
-fn act(
-    label: &'static str,
-    icon: Icon,
-    f: impl Fn(&mut Window, &mut App) + 'static,
-) -> (String, Line) {
-    (label.into(), line(label).icon(icon).on_pick(f))
-}
-
-fn acts(name: String, make: impl Fn() -> Vec<(String, Line)> + 'static) -> Level {
-    level(name, "What to do with it", move |typed, _| {
-        let own = make();
-        let found = fuzzy::filter(&own, typed.trim(), |l| &l.0).into_iter();
-        found
-            .map(|hit| hit.item.1.clone().typed(hit.indices))
-            .collect()
-    })
-}
-
-fn local_acts() -> Level {
-    acts(LOCAL_NAME.into(), || {
-        vec![
-            act("New workspace…", Icon::Plus, |w, cx| {
-                new_workspace(Machine::Local, w, cx)
-            }),
-            act("Terminal", Icon::Terminal, |w, cx| {
-                open_terminal(&Machine::Local, w, cx)
-            }),
-            act("Ports", Icon::Share, |w, cx| {
-                remote::ports::open_for(Machine::Local, w, cx)
-            }),
-        ]
-    })
-}
-
-fn host_acts(host: HostView) -> Level {
-    let name = host.name.clone();
-    acts(name.clone(), move || {
-        let machine = || Machine::Host(host.id.clone());
-        let mut lines = Vec::new();
-        if host.state == LinkState::Online {
-            let (new, terminal) = (machine(), machine());
-            lines.push(act("New workspace…", Icon::Plus, move |w, cx| {
-                new_workspace(new.clone(), w, cx);
-            }));
-            lines.push(act("Terminal", Icon::Terminal, move |w, cx| {
-                open_terminal(&terminal, w, cx);
-            }));
-        }
-        if host.state == LinkState::Down {
-            let (again, kept, id) = (host.remote.clone(), host.remote.clone(), host.id.clone());
-            lines.push(act("Try now", Icon::Refresh, move |_, cx| {
-                again.read(cx).retry();
-                remote::switch_to_host(again.clone(), cx);
-            }));
-            lines.push(act("Read the chats kept here", Icon::Chat, move |_, cx| {
-                remote::set_browse_cached(&id, true, cx);
-                remote::switch_to_host(kept.clone(), cx);
-            }));
-        }
-        if matches!(
-            host.state,
-            LinkState::Refused(_) | LinkState::Incompatible { .. }
-        ) {
-            let shown = host.remote.clone();
-            lines.push(act("Open", Icon::External, move |_, cx| {
-                remote::switch_to_host(shown.clone(), cx);
-            }));
-        }
-        let ports = machine();
-        lines.push(act("Ports", Icon::Share, move |w, cx| {
-            remote::ports::open_for(ports.clone(), w, cx);
-        }));
-        let (id, name) = (host.id.clone(), name.clone());
-        lines.push(act("Disconnect…", Icon::Trash, move |w, cx| {
-            remove_host(id.clone(), name.clone(), w, cx);
-        }));
-        lines
     })
 }

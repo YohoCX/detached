@@ -8,10 +8,10 @@ use gpui_kit::{
     prelude::FluentBuilder,
 };
 
-use crate::basis::{row, tiny};
+use crate::basis::{Icon, divider, row, tiny, unfocused};
 use crate::controls::{Button, tip};
 use crate::theme::{colors, theme};
-use crate::tokens::{MARK, height, radius, space, text, width};
+use crate::tokens::{ICON_SMALL, MARK, height, radius, space, text, width};
 
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type Moved = Box<dyn Fn(&Point<Pixels>, &mut Window, &mut App)>;
@@ -51,10 +51,15 @@ pub struct Found {
     lead: Option<AnyElement>,
     place: Option<Words>,
     aside: Option<SharedString>,
+    desc: Option<SharedString>,
     keys: Option<SharedString>,
     tip: Option<SharedString>,
     ends: Vec<AnyElement>,
+    hover_end: Option<(bool, AnyElement)>,
     lit: bool,
+    indent: bool,
+    strong: bool,
+    dim: bool,
     off: Option<SharedString>,
     on_click: Option<Click>,
     on_menu: Option<Click>,
@@ -70,10 +75,15 @@ pub fn found(id: impl Into<ElementId>, label: impl Into<SharedString>, typed: &[
         lead: None,
         place: None,
         aside: None,
+        desc: None,
         keys: None,
         tip: None,
         ends: Vec::new(),
+        hover_end: None,
         lit: false,
+        indent: false,
+        strong: false,
+        dim: false,
         off: None,
         on_click: None,
         on_menu: None,
@@ -103,6 +113,34 @@ impl Found {
     /// What it is or whose, dim at the end.
     pub fn aside(mut self, aside: impl Into<SharedString>) -> Self {
         self.aside = Some(aside.into()).filter(|a: &SharedString| !a.is_empty());
+        self
+    }
+
+    /// What is read out as the row's description.
+    pub fn desc(mut self, desc: impl Into<SharedString>) -> Self {
+        self.desc = Some(desc.into()).filter(|d: &SharedString| !d.is_empty());
+        self
+    }
+
+    /// Actions at the right, shown on hover and on the lit row.
+    pub fn hover_end(mut self, replace_aside: bool, end: impl IntoElement) -> Self {
+        self.hover_end = Some((replace_aside, end.into_any_element()));
+        self
+    }
+
+    pub fn indent(mut self) -> Self {
+        self.indent = true;
+        self
+    }
+
+    pub fn strong(mut self) -> Self {
+        self.strong = true;
+        self
+    }
+
+    /// Visually dimmed without disabling clicks.
+    pub fn dim(mut self) -> Self {
+        self.dim = true;
         self
     }
 
@@ -167,12 +205,13 @@ impl RenderOnce for Found {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = colors(cx);
         let place = self.place.as_ref().map(|p| p.text.clone());
-        let reads = [&self.off, &self.aside, &self.keys, &place]
+        let reads = [&self.off, &self.desc, &self.aside, &self.keys, &place]
             .into_iter()
             .flatten()
             .next()
             .cloned();
-        let dim = self.off.is_some();
+        let off = self.off.is_some();
+        let dim = self.dim || off;
         // Without a click it tells about the rows after it.
         let picked = self.on_click.is_some();
         let name = self.says.unwrap_or_else(|| self.label.text.clone());
@@ -180,6 +219,7 @@ impl RenderOnce for Found {
             .flex_initial()
             .min_w_0()
             .truncate()
+            .when(self.strong, |d| d.font_weight(FontWeight::MEDIUM))
             .child(self.label.drawn(cx));
         let place = self.place.map(|p| {
             div()
@@ -190,14 +230,16 @@ impl RenderOnce for Found {
                 .text_color(c.t3)
                 .child(p.drawn(cx))
         });
-        Base::new(self.id)
+        let (aside, hover_box) = hover_slot(self.aside, self.hover_end, self.lit);
+        unfocused(Base::new(self.id))
+            .group("found")
             .accessibility_label(name)
             .map(|b| match picked {
                 true => b.role(Role::ListBoxOption).aria_selected(self.lit),
                 false => b.role(Role::Heading),
             })
             .when_some(reads, |b, r| b.aria_description(r))
-            .disabled(dim)
+            .disabled(off)
             .focusable(false)
             .w_full()
             .min_w_0()
@@ -211,25 +253,28 @@ impl RenderOnce for Found {
             .line_height(height::words())
             .text_color(c.t1)
             .when(self.lit, |b| b.bg(c.sel).aria_active_descendant())
-            .when(picked && !dim, |b| b.cursor_pointer())
+            .when(picked && !off, |b| b.cursor_pointer())
+            .when(self.indent, |b| b.child(div().flex_none().w(MARK)))
             .child(
                 row()
                     .flex_none()
                     .justify_center()
-                    .w(MARK)
+                    .min_w(MARK)
                     .text_color(c.t3)
+                    .when(dim, |d| d.opacity(if off { 0.45 } else { 0.55 }))
                     .children(self.lead),
             )
             .child(
                 row()
                     .flex_1()
                     .overflow_hidden()
-                    .when(dim, |d| d.opacity(0.45))
+                    .when(dim, |d| d.opacity(if off { 0.45 } else { 0.55 }))
                     .child(label)
                     .children(place),
             )
-            .children(self.aside.map(|a| part("aside", a).max_w_1_2()))
+            .children(aside)
             .children(self.ends)
+            .children(hover_box)
             .children(self.keys.map(|k| part("keys", k)))
             .when_some(self.off.or(self.tip), |b, t| b.tooltip(tip(t)))
             .when_some(self.on_point, |b, f| {
@@ -243,6 +288,48 @@ impl RenderOnce for Found {
                 })
             })
             .when_some(self.on_click, |b, f| b.on_click(f))
+    }
+}
+
+fn hover_slot(
+    aside: Option<SharedString>,
+    hover_end: Option<(bool, AnyElement)>,
+    lit: bool,
+) -> (Option<ObservedElement<Stateful<Div>>>, Option<AnyElement>) {
+    let reveal = |el: AnyElement| {
+        row()
+            .flex_none()
+            .gap(space::XS)
+            .opacity(if lit { 1. } else { 0. })
+            .group_hover("found", |s| s.opacity(1.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(el)
+    };
+    match hover_end {
+        Some((true, el)) => {
+            let resting = aside.map(|a| {
+                row()
+                    .absolute()
+                    .right_0()
+                    .top_0()
+                    .bottom_0()
+                    .opacity(if lit { 0. } else { 1. })
+                    .group_hover("found", |s| s.opacity(0.))
+                    .child(part("aside", a))
+            });
+            let slot = row()
+                .relative()
+                .flex_none()
+                .justify_end()
+                .children(resting)
+                .child(reveal(el));
+            (None, Some(slot.into_any_element()))
+        }
+        Some((false, el)) => (
+            aside.map(|a| part("aside", a).max_w_1_2()),
+            Some(reveal(el).into_any_element()),
+        ),
+        None => (aside.map(|a| part("aside", a).max_w_1_2()), None),
     }
 }
 
@@ -307,6 +394,79 @@ pub fn found_line(
                 .child(number.to_string()),
         )
         .child(row().flex_1().gap_0().overflow_hidden().children(runs))
+}
+
+/// A thin horizontal line between rows, as high as they are.
+pub fn found_separator(id: impl Into<ElementId>, cx: &App) -> impl IntoElement {
+    row()
+        .id(id)
+        .w_full()
+        .h(height::menu_row())
+        .px(space::SM)
+        .child(divider(cx))
+}
+
+/// A compact action button inside a chooser row.
+pub fn row_action(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    let label = label.into();
+    let c = colors(cx);
+    unfocused(Base::new(id))
+        .accessibility_label(label.clone())
+        .focusable(false)
+        .flex_none()
+        .h(height::tag())
+        .px(space::SM)
+        .rounded(radius::LETTER)
+        .cursor_pointer()
+        .text_color(c.t2)
+        .hover(move |s| s.bg(c.hov).text_color(c.t1))
+        .active(move |s| s.bg(c.sel))
+        .child(tiny(label).strong())
+        .on_click(move |_, window, cx| on_click(window, cx))
+}
+
+/// A compact overflow button inside a chooser row.
+pub fn row_more(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    on_click: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    let c = colors(cx);
+    unfocused(Base::new(id))
+        .accessibility_label(name.into())
+        .focusable(false)
+        .flex_none()
+        .size(height::tag())
+        .rounded(radius::LETTER)
+        .cursor_pointer()
+        .text_color(c.t2)
+        .hover(move |s| s.bg(c.hov).text_color(c.t1))
+        .active(move |s| s.bg(c.sel))
+        .child(Icon::More.size(ICON_SMALL))
+        .on_click(move |e, window, cx| on_click(e.position(), window, cx))
+}
+
+/// A small trailing icon inside a chooser row, exposed by `id` and `name`.
+pub fn row_mark(
+    id: impl Into<ElementId>,
+    icon: Icon,
+    name: impl Into<SharedString>,
+    cx: &App,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Image)
+        .aria_label(name.into())
+        .flex_none()
+        .text_color(colors(cx).t2)
+        .child(icon.size(ICON_SMALL))
 }
 
 /// The name over the rows after it, as high as they are.

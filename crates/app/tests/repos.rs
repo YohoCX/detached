@@ -658,7 +658,9 @@ fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> String {
 /// The names of all workspaces, in the open list of them.
 fn names(cx: &mut VisualTestContext) -> Vec<String> {
     let rows = labels(cx, "places.row").into_iter();
-    rows.take_while(|l| !l.starts_with("This ")).collect()
+    rows.skip_while(|l| l == HERE)
+        .take_while(|l| l != "New workspace" && l != "Connect a machine…")
+        .collect()
 }
 
 /// The lit row of the list of workspaces.
@@ -848,11 +850,9 @@ fn places_opens_on_current_workspace_filters_across_levels_and_takes_tab_from_se
     wait_until(cx, |cx| cx.find("places").is_some());
     assert!(cx.find("palette").is_none());
     assert_eq!(text_in(cx, "chooser.find").unwrap().value(), Some("Home"));
-    assert!(
-        cx.find(("places.row", 0usize))
-            .and_then(|e| e.label().map(str::to_owned))
-            .is_some_and(|l| l.contains("Home"))
-    );
+    assert_eq!(label(cx, ("places.row", 0usize)), HERE);
+    assert_eq!(label(cx, ("places.row", 1usize)), "Home");
+    assert_eq!(place_lit(cx).as_deref(), Some("Home"));
     cx.press("enter");
     wait_until(cx, |cx| label(cx, "workspaces") == "Home");
 }
@@ -2364,10 +2364,11 @@ fn workspaces_detail_and_inspect_exclude_worktrees(cx: &mut TestAppContext) {
 
     cx.press("secondary-o");
     wait_until(cx, |cx| cx.find("places").is_some());
-    assert_eq!(label(cx, ("places.row", 0usize)), "Default");
-    assert_eq!(desc(cx, ("places.row", 0usize).into()), "3 repositories");
-    assert_eq!(label(cx, ("places.row", 1usize)), "Detached");
-    assert_eq!(desc(cx, ("places.row", 1usize).into()), "1 repository");
+    assert_eq!(label(cx, ("places.row", 0usize)), HERE);
+    assert_eq!(label(cx, ("places.row", 1usize)), "Default");
+    assert_eq!(desc(cx, ("places.row", 1usize).into()), "3 repositories");
+    assert_eq!(label(cx, ("places.row", 2usize)), "Detached");
+    assert_eq!(desc(cx, ("places.row", 2usize).into()), "1 repository");
 
     let groups = ["Missions", "Repositories", "This workspace"];
     cx.press("right");
@@ -2436,12 +2437,12 @@ fn workspaces_detail_and_inspect_exclude_worktrees(cx: &mut TestAppContext) {
         cx.find("places").is_some(),
         "out-of-range Mod+digit stays in Places instead of leaking"
     );
-    cx.press("secondary-2");
+    cx.press("secondary-3");
     wait_until(cx, |cx| cx.workspace(|w, _| w.repos().len() == 1));
     assert!(cx.find("places").is_none());
     cx.press("secondary-o");
     wait_until(cx, |cx| cx.find("places").is_some());
-    cx.press("secondary-1");
+    cx.press("secondary-2");
     wait_until(cx, |cx| {
         cx.workspace(|w, _| w.scope().id().workspace == default_id && w.repos().len() == 6)
     });

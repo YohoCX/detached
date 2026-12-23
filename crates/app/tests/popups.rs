@@ -824,3 +824,350 @@ fn toast_countdown_re_renders_toast_without_notifying_activity(cx: &mut TestAppC
     assert_eq!(activity_hits.get(), 1);
     assert!(app.find(el).is_none());
 }
+
+#[gpui_kit::test]
+fn places_shows_workspace_badges_live_activity_uniform_rows_and_alt_menu(cx: &mut TestAppContext) {
+    use detached_core::api;
+    use detached_core::sessions::MAIN;
+    use kernel::calls::ScopeId;
+    use kernel::chat;
+    use kernel::waiting::{Kind as WaitKind, Waiting};
+
+    let mut gate_file = std::path::PathBuf::new();
+    let mut repo_a = String::new();
+    let mut repo_b = String::new();
+    let mut work_ws = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        repo_a = repo(sb, "app")
+            .canonicalize()
+            .unwrap()
+            .display()
+            .to_string();
+        let other = sb.path("work-repos");
+        let work_repo = other.join("svc");
+        std::fs::create_dir_all(&work_repo).unwrap();
+        sb.git(&work_repo, &["init", "-q"]);
+        sb.commit(&work_repo, "README.md", "svc\n", "initial");
+        repo_b = work_repo.canonicalize().unwrap().display().to_string();
+        work_ws = api::save_workspace(&sb.state, "Work".into(), None).unwrap();
+        api::add_folder_in(
+            &sb.state,
+            Some(work_ws.clone()),
+            other.display().to_string(),
+        )
+        .unwrap();
+        api::save_workspace(&sb.state, "Open source".into(), None).unwrap();
+        step_by_step(sb);
+        claude(sb, &detached_core::testutil::claude::fake());
+        gate_file = sb.path("claude/places-gate");
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+
+    let default_ws = app.workspace(|w, _| w.local_id().workspace.clone());
+    let default_scope = ScopeId::local(default_ws.clone());
+    let work_scope = ScopeId::local(work_ws.clone());
+    let _chats = app.update(|_, cx| {
+        let c0 = chat::local(
+            default_ws.clone(),
+            MAIN.into(),
+            repo_a.clone(),
+            0,
+            vec![],
+            cx,
+        );
+        let c1 = chat::local(
+            default_ws.clone(),
+            MAIN.into(),
+            repo_a.clone(),
+            1,
+            vec![],
+            cx,
+        );
+        let c2 = chat::local(
+            default_ws.clone(),
+            MAIN.into(),
+            repo_a.clone(),
+            2,
+            vec![],
+            cx,
+        );
+        let cw = chat::local(work_ws.clone(), MAIN.into(), repo_b.clone(), 0, vec![], cx);
+        for c in [&c0, &c1, &cw] {
+            c.update(cx, |c, cx| {
+                assert!(c.send("wait places-gate; say done", cx))
+            });
+        }
+        c2.update(cx, |c, cx| assert!(c.send("ask", cx)));
+        (c0, c1, c2, cw)
+    });
+    wait_until(app, |cx| {
+        cx.update(|_, cx| {
+            let working = |s: &ScopeId| {
+                chat::all(s, cx)
+                    .filter(|c| c.read(cx).state(cx) == chat::State::Working)
+                    .count()
+            };
+            let asks = Waiting::get(cx)
+                .entries()
+                .filter(|e| matches!(e.kind, WaitKind::Ask { .. }))
+                .count();
+            working(&default_scope) == 2 && working(&work_scope) == 1 && asks == 1
+        })
+    });
+
+    app.press("secondary-o");
+    wait_until(app, |cx| cx.find("places").is_some());
+
+    assert_eq!(app.find("places").unwrap().bounds().size.width, px(440.));
+    assert!(app.find(("places.group", 0usize)).is_none());
+    let rows: Vec<_> = (0..12usize)
+        .map_while(|n| label(app, ("places.row", n)))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            HERE,
+            "Default",
+            "Work",
+            "Open source",
+            "New workspace",
+            "Connect a machine…",
+        ]
+    );
+    let desc = |app: &mut TestApp, n: usize| {
+        app.find(("places.row", n))
+            .and_then(|e| e.description().map(String::from))
+    };
+    assert_eq!(desc(app, 1).as_deref(), Some("2 at work, 1 waits for you"));
+    assert_eq!(desc(app, 2).as_deref(), Some("1 at work"));
+    assert_eq!(desc(app, 3).as_deref(), Some("no repositories"));
+    assert!(app.find("places.current").is_some());
+
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        let visible: Vec<_> = texts(w)
+            .into_iter()
+            .filter(|t| t.visible())
+            .map(|t| t.text().to_string())
+            .collect();
+        for sign in ["De", "Wo", "Os"] {
+            assert!(
+                visible.iter().any(|t| t == sign),
+                "missing badge {sign:?} in {visible:?}"
+            );
+        }
+        assert!(
+            !visible.iter().any(|t| t == "Aa"),
+            "chooser must not show Aa icon text"
+        );
+    });
+
+    // Uniform row height, and hovering rows never changes height.
+    let height = app
+        .find(("places.row", 0usize))
+        .unwrap()
+        .bounds()
+        .size
+        .height;
+    for n in 1..rows.len() {
+        assert_eq!(
+            app.find(("places.row", n)).unwrap().bounds().size.height,
+            height
+        );
+    }
+    for n in [0usize, 1usize] {
+        app.update(|w, cx| w.hover(("places.row", n), cx));
+        settle(app);
+        assert_eq!(
+            app.find(("places.row", n)).unwrap().bounds().size.height,
+            height
+        );
+    }
+
+    // Typing keeps the machine head and lights the matching workspace.
+    app.input("Open");
+    wait_until(app, |cx| {
+        label(cx, ("places.row", 0usize)).as_deref() == Some(HERE)
+            && cx
+                .find(("places.row", 1usize))
+                .is_some_and(|e| e.label() == Some("Open source") && e.selected() == Some(true))
+    });
+
+    // Alt+Enter opens the workspace rename/delete menu; Esc closes only the menu.
+    app.press("alt-enter");
+    wait_until(app, |cx| {
+        cx.find("places.ws.rename").is_some() && cx.find("places.ws.delete").is_some()
+    });
+    app.press("escape");
+    wait_until(app, |cx| cx.find("places.ws.rename").is_none());
+    assert!(app.find("places").is_some());
+    app.press("escape");
+
+    let _ = std::fs::write(&gate_file, "");
+}
+
+#[gpui_kit::test]
+fn places_lists_each_machine_once_folds_offline_and_keeps_head_on_filter(cx: &mut TestAppContext) {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use detached_app::remote;
+    use detached_core::api;
+    use detached_core::error::Error;
+    use futures::StreamExt;
+    use futures::channel::mpsc;
+    use kernel::calls;
+    use kernel::remote::{LinkState, Remote};
+
+    let mut studio_host = cx.new_app();
+    let mut studio_home = open_app_with(&mut studio_host, |sb| {
+        repo(sb, "api");
+        api::save_workspace(&sb.state, "Alpha".into(), None).unwrap();
+    });
+    let studio_ws = studio_home.workspace(|w, _| w.local_id().workspace.clone());
+
+    let mut box_host = cx.new_app();
+    let mut box_home = open_app_with(&mut box_host, |sb| {
+        repo(sb, "old");
+        api::save_workspace(&sb.state, "Archive".into(), None).unwrap();
+    });
+    let box_ws = box_home.workspace(|w, _| w.local_id().workspace.clone());
+
+    let mut client = open_app_with(cx, |sb| {
+        repo(sb, "office");
+    });
+    client.simulate_resize(size(px(1400.), px(900.)));
+
+    let studio = studio_host.read(|server| {
+        client.update(|_, cx| {
+            let r = Remote::loopback("studio".into(), studio_ws.clone(), server, cx);
+            remote::register_host("Studio".into(), r.clone(), cx);
+            r
+        })
+    });
+
+    let online = Rc::new(Cell::new(true));
+    let served = Rc::new(RefCell::new(Vec::new()));
+    let (tx, mut rx) = mpsc::unbounded();
+    let _accept = box_host.update(|cx| {
+        let online = online.clone();
+        let served = served.clone();
+        kernel::spawn(cx, async move |cx| {
+            while let Some(pipe) = rx.next().await {
+                if online.get() {
+                    served
+                        .borrow_mut()
+                        .push(cx.update(|cx| calls::serve_local(cx, pipe)));
+                }
+            }
+        })
+    });
+    client.update(|_, cx| {
+        let online = online.clone();
+        let r = Remote::connect(
+            "old-box".into(),
+            box_ws,
+            move || {
+                let pipe = if online.get() {
+                    open_test_pipe(&tx)
+                } else {
+                    Err(Error::Other("offline".into()))
+                };
+                std::future::ready(pipe)
+            },
+            cx,
+        );
+        remote::register_host("OldBox".into(), r, cx);
+    });
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| {
+            studio.read(cx).state() == &LinkState::Online
+                && remote::hosts(cx).iter().any(|h| {
+                    h.id == "old-box" && h.state == LinkState::Online && h.workspaces.len() == 2
+                })
+        })
+    });
+
+    online.set(false);
+    served.borrow_mut().clear();
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| {
+            remote::hosts(cx)
+                .iter()
+                .any(|h| h.id == "old-box" && h.state == LinkState::Reconnecting)
+        })
+    });
+    client.executor().advance_clock(Duration::from_secs(30));
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| {
+            remote::hosts(cx)
+                .iter()
+                .any(|h| h.id == "old-box" && h.state == LinkState::Down)
+        })
+    });
+
+    // Each machine stands once, no Machines group, offline host is one row until clicked.
+    client.press("secondary-o");
+    wait_until(&mut client, |cx| cx.find("places").is_some());
+    assert!(client.find(("places.group", 0usize)).is_none());
+    let rows = |cx: &mut VisualTestContext| -> Vec<String> {
+        (0..20usize)
+            .map_while(|n| label(cx, ("places.row", n)))
+            .collect()
+    };
+    let all = rows(&mut client);
+    assert_eq!(all.iter().filter(|l| l.as_str() == HERE).count(), 1);
+    assert_eq!(all.iter().filter(|l| l.as_str() == "Studio").count(), 1);
+    assert_eq!(all.iter().filter(|l| l.as_str() == "OldBox").count(), 1);
+    assert!(all.iter().any(|l| l == "Alpha"));
+    assert!(
+        !all.iter().any(|l| l == "Archive"),
+        "offline machine must stay one row until opened, got {all:?}"
+    );
+
+    let old_box = row_of(&mut client, "places.row", "OldBox").unwrap();
+    client.click(old_box.clone());
+    wait_until(&mut client, |cx| {
+        row_of(cx, "places.row", "Archive").is_some()
+    });
+    let archive = row_of(&mut client, "places.row", "Archive").unwrap();
+    assert_eq!(client.find(archive).unwrap().description(), None);
+
+    client.click(old_box);
+    wait_until(&mut client, |cx| {
+        row_of(cx, "places.row", "Archive").is_none()
+    });
+
+    // Filtering keeps the machine head and lights the matching workspace.
+    client.input("Alpha");
+    wait_until(&mut client, |cx| {
+        let got = rows(cx);
+        got.len() >= 2
+            && got[..2] == ["Studio", "Alpha"]
+            && !got.iter().any(|l| l == HERE || l == "OldBox")
+            && cx
+                .find(("places.row", 1usize))
+                .is_some_and(|e| e.selected() == Some(true))
+    });
+    client.press("escape");
+
+    // Alt+Enter on a machine opens its menu and lets the user rename it.
+    client.press("secondary-o");
+    client.input("OldBox");
+    wait_until(&mut client, |cx| {
+        label(cx, ("places.row", 0usize)).as_deref() == Some("OldBox")
+            && cx
+                .find(("places.row", 0usize))
+                .is_some_and(|e| e.selected() == Some(true))
+    });
+    client.press("alt-enter");
+    wait_until(&mut client, |cx| cx.find("places.machine.rename").is_some());
+    client.click("places.machine.rename");
+    wait_until(&mut client, |cx| cx.find("places.name.field").is_some());
+    client.input("Lab");
+    client.press("enter");
+    wait_until(&mut client, |cx| cx.find("places.name").is_none());
+    client.press("secondary-o");
+    wait_until(&mut client, |cx| row_of(cx, "places.row", "Lab").is_some());
+    assert_eq!(row_of(&mut client, "places.row", "OldBox"), None);
+}

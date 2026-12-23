@@ -19,12 +19,19 @@ use crate::{dock, terminal};
 
 const NAME: &str = "places.name";
 
-/// The name of a workspace that is made or renamed.
+enum Target {
+    Workspace {
+        machine: Machine,
+        of: Option<String>,
+    },
+    Host(String),
+}
+
+/// The name of a workspace or host that is made or renamed.
 struct Name {
-    machine: Machine,
-    /// The one that gets another name; none to make one.
-    of: Option<String>,
+    target: Target,
     title: SharedString,
+    placeholder: &'static str,
     was: String,
     name: Entity<FieldState>,
     _seen: Subscription,
@@ -32,7 +39,14 @@ struct Name {
 
 pub(super) fn new_workspace(machine: Machine, window: &mut Window, cx: &mut App) {
     let title = format!("New workspace on {}", machine_name(&machine, cx));
-    ask_name(machine, None, title, "", window, cx);
+    ask_name(
+        Target::Workspace { machine, of: None },
+        title,
+        "Workspace name",
+        "",
+        window,
+        cx,
+    );
 }
 
 pub(super) fn rename_workspace(
@@ -43,9 +57,23 @@ pub(super) fn rename_workspace(
     cx: &mut App,
 ) {
     ask_name(
-        machine,
-        Some(id),
+        Target::Workspace {
+            machine,
+            of: Some(id),
+        },
         format!("Rename {name}"),
+        "Workspace name",
+        name,
+        window,
+        cx,
+    );
+}
+
+pub(super) fn rename_host(id: String, name: &str, window: &mut Window, cx: &mut App) {
+    ask_name(
+        Target::Host(id),
+        format!("Rename {name}"),
+        "Machine name",
         name,
         window,
         cx,
@@ -53,9 +81,9 @@ pub(super) fn rename_workspace(
 }
 
 fn ask_name(
-    machine: Machine,
-    of: Option<String>,
+    target: Target,
     title: String,
+    placeholder: &'static str,
     was: &str,
     window: &mut Window,
     cx: &mut App,
@@ -63,15 +91,15 @@ fn ask_name(
     let form = cx.new(|cx| {
         let name = cx.new(|cx| {
             FieldState::new(window, cx)
-                .placeholder("Workspace name")
+                .placeholder(placeholder)
                 .default_value(was.to_owned())
         });
         name.update(cx, |name, cx| name.select_all(window, cx));
         Name {
             _seen: cx.observe(&name, |_, _, cx| cx.notify()),
-            machine,
-            of,
+            target,
             title: title.into(),
+            placeholder,
             was: was.to_owned(),
             name,
         }
@@ -88,11 +116,17 @@ impl Name {
         if name == self.was {
             return window::sink(window, cx);
         }
-        let Some(scope) = edit_scope(&self.machine, cx) else {
+        let (machine, of) = match &self.target {
+            Target::Host(id) => {
+                remote::rename_host(id, name, cx);
+                return window::sink(window, cx);
+            }
+            Target::Workspace { machine, of } => (machine.clone(), of.clone()),
+        };
+        let Some(scope) = edit_scope(&machine, cx) else {
             return;
         };
         let handle = window.window_handle();
-        let (machine, of) = (self.machine.clone(), self.of.clone());
         let new = of.is_none();
         workspace_then(
             &scope,
@@ -118,14 +152,13 @@ impl Name {
 impl Render for Name {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let empty = self.name.read(cx).value().trim().is_empty();
-        let go = if self.of.is_some() {
-            "Rename"
-        } else {
-            "Create"
+        let go = match &self.target {
+            Target::Workspace { of: None, .. } => "Create",
+            _ => "Rename",
         };
         let face = sheet(NAME, self.title.clone(), |w, cx| window::sink(w, cx))
             .first(&self.name.focus_handle(cx))
-            .child(field("places.name.field", &self.name, "Workspace name"))
+            .child(field("places.name.field", &self.name, self.placeholder))
             .act(
                 button("places.name.cancel", "Cancel")
                     .on_click(|_, window, cx| list::show("", None, window, cx)),

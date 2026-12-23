@@ -101,6 +101,11 @@ pub mod text {
     pub fn count() -> Pixels {
         halved(11.5)
     }
+
+    /// Two letters inside a workspace badge.
+    pub fn badge() -> Pixels {
+        halved(10.)
+    }
 }
 
 /// Text that is read: an answer, a file.
@@ -159,6 +164,11 @@ pub mod height {
     /// A key, the cross of a tab.
     pub fn letter() -> Pixels {
         grown(18.)
+    }
+
+    /// A square workspace badge.
+    pub fn badge() -> Pixels {
+        grown(20.)
     }
 
     pub fn tag() -> Pixels {
@@ -379,6 +389,8 @@ pub mod theme_tile {
 pub mod sheet {
     use gpui_kit::{Pixels, px};
 
+    /// A compact chooser, such as workspaces.
+    pub const NARROW: Pixels = px(440.);
     pub const USUAL: Pixels = px(480.);
     /// The palette.
     pub const FIND: Pixels = px(640.);

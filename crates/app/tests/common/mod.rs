@@ -969,9 +969,11 @@ pub fn in_place(cx: &mut VisualTestContext, name: &str, act: &str) {
         cx.press("secondary-o");
     }
     cx.input(name);
-    let first = ("places.row", 0usize);
     wait_until(cx, |cx| {
-        cx.find(first).is_some_and(|r| r.label() == Some(name))
+        (0..40usize).any(|n| {
+            cx.find(("places.row", n))
+                .is_some_and(|r| r.selected() == Some(true) && r.label() == Some(name))
+        })
     });
     cx.press("right");
     pick_place(cx, act);

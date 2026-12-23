@@ -110,6 +110,20 @@ pub(super) const SECTIONS: &[Section] = &[
         ],
     },
     Section {
+        name: "Badge",
+        cells: &[Cell {
+            state: "Workspaces",
+            draw: |_, _| {
+                row()
+                    .child(badge_of("Personal"))
+                    .child(badge_of("Work"))
+                    .child(badge_of("Open source"))
+                    .child(badge_of("Staging"))
+                    .into_any_element()
+            },
+        }],
+    },
+    Section {
         name: "Surfaces",
         cells: &[
             Cell {

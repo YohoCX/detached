@@ -237,6 +237,31 @@ pub(crate) fn forget_saved_host(id: &str, cx: &mut App) {
     });
 }
 
+pub fn rename_host(host_id: &str, name: String, cx: &mut App) {
+    let name = name.trim().to_owned();
+    if name.is_empty() {
+        return;
+    }
+    let Some(g) = cx.try_global::<GlobalHosts>() else {
+        return;
+    };
+    g.0.clone().update(cx, |hosts, cx| {
+        let Some(rec) = hosts.entries.get_mut(host_id) else {
+            return;
+        };
+        if rec.name == name {
+            return;
+        }
+        let previous = rec.saved(cx);
+        rec.name = name;
+        let next = rec.saved(cx);
+        if next != previous {
+            hosts.save(host_id.to_owned(), next, cx);
+        }
+        cx.notify();
+    });
+}
+
 pub fn update_host_remote(remote: Entity<Remote>, cx: &mut App) {
     let Machine::Host(host_id) = remote.read(cx).scope().id().machine.clone() else {
         return;

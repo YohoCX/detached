@@ -438,7 +438,7 @@ fn host_chip_and_banner_cover_connecting_direct_and_relayed_states(cx: &mut Test
             .unwrap_or_default()
             .contains("via relay 48 ms")
     );
-    cx.click(("places.row", 0usize));
+    cx.click(("places.row", 1usize));
     wait_until(&mut cx, |cx| {
         cx.update(|_, cx| Workspace::get(cx).scope().id().is_local())
     });

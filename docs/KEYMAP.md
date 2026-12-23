@@ -200,5 +200,5 @@ step inside it, on →: a branch has its acts there, a workspace its missions, r
 | ←, at the start of the text | Back |
 | Backspace on an empty filter | Back |
 | Tab / Shift+Tab | First row of the next / previous group |
-| Shift+F10 / Menu | Open the row's context menu |
+| Alt+Enter / Shift+F10 / Menu | Open the row's context menu |
 | Esc, opening chord, outside click, × | Close the layer and return focus |

@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use gpui_kit::base::ElementExt;
 use gpui_kit::base::input::{Backspace, Enter, MoveDown, MoveLeft, MoveRight, MoveUp};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, KeyBinding,
@@ -9,10 +10,10 @@ use gpui_kit::{
     Styled, Subscription, UniformListScrollHandle, Window, div, prelude::FluentBuilder,
 };
 
-use super::{found, found_group, palette};
+use super::{found, found_group, found_separator, palette};
 use crate::Tone;
 use crate::basis::{Icon, row};
-use crate::controls::{FieldEvent, FieldState, button, dot, field, icon_button};
+use crate::controls::{FieldEvent, FieldState, Spot, button, dot, field, icon_button};
 use crate::theme::colors;
 use crate::tokens::{ICON, height};
 
@@ -34,6 +35,7 @@ pub(crate) fn init(cx: &mut App) {
             KeyBinding::new("shift-tab", PrevGroup, context),
             KeyBinding::new("shift-f10", RowMenu, context),
             KeyBinding::new("menu", RowMenu, context),
+            KeyBinding::new("alt-enter", RowMenu, context),
         ]);
         let within = KeyBindingContextPredicate::parse(name).ok().map(Rc::new);
         let digit = |n: usize| {
@@ -59,29 +61,46 @@ type Inside = Rc<dyn Fn(&mut App) -> Level>;
 type Drawn = Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
 type OnMenu = Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Row,
+    Group,
+    Separator,
+}
+
 #[derive(Clone)]
 enum Lead {
     Icon(Icon),
     Dot(Tone, SharedString),
+    Custom(Drawn),
 }
 
-/// A row, or the name over the rows after it.
+/// A row, a separator, or the name over the rows after it.
 #[derive(Clone)]
 pub struct Line {
     label: SharedString,
     typed: Vec<usize>,
-    group: bool,
+    kind: Kind,
     lead: Option<Lead>,
     place: Option<SharedString>,
     aside: Option<SharedString>,
+    desc: Option<SharedString>,
     keys: SharedString,
     end: Option<Drawn>,
+    hover_end: Option<(bool, Drawn)>,
     tip: Option<SharedString>,
     off: Option<SharedString>,
     here: bool,
+    indent: bool,
+    strong: bool,
+    dim: bool,
+    quiet_inside: bool,
+    section_start: bool,
     stays: bool,
     act: Option<Act>,
     inside: Option<Inside>,
+    on_right: Option<Act>,
+    on_left: Option<Act>,
     menu: Option<OnMenu>,
 }
 
@@ -89,26 +108,42 @@ pub fn line(label: impl Into<SharedString>) -> Line {
     Line {
         label: label.into(),
         typed: Vec::new(),
-        group: false,
+        kind: Kind::Row,
         lead: None,
         place: None,
         aside: None,
+        desc: None,
         keys: "".into(),
         end: None,
+        hover_end: None,
         tip: None,
         off: None,
         here: false,
+        indent: false,
+        strong: false,
+        dim: false,
+        quiet_inside: false,
+        section_start: false,
         stays: false,
         act: None,
         inside: None,
+        on_right: None,
+        on_left: None,
         menu: None,
     }
 }
 
 pub fn group(name: impl Into<SharedString>) -> Line {
     Line {
-        group: true,
+        kind: Kind::Group,
         ..line(name)
+    }
+}
+
+pub fn separator() -> Line {
+    Line {
+        kind: Kind::Separator,
+        ..line("")
     }
 }
 
@@ -128,6 +163,14 @@ impl Line {
         self
     }
 
+    pub fn lead(
+        mut self,
+        lead: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.lead = Some(Lead::Custom(Rc::new(lead)));
+        self
+    }
+
     pub fn place(mut self, place: Option<impl Into<SharedString>>) -> Self {
         self.place = place.map(Into::into);
         self
@@ -135,6 +178,11 @@ impl Line {
 
     pub fn aside(mut self, aside: Option<impl Into<SharedString>>) -> Self {
         self.aside = aside.map(Into::into);
+        self
+    }
+
+    pub fn desc(mut self, desc: Option<impl Into<SharedString>>) -> Self {
+        self.desc = desc.map(Into::into);
         self
     }
 
@@ -150,6 +198,41 @@ impl Line {
         end: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
         self.end = Some(Rc::new(end));
+        self
+    }
+
+    /// Actions shown on hover and on the lit row; when `replace_aside`, hides resting `aside`.
+    pub fn hover_end(
+        mut self,
+        replace_aside: bool,
+        end: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.hover_end = Some((replace_aside, Rc::new(end)));
+        self
+    }
+
+    pub fn indent(mut self) -> Self {
+        self.indent = true;
+        self
+    }
+
+    pub fn strong(mut self) -> Self {
+        self.strong = true;
+        self
+    }
+
+    pub fn dim(mut self) -> Self {
+        self.dim = true;
+        self
+    }
+
+    pub fn quiet_inside(mut self) -> Self {
+        self.quiet_inside = true;
+        self
+    }
+
+    pub fn section_start(mut self) -> Self {
+        self.section_start = true;
         self
     }
 
@@ -187,14 +270,26 @@ impl Line {
         self
     }
 
-    /// A right click, or Shift+F10 when it is lit.
+    /// Right at the end of the field when there is no inner level.
+    pub fn on_right(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_right = Some(Rc::new(f));
+        self
+    }
+
+    /// Left at the start of the field on the first level.
+    pub fn on_left(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_left = Some(Rc::new(f));
+        self
+    }
+
+    /// A right click, Alt+Enter, or Shift+F10 when it is lit.
     pub fn on_menu(mut self, f: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static) -> Self {
         self.menu = Some(Rc::new(f));
         self
     }
 
     fn can(&self) -> bool {
-        !self.group && self.off.is_none()
+        self.kind == Kind::Row && self.off.is_none()
     }
 }
 
@@ -248,7 +343,9 @@ pub struct Chooser {
     /// The lit row; none before a key or the pointer chose one.
     lit: Option<usize>,
     scroll: UniformListScrollHandle,
+    spot: Spot,
     pointer: Option<Point<Pixels>>,
+    width: Option<Pixels>,
     end: Option<End>,
     close: Act,
     _typed: Subscription,
@@ -281,11 +378,18 @@ impl Chooser {
             left: Vec::new(),
             lit: None,
             scroll: UniformListScrollHandle::new(),
+            spot: Spot::default(),
             pointer: Some(window.mouse_position()),
+            width: None,
             end: None,
             close: Rc::new(close),
             _typed,
         }
+    }
+
+    pub fn width(mut self, width: Pixels) -> Self {
+        self.width = Some(width);
+        self
     }
 
     /// Beside the field on the first level.
@@ -305,7 +409,7 @@ impl Chooser {
         let here = || lines.iter().position(|l| l.here && l.can());
         let first = || lines.iter().position(Line::can).unwrap_or(0);
         self.lit
-            .filter(|n| lines.get(*n).is_some_and(|l| !l.group))
+            .filter(|n| lines.get(*n).is_some_and(|l| l.kind == Kind::Row))
             .or_else(here)
             .unwrap_or_else(first)
     }
@@ -327,7 +431,10 @@ impl Chooser {
     fn step_group(&mut self, back: bool, cx: &mut Context<Self>) {
         let lines = self.lines(cx);
         let starts: Vec<_> = (0..lines.len())
-            .filter(|n| lines[*n].can() && (*n == 0 || lines[n - 1].group))
+            .filter(|n| {
+                lines[*n].can()
+                    && (*n == 0 || lines[*n].section_start || lines[n - 1].kind != Kind::Row)
+            })
             .collect();
         if starts.is_empty() {
             return;
@@ -387,13 +494,30 @@ impl Chooser {
 
     fn enter_lit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let lines = self.lines(cx);
-        let inside = lines.get(self.at(&lines)).and_then(|l| l.inside.clone());
-        let inside = inside.map(|i| i(cx));
-        let goes = inside.is_some();
-        if let Some(level) = inside {
-            self.enter(level, window, cx);
+        let Some(line) = lines.get(self.at(&lines)) else {
+            return false;
+        };
+        if let Some(inside) = line.inside.clone() {
+            self.enter(inside(cx), window, cx);
+            return true;
         }
-        goes
+        if let Some(right) = line.on_right.clone() {
+            right(window, cx);
+            return true;
+        }
+        false
+    }
+
+    fn leave_lit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.back(window, cx) {
+            return true;
+        }
+        let lines = self.lines(cx);
+        if let Some(left) = lines.get(self.at(&lines)).and_then(|l| l.on_left.clone()) {
+            left(window, cx);
+            return true;
+        }
+        false
     }
 
     /// To the level it came from; false on the first one.
@@ -409,11 +533,17 @@ impl Chooser {
     fn open_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let lines = self.lines(cx);
         if let Some(menu) = lines.get(self.at(&lines)).and_then(|l| l.menu.clone()) {
-            menu(window.mouse_position(), window, cx);
+            let bounds = self.spot.get();
+            let at = if bounds.size.height > Pixels::ZERO {
+                bounds.bottom_right()
+            } else {
+                window.mouse_position()
+            };
+            menu(at, window, cx);
         }
     }
 
-    /// `rank` is its place among the rows, or among the names over them.
+    /// `rank` is its place among rows of the same kind.
     fn row(
         &self,
         n: usize,
@@ -423,25 +553,40 @@ impl Chooser {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = |part: &str| (SharedString::from(format!("{}.{part}", self.id)), rank);
-        if line.group {
-            let aside = line.aside.clone();
-            return found_group(id("group"), line.label.clone(), aside).into_any_element();
+        match line.kind {
+            Kind::Group => {
+                let aside = line.aside.clone();
+                return found_group(id("group"), line.label.clone(), aside).into_any_element();
+            }
+            Kind::Separator => return found_separator(id("sep"), cx).into_any_element(),
+            Kind::Row => {}
         }
         let menu = line.menu.clone();
         let end = line.end.as_ref().map(|end| end(rank, window, cx));
+        let hover_end = line
+            .hover_end
+            .as_ref()
+            .map(|(rep, end)| (*rep, end(rank, window, cx)));
+        let arrow = !line.quiet_inside;
         found(id("row"), line.label.clone(), &line.typed)
             .lit(lit)
             .off(line.off.clone())
             .aside(line.aside.clone().unwrap_or_default())
+            .when_some(line.desc.clone(), |r, d| r.desc(d))
             .keys(line.keys.clone())
+            .when(line.indent, |r| r.indent())
+            .when(line.strong, |r| r.strong())
+            .when(line.dim, |r| r.dim())
             .when_some(line.place.clone(), |r, p| r.place(p, &[]))
             .when_some(line.tip.clone(), |r, t| r.tip(t))
             .when_some(line.lead.clone(), |r, lead| match lead {
                 Lead::Icon(icon) => r.lead(icon),
                 Lead::Dot(tone, says) => r.lead(dot(tone, says)),
+                Lead::Custom(draw) => r.lead(draw(rank, window, cx)),
             })
             .when_some(end, |r, end| r.end(end))
-            .when(line.inside.is_some() && line.act.is_some(), |r| {
+            .when_some(hover_end, |r, (rep, end)| r.hover_end(rep, end))
+            .when(arrow && line.inside.is_some() && line.act.is_some(), |r| {
                 let name = format!("More for {}", line.label);
                 let into = icon_button(id("more"), Icon::Chevron, name);
                 r.act(into.on_click(cx.listener(move |this, _, window, cx| {
@@ -449,7 +594,7 @@ impl Chooser {
                     this.enter_lit(window, cx);
                 })))
             })
-            .when(line.inside.is_some() && line.act.is_none(), |r| {
+            .when(arrow && line.inside.is_some() && line.act.is_none(), |r| {
                 // In one column with the arrows that are buttons.
                 let arrow = row().justify_center().w(height::control());
                 r.end(
@@ -495,18 +640,23 @@ impl Render for Chooser {
             typed,
             move |w, cx| close(w, cx),
         )
+        .when_some(self.width, |p, w| p.width(w))
         .when_some(end, |p, end| p.end(end));
         let face = match lines.len() {
             0 => face.none("chooser.none", self.level.none.clone()),
             count => {
                 let me = cx.weak_entity();
                 face.rows("chooser.rows", count, &self.scroll, move |n, window, cx| {
-                    let row = me.update(cx, |this, cx| {
+                    let out = me.update(cx, |this, cx| {
                         let line = lines.get(n)?;
-                        let rank = lines[..n].iter().filter(|l| l.group == line.group).count();
-                        Some(this.row(n, line, (rank, n == at), window, cx))
+                        let rank = lines[..n].iter().filter(|l| l.kind == line.kind).count();
+                        let spot = (n == at).then(|| this.spot.clone());
+                        Some((this.row(n, line, (rank, n == at), window, cx), spot))
                     });
-                    div().children(row.ok().flatten())
+                    let (row, spot) = out.ok().flatten().unzip();
+                    div().children(row).when_some(spot.flatten(), |d, spot| {
+                        d.on_prepaint(move |at, _, _| spot.set(at))
+                    })
                 })
             }
         };
@@ -527,7 +677,7 @@ impl Render for Chooser {
             .on_action(cx.listener(|this, _: &RowMenu, window, cx| this.open_menu(window, cx)))
             .on_action(cx.listener(|this, pick: &Pick, window, cx| {
                 let lines = this.lines(cx);
-                let mut rows = (0..lines.len()).filter(|n| !lines[*n].group);
+                let mut rows = (0..lines.len()).filter(|n| lines[*n].kind == Kind::Row);
                 if let Some(n) = rows.nth(pick.0) {
                     this.pick(n, window, cx);
                 }
@@ -544,7 +694,7 @@ impl Render for Chooser {
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveLeft, window, cx| {
-                if this.field.read(cx).cursor() == 0 && this.back(window, cx) {
+                if this.field.read(cx).cursor() == 0 && this.leave_lit(window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -558,124 +708,4 @@ impl Render for Chooser {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::cell::RefCell;
-
-    use gpui_kit::test::{TestQueryExt, TestWindowExt};
-    use gpui_kit::{AnyView, TestAppContext, VisualTestContext};
-
-    use super::*;
-    use crate::stage::{click_held, press, settle, stage};
-
-    type Ran = Rc<RefCell<Vec<String>>>;
-
-    /// Branches in two groups, `old` off; Right goes into a branch.
-    fn branches(ran: &Ran) -> Level {
-        let ran = ran.clone();
-        level("Branches", "Find a branch", move |typed, _| {
-            let mut lines = Vec::new();
-            for (name, all) in [
-                ("Local", ["main", "old"]),
-                ("Remote", ["origin/main", "origin/x"]),
-            ] {
-                let found: Vec<_> = all.into_iter().filter(|b| b.contains(typed)).collect();
-                if !found.is_empty() {
-                    lines.push(group(name));
-                }
-                lines.extend(found.into_iter().map(|b| {
-                    let (ran, inner) = (ran.clone(), ran.clone());
-                    line(b)
-                        .off((b == "old").then_some("Gone"))
-                        .on_pick(move |_, _| ran.borrow_mut().push(b.into()))
-                        .inside(move |_| {
-                            let ran = inner.clone();
-                            level(b, "Do", move |_, _| {
-                                let ran = ran.clone();
-                                let act = move |_: &mut Window, _: &mut App| {
-                                    ran.borrow_mut().push(format!("delete {b}"))
-                                };
-                                vec![line("Delete").on_pick(act)]
-                            })
-                        })
-                }));
-            }
-            lines
-        })
-    }
-
-    fn opened(cx: &mut TestAppContext) -> (VisualTestContext, Ran) {
-        let (ran, open) = (Ran::default(), Rc::new(RefCell::new(None::<AnyView>)));
-        let (log, shown) = (ran.clone(), open.clone());
-        let mut cx = stage(cx, move |_, _| {
-            let (log, open) = (log.clone(), shown.clone());
-            div()
-                .child(button("open", "Open").on_click(move |_, window, cx| {
-                    let close = open.clone();
-                    let chooser = cx.new(|cx| {
-                        let close = move |window: &mut Window, _: &mut App| {
-                            close.take();
-                            window.refresh();
-                        };
-                        Chooser::new("chooser", branches(&log), "", close, window, cx)
-                    });
-                    *open.borrow_mut() = Some(chooser.into());
-                    window.refresh();
-                }))
-                .children(shown.borrow().clone())
-        });
-        click_held(&mut cx, "open");
-        (cx, ran)
-    }
-
-    fn lit(cx: &mut VisualTestContext) -> Option<String> {
-        cx.update(|w, _| {
-            let all = w.elements();
-            let lit = all.iter().find(|e| e.selected() == Some(true));
-            lit.and_then(|e| e.label().map(String::from))
-        })
-    }
-
-    #[gpui_kit::test]
-    fn the_first_is_lit_and_the_arrows_pass_names_and_what_is_off(cx: &mut TestAppContext) {
-        let (mut cx, ran) = opened(cx);
-        assert_eq!(lit(&mut cx).as_deref(), Some("main"));
-        press(&mut cx, &["down"]);
-        assert_eq!(lit(&mut cx).as_deref(), Some("origin/main"));
-        press(&mut cx, &["down", "ctrl-n", "ctrl-p", "tab"]);
-        assert_eq!(lit(&mut cx).as_deref(), Some("main"));
-        press(&mut cx, &["shift-tab", "enter"]);
-        assert_eq!(*ran.borrow(), ["origin/main"]);
-        cx.update(|w, _| {
-            assert!(w.try_find("chooser").is_none());
-            assert_eq!(w.find("open").focused(), Some(true));
-        });
-    }
-
-    #[gpui_kit::test]
-    fn right_goes_in_and_left_comes_back_to_the_same_row_and_words(cx: &mut TestAppContext) {
-        let (mut cx, ran) = opened(cx);
-        cx.update(|w, cx| w.input("orig", cx));
-        press(&mut cx, &["down", "right"]);
-        assert_eq!(lit(&mut cx).as_deref(), Some("Delete"));
-        press(&mut cx, &["left"]);
-        assert_eq!(lit(&mut cx).as_deref(), Some("origin/x"));
-        press(&mut cx, &["right", "backspace", "right", "enter"]);
-        assert_eq!(*ran.borrow(), ["delete origin/x"]);
-    }
-
-    #[gpui_kit::test]
-    fn a_digit_picks_and_nothing_found_does_nothing(cx: &mut TestAppContext) {
-        let (mut cx, ran) = opened(cx);
-        cx.update(|w, cx| w.input("zzz", cx));
-        press(&mut cx, &["down", "enter"]);
-        cx.update(|w, _| assert!(w.try_find("chooser.none").is_some()));
-        press(&mut cx, &["escape"]);
-        cx.update(|w, cx| {
-            assert!(w.try_find("chooser").is_none());
-            w.click("open", cx);
-        });
-        settle(&mut cx);
-        press(&mut cx, &["secondary-1"]);
-        assert_eq!(*ran.borrow(), ["main"]);
-    }
-}
+mod tests;

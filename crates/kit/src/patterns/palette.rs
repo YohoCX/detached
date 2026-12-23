@@ -53,6 +53,12 @@ pub fn palette(
 }
 
 impl Palette {
+    /// Sets the palette's width.
+    pub fn width(mut self, width: Pixels) -> Self {
+        self.width = width;
+        self
+    }
+
     /// For lines of a file; it keeps its height while they come in.
     pub fn wide(mut self) -> Self {
         self.width = sheet::WIDE;

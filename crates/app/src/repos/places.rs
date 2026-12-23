@@ -1,11 +1,13 @@
 //! The workspaces of every machine (Mod+O), and going to one of them.
 
 mod list;
+mod rows;
 mod sheets;
 
 use detached_core::sessions::MAIN;
 use gpui_kit::{App, Entity, Window};
 use kernel::calls::{Machine, ScopeId};
+use kernel::places as kplaces;
 use kernel::remote::{LinkState, Remote};
 use kernel::settings::Settings;
 use kernel::waiting::{Kind as WaitKind, Waiting};
@@ -272,17 +274,33 @@ fn workspace_name(machine: &Machine, ws_id: &str, cx: &App) -> String {
     }
 }
 
-fn asks_for_machine(machine: &Machine, cx: &App) -> usize {
-    Waiting::get(cx)
-        .entries()
-        .filter(|e| {
-            matches!(e.kind, WaitKind::Ask { .. })
-                && match machine {
-                    Machine::Local => e.scope.as_ref().is_none_or(ScopeId::is_local),
-                    Machine::Host(_) => e.scope.as_ref().is_some_and(|s| &s.machine == machine),
-                }
-        })
-        .count()
+struct Activity {
+    working: usize,
+    waits: usize,
+}
+
+fn workspace_activity(target: &ScopeId, cx: &App) -> Activity {
+    let asks = asks_for_scope(target, cx);
+    if target.is_local() {
+        let working = kernel::chat::all(target, cx)
+            .filter(|c| c.read(cx).state(cx) == kernel::chat::State::Working)
+            .count();
+        return Activity {
+            working,
+            waits: asks,
+        };
+    }
+    let loaded = kplaces::loaded_sessions(cx, target);
+    let working = loaded
+        .as_ref()
+        .map_or(0, |list| list.iter().map(|m| m.working).sum());
+    let loaded_asks = loaded
+        .as_ref()
+        .map_or(0, |list| list.iter().map(|m| m.asks).sum());
+    Activity {
+        working,
+        waits: asks.max(loaded_asks),
+    }
 }
 
 fn asks_for_scope(scope: &ScopeId, cx: &App) -> usize {
@@ -302,10 +320,13 @@ fn workspace_detail(folders: Option<usize>, target: &ScopeId, cx: &App) -> Optio
     let ws = Workspace::get(cx);
     if ws.loaded_in(target) {
         let (repos, _) = repo_counts(ws.repos_in(target));
-        return Some(count_label(repos, "repository", "repositories"));
+        return Some(match repos {
+            0 => "no repositories".into(),
+            n => count_label(n, "repository", "repositories"),
+        });
     }
     folders.map(|n| match n {
-        0 => "Empty".into(),
+        0 => "no repositories".into(),
         n => count_label(n, "folder", "folders"),
     })
 }
