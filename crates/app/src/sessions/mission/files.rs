@@ -1,7 +1,8 @@
 //! The changed files of a mission, by repository.
 
 use gpui_kit::{App, IntoElement, Styled, div};
-use kit::basis::Icon;
+use kit::Tone;
+use kit::basis::{Icon, tiny};
 use kit::controls::counts;
 use kit::patterns::{ListRow, Section, list_row, section};
 use kit::tokens::ICON_SMALL;
@@ -10,6 +11,7 @@ use super::super::changed::ChangedFile;
 use super::super::changes;
 use super::facts::Facts;
 use crate::panel;
+use crate::util::{Status, status_of};
 
 /// More of one repository are in Changes.
 const SHOWN: usize = 30;
@@ -52,7 +54,20 @@ pub(in crate::sessions) fn row(id: String, file: &ChangedFile) -> ListRow {
         Some((added, removed)) => counts(added, removed).columns().into_any_element(),
         None => div().into_any_element(),
     };
+    let status = status_of(&file.change);
+    let word = match status {
+        Status::Modified => "",
+        Status::Conflict => "conflict",
+        Status::Untracked | Status::Added => "new",
+        Status::Deleted => "deleted",
+        Status::Renamed => "renamed",
+    };
+    let tone = match status {
+        Status::Conflict | Status::Deleted => Tone::Bad,
+        _ => Tone::Faint,
+    };
     let row = list_row(gpui_kit::SharedString::from(id), name.to_owned())
+        .facts(tiny(word).tone(tone))
         .leading(div().size(ICON_SMALL))
         .trailing(end);
     match folder {

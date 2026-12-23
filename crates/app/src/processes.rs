@@ -54,6 +54,16 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         }),
     };
     panel::register_tool(cx, processes);
+    let tab = crate::repos::RepoTab {
+        name: "processes",
+        title: "Processes",
+        order: 50,
+        view: |repo, w, cx| {
+            let repo = Some(repo.to_owned());
+            cx.new(|cx| Processes::new(w, repo, cx)).into()
+        },
+    };
+    crate::repos::register_tab(cx, tab);
     dock::register_doc(cx, "process", ProcessDoc);
     vec![actions::register(
         cx,

@@ -14,7 +14,7 @@ use kit::patterns::{Node, node};
 use super::model::Row;
 use super::{DragFile, Tree, root_open, set_ref};
 use crate::util::{Status, base_name, folder_name, letter};
-use ui::menu::{checkout_path, copy_path};
+use ui::menu::checkout_path;
 
 const NOT_INDEXED: &str = "Ignored by git: search does not look in it";
 
@@ -138,22 +138,9 @@ impl Line {
             all = all.item(back.on_click(move |_, cx| set_ref(&repo, "", cx)));
         }
         if self.is_file() {
-            let (repo, path) = (repo.clone(), path.clone());
-            let history = item("history", "File history");
-            all = all
-                .item(history.on_click(move |w, cx| {
-                    crate::history::open_file_history(repo.clone(), path.clone(), w, cx);
-                }))
-                .line();
+            all = all.item(crate::files::history_item(&repo, &path)).line();
         }
-        if w.scope().id().is_local() {
-            let reveal = item("reveal", crate::files::REVEAL_LABEL);
-            all = all.item(reveal.on_click(crate::files::reveal_menu_item(PathBuf::from(&full))));
-        }
-        if !path.is_empty() {
-            all = all.item(item("copy-path", "Copy path").on_click(copy_path(&path)));
-        }
-        all = all.item(item("copy-full-path", "Copy full path").on_click(copy_path(&full)));
+        all = crate::files::path_items(all, Some(&path).filter(|p| !p.is_empty()), &full, cx);
         let name = base_name(&path).to_owned();
         if name.starts_with('.') {
             let scope = w.scope().clone();

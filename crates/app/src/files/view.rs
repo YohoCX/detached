@@ -14,7 +14,7 @@ use kit::controls::{FieldEvent, FieldState, Menu, field, icon_button, item, menu
 use kit::frame::split;
 use kit::patterns::{empty, tab, tabs};
 use kit::tokens::space;
-use ui::menu::{checkout_path, copy_path};
+use ui::menu::checkout_path;
 use ui::theme::scale;
 
 use super::tree::{Opened, Tree};
@@ -271,16 +271,7 @@ fn acts(tab: &Entity<DocTab>, cx: &App) -> Menu {
         Doc::Loose(path) => (None, path.clone()),
         _ => return all,
     };
-    if let Some(path) = path {
-        all = all.item(item("copy-path", "Copy path").on_click(copy_path(&path)));
-    }
-    all = all.item(item("copy-full-path", "Copy full path").on_click(copy_path(&full)));
-    match Workspace::get(cx).scope().id().is_local() {
-        true => all.item(
-            item("reveal", super::REVEAL_LABEL).on_click(super::reveal_menu_item(full.into())),
-        ),
-        false => all,
-    }
+    super::path_items(all, path.as_ref(), &full, cx)
 }
 
 impl Render for Files {
@@ -295,12 +286,11 @@ impl Render for Files {
         let narrow = self.narrow();
         let hidden = ui_state::get(TREE_HIDDEN, cx).unwrap_or(false);
         let tree = self.tree.clone().filter(|_| match narrow {
+            _ if tabs.is_empty() => true,
             true => self.over || shown.is_none(),
             false => !hidden,
         });
-        // Only the tree in a narrow place has no file to go back to.
-        let strip =
-            (!tabs.is_empty() || !narrow).then(|| self.strip(&tabs, at, tree.is_some(), cx));
+        let strip = (!tabs.is_empty()).then(|| self.strip(&tabs, at, tree.is_some(), cx));
         let ask = self.asked(cx).filter(|_| cx.has_global::<Teller>());
         let ask = ask.map(|_| {
             let empty = self.ask.read(cx).value().trim().is_empty();
