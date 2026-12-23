@@ -704,8 +704,12 @@ fn an_empty_pane_opens_palettes_from_its_hints_and_shows_their_chords(cx: &mut T
     for (i, (id, palette)) in hints.into_iter().enumerate() {
         let chord = cx.update(|_, cx| keymap::chord_for(id, cx));
         assert!(!chord.is_empty());
-        let shown = cx.update(|w, _| gpui_kit::base::test_support::texts(w));
-        assert!(shown.iter().any(|t| t.text() == chord));
+        let shown = cx.update(|w, cx| {
+            w.render_frame(cx);
+            gpui_kit::base::test_support::texts(w)
+        });
+        let shown: Vec<_> = shown.iter().map(|t| t.text()).collect();
+        assert!(shown.contains(&&*chord), "{chord} in {shown:?}");
         cx.click(("dock.hint", i));
         assert_eq!(title(cx).as_deref(), Some(palette));
         cx.press("escape");
