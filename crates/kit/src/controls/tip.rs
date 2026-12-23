@@ -6,14 +6,14 @@ use gpui_kit::{
 };
 
 use crate::basis::{panel, small};
-use crate::theme::theme;
+use crate::theme::{colors, theme};
 use crate::tokens::{TIP, radius, space, text};
 
 struct Tip(SharedString);
 
 impl Render for Tip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Drawn outside the window's root, it has no font but its own, and it is laid out as
+        // Drawn outside the window's root, it has no font or color but its own, and it is laid out as
         // narrow as it can be, which for words is nothing.
         let mut style = window.text_style();
         style.font_family = theme(cx).font.clone();
@@ -23,6 +23,7 @@ impl Render for Tip {
             .fold(px(0.), Pixels::max);
         panel(cx)
             .font_family(style.font_family)
+            .text_color(colors(cx).t1)
             .px(space::WORDS)
             .py(space::XS)
             .rounded(radius::PANE)
