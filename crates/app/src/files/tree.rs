@@ -515,6 +515,16 @@ impl Render for Tree {
         if let Some((prompt, _)) = &self.new_private {
             return panel.child(prompt.clone());
         }
+        let panel = panel.when(self.only.is_none(), |d| {
+            d.on_key_down(|e: &gpui_kit::KeyDownEvent, window, cx| {
+                if !e.keystroke.modifiers.modified()
+                    && e.keystroke.key == "escape"
+                    && crate::panel::return_to_chat(window, cx)
+                {
+                    cx.stop_propagation();
+                }
+            })
+        });
         let lines = self.lines(cx);
         self.sync_children(&lines, cx);
         let repos = self.repos(cx);

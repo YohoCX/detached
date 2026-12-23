@@ -1128,9 +1128,16 @@ fn files_focused(cx: &mut VisualTestContext) -> Option<bool> {
     cx.find("details.files").and_then(|e| e.focused())
 }
 
-/// The file name the viewer shows.
+/// The name on the tab of the diff that is shown.
 fn name(cx: &mut VisualTestContext) -> Option<String> {
-    label(cx, "viewer.name")
+    let Some(Doc::Diff(d)) = shown(cx) else {
+        return None;
+    };
+    let title = label(
+        cx,
+        gpui_kit::SharedString::from(format!("doc.diff.{}", d.path)),
+    )?;
+    title.strip_suffix(" (diff)").map(str::to_owned)
 }
 
 #[gpui_kit::test]

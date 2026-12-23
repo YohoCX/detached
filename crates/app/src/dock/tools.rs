@@ -41,6 +41,17 @@ impl Tab {
     }
 }
 
+pub(super) fn is_wide(view: &AnyView, cx: &App) -> bool {
+    let Ok(tab) = view.clone().downcast::<Tab>() else {
+        return false;
+    };
+    let tab = tab.read(cx);
+    let Some(inner) = tab.view.as_ref() else {
+        return false;
+    };
+    panel::is_wide_tool(tab.app.name, inner, cx)
+}
+
 pub(super) struct ToolDocs;
 
 fn tool(doc: &Doc, cx: &App) -> Option<ToolSpec> {

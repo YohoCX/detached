@@ -172,18 +172,20 @@ fn cmd_t_opens_a_terminal_beside_the_chat_and_refocuses_it(cx: &mut TestAppConte
     let focused = |cx: &mut VisualTestContext| cx.update(|w, _| focus.is_focused(w));
     assert!(focused(cx));
     assert!(
-        cx.find("chat.composer").unwrap().bounds().right()
-            <= cx.find("terminal").unwrap().bounds().left()
+        cx.find("chat.composer").unwrap().bounds().bottom()
+            <= cx.find("terminal.strip").unwrap().bounds().top()
     );
 
-    cx.click("chat.input");
-    assert!(!focused(cx));
+    // Mod+T again hides the strip while the shell keeps running; Mod+T brings it back focused.
     cx.press("secondary-t");
+    assert!(cx.find("terminal.strip").is_none());
+    assert_eq!(sessions(cx), 1);
+    cx.press("secondary-t");
+    assert!(cx.find("terminal.strip").is_some());
     assert!(focused(cx));
+
     cx.press("secondary-2");
     assert!(cx.find("menu.new").is_some());
-    assert!(focused(cx));
-    cx.press("secondary-t");
     assert!(focused(cx));
     assert_eq!(sessions(cx), 1);
 
@@ -223,12 +225,7 @@ fn the_session_outlives_the_panel_switching_to_the_log(cx: &mut TestAppContext) 
     wait_for_line(cx, "answer-42");
     cx.press("secondary-9");
     assert!(cx.find("doc.log").is_some());
-    let id = cx.update(|_, cx| {
-        Terminals::global(cx).read(cx).docked[0]
-            .entity_id()
-            .as_u64()
-    });
-    cx.click(gpui_kit::SharedString::from(format!("doc.terminal.{id}")));
+    assert!(cx.find("terminal.strip").is_some());
     assert!(rows(cx).iter().any(|r| r.trim() == "answer-42"));
     assert_eq!(sessions(cx), 1);
 }
@@ -397,10 +394,8 @@ fn double_shift_stops_in_terminal_when_blocked_by_terminal_shell(cx: &mut TestAp
 fn closing_a_terminal_pane_hands_input_to_the_adjacent_shell(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     let first = session(cx, |s| s.focus.clone());
-    cx.update(|w, cx| {
-        detached_app::actions::dispatch(w, cx, "pane.splitDown");
-        detached_app::dock::open("terminal", w, cx);
-    });
+    cx.click("terminal.split.toggle");
+    wait_until(cx, |cx| sessions(cx) == 2);
     let second = cx.update(|_, cx| Terminals::global(cx).read(cx).docked[1].clone());
     wait_until(cx, |cx| {
         cx.update(|w, cx| second.read(cx).focus.is_focused(w))
@@ -762,8 +757,10 @@ fn a_drag_selects_what_copy_takes(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_tab_shows_the_memory_of_the_shell(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
+    cx.click("terminal.new");
+    wait_until(cx, |cx| sessions(cx) == 2);
     let id = cx.update(|_, cx| {
-        Terminals::global(cx).read(cx).docked[0]
+        Terminals::global(cx).read(cx).docked[1]
             .entity_id()
             .as_u64()
     });
@@ -899,32 +896,31 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
         session.host_target().unwrap().1.clone()
     });
     let host_tab = SharedString::from(format!("doc.terminal.{}", reattached.entity_id().as_u64()));
-    let host_label = format!("Home · PTY #{}", pty.id.as_u64());
     let link_label = format!("PTY #{} on Home · via relay 48 ms", pty.id.as_u64());
     assert_eq!(
         client.find("terminal.link").unwrap().label(),
         Some(link_label.as_str())
     );
-    assert_eq!(
-        client.find("terminal.scope").unwrap().label(),
-        Some(host_label.as_str())
+    assert!(
+        client.find("terminal.scope").is_none(),
+        "machine matching the mission is not named"
     );
     assert!(client.update(
         |_, cx| !reattached.read(cx).polling_memory() && reattached.read(cx).memory.is_none()
     ));
+
+    client.click("terminal.new");
+    wait_until(&mut client, |cx| cx.find("terminal.local").is_some());
+    client.click("terminal.local");
+    wait_until(&mut client, |cx| {
+        sessions(cx) == 2 && cx.find("terminal.link").is_none()
+    });
     assert!(
         !client
             .find(host_tab.clone())
             .and_then(|e| e.description().map(String::from))
             .is_some_and(|tip| tip.ends_with(" MB"))
     );
-
-    client.click("pane.new");
-    wait_until(&mut client, |cx| cx.find("terminal.local").is_some());
-    client.click("terminal.local");
-    wait_until(&mut client, |cx| {
-        sessions(cx) == 2 && cx.find("terminal.link").is_none()
-    });
     let local_cwd = client.sb.path("repos");
     session(&mut client, |s| {
         assert!(s.host_target().is_none());
@@ -939,12 +935,7 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
     client.update(|w, cx| {
         w.render_frame(cx);
         let badge = w.within(local_tab.clone()).find("terminal.scope");
-        let local = if cfg!(target_os = "macos") {
-            "Mac · local"
-        } else {
-            "Local"
-        };
-        assert_eq!(badge.label(), Some(local));
+        assert_eq!(badge.label(), Some("Local"));
     });
     client.click(host_tab.clone());
     assert!(client.update(|w, cx| reattached.read(cx).focus.is_focused(w)));
@@ -1226,8 +1217,10 @@ fn terminal_keybindings_and_remote_menu_follow_active_repo_and_choose_checkout(
         app.workspace(|w, _| w.current().map(String::from)),
         Some(api.clone())
     );
+    app.click("terminal.close");
+    wait_until(app, |cx| sessions(cx) == 0);
 
-    // Focus a `web`-picked view while `current` stays `api`: Cmd+T opens bottom terminal on `web`.
+    // Focus a `web`-picked view while `current` stays `api`: Cmd+T opens terminal strip on `web`.
     open_tab(app, "bottom.Log");
     wait_until(app, |cx| cx.find("log.repo").is_some());
     app.click("log.repo");
@@ -1251,7 +1244,7 @@ fn terminal_keybindings_and_remote_menu_follow_active_repo_and_choose_checkout(
         Some(api)
     );
 
-    // Remote pane '+' -> "Terminal on Home" prompts with choose_checkout when 2+ repos exist.
+    // Remote strip '+' -> "Terminal on Home" prompts with choose_checkout when 2+ repos exist.
     let host = cx.new_app();
     let sb = Sandbox::new();
     let h_api = repo(&sb, "api");
@@ -1280,8 +1273,11 @@ fn terminal_keybindings_and_remote_menu_follow_active_repo_and_choose_checkout(
     });
     wait_until(app, |cx| cx.workspace(|w, _| w.session_repos().len() == 2));
 
+    // Open a local terminal first to reveal the remote strip's '+' menu.
+    app.press("secondary-shift-t");
+    wait_until(app, |cx| cx.find("terminal.new").is_some());
     let before = sessions(app);
-    app.click("pane.new");
+    app.click("terminal.new");
     let there = |cx: &mut VisualTestContext| {
         cx.update(|w, cx| {
             w.render_frame(cx);
@@ -1291,7 +1287,7 @@ fn terminal_keybindings_and_remote_menu_follow_active_repo_and_choose_checkout(
         })
     };
     wait_until(app, there);
-    app.click("terminal");
+    app.click("terminal.remote");
     wait_until(app, |cx| cx.find("palette").is_some());
     app.input("web");
     app.press("enter");
@@ -1385,20 +1381,19 @@ fn a_local_hosted_terminal_shows_memory_and_pauses_when_hidden(cx: &mut TestAppC
             let session = Session::attach_hosted(cwd.clone(), scope, pty, cx).unwrap();
             let id = session.entity_id().as_u64();
             Terminals::global(cx).update(cx, |t, _| t.docked.push(session));
-            let area = detached_app::dock::area(window, cx);
-            area.update(cx, |area, cx| {
-                detached_app::dock::show_doc(
-                    area,
-                    kernel::doc::Doc::terminal(id, cwd.display().to_string()),
-                    true,
-                    window,
-                    cx,
-                );
-            });
+            detached_app::dock::open_doc(
+                kernel::doc::Doc::terminal(id, cwd.display().to_string()),
+                true,
+                window,
+                cx,
+            );
         });
         wait_until(cx, |cx| cx.find("terminal").is_some());
     }
 
+    // Open a second terminal so the strip shows tabs with tooltips, then focus the first back.
+    cx.click("terminal.new");
+    wait_until(cx, |cx| sessions(cx) == 2);
     let (term, tab_id) = cx.update(|_, cx| {
         let term = Terminals::global(cx).read(cx).docked[0].clone();
         let s = term.read(cx);
@@ -1416,6 +1411,7 @@ fn a_local_hosted_terminal_shows_memory_and_pauses_when_hidden(cx: &mut TestAppC
             gpui_kit::SharedString::from(format!("doc.terminal.{id}")),
         )
     });
+    cx.click(tab_id.clone());
     #[cfg(unix)]
     let broker_pid = cx.update(|_, cx| {
         let pty_id = term.read(cx).pty_id().expect("durable PTY id");
@@ -1455,11 +1451,13 @@ fn a_local_hosted_terminal_shows_memory_and_pauses_when_hidden(cx: &mut TestAppC
     });
 
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "tab.close"));
-    wait_until(cx, |cx| sessions(cx) == 0);
+    wait_until(cx, |cx| sessions(cx) == 1);
     #[cfg(unix)]
     detached_core::testutil::eventually("broker exited", || {
         !detached_core::testutil::alive(broker_pid)
     });
+    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "tab.close"));
+    wait_until(cx, |cx| sessions(cx) == 0);
 }
 
 #[gpui_kit::test]
@@ -1503,10 +1501,7 @@ fn first_click_on_unfocused_terminal_only_focuses_it(cx: &mut TestAppContext) {
 fn terminal_font_size_keys_are_per_terminal_and_persist_across_restarts(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     let first = cx.update(|_, cx| Terminals::global(cx).read(cx).docked[0].clone());
-    cx.update(|w, cx| {
-        detached_app::actions::dispatch(w, cx, "pane.splitDown");
-        detached_app::dock::open("terminal", w, cx);
-    });
+    cx.click("terminal.split.toggle");
     wait_until(cx, |cx| sessions(cx) == 2);
     let second = cx.update(|_, cx| Terminals::global(cx).read(cx).docked[1].clone());
 
@@ -1730,4 +1725,243 @@ fn terminal_find_opens_during_active_command_without_resizing(cx: &mut TestAppCo
 
     cx.press("enter");
     wait_for_line(cx, "live-find-done");
+}
+
+#[gpui_kit::test]
+fn terminal_strip_hides_with_running_mark_resizes_expands_and_stands_under_whole_page_file(
+    cx: &mut TestAppContext,
+) {
+    plain_shell();
+    let cx = &mut open_app_with(cx, |sb| {
+        let r = repo(sb, "api");
+        sb.commit_files(&r, "init", [("a.rs", "fn a() {}\n")]);
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    let repo = cx.sb.path("repos/api");
+    cx.click("sessions.row.main");
+    cx.update(|_, cx| detached_app::chat::new_chat(repo.display().to_string(), cx));
+    wait_until(cx, |cx| cx.find("chat.composer").is_some());
+
+    // Opening via head button shows strip at ~1/3 height, no tabs for a sole shell, no Mac · local.
+    cx.click("mission.terminal");
+    wait_until(cx, |cx| cx.find("terminal.strip").is_some());
+    assert!(cx.find("terminal.tabs").is_none());
+    assert!(cx.find("terminal.scope").is_none());
+    // Its folder is said in the bar, and the screen stands right under that.
+    let (bar, path) = ("terminal.strip.bar", "terminal.cwd");
+    let bar = cx.find(bar).unwrap().bounds();
+    let path = cx.find(path).unwrap();
+    assert_eq!(path.label(), Some(&*repo.display().to_string()));
+    assert!(bar.contains(&path.bounds().center()));
+    let screen = cx.find(("terminal.row", 0usize)).unwrap().bounds();
+    assert!(screen.top() - bar.bottom() < px(12.), "{bar:?} {screen:?}");
+    let initial_h = cx.find("terminal.strip").unwrap().bounds().size.height;
+    assert!(
+        initial_h >= px(160.) && initial_h <= px(360.),
+        "starts near a third of center height: {initial_h:?}"
+    );
+
+    // Dragging the split grip remembers the height in ui_state.
+    let grip = cx.update(|w, cx| {
+        w.render_frame(cx);
+        w.within("terminal.split").find("grip").bounds().center()
+    });
+    cx.update(|w, cx| w.drag(grip, point(grip.x, grip.y - px(80.)), cx));
+    settle(cx);
+    let dragged_h = cx.find("terminal.strip").unwrap().bounds().size.height;
+    assert!(
+        dragged_h > initial_h + px(50.),
+        "{initial_h:?} -> {dragged_h:?}"
+    );
+    let saved = cx.update(|_, cx| kernel::ui_state::get::<f32>("size.terminal.height", cx));
+    assert!(saved.is_some_and(|h| (px(h) - dragged_h).abs() <= px(4.)));
+
+    // Expand gives the strip all of the center except the message box, and back.
+    cx.click("terminal.expand");
+    let expanded_h = cx.find("terminal.strip").unwrap().bounds().size.height;
+    assert!(expanded_h > dragged_h + px(150.), "{expanded_h:?}");
+    assert!(cx.find("chat.composer").is_some_and(|e| e.visible()));
+    let typed = |cx: &mut VisualTestContext| {
+        let focus = session(cx, |s| s.focus.clone());
+        cx.update(|w, _| focus.is_focused(w))
+    };
+    assert!(typed(cx), "the keys stay with the terminal");
+    cx.click("terminal.expand");
+    assert!(typed(cx));
+    let restored_h = cx.find("terminal.strip").unwrap().bounds().size.height;
+    assert!((restored_h - dragged_h).abs() <= px(4.), "{restored_h:?}");
+
+    // Hiding while a command runs marks the head button and keeps the command alive.
+    run(cx, os("sleep 60", "Start-Sleep 60"));
+    wait_until(cx, |cx| session(cx, Session::running));
+    cx.click("terminal.hide");
+    assert!(cx.find("terminal.strip").is_none());
+    assert_eq!(sessions(cx), 1);
+    assert!(cx.find("mission.terminal.running").is_some());
+
+    cx.click("mission.terminal");
+    assert!(cx.find("terminal.strip").is_some());
+    assert!(cx.find("mission.terminal.running").is_none());
+    assert!(session(cx, Session::running));
+
+    // With a file on the whole page in a narrow window, the strip stands under the file.
+    cx.simulate_resize(size(px(1100.), px(800.)));
+    settle(cx);
+    // An expanded one gives way to the file.
+    cx.click("terminal.expand");
+    cx.workspace(|w, cx| {
+        w.show(
+            kernel::doc::Doc::File(kernel::doc::Location {
+                repo: repo.display().to_string(),
+                rev: None,
+                path: "a.rs".into(),
+                line: None,
+                doc: None,
+            }),
+            cx,
+        )
+    });
+    settle(cx);
+    assert!(cx.find("mission.chat").is_none());
+    assert!(cx.find("mission.toChat").is_some());
+    let file_b = cx.find("mission.panel.sheet").unwrap().bounds();
+    let strip_b = cx.find("terminal.strip").unwrap().bounds();
+    assert!(
+        file_b.bottom() <= strip_b.top() + px(2.),
+        "strip stands under whole-page file: {file_b:?} vs {strip_b:?}"
+    );
+
+    // It grows beside the message box, so the chat takes the page back.
+    cx.click("terminal.expand");
+    assert!(cx.find("mission.chat").is_some());
+    assert!(cx.find("mission.panel.sheet").is_none());
+    assert!(cx.find("terminal.strip").unwrap().bounds().size.height > strip_b.size.height);
+    assert!(typed(cx));
+
+    cx.click("terminal.close");
+    if cx.has_pending_prompt() {
+        cx.simulate_prompt_answer("Close");
+    }
+    wait_until(cx, |cx| sessions(cx) == 0);
+}
+
+#[gpui_kit::test]
+fn terminal_tabs_show_for_several_split_side_by_side_and_name_by_command_folder_or_manual(
+    cx: &mut TestAppContext,
+) {
+    plain_shell();
+    let cx = &mut open_app_with(cx, |sb| drop(repo(sb, "api")));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    let repo_str = cx.sb.path("repos/api").display().to_string();
+    cx.click("sessions.row.main");
+    cx.click("mission.terminal");
+    wait_until(cx, |cx| sessions(cx) == 1);
+    assert!(cx.find("terminal.tabs").is_none());
+    assert!(cx.find("terminal.scope").is_none());
+
+    // A second terminal reveals the tab bar with folder names and full path tips.
+    cx.click("terminal.new");
+    wait_until(cx, |cx| sessions(cx) == 2);
+    assert!(cx.find("terminal.tabs").is_some());
+    assert!(cx.find("terminal.cwd").is_none(), "its tab's tip has it");
+    let second_id = cx.update(|_, cx| {
+        let term = &Terminals::global(cx).read(cx).docked[1];
+        term.read(cx)
+            .host_target()
+            .filter(|(scope, pty)| scope.id().is_local() && pty.id.durable())
+            .map(|(_, pty)| pty.id.as_u64())
+            .unwrap_or_else(|| term.entity_id().as_u64())
+    });
+    let tab_id = gpui_kit::SharedString::from(format!("doc.terminal.{second_id}"));
+    let tab_label = |cx: &mut VisualTestContext| {
+        cx.find(tab_id.clone())
+            .and_then(|e| e.label().map(String::from))
+    };
+    assert_eq!(tab_label(cx).as_deref(), Some("api"));
+    let tip = cx
+        .find(tab_id.clone())
+        .and_then(|e| e.description().map(String::from))
+        .unwrap_or_default();
+    assert!(tip.contains(&repo_str), "whole path in tip: {tip:?}");
+
+    // Split puts two terminals side by side, and toggles back.
+    cx.click("terminal.split.toggle");
+    let visible_terms = |cx: &mut VisualTestContext| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.find_all("terminal")
+                .into_iter()
+                .map(|e| e.bounds())
+                .collect::<Vec<_>>()
+        })
+    };
+    let panes = visible_terms(cx);
+    assert_eq!(panes.len(), 2);
+    assert!(
+        panes[0].right() <= panes[1].left() + px(2.)
+            || panes[1].right() <= panes[0].left() + px(2.),
+        "two terminals side by side: {panes:?}"
+    );
+    cx.click("terminal.split.toggle");
+    assert_eq!(visible_terms(cx).len(), 1);
+
+    // A running command names the tab; returning to prompt restores the folder name.
+    let feed = |cx: &mut VisualTestContext, bytes: &[u8]| {
+        cx.update(|_, cx| {
+            let s = Terminals::global(cx).read(cx).docked[1].clone();
+            s.read(cx).term.lock().unwrap().advance(bytes);
+        });
+    };
+    feed(cx, b"\x1b]133;C\x07\x1b]2;bun dev\x07");
+    wait_until(cx, |cx| tab_label(cx).as_deref() == Some("bun dev"));
+    feed(cx, b"\x1b]133;D;0\x07\x1b]133;A\x07\x1b]2;\x07");
+    wait_until(cx, |cx| tab_label(cx).as_deref() == Some("api"));
+
+    // A manual rename wins even when a command runs.
+    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "terminal.rename"));
+    settle(cx);
+    cx.input("server");
+    cx.press("enter");
+    wait_until(cx, |cx| tab_label(cx).as_deref() == Some("server"));
+    feed(cx, b"\x1b]133;C\x07\x1b]2;cargo test\x07");
+    settle(cx);
+    assert_eq!(tab_label(cx).as_deref(), Some("server"));
+}
+
+#[gpui_kit::test]
+fn the_tab_of_the_terminal_in_sight_is_in_sight_in_a_narrow_strip(cx: &mut TestAppContext) {
+    plain_shell();
+    let cx = &mut open_app_with(cx, |sb| {
+        drop(repo(sb, "a-repository-with-a-name-longer-than-a-tab"));
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    cx.simulate_resize(size(px(1100.), px(800.)));
+    let repo = cx
+        .sb
+        .path("repos/a-repository-with-a-name-longer-than-a-tab");
+    cx.click("sessions.row.main");
+    cx.update(|_, cx| detached_app::chat::new_chat(repo.display().to_string(), cx));
+    cx.click("mission.terminal");
+    wait_until(cx, |cx| sessions(cx) == 1);
+    for n in [2, 3] {
+        cx.click("terminal.new");
+        wait_until(cx, |cx| sessions(cx) == n);
+    }
+    settle(cx);
+    let strip = cx.find("terminal.tabs").unwrap().bounds();
+    let tabs = cx.update(|w, cx| {
+        w.render_frame(cx);
+        let tabs = w.within("terminal.tabs");
+        let tabs = tabs.find_all_by_role(gpui_kit::Role::Tab);
+        tabs.iter().map(|t| t.bounds()).collect::<Vec<_>>()
+    });
+    assert!(
+        tabs[0].left() < strip.left(),
+        "{tabs:?} do not fit {strip:?}"
+    );
+    assert!(
+        tabs[2].right() <= strip.right() + px(1.),
+        "{tabs:?} in {strip:?}"
+    );
 }

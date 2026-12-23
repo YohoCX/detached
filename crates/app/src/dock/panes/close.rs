@@ -27,7 +27,9 @@ pub(in crate::dock) fn confirm_close(
         .collect();
     let close = move |w: &mut Window, cx: &mut App| {
         for tab in held {
-            _ = dock::chats::remove(&tab, w, cx) || dock::file_tabs::remove(&tab, w, cx);
+            _ = dock::chats::remove(&tab, w, cx)
+                || dock::file_tabs::remove(&tab, w, cx)
+                || super::super::terminals::remove(&tab, w, cx);
         }
         area.update(cx, |a, cx| {
             if let Some(pane) = pane {

@@ -3,14 +3,19 @@
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Styled,
-    Window, div,
+    Window, div, prelude::FluentBuilder, px,
 };
+use kernel::ui_state;
 use kernel::workspace::Workspace;
 use kit::basis::{column, divider, row};
-use kit::tokens::{HAIR, space, window as size};
+use kit::frame::split;
+use kit::theme::colors;
+use kit::tokens::{HAIR, height, space, terminal as term_size, window as size};
 
-use super::{Shell, head};
-use crate::dock::{self, columns};
+use super::{Shell, head, terminal_strip};
+use crate::dock::{self, columns, shrink_terminal, terminal_expanded, terminal_focused};
+
+const TERMINAL_HEIGHT: &str = "size.terminal.height";
 
 /// The parts of the page the window lays out.
 pub(super) struct Parts {
@@ -45,7 +50,8 @@ pub(super) fn parts(
     });
     let alone = !cols.chat;
     let has_beside = !alone && cols.panel.is_some();
-    let head = (cols.chat || chat.is_none()).then(|| {
+    let has_head = cols.chat || chat.is_none();
+    let head = has_head.then(|| {
         head::head(
             shell,
             cols.panel.is_some(),
@@ -54,16 +60,23 @@ pub(super) fn parts(
             cx,
         )
     });
-    let chat = chat.filter(|_| cols.chat).map(|chat| {
+    // What takes the whole page comes out from under the strip.
+    if alone && tools.is_some() && (chat.is_some() || !terminal_focused(cx)) {
+        shrink_terminal(cx);
+    }
+    let expanded = terminal_expanded(cx);
+    let chat_el = chat.filter(|_| cols.chat).map(|chat| {
         div()
             .id("mission.chat")
             .test_support()
-            .flex_1()
+            .map(|d| if expanded { d.flex_none() } else { d.flex_1() })
             .min_h_0()
             .capture_any_mouse_down(|_, _, cx| dock::click_chat(cx))
             .child(chat)
     });
     let (inside, beside) = if alone { (tools, None) } else { (None, tools) };
+    let term = terminal_strip::strip(window, cx);
+    let center = center_body(chat_el, inside, term, expanded, has_head, window, cx);
     let page = column()
         .id("mission.page")
         .test_support()
@@ -71,16 +84,81 @@ pub(super) fn parts(
         .gap_0()
         .children(head)
         .children(band)
-        .children(chat)
-        .children(inside.map(|tools| div().flex_1().min_h_0().child(tools)));
+        .child(center);
     Parts {
         page: page.into_any_element(),
         panel: beside.map(|tools| tools.into_any_element()).zip(cols.panel),
     }
 }
 
+fn center_body(
+    chat: Option<impl IntoElement>,
+    inside: Option<impl IntoElement>,
+    term: Option<AnyElement>,
+    expanded: bool,
+    has_head: bool,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
+    let Some(strip) = term else {
+        return column()
+            .flex_1()
+            .min_h_0()
+            .gap_0()
+            .children(chat)
+            .children(inside.map(|tools| div().flex_1().min_h_0().child(tools)))
+            .into_any_element();
+    };
+    if expanded {
+        return column()
+            .flex_1()
+            .min_h_0()
+            .gap_0()
+            .children(chat)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .border_t(HAIR)
+                    .border_color(colors(cx).line)
+                    .child(strip),
+            )
+            .into_any_element();
+    }
+    let upper = match (chat, inside) {
+        (Some(chat), _) => chat.into_any_element(),
+        (None, Some(tools)) => div().size_full().min_h_0().child(tools).into_any_element(),
+        (None, None) => return div().flex_1().min_h_0().child(strip).into_any_element(),
+    };
+    let head_h = if has_head {
+        height::head()
+    } else {
+        Pixels::ZERO
+    };
+    let least = term_size::HEIGHT_LEAST;
+    let avail = (window.viewport_size().height - space::SM * 2. - HAIR * 2. - head_h)
+        .max(least + term_size::HEIGHT_START_LEAST);
+    let third = (avail / 3.).max(term_size::HEIGHT_START_LEAST);
+    let saved = ui_state::get::<f32>(TERMINAL_HEIGHT, cx).map(px);
+    let most = (avail - least).max(least);
+    let height = saved.unwrap_or(third).clamp(least, most);
+    div()
+        .flex_1()
+        .min_h_0()
+        .child(
+            split("terminal.split", height, upper, strip, |to, window, cx| {
+                ui_state::set(TERMINAL_HEIGHT, to.as_f32(), cx);
+                window.refresh();
+            })
+            .below()
+            .least(least, least)
+            .usual(third),
+        )
+        .into_any_element()
+}
+
 pub(super) fn resize(to: Pixels, window: &mut Window, cx: &mut App) {
-    dock::set_place(|place| place.width = to.as_f32(), window, cx);
+    dock::set_panel_width(to, window, cx);
 }
 
 /// Which window corners the panel's top tab strip touches: `(top_left, top_right)`.

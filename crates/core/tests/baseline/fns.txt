@@ -10,7 +10,7 @@ crates/app/src/repos/places.rs open_target 121
 crates/app/src/sessions/finish/steps.rs execute 126
 crates/app/src/shell.rs new 170
 crates/app/src/shell/view.rs sync_watchers 121
-crates/app/src/terminal/view.rs render 151
+crates/app/src/terminal/view.rs render 146
 crates/core/src/claude.rs ended 126
 crates/core/src/claude.rs start_in 155
 crates/core/src/codex.rs start 172

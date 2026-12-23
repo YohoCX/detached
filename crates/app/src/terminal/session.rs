@@ -37,6 +37,7 @@ pub enum Event {
     ClipboardRead,
     Pwd(PathBuf),
     Running(Option<bool>),
+    Command(Option<String>),
     Wakeup,
 }
 
@@ -60,6 +61,11 @@ pub struct Session {
     shell: String,
     command: bool,
     shell_running: Option<bool>,
+    shell_command: Option<String>,
+    /// Its name, whether something runs and its folder, as the windows were last told.
+    told: (String, bool, PathBuf),
+    /// In the strip, whose bar says the folder.
+    pub(super) docked: bool,
     /// Live working directory (starts at launch dir, follows OSC 7).
     pub cwd: PathBuf,
     pub title: Option<String>,
@@ -151,18 +157,27 @@ impl Screen {
     }
 }
 
-pub(crate) fn start_plugin(ptys: Ptys, workspace: String, spec: Spec) -> io::Result<Started> {
-    let program = program_name(&spec.program);
-    let cwd = spec.cwd.clone();
-    let (screen, io) = Screen::local()?;
-    let (run, exited) = ptys.local_plugin(workspace, spec, io)?;
-    Ok(Started {
+fn started(
+    screen: Screen,
+    run: Local,
+    exited: oneshot::Receiver<()>,
+    program: String,
+    cwd: PathBuf,
+) -> Started {
+    Started {
         screen,
         run,
         exited: exited.shared(),
         program,
         cwd,
-    })
+    }
+}
+
+pub(crate) fn start_plugin(ptys: Ptys, workspace: String, spec: Spec) -> io::Result<Started> {
+    let (program, cwd) = (program_name(&spec.program), spec.cwd.clone());
+    let (screen, io) = Screen::local()?;
+    let (run, exited) = ptys.local_plugin(workspace, spec, io)?;
+    Ok(started(screen, run, exited, program, cwd))
 }
 
 pub(super) fn start_command(
@@ -175,13 +190,7 @@ pub(super) fn start_command(
     let program = program_name(Path::new(&command.get_argv()[0]));
     let (screen, io) = Screen::local()?;
     let (run, exited) = ptys.local_shell(workspace, cwd.clone(), Some(command), display, io)?;
-    Ok(Started {
-        screen,
-        run,
-        exited: exited.shared(),
-        program,
-        cwd,
-    })
+    Ok(started(screen, run, exited, program, cwd))
 }
 
 fn program_name(path: &Path) -> String {
@@ -278,6 +287,9 @@ impl Session {
             durable_doc: None,
             command: program.is_some(),
             shell_running: None,
+            shell_command: None,
+            told: Default::default(),
+            docked: false,
             shell: program.unwrap_or_else(|| {
                 if cfg!(windows) {
                     "powershell"
@@ -417,6 +429,25 @@ impl Session {
 
     pub fn title(&self) -> &str {
         self.title.as_deref().unwrap_or(&self.shell)
+    }
+
+    pub fn running_command(&self) -> Option<String> {
+        let non_empty = |s: Option<&str>| {
+            s.map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        if self.command {
+            return non_empty(self.title.as_deref()).or_else(|| Some(self.shell.clone()));
+        }
+        self.running()
+            .then(|| non_empty(self.shell_command.as_deref().or(self.title.as_deref())))
+            .flatten()
+    }
+
+    pub fn tab_title(&self) -> String {
+        self.running_command()
+            .unwrap_or_else(|| super::folder_title(&self.cwd))
     }
 
     pub fn mode(&self) -> Mode {
@@ -602,9 +633,20 @@ impl Session {
             }
             Event::Pwd(cwd) => self.cwd = cwd,
             Event::Running(running) => self.shell_running = running,
-            Event::Wakeup => {}
+            Event::Command(cmd) => self.shell_command = cmd,
+            Event::Wakeup => return self.redraw_on_frame(cx),
         }
+        self.tell(cx);
         self.redraw_on_frame(cx);
+    }
+
+    /// Draws the windows anew when what the strip and the head say of it has changed.
+    fn tell(&mut self, cx: &mut Context<Self>) {
+        let now = (self.tab_title(), self.running(), self.cwd.clone());
+        if self.told != now {
+            self.told = now;
+            cx.refresh_windows();
+        }
     }
 
     fn fail_hosted(&mut self, error: String, cx: &mut Context<Self>) {
@@ -710,74 +752,4 @@ fn shell_name() -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::cell::Cell;
-    use std::rc::Rc;
-
-    use gpui_kit::TestAppContext;
-
-    use super::*;
-
-    #[gpui_kit::test]
-    fn set_memory_skips_notify_when_rounded_mb_is_unchanged(cx: &mut TestAppContext) {
-        let hits = Rc::new(Cell::new(0usize));
-        let count = hits.clone();
-        let (session, _obs) = cx.update(|cx| {
-            let s = cx.new(|cx| {
-                Session::with_screen(
-                    Screen::new(None).unwrap(),
-                    PathBuf::new(),
-                    None,
-                    None,
-                    Task::ready(()),
-                    cx,
-                )
-            });
-            let obs = cx.observe(&s, move |_, _| count.set(count.get() + 1));
-            (s, obs)
-        });
-        for (bytes, want_mb, want_hits) in [
-            (Some(3 << 20), Some(3), 1),
-            (Some((3 << 20) + (100 << 10)), Some(3), 1),
-            (Some(4 << 20), Some(4), 2),
-            (None, None, 3),
-            (Some(0), None, 3),
-        ] {
-            session.update(cx, |s, cx| s.set_memory(bytes, cx));
-            assert_eq!(session.read_with(cx, |s, _| s.memory), want_mb);
-            assert_eq!(hits.get(), want_hits);
-        }
-    }
-
-    #[gpui_kit::test]
-    fn fail_hosted_stops_and_clears_memory(cx: &mut TestAppContext) {
-        let hits = Rc::new(Cell::new(0usize));
-        let count = hits.clone();
-        let (session, _obs) = cx.update(|cx| {
-            let s = cx.new(|cx| {
-                let mut s = Session::with_screen(
-                    Screen::new(None).unwrap(),
-                    PathBuf::new(),
-                    None,
-                    None,
-                    Task::ready(()),
-                    cx,
-                );
-                s.hosted = Some(Hosted::default());
-                s.memory = Some(14);
-                s._memory = Some(Task::ready(()));
-                s
-            });
-            let obs = cx.observe(&s, move |_, _| count.set(count.get() + 1));
-            (s, obs)
-        });
-        session.update(cx, |s, cx| s.fail_hosted("broker gone".into(), cx));
-        session.read_with(cx, |s, _| {
-            assert!(s.ended);
-            assert!(!s.polling_memory());
-            assert_eq!(s.memory, None);
-            assert_eq!(s.host_status(), Some("broker gone"));
-        });
-        assert_eq!(hits.get(), 1);
-    }
-}
+mod tests;

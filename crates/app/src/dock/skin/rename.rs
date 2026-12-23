@@ -41,6 +41,12 @@ pub(super) fn is_terminal_tab(tab: &Entity<DocTab>, cx: &App) -> bool {
 }
 
 fn active_terminal_tab(cx: &App) -> Option<Entity<DocTab>> {
+    if let Some(tab) = super::super::terminals::active(cx)
+        .filter(|_| super::super::terminal_open(cx))
+        .filter(|t| is_terminal_tab(t, cx))
+    {
+        return Some(tab);
+    }
     let area = super::super::current_area(cx)?;
     let tab = panes::focused_tab(area.read(cx), cx)?;
     is_terminal_tab(&tab, cx).then_some(tab)
@@ -52,7 +58,7 @@ fn rename_active(window: &mut Window, cx: &mut App) {
     }
 }
 
-pub(super) fn start(tab: Entity<DocTab>, window: &mut Window, cx: &mut App) {
+pub(crate) fn start(tab: Entity<DocTab>, window: &mut Window, cx: &mut App) {
     if !is_terminal_tab(&tab, cx) {
         return;
     }
@@ -98,7 +104,7 @@ pub(super) fn start(tab: Entity<DocTab>, window: &mut Window, cx: &mut App) {
     window.refresh();
 }
 
-pub(super) fn commit(window: &mut Window, cx: &mut App) -> Option<Entity<DocTab>> {
+pub(crate) fn commit(window: &mut Window, cx: &mut App) -> Option<Entity<DocTab>> {
     let state = cx.default_global::<ActiveRename>().0.take()?;
     let raw = state.input.read(cx).value().to_string();
     let changed = state.tab.update(cx, |t, cx| {
@@ -132,13 +138,13 @@ fn restore_focus(tab: &Entity<DocTab>, window: &mut Window, cx: &mut App) {
     tab.update(cx, |t, cx| t.take_focus(window, cx));
 }
 
-pub(super) fn active_input(doc: Option<&Entity<DocTab>>, cx: &App) -> Option<Entity<FieldState>> {
+pub(crate) fn active_input(doc: Option<&Entity<DocTab>>, cx: &App) -> Option<Entity<FieldState>> {
     let doc = doc?;
     let state = cx.try_global::<ActiveRename>()?.0.as_ref()?;
     (state.tab == *doc).then(|| state.input.clone())
 }
 
-pub(super) fn render_input(input: &Entity<FieldState>) -> AnyElement {
+pub(crate) fn render_input(input: &Entity<FieldState>) -> AnyElement {
     div()
         .w(width::tag())
         .capture_action(|_: &Escape, window, cx| {

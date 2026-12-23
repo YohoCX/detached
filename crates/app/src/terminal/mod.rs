@@ -20,8 +20,9 @@ mod view;
 pub use api::*;
 pub(crate) use beside::{Said, beside, beside_for_agent};
 pub(crate) use console::{Closed, Console, console};
+pub(crate) use view::folder;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -31,13 +32,13 @@ use gpui_kit::{
 };
 
 use crate::actions::{self, Group, Registration};
-use crate::dock::{self, DocKind};
+use crate::dock::{self, DocKind, enter_session, has_terminals, hide_terminal, show_terminal};
 use kernel::calls::{HostedPty, Machine};
 use kernel::doc::Doc;
 use kernel::pty::Ptys;
 use kernel::workspace::Workspace;
-use kit::basis::{Icon, row, tiny};
-use kit::controls::{Menu, dot, item};
+use kit::basis::{row, tiny};
+use kit::controls::dot;
 use kit::patterns::empty;
 use kit::tokens::{space, width};
 use kit::{Tone, colors};
@@ -46,29 +47,37 @@ struct Global_(Entity<Terminals>);
 
 impl Global for Global_ {}
 
-fn open_default(window: &mut Window, cx: &mut App) {
-    let local = Workspace::get(cx).scope().id().is_local();
-    if !local && let Some(cwd) = api::focused_cwd(Some(Workspace::get(cx).scope().id()), window, cx)
-    {
-        return open_current(Some(cwd), window, cx);
+pub(super) fn folder_title(cwd: &Path) -> String {
+    cwd.file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| "Terminal".into(), str::to_owned)
+}
+
+fn toggle_default(window: &mut Window, cx: &mut App) {
+    if crate::pages::is_open(crate::pages::MISSION, window, cx) && dock::terminal_open(cx) {
+        hide_terminal(window, cx);
+        return;
     }
-    if dock::repo_ambiguous(cx) {
-        crate::search::choose_checkout(
-            "Choose checkout for terminal",
-            |repo, w, cx| {
-                if Workspace::get(cx).scope().id().is_local() {
-                    dock::terminal_below_in(Some(repo), w, cx);
-                } else {
-                    open_tab(repo, w, cx);
-                }
-            },
-            window,
-            cx,
-        );
-    } else if local {
-        dock::terminal_below(window, cx);
+    if has_terminals(cx) {
+        enter_session(window, cx);
+        dock::area(window, cx);
+        show_terminal(window, cx);
+        return;
+    }
+    if Workspace::get(cx).scope().id().is_local() {
+        if dock::repo_ambiguous(cx) {
+            crate::search::choose_checkout(
+                "Choose checkout for terminal",
+                |repo, w, cx| dock::terminal_below_in(Some(repo), w, cx),
+                window,
+                cx,
+            );
+        } else {
+            dock::terminal_below(window, cx);
+        }
     } else {
-        open_current(None, window, cx);
+        open_new(window, cx);
     }
 }
 
@@ -124,35 +133,6 @@ fn broadcast_palette(colors: ghostty::Colors, cx: &App) {
     }
 }
 
-fn new_tab_items(menu: Menu, target: dock::PaneTarget, cx: &mut App) -> Menu {
-    let there = move |w: &mut Window, cx: &mut App| {
-        if Workspace::get(cx).session_repos().is_empty() {
-            target.focus(w, cx);
-            open_current(None, w, cx);
-        } else {
-            target.choose_checkout("Choose checkout for terminal", false, open_tab, w, cx);
-        }
-    };
-    let keys = |id, cx: &App| crate::keymap::chord_for(id, cx);
-    let Some((name, online)) = api::remote_host(cx) else {
-        let terminal = item("terminal", "Terminal").icon(Icon::Terminal);
-        return menu.item(terminal.keys(keys("panel.terminal", cx)).on_click(there));
-    };
-    let remote = item("terminal", format!("Terminal on {name}"))
-        .icon(Icon::Terminal)
-        .disabled(!online)
-        .keys(keys("panel.terminal", cx))
-        .on_click(there);
-    let local = item("terminal.local", "Local terminal")
-        .icon(Icon::Terminal)
-        .keys(keys("panel.terminalLocal", cx))
-        .on_click(move |w, cx| {
-            target.focus(w, cx);
-            open_local(w, cx);
-        });
-    menu.item(remote).item(local)
-}
-
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let colors = register_emulator(cx);
     #[cfg(unix)]
@@ -173,9 +153,14 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             open_local_below,
         },
     );
-    dock::register_new_tab(cx, "terminal", 10, new_tab_items);
     let mut regs = vec![
-        actions::register(cx, "panel.terminal", "Terminal", Group::View, open_default),
+        actions::register(
+            cx,
+            "panel.terminal",
+            "Terminal",
+            Group::View,
+            toggle_default,
+        ),
         actions::register(
             cx,
             "panel.terminalLocal",
@@ -234,6 +219,13 @@ impl DocKind for TerminalDocs {
         format!("doc.terminal.{id}").into()
     }
 
+    fn same(&self, a: &Doc, b: &Doc) -> bool {
+        matches!(
+            (a, b),
+            (Doc::Terminal { id: a, .. }, Doc::Terminal { id: b, .. }) if *a != 0 && a == b
+        )
+    }
+
     fn title(&self, doc: &Doc, view: Option<&AnyView>, cx: &App) -> SharedString {
         if let Doc::Terminal {
             title: Some(custom),
@@ -243,22 +235,35 @@ impl DocKind for TerminalDocs {
         {
             return custom.clone().into();
         }
-        match view.and_then(|v| v.clone().downcast::<Session>().ok()) {
-            Some(s) => s.read(cx).title().to_string().into(),
-            None => "Terminal".into(),
+        if let Some(s) = view.and_then(|v| v.clone().downcast::<Session>().ok()) {
+            return s.read(cx).tab_title().into();
         }
+        if let Doc::Terminal { id, cwd, .. } = doc {
+            if let Some(s) = docked_session(*id, cx) {
+                return s.read(cx).tab_title().into();
+            }
+            return folder_title(Path::new(cwd)).into();
+        }
+        "Terminal".into()
     }
 
     fn tip(&self, doc: &Doc, cx: &App) -> Option<SharedString> {
-        let Doc::Terminal { id, title, .. } = doc else {
+        let Doc::Terminal { id, cwd, .. } = doc else {
             return None;
         };
-        let session = docked_session(*id, cx)?.read(cx);
-        let name = title
-            .as_deref()
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| session.title());
-        session.memory.map(|mb| format!("{name} · {mb} MB").into())
+        let session = docked_session(*id, cx).map(|s| s.read(cx));
+        let path = session
+            .as_ref()
+            .map(|s| s.cwd.display().to_string())
+            .filter(|p| !p.is_empty())
+            .or_else(|| (!cwd.is_empty()).then(|| cwd.clone()));
+        let memory = session.as_ref().and_then(|s| s.memory);
+        match (path, memory) {
+            (Some(path), Some(mb)) => Some(format!("{path} · {mb} MB").into()),
+            (Some(path), None) => Some(path.into()),
+            (None, Some(mb)) => Some(format!("Terminal · {mb} MB").into()),
+            (None, None) => None,
+        }
     }
 
     fn badge(&self, doc: &Doc, cx: &App) -> Option<AnyElement> {
@@ -266,6 +271,14 @@ impl DocKind for TerminalDocs {
             return None;
         };
         let session = docked_session(*id, cx)?.read(cx);
+        let mission_machine = &Workspace::get(cx).scope().id().machine;
+        let term_machine = session
+            .host_target()
+            .map(|(scope, _)| &scope.id().machine)
+            .unwrap_or(&Machine::Local);
+        if term_machine == mission_machine {
+            return None;
+        }
         let (name, number, signal) = match session
             .host_target()
             .filter(|(scope, _)| !scope.id().is_local())
@@ -292,7 +305,6 @@ impl DocKind for TerminalDocs {
                     Some(signal),
                 )
             }
-            None if cfg!(target_os = "macos") => ("Mac · local", None, None),
             None => ("Local", None, None),
         };
         let label = number
@@ -332,11 +344,16 @@ impl DocKind for TerminalDocs {
         Some(session.read(cx).focus.clone())
     }
 
-    fn running(&self, _: &Doc, view: Option<&AnyView>, cx: &App) -> Option<String> {
-        let s = view?.clone().downcast::<Session>().ok()?;
+    fn running(&self, doc: &Doc, view: Option<&AnyView>, cx: &App) -> Option<String> {
+        let s = view
+            .and_then(|v| v.clone().downcast::<Session>().ok())
+            .or_else(|| match doc {
+                Doc::Terminal { id, .. } => docked_session(*id, cx).cloned(),
+                _ => None,
+            })?;
         let s = s.read(cx);
         s.running()
-            .then(|| format!("A foreground command is running in {}.", s.title()))
+            .then(|| format!("A foreground command is running in {}.", s.tab_title()))
     }
 
     /// Closing the tab ends its shell, once the dock is done removing it.

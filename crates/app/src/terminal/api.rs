@@ -20,6 +20,16 @@ pub use super::session::{Exited, Grid, Session};
 pub(crate) use super::session::{Started, start_plugin};
 use super::{Global_, docked_session, document_id, input, session, show_tab};
 use crate::dock;
+pub(crate) use crate::dock::{
+    DocTab as StripTab, click_terminal as click_strip, close_doc as close_strip_tab,
+    close_other_terminals as close_other_strip, close_terminal, commit_rename,
+    hide_terminal as hide_strip, pair_next_terminal, rename_input, render_rename_input,
+    repo_ambiguous, select_terminal as select_strip, split_existing_terminal, start_rename,
+    terminal_active, terminal_count, terminal_expanded as is_expanded,
+    terminal_focused as strip_focused, terminal_open as is_open,
+    terminal_running_hidden as running_hidden, terminal_split as is_split,
+    terminal_tabs as strip_tabs, toggle_terminal_expanded as toggle_expanded, unsplit_terminal,
+};
 
 pub(crate) fn plugin(started: Started, cx: &mut App) -> Entity<Session> {
     let session = cx.new(|cx| Session::new(started, cx));
@@ -93,6 +103,7 @@ impl Terminals {
             |this, s, _: &session::Exited, window, cx| this.close(s, window, cx),
         );
         self.subscriptions.insert(session.entity_id(), sub);
+        session.update(cx, |s, _| s.docked = true);
         self.docked.push(session.clone());
     }
 
@@ -105,7 +116,7 @@ impl Terminals {
         self.subscriptions.remove(&session.entity_id());
         if let Some(i) = self.docked.iter().position(|s| s == session) {
             self.docked.remove(i);
-            dock::close_terminal(document_id(session, cx), window, cx);
+            close_terminal(document_id(session, cx), window, cx);
             cx.notify();
         }
     }
@@ -196,6 +207,7 @@ pub(crate) fn open_current(cwd: Option<String>, window: &mut Window, cx: &mut Ap
     let scope = Workspace::get(cx).scope().clone();
     let cwd = cwd
         .or_else(|| focused_cwd(Some(scope.id()), window, cx))
+        .or_else(|| active_strip_cwd(Some(scope.id()), cx))
         .or_else(|| dock::active_repo(cx));
     if scope.id().is_local() {
         if let Some(cwd) = local_shell_folder(cwd, false, cx) {
@@ -212,6 +224,7 @@ pub(crate) fn open_current(cwd: Option<String>, window: &mut Window, cx: &mut Ap
 }
 
 pub(crate) fn open_local(window: &mut Window, cx: &mut App) {
+    pair_next_terminal(false, cx);
     if let Some(cwd) = focused_cwd(None, window, cx) {
         return open_local_in(Some(cwd), window, cx);
     }
@@ -387,6 +400,41 @@ pub fn run_broker(dir: PathBuf) {
         });
 }
 
+pub(crate) fn open_new(window: &mut Window, cx: &mut App) {
+    pair_next_terminal(false, cx);
+    open_another(window, cx);
+}
+
+fn open_another(window: &mut Window, cx: &mut App) {
+    let scope = Workspace::get(cx).scope().id().clone();
+    if let Some(cwd) =
+        focused_cwd(Some(&scope), window, cx).or_else(|| active_strip_cwd(Some(&scope), cx))
+    {
+        return open_current(Some(cwd), window, cx);
+    }
+    if repo_ambiguous(cx) {
+        crate::search::choose_checkout(
+            "Choose checkout for terminal",
+            |repo, w, cx| open_current(Some(repo), w, cx),
+            window,
+            cx,
+        );
+    } else {
+        open_current(None, window, cx);
+    }
+}
+
+pub(crate) fn open_split(window: &mut Window, cx: &mut App) {
+    if is_split(cx) {
+        unsplit_terminal(window, cx);
+    } else if terminal_count(cx) >= 2 {
+        split_existing_terminal(window, cx);
+    } else {
+        pair_next_terminal(true, cx);
+        open_another(window, cx);
+    }
+}
+
 pub(super) fn focused_cwd(scope: Option<&ScopeId>, window: &Window, cx: &App) -> Option<String> {
     let t = cx.try_global::<Global_>()?.0.read(cx);
     t.docked
@@ -394,6 +442,27 @@ pub(super) fn focused_cwd(scope: Option<&ScopeId>, window: &Window, cx: &App) ->
         .map(|s| s.read(cx))
         .find(|s| s.focus.is_focused(window) && s.same_scope(scope))
         .map(|s| s.cwd.display().to_string())
+        .filter(|cwd| !cwd.is_empty())
+}
+
+/// The folder of the terminal in `tab`.
+pub(crate) fn strip_folder(tab: &Entity<StripTab>, cx: &App) -> Option<String> {
+    let Doc::Terminal { id, cwd, .. } = &tab.read(cx).doc else {
+        return None;
+    };
+    let live = docked_session(*id, cx).map(|s| s.read(cx).cwd.display().to_string());
+    live.or_else(|| Some(cwd.clone()))
+        .filter(|cwd| !cwd.is_empty())
+}
+
+pub(super) fn active_strip_cwd(scope: Option<&ScopeId>, cx: &App) -> Option<String> {
+    let tab = terminal_active(cx)?;
+    let Doc::Terminal { id, .. } = tab.read(cx).doc else {
+        return None;
+    };
+    let s = docked_session(id, cx)?.read(cx);
+    s.same_scope(scope)
+        .then(|| s.cwd.display().to_string())
         .filter(|cwd| !cwd.is_empty())
 }
 
@@ -414,7 +483,7 @@ pub(crate) fn register_remote_host(cx: &mut App, host: RemoteHostFn) {
     cx.default_global::<Hooks>().remote_host = Some(host);
 }
 
-pub(super) fn remote_host(cx: &App) -> Option<(String, bool)> {
+pub(crate) fn remote_host(cx: &App) -> Option<(String, bool)> {
     cx.try_global::<Hooks>()?.remote_host?(cx)
 }
 

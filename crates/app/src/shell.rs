@@ -13,6 +13,7 @@ mod place;
 pub(crate) mod popups;
 mod remote_state;
 mod stubs;
+mod terminal_strip;
 mod view;
 
 use std::collections::HashMap;

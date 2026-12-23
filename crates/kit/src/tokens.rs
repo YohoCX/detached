@@ -445,6 +445,16 @@ mod tests {
     }
 }
 
+/// The terminal strip under the chat.
+pub mod terminal {
+    use gpui_kit::{Pixels, px};
+
+    pub const HEIGHT_LEAST: Pixels = px(120.);
+    pub const HEIGHT_START_LEAST: Pixels = px(160.);
+    pub const PANE_LEAST: Pixels = px(160.);
+    pub const SPLIT_DEFAULT: Pixels = px(360.);
+}
+
 /// A terminal that stands on a page for one command.
 pub const CONSOLE: Pixels = px(220.);
 /// The length of the mark on an edge that is dragged.

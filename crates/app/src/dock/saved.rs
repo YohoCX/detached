@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::held::{self, Held, Saved as SavedHeld};
 use super::place::Place;
+use super::terminals::{SavedStrip, Strip};
 use super::{Layouts, VERSION, current_area, doc, file_tabs, layout_key, panes, session_key};
 
 #[derive(Deserialize, Serialize)]
@@ -20,11 +21,13 @@ pub(super) struct SavedLayout {
     #[serde(default)]
     pub(super) files: SavedHeld,
     #[serde(default)]
+    pub(super) terminals: SavedStrip,
+    #[serde(default)]
     pub(super) place: Place,
 }
 
 impl SavedLayout {
-    /// Before 0.11 the chats, a list of them, the files and the archive stood among the other tabs.
+    /// Migrates tabs that moved out of the panel's strip: chats, files, archive and terminals.
     pub(super) fn gather(&mut self, workspace: &str, session: &str) {
         let center = &mut self.dock.center;
         held::take(center, &|p| {
@@ -41,6 +44,13 @@ impl SavedLayout {
             });
             held.tabs.extend(older);
         }
+        let older_terms = held::take(center, &|p| {
+            saved_doc(p, workspace, session).is_some_and(|doc| matches!(doc, Doc::Terminal { .. }))
+        });
+        if !older_terms.is_empty() {
+            self.terminals.tabs.extend(older_terms);
+            self.terminals.open = true;
+        }
     }
 }
 
@@ -55,12 +65,16 @@ pub(super) fn persist(key: &str, area: &Entity<DockArea>, cx: &mut App) {
     let dump = |held: Option<&Held>| held.map_or_else(SavedHeld::default, |h| h.dump(cx));
     let chats = dump(layouts.and_then(|l| l.chats.get(key)));
     let files = dump(layouts.and_then(|l| l.files.get(key)));
+    let terminals = layouts
+        .and_then(|l| l.terminals.get(key))
+        .map_or_else(SavedStrip::default, |s: &Strip| s.dump(cx));
     let place = layouts.and_then(|l| l.places.get(key)).copied();
     let saved = SavedLayout {
         dock,
         focus,
         chats,
         files,
+        terminals,
         place: place.unwrap_or_default(),
     };
     ui_state::set(key, saved, cx);

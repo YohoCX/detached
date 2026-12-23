@@ -16,7 +16,7 @@ use crate::basis::{
 };
 use crate::controls::{Button, Menu, Shared, context_menu, icon_button, tip};
 use crate::theme::colors;
-use crate::tokens::{CHEVRON, height, radius, space};
+use crate::tokens::{CHEVRON, ICON_SMALL, height, radius, space};
 
 pub(super) type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type Fold = Rc<dyn Fn(bool, &mut Window, &mut App)>;
@@ -303,13 +303,18 @@ impl ListRow {
             Some(_) => title.wraps(),
             None => title,
         };
-        // The folder gives way first.
+        // The folder gives way first, down to its dots, so that all rows begin at one edge.
         let title = match (self.folder.clone(), self.lines) {
             (Some(folder), _) => div()
                 .flex()
                 .min_w_0()
-                .child(small(folder).faint().elides_middle())
-                .child(div().flex_none().max_w_full().child(title)),
+                .child(
+                    div()
+                        .min_w(ICON_SMALL)
+                        .flex_shrink(1e6)
+                        .child(small(folder).faint().elides_middle()),
+                )
+                .child(div().min_w_0().child(title)),
             (None, Some(n)) => div().w_full().min_w_0().line_clamp(n).child(title),
             (None, None) => div().w_full().min_w_0().child(title),
         };

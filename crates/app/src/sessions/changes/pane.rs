@@ -115,7 +115,11 @@ impl Pane {
     }
 
     fn head(&self, doc: &DiffDoc, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let name = doc.path.rsplit('/').next().unwrap_or(&doc.path).to_owned();
+        let dir = doc
+            .path
+            .rsplit_once('/')
+            .map(|(d, _)| d.to_owned())
+            .unwrap_or_default();
         let at = Location {
             repo: doc.repo.clone(),
             rev: None,
@@ -129,7 +133,12 @@ impl Pane {
             .h(height::code_head())
             .px(space::SM)
             .justify_between()
-            .child(div().flex_1().min_w_0().child(small(name).strong()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .children((!dir.is_empty()).then(|| small(dir).dim())),
+            )
             .child(
                 button("changes.edit", "Edit")
                     .quiet()

@@ -71,17 +71,6 @@ impl PaneTarget {
     pub(crate) fn focus(self, window: &mut Window, cx: &mut App) {
         super::panes::click(self.node, window, cx);
     }
-
-    pub(crate) fn choose_checkout(
-        self,
-        title: &'static str,
-        writable: bool,
-        open: fn(String, &mut Window, &mut App),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        super::panes::choose_for_pane(self.node, title, writable, open, window, cx);
-    }
 }
 
 #[derive(Default)]
@@ -162,7 +151,7 @@ pub(crate) fn register_new_tab(cx: &mut App, id: &'static str, order: i32, build
     list.sort_by_key(|(_, order, _)| *order);
 }
 
-pub(super) fn enter_session(window: &mut Window, cx: &mut App) {
+pub(crate) fn enter_session(window: &mut Window, cx: &mut App) {
     if let Some(host) = cx.try_global::<Hooks>().and_then(|h| h.shell) {
         (host.enter_session)(window, cx);
     }

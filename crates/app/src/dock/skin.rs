@@ -3,6 +3,11 @@
 mod rename;
 mod tab_bar;
 
+pub(crate) use rename::{
+    active_input as rename_input, commit as commit_rename, render_input as render_rename_input,
+    start as start_rename,
+};
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::Hash;

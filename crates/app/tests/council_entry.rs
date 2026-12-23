@@ -246,7 +246,7 @@ fn starts_council_from_a_markdown_file(cx: &mut TestAppContext) {
         );
     });
     wait_until(&mut app, |cx| {
-        cx.find("viewer.name")
+        cx.find("doc.file.notes.txt")
             .is_some_and(|e| e.label() == Some("notes.txt"))
     });
     assert!(app.find("viewer.council").is_none());

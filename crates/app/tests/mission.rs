@@ -1036,3 +1036,65 @@ fn panel_button_opens_mission_tab_when_empty_and_new_mission_starts_with_it(
         app.find("mission.panel.sheet").is_some() && app.find("doc.session-overview").is_some()
     });
 }
+
+#[gpui_kit::test]
+fn mission_head_terminal_toggles_strip_and_changed_file_widens_changes(cx: &mut TestAppContext) {
+    #[cfg(unix)]
+    // SAFETY: only this test in mission.rs spawns a shell.
+    unsafe {
+        std::env::set_var("SHELL", "/bin/sh")
+    };
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| {
+        claude(sb, &fake());
+        of = Some(topic(sb, &["api", "storefront", "billing-service"]));
+    });
+    let topic = of.unwrap();
+    app.simulate_resize(size(px(1400.), px(900.)));
+    open(app, &topic.set.id, "mission");
+    app.update(|_, cx| detached_app::chat::new_chat(topic.trees[0].display().to_string(), cx));
+    wait_until(app, |app| app.find("mission.chat").is_some());
+
+    // Head button opens and hides the terminal strip under the chat.
+    app.click("mission.terminal");
+    wait_until(app, |app| app.find("terminal.strip").is_some());
+    assert_eq!(app.find("mission.terminal").unwrap().checked(), Some(true));
+    assert!(
+        app.find("mission.chat").unwrap().bounds().bottom()
+            <= app.find("terminal.strip").unwrap().bounds().top() + px(2.)
+    );
+    app.click("mission.terminal");
+    assert!(app.find("terminal.strip").is_none());
+    assert_eq!(app.find("mission.terminal").unwrap().checked(), Some(false));
+
+    // Clicking a changed file in Mission widens Changes beside the chat.
+    let before = app.find("mission.panel.sheet").unwrap().bounds().size.width;
+    wait_until(app, |app| app.find("mission.file.0.0").is_some());
+    app.click("mission.file.0.0");
+    wait_until(app, |app| app.find("changes.tabs").is_some());
+    let after = app.find("mission.panel.sheet").unwrap().bounds().size.width;
+    assert!(after > before + px(150.), "{before:?} -> {after:?}");
+
+    // The head of the list keeps to the list, whose right edge is the diff's left one.
+    wait_until(app, |app| {
+        app.find("changes.diff").is_some() && app.find("changes.file.0.0").is_some()
+    });
+    let diff = app.find("changes.diff").unwrap().bounds();
+    let list = app.find("changes.file.0.0").unwrap().bounds();
+    for id in ["changes.from", "changes.base"] {
+        let at = app.find(id).unwrap().bounds();
+        assert!(
+            at.left() >= list.left() && at.right() <= list.right() && at.right() < diff.left(),
+            "{id}: {at:?} in {list:?} beside {diff:?}"
+        );
+    }
+
+    // The repositories give way before the mission's name.
+    let name = |app: &mut TestApp| app.find("title.session").unwrap().bounds().size.width;
+    let repos = |app: &mut TestApp| app.find("mission.repos").unwrap().bounds().size.width;
+    let (narrow, few) = (name(app), repos(app));
+    app.simulate_resize(size(px(2400.), px(900.)));
+    settle(app);
+    assert_eq!(narrow, name(app));
+    assert!(few < repos(app), "{few:?}");
+}

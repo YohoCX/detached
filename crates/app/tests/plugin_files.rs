@@ -8,7 +8,7 @@ use crate::common::*;
 use detached_core::plugins::{self, Scope};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{TestAppContext, VisualTestContext};
-use kernel::doc::Location;
+use kernel::doc::{Doc, Location};
 
 fn install_fake_files(sb: &Sandbox, id: &str, name: &str, tag: &str, private: Option<&str>) {
     let bin = sb.path("bin");
@@ -99,6 +99,43 @@ fn marks_run_result_tabs_and_cancel_on_screen(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_tab_reused_for_another_file_leaves_the_marks_with_theirs(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        let r = repo(sb, "api");
+        let long = "word ".repeat(400);
+        let demo = format!("run one\n# {long}\nrun two\n");
+        write(
+            &r,
+            [("req.demo", demo), ("notes.txt", format!("{long}\nend\n"))],
+        );
+        install_fake_files(sb, "demo", "Demo", "D", None);
+    });
+    let r = app.sb.path("repos").join("api");
+    let apart = |app: &mut TestApp| {
+        let y = |app: &mut TestApp, n: u32| {
+            let id = gpui_kit::SharedString::from(format!("code.mark.{n}"));
+            app.find(id).unwrap().bounds().top()
+        };
+        y(app, 3) - y(app, 1)
+    };
+    let marked = |cx: &mut VisualTestContext| {
+        cx.find("code.mark.1").is_some() && cx.find("code.mark.3").is_some()
+    };
+    open_file(app, &r, "req.demo");
+    wait_until(app, marked);
+    let lines = apart(app);
+    assert!(lines < gpui_kit::px(80.), "code does not wrap: {lines:?}");
+
+    open_file(app, &r, "notes.txt");
+    wait_until(app, |cx| cx.find("code.mark.1").is_none());
+    assert!(app.find("doc.file.req.demo").is_none(), "the tab is reused");
+    open_file(app, &r, "req.demo");
+    wait_until(app, marked);
+    assert!(app.find("doc.file.notes.txt").is_none());
+    assert_eq!(apart(app), lines);
+}
+
+#[gpui_kit::test]
 fn an_edited_text_runs_the_mark_that_was_pressed(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| {
         let r = repo(sb, "api");
@@ -179,10 +216,11 @@ fn private_files_stand_under_their_name_in_files_with_new(cx: &mut TestAppContex
     app.input("users");
     app.click("tree.private.create");
     wait_until(app, |cx| {
-        cx.find("viewer.name")
-            .and_then(|e| e.label().map(str::to_owned))
-            .as_deref()
-            == Some("users.demo")
+        let Some(Doc::Loose(path)) = cx.workspace(|w, _| w.shown().cloned()) else {
+            return false;
+        };
+        let tab = gpui_kit::SharedString::from(format!("doc.loose.{path}"));
+        (cx.find(tab)).is_some_and(|e| e.label() == Some("users.demo"))
     });
 
     // A second one of that name does not empty the first.

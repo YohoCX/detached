@@ -11,11 +11,16 @@ fn current(cx: &App) -> Option<&Held> {
     cx.try_global::<Layouts>()?.chats.get(&layout_key(cx))
 }
 
-/// Every tab of every session, the chats and the files included.
+/// Every tab of every session: chats, files, terminals and panel tabs.
 pub(super) fn all_tabs(cx: &App) -> Vec<Entity<DocTab>> {
     let held = cx.try_global::<Layouts>().into_iter();
-    let held = held.flat_map(|l| l.chats.values().chain(l.files.values()));
-    let held = held.flat_map(|h| h.tabs.iter().cloned());
+    let held = held.flat_map(|l| {
+        l.chats
+            .values()
+            .chain(l.files.values())
+            .flat_map(|h| h.tabs.iter().cloned())
+            .chain(l.terminals.values().flat_map(|s| s.tabs.iter().cloned()))
+    });
     let panel = areas(cx).into_iter().flat_map(|a| docs(a.read(cx)));
     held.chain(panel.map(|(_, tab)| tab)).collect()
 }
@@ -103,6 +108,7 @@ pub(crate) fn focus(window: &mut Window, cx: &mut App) -> bool {
     if let Some(chats) = cx.global_mut::<Layouts>().chats.get_mut(&key) {
         chats.focused = true;
     }
+    super::terminals::leave(cx);
     tab.update(cx, super::visit);
     let doc = tab.read(cx).doc.clone();
     Workspace::global(cx).update(cx, |w, cx| w.set_shown(Some(doc), cx));
@@ -116,7 +122,7 @@ pub(crate) fn focus(window: &mut Window, cx: &mut App) -> bool {
 
 /// The mouse went down in the chat: it is what the keys are for from now on.
 pub(crate) fn click(cx: &mut App) {
-    if chat_focused(cx) {
+    if chat_focused(cx) && !super::terminals::focused(cx) {
         return;
     }
     let (key, Some(tab)) = (layout_key(cx), chat(cx)) else {
@@ -125,6 +131,7 @@ pub(crate) fn click(cx: &mut App) {
     if let Some(chats) = cx.global_mut::<Layouts>().chats.get_mut(&key) {
         chats.focused = true;
     }
+    super::terminals::leave(cx);
     tab.update(cx, super::visit);
     let doc = tab.read(cx).doc.clone();
     Workspace::global(cx).update(cx, |w, cx| w.set_shown(Some(doc), cx));

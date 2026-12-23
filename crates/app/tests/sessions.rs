@@ -685,9 +685,7 @@ fn a_mission_takes_a_repository_and_comes_back_from_history_with_its_file(cx: &m
 #[cfg(unix)]
 #[gpui_kit::test]
 fn a_terminal_moves_live_and_restarts_in_its_pane_and_worktree(cx: &mut TestAppContext) {
-    use detached_app::{actions, dock, shell, terminal::Terminals};
-    use gpui_kit::base::dock::DockPlacement;
-    use gpui_kit::{point, px};
+    use detached_app::{actions, shell, terminal::Terminals};
     use kernel::workspace::Workspace;
 
     // SAFETY: the other tests in this executable do not start a shell.
@@ -734,35 +732,14 @@ fn a_terminal_moves_live_and_restarts_in_its_pane_and_worktree(cx: &mut TestAppC
     app.press("enter");
     app.update(|w, cx| actions::dispatch(w, cx, "pane.splitDown"));
     settle(app);
-
-    let tab = app
-        .find(SharedString::from(format!("doc.terminal.{id}")))
-        .unwrap()
-        .bounds();
-    let target = app.find("doc.new-tab").unwrap().bounds().center();
-    app.update(|w, cx| w.drag(point(tab.left() + px(4.), tab.center().y), target, cx));
-    settle(app);
     assert_eq!(terminal(app), Some(id));
+    assert!(app.find("terminal.strip").is_some());
 
+    app.click("terminal");
     app.input("printf 'session-%s\\n' \"$DETACHED_PANES_TEST\"");
     app.press("enter");
     wait_until(app, |cx| output(cx, "session-kept"));
 
-    let at = |cx: &mut VisualTestContext| {
-        cx.update(|_, cx| {
-            let area = dock::current_area(cx).unwrap();
-            let area = area.read(cx);
-            let tree = area.layout(DockPlacement::Center).unwrap();
-            let doc = dock::docs(area)
-                .into_iter()
-                .find(|(_, t)| matches!(t.read(cx).doc, Doc::Terminal { .. }))
-                .unwrap();
-            tree.find_panel_node(doc.0).unwrap()
-        })
-    };
-    let moved = at(app);
-    app.update(|w, cx| actions::dispatch(w, cx, "pane.focusUp"));
-    app.update(|w, cx| actions::dispatch(w, cx, "pane.focusDown"));
     app.input("pwd -P");
     app.press("enter");
     let expected = std::fs::canonicalize(&cwd).unwrap().display().to_string();
@@ -800,15 +777,9 @@ fn a_terminal_moves_live_and_restarts_in_its_pane_and_worktree(cx: &mut TestAppC
     let mut again = VisualTestContext::from_window(again, &app.cx.cx);
     again.click("sessions.row.main");
     wait_until(&mut again, |cx| terminal(cx).is_some_and(|new| new != id));
-    assert_ne!(at(&mut again), moved);
-    let restored_id = terminal(&mut again).unwrap();
-    let tab = again
-        .find(SharedString::from(format!("doc.terminal.{restored_id}")))
-        .unwrap()
-        .bounds();
-    assert!(tab.top() > again.find("doc.session-overview").unwrap().bounds().top());
+    assert!(again.find("terminal.strip").is_some());
     let new = terminal(&mut again).unwrap();
-    again.click(SharedString::from(format!("doc.terminal.{new}")));
+    again.click("terminal");
     enter_posix_shell(&mut again);
     again.input("printf 'session-%s\\n' \"$DETACHED_PANES_TEST\"");
     again.press("enter");

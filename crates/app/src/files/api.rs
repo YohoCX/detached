@@ -181,6 +181,8 @@ pub struct DiffOptions {
     pub on_add: Option<OnAdd>,
     /// The lines that get a "+"; None allows every line.
     pub commentable: Option<Rc<dyn Fn(Line) -> bool>>,
+    /// Shown inside a tab that already names the file.
+    pub in_tab: bool,
 }
 
 /// Where a markdown text's relative links and images resolve.

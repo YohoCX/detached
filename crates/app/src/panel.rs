@@ -1,5 +1,7 @@
 //! The panel beside a mission's chat: the tools a feature gives it and the documents opened in it.
 
+use std::collections::HashMap;
+
 use gpui_kit::{AnyView, App, AppContext, Empty, Global, Window};
 use kernel::doc::Doc;
 use kernel::ui_state;
@@ -46,11 +48,13 @@ pub struct Opener {
     pub tool: fn(&str, &mut Window, &mut App),
     pub doc: fn(Doc, &mut Window, &mut App),
     pub open_count: fn(&str, &App) -> usize,
+    pub return_to_chat: fn(&mut Window, &mut App) -> bool,
 }
 
 #[derive(Default)]
 struct Tools {
     tools: Vec<ToolSpec>,
+    wide: HashMap<&'static str, fn(&AnyView, &App) -> bool>,
     actions: Vec<Registration>,
     opener: Option<Opener>,
 }
@@ -115,6 +119,26 @@ pub(crate) fn open_count(kind: &str, cx: &App) -> usize {
     cx.try_global::<Tools>()
         .and_then(|t| t.opener)
         .map_or(0, |opener| (opener.open_count)(kind, cx))
+}
+
+pub(crate) fn register_wide_tool(
+    cx: &mut App,
+    name: &'static str,
+    wide: fn(&AnyView, &App) -> bool,
+) {
+    cx.default_global::<Tools>().wide.insert(name, wide);
+}
+
+pub(crate) fn is_wide_tool(name: &str, view: &AnyView, cx: &App) -> bool {
+    cx.try_global::<Tools>()
+        .and_then(|t| t.wide.get(name).copied())
+        .is_some_and(|wide| wide(view, cx))
+}
+
+pub(crate) fn return_to_chat(window: &mut Window, cx: &mut App) -> bool {
+    cx.try_global::<Tools>()
+        .and_then(|t| t.opener)
+        .is_some_and(|opener| (opener.return_to_chat)(window, cx))
 }
 
 /// A tool's view in a place of its own, outside of the panel.

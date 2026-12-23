@@ -26,7 +26,11 @@ fn open_shows_the_file_its_header_and_the_cursor_on_its_line(cx: &mut TestAppCon
     open(cx, &app, None, "src/notes/todo.txt", Some(30));
     shown(cx, "todo 60");
     assert_eq!(editor_text(cx), Some(todo()));
-    assert_eq!(label(cx, "viewer.name").as_deref(), Some("todo.txt"));
+    assert!(cx.find("viewer.name").is_none());
+    assert_eq!(
+        label(cx, "doc.file.src/notes/todo.txt").as_deref(),
+        Some("todo.txt")
+    );
     let place = label(cx, "viewer.place");
     assert_eq!(place.as_deref(), Some("app / src/notes"));
     assert_eq!(rest_of_line(cx), "todo 30");
@@ -104,7 +108,14 @@ fn files_that_are_not_text_say_what_they_are(cx: &mut TestAppContext) {
         wait_until(cx, |cx| {
             label(cx, "file.placeholder").as_deref() == Some(&want)
         });
-        assert_eq!(label(cx, "viewer.name").as_deref(), Some(path));
+        assert!(cx.find("viewer.name").is_none());
+        let tab = gpui_kit::SharedString::from(format!("doc.file.{path}"));
+        assert_eq!(
+            cx.find(tab)
+                .and_then(|e| e.label().map(str::to_owned))
+                .as_deref(),
+            Some(path)
+        );
     }
 }
 
@@ -230,7 +241,11 @@ fn back_and_forward_reveal_the_line_again(cx: &mut TestAppContext) {
     assert_eq!(rest_of_line(cx), "line 40");
     cx.press(forward);
     shown(cx, "export {}");
-    assert_eq!(label(cx, "viewer.name").as_deref(), Some("index.ts"));
+    assert!(cx.find("viewer.name").is_none());
+    assert_eq!(
+        label(cx, "doc.file.src/index.ts").as_deref(),
+        Some("index.ts")
+    );
 }
 
 #[gpui_kit::test]
@@ -464,7 +479,11 @@ fn the_viewer_editor_leaves_the_apps_chords_to_the_app(cx: &mut TestAppContext) 
     };
     cx.press(back);
     shown(cx, "line 60");
-    assert_eq!(label(cx, "viewer.name").as_deref(), Some("README.md"));
+    assert!(cx.find("viewer.name").is_none());
+    assert_eq!(
+        label(cx, "doc.file.README.md").as_deref(),
+        Some("README.md")
+    );
     cx.press("secondary-f");
     let find = editors(cx);
     assert_eq!(find.len(), 2, "Cmd+F opened the editor's find field");
@@ -545,7 +564,7 @@ fn markdown_previews_code_diagrams_anchors_and_links_and_source_sticks(cx: &mut 
     wait_until(cx, |cx| visible(cx, "Other"));
     click_text(cx, "Other", 0.5);
     wait_until(cx, |cx| {
-        label(cx, "viewer.name").as_deref() == Some("other.md")
+        label(cx, "doc.file.docs/other.md").as_deref() == Some("other.md")
     });
     wait_until(cx, |cx| visible(cx, "Other") && !visible(cx, "Guide"));
 
@@ -1063,7 +1082,11 @@ fn the_head_of_a_file_names_its_repository_only_among_several(cx: &mut TestAppCo
     open(cx, &app, None, "src/notes/todo.txt", None);
     shown(cx, "after");
     assert_eq!(label(cx, "viewer.place").as_deref(), Some("src/notes"));
-    assert_eq!(label(cx, "viewer.name").as_deref(), Some("todo.txt"));
+    assert!(cx.find("viewer.name").is_none());
+    assert_eq!(
+        label(cx, "doc.file.src/notes/todo.txt").as_deref(),
+        Some("todo.txt")
+    );
     let tip = hover_tooltip(cx, "viewer.header");
     assert!(tip.iter().any(|t| t == "src/notes/todo.txt"), "{tip:?}");
 
@@ -1071,6 +1094,46 @@ fn the_head_of_a_file_names_its_repository_only_among_several(cx: &mut TestAppCo
     shown(cx, "before");
     let place = label(cx, "viewer.place");
     assert_eq!(place.as_deref(), Some("app @ main / src/notes"));
+}
+
+#[gpui_kit::test]
+fn code_does_not_wrap_and_text_does(cx: &mut TestAppContext) {
+    let wide = format!("{}\ncode second\n", "word ".repeat(80));
+    let txt = format!("{}\ntxt second\n", "word ".repeat(80));
+    let md = format!("{}\nmd second\n", "word ".repeat(80));
+    let cx = &mut open_app_with(cx, |sb| {
+        let app = repo(sb, "app");
+        sb.commit_files(
+            &app,
+            "wrap",
+            [
+                ("wide.rs", wide.as_str()),
+                ("notes.txt", txt.as_str()),
+                ("guide.md", md.as_str()),
+            ],
+        );
+    });
+    cx.simulate_resize(gpui_kit::size(px(1200.), px(700.)));
+    let app = cx.sb.path("repos/app");
+
+    open(cx, &app, None, "wide.rs", Some(1));
+    shown(cx, "code second");
+    settle(cx);
+    cx.press("down");
+    assert_eq!(rest_of_line(cx), "code second", "code lines do not wrap");
+
+    open(cx, &app, None, "notes.txt", Some(1));
+    shown(cx, "txt second");
+    settle(cx);
+    cx.press("down");
+    assert_ne!(rest_of_line(cx), "txt second", "txt lines wrap");
+
+    md_source(cx);
+    open(cx, &app, None, "guide.md", Some(1));
+    shown(cx, "md second");
+    settle(cx);
+    cx.press("down");
+    assert_ne!(rest_of_line(cx), "md second", "markdown source wraps");
 }
 
 #[gpui_kit::test]

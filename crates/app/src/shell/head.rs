@@ -9,10 +9,11 @@ use gpui_kit::{
 use kernel::calls::ChatAction;
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
+use kit::Tone;
 use kit::basis::{Icon, row, small, target};
 use kit::controls::{Menu, icon_button, item, menu_button, tip};
 use kit::frame::{grab, lights, window_buttons};
-use kit::tokens::{height, space, width};
+use kit::tokens::{DOT, height, space, width};
 
 use super::Shell;
 use super::menu::{marked, menu_button as show_menu};
@@ -53,6 +54,8 @@ pub(super) fn head(
             .aria_label(repos.clone())
             .relative()
             .min_w_0()
+            // The title gives way last.
+            .flex_shrink(1e6)
             .cursor_pointer()
             .tooltip(tip(repos.clone()))
             .on_click(move |_, w, cx| open(w, cx))
@@ -80,6 +83,31 @@ pub(super) fn head(
         .test_support()
         .flex_1()
         .h_full();
+    let term_btn = kit::controls::button("mission.terminal", "Terminal")
+        .icon(Icon::Terminal)
+        .toggles(crate::terminal::is_open(cx))
+        .on_click(|_, w, cx| actions::dispatch(w, cx, "panel.terminal"));
+    let term = if crate::terminal::running_hidden(cx) {
+        div()
+            .relative()
+            .flex_none()
+            .child(term_btn)
+            .child(
+                div()
+                    .id("mission.terminal.running")
+                    .test_support()
+                    .aria_label("Running in terminal")
+                    .absolute()
+                    .top(space::XS)
+                    .right(space::XS)
+                    .size(DOT)
+                    .rounded_full()
+                    .bg(Tone::Runs.color(cx)),
+            )
+            .into_any_element()
+    } else {
+        term_btn.into_any_element()
+    };
     row()
         .id("mission.head")
         .test_support()
@@ -101,11 +129,7 @@ pub(super) fn head(
         .children(shell.head.iter().cloned())
         .child(drag)
         .child(marked(more, "mission.more"))
-        .child(
-            kit::controls::button("mission.terminal", "Terminal")
-                .icon(Icon::Terminal)
-                .on_click(|_, w, cx| actions::dispatch(w, cx, "panel.terminal")),
-        )
+        .child(term)
         .child(marked(panel, "mission.panel.hide"))
         .children(controls)
 }
@@ -202,7 +226,7 @@ fn mission_menu(shell: gpui_kit::WeakEntity<Shell>, cx: &mut App) -> Menu {
 
 /// The first of the panel's strip while the chat has no place beside it.
 pub(super) fn back_to_chat() -> impl IntoElement {
-    kit::controls::button("mission.toChat", "Back to chat")
+    kit::controls::button("mission.toChat", "Back to the chat")
         .icon(Icon::Chat)
         .on_click(|_, w, cx| {
             dock::set_place(|place| place.fill = dock::Fill::Beside, w, cx);

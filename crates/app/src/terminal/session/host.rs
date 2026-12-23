@@ -22,6 +22,7 @@ struct BatchState {
     title: Option<String>,
     cwd: Option<PathBuf>,
     running: Option<bool>,
+    command: Option<String>,
     ready: bool,
     ready_host: bool,
     exited: bool,
@@ -71,6 +72,7 @@ fn apply_batch(
         title: term.title(),
         cwd: term.cwd().cloned(),
         running: term.shell_running(),
+        command: term.shell_command(),
         ready,
         ready_host,
         exited,
@@ -93,6 +95,8 @@ fn apply_state(
         s.cwd = cwd;
     }
     s.shell_running = state.running;
+    s.shell_command = state.command;
+    s.tell(cx);
     if let Some(error) = state.refusal {
         kernel::activity::say(error, true, cx);
     }

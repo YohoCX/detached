@@ -1,18 +1,24 @@
 //! How the chat and the panel of a mission share the page.
 
 use gpui_kit::{App, Pixels, Window, px};
-use kit::tokens::{space, width, window as size};
+use kernel::ui_state;
+use kit::tokens::{files as file_size, space, width, window as size};
 use serde::{Deserialize, Serialize};
 
-use super::{Layouts, chats, current_area, docs, layout_key};
+use super::{DocTab, Layouts, chats, current_area, docs, file_tabs, layout_key, panes, tools};
 
 pub(crate) const PANEL: f32 = 420.;
-const PANEL_LEAST: f32 = 400.;
 const CHAT_LEAST: f32 = 420.;
 const STEP: f32 = 40.;
+const LIST_WIDTH: &str = "size.panel.list";
+const FILE_WIDTH: &str = "size.panel.file";
 
 fn chat_most() -> Pixels {
     width::input() + space::MD * 2.
+}
+
+fn wide_least() -> Pixels {
+    file_size::tree(0.) + file_size::code_least()
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -50,7 +56,15 @@ pub(crate) struct Columns {
     pub panel: Option<Pixels>,
 }
 
-fn share(place: Place, chat: bool, panel: bool, chat_focused: bool, room: Pixels) -> Columns {
+fn share(
+    place: Place,
+    chat: bool,
+    panel: bool,
+    chat_focused: bool,
+    wide: bool,
+    widths: (f32, Option<f32>),
+    room: Pixels,
+) -> Columns {
     let alone = |chat: bool| Columns {
         chat,
         panel: (!chat).then_some(room),
@@ -64,17 +78,51 @@ fn share(place: Place, chat: bool, panel: bool, chat_focused: bool, room: Pixels
     if place.fill != Fill::Beside {
         return alone(false);
     }
-    let panel_least = size::panel_least();
+    let panel_least = if wide {
+        wide_least()
+    } else {
+        size::panel_least()
+    };
     let chat_least = px(CHAT_LEAST);
     if room < chat_least + panel_least {
         return alone(chat_focused);
     }
+    let want = if wide {
+        widths.1.map(px).unwrap_or(room * (2. / 3.))
+    } else {
+        px(widths.0)
+    };
     let least = panel_least.max(room - chat_most());
     let most = (room - chat_least).max(least);
     Columns {
         chat: true,
-        panel: Some(px(place.width).clamp(least, most)),
+        panel: Some(want.clamp(least, most)),
     }
+}
+
+/// Whether the panel is showing an open file or diff, which widens it.
+pub(crate) fn wide_mode(cx: &App) -> bool {
+    let Some(area) = current_area(cx) else {
+        return false;
+    };
+    let area = area.read(cx);
+    let zoomed = area.zoomed_group();
+    panes::groups(area)
+        .into_iter()
+        .filter(|(node, ..)| zoomed.is_none_or(|z| z == *node))
+        .filter_map(|(_, tabs, selected)| {
+            tabs.get(selected)
+                .and_then(|id| area.panel(*id))
+                .and_then(|p| p.view().downcast::<DocTab>().ok())
+        })
+        .any(|tab| {
+            let tab = tab.read(cx);
+            if file_tabs::is_tool(&tab.doc) {
+                file_tabs::file(cx).is_some()
+            } else {
+                tab.view.as_ref().is_some_and(|v| tools::is_wide(v, cx))
+            }
+        })
 }
 
 pub(crate) fn place(cx: &App) -> Place {
@@ -83,10 +131,29 @@ pub(crate) fn place(cx: &App) -> Place {
     place.copied().unwrap_or_default()
 }
 
+fn remembered_widths(place: Place, cx: &App) -> (f32, Option<f32>) {
+    let list = ui_state::get::<f32>(LIST_WIDTH, cx).unwrap_or(place.width);
+    let file = ui_state::get::<f32>(FILE_WIDTH, cx);
+    (list, file)
+}
+
 pub(crate) fn columns(room: Pixels, cx: &App) -> Columns {
+    if let Some(layouts) = cx.try_global::<Layouts>() {
+        layouts.room.set(room);
+    }
     let panel = current_area(cx).is_some_and(|area| !docs(area.read(cx)).is_empty());
     let chat = chats::chat(cx).is_some();
-    share(place(cx), chat, panel, chats::chat_focused(cx), room)
+    let place = place(cx);
+    let wide = panel && wide_mode(cx);
+    let widths = remembered_widths(place, cx);
+    let chat_focused = chats::chat_focused(cx);
+    share(place, chat, panel, chat_focused, wide, widths, room)
+}
+
+/// What is on screen since the page was last drawn.
+fn shown(cx: &App) -> Columns {
+    let room = cx.try_global::<Layouts>().map(|l| l.room.get());
+    columns(room.unwrap_or_default(), cx)
 }
 
 pub(crate) fn set_place(change: impl FnOnce(&mut Place), window: &mut Window, cx: &mut App) {
@@ -96,6 +163,17 @@ pub(crate) fn set_place(change: impl FnOnce(&mut Place), window: &mut Window, cx
     super::save_current(cx);
     super::sync_chat_visibility(cx);
     window.refresh();
+}
+
+pub(crate) fn set_panel_width(to: Pixels, window: &mut Window, cx: &mut App) {
+    let to = to.as_f32();
+    if wide_mode(cx) {
+        ui_state::set(FILE_WIDTH, to, cx);
+        window.refresh();
+    } else {
+        ui_state::set(LIST_WIDTH, to, cx);
+        set_place(|place| place.width = to, window, cx);
+    }
 }
 
 pub(crate) fn hide_panel(window: &mut Window, cx: &mut App) {
@@ -110,6 +188,16 @@ pub(crate) fn hide_panel(window: &mut Window, cx: &mut App) {
     chats::focus(window, cx);
 }
 
+/// Puts the panel back beside the chat; false when the chat is in sight or there is none.
+pub(super) fn return_to_chat(window: &mut Window, cx: &mut App) -> bool {
+    if chats::chat(cx).is_none() || shown(cx).chat {
+        return false;
+    }
+    set_place(|place| place.fill = Fill::Beside, window, cx);
+    chats::focus(window, cx);
+    true
+}
+
 /// Puts the panel on screen with the keyboard in it.
 pub(crate) fn show_panel(window: &mut Window, cx: &mut App) {
     set_place(|place| place.hidden = false, window, cx);
@@ -121,8 +209,10 @@ pub(crate) fn show_panel(window: &mut Window, cx: &mut App) {
 }
 
 pub(super) fn widen(by: f32, window: &mut Window, cx: &mut App) {
-    let widen = |place: &mut Place| place.width = (place.width + by * STEP).max(PANEL_LEAST);
-    set_place(widen, window, cx);
+    let now = shown(cx);
+    if let Some(width) = now.panel.filter(|_| now.chat) {
+        set_panel_width(width + px(by * STEP), window, cx);
+    }
 }
 
 /// Between beside the chat and over `fill`.
@@ -143,7 +233,15 @@ mod tests {
     use super::*;
 
     fn at(room: f32, place: Place, chat_focused: bool) -> Columns {
-        share(place, true, true, chat_focused, px(room))
+        share(
+            place,
+            true,
+            true,
+            chat_focused,
+            false,
+            (place.width, None),
+            px(room),
+        )
     }
 
     #[test]
@@ -167,7 +265,28 @@ mod tests {
             both(780.),
             "the chat keeps its least"
         );
-        assert_eq!(at(820., Place::default(), false), both(PANEL_LEAST));
+        assert_eq!(at(820., Place::default(), false), both(400.));
+    }
+
+    #[test]
+    fn a_file_widens_the_panel_to_two_thirds_and_takes_the_whole_page_when_narrow() {
+        let p = Place::default();
+        let wide = share(p, true, true, false, true, (PANEL, None), px(1350.));
+        assert!(wide.chat);
+        assert_eq!(wide.panel, Some(px(900.)));
+        let clamped = share(p, true, true, false, true, (PANEL, None), px(1140.));
+        assert!(clamped.chat);
+        assert_eq!(clamped.panel, Some(px(720.)), "chat keeps its 420 px least");
+        let saved = share(p, true, true, false, true, (PANEL, Some(650.)), px(1350.));
+        assert_eq!(saved.panel, Some(px(650.)));
+        let narrow = share(p, true, true, false, true, (PANEL, None), px(900.));
+        assert_eq!(
+            narrow,
+            Columns {
+                chat: false,
+                panel: Some(px(900.))
+            }
+        );
     }
 
     #[test]
@@ -187,7 +306,15 @@ mod tests {
         };
         assert_eq!(at(1200., place(true, Fill::Beside), false).panel, None);
         assert!(!at(1200., place(false, Fill::Page), true).chat);
-        let no_chat = share(place(true, Fill::Beside), false, true, false, px(500.));
+        let no_chat = share(
+            place(true, Fill::Beside),
+            false,
+            true,
+            false,
+            false,
+            (PANEL, None),
+            px(500.),
+        );
         assert_eq!(no_chat.panel, Some(px(500.)), "nothing else to show");
     }
 }

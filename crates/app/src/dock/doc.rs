@@ -369,11 +369,12 @@ impl Render for DocTab {
         if self.view.is_none() && archive.is_none() {
             self.mount(window, cx);
         }
+        let compact = matches!(self.doc, Doc::Chat { .. }) && super::terminal_expanded(cx);
         div()
             .flex()
             .flex_col()
             .track_focus(&self.focus)
-            .size_full()
+            .map(|d| if compact { d.w_full() } else { d.size_full() })
             .min_h_0()
             .when_some(archive, |d, message| {
                 d.child(div().p(space::MD).child(small(message).dim().wraps()))

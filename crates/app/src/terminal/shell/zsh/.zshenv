@@ -56,6 +56,7 @@ if [[ -o interactive ]]; then
     if [[ -n $__detached_ran ]]; then
       __detached_ran=
       printf '\e]133;D;%s\a' $code 2>/dev/null >/dev/tty
+      printf '\e]2;\a' 2>/dev/null >/dev/tty
     fi
     __detached_cwd
     printf '\e]133;A\a' 2>/dev/null >/dev/tty
@@ -81,6 +82,7 @@ if [[ -o interactive ]]; then
     emulate -L zsh
     __detached_ran=1
     printf '\e]133;C\a' 2>/dev/null >/dev/tty
+    printf '\e]2;%s\a' "${1%%$'\n'*}" 2>/dev/null >/dev/tty
   }
 
   __detached_cwd() {

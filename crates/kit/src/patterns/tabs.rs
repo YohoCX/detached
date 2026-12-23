@@ -4,9 +4,9 @@ use std::rc::Rc;
 
 use gpui_kit::base::{Button as Base, TestSupportExt};
 use gpui_kit::{
-    App, Axis, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, prelude::FluentBuilder,
+    App, Axis, ClickEvent, ElementId, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder,
 };
 
 use crate::basis::{ring_inside, row, small, target, tiny, walks};
@@ -115,32 +115,29 @@ impl Tabs {
     }
 }
 
-/// The strip's one focus, which the picked tab has, and what was brought into view.
-struct Strip {
-    focus: FocusHandle,
-    scroll: ScrollHandle,
-    shown: Option<usize>,
+/// The scroll of a strip of tabs, which brings each newly picked one into view.
+pub fn follow(id: ElementId, picked: usize, window: &mut Window, cx: &mut App) -> ScrollHandle {
+    let state = window.use_keyed_state((id, "follow"), cx, |_, _| (ScrollHandle::new(), None));
+    state.update(cx, |(scroll, shown), _| {
+        if *shown != Some(picked) {
+            scroll.scroll_to_item(picked);
+            // Before the first frame there is nothing to scroll.
+            match scroll.children_count() {
+                0 => window.request_animation_frame(),
+                _ => *shown = Some(picked),
+            }
+        }
+        scroll.clone()
+    })
 }
 
 impl RenderOnce for Tabs {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (n, picked) = (self.tabs.len(), self.picked);
-        let strip = window.use_keyed_state(self.id.clone(), cx, |_, cx| Strip {
-            focus: cx.focus_handle(),
-            scroll: ScrollHandle::new(),
-            shown: None,
-        });
-        let (focus, scroll) = strip.update(cx, |s, _| {
-            if s.shown != Some(picked) {
-                s.scroll.scroll_to_item(picked);
-                // Before the first frame there is nothing to scroll.
-                match s.scroll.children_count() {
-                    0 => window.request_animation_frame(),
-                    _ => s.shown = Some(picked),
-                }
-            }
-            (s.focus.clone(), s.scroll.clone())
-        });
+        // The strip's one focus, which the picked tab has.
+        let focus = window.use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle());
+        let focus = focus.read(cx).clone();
+        let scroll = follow(self.id.clone(), picked, window, cx);
         let tabs: Vec<_> = (self.tabs.into_iter().enumerate())
             .map(|(ix, tab)| {
                 let close = self

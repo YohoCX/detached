@@ -12,6 +12,7 @@ mod place;
 mod saved;
 mod skin;
 mod tabs;
+mod terminals;
 mod tools;
 
 use chats::all_tabs;
@@ -28,29 +29,44 @@ pub(crate) use file_tabs::{close_other_files, file, files, select_file};
 use held::Held;
 pub(crate) use hooks::*;
 pub(crate) use panes::open_companion;
-pub(crate) use place::{Fill, columns, hide_panel, place, set_place, show_panel, toggle_fill};
+pub(crate) use place::{
+    Fill, columns, hide_panel, place, set_panel_width, set_place, show_panel, toggle_fill,
+};
 use place::{Place, widen};
 pub use saved::save_current;
 use saved::{SavedLayout, persist, persist_key, saved_focus};
 pub(crate) use saved::{has_files, session_chats};
-pub(crate) use tabs::tabs_in;
+pub(crate) use skin::{commit_rename, rename_input, render_rename_input, start_rename};
 pub use tabs::tabs_of;
-pub(crate) use tabs::{close_terminal, unmount_where};
+pub(crate) use tabs::{
+    RecentTab, archived_tabs, close_terminal, open_archived, recent_tabs, switchable_tabs, tabs_in,
+    unmount_where,
+};
+pub(crate) use terminals::{
+    active as terminal_active, click as click_terminal, close_others as close_other_terminals,
+    count as terminal_count, focus as focus_terminal, focused as terminal_focused,
+    has_any as has_terminals, hide as hide_terminal, is_expanded as terminal_expanded,
+    is_open as terminal_open, is_split as terminal_split, pair_next as pair_next_terminal,
+    running_hidden as terminal_running_hidden, show as show_terminal, show_at as select_terminal,
+    shrink as shrink_terminal, split_existing as split_existing_terminal, tabs as terminal_tabs,
+    terminal_below, terminal_below_in, toggle_expanded as toggle_terminal_expanded,
+    unsplit as unsplit_terminal,
+};
 
 use tools::{Missing, Tab, ToolDocs, ToolStub, missing};
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
 };
 
 use gpui_kit::base::dock::{
-    DockArea, DockEvent, DockPlacement, NodeId, PaneNode, PaneRef, PanelId, PanelView,
-    register_panel,
+    DockArea, DockEvent, DockPlacement, NodeId, PaneNode, PaneRef, Panel, PanelId, PanelState,
+    PanelView, register_panel,
 };
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, EntityId, Global, IntoElement, Render, SharedString,
-    Window, WindowId,
+    AnyView, App, AppContext, Context, Entity, EntityId, Global, IntoElement, Pixels, Render,
+    SharedString, Window, WindowId,
 };
 
 use crate::actions::{self, Group, Registration};
@@ -69,6 +85,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         tool: open,
         doc,
         open_count: tabs::open_count,
+        return_to_chat: place::return_to_chat,
     };
     panel::set_opener(cx, opener);
     let mut all = tabs::register(cx);
@@ -129,7 +146,10 @@ struct Layouts {
     areas: HashMap<String, Entity<DockArea>>,
     chats: HashMap<String, Held>,
     files: HashMap<String, Held>,
+    terminals: HashMap<String, terminals::Strip>,
     places: HashMap<String, Place>,
+    /// The width the page had when it was last drawn.
+    room: Cell<Pixels>,
     saved_chats: RefCell<HashMap<String, Vec<(String, u32)>>>,
     visits: u64,
 }
@@ -201,14 +221,26 @@ fn build_area(key: String, window: &mut Window, cx: &mut App) -> Entity<DockArea
         .filter(|layout| layout.dock.version == Some(VERSION));
     let w = Workspace::get(cx);
     let (workspace, session) = (w.scope().id().workspace.clone(), w.session_id().to_owned());
-    let (saved, chats, files, place) = saved.map_or_else(Default::default, |mut layout| {
-        layout.gather(&workspace, &session);
-        (Some(layout.dock), layout.chats, layout.files, layout.place)
-    });
-    let (chats, files) = (Held::load(chats, cx), Held::load(files, cx));
+    let (saved, chats, files, term_strip, place) =
+        saved.map_or_else(Default::default, |mut layout| {
+            layout.gather(&workspace, &session);
+            (
+                Some(layout.dock),
+                layout.chats,
+                layout.files,
+                layout.terminals,
+                layout.place,
+            )
+        });
+    let (chats, files, term_strip) = (
+        Held::load(chats, cx),
+        Held::load(files, cx),
+        terminals::Strip::load(term_strip, cx),
+    );
     let layouts = cx.global_mut::<Layouts>();
     layouts.chats.insert(key.clone(), chats);
     layouts.files.insert(key.clone(), files);
+    layouts.terminals.insert(key.clone(), term_strip);
     layouts.places.insert(key.clone(), place);
     let area = cx.new(|cx| {
         let mut area =
@@ -325,10 +357,14 @@ pub(crate) fn can_focus_doc_view(view: EntityId, cx: &App) -> bool {
     let (Some(area), Some(doc)) = (current_area(cx), Workspace::get(cx).shown()) else {
         return false;
     };
-    let held = [chat(cx), file(cx)].into_iter().flatten().any(|tab| {
-        let tab = tab.read(cx);
-        tab.view.as_ref().is_some_and(|v| v.entity_id() == view) && &tab.doc == doc
-    });
+    let held = [chat(cx), file(cx)]
+        .into_iter()
+        .flatten()
+        .chain(terminals::visible_tabs(cx))
+        .any(|tab| {
+            let tab = tab.read(cx);
+            tab.view.as_ref().is_some_and(|v| v.entity_id() == view) && &tab.doc == doc
+        });
     let area = area.read(cx);
     held || docs(area).into_iter().any(|(id, tab)| {
         let tab = tab.read(cx);
@@ -382,7 +418,7 @@ pub fn drop_doc(doc: Doc, node: Option<NodeId>, window: &mut Window, cx: &mut Ap
     let Some(kind) = doc_kind(doc.kind(), cx) else {
         return;
     };
-    if file_tabs::is_file(&doc) {
+    if file_tabs::is_file(&doc) || matches!(doc, Doc::Terminal { .. }) {
         return open_doc(doc, true, window, cx);
     }
     if let Some(node) = node
@@ -419,6 +455,8 @@ pub(crate) fn open_doc(doc: Doc, keep: bool, window: &mut Window, cx: &mut App) 
     let area = area(window, cx);
     if matches!(doc, Doc::Chat { .. }) {
         chats::show(doc, window, cx);
+    } else if matches!(doc, Doc::Terminal { .. }) {
+        terminals::open(doc, window, cx);
     } else {
         area.update(cx, |area, cx| show_doc(area, doc, keep, window, cx));
     }
@@ -434,36 +472,14 @@ pub(crate) fn open_doc_view(doc: Doc, window: &mut Window, cx: &mut App) -> Opti
     let area = area(window, cx);
     let tab = if matches!(doc, Doc::Chat { .. }) {
         chats::show(doc, window, cx)?
+    } else if matches!(doc, Doc::Terminal { .. }) {
+        terminals::open(doc, window, cx)?
     } else {
         area.update(cx, |a, cx| {
             panes::show_doc(a, doc, kind, panes::Open::Keep, None, window, cx)
         })?
     };
     Some(tab.update(cx, |t, cx| t.mount(window, cx)))
-}
-
-pub(crate) fn archived_tabs(cx: &App) -> Vec<Doc> {
-    let w = Workspace::get(cx);
-    if !w.scope().id().is_local() {
-        return vec![];
-    }
-    let workspace = w.id();
-    ui_state::archived_tabs(cx)
-        .into_iter()
-        .filter(|tab| {
-            tab.workspace.as_deref() == workspace && doc_kind(tab.doc.kind(), cx).is_some()
-        })
-        .map(|tab| tab.doc)
-        .collect()
-}
-
-pub(crate) fn open_archived(doc: Doc, window: &mut Window, cx: &mut App) {
-    if let Some(kind) = doc_kind(doc.kind(), cx) {
-        hooks::enter_session(window, cx);
-        area(window, cx).update(cx, |area, cx| {
-            panes::show_doc(area, doc, kind, panes::Open::Archived, None, window, cx);
-        });
-    }
 }
 
 /// Every document tab in the center.
@@ -513,6 +529,9 @@ pub(crate) fn sync_chat_visibility(cx: &mut App) {
                 shown.push((repo.clone(), *n));
             }
         }
+        for tab in terminals::visible_tabs(cx) {
+            visible_tabs.insert(tab.entity_id());
+        }
         let area = area.read(cx);
         let zoomed = area.zoomed_group();
         for (node, tabs, selected) in panes::groups(area) {
@@ -544,76 +563,17 @@ pub(crate) fn sync_chat_visibility(cx: &mut App) {
     }
 }
 
-pub(crate) fn switchable_tabs(cx: &App, skip_recent: bool) -> Vec<(PanelId, String)> {
-    current_area(cx).map_or_else(Vec::new, |area| {
-        let files = files(cx).0.into_iter().map(|tab| (tab.panel_id(cx), tab));
-        docs(area.read(cx))
-            .into_iter()
-            .chain(files)
-            .filter(|(_, tab)| {
-                let tab = tab.read(cx);
-                tabs::mine(tab, cx)
-                    && !matches!(tab.doc, Doc::Chat { .. })
-                    && (!skip_recent || recent(tab).is_none())
-            })
-            .map(|(id, tab)| (id, tab.read(cx).title(cx).to_string()))
-            .collect()
-    })
-}
-
-#[derive(Clone)]
-pub(crate) struct RecentTab {
-    pub title: String,
-    pub doc: Doc,
-    pub session: String,
-    pub panel: PanelId,
-}
-
 fn visit(tab: &mut DocTab, cx: &mut Context<DocTab>) {
     let l = cx.global_mut::<Layouts>();
     l.visits += 1;
     tab.visited = l.visits;
 }
 
-fn recent(tab: &DocTab) -> Option<u64> {
-    (tab.visited > 0
-        && !tab.archived()
-        && matches!(tab.doc, Doc::Chat { .. } | Doc::Terminal { .. }))
-    .then_some(tab.visited)
-}
-
-pub(crate) fn recent_tabs(cx: &App) -> Vec<RecentTab> {
-    let w = Workspace::get(cx);
-    let mut tabs: Vec<_> = all_tabs(cx)
-        .into_iter()
-        .filter_map(|tab| {
-            let panel = tab.panel_id(cx);
-            let tab = tab.read(cx);
-            let session = tab.session.as_deref()?;
-            if tab.machine != w.scope().id().machine
-                || tab.workspace.as_deref() != w.id()
-                || (session != detached_core::sessions::MAIN
-                    && !w.sessions().iter().any(|s| s.id == session && s.visible()))
-            {
-                return None;
-            }
-            Some((
-                recent(tab)?,
-                RecentTab {
-                    title: tab.title(cx).to_string(),
-                    doc: tab.doc.clone(),
-                    session: session.into(),
-                    panel,
-                },
-            ))
-        })
-        .collect();
-    tabs.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-    tabs.into_iter().map(|(_, tab)| tab).collect()
-}
-
 pub(crate) fn select_tab(id: PanelId, w: &mut Window, cx: &mut App) {
     hooks::enter_session(w, cx);
+    if terminals::select_panel_id(id, w, cx) {
+        return;
+    }
     if current_area(cx).is_some_and(|a| a.read(cx).panel(id).is_some()) {
         return with(cx, |a, cx| reveal(a, id, w, cx));
     }
@@ -641,8 +601,11 @@ pub(crate) fn restore(w: &mut Window, cx: &mut App) {
     panes::changed(&area, cx);
 }
 
-/// The tab the keys are for: the chat's or the one in the panel's focused half.
+/// The tab the keys are for: the terminal strip's, the chat's, or the panel's focused half.
 fn focused_tab(cx: &App) -> Option<Entity<DocTab>> {
+    if terminals::focused(cx) {
+        return terminals::active(cx);
+    }
     if chat_focused(cx) {
         return chat(cx);
     }
@@ -750,39 +713,15 @@ pub(crate) fn with_active_repo(
 
 /// Opens it in the panel's other half when there are two, else as a tab.
 pub(crate) fn open_beside(doc: Doc, keep: bool, w: &mut Window, cx: &mut App) {
-    if matches!(doc, Doc::Chat { .. }) || file_tabs::is_file(&doc) {
+    if matches!(doc, Doc::Chat { .. } | Doc::Terminal { .. }) || file_tabs::is_file(&doc) {
         return open_doc(doc, keep, w, cx);
     }
     hooks::enter_session(w, cx);
     panes::open_beside(doc, keep, w, cx);
 }
 
-pub(crate) fn terminal_below_in(cwd: Option<String>, w: &mut Window, cx: &mut App) {
-    hooks::enter_session(w, cx);
-    let Some(cwd) = hooks::local_shell_folder(cwd, cx) else {
-        return;
-    };
-    let area = area(w, cx);
-    let open = docs(area.read(cx)).into_iter().find(|(_, tab)| {
-        let tab = tab.read(cx);
-        tabs::mine(tab, cx) && matches!(&tab.doc, Doc::Terminal { cwd: at, .. } if *at == cwd)
-    });
-    if let Some((id, _)) = open {
-        area.update(cx, |a, cx| reveal(a, id, w, cx));
-    } else if kernel::pty::Ptys::get(cx).broker_available() {
-        hooks::open_local_below(cwd, w, cx);
-    } else {
-        open_doc(Doc::terminal(0, cwd), true, w, cx);
-    }
-}
-
-/// In the active repo, else the workspace's first folder; a missing worktree is skipped.
-pub(crate) fn terminal_below(w: &mut Window, cx: &mut App) {
-    terminal_below_in(active_repo(cx), w, cx);
-}
-
 pub(crate) fn open_history(doc: Doc, w: &mut Window, cx: &mut App) {
-    if matches!(doc, Doc::Chat { .. }) || file_tabs::is_file(&doc) {
+    if matches!(doc, Doc::Chat { .. } | Doc::Terminal { .. }) || file_tabs::is_file(&doc) {
         return open_doc(doc, false, w, cx);
     }
     hooks::enter_session(w, cx);

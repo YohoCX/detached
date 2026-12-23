@@ -54,6 +54,10 @@ impl Term {
         self.listener.prompt.get().map(PromptStep::is_running)
     }
 
+    pub(in crate::terminal) fn shell_command(&self) -> Option<String> {
+        self.listener.command.borrow().clone()
+    }
+
     pub(in crate::terminal) fn set_hostname(&mut self, hostname: String) {
         if self.hostname != hostname {
             self.hostname = hostname;
@@ -83,9 +87,14 @@ impl Term {
         }
     }
 
-    pub(super) fn notify_shell_changes(&mut self, prev_running: Option<bool>) {
+    pub(super) fn notify_shell_changes(
+        &mut self,
+        prev_running: Option<bool>,
+        prev_command: Option<String>,
+    ) {
         let cwd = self.sync_pwd();
         let running = self.shell_running();
+        let command = self.shell_command();
         if self.listener.input.is_some()
             && let Some(events) = &self.listener.events
         {
@@ -94,6 +103,9 @@ impl Term {
             }
             if running != prev_running {
                 let _ = events.unbounded_send(Event::Running(running));
+            }
+            if command != prev_command {
+                let _ = events.unbounded_send(Event::Command(command));
             }
         }
     }
@@ -137,6 +149,18 @@ extern "C" fn semantic_prompt(_: Handle, ud: *mut c_void, ev: *const SemanticPro
         _ => return,
     };
     listener.prompt.set(Some(step));
+    if ev.kind == 3 && !ev.command.ptr.is_null() && ev.command.len > 0 {
+        // SAFETY: the command's bytes live as long as `ev`.
+        let bytes = unsafe { std::slice::from_raw_parts(ev.command.ptr, ev.command.len) };
+        let cmd = std::str::from_utf8(bytes)
+            .ok()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        listener.command.replace(cmd);
+    } else if ev.kind == 1 {
+        listener.command.replace(None);
+    }
 }
 
 extern "C" fn pwd_changed(_: Handle, ud: *mut c_void) {
@@ -154,6 +178,7 @@ extern "C" fn reset(_: Handle, ud: *mut c_void) {
     // SAFETY: `ud` is the terminal's boxed listener.
     let listener = unsafe { &*ud.cast::<Listener>() };
     listener.prompt.set(None);
+    listener.command.replace(None);
     listener.pwd_touched.set(true);
 }
 

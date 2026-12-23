@@ -100,7 +100,16 @@ impl Viewer {
                         view.update(cx, |v, cx| v.show(doc, cx));
                         view
                     }
-                    _ => cx.new(|cx| DiffView::new(doc, DiffOptions::default(), cx)),
+                    _ => cx.new(|cx| {
+                        DiffView::new(
+                            doc,
+                            DiffOptions {
+                                in_tab: true,
+                                ..DiffOptions::default()
+                            },
+                            cx,
+                        )
+                    }),
                 };
                 // A show asking for focus wins over one in the same frame that does not.
                 if focus {

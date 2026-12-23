@@ -37,6 +37,7 @@ pub struct DiffView {
     patch: Entity<Patch>,
     /// Which column mode the place asks for; None follows the choice in the head.
     split: Option<bool>,
+    in_tab: bool,
     annotations: Vec<Annotation>,
     on_add: Option<OnAdd>,
     commentable: Option<Rc<dyn Fn(Line) -> bool>>,
@@ -96,6 +97,7 @@ impl DiffView {
             scope,
             patch,
             split: options.side_by_side,
+            in_tab: options.in_tab,
             annotations: options.annotations,
             on_add: options.on_add,
             commentable: options.commentable,
@@ -288,7 +290,7 @@ impl DiffView {
             .max_w(width::letters(30))
             .tooltip(tip(sides.clone()))
             .child(small(sides).faint());
-        let head = head::head(&doc.path, place.as_deref(), false).child(sides);
+        let head = head::head(&doc.path, place.as_deref(), false, !self.in_tab).child(sides);
         let steps = match &self.patch.read(cx).shown {
             Shown::Words(_) => return head,
             _ => !self.patch.read(cx).changes.is_empty(),

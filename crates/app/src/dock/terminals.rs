@@ -1,0 +1,436 @@
+//! The terminal strip under the chat: one or more shells, up to two side by side.
+
+use gpui_kit::{App, Entity, Focusable, Window};
+use kernel::doc::Doc;
+use kernel::workspace::Workspace;
+use serde::{Deserialize, Serialize};
+
+use super::held;
+use super::{
+    DocTab, Layouts, Panel, PanelId, PanelState, PanelView, doc, doc_kind, layout_key, panes,
+};
+
+#[derive(Default)]
+pub(super) struct Strip {
+    pub(super) tabs: Vec<Entity<DocTab>>,
+    pub(super) shown: usize,
+    pub(super) beside: Option<usize>,
+    pub(super) open: bool,
+    pub(super) expanded: bool,
+    pub(super) focused: bool,
+    pub(super) pair_next: bool,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct SavedStrip {
+    #[serde(default)]
+    pub(super) tabs: Vec<PanelState>,
+    #[serde(default)]
+    pub(super) shown: usize,
+    #[serde(default)]
+    pub(super) beside: Option<usize>,
+    #[serde(default)]
+    pub(super) open: bool,
+    #[serde(default)]
+    pub(super) expanded: bool,
+}
+
+impl Strip {
+    pub(super) fn load(saved: SavedStrip, cx: &mut App) -> Self {
+        let mut tabs: Vec<Entity<DocTab>> = vec![];
+        for state in &saved.tabs {
+            let tab = doc::load(state, cx).and_then(|tab| tab.view().downcast::<DocTab>().ok());
+            // Before 0.11 one document could stand in both halves.
+            if let Some(tab) = tab
+                && !tabs.iter().any(|t| {
+                    let t = t.read(cx);
+                    t.kind.same(&t.doc, &tab.read(cx).doc)
+                })
+            {
+                tabs.push(tab);
+            }
+        }
+        let shown = saved.shown.min(tabs.len().saturating_sub(1));
+        let beside = saved.beside.filter(|&b| b < tabs.len() && b != shown);
+        let open = saved.open && !tabs.is_empty();
+        Self {
+            tabs,
+            shown,
+            beside,
+            open,
+            expanded: open && saved.expanded,
+            focused: false,
+            pair_next: false,
+        }
+    }
+
+    pub(super) fn dump(&self, cx: &App) -> SavedStrip {
+        SavedStrip {
+            tabs: self.tabs.iter().map(|tab| tab.read(cx).dump(cx)).collect(),
+            shown: self.shown,
+            beside: self.beside,
+            open: self.open,
+            expanded: self.expanded,
+        }
+    }
+
+    pub(super) fn active(&self) -> Option<&Entity<DocTab>> {
+        self.tabs.get(self.shown).or_else(|| self.tabs.first())
+    }
+
+    fn valid_beside(&self) -> Option<usize> {
+        self.beside
+            .filter(|&b| b < self.tabs.len() && b != self.shown)
+    }
+
+    fn drop_at(&mut self, at: usize) {
+        self.tabs.remove(at);
+        if self.beside == Some(at) {
+            self.beside = None;
+        } else if let Some(b) = &mut self.beside
+            && at < *b
+        {
+            *b -= 1;
+        }
+        if at < self.shown || self.shown >= self.tabs.len() {
+            self.shown = self.shown.saturating_sub(1);
+        }
+        if self.beside == Some(self.shown) {
+            self.beside = None;
+        }
+        if self.tabs.is_empty() {
+            self.open = false;
+            self.expanded = false;
+            self.focused = false;
+            self.beside = None;
+            self.pair_next = false;
+        }
+    }
+}
+
+fn current(cx: &App) -> Option<&Strip> {
+    cx.try_global::<Layouts>()?.terminals.get(&layout_key(cx))
+}
+
+pub(crate) fn tabs(cx: &App) -> (Vec<Entity<DocTab>>, usize, Option<usize>) {
+    current(cx).map_or_else(Default::default, |s| {
+        let shown = s.shown.min(s.tabs.len().saturating_sub(1));
+        (s.tabs.clone(), shown, s.valid_beside())
+    })
+}
+
+pub(crate) fn active(cx: &App) -> Option<Entity<DocTab>> {
+    current(cx)?.active().cloned()
+}
+
+pub(super) fn visible_tabs(cx: &App) -> Vec<Entity<DocTab>> {
+    let Some(s) = current(cx).filter(|s| s.open) else {
+        return vec![];
+    };
+    let mut out = Vec::new();
+    if let Some(t) = s.active() {
+        out.push(t.clone());
+    }
+    if let Some(b) = s.valid_beside().and_then(|b| s.tabs.get(b)) {
+        out.push(b.clone());
+    }
+    out
+}
+
+pub(crate) fn is_open(cx: &App) -> bool {
+    current(cx).is_some_and(|s| s.open && !s.tabs.is_empty())
+}
+
+pub(crate) fn has_any(cx: &App) -> bool {
+    current(cx).is_some_and(|s| !s.tabs.is_empty())
+}
+
+pub(crate) fn count(cx: &App) -> usize {
+    current(cx).map_or(0, |s| s.tabs.len())
+}
+
+pub(crate) fn is_expanded(cx: &App) -> bool {
+    current(cx).is_some_and(|s| s.open && !s.tabs.is_empty() && s.expanded)
+}
+
+pub(crate) fn is_split(cx: &App) -> bool {
+    current(cx).is_some_and(|s| s.valid_beside().is_some())
+}
+
+pub(crate) fn focused(cx: &App) -> bool {
+    current(cx).is_some_and(|s| s.open && !s.tabs.is_empty() && s.focused)
+}
+
+pub(crate) fn running_hidden(cx: &App) -> bool {
+    let Some(s) = current(cx).filter(|s| !s.open) else {
+        return false;
+    };
+    s.tabs.iter().any(|t| t.read(cx).running(cx).is_some())
+}
+
+pub(super) fn leave(cx: &mut App) {
+    let key = layout_key(cx);
+    if let Some(strip) = cx.default_global::<Layouts>().terminals.get_mut(&key) {
+        strip.focused = false;
+    }
+}
+
+pub(super) fn open(doc: Doc, window: &mut Window, cx: &mut App) -> Option<Entity<DocTab>> {
+    let kind = doc_kind(doc.kind(), cx)?;
+    let key = layout_key(cx);
+    let existing = current(cx).map_or(vec![], |s| s.tabs.clone());
+    let found = existing
+        .iter()
+        .position(|t| kind.same(&t.read(cx).doc, &doc));
+    let new_tab = found
+        .is_none()
+        .then(|| DocTab::new(doc.clone(), kind.clone(), panes::Open::Keep, cx));
+    let strip = cx.global_mut::<Layouts>().terminals.entry(key).or_default();
+    let prev = (!strip.tabs.is_empty()).then_some(strip.shown);
+    let pair = std::mem::take(&mut strip.pair_next);
+    if let Some(tab) = new_tab {
+        strip.tabs.push(tab);
+        strip.shown = strip.tabs.len() - 1;
+        if pair && let Some(prev) = prev.filter(|&p| p != strip.shown) {
+            strip.beside = Some(prev);
+        }
+    } else if let Some(ix) = found {
+        if strip.beside == Some(ix) {
+            strip.beside = prev.filter(|&p| p != ix);
+        }
+        strip.shown = ix;
+    }
+    strip.open = true;
+    let tab = strip.active()?.clone();
+    if found.is_some() {
+        tab.update(cx, |t, cx| t.set_doc(doc, kind, window, cx));
+    }
+    focus(window, cx);
+    Some(tab)
+}
+
+pub(crate) fn show(window: &mut Window, cx: &mut App) {
+    if !has_any(cx) {
+        return;
+    }
+    let key = layout_key(cx);
+    if let Some(strip) = cx.default_global::<Layouts>().terminals.get_mut(&key) {
+        strip.open = true;
+    }
+    focus(window, cx);
+}
+
+pub(crate) fn show_at(ix: usize, window: &mut Window, cx: &mut App) {
+    let key = layout_key(cx);
+    if let Some(strip) = cx.default_global::<Layouts>().terminals.get_mut(&key)
+        && ix < strip.tabs.len()
+    {
+        if strip.beside == Some(ix) {
+            strip.beside = Some(strip.shown).filter(|&p| p != ix);
+        }
+        strip.shown = ix;
+        strip.open = true;
+    }
+    focus(window, cx);
+}
+
+pub(crate) fn hide(window: &mut Window, cx: &mut App) {
+    let key = layout_key(cx);
+    if let Some(strip) = cx.default_global::<Layouts>().terminals.get_mut(&key) {
+        strip.open = false;
+        strip.focused = false;
+    }
+    super::save_current(cx);
+    super::sync_chat_visibility(cx);
+    if !super::focus_chat(window, cx) {
+        panes::focus_half(0, window, cx);
+    }
+    window.refresh();
+}
+
+pub(crate) fn toggle_expanded(window: &mut Window, cx: &mut App) {
+    if !is_expanded(cx) {
+        super::place::return_to_chat(window, cx);
+    }
+    let key = layout_key(cx);
+    if let Some(strip) = cx.default_global::<Layouts>().terminals.get_mut(&key) {
+        strip.expanded = !strip.expanded;
+    }
+    if !focus(window, cx) {
+        super::save_current(cx);
+        window.refresh();
+    }
+}
+
+/// Gives the center back to what was opened in the panel under the strip.
+pub(crate) fn shrink(cx: &mut App) {
+    let key = layout_key(cx);
+    if let Some(strip) = cx.default_global::<Layouts>().terminals.get_mut(&key) {
+        strip.expanded = false;
+    }
+}
+
+pub(crate) fn split_existing(window: &mut Window, cx: &mut App) {
+    let key = layout_key(cx);
+    if let Some(strip) = cx.default_global::<Layouts>().terminals.get_mut(&key)
+        && strip.tabs.len() >= 2
+    {
+        strip.beside = Some((strip.shown + 1) % strip.tabs.len());
+    }
+    if !focus(window, cx) {
+        super::save_current(cx);
+        super::sync_chat_visibility(cx);
+        window.refresh();
+    }
+}
+
+pub(crate) fn unsplit(window: &mut Window, cx: &mut App) {
+    let key = layout_key(cx);
+    if let Some(strip) = cx.default_global::<Layouts>().terminals.get_mut(&key) {
+        strip.beside = None;
+        strip.pair_next = false;
+    }
+    if !focus(window, cx) {
+        super::save_current(cx);
+        super::sync_chat_visibility(cx);
+        window.refresh();
+    }
+}
+
+/// Whether the next terminal comes beside the one in sight.
+pub(crate) fn pair_next(pair: bool, cx: &mut App) {
+    let key = layout_key(cx);
+    cx.default_global::<Layouts>()
+        .terminals
+        .entry(key)
+        .or_default()
+        .pair_next = pair;
+}
+
+pub(crate) fn click(ix: usize, cx: &mut App) {
+    let key = layout_key(cx);
+    let Some(strip) = cx.default_global::<Layouts>().terminals.get_mut(&key) else {
+        return;
+    };
+    if ix >= strip.tabs.len() {
+        return;
+    }
+    if strip.beside == Some(ix) {
+        strip.beside = Some(strip.shown).filter(|&p| p != ix);
+    }
+    strip.shown = ix;
+    strip.focused = true;
+    let tab = strip.tabs[ix].clone();
+    tab.update(cx, super::visit);
+    let doc = tab.read(cx).doc.clone();
+    Workspace::global(cx).update(cx, |w, cx| w.set_shown(Some(doc), cx));
+}
+
+pub(crate) fn focus(window: &mut Window, cx: &mut App) -> bool {
+    let Some(tab) = active(cx) else {
+        return false;
+    };
+    let key = layout_key(cx);
+    if let Some(strip) = cx.default_global::<Layouts>().terminals.get_mut(&key) {
+        strip.focused = true;
+    }
+    tab.update(cx, super::visit);
+    let doc = tab.read(cx).doc.clone();
+    Workspace::global(cx).update(cx, |w, cx| w.set_shown(Some(doc), cx));
+    window.focus(&tab.read(cx).focus_handle(cx), cx);
+    tab.update(cx, |tab, cx| tab.take_focus(window, cx));
+    super::save_current(cx);
+    super::sync_chat_visibility(cx);
+    window.refresh();
+    true
+}
+
+pub(super) fn find_cwd(cwd: &str, cx: &App) -> Option<usize> {
+    current(cx)?.tabs.iter().position(|tab| {
+        let tab = tab.read(cx);
+        super::tabs::mine(tab, cx) && matches!(&tab.doc, Doc::Terminal { cwd: at, .. } if at == cwd)
+    })
+}
+
+pub(super) fn select_panel_id(id: PanelId, window: &mut Window, cx: &mut App) -> bool {
+    let Some(ix) = current(cx).and_then(|s| s.tabs.iter().position(|t| t.panel_id(cx) == id))
+    else {
+        return false;
+    };
+    show_at(ix, window, cx);
+    true
+}
+
+pub(super) fn step(by: isize, window: &mut Window, cx: &mut App) -> bool {
+    if !focused(cx) {
+        return false;
+    }
+    let (tabs, at, _) = tabs(cx);
+    if tabs.len() < 2 {
+        return false;
+    }
+    let to = (at as isize + by).rem_euclid(tabs.len() as isize) as usize;
+    show_at(to, window, cx);
+    true
+}
+
+pub(crate) fn close_others(keep: &Entity<DocTab>, window: &mut Window, cx: &mut App) {
+    let others = tabs(cx)
+        .0
+        .into_iter()
+        .filter(|t| t != keep)
+        .map(|t| t.panel_id(cx))
+        .collect();
+    panes::close_panels(others, window, cx);
+}
+
+pub(super) fn remove(tab: &Entity<DocTab>, window: &mut Window, cx: &mut App) -> bool {
+    let mut found = None;
+    for (key, strip) in cx.default_global::<Layouts>().terminals.iter_mut() {
+        if let Some(at) = strip.tabs.iter().position(|t| t == tab) {
+            strip.drop_at(at);
+            found = Some(key.clone());
+            break;
+        }
+    }
+    let Some(key) = found else {
+        return false;
+    };
+    let was_shown = Workspace::get(cx).shown() == Some(&tab.read(cx).doc);
+    let was_focused = held::closed(tab, window, cx);
+    super::persist_key(&key, cx);
+    if key == layout_key(cx) {
+        if was_shown && let Some(area) = super::current_area(cx) {
+            panes::changed(&area, cx);
+        }
+        if was_focused {
+            if is_open(cx) {
+                focus(window, cx);
+            } else if !super::focus_chat(window, cx) {
+                panes::focus_half(0, window, cx);
+            }
+        }
+        super::sync_chat_visibility(cx);
+        window.refresh();
+    }
+    true
+}
+
+pub(crate) fn terminal_below_in(cwd: Option<String>, w: &mut Window, cx: &mut App) {
+    super::hooks::enter_session(w, cx);
+    let Some(cwd) = super::hooks::local_shell_folder(cwd, cx) else {
+        return;
+    };
+    super::area(w, cx);
+    if let Some(ix) = find_cwd(&cwd, cx) {
+        show_at(ix, w, cx);
+    } else if kernel::pty::Ptys::get(cx).broker_available() {
+        super::hooks::open_local_below(cwd, w, cx);
+    } else {
+        super::open_doc(Doc::terminal(0, cwd), true, w, cx);
+    }
+}
+
+pub(crate) fn terminal_below(w: &mut Window, cx: &mut App) {
+    terminal_below_in(super::active_repo(cx), w, cx);
+}

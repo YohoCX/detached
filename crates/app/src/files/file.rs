@@ -443,7 +443,7 @@ impl FileView {
         let plugin_controls = matches!(self.body, Body::Text { .. })
             .then(|| self.code.read(cx).plugin_controls(cx))
             .unwrap_or_default();
-        let head = head::head(&l.path, place.as_deref(), read_only)
+        let head = head::head(&l.path, place.as_deref(), read_only, false)
             .children(plugin_controls)
             .children(save);
         if !self.is_markdown() {

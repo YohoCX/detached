@@ -20,10 +20,10 @@ use kernel::ui_state;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, column, row, scroll};
-use kit::controls::{Menu, button, icon_button, item, menu, menu_button, segmented};
-use kit::patterns::{ListRow, Section, banner, empty, section};
-use kit::theme::colors;
-use kit::tokens::{ICON_SMALL, space};
+use kit::controls::{Menu, button, icon_button, item, menu, menu_button, segmented, select};
+use kit::frame::split;
+use kit::patterns::{ListRow, Section, banner, empty, section, tab, tabs};
+use kit::tokens::{ICON_SMALL, files as file_size, space};
 
 use super::changed::{Changed, ChangedFile};
 use super::mission;
@@ -35,10 +35,12 @@ use pane::Pane;
 
 pub(super) const NAME: &str = "changes";
 
-/// From this width the diff stands beside the list.
-const BESIDE: Pixels = px(900.);
+const LIST_HIDDEN: &str = "changes.list.hidden";
+const LIST_WIDTH: &str = "size.changes.tree";
 /// From this width of its own a diff has two sides.
 const SPLIT: Pixels = px(800.);
+/// Letters of the first choice, with a branch in it, that three words side by side have room for.
+const SEGMENT_MOST: usize = 22;
 
 pub(super) fn register(cx: &mut App) {
     let tool = ToolSpec {
@@ -60,6 +62,11 @@ pub(super) fn register(cx: &mut App) {
         }),
     };
     panel::register_tool(cx, tool);
+    panel::register_wide_tool(cx, NAME, |view, cx| {
+        view.clone()
+            .downcast::<Changes>()
+            .is_ok_and(|v| v.read(cx).picked.is_some())
+    });
     let tab = RepoTab {
         name: NAME,
         title: "Changes",
@@ -138,6 +145,8 @@ struct Changes {
     /// It is the only one there can be: the tab of its page.
     fixed: bool,
     picked: Option<DiffDoc>,
+    opened: Vec<DiffDoc>,
+    over: bool,
     pane: Entity<Pane>,
     width: Pixels,
     _subscriptions: Vec<Subscription>,
@@ -177,6 +186,8 @@ impl Changes {
             only: None,
             fixed: false,
             picked: None,
+            opened: Vec::new(),
+            over: false,
             _subscriptions: vec![
                 Workspace::observe(cx, follow),
                 chat::observe_open(cx),
@@ -288,13 +299,104 @@ impl Changes {
     }
 
     fn pick(&mut self, doc: Option<DiffDoc>, cx: &mut Context<Self>) {
+        let was_open = self.picked.is_some();
+        match &doc {
+            Some(doc) => {
+                if !self.opened.contains(doc) {
+                    self.opened.push(doc.clone());
+                }
+                self.over = false;
+            }
+            None => {
+                self.opened.clear();
+                self.over = false;
+            }
+        }
         self.picked = doc.clone();
         if let Some(file) = self.all(cx).iter().find(|f| Some(&f.doc) == doc.as_ref()) {
             files::select_change(&file.doc.repo, file.change.clone(), cx);
             self.see(file, true, cx);
         }
         self.pane.update(cx, |pane, cx| pane.show(doc, cx));
+        if was_open != self.picked.is_some() {
+            self.width = px(0.);
+            cx.refresh_windows();
+        }
         cx.notify();
+    }
+
+    fn close_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix >= self.opened.len() {
+            return;
+        }
+        let closed = self.opened.remove(ix);
+        if self.picked.as_ref() == Some(&closed) {
+            let next = self
+                .opened
+                .get(ix)
+                .or_else(|| ix.checked_sub(1).and_then(|i| self.opened.get(i)))
+                .cloned();
+            self.pick(next, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn narrow(&self) -> bool {
+        self.width > px(0.) && self.width < file_size::tree(0.) + file_size::code_least()
+    }
+
+    fn strip(&self, list_shown: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let narrow = self.narrow();
+        let words = if list_shown {
+            "Hide the list"
+        } else {
+            "Show the list"
+        };
+        let toggle = icon_button("changes.tree", Icon::Tree, words)
+            .toggles(list_shown)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !list_shown {
+                    ui_state::set(LIST_HIDDEN, false, cx);
+                    this.over = true;
+                } else {
+                    this.over = false;
+                    if !narrow {
+                        ui_state::set(LIST_HIDDEN, true, cx);
+                    }
+                }
+                cx.notify();
+            }));
+        let at = self
+            .picked
+            .as_ref()
+            .and_then(|doc| self.opened.iter().position(|d| d == doc))
+            .unwrap_or(usize::MAX);
+        let faces = self.opened.iter().enumerate().map(|(ix, doc)| {
+            let name = doc.path.rsplit('/').next().unwrap_or(&doc.path).to_owned();
+            tab(("changes.tab", ix), name).tip(doc.path.clone())
+        });
+        let (view_pick, view_close) = (cx.entity(), cx.entity());
+        let strip = tabs("changes.tabs", faces)
+            .picked(at)
+            .on_pick(move |ix, _, cx| {
+                view_pick.update(cx, |this, cx| {
+                    if let Some(doc) = this.opened.get(ix).cloned() {
+                        this.pick(Some(doc), cx);
+                    }
+                });
+            })
+            .on_close(move |ix, _, cx| {
+                view_close.update(cx, |this, cx| this.close_tab(ix, cx));
+            });
+        row()
+            .flex_none()
+            .w_full()
+            .min_w_0()
+            .pb(space::XS)
+            .gap(space::XS)
+            .child(toggle)
+            .child(div().flex_1().min_w_0().child(strip))
     }
 
     fn seen(&self, cx: &App) -> Seen {
@@ -383,7 +485,8 @@ impl Changes {
         })
     }
 
-    fn head(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    /// One menu instead of three words where the list stands `beside` a diff.
+    fn head(&self, beside: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
         let main = |r: &'_ RepoChanges| r.main.loaded(cx)?.value.clone().flatten();
         let against = self
             .repos
@@ -401,15 +504,21 @@ impl Changes {
         ];
         let view = cx.entity();
         let at = FROM.iter().position(|f| *f == self.from).unwrap_or(0);
-        let pick = segmented("changes.from", "What to compare with", names)
-            .picked(at)
-            .on_pick(move |n, _, cx| {
-                view.update(cx, |this, cx| {
-                    this.from = FROM[n];
-                    this.follow(cx);
-                    this.pick(None, cx);
-                });
+        let on_pick = move |n: usize, _: &mut Window, cx: &mut App| {
+            view.update(cx, |this, cx| {
+                this.from = FROM[n];
+                this.follow(cx);
+                this.pick(None, cx);
             });
+        };
+        let (id, label) = ("changes.from", "What to compare with");
+        let pick = if beside || names[0].chars().count() > SEGMENT_MOST {
+            let one = select(id, label, names).picked(at).on_pick(on_pick);
+            div().flex().min_w_0().child(one)
+        } else {
+            let all = segmented(id, label, names).picked(at).on_pick(on_pick);
+            div().flex_none().child(all)
+        };
         let repos: Vec<_> = self
             .repos
             .iter()
@@ -422,6 +531,52 @@ impl Changes {
             .justify_between()
             .child(pick)
             .child(menu_button(more, move |cx| branches(&repos, cx)))
+    }
+
+    fn body(
+        &self,
+        list_pane: impl IntoElement,
+        has_diff: bool,
+        narrow: bool,
+        list_shown: bool,
+        list_w: Pixels,
+    ) -> AnyElement {
+        if has_diff && !list_shown {
+            return div()
+                .size_full()
+                .min_h_0()
+                .min_w_0()
+                .child(self.pane.clone())
+                .into_any_element();
+        }
+        let diff_pane = div()
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .pl(space::SM)
+            .child(self.pane.clone());
+        let avail =
+            (self.width - space::WORDS * 2. + space::XS).max(list_w + file_size::code_least());
+        let diff_w = (avail - list_w).max(file_size::code_least());
+        let list_col = div()
+            .size_full()
+            .min_h_0()
+            .when(has_diff && !narrow, |d| d.pr(space::SM))
+            .child(list_pane);
+        split(
+            "changes.split",
+            diff_w,
+            list_col,
+            diff_pane,
+            move |to, _, cx| {
+                let list = (avail - to).max(file_size::tree(0.));
+                ui_state::set(LIST_WIDTH, file_size::tree_at(list), cx);
+                cx.refresh_windows();
+            },
+        )
+        .closed(!has_diff || narrow)
+        .least(file_size::tree(0.), file_size::code_least())
+        .into_any_element()
     }
 }
 
@@ -492,44 +647,35 @@ impl Render for Changes {
         let others = others.map(|all| row().flex_none().child(all));
         let trouble = self.trouble(cx);
         let bare = repos.is_empty() && trouble.is_none();
-        let beside = self.width >= BESIDE;
+        let has_diff = self.picked.is_some();
+        let narrow = self.narrow();
+        let hidden = ui_state::get(LIST_HIDDEN, cx).unwrap_or(false);
+        let list_shown = if narrow { self.over } else { !hidden };
+        let beside = has_diff && !narrow && list_shown;
+        let list = scroll(
+            "changes.files",
+            column().gap_0().pb(space::MD).children(repos),
+        );
+        let list_pane = column()
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .gap_0()
+            .child(self.head(beside, cx))
+            .children(others)
+            .children(trouble)
+            .when(bare, |d| d.child(empty(words)))
+            .when(!bare, |d| d.child(div().flex_1().min_h_0().child(list)));
+        let list_w = file_size::tree(ui_state::get(LIST_WIDTH, cx).unwrap_or(file_size::TREE));
         let own = if beside {
-            self.width - list_width()
+            self.width - list_w
         } else {
             self.width
         };
         self.pane
             .update(cx, |pane, cx| pane.split(own >= SPLIT, cx));
-        let list = scroll(
-            "changes.files",
-            column().gap_0().pb(space::MD).children(repos),
-        );
-        let list = div()
-            .flex()
-            .min_h_0()
-            .min_w_0()
-            .map(|d| match (&self.picked, beside) {
-                (None, _) => d.flex_1(),
-                (_, true) => d.flex_none().w(list_width()).h_full(),
-                (_, false) => d.flex_none().max_h(gpui_kit::relative(0.4)),
-            })
-            .child(list);
-        let line = colors(cx).line;
-        let diff = self.picked.is_some().then(|| {
-            div()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .border_color(line)
-                .map(|d| {
-                    if beside {
-                        d.border_l_1()
-                    } else {
-                        d.border_t_1()
-                    }
-                })
-                .child(self.pane.clone())
-        });
+        let strip = has_diff.then(|| self.strip(list_shown, cx));
+        let body = self.body(list_pane, has_diff, narrow, list_shown, list_w);
         let view = cx.entity();
         column()
             .id("changes")
@@ -561,26 +707,8 @@ impl Render for Changes {
                 }
                 cx.stop_propagation();
             }))
-            .child(self.head(cx))
-            .children(others)
-            .children(trouble)
-            .when(bare, |d| d.child(empty(words)))
-            .when(!bare, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_h_0()
-                        .when(!beside, |d| d.flex_col())
-                        .child(list)
-                        .children(diff),
-                )
-            })
+            .child(div().flex_none().children(strip))
+            .child(div().flex_1().min_h_0().min_w_0().child(body))
             .children(notes::foot(cx))
     }
-}
-
-/// The list's width beside the diff.
-fn list_width() -> Pixels {
-    kit::tokens::window::panel()
 }

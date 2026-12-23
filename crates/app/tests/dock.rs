@@ -70,7 +70,6 @@ fn the_plus_of_a_half_opens_a_tool_or_a_terminal_there(cx: &mut TestAppContext) 
             repo(sb, &format!("checkout-{i:02}"));
         }
     });
-    let checkout = cx.sb.path("repos/checkout-10").display().to_string();
     run(cx, "pane.splitDown");
     let bottom = cx.update(|_, cx| {
         let area = dock::current_area(cx).unwrap();
@@ -126,14 +125,13 @@ fn the_plus_of_a_half_opens_a_tool_or_a_terminal_there(cx: &mut TestAppContext) 
         cx.press("escape");
     }
 
-    pick(cx, "terminal");
-    let title = cx.find("palette").unwrap().label().map(String::from);
-    assert_eq!(title.as_deref(), Some("Choose checkout for terminal"));
-    cx.input("checkout-10");
-    cx.press("enter");
-    let shown = cx.workspace(|w, _| w.shown().cloned());
-    assert!(matches!(shown, Some(Doc::Terminal { cwd, .. }) if cwd == checkout));
-    assert_in_bottom(cx);
+    // Terminals live in the strip under the chat, not in the panel's tools menu.
+    cx.update(|w, cx| {
+        w.within(("pane.new", bottom)).click("pane.new", cx);
+        w.render_frame(cx);
+        assert!(w.within(("menu", 0usize)).try_find("terminal").is_none());
+    });
+    cx.press("escape");
 }
 
 #[gpui_kit::test]
@@ -155,11 +153,18 @@ fn the_palette_brings_a_tool_into_the_panel(cx: &mut TestAppContext) {
         cx.click(row);
         let shown = cx.workspace(|w, _| w.shown().cloned()).unwrap();
         assert_eq!(shown.kind(), kind, "{title}");
-        cx.update(|_, cx| {
-            let area = dock::current_area(cx).unwrap();
-            let docs = dock::docs(area.read(cx));
-            assert!(docs.iter().any(|(_, tab)| tab.read(cx).doc == shown));
-        });
+        if kind == "terminal" {
+            assert!(
+                cx.find("terminal.strip").is_some(),
+                "Terminal opens in strip"
+            );
+        } else {
+            cx.update(|_, cx| {
+                let area = dock::current_area(cx).unwrap();
+                let docs = dock::docs(area.read(cx));
+                assert!(docs.iter().any(|(_, tab)| tab.read(cx).doc == shown));
+            });
+        }
     }
 }
 
@@ -170,10 +175,10 @@ fn a_terminal_opens_directly_for_a_single_checkout(cx: &mut TestAppContext) {
         repo(sb, "only");
     });
     cx.click("sessions.row.main");
-    cx.click("pane.new");
-    cx.click("terminal");
+    cx.click("mission.terminal");
     settle(cx);
     assert!(cx.find("palette").is_none());
+    assert!(cx.find("terminal.strip").is_some());
     let expected = cx.sb.path("repos/only").display().to_string();
     let shown = cx.workspace(|w, _| w.shown().cloned());
     assert!(matches!(shown, Some(Doc::Terminal { cwd, .. }) if cwd == expected));
@@ -711,12 +716,11 @@ fn a_docked_terminal_lives_on_across_workspace_switches(cx: &mut TestAppContext)
     wait_until(cx, answered);
     let docked = cx.update(|_, cx| Terminals::global(cx).read(cx).docked.clone());
     assert_eq!(docked.len(), 1);
-    let tab = SharedString::from(format!("doc.terminal.{}", docked[0].entity_id().as_u64()));
 
     switch(cx, "Other");
-    assert!(cx.find(tab.clone()).is_none());
+    assert!(cx.find("terminal.strip").is_none());
     switch(cx, "Default");
-    assert!(cx.find(tab.clone()).is_some());
+    assert!(cx.find("terminal.strip").is_some());
     assert!(answered(cx), "the same screen");
     let now = cx.update(|_, cx| Terminals::global(cx).read(cx).docked.clone());
     assert_eq!(now, docked, "the same shell");
@@ -729,7 +733,10 @@ fn a_docked_terminal_lives_on_across_workspace_switches(cx: &mut TestAppContext)
     wait_until(cx, |cx| {
         cx.update(|_, cx| Terminals::global(cx).read(cx).docked.is_empty())
     });
-    assert!(cx.find(tab).is_none(), "its exit closes its tab");
+    assert!(
+        cx.find("terminal.strip").is_none(),
+        "its exit closes the strip"
+    );
 }
 
 #[gpui_kit::test]
@@ -763,12 +770,8 @@ fn a_workspace_with_a_docked_terminal_is_not_deleted_and_otherwise_its_tabs_go(
     assert!(said.is_some_and(|t| t.starts_with("Close its terminals first")));
     cx.press("escape");
 
-    let docked = cx.update(|_, cx| Terminals::global(cx).read(cx).docked.clone());
-    let id = format!("doc.terminal.{}", docked[0].entity_id().as_u64());
     switch(cx, "Other");
-    let id = SharedString::from(id);
-    cx.click(id.clone());
-    cx.update(|w, cx| w.within(id).click("tab.close", cx));
+    cx.click("terminal.close");
     settle(cx);
     switch(cx, "Default");
     in_place(cx, "Other", "Delete…");
@@ -790,15 +793,12 @@ fn a_workspace_with_a_docked_terminal_is_not_deleted_and_otherwise_its_tabs_go(
 fn dropping_a_terminal_tab_on_the_bottom_zone_splits_and_releasing_outside_keeps_it(
     cx: &mut TestAppContext,
 ) {
-    plain_shell();
     let cx = &mut open_app_with(cx, |sb| drop(repo(sb, "only")));
     cx.simulate_resize(gpui_kit::size(px(1400.), px(900.)));
     cx.click("sessions.row.main");
-    cx.update(|w, cx| dock::open("terminal", w, cx));
+    cx.update(|w, cx| dock::open("docs", w, cx));
     settle(cx);
-    let docked = cx.update(|_, cx| Terminals::global(cx).read(cx).docked.clone());
-    assert_eq!(docked.len(), 1);
-    let tab = SharedString::from(format!("doc.terminal.{}", docked[0].entity_id().as_u64()));
+    let tab = SharedString::from("tab.docs");
     let pane_id = cx.update(|_, cx| {
         let area = dock::current_area(cx).unwrap();
         let mut node = None;
@@ -822,7 +822,7 @@ fn dropping_a_terminal_tab_on_the_bottom_zone_splits_and_releasing_outside_keeps
     assert_eq!(
         cx.find(tab.clone()).unwrap().bounds().top(),
         cx.find("doc.session-overview").unwrap().bounds().top(),
-        "releasing over the rail keeps the terminal in its pane"
+        "releasing over the rail keeps the tab in its pane"
     );
 
     let bottom_zone = point(pane.center().x, pane.bottom() - px(24.));
@@ -973,4 +973,185 @@ fn strip_at_panel_least_width_keeps_standing_tabs_with_four_opened_tabs(cx: &mut
             "standing tab {standing_name} must not overflow: {hidden_labels:?}"
         );
     }
+}
+
+#[gpui_kit::test]
+fn a_file_widens_the_panel_remembers_list_and_file_widths_apart_and_restores_on_close(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open_app_with(cx, |sb| {
+        claude(sb, &detached_core::testutil::claude::fake());
+        let r = repo(sb, "api");
+        sb.commit_files(&r, "init", [("a.rs", "fn a() {}\n")]);
+    });
+    cx.simulate_resize(gpui_kit::size(px(1400.), px(900.)));
+    let root = cx.sb.path("repos/api");
+    cx.click("sessions.row.main");
+    cx.update(|_, cx| chat::new_chat(root.display().to_string(), cx));
+    settle(cx);
+    let panel_w =
+        |cx: &mut VisualTestContext| cx.find("mission.panel.sheet").unwrap().bounds().size.width;
+    let drag_panel = |cx: &mut VisualTestContext, dx: f32| {
+        let edge = cx.find("mission.panel.sheet").unwrap().bounds();
+        let from = point(edge.left(), edge.center().y);
+        cx.update(|w, cx| w.drag(from, from + point(px(dx), px(0.)), cx));
+        settle(cx);
+    };
+
+    let list_initial = panel_w(cx);
+    drag_panel(cx, -50.);
+    let list_saved = panel_w(cx);
+    assert!(list_saved > list_initial + px(40.));
+
+    show(cx, file(&root, "a.rs"));
+    let file_initial = panel_w(cx);
+    assert!(
+        file_initial > list_saved + px(150.),
+        "file widens panel to ~2/3: {list_saved:?} -> {file_initial:?}"
+    );
+    drag_panel(cx, 60.);
+    let file_saved = panel_w(cx);
+    assert!(file_saved < file_initial - px(40.));
+
+    cx.update(|w, cx| w.within("files.tabs").click(("close", 0usize), cx));
+    settle(cx);
+    assert!((panel_w(cx) - list_saved).abs() <= px(2.));
+
+    show(cx, file(&root, "a.rs"));
+    assert!((panel_w(cx) - file_saved).abs() <= px(2.));
+
+    let again = reopen(cx);
+    in_window(cx, again, |w, cx| {
+        w.click("sessions.row.main", cx);
+    });
+    settle(cx);
+    let after_restart = in_window(cx, again, |w, _| {
+        w.find("mission.panel.sheet").bounds().size.width
+    });
+    assert!((after_restart - file_saved).abs() <= px(2.));
+    in_window(cx, again, |w, cx| {
+        w.within("files.tabs").click(("close", 0usize), cx);
+    });
+    settle(cx);
+    let list_after = in_window(cx, again, |w, _| {
+        w.find("mission.panel.sheet").bounds().size.width
+    });
+    assert!((list_after - list_saved).abs() <= px(2.));
+}
+
+#[gpui_kit::test]
+fn a_file_takes_the_whole_page_in_a_narrow_window_and_back_or_esc_returns_to_chat(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open_app_with(cx, |sb| {
+        claude(sb, &detached_core::testutil::claude::fake());
+        let r = repo(sb, "api");
+        sb.commit_files(&r, "init", [("a.rs", "fn a() {}\n")]);
+    });
+    // Room = 1100 - 250 - 10 = 840: chat (420) + list (400) fits; chat (420) + wide (520) does not.
+    cx.simulate_resize(gpui_kit::size(px(1100.), px(800.)));
+    let root = cx.sb.path("repos/api");
+    cx.click("sessions.row.main");
+    cx.update(|_, cx| chat::new_chat(root.display().to_string(), cx));
+    settle(cx);
+    assert!(cx.find("mission.chat").is_some());
+    assert!(cx.find("mission.panel.sheet").is_some());
+
+    show(cx, file(&root, "a.rs"));
+    assert!(cx.find("mission.chat").is_none());
+    let back = cx.find("mission.toChat").unwrap();
+    assert_eq!(back.label(), Some("Back to the chat"));
+    cx.click("mission.toChat");
+    assert!(cx.find("mission.chat").is_some());
+
+    show(cx, file(&root, "a.rs"));
+    assert!(cx.find("mission.chat").is_none());
+    // A file takes the keyboard once it is read.
+    wait_until(cx, |cx| cx.find("file.loading").is_none());
+    run(cx, "panel.project");
+    wait_until(cx, |cx| cx.find("tree.files").is_some());
+    cx.press("escape");
+    assert!(cx.find("mission.chat").is_some());
+}
+
+#[gpui_kit::test]
+fn the_keys_widen_the_panel_from_the_width_it_has(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        claude(sb, &detached_core::testutil::claude::fake());
+        let r = repo(sb, "api");
+        sb.commit_files(&r, "init", [("a.rs", "fn a() {}\n")]);
+    });
+    cx.simulate_resize(gpui_kit::size(px(1700.), px(900.)));
+    let root = cx.sb.path("repos/api");
+    cx.click("sessions.row.main");
+    cx.update(|_, cx| chat::new_chat(root.display().to_string(), cx));
+    settle(cx);
+    show(cx, file(&root, "a.rs"));
+    wait_until(cx, |cx| cx.find("file.loading").is_none());
+    let width =
+        |cx: &mut VisualTestContext| cx.find("mission.panel.sheet").unwrap().bounds().size.width;
+    let before = width(cx);
+    run(cx, "pane.resizeLeft");
+    let wider = width(cx);
+    assert!(wider > before + px(20.), "{before:?} -> {wider:?}");
+    run(cx, "pane.resizeRight");
+    assert!((width(cx) - before).abs() <= px(2.));
+
+    // The chat is in sight, so Esc in the tree leaves the keyboard there.
+    run(cx, "panel.project");
+    wait_until(cx, |cx| cx.find("tree.files").is_some());
+    let focus = cx.update(|w, cx| w.focused(cx));
+    cx.press("escape");
+    assert!(cx.update(|w, cx| w.focused(cx)) == focus);
+}
+
+#[gpui_kit::test]
+fn terminals_saved_in_the_panel_by_0_11_0_migrate_to_the_terminal_strip(cx: &mut TestAppContext) {
+    plain_shell();
+    let cx = &mut open_app_with(cx, |sb| {
+        let r = repo(sb, "api");
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let key = format!("session.{ws}.main.layout");
+        let mut dock: serde_json::Value =
+            serde_json::from_str(include_str!("fixtures/dock-0.5.0.json")).unwrap();
+        dock["center"]["children"][0]["children"] = serde_json::json!([
+            {"panel_name": "doc", "children": [], "info": {"panel": {
+                "doc": {"Terminal": {"id": 0, "cwd": r.display().to_string(), "title": "old-shell"}},
+                "keep": true, "workspace": ws, "session": "main"
+            }}},
+            {"panel_name": "doc", "children": [], "info": {"panel": {
+                "doc": {"Terminal": {"id": 0, "cwd": r.display().to_string()}},
+                "keep": true, "workspace": ws, "session": "main"
+            }}}
+        ]);
+        dock["center"]["children"][0]["info"]["tabs"]["active_index"] = serde_json::json!(0);
+        write(
+            &sb.state.config_dir,
+            [(
+                "ui.json",
+                serde_json::json!({&key: {"dock": dock, "focus": 0}}).to_string(),
+            )],
+        );
+    });
+    cx.click("sessions.row.main");
+    wait_until(cx, |cx| {
+        cx.find("terminal.strip").is_some() && cx.find("terminal").is_some()
+    });
+    let panel_has_terminal = cx.update(|_, cx| {
+        let area = dock::current_area(cx).unwrap();
+        dock::docs(area.read(cx))
+            .into_iter()
+            .any(|(_, tab)| matches!(tab.read(cx).doc, Doc::Terminal { .. }))
+    });
+    assert!(!panel_has_terminal, "migrated out of the panel");
+    let names = cx.update(|w, cx| {
+        w.render_frame(cx);
+        let tabs = w
+            .within("terminal.tabs")
+            .find_all_by_role(gpui_kit::Role::Tab);
+        tabs.iter()
+            .map(|t| t.label().unwrap_or_default().to_owned())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(names, ["old-shell", "api"]);
 }

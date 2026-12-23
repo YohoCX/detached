@@ -99,6 +99,7 @@ fn select(at: usize, window: &mut Window, cx: &mut App) -> Option<Entity<DocTab>
     let key = layout_key(cx);
     cx.global_mut::<Layouts>().files.get_mut(&key)?.shown = at;
     super::chats::leave(cx);
+    super::terminals::leave(cx);
     let tab = file(cx)?;
     tab.update(cx, super::visit);
     let doc = tab.read(cx).doc.clone();

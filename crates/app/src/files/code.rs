@@ -114,6 +114,12 @@ impl Code {
         PluginFile::bar(&self.plugin, cx)
     }
 
+    fn sync_wrap(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let wraps = wraps_path(path);
+        self.editor
+            .update(cx, |editor, cx| editor.set_soft_wrap(wraps, window, cx));
+    }
+
     pub(super) fn set_file(&mut self, file: Option<(Scope, FileSource)>) {
         if file.is_none() {
             self.reload_requested = false;
@@ -294,6 +300,7 @@ impl Code {
             .map(|disk| disk.map(String::from));
         self.disk = draft.base;
         self.dirty = true;
+        self.sync_wrap(path, window, cx);
         let lang = Language::of_path(path).name;
         self.editor.update(cx, |e, cx| {
             if e.language_name() != lang {
@@ -336,6 +343,7 @@ impl Code {
         self.disk = text.map(String::from);
         self.external = None;
         self.compare = None;
+        self.sync_wrap(path, window, cx);
         let text = text.unwrap_or_default();
         let lang = Language::of_path(path).name;
         self.editor.update(cx, |e, cx| {
@@ -562,6 +570,13 @@ impl Code {
                 ),
         )
     }
+}
+
+fn wraps_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [".md", ".markdown", ".mdx", ".txt"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
 }
 
 fn say_save_error(error: &str, cx: &mut App) {

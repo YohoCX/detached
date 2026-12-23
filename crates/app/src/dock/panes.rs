@@ -91,6 +91,7 @@ pub(super) fn focus_index(area: &DockArea, cx: &App) -> usize {
 
 fn mark(node: NodeId, cx: &mut Context<DockArea>) {
     super::chats::leave(cx);
+    super::terminals::leave(cx);
     let key = super::layout_key(cx);
     if cx.default_global::<Panes>().focus.insert(key, node) != Some(node) {
         cx.emit(gpui_kit::base::dock::DockEvent::LayoutChanged);
@@ -365,7 +366,7 @@ fn room(node: NodeId, cx: &mut App) -> bool {
 }
 
 pub(super) fn step_tab(by: isize, w: &mut Window, cx: &mut App) {
-    if super::file_tabs::step(by, w, cx) {
+    if super::terminals::step(by, w, cx) || super::file_tabs::step(by, w, cx) {
         return;
     }
     super::with(cx, |a, cx| {
@@ -378,7 +379,7 @@ pub(super) fn step_tab(by: isize, w: &mut Window, cx: &mut App) {
     });
 }
 
-/// The chat, the panel and its lower half, in turn.
+/// The chat, the terminal strip, the panel and its lower half, in turn.
 fn next(by: isize, w: &mut Window, cx: &mut App) {
     let Some(area) = super::current_area(cx) else {
         return;
@@ -386,16 +387,22 @@ fn next(by: isize, w: &mut Window, cx: &mut App) {
     let a = area.read(cx);
     let halves = groups(a);
     let chat = usize::from(super::chat(cx).is_some());
-    let at = if super::chat_focused(cx) {
+    let term = usize::from(super::terminal_open(cx));
+    let at = if super::terminals::focused(cx) {
+        chat
+    } else if super::chat_focused(cx) {
         0
     } else {
-        chat + focus_index(a, cx)
+        chat + term + focus_index(a, cx)
     };
-    let to = (at as isize + by).rem_euclid((chat + halves.len()).max(1) as isize) as usize;
+    let total = (chat + term + halves.len()).max(1);
+    let to = (at as isize + by).rem_euclid(total as isize) as usize;
     if to < chat {
         super::focus_chat(w, cx);
+    } else if to < chat + term {
+        super::focus_terminal(w, cx);
     } else {
-        focus_half(to - chat, w, cx);
+        focus_half(to - chat - term, w, cx);
     }
 }
 
@@ -562,32 +569,6 @@ pub(super) fn pane_menu(node: NodeId) -> impl IntoElement {
     let button = icon_button("pane.menu", Icon::More, "This half");
     let items = move |cx: &mut App| menu_items(menu(), node, cx);
     at_strip("pane.menu", node, menu_button(button, items))
-}
-
-type OpenCheckout = fn(String, &mut Window, &mut App);
-
-pub(super) fn choose_for_pane(
-    node: NodeId,
-    title: &'static str,
-    writable: bool,
-    open: OpenCheckout,
-    w: &mut Window,
-    cx: &mut App,
-) {
-    let layout = super::layout_key(cx);
-    let run = move |repo, w: &mut Window, cx: &mut App| {
-        if super::layout_key(cx) == layout
-            && super::current_area(cx).is_some_and(|area| {
-                area.read(cx)
-                    .layout(DockPlacement::Center)
-                    .is_some_and(|tree| tree.find_node(node).is_some())
-            })
-        {
-            click(node, w, cx);
-            open(repo, w, cx);
-        }
-    };
-    hooks::choose_checkout(title, writable, Box::new(run), w, cx);
 }
 
 /// The tools that are not in the panel yet, each named as its tab.

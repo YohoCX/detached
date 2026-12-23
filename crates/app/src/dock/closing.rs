@@ -125,7 +125,10 @@ pub fn confirm_restart(
 }
 
 pub(crate) fn remove_doc(tab: Entity<DocTab>, window: &mut Window, cx: &mut App) {
-    if chats::remove(&tab, window, cx) || file_tabs::remove(&tab, window, cx) {
+    if chats::remove(&tab, window, cx)
+        || file_tabs::remove(&tab, window, cx)
+        || super::terminals::remove(&tab, window, cx)
+    {
         return;
     }
     for area in areas(cx) {

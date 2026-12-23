@@ -403,6 +403,58 @@ fn the_tab_counts_the_changes_of_the_mission_on_screen(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn changes_widens_with_tabs_folds_its_list_and_restores_width_on_close(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        claude(sb, &detached_core::testutil::claude::fake());
+        let r = repo(sb, "app");
+        sb.commit_files(
+            &r,
+            "init",
+            [("a.rs", "fn a() {}\n"), ("b.rs", "fn b() {}\n")],
+        );
+        write(&r, [("a.rs", "fn a() { 1 }\n"), ("b.rs", "fn b() { 2 }\n")]);
+    });
+    cx.simulate_resize(gpui_kit::size(px(1400.), px(900.)));
+    let root = cx.sb.path("repos/app").display().to_string();
+    cx.click("sessions.row.main");
+    cx.update(|_, cx| detached_app::chat::new_chat(root, cx));
+    settle(cx);
+    open_changes(cx);
+    compare(cx, 1);
+    wait_until(cx, |cx| changes(cx).len() == 2);
+    let list_w = cx.find("mission.panel.sheet").unwrap().bounds().size.width;
+
+    cx.click("changes.file.0.0");
+    wait_until(cx, |cx| cx.find("changes.tabs").is_some());
+    let wide_w = cx.find("mission.panel.sheet").unwrap().bounds().size.width;
+    assert!(
+        wide_w > list_w + px(150.),
+        "panel widens for a diff: {list_w:?} -> {wide_w:?}"
+    );
+    assert!(cx.find("changes.split").is_some());
+
+    cx.click("changes.file.0.1");
+    wait_until(cx, |cx| cx.find(("changes.tab", 1usize)).is_some());
+
+    cx.click("changes.tree");
+    assert!(cx.find("changes.files").is_none());
+    cx.click("changes.tree");
+    assert!(cx.find("changes.files").is_some());
+
+    cx.update(|w, cx| w.within("changes.tabs").click(("close", 1usize), cx));
+    settle(cx);
+    assert!(cx.find(("changes.tab", 1usize)).is_none());
+    cx.update(|w, cx| w.within("changes.tabs").click(("close", 0usize), cx));
+    settle(cx);
+    assert!(cx.find("changes.tabs").is_none());
+    let back_w = cx.find("mission.panel.sheet").unwrap().bounds().size.width;
+    assert!(
+        (back_w - list_w).abs() <= px(2.),
+        "closing the last diff gives width back: {back_w:?} vs {list_w:?}"
+    );
+}
+
+#[gpui_kit::test]
 fn changes_and_files_sort_numbers_as_people_count(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         let r = repo(sb, "parts");

@@ -171,32 +171,28 @@ fn middle(d: Div, text: SharedString, size: Pixels, leading: Pixels) -> Div {
                 let run = style.to_run(words.len());
                 (window.text_system()).shape_line(words, size, &[run], None)
             };
-            let (all, dots) = (line(text.clone()), line("…".into()));
+            let all = line(text.clone());
             let room = bounds.size.width;
-            if room < dots.width() {
+            let align = gpui_kit::TextAlign::Left;
+            if all.width() <= room + px(1.) {
+                let _ = all.paint(bounds.origin, leading, align, None, window, cx);
                 return;
             }
-            let cut = all.width() > room + px(1.);
-            let shown = match cut {
-                true => {
-                    let avail = (room - dots.width()).as_f32().max(0.);
-                    let mut pts: Vec<(usize, f32)> = text
-                        .char_indices()
-                        .map(|(i, _)| (i, all.x_for_index(i).as_f32()))
-                        .collect();
-                    pts.push((text.len(), all.width().as_f32()));
-                    let (head, tail) = middle_cut(&text, &pts, avail);
-                    if head == 0 && tail == text.len() {
-                        dots
-                    } else {
-                        line(format!("{}…{}", &text[..head], &text[tail..]).into())
-                    }
-                }
-                false => all,
-            };
-            let x = (bounds.right() - shown.width()).max(bounds.left());
-            let align = gpui_kit::TextAlign::Left;
-            let _ = shown.paint(point(x, bounds.top()), leading, align, None, window, cx);
+            let avail = (room - line("…".into()).width()).as_f32().max(0.);
+            let mut pts: Vec<(usize, f32)> = text
+                .char_indices()
+                .map(|(i, _)| (i, all.x_for_index(i).as_f32()))
+                .collect();
+            pts.push((text.len(), all.width().as_f32()));
+            let (head, tail) = middle_cut(&text, &pts, avail);
+            let (head, tail) = (
+                line(format!("{}…", &text[..head]).into()),
+                line(text[tail..].to_owned().into()),
+            );
+            // What is left over stands after the dots: both ends are at their edges.
+            let end = point(bounds.right() - tail.width(), bounds.top());
+            let _ = head.paint(bounds.origin, leading, align, None, window, cx);
+            let _ = tail.paint(end, leading, align, None, window, cx);
         },
     );
     d.relative()

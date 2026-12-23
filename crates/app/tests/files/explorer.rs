@@ -197,7 +197,8 @@ fn related_files_nest_under_their_main_file_and_the_switch_flattens_the_tree(
 
     click_row(cx, "b.ts");
     wait_until(cx, editor_focused);
-    assert_eq!(label(cx, "viewer.name").as_deref(), Some("b.ts"));
+    assert!(cx.find("viewer.name").is_none());
+    assert_eq!(label(cx, "doc.file.src/b.ts").as_deref(), Some("b.ts"));
     let loc = shown_file(cx).unwrap();
     assert_eq!((loc.path.as_str(), loc.rev), ("src/b.ts", None));
     assert_eq!(selected_row(cx).as_deref(), Some("b.ts"));
@@ -238,7 +239,11 @@ fn arrows_move_right_expands_left_collapses_or_goes_to_the_parent_and_enter_open
     cx.press("up");
     cx.press("enter");
     wait_until(cx, editor_focused);
-    assert_eq!(label(cx, "viewer.name").as_deref(), Some("feature.txt"));
+    assert!(cx.find("viewer.name").is_none());
+    assert_eq!(
+        label(cx, "doc.file.feature.txt").as_deref(),
+        Some("feature.txt")
+    );
 }
 
 #[gpui_kit::test]

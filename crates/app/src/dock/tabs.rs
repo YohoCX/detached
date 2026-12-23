@@ -1,9 +1,10 @@
 use gpui_kit::{AnyView, App, Entity, Window};
 
-use super::DocTab;
+use super::{DocTab, PanelId, PanelView};
 use crate::actions::{self, Group, Registration};
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
+use kernel::ui_state;
 use kernel::workspace::Workspace;
 
 pub(super) fn mine(tab: &DocTab, cx: &App) -> bool {
@@ -82,5 +83,107 @@ pub fn forget(id: &str, window: &mut Window, cx: &mut App) {
     for tab in tabs {
         super::remove_doc(tab, window, cx);
     }
-    kernel::ui_state::forget_archived_tabs(id, cx);
+    ui_state::forget_archived_tabs(id, cx);
+}
+
+pub(crate) fn archived_tabs(cx: &App) -> Vec<Doc> {
+    let w = Workspace::get(cx);
+    if !w.scope().id().is_local() {
+        return vec![];
+    }
+    let workspace = w.id();
+    ui_state::archived_tabs(cx)
+        .into_iter()
+        .filter(|tab| {
+            tab.workspace.as_deref() == workspace && super::doc_kind(tab.doc.kind(), cx).is_some()
+        })
+        .map(|tab| tab.doc)
+        .collect()
+}
+
+pub(crate) fn open_archived(doc: Doc, window: &mut Window, cx: &mut App) {
+    if let Some(kind) = super::doc_kind(doc.kind(), cx) {
+        super::hooks::enter_session(window, cx);
+        super::area(window, cx).update(cx, |area, cx| {
+            super::panes::show_doc(
+                area,
+                doc,
+                kind,
+                super::panes::Open::Archived,
+                None,
+                window,
+                cx,
+            );
+        });
+    }
+}
+
+pub(crate) fn switchable_tabs(cx: &App, skip_recent: bool) -> Vec<(PanelId, String)> {
+    super::current_area(cx).map_or_else(Vec::new, |area| {
+        let files = super::files(cx)
+            .0
+            .into_iter()
+            .map(|tab| (tab.panel_id(cx), tab));
+        let terms = super::terminals::tabs(cx)
+            .0
+            .into_iter()
+            .map(|tab| (tab.panel_id(cx), tab));
+        super::docs(area.read(cx))
+            .into_iter()
+            .chain(files)
+            .chain(terms)
+            .filter(|(_, tab)| {
+                let tab = tab.read(cx);
+                mine(tab, cx)
+                    && !matches!(tab.doc, Doc::Chat { .. })
+                    && (!skip_recent || recent(tab).is_none())
+            })
+            .map(|(id, tab)| (id, tab.read(cx).title(cx).to_string()))
+            .collect()
+    })
+}
+
+#[derive(Clone)]
+pub(crate) struct RecentTab {
+    pub title: String,
+    pub doc: Doc,
+    pub session: String,
+    pub panel: PanelId,
+}
+
+fn recent(tab: &DocTab) -> Option<u64> {
+    (tab.visited > 0
+        && !tab.archived()
+        && matches!(tab.doc, Doc::Chat { .. } | Doc::Terminal { .. }))
+    .then_some(tab.visited)
+}
+
+pub(crate) fn recent_tabs(cx: &App) -> Vec<RecentTab> {
+    let w = Workspace::get(cx);
+    let mut tabs: Vec<_> = super::all_tabs(cx)
+        .into_iter()
+        .filter_map(|tab| {
+            let panel = tab.panel_id(cx);
+            let tab = tab.read(cx);
+            let session = tab.session.as_deref()?;
+            if tab.machine != w.scope().id().machine
+                || tab.workspace.as_deref() != w.id()
+                || (session != detached_core::sessions::MAIN
+                    && !w.sessions().iter().any(|s| s.id == session && s.visible()))
+            {
+                return None;
+            }
+            Some((
+                recent(tab)?,
+                RecentTab {
+                    title: tab.title(cx).to_string(),
+                    doc: tab.doc.clone(),
+                    session: session.into(),
+                    panel,
+                },
+            ))
+        })
+        .collect();
+    tabs.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    tabs.into_iter().map(|(_, tab)| tab).collect()
 }

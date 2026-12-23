@@ -14,7 +14,7 @@ use kernel::calls::Machine;
 use kernel::remote::LinkState;
 use kit::basis::{panel, row, small, tiny};
 use kit::colors;
-use kit::controls::button;
+use kit::controls::{Button, button};
 use kit::find::mark;
 use kit::theme::Colors;
 use kit::tokens::{HAIR, height, space, width};
@@ -24,6 +24,16 @@ use super::links;
 use super::session::{Grid, Session};
 
 pub const CONTEXT: &str = "Terminal";
+
+/// The path of a terminal's folder; a click copies it.
+pub(crate) fn folder(path: String) -> Button {
+    let copy = crate::util::copy_path(&path);
+    button("terminal.cwd", crate::util::shorten_home(&path))
+        .quiet()
+        .shrinks(width::page())
+        .tip(format!("Terminal in {path}. Copy folder path."))
+        .on_click(move |_, window, cx| copy(window, cx))
+}
 
 impl Render for Session {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -59,15 +69,11 @@ impl Render for Session {
             .hovered_link
             .as_ref()
             .map(|link| links::render_hover_plate(link, row_count, cx));
-        let cwd = self.cwd.display().to_string();
-        let title = format!("Terminal started in {cwd}. Copy folder path.");
-        let path = button("terminal.cwd", cwd.clone())
-            .quiet()
-            .shrinks(width::page())
-            .tip(title)
-            .on_click(move |_, _, cx| {
-                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(cwd.clone()));
-            });
+        let path = (!self.docked).then(|| {
+            let path = folder(self.cwd.display().to_string());
+            // The path's letters stand over the text of the screen.
+            row().flex_none().ml(-space::WORDS).child(path)
+        });
         let this = cx.entity();
         let input = this.clone();
         let focus = self.focus.clone();
@@ -113,8 +119,7 @@ impl Render for Session {
             .on_hover(cx.listener(Self::hover_changed))
             .on_key_up(cx.listener(Self::key_up))
             .on_scroll(cx.listener(Self::wheel))
-            // The path's letters stand over the text of the screen.
-            .child(row().flex_none().ml(-space::WORDS).child(path))
+            .children(path)
             .children(self.host_banner(cx))
             .child(
                 div()

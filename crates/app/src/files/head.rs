@@ -13,8 +13,8 @@ use kit::tokens::{height, space};
 
 use crate::util::{base_name, dir_name};
 
-/// Where the file is, dim, and its name; what is put in after them stands at the right.
-pub(super) fn head(path: &str, place: Option<&str>, read_only: bool) -> Div {
+/// Where the file is, dim, and optionally its name; what is put in after them stands at the right.
+pub(super) fn head(path: &str, place: Option<&str>, read_only: bool, show_name: bool) -> Div {
     let name: SharedString = base_name(path).to_owned().into();
     let folder = dir_name(path);
     let place = [place.unwrap_or_default(), folder].join(" / ");
@@ -28,25 +28,32 @@ pub(super) fn head(path: &str, place: Option<&str>, read_only: bool) -> Div {
         .gap(space::XS)
         .tooltip(tip(path.to_owned()))
         .when(!place.is_empty(), |d| {
+            let shown = if show_name {
+                format!("{place} /")
+            } else {
+                place.clone()
+            };
             d.child(
                 div()
                     .id("viewer.place")
                     .test_support()
-                    .aria_label(place.clone())
+                    .aria_label(place)
                     .min_w_0()
                     // The name gives way last.
                     .flex_shrink(100.)
-                    .child(small(format!("{place} /")).faint()),
+                    .child(small(shown).faint()),
             )
         })
-        .child(
-            div()
-                .id("viewer.name")
-                .test_support()
-                .aria_label(name.clone())
-                .min_w_0()
-                .child(small(name).strong()),
-        )
+        .when(show_name, |d| {
+            d.child(
+                div()
+                    .id("viewer.name")
+                    .test_support()
+                    .aria_label(name.clone())
+                    .min_w_0()
+                    .child(small(name).strong()),
+            )
+        })
         .when(read_only, |d| {
             d.child(
                 div()

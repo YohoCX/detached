@@ -598,13 +598,14 @@ fn viewer_diff_explorer_and_changes_stay_single_line_at_narrow_130_percent(
     if let Some(h) = loading_h {
         assert_eq!(dh.size.height, h);
     }
-    let name = cx.find("viewer.name").unwrap().bounds();
-    assert!(name.right() <= dh.right() + px(1.), "{name:?} in {dh:?}");
-    let mut left = name.right();
-    for id in ["viewer.name", "diff.pill", "diff.count", "diff.next"] {
+    assert!(cx.find("viewer.name").is_none());
+    let place = cx.find("viewer.place").unwrap().bounds();
+    assert!(place.right() <= dh.right() + px(1.), "{place:?} in {dh:?}");
+    let mut left = place.right();
+    for id in ["viewer.place", "diff.pill", "diff.count", "diff.next"] {
         let b = cx.find(id).unwrap().bounds();
         assert!((b.center().y - dh.center().y).abs() < px(2.), "{id}");
-        if id != "viewer.name" {
+        if id != "viewer.place" {
             assert!(b.left() >= left - px(1.), "{id}");
             left = b.right();
         }

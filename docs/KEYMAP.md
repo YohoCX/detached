@@ -89,8 +89,8 @@ scrolling or a focus change dismisses the labels.
 | `mr.create` | Create a merge request from the current branch | — | M2 | V5 |
 | `pipeline.run` | Run a pipeline for a branch | — | M2 | V5 |
 | `markdown.preview` | Toggle the preview of an open markdown file | — | M2 | V2 |
-| `panel.terminal` | A terminal in the mission's panel; on its host in a host workspace | Cmd+T, Cmd+Shift+Space T | M2 | V7, RM35 |
-| `panel.terminalLocal` | A terminal on this machine, in the panel | Cmd+Shift+T | 0.8.0 | RM35 |
+| `panel.terminal` | Show or hide the terminal strip under the chat; on its host in a host workspace | Cmd+T, Cmd+Shift+Space T | M2 | V7, RM35 |
+| `panel.terminalLocal` | A terminal on this machine, in the terminal strip | Cmd+Shift+T | 0.8.0 | RM35 |
 | `agent.chat` | Another chat among the main checkouts; a mission has one | — | M2 | H11 |
 | `agent.chatInRepo` | A new mission, the repository in view picked | — | 0.9.3 | H11 |
 | `chat.stop` | Stop the running agent in the active chat | Cmd+. | 0.9.0 | H11 |
@@ -112,7 +112,7 @@ scrolling or a focus change dismisses the labels.
 | `session.next` | Next mission | Alt+Down | Sessions | F |
 | `session.prev` | Previous mission | Alt+Up | Sessions | F |
 | `pane.splitDown` | A second tool under the first | Cmd+\ (unbound on Linux), Cmd+Shift+Space Down | Sessions | F |
-| `pane.next` | The next of the chat, the panel and its lower half | Alt+Tab / F6 on Linux | Sessions | F |
+| `pane.next` | The next of the chat, the terminal strip, the panel and its lower half | Alt+Tab / F6 on Linux | Sessions | F |
 | `pane.prev` | The previous of them | Alt+Shift+Tab / Shift+F6 on Linux | Sessions | F |
 | `pane.maximize` | The panel over the whole window, and back | Cmd+Shift+Enter, Cmd+Shift+Space Z | Sessions | F |
 | `pane.close` | Close the panel's lower half, then the panel | Cmd+Shift+W | Sessions | F |

@@ -131,22 +131,6 @@ fn hint_labels(app: &mut VisualTestContext) -> Vec<(String, String)> {
     })
 }
 
-fn terminal_tab(w: &mut gpui_kit::Window, cx: &mut gpui_kit::App) -> (SharedString, String) {
-    w.render_frame(cx);
-    snapshots(w)
-        .into_iter()
-        .find_map(|node| {
-            let id = node.path().last()?.to_string();
-            id.starts_with("doc.terminal.").then(|| {
-                (
-                    SharedString::from(id),
-                    node.label().unwrap_or("").to_owned(),
-                )
-            })
-        })
-        .expect("terminal tab")
-}
-
 #[gpui_kit::test]
 fn terminal_link_hover_plate_and_mod_click_open_url(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
@@ -265,8 +249,22 @@ fn navigation_hints_open_visible_terminal_links(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn terminal_tab_rename_is_saved_on_the_doc_and_empty_resets(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
-    // The shell may retitle the tab at any time, so the automatic title is checked on the doc.
-    let (tab_id, _) = cx.update(terminal_tab);
+    // Open a second terminal so the strip shows its tabs.
+    cx.click("terminal.new");
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| Terminals::global(cx).read(cx).docked.len() == 2)
+    });
+    let active_id = cx.update(|_, cx| {
+        Terminals::global(cx).read(cx).docked[1]
+            .entity_id()
+            .as_u64()
+    });
+    let tab_id = SharedString::from(format!("doc.terminal.{active_id}"));
+    let tab_label = |cx: &mut VisualTestContext| {
+        cx.find(tab_id.clone())
+            .and_then(|e| e.label().map(String::from))
+            .unwrap_or_default()
+    };
     let untitled = |cx: &mut TestApp| {
         matches!(
             cx.workspace(|w, _| w.shown().cloned()),
@@ -292,7 +290,7 @@ fn terminal_tab_rename_is_saved_on_the_doc_and_empty_resets(cx: &mut TestAppCont
     cx.press("enter");
     settle(cx);
     assert!(cx.find("tab.rename").is_none());
-    assert_eq!(cx.update(terminal_tab).1, "build-shell");
+    assert_eq!(tab_label(cx), "build-shell");
     assert!(matches!(
         cx.workspace(|w, _| w.shown().cloned()),
         Some(Doc::Terminal { title: Some(t), .. }) if t == "build-shell"
@@ -306,7 +304,7 @@ fn terminal_tab_rename_is_saved_on_the_doc_and_empty_resets(cx: &mut TestAppCont
     cx.click("doc.session-overview");
     settle(cx);
     assert!(cx.find("tab.rename").is_none());
-    assert_eq!(cx.update(terminal_tab).1, "blurred-shell");
+    assert_eq!(tab_label(cx), "blurred-shell");
     assert!(!cx.update(|w, _| term_focus.is_focused(w)));
     cx.click(tab_id.clone());
     settle(cx);

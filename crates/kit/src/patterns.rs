@@ -48,7 +48,7 @@ pub use setting::{Setting, Settings, said, setting, settings, settings_page, ste
 pub use sheet::{Over, Sheet, over, sheet};
 pub use step::{Step, step};
 pub use table::{Column, Sort, Table, col, table};
-pub use tabs::{Tab, Tabs, tab, tabs};
+pub use tabs::{Tab, Tabs, follow, tab, tabs};
 pub use talk::{Bubble, Happened, Held, bubble, happened, held};
 pub use theme_tile::{ThemeTile, theme_tile};
 pub use tree::{Node, Tree, node, tree};

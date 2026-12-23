@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use detached_core::backend::Past;
 use detached_core::limits::Snapshot;
 use gpui_kit::base::TestSupportExt;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     App, AppContext, Context, Div, Entity, EntityId, ExternalPaths, FocusHandle, FollowMode,
     InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement, Pixels, Render,
@@ -459,7 +460,10 @@ impl Render for ChatView {
         let fresh = row_count == 0;
         let composer = self.foot(panel_h, window, cx);
         let preparing = self.session.read(cx).preparing().cloned();
+        // The terminal has the room of the talk.
+        let only_foot = crate::terminal::is_expanded(cx);
         let body = match (preparing, fresh) {
+            _ if only_foot => div().child(composer),
             (Some(preparing), _) => column()
                 .gap_0()
                 .size_full()
@@ -473,19 +477,22 @@ impl Render for ChatView {
                 .child(self.transcript_pane(transcript, find_open, cx))
                 .child(composer),
         };
-        let body = findable(&find, body, None, None, window, cx);
+        let body = match only_foot {
+            true => body.into_any_element(),
+            false => findable(&find, body, None, None, window, cx).into_any_element(),
+        };
         div()
             .id("chat")
             .test_support()
             .relative()
-            .size_full()
+            .w_full()
+            .when(!only_foot, |d| d.h_full().child(measure_panel))
             .on_drop(cx.listener(|this, p: &ExternalPaths, _, cx| {
                 this.attach(p.paths().to_vec(), false, cx)
             }))
             .on_drop(
                 cx.listener(|this, f: &DragFile, _, cx| this.attach(vec![f.0.clone()], true, cx)),
             )
-            .child(measure_panel)
             .child(body)
             .into_any_element()
     }

@@ -289,7 +289,7 @@ impl Render for Loose {
             .min_h_0()
             .gap(space::SM)
             .child(
-                head::head(&shown, None, false)
+                head::head(&shown, None, false, false)
                     .children(plugin_controls)
                     .children(Code::save_button(&self.code, resource, window, cx))
                     .children(reading)
