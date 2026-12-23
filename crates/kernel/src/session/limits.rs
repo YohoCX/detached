@@ -100,6 +100,7 @@ mod tests {
                     read_at,
                     resets: None,
                     of: vec![],
+                    disabled: false,
                 }],
             )
             .unwrap();

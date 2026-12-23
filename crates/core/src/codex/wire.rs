@@ -454,6 +454,7 @@ pub(super) fn limits(v: &Value) -> Vec<Limit> {
                     resets: w["resetsAt"].as_u64().and_then(|s| s.checked_mul(1000)),
                     read_at,
                     of: of.clone(),
+                    disabled: false,
                 })
             })
         })

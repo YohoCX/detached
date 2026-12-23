@@ -3007,6 +3007,14 @@ impl Window {
         self.scale_factor = self.platform_window.scale_factor() * magnified;
         self.viewport_size = self.platform_window.content_size();
         self.mouse_position = self.platform_window.mouse_position().map(|v| v / magnified);
+        if magnified > 1. {
+            let most_x = (self.viewport_size.width * (1. - 1. / magnified)).max(Pixels::ZERO);
+            let most_y = (self.viewport_size.height * (1. - 1. / magnified)).max(Pixels::ZERO);
+            self.magnification.1 = point(
+                self.magnification.1.x.clamp(Pixels::ZERO, most_x),
+                self.magnification.1.y.clamp(Pixels::ZERO, most_y),
+            );
+        }
 
         self.refresh();
 

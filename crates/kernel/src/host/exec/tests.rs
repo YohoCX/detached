@@ -383,7 +383,7 @@ fn usage_query_returns_period_totals_and_grouped_rows() {
     };
     let (out, needs, _) = run(
         &snap,
-        "{ usage(period: DAYS_7, groupBy: PROVIDER) { period groupBy totals { turns inputTokens outputTokens cacheReadTokens cacheWriteTokens totalTokens durationMs reportedCostUsd estimatedCostUsd limitShare { window percent } } rows { key label totals { turns totalTokens } } } }",
+        "{ usage(period: DAYS_7, groupBy: PROVIDER) { period groupBy totals { turns inputTokens outputTokens cacheReadTokens cacheWriteTokens totalTokens durationMs reportedCostUsd estimatedCostUsd turnsWithoutCost limitShare { window percent } } rows { key label totals { turns totalTokens turnsWithoutCost } } } }",
     )
     .unwrap();
     assert!(needs.is_empty());
@@ -394,19 +394,22 @@ fn usage_query_returns_period_totals_and_grouped_rows() {
     assert_eq!(usage["totals"]["totalTokens"], 575);
     assert_eq!(usage["totals"]["reportedCostUsd"], 0.03);
     assert_eq!(usage["totals"]["estimatedCostUsd"], Value::Null);
+    assert_eq!(usage["totals"]["turnsWithoutCost"], 0);
     assert_eq!(
         usage["totals"]["limitShare"],
         json!([{"window": "5h", "percent": 1.5}])
     );
     assert_eq!(usage["rows"][0]["key"], "claude");
     assert_eq!(usage["rows"][0]["label"], "Claude Agent");
+    assert_eq!(usage["rows"][0]["totals"]["turnsWithoutCost"], 0);
 
     let (all, _, _) = run(
         &snap,
-        "{ usage(period: ALL, groupBy: KIND) { totals { turns } rows { key label } } }",
+        "{ usage(period: ALL, groupBy: KIND) { totals { turns turnsWithoutCost } rows { key label totals { turnsWithoutCost } } } }",
     )
     .unwrap();
     assert_eq!(all["data"]["usage"]["totals"]["turns"], 2);
+    assert_eq!(all["data"]["usage"]["totals"]["turnsWithoutCost"], 1);
     assert_eq!(all["data"]["usage"]["rows"].as_array().unwrap().len(), 2);
 }
 
@@ -425,6 +428,7 @@ fn agents_query_returns_readiness_models_and_remaining_limits() {
                 resets: Some(now + 3_600_000),
                 read_at: now,
                 of: vec![],
+                disabled: false,
             },
             detached_core::backend::Limit {
                 name: "Fable".into(),
@@ -432,6 +436,7 @@ fn agents_query_returns_readiness_models_and_remaining_limits() {
                 resets: Some(now + 7_200_000),
                 read_at: now,
                 of: vec!["fable".into()],
+                disabled: false,
             },
             detached_core::backend::Limit {
                 name: "Expired".into(),
@@ -439,6 +444,7 @@ fn agents_query_returns_readiness_models_and_remaining_limits() {
                 resets: Some(now.saturating_sub(60_000)),
                 read_at: now.saturating_sub(120_000),
                 of: vec![],
+                disabled: false,
             },
         ],
     )

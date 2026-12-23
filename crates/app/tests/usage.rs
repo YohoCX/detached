@@ -102,6 +102,7 @@ fn quota_line_opens_usage_screen_filters_periods_and_exports_csv(cx: &mut TestAp
             resets: None,
             read_at: detached_core::os::now_ms(),
             of: vec![],
+            disabled: false,
         };
         limits::record(&sb.state, CLAUDE.id, None, std::slice::from_ref(&window)).unwrap();
     });
@@ -189,11 +190,27 @@ fn settings_lists_seen_models_with_builtin_prices_and_overrides_change_report_co
     });
     app.simulate_resize(size(px(1400.), px(900.)));
 
-    // Open Usage screen: built-in gpt-6.2-sol price ($2/M in + $10/M out) estimates $7.00.
+    // Open Usage screen: built-in gpt-6.2-sol price ($2/M in + $10/M out) estimates $7.00,
+    // with `+` because codex-auto-review has no price.
     open_usage(&mut app);
     wait_until(&mut app, |app| {
-        label(app, "usage.total.cost").as_deref() == Some("Cost: ~$7.00")
+        label(app, "usage.total.cost").as_deref() == Some("Cost: ~$7.00 +")
     });
+    assert!(
+        label(&mut app, ("usage.row", 0usize))
+            .unwrap()
+            .contains("~$7.00 +")
+    );
+    let day_tip = app
+        .find(("usage.day", 0usize))
+        .unwrap()
+        .description()
+        .unwrap()
+        .to_owned();
+    assert!(
+        day_tip.contains("~$7.00 +") && day_tip.contains("not counted: codex-auto-review"),
+        "{day_tip}"
+    );
 
     // Open Settings › Usage: seen models appear in a table with built-in prices and unpriced status.
     app.click("usage.pricing");
@@ -201,6 +218,19 @@ fn settings_lists_seen_models_with_builtin_prices_and_overrides_change_report_co
     wait_until(&mut app, |app| {
         label(app, ("usage.price.row", 0usize)).as_deref() == Some("codex-auto-review")
             && label(app, ("usage.price.row", 1usize)).as_deref() == Some("gpt-6.2-sol")
+    });
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        let words = gpui_kit::base::test_support::texts(w);
+        let head = words
+            .iter()
+            .find(|t| t.text() == "Model")
+            .expect("Model header");
+        let first = words
+            .iter()
+            .find(|t| t.text() == "codex-auto-review")
+            .expect("first model row");
+        assert_eq!(head.bounds().left(), first.bounds().left());
     });
     let unk_desc = app
         .find(("usage.price.row", 0usize))
@@ -274,7 +304,7 @@ fn settings_lists_seen_models_with_builtin_prices_and_overrides_change_report_co
     assert!(app.find("settings").is_none());
     open_usage(&mut app);
     wait_until(&mut app, |app| {
-        label(app, "usage.total.cost").as_deref() == Some("Cost: ~$40.00")
+        label(app, "usage.total.cost").as_deref() == Some("Cost: ~$40.00 +")
     });
 
     // Reopen Settings › Usage and Reset to built-in; report returns to $7.00.
@@ -289,7 +319,7 @@ fn settings_lists_seen_models_with_builtin_prices_and_overrides_change_report_co
     app.press("escape");
     open_usage(&mut app);
     wait_until(&mut app, |app| {
-        label(app, "usage.total.cost").as_deref() == Some("Cost: ~$7.00")
+        label(app, "usage.total.cost").as_deref() == Some("Cost: ~$7.00 +")
     });
 }
 
@@ -790,7 +820,7 @@ fn usage_backfills_old_records_shows_unknown_cost_and_unpriced_models(cx: &mut T
     // Wait until background backfill finishes and refreshes Usage: total tokens include filled 42k Claude cache.
     wait_until(&mut app, |app| {
         label(app, "usage.total.turns").as_deref() == Some("Turns: 4")
-            && label(app, "usage.total.cost").as_deref() == Some("Cost: ~$0.26")
+            && label(app, "usage.total.cost").as_deref() == Some("Cost: ~$0.26 +")
             && app
                 .find("usage.total.cost")
                 .and_then(|e| e.description().map(String::from))
@@ -799,6 +829,13 @@ fn usage_backfills_old_records_shows_unknown_cost_and_unpriced_models(cx: &mut T
                         && d.contains("1 turn cost unknown")
                 })
     });
+    // The note under Cost wraps onto multiple lines instead of truncating on a single line.
+    let cost_height = app.find("usage.total.cost").unwrap().bounds().size.height;
+    let turns_height = app.find("usage.total.turns").unwrap().bounds().size.height;
+    assert!(
+        cost_height > turns_height,
+        "{cost_height:?} vs {turns_height:?}"
+    );
     assert_eq!(
         label(&mut app, "usage.total.tokens").as_deref(),
         Some("Tokens: 664.5k")
@@ -812,4 +849,83 @@ fn usage_backfills_old_records_shows_unknown_cost_and_unpriced_models(cx: &mut T
                 .is_some_and(|s| s.contains("105.0k tokens") && s.contains("cost unknown"))
         })
     });
+}
+
+#[gpui_kit::test]
+fn menu_foot_shows_the_limit_of_an_open_missions_model_else_the_default(cx: &mut TestAppContext) {
+    let mut app = open_app_with(cx, |sb| {
+        let _r = repo(sb, "alpha");
+        detached_core::chat_settings::Preset::save(&sb.state, |p| {
+            p.choices(CLAUDE.id).model = Some("claude-opus-5-6".into());
+        })
+        .unwrap();
+        let read_at = detached_core::os::now_ms();
+        let windows = [
+            Limit {
+                name: "Week".into(),
+                used: 20.,
+                resets: None,
+                read_at,
+                of: vec![],
+                disabled: false,
+            },
+            Limit {
+                name: "Fable".into(),
+                used: 95.,
+                resets: None,
+                read_at,
+                of: vec!["fable".into()],
+                disabled: false,
+            },
+        ];
+        limits::record(&sb.state, CLAUDE.id, None, &windows).unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+
+    let scope = app.workspace(|w, _| w.scope().clone());
+    wait_until(&mut app, |app| {
+        app.update(|_, cx| {
+            kernel::session::limits::get(cx, scope.clone())
+                .read(cx)
+                .value
+                .is_some()
+        })
+    });
+    assert!(label(&mut app, "rail.limit.claude").is_none());
+
+    let ws_id = app.workspace(|w, _| w.id().unwrap().to_owned());
+    let repo_path = app.sb.path("repos/alpha").display().to_string();
+    let chat = app.update(|_, cx| {
+        kernel::chat::local(
+            ws_id,
+            detached_core::sessions::MAIN.into(),
+            repo_path,
+            0,
+            vec![],
+            cx,
+        )
+    });
+    app.update(|_, cx| {
+        chat.update(cx, |c, cx| {
+            c.set(
+                detached_core::backend::Setting::Model("claude-fable-5-2".into()),
+                cx,
+            )
+        })
+        .unwrap();
+    });
+    wait_until(&mut app, |app| {
+        label(app, "rail.limit.claude").as_deref() == Some("Claude 5% left")
+    });
+
+    app.update(|_, cx| {
+        chat.update(cx, |c, cx| {
+            c.set(
+                detached_core::backend::Setting::Model("claude-opus-5-6".into()),
+                cx,
+            )
+        })
+        .unwrap();
+    });
+    wait_until(&mut app, |app| label(app, "rail.limit.claude").is_none());
 }

@@ -225,6 +225,7 @@ fn an_auto_chat_waits_for_a_saved_limit_reset_then_goes_on(cx: &mut TestAppConte
         resets: Some(resets),
         read_at: now,
         of: vec![],
+        disabled: false,
     };
     let account = s.read_with(cx, |s, _| s.account.clone());
     quota::record(
@@ -994,6 +995,7 @@ fn a_worker_transient_api_error_retries_instead_of_waiting_for_a_full_quota_wind
             read_at: council_record::now().max(0) as u64,
             resets: Some(future),
             of: vec![],
+            disabled: false,
         }],
     )
     .unwrap();

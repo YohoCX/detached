@@ -22,16 +22,42 @@ pub(super) fn spent(t: &Totals) -> Option<f64> {
     }
 }
 
-/// The whole cost, `~` when a part of it is counted from prices.
+/// Whether some turns in `t` have no known cost.
+fn partial(t: &Totals) -> bool {
+    t.turns_without_cost() > 0 || !t.unpriced_models.is_empty()
+}
+
+/// The whole cost, `~` when a part is from prices and `+` when a part has no known cost.
 pub fn cost(t: &Totals) -> String {
     if let Some(sum) = spent(t) {
         let about = if t.estimated_cost.is_some() { "~" } else { "" };
-        format!("{about}{}", usd(sum))
+        let plus = if partial(t) { " +" } else { "" };
+        format!("{about}{}{plus}", usd(sum))
     } else if t.unknown_cost_turns > 0 {
         "cost unknown".into()
     } else {
         "—".into()
     }
+}
+
+/// What part of `t` has no known cost, if any.
+pub(super) fn cost_missing(t: &Totals) -> Option<String> {
+    let mut parts = Vec::new();
+    if t.unknown_cost_turns > 0 {
+        parts.push(format!(
+            "{} cost unknown",
+            kit::fmt::count(t.unknown_cost_turns as usize, "turn", "turns")
+        ));
+    }
+    if !t.unpriced_models.is_empty() {
+        parts.push(format!("not counted: {}", t.unpriced_models.join(", ")));
+    } else if t.unpriced_turns > 0 {
+        parts.push(format!(
+            "{} without a price",
+            kit::fmt::count(t.unpriced_turns as usize, "turn", "turns")
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 /// Where the cost comes from, plus any unpriced models or unknown-cost turns.
@@ -50,13 +76,11 @@ pub fn cost_source(t: &Totals) -> String {
         (None, None) if !t.unpriced_models.is_empty() => {}
         (None, None) => parts.push("no cost and no prices".into()),
     }
-    if spent(t).is_some() && t.unknown_cost_turns > 0 {
-        parts.push(format!(
-            "{} cost unknown",
-            kit::fmt::count(t.unknown_cost_turns as usize, "turn", "turns")
-        ));
-    }
-    if !t.unpriced_models.is_empty() {
+    if spent(t).is_some() {
+        if let Some(missing) = cost_missing(t) {
+            parts.push(missing);
+        }
+    } else if !t.unpriced_models.is_empty() {
         parts.push(format!("not counted: {}", t.unpriced_models.join(", ")));
     }
     parts.join(" · ")
@@ -196,5 +220,33 @@ pub(super) fn time(ms: u64) -> String {
         (0, 0, s) => format!("{s}s"),
         (0, m, s) => format!("{m}m {s}s"),
         (h, m, _) => format!("{h}h {m}m"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_cost_marks_the_sum_with_plus_and_names_what_is_missing() {
+        let mut t = Totals {
+            estimated_cost: Some(4.20),
+            ..Totals::default()
+        };
+        assert_eq!(cost(&t), "~$4.20");
+        assert_eq!(cost_missing(&t), None);
+
+        t.unpriced_turns = 1;
+        t.unpriced_models = vec!["custom-x".into()];
+        assert_eq!(cost(&t), "~$4.20 +");
+        assert_eq!(cost_missing(&t).as_deref(), Some("not counted: custom-x"));
+        assert!(cost_source(&t).contains("not counted: custom-x"));
+
+        t.unknown_cost_turns = 2;
+        assert_eq!(cost(&t), "~$4.20 +");
+        assert_eq!(
+            cost_missing(&t).as_deref(),
+            Some("2 turns cost unknown · not counted: custom-x")
+        );
     }
 }

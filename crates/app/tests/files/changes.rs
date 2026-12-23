@@ -153,21 +153,21 @@ fn a_changed_file_shows_its_diff_and_the_keys_go_to_the_next(cx: &mut TestAppCon
     make_current(cx, &app);
     open_changes(cx);
     compare(cx, 1);
-    let all = ["README.md", "src/new.ts renamed", "notes.txt new"];
+    let all = ["notes.txt new", "README.md", "src/new.ts renamed"];
     wait_until(cx, |cx| changes(cx) == all);
-    cx.click("changes.file.1.0");
+    cx.click("changes.file.1.1");
     wait_until(cx, |cx| {
         label(cx, "changes.diff").as_deref() == Some("README.md, 2 added, 2 removed")
     });
-    assert_eq!(cx.find("changes.file.1.0").unwrap().selected(), Some(true));
+    assert_eq!(cx.find("changes.file.1.1").unwrap().selected(), Some(true));
     cx.press("down");
     cx.press("enter");
     assert_eq!(picked(cx).as_deref(), Some("src/new.ts"));
     for (key, file) in [
-        ("j", "notes.txt"),
-        ("j", "notes.txt"),
-        ("k", "src/new.ts"),
+        ("j", "src/new.ts"),
         ("k", "README.md"),
+        ("k", "notes.txt"),
+        ("k", "notes.txt"),
     ] {
         cx.press(key);
         assert_eq!(picked(cx).as_deref(), Some(file), "after {key}");
@@ -176,7 +176,7 @@ fn a_changed_file_shows_its_diff_and_the_keys_go_to_the_next(cx: &mut TestAppCon
     assert_eq!(picked(cx), None);
 
     // Show Diff takes the change picked last while the keyboard is in Changes.
-    cx.click("changes.file.1.1");
+    cx.click("changes.file.1.2");
     cx.press("secondary-d");
     wait_until(cx, |cx| cx.find("doc.diff.src/new.ts").is_some());
 }
@@ -306,8 +306,7 @@ fn the_tree_shows_the_status_of_a_file_and_a_changed_file_has_its_menu(cx: &mut 
     make_current(cx, &app_path);
     open_changes(cx);
     wait_until(cx, |cx| changes(cx).len() == 2);
-    // New files come first.
-    let row = "changes.file.0.1";
+    let row = "changes.file.0.0";
     let pick = |cx: &mut VisualTestContext, act: &'static str| {
         cx.update(|w, cx| w.right_click(row, cx));
         wait_until(cx, |cx| cx.find(act).is_some());
@@ -401,4 +400,38 @@ fn the_tab_counts_the_changes_of_the_mission_on_screen(cx: &mut TestAppContext) 
     std::fs::remove_file(tree.join("dirty.txt")).unwrap();
     cx.update(|_, cx| invalidate::status(cx, &tree.to_string_lossy()).detach());
     wait_count(cx, "1");
+}
+
+#[gpui_kit::test]
+fn changes_and_files_sort_numbers_as_people_count(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let r = repo(sb, "parts");
+        write(
+            &r,
+            [
+                ("part_10.rs", "10\n"),
+                ("part_2.rs", "2\n"),
+                ("part_1.rs", "1\n"),
+            ],
+        );
+    });
+    cx.click("sessions.row.main");
+    open_tree(cx, "parts");
+    wait_until(cx, |cx| {
+        tree_rows(cx)
+            .iter()
+            .any(|r| r.label() == Some("part_10.rs"))
+    });
+    let files: Vec<_> = tree_rows(cx)
+        .into_iter()
+        .filter_map(|r| r.label().map(str::to_owned))
+        .filter(|name| name.starts_with("part_"))
+        .collect();
+    assert_eq!(files, ["part_1.rs", "part_2.rs", "part_10.rs"]);
+
+    open_changes(cx);
+    compare(cx, 1);
+    wait_until(cx, |cx| {
+        changes(cx) == ["part_1.rs new", "part_2.rs new", "part_10.rs new"]
+    });
 }

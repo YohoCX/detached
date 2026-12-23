@@ -22,6 +22,9 @@ pub struct Limit {
     /// Lower-case parts of the ids of the models it counts; empty for all models.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub of: Vec<String>,
+    /// Reported as turned off by the provider; `merge` drops a saved window with this name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
 }
 
 /// Names of model groups that a limit saved without `of` may carry.
@@ -138,7 +141,10 @@ pub fn covers(limit: &Limit, model: Option<&str>) -> bool {
 }
 
 fn full(limit: &Limit, model: Option<&str>, now: u64) -> bool {
-    covers(limit, model) && limit.used >= 100. && limit.resets.is_none_or(|reset| reset > now)
+    !limit.disabled
+        && covers(limit, model)
+        && limit.used >= 100.
+        && limit.resets.is_none_or(|reset| reset > now)
 }
 
 pub fn used_up(windows: &[Limit], model: Option<&str>, now: u64) -> bool {
@@ -173,7 +179,16 @@ pub fn reset_time(at: u64) -> String {
 
 pub fn merge(saved: &mut Vec<Limit>, windows: &[Limit]) -> bool {
     let mut changed = false;
-    for window in windows.iter().filter(|l| l.used.is_finite()) {
+    for window in windows {
+        if window.disabled {
+            let before = saved.len();
+            saved.retain(|l| !(l.name == window.name && l.read_at <= window.read_at));
+            changed |= saved.len() != before;
+            continue;
+        }
+        if !window.used.is_finite() {
+            continue;
+        }
         if let Some(prior) = saved.iter_mut().find(|l| l.name == window.name) {
             if prior.read_at <= window.read_at && prior != window {
                 *prior = window.clone();
@@ -206,6 +221,7 @@ mod tests {
             resets: Some(500),
             read_at,
             of: vec![],
+            disabled: false,
         };
         let (hour, week) = (sample("5h", 12., 100), sample("Week", 90., 200));
         let core = &sb.state;
@@ -237,6 +253,7 @@ mod tests {
             resets,
             read_at: 10,
             of: of.iter().map(|&s| s.into()).collect(),
+            disabled: false,
         };
         let agy = [
             limit("Week", 70., &["gemini"], Some(1000)),
@@ -295,5 +312,53 @@ mod tests {
         ] {
             assert_eq!(covers(&named(name), Some(model)), counts, "{name} {model}");
         }
+    }
+
+    #[test]
+    fn merge_drops_a_window_that_the_agent_now_reports_as_disabled() {
+        let mut saved = vec![
+            Limit {
+                name: "Week".into(),
+                used: 70.,
+                resets: Some(1000),
+                read_at: 100,
+                of: vec!["gemini".into()],
+                disabled: false,
+            },
+            Limit {
+                name: "Claude and GPT models 5h".into(),
+                used: 100.,
+                resets: Some(500),
+                read_at: 100,
+                of: vec!["claude".into(), "gpt".into()],
+                disabled: false,
+            },
+        ];
+        // An older disabled report does not drop a newer saved window.
+        let older = Limit {
+            name: "Claude and GPT models 5h".into(),
+            used: 0.,
+            resets: None,
+            read_at: 50,
+            of: vec!["claude".into(), "gpt".into()],
+            disabled: true,
+        };
+        assert!(!merge(&mut saved, std::slice::from_ref(&older)));
+        assert_eq!(saved.len(), 2);
+
+        // A newer disabled report removes the saved window and is not itself stored.
+        let newer = Limit {
+            read_at: 200,
+            ..older
+        };
+        let unknown_disabled = Limit {
+            name: "Never saved".into(),
+            read_at: 200,
+            ..newer.clone()
+        };
+        assert!(merge(&mut saved, &[newer.clone(), unknown_disabled]));
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].name, "Week");
+        assert!(!merge(&mut saved, &[newer]));
     }
 }

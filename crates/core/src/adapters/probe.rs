@@ -132,11 +132,14 @@ pub fn parse_antigravity_limits(bytes: &[u8], read_at: u64) -> Option<Vec<backen
         && let Some(buckets) = root["buckets"].as_array()
     {
         for bucket in buckets {
-            if bucket["disabled"] == true {
-                continue;
-            }
-            let Some(used) = agy_used(bucket) else {
-                continue;
+            let disabled = bucket["disabled"] == true;
+            let used = if disabled {
+                0.0
+            } else {
+                let Some(used) = agy_used(bucket) else {
+                    continue;
+                };
+                used
             };
             let id = agy_str(bucket, &["bucketId", "id"]).unwrap_or_default();
             let cadence = agy_cadence(bucket);
@@ -147,7 +150,17 @@ pub fn parse_antigravity_limits(bytes: &[u8], read_at: u64) -> Option<Vec<backen
             } else {
                 label.or(cadence).unwrap_or(id)
             };
-            push_agy_limit(&mut out, name, used, of, bucket, read_at);
+            push_agy_limit(
+                &mut out,
+                backend::Limit {
+                    name,
+                    used,
+                    resets: (!disabled).then(|| agy_reset(bucket, read_at)).flatten(),
+                    read_at,
+                    of,
+                    disabled,
+                },
+            );
         }
     }
     if out.is_empty() {
@@ -160,11 +173,14 @@ pub fn parse_antigravity_limits(bytes: &[u8], read_at: u64) -> Option<Vec<backen
                 .get("quotaInfo")
                 .or_else(|| model.get("quota_info"))
                 .unwrap_or(model);
-            if model["disabled"] == true || quota["disabled"] == true {
-                continue;
-            }
-            let Some(used) = agy_used(quota) else {
-                continue;
+            let disabled = model["disabled"] == true || quota["disabled"] == true;
+            let used = if disabled {
+                0.0
+            } else {
+                let Some(used) = agy_used(quota) else {
+                    continue;
+                };
+                used
             };
             let id = agy_str(model, &["modelId", "id"])
                 .or_else(|| agy_str(&model["modelOrAlias"], &["model"]));
@@ -172,29 +188,26 @@ pub fn parse_antigravity_limits(bytes: &[u8], read_at: u64) -> Option<Vec<backen
                 .or_else(|| id.clone())
                 .unwrap_or_default();
             let of = agy_of(&name, id.as_deref());
-            push_agy_limit(&mut out, name, used, of, quota, read_at);
+            push_agy_limit(
+                &mut out,
+                backend::Limit {
+                    name,
+                    used,
+                    resets: (!disabled).then(|| agy_reset(quota, read_at)).flatten(),
+                    read_at,
+                    of,
+                    disabled,
+                },
+            );
         }
     }
     (!out.is_empty()).then_some(out)
 }
 
-fn push_agy_limit(
-    out: &mut Vec<backend::Limit>,
-    name: String,
-    used: f64,
-    of: Vec<String>,
-    source: &serde_json::Value,
-    read_at: u64,
-) {
-    let name = name.trim();
-    if !name.is_empty() && !out.iter().any(|l| l.name == name) {
-        out.push(backend::Limit {
-            name: name.into(),
-            used,
-            resets: agy_reset(source, read_at),
-            read_at,
-            of,
-        });
+fn push_agy_limit(out: &mut Vec<backend::Limit>, mut limit: backend::Limit) {
+    limit.name = limit.name.trim().into();
+    if !limit.name.is_empty() && !out.iter().any(|l| l.name == limit.name) {
+        out.push(limit);
     }
 }
 
@@ -212,11 +225,14 @@ fn parse_agy_groups(groups: &[serde_json::Value], read_at: u64, out: &mut Vec<ba
                 || group_name.eq_ignore_ascii_case("gemini models"));
         let before = out.len();
         for bucket in buckets {
-            if bucket["disabled"] == true {
-                continue;
-            }
-            let Some(used) = agy_used(bucket) else {
-                continue;
+            let disabled = bucket["disabled"] == true;
+            let used = if disabled {
+                0.0
+            } else {
+                let Some(used) = agy_used(bucket) else {
+                    continue;
+                };
+                used
             };
             let cadence = agy_cadence(bucket);
             let bucket_id = agy_str(bucket, &["bucketId", "id"]);
@@ -240,9 +256,19 @@ fn parse_agy_groups(groups: &[serde_json::Value], read_at: u64, out: &mut Vec<ba
                 name = format!("{name} {suffix}");
             }
             let of = agy_of(&group_name, bucket_id.as_deref());
-            push_agy_limit(out, name, used, of, bucket, read_at);
+            push_agy_limit(
+                out,
+                backend::Limit {
+                    name,
+                    used,
+                    resets: (!disabled).then(|| agy_reset(bucket, read_at)).flatten(),
+                    read_at,
+                    of,
+                    disabled,
+                },
+            );
         }
-        if primary && out.len() > before {
+        if primary && out[before..].iter().any(|l| !l.disabled) {
             used_primary = true;
         }
     }
@@ -660,16 +686,34 @@ mod tests {
         let raw = br#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.3,"reset_time":"2026-12-25T09:31:08Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.99,"reset_time":"2026-12-23T23:34:43Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":0,"reset_time":"2026-12-25T09:03:16Z"},{"id":"3p-5h","window":"5h","disabled":true,"remaining_fraction":1}]}]}}}"#;
         let read_at = crate::utc::rfc3339_ms("2026-12-23T19:00:00Z").unwrap() as u64;
         let limits = parse_antigravity_limits(raw, read_at).unwrap();
-        assert_eq!(limits.len(), 3);
-        assert_eq!(limits[0].name, "Week");
-        assert_eq!(limits[0].of, ["gemini"]);
-        assert!((limits[0].used - 70.0).abs() < 1e-6);
-        assert_eq!(limits[1].name, "5h");
-        assert_eq!(limits[1].of, ["gemini"]);
-        assert!((limits[1].used - 1.0).abs() < 1e-6);
-        assert_eq!(limits[2].name, "Claude and GPT models");
-        assert_eq!(limits[2].of, ["claude", "gpt"]);
-        assert!((limits[2].used - 100.0).abs() < 1e-6);
+        let active: Vec<_> = limits.iter().filter(|l| !l.disabled).collect();
+        assert_eq!(active.len(), 3);
+        assert_eq!(active[0].name, "Week");
+        assert_eq!(active[0].of, ["gemini"]);
+        assert!((active[0].used - 70.0).abs() < 1e-6);
+        assert_eq!(active[1].name, "5h");
+        assert_eq!(active[1].of, ["gemini"]);
+        assert!((active[1].used - 1.0).abs() < 1e-6);
+        assert_eq!(active[2].name, "Claude and GPT models");
+        assert_eq!(active[2].of, ["claude", "gpt"]);
+        assert!((active[2].used - 100.0).abs() < 1e-6);
+        let disabled: Vec<_> = limits.iter().filter(|l| l.disabled).collect();
+        assert_eq!(disabled.len(), 1);
+        assert_eq!(disabled[0].name, "Claude and GPT models 5h");
+
+        let mut saved = vec![backend::Limit {
+            name: "Claude and GPT models 5h".into(),
+            used: 90.0,
+            resets: None,
+            read_at: read_at - 1,
+            of: vec!["claude".into(), "gpt".into()],
+            disabled: false,
+        }];
+        assert!(crate::limits::merge(&mut saved, &limits));
+        assert_eq!(
+            saved.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
+            ["Week", "5h", "Claude and GPT models"]
+        );
         assert!(!crate::limits::used_up(
             &limits,
             Some("gemini-4-neon"),

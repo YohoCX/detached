@@ -4,7 +4,9 @@ use detached_core::adapters::{Provider, QUOTA_PROVIDERS};
 use detached_core::backend::Limit;
 use detached_core::chat_settings::Preset;
 use detached_core::limits::covers;
+use detached_core::sessions::MAIN;
 use gpui_kit::{App, IntoElement, Pixels, SharedString, Window};
+use kernel::calls::ScopeId;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
@@ -31,14 +33,51 @@ fn age(limit: &Limit, now: i64) -> Option<i64> {
     Some(now - limit.read_at as i64 / 1000).filter(|age| *age > OLD)
 }
 
-/// The most used one that counts `model`; another, or one whose reset has passed, only when there
-/// is no better.
-fn nearest<'a>(limits: &'a [Limit], model: Option<&str>, now: i64) -> Option<&'a Limit> {
-    let fits = |l: &Limit| (covers(l, model), !ended(l, now));
+fn covers_any(limit: &Limit, models: &[Option<&str>]) -> bool {
+    models.iter().any(|model| covers(limit, *model))
+}
+
+/// The most used one that counts any of `models`; another, or one whose reset has passed, only
+/// when there is no better.
+fn nearest<'a>(limits: &'a [Limit], models: &[Option<&str>], now: i64) -> Option<&'a Limit> {
+    let fits = |l: &Limit| (covers_any(l, models), !ended(l, now));
     limits.iter().max_by(|a, b| {
         let by_use = a.used.total_cmp(&b.used);
         fits(a).cmp(&fits(b)).then(by_use)
     })
+}
+
+/// Models used by open missions on `provider`, else the provider's default model.
+fn models_in_use(
+    provider: &str,
+    scope: &ScopeId,
+    preset: &Preset,
+    cx: &App,
+) -> Vec<Option<String>> {
+    let ws = Workspace::get(cx);
+    let open = |id: &str| id == MAIN || ws.sessions().iter().any(|s| s.visible() && s.id == id);
+    let mut models = Vec::new();
+    for chat in kernel::chat::all(scope, cx) {
+        let chat = chat.read(cx);
+        if chat.provider.id != provider || !chat.owner().is_none_or(|(_, id)| open(id)) {
+            continue;
+        }
+        let raw = chat
+            .current()
+            .and_then(|s| s.read(cx).option("model"))
+            .or(chat.model.as_deref());
+        let resolved = raw
+            .and_then(|m| preset.resolve(provider, Some(m)))
+            .or_else(|| preset.model(provider))
+            .map(str::to_owned);
+        if !models.contains(&resolved) {
+            models.push(resolved);
+        }
+    }
+    if models.is_empty() {
+        models.push(preset.model(provider).map(str::to_owned));
+    }
+    models
 }
 
 /// A limit's name, with its models' when it is not of those in use.
@@ -85,12 +124,12 @@ fn text_width(words: &str, size: Pixels, window: &Window, cx: &App) -> Pixels {
 fn row(
     provider: &Provider,
     limits: &[Limit],
-    model: Option<&str>,
+    models: &[Option<&str>],
     now: i64,
     window: &Window,
     cx: &App,
 ) -> Option<ListRow> {
-    let limit = nearest(limits, model, now)?;
+    let limit = nearest(limits, models, now)?;
     let (id, name) = (provider.id, provider.short_name);
     let left = 100. - limit.used.clamp(0., 100.);
     let word = format!("{left:.0}% left");
@@ -101,7 +140,7 @@ fn row(
     };
     let lines: Vec<_> = limits
         .iter()
-        .map(|l| told(name, l, covers(l, model), now))
+        .map(|l| told(name, l, covers_any(l, models), now))
         .collect();
     let inner = width::rail() - space::SM * 4.;
     let name_w = text_width(name, text::small(), window, cx);
@@ -137,11 +176,17 @@ impl Shell {
             .into_iter()
             .filter(|p| kernel::session::limits::supported(p, &scope, cx))
             .filter_map(|provider| {
-                let limits = all.current(provider.id);
+                let limits: Vec<Limit> = all
+                    .current(provider.id)
+                    .iter()
+                    .filter(|l| !l.disabled)
+                    .cloned()
+                    .collect();
+                let owned = models_in_use(provider.id, &scope, &preset, cx);
+                let models: Vec<Option<&str>> = owned.iter().map(Option::as_deref).collect();
                 let near = |l: &Limit| l.used >= SHOWN && !ended(l, now);
-                let model = preset.model(provider.id);
-                nearest(limits, model, now).filter(|l| near(l))?;
-                row(provider, limits, model, now, window, cx)
+                nearest(&limits, &models, now).filter(|l| near(l))?;
+                row(provider, &limits, &models, now, window, cx)
             })
             .collect()
     }
@@ -158,6 +203,7 @@ mod tests {
             resets,
             read_at: 1_000_000,
             of: vec![],
+            disabled: false,
         }
     }
 
@@ -171,28 +217,40 @@ mod tests {
 
     #[test]
     fn the_limit_that_ends_first_is_shown_and_a_passed_one_only_alone() {
-        assert!(nearest(&[], None, 0).is_none());
+        assert!(nearest(&[], &[None], 0).is_none());
         let (day, week) = (limit("5h", 41., None), limit("Week", 83., Some(50_000)));
         let both = [day, week];
-        assert_eq!(nearest(&both, None, 10).unwrap().name, "Week");
-        assert_eq!(nearest(&both, None, 60).unwrap().name, "5h");
-        assert_eq!(nearest(&both[1..], None, 60).unwrap().name, "Week");
+        assert_eq!(nearest(&both, &[None], 10).unwrap().name, "Week");
+        assert_eq!(nearest(&both, &[None], 60).unwrap().name, "5h");
+        assert_eq!(nearest(&both[1..], &[None], 60).unwrap().name, "Week");
     }
 
     #[test]
-    fn nearest_follows_the_model_in_use_and_tip_names_other_groups() {
+    fn nearest_follows_the_models_in_use_and_tip_names_other_groups() {
         let mut gemini = limit("Week", 69., Some(4_600_000));
         gemini.of = vec!["gemini".into()];
         let mut claude = limit("Claude and GPT models", 100., Some(4_600_000));
         claude.of = vec!["claude".into(), "gpt".into()];
         let both = [gemini, claude];
-        assert_eq!(nearest(&both, None, 1000).unwrap().name, "Week");
+        assert_eq!(nearest(&both, &[None], 1000).unwrap().name, "Week");
         assert_eq!(
-            nearest(&both, Some("gemini-4-neon"), 1000).unwrap().name,
+            nearest(&both, &[Some("gemini-4-neon")], 1000).unwrap().name,
             "Week"
         );
         assert_eq!(
-            nearest(&both, Some("claude-opus-5-6"), 1000).unwrap().name,
+            nearest(&both, &[Some("claude-opus-5-6")], 1000)
+                .unwrap()
+                .name,
+            "Claude and GPT models"
+        );
+        assert_eq!(
+            nearest(
+                &both,
+                &[Some("gemini-4-neon"), Some("claude-opus-5-6")],
+                1000
+            )
+            .unwrap()
+            .name,
             "Claude and GPT models"
         );
         assert!(

@@ -20,6 +20,7 @@ pub(super) struct Summary {
     conversation: Option<String>,
     topic: Option<String>,
     title: Option<String>,
+    model: Option<String>,
     current: Option<EntityId>,
 }
 
@@ -252,6 +253,11 @@ impl Chat {
             conversation: self.conversation(cx).map(str::to_owned),
             topic: self.topic(cx).map(str::to_owned),
             title: self.title(cx).map(str::to_owned),
+            model: self
+                .current()
+                .and_then(|s| s.read(cx).option("model"))
+                .or(self.model.as_deref())
+                .map(str::to_owned),
             current: self.current().map(Entity::entity_id),
         }
     }

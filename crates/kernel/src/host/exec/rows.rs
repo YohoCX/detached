@@ -488,6 +488,9 @@ pub(super) const RESOLVERS: &[(&str, &str, Resolve)] = &[
     ("UsageTotals", "estimatedCostUsd", |_, n, _| {
         Ok(Out::Value(n.row()["estimatedCostUsd"].clone()))
     }),
+    ("UsageTotals", "turnsWithoutCost", |_, n, _| {
+        Ok(Out::Value(n.row()["turnsWithoutCost"].clone()))
+    }),
     ("UsageTotals", "limitShare", |_, n, _| {
         Ok(Out::Rows(
             n.row()["limitShare"]

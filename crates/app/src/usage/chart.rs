@@ -14,7 +14,9 @@ use kit::patterns::empty;
 use kit::theme::Tone;
 use kit::tokens::{DOT, HAIR, bars, radius, space};
 
-use super::format::{as_of_date, cost, cost_source, share, share_tip, time, tokens_split};
+use super::format::{
+    as_of_date, cost, cost_missing, cost_source, share, share_tip, time, tokens_split,
+};
 use super::view::MachineNote;
 
 fn ink(provider: &str, cx: &App) -> Hsla {
@@ -38,7 +40,7 @@ pub(super) fn sums(t: &Totals, notes: &[MachineNote], cx: &App) -> AnyElement {
             .gap(space::XS)
             .child(tiny(name).dim())
             .child(title(value))
-            .child(tiny(more).faint())
+            .child(tiny(more).faint().wraps())
     };
     let cards = row()
         .id("usage.header")
@@ -164,6 +166,9 @@ fn bar(n: usize, day: &DayRow, report: &Report, most: u64, cx: &App) -> AnyEleme
     } else {
         format!("{}: 0 tokens", day.day)
     };
+    if let Some(missing) = cost_missing(&day.totals) {
+        words += &format!("\n{missing}");
+    }
     let mut parts = vec![];
     for agent in &report.by_provider {
         if let Some(agent_totals) = day.by_provider.get(&agent.key) {

@@ -17,7 +17,7 @@ fn head() -> f32 {
 }
 
 fn card() -> f32 {
-    f32::from(height::row()) * 2.
+    f32::from(height::words()) * 3. + f32::from(space::XS) * 2. + f32::from(HAIR) * 2.
 }
 
 fn step() -> f32 {
@@ -291,6 +291,7 @@ fn finding_card(
     };
     let id = SharedString::from(format!("council.flow.{}.{}", n.column, f.id));
     list_row(id, f.title.clone())
+        .lines(2)
         .under(sort.clone())
         .says(format!("{} · {sort}", f.title))
         .tip(tip)

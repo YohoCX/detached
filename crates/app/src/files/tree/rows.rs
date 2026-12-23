@@ -320,7 +320,10 @@ impl Tree {
                     },
                 });
                 if open {
-                    for entry in group.items.iter().filter(|i| !i.overridden) {
+                    let mut entries: Vec<_> =
+                        group.items.iter().filter(|i| !i.overridden).collect();
+                    entries.sort_by(|a, b| kit::fmt::natural(&a.name, &b.name));
+                    for entry in entries {
                         out.push(Line {
                             repo: repo.into(),
                             kind: Kind::PrivateFile {

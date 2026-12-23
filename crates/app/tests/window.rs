@@ -362,6 +362,32 @@ fn two_fingers_move_the_enlarged_picture_to_its_edge(cx: &mut TestAppContext) {
     assert_eq!(picture(app), (1., Point::default()));
 }
 
+#[gpui_kit::test]
+fn shrinking_an_enlarged_window_clamps_the_picture_offset(cx: &mut TestAppContext) {
+    let app = &mut open_app(cx);
+    wide(app);
+    pinch(app, Point::default(), 1.);
+    let event = ScrollEvent {
+        position: point(px(300.), px(200.)),
+        delta: ScrollDelta::Pixels(point(px(-9000.), px(-9000.))),
+        ..Default::default()
+    };
+    sends(app, event);
+    let (by, at) = picture(app);
+    assert_eq!(
+        at,
+        point(px(1400.) * (1. - 1. / by), px(900.) * (1. - 1. / by))
+    );
+
+    app.simulate_resize(size(px(900.), px(600.)));
+    settle(app);
+    let (by, at) = picture(app);
+    assert_eq!(
+        at,
+        point(px(900.) * (1. - 1. / by), px(600.) * (1. - 1. / by))
+    );
+}
+
 fn first_text_top(app: &mut VisualTestContext, scope: &'static str) -> Pixels {
     app.update(|w, cx| {
         w.render_frame(cx);

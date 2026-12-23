@@ -162,7 +162,15 @@ fn cells(n: usize, data: &PriceRow, this: &WeakEntity<Page>) -> Vec<AnyElement> 
             }
         });
     let mut out = Vec::with_capacity(6);
-    out.push(name.into_any_element());
+    // Cancel the row's own horizontal inset so names align with the `Model` header.
+    out.push(
+        div()
+            .flex_1()
+            .min_w_0()
+            .mx(-space::SM)
+            .child(name)
+            .into_any_element(),
+    );
     for (col_ix, (cell_id, col_name)) in RATES.iter().enumerate() {
         if let Some((active, state)) = &data.editing
             && *active == col_ix

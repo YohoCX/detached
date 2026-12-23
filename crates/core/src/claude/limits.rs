@@ -3,12 +3,22 @@ use serde_json::Value;
 use super::text;
 use crate::backend::Limit;
 
-/// The plan's windows, as `/usage` shows them; one without a figure or turned off is left out.
+/// The plan's windows, as `/usage` shows them; turned-off ones stay marked so `merge` drops them.
 pub(super) fn limits(r: &Value) -> Vec<Limit> {
     let read_at = crate::os::now_ms();
     let window = |name: String, of: Vec<String>, w: &Value| {
-        if name.is_empty() || w["disabled"] == true {
+        if name.is_empty() {
             return None;
+        }
+        if w["disabled"] == true {
+            return Some(Limit {
+                name,
+                used: 0.,
+                resets: None,
+                read_at,
+                of,
+                disabled: true,
+            });
         }
         let resets = w["resets_at"].as_str().and_then(crate::utc::rfc3339_ms);
         Some(Limit {
@@ -17,6 +27,7 @@ pub(super) fn limits(r: &Value) -> Vec<Limit> {
             resets: resets.map(|ms| ms as u64),
             read_at,
             of,
+            disabled: false,
         })
     };
     let all = [("5h", "five_hour"), ("Week", "seven_day")]

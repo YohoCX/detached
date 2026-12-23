@@ -4,7 +4,7 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Decorations, Div, ElementId, Global, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Pixels, Point, Stateful, StatefulInteractiveElement,
-    Styled, Window, WindowControlArea, point, prelude::FluentBuilder,
+    Styled, Tiling, Window, WindowControlArea, point, prelude::FluentBuilder,
 };
 
 use crate::basis::{Icon, row};
@@ -41,11 +41,14 @@ pub fn set_chrome(kind: Option<Chrome>, cx: &mut App) {
     cx.refresh_windows();
 }
 
-fn linux_controls(decorations: Decorations) -> bool {
+fn show_linux_controls(maximized: bool, fullscreen: bool, tiling: Tiling) -> bool {
+    !fullscreen && (maximized || !(tiling.top && tiling.left && tiling.bottom && tiling.right))
+}
+
+fn linux_controls(maximized: bool, fullscreen: bool, decorations: Decorations) -> bool {
     matches!(
         decorations,
-        Decorations::Client { tiling }
-            if !(tiling.top && tiling.left && tiling.bottom && tiling.right)
+        Decorations::Client { tiling } if show_linux_controls(maximized, fullscreen, tiling)
     )
 }
 
@@ -58,7 +61,13 @@ pub fn chrome(window: &Window, cx: &App) -> Chrome {
     }
     if MAC {
         Chrome::Mac
-    } else if !LINUX || linux_controls(window.window_decorations()) {
+    } else if !LINUX
+        || linux_controls(
+            window.is_maximized(),
+            window.is_fullscreen(),
+            window.window_decorations(),
+        )
+    {
         Chrome::Controls
     } else {
         Chrome::None
@@ -253,7 +262,7 @@ pub(crate) fn buttons(window: &Window, cx: &App) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{TestAppContext, Tiling, div};
+    use gpui_kit::{TestAppContext, div};
 
     use super::*;
     use crate::stage::stage;
@@ -278,10 +287,41 @@ mod tests {
             bottom: true,
             right: false,
         };
-        assert!(!linux_controls(Decorations::Server));
-        assert!(!linux_controls(Decorations::Client { tiling: all }));
-        assert!(linux_controls(Decorations::Client { tiling: floating }));
-        assert!(linux_controls(Decorations::Client { tiling: half }));
+        assert!(!show_linux_controls(false, false, all));
+        assert!(show_linux_controls(true, false, all));
+        assert!(show_linux_controls(false, false, floating));
+        assert!(show_linux_controls(true, false, floating));
+        assert!(show_linux_controls(false, false, half));
+        assert!(!show_linux_controls(false, true, floating));
+        assert!(!show_linux_controls(true, true, all));
+
+        assert!(!linux_controls(false, false, Decorations::Server));
+        assert!(!linux_controls(true, false, Decorations::Server));
+        assert!(!linux_controls(
+            false,
+            false,
+            Decorations::Client { tiling: all }
+        ));
+        assert!(linux_controls(
+            true,
+            false,
+            Decorations::Client { tiling: all }
+        ));
+        assert!(linux_controls(
+            false,
+            false,
+            Decorations::Client { tiling: floating }
+        ));
+        assert!(linux_controls(
+            false,
+            false,
+            Decorations::Client { tiling: half }
+        ));
+        assert!(!linux_controls(
+            true,
+            true,
+            Decorations::Client { tiling: all }
+        ));
     }
 
     #[test]

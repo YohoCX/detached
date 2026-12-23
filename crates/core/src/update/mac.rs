@@ -182,6 +182,50 @@ pub(super) fn recover_running_app() -> Result<Option<PathBuf>> {
     Ok(recover(&app)?.then(|| app.join("Contents/MacOS/detached")))
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn prepare_stage(
+    app: &Path,
+    stage: tempfile::TempDir,
+    journal: &Path,
+    verify: impl FnOnce(&Path) -> Result<()>,
+    forget: impl FnOnce(&Path),
+) -> Result<(PathBuf, Journal)> {
+    let candidate = stage.path().join("Detached.app");
+    let staged = stage
+        .path()
+        .file_name()
+        .ok_or_else(|| Error::Other("Invalid update directory".into()))?
+        .to_string_lossy()
+        .into_owned();
+    let result = (|| {
+        let record = Journal {
+            staging: staged,
+            installed: identity(app)?,
+            candidate: identity(&candidate)?,
+            committed: false,
+        };
+        verify(&candidate)?;
+        Ok(record)
+    })();
+    let record = match result {
+        Ok(record) => record,
+        Err(e) => {
+            forget(&candidate);
+            return Err(e);
+        }
+    };
+    // The journal owns both bundles from here until the next launch or rollback.
+    let stage = stage.keep();
+    if let Err(e) = save(journal, &record) {
+        if !journal.exists() {
+            forget(&candidate);
+            let _ = fs::remove_dir_all(stage);
+        }
+        return Err(e);
+    }
+    Ok((stage, record))
+}
+
 #[cfg(target_os = "macos")]
 pub(super) fn apply(app: &Path, package: &Path) -> Result<()> {
     use std::process::Command;
@@ -198,32 +242,14 @@ pub(super) fn apply(app: &Path, package: &Path) -> Result<()> {
         .parent()
         .ok_or_else(|| Error::Other("An update journal needs a parent directory".into()))?;
     let stage = tempfile::Builder::new().prefix(STAGE).tempdir_in(dir)?;
-    let candidate = stage.path().join("Detached.app");
-    let staged = stage
-        .path()
-        .file_name()
-        .ok_or_else(|| Error::Other("Invalid update directory".into()))?;
     command(
         Command::new("/usr/bin/ditto")
             .args(["-x", "-k"])
             .arg(package)
             .arg(stage.path()),
     )?;
-    let mut record = Journal {
-        staging: staged.to_string_lossy().into_owned(),
-        installed: identity(app)?,
-        candidate: identity(&candidate)?,
-        committed: false,
-    };
-    verify(app, &candidate)?;
-    // The journal owns both bundles from here until the next launch or rollback.
-    let stage = stage.keep();
-    if let Err(e) = save(&journal, &record) {
-        if !journal.exists() {
-            let _ = fs::remove_dir_all(stage);
-        }
-        return Err(e);
-    }
+    let (stage, mut record) = prepare_stage(app, stage, &journal, |c| verify(app, c), forget)?;
+    let candidate = stage.join("Detached.app");
     let updated = (|| {
         exchange(app, &candidate)?;
         smoke(app, &stage)?;
@@ -367,5 +393,56 @@ mod tests {
             assert!(!stage.exists());
             assert!(!recover(&app).unwrap());
         }
+    }
+
+    #[test]
+    fn failed_verify_or_save_forgets_and_removes_the_staged_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("Detached.app");
+        fs::create_dir(&app).unwrap();
+
+        let stage = tempfile::Builder::new()
+            .prefix(STAGE)
+            .tempdir_in(dir.path())
+            .unwrap();
+        let stage_path = stage.path().to_path_buf();
+        let candidate = stage_path.join("Detached.app");
+        fs::create_dir(&candidate).unwrap();
+        let mut forgotten = Vec::new();
+        let journal = journal_path(&app).unwrap();
+        assert!(
+            prepare_stage(
+                &app,
+                stage,
+                &journal,
+                |_| Err(Error::Other("bad signature".into())),
+                |p| forgotten.push(p.to_path_buf()),
+            )
+            .is_err()
+        );
+        assert_eq!(forgotten, [candidate]);
+        assert!(!stage_path.exists());
+
+        let stage = tempfile::Builder::new()
+            .prefix(STAGE)
+            .tempdir_in(dir.path())
+            .unwrap();
+        let stage_path = stage.path().to_path_buf();
+        let candidate = stage_path.join("Detached.app");
+        fs::create_dir(&candidate).unwrap();
+        forgotten.clear();
+        let missing_journal = dir.path().join("missing/update.json");
+        assert!(
+            prepare_stage(
+                &app,
+                stage,
+                &missing_journal,
+                |_| Ok(()),
+                |p| forgotten.push(p.to_path_buf()),
+            )
+            .is_err()
+        );
+        assert_eq!(forgotten, [candidate]);
+        assert!(!stage_path.exists());
     }
 }

@@ -144,6 +144,8 @@ pub struct Totals {
     pub input_includes_cache_turns: u64,
     #[serde(default)]
     pub unknown_cost_turns: u64,
+    #[serde(default)]
+    pub unpriced_turns: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unpriced_models: Vec<String>,
     pub duration_ms: u64,
@@ -161,6 +163,10 @@ impl Totals {
 
     pub fn total_tokens(&self) -> u64 {
         self.prompt_tokens().saturating_add(self.output_tokens)
+    }
+
+    pub fn turns_without_cost(&self) -> u64 {
+        self.unknown_cost_turns.saturating_add(self.unpriced_turns)
     }
 
     fn push_unpriced(&mut self, model: &str) {
@@ -199,17 +205,20 @@ impl Totals {
             self.reported_cost = Some(self.reported_cost.unwrap_or(0.0) + c);
         } else if let Some(c) = estimated.filter(|c| c.is_finite() && *c >= 0.0) {
             self.estimated_cost = Some(self.estimated_cost.unwrap_or(0.0) + c);
-        } else if (item.metrics.tokens.is_some()
+        } else if item.metrics.tokens.is_some()
             || item.metrics.cache_read.is_some()
-            || item.metrics.cache_write.is_some())
-            && let Some(model) = item
+            || item.metrics.cache_write.is_some()
+        {
+            self.unpriced_turns = self.unpriced_turns.saturating_add(1);
+            if let Some(model) = item
                 .metrics
                 .model
                 .as_deref()
                 .map(str::trim)
                 .filter(|m| !m.is_empty())
-        {
-            self.push_unpriced(model);
+            {
+                self.push_unpriced(model);
+            }
         }
         for share in &item.metrics.limit_share {
             if share.percent.is_finite() && share.percent >= 0.0 {
@@ -238,6 +247,7 @@ impl Totals {
         self.input_includes_cache_turns = self
             .input_includes_cache_turns
             .saturating_add(other.input_includes_cache_turns);
+        self.unpriced_turns = self.unpriced_turns.saturating_add(other.unpriced_turns);
         self.duration_ms = self.duration_ms.saturating_add(other.duration_ms);
         if let Some(c) = other.reported_cost.filter(|c| c.is_finite() && *c >= 0.0) {
             self.reported_cost = Some(self.reported_cost.unwrap_or(0.0) + c);
@@ -369,7 +379,7 @@ impl Report {
 
     pub fn csv(&self, group: GroupBy) -> String {
         let mut out = String::from(
-            "group,key,label,turns,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,total_tokens,duration_ms,reported_cost_usd,estimated_cost_usd\n",
+            "group,key,label,turns,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,total_tokens,duration_ms,reported_cost_usd,estimated_cost_usd,turns_without_cost\n",
         );
         let name = group.as_str();
         let mut push = |key: &str, label: &str, t: &Totals| {
@@ -381,7 +391,7 @@ impl Report {
                 .map_or_else(String::new, |c| format!("{c:.6}"));
             let _ = writeln!(
                 out,
-                "{},{},{},{},{},{},{},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{}",
                 csv_cell(name),
                 csv_cell(key),
                 csv_cell(label),
@@ -394,6 +404,7 @@ impl Report {
                 t.duration_ms,
                 reported,
                 estimated,
+                t.turns_without_cost(),
             );
         };
         match group {

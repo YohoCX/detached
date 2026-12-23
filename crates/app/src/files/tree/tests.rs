@@ -3,7 +3,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use detached_core::git::files::TreeSettings;
 use detached_core::types::{FileChange, FileEntry};
 
-use super::model::{NESTING, Row, build_tree, flatten, natural, rules};
+use kit::fmt::natural;
+
+use super::model::{NESTING, Row, build_tree, flatten, rules};
 
 fn entry(path: &str, change: Option<char>) -> FileEntry {
     FileEntry {

@@ -542,6 +542,7 @@ fn usage_totals_row(t: &detached_core::usage::Totals) -> Value {
         "durationMs": t.duration_ms,
         "reportedCostUsd": t.reported_cost,
         "estimatedCostUsd": t.estimated_cost,
+        "turnsWithoutCost": t.turns_without_cost(),
         "limitShare": shares,
     })
 }

@@ -141,6 +141,7 @@ type UsageReport {
 type UsageTotals {
   turns: Int!  inputTokens: Int!  outputTokens: Int!  cacheReadTokens: Int!  cacheWriteTokens: Int!
   totalTokens: Int!  durationMs: Int!  reportedCostUsd: Float  estimatedCostUsd: Float
+  turnsWithoutCost: Int!
   limitShare: [UsageLimitShare!]!
 }
 type UsageRow {

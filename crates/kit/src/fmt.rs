@@ -1,5 +1,9 @@
 //! Shared display-text formatting helpers.
 
+use std::cmp::Ordering;
+use std::iter::{self, Peekable};
+use std::str::Chars;
+
 pub fn capitalize(s: &str) -> String {
     let mut chars = s.chars();
     chars
@@ -50,6 +54,34 @@ pub fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+/// Orders names ignoring case and comparing runs of ASCII digits by value.
+pub fn natural(a: &str, b: &str) -> Ordering {
+    fn number(s: &mut Peekable<Chars>) -> (usize, String) {
+        let n: String = iter::from_fn(|| s.next_if(char::is_ascii_digit)).collect();
+        let n = n.trim_start_matches('0');
+        (n.len(), n.into())
+    }
+    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        let o = match (a.peek().copied(), b.peek().copied()) {
+            (None, None) => return Ordering::Equal,
+            (None, _) => Ordering::Less,
+            (_, None) => Ordering::Greater,
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                number(&mut a).cmp(&number(&mut b))
+            }
+            (Some(x), Some(y)) => {
+                a.next();
+                b.next();
+                x.to_lowercase().cmp(y.to_lowercase())
+            }
+        };
+        if o.is_ne() {
+            return o;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,5 +121,31 @@ mod tests {
         assert_eq!(count(0, "repo", "repos"), "0 repos");
         assert_eq!(count(1, "repo", "repos"), "1 repo");
         assert_eq!(count(2, "repo", "repos"), "2 repos");
+    }
+
+    #[test]
+    fn natural_sorts_numbers_by_value_and_ignores_case() {
+        let mut names = [
+            "part_10.rs",
+            "part_2.rs",
+            "part_1.rs",
+            "B.rs",
+            "a.rs",
+            "x01",
+            "x1",
+        ];
+        names.sort_by(|a, b| natural(a, b));
+        assert_eq!(
+            names,
+            [
+                "a.rs",
+                "B.rs",
+                "part_1.rs",
+                "part_2.rs",
+                "part_10.rs",
+                "x01",
+                "x1",
+            ]
+        );
     }
 }

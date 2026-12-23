@@ -118,6 +118,7 @@ fn shares_require_both_samples_in_the_same_window() {
         resets,
         read_at: 0,
         of: vec![],
+        disabled: false,
     };
     let before = [
         limit("5h", 12., Some(1)),

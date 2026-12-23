@@ -141,6 +141,8 @@ fn show(cx: &mut App) {
     let over_ground = kernel::ground::ground(cx).shows_through();
     let theme = kit::Theme::new(&active.file, is_dark(cx), over_ground, text);
     if *kit::theme(cx) != theme {
+        #[cfg(target_os = "macos")]
+        let text_changed = kit::theme(cx).text != theme.text;
         let frame = Frame::global_mut(cx);
         frame.mode = match theme.colors.dark() {
             true => ThemeMode::Dark,
@@ -151,7 +153,23 @@ fn show(cx: &mut App) {
         frame.foreground = theme.colors.t1;
         frame.tokens.background = theme.colors.bg.into();
         theme.install(cx);
+        #[cfg(target_os = "macos")]
+        if text_changed {
+            position_lights(cx);
+        }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn position_lights(cx: &mut App) {
+    cx.defer(|cx| {
+        let pos = kit::frame::traffic_light_position();
+        for handle in cx.windows() {
+            _ = handle.update(cx, |_, window, _| {
+                window.set_traffic_light_position(pos);
+            });
+        }
+    });
 }
 
 pub fn mode(cx: &App) -> Mode {

@@ -1,10 +1,8 @@
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::iter::{self, Peekable};
-use std::str::Chars;
 
 use detached_core::types::FileEntry;
 use gpui_kit::SharedString;
+use kit::fmt::natural;
 
 use crate::util::{Status, base_name, dir_name, status_of};
 
@@ -140,34 +138,6 @@ fn sort(d: &mut Dir) {
         .sort_by(|a, b| natural(base_name(&a.path), base_name(&b.path)));
     d.files.sort_by(|a, b| natural(&a.path, &b.path));
     d.dirs.iter_mut().for_each(sort);
-}
-
-/// As localeCompare with base sensitivity and numeric: case ignored, digit runs by value.
-pub(super) fn natural(a: &str, b: &str) -> Ordering {
-    fn number(s: &mut Peekable<Chars>) -> (usize, String) {
-        let n: String = iter::from_fn(|| s.next_if(char::is_ascii_digit)).collect();
-        let n = n.trim_start_matches('0');
-        (n.len(), n.into())
-    }
-    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
-    loop {
-        let o = match (a.peek().copied(), b.peek().copied()) {
-            (None, None) => return Ordering::Equal,
-            (None, _) => Ordering::Less,
-            (_, None) => Ordering::Greater,
-            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
-                number(&mut a).cmp(&number(&mut b))
-            }
-            (Some(x), Some(y)) => {
-                a.next();
-                b.next();
-                x.to_lowercase().cmp(y.to_lowercase())
-            }
-        };
-        if o.is_ne() {
-            return o;
-        }
-    }
 }
 
 /// Visible rows: directories first, then files; children of expanded rows only.

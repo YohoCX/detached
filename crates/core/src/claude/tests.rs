@@ -1561,12 +1561,14 @@ fn a_full_fable_window_holds_fable_and_not_opus() {
             {"display_name": "Disabled", "disabled": true, "utilization": 100.0}
         ]
     }));
-    let names: Vec<_> = windows.iter().map(|w| w.name.as_str()).collect();
+    let active: Vec<_> = windows.iter().filter(|w| !w.disabled).collect();
+    let names: Vec<_> = active.iter().map(|w| w.name.as_str()).collect();
     assert_eq!(names, ["5h", "Week", "Opus", "Fable"]);
-    assert!(windows[0].of.is_empty());
-    assert!(windows[1].of.is_empty());
-    assert_eq!(windows[2].of, ["opus"]);
-    assert_eq!(windows[3].of, ["fable"]);
+    assert!(active[0].of.is_empty());
+    assert!(active[1].of.is_empty());
+    assert_eq!(active[2].of, ["opus"]);
+    assert_eq!(active[3].of, ["fable"]);
+    assert!(windows.iter().any(|w| w.name == "Disabled" && w.disabled));
 
     let now = 1_700_000_000_000;
     assert!(crate::limits::used_up(

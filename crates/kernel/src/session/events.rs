@@ -284,7 +284,7 @@ impl Session {
             Update::Commands(c) => self.commands = Some(c),
             Update::Tasks(t) => self.tasks = t,
             Update::Limits { windows, .. } => {
-                self.limits = Some(windows);
+                self.limits = Some(windows.into_iter().filter(|l| !l.disabled).collect());
             }
             Update::Lacks(p) => self.lacks.push(p),
             Update::Trust => _ = self.changed.unbounded_send(()),

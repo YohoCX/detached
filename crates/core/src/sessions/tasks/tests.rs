@@ -468,6 +468,7 @@ fn nothing_starts_while_the_limit_is_out() {
         resets: Some(now + 3_600_000),
         read_at: now,
         of: vec![],
+        disabled: false,
     };
     limits::record(core, "claude", None, &[window(99.)]).unwrap();
     assert_eq!(short(core, "claude", None, false, false), None);
@@ -488,11 +489,18 @@ fn antigravity_1_6_3_and_claude_fable_only_hold_their_own_models() {
     let raw = br#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.3,"reset_time":"2026-12-25T09:31:08Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.99,"reset_time":"2026-12-23T23:34:43Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":0,"reset_time":"2026-12-25T09:03:16Z"},{"id":"3p-5h","window":"5h","disabled":true,"remaining_fraction":1}]}]}}}"#;
     let now = u64::try_from(crate::council::record::now()).unwrap();
     let mut agy = crate::adapters::parse_antigravity_limits(raw, now).unwrap();
-    assert_eq!(agy.len(), 3);
+    assert_eq!(agy.iter().filter(|w| !w.disabled).count(), 3);
     for w in &mut agy {
         w.resets = Some(now + 3_600_000);
     }
     limits::record(core, "antigravity", None, &agy).unwrap();
+    assert_eq!(
+        limits::Snapshot::load(core)
+            .unwrap()
+            .windows("antigravity", None)
+            .len(),
+        3
+    );
     assert_eq!(
         short(core, "antigravity", Some("gemini-4-neon"), false, false),
         None
@@ -512,6 +520,7 @@ fn antigravity_1_6_3_and_claude_fable_only_hold_their_own_models() {
             resets: Some(now + 3_600_000),
             read_at: now,
             of: vec![],
+            disabled: false,
         },
         Limit {
             name: "Fable".into(),
@@ -519,6 +528,7 @@ fn antigravity_1_6_3_and_claude_fable_only_hold_their_own_models() {
             resets: Some(now + 7_200_000),
             read_at: now,
             of: vec!["fable".into()],
+            disabled: false,
         },
     ];
     limits::record(core, "claude", None, &claude).unwrap();

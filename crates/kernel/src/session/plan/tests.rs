@@ -434,6 +434,7 @@ fn a_task_waiting_on_a_limit_tells_the_lead_with_local_time(cx: &mut TestAppCont
                 resets: Some(reset),
                 read_at: now,
                 of: vec![],
+                disabled: false,
             },
             detached_core::backend::Limit {
                 name: "Fable".into(),
@@ -441,6 +442,7 @@ fn a_task_waiting_on_a_limit_tells_the_lead_with_local_time(cx: &mut TestAppCont
                 resets: Some(reset),
                 read_at: now,
                 of: vec!["fable".into()],
+                disabled: false,
             },
         ],
     )

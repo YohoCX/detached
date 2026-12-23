@@ -431,7 +431,6 @@ fn head(counts: [usize; 3], active: Option<Filter>, cx: &App) -> impl IntoElemen
     let marks = FILTERS
         .into_iter()
         .zip(counts)
-        .filter(|&(filter, count)| count > 0 || active == Some(filter))
         .map(|(filter, count)| filter_mark(filter, count, active == Some(filter), cx));
     row()
         .id("missions.head")
@@ -458,15 +457,17 @@ fn filter_mark(filter: Filter, n: usize, pressed: bool, cx: &App) -> impl IntoEl
     let c = kit::colors(cx);
     let state = filter.state();
     let word = state.word();
+    let disabled = n == 0 && !pressed;
     let label: SharedString = format!("{word} {n}").into();
     let count_view = div()
         .flex()
         .flex_none()
         .justify_center()
-        .min_w(width::letters(1))
+        .min_w(width::letters(2))
         .child(tiny(n.to_string()).tone(if pressed { Tone::Ink } else { Tone::Dim }));
     BaseButton::new(filter.id())
         .accessibility_label(label.clone())
+        .disabled(disabled)
         .selected(pressed)
         .aria_toggled(pressed.into())
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -476,19 +477,22 @@ fn filter_mark(filter: Filter, n: usize, pressed: bool, cx: &App) -> impl IntoEl
         .px(space::XS)
         .gap(space::XS)
         .rounded_full()
-        .cursor_pointer()
         .text_color(if pressed { c.t1 } else { c.t2 })
         .when(pressed, |b| b.bg(c.sel))
-        .hover(move |s| s.bg(if pressed { c.sel } else { c.hov }).text_color(c.t1))
+        .when(disabled, |b| b.opacity(0.45))
+        .when(!disabled, |b| {
+            b.cursor_pointer()
+                .hover(move |s| s.bg(if pressed { c.sel } else { c.hov }).text_color(c.t1))
+                .on_click(move |_, window, cx| {
+                    toggle_filter(filter, cx);
+                    window.refresh();
+                })
+        })
         .focus_visible(move |s| ring_inside(s, c))
         .tooltip(tip(word))
-        .child(target(None, Some(label)))
+        .children((!disabled).then(|| target(None, Some(label))))
         .child(mark(state))
         .child(count_view)
-        .on_click(move |_, window, cx| {
-            toggle_filter(filter, cx);
-            window.refresh();
-        })
 }
 
 fn mission(

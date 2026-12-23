@@ -130,20 +130,20 @@ impl Changed {
         let lines = (self.lines.as_ref()).and_then(|(_, counts)| counts.loaded(cx)?.value.as_ref());
         let mut seen = HashSet::new();
         let files = changes.into_iter().filter(|c| seen.insert(&c.path));
-        Some(
-            files
-                .map(|c| ChangedFile {
-                    doc: DiffDoc {
-                        repo: repo.into(),
-                        path: c.path.clone(),
-                        orig_path: c.orig_path.clone(),
-                        left: left.clone(),
-                        right: Side::Worktree,
-                    },
-                    change: c.clone(),
-                    lines: lines.and_then(|l| l.get(&c.path).copied().flatten()),
-                })
-                .collect(),
-        )
+        let mut out: Vec<ChangedFile> = files
+            .map(|c| ChangedFile {
+                doc: DiffDoc {
+                    repo: repo.into(),
+                    path: c.path.clone(),
+                    orig_path: c.orig_path.clone(),
+                    left: left.clone(),
+                    right: Side::Worktree,
+                },
+                change: c.clone(),
+                lines: lines.and_then(|l| l.get(&c.path).copied().flatten()),
+            })
+            .collect();
+        out.sort_by(|a, b| kit::fmt::natural(&a.doc.path, &b.doc.path));
+        Some(out)
     }
 }

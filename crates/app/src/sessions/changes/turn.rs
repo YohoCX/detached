@@ -49,5 +49,6 @@ pub(super) fn files(repo: &str, cx: &App) -> Vec<ChangedFile> {
             break;
         }
     }
+    last.sort_by(|a, b| kit::fmt::natural(&a.doc.path, &b.doc.path));
     last
 }

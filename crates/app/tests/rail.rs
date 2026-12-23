@@ -77,13 +77,24 @@ fn a_state_change_moves_no_row_and_keeps_heights(cx: &mut TestAppContext) {
     assert!(row_second.top() < row_first.top() && row_first.top() < row_main.top());
     assert_eq!(row_second.size.height, row_first.size.height);
     assert_eq!(row_first.size.height, row_main.size.height);
-    for id in [
+    let mark_ids = [
         "missions.filter.waiting",
         "missions.filter.running",
         "missions.filter.ready",
-    ] {
-        assert!(app.find(id).is_none(), "zero mark {id} is hidden");
+    ];
+    for (id, want) in mark_ids
+        .into_iter()
+        .zip(["Needs you 0", "Working 0", "Ready 0"])
+    {
+        assert_eq!(label(app, id).as_deref(), Some(want));
+        assert_eq!(app.find(id).unwrap().disabled(), Some(true));
     }
+    let marks = mark_ids.map(|id| app.find(id).unwrap().bounds());
+    app.click("missions.filter.waiting");
+    assert_eq!(
+        app.find("missions.filter.waiting").unwrap().checked(),
+        Some(false)
+    );
 
     // The older (lower) mission starts working: it must stay in place and keep its height.
     let tree = first.1.clone();
@@ -92,6 +103,7 @@ fn a_state_change_moves_no_row_and_keeps_heights(cx: &mut TestAppContext) {
         label(app, "missions.filter.running").as_deref() == Some("Working 1")
     });
     assert_eq!(app.find("missions.head").unwrap().bounds(), head);
+    assert_eq!(mark_ids.map(|id| app.find(id).unwrap().bounds()), marks);
     assert_eq!(app.find(row(&second.0)).unwrap().bounds(), row_second);
     assert_eq!(app.find(row(&first.0)).unwrap().bounds(), row_first);
     assert_eq!(app.find(row(MAIN)).unwrap().bounds(), row_main);
@@ -101,9 +113,10 @@ fn a_state_change_moves_no_row_and_keeps_heights(cx: &mut TestAppContext) {
     std::fs::write(app.sb.path("claude/rail-gate"), "").unwrap();
     wait_until(app, |app| {
         label(app, "missions.filter.waiting").as_deref() == Some("Needs you 1")
-            && app.find("missions.filter.running").is_none()
+            && label(app, "missions.filter.running").as_deref() == Some("Working 0")
     });
     assert_eq!(app.find("missions.head").unwrap().bounds(), head);
+    assert_eq!(mark_ids.map(|id| app.find(id).unwrap().bounds()), marks);
     assert_eq!(app.find(row(&second.0)).unwrap().bounds(), row_second);
     assert_eq!(app.find(row(&first.0)).unwrap().bounds(), row_first);
     assert_eq!(app.find(row(MAIN)).unwrap().bounds(), row_main);
@@ -112,7 +125,10 @@ fn a_state_change_moves_no_row_and_keeps_heights(cx: &mut TestAppContext) {
     app.click("page.today");
     wait_until(app, |app| app.find("today.deny.0").is_some());
     app.click("today.deny.0");
-    wait_until(app, |app| app.find("missions.filter.waiting").is_none());
+    wait_until(app, |app| {
+        label(app, "missions.filter.waiting").as_deref() == Some("Needs you 0")
+    });
+    assert_eq!(mark_ids.map(|id| app.find(id).unwrap().bounds()), marks);
 }
 
 #[gpui_kit::test]
@@ -198,8 +214,23 @@ fn filter_counts_keep_changed_and_open_rows_persist_and_show_empty_state(cx: &mu
     wait_until(&mut app, |app| {
         label(app, "missions.filter.ready").as_deref() == Some("Ready 1")
     });
-    assert!(app.find("missions.filter.waiting").is_none());
-    assert!(app.find("missions.filter.running").is_none());
+    assert_eq!(
+        label(&mut app, "missions.filter.waiting").as_deref(),
+        Some("Needs you 0")
+    );
+    assert_eq!(
+        label(&mut app, "missions.filter.running").as_deref(),
+        Some("Working 0")
+    );
+    assert_eq!(
+        app.find("missions.filter.waiting").unwrap().disabled(),
+        Some(true)
+    );
+    app.click("missions.filter.waiting");
+    assert_eq!(
+        app.find("missions.filter.waiting").unwrap().checked(),
+        Some(false)
+    );
 
     // Start a working turn on `quiet`, return to Today, filter by Working, then let it finish.
     let tree = quiet.1.clone();
@@ -225,10 +256,22 @@ fn filter_counts_keep_changed_and_open_rows_persist_and_show_empty_state(cx: &mu
         app.find(row(&quiet.0)).is_some(),
         "a row that stops fitting stays until the filter changes"
     );
+    assert_eq!(
+        app.find("missions.filter.running").unwrap().disabled(),
+        None,
+        "an active zero filter stays clickable"
+    );
 
     // Switching to Ready drops the old row; clicking Ready again shows all.
     app.click("missions.filter.ready");
-    assert!(app.find("missions.filter.running").is_none());
+    assert_eq!(
+        label(&mut app, "missions.filter.running").as_deref(),
+        Some("Working 0")
+    );
+    assert_eq!(
+        app.find("missions.filter.running").unwrap().disabled(),
+        Some(true)
+    );
     assert_eq!(
         app.find("missions.filter.ready").unwrap().checked(),
         Some(true)

@@ -2559,6 +2559,7 @@ fn agents_query_loads_installed_agents_models_and_limits(cx: &mut TestAppContext
                         resets: Some(now + 3_600_000),
                         read_at: now,
                         of: vec![],
+                        disabled: false,
                     },
                     Limit {
                         name: "Old".into(),
@@ -2566,6 +2567,7 @@ fn agents_query_loads_installed_agents_models_and_limits(cx: &mut TestAppContext
                         resets: Some(now.saturating_sub(60_000)),
                         read_at: now.saturating_sub(120_000),
                         of: vec![],
+                        disabled: false,
                     },
                 ],
             )

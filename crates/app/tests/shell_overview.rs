@@ -30,6 +30,7 @@ fn the_menu_shows_a_saved_limit_near_its_end_and_hides_an_unsupported_backend(
         resets: Some(now + 3_600_000),
         read_at: now - 2_100_000,
         of: vec![],
+        disabled: false,
     };
     let app = &mut open_app_with(cx, |sb| {
         for provider in [CLAUDE.id, CODEX.id] {
@@ -137,6 +138,7 @@ fn the_menu_shows_a_row_a_provider_whose_limit_is_near_with_all_of_them_on_hover
         resets: Some(now + reset_h * 3_600_000),
         read_at: now,
         of: vec![],
+        disabled: false,
     };
     let app = &mut open_app_with(cx, |sb| {
         limits::record(
@@ -172,6 +174,7 @@ fn the_menu_shows_a_row_a_provider_whose_limit_is_near_with_all_of_them_on_hover
                 resets: Some(now - 7 * 86_400_000),
                 read_at: now - 14 * 86_400_000,
                 of: vec![],
+                disabled: false,
             }],
         )
         .unwrap();
@@ -294,6 +297,7 @@ fn the_menu_shows_the_active_models_limit_when_another_group_is_used_up(cx: &mut
         resets: Some(now + 3_600_000),
         read_at: now,
         of: of.iter().map(|&s| s.into()).collect(),
+        disabled: false,
     };
     let app = &mut open_app_with(cx, |sb| {
         limits::record(

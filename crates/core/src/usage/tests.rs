@@ -144,9 +144,13 @@ fn aggregates_periods_and_breakdowns_with_session_titles_and_csv() {
     assert_eq!(r_custom.totals.turns, 2);
 
     let csv = r_7d.csv(GroupBy::Provider);
-    assert!(csv.starts_with("group,key,label,turns,"));
-    assert!(csv.contains("provider,codex,Codex,1,2000,400,600,0,3000,1500,,"));
-    assert!(csv.contains("provider,claude,Claude Agent,1,1000,500,200,100,1800,1500,0.050000,"));
+    assert!(csv.starts_with(
+        "group,key,label,turns,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,total_tokens,duration_ms,reported_cost_usd,estimated_cost_usd,turns_without_cost\n"
+    ));
+    assert!(csv.contains("provider,codex,Codex,1,2000,400,600,0,3000,1500,,,1\n"));
+    assert!(
+        csv.contains("provider,claude,Claude Agent,1,1000,500,200,100,1800,1500,0.050000,,0\n")
+    );
 }
 
 #[test]

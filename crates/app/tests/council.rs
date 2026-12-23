@@ -568,6 +568,39 @@ fn flow_shows_verified_findings_without_synthesis(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn flow_finding_card_wraps_a_long_title_onto_two_lines(cx: &mut TestAppContext) {
+    let long_title = "Verify that every background worker retries transient failures cleanly without losing queued work";
+    let mut app = open_app_with(cx, |sb| {
+        let repo = repo(sb, "reviewed");
+        copy_round(&repo, "agent-host-plan/16-codex");
+        let path = repo.join(".revmux/tasks/agent-host-plan/16-codex/stages/1-found.json");
+        let mut data: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let list = data["findings"].as_array_mut().unwrap();
+        list[0]["id"] = "short".into();
+        list[0]["title"] = "Short title".into();
+        list[1]["id"] = "long".into();
+        list[1]["title"] = long_title.into();
+        fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+    });
+    open_tab(&mut app, "tab.council");
+    open_round(&mut app, "agent-host-plan", "16-codex");
+    wait_until(&mut app, |cx| cx.find("council.findings").is_some());
+    show(&mut app, 2);
+    let short = bounds_of(&mut app, "council.flow.1.short");
+    let long = bounds_of(&mut app, "council.flow.1.long");
+    assert!(
+        long.size.height > short.size.height,
+        "long flow title wraps: {long:?} vs {short:?}"
+    );
+    assert!(
+        long.size.height
+            <= kit::tokens::height::words() * 3. + kit::tokens::space::XS * 2. + px(2.),
+        "long flow title caps at two lines plus severity: {long:?}"
+    );
+}
+
+#[gpui_kit::test]
 fn an_unchanged_file_is_shown_at_the_line_of_its_finding(cx: &mut TestAppContext) {
     let mut app = open_app_with(cx, |sb| {
         let repo = repo(sb, "reviewed");

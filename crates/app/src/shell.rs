@@ -179,6 +179,7 @@ pub fn window_options(cx: &App) -> WindowOptions {
 
 /// Opens the main window; the kernel must be booted.
 pub fn open(cx: &mut App) -> gpui_kit::Result<AnyWindowHandle> {
+    appearance::init(cx);
     let options = window_options(cx);
     let (window, _) = gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| Shell::new(window, cx))
@@ -570,5 +571,55 @@ mod tests {
         cx.foreground_executor().block_test(task);
         cx.run_until_parked();
         assert!(activity(cx, |s, _| s.ops.is_empty()));
+    }
+
+    #[gpui_kit::test]
+    fn traffic_light_position_follows_saved_and_changed_text_size(cx: &mut TestAppContext) {
+        let Sandbox { dir, state } = Sandbox::new();
+        state.change_text_size(|_| 130).unwrap();
+        let text_size = state.get_settings().text_size();
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            actions::init(cx);
+            ui_state::init(dir.path(), cx);
+            appearance::seed_text_size(text_size, cx);
+            keymap::bind(&BTreeMap::new(), cx);
+            kernel::init(Arc::new(state), cx);
+            crate::register(cx);
+        });
+        let w = cx.update(open).unwrap();
+        let at_130 = cx.read(|cx| {
+            window_options(cx)
+                .titlebar
+                .and_then(|t| t.traffic_light_position)
+        });
+        assert_eq!(at_130, Some(kit::frame::traffic_light_position()));
+        assert_eq!(
+            at_130.unwrap().y + kit::tokens::window::LIGHTS_CENTER,
+            kit::frame::top_line_center()
+        );
+        assert!(at_130.unwrap().y > px(20.));
+
+        act(cx, w, |window, cx| {
+            actions::dispatch(window, cx, "text.reset");
+        });
+        let start = Instant::now();
+        while cx.read(|cx| (kit::theme(cx).text - kit::tokens::BODY).abs() > 0.01) {
+            assert!(
+                start.elapsed() < detached_core::testutil::scaled(Duration::from_secs(10)),
+                "text size did not update"
+            );
+            let tick = cx.executor().timer(Duration::from_millis(10));
+            cx.foreground_executor().block_test(tick);
+        }
+        let at_100 = cx.read(|cx| {
+            window_options(cx)
+                .titlebar
+                .and_then(|t| t.traffic_light_position)
+        });
+        assert_eq!(at_100, Some(kit::frame::traffic_light_position()));
+        assert!(at_100.unwrap().y < at_130.unwrap().y);
     }
 }
