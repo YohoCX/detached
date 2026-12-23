@@ -11,7 +11,7 @@ use kernel::workset::acceptance;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, row, small};
-use kit::controls::{Item, Menu, button, icon_button, item, menu, menu_button, split_button};
+use kit::controls::{Item, Menu, button, icon_button, item, menu, menu_button, split_button, tip};
 use kit::theme::colors;
 use kit::tokens::{height, radius, space};
 
@@ -106,8 +106,10 @@ impl Mission {
             .children(number)
             .child(
                 div()
+                    .id("mission.next.words")
                     .flex_1()
                     .min_w_0()
+                    .tooltip(tip(next.words.clone()))
                     .child(small(next.words.clone()).dim()),
             )
             .child(self.act(next, cx))

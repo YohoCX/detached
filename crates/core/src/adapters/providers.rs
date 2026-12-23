@@ -229,7 +229,7 @@ pub static CLAUDE: Provider = Provider {
         ModeSpec {
             mode: backend::Mode::Auto,
             wire: "auto",
-            about: "A classifier approves or blocks each action, and asks you when it can't tell",
+            about: "It allows or refuses each action by itself, and asks you when it can't tell",
         },
         ModeSpec {
             mode: backend::Mode::Edits,
