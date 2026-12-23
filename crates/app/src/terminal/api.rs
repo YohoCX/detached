@@ -377,6 +377,7 @@ pub fn run_broker(dir: PathBuf) {
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             kernel::pty::init(cx);
+            cx.set_global(kit::Theme::default());
             let colors = super::register_emulator(cx);
             kernel::pty::run_broker(dir, cx, move |data| {
                 if let Ok(palette) = serde_json::from_slice(data) {

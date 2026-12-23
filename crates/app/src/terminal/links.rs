@@ -1,14 +1,17 @@
 //! Terminal link detection (visible text and OSC 8), hover plate and hint overlays.
 //! Visible-text link detection is ported from shellio (MIT, see `LICENSE-shellio.txt`).
 
+use std::rc::Rc;
+
 use detached_core::links::LinkKind;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
     Size, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
-use ui::key_hints::HintClick;
-use ui::{radius, space, text, theme};
+use kit::basis::{Press, target, tiny};
+use kit::colors;
+use kit::tokens::{HAIR, radius, space};
 
 use super::ghostty::ViewportLinkMeta;
 
@@ -355,6 +358,13 @@ pub(super) fn render_overlays(
         };
         let is_hovered = hovered == Some(link);
         let pinned = link.clone();
+        // Mouse Mod+click is handled by the terminal surface; hints fire keyboard clicks.
+        let press: Press = Rc::new(move |e, _, cx| {
+            if matches!(e, ClickEvent::Keyboard(_)) {
+                open(&pinned, cx);
+            }
+        });
+        let click = press.clone();
         out.push(
             div()
                 .id(("terminal.href", i))
@@ -366,13 +376,9 @@ pub(super) fn render_overlays(
                 .w(cell.width * f32::from(first.len))
                 .h(line)
                 .cursor_pointer()
-                .when(is_hovered, |d| d.border_b_1().border_color(fg))
-                .on_hint_click(move |e, _, cx| {
-                    // Mouse Mod+click is handled by the terminal surface; hints fire keyboard clicks.
-                    if matches!(e, ClickEvent::Keyboard(_)) {
-                        open(&pinned, cx);
-                    }
-                })
+                .when(is_hovered, |d| d.border_b(HAIR).border_color(fg))
+                .on_click(move |e, w, cx| click(e, w, cx))
+                .child(target(Some(press), Some(link.display.clone().into())))
                 .into_any_element(),
         );
         if is_hovered {
@@ -385,7 +391,7 @@ pub(super) fn render_overlays(
                         .w(cell.width * f32::from(span.len))
                         .h(line)
                         .cursor_pointer()
-                        .border_b_1()
+                        .border_b(HAIR)
                         .border_color(fg)
                         .into_any_element(),
                 );
@@ -401,7 +407,7 @@ pub(super) fn render_hover_plate(
     total_rows: usize,
     cx: &App,
 ) -> AnyElement {
-    let t = theme(cx);
+    let c = colors(cx);
     let at_top = total_rows > 2
         && hovered
             .spans
@@ -422,16 +428,12 @@ pub(super) fn render_hover_plate(
             }
         })
         .px(space::SM)
-        .py(space::XXS)
-        .rounded(radius::ITEM)
-        .bg(t.card)
-        .border_1()
-        .border_color(t.line)
-        .text_size(text::label())
-        .line_height(text::body())
-        .text_color(t.fg)
-        .truncate()
-        .child(hovered.display.clone())
+        .py(space::XS / 2.)
+        .rounded(radius::ROW)
+        .bg(c.popover)
+        .border(HAIR)
+        .border_color(c.ring)
+        .child(tiny(hovered.display.clone()))
         .into_any_element()
 }
 

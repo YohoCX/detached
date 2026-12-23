@@ -12,39 +12,39 @@ use gpui_kit::{
 };
 use kernel::calls::Machine;
 use kernel::remote::LinkState;
+use kit::basis::{panel, row, small, tiny};
+use kit::colors;
+use kit::controls::button;
+use kit::find::mark;
+use kit::theme::Colors;
+use kit::tokens::{HAIR, height, space, width};
 
-use ui::key_hints::HintClick;
-
-use super::ghostty::{Cell, Cursor, Gesture, MatchSpan, Rgb, Shape, Term};
+use super::ghostty::{self, Cell, Cursor, Gesture, MatchSpan, Rgb, Shape, Term};
 use super::links;
 use super::session::{Grid, Session};
-use ui::theme::{Theme, mono};
-use ui::{radius, space, text, theme};
 
 pub const CONTEXT: &str = "Terminal";
 
 impl Render for Session {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.track_window(window, cx);
-        theme::ensure_nerd_font(cx);
+        super::font::ensure_nerd(cx);
+        let mono = kit::theme(cx).mono.clone();
         // TUIs draw Nerd Font icons, which no text font has.
         let font = Font {
             fallbacks: Some(FontFallbacks::from_fonts(vec![
                 "Symbols Nerd Font Mono".into(),
             ])),
-            ..font(mono(cx))
+            ..font(mono.clone())
         };
         let font_size = super::font::size(self.font_offset);
         let line = px((f32::from(font_size) * 1.35).round());
         let id = window.text_system().resolve_font(&font);
         let advance = window.text_system().advance(id, font_size, 'm');
-        let cell = size(
-            advance.map_or_else(|_| theme::scale(px(8.)), |a| a.width),
-            line,
-        );
-        let theme = theme(cx);
+        let cell = size(advance.map_or(font_size * 0.6, |a| a.width), line);
+        let c = colors(cx);
         let a11y_active = window.is_a11y_active() || cx.is_test();
-        let (rows, cursor, accessible) = self.frame_data(window, cx, a11y_active, &theme);
+        let (rows, cursor, accessible) = self.frame_data(window, cx, a11y_active);
         let caret = self.caret(cursor, cell, window, cx);
         let mut row_labels = row_labels(&rows, a11y_active).map(Vec::into_iter);
         if let Some(hovered) = &self.hovered_link
@@ -52,13 +52,8 @@ impl Render for Session {
         {
             self.hovered_link = None;
         }
-        let link_overlays = links::render_overlays(
-            &self.links,
-            self.hovered_link.as_ref(),
-            cell,
-            line,
-            theme.fg,
-        );
+        let link_overlays =
+            links::render_overlays(&self.links, self.hovered_link.as_ref(), cell, line, c.t1);
         let row_count = rows.len();
         let hover_plate = self
             .hovered_link
@@ -66,18 +61,13 @@ impl Render for Session {
             .map(|link| links::render_hover_plate(link, row_count, cx));
         let cwd = self.cwd.display().to_string();
         let title = format!("Terminal started in {cwd}. Copy folder path.");
-        let path = ui::titled(
-            ui::quiet_button("terminal.cwd", cwd.clone(), cx)
-                .max_w_full()
-                .justify_start()
-                .truncate()
-                .tab_index(0),
-            title,
-        )
-        .test_support()
-        .on_hint_click(move |_, _, cx| {
-            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(cwd.clone()));
-        });
+        let path = button("terminal.cwd", cwd.clone())
+            .quiet()
+            .shrinks(width::page())
+            .tip(title)
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(cwd.clone()));
+            });
         let this = cx.entity();
         let input = this.clone();
         let focus = self.focus.clone();
@@ -110,7 +100,7 @@ impl Render for Session {
             .size_full()
             .px(space::MD)
             .py(space::XS)
-            .font_family(mono(cx))
+            .font_family(mono)
             .text_size(font_size)
             .line_height(line)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
@@ -123,8 +113,9 @@ impl Render for Session {
             .on_hover(cx.listener(Self::hover_changed))
             .on_key_up(cx.listener(Self::key_up))
             .on_scroll(cx.listener(Self::wheel))
-            .child(div().flex().min_w_0().child(path))
-            .children(self.host_banner(&theme, cx))
+            // The path's letters stand over the text of the screen.
+            .child(row().flex_none().ml(-space::WORDS).child(path))
+            .children(self.host_banner(cx))
             .child(
                 div()
                     .relative()
@@ -152,14 +143,14 @@ impl Render for Session {
                     }))
                     .children(link_overlays)
                     .child(caret)
-                    .when_some(cursor.filter(|_| !self.ime.text.is_empty()), |view, c| {
+                    .when_some(cursor.filter(|_| !self.ime.text.is_empty()), |view, at| {
                         view.child(
                             div()
                                 .absolute()
-                                .left(c.at(cell).x)
-                                .top(c.at(cell).y)
-                                .bg(theme.on_panel(theme.panel_bg))
-                                .text_color(theme.fg)
+                                .left(at.at(cell).x)
+                                .top(at.at(cell).y)
+                                .bg(c.bg.blend(c.pane))
+                                .text_color(c.t1)
                                 .underline()
                                 .child(self.ime.text.clone()),
                         )
@@ -174,16 +165,13 @@ impl Render for Session {
                             .items_center()
                             .justify_center()
                             .child(
-                                div()
+                                panel(cx)
                                     .id("terminal.host-status")
                                     .test_support()
                                     .aria_label(status.clone())
                                     .px(space::LG)
                                     .py(space::MD)
-                                    .rounded(radius::ITEM)
-                                    .bg(theme.card)
-                                    .text_color(theme.fg)
-                                    .child(status),
+                                    .child(small(status)),
                             )
                     }))
                     .children(self.render_find_bar(cx)),
@@ -222,13 +210,7 @@ type A11yOutput = (String, (usize, usize));
 type FrameData = (Vec<Vec<Piece>>, Option<Cursor>, Option<A11yOutput>);
 
 impl Session {
-    fn frame_data(
-        &mut self,
-        window: &Window,
-        cx: &Context<Self>,
-        a11y_active: bool,
-        theme: &Theme,
-    ) -> FrameData {
+    fn frame_data(&mut self, window: &Window, cx: &Context<Self>, a11y_active: bool) -> FrameData {
         let mut a11y_defer = None;
         let (rows, cursor, find_status, accessible) = {
             let mut term = super::lock(&self.term);
@@ -239,7 +221,9 @@ impl Session {
             } else {
                 (None, Vec::new())
             };
-            let (rows, cursor) = rows(&mut term, self.focus.is_focused(window), &matches, theme);
+            ghostty::Colors::get(cx).apply(&mut term);
+            let focused = self.focus.is_focused(window);
+            let (rows, cursor) = rows(&mut term, focused, &matches, colors(cx));
             let row_texts: Vec<String> = rows
                 .iter()
                 .map(|pieces| pieces.iter().map(|p| p.text.as_str()).collect())
@@ -273,7 +257,7 @@ impl Session {
         (rows, cursor, accessible)
     }
 
-    fn host_banner(&self, theme: &Theme, cx: &Context<Self>) -> Option<gpui_kit::AnyElement> {
+    fn host_banner(&self, cx: &Context<Self>) -> Option<gpui_kit::AnyElement> {
         let (pty, link) = self.host_link(cx)?;
         let label = format!("{pty} · {link}");
         Some(
@@ -283,7 +267,8 @@ impl Session {
                 .min_w_0()
                 .items_center()
                 .gap(space::MD)
-                .pb(space::XS)
+                .h(height::control())
+                .mb(space::XS)
                 .overflow_hidden()
                 .child(
                     div()
@@ -292,27 +277,13 @@ impl Session {
                         .aria_label(label.clone())
                         .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .text_size(text::label())
-                        .line_height(text::body())
-                        .text_color(theme.muted)
-                        .child(label),
+                        .child(tiny(label).dim()),
                 )
                 .when(self.viewing_host(), |row| {
                     row.child(
-                        div()
-                            .id("terminal.take-control")
-                            .test_support()
-                            .role(Role::Button)
-                            .aria_label("Take terminal control")
-                            .flex_none()
-                            .whitespace_nowrap()
-                            .cursor_pointer()
-                            .text_color(theme.fg)
-                            .text_size(text::label())
-                            .line_height(text::body())
-                            .child("Take terminal control")
-                            .on_hint_click(cx.listener(|s, _, _, cx| s.take_control(cx))),
+                        button("terminal.take-control", "Take terminal control")
+                            .quiet()
+                            .on_click(cx.listener(|s, _, _, cx| s.take_control(cx))),
                     )
                 })
                 .into_any_element(),
@@ -415,7 +386,7 @@ impl Session {
             return;
         };
         if self.reports(&e.modifiers) {
-            return self.report(button(e.button), at, true, &e.modifiers, cx);
+            return self.report(number_of(e.button), at, true, &e.modifiers, cx);
         }
         if e.button != MouseButton::Left {
             return;
@@ -442,7 +413,7 @@ impl Session {
         };
         if self.reports(&e.modifiers) {
             if self.mode().mouse_drag {
-                self.report(32 + button(pressed), at, true, &e.modifiers, cx);
+                self.report(32 + number_of(pressed), at, true, &e.modifiers, cx);
             }
         } else if self.pressed {
             self.select(Gesture::Drag, e.position);
@@ -467,7 +438,7 @@ impl Session {
         if let Some(at) = self.cell_at(e.position)
             && self.reports(&e.modifiers)
         {
-            self.report(button(e.button), at, false, &e.modifiers, cx);
+            self.report(number_of(e.button), at, false, &e.modifiers, cx);
         }
     }
 
@@ -520,7 +491,7 @@ fn is_mod_click(m: &Modifiers, cx: &App) -> bool {
 }
 
 /// A button's number in mouse reports.
-fn button(b: MouseButton) -> u8 {
+fn number_of(b: MouseButton) -> u8 {
     match b {
         MouseButton::Middle => 1,
         MouseButton::Right => 2,
@@ -589,11 +560,11 @@ fn match_at(matches: &[MatchSpan], row: usize, col: usize) -> MatchKind {
 }
 
 /// A cell's style; no background is the default one.
-fn style(c: &Cell, focused: bool, hit: MatchKind, t: &Theme) -> Style {
+fn style(c: &Cell, focused: bool, hit: MatchKind, t: Colors) -> Style {
     let a = c.attrs;
-    let (mut fg, mut bg) = (c.fg.map_or(t.fg, hsla), c.bg.map(hsla));
+    let (mut fg, mut bg) = (c.fg.map_or(t.t1, hsla), c.bg.map(hsla));
     if a.inverse {
-        (fg, bg) = (bg.unwrap_or(t.on_panel(t.panel_bg)), Some(fg));
+        (fg, bg) = (bg.unwrap_or(t.bg.blend(t.pane)), Some(fg));
     }
     if a.dim {
         fg = fg.opacity(0.7);
@@ -603,15 +574,15 @@ fn style(c: &Cell, focused: bool, hit: MatchKind, t: &Theme) -> Style {
     }
     match hit {
         MatchKind::None => {}
-        MatchKind::Hit => bg = Some(t.hit.opacity(0.28)),
-        MatchKind::Selected => (fg, bg) = (t.accent_fg, Some(t.accent)),
+        MatchKind::Hit => bg = Some(mark(t.wait, false)),
+        MatchKind::Selected => bg = Some(mark(t.wait, true)),
     }
     if c.selected {
-        bg = Some(t.text_selection);
+        bg = Some(t.selection());
     }
     let shape = c.cursor.map(|c| c.shape);
     if shape == Some(Shape::Block) && focused {
-        (fg, bg) = (bg.unwrap_or(t.on_panel(t.panel_bg)), Some(t.fg));
+        (fg, bg) = (bg.unwrap_or(t.bg.blend(t.pane)), Some(t.t1));
     }
     Style {
         fg,
@@ -640,9 +611,8 @@ fn rows(
     term: &mut Term,
     focused: bool,
     matches: &[MatchSpan],
-    t: &Theme,
+    t: Colors,
 ) -> (Vec<Vec<Piece>>, Option<Cursor>) {
-    term.set_colors(t.ansi.map(rgb_of), rgb_of(t.fg), rgb_of(t.panel_bg));
     let mut cursor = None;
     let mut rows: Vec<Vec<Piece>> = Vec::new();
     term.screen(|c| {
@@ -681,12 +651,12 @@ fn run((len, s): (usize, Style), font: &Font) -> TextRun {
         color: s.fg,
         background_color: s.bg,
         underline: s.underline.then_some(UnderlineStyle {
-            thickness: px(1.),
+            thickness: HAIR,
             color: Some(s.fg),
             wavy: false,
         }),
         strikethrough: s.strike.then_some(StrikethroughStyle {
-            thickness: px(1.),
+            thickness: HAIR,
             color: Some(s.fg),
         }),
     }

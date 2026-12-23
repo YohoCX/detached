@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
-use gpui_kit::{App, Global, SharedString};
+use gpui_kit::{App, SharedString};
 use serde_json::Value;
 
 use super::{DEFAULT, Loaded, Theme, pair};
@@ -24,22 +24,6 @@ const FONTS: [&[u8]; 7] = [
     include_bytes!("../../../app/fonts/JetBrainsMono-Regular.ttf"),
     include_bytes!("../../../app/fonts/JetBrainsMono-Bold.ttf"),
 ];
-const NERD_FONT: &[u8] = include_bytes!("../../../app/fonts/SymbolsNerdFontMono-Regular.ttf");
-
-struct NerdFontLoaded;
-
-impl Global for NerdFontLoaded {}
-
-/// Registers the bundled Nerd Font glyphs once per app, on first use.
-pub fn ensure_nerd_font(cx: &mut App) {
-    if cx.has_global::<NerdFontLoaded>() {
-        return;
-    }
-    cx.set_global(NerdFontLoaded);
-    if let Err(e) = cx.text_system().add_fonts(vec![Cow::Borrowed(NERD_FONT)]) {
-        eprintln!("detached: the bundled nerd font did not load: {e}");
-    }
-}
 
 pub(super) fn load_fonts(cx: &mut App) {
     if let Err(e) = cx
@@ -111,13 +95,9 @@ pub(super) static FALLBACK: LazyLock<(Arc<Theme>, Arc<Theme>)> = LazyLock::new(|
 mod tests {
     use super::*;
 
-    #[gpui_kit::test]
-    fn bundled_themes_are_cached_and_nerd_font_loads_lazily(cx: &mut gpui_kit::TestAppContext) {
+    #[test]
+    fn bundled_themes_are_cached() {
         assert!(std::ptr::eq(bundled(), bundled()));
         assert_eq!(bundled_names().len(), BUNDLED.len());
-        assert!(!FONTS.contains(&NERD_FONT));
-        assert!(!cx.read(|cx| cx.has_global::<NerdFontLoaded>()));
-        cx.update(ensure_nerd_font);
-        assert!(cx.read(|cx| cx.has_global::<NerdFontLoaded>()));
     }
 }

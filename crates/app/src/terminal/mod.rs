@@ -27,7 +27,7 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, FocusHandle, Global, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, prelude::FluentBuilder,
+    div,
 };
 
 use crate::actions::{self, Group, Registration};
@@ -36,9 +36,11 @@ use kernel::calls::{HostedPty, Machine};
 use kernel::doc::Doc;
 use kernel::pty::Ptys;
 use kernel::workspace::Workspace;
-use kit::basis::Icon;
-use kit::controls::{Menu, item};
-use ui::{self, radius, space, text, theme};
+use kit::basis::{Icon, row, tiny};
+use kit::controls::{Menu, dot, item};
+use kit::patterns::empty;
+use kit::tokens::{space, width};
+use kit::{Tone, colors};
 
 struct Global_(Entity<Terminals>);
 
@@ -155,7 +157,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     let colors = register_emulator(cx);
     #[cfg(unix)]
     broadcast_palette(*lock(&colors), cx);
-    cx.observe_global::<gpui_kit::component::Theme>(move |cx| {
+    cx.observe_global::<kit::Theme>(move |cx| {
         let theme = ghostty::Colors::get(cx);
         *lock(&colors) = theme;
         #[cfg(unix)]
@@ -278,11 +280,11 @@ impl DocKind for TerminalDocs {
                         .and_then(|path| path.latency_ms)
                         .is_some_and(|ms| ms > 250);
                 let signal = if session.host_status().is_some() {
-                    ui::Signal::Neutral
+                    dot(Tone::Faint, "Not connected")
                 } else if slow {
-                    ui::Signal::Wait
+                    dot(Tone::Waits, "Slow connection")
                 } else {
-                    ui::Signal::Ready
+                    dot(Tone::Good, "Connected")
                 };
                 (
                     name,
@@ -296,30 +298,19 @@ impl DocKind for TerminalDocs {
         let label = number
             .as_ref()
             .map_or_else(|| name.to_owned(), |n| format!("{name} · {n}"));
-        let t = theme(cx);
         Some(
-            div()
+            row()
                 .id("terminal.scope")
                 .test_support()
                 .aria_label(label)
-                .flex()
                 .flex_none()
-                .items_center()
                 .gap(space::XS)
-                .rounded(radius::PILL)
-                .bg(t.hover)
-                .px(space::XS)
-                .text_color(t.muted)
-                .text_size(text::label())
-                .when_some(signal, |d, signal| d.child(ui::signal_dot(signal, cx)))
-                .child(
-                    div()
-                        .min_w_0()
-                        .max_w(space::XL * 6.)
-                        .truncate()
-                        .child(name.to_owned()),
-                )
-                .children(number)
+                .rounded_full()
+                .bg(colors(cx).at)
+                .px(space::SM)
+                .children(signal)
+                .child(div().max_w(width::tag()).child(tiny(name.to_owned()).dim()))
+                .children(number.map(|n| tiny(n).dim()))
                 .into_any_element(),
         )
     }
@@ -362,11 +353,8 @@ impl DocKind for TerminalDocs {
 struct UnavailableTerminal;
 
 impl Render for UnavailableTerminal {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .p(ui::GAP)
-            .text_color(theme(cx).muted)
-            .child("Cannot start a shell in this worktree.")
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        empty("Cannot start a shell in this worktree.")
     }
 }
 

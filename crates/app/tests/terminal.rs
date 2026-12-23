@@ -590,7 +590,7 @@ fn colors_come_from_the_theme_and_the_app(cx: &mut TestAppContext) {
     );
     wait_for_line(cx, "RT");
     let cells = line(cx, "RT");
-    let red = cx.update(|_, cx| ui::theme(cx).ansi[1].to_rgb());
+    let red = cx.update(|_, cx| kit::theme(cx).ansi[1].to_rgb());
     let r = cells[0].fg.unwrap();
     let near = |a: u8, b: f32| (f32::from(a) - b * 255.).abs() <= 1.;
     assert!(near(r.r, red.r) && near(r.g, red.g) && near(r.b, red.b));
@@ -602,7 +602,7 @@ fn caret(cx: &mut VisualTestContext) -> Option<(Bounds<Pixels>, f32)> {
     cx.update(|w, cx| {
         w.simulate_next_frame(cx);
         w.render_frame(cx);
-        let (scale, fg) = (w.scale_factor(), ui::theme(cx).fg);
+        let (scale, fg) = (w.scale_factor(), kit::colors(cx).t1);
         let width = kit::tokens::CARET.scale(scale);
         w.painted_quads().into_iter().find_map(|q| {
             let color = q.background.as_solid()?;
