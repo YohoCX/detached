@@ -9,7 +9,6 @@ mod limits;
 mod menu;
 mod mission;
 mod missions;
-mod news;
 mod place;
 pub(crate) mod popups;
 mod remote_state;
@@ -461,9 +460,12 @@ mod tests {
             window.blur(cx);
         });
         act(cx, w, |window, cx| window.render_frame(cx));
-        act(cx, w, |window, cx| window.press("secondary-8", cx));
+        act(cx, w, |window, cx| {
+            window.press("secondary-shift-space", cx)
+        });
+        act(cx, w, |window, cx| window.press("a", cx));
         let page = act(cx, w, |window, cx| pages::current(window, cx).id);
-        assert_eq!(page, pages::EVENTS);
+        assert_eq!(page, pages::HISTORY);
     }
 
     #[gpui_kit::test]

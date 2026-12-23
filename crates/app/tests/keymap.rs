@@ -36,9 +36,12 @@ fn the_leader_hints_at_the_live_bindings_and_runs_the_continuation(cx: &mut Test
     });
     app.press("secondary-shift-space");
     let today = app.find("key-hint.next.waiting.show").unwrap().bounds();
-    let events = app.find("key-hint.next.panel.events").unwrap().bounds();
+    let repos = app
+        .find("key-hint.next.panel.repositories")
+        .unwrap()
+        .bounds();
     let changes = app.find("key-hint.next.panel.changes").unwrap().bounds();
-    assert!(events.left() == today.left() && events.top() > today.bottom());
+    assert!(repos.left() == today.left() && repos.top() > today.bottom());
     assert!(changes.left() > today.right(), "a column per group");
     assert!(app.find("key-hint.next.session.archive").is_none());
     app.simulate_resize(size(px(720.), px(480.)));

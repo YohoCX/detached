@@ -230,7 +230,7 @@ fn toast_hover_pauses_auto_dismiss_and_failures_stay(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_log_keeps_500_and_drops_the_oldest(cx: &mut TestAppContext) {
+fn the_log_keeps_200_and_drops_the_oldest(cx: &mut TestAppContext) {
     let (_dir, activity) = boot(cx);
     record(LOG + 1, &activity, cx);
     activity.update(cx, |a, cx| {
@@ -350,7 +350,7 @@ fn actionable_info_notice_is_logged_while_plain_info_is_not(cx: &mut TestAppCont
                 level: Level::Info,
                 title: "Export ready".into(),
                 body: Some("Saved to disk".into()),
-                action: Some(("Open".into(), ToastAction::Command("panel.events".into()))),
+                action: Some(("Open".into(), ToastAction::Command("panel.log".into()))),
                 ..Notice::default()
             },
             cx,
@@ -425,4 +425,29 @@ fn notices_cap_at_50_dropping_the_oldest(cx: &mut TestAppContext) {
         assert!(a.remaining(first).is_none() && !a.paused.contains(&first));
         assert_eq!(a.log.len(), NOTICES + 4);
     });
+}
+
+#[gpui::test]
+fn log_persists_last_200_with_secrets_redacted_across_restart(cx: &mut TestAppContext) {
+    let (_dir, activity) = boot(cx);
+    crate::wait_until(cx, |cx| Activity::global(cx).read(cx).log_saved());
+    let state = cx.read(|cx| crate::core(cx).clone());
+    activity.update(cx, |a, cx| {
+        a.say("Auth failed: Bearer super-secret-token-9999", true, cx);
+    });
+    crate::wait_until(cx, |cx| Activity::global(cx).read(cx).log_saved());
+
+    let disk = std::fs::read_to_string(app_log::path(&state.data_dir)).unwrap();
+    assert!(!disk.contains("super-secret-token-9999"), "{disk}");
+    assert!(disk.contains("Bearer [redacted]"), "{disk}");
+
+    cx.update(|cx| crate::init(state, cx));
+    crate::wait_until(cx, |cx| {
+        let a = Activity::global(cx).read(cx);
+        a.log_saved() && !a.log.is_empty()
+    });
+    let entries = cx.read(|cx| Activity::global(cx).read(cx).log.clone());
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].text, "Auth failed: Bearer [redacted]");
+    assert_eq!(entries[0].level, Level::Error);
 }

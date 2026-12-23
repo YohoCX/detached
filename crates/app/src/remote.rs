@@ -479,15 +479,15 @@ fn collect_work(scope: &ScopeId, cx: &App) -> Vec<LastWork> {
         let (title, detail) = match &entry.kind {
             WaitKind::Ask {
                 title, question, ..
-            } => (
-                title.clone(),
-                if *question {
-                    "question waiting".into()
-                } else {
-                    "ask waiting".into()
-                },
-            ),
+            } => {
+                let kind = if *question { "question" } else { "ask" };
+                (title.clone(), format!("{kind} waiting"))
+            }
             WaitKind::Fix { title, .. } => (title.clone(), "fix ready".into()),
+            WaitKind::Council { count, .. } => (
+                crate::util::folder_name(&entry.repo).into(),
+                kit::fmt::count(*count, "finding", "findings"),
+            ),
         };
         out.push(LastWork { title, detail });
     }

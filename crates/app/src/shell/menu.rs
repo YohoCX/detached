@@ -45,24 +45,13 @@ impl Shell {
         let tabs = self.plugin_rows(false, cx);
         let any = !more.is_empty() || !tabs.is_empty();
         let word = if unfolded { "Less" } else { "More" };
-        let hidden_news = !unfolded
-            && more
-                .iter()
-                .any(|page| page.badge.is_some_and(|badge| badge(cx).is_some()));
         let fold = list_row("menu.more", word)
             .leading(Icon::More)
-            .on(On::Ground);
-        let fold = match hidden_news {
-            true => fold.trailing(kit::controls::dot(
-                kit::Tone::Bad,
-                "There is news behind it",
-            )),
-            false => fold,
-        };
-        let fold = fold.on_click(move |_, _, cx| {
-            kernel::ui_state::set(MORE, !unfolded, cx);
-            cx.refresh_windows();
-        });
+            .on(On::Ground)
+            .on_click(move |_, _, cx| {
+                kernel::ui_state::set(MORE, !unfolded, cx);
+                cx.refresh_windows();
+            });
         column()
             .gap_0()
             .children(shown)

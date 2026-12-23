@@ -12,6 +12,14 @@ use crate::council::{self, Rounds, fixes};
 use crate::invalidate::RepoList;
 use crate::resource::Interest;
 use crate::session::{self, Session};
+use crate::ui_state;
+
+const SEEN_COUNCILS: &str = "council.seen";
+const SEEN_COUNCILS_MAX: usize = 200;
+
+fn council_seen_key(repo: &str, task: &str, round: &str) -> String {
+    format!("{repo}\0{task}\0{round}")
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -35,6 +43,12 @@ pub enum Kind {
         finding: String,
         title: String,
         review: FixReview,
+    },
+    Council {
+        task: String,
+        round: String,
+        finding: String,
+        count: usize,
     },
 }
 
@@ -113,6 +127,17 @@ impl Waiting {
         })
     }
 
+    pub fn has_council(&self, repo: &str, task: &str, round: &str) -> bool {
+        self.repos.get(repo).is_some_and(|c| {
+            c.entries.iter().any(|entry| {
+                matches!(
+                    &entry.kind,
+                    Kind::Council { task: t, round: r, .. } if t == task && r == round
+                )
+            })
+        })
+    }
+
     pub fn places(&self, repo: &str) -> &[(String, String)] {
         self.repos.get(repo).map_or(&[], |r| r.places.as_slice())
     }
@@ -163,6 +188,21 @@ impl Waiting {
                     })
                 },
             ));
+            entries.extend(
+                rounds
+                    .owner_findings(repo, cx)
+                    .filter(|(task, round, ..)| {
+                        !ui_state::has(SEEN_COUNCILS, &council_seen_key(repo, task, round), cx)
+                    })
+                    .map(|(task, round, count, finding)| {
+                        entry(Kind::Council {
+                            task: task.into(),
+                            round: round.into(),
+                            finding: finding.into(),
+                            count,
+                        })
+                    }),
+            );
         }
         if entries != checkout.entries {
             checkout.entries = entries;
@@ -209,6 +249,18 @@ pub(crate) fn asks_removed<'a>(cx: &mut App, ids: impl IntoIterator<Item = &'a s
 }
 
 pub(crate) fn fix_changed(cx: &mut App, repo: &str) {
+    Waiting::global(cx).update(cx, |index, cx| index.rebuild(repo, cx));
+}
+
+pub fn mark_council_seen(repo: &str, task: &str, round: &str, cx: &mut App) {
+    let key = council_seen_key(repo, task, round);
+    if !ui_state::has(SEEN_COUNCILS, &key, cx) {
+        let mut seen: Vec<String> = ui_state::get(SEEN_COUNCILS, cx).unwrap_or_default();
+        seen.push(key);
+        let extra = seen.len().saturating_sub(SEEN_COUNCILS_MAX);
+        seen.drain(..extra);
+        ui_state::set(SEEN_COUNCILS, seen, cx);
+    }
     Waiting::global(cx).update(cx, |index, cx| index.rebuild(repo, cx));
 }
 
@@ -366,6 +418,16 @@ enum RowKind {
         title: String,
         review: FixReview,
     },
+    Council {
+        #[serde(default)]
+        task: String,
+        #[serde(default)]
+        round: String,
+        #[serde(default)]
+        finding: String,
+        #[serde(default)]
+        count: usize,
+    },
     // An older host still sends its stale docs; they stay on the Docs page.
     #[serde(skip_serializing)]
     Doc(serde::de::IgnoredAny),
@@ -443,6 +505,20 @@ pub(crate) fn capture(
                         finding: finding.clone(),
                         title: title.clone(),
                         review: review.clone(),
+                    },
+                ),
+                Kind::Council {
+                    task,
+                    round,
+                    finding,
+                    count,
+                } => (
+                    serde_json::json!(["council", repo, task, round]).to_string(),
+                    RowKind::Council {
+                        task: task.clone(),
+                        round: round.clone(),
+                        finding: finding.clone(),
+                        count: *count,
                     },
                 ),
                 Kind::Ask { .. } => continue,
@@ -524,6 +600,17 @@ pub(crate) fn project(scope: &ScopeId, snapshot: Snapshot, cx: &mut App) -> Resu
                     finding,
                     title,
                     review,
+                },
+                RowKind::Council {
+                    task,
+                    round,
+                    finding,
+                    count,
+                } => Kind::Council {
+                    task,
+                    round,
+                    finding,
+                    count,
                 },
                 RowKind::Doc(_) => return None,
             };

@@ -125,6 +125,41 @@ impl Rounds {
         })
     }
 
+    /// Open findings of the last round of each finished Council that the person started.
+    pub(crate) fn owner_findings<'a>(
+        &'a self,
+        repo: &'a str,
+        cx: &'a App,
+    ) -> impl Iterator<Item = (&'a str, &'a str, usize, &'a str)> + 'a {
+        let w = Workspace::get(cx);
+        let want = w.path_key(repo);
+        self.tasks.iter().filter_map(move |(task, entry)| {
+            let track = entry.track.as_ref().filter(|t| !t.running)?;
+            let round = track.rounds.last()?;
+            let state = self.records.get(&(task.clone(), round.clone()))?;
+            let started = state.started.as_ref()?;
+            if !state.askers.is_empty()
+                || started.ask.is_some()
+                || w.path_key(&started.subject.repo) != want
+            {
+                return None;
+            }
+            let mut count = 0usize;
+            let mut first = None;
+            for thread in track
+                .threads
+                .iter()
+                .filter(|t| matches!(t.fate, Fate::Open | Fate::FixReady))
+            {
+                if let Some(id) = thread.marks.last().and_then(|m| m.as_ref()?.finding()) {
+                    count += 1;
+                    first.get_or_insert(id);
+                }
+            }
+            Some((task.as_str(), round.as_str(), count, first?))
+        })
+    }
+
     /// The next round of a live task: a gate on its subject, the roster re-reviews default to, with
     /// the owner's trust choice, budget and "Codex verifies" of the round before.
     /// None for an issue, a document or a question, which have no diff to gate.

@@ -16,7 +16,7 @@ crates/core/src/plugins/check.rs src 1204
 crates/core/src/plugins/git.rs src 1397
 crates/core/src/plugins/mcp.rs src 1251
 crates/core/src/proc.rs src 844
-crates/core/src/processes.rs src 1013
+crates/core/src/processes.rs src 992
 crates/core/src/sessions/acceptance.rs src 968
 crates/core/src/skills.rs src 1060
 crates/core/src/store.rs src 1329

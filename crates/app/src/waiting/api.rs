@@ -59,10 +59,16 @@ pub(crate) fn checkout_name(entry: &Entry, cx: &App) -> String {
 }
 
 pub(crate) fn detail(entry: &Entry, cx: &App) -> String {
+    let checkout = checkout_name(entry, cx);
     let title = match &entry.kind {
         Kind::Ask { title, .. } | Kind::Fix { title, .. } => title.as_str(),
+        Kind::Council { count, .. } => {
+            return format!(
+                "{checkout} · {}",
+                kit::fmt::count(*count, "finding", "findings")
+            );
+        }
     };
-    let checkout = checkout_name(entry, cx);
     if title.is_empty() {
         checkout
     } else {
@@ -82,6 +88,7 @@ pub(crate) fn label(entry: &Entry, cx: &App) -> (&'static str, String, Tone) {
             Tone::Waits,
         ),
         Kind::Fix { .. } => ("Council fix ready", Tone::Good),
+        Kind::Council { .. } => ("Council findings", Tone::Waits),
     };
     let detail = detail(entry, cx);
     let detail = match entry.scope.as_ref() {
@@ -114,6 +121,7 @@ pub(crate) fn key(entry: &Entry) -> String {
                         finding,
                         ..
                     } => format!("fix.{task}.{round}.{finding}"),
+                    Kind::Council { task, round, .. } => format!("council.{task}.{round}"),
                 },
             ],
         );
@@ -130,6 +138,9 @@ pub(crate) fn key(entry: &Entry) -> String {
                 "overview.councilFinding.{}.{task}.{round}.{finding}",
                 entry.repo
             )
+        }
+        Kind::Council { task, round, .. } => {
+            format!("waiting.council.{}.{task}.{round}", entry.repo)
         }
     }
 }
@@ -342,6 +353,21 @@ pub(crate) fn open(entry: &Entry, cx: &mut App) {
                 })
                 .detach();
                 return;
+            }
+            council::round_doc(&scope_id, repo, task, round, Some(finding), cx)
+        }
+        Kind::Council {
+            task,
+            round,
+            finding,
+            ..
+        } => {
+            let scope_id = entry
+                .scope
+                .clone()
+                .unwrap_or_else(|| Workspace::get(cx).local_id().clone());
+            if entry.scope.is_none() {
+                kernel::waiting::mark_council_seen(repo, task, round, cx);
             }
             council::round_doc(&scope_id, repo, task, round, Some(finding), cx)
         }

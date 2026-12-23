@@ -162,6 +162,12 @@ impl Today {
                 let drop = act("fix.drop", "Drop", false).disabled(!online);
                 return Some(card.answer(merge).answer(drop).answer(open));
             }
+            Kind::Council { count, .. } => {
+                let what = kit::fmt::count(*count, "finding", "findings");
+                let card = ask(card_id, format!("Council found {what}"))
+                    .why(waiting::checkout_name(entry, cx));
+                return Some(card.answer(open.main()));
+            }
         };
         let run = session.read(cx);
         let (tool, rule, questions) = waiting::ask_item(run, ask_id)?;

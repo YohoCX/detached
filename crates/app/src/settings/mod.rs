@@ -11,6 +11,7 @@ mod cli;
 mod env;
 mod ground;
 mod host;
+mod log;
 mod nav;
 mod project;
 mod screen;

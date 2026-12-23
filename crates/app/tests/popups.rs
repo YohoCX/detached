@@ -1,17 +1,10 @@
-use std::collections::BTreeMap;
-use std::path::Path;
 use std::time::Duration;
 
 use crate::common::*;
-use detached_core::council::record::{End, Event, Gate, Record, Started, Subject};
-use detached_core::council::run;
-use detached_core::host::{Class, Finding as HostFinding, Judged, Severity, Verdict};
-use detached_forge_fake::{Job, Pipeline, Status};
 use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, TestAppContext, VisualTestContext, px, size};
 use kernel::activity::{Level, Notice, ToastAction, ToastSignal};
-use kernel::doc::Doc;
 
 /// Minimal valid 1x1 PNG for Quick Look image preview tests.
 const PNG_1X1: &[u8] = &[
@@ -24,87 +17,6 @@ const PNG_1X1: &[u8] = &[
 
 fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
     cx.find(id).and_then(|e| e.label().map(String::from))
-}
-
-fn seed_council_finding(sb: &Sandbox, repo: &Path) {
-    let head = sb.git(repo, &["rev-parse", "HEAD"]);
-    let dir = run::dir(&sb.state, repo, "review-task", "01-review").unwrap();
-    let rec = Record::create(&dir).unwrap();
-    let now = detached_core::council::record::now();
-    rec.append(
-        now,
-        &Event::RunStarted(Box::new(Started {
-            subject: Subject {
-                repo: repo.display().to_string(),
-                branch: "feature".into(),
-                remote: false,
-                base: "main".into(),
-                base_sha: head.clone(),
-                head_sha: head,
-                of: Default::default(),
-            },
-            mode: "review".into(),
-            trusted: true,
-            seats: vec![],
-            prompts: BTreeMap::new(),
-            cli: None,
-            schema: 1,
-            limits: vec![],
-            priors: vec![],
-            untrusted: false,
-            budget: None,
-            codex: false,
-            ask: None,
-            depth: Default::default(),
-            lenses: vec![],
-            session: None,
-        })),
-    )
-    .unwrap();
-    rec.append(
-        now + 1,
-        &Event::Finding {
-            participant: "bugs".into(),
-            id: "f1-1".into(),
-            finding: HostFinding {
-                severity: Severity::Major,
-                class: Class::Correctness,
-                title: "Validate group id path".into(),
-                body: "Reject path separators before joining store path.".into(),
-                fix: Some("ensure!(is_safe_id(id));".into()),
-                file: "src/store.rs".into(),
-                line: 42,
-                end_line: None,
-                quote: "self.root.join(id)".into(),
-                lenses: vec!["bugs".into()],
-            },
-            unverified: None,
-        },
-    )
-    .unwrap();
-    rec.append(
-        now + 2,
-        &Event::Verdict {
-            participant: "verify".into(),
-            model: "sonnet".into(),
-            verdict: Verdict {
-                finding: "f1-1".into(),
-                verdict: Judged::Confirmed,
-                quote: "self.root.join(id)".into(),
-                body: None,
-                same_as: None,
-            },
-            earlier: vec![],
-        },
-    )
-    .unwrap();
-    rec.append(
-        now + 3,
-        &Event::RunEnded(End::Done {
-            gate: Some(Gate::Block),
-        }),
-    )
-    .unwrap();
 }
 
 /// The Log of a repository whose last commit changes, adds and deletes files.
@@ -222,93 +134,6 @@ fn quick_look_steps_through_the_files_of_a_commit_as_diffs_and_whole(cx: &mut Te
 }
 
 #[gpui_kit::test]
-fn a_failed_pipeline_opens_in_place_and_a_council_finding_in_its_tool(cx: &mut TestAppContext) {
-    let (mut app, forge, mut seed) = open_forge(cx);
-    app.simulate_resize(size(px(1400.), px(900.)));
-
-    let gl_repo = app.sb.forge_dir().join("gitlab");
-    write(
-        &gl_repo,
-        [("src/store.rs", "let p = self.root.join(id);\n")],
-    );
-    app.sb.git(&gl_repo, &["add", "."]);
-    app.sb.git(&gl_repo, &["commit", "-qm", "store"]);
-    let head_sha = app.sb.git(&gl_repo, &["rev-parse", "origin/feature"]);
-    seed_council_finding(&app.sb, &gl_repo);
-
-    // Replace gitlab pipeline with a failed pipeline and failing test output.
-    seed.projects[0].pipelines = vec![Pipeline {
-        id: 4812,
-        r#ref: "feature".into(),
-        sha: head_sha,
-        status: Status::Failed,
-        jobs: vec![Job {
-            id: 4813,
-            name: "test".into(),
-            stage: "test".into(),
-            status: Status::Failed,
-            log: "running 2 tests\nFAILED owner_socket::handoff\n  assertion failed\ntest result: FAILED. 0 passed; 1 failed\n"
-                .into(),
-        }],
-        source: None,
-    }];
-    forge.reset(seed);
-
-    let gl_path = app.workspace(|w, cx| {
-        let path = w
-            .repos()
-            .iter()
-            .find(|r| r.name == "gitlab")
-            .unwrap()
-            .path
-            .clone();
-        w.set_current(Some(path.clone()), cx);
-        path
-    });
-    app.update(|_, cx| {
-        kernel::invalidate::status(cx, &gl_path).detach();
-        kernel::council::refresh(cx, &gl_path);
-    });
-    settle(&app);
-    app.activity(|a, cx| a.record(Level::Warn, "Disk cache rebuilt", cx));
-    act(&mut app, "panel.events");
-
-    wait_until(&mut app, |cx| {
-        let labels: Vec<_> = (0..4usize)
-            .filter_map(|i| label(cx, ("news.row", i)))
-            .collect();
-        let has = |of: &str| labels.iter().any(|l| l.contains(of));
-        has("CI failed") && has("Council review of") && cx.find(("events.row", 0usize)).is_some()
-    });
-
-    let ix = |cx: &mut VisualTestContext, needle: &str| {
-        (0..4usize).find(|&i| label(cx, ("news.row", i)).is_some_and(|l| l.contains(needle)))
-    };
-    let ci = ix(&mut app, "CI failed").unwrap();
-    app.click(("news.row", ci));
-    let detail = |cx: &mut VisualTestContext| label(cx, ("news.detail", ci)).unwrap_or_default();
-    wait_until(&mut app, |cx| {
-        detail(cx).contains("FAILED owner_socket::handoff")
-    });
-    assert!(!detail(&mut app).contains("running 2 tests"));
-    app.click("news.browser");
-    assert_eq!(
-        app.opened_url(),
-        Some(format!("{}/group/app/-/jobs/4813", forge.gitlab()))
-    );
-    app.click("news.whole");
-    assert!(detail(&mut app).contains("running 2 tests"));
-    app.click(("news.row", ci));
-    assert!(app.find(("news.detail", ci)).is_none());
-
-    let council = ix(&mut app, "Council review of").unwrap();
-    app.click(("news.row", council));
-    wait_until(&mut app, |cx| {
-        cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Council { .. })))
-    });
-}
-
-#[gpui_kit::test]
 fn action_toasts_stack_with_one_action_hover_pauses_and_failures_stay(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
     app.simulate_resize(size(px(1400.), px(900.)));
@@ -335,10 +160,7 @@ fn action_toasts_stack_with_one_action_hover_pauses_and_failures_stay(cx: &mut T
                 signal: Some(ToastSignal::Fail),
                 title: "CI failed · #4812".into(),
                 body: Some("2 tests failed".into()),
-                action: Some((
-                    "Inspect".into(),
-                    ToastAction::Command("panel.events".into()),
-                )),
+                action: Some(("Inspect".into(), ToastAction::Command("panel.log".into()))),
                 duration_ms: Some(4_000),
                 ..Notice::default()
             },
@@ -402,7 +224,7 @@ fn toasts_draw_above_settings_and_overlays_and_actionable_info_logs(cx: &mut Tes
                 signal: Some(ToastSignal::Ready),
                 title: "Sync finished".into(),
                 body: Some("Updated 1 repo".into()),
-                action: Some(("Events".into(), ToastAction::Command("panel.events".into()))),
+                action: Some(("Log".into(), ToastAction::Command("panel.log".into()))),
                 duration_ms: Some(10_000),
                 ..Notice::default()
             },
@@ -446,7 +268,7 @@ fn toasts_draw_above_settings_and_overlays_and_actionable_info_logs(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn a_toast_and_the_events_head_hold_their_bounds_at_130_percent(cx: &mut TestAppContext) {
+fn a_toast_holds_its_bounds_at_130_percent(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
         sb.state.change_text_size(|_| 130).unwrap();
@@ -479,21 +301,6 @@ fn a_toast_and_the_events_head_hold_their_bounds_at_130_percent(cx: &mut TestApp
     );
     app.update(|w, cx| w.within(toast_el).click("close", cx));
     settle(app);
-
-    // Events header stays unclipped at narrow width & 130%.
-    app.activity(|a, cx| {
-        a.record(Level::Error, "err 1", cx);
-        a.record(Level::Warn, "warn 1", cx);
-    });
-    app.simulate_resize(size(px(460.), px(600.)));
-    act(app, "panel.events");
-    wait_until(app, |cx| cx.find("events.clear").is_some());
-    let page_b = app.find("events").unwrap().bounds();
-    let clear_b = app.find("events.clear").unwrap().bounds();
-    assert!(
-        clear_b.left() >= page_b.left() - px(0.5) && clear_b.right() <= page_b.right() + px(0.5),
-        "events clear clipped: clear={clear_b:?} page={page_b:?}"
-    );
 }
 
 #[gpui_kit::test]
@@ -653,24 +460,24 @@ fn the_shortcuts_are_found_by_name_and_by_key_run_and_lead_to_their_settings(
         label(app, ("keymap.sheet.group", 0usize)).as_deref(),
         Some("Go to")
     );
-    app.input("events");
+    app.input("history");
     assert_eq!(
         label(app, ("keymap.sheet.row", 0usize)).as_deref(),
-        Some("Events")
+        Some("History")
     );
     app.press("enter");
     assert!(app.find("keymap.sheet").is_none());
-    wait_until(app, |app| app.find("events").is_some());
+    wait_until(app, |app| app.find("history.page").is_some());
 
     app.press("secondary-/");
     app.input(if cfg!(target_os = "macos") {
-        "⌘8"
+        "⌘9"
     } else {
-        "Ctrl+8"
+        "Ctrl+9"
     });
     assert_eq!(
         label(app, ("keymap.sheet.row", 0usize)).as_deref(),
-        Some("Events")
+        Some("Git Log")
     );
     app.press("escape");
     assert!(app.find("keymap.sheet").is_none());
@@ -750,7 +557,7 @@ fn a_notice_says_how_long_it_stays_and_is_higher_with_a_button(cx: &mut TestAppC
                 level: Level::Info,
                 signal: Some(ToastSignal::Ready),
                 title: "Copied to clipboard".into(),
-                action: Some(("Open".into(), ToastAction::Command("panel.events".into()))),
+                action: Some(("Open".into(), ToastAction::Command("panel.log".into()))),
                 duration_ms: Some(8_000),
                 ..Notice::default()
             },
@@ -792,7 +599,7 @@ fn toast_countdown_re_renders_toast_without_notifying_activity(cx: &mut TestAppC
                 level: Level::Info,
                 signal: Some(ToastSignal::Ready),
                 title: "Build ready".into(),
-                action: Some(("Open".into(), ToastAction::Command("panel.events".into()))),
+                action: Some(("Open".into(), ToastAction::Command("panel.log".into()))),
                 duration_ms: Some(4_000),
                 ..Notice::default()
             },

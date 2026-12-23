@@ -147,6 +147,20 @@ impl Render for RunView {
             if run.as_ref() != self.live.as_ref().map(|(p, ..)| p) {
                 self.live = run.map(|p| Self::attach_live(p, cx));
             }
+            if self.scope.id().is_local()
+                && self.record(cx).is_some_and(|s| s.ended.is_some())
+                && kernel::waiting::Waiting::get(cx).has_council(
+                    &self.repo,
+                    &self.task,
+                    &self.round,
+                )
+            {
+                let (repo, task, round) =
+                    (self.repo.clone(), self.task.clone(), self.round.clone());
+                cx.defer(move |cx| {
+                    kernel::waiting::mark_council_seen(&repo, &task, &round, cx);
+                });
+            }
         }
         self.sync_selection(cx);
         let split = self.width >= width::letters(SPLIT);

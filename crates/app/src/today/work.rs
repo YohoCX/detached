@@ -262,11 +262,30 @@ fn turn_elapsed(s: &Session, cx: &App) -> Option<String> {
 pub(crate) fn session_work(id: &str, cx: &App) -> Option<(Tone, String)> {
     let w = Workspace::get(cx);
     let scope = w.scope().id();
-    let asks = session_asks(w.id(), id, cx).count();
+    let (mut asks, mut fixes, mut findings) = (0usize, 0usize, 0usize);
+    for entry in session_waiting(w.id(), id, cx) {
+        match entry.kind {
+            Kind::Ask { .. } => asks += 1,
+            Kind::Fix { .. } => fixes += 1,
+            Kind::Council { count, .. } => findings += count,
+        }
+    }
     if asks > 0 {
+        return Some((Tone::Waits, kit::fmt::count(asks, "ask", "asks")));
+    }
+    if fixes > 0 {
         return Some((
             Tone::Waits,
-            format!("{asks} ask{}", if asks == 1 { "" } else { "s" }),
+            format!("{} ready", kit::fmt::count(fixes, "fix", "fixes")),
+        ));
+    }
+    if findings > 0 {
+        return Some((
+            Tone::Waits,
+            format!(
+                "Council: {}",
+                kit::fmt::count(findings, "finding", "findings")
+            ),
         ));
     }
     let plans = kernel::session::plan_loop::plans(scope, cx).filter(|p| p.workset == id);
@@ -303,14 +322,13 @@ pub(crate) fn session_work(id: &str, cx: &App) -> Option<(Tone, String)> {
     .then(|| (Tone::Runs, "Working".into()))
 }
 
-fn session_asks<'a>(
+fn session_waiting<'a>(
     workspace: Option<&'a str>,
     session: &'a str,
     cx: &'a App,
 ) -> impl Iterator<Item = &'a Entry> {
     Waiting::get(cx).entries().filter(move |entry| {
-        matches!(entry.kind, Kind::Ask { .. })
-            && workspace.is_some_and(|ws| waiting::in_session(entry, ws, session, cx))
+        workspace.is_some_and(|ws| waiting::in_session(entry, ws, session, cx))
     })
 }
 

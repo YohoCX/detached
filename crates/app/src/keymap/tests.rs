@@ -622,7 +622,7 @@ fn terminal_rules_and_shift_display_match_platform_policy() {
 
     let seq_pass = bound_for(
         Keymap {
-            overrides: [("panel.events".into(), "Ctrl+Shift+Y R".into())].into(),
+            overrides: [("panel.pipelines".into(), "Ctrl+Shift+Y R".into())].into(),
             ..Keymap::default()
         },
         false,
@@ -631,11 +631,11 @@ fn terminal_rules_and_shift_display_match_platform_policy() {
         terminal_key_for(&stroke("ctrl-shift-y"), &seq_pass, false),
         TerminalKey::Pass
     );
-    assert!(reaches_terminal("panel.events", &seq_pass, false));
+    assert!(reaches_terminal("panel.pipelines", &seq_pass, false));
 
     let seq_plain = bound_for(
         Keymap {
-            overrides: [("panel.events".into(), "Ctrl+Y R".into())].into(),
+            overrides: [("panel.pipelines".into(), "Ctrl+Y R".into())].into(),
             ..Keymap::default()
         },
         false,
@@ -644,13 +644,13 @@ fn terminal_rules_and_shift_display_match_platform_policy() {
         terminal_key_for(&stroke("ctrl-y"), &seq_plain, false),
         TerminalKey::Shell
     );
-    assert!(!reaches_terminal("panel.events", &seq_plain, false));
+    assert!(!reaches_terminal("panel.pipelines", &seq_plain, false));
 
     let seq_app = bound_for(
         Keymap {
-            overrides: [("panel.events".into(), "Ctrl+Y R".into())].into(),
+            overrides: [("panel.pipelines".into(), "Ctrl+Y R".into())].into(),
             terminal: TerminalKeys {
-                app: vec!["panel.events".into()],
+                app: vec!["panel.pipelines".into()],
                 ..TerminalKeys::default()
             },
         },
@@ -660,7 +660,7 @@ fn terminal_rules_and_shift_display_match_platform_policy() {
         terminal_key_for(&stroke("ctrl-y"), &seq_app, false),
         TerminalKey::Pass
     );
-    assert!(reaches_terminal("panel.events", &seq_app, false));
+    assert!(reaches_terminal("panel.pipelines", &seq_app, false));
 
     // Recording formats Cmd on macOS and Super on Linux.
     let rec = Keys {

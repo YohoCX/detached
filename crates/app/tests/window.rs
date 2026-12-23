@@ -8,7 +8,6 @@ use gpui_kit::{
     InputEvent, PinchEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, TestAppContext,
     VisualTestContext, point, px, size,
 };
-use kernel::activity::Level;
 use kernel::doc::Doc;
 use kernel::ui_state;
 
@@ -102,22 +101,19 @@ fn the_menu_opens_pages_and_back_returns(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn pages_behind_more_unfold_and_tell_of_unread_events(cx: &mut TestAppContext) {
+fn pages_behind_more_unfold_and_stay_visible_when_open(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
     wide(app);
-    assert!(app.find("page.events").is_none());
+    assert!(app.find("page.pipelines").is_none());
     app.click("menu.more");
-    app.activity(|a, cx| a.record(Level::Warn, "low on space", cx));
-    assert!(app.find("page.events").is_some());
+    assert!(app.find("page.pipelines").is_some());
     app.click("menu.more");
-    assert!(app.find("page.events").is_none());
-    act(app, "panel.events");
+    assert!(app.find("page.pipelines").is_none());
+    act(app, "panel.pipelines");
     assert!(
-        app.find("page.events").is_some(),
+        app.find("page.pipelines").is_some(),
         "the open page is in the menu"
     );
-    let first = app.find(("events.row", 0usize)).unwrap();
-    assert!(first.label().unwrap().contains("low on space"));
 }
 
 #[gpui_kit::test]

@@ -205,6 +205,10 @@ pub fn core(cx: &App) -> &Arc<AppState> {
     &cx.global::<Core>().0
 }
 
+pub(crate) fn try_core(cx: &App) -> Option<&Arc<AppState>> {
+    cx.try_global::<Core>().map(|c| &c.0)
+}
+
 /// The kernel over a sandbox's core, its settings and repos loaded so no job outlives the test; the
 /// sandbox's directory lives as long as the result.
 #[cfg(test)]

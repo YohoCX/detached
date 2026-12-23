@@ -1,5 +1,4 @@
 allow_attr crates/app/tests/common/mod.rs 1
-allow_attr crates/app/tests/rail.rs 1
 allow_attr crates/core/src/council/root.rs 1
 allow_attr crates/core/src/git/testutil.rs 1
 allow_attr crates/core/src/git/worktree.rs 1

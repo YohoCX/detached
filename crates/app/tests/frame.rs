@@ -210,31 +210,28 @@ fn a_notice_stands_over_the_foot_of_the_panel(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn an_error_lands_in_events_and_moves_nothing(cx: &mut TestAppContext) {
+fn an_error_lands_in_the_log_and_moves_nothing(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
     let page = cx.find("shell.page").unwrap().bounds();
     cx.activity(|s, cx| s.say("Boom", true, cx));
     settle(cx);
-    assert_eq!(unread(cx), 1);
     assert_eq!(cx.find("shell.page").unwrap().bounds(), page);
     let card = cx.find("notices").unwrap().bounds();
     assert!(card.left() > page.center().x && card.top() > page.center().y);
 
-    act(cx, "panel.events");
+    cx.update(|_, cx| detached_app::settings::open(cx, "updates"));
+    wait_until(cx, |cx| cx.find("settings.log.open").is_some());
+    cx.click("settings.log.open");
+    wait_until(cx, |cx| cx.find("settings.log.sheet").is_some());
     assert_eq!(
-        label(cx, ("events.row", 0usize)).as_deref(),
+        label(cx, ("settings.log.row", 0usize)).as_deref(),
         Some("Boom"),
-        "kept in Events"
+        "kept in the log"
     );
-    assert_eq!(unread(cx), 0, "read");
 }
 
 fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
     cx.find(id).and_then(|e| e.label().map(String::from))
-}
-
-fn unread(cx: &mut VisualTestContext) -> usize {
-    cx.activity(|a, _| a.unread)
 }
 
 #[gpui_kit::test]
@@ -383,10 +380,10 @@ fn first_frame_renders_while_env_detection_is_still_running(cx: &mut TestAppCont
 #[gpui_kit::test]
 fn a_page_behind_more_is_kept_in_the_menu_and_goes_back(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
-    assert!(app.find("page.events").is_none());
+    assert!(app.find("page.docs").is_none());
     app.click("menu.more");
     let turn = |app: &mut VisualTestContext| {
-        app.update(|w, cx| w.right_click("page.events", cx));
+        app.update(|w, cx| w.right_click("page.docs", cx));
         settle(app);
         let word = app.find("keep").unwrap().label().map(String::from);
         app.click("keep");
@@ -394,8 +391,8 @@ fn a_page_behind_more_is_kept_in_the_menu_and_goes_back(cx: &mut TestAppContext)
     };
     assert_eq!(turn(app), "Keep in the menu");
     app.click("menu.more");
-    assert!(app.find("page.events").is_some());
+    assert!(app.find("page.docs").is_some());
     assert!(app.find("page.pipelines").is_none());
     assert_eq!(turn(app), "Move to More");
-    assert!(app.find("page.events").is_none());
+    assert!(app.find("page.docs").is_none());
 }

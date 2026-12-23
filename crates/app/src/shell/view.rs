@@ -53,10 +53,6 @@ impl Shell {
         if self.page == page {
             return;
         }
-        if self.page.id == pages::EVENTS {
-            // It loads pipelines as long as it is there.
-            pages::forget(pages::EVENTS, window, cx);
-        }
         self.page = page;
         self.synced = None;
         let on = self.page.id == pages::MISSION;

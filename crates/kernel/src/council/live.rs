@@ -460,9 +460,15 @@ impl Council {
     }
 
     fn emit(&mut self, e: Event, cx: &mut Context<Self>) {
+        let agent_asked = !self.askers.is_empty() || self.start.ask.is_some();
         let said = match &e {
             Event::Paused { reason } => Some(format!("{} paused: {reason}", self.title())),
-            Event::RunEnded(end) => Some(format!("{} ended: {}", self.title(), ended(end))),
+            Event::RunEnded(end @ End::Failed { .. }) => {
+                Some(format!("{} ended: {}", self.title(), ended(end)))
+            }
+            Event::RunEnded(end) if !agent_asked => {
+                Some(format!("{} ended: {}", self.title(), ended(end)))
+            }
             _ => None,
         };
         if let Some(text) = said {

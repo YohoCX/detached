@@ -6,7 +6,6 @@ pub mod chat;
 pub mod council;
 pub mod dock;
 pub mod docs;
-pub mod events;
 pub mod files;
 pub mod forge;
 pub mod history;
@@ -55,7 +54,6 @@ pub fn register(cx: &mut App) {
         jira::register(cx),
         search::register(cx),
         terminal::register(cx),
-        events::register(cx),
         docs::register(cx),
         processes::register(cx),
         plugins::register(cx),

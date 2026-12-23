@@ -18,6 +18,7 @@ pub(super) fn page(_: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| Updates {
         warning: None,
         cli: cli(cx),
+        log: None,
         _update: cx.observe(&Update::global(cx), |_, _, cx| cx.notify()),
     })
     .into()
@@ -50,10 +51,25 @@ struct Updates {
     /// What a restart would end, once it was asked for.
     warning: Option<Vec<String>>,
     cli: Entity<Cli>,
+    log: Option<Entity<super::log::LogSheet>>,
     _update: Subscription,
 }
 
 impl Updates {
+    fn open_log(&mut self, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        self.log = Some(super::log::sheet_view(
+            move |_, cx| {
+                this.update(cx, |u, cx| {
+                    u.log = None;
+                    cx.notify();
+                })
+                .ok();
+            },
+            cx,
+        ));
+        cx.notify();
+    }
     fn version(&self, cx: &Context<Self>) -> Setting {
         let u = Update::global(cx).read(cx);
         let (deb, state) = (u.install == Some(Install::Deb), &u.state);
@@ -186,11 +202,24 @@ impl Render for Updates {
                 "Show the tour",
                 "tour.welcome",
             ));
+        let log = setting("settings.log", "Log")
+            .about("Recent errors and warnings of Detached")
+            .control(
+                button("settings.log.open", "Open the log")
+                    .on_click(cx.listener(|this, _, _, cx| this.open_log(cx))),
+            );
         settings_page("settings.updates", "Updates", [])
             .child(match update::serving_host(cx) {
                 true => settings().child(machines()),
                 false => (settings().child(self.version(cx))).children(self.warning(cx)),
             })
-            .child(settings().child(self.cli.clone()).child(first).child(tour))
+            .child(
+                settings()
+                    .child(self.cli.clone())
+                    .child(first)
+                    .child(tour)
+                    .child(log),
+            )
+            .children(self.log.clone())
     }
 }

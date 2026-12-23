@@ -9,7 +9,7 @@ use crate::panel;
 type View = fn(&Page, &mut Window, &mut App) -> AnyView;
 
 pub(super) fn register(cx: &mut App) {
-    let pages: [(&'static str, &'static str, Icon, Place, View); 6] = [
+    let pages: [(&'static str, &'static str, Icon, Place, View); 5] = [
         (
             pages::ISSUES,
             "Issues",
@@ -30,13 +30,6 @@ pub(super) fn register(cx: &mut App) {
             Icon::Pipeline,
             Place::More(40),
             |_, w, cx| panel::tool_view("pipelines", w, cx),
-        ),
-        (
-            pages::EVENTS,
-            "Events",
-            Icon::Bell,
-            Place::More(50),
-            super::news::page,
         ),
         (
             pages::DOCS,
@@ -61,15 +54,10 @@ pub(super) fn register(cx: &mut App) {
                 title: title.into(),
                 icon,
                 place,
-                badge: (id == pages::EVENTS).then_some(unread as _),
+                badge: None,
                 view,
                 whole: false,
             },
         );
     }
-}
-
-fn unread(cx: &App) -> Option<pages::Badge> {
-    let unread = kernel::activity::Activity::global(cx).read(cx).unread;
-    (unread > 0).then_some(pages::Badge::Count(unread))
 }

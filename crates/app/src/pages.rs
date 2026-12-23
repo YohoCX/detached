@@ -19,7 +19,6 @@ pub const AGENTS: &str = "agents";
 pub const ISSUES: &str = "issues";
 pub const MERGE_REQUESTS: &str = "merge-requests";
 pub const PIPELINES: &str = "pipelines";
-pub const EVENTS: &str = "events";
 pub const DOCS: &str = "docs";
 pub const PROCESSES: &str = "processes";
 /// Of a machine; `Page::of` is its id, empty for this one.
@@ -225,7 +224,23 @@ pub fn open_focused<V: Focusable>(id: &'static str, window: &mut Window, cx: &mu
     }
 }
 
+fn resolve(page: Page, cx: &App) -> Page {
+    if page.id == "events" {
+        return Page::new(TODAY);
+    }
+    if page.id != MISSION
+        && cx
+            .try_global::<Pages>()
+            .is_some_and(|pages| !pages.specs.is_empty())
+        && spec(&page.id, cx).is_none()
+    {
+        return Page::new(TODAY);
+    }
+    page
+}
+
 pub fn open_page(page: Page, window: &mut Window, cx: &mut App) {
+    let page = resolve(page, cx);
     let open = opened(window, cx);
     if open.now == page {
         return;
@@ -338,12 +353,12 @@ mod tests {
         cx.update(|cx| {
             register(cx, page("history", "History", Place::Menu(30)));
             register(cx, page("today", "Overview", Place::Menu(10)));
-            register(cx, page("events", "Events", Place::More(10)));
+            register(cx, page("pipelines", "Pipelines", Place::More(10)));
             register(cx, page("today", "Today", Place::Menu(10)));
             let titles: Vec<_> = menu(cx).into_iter().map(|p| p.title).collect();
             assert_eq!(titles, ["Today", "History"]);
             assert_eq!(more(cx).len(), 1);
-            retain(cx, |p| p.id != "events");
+            retain(cx, |p| p.id != "pipelines");
             assert!(more(cx).is_empty());
         });
     }
@@ -372,6 +387,16 @@ mod tests {
             assert_eq!(view(w, cx).unwrap().entity_id(), first);
             reset(w, cx);
             assert_ne!(view(w, cx).unwrap().entity_id(), first);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn opening_removed_events_page_opens_today(cx: &mut TestAppContext) {
+        window(cx).update(|w, cx| {
+            open(HISTORY, w, cx);
+            assert_eq!(current(w, cx), Page::new(HISTORY));
+            open("events", w, cx);
+            assert_eq!(current(w, cx), Page::new(TODAY));
         });
     }
 }

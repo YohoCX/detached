@@ -125,7 +125,6 @@ pub const ACTIONS: &[Action] = &[
         Group::View,
     ),
     a("pane.resizeDown", "Shorter Lower Half", Group::View),
-    a("panel.events", "Events", Group::View),
     a("panel.repositories", "Repositories", Group::View),
     a("panel.machines", "Machines", Group::View),
     a("panel.rightRail", "Show or Hide the Panel", Group::View),
@@ -574,7 +573,12 @@ mod tests {
         for (i, a) in ACTIONS.iter().enumerate() {
             assert!(ACTIONS[..i].iter().all(|b| b.id != a.id), "{}", a.id);
         }
-        for removed in ["panel.chats", "panel.compare", "panel.projectTab"] {
+        for removed in [
+            "panel.chats",
+            "panel.compare",
+            "panel.events",
+            "panel.projectTab",
+        ] {
             assert!(find(removed).is_none(), "{removed} should be removed");
         }
     }

@@ -4,7 +4,7 @@
 
 - **Mod+letter does the usual thing:** N new, T terminal, W close, S save, F find, D diff, B branches, J today, E recent files, L line, `,` settings, `.` stop.
 - **The pickers:** Mod+P files, Mod+Shift+P commands, Mod+K missions and tabs, Mod+O workspaces, Ctrl+Tab recent, Shift Shift everything.
-- **Mod+digit opens a part of the window:** 1 files, 2 menu, 3 changes, 5 team, 6 processes, 8 events, 9 log.
+- **Mod+digit opens a part of the window:** 1 files, 2 menu, 3 changes, 5 team, 6 processes, 9 log.
 - **Mod+Shift+Space is the leader.** A letter for every page and tool follows it, and which-key lists them.
 - **Arrows:** Alt+↑/↓ switch missions; the parts of the page and tabs move with the platform's own keys.
 - **In a terminal on Linux and Windows, add Shift** (as you do for copy and paste).
@@ -27,14 +27,14 @@ tab is active. Bind either form in `keymap.json` and reload. Installed plugins s
 chords.
 
 Press Cmd+Shift+Space (Ctrl+Shift+Space on Linux and Windows) to see the which-key hint. Follow it with:
-- Go to: O Today, S Switch Mission, H Workspaces, R Repositories, Y Machines, A History, E Events, Space Find Action.
+- Go to: O Today, S Switch Mission, H Workspaces, R Repositories, Y Machines, A History, Space Find Action.
 - Mission: N New Mission, C Changes, I Checks, K Team, X Processes, B Branches, P Ports, Down for a second
   tool, Z for the panel over the whole window.
 - Tools: T Terminal, M Merge Requests, G Pipelines, L Issues, D Docs, Q Usage.
 - Window: F navigation labels, ? Keyboard Shortcuts.
 
 Esc dismisses the hint.
-An override can be a sequence of chords separated by spaces, such as `"panel.events": "Ctrl+G E"`.
+An override can be a sequence of chords separated by spaces, such as `"panel.repositories": "Ctrl+G R"`.
 Each override replaces all default chords for its action; one of an action that is gone moves to
 what took its place. The leader works everywhere, terminals and text fields included; a custom
 sequence starting with Cmd (Ctrl on Linux) works in text fields and in terminals when its first
@@ -56,7 +56,6 @@ scrolling or a focus change dismisses the labels.
 | `file.reveal` | Reveal focused file or chat row in Finder / Show in Folder | Cmd+Shift+R | 0.9.0 | F |
 | `nav.back` / `nav.forward` | Back / forward | Cmd+[ / Cmd+] (Alt+Left / Alt+Right on Linux) | M1 | F |
 | `panel.project` | The files of the mission, in its panel | Cmd+1 | M1 | F |
-| `panel.events` | The Events page | Cmd+8, Cmd+Shift+Space E | 0.7.1 | F |
 | `panel.repositories` | The Repositories page | Cmd+Shift+Space R | 0.7.1 | V1 |
 | `panel.machines` | The Machines page | Cmd+Shift+Space Y | 0.11.0 | F |
 | `mission.new` | Today, its field ready for a new mission | Cmd+N, Cmd+Shift+Space N | 0.8.0 | M1 |

@@ -32,8 +32,6 @@ path_base crates/app/src/dock/skin.rs 4
 path_base crates/app/src/dock/skin/tab_bar.rs 4
 path_base crates/app/src/dock/tools.rs 2
 path_base crates/app/src/docs.rs 1
-path_base crates/app/src/events.rs 1
-path_base crates/app/src/events/rows.rs 1
 path_base crates/app/src/files/code.rs 1
 path_base crates/app/src/files/content.rs 1
 path_base crates/app/src/files/diff.rs 1
@@ -201,7 +199,6 @@ path_dock crates/app/src/shell/controls.rs 10
 path_dock crates/app/src/shell/head.rs 11
 path_dock crates/app/src/shell/mission.rs 7
 path_dock crates/app/src/shell/missions.rs 1
-path_dock crates/app/src/shell/news.rs 1
 path_dock crates/app/src/shell/popups/quick_look.rs 1
 path_dock crates/app/src/shell/popups/quick_look/sections.rs 1
 path_dock crates/app/src/shell/view.rs 2

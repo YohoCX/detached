@@ -1,172 +1,252 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+
 use crate::common::*;
-use detached_app::pages;
+use detached_app::{pages, settings};
+use detached_core::app_log;
+use detached_core::council::record::{End, Event, Gate, Record, Started, Subject};
+use detached_core::council::run;
+use detached_core::host::{Class, Finding as HostFinding, Judged, Severity, Verdict};
 use gpui_kit::{ElementId, TestAppContext, VisualTestContext, px, size};
-use kernel::activity::Level;
+use kernel::doc::Doc;
+use kernel::waiting::{Kind, Waiting};
 
 fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
     cx.find(id).and_then(|e| e.label().map(String::from))
 }
 
-fn open_events_page(cx: &mut VisualTestContext) {
-    cx.update(|w, cx| pages::open(pages::EVENTS, w, cx));
-    settle(cx);
+fn seed_council(sb: &Sandbox, repo: &Path, task: &str, round: &str, asker: Option<&str>) {
+    let head = sb.git(repo, &["rev-parse", "HEAD"]);
+    let dir = run::dir(&sb.state, repo, task, round).unwrap();
+    let rec = Record::create(&dir).unwrap();
+    let now = detached_core::council::record::now();
+    rec.append(
+        now,
+        &Event::RunStarted(Box::new(Started {
+            subject: Subject {
+                repo: repo.display().to_string(),
+                branch: "feature".into(),
+                remote: false,
+                base: "main".into(),
+                base_sha: head.clone(),
+                head_sha: head,
+                of: Default::default(),
+            },
+            mode: "review".into(),
+            trusted: true,
+            seats: vec![],
+            prompts: BTreeMap::new(),
+            cli: None,
+            schema: 1,
+            limits: vec![],
+            priors: vec![],
+            untrusted: false,
+            budget: None,
+            codex: false,
+            ask: None,
+            depth: Default::default(),
+            lenses: vec![],
+            session: None,
+        })),
+    )
+    .unwrap();
+    if let Some(session) = asker {
+        rec.append(
+            now + 1,
+            &Event::Asker {
+                session: session.into(),
+            },
+        )
+        .unwrap();
+    }
+    let findings = if asker.is_some() {
+        vec![("f1-1", "Agent finding")]
+    } else {
+        vec![("f1-1", "Missing auth check"), ("f1-2", "Unchecked error")]
+    };
+    for (idx, (id, title)) in findings.into_iter().enumerate() {
+        let step = now + 2 + (idx as i64 * 2);
+        rec.append(
+            step,
+            &Event::Finding {
+                participant: "bugs".into(),
+                id: id.into(),
+                finding: HostFinding {
+                    severity: Severity::Major,
+                    class: Class::Correctness,
+                    title: title.into(),
+                    body: format!("Details for {title}"),
+                    fix: None,
+                    file: "README.md".into(),
+                    line: 1,
+                    end_line: None,
+                    quote: "hello".into(),
+                    lenses: vec!["bugs".into()],
+                },
+                unverified: None,
+            },
+        )
+        .unwrap();
+        rec.append(
+            step + 1,
+            &Event::Verdict {
+                participant: "verify".into(),
+                model: "sonnet".into(),
+                verdict: Verdict {
+                    finding: id.into(),
+                    verdict: Judged::Confirmed,
+                    quote: "hello".into(),
+                    body: None,
+                    same_as: None,
+                },
+                earlier: vec![],
+            },
+        )
+        .unwrap();
+    }
+    rec.append(
+        now + 100,
+        &Event::RunEnded(End::Done {
+            gate: Some(Gate::Block),
+        }),
+    )
+    .unwrap();
 }
 
 #[gpui_kit::test]
-fn events_group_by_day_with_dots_only_for_errors_and_warnings(cx: &mut TestAppContext) {
-    let app = &mut open_app_with(cx, |sb| drop(repo(sb, "api")));
-    let now = detached_core::os::now();
-    let tm = detached_core::os::local(now);
-    let since_midnight = tm.tm_hour as i64 * 3600 + tm.tm_min as i64 * 60 + tm.tm_sec as i64;
-    let yesterday = now - since_midnight - 43_200;
-    let earlier = yesterday - 2 * 86_400;
+fn an_error_lands_in_the_settings_log_survives_restart_and_copies(cx: &mut TestAppContext) {
+    let raw = "Push failed\nfatal: https://alice:hunter2@git.example/repo.git rejected";
+    let clean = "Push failed\nfatal: https://alice:[redacted]@git.example/repo.git rejected";
 
-    app.activity(|a, cx| {
-        a.record(Level::Info, "Background scan finished", cx);
-        a.log.last_mut().unwrap().at = earlier;
-        a.record(Level::Warn, "Slow fetch on mirror", cx);
-        a.log.last_mut().unwrap().at = yesterday;
-        a.record(
-            Level::Error,
-            "api: push rejected\nfatal: non-fast-forward",
-            cx,
-        );
-        a.log.last_mut().unwrap().at = now;
-    });
+    let mut first = cx.new_app();
+    let mut app = open_app(&mut first);
+    app.simulate_resize(size(px(1400.), px(900.)));
+    wait_until(&mut app, |cx| cx.activity(|a, _| a.log_saved()));
+    app.update(|_, cx| kernel::activity::say(raw, true, cx));
+    wait_until(&mut app, |cx| cx.activity(|a, _| a.log_saved()));
 
-    open_events_page(app);
-    wait_until(app, |cx| cx.find(("events.day", 2usize)).is_some());
-
-    assert_eq!(label(app, ("events.day", 0usize)).as_deref(), Some("Today"));
+    app.update(|_, cx| settings::open(cx, "updates"));
+    reveal_setting(&mut app, "settings.log.open");
+    assert_eq!(label(&mut app, "settings.log").as_deref(), Some("Log"));
+    app.click("settings.log.open");
+    wait_until(&mut app, |cx| cx.find("settings.log.sheet").is_some());
     assert_eq!(
-        label(app, ("events.day", 1usize)).as_deref(),
-        Some("Yesterday")
+        label(&mut app, ("settings.log.row", 0usize)).as_deref(),
+        Some("Push failed")
     );
-    let older = label(app, ("events.day", 2usize)).unwrap();
-    assert!(!older.is_empty() && older != "Today" && older != "Yesterday");
+    assert!(app.find(("settings.log.copy", 0usize)).is_none());
 
-    let tops = [0usize, 1, 2].map(|i| app.find(("events.day", i)).unwrap().bounds().top());
-    assert!(tops[0] < tops[1] && tops[1] < tops[2]);
-
-    assert_eq!(
-        label(app, ("events.row", 0usize)).as_deref(),
-        Some("push rejected")
-    );
-    assert_eq!(label(app, ("events.dot", 0usize)).as_deref(), Some("Error"));
-    assert!(
-        row_texts(app, ("events.row", 0usize))
-            .iter()
-            .any(|t| t == "api")
-    );
-
-    assert_eq!(
-        label(app, ("events.row", 1usize)).as_deref(),
-        Some("Slow fetch on mirror")
-    );
-    assert_eq!(
-        label(app, ("events.dot", 1usize)).as_deref(),
-        Some("Warning")
-    );
-
-    assert_eq!(
-        label(app, ("events.row", 2usize)).as_deref(),
-        Some("Background scan finished")
-    );
-    assert!(app.find(("events.dot", 2usize)).is_none());
-    wait_until(app, |cx| cx.activity(|a, _| a.unread) == 0);
-}
-
-#[gpui_kit::test]
-fn clicking_an_event_opens_its_full_text_in_place_and_copies_it(cx: &mut TestAppContext) {
-    let app = &mut open_app(cx);
-    let full = "Pull failed\nfatal: couldn't find remote ref main\nhint: check origin";
-    app.activity(|a, cx| {
-        a.record(Level::Warn, "Older warning", cx);
-        a.record(Level::Error, full, cx);
-    });
-
-    open_events_page(app);
-    wait_until(app, |cx| cx.find(("events.row", 1usize)).is_some());
-    assert!(app.find(("events.detail", 0usize)).is_none());
-
-    app.click(("events.row", 0usize));
-    assert_eq!(
-        app.find(("events.row", 0usize)).unwrap().selected(),
-        Some(true)
-    );
-    assert_eq!(label(app, ("events.detail", 0usize)).as_deref(), Some(full));
-    let r0 = app.find(("events.row", 0usize)).unwrap().bounds();
-    let detail = app.find(("events.detail", 0usize)).unwrap().bounds();
-    let r1 = app.find(("events.row", 1usize)).unwrap().bounds();
-    assert!(r0.bottom() <= detail.top() + px(1.));
-    assert!(detail.bottom() <= r1.top() + px(1.));
-
-    app.click(("events.copy", 0usize));
+    app.click(("settings.log.row", 0usize));
+    assert!(app.find(("settings.log.copy", 0usize)).is_some());
+    app.click(("settings.log.copy", 0usize));
     assert_eq!(
         app.read_from_clipboard().and_then(|c| c.text()).as_deref(),
-        Some(full)
+        Some(clean)
     );
     assert_eq!(
-        label(app, ("events.copy", 0usize)).as_deref(),
+        label(&mut app, ("settings.log.copy", 0usize)).as_deref(),
         Some("Copied")
     );
 
-    app.click(("events.row", 0usize));
-    assert!(app.find(("events.detail", 0usize)).is_none());
-}
+    app.click(("settings.log.row", 0usize));
+    assert!(app.find(("settings.log.copy", 0usize)).is_none());
+    app.press("escape");
+    assert!(app.find("settings.log.sheet").is_none());
+    assert!(app.find("settings").is_some());
 
-#[gpui_kit::test]
-fn clear_empties_the_log_and_shows_the_empty_line(cx: &mut TestAppContext) {
-    let app = &mut open_app(cx);
-    open_events_page(app);
-    assert_eq!(
-        label(app, "events.empty").as_deref(),
-        Some("Nothing has gone wrong.")
-    );
-    assert!(app.find("events.clear").is_none());
+    let TestApp { cx: view, sb } = app;
+    drop(view);
+    drop(first);
 
-    app.activity(|a, cx| {
-        a.record(Level::Warn, "First warning", cx);
-        a.record(Level::Error, "Second error", cx);
+    let disk = std::fs::read_to_string(app_log::path(&sb.state.data_dir)).unwrap();
+    assert!(!disk.contains("hunter2"), "{disk}");
+    assert!(disk.contains("Push failed"), "{disk}");
+
+    let restarted = &mut boot_app(cx, &sb);
+    restarted.simulate_resize(size(px(1400.), px(900.)));
+    wait_until(restarted, |cx| {
+        cx.activity(|a, _| a.log_saved() && !a.log.is_empty())
     });
-    wait_until(app, |cx| cx.find("events.clear").is_some());
-    assert!(app.find("events.empty").is_none());
+    restarted.update(|_, cx| settings::open(cx, "updates"));
+    reveal_setting(restarted, "settings.log.open");
+    restarted.click("settings.log.open");
+    wait_until(restarted, |cx| {
+        label(cx, ("settings.log.row", 0usize)).as_deref() == Some("Push failed")
+    });
+    restarted.click(("settings.log.row", 0usize));
+    restarted.click(("settings.log.copy", 0usize));
     assert_eq!(
-        label(app, ("events.row", 0usize)).as_deref(),
-        Some("Second error")
-    );
-
-    app.click("events.clear");
-    assert!(app.activity(|a, _| a.log.is_empty()));
-    assert!(app.find(("events.row", 0usize)).is_none());
-    assert!(app.find("events.clear").is_none());
-    assert_eq!(
-        label(app, "events.empty").as_deref(),
-        Some("Nothing has gone wrong.")
+        restarted
+            .read_from_clipboard()
+            .and_then(|c| c.text())
+            .as_deref(),
+        Some(clean)
     );
 }
 
 #[gpui_kit::test]
-fn events_page_stays_bounded_wide_and_narrow(cx: &mut TestAppContext) {
-    let app = &mut open_app_with(cx, |sb| drop(repo(sb, "api")));
-    let full = format!("api: {}\nsecond line detail", "long message ".repeat(16));
-    app.activity(|a, cx| a.record(Level::Error, full, cx));
+fn mod_8_does_nothing_and_saved_events_page_opens_today(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        std::fs::write(
+            sb.state.config_dir.join("ui.json"),
+            r#"{"menu.kept": ["events"]}"#,
+        )
+        .unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    assert!(app.update(|w, cx| pages::is_open(pages::TODAY, w, cx)));
+    assert!(app.find("page.events").is_none());
+    app.click("menu.more");
+    assert!(app.find("page.events").is_none());
 
-    app.simulate_resize(size(px(1200.), px(800.)));
-    open_events_page(app);
-    wait_until(app, |cx| cx.find(("events.row", 0usize)).is_some());
-    app.click(("events.row", 0usize));
-    assert_reachable(app, "events.clear");
-    assert_reachable(app, ("events.row", 0usize));
-    assert_reachable(app, ("events.detail", 0usize));
-    assert_reachable(app, ("events.copy", 0usize));
-    let detail = app.find(("events.detail", 0usize)).unwrap().bounds();
-    assert!(detail.size.width <= px(741.));
+    app.click("page.history");
+    assert!(app.update(|w, cx| pages::is_open(pages::HISTORY, w, cx)));
+    app.press("secondary-8");
+    assert!(app.update(|w, cx| pages::is_open(pages::HISTORY, w, cx)));
+    assert!(app.activity(|a, _| a.notices.is_empty()));
 
-    app.simulate_resize(size(px(420.), px(600.)));
+    app.update(|w, cx| pages::open("events", w, cx));
     settle(app);
-    assert_reachable(app, "events.clear");
-    assert_reachable(app, ("events.row", 0usize));
-    assert_reachable(app, ("events.detail", 0usize));
-    assert_reachable(app, ("events.copy", 0usize));
+    assert!(app.update(|w, cx| pages::is_open(pages::TODAY, w, cx)));
+    assert!(app.find("today").is_some());
+}
+
+#[gpui_kit::test]
+fn person_started_council_findings_wait_until_looked_at_while_agent_asked_make_no_notice(
+    cx: &mut TestAppContext,
+) {
+    let mut repo_path = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let r = repo(sb, "api");
+        seed_council(sb, &r, "owner-review", "01-review", None);
+        seed_council(sb, &r, "agent-review", "01-review", Some("agent-1"));
+        repo_path = r.display().to_string();
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.update(|_, cx| kernel::council::refresh(cx, &repo_path));
+
+    wait_until(app, |cx| {
+        cx.update(|_, cx| {
+            Waiting::get(cx).entries().any(|e| {
+                matches!(
+                    &e.kind,
+                    Kind::Council { task, count: 2, .. } if task == "owner-review"
+                )
+            })
+        })
+    });
+    let entries: Vec<_> = app.update(|_, cx| Waiting::get(cx).entries().cloned().collect());
+    assert_eq!(entries.len(), 1, "agent-asked Council makes no notice");
+    assert_eq!(label(app, "today").as_deref(), Some("1 mission needs you"));
+
+    app.click("today.open.0");
+    wait_until(app, |cx| {
+        cx.workspace(|w, _| {
+            matches!(
+                w.shown(),
+                Some(Doc::Council { task, round, .. })
+                    if task == "owner-review" && round == "01-review"
+            )
+        }) && cx.update(|_, cx| Waiting::get(cx).entries().next().is_none())
+    });
 }

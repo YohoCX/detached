@@ -41,15 +41,16 @@ impl Councils {
                 let Some(track) = entry.track.as_ref().filter(|t| !t.running) else {
                     continue;
                 };
+                let Some(round) = track.rounds.last() else {
+                    continue;
+                };
+                if !all.belongs_to(task, round, &repo.path, Some(w.session_id()), cx) {
+                    continue;
+                }
                 for thread in &track.threads {
-                    let marks = track.rounds.iter().zip(&thread.marks).rev();
-                    let last = marks.filter_map(|(r, m)| Some((r, m.as_ref()?.finding()?)));
-                    let Some((round, id)) = last.into_iter().next() else {
+                    let Some(id) = thread.marks.last().and_then(|m| m.as_ref()?.finding()) else {
                         continue;
                     };
-                    if !all.belongs_to(task, round, &repo.path, Some(w.session_id()), cx) {
-                        continue;
-                    }
                     let key =
                         SharedString::from(format!("team.found.{}.{task}.{round}.{id}", repo.path));
                     let at = (

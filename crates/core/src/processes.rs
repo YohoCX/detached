@@ -21,9 +21,8 @@ pub mod scripts;
 const EXT: &str = ".toml";
 /// A line longer than this keeps its start alone.
 const LINE: usize = 16 * 1024;
-/// Shorter values are left in the log: they would hide every match of a few common characters.
-const REDACT_FROM: usize = 4;
-pub const REDACTED: &str = "[redacted]";
+pub use crate::redact::REDACTED;
+pub(crate) use crate::redact::{redact_str, redactions};
 
 /// What agents may do with a process.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -415,26 +414,6 @@ impl Drop for Run {
             pty.hangup();
         }
     }
-}
-
-/// Each line of each value long enough, longest first.
-pub(crate) fn redactions<'a>(values: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    let mut all: Vec<String> = values
-        .into_iter()
-        .flat_map(str::lines)
-        .filter(|l| l.chars().count() >= REDACT_FROM)
-        .map(String::from)
-        .collect();
-    all.sort_by_key(|v| std::cmp::Reverse(v.len()));
-    all
-}
-
-pub(crate) fn redact_str(text: &str, needles: &[String]) -> String {
-    let mut out = text.to_string();
-    for v in needles {
-        out = out.replace(v.as_str(), REDACTED);
-    }
-    out
 }
 
 /// Output cut into lines, each plain and redacted. A line past `LINE` keeps its start, redacted

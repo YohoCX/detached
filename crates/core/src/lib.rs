@@ -1,6 +1,7 @@
 pub mod accounts;
 pub mod adapters;
 pub mod api;
+pub mod app_log;
 pub mod asks;
 // A backend's protocol stays in a private module of its crate; only its constructor leaves it.
 pub mod backend;
@@ -36,6 +37,7 @@ pub mod playbooks;
 pub mod plugins;
 pub mod proc;
 pub mod processes;
+pub mod redact;
 pub mod remote;
 pub mod report;
 pub mod retention;

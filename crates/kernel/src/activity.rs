@@ -1,13 +1,18 @@
-//! What the app is doing and has said: running ops, notices, and the log of
-//! errors and warnings the Events app shows.
+//! What the app is doing and has said: running ops, notices, and the persisted log of
+//! errors and warnings.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use detached_core::app_log;
+pub use detached_core::app_log::Level;
 use detached_core::state::AppState;
-use gpui::{App, AppContext, AsyncApp, Context, Entity, EventEmitter, Global, Task, WeakEntity};
+use gpui::{
+    App, AppContext, AsyncApp, Context, Entity, EventEmitter, Global, Subscription, Task,
+    WeakEntity,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::blocking;
@@ -27,14 +32,6 @@ pub struct Op {
     pub label: String,
     pub line: String,
     pub recent: Vec<String>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Level {
-    #[default]
-    Info,
-    Warn,
-    Error,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,7 +82,7 @@ pub struct Notice {
     pub duration_ms: Option<u64>,
 }
 
-/// An entry in the in-memory Events log.
+/// An entry in the app log.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Logged {
     /// Increases across clears for the lifetime of the log; a repeat takes a new one.
@@ -107,8 +104,8 @@ impl Logged {
     }
 }
 
-/// What the Events app keeps at most.
-const LOG: usize = 500;
+/// Persisted log entries kept at most.
+const LOG: usize = app_log::MAX_ENTRIES;
 /// Active toasts kept at most; older ones drop while remaining in `log`.
 const NOTICES: usize = 50;
 
@@ -125,11 +122,17 @@ pub struct NoticeTick;
 pub struct Activity {
     pub ops: Vec<Op>,
     pub notices: Vec<Notice>,
-    /// Events, oldest first.
+    /// Log entries, oldest first.
     pub log: Vec<Logged>,
-    /// Retained entries the Events app has yet to show.
     pub unread: usize,
     last_event: u64,
+    data_dir: Option<PathBuf>,
+    loaded: bool,
+    dirty: bool,
+    saving: bool,
+    cleared: bool,
+    quitting: bool,
+    _quit: Option<Subscription>,
     op_scopes: HashMap<u64, ScopeId>,
     host_ops: HashMap<ScopeId, (String, Vec<Op>)>,
     last_notice: u64,
@@ -147,8 +150,33 @@ impl EventEmitter<OpEnded> for Activity {}
 impl EventEmitter<NoticeTick> for Activity {}
 
 pub(crate) fn init(cx: &mut App) {
-    let activity = cx.new(|_| Activity::default());
-    cx.set_global(GlobalActivity(activity));
+    let data_dir = crate::try_core(cx).map(|c| c.data_dir.clone());
+    let activity = cx.new(|_| Activity {
+        loaded: data_dir.is_none(),
+        data_dir: data_dir.clone(),
+        ..Activity::default()
+    });
+    let quit_activity = activity.clone();
+    let quit = cx.on_app_quit(move |cx| {
+        let save = quit_activity.update(cx, |a, cx| a.flush_on_quit(cx));
+        async move {
+            if let Some(save) = save {
+                save.await;
+            }
+        }
+    });
+    activity.update(cx, |a, _| a._quit = Some(quit));
+    cx.set_global(GlobalActivity(activity.clone()));
+    if let Some(dir) = data_dir {
+        let loaded = blocking::run(cx, move || app_log::load(&dir));
+        crate::spawn(cx, async move |cx| {
+            let entries = loaded.await;
+            cx.update(|cx| {
+                activity.update(cx, |a, cx| a.merge_loaded(entries, cx));
+            });
+        })
+        .detach();
+    }
 }
 
 /// Says `text` through the global `Activity`.
@@ -156,13 +184,13 @@ pub fn say(text: impl Into<String>, error: bool, cx: &mut App) {
     Activity::global(cx).update(cx, |a, cx| a.say(text, error, cx));
 }
 
-/// Keeps a failure of work nobody waits for: a read row in Events, with no notice.
+/// Keeps a failure of work nobody waits for: a read row in the log, with no notice.
 pub fn background(text: impl Into<String>, cx: &mut App) {
     let text = text.into();
     Activity::global(cx).update(cx, |a, cx| a.keep(Level::Warn, text, false, cx));
 }
 
-/// Whether a failure with `text` is in Events, already read and with no notice.
+/// Whether a failure with `text` is in the log, already read and with no notice.
 #[cfg(test)]
 pub(crate) fn quiet(cx: &App, text: &str) -> bool {
     let a = Activity::global(cx).read(cx);
@@ -236,13 +264,19 @@ impl Activity {
         self.notify(n, cx);
     }
 
-    /// Keeps an event for the Events app; an error or a warning is unread there.
+    /// Keeps an entry in the log; an error or a warning starts unread.
     pub fn record(&mut self, level: Level, text: impl Into<String>, cx: &mut Context<Self>) {
         self.keep(level, text.into(), level != Level::Info, cx);
     }
 
+    /// Whether the persisted log has loaded and has no pending write.
+    pub fn log_saved(&self) -> bool {
+        self.loaded && !self.dirty && !self.saving
+    }
+
     /// A repeat moves its row to the end and stays read if the row was.
     fn keep(&mut self, level: Level, text: String, unread: bool, cx: &mut Context<Self>) {
+        let text = detached_core::redact::text(&text);
         let same = |e: &Logged| e.level == level && e.text == text;
         let before = self.log.iter().position(same).map(|i| self.log.remove(i));
         self.last_event += 1;
@@ -259,7 +293,102 @@ impl Activity {
             self.log.remove(0);
         }
         self.unread = self.log.iter().filter(|e| e.unread).count();
+        self.dirty = true;
+        if self.loaded {
+            self.schedule_save(cx);
+        }
         cx.notify();
+    }
+
+    fn merge_loaded(&mut self, loaded: Vec<app_log::Entry>, cx: &mut Context<Self>) {
+        self.loaded = true;
+        if self.cleared || loaded.is_empty() {
+            if self.dirty {
+                self.schedule_save(cx);
+            }
+            return;
+        }
+        let live = std::mem::take(&mut self.log);
+        self.last_event = 0;
+        for entry in loaded {
+            self.last_event += 1;
+            self.log.push(Logged {
+                id: self.last_event,
+                first: self.last_event,
+                count: entry.count.max(1),
+                at: entry.at,
+                level: entry.level,
+                text: entry.text,
+                unread: false,
+            });
+        }
+        for mut entry in live {
+            self.last_event += 1;
+            entry.id = self.last_event;
+            entry.first = self.last_event;
+            self.log.push(entry);
+        }
+        let extra = self.log.len().saturating_sub(LOG);
+        if extra > 0 {
+            self.log.drain(..extra);
+        }
+        self.unread = self.log.iter().filter(|e| e.unread).count();
+        if self.dirty {
+            self.schedule_save(cx);
+        }
+        cx.notify();
+    }
+
+    fn snapshot_log(&self) -> Vec<app_log::Entry> {
+        self.log
+            .iter()
+            .map(|e| app_log::Entry {
+                at: e.at,
+                level: e.level,
+                text: e.text.clone(),
+                count: e.count,
+            })
+            .collect()
+    }
+
+    fn schedule_save(&mut self, cx: &mut Context<Self>) {
+        if self.saving || !self.dirty || self.quitting {
+            return;
+        }
+        let Some(dir) = self.data_dir.clone() else {
+            self.dirty = false;
+            return;
+        };
+        self.saving = true;
+        self.dirty = false;
+        let entries = self.snapshot_log();
+        let done = blocking::run(cx, move || {
+            let _ = app_log::save(&dir, &entries);
+        });
+        crate::spawn_entity(cx, async move |this, cx| {
+            done.await;
+            this.update(cx, |a, cx| {
+                a.saving = false;
+                if a.dirty {
+                    a.schedule_save(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn flush_on_quit(&mut self, cx: &mut Context<Self>) -> Option<Task<()>> {
+        self.quitting = true;
+        if !self.dirty || !self.loaded {
+            return None;
+        }
+        self.dirty = false;
+        let dir = self.data_dir.clone()?;
+        let entries = self.snapshot_log();
+        Some(blocking::run(cx, move || {
+            let _ = app_log::save(&dir, &entries);
+        }))
     }
 
     #[cfg(unix)]
@@ -333,6 +462,11 @@ impl Activity {
             .retain(|entry| entry.id > last || !entry.matches(filter));
         if self.log.len() != before {
             self.unread = self.log.iter().filter(|entry| entry.unread).count();
+            self.cleared |= self.log.is_empty();
+            self.dirty = true;
+            if self.loaded {
+                self.schedule_save(cx);
+            }
             cx.notify();
         }
     }
@@ -342,7 +476,7 @@ impl Activity {
         self.notify_with_details(n, None, cx)
     }
 
-    /// With `details` for Events alone.
+    /// With `details` for the log alone.
     pub fn notify_with_details(
         &mut self,
         mut n: Notice,
