@@ -13,6 +13,7 @@ use detached_core::settings::Settings;
 use detached_remote::{EndpointAddr, Incoming, Link, Relays, SecretKey};
 use futures::StreamExt;
 use futures::channel::mpsc;
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::{App, ElementId, Task, TestAppContext, VisualTestContext, px, size};
 use kernel::activity::Activity;
 use kernel::calls::{self, Pipe};
@@ -177,15 +178,16 @@ fn ports_screen_forwards_bytes_shows_pill_and_survives_workspace_switch(cx: &mut
         })
     });
 
-    // Processes & Files screen shows the running process's port column.
+    // A process says its port, and its menu forwards it.
     client.update(|w, cx| actions::dispatch(w, cx, "room.processes"));
-    let proc_port_text = format!(":{web_port}");
+    wait_until(&mut client, |cx| cx.find("processes.row.web").is_some());
+    let forward = format!("Forward port :{web_port}…");
     wait_until(&mut client, |cx| {
-        cx.find("room.processes").is_some()
-            && cx.find("room.proc.forward").is_some()
-            && label(cx, "room.proc.forward")
-                .as_deref()
-                .is_some_and(|l| l.contains(&proc_port_text))
+        cx.update(|w, cx| w.right_click("processes.row.web", cx));
+        settle(cx);
+        let shown = label(cx, "open-browser") == Some(forward.clone());
+        cx.press("escape");
+        shown
     });
     // Close Processes & Files, then open the ports of the machine Home.
     client.press("escape");

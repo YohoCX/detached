@@ -70,7 +70,7 @@ fn feed(cx: &mut VisualTestContext, server: &Server, key: &str) -> TempDir {
 }
 
 #[gpui_kit::test]
-fn an_offered_update_shows_in_the_left_rail(cx: &mut TestAppContext) {
+fn an_offered_update_shows_in_the_menu(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
     assert!(cx.find("update").is_none(), "nothing is offered by default");
     assert_eq!(
@@ -78,7 +78,7 @@ fn an_offered_update_shows_in_the_left_rail(cx: &mut TestAppContext) {
         Some("Update to 9.9.9")
     );
     let deb = offer(cx, Install::Deb);
-    assert_eq!(deb.as_deref(), Some("Detached 9.9.9 is out"));
+    assert_eq!(deb.as_deref(), Some("Version 9.9.9 is out"));
 }
 
 #[gpui_kit::test]
@@ -93,7 +93,7 @@ fn the_marker_shows_the_percent_and_opens_the_updates_page(cx: &mut TestAppConte
     set(cx, |u| u.state = State::Ready);
     assert_eq!(
         label(cx, "update").as_deref(),
-        Some("Update to 9.9.9 ready")
+        Some("Version 9.9.9 is ready")
     );
     cx.click("update");
     let tab = cx.find("settings.nav.updates").unwrap();
@@ -196,7 +196,10 @@ fn the_page_cancels_a_download_and_offers_it_again(cx: &mut TestAppContext) {
         cx,
         |cx| matches!(state(cx), State::Downloading { received, .. } if received == half),
     );
+    // Settings stand in the menu's place.
+    cx.update(|_, cx| settings::close(cx));
     assert_eq!(label(cx, "update").as_deref(), Some("Updating 50%"));
+    page(cx);
     assert!(
         cx.activity(|a, _| a.ops.is_empty()),
         "the download is no job"
@@ -300,10 +303,11 @@ fn edit_loose(cx: &mut TestApp, name: &str, text: &str) -> (PathBuf, SharedStrin
 fn restart_now_asks_about_unsaved_edits_before_installing(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
     let (file, tab) = edit_loose(cx, "notes.txt", "orig");
+    // Settings stand in the file's place.
     let dirty = |cx: &mut VisualTestContext| {
-        cx.find(tab.clone())
-            .and_then(|t| t.label().map(|l| l.ends_with(", not saved")))
-            == Some(true)
+        cx.update(|_, cx| settings::close(cx));
+        let tab = cx.find(tab.clone()).unwrap();
+        tab.label().is_some_and(|l| l.ends_with(", not saved"))
     };
     let (key, sign) = keys();
     let server = Server::start(&sign, "9.9.9", b"not a zip", &sign(b"not a zip"));
@@ -331,6 +335,7 @@ fn restart_now_asks_about_unsaved_edits_before_installing(cx: &mut TestAppContex
     wait_until(cx, |cx| matches!(state(cx), State::Failed(_)));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "orig");
     assert!(dirty(cx), "a failed install keeps unsaved edits");
+    page(cx);
 
     cx.click("settings.update.download");
     wait_until(cx, |cx| state(cx) == State::Ready);
@@ -388,7 +393,7 @@ fn downloading_update_percent_keeps_stable_width_at_130_percent(cx: &mut TestApp
             total: Some(100),
         }
     });
-    let bar = cx.find("rail.quota").unwrap().bounds();
+    let bar = cx.find("page.today").unwrap().bounds();
     let at_1 = cx.find("update").unwrap().bounds();
     assert!(at_1.right() <= bar.right() + px(1.));
 

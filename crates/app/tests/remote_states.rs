@@ -26,6 +26,30 @@ fn desc(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> 
     cx.find(id).and_then(|e| e.description().map(String::from))
 }
 
+/// What the menu's foot says of the machine: its name, how the link is, and that in full.
+fn machine(cx: &mut VisualTestContext) -> (String, String, String) {
+    let (name, full) = (label(cx, "menu.machine"), desc(cx, "menu.machine"));
+    let short = cx.update(|w, _| {
+        let aside = w.within("menu.machine").try_find("aside");
+        aside.and_then(|e| e.label().map(String::from))
+    });
+    (
+        name.unwrap(),
+        short.unwrap_or_default(),
+        full.unwrap_or_default(),
+    )
+}
+
+fn linked(name: &str, short: &str, full: &str) -> (String, String, String) {
+    (name.into(), short.into(), full.into())
+}
+
+const LOCAL: &str = if cfg!(target_os = "macos") {
+    "This Mac"
+} else {
+    "This machine"
+};
+
 fn assert_tooltip(cx: &mut VisualTestContext, id: impl Into<ElementId>, want: &str) {
     cx.update(|w, cx| w.hover(id.into(), cx));
     settle(cx);
@@ -288,8 +312,7 @@ fn local_has_no_host_chip_and_switcher_groups_hosts_and_opens_connect_sheet(
     let cx = &mut open_app_with(cx, |sb| {
         repo(sb, "local-app");
     });
-    assert!(cx.find("title.host").is_none());
-    assert_eq!(desc(cx, "workspaces").as_deref(), Some("local"));
+    assert_eq!(machine(cx), linked(LOCAL, "", ""));
     assert!(cx.find("shell.linkBanner").is_none());
 
     cx.press("secondary-o");
@@ -357,12 +380,10 @@ fn host_chip_and_banner_cover_connecting_direct_and_relayed_states(cx: &mut Test
     cx.update(|_, cx| remote::switch_to_host(pending.clone(), cx));
     settle(&cx);
 
-    assert!(cx.find("title.host").is_none());
     assert_eq!(
-        label(&mut cx, "workspaces").as_deref(),
-        Some("Studio · linux · connecting…")
+        machine(&mut cx),
+        linked("Studio · linux", "connecting…", "Connecting…")
     );
-    assert_eq!(desc(&mut cx, "workspaces").as_deref(), Some("connecting"));
     assert!(
         label(&mut cx, "shell.linkBanner")
             .unwrap_or_default()
@@ -398,10 +419,9 @@ fn host_chip_and_banner_cover_connecting_direct_and_relayed_states(cx: &mut Test
     settle(&cx);
 
     assert_eq!(
-        label(&mut cx, "workspaces").as_deref(),
-        Some("Home · linux / Default · 9 ms")
+        machine(&mut cx),
+        linked("Home · linux", "9 ms", "Online · direct 9 ms")
     );
-    assert_eq!(desc(&mut cx, "workspaces").as_deref(), Some("direct"));
     assert!(
         cx.find("shell.linkBanner").is_none(),
         "direct has no banner"
@@ -419,12 +439,11 @@ fn host_chip_and_banner_cover_connecting_direct_and_relayed_states(cx: &mut Test
     });
     settle(&cx);
     assert_eq!(
-        label(&mut cx, "workspaces").as_deref(),
-        Some("Home · linux / Default · relay · 48 ms")
+        machine(&mut cx),
+        linked("Home · linux", "relay · 48 ms", "Online · via relay 48 ms")
     );
-    assert_eq!(desc(&mut cx, "workspaces").as_deref(), Some("relayed"));
     assert!(cx.find("shell.linkBanner").is_none(), "relay has no banner");
-    assert_tooltip(&mut cx, "workspaces", "Online · via relay 48 ms");
+    assert_tooltip(&mut cx, "menu.machine", "Online · via relay 48 ms");
 
     cx.click("workspaces");
     let home = row_of(&mut cx, "places.row", "Home · linux").unwrap();
@@ -437,7 +456,7 @@ fn host_chip_and_banner_cover_connecting_direct_and_relayed_states(cx: &mut Test
     wait_until(&mut cx, |cx| {
         cx.update(|_, cx| Workspace::get(cx).scope().id().is_local())
     });
-    assert_eq!(desc(&mut cx, "workspaces").as_deref(), Some("local"));
+    assert_eq!(machine(&mut cx), linked(LOCAL, "", ""));
     assert!(cx.find("shell.linkBanner").is_none());
 }
 
@@ -529,10 +548,9 @@ fn reconnecting_down_cached_read_and_retry_show_last_seen_and_live_work(cx: &mut
         cx.update(|_, cx| remote.read(cx).state() == &LinkState::Reconnecting)
     });
     assert_eq!(
-        label(&mut cx, "workspaces").as_deref(),
-        Some("Home · linux / Default · reconnecting…")
+        machine(&mut cx),
+        linked("Home · linux", "reconnecting…", "Reconnecting…")
     );
-    assert_eq!(desc(&mut cx, "workspaces").as_deref(), Some("reconnecting"));
     let banner = label(&mut cx, "shell.linkBanner").unwrap_or_default();
     assert!(banner.contains("Reconnecting to Home · linux"), "{banner}");
     assert!(banner.contains("Reading cached chats"), "{banner}");
@@ -543,11 +561,10 @@ fn reconnecting_down_cached_read_and_retry_show_last_seen_and_live_work(cx: &mut
     wait_until(&mut cx, |cx| {
         cx.update(|_, cx| remote.read(cx).state() == &LinkState::Down)
     });
-    assert_eq!(
-        label(&mut cx, "workspaces").as_deref(),
-        Some("Home · linux / Default · down")
-    );
-    assert_tooltip(&mut cx, "workspaces", "Offline");
+    let (name, short, full) = machine(&mut cx);
+    assert_eq!((name.as_str(), short.as_str()), ("Home · linux", "down"));
+    assert!(full.starts_with("Offline"), "{full}");
+    assert_tooltip(&mut cx, "menu.machine", "Offline");
     assert!(cx.find("shell.hostDown").is_some());
     assert!(cx.find("shell.linkBanner").is_none());
     assert!(
@@ -583,8 +600,8 @@ fn reconnecting_down_cached_read_and_retry_show_last_seen_and_live_work(cx: &mut
     assert!(cx.find("shell.hostDown").is_none());
     assert!(cx.find("shell.linkBanner").is_none());
     assert_eq!(
-        label(&mut cx, "workspaces").as_deref(),
-        Some("Home · linux / Default · 9 ms")
+        machine(&mut cx),
+        linked("Home · linux", "9 ms", "Online · direct 9 ms")
     );
 
     let _ = std::fs::write(&gate_file, "");
@@ -632,7 +649,6 @@ fn revoked_device_shows_fingerprint_and_supports_pair_switch_and_remove(cx: &mut
     });
     cx.update(|_, cx| remote::switch_to_host(remote.clone(), cx));
     settle(&cx);
-    assert_eq!(desc(&mut cx, "workspaces").as_deref(), Some("direct"));
 
     manage(&host, Command::Revoke { endpoint });
     wait_until(&mut cx, |cx| {
@@ -640,10 +656,9 @@ fn revoked_device_shows_fingerprint_and_supports_pair_switch_and_remove(cx: &mut
     });
 
     assert_eq!(
-        label(&mut cx, "workspaces").as_deref(),
-        Some("Home · linux · revoked")
+        machine(&mut cx),
+        linked("Home · linux", "revoked", "Revoked")
     );
-    assert_eq!(desc(&mut cx, "workspaces").as_deref(), Some("revoked"));
     assert!(cx.find("shell.hostRevoked").is_some());
     assert!(cx.find("shell.linkBanner").is_none());
     assert_eq!(
@@ -660,7 +675,7 @@ fn revoked_device_shows_fingerprint_and_supports_pair_switch_and_remove(cx: &mut
     wait_until(&mut cx, |cx| {
         cx.update(|_, cx| Workspace::get(cx).scope().id().is_local())
     });
-    assert_eq!(desc(&mut cx, "workspaces").as_deref(), Some("local"));
+    assert_eq!(machine(&mut cx), linked(LOCAL, "", ""));
     assert!(cx.find("shell.hostRevoked").is_none());
 
     cx.click("workspaces");
@@ -691,15 +706,15 @@ fn protocol_mismatch_and_remote_off_render_clear_states(cx: &mut TestAppContext)
     cx.update(|_, cx| remote::switch_to_host(off.clone(), cx));
     settle(&cx);
     assert_eq!(
-        label(&mut cx, "workspaces").as_deref(),
-        Some("Home · off · remote off")
+        machine(&mut cx),
+        linked("Home · off", "remote off", "Remote off")
     );
     assert!(cx.find("shell.hostRefused").is_some());
     cx.click("shell.hostRefused.switch");
     wait_until(&mut cx, |cx| {
         cx.update(|_, cx| Workspace::get(cx).scope().id().is_local())
     });
-    assert_eq!(desc(&mut cx, "workspaces").as_deref(), Some("local"));
+    assert_eq!(machine(&mut cx), linked(LOCAL, "", ""));
 
     let old_version = Version {
         protocol: Version::current().protocol - 1,
@@ -731,8 +746,8 @@ fn protocol_mismatch_and_remote_off_render_clear_states(cx: &mut TestAppContext)
     cx.update(|_, cx| remote::switch_to_host(mismatch.clone(), cx));
     settle(&cx);
     assert_eq!(
-        label(&mut cx, "workspaces").as_deref(),
-        Some("Home · old · version mismatch")
+        machine(&mut cx),
+        linked("Home · old", "version mismatch", "Version mismatch")
     );
     assert!(cx.find("shell.hostIncompatible").is_some());
     let versions = label(&mut cx, "shell.hostIncompatible.versions").unwrap_or_default();

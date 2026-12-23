@@ -1,10 +1,22 @@
-//! Guided tour and What's new tests: stepping, placement at 1280x800 and 720x480, skip/Esc,
+//! Guided tour and What's new tests: stepping, placement at 1280x800 and 800x600, skip/Esc,
 //! command & Help restarts, What's new version filtering & persistence, and missing target skipping.
 
 use crate::common::*;
 use detached_app::{actions, settings, tour};
 use gpui_kit::{Bounds, Pixels, TestAppContext, VisualTestContext, px, size};
 use kernel::ui_state;
+
+const WELCOME: [&str; 9] = [
+    "Repositories",
+    "New mission",
+    "The message box",
+    "The mission's panel",
+    "Search",
+    "Finish a mission",
+    "The leader key",
+    "Workspaces",
+    "Settings",
+];
 
 fn card_and_highlight(
     app: &mut VisualTestContext,
@@ -99,7 +111,7 @@ fn walk_welcome(app: &mut TestApp, width: f32, height: f32) -> Vec<String> {
 }
 
 #[gpui_kit::test]
-fn welcome_tour_steps_through_targets_at_1280x800_and_720x480(cx: &mut TestAppContext) {
+fn welcome_tour_steps_through_targets_at_1280x800_and_800x600(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| {
         repo(sb, "app");
     });
@@ -107,25 +119,14 @@ fn welcome_tour_steps_through_targets_at_1280x800_and_720x480(cx: &mut TestAppCo
     assert!(app.find("tour.card").is_none());
 
     let wide_titles = walk_welcome(app, 1280., 800.);
-    assert_eq!(
-        wide_titles.len(),
-        11,
-        "all 11 welcome steps: {wide_titles:?}"
-    );
-    assert_eq!(wide_titles[0], "Repositories");
-    assert!(wide_titles.contains(&"Chat composer & controls".into()));
-    assert!(wide_titles.contains(&"Settings & Help".into()));
+    assert_eq!(wide_titles, WELCOME);
     assert_eq!(
         app.update(|_, cx| tour::seen_version(cx)),
         Some(app.update(|_, cx| tour::latest_version(cx)))
     );
 
-    let narrow_titles = walk_welcome(app, 720., 480.);
-    assert_eq!(
-        narrow_titles.len(),
-        11,
-        "all 11 welcome steps at 720x480: {narrow_titles:?}"
-    );
+    let narrow_titles = walk_welcome(app, 800., 600.);
+    assert_eq!(narrow_titles, WELCOME);
 }
 
 #[gpui_kit::test]
@@ -194,7 +195,7 @@ fn whats_new_shows_only_newer_guides_and_stores_version(cx: &mut TestAppContext)
                 order: 1,
                 title: "Old feature",
                 steps: vec![tour::Step {
-                    target: "rail.repos",
+                    target: "page.repositories",
                     title: "Old feature",
                     body: "Should not appear after upgrading from 0.9.0.",
                     chord: None,
@@ -272,7 +273,7 @@ fn a_missing_target_skips_its_step(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
     let steps = vec![
         tour::Step {
-            target: "rail.repos",
+            target: "page.repositories",
             title: "First",
             body: "Present target.",
             chord: None,
@@ -317,15 +318,18 @@ fn resizing_mid_tour_snaps_highlight_and_card_to_moved_target(cx: &mut TestAppCo
     settle(app);
 
     let steps = vec![tour::Step {
-        target: "menu.new",
-        title: "New mission",
-        body: "Start a mission from the title bar.",
+        target: "mission.panel.hide",
+        title: "The panel",
+        body: "Stands at the end of the mission's head.",
         chord: None,
-        prepare: Some(tour::prepare_overview),
+        prepare: Some(tour::prepare_session),
     }];
     app.update(|w, cx| tour::start_steps(vec!["resize-test"], steps, None, w, cx));
     let (_, wide_highlight, _) = card_and_highlight(app);
-    let wide_target = app.find("menu.new").expect("wide target").bounds();
+    let wide_target = app
+        .find("mission.panel.hide")
+        .expect("wide target")
+        .bounds();
     let tol = px(1.);
     assert!(
         wide_highlight.left() <= wide_target.left() + tol
@@ -335,10 +339,13 @@ fn resizing_mid_tour_snaps_highlight_and_card_to_moved_target(cx: &mut TestAppCo
     assert_card_in_window_and_next_to_target(app, "wide before resize");
 
     // Shrink the window while the tour is open without stepping.
-    app.simulate_resize(size(px(720.), px(480.)));
+    app.simulate_resize(size(px(800.), px(600.)));
     settle(app);
     let (_, narrow_highlight, vp) = card_and_highlight(app);
-    let narrow_target = app.find("menu.new").expect("narrow target").bounds();
+    let narrow_target = app
+        .find("mission.panel.hide")
+        .expect("narrow target")
+        .bounds();
     assert!(
         narrow_target.left() < wide_target.left() - px(100.),
         "target should move left on shrink: {wide_target:?} -> {narrow_target:?}"
@@ -355,7 +362,10 @@ fn resizing_mid_tour_snaps_highlight_and_card_to_moved_target(cx: &mut TestAppCo
     app.simulate_resize(size(px(1280.), px(800.)));
     settle(app);
     let (_, regrown_highlight, vp) = card_and_highlight(app);
-    let regrown_target = app.find("menu.new").expect("regrown target").bounds();
+    let regrown_target = app
+        .find("mission.panel.hide")
+        .expect("regrown target")
+        .bounds();
     assert!(
         regrown_target.left() > narrow_target.left() + px(100.),
         "target should move right on grow: {narrow_target:?} -> {regrown_target:?}"
@@ -370,23 +380,21 @@ fn resizing_mid_tour_snaps_highlight_and_card_to_moved_target(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn tab_enter_activates_focused_button_and_folded_rail_keeps_go_to_file(cx: &mut TestAppContext) {
+fn tab_enter_activates_focused_button_and_a_hidden_menu_comes_for_the_tour(
+    cx: &mut TestAppContext,
+) {
     let app = &mut open_app_with(cx, |sb| {
         repo(sb, "app");
     });
     app.simulate_resize(size(px(1280.), px(800.)));
     settle(app);
 
-    // Fold the Sessions rail while Explorer is open in Session view; Go to file must still appear.
-    app.update(|w, cx| {
-        actions::dispatch(w, cx, "panel.sessions");
-        tour::prepare_session(w, cx);
-    });
-    wait_until(app, |app| app.find("session.explorer").is_some());
-    let titles = walk_welcome(app, 1280., 800.);
+    app.update(|w, cx| actions::dispatch(w, cx, "panel.sessions"));
+    wait_until(app, |app| app.find("menu.search").is_none());
+    assert_eq!(walk_welcome(app, 1280., 800.), WELCOME);
     assert!(
-        titles.contains(&"Go to file".into()),
-        "folded rail + open explorer should not skip Go to file: {titles:?}"
+        app.find("menu.search").is_none(),
+        "the menu is hidden again"
     );
 
     // Tabbing to Skip tour and pressing Enter skips instead of advancing.
@@ -451,26 +459,18 @@ fn update_from_0_9_2_to_0_9_3_lists_all_new_guides_in_order(cx: &mut TestAppCont
         .collect();
     assert_eq!(
         ids_093,
-        vec![
-            "jira",
-            "council-ci",
-            "rail-events",
-            "main-chat",
-            "knowledge-base",
-            "antigravity-usage",
-            "finish-session",
-        ]
+        vec!["jira", "rail-events", "knowledge-base", "antigravity-usage",]
     );
     for g in &guides {
         assert!(
-            matches!(g.since, "0.9.3" | "0.9.4"),
+            matches!(g.since, "0.9.3" | "0.9.4" | "0.11.0"),
             "unexpected release {} for guide {}",
             g.since,
             g.id
         );
         assert!(
-            (2..=4).contains(&g.steps.len()),
-            "guide {} should have 2..=4 steps, got {}",
+            (1..=4).contains(&g.steps.len()),
+            "guide {} should have 1..=4 steps, got {}",
             g.id,
             g.steps.len()
         );
@@ -480,7 +480,6 @@ fn update_from_0_9_2_to_0_9_3_lists_all_new_guides_in_order(cx: &mut TestAppCont
         .flat_map(|g| g.steps.iter().map(|s| s.title.to_string()))
         .collect();
 
-    assert!(app.find("right.events").is_none());
     app.update(|_, cx| {
         ui_state::set(tour::SEEN_VERSION_KEY, "0.9.2", cx);
         ui_state::set(tour::COMPLETED_KEY, vec![tour::WELCOME_ID], cx);
@@ -491,17 +490,12 @@ fn update_from_0_9_2_to_0_9_3_lists_all_new_guides_in_order(cx: &mut TestAppCont
     let seen = walk_all_steps(app, expected_titles.len() + 2);
     assert_eq!(seen, expected_titles);
     assert_eq!(
-        app.update(|_, cx| tour::seen_version(cx)).as_deref(),
-        Some(env!("CARGO_PKG_VERSION"))
+        app.update(|_, cx| tour::seen_version(cx)),
+        Some(app.update(|_, cx| tour::latest_version(cx)))
     );
-    assert!(app.find("right.events").is_none());
-    assert_eq!(
-        app.update(|_, cx| ui_state::get::<bool>("shell.right.open", cx)),
-        None
-    );
-    assert_eq!(
-        app.update(|_, cx| ui_state::get::<bool>("shell.left", cx)),
-        None
+    assert!(
+        app.find("page.today")
+            .is_some_and(|p| p.selected() == Some(true))
     );
 
     // Escaping on a Settings-backed step closes both the tour and Settings.
@@ -519,44 +513,22 @@ fn update_from_0_9_2_to_0_9_3_lists_all_new_guides_in_order(cx: &mut TestAppCont
     wait_until(app, |app| app.find("tour.card").is_none());
     assert!(app.find("settings").is_none());
 
-    // Escaping while a step previews the right rail restores it to closed without persisting.
-    let rail_steps = guides
+    // Escaping while a step shows another page goes back to where the tour began.
+    let events = guides
         .iter()
         .find(|g| g.id == "rail-events")
         .expect("rail-events guide")
         .steps
         .clone();
-    app.update(|w, cx| tour::start_steps(vec!["rail-events"], rail_steps, None, w, cx));
+    app.update(|w, cx| tour::start_steps(vec!["rail-events"], events, None, w, cx));
     wait_until(app, |app| {
-        app.find("tour.card").is_some() && app.find("right.events").is_some()
+        app.find("tour.card").is_some() && app.find("page.events").is_some()
     });
     app.press("escape");
     wait_until(app, |app| app.find("tour.card").is_none());
-    assert!(app.find("right.events").is_none());
-    assert_eq!(
-        app.update(|_, cx| ui_state::get::<bool>("shell.right.open", cx)),
-        None
-    );
-
-    // Escaping while a step previews a folded left rail restores it to folded without persisting.
-    app.update(|w, cx| actions::dispatch(w, cx, "panel.sessions"));
-    wait_until(app, |app| app.find("rail.quota").is_none());
-    let usage_steps = guides
-        .iter()
-        .find(|g| g.id == "antigravity-usage")
-        .expect("antigravity-usage guide")
-        .steps
-        .clone();
-    app.update(|w, cx| tour::start_steps(vec!["antigravity-usage"], usage_steps, None, w, cx));
-    wait_until(app, |app| {
-        app.find("tour.card").is_some() && app.find("rail.quota").is_some()
-    });
-    app.press("escape");
-    wait_until(app, |app| app.find("tour.card").is_none());
-    assert!(app.find("rail.quota").is_none());
-    assert_eq!(
-        app.update(|_, cx| ui_state::get::<bool>("shell.left", cx)),
-        Some(false)
+    assert!(
+        app.find("page.today")
+            .is_some_and(|p| p.selected() == Some(true))
     );
 
     app.update(tour::auto_start_in);
@@ -581,10 +553,11 @@ fn update_from_0_9_3_to_0_9_4_lists_all_new_guides_in_order(cx: &mut TestAppCont
             "places-switcher",
             "project-settings",
             "plugins-v2",
+            "new-window",
         ]
     );
     for g in &guides {
-        assert_eq!(g.since, "0.9.4", "guide {}", g.id);
+        assert!(matches!(g.since, "0.9.4" | "0.11.0"), "guide {}", g.id);
         assert!(
             (2..=4).contains(&g.steps.len()),
             "guide {} should have 2..=4 steps, got {}",
@@ -607,20 +580,17 @@ fn update_from_0_9_3_to_0_9_4_lists_all_new_guides_in_order(cx: &mut TestAppCont
     let seen = walk_all_steps(app, expected_titles.len() + 2);
     assert_eq!(seen, expected_titles);
     assert_eq!(
-        app.update(|_, cx| tour::seen_version(cx)).as_deref(),
-        Some(env!("CARGO_PKG_VERSION"))
+        app.update(|_, cx| tour::seen_version(cx)),
+        Some(app.update(|_, cx| tour::latest_version(cx)))
     );
     assert!(app.find("settings").is_none());
     assert!(app.find("usage").is_none());
 
-    // Reopening What's new after 0.9.4 replays the 0.9.4 set and Escape closes its screen.
+    // What's new again tells of the newest version.
     app.update(|w, cx| actions::dispatch(w, cx, "tour.whatsNew"));
-    wait_until(app, |app| {
-        app.find("tour.card").is_some() && app.find("usage").is_some()
-    });
+    wait_until(app, |app| current_title(app) == "Start here");
     app.press("escape");
     wait_until(app, |app| app.find("tour.card").is_none());
-    assert!(app.find("usage").is_none());
 
     app.update(tour::auto_start_in);
     settle(app);
