@@ -21,7 +21,7 @@ use gpui_kit::base::dock::{DockPlacement, PaneRef};
 use gpui_kit::platform::{current_headless_renderer, current_platform};
 use gpui_kit::test::{ElementSnapshot, TestQueryExt, TestWindowExt};
 use gpui_kit::{
-    AnyWindowHandle, App, Context, ElementId, HeadlessAppContext, ScrollDelta, SharedString,
+    AnyWindowHandle, App, Context, ElementId, HeadlessAppContext, Role, ScrollDelta, SharedString,
     TestAppContext, VisualTestContext, point, px,
 };
 use kernel::activity::Activity;
@@ -1010,6 +1010,18 @@ pub fn find_in(
         w.render_frame(cx);
         let mut all = w.find_all(id).into_iter();
         all.find(|e| e.path().contains(&scope))
+    })
+}
+
+/// What is typed in the field `id`.
+pub fn field_value(cx: &mut VisualTestContext, id: &str) -> Option<String> {
+    let id = ElementId::from(id.to_string());
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        w.find_all_by_role(Role::TextInput)
+            .into_iter()
+            .find(|e| e.path().contains(&id))
+            .and_then(|e| e.value().map(String::from))
     })
 }
 

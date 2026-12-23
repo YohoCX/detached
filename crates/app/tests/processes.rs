@@ -5,8 +5,8 @@ use detached_app::settings;
 use detached_core::processes::{self, Agents, Definition};
 use detached_core::secrets;
 use gpui_kit::base::test_support::texts;
-use gpui_kit::test::{TestQueryExt, TestWindowExt};
-use gpui_kit::{ElementId, Role, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{ElementId, TestAppContext, VisualTestContext, px, size};
 use kernel::doc::Doc;
 
 fn label(cx: &mut VisualTestContext, id: &str) -> String {
@@ -38,17 +38,6 @@ fn row_has(cx: &mut VisualTestContext, id: &str, needle: &str) -> bool {
 fn wait_row(cx: &mut VisualTestContext, name: &str, state: &str) {
     let id = format!("processes.row.{name}");
     wait_until(cx, |cx| label(cx, &id) == name && row_has(cx, &id, state));
-}
-
-fn field_value(cx: &mut VisualTestContext, id: &str) -> Option<String> {
-    let id = ElementId::from(id.to_string());
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        w.find_all_by_role(Role::TextInput)
-            .into_iter()
-            .find(|e| e.path().contains(&id))
-            .and_then(|e| e.value().map(String::from))
-    })
 }
 
 /// The app on repo `main`, current, with the Processes app shown.
