@@ -15,7 +15,7 @@ use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::small;
 use kit::controls::{Item, Menu, icon_button, item, menu};
-use kit::patterns::agent;
+use kit::patterns::{agent, pick};
 
 use super::super::ChatView;
 use super::super::format::model_name;
@@ -165,7 +165,7 @@ impl ChatView {
     pub(super) fn how_button(&self, cx: &App) -> impl IntoElement + use<> {
         let mode = self.chosen(cx).mode;
         let me = self.me.clone();
-        agent("chat.mode", how(mode.mode), "")
+        pick("chat.mode", how(mode.mode))
             .tip(mode.about)
             .menu(move |cx| {
                 me.upgrade()

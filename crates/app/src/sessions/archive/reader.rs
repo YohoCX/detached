@@ -340,7 +340,7 @@ fn chat_row(
     div()
         .id(("archive.pastChat.place", n))
         .when_some(edit, |d, edit| {
-            d.on_context_menu(move |cx| crate::chat::history_menu(edit.clone(), None, true, cx))
+            d.on_context_menu(move |cx| crate::chat::history_menu(edit.clone(), cx))
         })
         .child(row)
         .into_any_element()

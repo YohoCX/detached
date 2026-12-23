@@ -128,9 +128,10 @@ fn a_host_chat_shows_the_full_permission_card_and_opens_host_files(cx: &mut Test
     wait_for_item(app, "waiting");
     let i = index_of(app, "waiting");
     assert!(app.find("chat.working").is_none());
+    assert_eq!(label(app, ("chat.ask.input", i)), Some(command));
     assert_eq!(
-        label(app, ("chat.ask.input", i)),
-        Some(format!("{command}\ndescription: Run on the host"))
+        label(app, ("chat.ask", i)).as_deref(),
+        Some("Run on the host?")
     );
     assert!(label(app, ("chat.ask.place", i)).unwrap().contains("api"));
     assert_eq!(

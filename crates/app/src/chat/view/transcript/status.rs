@@ -3,16 +3,15 @@ use std::path::Path;
 use detached_core::backend::{Past, Piece};
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Role, SharedString, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
-    px,
+    AnyElement, App, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
 use kernel::calls::ChatAction;
-use kit::controls::button;
-use kit::patterns::happened;
-use ui::key_hints::HintClick;
-use ui::theme::chat as size;
-use ui::{self, space, text, theme};
+use kit::Tone;
+use kit::basis::{column, row, small, spinner_in};
+use kit::controls::{button, keys};
+use kit::patterns::{empty, happened, list_row, section};
+use kit::tokens::{ICON_SMALL, space};
 
 use super::super::ChatView;
 use crate::util::{age, now};
@@ -56,36 +55,22 @@ impl ChatView {
 
     /// Shortcuts and recent conversations under the composer of an empty chat.
     pub(in crate::chat::view) fn empty(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme(cx);
         let s = self.session.read(cx);
         let enabled = kernel::chat::provider_config_in(s.scope(), cx).shows(s.provider);
         if !enabled && s.current().is_none() {
             let provider = s.provider;
             let scope = crate::chat::route(s.scope(), cx).filter(|scope| scope.is_connected());
-            return div()
+            let Some(scope) = scope else {
+                let away = format!("{} is off on that machine, which is away", provider.name);
+                return empty(away).id("chat.empty").into_any_element();
+            };
+            let on =
+                button("chat.configureProvider", "Turn it on").on_click(move |_, window, cx| {
+                    crate::settings::open_agent(scope.clone(), provider.id, window, cx)
+                });
+            return empty(format!("{} is off", provider.name))
                 .id("chat.empty")
-                .test_support()
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(space::SM)
-                .child(format!("{} is disabled on this device.", provider.name))
-                .map(|p| match scope {
-                    Some(scope) => p.child(
-                        ui::button(
-                            "chat.configureProvider",
-                            format!("Configure {}", provider.name),
-                            cx,
-                        )
-                        .test_support()
-                        .role(Role::Button)
-                        .tab_index(0)
-                        .on_hint_click(move |_, window, cx| {
-                            crate::settings::open_agent(scope.clone(), provider.id, window, cx)
-                        }),
-                    ),
-                    None => p.child("Reconnect to the host to configure this provider."),
-                })
+                .button(on)
                 .into_any_element();
         }
         let past = self
@@ -102,11 +87,9 @@ impl ChatView {
             .enumerate()
             .map(|(i, p)| {
                 let (cwd, id, provider) = (s.repo.clone(), p.id.clone(), s.provider);
-                ui::row(("chat.past", i), false, cx)
-                    .test_support()
-                    .aria_label(SharedString::from(p.title.clone()))
-                    .h(theme::scale(px(28.)))
-                    .on_hint_click(cx.listener(move |this, _, window, cx| {
+                list_row(("chat.past", i), p.title.clone())
+                    .aside(age(now() - p.modified as i64 / 1000))
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         let chat = this.session.read(cx);
                         if chat.is_mirror()
                             || !Path::new(&cwd).is_dir()
@@ -124,59 +107,29 @@ impl ChatView {
                             this.focus(window, cx);
                         }
                     }))
-                    .child(div().flex_1().min_w_0().truncate().child(p.title.clone()))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(text::small())
-                            .text_color(t.muted)
-                            .child(age(now() - p.modified as i64 / 1000)),
-                    )
             })
             .collect();
-        let recent = (!rows.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .w_full()
-                .pt(space::XL)
-                .child(
-                    div()
-                        .px(space::MD)
-                        .pb(space::XS)
-                        .text_size(text::label())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.muted)
-                        .child("Recent conversations"),
-                )
-                .children(rows)
-        });
-        div()
+        let recent =
+            (!rows.is_empty()).then(|| section("chat.recent", "Recent conversations").rows(rows));
+        column()
             .id("chat.empty")
             .test_support()
-            .flex()
-            .flex_col()
-            .gap(space::MD)
             .w_full()
+            .gap(space::XL)
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
+                row()
                     .justify_center()
                     .gap(space::LG)
-                    .text_size(text::small())
-                    .text_color(t.muted)
-                    .child(hint("/", "commands", cx))
-                    .child(hint("@", "files", cx))
-                    .child(hint("Enter", "sends", cx))
-                    .child(hint("Shift Enter", "new line", cx)),
+                    .child(hint("/", "commands"))
+                    .child(hint("@", "files"))
+                    .child(hint("enter", "sends"))
+                    .child(hint("shift-enter", "new line")),
             )
             .children(recent)
             .into_any_element()
     }
 
     pub(in crate::chat::view) fn footer(&self, cx: &App) -> Option<AnyElement> {
-        let t = theme(cx);
         let chat = self.session.read(cx);
         let s = chat.current().map(|s| s.read(cx))?;
         if s.tasks.is_empty() {
@@ -189,61 +142,37 @@ impl ChatView {
                 s.entry_id().to_owned(),
                 task.id.clone(),
             );
-            div()
+            let words = SharedString::from(format!("Background: {}", task.description));
+            let stop = stops.then(|| {
+                button(("chat.task.stop", i), "Stop")
+                    .quiet()
+                    .on_click(move |_, _, cx| {
+                        let (entry, task) = (entry.clone(), id.clone());
+                        crate::chat::command(&chat, ChatAction::StopTask { entry, task }, cx);
+                    })
+            });
+            row()
                 .id(("chat.task", i))
                 .test_support()
-                .aria_label(SharedString::from(format!(
-                    "Background: {}",
-                    task.description
-                )))
-                .flex()
-                .items_center()
-                .gap(space::MD)
-                .h(size::control())
-                .overflow_hidden()
-                .text_size(text::small())
-                .child(ui::icon_slot(ui::spinner(t.muted)))
+                .aria_label(words)
+                .gap(space::SM)
+                .child(spinner_in(ICON_SMALL, Tone::Dim.color(cx)))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .text_color(t.muted)
-                        .child(task.description.clone()),
+                        .child(small(task.description.clone()).dim()),
                 )
-                .when(stops, |d| {
-                    d.child(
-                        ui::button(("chat.task.stop", i), "Stop", cx)
-                            .test_support()
-                            .on_hint_click(move |_, _, cx| {
-                                crate::chat::command(
-                                    &chat,
-                                    ChatAction::StopTask {
-                                        entry: entry.clone(),
-                                        task: id.clone(),
-                                    },
-                                    cx,
-                                );
-                            }),
-                    )
-                })
+                .children(stop)
         });
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap(space::SM)
-                .children(tasks)
-                .into_any_element(),
-        )
+        Some(column().gap(space::XS).children(tasks).into_any_element())
     }
 }
 
-fn hint(key: &'static str, what: &'static str, cx: &App) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(space::XS)
-        .child(ui::kbd(key, cx))
-        .child(what)
+fn hint(chord: &'static str, what: &'static str) -> Div {
+    row()
+        .flex_none()
+        .gap(space::ICON)
+        .child(keys(chord))
+        .child(small(what).dim())
 }

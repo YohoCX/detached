@@ -1,5 +1,6 @@
 mod control;
 pub(super) mod history;
+mod rename;
 
 use std::path::{Path, PathBuf};
 
