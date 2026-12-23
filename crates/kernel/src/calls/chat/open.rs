@@ -140,7 +140,7 @@ fn begin(scope: ScopeId, start: Start, cx: &mut App) -> Task<Result<Reply>> {
                     if let Some(effort) = start.effort {
                         chat.set(Setting::Effort(effort), cx)?;
                     }
-                    let first = Submission::new(start.prompt, Some(start.receipt));
+                    let first = Submission::from(start.prompt);
                     check(chat, &first.prompt, cx)?;
                     chat.begin(start.begin, first, cx);
                     Ok::<_, Error>(())

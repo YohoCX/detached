@@ -127,6 +127,20 @@ fn a_mission_that_could_not_be_prepared_says_why_and_tries_again(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn the_first_words_come_back_when_the_agent_does_not_start(cx: &mut TestAppContext) {
+    let app = &mut open(cx, &["api"]);
+    let died = serde_json::json!({"init_exit": true}).to_string();
+    std::fs::write(app.sb.path("claude/fake.json"), died).unwrap();
+    act(app, "mission.new");
+    app.input("Fix the readme");
+    app.press("enter");
+    wait_until(app, |app| app.find("mission.chat").is_some());
+    wait_until(app, |app| {
+        crate::chat::try_composer(app).is_some_and(|c| c.value() == Some("Fix the readme"))
+    });
+}
+
+#[gpui_kit::test]
 fn an_app_without_repositories_offers_to_add_one(cx: &mut TestAppContext) {
     let app = &mut open(cx, &[]);
     wait_until(app, |app| app.find("today.addRepo").is_some());

@@ -81,7 +81,6 @@ pub struct Start {
     pub provider: String,
     pub model: Option<String>,
     pub effort: Option<String>,
-    pub receipt: String,
     pub prompt: Prompt,
 }
 
