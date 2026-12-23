@@ -8,7 +8,7 @@ use gpui_kit::base::actions::{SelectDown, SelectLeft, SelectRight, SelectUp};
 use gpui_kit::base::{Radio, RadioGroup, TestSupportExt};
 use gpui_kit::{
     App, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    Role, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, white,
+    Role, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, relative, white,
 };
 
 use crate::basis::{
@@ -120,18 +120,18 @@ impl Walk {
     }
 }
 
-/// Stars of the snow's tile, in px from its corner.
+/// Stars of the snow's tile: how far across, how far down, how clear.
 const STARS: [(f32, f32, f32); 10] = [
-    (14., 10., 1.),
-    (32., 19., 1.),
-    (48., 12., 0.7),
-    (66., 24., 1.),
-    (22., 34., 0.7),
-    (56., 38., 1.),
-    (74., 41., 0.7),
-    (38., 42., 0.6),
-    (78., 14., 0.6),
-    (5., 26., 0.6),
+    (0.17, 0.21, 1.),
+    (0.38, 0.40, 1.),
+    (0.57, 0.25, 0.7),
+    (0.79, 0.50, 1.),
+    (0.26, 0.71, 0.7),
+    (0.67, 0.79, 1.),
+    (0.88, 0.85, 0.7),
+    (0.45, 0.88, 0.6),
+    (0.93, 0.29, 0.6),
+    (0.06, 0.54, 0.6),
 ];
 
 fn picture(ground: &Ground, own: bool, c: Colors) -> Div {
@@ -145,8 +145,8 @@ fn picture(ground: &Ground, own: bool, c: Colors) -> Div {
     let stars = STARS.map(|(x, y, clear)| {
         div()
             .absolute()
-            .left(px(x))
-            .top(px(y))
+            .left(relative(x))
+            .top(relative(y))
             .size(grounds::FLAKE)
             .rounded_full()
             .bg(white().opacity(clear))
