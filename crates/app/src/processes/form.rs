@@ -253,7 +253,7 @@ impl Processes {
         let folder_text = format!("Working directory · {}", cwd.display());
         let script_text = format!("Package script · {}", candidate.script);
         let candidate = candidate.clone();
-        let card = raised(cx)
+        let card = column()
             .w_full()
             .gap(space::XS)
             .child(
@@ -306,32 +306,15 @@ impl Processes {
 
     pub(super) fn check_setup(
         &self,
-        empty: bool,
         repo: &str,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<AnyElement>) {
-        let body = tracked("processes.check.setup")
-            .flex()
-            .flex_col()
-            .w_full()
-            .gap(space::SM)
-            .when(empty, |d| {
-                d.child(
-                    tracked("processes.empty")
-                        .aria_label("No processes defined.")
-                        .child(small("No processes defined.").dim()),
-                )
-            })
-            .child(
-                tracked("processes.check.missing")
-                    .aria_label("No check. Finished work goes on unchecked.")
-                    .child(
-                        small("No check. Finished work goes on unchecked.")
-                            .strong()
-                            .wraps(),
-                    ),
-            )
-            .child(tiny(repo.to_owned()).faint());
+        let missing = "No check. Finished work goes on unchecked.";
+        let body = raised(cx).w_full().gap(space::SM).child(
+            tracked("processes.check.missing")
+                .aria_label(missing)
+                .child(small(missing).strong().wraps()),
+        );
         if let Some(candidate) = &self.preview {
             let (card, footer) = self.check_preview(repo, candidate, cx);
             return (body.child(card).into_any_element(), Some(footer));
@@ -352,18 +335,15 @@ impl Processes {
             );
         };
         if scripts.is_empty() {
-            return (
-                body.child(
-                    small(
-                        "No check command to suggest from package.json. Use New to enter a command.",
-                    )
-                    .dim()
-                    .wraps(),
-                )
-                .into_any_element(),
-                None,
+            let how = format!(
+                "Add a process named {} with the command that says whether the work is good, such as the tests.",
+                gate::NAME
             );
+            let body = body.child(small(how).dim().wraps());
+            return (body.into_any_element(), None);
         }
+        let pick = "Pick the command that says whether the work is good.";
+        let body = body.child(small(pick).dim().wraps());
         let body = body.children(scripts.iter().enumerate().map(|(i, candidate)| {
             let folder = if candidate.folder.is_empty() {
                 "."

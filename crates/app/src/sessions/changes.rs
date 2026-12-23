@@ -179,7 +179,7 @@ impl Changes {
             self.only = self.only.take().filter(|_| self.fixed);
             self.pick(None, cx);
         }
-        let listed: Vec<_> = (Workspace::get(cx).session_repos().iter())
+        let listed: Vec<_> = (Workspace::get(cx).session_checkouts())
             .filter(|r| !self.fixed || self.only.as_ref() == Some(&r.path))
             .map(|r| (r.path.clone(), r.name.clone()))
             .collect();

@@ -1004,10 +1004,11 @@ pub fn reveal_setting(cx: &mut VisualTestContext, id: &'static str) {
 }
 
 /// Scrolls `id` into the middle of `body` when an edge hides a part of it.
-pub fn reveal(cx: &mut VisualTestContext, body: &'static str, id: &'static str) {
+pub fn reveal(cx: &mut VisualTestContext, body: &'static str, id: impl Into<ElementId>) {
+    let id = id.into();
     wait_until_or(
         cx,
-        |cx| cx.find(id).is_some(),
+        |cx| cx.find(id.clone()).is_some(),
         |cx| {
             format!(
                 "missing {id:?}, body={:?}",
@@ -1015,7 +1016,7 @@ pub fn reveal(cx: &mut VisualTestContext, body: &'static str, id: &'static str) 
             )
         },
     );
-    let bounds = cx.find(id).unwrap().bounds();
+    let bounds = cx.find(id.clone()).unwrap().bounds();
     let shown = cx.find(body).unwrap().bounds();
     if bounds.top() < shown.top() || bounds.bottom() > shown.bottom() {
         let scroll = shown.center().y - bounds.center().y;
@@ -1026,14 +1027,14 @@ pub fn reveal(cx: &mut VisualTestContext, body: &'static str, id: &'static str) 
     wait_until_or(
         cx,
         |cx| {
-            cx.find(id).is_some_and(|control| {
+            cx.find(id.clone()).is_some_and(|control| {
                 control.visible() && shown.contains(&control.bounds().center())
             })
         },
         |cx| {
             format!(
                 "id={id:?}, control={:?}, body={shown:?}",
-                cx.find(id).map(|e| (e.visible(), e.bounds()))
+                cx.find(id.clone()).map(|e| (e.visible(), e.bounds()))
             )
         },
     );

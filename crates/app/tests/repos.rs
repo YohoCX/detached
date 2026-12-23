@@ -120,6 +120,29 @@ fn a_click_opens_the_page_of_that_repository(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_tabs_of_a_repository_show_what_is_in_it(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, layout);
+    open_repositories(cx);
+    let lib = path(cx.sb.repo("lib"));
+    let id = row(cx, &lib);
+    cx.click(id);
+    for (tab, shown) in [
+        ("files", "tree.files"),
+        ("changes", "changes.base"),
+        ("log", "log.list"),
+        ("processes", "processes.empty"),
+        ("docs", "docs.app"),
+    ] {
+        cx.click(format!("repository.tab.{tab}"));
+        wait_until(cx, |cx| cx.find(shown).is_some());
+    }
+    let titles = |cx: &mut VisualTestContext| {
+        cx.update(|w, _| texts(w).iter().filter(|t| t.text() == "Docs").count())
+    };
+    assert_eq!(titles(cx), 1, "the tab alone says it is Docs");
+}
+
+#[gpui_kit::test]
 fn a_refused_watch_is_visible_in_the_window(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         let main = sb.clone_pair("outside");
@@ -1240,13 +1263,21 @@ fn the_current_branch_opens_its_menu_whose_keys_clamp_run_and_go_back(cx: &mut T
     };
     wait_until_or(cx, |cx| told(cx).is_some(), picker_state);
     assert_eq!(picked(cx).as_deref(), Some("feature"));
-    cx.press("right");
-    let items = labels(cx, "branches.picker.row");
-    let unset = items.iter().position(|l| l == "Unset Tracking Branch");
-    cx.click((
-        "branches.picker.row",
-        unset.unwrap_or_else(|| panic!("{items:?}")),
-    ));
+    // The menu keeps what it opened with, which the list may read a moment later.
+    let unset = |cx: &mut VisualTestContext| {
+        let items = labels(cx, "branches.picker.row");
+        items.iter().position(|l| l == "Unset Tracking Branch")
+    };
+    wait_until(cx, |cx| {
+        cx.press("right");
+        let there = unset(cx).is_some();
+        if !there {
+            cx.press("left");
+        }
+        there
+    });
+    let at = unset(cx).unwrap();
+    cx.click(("branches.picker.row", at));
     wait_until(cx, |cx| picked(cx).is_some() && tracks(cx).is_none());
     cx.press("escape");
     assert!(cx.find("branches.picker").is_none());

@@ -5,7 +5,7 @@ mod sync;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use detached_core::sessions::{MAIN, Workset};
@@ -284,6 +284,14 @@ impl Workspace {
 
     pub fn session_repos(&self) -> &[RepoInfo] {
         &self.source().session_repos
+    }
+
+    /// Its repositories, one that is listed under two paths only once.
+    pub fn session_checkouts(&self) -> impl Iterator<Item = &RepoInfo> {
+        let mut seen = HashSet::new();
+        self.session_repos()
+            .iter()
+            .filter(move |r| seen.insert(self.path_key(&r.path)))
     }
 
     pub fn session_current(&self) -> Option<&str> {

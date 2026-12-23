@@ -343,3 +343,65 @@ fn the_page_of_a_repository_has_its_own_changes(cx: &mut TestAppContext) {
     cx.click("changes.file.0.0");
     wait_until(cx, |cx| picked(cx).as_deref() == Some("web.txt"));
 }
+
+/// The count on the tab of Changes.
+fn wait_count(cx: &mut VisualTestContext, count: &str) {
+    wait_until(cx, |cx| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let tab = ElementId::from("tool.Changes");
+            let words = texts(w);
+            let mut words = words.iter().filter(|t| t.path().contains(&tab));
+            words.any(|t| t.text() == count)
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn the_tab_counts_a_checkout_listed_twice_once(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let repo = repo(sb, "app");
+        write(&repo, [("dirty.txt", "dirty\n")]);
+        let alias = repo.join("../app").display().to_string();
+        detached_core::api::add_folder(&sb.state, None, alias).unwrap();
+    });
+    cx.workspace(|w, _| {
+        assert_eq!(w.session_repos().len(), 2);
+        assert_eq!(w.session_checkouts().count(), 1);
+    });
+    cx.click("sessions.row.main");
+    wait_count(cx, "1");
+    open_changes(cx);
+    compare(cx, 1);
+    wait_until(cx, |cx| changes(cx) == ["dirty.txt new"]);
+}
+
+#[gpui_kit::test]
+fn the_tab_counts_the_changes_of_the_mission_on_screen(cx: &mut TestAppContext) {
+    use detached_core::sessions;
+
+    let mut id = String::new();
+    let cx = &mut open_app_with(cx, |sb| {
+        let outside = repo(sb, "outside");
+        let files = [("one.txt", "a\n"), ("two.txt", "b\n"), ("three.txt", "c\n")];
+        write(&outside, files);
+        let trees = ["api", "web"].map(|name| {
+            let repo = repo(sb, name);
+            let tree = sb.path(&format!("{name}-tree"));
+            let path = tree.display().to_string();
+            sb.git(&repo, &["worktree", "add", "-b", "work", &path]);
+            write(&tree, [("dirty.txt", "dirty\n")]);
+            path
+        });
+        let ws = &sb.state.get_settings().workspaces[0].id;
+        id = sessions::adopt(&sb.state, ws, "Work", &trees).unwrap().id;
+    });
+    cx.click("sessions.row.main");
+    wait_count(cx, "3");
+    cx.workspace(|w, cx| w.switch_session(&id, cx));
+    wait_count(cx, "2");
+    let tree = detached_core::os::canonical(&cx.sb.path("web-tree")).unwrap();
+    std::fs::remove_file(tree.join("dirty.txt")).unwrap();
+    cx.update(|_, cx| invalidate::status(cx, &tree.to_string_lossy()).detach());
+    wait_count(cx, "1");
+}
