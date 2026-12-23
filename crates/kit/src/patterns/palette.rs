@@ -10,12 +10,11 @@ use gpui_kit::{
     Window, div,
 };
 
+use super::sheet::{Close, veil};
 use crate::basis::{Icon, divider, hold, list, panel, row, small, tiny};
 use crate::controls::Field;
-use crate::theme::{colors, theme, within};
+use crate::theme::{theme, within};
 use crate::tokens::{MENU, height, sheet, space};
-
-type Close = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct Palette {
@@ -183,7 +182,7 @@ impl RenderOnce for Palette {
             .focus_handle(focus)
             .items_start()
             .pt(tall / 8.)
-            .backdrop(div().size_full().bg(colors(cx).veil()))
+            .backdrop(veil(close.clone(), cx))
             .on_ok(|_, _, _| false)
             .request_close(move |_, window, cx| close(window, cx))
             .popup(place)

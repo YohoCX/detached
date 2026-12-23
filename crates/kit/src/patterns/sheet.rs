@@ -4,9 +4,9 @@ use std::rc::Rc;
 
 use gpui_kit::base::{Dialog, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder,
+    AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder,
 };
 
 use crate::basis::Icon;
@@ -15,7 +15,7 @@ use crate::controls::{Button, icon_button};
 use crate::theme::{colors, theme, within};
 use crate::tokens::{sheet as width, space};
 
-type Close = Rc<dyn Fn(&mut Window, &mut App)>;
+pub(super) type Close = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct Sheet {
@@ -104,7 +104,7 @@ impl RenderOnce for Sheet {
         let close = self.face.close.clone();
         Dialog::new(cx)
             .focus_handle(focus)
-            .backdrop(div().size_full().bg(colors(cx).veil()))
+            .backdrop(veil(close.clone(), cx))
             .on_ok(|_, _, _| false)
             .request_close(move |_, window, cx| close(window, cx))
             .popup(
@@ -121,6 +121,21 @@ impl RenderOnce for Sheet {
                     .child(within(theme(cx).colors.panel(), self.face)),
             )
     }
+}
+
+/// Dims the page and keeps the pointer off it. `Dialog` takes presses under its backdrop, which this
+/// one covers, so it closes by itself.
+pub(super) fn veil(close: Close, cx: &App) -> impl IntoElement + use<> {
+    div()
+        .size_full()
+        .occlude()
+        .bg(colors(cx).veil())
+        .on_any_mouse_down(move |e, window, cx| {
+            cx.stop_propagation();
+            if e.button == MouseButton::Left {
+                close(window, cx);
+            }
+        })
 }
 
 impl RenderOnce for Face {
@@ -172,9 +187,10 @@ mod tests {
     use std::cell::Cell;
 
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{MouseButton, TestAppContext, VisualTestContext, point, px};
+    use gpui_kit::{TestAppContext, VisualTestContext, point, px};
 
     use super::*;
+    use crate::basis::targets;
     use crate::controls::button;
     use crate::stage::{click_held, stage};
 
@@ -229,6 +245,16 @@ mod tests {
             }
         });
         assert!(open.get());
+    }
+
+    #[gpui_kit::test]
+    fn what_is_under_it_is_out_of_reach(cx: &mut TestAppContext) {
+        let (mut cx, _) = opened(cx);
+        cx.update(|w, cx| {
+            let names: Vec<_> = targets(w, cx).into_iter().filter_map(|t| t.name).collect();
+            assert!(names.iter().any(|n| n == "Close"), "{names:?}");
+            assert!(names.iter().all(|n| n != "Open"), "{names:?}");
+        });
     }
 
     #[gpui_kit::test]
