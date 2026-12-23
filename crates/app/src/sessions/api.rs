@@ -74,33 +74,27 @@ pub(super) fn open_bare(id: &str, window: &mut Window, cx: &mut App) {
         if *w.scope().id() != scope || w.session_id() != id {
             return;
         }
-        // The area restores the tabs the mission had, its chat among them.
-        dock::area(window, cx);
-        if dock::chat(cx).is_none() {
-            open_chat(&id, cx);
+        restore(window, cx);
+        if chatless(cx) {
+            crate::chat::new_session_chat(cx);
         }
     });
 }
 
-/// Opens the chat the current mission already has, when its tabs came back without it.
-pub(crate) fn reopen_chat(cx: &mut App) {
-    let w = Workspace::get(cx);
-    if w.session_id() == MAIN || dock::chat(cx).is_some() {
-        return;
-    }
-    let chats = crate::chat::chats_of(w.scope().id(), w.session_id(), cx);
-    if let Some(chat) = chats.into_iter().find(|c| c.conductor) {
-        chat.open(cx);
+/// Brings back the tabs of the current mission, and its chat when they came without it.
+pub(crate) fn restore(window: &mut Window, cx: &mut App) {
+    dock::restore(window, cx);
+    if chatless(cx) {
+        let w = Workspace::get(cx);
+        let chats = crate::chat::chats_of(w.scope().id(), w.session_id(), cx);
+        if let Some(chat) = chats.into_iter().find(|c| c.conductor) {
+            chat.open(cx);
+        }
     }
 }
 
-fn open_chat(id: &str, cx: &mut App) {
-    let scope = Workspace::get(cx).scope().id().clone();
-    let chats = crate::chat::chats_of(&scope, id, cx);
-    match chats.into_iter().find(|c| c.conductor) {
-        Some(chat) => chat.open(cx),
-        None => crate::chat::new_session_chat(cx),
-    }
+fn chatless(cx: &App) -> bool {
+    Workspace::get(cx).session_id() != MAIN && dock::chat(cx).is_none()
 }
 
 pub(crate) fn shared_branch(set: &Workset) -> Option<&str> {

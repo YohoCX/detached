@@ -313,10 +313,7 @@ impl Shell {
                     }
                     this.renaming = None;
                     this.invalidate_all();
-                    window.defer(cx, |window, cx| {
-                        dock::restore(window, cx);
-                        crate::sessions::reopen_chat(cx);
-                    });
+                    window.defer(cx, crate::sessions::restore);
                 } else if matches!(e, Event::Switched) {
                     pages::reset(window, cx);
                     this.renaming = None;

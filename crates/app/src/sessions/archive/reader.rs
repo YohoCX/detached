@@ -227,7 +227,7 @@ impl Archive {
             State::Archived => vec![
                 act("history.removeTrees", "Remove worktrees…")
                     .quiet()
-                    .disabled(!has_trees(&entry, cx))
+                    .disabled(!has_trees(entry, cx))
                     .on_click(cx.listener({
                         let entry = entry.clone();
                         move |this, _, window, cx| this.remove_trees(entry.clone(), window, cx)
