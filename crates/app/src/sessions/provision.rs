@@ -569,7 +569,8 @@ impl Sheet {
                                     w.switch_session(MAIN, cx);
                                 }
                             });
-                            super::open_archive(window, cx);
+                            // The switch opens the mission's page once this update ends.
+                            window.defer(cx, super::open_archive);
                         }
                     }
                     Ok(None) => s.close(cx),
