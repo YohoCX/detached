@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 use kernel::update::{State as UpdateState, Update};
 use kernel::workspace::Workspace;
-use kit::basis::{Icon, On, column, row, tiny};
+use kit::basis::{Icon, On, column, row, target, tiny};
 use kit::controls::{button, context_menu, icon_button, item, menu, popover};
 use kit::frame::{Rail, rail};
 use kit::patterns::{ListRow, agent, list_row};
@@ -20,7 +20,6 @@ use super::{Shell, ground};
 use crate::pages::{self, Badge, PageSpec, Place};
 use crate::repos::LOCAL_NAME;
 use crate::{actions, settings, util};
-use ui::key_hints::HintClick;
 
 const MORE: &str = "menu.more";
 /// The part of a limit past which the menu shows it, in percent.
@@ -148,7 +147,8 @@ impl Shell {
                 Some(
                     row.role(Role::Button)
                         .cursor_pointer()
-                        .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "panel.usage")),
+                        .on_click(|_, w, cx| actions::dispatch(w, cx, "panel.usage"))
+                        .child(target(None, Some("Limits".into()))),
                 )
             })
             .collect()

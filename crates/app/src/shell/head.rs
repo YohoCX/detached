@@ -10,7 +10,7 @@ use kernel::calls::ChatAction;
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, small, target};
-use kit::controls::{Menu, icon_button, item, menu_button};
+use kit::controls::{Menu, icon_button, item, menu_button, tip};
 use kit::frame::grab;
 use kit::tokens::{height, space};
 
@@ -48,7 +48,7 @@ pub(super) fn head(
             .relative()
             .min_w_0()
             .cursor_pointer()
-            .tooltip(ui::tooltip::for_text(repos.clone()))
+            .tooltip(tip(repos.clone()))
             .on_click(move |_, w, cx| open(w, cx))
             .child(small(repos).faint())
             .child(target(None, Some("Repositories".into())))

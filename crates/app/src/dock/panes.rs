@@ -16,7 +16,6 @@ use kit::controls::{Menu, icon_button, item, menu, menu_button};
 use super::{DocKind, DocTab, hooks};
 use crate::actions::{self, Group, Registration};
 use crate::panel::Shelf;
-use ui::theme;
 
 mod close;
 mod split;
@@ -711,11 +710,8 @@ impl Render for EmptyPane {
             .size_full()
             .items_center()
             .justify_center()
-            .child(
-                div()
-                    .text_color(theme(cx).muted)
-                    .child("Open something here"),
-            )
+            .gap(kit::tokens::space::SM)
+            .child(kit::basis::small("Open something here").dim())
             .child(super::skin::hints(cx))
     }
 }
