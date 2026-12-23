@@ -376,7 +376,7 @@ impl Processes {
         let name = e.name.clone();
         let repo = self.repo.clone().unwrap_or_default();
         let said = if e.name == gate::NAME {
-            format!("Gate unavailable. {why}")
+            format!("The check cannot run. {why}")
         } else {
             format!("{}: {why} Accept or fix it on the Sharing page.", e.name)
         };
@@ -564,7 +564,7 @@ impl Processes {
             )
             .when(e.name == gate::NAME && level != Agents::Start, |d| {
                 d.child(
-                    small("Gate is unavailable to agents. It needs Start access to check.")
+                    small("Agents cannot run the check: it needs Start access.")
                         .dim()
                         .wraps(),
                 )

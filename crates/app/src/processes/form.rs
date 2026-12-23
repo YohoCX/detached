@@ -1,4 +1,4 @@
-//! The process definition form and the check-gate setup suggestions.
+//! The process definition form and the suggestions for a check.
 
 use detached_core::processes::{Agents, Definition, gate, scripts::Candidate};
 use gpui_kit::{
@@ -324,9 +324,9 @@ impl Processes {
             })
             .child(
                 tracked("processes.check.missing")
-                    .aria_label("Gate unavailable. Define a process named check.")
+                    .aria_label("No check. Finished work goes on unchecked.")
                     .child(
-                        small("Gate unavailable. Define a process named check.")
+                        small("No check. Finished work goes on unchecked.")
                             .strong()
                             .wraps(),
                     ),

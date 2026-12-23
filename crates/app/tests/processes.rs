@@ -754,6 +754,8 @@ fn processes_form_and_check_setup_pin_actions_at_720x480_with_large_text(cx: &mu
     wait_until(cx, |cx| {
         cx.find(("processes.check.preview", 0usize)).is_some()
     });
+    let missing = label(cx, "processes.check.missing");
+    assert_eq!(missing, "No check. Finished work goes on unchecked.");
     cx.click(("processes.check.preview", 0usize));
     wait_until(cx, |cx| cx.find("processes.check.save").is_some());
     assert_reachable(cx, "processes.check.save");
