@@ -16,11 +16,17 @@ mod thread;
 pub use api::*;
 
 use detached_core::error::Result;
+use detached_core::types::PipelineStatus;
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Div, Hsla, InteractiveElement, IntoElement,
     ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
 };
+use kit::Tone;
+use kit::basis::row;
+use kit::controls::button;
+use kit::patterns::{Empty, empty};
+use kit::tokens::{space, width};
 
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, DocKind};
@@ -32,9 +38,7 @@ use crate::window::{self, Foot};
 use kernel::activity::{Level, Notice};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
-use ui::key_hints::HintClick;
 use ui::page::labeled;
-use ui::{self, theme};
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let mrs = ToolSpec {
@@ -260,28 +264,32 @@ fn note(id: &'static str, text: impl Into<SharedString>, color: Hsla) -> AnyElem
         .into_any_element()
 }
 
+fn pipeline_tone(s: &PipelineStatus) -> Tone {
+    match s {
+        PipelineStatus::Success => Tone::Good,
+        PipelineStatus::Failed => Tone::Bad,
+        PipelineStatus::Running => Tone::Runs,
+        PipelineStatus::Pending | PipelineStatus::Manual => Tone::Waits,
+        PipelineStatus::Canceled | PipelineStatus::Skipped => Tone::Dim,
+    }
+}
+
+fn middle(inner: impl IntoElement) -> Div {
+    let inner = div().w_full().min_w_0().max_w(width::page()).child(inner);
+    row().w_full().justify_center().px(space::XL).child(inner)
+}
+
 /// Why a repo's forge view is empty, and the way to Settings.
-fn setup_note(
-    id: &'static str,
-    button: &'static str,
-    text: String,
-    repo: String,
-    cx: &App,
-) -> AnyElement {
-    labelled(id, text.clone())
-        .flex()
-        .flex_col()
-        .items_start()
-        .gap(ui::space::MD)
-        .px(ui::space::XL)
-        .py(ui::space::LG)
-        .child(div().text_color(theme(cx).muted).child(text))
-        .child(
-            ui::button(button, "Open Settings", cx)
-                .test_support()
-                .on_hint_click(move |_, _, cx| {
-                    settings::open_repo(cx, "repository", repo.clone());
-                }),
-        )
-        .into_any_element()
+fn setup_empty(repo: String, problem: String, what: &str, can_setup: bool) -> Empty {
+    let text = match problem.starts_with("No account for ") {
+        true => format!("Connect GitLab or GitHub to see {what}"),
+        false => problem,
+    };
+    let connect = button("forge.connect", "Connect…").on_click(move |_, _, cx| {
+        settings::open_repo(cx, "repository", repo.clone());
+    });
+    match can_setup {
+        true => empty(text).button(connect),
+        false => empty(text),
+    }
 }

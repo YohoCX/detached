@@ -228,8 +228,8 @@ fn pipelines_list_virtualizes_and_expands_scrolled_row(cx: &mut TestAppContext) 
     cx.simulate_resize(size(px(1100.), px(420.)));
     show(cx, "gitlab");
     open_tab(cx, "bottom.Pipelines");
-    wait_until(cx, |cx| cx.find("pipelines.project.all").is_some());
-    cx.click("pipelines.project.all");
+    wait_until(cx, |cx| cx.find("pipelines.repo").is_some());
+    pick_repo(cx, "pipelines.repo", "All repos");
     wait_until(cx, |cx| cx.find(("pipeline", 219u64)).is_some());
     assert!(
         cx.find(("pipeline", 100u64)).is_none(),
@@ -249,7 +249,7 @@ fn pipelines_list_virtualizes_and_expands_scrolled_row(cx: &mut TestAppContext) 
     assert!(cx.find(("pipeline", 100u64)).is_some());
     assert!(cx.find(("pipeline", 219u64)).is_none());
 
-    click_in(cx, ("pipeline", 100u64), "toggle");
+    cx.click(("pipeline", 100u64));
     wait_until(cx, |cx| cx.find(("job", 101u64)).is_some());
 }
 

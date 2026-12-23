@@ -93,6 +93,18 @@ fn click_in(cx: &mut VisualTestContext, scope: impl Into<ElementId>, id: impl In
     settle(cx);
 }
 
+/// Hovers a `list_row` so its hover actions are shown, then clicks `id` inside it.
+fn click_action(cx: &mut VisualTestContext, row: impl Into<ElementId>, id: impl Into<ElementId>) {
+    let (row, id) = (row.into(), id.into());
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        w.hover(row.clone(), cx);
+        w.render_frame(cx);
+        w.within(row).click(id, cx)
+    });
+    settle(cx);
+}
+
 fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
     cx.find(id)?.label().map(String::from)
 }
@@ -167,9 +179,9 @@ fn open_pipeline(cx: &mut VisualTestContext, id: u64) {
     act(cx, "panel.pipelines");
     let row = ("pipeline", id);
     wait_until(cx, |cx| label(cx, row).is_some());
-    let l = label(cx, row).unwrap();
-    assert!(l.starts_with(&format!("✓#{id} feature ")), "{l}");
-    click_in(cx, row, "toggle");
+    assert_eq!(label(cx, row).as_deref(), Some("feature"));
+    assert_eq!(label_in(cx, row, "status").as_deref(), Some("Passed"));
+    cx.click(row);
     wait_until(cx, |cx| {
         label_in(cx, ("jobs", id), ("job", id + 1)).is_some()
     });
@@ -276,7 +288,7 @@ fn an_ambiguous_host_says_so_and_settings_picks_the_account(cx: &mut TestAppCont
     open_tab(cx, "tool.MRs");
     let ambiguous = |l: String| l.starts_with("Several accounts fit 127.0.0.1");
     wait_until(cx, |cx| label(cx, "mrs.setup").is_some_and(ambiguous));
-    cx.click("mrs.settings");
+    cx.click("forge.connect");
     let account = ("settings.forgeAccount", 0usize);
     wait_until(cx, |cx| cx.find(account).is_some());
     cx.click(account);
@@ -445,7 +457,7 @@ fn the_live_frame_opens_failed_pipelines_and_merge_requests(cx: &mut TestAppCont
     });
     show_runs(cx, "gitlab");
     wait_until(cx, |cx| {
-        label(cx, ("pipeline", 100u64)).is_some_and(|l| l.starts_with("✕"))
+        label_in(cx, ("pipeline", 100u64), "status").as_deref() == Some("Failed")
     });
     assert!(on_screen(cx, "bottom.Pipelines"));
 
@@ -615,10 +627,10 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
     click_in(cx, "mr.tabs", 3usize);
     let pipeline = ("pipeline", 100u64);
     wait_until(cx, |cx| cx.find(pipeline).is_some());
-    click_in(cx, pipeline, "toggle");
+    cx.click(pipeline);
     let job = ("job", 101u64);
     wait_until(cx, |cx| cx.find(job).is_some());
-    click_in(cx, job, "open");
+    cx.click(job);
     wait_until(cx, |cx| label(cx, line(0)).as_deref() == Some("host λ"));
     assert!(cx.find("job.following").is_some());
     cx.click("job.open");
@@ -675,7 +687,7 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
     wait_until(cx, |cx| cx.find("run.branch").is_none());
     assert!(wrote(&forge, &format!("{project}/pipeline"), None));
     wait_until(cx, |cx| ready_in(cx, pipeline, "cancel"));
-    click_in(cx, pipeline, "cancel");
+    click_action(cx, pipeline, "cancel");
     wait_until(cx, |_| {
         wrote(&forge, &format!("{project}/pipelines/100/cancel"), None)
     });
@@ -688,9 +700,9 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
         "failed\n",
         Some(Status::Failed),
     );
-    click_in(cx, pipeline, "toggle");
+    cx.click(pipeline);
     wait_until(cx, |cx| ready_in(cx, job, "retry"));
-    click_in(cx, job, "retry");
+    click_action(cx, job, "retry");
     wait_until(cx, |_| {
         wrote(&forge, &format!("{project}/jobs/101/retry"), None)
     });
@@ -890,7 +902,7 @@ fn forge_headers_merge_thread_and_run_form_stay_stable_at_narrow_130_text(cx: &m
     assert!(run_cancel.right() <= run_form.right() + px(1.));
     cx.click("run.cancel");
 
-    click_in(cx, ("job", 101u64), "open");
+    cx.click(("job", 101u64));
     wait_until(cx, |cx| {
         cx.find("job.header").is_some() && cx.find("job.open").is_some()
     });
@@ -1052,24 +1064,19 @@ fn mr_list_repo_picker_all_repos_disambiguated_tabs_and_settings(cx: &mut TestAp
     let host = host.strip_prefix("http://").unwrap();
     open_tab(cx, "bottom.Pipelines");
     wait_until(cx, |cx| cx.find(("pipeline", 100u64)).is_some());
-    click_in(cx, ("pipeline", 100u64), "toggle");
-    wait_until(cx, |cx| find_in(cx, ("job", 101u64), "open").is_some());
-    click_in(cx, ("job", 101u64), "open");
+    cx.click(("pipeline", 100u64));
+    wait_until(cx, |cx| cx.find(("job", 101u64)).is_some());
+    cx.click(("job", 101u64));
     let gl_job = job_tab(&gitlab, host, "group/app");
     wait_until(cx, |cx| cx.find(gl_job.clone()).is_some());
 
-    let github_idx = cx.workspace(|w, _| {
-        w.session_repos()
-            .iter()
-            .position(|r| r.name == "github")
-            .unwrap()
-    });
     cx.click("bottom.Pipelines");
-    cx.click(("pipelines.project", github_idx));
+    cx.click("pipelines.repo");
+    pick_menu_item(cx, "github");
     wait_until(cx, |cx| cx.find(("pipeline", 200u64)).is_some());
-    click_in(cx, ("pipeline", 200u64), "toggle");
-    wait_until(cx, |cx| find_in(cx, ("job", 101u64), "open").is_some());
-    click_in(cx, ("job", 101u64), "open");
+    cx.click(("pipeline", 200u64));
+    wait_until(cx, |cx| cx.find(("job", 101u64)).is_some());
+    cx.click(("job", 101u64));
     let gh_job = job_tab(&github, host, "owner/app");
     wait_until(cx, |cx| {
         cx.find(gl_job.clone()).is_some() && cx.find(gh_job.clone()).is_some()
@@ -1095,14 +1102,14 @@ fn mr_list_open_settings_targets_picked_repo_without_changing_current(cx: &mut T
     wait_until(cx, |cx| cx.find("mrs.repo").is_some());
     cx.click("mrs.repo");
     pick_menu_item(cx, "github");
-    wait_until(cx, |cx| cx.find("mrs.settings").is_some());
+    wait_until(cx, |cx| cx.find("forge.connect").is_some());
     assert_eq!(
         label(cx, "mrs.setup").as_deref(),
         Some("Connect GitLab or GitHub to see merge requests")
     );
-    assert_eq!(label(cx, "mrs.settings").as_deref(), Some("Connect…"));
+    assert_eq!(label(cx, "forge.connect").as_deref(), Some("Connect…"));
     assert!(cx.find("mrs.toolbar").is_none());
-    cx.click("mrs.settings");
+    cx.click("forge.connect");
     wait_until(cx, |cx| cx.find("settings").is_some_and(|s| s.visible()));
     assert_eq!(
         cx.find("settings.project")
@@ -1220,7 +1227,7 @@ fn mr_create_targets_focused_view_repo_and_switches_repo_in_form(cx: &mut TestAp
 fn mr_create_asks_checkout_from_all_repos_and_overview(cx: &mut TestAppContext) {
     let (mut app, _forge, _) = open_forge(cx);
     let cx = &mut app;
-    let (gitlab, github) = on_topic(cx);
+    let (gitlab, _) = on_topic(cx);
 
     // With nothing in focus it asks which checkout to use.
     act(cx, "mr.create");
@@ -1477,9 +1484,9 @@ fn mrs_and_pipelines_open_their_pages_on_the_leader(cx: &mut TestAppContext) {
 
     leader(cx, "g", pages::PIPELINES);
     wait_until(cx, |cx| cx.find(("pipeline", 100u64)).is_some());
-    click_in(cx, ("pipeline", 100u64), "toggle");
-    wait_until(cx, |cx| find_in(cx, ("job", 101u64), "open").is_some());
-    click_in(cx, ("job", 101u64), "open");
+    cx.click(("pipeline", 100u64));
+    wait_until(cx, |cx| cx.find(("job", 101u64)).is_some());
+    cx.click(("job", 101u64));
     wait_until(cx, |cx| {
         cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Job { .. })))
     });

@@ -23,10 +23,9 @@ use kit::tokens::{RING, height, radius, space, width};
 use kit::{Tone, colors};
 
 use super::mr::{bare_title, location, number};
-use super::{name, now};
+use super::{middle, name, now, pipeline_tone, setup_empty};
 use crate::actions;
 use crate::repos::{self, RepoScope};
-use crate::settings;
 use crate::util::{ago, fuzzy};
 
 const FILTERS: [(MrFilter, &str); 5] = [
@@ -36,16 +35,6 @@ const FILTERS: [(MrFilter, &str); 5] = [
     (MrFilter::Assigned, "Assigned to me"),
     (MrFilter::All, "All states"),
 ];
-
-fn pipeline_tone(s: &PipelineStatus) -> Tone {
-    match s {
-        PipelineStatus::Success => Tone::Good,
-        PipelineStatus::Failed => Tone::Bad,
-        PipelineStatus::Running => Tone::Runs,
-        PipelineStatus::Pending | PipelineStatus::Manual => Tone::Waits,
-        PipelineStatus::Canceled | PipelineStatus::Skipped => Tone::Dim,
-    }
-}
 
 fn open_mr(repo: String, number: u64, window: &mut Window, cx: &mut App) {
     let loc = location(repo, number);
@@ -68,11 +57,6 @@ fn pipeline_explanation(status: Option<&PipelineStatus>) -> &'static str {
         Some(PipelineStatus::Manual) => "The CI pipeline needs manual action.",
         None => "No CI pipeline is reported for this merge request.",
     }
-}
-
-fn middle(inner: impl IntoElement) -> Div {
-    let inner = div().w_full().min_w_0().max_w(width::page()).child(inner);
-    row().w_full().justify_center().px(space::XL).child(inner)
 }
 
 fn joined(parts: [Option<String>; 4]) -> String {
@@ -556,17 +540,6 @@ impl MrList {
         button("mrs.retry", "Try again").on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
     }
 
-    fn setup(repo: String, problem: String) -> Empty {
-        let text = match problem.starts_with("No account for ") {
-            true => "Connect GitLab or GitHub to see merge requests".into(),
-            false => problem,
-        };
-        let connect = button("mrs.settings", "Connect…").on_click(move |_, _, cx| {
-            settings::open_repo(cx, "repository", repo.clone());
-        });
-        empty(text).id("mrs.setup").button(connect)
-    }
-
     fn no_match(&self) -> Empty {
         let query = self.query.clone();
         let clear = button("mrs.clear", "Clear search")
@@ -678,7 +651,9 @@ impl Render for MrList {
                 nothing(empty("No repository").id("mrs.note").button(add))
             }
             MrItems::Loading => nothing(empty("Loading…").id("mrs.note")),
-            MrItems::Setup(repo, problem) => nothing(Self::setup(repo, problem)),
+            MrItems::Setup(repo, problem) => {
+                nothing(setup_empty(repo, problem, "merge requests", true).id("mrs.setup"))
+            }
             MrItems::Error(error) => nothing(empty(error).id("mrs.note").button(Self::retry(cx))),
             MrItems::Empty => nothing(empty("No merge requests").id("mrs.note")),
             MrItems::NoMatch => nothing(self.no_match()),
