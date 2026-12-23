@@ -2,22 +2,9 @@ use std::path::Path;
 
 use crate::common::*;
 use detached_app::{chat, pages};
-use gpui_kit::base::test_support::texts;
 use gpui_kit::test::{TestQueryExt, TestWindowExt};
-use gpui_kit::{ElementId, Role, px, size};
+use gpui_kit::{Role, px, size};
 use kernel::doc::{Doc, Location};
-
-fn row_texts(cx: &mut TestApp, id: &str) -> Vec<String> {
-    let id = ElementId::from(id.to_string());
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        texts(w)
-            .into_iter()
-            .filter(|t| t.visible() && t.path().contains(&id))
-            .map(|t| t.text().to_string())
-            .collect()
-    })
-}
 
 fn label(cx: &mut TestApp, id: &str) -> String {
     cx.find(id.to_string())

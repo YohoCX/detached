@@ -4,9 +4,8 @@ use crate::common::*;
 use detached_app::settings;
 use detached_core::processes::{self, Agents, Definition};
 use detached_core::secrets;
-use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{ElementId, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{TestAppContext, VisualTestContext, px, size};
 use kernel::doc::Doc;
 
 fn label(cx: &mut VisualTestContext, id: &str) -> String {
@@ -19,20 +18,10 @@ fn wait_label(cx: &mut VisualTestContext, id: &str, want: &str) {
     wait_until(cx, |cx| label(cx, id) == want);
 }
 
-fn row_texts(cx: &mut VisualTestContext, id: &str) -> Vec<String> {
-    let id = ElementId::from(id.to_string());
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        texts(w)
-            .into_iter()
-            .filter(|t| t.visible() && t.path().contains(&id))
-            .map(|t| t.text().to_string())
-            .collect()
-    })
-}
-
 fn row_has(cx: &mut VisualTestContext, id: &str, needle: &str) -> bool {
-    row_texts(cx, id).iter().any(|t| t.contains(needle))
+    row_texts(cx, id.to_owned())
+        .iter()
+        .any(|t| t.contains(needle))
 }
 
 fn wait_row(cx: &mut VisualTestContext, name: &str, state: &str) {

@@ -19,8 +19,10 @@ use kernel::repo::Repo;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::workspace::{Event as WorkspaceEvent, Workspace};
-use kit::controls::{Menu, item, menu, tag_menu};
-use ui::{self, radius, space, text, theme, theme::mono};
+use kit::basis::{Icon, code};
+use kit::colors;
+use kit::controls::{Menu, item, menu, tag_menu, tip};
+use kit::tokens::{ICON_SMALL, height, space, width};
 
 use super::{apply_transition, open_in_browser, open_issue, transition_target};
 
@@ -221,9 +223,9 @@ pub(crate) fn branch_link_chip(
     repo_name: &str,
     cx: &App,
 ) -> Div {
-    let t = theme(cx);
+    let c = colors(cx);
     let label = branch.to_string();
-    let tip = format!("{repo_name} · {branch}");
+    let tip_text = format!("{repo_name} · {branch}");
     div().flex_none().child(
         div()
             .id(id)
@@ -232,24 +234,14 @@ pub(crate) fn branch_link_chip(
             .flex()
             .items_center()
             .gap(space::XS)
-            .h(ui::theme::room::chip())
+            .h(height::tag())
             .px(space::SM)
-            .rounded(radius::BADGE)
-            .bg(t.card_inset)
-            .border_1()
-            .border_color(t.line)
-            .text_size(text::label())
-            .text_color(t.muted)
-            .tooltip(ui::tooltip::for_text(tip))
-            .child(ui::Icon::Branch.size(ui::theme::control::SMALL_ICON))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .max_w(ui::theme::control::repo_chip_max())
-                    .font_family(mono(cx))
-                    .child(label),
-            ),
+            .rounded_full()
+            .bg(c.at)
+            .text_color(c.t2)
+            .tooltip(tip(tip_text))
+            .child(Icon::Branch.size(ICON_SMALL))
+            .child(div().min_w_0().max_w(width::tag()).child(code(label).dim())),
     )
 }
 
@@ -262,33 +254,34 @@ pub(crate) fn mr_link_chip(
     title: String,
     cx: &App,
 ) -> Div {
-    let t = theme(cx);
-    let tip = format!("{label} {title}");
+    let c = colors(cx);
+    let tip_text = format!("{label} {title}");
     div()
         .flex_none()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
-            ui::pressable_shrink(id)
+            div()
+                .id(id)
                 .test_support()
                 .role(Role::Button)
                 .aria_label(label.clone())
-                .h(ui::theme::room::chip())
+                .flex()
+                .items_center()
+                .h(height::tag())
                 .px(space::SM)
                 .gap(space::XS)
-                .rounded(radius::BADGE)
-                .bg(t.card_inset)
-                .border_1()
-                .border_color(t.accent.opacity(0.4))
-                .text_size(text::label())
-                .text_color(t.accent)
-                .hover(|s| s.bg(t.hover))
-                .tooltip(ui::tooltip::for_text(tip))
+                .rounded_full()
+                .bg(c.run.opacity(0.12))
+                .text_color(c.run_word)
+                .cursor_pointer()
+                .hover(move |s| s.bg(c.sel))
+                .tooltip(tip(tip_text))
                 .on_click(move |_, w, cx| {
-                    ui::overlay::close(w, cx);
+                    crate::window::close_overlay(w, cx);
                     crate::forge::show_mr(cx, w, repo.clone(), number);
                 })
-                .child(ui::Icon::Mr.size(ui::theme::control::SMALL_ICON))
-                .child(div().flex_none().font_family(mono(cx)).child(label)),
+                .child(Icon::Mr.size(ICON_SMALL))
+                .child(div().flex_none().child(code(label))),
         )
 }
 

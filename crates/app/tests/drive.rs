@@ -8,6 +8,7 @@
 mod chat_shots;
 mod common;
 mod council_shots;
+mod issues_shots;
 mod mission_shots;
 mod mr_shots;
 mod shots;

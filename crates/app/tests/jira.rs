@@ -59,8 +59,16 @@ fn add_jira_account_list_issues_open_create_branch_and_start_chat_with_brief(
     // Open Jira screen, list my issues, and open DET-101.
     cx.update(|w, cx| actions::dispatch(w, cx, "panel.jira"));
     wait_until(cx, |cx| cx.find(("jira.row", 0usize)).is_some());
-    assert!(label(cx, ("jira.row", 0usize)).unwrap().contains("DET-101"));
-    assert!(label(cx, ("jira.row", 1usize)).unwrap().contains("DET-102"));
+    assert!(
+        row_texts(cx, ("jira.row", 0usize))
+            .iter()
+            .any(|t| t == "DET-101")
+    );
+    assert!(
+        row_texts(cx, ("jira.row", 1usize))
+            .iter()
+            .any(|t| t == "DET-102")
+    );
     cx.click(("jira.row", 0usize));
     wait_until(cx, |cx| {
         label(cx, "jira.detail.key").as_deref() == Some("DET-101")
@@ -568,8 +576,10 @@ fn jira_board_columns_keyboard_drag_context_menu_unmatched_and_filters(cx: &mut 
 
     // Open Jira and switch to Board via the segmented List | Board control.
     cx.update(|w, cx| actions::dispatch(w, cx, "panel.jira"));
-    wait_until(cx, |cx| cx.find("jira.mode").is_some());
-    cx.update(|w, cx| w.within("jira.mode").click(1usize, cx));
+    wait_until(cx, |cx| {
+        find_in(cx, "jira.mode", ("option", 1usize)).is_some()
+    });
+    cx.update(|w, cx| w.within("jira.mode").click(("option", 1usize), cx));
     wait_until(cx, |cx| {
         cx.find("jira.board.card.DET-101").is_some() && cx.find("jira.board.card.DET-102").is_some()
     });
@@ -644,7 +654,8 @@ fn jira_board_columns_keyboard_drag_context_menu_unmatched_and_filters(cx: &mut 
 
     // Move DET-101 to Done via card context menu.
     cx.update(|w, cx| w.right_click("jira.board.card.DET-101", cx));
-    assert!(cx.update(|w, cx| ui::menu::pick("Move to › Done", w, cx)));
+    settle(cx);
+    pick_menu_item(cx, "Move to › Done");
     wait_until(cx, |_| {
         forge.writes().iter().any(|w| {
             w.method == "POST"
@@ -658,7 +669,8 @@ fn jira_board_columns_keyboard_drag_context_menu_unmatched_and_filters(cx: &mut 
 
     // Moving DET-101 to Blocked (no matching transition) leaves card and shows notice naming Blocked.
     cx.update(|w, cx| w.right_click("jira.board.card.DET-101", cx));
-    assert!(cx.update(|w, cx| ui::menu::pick("Move to › Blocked", w, cx)));
+    settle(cx);
+    pick_menu_item(cx, "Move to › Blocked");
     wait_until(cx, |cx| {
         cx.read(|cx| {
             kernel::activity::Activity::global(cx)
@@ -686,7 +698,8 @@ fn jira_board_columns_keyboard_drag_context_menu_unmatched_and_filters(cx: &mut 
     pick_menu_item(cx, "OPS Kanban");
     wait_until(cx, |cx| cx.find("jira.board.card.OPS-7").is_some());
     cx.update(|w, cx| w.right_click("jira.board.card.OPS-7", cx));
-    assert!(cx.update(|w, cx| ui::menu::pick("Move to › In Progress", w, cx)));
+    settle(cx);
+    pick_menu_item(cx, "Move to › In Progress");
     wait_until(cx, |cx| cx.find("jira.board.transitionMenu").is_some());
     cx.click(("jira.board.transitionChoice", 1usize));
     wait_until(cx, |_| {
@@ -851,8 +864,10 @@ fn jira_board_mr_chip_filters_board_switch_keys_and_rollback(cx: &mut TestAppCon
 
     // Open Jira overlay and switch to Board; linked MR chip and over-WIP badge appear.
     cx.update(|w, cx| actions::dispatch(w, cx, "panel.jira"));
-    wait_until(cx, |cx| cx.find("jira.mode").is_some());
-    cx.update(|w, cx| w.within("jira.mode").click(1usize, cx));
+    wait_until(cx, |cx| {
+        find_in(cx, "jira.mode", ("option", 1usize)).is_some()
+    });
+    cx.update(|w, cx| w.within("jira.mode").click(("option", 1usize), cx));
     wait_until(cx, |cx| {
         cx.find("jira.board.card.DET-101").is_some()
             && cx.find("jira.board.card.DET-103").is_some()
@@ -1063,7 +1078,10 @@ fn jira_list_rows_are_two_lines_resizable_and_hide_empty_pager_and_description(
 
     // The list column resizes via its grip and saves the new width.
     let before = cx.find("jira.list").unwrap().bounds().size.width;
-    let grip = cx.find("grip.jira.list").unwrap().bounds().center();
+    let grip = cx.update(|w, cx| {
+        w.render_frame(cx);
+        w.within("jira.split").find("grip").bounds().center()
+    });
     cx.update(|w, cx| w.drag(grip, point(grip.x + px(80.), grip.y), cx));
     settle(cx);
     let after = cx.find("jira.list").unwrap().bounds().size.width;
@@ -1144,8 +1162,10 @@ fn jira_board_wheel_scrolls_one_axis_at_a_time(cx: &mut TestAppContext) {
     let cx = &mut app;
 
     cx.update(|w, cx| actions::dispatch(w, cx, "panel.jira"));
-    wait_until(cx, |cx| cx.find("jira.mode").is_some());
-    cx.update(|w, cx| w.within("jira.mode").click(1usize, cx));
+    wait_until(cx, |cx| {
+        find_in(cx, "jira.mode", ("option", 1usize)).is_some()
+    });
+    cx.update(|w, cx| w.within("jira.mode").click(("option", 1usize), cx));
     wait_until(cx, |cx| {
         cx.find("jira.board.card.DET-200").is_some()
             && cx.find(("jira.board.col", 7usize)).is_some()
@@ -1316,8 +1336,10 @@ fn jira_detail_ordered_actions_people_block_and_authenticated_avatars(cx: &mut T
 
     // Open the Board detail drawer (420px normal width) for DET-101.
     cx.update(|w, cx| actions::dispatch(w, cx, "panel.jira"));
-    wait_until(cx, |cx| cx.find("jira.mode").is_some());
-    cx.update(|w, cx| w.within("jira.mode").click(1usize, cx));
+    wait_until(cx, |cx| {
+        find_in(cx, "jira.mode", ("option", 1usize)).is_some()
+    });
+    cx.update(|w, cx| w.within("jira.mode").click(("option", 1usize), cx));
     wait_until(cx, |cx| cx.find("jira.board.card.DET-101").is_some());
     cx.click("jira.board.card.DET-101");
     settle(cx);
@@ -1343,8 +1365,8 @@ fn jira_detail_ordered_actions_people_block_and_authenticated_avatars(cx: &mut T
     let mission = cx.find("jira.startMission").unwrap().bounds();
     let detail_b = cx.find("jira.board.detail").unwrap().bounds();
     assert!(
-        ask.origin.x < branch.origin.x && branch.origin.x < mission.origin.x,
-        "actions must stay ordered primary-first: {ask:?}, {branch:?}, {mission:?}"
+        mission.origin.x < ask.origin.x && ask.origin.x < branch.origin.x,
+        "actions must stay ordered primary-first: {mission:?}, {ask:?}, {branch:?}"
     );
     for b in [branch, mission] {
         assert!(
@@ -1353,8 +1375,8 @@ fn jira_detail_ordered_actions_people_block_and_authenticated_avatars(cx: &mut T
         );
     }
     assert!(
-        mission.right() <= detail_b.right(),
-        "actions must fit inside detail drawer: {mission:?} vs {detail_b:?}"
+        branch.right() <= detail_b.right(),
+        "actions must fit inside detail drawer: {branch:?} vs {detail_b:?}"
     );
 
     // People block renders Reporter, Assignee, and custom user fields (excluding non-user fields).
@@ -1481,8 +1503,10 @@ fn branch_issue_chip_uses_branch_name_or_own_non_merge_commits_only(cx: &mut Tes
 
     // Board default-project guess must not pick OPS from the base merge commit.
     cx.update(|w, cx| actions::dispatch(w, cx, "panel.jira"));
-    wait_until(cx, |cx| cx.find("jira.mode").is_some());
-    cx.update(|w, cx| w.within("jira.mode").click(1usize, cx));
+    wait_until(cx, |cx| {
+        find_in(cx, "jira.mode", ("option", 1usize)).is_some()
+    });
+    cx.update(|w, cx| w.within("jira.mode").click(("option", 1usize), cx));
     wait_until(cx, |cx| cx.find("jira.board.card.DET-101").is_some());
     cx.click("sessions.row.main");
 
@@ -1566,8 +1590,10 @@ fn board_default_project_loads_own_commits_for_non_current_repo_and_repicks_ops(
     // Open Issues Board: `app` is on `main` (no key), `infra` has an own commit naming OPS-7.
     // JiraView must load `infra`'s own commits and re-pick the OPS board (board 1, not DET).
     cx.update(|w, cx| actions::dispatch(w, cx, "panel.jira"));
-    wait_until(cx, |cx| cx.find("jira.mode").is_some());
-    cx.update(|w, cx| w.within("jira.mode").click(1usize, cx));
+    wait_until(cx, |cx| {
+        find_in(cx, "jira.mode", ("option", 1usize)).is_some()
+    });
+    cx.update(|w, cx| w.within("jira.mode").click(("option", 1usize), cx));
     wait_until(cx, |cx| {
         cx.find("jira.board.card.OPS-7").is_some() && cx.find("jira.board.card.DET-101").is_none()
     });

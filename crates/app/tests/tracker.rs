@@ -92,10 +92,14 @@ fn plugin_tracker_drives_branch_chip_board_and_source_picker(cx: &mut TestAppCon
     cx.update(|w, cx| actions::dispatch(w, cx, "panel.jira"));
     wait_until(cx, |cx| cx.find(("jira.row", 0usize)).is_some());
     assert_eq!(label(cx, "jira.account").as_deref(), Some("Linear"));
-    assert!(label(cx, ("jira.row", 0usize)).unwrap().contains("ENG-1"));
+    assert!(
+        row_texts(cx, ("jira.row", 0usize))
+            .iter()
+            .any(|t| t == "ENG-1")
+    );
 
     // Switch to Board mode and verify plugin columns, branch link chip, and transition.
-    cx.update(|w, cx| w.within("jira.mode").click(1usize, cx));
+    cx.update(|w, cx| w.within("jira.mode").click(("option", 1usize), cx));
     wait_until(cx, |cx| {
         cx.find("jira.board.card.ENG-1").is_some()
             && cx.find("jira.board.card.ENG-2").is_some()
@@ -105,7 +109,8 @@ fn plugin_tracker_drives_branch_chip_board_and_source_picker(cx: &mut TestAppCon
 
     // Transition ENG-1 to Done via card context menu.
     cx.update(|w, cx| w.right_click("jira.board.card.ENG-1", cx));
-    assert!(cx.update(|w, cx| ui::menu::pick("Move to › Done", w, cx)));
+    settle(cx);
+    pick_menu_item(cx, "Move to › Done");
     wait_until(cx, |cx| {
         label(cx, "jira.board.card.ENG-1").is_some_and(|l| l.contains("(Done)"))
     });
@@ -221,7 +226,11 @@ fn opening_jira_chip_before_sources_load_keeps_jira_source(cx: &mut TestAppConte
         label(cx, "jira.account").as_deref() == Some("Work Cloud")
             && cx.find(("jira.row", 0usize)).is_some()
     });
-    assert!(label(cx, ("jira.row", 0usize)).unwrap().contains("DET-101"));
+    assert!(
+        row_texts(cx, ("jira.row", 0usize))
+            .iter()
+            .any(|t| t == "DET-101")
+    );
 }
 
 #[gpui_kit::test]

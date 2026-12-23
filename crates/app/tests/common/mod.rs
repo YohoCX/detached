@@ -917,6 +917,19 @@ pub fn text_in(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<E
     })
 }
 
+/// The words that show inside `id`.
+pub fn row_texts(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Vec<String> {
+    let id = id.into();
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        gpui_kit::base::test_support::texts(w)
+            .into_iter()
+            .filter(|t| t.visible() && t.path().contains(&id))
+            .map(|t| t.text().to_string())
+            .collect()
+    })
+}
+
 /// This machine in the list of workspaces.
 pub const HERE: &str = if cfg!(target_os = "macos") {
     "This Mac"

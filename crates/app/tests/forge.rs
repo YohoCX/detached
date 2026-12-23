@@ -61,18 +61,6 @@ fn pick_menu_item(cx: &mut VisualTestContext, name: &str) {
     cx.click(item);
 }
 
-fn row_texts(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Vec<String> {
-    let id = id.into();
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        gpui_kit::base::test_support::texts(w)
-            .into_iter()
-            .filter(|t| t.visible() && t.path().contains(&id))
-            .map(|t| t.text().to_string())
-            .collect()
-    })
-}
-
 fn shown_mr(cx: &mut VisualTestContext) -> Option<u64> {
     match cx.workspace(|w, _| w.shown().cloned()) {
         Some(Doc::Mr { number, .. }) => Some(number),
