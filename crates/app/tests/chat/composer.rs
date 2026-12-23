@@ -247,7 +247,7 @@ fn saving_the_current_chat_as_default_persists_its_choices(cx: &mut TestAppConte
     });
     pick(cx, "chat.mode", "Plan");
     wait_until(cx, |cx| {
-        label(cx, "chat.mode").as_deref() == Some("Step by step")
+        label(cx, "chat.mode").as_deref() == Some("Plans first")
     });
     save_as_default(cx);
     wait_until(cx, |cx| {
@@ -864,6 +864,8 @@ fn stop_by_keys_and_the_keys_of_a_queued_message(cx: &mut TestAppContext) {
 
     cx.press("secondary-a");
     cx.press("backspace");
+    // With text in the box Send stands where Stop was, so only an empty one says that the turn ended.
+    idle(cx);
     say(cx, HANG);
     working(cx);
     cx.input("draft stays");

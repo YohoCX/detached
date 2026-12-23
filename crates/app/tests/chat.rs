@@ -453,10 +453,10 @@ fn pick_agent(cx: &mut VisualTestContext, provider: &str) {
 }
 
 /// Every word drawn in `id`.
-fn within(cx: &mut VisualTestContext, id: &'static str) -> String {
+fn within(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> String {
+    let id = id.into();
     cx.update(|w, cx| {
         w.render_frame(cx);
-        let id = gpui_kit::ElementId::from(id);
         let drawn = texts(w).into_iter().filter(|t| t.path().contains(&id));
         drawn
             .map(|t| t.text().to_owned())
@@ -1081,8 +1081,14 @@ fn auto_is_armed_again_after_a_model_switch(cx: &mut TestAppContext) {
 fn a_mode_picked_while_the_session_starts_is_the_one_it_runs_in(cx: &mut TestAppContext) {
     let cx = &mut open_seeded(cx, |sb| fake(sb, json!({"init_wait": "go"})));
     say(cx, "model");
+    cx.click("chat.mode");
+    assert_eq!(
+        within(cx, ("menu", 0usize)),
+        "On its own Step by step More Edits by itself Plans first"
+    );
+    cx.press("escape");
     pick(cx, "chat.mode", "Plan");
-    assert_eq!(label(cx, "chat.mode").as_deref(), Some("Step by step"));
+    assert_eq!(label(cx, "chat.mode").as_deref(), Some("Plans first"));
     std::fs::write(cx.sb.path("claude/go"), "").unwrap();
     wait_for_item(cx, "default ");
     idle(cx);
@@ -1815,7 +1821,7 @@ fn antigravity_chat_uses_unified_access_labels_and_thought_level(cx: &mut TestAp
     cx.press("escape");
     pick(cx, "chat.mode", "Edits");
     wait_until(cx, |cx| {
-        label(cx, "chat.mode").as_deref() == Some("Step by step")
+        label(cx, "chat.mode").as_deref() == Some("Edits by itself")
     });
     pick(cx, "chat.effort", "xhigh");
     wait_until(cx, |cx| {
