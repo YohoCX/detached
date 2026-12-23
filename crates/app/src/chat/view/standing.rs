@@ -1,5 +1,5 @@
-//! What stands over the box while it is so: an agent that is not logged in, stopped or has a newer
-//! version, a limit that is out.
+//! What stands over the box while it is so: an agent that is not installed or not logged in, stopped
+//! or has a newer version, a limit that is out.
 
 use detached_core::adapters::Provider;
 use gpui_kit::prelude::FluentBuilder;
@@ -15,6 +15,21 @@ impl ChatView {
     pub(super) fn standing(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let chat = self.session.read(cx);
         let provider = chat.provider;
+        if chat.agent_missing(cx) {
+            let scope = crate::chat::route(chat.scope(), cx)?;
+            let install = button("chat.install", "Install").on_click(move |_, window, cx| {
+                crate::settings::open_agent(scope.clone(), provider.id, window, cx)
+            });
+            return Some(
+                banner(
+                    "chat.missing",
+                    format!("{} is not installed", provider.name),
+                )
+                .tone(Tone::Waits)
+                .button(install)
+                .into_any_element(),
+            );
+        }
         if self.agents.read(cx).logged_out(provider) {
             let scope = crate::chat::route(chat.scope(), cx)?;
             let log_in = button("chat.logIn", "Log in").on_click(move |_, window, cx| {

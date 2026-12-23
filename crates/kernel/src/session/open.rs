@@ -27,6 +27,7 @@ use super::{
     CONTINUE_ASSEMBLY, End, Item, Seat, Session, Sessions, State, backend_name_for,
     configured_name, prompt_rows, resources, transcript,
 };
+use crate::agents::Agents;
 use crate::blocking;
 use crate::calls::ScopeId;
 use crate::host::Identity;
@@ -643,7 +644,9 @@ impl Session {
             Err(e) => {
                 let why = e.to_string();
                 self.fail(why.clone());
-                return self.close(End::Failed(why), cx);
+                self.close(End::Failed(why), cx);
+                // The agent may be gone since it was last looked for.
+                return Agents::global(cx).update(cx, |a, cx| a.load(cx));
             }
         };
         self.set_backend(s.backend_name);

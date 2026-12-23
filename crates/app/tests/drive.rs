@@ -345,8 +345,8 @@ mod drive {
         let cmds = [
             "click sessions.row.main",
             "tree",
-            "click pane.new",
-            "click menu.item:0",
+            "click menu.new",
+            "wait today",
             "type pong",
             "key enter",
             "wait said pong",

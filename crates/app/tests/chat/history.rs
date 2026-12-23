@@ -153,7 +153,7 @@ fn a_failed_resume_keeps_history_visible_through_a_retry(cx: &mut TestAppContext
     wait_until(cx, |cx| {
         try_composer(cx).is_some_and(|c| c.value() == Some("session; more"))
     });
-    wait_for_item(cx, "has no CLI");
+    wait_for_item(cx, "is not installed");
     assert_eq!(items(cx)[..2], ["You: fix it", "fixed"]);
 
     set_cli(cx, &detached_core::testutil::claude::fake());

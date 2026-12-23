@@ -326,6 +326,7 @@ impl Chat {
 
     pub fn can_restart(&self, cx: &App) -> bool {
         !self.terminal
+            && !self.agent_missing(cx)
             && self.current().is_some_and(|s| {
                 matches!(
                     s.read(cx).state,

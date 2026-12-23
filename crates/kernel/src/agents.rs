@@ -35,6 +35,8 @@ pub struct Agents {
     /// One per provider, in `PROVIDERS`' order.
     pub rows: Vec<Row>,
     loading: bool,
+    /// Asked to look again while it looked.
+    again: bool,
     loaded: bool,
 }
 
@@ -109,6 +111,7 @@ impl Agents {
             checking: false,
             rows: rows.collect(),
             loading: false,
+            again: false,
             loaded: false,
         }
     }
@@ -253,6 +256,13 @@ impl Agents {
         self.rows.iter().find(ready).map(|r| r.provider)
     }
 
+    /// Whether `provider` is on, looked for and not found.
+    pub fn missing(&self, provider: &Provider, config: &Config) -> bool {
+        self.loaded
+            && config.shows(provider)
+            && self.row(provider.id).is_some_and(|r| r.cli.is_none())
+    }
+
     pub fn logged_out(&self, provider: &Provider) -> bool {
         self.row(provider.id)
             .and_then(|r| r.cli.as_ref())
@@ -293,6 +303,7 @@ impl Agents {
 
     fn load_with(&mut self, fresh: bool, cx: &mut Context<Self>) {
         if self.loading {
+            self.again |= fresh;
             return;
         }
         self.loading = true;
@@ -312,6 +323,9 @@ impl Agents {
                 }
                 if limits_updated {
                     crate::invalidate::limits_changed(cx);
+                }
+                if std::mem::take(&mut a.again) {
+                    a.load_with(true, cx);
                 }
                 cx.notify();
             })
@@ -705,6 +719,14 @@ struct HostAgents(HashMap<ScopeId, Entity<Agents>>);
 impl Global for HostAgents {}
 
 impl Agents {
+    /// Those of a machine whose agents were read.
+    pub(crate) fn known<'a>(cx: &'a App, id: &ScopeId) -> Option<&'a Self> {
+        if id.is_local() {
+            return Some(Self::global(cx).read(cx));
+        }
+        Some(cx.try_global::<HostAgents>()?.0.get(id)?.read(cx))
+    }
+
     pub fn in_scope(cx: &mut App, id: &ScopeId) -> Entity<Self> {
         if id.is_local() {
             return Self::global(cx);

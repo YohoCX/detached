@@ -563,7 +563,7 @@ pub fn resume_command(core: &AppState, provider: &Provider, id: &str) -> Result<
     let setting = config.cli.get(provider.id).map(String::as_str);
     let cli = find_cli(provider, setting, &env).ok_or_else(|| {
         Error::Other(format!(
-            "{} has no CLI: see the Agents page.",
+            "{} is not installed: see Installed agents in Settings.",
             provider.name
         ))
     })?;

@@ -103,6 +103,8 @@ pub struct ChatView {
     /// The past conversations of the provider it names.
     past: Option<(&'static str, Interest<Vec<Past>>)>,
     agents: Entity<Agents>,
+    /// The message goes once the agent is installed, and whether past the running turn.
+    unsent: Option<bool>,
     quota: Option<Interest<Snapshot>>,
     plugins: Option<Interest<Vec<detached_core::plugins::Plugin>>>,
     /// The provider the box's placeholder names.
@@ -192,7 +194,10 @@ impl ChatView {
             cx.observe(&Messages::global(cx), |_, _, cx| cx.notify()),
             cx.observe_global::<Chats>(|_, cx| cx.notify()),
             kernel::council::live::observe_runs(cx),
-            cx.observe(&agents, |_, _, cx| cx.notify()),
+            cx.observe_in(&agents, window, |this, _, window, cx| {
+                this.send_unsent(window, cx);
+                cx.notify();
+            }),
             cx.observe(&Settings::global(cx), |this: &mut ChatView, _, cx| {
                 if this.session.read(cx).untouched(cx) {
                     this.session.update(cx, |s, cx| s.refresh_defaults(cx));
@@ -261,6 +266,7 @@ impl ChatView {
             changed_files: HashSet::new(),
             past,
             agents,
+            unsent: None,
             quota,
             plugins,
             named: p.id,

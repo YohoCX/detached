@@ -122,8 +122,9 @@ fn connect(
     let config: adapters::Config = core.get_settings().block(BLOCK).unwrap_or_default();
     let env = core.env();
     let setting = config.cli.get(CODEX.id).map(String::as_str);
-    let cli = adapters::find_cli(&CODEX, setting, &env)
-        .ok_or_else(|| Error::Other("Codex has no CLI: see the Agents page".into()))?;
+    let cli = adapters::find_cli(&CODEX, setting, &env).ok_or_else(|| {
+        Error::Other("Codex is not installed: see Installed agents in Settings".into())
+    })?;
     let version = core.cli_version(&CODEX, &cli, &env, Some(deadline), false)?;
     if let Cli::Old(need) = adapters::check_own_cli(&CODEX, None, &version) {
         return Err(Error::Other(format!(
