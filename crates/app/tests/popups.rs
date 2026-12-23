@@ -107,141 +107,60 @@ fn seed_council_finding(sb: &Sandbox, repo: &Path) {
     .unwrap();
 }
 
-#[gpui_kit::test]
-fn quick_look_previews_code_markdown_image_diff_and_commit_and_opens_tab(cx: &mut TestAppContext) {
-    let app = &mut open_app_with(cx, |sb| {
+/// The Log of a repository whose last commit changes, adds and deletes files.
+fn quick_look_log(cx: &mut TestAppContext) -> TestApp {
+    let mut app = open_app_with(cx, |sb| {
         let r = repo(sb, "api");
+        let code = |hi| format!("pub fn greet() -> &'static str {{ \"{hi}\" }}\n");
+        let before = [
+            ("a_code.rs", code("hi")),
+            ("d_gone.rs", "fn old() {}\n".into()),
+        ];
+        sb.commit_files(&r, "before", before);
         write(
             &r,
             [
-                ("a_code.rs", "pub fn greet() -> &'static str { \"hi\" }\n"),
-                ("b_guide.md", "# Guide\n\nRendered markdown body.\n"),
+                ("a_code.rs", code("hello")),
+                ("b_guide.md", "# Guide\n\nRendered markdown body.\n".into()),
             ],
         );
         std::fs::write(r.join("c_dot.png"), PNG_1X1).unwrap();
-        sb.git(&r, &["add", "."]);
-        sb.git(&r, &["commit", "-qm", "add code markdown image"]);
-        write(
-            &r,
-            [(
-                "a_code.rs",
-                "pub fn greet() -> &'static str { \"hello\" }\n",
-            )],
-        );
+        std::fs::remove_file(r.join("d_gone.rs")).unwrap();
+        sb.git(&r, &["add", "-A"]);
+        sb.git(&r, &["commit", "-qm", "after"]);
     });
     app.simulate_resize(size(px(1400.), px(900.)));
-
-    app.click("sessions.row.main");
-    wait_until(app, |cx| cx.find("tree.rows").is_some());
-
-    // Find a_code.rs in the file tree, select it, and press Space for Quick Look.
-    let find_tree_row = |cx: &mut VisualTestContext, name: &str| {
-        (0..12usize).find(|&i| label(cx, ("tree.row", i)).as_deref() == Some(name))
-    };
-    wait_until(app, |cx| find_tree_row(cx, "a_code.rs").is_some());
-    let code_row = find_tree_row(app, "a_code.rs").unwrap();
-    let repo = app.workspace(|w, _| w.session_current().unwrap().to_owned());
-    let (started, release) = detached_core::testutil::hold_file_read(&repo, "a_code.rs");
-    app.click(("tree.row", code_row));
-    wait_until(app, |_| started.try_recv().is_ok());
-    app.press("space");
-    assert!(app.find("ql.peek").is_some_and(|e| e.visible()));
-    assert!(label(app, "ql.path").is_some_and(|p| p.ends_with("a_code.rs")));
-    wait_until(app, |cx| cx.find("ql.code").is_some());
-    release.send(()).unwrap();
-    wait_until(app, |cx| {
-        cx.update(|w, cx| {
-            w.render_frame(cx);
-            w.find_all("input-state").into_iter().any(|e| {
-                e.path().contains(&ElementId::from("viewer.code"))
-                    && e.value().is_some_and(|text| text.contains("\"hello\""))
-            })
-        })
-    });
-
-    // Step to markdown sibling and then image sibling.
-    app.press("right");
-    assert_eq!(label(app, "ql.path").as_deref(), Some("api / b_guide.md"));
-    wait_until(app, |cx| cx.find("ql.markdown").is_some());
-    app.press("right");
-    wait_until(app, |cx| {
-        label(cx, "ql.path").is_some_and(|p| p.ends_with("c_dot.png"))
-            && cx.find("ql.image").is_some()
-    });
-
-    // Step back to b_guide.md with left, j/k and Ctrl+N/P, then Enter to open it in a tab.
-    app.press("left");
-    wait_until(app, |cx| {
-        label(cx, "ql.path").is_some_and(|p| p.ends_with("b_guide.md"))
-    });
-    app.press("j");
-    wait_until(app, |cx| {
-        label(cx, "ql.path").is_some_and(|p| p.ends_with("c_dot.png"))
-    });
-    app.press("k");
-    wait_until(app, |cx| {
-        label(cx, "ql.path").is_some_and(|p| p.ends_with("b_guide.md"))
-    });
-    app.press("ctrl-n");
-    wait_until(app, |cx| {
-        label(cx, "ql.path").is_some_and(|p| p.ends_with("c_dot.png"))
-    });
-    app.press("ctrl-p");
-    wait_until(app, |cx| {
-        label(cx, "ql.path").is_some_and(|p| p.ends_with("b_guide.md"))
-    });
-    app.press("enter");
-    assert!(app.find("ql.peek").is_none());
-    wait_until(app, |cx| cx.find("doc.file.b_guide.md").is_some());
-
-    // Space on a diff row in Changes opens Quick Look as a DiffView, with toggle to full file.
-    open_tab(app, "tool.Changes");
-    wait_until(app, |cx| cx.find(("changes.row", 1usize)).is_some());
-    app.click(("changes.row", 1usize));
-    app.press("space");
-    assert!(app.find("ql.peek").is_some_and(|e| e.visible()));
-    let diff_line = |cx: &mut VisualTestContext, wanted| {
-        cx.update(|w, cx| {
-            w.render_frame(cx);
-            w.within("ql.diff")
-                .find_all("source")
-                .into_iter()
-                .any(|e| e.label() == Some(wanted))
-        })
-    };
-    wait_until(app, |cx| {
-        cx.find("ql.diff").is_some()
-            && diff_line(cx, "pub fn greet() -> &'static str { \"hello\" }")
-    });
-    assert_eq!(label(app, "ql.toggleMode").as_deref(), Some("Full file"));
-    app.click("ql.toggleMode");
-    wait_until(app, |cx| cx.find("ql.code").is_some());
-    assert_eq!(label(app, "ql.toggleMode").as_deref(), Some("Show diff"));
-    app.click("ql.toggleMode");
-    wait_until(app, |cx| cx.find("ql.diff").is_some());
-    app.press("escape");
-    assert!(app.find("ql.peek").is_none());
-
-    // Space on a commit in Log opens Quick Look on the commit.
-    open_tab(app, "bottom.Log");
-    wait_until(app, |cx| cx.find(("log.row", 0usize)).is_some());
+    open_tab(&mut app, "bottom.Log");
+    wait_until(&mut app, |cx| cx.find(("log.row", 0usize)).is_some());
     app.click(("log.row", 0usize));
+    app
+}
+
+fn draws_line(cx: &mut VisualTestContext, inside: &'static str, wanted: &str) -> bool {
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        let lines = w.within(inside).find_all("source");
+        lines.into_iter().any(|e| e.label() == Some(wanted))
+    })
+}
+
+#[gpui_kit::test]
+fn quick_look_previews_a_commit(cx: &mut TestAppContext) {
+    let app = &mut quick_look_log(cx);
     app.press("space");
     assert!(app.find("ql.peek").is_some_and(|e| e.visible()));
-    let line = |cx: &mut VisualTestContext, wanted| {
-        cx.update(|w, cx| {
-            w.render_frame(cx);
-            w.within("ql.commit.diff")
-                .find_all("source")
-                .into_iter()
-                .any(|e| e.label() == Some(wanted))
-        })
-    };
     wait_until(app, |cx| {
-        cx.find("ql.commit.diff").is_some() && line(cx, "pub fn greet() -> &'static str { \"hi\" }")
+        cx.find("ql.commit.diff").is_some()
+            && draws_line(
+                cx,
+                "ql.commit.diff",
+                "pub fn greet() -> &'static str { \"hello\" }",
+            )
     });
     app.click(("ql.commit.file", 1usize));
-    wait_until(app, |cx| line(cx, "Rendered markdown body."));
+    wait_until(app, |cx| {
+        draws_line(cx, "ql.commit.diff", "Rendered markdown body.")
+    });
     assert_eq!(
         app.find(("ql.commit.file", 1usize)).unwrap().selected(),
         Some(true)
@@ -251,23 +170,56 @@ fn quick_look_previews_code_markdown_image_diff_and_commit_and_opens_tab(cx: &mu
 }
 
 #[gpui_kit::test]
-fn quick_look_hides_full_file_toggle_for_deleted_diff(cx: &mut TestAppContext) {
-    let app = &mut open_app_with(cx, |sb| {
-        let r = repo(sb, "api");
-        sb.commit_files(&r, "gone", [("gone.rs", "pub fn old() {}\n")]);
-        std::fs::remove_file(r.join("gone.rs")).unwrap();
-    });
-    app.simulate_resize(size(px(1400.), px(900.)));
-    app.click("sessions.row.main");
-    open_tab(app, "tool.Changes");
-    wait_until(app, |cx| cx.find(("changes.row", 1usize)).is_some());
-    app.click(("changes.row", 1usize));
+fn quick_look_steps_through_the_files_of_a_commit_as_diffs_and_whole(cx: &mut TestAppContext) {
+    let app = &mut quick_look_log(cx);
+    let shows = |cx: &mut VisualTestContext, name: &str| {
+        label(cx, "ql.path").is_some_and(|path| path.ends_with(name))
+    };
+    wait_until(app, |cx| cx.find(("details.file", 0usize)).is_some());
+    app.click(("details.file", 0usize));
     app.press("space");
+    assert!(shows(app, "a_code.rs"));
+    wait_until(app, |cx| {
+        cx.find("ql.diff").is_some()
+            && draws_line(
+                cx,
+                "ql.diff",
+                "pub fn greet() -> &'static str { \"hello\" }",
+            )
+    });
+    assert_eq!(label(app, "ql.toggleMode").as_deref(), Some("Full file"));
+    app.click("ql.toggleMode");
+    wait_until(app, |cx| cx.find("ql.code").is_some());
+    assert_eq!(label(app, "ql.toggleMode").as_deref(), Some("Show diff"));
+    app.click("ql.toggleMode");
     wait_until(app, |cx| cx.find("ql.diff").is_some());
-    assert!(
-        app.find("ql.toggleMode").is_none(),
-        "deleted file diff must not offer Full file"
-    );
+
+    app.press("right");
+    assert!(shows(app, "b_guide.md"));
+    app.click("ql.toggleMode");
+    wait_until(app, |cx| cx.find("ql.markdown").is_some());
+    app.press("j");
+    assert!(shows(app, "c_dot.png"));
+    app.click("ql.toggleMode");
+    wait_until(app, |cx| cx.find("ql.image").is_some());
+
+    // A deleted file has no whole one to show.
+    app.press("ctrl-n");
+    assert!(shows(app, "d_gone.rs"));
+    wait_until(app, |cx| cx.find("ql.diff").is_some());
+    assert!(app.find("ql.toggleMode").is_none());
+
+    for (key, name) in [
+        ("ctrl-p", "c_dot.png"),
+        ("k", "b_guide.md"),
+        ("left", "a_code.rs"),
+    ] {
+        app.press(key);
+        assert!(shows(app, name), "{key}");
+    }
+    app.press("enter");
+    assert!(app.find("ql.peek").is_none());
+    wait_until(app, |cx| cx.find("doc.diff.a_code.rs").is_some());
 }
 
 #[gpui_kit::test]

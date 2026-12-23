@@ -1117,7 +1117,7 @@ fn deleting_an_unmerged_branch_lists_its_commits_and_asks_first(cx: &mut TestApp
     // Enter deletes nothing by itself.
     cx.press("enter");
     assert!(has_branch(cx, "app", "spike"));
-    cx.click("branches.cancel");
+    cx.click("branches.notMerged.cancel");
     assert!(cx.find("branches.picker").is_some());
     assert!(has_branch(cx, "app", "spike"));
     cx.press("escape");
@@ -1130,14 +1130,14 @@ fn deleting_an_unmerged_branch_lists_its_commits_and_asks_first(cx: &mut TestApp
     wait_until(cx, |cx| {
         label(cx, "branches.notMerged") == "spike is not fully merged"
     });
-    cx.click("branches.cancel");
+    cx.click("branches.notMerged.cancel");
     assert!(has_branch(cx, "app", "spike"));
     search(cx, "spike", "spike");
     cx.press("enter");
     wait_until(cx, |cx| {
         label(cx, "branches.notMerged") == "spike is not fully merged"
     });
-    cx.click("branches.force");
+    cx.click("branches.notMerged.go");
     says(cx, "Deleted branch spike", false);
     assert!(!has_branch(cx, "app", "spike"));
 }
@@ -1338,12 +1338,12 @@ fn deleting_a_remote_branch_asks_first_then_runs_as_an_op(cx: &mut TestAppContex
         "Delete topic on origin?"
     );
     cx.press("enter");
-    cx.click("branches.cancel");
+    cx.click("branches.deleteRemote.cancel");
     assert_eq!(label(cx, "branches.picker"), "Branches");
     search(cx, "topic", "origin/topic");
     cx.press("right");
     cx.click(("branches.picker.row", 2usize));
-    cx.click("branches.confirm");
+    cx.click("branches.deleteRemote.go");
     assert!(cx.find("branches.picker").is_none());
     says(cx, "Deleted origin/topic on the remote", false);
     let origin = cx.sb.root().join("origin.git");
@@ -2070,8 +2070,8 @@ fn host_folders_and_branches_not_merged_pin_actions_at_720x480_with_large_text(
     wait_until(cx, |cx| {
         label(cx, "branches.notMerged") == "many-commits is not fully merged"
     });
-    assert_reachable(cx, "branches.cancel");
-    assert_reachable(cx, "branches.force");
+    assert_reachable(cx, "branches.notMerged.cancel");
+    assert_reachable(cx, "branches.notMerged.go");
     cx.press("escape");
 
     // 2. Host folder picker sheet with many folders pins Add this folder.
@@ -2116,10 +2116,7 @@ fn branches_picker_opens_on_mod_b_and_leader_b_with_sections_keys_and_mod_digits
     // Mod+B opens and toggles closed; Leader B opens again.
     cx.press("secondary-b");
     wait_until_or(cx, |cx| picked(cx).is_some(), picker_state);
-    assert_eq!(
-        labels(cx, "branches.picker.group"),
-        ["Local", "Remote", "More"]
-    );
+    assert_eq!(labels(cx, "branches.picker.group"), ["Local", "More"]);
     assert_eq!(
         labels(cx, "branches.picker.row")[..3],
         ["alpha", "beta", "main"]
@@ -2334,10 +2331,7 @@ fn branches_picker_hides_empty_recent_and_moves_current_to_signal_tooltip(cx: &m
 
     cx.press("secondary-b");
     wait_until_or(cx, |cx| picked(cx).is_some(), picker_state);
-    assert_eq!(
-        labels(cx, "branches.picker.group"),
-        ["Local", "Remote", "More"]
-    );
+    assert_eq!(labels(cx, "branches.picker.group"), ["Local", "More"]);
     let rows = labels(cx, "branches.picker.row");
     let main_ix = rows.iter().position(|r| r == "main").unwrap();
     let main_row = ElementId::from(("branches.picker.row", main_ix));
