@@ -13,7 +13,7 @@ use crate::Tone;
 use crate::basis::{Icon, column, panel, row, small};
 use crate::controls::{Button, icon_button, signal, tip};
 use crate::theme::{theme, within};
-use crate::tokens::{DOT, height, space, width};
+use crate::tokens::{ICON_SMALL, height, space, width};
 
 type Close = Rc<dyn Fn(&mut Window, &mut App)>;
 type Hover = Box<dyn Fn(&bool, &mut Window, &mut App)>;
@@ -112,7 +112,7 @@ impl RenderOnce for Notice {
                 .min_h_0()
                 .max_h(height::menu() / 2.)
                 .overflow_y_scroll()
-                .pl(DOT + space::SM)
+                .pl(ICON_SMALL + space::SM)
                 .pr(space::SM)
                 .pb(space::XS)
                 .children(self.body)
@@ -163,10 +163,12 @@ pub fn notices<E: IntoElement>(
         .id(id)
         .test_support()
         .absolute()
-        .right(edge)
-        .bottom(below)
-        .w(wide)
-        .max_h(whole.height - below - edge)
+        .right_0()
+        .bottom(below - edge)
+        .w(wide + edge * 2.)
+        .max_h(whole.height - below + edge)
+        // Room for the shadows, which a scrolled place cuts.
+        .p(edge)
         .overflow_y_scroll()
         .children(cards);
     let layer = div().relative().w(whole.width).h(whole.height).child(stack);
