@@ -65,7 +65,8 @@ fn waits(s: &Entity<Session>, prompt: &str, cx: &mut TestAppContext) -> (String,
 fn answer(s: &Entity<Session>, id: &str, answer: Answer, cx: &mut TestAppContext) -> String {
     let from = s.read_with(cx, |s, _| s.items.len());
     s.update(cx, |s, cx| s.answer(id, answer, cx)).unwrap();
-    wait_until(cx, |cx| s.read(cx).state == State::Idle);
+    // A worker closes soon after its last turn.
+    wait_until(cx, |cx| s.read(cx).state != State::Running);
     said(s, from, cx)
 }
 
