@@ -156,7 +156,7 @@ fn the_owner_and_the_agent_retitle_a_chat(cx: &mut TestAppContext) {
     act(app, "Agent title");
 
     app.update(|w, cx| w.right_click(row, cx));
-    app.update(|w, cx| assert!(menu::pick("Rename conversation…", w, cx)));
+    app.update(|w, cx| assert!(menu::pick("Rename…", w, cx)));
     settle(app);
     let field = app.find("chat.rename.title").unwrap();
     assert_eq!(field.value(), Some("Agent title"));
