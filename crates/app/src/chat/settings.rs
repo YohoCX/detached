@@ -18,7 +18,7 @@ const OPINIONS: [(SecondOpinion, &str, &str); 3] = [
     (
         SecondOpinion::BigChanges,
         "Big changes",
-        "A Council reviews large work and what touches data, access or money",
+        "A Council reviews large work, data, access and money",
     ),
     (
         SecondOpinion::Always,

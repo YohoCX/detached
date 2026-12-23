@@ -1354,9 +1354,13 @@ fn deleting_a_remote_branch_asks_first_then_runs_as_an_op(cx: &mut TestAppContex
 fn click_option(cx: &mut VisualTestContext, select: impl Into<ElementId>, option: &str) {
     let select = select.into();
     let offered = |cx: &mut VisualTestContext| {
-        (0usize..8).find(|n| {
-            cx.find(("option", *n))
-                .is_some_and(|e| e.label() == Some(option))
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let menu = w.within(("menu", 0usize));
+            (0usize..8).find(|n| {
+                let shown = menu.try_find(("option", *n));
+                shown.is_some_and(|e| e.label() == Some(option))
+            })
         })
     };
     wait_until(cx, |cx| {
@@ -1366,7 +1370,8 @@ fn click_option(cx: &mut VisualTestContext, select: impl Into<ElementId>, option
         }
     });
     let n = offered(cx).unwrap();
-    cx.click(("option", n));
+    cx.update(|w, cx| w.within(("menu", 0usize)).click(("option", n), cx));
+    settle(cx);
 }
 
 /// What account row `i` says of its token.

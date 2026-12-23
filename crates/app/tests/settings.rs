@@ -785,11 +785,16 @@ fn settings_repo_picker_switches_repository_env_and_follows_focused_view(cx: &mu
                 .is_some_and(|e| e.value() == Some("Web Account"))
     });
     app.click(("settings.account", 0usize));
-    let option = (0usize..4).find(|n| {
-        app.find(("option", *n))
-            .is_some_and(|e| e.label() == Some("Web Account"))
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        let menu = w.within(("menu", 0usize));
+        let named = |n: &usize| {
+            let shown = menu.try_find(("option", *n));
+            shown.is_some_and(|e| e.label() == Some("Web Account"))
+        };
+        let n = (0usize..4).find(named).unwrap();
+        w.within(("menu", 0usize)).click(("option", n), cx);
     });
-    app.click(("option", option.unwrap()));
     let core = app.update(|_, cx| kernel::core(cx).clone());
     wait_until(app, |_| {
         api::get_settings(&core).repo_accounts.contains_key(&web)

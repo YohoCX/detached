@@ -263,6 +263,8 @@ fn settings_open_repo_targets_other_repo_without_changing_current(cx: &mut TestA
 
     // Unsaved Env draft on `web` survives close, opening `api`, and swapping back to `web`.
     app.update(|_, cx| settings::open_repo(cx, "env", web.clone()));
+    wait_until(app, |cx| cx.find("env.scope.row").is_some());
+    app.update(|w, cx| w.within("env.scope").click(("option", 1usize), cx));
     wait_until(app, |cx| cx.find("env.new").is_some());
     app.click("env.new");
     app.click("env.name");
