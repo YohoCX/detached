@@ -5,7 +5,6 @@ use std::path::{Component, Path, PathBuf};
 use gpui_kit::{App, Context, IntoElement, Pixels, Point, Window};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
-use kit::Tone;
 use kit::basis::Icon;
 use kit::controls::{State, dot, icon_button, mark, show_menu};
 use kit::patterns::{Found, found, found_group};
@@ -115,8 +114,8 @@ impl Palette {
                 row.lead(mark(mission_state(id, cx)))
             }
             Item::Waiting(_, entry) => {
-                let (_, _, signal) = crate::waiting::label(entry, cx);
-                row.lead(dot(tone(signal), "Needs you"))
+                let (_, _, tone) = crate::waiting::label(entry, cx);
+                row.lead(dot(tone, "Needs you"))
             }
             _ => match icon(item) {
                 Some(icon) => row.lead(icon),
@@ -209,16 +208,6 @@ impl Palette {
 
 fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or_default()
-}
-
-fn tone(signal: ui::Signal) -> Tone {
-    match signal {
-        ui::Signal::Fail => Tone::Bad,
-        ui::Signal::Ready => Tone::Good,
-        ui::Signal::Wait => Tone::Waits,
-        ui::Signal::Pulse => Tone::Runs,
-        ui::Signal::Neutral => Tone::Dim,
-    }
 }
 
 /// Shortens a checkout path for the picker row, dropping a trailing copy of `name`.

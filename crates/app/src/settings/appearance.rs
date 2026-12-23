@@ -14,9 +14,9 @@ use kit::controls::{button, segmented, toggle};
 use kit::patterns::{said, setting, settings, settings_page, stepper, theme_tile};
 use kit::theme::Colors;
 use kit::tokens::space;
-use ui::theme::{self, Mode};
 
 use super::{ground, notice_failure};
+use crate::appearance::theme::{self, Mode};
 use crate::{actions, appearance};
 
 const MODES: [(Mode, &str); 3] = [

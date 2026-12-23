@@ -11,7 +11,8 @@ use kernel::invalidate;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::ui_state::UiState;
-use ui::theme::{self, Theme};
+pub(crate) use ui::theme;
+use ui::theme::Theme;
 
 use crate::actions::{self, Group, Registration};
 

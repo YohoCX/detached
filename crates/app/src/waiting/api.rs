@@ -6,9 +6,9 @@ use kernel::council::{fixes, live};
 use kernel::doc::{DiffDoc, Doc};
 use kernel::waiting::{Entry, Kind, Waiting};
 use kernel::workspace::Workspace;
+use kit::Tone;
 
 use crate::{chat, council};
-use ui::Signal;
 
 pub(crate) const LOCAL_MACHINE: &str = if cfg!(target_os = "macos") {
     "Mac · local"
@@ -71,7 +71,7 @@ pub(crate) fn detail(entry: &Entry, cx: &App) -> String {
     }
 }
 
-pub(crate) fn label(entry: &Entry, cx: &App) -> (&'static str, String, Signal) {
+pub(crate) fn label(entry: &Entry, cx: &App) -> (&'static str, String, Tone) {
     let (label, signal) = match &entry.kind {
         Kind::Ask { question, .. } => (
             if *question {
@@ -79,9 +79,9 @@ pub(crate) fn label(entry: &Entry, cx: &App) -> (&'static str, String, Signal) {
             } else {
                 "Permission requested"
             },
-            Signal::Wait,
+            Tone::Waits,
         ),
-        Kind::Fix { .. } => ("Council fix ready", Signal::Ready),
+        Kind::Fix { .. } => ("Council fix ready", Tone::Good),
     };
     let detail = detail(entry, cx);
     let detail = match entry.scope.as_ref() {
