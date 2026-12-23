@@ -61,7 +61,8 @@ mod tests {
     use gpui_kit::base::test_support::{TextSnapshot, texts};
     use gpui_kit::test::TestWindowExt;
 
-    use crate::controls::button;
+    use crate::basis::Icon;
+    use crate::controls::{button, icon_button, item, menu, menu_button};
     use crate::stage::{settle, stage};
     use crate::tokens::TIP;
 
@@ -83,5 +84,24 @@ mod tests {
             });
             assert!(shown, "{words}");
         }
+    }
+
+    #[gpui_kit::test]
+    fn an_open_menu_has_no_tip_over_it(cx: &mut TestAppContext) {
+        let mut cx = stage(cx, |_, _| {
+            menu_button(icon_button("a", Icon::More, "More"), |_| {
+                menu().item(item("b", "Rename"))
+            })
+        });
+        cx.update(|w, cx| w.hover("a", cx));
+        cx.update(|w, cx| w.click("a", cx));
+        settle(&mut cx);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        settle(&mut cx);
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("b").is_some());
+            assert!(!texts(w).iter().any(|t| t.visible() && t.text() == "More"));
+        });
     }
 }

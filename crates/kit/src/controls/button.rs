@@ -287,7 +287,10 @@ impl RenderOnce for Button {
                     .map(|word| div().flex_none().child(tiny(word).faint())),
             )
             .when(self.opens, |b| b.child(Icon::Down.size(CHEVRON)))
-            .when_some(self.tip, |b, t| b.tooltip(tip(t)))
+            // An open menu has the place of the tip.
+            .when_some(self.tip.filter(|_| self.expanded != Some(true)), |b, t| {
+                b.tooltip(tip(t))
+            })
             .when_some(self.on_click, |b, f| b.on_click(f))
     }
 }
