@@ -1,150 +1,67 @@
-//! Thin connecting/reconnecting banner and in-window down/revoked/mismatch states.
+//! What the window says while the machine it works on is away: a band while the link comes back, a
+//! page in place of the work when it cannot.
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
-    SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, relative,
+    AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div,
 };
 use kernel::remote::devices::Access;
 use kernel::remote::{LinkState, Version};
+use kit::Tone;
+use kit::basis::{column, row, small};
+use kit::controls::{Button, button};
+use kit::patterns::{banner, list_row, page, section};
+use kit::tokens::space;
 
+use crate::remote::pair::words_shown;
 use crate::remote::{self, HostView};
-use ui::key_hints::HintClick;
-use ui::theme::{mono, segment};
-use ui::{self, Signal, space, text, theme};
+use crate::util;
 
 const SWITCH_LOCAL: &str = if cfg!(target_os = "macos") {
-    "Switch to Mac workspace"
+    "Work on this Mac"
 } else {
-    "Switch to local workspace"
+    "Work on this computer"
 };
 
-pub(super) fn link_banner(host: &HostView, cx: &App) -> Option<AnyElement> {
+pub(super) fn link_banner(host: &HostView) -> Option<AnyElement> {
     if !host.shows_banner() {
         return None;
     }
-    let t = theme(cx);
-    let (bg, signal, lead, detail, actions): (_, Signal, String, &'static str, Vec<AnyElement>) =
-        match &host.state {
-            LinkState::Connecting => (
-                t.header_bg,
-                Signal::Pulse,
-                format!("Connecting to {}…", host.name),
-                "Getting its missions and terminals.",
-                vec![],
-            ),
-            LinkState::Reconnecting => {
-                let lead = if host.attempt > 0 {
-                    format!("Reconnecting to {} (attempt {})", host.name, host.attempt)
-                } else {
-                    format!("Reconnecting to {}", host.name)
-                };
-                let remote = host.remote.clone();
-                let retry = ui::button("shell.linkBanner.retry", "Retry now", cx)
-                    .test_support()
-                    .role(Role::Button)
-                    .aria_label("Retry now")
-                    .h(segment::height())
-                    .on_hint_click(move |_, _, cx| remote.read(cx).retry())
-                    .into_any_element();
-                (
-                    t.wait_bg,
-                    Signal::Wait,
-                    lead,
-                    "— Reading cached chats, diffs & scrollback still works. Sending prompts, answering asks & terminal input wait for link.",
-                    vec![retry],
-                )
-            }
-            LinkState::Down => {
-                let id = host.id.clone();
-                let details = ui::quiet_button("shell.linkBanner.details", "Show status", cx)
-                    .test_support()
-                    .role(Role::Button)
-                    .aria_label("Show status")
-                    .h(segment::height())
-                    .on_hint_click(move |_, _, cx| remote::set_browse_cached(&id, false, cx))
-                    .into_any_element();
-                let remote = host.remote.clone();
-                let retry = ui::button("shell.linkBanner.retry", "Retry now", cx)
-                    .test_support()
-                    .role(Role::Button)
-                    .aria_label("Retry now")
-                    .h(segment::height())
-                    .on_hint_click(move |_, _, cx| remote.read(cx).retry())
-                    .into_any_element();
-                (
-                    t.fail_bg,
-                    Signal::Fail,
-                    format!("{} is unreachable", host.name),
-                    "— Reading cached chats and diffs. Writes, asks and terminal input wait for the host to return.",
-                    vec![details, retry],
-                )
-            }
-            _ => return None,
-        };
-    let summary = SharedString::from(format!("{lead} {detail}"));
-    Some(
-        div()
-            .id("shell.linkBanner")
-            .test_support()
-            .aria_label(summary.clone())
-            .tooltip(ui::tooltip::for_text(summary))
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_between()
-            .gap(space::MD)
-            .h(theme::scale(px(34.)))
-            .px(space::LG)
-            .overflow_hidden()
-            .bg(bg)
-            .border_b_1()
-            .border_color(t.line)
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .gap(space::MD)
-                    .child(ui::signal_dot(signal, cx))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .items_center()
-                            .gap(space::SM)
-                            .text_size(text::small())
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .max_w(relative(0.5))
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(t.fg)
-                                    .child(lead),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(t.muted)
-                                    .child(detail),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(space::SM)
-                    .children(actions),
-            )
-            .into_any_element(),
-    )
+    let name = &host.name;
+    let (tone, text) = match &host.state {
+        LinkState::Connecting => (
+            Tone::Runs,
+            format!("Connecting to {name}. Its missions and terminals come next."),
+        ),
+        LinkState::Reconnecting => {
+            let attempt = match host.attempt {
+                0 => String::new(),
+                n => format!(", attempt {n}"),
+            };
+            let text = format!(
+                "Reconnecting to {name}{attempt}. Chats and changes can be read, sending waits."
+            );
+            (Tone::Waits, text)
+        }
+        LinkState::Down => (
+            Tone::Bad,
+            format!("{name} is unreachable. Chats and changes can be read, sending waits."),
+        ),
+        _ => return None,
+    };
+    let mut band = banner("shell.linkBanner", text).tone(tone);
+    if host.state == LinkState::Down {
+        let id = host.id.clone();
+        let details = button("shell.linkBanner.details", "Show status").quiet();
+        band = band
+            .button(details.on_click(move |_, _, cx| remote::set_browse_cached(&id, false, cx)));
+    }
+    if host.state != LinkState::Connecting {
+        band = band.button(retry("shell.linkBanner.retry", host));
+    }
+    let band = div().flex_none().p(space::SM).child(band);
+    Some(band.into_any_element())
 }
 
 pub(super) fn blocking_view(host: &HostView, cx: &App) -> Option<AnyElement> {
@@ -152,493 +69,181 @@ pub(super) fn blocking_view(host: &HostView, cx: &App) -> Option<AnyElement> {
         return None;
     }
     match &host.state {
-        LinkState::Down => Some(down_view(host, cx)),
-        LinkState::Refused(Access::Revoked) => Some(revoked_view(host, cx)),
-        LinkState::Refused(access) => Some(refused_view(host, *access, cx)),
-        LinkState::Incompatible {
-            client,
-            host: host_version,
-        } => Some(incompatible_view(host, client, host_version, cx)),
+        LinkState::Down => Some(down(host)),
+        LinkState::Refused(Access::Revoked) => Some(revoked(host, cx)),
+        LinkState::Refused(access) => Some(refused(host, *access, cx)),
+        LinkState::Incompatible { client, host: its } => Some(incompatible(host, client, its)),
         _ => None,
     }
 }
 
-fn down_view(host: &HostView, cx: &App) -> AnyElement {
-    let t = theme(cx);
-    let title = format!("{} is unreachable", host.name);
-    let last_seen = match host.last_seen_at {
-        Some(ts) => {
-            let ago = crate::util::ago_text(ts, crate::util::now());
-            match host.path_label() {
-                Some(path) => {
-                    format!("Last seen {ago} ({path}). Reconnect attempts timed out after 30s.")
-                }
-                None => format!("Last seen {ago}. Reconnect attempts timed out after 30s."),
-            }
+fn down(host: &HostView) -> AnyElement {
+    let seen = match (host.last_seen_at, host.path_label()) {
+        (Some(ts), path) => {
+            let path = path.map(|path| format!(", {path}")).unwrap_or_default();
+            format!("Last seen {}{path}. ", util::ago_text(ts, util::now()))
         }
-        None => format!(
-            "Could not reach {}. Reconnect attempts timed out after 30s.",
-            host.name
-        ),
+        (None, _) => String::new(),
     };
-    let work_summary = if host.last_work.is_empty() {
-        "No active turns or host terminals were running.".to_owned()
-    } else {
-        host.last_work
-            .iter()
-            .map(|w| format!("{} · {}", w.title, w.detail))
-            .collect::<Vec<_>>()
-            .join("; ")
-    };
-    let work_box = ui::card(div(), cx)
-        .id("shell.hostDown.work")
-        .test_support()
-        .aria_label(work_summary)
-        .p(space::LG)
-        .flex()
-        .flex_col()
-        .gap(space::MD)
-        .child(section_label(
-            format!("What was running on {}", host.name),
-            cx,
-        ))
-        .map(|box_div| {
-            if host.last_work.is_empty() {
-                box_div.child(
-                    div()
-                        .text_size(text::small())
-                        .text_color(t.muted)
-                        .child("No active turns or host terminals were running."),
-                )
-            } else {
-                box_div.children(host.last_work.iter().enumerate().map(|(i, item)| {
-                    ui::card_inset(div(), cx)
-                        .id(("shell.hostDown.workRow", i))
-                        .test_support()
-                        .aria_label(format!("{} · {}", item.title, item.detail))
-                        .px(space::MD)
-                        .py(space::SM)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(space::MD)
-                        .text_size(text::small())
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(t.fg)
-                                .child(item.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .font_family(mono(cx))
-                                .text_size(text::label())
-                                .text_color(t.muted)
-                                .child(item.detail.clone()),
-                        )
-                }))
-            }
+    let line = format!(
+        "{seen}The link comes back by itself once {} is awake and online.",
+        host.name
+    );
+    let id = host.id.clone();
+    let acts = vec![
+        retry("shell.hostDown.retry", host).main(),
+        button("shell.hostDown.cached", "Read saved chats")
+            .on_click(move |_, _, cx| remote::set_browse_cached(&id, true, cx)),
+        switch("shell.hostDown.switch"),
+    ];
+    let work = (!host.last_work.is_empty()).then(|| {
+        let said = |w: &remote::LastWork| format!("{} · {}", w.title, w.detail);
+        let summary: Vec<_> = host.last_work.iter().map(said).collect();
+        let rows = (host.last_work.iter().enumerate()).map(|(i, w)| {
+            list_row(("shell.hostDown.workRow", i), w.title.clone()).aside(w.detail.clone())
         });
-
-    let reassurance = ui::card(div(), cx)
-        .p(space::LG)
-        .text_size(text::small())
-        .text_color(t.muted)
-        .child(format!(
-            "It restarts by itself: if Detached exited on {}, systemd --user restarts it automatically and this device will reconnect on its own. If the host is asleep or offline, wake it or check the host TTY.",
-            host.name
-        ));
-
-    let cached_id = host.id.clone();
-    let retry_remote = host.remote.clone();
-    let body = div()
-        .child(
-            div()
-                .id("shell.hostDown.lastSeen")
-                .test_support()
-                .aria_label(last_seen.clone())
-                .text_size(text::body())
-                .text_color(t.muted)
-                .child(last_seen),
+        group(
+            "shell.hostDown.work",
+            summary.join("; "),
+            section("running", "What was running there").rows(rows),
         )
-        .child(work_box)
-        .child(reassurance);
-    let footer = div()
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(space::SM)
-                .child(
-                    ui::quiet_button("shell.hostDown.cached", "Read cached chats", cx)
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label("Read cached chats")
-                        .on_hint_click(move |_, _, cx| {
-                            remote::set_browse_cached(&cached_id, true, cx)
-                        }),
-                )
-                .child(
-                    ui::button("shell.hostDown.switch", SWITCH_LOCAL, cx)
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label(SWITCH_LOCAL)
-                        .on_hint_click(|_, _, cx| remote::switch_to_local(cx)),
-                ),
-        )
-        .child(
-            ui::primary_button("shell.hostDown.retry", "Retry now", cx)
-                .test_support()
-                .role(Role::Button)
-                .aria_label("Retry now")
-                .on_hint_click(move |_, _, cx| retry_remote.read(cx).retry()),
-        );
-    state_card("shell.hostDown", title, body, footer, cx)
-}
-
-fn revoked_view(host: &HostView, cx: &App) -> AnyElement {
-    let t = theme(cx);
-    let detail = match host.revoked_at {
-        Some(ts) => format!(
-            "Access to {} was revoked ({}). All live links, mirrored chats, and host terminal tabs closed immediately.",
-            host.name,
-            crate::util::when(ts)
-        ),
-        None => format!(
-            "Access to {} was revoked. All live links, mirrored chats, and host terminal tabs closed immediately.",
-            host.name
-        ),
-    };
-    let remove_id = host.id.clone();
-    let remove_label = format!("Remove {}", host.name);
-    let body = div()
-        .child(
-            div()
-                .id("shell.hostRevoked.detail")
-                .test_support()
-                .aria_label(detail.clone())
-                .text_size(text::body())
-                .text_color(t.muted)
-                .child(detail),
-        )
-        .child(
-            ui::card(div(), cx)
-                .p(space::LG)
-                .flex()
-                .flex_col()
-                .gap(space::MD)
-                .child(section_label("Revoked client key", cx))
-                .child(fingerprint_row(
-                    "shell.hostRevoked.fingerprint",
-                    &host.fingerprint,
-                    cx,
-                ))
-                .child(
-                    div()
-                        .text_size(text::small())
-                        .text_color(t.muted)
-                        .child(format!(
-                            "Your local workspaces are untouched. To reconnect, request a new invitation from any paired device or run detached-cli pair on {}.",
-                            host.name
-                        )),
-                ),
-        );
-    let footer = div()
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(space::SM)
-                .child(
-                    ui::quiet_button("shell.hostRevoked.switch", SWITCH_LOCAL, cx)
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label(SWITCH_LOCAL)
-                        .on_hint_click(|_, _, cx| remote::switch_to_local(cx)),
-                )
-                .child(
-                    ui::quiet_button("shell.hostRevoked.remove", remove_label.clone(), cx)
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label(remove_label)
-                        .on_hint_click(move |_, window, cx| {
-                            remote::remove_host(&remove_id, window, cx)
-                        }),
-                ),
-        )
-        .child(
-            ui::primary_button("shell.hostRevoked.pair", "Pair again…", cx)
-                .test_support()
-                .role(Role::Button)
-                .aria_label("Pair again…")
-                .on_hint_click(|_, window, cx| remote::open_connect(window, cx)),
-        );
-    state_card(
-        "shell.hostRevoked",
-        "This device was revoked",
-        body,
-        footer,
-        cx,
+    });
+    state_page(
+        "shell.hostDown",
+        format!("{} is unreachable", host.name),
+        ("shell.hostDown.lastSeen", line),
+        acts,
+        work,
     )
 }
 
-fn refused_view(host: &HostView, access: Access, cx: &App) -> AnyElement {
-    let t = theme(cx);
-    let (title, detail) = match access {
-        Access::Off => (
-            format!("Remote access is off on {}", host.name),
-            format!(
-                "Let other computers in again in Settings › Network on {} or run detached-cli remote on.",
-                host.name
-            ),
-        ),
-        Access::Unknown | Access::Revoked => (
-            format!("This device is not paired with {}", host.name),
-            format!(
-                "Pair this device with {} using an invitation from a paired device or detached-cli pair.",
-                host.name
-            ),
-        ),
-    };
-    let remove_id = host.id.clone();
-    let remove_label = format!("Remove {}", host.name);
-    let retry_remote = host.remote.clone();
-    let mut body = div().child(
-        div()
-            .text_size(text::body())
-            .text_color(t.muted)
-            .child(detail),
+fn revoked(host: &HostView, cx: &App) -> AnyElement {
+    let name = &host.name;
+    let when = (host.revoked_at)
+        .map(|ts| format!(" ({})", util::when(ts)))
+        .unwrap_or_default();
+    let line = format!(
+        "{name} no longer lets this computer in{when}. Its chats and terminals are closed here, your own work is untouched. To come back, ask for a new code there."
     );
-    if access == Access::Unknown {
-        body = body.child(
-            ui::card(div(), cx)
-                .p(space::LG)
-                .flex()
-                .flex_col()
-                .gap(space::SM)
-                .child(section_label("This device fingerprint", cx))
-                .child(fingerprint_row(
-                    "shell.hostRefused.fingerprint",
-                    &host.fingerprint,
-                    cx,
-                )),
+    state_page(
+        "shell.hostRevoked",
+        "Access was taken away",
+        ("shell.hostRevoked.detail", line),
+        vec![
+            pair_again("shell.hostRevoked.pair"),
+            switch("shell.hostRevoked.switch"),
+            forget("shell.hostRevoked.remove", host),
+        ],
+        Some(own_words("shell.hostRevoked.fingerprint", host, cx)),
+    )
+}
+
+fn refused(host: &HostView, access: Access, cx: &App) -> AnyElement {
+    let name = &host.name;
+    let id = "shell.hostRefused";
+    let line = "shell.hostRefused.detail";
+    let switch = switch("shell.hostRefused.switch");
+    if access == Access::Off {
+        let words =
+            "Turn it on there in Settings, Network, or run detached-cli remote on in its terminal.";
+        return state_page(
+            id,
+            format!("{name} lets no other computers in"),
+            (line, words.into()),
+            vec![retry("shell.hostRefused.retry", host).main(), switch],
+            None,
         );
     }
-    let footer = div()
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(space::SM)
-                .child(
-                    ui::quiet_button("shell.hostRefused.switch", SWITCH_LOCAL, cx)
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label(SWITCH_LOCAL)
-                        .on_hint_click(|_, _, cx| remote::switch_to_local(cx)),
-                )
-                .children((access == Access::Unknown).then(|| {
-                    ui::quiet_button("shell.hostRefused.remove", remove_label.clone(), cx)
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label(remove_label)
-                        .on_hint_click(move |_, window, cx| {
-                            remote::remove_host(&remove_id, window, cx)
-                        })
-                })),
-        )
-        .child(if access == Access::Unknown {
-            ui::primary_button("shell.hostRefused.pair", "Pair again…", cx)
-                .test_support()
-                .role(Role::Button)
-                .aria_label("Pair again…")
-                .on_hint_click(|_, window, cx| remote::open_connect(window, cx))
-                .into_any_element()
-        } else {
-            ui::primary_button("shell.hostRefused.retry", "Retry now", cx)
-                .test_support()
-                .role(Role::Button)
-                .aria_label("Retry now")
-                .on_hint_click(move |_, _, cx| retry_remote.read(cx).retry())
-                .into_any_element()
-        });
-    state_card("shell.hostRefused", title, body, footer, cx)
+    state_page(
+        id,
+        format!("{name} does not know this computer"),
+        (line, "Pair them with a code from that machine.".into()),
+        vec![
+            pair_again("shell.hostRefused.pair"),
+            switch,
+            forget("shell.hostRefused.remove", host),
+        ],
+        Some(own_words("shell.hostRefused.fingerprint", host, cx)),
+    )
 }
 
-fn incompatible_view(
-    host: &HostView,
-    client: &Version,
-    host_version: &Version,
-    cx: &App,
-) -> AnyElement {
-    let t = theme(cx);
-    let title = format!("Version mismatch with {}", host.name);
-    let client_text = format!("v{} (protocol {})", client.build, client.protocol);
-    let host_text = format!(
-        "v{} (protocol {})",
-        host_version.build, host_version.protocol
-    );
-    let summary = format!("This device: {client_text}; {}: {host_text}", host.name);
-    let retry_remote = host.remote.clone();
-    let body = div()
-        .child(
-            div()
-                .text_size(text::body())
-                .text_color(t.muted)
-                .child("Update Detached so both devices speak the same remote protocol."),
-        )
-        .child(
-            ui::card(div(), cx)
-                .id("shell.hostIncompatible.versions")
-                .test_support()
-                .aria_label(summary)
-                .p(space::LG)
-                .flex()
-                .flex_col()
-                .gap(space::SM)
-                .child(version_row("This device", client_text, cx))
-                .child(version_row(host.name.clone(), host_text, cx)),
-        );
-    let footer = div()
-        .child(
-            ui::quiet_button("shell.hostIncompatible.switch", SWITCH_LOCAL, cx)
-                .test_support()
-                .role(Role::Button)
-                .aria_label(SWITCH_LOCAL)
-                .on_hint_click(|_, _, cx| remote::switch_to_local(cx)),
-        )
-        .child(
-            ui::primary_button("shell.hostIncompatible.retry", "Retry now", cx)
-                .test_support()
-                .role(Role::Button)
-                .aria_label("Retry now")
-                .on_hint_click(move |_, _, cx| retry_remote.read(cx).retry()),
-        );
-    state_card("shell.hostIncompatible", title, body, footer, cx)
+fn incompatible(host: &HostView, client: &Version, its: &Version) -> AnyElement {
+    let version = |v: &Version| format!("{}, protocol {}", v.build, v.protocol);
+    let (ours, theirs) = (version(client), version(its));
+    let summary = format!("This computer: {ours}; {}: {theirs}", host.name);
+    let rows = [
+        list_row("ours", "This computer").aside(ours),
+        list_row("theirs", host.name.clone()).aside(theirs),
+    ];
+    state_page(
+        "shell.hostIncompatible",
+        format!("{} runs another version", host.name),
+        (
+            "shell.hostIncompatible.detail",
+            "Update Detached on both, so that they understand each other.".into(),
+        ),
+        vec![
+            retry("shell.hostIncompatible.retry", host).main(),
+            switch("shell.hostIncompatible.switch"),
+        ],
+        Some(group(
+            "shell.hostIncompatible.versions",
+            summary,
+            section("versions", "Versions").rows(rows),
+        )),
+    )
 }
 
-fn version_row(label: impl Into<SharedString>, value: String, cx: &App) -> Div {
-    let t = theme(cx);
-    ui::card_inset(div(), cx)
-        .px(space::MD)
-        .py(space::SM)
-        .flex()
-        .items_center()
-        .justify_between()
-        .text_size(text::small())
-        .child(
-            div()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(t.fg)
-                .child(label.into()),
-        )
-        .child(div().font_family(mono(cx)).text_color(t.muted).child(value))
+fn retry(id: &'static str, host: &HostView) -> Button {
+    let remote = host.remote.clone();
+    button(id, "Retry now").on_click(move |_, _, cx| remote.read(cx).retry())
 }
 
-fn state_card(
-    id: &'static str,
-    title: impl Into<SharedString>,
-    body: Div,
-    footer: Div,
-    cx: &App,
-) -> AnyElement {
-    let title = title.into();
-    div()
-        .flex()
-        .flex_1()
-        .size_full()
-        .min_h_0()
-        .min_w_0()
-        .overflow_hidden()
-        .items_center()
-        .justify_center()
-        .p(space::PAGE)
-        .child(
-            div()
-                .id(id)
-                .test_support()
-                .aria_label(title.clone())
-                .w(px(520.))
-                .max_w_full()
-                .max_h_full()
-                .flex()
-                .flex_col()
-                .overflow_hidden()
-                .child(
-                    div()
-                        .flex_none()
-                        .pb(space::LG)
-                        .child(state_heading(title, cx)),
-                )
-                .child(ui::pinned(
-                    body.flex().flex_col().gap(space::LG).pb(space::LG),
-                    footer
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap(space::SM)
-                        .pt(space::MD)
-                        .into_any_element(),
-                    cx,
-                )),
-        )
+fn switch(id: &'static str) -> Button {
+    button(id, SWITCH_LOCAL).on_click(|_, _, cx| remote::switch_to_local(cx))
+}
+
+fn pair_again(id: &'static str) -> Button {
+    let again = button(id, "Pair again").main();
+    again.on_click(|_, window, cx| remote::open_connect(window, cx))
+}
+
+fn forget(id: &'static str, host: &HostView) -> Button {
+    let host_id = host.id.clone();
+    button(id, "Remove the machine")
+        .quiet()
+        .on_click(move |_, window, cx| remote::remove_host(&host_id, window, cx))
+}
+
+/// The words the other machine knows this one by.
+fn own_words(id: &'static str, host: &HostView, cx: &App) -> AnyElement {
+    column()
+        .gap(space::SM)
+        .child(small("This computer's words").dim())
+        .child(words_shown(id, &host.fingerprint, cx))
         .into_any_element()
 }
 
-fn state_heading(title: impl Into<SharedString>, cx: &App) -> Div {
-    let t = theme(cx);
-    div()
-        .flex()
-        .items_center()
-        .gap(space::MD)
-        .child(
-            div()
-                .flex_none()
-                .size(space::MD)
-                .rounded_full()
-                .bg(t.fail_dot),
-        )
-        .child(
-            div()
-                .text_size(text::page())
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.fg)
-                .child(title.into()),
-        )
+fn group(id: &'static str, says: String, part: impl IntoElement) -> AnyElement {
+    let group = div().id(id).test_support().aria_label(says);
+    group.w_full().child(part).into_any_element()
 }
 
-fn fingerprint_row(id: &'static str, words: &[String; 4], cx: &App) -> impl IntoElement {
-    let t = theme(cx);
-    div()
-        .id(id)
+fn state_page(
+    id: &'static str,
+    title: impl Into<SharedString>,
+    (line_id, line): (&'static str, String),
+    acts: Vec<Button>,
+    more: Option<AnyElement>,
+) -> AnyElement {
+    let words = div()
+        .id(line_id)
         .test_support()
-        .aria_label(words.join(" · "))
-        .flex()
-        .flex_wrap()
-        .gap(space::SM)
-        .children(words.iter().cloned().map(|word| {
-            ui::card_inset(div(), cx)
-                .px(space::MD)
-                .py(space::XS)
-                .font_family(mono(cx))
-                .text_size(text::small())
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(t.fg)
-                .child(word)
-        }))
-}
-
-fn section_label(label: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .text_size(text::label())
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme(cx).muted)
-        .child(label.into())
+        .aria_label(line.clone())
+        .child(small(line).dim().wraps());
+    page(id, title)
+        .child(words)
+        .child(row().flex_wrap().children(acts))
+        .children(more)
+        .into_any_element()
 }

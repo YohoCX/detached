@@ -809,8 +809,6 @@ fn report(error: &Error, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use ui::Signal;
-
     use super::*;
 
     #[test]
@@ -860,73 +858,11 @@ mod tests {
     }
 
     #[test]
-    fn host_state_maps_signals_meta_and_banner_visibility() {
+    fn the_words_of_an_endpoint_are_those_of_its_key() {
         let key = SecretKey::generate().public();
         assert_eq!(
             fingerprint_for(&key.to_string()),
             detached_remote::RelayIdentity::new(key).fingerprint
-        );
-        let check = |state: LinkState, path: Option<PathInfo>, browse_cached: bool| {
-            let signal = match &state {
-                LinkState::Online => match path.as_ref().map(|p| p.kind) {
-                    Some(PathKind::Relayed) => Signal::Neutral,
-                    _ => Signal::Ready,
-                },
-                LinkState::Connecting => Signal::Pulse,
-                LinkState::Reconnecting => Signal::Wait,
-                LinkState::Down | LinkState::Refused(_) | LinkState::Incompatible { .. } => {
-                    Signal::Fail
-                }
-            };
-            let banner = matches!(state, LinkState::Connecting | LinkState::Reconnecting)
-                || (state == LinkState::Down && browse_cached);
-            let blocks = matches!(
-                state,
-                LinkState::Refused(_) | LinkState::Incompatible { .. }
-            ) || (state == LinkState::Down && !browse_cached);
-            (signal, banner, blocks)
-        };
-        assert_eq!(
-            check(
-                LinkState::Online,
-                Some(PathInfo {
-                    kind: PathKind::Direct,
-                    latency_ms: Some(9)
-                }),
-                false
-            ),
-            (Signal::Ready, false, false)
-        );
-        assert_eq!(
-            check(
-                LinkState::Online,
-                Some(PathInfo {
-                    kind: PathKind::Relayed,
-                    latency_ms: Some(48)
-                }),
-                false
-            ),
-            (Signal::Neutral, false, false)
-        );
-        assert_eq!(
-            check(LinkState::Connecting, None, false),
-            (Signal::Pulse, true, false)
-        );
-        assert_eq!(
-            check(LinkState::Reconnecting, None, false),
-            (Signal::Wait, true, false)
-        );
-        assert_eq!(
-            check(LinkState::Down, None, false),
-            (Signal::Fail, false, true)
-        );
-        assert_eq!(
-            check(LinkState::Down, None, true),
-            (Signal::Fail, true, false)
-        );
-        assert_eq!(
-            check(LinkState::Refused(Access::Revoked), None, false),
-            (Signal::Fail, false, true)
         );
     }
 }

@@ -541,7 +541,7 @@ fn reconnecting_down_cached_read_and_retry_show_last_seen_and_live_work(cx: &mut
     assert!(full.starts_with("Reconnecting…"), "{full}");
     let banner = label(&mut cx, "shell.linkBanner").unwrap_or_default();
     assert!(banner.contains("Reconnecting to Home · linux"), "{banner}");
-    assert!(banner.contains("Reading cached chats"), "{banner}");
+    assert!(banner.contains("Chats and changes can be read"), "{banner}");
     assert!(cx.find("shell.linkBanner.retry").is_some());
     assert!(cx.find("shell.hostDown").is_none());
 

@@ -237,7 +237,7 @@ impl Shell {
         let host = crate::remote::active_host(cx);
         let band = host
             .as_ref()
-            .and_then(|host| remote_state::link_banner(host, cx));
+            .and_then(|host| remote_state::link_banner(host));
         let blocking = host.and_then(|host| remote_state::blocking_view(&host, cx));
         self.blocked = blocking.is_some();
         let beside = super::menu_beside(window, cx);

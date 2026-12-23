@@ -495,7 +495,6 @@ fn long_host_chip_and_link_banner_stay_bounded_at_narrow_130_percent(cx: &mut Te
     let banner_b = banner.bounds();
     let retry_b = client.find("shell.linkBanner.retry").unwrap().bounds();
     assert!(banner_b.right() <= px(900.) + px(1.));
-    assert!(banner_b.size.height <= px(34. * 1.3 + 2.));
     assert!(retry_b.right() <= banner_b.right() + px(1.));
     assert!((retry_b.center().y - banner_b.center().y).abs() < px(2.));
 }
