@@ -80,22 +80,29 @@ fn free_branch(core: &AppState, repos: &[String], name: &str) -> Result<String> 
         &name
     };
     let env = core.env();
-    let taken = |branch: &str| -> Result<bool> {
-        for repo in repos {
-            let refs = [
-                "for-each-ref",
-                &format!("refs/heads/{branch}"),
-                &format!("refs/remotes/origin/{branch}"),
-            ];
-            if !out(&env, Path::new(repo), &refs, Kind::Read)?.is_empty() {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+    // The branch `branch` and those under `branch/`.
+    let found = |branch: &str| -> Result<Vec<String>> {
+        let refs = [
+            "for-each-ref",
+            "--format=%(refname)",
+            &format!("refs/heads/{branch}"),
+            &format!("refs/remotes/origin/{branch}"),
+        ];
+        let read = |repo: &String| out(&env, Path::new(repo), &refs, Kind::Read);
+        repos.iter().map(read).collect()
     };
-    let mut branch = name.to_owned();
+    // Git keeps no `feature/…` beside a branch `feature`.
+    let alone = found("feature")?
+        .iter()
+        .flat_map(|refs| refs.lines())
+        .any(|r| r.ends_with("/feature") && !r.contains("/feature/"));
+    let name = match alone {
+        true => name.replacen('/', "-", 1),
+        false => name.to_owned(),
+    };
+    let mut branch = name.clone();
     let mut n = 2;
-    while taken(&branch)? {
+    while !found(&branch)?.concat().is_empty() {
         branch = format!("{name}-{n}");
         n += 1;
     }
@@ -178,5 +185,19 @@ mod tests {
             assert_eq!((m.stage, m.error.as_deref()), (Stage::Ready, None));
             assert!(Path::new(&m.path).is_dir());
         }
+    }
+
+    #[test]
+    fn a_branch_named_feature_leaves_the_folder_out() {
+        let sb = Sandbox::new();
+        let repos = ["api", "web"].map(|name| sb.clone_pair(name));
+        let paths = repos.each_ref().map(|r| r.display().to_string());
+        let free = || free_branch(&sb.state, &paths, "Login").unwrap();
+        sb.git(&repos[0], &["branch", "feature/x"]);
+        assert_eq!(free(), "feature/login");
+        sb.git(&repos[1], &["branch", "feature"]);
+        assert_eq!(free(), "feature-login");
+        sb.git(&repos[0], &["branch", "feature-login"]);
+        assert_eq!(free(), "feature-login-2");
     }
 }
