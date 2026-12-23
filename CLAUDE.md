@@ -26,6 +26,7 @@ fast-forwards and branch pushes for an MR set. The host makes the same writes on
 - `crates/server`: `detached-server`, the self-hosted relay.
 - `crates/fakes`: the standalone `fake_*` test binaries (`fake_acp`, `fake_claude`, `fake_codex`, `fake_hook`, `fake_mcp`, `fake_pg`, `fake_tracker`).
 - `crates/forge-fake`: a local GitLab and GitHub Enterprise for the tests.
+- `vendor/gpui-pre`: GPUI with one addition, `Window::magnify`; see [the pinch decision](docs/decisions/2026-12-24-pinch.md).
 
 ## Commands
 
@@ -70,7 +71,7 @@ Driving the app: run `make drive` in the background; once it prints `ready <sock
 one in /tmp when that path is too long for a socket), each `echo '<command>' | nc -U <sock>` answers
 one JSON line, `{"ok": …}` or `{"error": "…"}`:
 `shot <name>` (the PNG's path), `tree` (visible elements: id, role, label, value, bounds),
-`click <id>`, `type <text>`, `key <chord> [<chord>…]`, `scroll <id> <dy>` (dy > 0 goes down),
+`click <id>`, `type <text>`, `key <chord> [<chord>…]`, `scroll <id> <dy>` (dy > 0 goes down), `pinch <id> <delta>` (0.5 enlarges by half),
 `wait <id|text>` (30 s), `resize <w> <h>`, `mode light|dark`, `quit`. An id is `name` or `name:3`;
 `scope/id` picks one of several. The chat runs `fake_claude` (crates/fakes/src/bin): `pong` answers
 `said pong`; `wait chat.send` before the next prompt, as a busy chat drops Enter.
@@ -162,7 +163,7 @@ bundle's `LSHandlerRank`) make Detached their default app.
   `tree.`, `viewer.`, ...).
 - gpui-kit and gpui-pre are pinned exactly (`=`). An upgrade is its own commit: bump, fix breakage,
   `make check`, a short note in the message of what broke. Do not patch the kit; work around in our
-  code and link the upstream issue in a one-line comment.
+  code and link the upstream issue in a one-line comment. The one exception is `vendor/gpui-pre`.
 
 ## Tests
 

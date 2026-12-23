@@ -357,6 +357,7 @@ impl Render for Shell {
             .relative()
             .size_full()
             .bg(c.bg)
+            .child(kit::frame::closer(window, cx))
             .child(div().absolute().inset_0().child(ground::behind(
                 menu,
                 panel.unwrap_or_default(),

@@ -4,7 +4,10 @@ use crate::common::*;
 use detached_app::pages;
 use detached_core::sessions::{self, MAIN};
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Pixels, SharedString, TestAppContext, VisualTestContext, point, px, size};
+use gpui_kit::{
+    InputEvent, PinchEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, TestAppContext,
+    VisualTestContext, point, px, size,
+};
 use kernel::activity::Level;
 use kernel::doc::Doc;
 use kernel::ui_state;
@@ -281,4 +284,78 @@ fn the_background_is_chosen_at_the_foot_of_the_menu(cx: &mut TestAppContext) {
     app.press("escape");
     assert!(app.find("background").is_none());
     assert!(app.update(|w, cx| pages::is_open(pages::TODAY, w, cx)));
+}
+
+fn sends(app: &mut VisualTestContext, event: impl InputEvent) {
+    app.update(|w, cx| {
+        w.dispatch_event(event.to_platform_input(), cx);
+        w.render_frame(cx);
+    });
+    settle(app);
+}
+
+fn pinch(app: &mut VisualTestContext, position: Point<Pixels>, delta: f32) {
+    let event = PinchEvent {
+        position,
+        delta,
+        ..Default::default()
+    };
+    sends(app, event);
+}
+
+fn picture(app: &mut VisualTestContext) -> (f32, Point<Pixels>) {
+    app.update(|w, _| w.magnification())
+}
+
+#[gpui_kit::test]
+fn a_pinch_enlarges_the_picture_at_the_fingers_and_back(cx: &mut TestAppContext) {
+    let app = &mut open_app(cx);
+    wide(app);
+    let before = app.find("menu.hide").unwrap().bounds();
+    pinch(app, before.center(), 1.);
+    let (by, at) = picture(app);
+    assert!((1.9..2.1).contains(&by), "{by}");
+    let after = app.find("menu.hide").unwrap().bounds();
+    // The same size to the layout, the same place under the fingers.
+    assert!((after.size.width - before.size.width).abs() < px(1.));
+    let moved = after.center().map(|v| v * by) - before.center();
+    assert!(
+        moved.x.abs() < px(2.) && moved.y.abs() < px(2.),
+        "{moved:?}"
+    );
+    assert!(at.x > px(0.) && at.y >= px(0.));
+
+    app.click("menu.hide");
+    assert!(
+        app.find("rail").is_none(),
+        "a click lands where it is drawn"
+    );
+
+    pinch(app, point(px(100.), px(100.)), -0.9);
+    assert_eq!(picture(app), (1., Point::default()));
+}
+
+#[gpui_kit::test]
+fn two_fingers_move_the_enlarged_picture_to_its_edge(cx: &mut TestAppContext) {
+    let app = &mut open_app(cx);
+    wide(app);
+    let scroll = |app: &mut VisualTestContext, x: f32, y: f32| {
+        let event = ScrollEvent {
+            position: point(px(300.), px(200.)),
+            delta: ScrollDelta::Pixels(point(px(x), px(y))),
+            ..Default::default()
+        };
+        sends(app, event);
+    };
+    scroll(app, 0., -50.);
+    assert_eq!(picture(app), (1., Point::default()));
+    pinch(app, Point::default(), 1.);
+    scroll(app, -40., -10.);
+    assert_eq!(picture(app).1, point(px(40.), px(10.)));
+    scroll(app, -9000., 0.);
+    let (by, at) = picture(app);
+    assert_eq!(at.x, px(1400.) * (1. - 1. / by));
+
+    app.press("secondary-0");
+    assert_eq!(picture(app), (1., Point::default()));
 }

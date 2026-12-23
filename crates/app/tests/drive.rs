@@ -45,7 +45,7 @@ mod drive {
     use gpui_kit::test::{ElementSnapshot, TestEventExt, TestQueryExt, TestWindowExt};
     use gpui_kit::{
         AnyWindowHandle, App, ElementId, HeadlessAppContext, InputEvent, Keystroke, MouseButton,
-        ScrollDelta, ScrollEvent, Window, point, px, size,
+        PinchEvent, ScrollDelta, ScrollEvent, Window, point, px, size,
     };
     use serde_json::{Value, json};
 
@@ -219,6 +219,18 @@ mod drive {
                         };
                         w.dispatch_event(e.to_platform_input(), cx);
                     })?;
+                    Ok(Value::Null)
+                }
+                "pinch" => {
+                    let (id, delta) = arg.rsplit_once(' ').ok_or("pinch <id> <delta>")?;
+                    let delta = delta.parse().map_err(|_| "delta is a number")?;
+                    let position = self.with(|w, _| find(w, id))??.bounds().center();
+                    let e = PinchEvent {
+                        position,
+                        delta,
+                        ..Default::default()
+                    };
+                    self.with(|w, cx| w.dispatch_event(e.to_platform_input(), cx))?;
                     Ok(Value::Null)
                 }
                 "wait" => {
