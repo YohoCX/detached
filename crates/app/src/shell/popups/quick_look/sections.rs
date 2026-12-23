@@ -11,14 +11,14 @@ use gpui_kit::{
 use kernel::calls::CommitView;
 use kernel::doc::{DiffDoc, Doc};
 use kernel::workspace::Workspace;
-use kit::basis::{body, column, heading, scroll, tiny};
+use kit::basis::{body, column, scroll, tiny};
 use kit::code::code;
 use kit::patterns::{ListRow, empty, list_row, section};
 use kit::tokens::{radius, space};
 
 use super::{Loaded, QuickLook, QuickLookItem};
 use crate::dock;
-use crate::util::{self, base_name, dir_name};
+use crate::util;
 use crate::window;
 
 /// All the room there is; what is in it scrolls itself.
@@ -64,9 +64,8 @@ impl QuickLook {
         let by = format!("{} <{}> · {when}", details.author, details.author_email);
         let says = column()
             .gap(space::XS)
-            .child(heading(first.to_owned()).wraps())
-            .children((!rest.is_empty()).then(|| body(rest.to_owned()).dim().wraps()))
-            .child(tiny(format!("{sha} · {by}")).faint());
+            .children((!rest.is_empty()).then(|| body(rest.to_owned()).wraps()))
+            .child(tiny(by).faint());
         let files = preview.files.iter().enumerate();
         let files = files.map(|(i, f)| self.commit_file(i, f, preview, cx));
         let files = section("ql.commit.files", "Files")
@@ -104,9 +103,10 @@ impl QuickLook {
     ) -> ListRow {
         let doc = self.commit_doc(f, preview);
         let scope = self.scope.id().clone();
+        let (folder, name) = f.path.split_at(f.path.rfind('/').map_or(0, |at| at + 1));
         let picked = self.commit_diff.as_ref().is_some_and(|(n, _)| *n == i);
-        list_row(("ql.commit.file", i), base_name(&f.path).to_owned())
-            .folder(dir_name(&f.path).to_owned())
+        list_row(("ql.commit.file", i), name.to_owned())
+            .folder(folder.to_owned())
             .leading(ui::status(util::status_of(f), cx))
             .tip(f.path.clone())
             .picked(picked)
