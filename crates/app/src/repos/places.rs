@@ -15,7 +15,7 @@ use ui::fuzzy;
 use super::State;
 use crate::remote::{self, HostView, Hosts};
 use crate::util::{count_label, repo_counts, shorten_home};
-use crate::{actions, shell, terminal, window};
+use crate::{actions, shell, window};
 
 const LIST: &str = "places";
 
@@ -318,14 +318,14 @@ fn open_terminal(machine: &Machine, window: &mut Window, cx: &mut App) {
                 remote::switch_to_local(cx);
             }
             shell::enter_session(window, cx);
-            terminal::open_local(window, cx);
+            actions::dispatch(window, cx, "panel.terminalLocal");
         }
         Machine::Host(id) => {
             let host = host_by_id(id, cx).filter(|h| h.state == LinkState::Online);
             let Some(host) = host else { return };
             remote::switch_to_host(host.remote, cx);
             shell::enter_session(window, cx);
-            terminal::open_current(None, window, cx);
+            actions::dispatch(window, cx, "panel.terminal");
         }
     }
 }
