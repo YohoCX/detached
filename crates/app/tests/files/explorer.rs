@@ -560,7 +560,7 @@ fn the_menu_keys_open_the_menu_of_the_line(cx: &mut TestAppContext) {
     assert_eq!(copied(cx).as_deref(), Some("hello.txt"));
     cx.press("menu");
     cx.click("copy-full-path");
-    assert!(copied(cx).is_some_and(|p| p.ends_with("app/hello.txt")));
+    assert!(copied(cx).is_some_and(|p| Path::new(&p).ends_with("app/hello.txt")));
 }
 
 #[gpui_kit::test]

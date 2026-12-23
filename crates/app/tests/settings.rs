@@ -1140,6 +1140,7 @@ fn a_section_with_its_own_environments_says_so(cx: &mut TestAppContext) {
     cx.input("PORT");
     cx.click("env.var.0.value");
     cx.input("4001");
+    reveal_setting(cx, "env.save");
     cx.click("env.save");
     wait_until(cx, |cx| {
         cx.find("project.changed.env")

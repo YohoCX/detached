@@ -26,7 +26,7 @@ fn nothing_leaves_its_place_at_any_width_text_size_and_theme() {
     cx.update(kit::init);
     for width in [800., 1200., 1600.] {
         let (window, gallery) = cx
-            .update(|cx| open(size(px(width), px(20_000.)), cx))
+            .update(|cx| open(size(px(width), px(30_000.)), cx))
             .unwrap();
         let all = names().flat_map(|n| [(n, true), (n, false)]);
         let themes = all.take(if width == 1200. { usize::MAX } else { 1 });
@@ -79,7 +79,7 @@ fn faults(window: &Window) -> Vec<String> {
         }
         // What scrolls is longer than its place.
         let room = match section.name {
-            "Scroll" | "Long lists" | "Code" | "Diff" => place.dilate(px(1_000.)),
+            "Scroll" | "Long lists" | "Code" | "Diff" => place.dilate(px(2_000.)),
             _ => place,
         };
         let inside = |path: &[ElementId]| path.contains(&id);

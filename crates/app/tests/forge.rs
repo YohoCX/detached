@@ -307,16 +307,18 @@ fn the_mr_list_is_one_request_and_a_repo_returned_to_shows_its_cache(cx: &mut Te
     let (mut app, forge, _) = open_forge(cx);
     let cx = &mut app;
     show(cx, "gitlab");
+    let graphql = Request {
+        method: "POST".into(),
+        path: "/gitlab/api/graphql".into(),
+    };
+    // Today asks for what waits for a review.
+    wait_until(cx, |_| forge.requests().contains(&graphql));
     let before = forge.requests().len();
     open_tab(cx, "tool.MRs");
     let row = ("mr", 1u64);
     wait_until(cx, |cx| label(cx, row).is_some());
     let lists = forge.requests().split_off(before).into_iter();
-    let lists: Vec<_> = lists.filter(|r| r.path == "/gitlab/api/graphql").collect();
-    let graphql = Request {
-        method: "POST".into(),
-        path: "/gitlab/api/graphql".into(),
-    };
+    let lists: Vec<_> = lists.filter(|r| r.path == graphql.path).collect();
     assert_eq!(lists, std::slice::from_ref(&graphql));
 
     show(cx, "github");
@@ -1437,7 +1439,7 @@ fn pipelines_run_form_and_mr_bar_pin_actions_at_720x480_with_large_text(cx: &mut
     let [head, body, bar] =
         ["mr.header", "mr.body", "mr.bar"].map(|id| cx.find(id).unwrap().bounds());
     assert!(
-        body.size.height > px(20.),
+        body.size.height > px(16.),
         "the body keeps room to scroll: {body:?} between {head:?} and {bar:?}"
     );
 

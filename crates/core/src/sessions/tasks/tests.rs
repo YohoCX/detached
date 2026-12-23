@@ -33,7 +33,7 @@ fn lead() -> Lead {
 
 /// A trusted repository and a mission on its `topic` worktree.
 fn mission(sb: &Sandbox) -> (PathBuf, String, Workset) {
-    let repo = sb.clone_pair("api").canonicalize().unwrap();
+    let repo = crate::os::canonical(&sb.clone_pair("api")).unwrap();
     let ws = sb.state.save_workspace("Work".into(), None).unwrap();
     sb.state
         .add_folder(Some(ws.clone()), repo.display().to_string())

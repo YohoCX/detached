@@ -228,10 +228,10 @@ fn several_carets_are_all_visible_and_one_is_ours_again(cx: &mut TestAppContext)
     input.update(&mut cx, |s, cx| s.set_selected_range(1..1, cx));
     after(&mut cx, 200);
     in_place(&mut cx);
-    let below = if cfg!(target_os = "macos") {
-        "cmd-alt-down"
-    } else {
-        "shift-alt-down"
+    let below = match std::env::consts::OS {
+        "macos" => "cmd-alt-down",
+        "windows" => "ctrl-alt-down",
+        _ => "shift-alt-down",
     };
     cx.update(|w, cx| w.press(below, cx));
     frame(&mut cx);

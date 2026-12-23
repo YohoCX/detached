@@ -334,7 +334,9 @@ fn a_message_for_the_staged_files_can_be_copied(cx: &mut TestAppContext) {
     stands(app, "1 file changed");
     let more = (ElementId::from("mission.merge"), "more");
     choose(app, more, "message");
-    wait_until(app, |app| app.find("message.copy").is_some());
+    let said = |app: &mut VisualTestContext| app.activity(|s, _| s.message().map(|m| m.text));
+    let written = |app: &mut VisualTestContext| app.find("message.copy").is_some();
+    wait_until_or(app, written, |app| format!("{:?}", said(app)));
     app.click("message.copy");
     assert_eq!(
         app.read_from_clipboard().and_then(|c| c.text()).as_deref(),

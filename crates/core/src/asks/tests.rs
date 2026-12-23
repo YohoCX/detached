@@ -360,8 +360,8 @@ fn its_own_rights_always_ask() {
     c.asks(
         Row::Rights,
         &[
-            &format!("echo '{{}}' > {settings}"),
-            &format!("sed -i s/ask/do/ {settings}"),
+            &format!("echo '{{}}' > '{settings}'"),
+            &format!("sed -i s/ask/do/ '{settings}'"),
         ],
     );
     let edit = json!({"file_path": settings, "new_string": "do", "old_string": "ask"});

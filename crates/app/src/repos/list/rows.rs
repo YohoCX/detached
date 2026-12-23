@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use detached_core::git::files::slashed;
 use detached_core::settings;
 use detached_core::types::{InProgress, RepoInfo, RepoStatus};
 use kernel::repo::Repo;
@@ -50,7 +51,7 @@ impl Row {
         let between = repo.path.strip_prefix(folder).unwrap_or_default();
         let between = between.trim_start_matches(['/', '\\']);
         Row {
-            under: between.strip_suffix(&name).unwrap_or_default().into(),
+            under: slashed(between.strip_suffix(&name).unwrap_or_default()),
             name,
             worktree: repo.worktree_of.is_some(),
             solo: repo.path == folder,

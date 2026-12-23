@@ -405,6 +405,7 @@ fn a_removed_repository_can_be_put_back_and_a_solo_one_goes_with_its_folder(
         w.within(id.clone()).click(("put-back", n as usize), cx)
     });
     wait_until(cx, |cx| excluded(cx) == Some(vec![]));
+    wait_until(cx, |cx| paths(cx).contains(&lib));
     wait_until(cx, |cx| facts(cx, &lib) == ["feature"]);
 }
 

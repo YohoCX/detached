@@ -159,7 +159,11 @@ fn a_mission_opens_with_its_chat_and_the_panel_beside_it(cx: &mut TestAppContext
     app.click("mission.panel.hide");
     assert!(app.find("mission.panel.sheet").is_none());
     assert!(app.find("mission.chat").is_some());
-    app.press("secondary-alt-b");
+    // Windows has no keys for it.
+    match cfg!(windows) {
+        true => act(app, "panel.rightRail"),
+        false => app.press("secondary-alt-b"),
+    }
     assert!(app.find("mission.panel.sheet").is_some());
 
     act(app, "session.chatOnly");
