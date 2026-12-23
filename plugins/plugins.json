@@ -1,5 +1,5 @@
 {
-  "serial": 2,
+  "serial": 3,
   "plugins": [
     {
       "id": "linear",
@@ -38,8 +38,8 @@
       "version": "0.2.1",
       "min_app": "0.10.1",
       "url": "https://github.com/YohoCX/detached/releases/download/plugins/linear-0.2.1.tar.gz",
-      "sha256": "3f86c89babd931a72405f39d3d5a134f375b48ab82537f390db6691a905bbb07",
-      "size": 1396
+      "sha256": "97cb4f9a7f1fb01a9e97b49db4a53db4be6aa8d821f10c57ffcee3d93164d865",
+      "size": 1395
     },
     {
       "id": "outline",
@@ -48,8 +48,8 @@
       "version": "0.2.0",
       "min_app": "0.10.1",
       "url": "https://github.com/YohoCX/detached/releases/download/plugins/outline-0.2.0.tar.gz",
-      "sha256": "bc4b90d1e76f8a1aa9d83c3735d1ca6930a36e657e1eb53d8b8963d68c644e07",
-      "size": 1861
+      "sha256": "bd01f2f32bd49394c08652c704bf627eb06ae0f4c69f18b5dc29a9d39638dd61",
+      "size": 1864
     },
     {
       "id": "slack-ci",
@@ -58,8 +58,8 @@
       "version": "0.2.1",
       "min_app": "0.10.1",
       "url": "https://github.com/YohoCX/detached/releases/download/plugins/slack-ci-0.2.1.tar.gz",
-      "sha256": "19ca233370bb6841f9ade400935e21d39de125de8c9d7b55268fed5ad7d41824",
-      "size": 1372
+      "sha256": "5d6642b8642e934074efd62d9d506173c78fd113fd2347bc076cfc16e7f41306",
+      "size": 1366
     },
     {
       "id": "team-conventions",
