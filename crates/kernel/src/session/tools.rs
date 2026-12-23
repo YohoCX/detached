@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
@@ -8,21 +7,20 @@ use std::time::Duration;
 use detached_core::asks::{Danger, Row};
 use detached_core::backend;
 use detached_core::error::Error;
-use detached_core::host::{self as tools, Act, Call};
+use detached_core::host as tools;
 use detached_core::plugins::{Plugin, PluginFilter, Scope as PluginScope};
-use detached_core::processes::gate;
 use detached_core::sessions;
 use detached_core::state::{AppState, Cancel};
 use futures::channel::mpsc;
-use gpui::{App, Context, Task, WeakEntity};
+use gpui::{App, WeakEntity};
 
-use super::{Job, Session, State, guard, mission, plan, plan_loop, retitle, work, worker_asks};
+use super::{Job, Session, State};
 use crate::activity::{Level, Notice, ToastSignal};
-use crate::blocking;
-use crate::calls::ScopeId;
 use crate::host::Identity;
-use crate::inbox;
-use crate::workspace::Workspace;
+
+mod acts;
+
+const CLOSED: &str = "Detached closed before it answered";
 
 type PluginKey = (PluginScope, String, String);
 
@@ -345,415 +343,21 @@ pub(super) fn host_tools(
             who.repos = Some(repos.clone());
         }
         let caller = me.clone();
-        let job: Job = match call {
-            Call::Read(q) => Box::new(move |cx| {
-                let session = me.upgrade();
-                let read = match session {
-                    Some(session) => {
-                        let s = session.read(cx);
-                        let scope = s.workspace.clone();
-                        let who = Identity {
-                            session: s.id.clone(),
-                            repo: match s.repos(cx).as_slice() {
-                                [sole] => Some(sole.clone()),
-                                _ => None,
-                            },
-                            ..who
-                        };
-                        crate::host::query_in(cx, scope, &who, &q)
-                    }
-                    None => crate::host::query(cx, &who, &q),
-                };
-                cx.spawn(async move |_| _ = said.send(read.await.map_err(|e| e.to_string())))
-                    .detach();
-            }),
-            Call::Act(Act::Proc(p)) => {
-                who.may(&Act::Proc(p.clone()))?;
-                Box::new(move |cx| {
-                    let Some(session) = me.upgrade() else {
-                        _ = said.send(Err("The session is gone.".into()));
-                        return;
-                    };
-                    if role == tools::Role::Step && !session.read(cx).step_active() {
-                        _ = said.send(Err("The plan step is no longer running.".into()));
-                        return;
-                    }
-                    let done = guard::process_act(cx, session, who, p);
-                    cx.spawn(async move |_| _ = said.send(done.await.map(Into::into)))
-                        .detach();
-                })
-            }
-            Call::Act(Act::Define(d)) => {
-                who.may(&Act::Define(d.clone()))?;
-                Box::new(move |cx| {
-                    let Some(me) = me.upgrade() else {
-                        _ = said.send(Err("The session is gone.".into()));
-                        return;
-                    };
-                    let done = crate::proc::define(cx, &who, me, d);
-                    cx.spawn(async move |_| _ = said.send(done.await.map(Into::into)))
-                        .detach();
-                })
-            }
-            Call::Act(Act::Forge(act)) => {
-                who.may(&Act::Forge(act.clone()))?;
-                Box::new(move |cx| {
-                    let Some(me) = me.upgrade() else {
-                        _ = said.send(Err("The session is gone.".into()));
-                        return;
-                    };
-                    let done = crate::forge::act(cx, &who, me, *act);
-                    cx.spawn(async move |_| _ = said.send(done.await)).detach();
-                })
-            }
-            Call::Act(Act::Gate(mut check)) => {
-                who.may(&Act::Gate(check.clone()))?;
-                Box::new(move |cx| {
-                    let Some(session) = me.upgrade() else {
-                        _ = said.send(Err("The session is gone.".into()));
-                        return;
-                    };
-                    let (scope, defaults, ready) = {
-                        let s = session.read(cx);
-                        (
-                            s.workspace.clone(),
-                            s.repos(cx),
-                            s.state == State::Running && !s.cancelled && s.gate_op.is_none(),
-                        )
-                    };
-                    if who.subject.is_some() {
-                        _ = said.send(Err("This session cannot gate.".into()));
-                        return;
-                    }
-                    let repo = match who.resolve_repo(
-                        &scope,
-                        Some(&defaults),
-                        check.repo.as_deref(),
-                        cx,
-                    ) {
-                        Ok(r) if r.read_only => {
-                            _ = said.send(Err(format!(
-                                "{} is a read-only knowledge base repository.",
-                                r.name
-                            )));
-                            return;
-                        }
-                        Ok(r) => r.path,
-                        Err(e) => {
-                            _ = said.send(Err(e));
-                            return;
-                        }
-                    };
-                    if !ready {
-                        _ = said.send(Err("The session cannot start a check right now.".into()));
-                        return;
-                    }
-                    check.repo = Some(repo.clone());
-                    let op = blocking::QueryId::new(cx);
-                    let id = op.id;
-                    session.update(cx, |s, _| s.gate_op = Some(op));
-                    let (core, run_repo) = (crate::core(cx).clone(), repo.clone());
-                    let done =
-                        blocking::run(cx, move || gate::run(&core, Path::new(&run_repo), id));
-                    crate::spawn(cx, async move |cx| {
-                        let done = done.await;
-                        cx.update(|cx| crate::invalidate::checked(cx, &scope, &repo));
-                        me.update(cx, |s, cx| {
-                            s.gate_op = None;
-                            if done.is_ok() && !s.cancelled {
-                                s.acted(Act::Gate(check), cx);
-                            }
-                        })
-                        .ok();
-                        let result = done.map(|r| {
-                            let path = serde_json::json!(repo);
-                            let log = serde_json::json!(r.log_id);
-                            serde_json::json!({
-                                "passed": r.exit_code == Some(0),
-                                "exitCode": r.exit_code,
-                                "summary": r.summary,
-                                "logPath": r.log_path.display().to_string(),
-                                "logQuery": format!(
-                                    "{{ repo(path: {path}) {{ gateLog(id: {log}) {{ text nextOffset }} }} }}"
-                                ),
-                            })
-                        });
-                        _ = said.send(result.map_err(|e| e.to_string()));
-                    })
-                    .detach();
-                })
-            }
-            Call::Act(Act::Council(c)) => {
-                who.may(&Act::Council(c.clone()))?;
-                Box::new(move |cx| {
-                    let Some(me) = me.upgrade() else {
-                        _ = said.send(Err("The session is gone.".into()));
-                        return;
-                    };
-                    let done = crate::council::launch::start(cx, me, *c);
-                    cx.spawn(async move |_| _ = said.send(done.await)).detach();
-                })
-            }
-            Call::Act(Act::Assemble(act)) => {
-                let (ws, id) = who
-                    .workset
-                    .filter(|_| who.can.contains(&"assemble"))
-                    .ok_or("Only a named session's chat can assemble it.")?;
-                Box::new(move |cx| {
-                    let Some(me) = me.upgrade() else {
-                        _ = said.send(Err("The session is gone.".into()));
-                        return;
-                    };
-                    let done = crate::workset::assembly::start(cx, me, ws, id, act);
-                    cx.spawn(async move |_| _ = said.send(done.await)).detach();
-                })
-            }
-            Call::Act(Act::Work(act)) => {
-                who.may(&Act::Work(act.clone()))?;
-                Box::new(move |cx| {
-                    let Some(me) = me.upgrade() else {
-                        _ = said.send(Err("The session is gone.".into()));
-                        return;
-                    };
-                    let done = work::start(cx, me, act);
-                    cx.spawn(async move |_| _ = said.send(done.await)).detach();
-                })
-            }
-            Call::Act(Act::Answer(act)) => {
-                who.may(&Act::Answer(act.clone()))?;
-                Box::new(move |cx| {
-                    let me = me.upgrade().ok_or("The session is gone.".to_string());
-                    _ = said.send(me.and_then(|me| worker_asks::answer(cx, &me, act)));
-                })
-            }
-            Call::Act(Act::Loop(plan)) => {
-                who.may(&Act::Loop(plan.clone()))?;
-                Box::new(move |cx| {
-                    let Some(me) = me.upgrade() else {
-                        _ = said.send(Err("The session is gone.".into()));
-                        return;
-                    };
-                    let done = plan_loop::start(cx, me, plan);
-                    cx.spawn(async move |_| _ = said.send(done.await)).detach();
-                })
-            }
-            Call::Act(Act::ResumeLoop(act)) => {
-                who.may(&Act::ResumeLoop(act.clone()))?;
-                Box::new(move |cx| {
-                    let Some(me) = me.upgrade() else {
-                        _ = said.send(Err("The session is gone.".into()));
-                        return;
-                    };
-                    let done = plan_loop::resume(cx, me, act);
-                    cx.spawn(async move |_| _ = said.send(done.await)).detach();
-                })
-            }
-            Call::Act(Act::StopLoop(act)) => {
-                who.may(&Act::StopLoop(act.clone()))?;
-                Box::new(move |cx| {
-                    let Some(me) = me.upgrade() else {
-                        _ = said.send(Err("The session is gone.".into()));
-                        return;
-                    };
-                    let done = plan_loop::stop_plan(cx, me, act);
-                    cx.spawn(async move |_| _ = said.send(done.await)).detach();
-                })
-            }
-            Call::Act(act @ (Act::ReportStep(_) | Act::AskLead(_))) => {
-                who.may(&act)?;
-                Box::new(move |cx| {
-                    let me = me.upgrade().ok_or("The session is gone.".to_string());
-                    let step = |s: &mut Session, cx: &mut Context<Session>| match act {
-                        Act::ReportStep(report) => plan_loop::report(s, cx, report),
-                        Act::AskLead(ask) => plan::ask_lead(s, cx, ask),
-                        _ => unreachable!("matched above"),
-                    };
-                    _ = said.send(me.and_then(|me| me.update(cx, step)));
-                })
-            }
-            Call::Act(Act::Mission(proposal)) => {
-                who.may(&Act::Mission(proposal.clone()))?;
-                Box::new(move |cx| {
-                    let Some(me) = me.upgrade() else {
-                        let _ = said.send(Err("The mission conversation is gone.".into()));
-                        return;
-                    };
-                    let done = mission::propose(cx, me, proposal);
-                    cx.spawn(async move |_| {
-                        let _ = said.send(done.await);
-                    })
-                    .detach();
-                })
-            }
-            Call::Act(Act::Finish(act)) => {
-                who.may(&Act::Finish(act.clone()))?;
-                let (ws, id) = who.workset.clone().ok_or("Only a mission can do that.")?;
-                Box::new(move |cx| {
-                    if Workspace::get(cx).id() != Some(ws.as_str()) {
-                        let text = "Waiting for the owner to finish this session when its workspace is open.";
-                        me.update(cx, |s, _| s.note(text.into())).ok();
-                        crate::activity::notify(
-                            Notice {
-                                signal: Some(ToastSignal::Wait),
-                                title: "A session wants to finish".into(),
-                                body: Some(text.into()),
-                                ..Notice::default()
-                            },
-                            cx,
-                        );
-                    }
-                    let answer = crate::finish::propose(cx, me, ws, id, act);
-                    cx.spawn(async move |_| {
-                        _ = said.send(match answer.await {
-                            Ok(Ok(())) => Ok(serde_json::json!("finished")),
-                            Ok(Err(why)) => Err(why),
-                            Err(_) => Err(
-                                "The owner declined or cancelled; the session is not finished."
-                                    .into(),
-                            ),
-                        });
-                    })
-                    .detach();
-                })
-            }
-            Call::Act(Act::FinishSession(act)) => {
-                who.may(&Act::FinishSession(act.clone()))?;
-                let (ws, id) = who
-                    .workset
-                    .clone()
-                    .ok_or("Only a named session's chat can finish the session.")?;
-                Box::new(move |cx| {
-                    let Some(me) = me.upgrade() else {
-                        _ = said.send(Err("The session is gone.".into()));
-                        return;
-                    };
-                    let done = crate::finish::finish_session(cx, me, ws, id, act);
-                    cx.spawn(async move |_| _ = said.send(done.await)).detach();
-                })
-            }
-            Call::Act(Act::Jira(act)) => {
-                who.may(&Act::Jira(act.clone()))?;
-                Box::new(move |cx| {
-                    let Some(me) = me.upgrade() else {
-                        _ = said.send(Err("The session is gone.".into()));
-                        return;
-                    };
-                    let done = crate::jira::act(cx, me, act, true);
-                    cx.spawn(async move |_| _ = said.send(done.await)).detach();
-                })
-            }
-            Call::Act(Act::Tracker(act)) => {
-                who.may(&Act::Tracker(act.clone()))?;
-                Box::new(move |cx| {
-                    let Some(me) = me.upgrade() else {
-                        _ = said.send(Err("The session is gone.".into()));
-                        return;
-                    };
-                    let done = crate::jira::act(cx, me, act, false);
-                    cx.spawn(async move |_| _ = said.send(done.await)).detach();
-                })
-            }
-            Call::Act(act @ (Act::Track(_) | Act::Name(_))) => {
-                who.may(&act)?;
-                let (ws, id) = who.workset.clone().ok_or("Only a mission can do that.")?;
-                let read = matches!(&act, Act::Track(e) if e.is_read());
-                Box::new(move |cx| {
-                    let Some(session) = me.upgrade() else {
-                        _ = said.send(Err("The session is gone.".into()));
-                        return;
-                    };
-                    let done = match &act {
-                        Act::Track(edit) => {
-                            let done = plan::track(cx, session, (ws, id), edit.clone());
-                            cx.spawn(async move |_| done.await.map(|t| serde_json::json!(t)))
-                        }
-                        Act::Name(n) => {
-                            let (core, name) = (crate::core(cx).clone(), n.name.clone());
-                            let scope = ScopeId::local(ws.clone());
-                            let done = blocking::run(cx, move || {
-                                sessions::name_mission(&core, &ws, &id, &name)
-                            });
-                            crate::spawn_or(
-                                cx,
-                                || Err(crate::app_closed()),
-                                async move |cx| {
-                                    let name = done.await?;
-                                    cx.update(|cx| crate::workset::publish(&scope, None, cx));
-                                    Ok(serde_json::json!(name))
-                                },
-                            )
-                        }
-                        _ => unreachable!("matched above"),
-                    };
-                    crate::spawn(cx, async move |cx| {
-                        let done = done.await;
-                        if done.is_ok() && !read {
-                            me.update(cx, |s, cx| s.acted(act, cx)).ok();
-                        }
-                        _ = said.send(done.map_err(|e| e.to_string()));
-                    })
-                    .detach();
-                })
-            }
-            Call::Act(mut act @ (Act::Send(_) | Act::Watch(_) | Act::Title(_))) => {
-                who.may(&act)?;
-                Box::new(move |cx| {
-                    let Some(session) = me.upgrade() else {
-                        _ = said.send(Err("The session is gone.".into()));
-                        return;
-                    };
-                    let (id, scope, defaults) = {
-                        let s = session.read(cx);
-                        (s.id.clone(), s.workspace.clone(), s.repos(cx))
-                    };
-                    let Some(id) = id else {
-                        _ = said.send(Err("The session is gone.".into()));
-                        return;
-                    };
-                    let done = match &mut act {
-                        Act::Send(m) => inbox::send(cx, &id, m),
-                        Act::Watch(w) => {
-                            Task::ready(inbox::watch_in(cx, &id, &scope, &who, Some(&defaults), w))
-                        }
-                        Act::Title(t) => retitle(id, t.title.clone(), cx),
-                        _ => unreachable!("matched above"),
-                    };
-                    crate::spawn(cx, async move |cx| {
-                        let done = done.await;
-                        if done.is_ok() {
-                            me.update(cx, |s, cx| s.acted(act, cx)).ok();
-                        }
-                        _ = said.send(
-                            done.map(serde_json::Value::String)
-                                .map_err(|e| e.to_string()),
-                        );
-                    })
-                    .detach();
-                })
-            }
-            Call::Act(act) => {
-                who.may(&act)?;
-                Box::new(move |cx| {
-                    me.update(cx, |s, cx| s.acted(act, cx)).ok();
-                    _ = said.send(Ok("Recorded.".into()));
-                })
-            }
-        };
+        let job = acts::job(who, me, call, said)?;
         let job = Box::new(move |cx: &mut App| {
             if let Some(repos) = repos {
                 caller.update(cx, |s, cx| s.scope(repos, cx)).ok();
             }
             job(cx);
         });
-        let gone = || "Detached closed before it answered".to_string();
-        tx.unbounded_send(job).map_err(|_| gone())?;
+        tx.unbounded_send(job).map_err(|_| CLOSED)?;
         loop {
             match answer.recv_timeout(Duration::from_secs(1)) {
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) if backend::call_ended() => {
                     return Err("The agent exited before the call finished".into());
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(_) => return Err(gone()),
+                Err(_) => return Err(CLOSED.into()),
                 Ok(done) => return done,
             }
         }
