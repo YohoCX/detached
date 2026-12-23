@@ -210,16 +210,30 @@ fn main() {
 }
 
 fn application(headless: bool, smoke: bool) -> gpui_kit::Application {
-    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
-    if headless {
-        return app
-            .with_windowing(WindowingRequest::Headless)
-            .with_quit_mode(QuitMode::Explicit);
+    let hidden = smoke && cfg!(target_os = "macos");
+    #[cfg(target_os = "macos")]
+    if hidden {
+        hide_from_dock();
     }
-    // An update tries the new app while the old one runs: no second icon in the Dock.
-    match smoke && cfg!(target_os = "macos") {
-        true => app.with_windowing(WindowingRequest::Headless),
-        false => app,
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    match (headless, hidden) {
+        (true, _) => app
+            .with_windowing(WindowingRequest::Headless)
+            .with_quit_mode(QuitMode::Explicit),
+        (_, true) => app.with_windowing(WindowingRequest::Headless),
+        _ => app,
+    }
+}
+
+/// An update tries the new app while the old one runs, and the Dock would keep its icon. It hears of an app before GPUI
+/// can set a policy, by this key of the bundle.
+#[cfg(target_os = "macos")]
+fn hide_from_dock() {
+    use objc2_foundation::{NSBundle, ns_string};
+    if let Some(info) = NSBundle::mainBundle().infoDictionary() {
+        let (yes, key) = (ns_string!("1"), ns_string!("LSUIElement"));
+        // SAFETY: the main bundle keeps its info in a mutable dictionary, and nothing reads it yet.
+        let () = unsafe { objc2::msg_send![&info, setObject: yes, forKey: key] };
     }
 }
 
