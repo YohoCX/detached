@@ -239,7 +239,7 @@ impl Pipelines {
         let action = if let Some(repo) = repo.filter(|_| can_setup && err.ends_with("in Settings"))
         {
             button("forge.connect", "Connect…").on_click(move |_, _, cx| {
-                settings::open_repo(cx, "repository", repo.clone());
+                settings::open_project(cx, repo.clone());
             })
         } else {
             button("pipelines.retry", "Try again")

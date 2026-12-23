@@ -902,6 +902,7 @@ fn a_plan_loop_shows_why_trust_needs_a_new_confirmation(cx: &mut TestAppContext)
 fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
     use detached_core::council::marks;
     use detached_core::processes::{self, Agents, Definition, gate};
+    use detached_core::settings::repo_defaults::{self, ExceptionEdit};
 
     let cx = &mut open_mission(cx, |sb| {
         councils_per(CouncilStart::Free)(sb);
@@ -971,7 +972,9 @@ fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
         let changed = cx.update(|_, cx| {
             let core = kernel::core(cx).clone();
             kernel::blocking::run(cx, move || {
-                marks::change(&core, |m| m.repos.retain(|r| r.name != repo))
+                let ws = core.get_settings().workspaces[0].id.clone();
+                let untrusted = ExceptionEdit::Trust(None);
+                repo_defaults::edit_exception(&core, &ws, &repo, untrusted).map(drop)
             })
         });
         cx.foreground_executor().block_test(changed).unwrap();

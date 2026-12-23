@@ -266,12 +266,14 @@ fn middle(inner: impl IntoElement) -> Div {
 
 /// Why a repo's forge view is empty, and the way to Settings.
 fn setup_empty(repo: String, problem: String, what: &str, can_setup: bool) -> Empty {
-    let text = match problem.starts_with("No account for ") {
+    let none = problem.starts_with("No account for ");
+    let text = match none {
         true => format!("Connect GitLab or GitHub to see {what}"),
         false => problem,
     };
-    let connect = button("forge.connect", "Connect…").on_click(move |_, _, cx| {
-        settings::open_repo(cx, "repository", repo.clone());
+    let connect = button("forge.connect", "Connect…").on_click(move |_, _, cx| match none {
+        true => settings::open(cx, "accounts"),
+        false => settings::open_project(cx, repo.clone()),
     });
     match can_setup {
         true => empty(text).button(connect),

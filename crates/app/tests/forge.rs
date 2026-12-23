@@ -295,8 +295,7 @@ fn an_ambiguous_host_says_so_and_settings_picks_the_account(cx: &mut TestAppCont
     wait_until(cx, |_| {
         api::get_settings(&core).forge_accounts.contains_key(&repo)
     });
-    cx.press("escape");
-    assert!(cx.find("settings").is_none_or(|s| !s.visible()));
+    open_tab(cx, "tool.MRs");
     cx.click("mrs.refresh");
     wait_until(cx, |cx| label(cx, ("mr", 1u64)).is_some());
     assert!(cx.find("mrs.setup").is_none());
@@ -1081,7 +1080,9 @@ fn mr_list_repo_picker_all_repos_disambiguated_tabs_and_settings(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-fn mr_list_open_settings_targets_picked_repo_without_changing_current(cx: &mut TestAppContext) {
+fn connect_without_an_account_opens_accounts_over_the_list_and_keeps_the_repository(
+    cx: &mut TestAppContext,
+) {
     let (mut app, _forge, _) = open_forge_setup(cx, |sb, _, _| {
         let accounts = api::list_accounts(&sb.state).unwrap();
         let github = accounts.iter().find(|a| a.label == "Fake GitHub").unwrap();
@@ -1103,15 +1104,12 @@ fn mr_list_open_settings_targets_picked_repo_without_changing_current(cx: &mut T
     assert_eq!(label(cx, "forge.connect").as_deref(), Some("Connect…"));
     assert!(cx.find("mrs.toolbar").is_none());
     cx.click("forge.connect");
-    wait_until(cx, |cx| cx.find("settings").is_some_and(|s| s.visible()));
-    assert_eq!(
-        cx.find("settings.project")
-            .and_then(|e| e.label().map(String::from)),
-        Some("github".into())
-    );
     wait_until(cx, |cx| {
-        value(cx, ("settings.forgeAccount", 0usize)).as_deref() == Some("No account fits")
+        cx.find("settings.accounts").is_some_and(|a| a.visible())
     });
+    cx.press("escape");
+    assert!(cx.find("settings").is_none_or(|s| !s.visible()));
+    assert!(cx.find("mrs.setup").is_some());
     assert_eq!(
         cx.workspace(|w, _| w.current().map(String::from)),
         Some(gitlab)
@@ -1337,8 +1335,8 @@ fn a_mission_without_a_repository_lists_the_requests_of_the_workspace(cx: &mut T
         cx.find(row).is_some() && row_texts(cx, row).iter().any(|t| t.starts_with("#1 · "))
     });
     cx.click(row);
-    assert_eq!(shown_mr(cx), Some(1));
     wait_until(cx, |cx| cx.find("mr.approve").is_some());
+    assert!(cx.find("page.over.back").is_some());
 }
 
 #[gpui_kit::test]

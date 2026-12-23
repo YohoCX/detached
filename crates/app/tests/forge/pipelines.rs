@@ -145,9 +145,9 @@ fn without_an_account_pipelines_say_so_open_settings_and_hide_the_badge(cx: &mut
     assert!(tab_state(cx, "bottom.Pipelines").is_none());
     assert!(tab_state(cx, "doc.session-overview").is_none());
     cx.click("forge.connect");
-    wait_until(cx, |cx| cx.find("settings").is_some_and(|s| s.visible()));
-    let page = cx.find("settings.project").unwrap();
-    assert!(page.visible(), "the repo's page");
+    wait_until(cx, |cx| {
+        cx.find("settings.accounts").is_some_and(|a| a.visible())
+    });
 }
 
 #[gpui_kit::test]
@@ -702,39 +702,6 @@ fn pipelines_projects_column_all_projects_manual_job_filters_and_run(cx: &mut Te
     assert_eq!(
         cx.workspace(|w, _| w.current().map(String::from)),
         Some(gitlab_path)
-    );
-}
-
-#[gpui_kit::test]
-fn pipelines_open_settings_from_other_project_targets_that_repo(cx: &mut TestAppContext) {
-    let (mut app, _forge, _) = open_forge_setup(cx, |sb, _, _| {
-        let accounts = api::list_accounts(&sb.state).unwrap();
-        let github = accounts.iter().find(|a| a.label == "Fake GitHub").unwrap();
-        api::remove_account(&sb.state, &github.id).unwrap();
-    });
-    let cx = &mut app;
-    show(cx, "gitlab");
-    let gitlab = cx.workspace(|w, _| w.current().unwrap().to_string());
-    act(cx, "panel.pipelines");
-    wait_until(cx, |cx| cx.find("pipelines.repo").is_some());
-    cx.click("pipelines.repo");
-    pick_menu_item(cx, "github");
-    wait_until(cx, |cx| cx.find("forge.connect").is_some());
-    cx.click("forge.connect");
-    wait_until(cx, |cx| cx.find("settings").is_some_and(|s| s.visible()));
-    assert_eq!(
-        cx.find("settings.project")
-            .and_then(|e| e.label().map(String::from)),
-        Some("github".into())
-    );
-    // GitHub's account was removed while GitLab's remains, so `No account fits` proves Settings
-    // targeted `github` rather than the current repo `gitlab`.
-    wait_until(cx, |cx| {
-        value(cx, ("settings.forgeAccount", 0usize)).as_deref() == Some("No account fits")
-    });
-    assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
-        Some(gitlab)
     );
 }
 

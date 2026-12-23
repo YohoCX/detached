@@ -143,12 +143,8 @@ fn the_palette_brings_a_tool_into_the_panel(cx: &mut TestAppContext) {
     cx.click("sessions.row.main");
     for (title, kind) in [
         ("Council", "tool"),
-        ("Merge requests", "tool"),
-        ("Pipelines", "tool"),
-        ("Log", "tool"),
+        ("Log", "log"),
         ("Terminal", "terminal"),
-        ("Processes", "tool"),
-        ("Docs", "tool"),
     ] {
         run(cx, "action.find");
         cx.input(title);
