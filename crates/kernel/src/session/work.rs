@@ -6,7 +6,7 @@ use detached_core::error::Error;
 use detached_core::host::{Act, WorkAct};
 use detached_core::inbox::{Dispatch, GitSnapshot, ObservedActivity, WorkerOutcome};
 use detached_core::plugins::PluginFilter;
-use detached_core::run_record::{self, Scope};
+use detached_core::run_record::{self, Estimate, Scope};
 use detached_core::sessions;
 use detached_core::settings::WorkLimit;
 use detached_core::types::RepoInfo;
@@ -249,20 +249,7 @@ pub(super) fn start(
         Ok(spec) => spec,
         Err(e) => return Task::ready(Err(e)),
     };
-    let same_provider = asked.provider.id == s.spec.provider.id;
-    let model = s
-        .turn
-        .as_ref()
-        .filter(|turn| same_provider && turn.model_choice == asked.model)
-        .and_then(|turn| turn.metrics.model.clone())
-        .or_else(|| {
-            let id = asked.model.as_deref().filter(|id| !id.is_empty())?;
-            if !same_provider {
-                return Some(id.into());
-            }
-            let resolved = Model::find(&s.models, id).and_then(|m| m.resolved.as_deref());
-            Some(resolved.unwrap_or(id).into())
-        });
+    let model = model_of(s, &asked);
     let reservation = super::mission::reserve(s, Act::Work(act.clone()), cx);
     crate::spawn_or(
         cx,
@@ -272,54 +259,14 @@ pub(super) fn start(
                 super::mission::Launch::Started(result) => return Ok(result),
                 super::mission::Launch::Start { revision, receipt } => (revision, receipt),
             };
-            let checkout = cx.update(|cx| {
-                let core = crate::core(cx).clone();
-                let (ws, id) = owner.clone();
-                let repo = repo.clone();
-                let (scope, provider, effort) =
-                    (act.scope, asked.provider.id, asked.effort.clone());
-                blocking::run(cx, move || {
-                    let checkout = sessions::worker_checkout(&core, &ws, &id, &repo)?;
-                    let estimate = scope
-                        .zip(model)
-                        .map(|(scope, model)| {
-                            let effort = effort.as_deref().filter(|s| !s.is_empty());
-                            run_record::Store::open(&core, Path::new(&repo))?
-                                .estimate(scope, provider, &model, effort)
-                        })
-                        .transpose();
-                    Ok::<_, Error>((checkout, estimate))
-                })
-            });
-            let (checkout, estimate) = checkout.await.map_err(|e| e.to_string())?;
-            let estimate = estimate.unwrap_or_else(|e| {
-                let msg = format!("Could not read the worker estimate: {e}");
-                cx.update(|cx| crate::activity::background(msg, cx));
-                None
-            });
+            let (checkout, estimate) =
+                prepare(&owner, &repo, act.scope.zip(model), &asked, cx).await?;
             let answer = cx.update(|cx| {
                 check_plan(cx, &repo)?;
                 if policy(&me, cx)? != CouncilStart::Ask {
                     return Ok::<_, String>(None);
                 }
-                let mut input = json!({"checkout": repo, "brief": act.brief});
-                if !act.agent.is_empty() {
-                    input["agent"] = json!(act.agent);
-                }
-                if let Some(scope) = act.scope {
-                    input["scope"] = json!(scope);
-                    input["estimate"] = json!(estimate);
-                }
-                if let Some(plugins) = &act.plugins {
-                    input["plugins"] = json!(plugins);
-                }
-                let tool = Tool {
-                    id: KIND.into(),
-                    kind: Some(KIND.into()),
-                    title: Some(format!("Start a worker in {repo}")),
-                    input: Some(input),
-                    ..Default::default()
-                };
+                let tool = card(&repo, &act, &estimate);
                 let (said, answer) = oneshot::channel();
                 let reply = Reply::new(move |a| _ = said.send(a));
                 me.update(cx, |s, cx| s.ask_action(tool, None, reply, cx));
@@ -385,61 +332,151 @@ pub(super) fn start(
                     State::Idle => Ok(()),
                     _ => Err("The worker closed before it received its brief.".into()),
                 });
-            if let Err(e) = ready {
-                inbox::forget(cx, id).detach();
-                return Err(e);
-            }
-            let prompt = format!(
-                "{}\n\nCarry out this brief in the current worktree. End your turn with a report of \
-                 what changed, what you checked, and any blockers. Detached saves your final reply \
-                 for the conductor. Run every command in the foreground and wait for it; give a \
-                 long command a long timeout instead of sending it to the background. Ending your \
-                 turn ends your work and kills what still runs, so never end it to wait for \
-                 something.",
-                act.brief
-            );
-            let mut result = json!({"worker": id, "repo": repo});
-            if act.scope.is_some() {
-                result["estimate"] = json!(estimate);
-            }
-            if let Some(receipt) = receipt {
-                if let Err(error) = receipt.save(result.clone()) {
+                if let Err(e) = ready {
                     inbox::forget(cx, id).detach();
-                    return Err(error.to_string());
+                    return Err(e);
                 }
-                invalidate::publish(cx, &ScopeId::local(workspace), [On::Mission].into());
-            }
-            worker.begin(prompt, act.scope, cx);
-            me.update(cx, |s, cx| s.acted(Act::Work(act), cx));
-            crate::spawn(cx, async move |cx| {
-                worker.finish(cx).await;
-                let (done, outcome, last) = cx.update(|cx| {
-                    let session = worker.session.read(cx);
-                    (report(session), session.worker_outcome(), last_action(session))
-                });
-                let mut dispatch = cx.update(|cx| inbox::dispatch_info(cx, &id)).unwrap_or(dispatch);
-                let at = detached_core::os::now();
-                if let Some(title) = last
-                    && dispatch.activity.as_ref().is_none_or(|old| old.title != title)
-                {
-                    dispatch.activity = Some(ObservedActivity { title, at });
+                let mut result = json!({"worker": id, "repo": repo});
+                if act.scope.is_some() {
+                    result["estimate"] = json!(estimate);
                 }
-                let done = if matches!(outcome, WorkerOutcome::Cancelled) && dispatch.stop.is_none() {
-                    format!("{done} Stop initiator: unknown.")
-                } else { done };
-                let text = cx.update(|cx| {
-                    let core = crate::core(cx).clone();
-                    let id = id.clone();
-                    blocking::run(cx, move || dispatch.report(&core, &id, &done, at, false))
-                }).await;
-                inbox::save_report(cx, &id, &conductor, text, outcome).await;
-                cx.update(|cx| worker.session.update(cx, Session::end));
+                if let Some(receipt) = receipt {
+                    if let Err(error) = receipt.save(result.clone()) {
+                        inbox::forget(cx, id).detach();
+                        return Err(error.to_string());
+                    }
+                    invalidate::publish(cx, &ScopeId::local(workspace), [On::Mission].into());
+                }
+                worker.begin(prompt(&act.brief), act.scope, cx);
+                me.update(cx, |s, cx| s.acted(Act::Work(act), cx));
+                follow(worker, id, conductor, dispatch, cx);
+                Ok(result)
             })
-            .detach();
-            Ok(result)
-        })
         },
     )
+}
+
+/// The model whose earlier runs tell how long this one takes.
+fn model_of(s: &Session, asked: &Spec) -> Option<String> {
+    let same_provider = asked.provider.id == s.spec.provider.id;
+    s.turn
+        .as_ref()
+        .filter(|turn| same_provider && turn.model_choice == asked.model)
+        .and_then(|turn| turn.metrics.model.clone())
+        .or_else(|| {
+            let id = asked.model.as_deref().filter(|id| !id.is_empty())?;
+            if !same_provider {
+                return Some(id.into());
+            }
+            let resolved = Model::find(&s.models, id).and_then(|m| m.resolved.as_deref());
+            Some(resolved.unwrap_or(id).into())
+        })
+}
+
+/// The worker's checkout and the estimate of comparable runs.
+async fn prepare(
+    (ws, id): &(String, String),
+    repo: &str,
+    sized: Option<(Scope, String)>,
+    asked: &Spec,
+    cx: &mut AsyncApp,
+) -> Result<(RepoInfo, Option<Estimate>), String> {
+    let (ws, id, repo) = (ws.clone(), id.clone(), repo.to_owned());
+    let (provider, effort) = (asked.provider.id, asked.effort.clone());
+    let checkout = cx.update(|cx| {
+        let core = crate::core(cx).clone();
+        blocking::run(cx, move || {
+            let checkout = sessions::worker_checkout(&core, &ws, &id, &repo)?;
+            let estimate = sized
+                .map(|(scope, model)| {
+                    let effort = effort.as_deref().filter(|s| !s.is_empty());
+                    run_record::Store::open(&core, Path::new(&repo))?
+                        .estimate(scope, provider, &model, effort)
+                })
+                .transpose();
+            Ok::<_, Error>((checkout, estimate))
+        })
+    });
+    let (checkout, estimate) = checkout.await.map_err(|e| e.to_string())?;
+    let estimate = estimate.unwrap_or_else(|e| {
+        let msg = format!("Could not read the worker estimate: {e}");
+        cx.update(|cx| crate::activity::background(msg, cx));
+        None
+    });
+    Ok((checkout, estimate))
+}
+
+fn card(repo: &str, act: &WorkAct, estimate: &Option<Estimate>) -> Tool {
+    let mut input = json!({"checkout": repo, "brief": act.brief});
+    if !act.agent.is_empty() {
+        input["agent"] = json!(act.agent);
+    }
+    if let Some(scope) = act.scope {
+        input["scope"] = json!(scope);
+        input["estimate"] = json!(estimate);
+    }
+    if let Some(plugins) = &act.plugins {
+        input["plugins"] = json!(plugins);
+    }
+    Tool {
+        id: KIND.into(),
+        kind: Some(KIND.into()),
+        title: Some(format!("Start a worker in {repo}")),
+        input: Some(input),
+        ..Default::default()
+    }
+}
+
+fn prompt(brief: &str) -> String {
+    format!(
+        "{brief}\n\nCarry out this brief in the current worktree. End your turn with a report of \
+         what changed, what you checked, and any blockers. Detached saves your final reply \
+         for the conductor. Run every command in the foreground and wait for it; give a \
+         long command a long timeout instead of sending it to the background. Ending your \
+         turn ends your work and kills what still runs, so never end it to wait for \
+         something."
+    )
+}
+
+/// Sends the conductor the worker's report once its turn ends, and ends the worker.
+fn follow(mut worker: Live, id: String, conductor: String, mut dispatch: Dispatch, cx: &mut App) {
+    crate::spawn(cx, async move |cx| {
+        worker.finish(cx).await;
+        let (done, outcome, last) = cx.update(|cx| {
+            let session = worker.session.read(cx);
+            (
+                report(session),
+                session.worker_outcome(),
+                last_action(session),
+            )
+        });
+        if let Some(saved) = cx.update(|cx| inbox::dispatch_info(cx, &id)) {
+            dispatch = saved;
+        }
+        let at = detached_core::os::now();
+        if let Some(title) = last
+            && dispatch
+                .activity
+                .as_ref()
+                .is_none_or(|old| old.title != title)
+        {
+            dispatch.activity = Some(ObservedActivity { title, at });
+        }
+        let done = if matches!(outcome, WorkerOutcome::Cancelled) && dispatch.stop.is_none() {
+            format!("{done} Stop initiator: unknown.")
+        } else {
+            done
+        };
+        let text = cx.update(|cx| {
+            let core = crate::core(cx).clone();
+            let id = id.clone();
+            blocking::run(cx, move || dispatch.report(&core, &id, &done, at, false))
+        });
+        let text = text.await;
+        inbox::save_report(cx, &id, &conductor, text, outcome).await;
+        cx.update(|cx| worker.session.update(cx, Session::end));
+    })
+    .detach();
 }
 
 fn check_plan(cx: &App, repo: &str) -> Result<(), String> {

@@ -214,24 +214,7 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
             let answer = cx.update(|cx| {
                 allowed(cx, &me, &plan.repo)?;
                 let (said, answer) = oneshot::channel();
-                let mut input = json!({"checkout": plan.repo, "stage_branch": plan.branch,
-                "head": base, "steps": plan.steps});
-                if let Some(budget) = plan.budget {
-                    input["budget"] = json!(budget);
-                }
-                if !plan.agent.is_empty() {
-                    input["agent"] = json!(plan.agent);
-                }
-                if let Some(plugins) = &plan.plugins {
-                    input["plugins"] = json!(plugins);
-                }
-                let tool = Tool {
-                    id: KIND.into(),
-                    kind: Some(KIND.into()),
-                    title: Some(format!("Run {} steps on {}", plan.steps.len(), plan.branch)),
-                    input: Some(input),
-                    ..Default::default()
-                };
+                let tool = card(&plan, &base);
                 let reply = Reply::new(move |a| _ = said.send(a));
                 me.update(cx, |s, cx| s.ask_action(tool, None, reply, cx));
                 Ok::<_, String>(answer)
@@ -270,6 +253,27 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
             Ok(result)
         },
     )
+}
+
+fn card(plan: &Plan, head: &str) -> Tool {
+    let mut input = json!({"checkout": plan.repo, "stage_branch": plan.branch,
+        "head": head, "steps": plan.steps});
+    if let Some(budget) = plan.budget {
+        input["budget"] = json!(budget);
+    }
+    if !plan.agent.is_empty() {
+        input["agent"] = json!(plan.agent);
+    }
+    if let Some(plugins) = &plan.plugins {
+        input["plugins"] = json!(plugins);
+    }
+    Tool {
+        id: KIND.into(),
+        kind: Some(KIND.into()),
+        title: Some(format!("Run {} steps on {}", plan.steps.len(), plan.branch)),
+        input: Some(input),
+        ..Default::default()
+    }
 }
 
 fn launch_result(id: &str, plan: &Plan) -> Value {

@@ -13,7 +13,7 @@ use super::{
 };
 use crate::pty;
 use crate::remote::devices;
-use crate::remote::{self, Ticket, within};
+use crate::remote::{self, Connection, Ticket, within};
 
 /// The endpoint comes from the authenticated transport.
 pub fn serve(cx: &App, pipe: Pipe, endpoint: String) -> Task<Result<()>> {
@@ -110,27 +110,12 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
     let connection = ticket.as_ref().and_then(|ticket| {
         cx.update(|cx| remote::host_connection(ticket, &scope, peer.as_deref(), cx))
     });
-    let refusal = if let Err(access) = check() {
-        Some(Error::from(access).to_string())
-    } else if !version.compatible() {
-        Some("host protocol version differs".into())
-    } else if (peer.is_some()
-        || ticket.is_some()
-        || call.is_write()
-        || matches!(
-            call.as_ref(),
-            Call::ReportManifest(_) | Call::ReportChunk { .. }
-        ))
-        && connection.is_none()
-    {
-        Some("host workspace subscription expired".into())
-    } else if let Call::CouncilHistory { repo, .. } | Call::PreviewSharing { repo, .. } =
-        call.as_ref()
-        && !cx.update(|cx| council::repo_in(&scope, repo, cx))
-    {
-        Some("Repository is outside this workspace".into())
-    } else {
-        None
+    let local = peer.is_none() && ticket.is_none();
+    let bound = connection.is_some();
+    let refusal = match check() {
+        Err(access) => Some(Error::from(access).to_string()),
+        Ok(()) if !version.compatible() => Some("host protocol version differs".into()),
+        Ok(()) => refused(&call, &scope, local, bound, cx),
     };
     if let Some(message) = refusal {
         let reply = Reply::Refused(message);
@@ -149,38 +134,8 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
         if cancelled {
             return Err(invalid());
         }
-        let (ack, wait) = oneshot::channel();
-        // The reply pipe can close before accepted work finishes.
-        cx.update(|cx| {
-            let work = dispatch_write(*call, &scope, true, cx);
-            crate::spawn(cx, async move |_| {
-                let _ = ack.send(work.await);
-            })
-            .detach();
-        });
-        let send = async {
-            tx.send(encode(&Response {
-                id,
-                reply: Reply::Accepted,
-            })?)
-            .await
-            .map_err(|_| closed())?;
-            let reply = wait
-                .await
-                .map_err(|_| closed())?
-                .unwrap_or_else(Reply::from);
-            tx.send(encode(&Response { id, reply })?)
-                .await
-                .map_err(|_| closed())
-        };
-        pin_mut!(send);
-        let run = async {
-            match select(rx.next(), send).await {
-                Either::Left(_) => Err(closed()),
-                Either::Right((result, _)) => result,
-            }
-        };
-        return until_disconnect(connection.as_ref(), run).await?;
+        let (scope, connection) = (&scope, connection.as_ref());
+        return write(cx, Pipe { tx, rx }, id, *call, scope, connection).await;
     }
     let (op, replies) = cx.update(|cx| dispatch(cx, &scope, *call, cancelled));
     let control = async {
@@ -215,6 +170,70 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
     pin_mut!(control, send);
     let run = async { select(control, send).await.factor_first().0 };
     until_disconnect(connection.as_ref(), run).await?
+}
+
+/// Why `call` is refused of a caller let in: a `local` one needs no subscription to read.
+fn refused(
+    call: &Call,
+    scope: &ScopeId,
+    local: bool,
+    subscribed: bool,
+    cx: &AsyncApp,
+) -> Option<String> {
+    let reports = matches!(call, Call::ReportManifest(_) | Call::ReportChunk { .. });
+    if !subscribed && (!local || call.is_write() || reports) {
+        return Some("host workspace subscription expired".into());
+    }
+    match call {
+        Call::CouncilHistory { repo, .. } | Call::PreviewSharing { repo, .. }
+            if !cx.update(|cx| council::repo_in(scope, repo, cx)) =>
+        {
+            Some("Repository is outside this workspace".into())
+        }
+        _ => None,
+    }
+}
+
+async fn write(
+    cx: &AsyncApp,
+    Pipe { mut tx, mut rx }: Pipe,
+    id: u64,
+    call: Call,
+    scope: &ScopeId,
+    connection: Option<&Connection>,
+) -> Result<()> {
+    let (ack, wait) = oneshot::channel();
+    // The reply pipe can close before accepted work finishes.
+    cx.update(|cx| {
+        let work = dispatch_write(call, scope, true, cx);
+        crate::spawn(cx, async move |_| {
+            let _ = ack.send(work.await);
+        })
+        .detach();
+    });
+    let send = async {
+        tx.send(encode(&Response {
+            id,
+            reply: Reply::Accepted,
+        })?)
+        .await
+        .map_err(|_| closed())?;
+        let reply = wait
+            .await
+            .map_err(|_| closed())?
+            .unwrap_or_else(Reply::from);
+        tx.send(encode(&Response { id, reply })?)
+            .await
+            .map_err(|_| closed())
+    };
+    pin_mut!(send);
+    let run = async {
+        match select(rx.next(), send).await {
+            Either::Left(_) => Err(closed()),
+            Either::Right((result, _)) => result,
+        }
+    };
+    until_disconnect(connection, run).await?
 }
 
 async fn attach_pty(

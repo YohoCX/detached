@@ -365,6 +365,38 @@ pub(crate) fn execute(cx: &mut App, peer: Option<String>, command: Command) -> T
     cx.spawn(async move |_| receive.await.map_err(|_| crate::calls::closed())?)
 }
 
+fn invite(peer: Option<String>, next: &Stored, cx: &AsyncApp) -> Result<Invite> {
+    if !next.enabled {
+        return Err(Access::Off.into());
+    }
+    let code = random_code()?;
+    let deadline = cx.background_executor().now() + LIFETIME;
+    let expires_at = SystemTime::now() + LIFETIME;
+    let routes = peer.as_ref().and_then(|_| {
+        cx.update(|cx| (cx.try_global::<InviteRouting>()?.0)(next.revision, expires_at, cx))
+    });
+    cx.update(|cx| {
+        let issued = IssuedInvite {
+            issuer: peer,
+            deadline,
+            expires_at,
+            status: InviteStatus::Waiting,
+            reply: None,
+            agreed: false,
+            approved: None,
+            spent: false,
+        };
+        let state = cx.global_mut::<Authority>();
+        state.invites.insert(code.clone(), issued);
+        expire(cx, code.clone(), deadline);
+    });
+    Ok(Invite {
+        code,
+        expires_at,
+        routes,
+    })
+}
+
 async fn command_on_host(cx: &AsyncApp, peer: Option<String>, command: Command) -> Result<Reply> {
     if let Some(endpoint) = &peer {
         cx.update(|cx| access(cx, endpoint))?;
@@ -383,38 +415,7 @@ async fn command_on_host(cx: &AsyncApp, peer: Option<String>, command: Command) 
                 .ok_or_else(crate::calls::closed);
         }
         Command::SetEnabled(enabled) => next.enabled = enabled,
-        Command::Invite => {
-            if !next.enabled {
-                return Err(Access::Off.into());
-            }
-            let code = random_code()?;
-            let deadline = cx.background_executor().now() + LIFETIME;
-            let expires_at = SystemTime::now() + LIFETIME;
-            let routes = peer.as_ref().and_then(|_| {
-                cx.update(|cx| (cx.try_global::<InviteRouting>()?.0)(next.revision, expires_at, cx))
-            });
-            cx.update(|cx| {
-                cx.global_mut::<Authority>().invites.insert(
-                    code.clone(),
-                    IssuedInvite {
-                        issuer: peer,
-                        deadline,
-                        expires_at,
-                        status: InviteStatus::Waiting,
-                        reply: None,
-                        agreed: false,
-                        approved: None,
-                        spent: false,
-                    },
-                );
-                expire(cx, code.clone(), deadline);
-            });
-            return Ok(Reply::Invite(Invite {
-                code,
-                expires_at,
-                routes,
-            }));
-        }
+        Command::Invite => return invite(peer, &next, cx).map(Reply::Invite),
         Command::Approve { ref knock } | Command::Deny { ref knock } => {
             let now = cx.background_executor().now();
             let (code, device) = cx
