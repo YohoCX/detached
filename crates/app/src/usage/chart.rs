@@ -11,9 +11,8 @@ use kit::basis::{column, row, small, tiny, title};
 use kit::controls::tip;
 use kit::patterns::empty;
 use kit::theme::Tone;
-use kit::tokens::{DOT, HAIR, radius, space};
+use kit::tokens::{DOT, HAIR, bars, radius, space};
 use ui::fmt::tokens;
-use ui::theme::usage as size;
 
 use super::format::{cost, cost_source, share, share_tip, time, tokens_split};
 
@@ -109,7 +108,7 @@ pub(super) fn days(report: &Report, cx: &App) -> AnyElement {
             row()
                 .id("usage.chart.bars")
                 .test_support()
-                .h(size::CHART_H)
+                .h(bars::HIGH)
                 .items_end()
                 .gap(space::XS / 2.)
                 .overflow_x_scroll()
@@ -140,8 +139,8 @@ fn bar(n: usize, day: &DayRow, report: &Report, most: u64, cx: &App) -> AnyEleme
         .aria_label(format!("{} {}", day.day, tokens(total)))
         .tooltip(tip(words))
         .flex_1()
-        .min_w(size::BAR_MIN_W)
-        .max_w(size::BAR_MAX_W)
+        .min_w(bars::LEAST)
+        .max_w(bars::MOST)
         .h_full()
         .flex()
         .flex_col()
