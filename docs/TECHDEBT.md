@@ -8,6 +8,7 @@ Bugs and shortcuts found after milestone 1, newest first. Features go to [BACKLO
 | 0.11.0 never ran on a real login | the whole client | The real `claude` ran on a fake Messages API (`make agent-test`); a mission, its tasks and asks on the owner's own login, and `codex`, wait for a run. |
 | A task list changed in 0.11 does not open in 0.10.1 | `core::sessions::tasks` | 0.10.1 shows no tasks and refuses to edit them; the file stays as it is. Writing the old field too would let it drop what it does not know. |
 | A server that cannot be reached may hide an open merge request | `sessions/mission/facts.rs` | The next step then says `Open merge request`, in the panel and on Today. |
+| `a_live_mission_is_deleted_from_its_menus_once_nothing_runs_in_it` fell once in more than a hundred runs | `tests/archive.rs` | On a loaded machine on 2026-12-23, its message lost. The cause is not known. |
 | A window on a second monitor is unchecked | `shell/place.rs` | The place, size and state come back in tests; two real monitors were not tried. |
 | Messages held while a mission is prepared may be lost when the app quits | `chat/view/preparing.rs` | They live in memory until the mission's chat exists. |
 | "Waiting for your review" on Today has no test | `today/work.rs` | The fake forge returns no reviewers. |
