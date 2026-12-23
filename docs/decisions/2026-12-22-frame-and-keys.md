@@ -5,7 +5,8 @@ Decided 2026-12-22 by the owner; the full table of keys is in [the plan](../plan
 - **On the left** a menu: Today, Repositories, Machines, History, More, the missions, Settings as a word. Mod+2 hides
   it; the slim form goes.
 - **A mission** is its chat and one panel beside it. The panel can be split in two, one tool under the other (Mod+\), and
-  can fill the window. The center has no free tabs or splits.
+  can fill the window. The center has no free tabs or splits. Its terminals stand under the chat
+  ([since 0.11.1](2026-12-23-terminal-under-chat.md)).
 - **Today** takes the place of Overview, Review and the Needs you sheet.
 - **A repository** opens on its files: the tree on the left, the code on the right. The same view is a tool of a mission.
 - Quick look on Space goes. Shift+Mod+N will open a window when several windows come; there is no chat outside a mission.
