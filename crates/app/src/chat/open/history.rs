@@ -409,7 +409,7 @@ fn edit_history(
             }) = tab
                 && model::find(scope.id(), &session, &repo, n, cx).is_none()
             {
-                dock::close_chat(&ws, &session, &Doc::Chat { repo, n }, window, cx);
+                dock::close_chat(Some(&(ws, session)), &Doc::Chat { repo, n }, window, cx);
             }
             if edit.archived.is_none() {
                 for tab in dock::tabs_in(scope.id(), cx) {

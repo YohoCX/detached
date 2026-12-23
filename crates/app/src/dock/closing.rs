@@ -167,13 +167,16 @@ pub(crate) fn close_docs_where(gone: fn(&AnyView, &App) -> bool, cx: &mut App) {
     }
 }
 
+/// Closes the tab of the chat `doc` in the mission that owns it, or wherever it stands without one.
 pub(crate) fn close_chat(
-    workspace: &str,
-    session: &str,
+    owner: Option<&(String, String)>,
     doc: &Doc,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let Some((workspace, session)) = owner else {
+        return close_docs(|d| d == doc, window, cx);
+    };
     let key = session_key(workspace, session);
     let Some(layouts) = cx.try_global::<Layouts>() else {
         return;
@@ -200,7 +203,7 @@ pub(crate) fn close_chat_later(workspace: String, session: String, doc: Doc, cx:
         let id = cx.try_global::<Layouts>().and_then(|l| l.window);
         if let Some(window) = cx.windows().into_iter().find(|w| Some(w.window_id()) == id) {
             _ = window.update(cx, |_, window, cx| {
-                close_chat(&workspace, &session, &doc, window, cx);
+                close_chat(Some(&(workspace, session)), &doc, window, cx);
             });
         }
     });

@@ -644,17 +644,6 @@ pub(super) fn end(
     if let Some(chat) = chat {
         model::close(&chat, cx);
     }
-    if let Some((workspace, session)) = owner {
-        let doc = Doc::Chat {
-            repo: repo.into(),
-            n,
-        };
-        return dock::close_chat(workspace, session, &doc, window, cx);
-    }
-    let (repo, gone) = (repo.to_string(), n);
-    dock::close_docs(
-        move |d| matches!(d, Doc::Chat { repo: r, n } if *r == repo && *n == gone),
-        window,
-        cx,
-    );
+    let repo = repo.into();
+    dock::close_chat(owner, &Doc::Chat { repo, n }, window, cx);
 }
