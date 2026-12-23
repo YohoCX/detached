@@ -1962,7 +1962,6 @@ dependencies = [
  "detached-kernel",
  "detached-kit",
  "detached-remote",
- "detached-render",
  "detached-ui",
  "embed-resource",
  "futures",
@@ -2122,15 +2121,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
-]
-
-[[package]]
-name = "detached-render"
-version = "0.11.0"
-dependencies = [
- "detached-kit",
- "gpui-kit",
- "tree-sitter-containerfile",
 ]
 
 [[package]]
@@ -3209,27 +3199,6 @@ dependencies = [
  "smallvec",
  "smol",
  "tracing",
- "tree-sitter",
- "tree-sitter-bash",
- "tree-sitter-c",
- "tree-sitter-c-sharp",
- "tree-sitter-cpp",
- "tree-sitter-css",
- "tree-sitter-go",
- "tree-sitter-graphql",
- "tree-sitter-html",
- "tree-sitter-java",
- "tree-sitter-javascript",
- "tree-sitter-json",
- "tree-sitter-lua",
- "tree-sitter-md",
- "tree-sitter-php",
- "tree-sitter-proto",
- "tree-sitter-python",
- "tree-sitter-rust",
- "tree-sitter-sequel",
- "tree-sitter-typescript",
- "tree-sitter-yaml",
  "unicode-segmentation",
  "unicode-width",
  "uuid",

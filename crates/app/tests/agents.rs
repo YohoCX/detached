@@ -127,7 +127,7 @@ fn the_ui_never_says_claude_code() {
     let name = ["Claude", " Code"].concat();
     let dirs = [
         "crates/app/src",
-        "crates/render/src",
+        "crates/kit/src",
         "crates/ui/src",
         "crates/kernel/src",
         "crates/core/src",
