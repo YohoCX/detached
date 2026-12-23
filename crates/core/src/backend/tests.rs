@@ -302,6 +302,25 @@ fn modes_efforts_and_tool_labels_unify_across_providers() {
 }
 
 #[test]
+fn a_lead_hears_when_its_work_needs_a_second_opinion() {
+    use super::{Kind, SESSION_CHAT_INSTRUCTIONS, Spec};
+    use crate::adapters::CLAUDE;
+    use crate::chat_settings::SecondOpinion;
+
+    let told = |chat, opinion| {
+        let mut spec = Spec::new(&CLAUDE, "/scratch", Kind::Chat);
+        (spec.session_chat, spec.second_opinion) = (chat, opinion);
+        spec.instructions().unwrap_or_default()
+    };
+    let big = told(true, SecondOpinion::BigChanges);
+    assert!(big.contains("several repositories or more than about 300 lines"));
+    assert!(big.contains("data, access or money"));
+    assert!(told(true, SecondOpinion::Always).contains("any work ready, big or small"));
+    assert_eq!(told(true, SecondOpinion::Off), SESSION_CHAT_INSTRUCTIONS);
+    assert_eq!(told(false, SecondOpinion::Always), "");
+}
+
+#[test]
 fn instructions_list_session_repos_when_present() {
     use super::{Kind, Spec};
     use crate::adapters::CLAUDE;

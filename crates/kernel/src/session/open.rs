@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use detached_core::backend::{self, Event, Prompt, Spec, Update};
 use detached_core::chat_index;
+use detached_core::chat_settings::SecondOpinion;
 use detached_core::error::Result;
 use detached_core::host as tools;
 use detached_core::limits as quota;
@@ -30,6 +31,7 @@ use crate::blocking;
 use crate::calls::ScopeId;
 use crate::host::Identity;
 use crate::inbox::{self, Wake};
+use crate::settings::Settings;
 use crate::waiting;
 use crate::workspace::Workspace;
 
@@ -89,6 +91,7 @@ impl Session {
         spec.session_chat = workset.as_ref().is_some_and(|(ws, id)| {
             sessions::chat_owner(crate::core(cx), &spec.repo) == Some((ws.as_str(), id.as_str()))
         });
+        spec.second_opinion = SecondOpinion::read(Settings::get(cx));
         Self::open_with(
             spec,
             past,

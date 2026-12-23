@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::adapters::{CLAUDE, PROVIDERS};
 use crate::backend::{Account, Mode, Model, SlashCommand};
 use crate::error::{Error, Result};
-use crate::settings::Settings;
+use crate::settings::{Settings, WorkLimit};
 use crate::state::AppState;
 
 pub const BLOCK: &str = "chat";
@@ -18,6 +18,7 @@ static SAVE: Mutex<()> = Mutex::new(());
 pub struct Preset {
     pub provider: String,
     pub providers: BTreeMap<String, Choices>,
+    pub second_opinion: SecondOpinion,
     #[serde(flatten)]
     other: BTreeMap<String, Value>,
 }
@@ -27,6 +28,7 @@ impl Default for Preset {
         Self {
             provider: CLAUDE.id.into(),
             providers: BTreeMap::new(),
+            second_opinion: SecondOpinion::default(),
             other: BTreeMap::new(),
         }
     }
@@ -73,6 +75,42 @@ impl Works {
         match self {
             Self::OnItsOwn => Mode::Auto,
             Self::StepByStep => Mode::Ask,
+        }
+    }
+}
+
+/// When a lead has a Council review its work before it calls it ready.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecondOpinion {
+    #[default]
+    BigChanges,
+    Always,
+    Off,
+}
+
+impl SecondOpinion {
+    /// Off where no Council may start.
+    pub fn read(settings: &Settings) -> Self {
+        match WorkLimit::read(settings) {
+            WorkLimit::None => Self::Off,
+            _ => Preset::read(settings).second_opinion,
+        }
+    }
+
+    /// What the lead is told.
+    pub const fn brief(self) -> Option<&'static str> {
+        match self {
+            Self::BigChanges => Some(
+                "Before you call big work ready, start a Council `review` of it and deal with the \
+                 findings. Work is big when it changes several repositories or more than about 300 \
+                 lines, or touches data, access or money.",
+            ),
+            Self::Always => Some(
+                "Before you call any work ready, big or small, start a Council `review` of it and \
+                 deal with the findings.",
+            ),
+            Self::Off => None,
         }
     }
 }
@@ -182,6 +220,9 @@ impl Preset {
         if fields.get("provider").is_some_and(|v| !v.is_string()) {
             fields.remove("provider");
         }
+        if (fields.get("second_opinion")).is_some_and(|v| SecondOpinion::deserialize(v).is_err()) {
+            fields.remove("second_opinion");
+        }
         if let Some(providers) = fields.get_mut("providers").and_then(Value::as_object_mut) {
             providers.retain(|_, choices| {
                 let Some(choices) = choices.as_object_mut() else {
@@ -238,6 +279,19 @@ mod tests {
         let raw: Value = saved.block(BLOCK).unwrap();
         assert_eq!(raw["future"], true);
         assert_eq!(raw["providers"]["claude"]["future"], 7);
+    }
+
+    #[test]
+    fn a_second_opinion_is_for_big_changes_until_chosen_and_off_without_councils() {
+        let sb = Sandbox::new();
+        let read = || SecondOpinion::read(&sb.state.get_settings());
+        assert_eq!(read(), SecondOpinion::BigChanges);
+        Preset::save(&sb.state, |p| p.second_opinion = SecondOpinion::Always).unwrap();
+        assert_eq!(read(), SecondOpinion::Always);
+        WorkLimit::None.save(&sb.state).unwrap();
+        assert_eq!(read(), SecondOpinion::Off);
+        WorkLimit::NoLimit.save(&sb.state).unwrap();
+        assert_eq!(read(), SecondOpinion::Always);
     }
 
     #[test]
@@ -301,7 +355,7 @@ mod tests {
         sb.state
             .set_block(
                 BLOCK,
-                json!({"provider": "codex", "future": true, "providers": {
+                json!({"provider": "codex", "second_opinion": "later", "future": true, "providers": {
                     "claude": {"model": "sonnet", "effort": 7, "future": {"number": 42}},
                     "codex": {"mode": "agent"}, "broken": false
                 }}),
@@ -314,6 +368,7 @@ mod tests {
         let saved = Settings::load(&sb.state.config_dir);
         let preset = saved.block::<Preset>(BLOCK).unwrap();
         assert_eq!(preset.provider, "codex");
+        assert_eq!(preset.second_opinion, SecondOpinion::BigChanges);
         assert_eq!(preset.providers["claude"].model.as_deref(), Some("sonnet"));
         assert_eq!(preset.providers["claude"].effort, None);
         assert_eq!(preset.providers["claude"].mode.as_deref(), Some("plan"));

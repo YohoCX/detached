@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::{Kind, Mode, Tools};
 use crate::adapters::Provider;
 use crate::asks::Guard;
+use crate::chat_settings::SecondOpinion;
 use crate::error::Result;
 use crate::skills::Skill;
 use crate::state::AppState;
@@ -57,6 +58,8 @@ pub struct Spec {
     /// The working directory of the conversation.
     pub repo: String,
     pub session_chat: bool,
+    /// When a session chat has its work reviewed.
+    pub second_opinion: SecondOpinion,
     pub extra_dirs: Vec<String>,
     pub session_repos: Vec<(String, String)>,
     pub knowledge: Vec<KnowledgeRoot>,
@@ -93,6 +96,7 @@ impl Spec {
             provider,
             repo: repo.into(),
             session_chat: false,
+            second_opinion: SecondOpinion::Off,
             extra_dirs: vec![],
             session_repos: vec![],
             knowledge: vec![],
@@ -134,6 +138,7 @@ impl Spec {
         let mut parts = Vec::new();
         if self.session_chat {
             parts.push(SESSION_CHAT_INSTRUCTIONS.into());
+            parts.extend(self.second_opinion.brief().map(String::from));
         }
         if !self.session_repos.is_empty() {
             let mut repos = String::from(

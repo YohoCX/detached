@@ -560,6 +560,31 @@ fn how_new_missions_work_is_one_answer_for_every_agent(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn a_second_opinion_is_chosen_for_new_missions(cx: &mut TestAppContext) {
+    use detached_core::chat_settings::SecondOpinion::{self, Always, BigChanges, Off};
+    use detached_core::settings::WorkLimit;
+
+    let cx = &mut open_app_with(cx, |sb| {
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    cx.update(|_, cx| settings::open(cx, "chat"));
+    let row = |cx: &mut TestApp| cx.find("chat.defaults.opinion.row").unwrap().bounds();
+    let height = row(cx).size.height;
+    assert_eq!(cx.settings(SecondOpinion::read), BigChanges);
+    for (at, want) in [(1usize, Always), (2, Off), (0, BigChanges)] {
+        cx.update(|w, cx| w.within("chat.defaults.opinion").click(("option", at), cx));
+        wait_until(cx, |cx| cx.settings(SecondOpinion::read) == want);
+        assert_eq!(row(cx).size.height, height, "another answer moves no row");
+    }
+    WorkLimit::None.save(&cx.sb.state).unwrap();
+    cx.update(|w, cx| {
+        w.within("chat.defaults.opinion")
+            .click(("option", 1usize), cx)
+    });
+    wait_until(cx, |cx| cx.settings(SecondOpinion::read) == Off);
+}
+
+#[gpui_kit::test]
 fn settings_pages_hold_layout_at_130_percent_for_git_accounts_env_and_appearance(
     cx: &mut TestAppContext,
 ) {
