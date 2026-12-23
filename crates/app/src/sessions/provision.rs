@@ -561,7 +561,7 @@ impl Sheet {
                             return;
                         }
                         if resume {
-                            resumed(&scope, &set, window, cx);
+                            resumed(&scope, &set, cx);
                         }
                         if archive {
                             Workspace::global(cx).update(cx, |w, cx| {
@@ -654,7 +654,7 @@ impl Sheet {
                 if reopening && set.archived.is_none() {
                     s.close(cx);
                     if Workspace::get(cx).scope().id() == scope.id() {
-                        resumed(&scope, &set, window, cx);
+                        resumed(&scope, &set, cx);
                     }
                     return;
                 }
@@ -761,15 +761,9 @@ fn valid(f: &Form) -> bool {
             .all(|r| r.adopt || matches!(r.preview, Some(Ok(_))))
 }
 
-fn resumed(scope: &Scope, set: &Workset, window: &mut Window, cx: &mut App) {
+fn resumed(scope: &Scope, set: &Workset, cx: &mut App) {
     kernel::activity::say(format!("Resumed {} as you left it.", set.name), false, cx);
     select(scope, &set.id, cx);
-    let scope = scope.id().clone();
-    window.defer(cx, move |window, cx| {
-        if Workspace::get(cx).scope().id() == &scope {
-            crate::files::show_tree(window, cx);
-        }
-    });
 }
 
 fn select(scope: &Scope, id: &str, cx: &mut App) {
