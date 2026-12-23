@@ -1,7 +1,8 @@
 //! The app for an agent to drive: `DRIVE=<dir> [REPOS=<n>] cargo test -p detached-app --test drive`
-//! (`make drive`) seeds a sandbox with n repos (3), each with a diff, and the fake Claude, opens
-//! the app over it in a headless window, and answers one command per connection on `<dir>/sock`
-//! with one JSON line; shots go to `<dir>`. Without DRIVE it drives itself once, as the test.
+//! (`make drive`) seeds a sandbox with n repos (3), each with a diff, and the fake Claude, or with
+//! nothing for `REPOS=0`, as a new user has it, opens the app over it in a headless window, and
+//! answers one command per connection on `<dir>/sock` with one JSON line; shots go to `<dir>`.
+//! Without DRIVE it drives itself once, as the test.
 //! macOS and Linux, on the main thread macOS's platform needs.
 
 mod chat_shots;
@@ -88,6 +89,9 @@ mod drive {
         let (mut cx, window) = common::headless(&sb, |_| {});
         // As the app does, so edits in the repos show without a Fetch.
         cx.update(kernel::invalidate::watch);
+        if repos == 0 {
+            cx.update(detached_app::today::welcome);
+        }
         let mut d = Driver { cx, window, dir };
         loop {
             let Ok(stream) = rx.try_recv() else {
@@ -113,6 +117,11 @@ mod drive {
     }
 
     fn seed(sb: &Sandbox, repos: usize) {
+        if repos == 0 {
+            // No agent of the caller's is found.
+            sb.state.env.write().unwrap().path = "/usr/bin:/bin".into();
+            return;
+        }
         let folder = sb.path("repos");
         fs::create_dir_all(&folder).unwrap();
         api::add_folder(&sb.state, None, folder.display().to_string()).unwrap();
@@ -120,21 +129,19 @@ mod drive {
             let repo = common::repo(sb, &format!("repo-{i}"));
             fs::write(repo.join("README.md"), "hello\nchanged\n").unwrap();
         }
-        if repos > 0 {
-            let main = folder.join("repo-1");
-            let tree = sb.path("renewal");
-            sb.git(
-                &main,
-                &[
-                    "worktree",
-                    "add",
-                    "-b",
-                    "feature/renewal",
-                    &tree.display().to_string(),
-                ],
-            );
-            fs::write(tree.join("renewal.txt"), "Notes for the renewal.\n").unwrap();
-        }
+        let main = folder.join("repo-1");
+        let tree = sb.path("renewal");
+        sb.git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feature/renewal",
+                &tree.display().to_string(),
+            ],
+        );
+        fs::write(tree.join("renewal.txt"), "Notes for the renewal.\n").unwrap();
         common::claude(sb, &detached_core::testutil::claude::fake());
     }
 
