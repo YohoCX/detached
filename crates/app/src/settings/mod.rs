@@ -57,6 +57,7 @@ enum OpenTarget {
     Agent {
         scope: Scope,
         provider: &'static str,
+        log_in: bool,
     },
     SharingCheck(sharing::CheckLink),
     SharedSkill(sharing::ItemFocus),

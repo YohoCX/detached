@@ -114,8 +114,11 @@ impl Session {
 
     pub(super) fn renewed(&mut self) {
         if std::mem::take(&mut self.renewal.replaces) {
-            if self.renewal.fresh.is_some() {
-                return self.note("Fresh start".into());
+            if let Some(fresh) = &self.renewal.fresh {
+                return self.note(match fresh.handed {
+                    true => format!("Went on with {}", self.spec.provider.short_name),
+                    false => "Fresh start".into(),
+                });
             }
             let version = self.version.as_deref().unwrap_or_default();
             self.note(format!(

@@ -9,6 +9,7 @@ use std::time::Duration;
 use detached_core::adapters::{self, Catalog, Cli, Config, Entry, Installed, PROVIDERS, Provider};
 use detached_core::adapters::{BLOCK, CouncilStart, LoginStatus, Version};
 use detached_core::error::{Error, Result};
+use detached_core::limits::{self, Snapshot};
 use detached_core::state::AppState;
 use detached_core::update::Progress;
 use gpui::{App, AppContext, Context, Entity, Global, Task};
@@ -231,6 +232,31 @@ impl Agents {
             Some(_) => row.installed.current.as_ref(),
             None => Some(cli),
         }
+    }
+
+    /// Another agent than `provider` that is on, logged in and has something left of its limits.
+    pub fn stand_in(
+        &self,
+        provider: &Provider,
+        config: &Config,
+        limits: &Snapshot,
+    ) -> Option<&'static Provider> {
+        let now = detached_core::os::now_ms();
+        let ready = |r: &&Row| {
+            let p = r.provider;
+            p.id != provider.id
+                && config.shows(p)
+                && r.cli.as_ref().map(|c| c.login) == Some(LoginStatus::LoggedIn)
+                && self.usable(p, config).is_some()
+                && !limits::used_up(limits.current(p.id), now)
+        };
+        self.rows.iter().find(ready).map(|r| r.provider)
+    }
+
+    pub fn logged_out(&self, provider: &Provider) -> bool {
+        self.row(provider.id)
+            .and_then(|r| r.cli.as_ref())
+            .is_some_and(|c| c.login == LoginStatus::LoggedOut)
     }
 
     /// The newest entry the provider's adapter can install by hand, cool-down or not.

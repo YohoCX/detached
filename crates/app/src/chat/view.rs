@@ -100,6 +100,7 @@ pub struct ChatView {
     changed_files: HashSet<At>,
     /// The past conversations of the provider it names.
     past: Option<(&'static str, Interest<Vec<Past>>)>,
+    agents: Entity<Agents>,
     quota: Option<Interest<Snapshot>>,
     plugins: Option<Interest<Vec<detached_core::plugins::Plugin>>>,
     /// The provider the box's placeholder names.
@@ -147,8 +148,11 @@ impl ChatView {
             s.set_value(draft.text, window, cx);
             s.focus(window, cx);
         });
-        let agents = Agents::global(cx);
-        agents.update(cx, |a, cx| a.ensure_loaded(cx));
+        let scope = session.read(cx).scope().clone();
+        let agents = Agents::in_scope(cx, &scope);
+        if local {
+            agents.update(cx, |a, cx| a.ensure_loaded(cx));
+        }
         let mut subscriptions = vec![
             cx.observe(&Workspace::global(cx), |_, _, cx| cx.notify()),
             cx.observe_in(&session, window, |this, session, window, cx| {
@@ -254,6 +258,7 @@ impl ChatView {
             telling: None,
             changed_files: HashSet::new(),
             past,
+            agents,
             quota,
             plugins,
             named: p.id,

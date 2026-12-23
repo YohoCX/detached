@@ -8,7 +8,7 @@ use gpui_kit::{
     AnyView, App, AppContext, Context, EntityId, Global, IntoElement, Render, Subscription, Task,
     Window, WindowId,
 };
-use kernel::calls::{Machine, ScopeId, SettingsPage};
+use kernel::calls::{Machine, Scope, ScopeId, SettingsPage};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
@@ -264,19 +264,27 @@ pub(crate) fn observe_repo<V: 'static>(
     }
 }
 
-pub(crate) fn open_agent(
-    scope: kernel::calls::Scope,
-    provider: &'static str,
-    window: &Window,
-    cx: &mut App,
-) {
+pub(crate) fn open_agent(scope: Scope, provider: &'static str, window: &Window, cx: &mut App) {
+    show_agent(scope, provider, false, window, cx);
+}
+
+/// Opens Settings at the agent `provider` with its login begun.
+pub(crate) fn log_in(scope: Scope, provider: &'static str, window: &Window, cx: &mut App) {
+    show_agent(scope, provider, true, window, cx);
+}
+
+fn show_agent(scope: Scope, provider: &'static str, log_in: bool, window: &Window, cx: &mut App) {
     let window = window.window_handle().window_id();
     if let Some(o) = cx.try_global::<GlobalOpener>() {
         o.0.clone().update(cx, |_, cx| {
             cx.emit(Open(
                 "agents",
                 Some(window),
-                Some(OpenTarget::Agent { scope, provider }),
+                Some(OpenTarget::Agent {
+                    scope,
+                    provider,
+                    log_in,
+                }),
             ));
         });
     }
