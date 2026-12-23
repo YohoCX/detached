@@ -487,9 +487,6 @@ fn tip_of(cx: &mut VisualTestContext, id: &'static str) -> String {
 
 /// Opens `trigger`'s drawn menu and picks `label` in it.
 fn pick(cx: &mut VisualTestContext, trigger: &'static str, label: &str) {
-    if trigger == "pane.new" && cx.find("pane.new").is_none() {
-        cx.click("sessions.row.main");
-    }
     if let "chat.model" | "chat.effort" | "chat.mode" | "chat.plugin" = trigger {
         cx.click(if trigger == "chat.mode" {
             trigger
@@ -508,16 +505,12 @@ fn pick(cx: &mut VisualTestContext, trigger: &'static str, label: &str) {
 }
 
 fn new_chat(cx: &mut VisualTestContext) {
-    if cx.workspace(|w, _| w.session_id() == detached_core::sessions::MAIN) {
-        let name = cx.workspace(|w, _| w.name_of(w.session_current().unwrap()).to_string());
-        pick(cx, "pane.new", "New chat in a repo…");
-        if cx.find("palette").is_some() {
-            cx.input(&name);
-            cx.press("enter");
-        }
-    } else {
-        pick(cx, "pane.new", "New chat");
+    if cx.workspace(|w, _| w.session_id() != detached_core::sessions::MAIN) {
+        return act(cx, "agent.chat");
     }
+    let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
+    cx.update(|_, cx| chat::new_chat(repo, cx));
+    settle(cx);
 }
 
 fn with_saved_chats(cx: &mut TestAppContext, seed: impl FnOnce(&Sandbox)) -> TestApp {

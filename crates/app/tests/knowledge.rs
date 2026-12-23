@@ -98,6 +98,7 @@ fn ui_marks_repo_read_only_hides_write_actions_excludes_from_sessions_and_passes
     assert!(cx.find("worktrees.create").is_none());
 
     // New work cannot take the read-only repository.
+    cx.update(|_, cx| settings::close(cx));
     act(cx, "mission.new");
     wait_until(cx, |cx| cx.find("today.repo.api").is_some());
     assert!(cx.find("today.repo.docs").is_none());

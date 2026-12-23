@@ -281,10 +281,8 @@ fn a_mission_says_what_its_chats_need_first(cx: &mut TestAppContext) {
     cx.update(|_, cx| chat::ask(repo.clone(), "wait allow; ask".into(), cx));
     says(cx, "Working");
     cx.click("page.today");
-    assert!(
-        cx.find(SharedString::from(format!("today.working.{session}")))
-            .is_some()
-    );
+    let working = SharedString::from(format!("today.working.{session}"));
+    wait_until(cx, |cx| cx.find(working.clone()).is_some());
     std::fs::write(cx.sb.path("claude/allow"), "").unwrap();
     says(cx, "1 ask");
     let count = cx.update(|w, cx| {
