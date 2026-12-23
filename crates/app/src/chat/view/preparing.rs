@@ -2,8 +2,8 @@
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    Context, Div, InteractiveElement, IntoElement, ParentElement, Pixels,
-    StatefulInteractiveElement, Styled, div,
+    Context, Div, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
+    Styled, div,
 };
 use kernel::calls::ChatAction;
 use kernel::chat::Preparing;
@@ -19,7 +19,6 @@ impl ChatView {
     pub(super) fn preparing(
         &self,
         preparing: &Preparing,
-        inset: Pixels,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let said = preparing.messages.iter().enumerate().map(|(i, held)| {
@@ -49,7 +48,7 @@ impl ChatView {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .px(inset)
+            .px(space::MD)
             .pt(space::XL)
             .child(talk.children(said).child(line))
     }

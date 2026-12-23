@@ -97,7 +97,7 @@ impl ChatView {
             .flex()
             .flex_wrap()
             .min_w_0()
-            .max_h((self.panel_height * 0.2).max(height::message() * 1.5))
+            .max_h((self.panel.height * 0.2).max(height::message() * 1.5))
             .overflow_y_scroll()
             .gap(space::XS)
             .children(pasted)

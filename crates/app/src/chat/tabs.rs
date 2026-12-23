@@ -12,7 +12,7 @@ use kernel::calls::{Machine, ScopeId};
 use kernel::chat::{self as model, Chat, Chats, State};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
-use ui::{self, Icon, theme};
+use kit::controls::{State as Mark, mark};
 
 use super::open::{fresh_session_chat, tab_session};
 use super::{session, view};
@@ -413,25 +413,6 @@ pub fn name_of(id: &str, cx: &App) -> String {
     }
 }
 
-/// How a chat stands: working, waiting for you, done, stopped, failed, or not started.
-pub(crate) fn state_icon(state: State, cx: &App) -> AnyElement {
-    let t = theme(cx);
-    let (icon, color) = match state {
-        State::Working => return ui::icon_slot(ui::spinner(t.accent)).into_any_element(),
-        State::Waiting => (Icon::Question, t.warning),
-        State::Done => (Icon::Check, t.success),
-        State::Stopped => (Icon::Stop, t.muted),
-        State::Failed => (Icon::Error, t.error),
-        State::Idle => (Icon::Chat, t.muted),
-    };
-    ui::icon_slot(
-        div()
-            .text_color(color)
-            .child(icon.size(ui::theme::control::SMALL_ICON)),
-    )
-    .into_any_element()
-}
-
 pub(crate) fn tab_title(repo: &str, n: u32, cx: &App) -> SharedString {
     let chat = find(repo, n, cx).map(|s| s.read(cx));
     match chat.and_then(|c| c.title(cx)) {
@@ -521,16 +502,19 @@ impl DocKind for ChatDocs {
         let Doc::Chat { repo, n } = doc else {
             unreachable!()
         };
-        let state = find(repo, *n, cx)
-            .map(|c| c.read(cx).state(cx))
-            .filter(|s| matches!(s, State::Working | State::Waiting))?;
+        let state = find(repo, *n, cx)?.read(cx).state(cx);
+        let sign = match state {
+            State::Working => Mark::Running,
+            State::Waiting => Mark::Waiting,
+            _ => return None,
+        };
         Some(
             div()
                 .id(SharedString::from(format!("{}.state", self.id(doc))))
                 .test_support()
                 .flex_none()
                 .aria_label(SharedString::from(format!("{state:?}")))
-                .child(state_icon(state, cx))
+                .child(mark(sign))
                 .into_any_element(),
         )
     }

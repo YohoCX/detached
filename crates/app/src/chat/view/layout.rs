@@ -13,7 +13,6 @@ use kernel::doc::Location;
 use kit::basis::{Icon, column, row, title};
 use kit::controls::{Menu, button, item, menu};
 use kit::tokens::{height, space, width};
-use ui::theme::chat as size;
 
 use super::ChatView;
 use super::transcript::Transcript;
@@ -24,7 +23,7 @@ const AWAY: Duration = Duration::from_secs(1);
 
 impl ChatView {
     /// A chat without messages: the box in the middle, past conversations under it.
-    pub(super) fn welcome(&self, foot: Div, inset: Pixels, cx: &mut Context<Self>) -> Div {
+    pub(super) fn welcome(&self, foot: Div, cx: &mut Context<Self>) -> Div {
         let place = crate::chat::chat_place(self.session.read(cx), cx);
         let words = SharedString::from(match place.as_str() {
             "" | NEW_MISSION => "What should we work on?".to_owned(),
@@ -42,7 +41,7 @@ impl ChatView {
                     .aria_label(words.clone())
                     .flex_none()
                     .justify_center()
-                    .px(inset)
+                    .px(space::MD)
                     .pb(space::SM)
                     .child(title(words)),
             )
@@ -56,7 +55,7 @@ impl ChatView {
                     .flex_grow(1.6)
                     .flex_basis(Pixels::ZERO)
                     .min_h_0()
-                    .px(inset)
+                    .px(space::MD)
                     .overflow_y_scroll()
                     .child(past),
             )
@@ -98,7 +97,6 @@ impl ChatView {
     pub(super) fn transcript_pane(
         &self,
         transcript: Rc<Transcript>,
-        inset: Pixels,
         find_open: bool,
         cx: &mut Context<Self>,
     ) -> ObservedElement<Stateful<Div>> {
@@ -106,12 +104,12 @@ impl ChatView {
         let list_h = self.list.viewport_bounds().size.height;
         let end_room = match self.queue_removed.is_empty() {
             true => space::LG,
-            false => size::status() * 2. + space::LG,
+            false => height::message() * 2. + space::LG,
         };
         let ask_pane_h = if list_h > Pixels::ZERO {
             list_h - end_room
         } else {
-            (self.transcript_height - size::PAD - size::GAP - end_room).max(Pixels::ZERO)
+            (self.transcript_height - space::SM - space::ICON - end_room).max(Pixels::ZERO)
         };
         let me = self.me.clone();
         let rows = list(self.list.clone(), move |ix, window, cx| {
@@ -128,7 +126,7 @@ impl ChatView {
                 .w_full()
                 .flex()
                 .justify_center()
-                .px(inset + (width::input() - width::chat()) / 2.)
+                .px(space::MD + (width::input() - width::chat()) / 2.)
                 .when(last, |d| d.pb(end_room))
                 .child(
                     div()
@@ -140,7 +138,7 @@ impl ChatView {
                 )
                 .into_any_element()
         });
-        let overlays = self.transcript_overlays(inset, cx);
+        let overlays = self.transcript_overlays(cx);
         let me_transcript = self.me.clone();
         let measure_transcript = canvas(
             move |bounds, _, cx| {
@@ -162,18 +160,18 @@ impl ChatView {
             .items_center()
             .flex_1()
             .min_h_0()
-            .pt(size::PAD)
+            .pt(space::SM)
             .when(find_open, |d| {
-                d.pt(size::PAD + height::control() + space::LG)
+                d.pt(space::SM + height::control() + space::LG)
             })
-            .pb(size::GAP)
+            .pb(space::ICON)
             .child(rows.size_full())
             // After the list, which by then knows where it stands.
             .child(measure_transcript)
             .children(overlays)
     }
 
-    fn transcript_overlays(&self, inset: Pixels, cx: &mut Context<Self>) -> Option<Div> {
+    fn transcript_overlays(&self, cx: &mut Context<Self>) -> Option<Div> {
         let latest = (!self.stick).then(|| self.latest_pill(cx));
         let removed = self.queue_removed_toasts(cx);
         (latest.is_some() || removed.is_some()).then(|| {
@@ -182,7 +180,7 @@ impl ChatView {
                 .bottom(space::MD)
                 .left_0()
                 .right_0()
-                .px(inset)
+                .px(space::MD)
                 .flex()
                 .flex_col()
                 .items_center()
@@ -207,7 +205,6 @@ impl ChatView {
     pub(super) fn foot(
         &mut self,
         panel_h: Pixels,
-        inset: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -219,7 +216,7 @@ impl ChatView {
             .flex()
             .flex_none()
             .justify_center()
-            .px(inset)
+            .px(space::MD)
             .pt(space::SM)
             .pb(space::LG)
             .child(

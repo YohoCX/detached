@@ -14,10 +14,10 @@ use gpui_kit::{
 use kernel::activity::{Activity, Level, Notice, NoticeTick, ToastAction, ToastSignal};
 use kernel::blocking;
 use kit::Tone;
-use kit::basis::code;
+use kit::basis::{appear, code};
 use kit::controls::{Button, button};
 use kit::patterns::{notice, notices};
-use kit::tokens::text;
+use kit::tokens::{space, text};
 
 use crate::{actions, dock, sessions, shell};
 pub struct Notices {
@@ -179,7 +179,7 @@ fn card(n: Notice, focus: &FocusHandle, cx: &App) -> impl IntoElement + use<> {
     }))
     .children(files);
     let card = div().flex_none().child(card);
-    ui::appear(("notice.in", id as usize), card, 8., ui::motion::FAST)
+    appear(("notice.in", id as usize), card, space::SM)
 }
 
 fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {

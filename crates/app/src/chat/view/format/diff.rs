@@ -1,6 +1,8 @@
 use detached_core::backend::{EditBody, Tool};
 use gpui_kit::{App, Div, ParentElement, Styled, div};
-use ui::{space, theme};
+use kit::basis::column;
+use kit::colors;
+use kit::tokens::space;
 
 use super::{ASK_FOLD_CHARS, ASK_FOLD_LINES};
 
@@ -186,51 +188,25 @@ pub(crate) fn diff_text(lines: &[(DiffLine, String)]) -> String {
 }
 
 pub(crate) fn render_diff(lines: &[(DiffLine, String)], cx: &App) -> Div {
-    let t = theme(cx);
-    div()
-        .flex()
-        .flex_col()
+    let c = colors(cx);
+    let changed = |sign, color, ground, text: &str| {
+        div()
+            .flex()
+            .bg(ground)
+            .child(div().flex_none().text_color(color).child(sign))
+            .child(div().min_w_0().child(text.to_owned()))
+    };
+    column()
         .w_full()
+        .gap_0()
+        .text_color(c.t1)
         .children(lines.iter().map(|(kind, text)| {
-            match kind {
-                DiffLine::Header => div()
-                    .w_full()
-                    .px(space::XS)
-                    .text_color(t.muted)
-                    .whitespace_normal()
-                    .child(text.clone()),
-                DiffLine::Context => div()
-                    .w_full()
-                    .px(space::XS)
-                    .text_color(t.fg)
-                    .whitespace_normal()
-                    .child(format!(" {text}")),
-                DiffLine::Added => div()
-                    .flex()
-                    .w_full()
-                    .px(space::XS)
-                    .bg(t.added_bg)
-                    .child(div().flex_none().text_color(t.added).child("+"))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_color(t.fg)
-                            .whitespace_normal()
-                            .child(text.clone()),
-                    ),
-                DiffLine::Removed => div()
-                    .flex()
-                    .w_full()
-                    .px(space::XS)
-                    .bg(t.deleted_bg)
-                    .child(div().flex_none().text_color(t.deleted).child("-"))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_color(t.fg)
-                            .whitespace_normal()
-                            .child(text.clone()),
-                    ),
-            }
+            let line = match kind {
+                DiffLine::Header => div().text_color(c.t2).child(text.clone()),
+                DiffLine::Context => div().child(format!(" {text}")),
+                DiffLine::Added => changed("+", c.good, c.added(), text),
+                DiffLine::Removed => changed("-", c.bad, c.removed(), text),
+            };
+            line.w_full().px(space::XS).whitespace_normal()
         }))
 }

@@ -15,6 +15,7 @@ use gpui_kit::{
 use kernel::session::{Item, State};
 use kernel::workspace::Workspace;
 use kit::Tone;
+use kit::basis::appear;
 use kit::markdown::Markdown;
 use kit::tokens::{radius, space};
 
@@ -648,7 +649,7 @@ impl ChatView {
         );
         let el = div().flex().flex_col().pt(gap).child(el);
         match i >= self.seen {
-            true => ui::appear(("chat.in", i), el, 4., ui::motion::BASE).into_any_element(),
+            true => appear(("chat.in", i), el, space::XS).into_any_element(),
             false => el.into_any_element(),
         }
     }
