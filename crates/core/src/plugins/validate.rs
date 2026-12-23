@@ -9,8 +9,12 @@ use super::{catalog, mcp, other};
 use crate::error::Result;
 use crate::store::{Files, Links};
 
+pub(super) const MAX_FILE_EXTENSIONS: usize = 32;
+pub(super) const MAX_FILE_EXT_LEN: usize = 12;
+
 pub(super) fn needs_consent(m: &Manifest, files: &Files, links: &Links) -> bool {
     m.commands().next().is_some()
+        || !m.files.is_empty()
         || files.keys().chain(links.keys()).any(|path| {
             matches!(
                 path.components().next(),
@@ -57,9 +61,9 @@ pub(super) fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
     let bad = |e: toml::de::Error| other(format!("plugin.toml: {}", e.message()));
     let raw: toml::Table = toml::from_str(text).map_err(bad)?;
     let version = match raw.get("detached").and_then(toml::Value::as_integer) {
-        Some(v @ (1 | 2)) => v,
-        Some(3..) => return Err(other("This plugin needs a newer Detached")),
-        _ => return Err(other("plugin.toml needs detached = 1 or 2")),
+        Some(v @ 1..=3) => v,
+        Some(4..) => return Err(other("This plugin needs a newer Detached")),
+        _ => return Err(other("plugin.toml needs detached = 1, 2 or 3")),
     };
     let m: Manifest = toml::from_str(text).map_err(bad)?;
     if let Some(t) = &m.tracker
@@ -296,6 +300,11 @@ pub(super) fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
         }
         check_binaries("mcp.binary", &mcp.binary)?;
     }
+    check_docs_and_files(&m, version)?;
+    Ok(m)
+}
+
+fn check_docs_and_files(m: &Manifest, version: i64) -> Result<()> {
     if let Some(docs) = &m.docs {
         if let Some(run) = &docs.run {
             check_runner(run, "[docs]")?;
@@ -303,7 +312,63 @@ pub(super) fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
             return Err(other("[docs] needs run or an [mcp] server"));
         }
     }
-    Ok(m)
+    if m.files.is_empty() {
+        return Ok(());
+    }
+    if version < 3 {
+        return Err(other("[[files]] requires detached = 3"));
+    }
+    let mut total_exts = 0usize;
+    for f in &m.files {
+        if f.extensions.is_empty() && f.names.is_empty() {
+            return Err(other("[[files]] needs at least one extension or name"));
+        }
+        total_exts += f.extensions.len();
+        if total_exts > MAX_FILE_EXTENSIONS {
+            return Err(other(format!(
+                "[[files]] can list at most {MAX_FILE_EXTENSIONS} extensions in all"
+            )));
+        }
+        for ext in &f.extensions {
+            if !valid_file_ext(ext) {
+                return Err(other(format!(
+                    "{ext:?} is not a file extension: a-z and 0-9, 1 to {MAX_FILE_EXT_LEN} chars"
+                )));
+            }
+        }
+        for name in &f.names {
+            if !valid_file_name(name) {
+                return Err(other(format!(
+                    "{name:?} is not a file name: non-empty with no slashes"
+                )));
+            }
+        }
+        if let Some(private) = &f.private
+            && !valid_file_name(private)
+        {
+            return Err(other(format!(
+                "{private:?} is not a private name: non-empty with no slashes"
+            )));
+        }
+        if let Some(run) = &f.run {
+            check_runner(run, "[[files]]")?;
+        } else if m.mcp.is_none() {
+            return Err(other("[[files]] needs run or an [mcp] server"));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn valid_file_ext(ext: &str) -> bool {
+    (1..=MAX_FILE_EXT_LEN).contains(&ext.len())
+        && ext
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+pub(super) fn valid_file_name(name: &str) -> bool {
+    !matches!(name.trim(), "" | "." | "..")
+        && !name.contains(|c: char| matches!(c, '/' | '\\') || c.is_control())
 }
 
 fn check_binaries(section: &str, binaries: &BTreeMap<String, Binary>) -> Result<()> {

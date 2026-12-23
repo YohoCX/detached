@@ -1,3 +1,4 @@
+pub(crate) mod files;
 mod output;
 
 use std::collections::{BTreeSet, HashMap};
@@ -1293,17 +1294,11 @@ pub(crate) fn search_ext_docs(
     query: &str,
     provider: Option<&str>,
     limit: usize,
-    cancel: &detached_core::state::Cancel,
+    cancel: &Cancel,
 ) -> Result<Reply> {
-    detached_core::ext_docs::search_with_errors(
-        core,
-        workspace_id(workspace),
-        query,
-        provider,
-        limit,
-        cancel,
-    )
-    .map(Reply::PluginExtDocsSearch)
+    let ws = workspace_id(workspace);
+    detached_core::ext_docs::search_with_errors(core, ws, query, provider, limit, cancel)
+        .map(Reply::PluginExtDocsSearch)
 }
 
 pub(crate) fn get_ext_doc(

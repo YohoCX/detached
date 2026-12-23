@@ -188,6 +188,13 @@ pub fn fake_hook() -> PathBuf {
         .clone()
 }
 
+/// Builds `fake_files` once and returns its executable.
+pub fn fake_files() -> PathBuf {
+    static FAKE: OnceLock<PathBuf> = OnceLock::new();
+    FAKE.get_or_init(|| bin("detached-fakes", "fake_files"))
+        .clone()
+}
+
 /// Whether `pid` runs, a zombie counting as gone.
 pub fn alive(pid: u32) -> bool {
     if cfg!(windows) {

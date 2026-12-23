@@ -148,6 +148,29 @@ pub enum Call {
         provider: String,
         id: String,
     },
+    PluginFilesTakers {
+        path: String,
+    },
+    PluginFileRead {
+        plugin: String,
+        path: String,
+        text: String,
+    },
+    PluginFileRun {
+        plugin: String,
+        path: String,
+        text: String,
+        mark: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        environment: Option<String>,
+    },
+    PluginFileComplete {
+        plugin: String,
+        path: String,
+        text: String,
+        line: u32,
+        column: u32,
+    },
     EnvOverrides {
         checkout: String,
     },
@@ -376,6 +399,10 @@ impl Call {
             | Self::CheckPluginUpdate(_)
             | Self::PluginExtDocsSearch { .. }
             | Self::PluginExtDocGet { .. }
+            | Self::PluginFilesTakers { .. }
+            | Self::PluginFileRead { .. }
+            | Self::PluginFileRun { .. }
+            | Self::PluginFileComplete { .. }
             | Self::EnvOverrides { .. }
             | Self::ProcessDefinitions { .. }
             | Self::CheckScripts { .. }
@@ -579,6 +606,10 @@ pub(crate) enum Reply {
     PluginUpdate(Option<Box<detached_core::plugins::GitUpdate>>),
     PluginExtDocsSearch(Vec<detached_core::ext_docs::ProviderHits>),
     PluginExtDocGet(Box<detached_core::ext_docs::ExternalDoc>),
+    PluginFilesTakers(Vec<detached_core::plugins::files::Taker>),
+    PluginFileRead(detached_core::plugins::files::ReadResult),
+    PluginFileRun(detached_core::plugins::files::RunResult),
+    PluginFileComplete(detached_core::plugins::files::CompleteResult),
     EnvOverrides([detached_core::secrets::Profiles; 2]),
     ProcessDefinitions(Vec<detached_core::processes::Entry>),
     ProcessExists(String),

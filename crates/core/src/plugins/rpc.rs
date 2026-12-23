@@ -1,8 +1,7 @@
 //! Blocking line-delimited JSON-RPC 2.0 stdio client and lazy daemon pool for plugins.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::process::ChildStdin;
+use std::io::{BufRead, BufReader, Read};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -10,21 +9,36 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::run::with_spec_redacted;
+use super::pipe::{self, Asks, Broken, HostFn, Incoming, MAX_ASKS, Outbox, RpcCall};
+use super::run::with_spec_resolved;
 use super::{Cmd, MAX, Plugin, Scope};
 use crate::error::{Error, Result};
 use crate::proc::{self, Proc};
-use crate::state::AppState;
+use crate::state::{AppState, Cancel};
 
-const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_GRACE: Duration = Duration::from_millis(200);
 
-type Key = (Scope, String);
-type Pending = Arc<Mutex<Option<HashMap<u64, mpsc::Sender<Result<Value>>>>>>;
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Channel {
+    Tracker,
+    Files(usize),
+}
+
+type Key = (Scope, String, Channel);
+type Pending = Arc<Mutex<Option<HashMap<u64, mpsc::Sender<Incoming>>>>>;
+
+fn channel_for(cmd: Cmd<'_>) -> Channel {
+    match cmd {
+        Cmd::Files(idx) => Channel::Files(idx),
+        _ => Channel::Tracker,
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Pool {
     daemons: Mutex<HashMap<Key, Arc<Daemon>>>,
+    turns: Mutex<HashMap<Key, Arc<Mutex<()>>>>,
 }
 
 impl Pool {
@@ -39,18 +53,36 @@ impl Pool {
         self.call_timed(state, plugin, cmd, method, params, CALL_TIMEOUT)
     }
 
-    fn call_timed(
+    pub(crate) fn call_with(
         &self,
         state: &AppState,
         plugin: &Plugin,
         cmd: Cmd<'_>,
-        method: &str,
-        params: Value,
-        timeout: Duration,
+        call: RpcCall<'_>,
+        host: Option<&mut HostFn<'_>>,
     ) -> Result<Value> {
-        let key = (plugin.scope.clone(), plugin.manifest.id.clone());
-        let daemon = self.ensure(state, plugin, cmd, &key)?;
-        match daemon.call(method, params, timeout) {
+        let key = (
+            plugin.scope.clone(),
+            plugin.manifest.id.clone(),
+            channel_for(cmd),
+        );
+        let stopped = || call.cancel.load(Ordering::SeqCst);
+        let turn = self
+            .turns
+            .lock()
+            .unwrap()
+            .entry(key.clone())
+            .or_default()
+            .clone();
+        let _turn = call
+            .alone
+            .then(|| pipe::take_turn(&turn, &stopped))
+            .transpose()?;
+        if stopped() {
+            return Err(Error::Cancelled);
+        }
+        let daemon = self.ensure(state, plugin, cmd, &key, call.cancel)?;
+        match daemon.call_with(call, host) {
             Ok(v) => Ok(v),
             Err(e) => {
                 if !daemon.alive() {
@@ -61,10 +93,42 @@ impl Pool {
         }
     }
 
+    fn call_timed(
+        &self,
+        state: &AppState,
+        plugin: &Plugin,
+        cmd: Cmd<'_>,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value> {
+        let cancel = Cancel::default();
+        self.call_with(
+            state,
+            plugin,
+            cmd,
+            RpcCall {
+                method,
+                params,
+                timeout,
+                cancel: &cancel,
+                alone: false,
+            },
+            None,
+        )
+    }
+
     pub fn stop(&self, scope: &Scope, id: &str) {
-        let key = (scope.clone(), id.to_string());
-        let removed = self.daemons.lock().unwrap().remove(&key);
-        if let Some(d) = removed {
+        let removed: Vec<_> = {
+            let mut map = self.daemons.lock().unwrap();
+            let keys: Vec<_> = map
+                .keys()
+                .filter(|(s, pid, _)| s == scope && pid == id)
+                .cloned()
+                .collect();
+            keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+        };
+        for d in removed {
             d.stop();
         }
     }
@@ -88,9 +152,10 @@ impl Pool {
         plugin: &Plugin,
         cmd: Cmd<'_>,
         key: &Key,
+        cancel: &Cancel,
     ) -> Result<Arc<Daemon>> {
         // Re-verify consent and enabled state even on reuse; serialize spawn under the plugin lock.
-        with_spec_redacted(state, plugin, cmd, &plugin.dir, |spec, redact| {
+        with_spec_resolved(state, plugin, cmd, &plugin.dir, cancel, |spec, redact| {
             let stale = {
                 let mut map = self.daemons.lock().unwrap();
                 match map.get(key) {
@@ -132,9 +197,10 @@ impl Drop for Pool {
 pub(super) struct Daemon {
     hash: String,
     redact: Vec<String>,
-    stdin: Mutex<Option<ChildStdin>>,
+    outbox: Arc<Outbox>,
     proc: Mutex<Proc>,
     pending: Pending,
+    asks: Arc<Asks>,
     next_id: AtomicU64,
     dead: Arc<AtomicBool>,
 }
@@ -146,17 +212,20 @@ impl Daemon {
             proc.kill();
             return Err(Error::Other("Plugin process has no stdio pipes".into()));
         };
+        let outbox = Outbox::new(stdin)?;
         let pending: Pending = Arc::new(Mutex::new(Some(HashMap::new())));
+        let asks = Arc::new(Asks::default());
         let dead = Arc::new(AtomicBool::new(false));
-        let p_read = Arc::clone(&pending);
-        let d_read = Arc::clone(&dead);
-        thread::spawn(move || read_loop(stdout, &p_read, &d_read));
+        let (p_read, a_read, o_read, d_read) =
+            (pending.clone(), asks.clone(), outbox.clone(), dead.clone());
+        thread::spawn(move || read_loop(stdout, &p_read, &a_read, &o_read, &d_read));
         Ok(Self {
             hash,
             redact,
-            stdin: Mutex::new(Some(stdin)),
+            outbox,
             proc: Mutex::new(proc),
             pending,
+            asks,
             next_id: AtomicU64::new(1),
             dead,
         })
@@ -167,8 +236,26 @@ impl Daemon {
     }
 
     pub(super) fn call(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
+        let cancel = Cancel::default();
+        self.call_with(
+            RpcCall {
+                method,
+                params,
+                timeout,
+                cancel: &cancel,
+                alone: false,
+            },
+            None,
+        )
+    }
+
+    pub(super) fn call_with(
+        &self,
+        call: RpcCall<'_>,
+        host: Option<&mut HostFn<'_>>,
+    ) -> Result<Value> {
         if !self.alive() {
-            return Err(self.closed_error(method));
+            return Err(self.closed_error(call.method));
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
@@ -176,49 +263,40 @@ impl Daemon {
             let mut guard = self.pending.lock().unwrap();
             let Some(map) = guard.as_mut() else {
                 drop(guard);
-                return Err(self.closed_error(method));
+                return Err(self.closed_error(call.method));
             };
-            map.insert(id, tx);
+            map.insert(id, tx.clone());
         }
-        let frame = json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params,
-        });
-        let write_res = {
-            let mut guard = self.stdin.lock().unwrap();
-            match guard.as_mut() {
-                Some(stdin) => serde_json::to_writer(&mut *stdin, &frame)
-                    .map_err(Error::from)
-                    .and_then(|()| stdin.write_all(b"\n").map_err(Error::from))
-                    .and_then(|()| stdin.flush().map_err(Error::from)),
-                None => Err(Error::Other("Plugin stdin is closed".into())),
+        if host.is_some() {
+            self.asks.listen(id, tx);
+        }
+        let stopped = || call.cancel.load(Ordering::SeqCst);
+        let frame =
+            json!({"jsonrpc": "2.0", "id": id, "method": call.method, "params": call.params});
+        let sent = self.outbox.send(&frame);
+        let reply = sent.map(|()| pipe::wait(&rx, &self.outbox, call.timeout, &stopped, host));
+        self.asks.end(id);
+        if let Some(map) = self.pending.lock().unwrap().as_mut() {
+            map.remove(&id);
+        }
+        let broken = match reply {
+            Ok(Ok(reply)) => {
+                pipe::refuse_rest(&rx, &self.outbox);
+                return reply;
             }
+            Ok(Err(broken)) => broken,
+            Err(e) => return Err(Error::Other(format!("{}: {e}", call.method))),
         };
-        if let Err(e) = write_res {
-            if let Some(map) = self.pending.lock().unwrap().as_mut() {
-                map.remove(&id);
-            }
-            self.dead.store(true, Ordering::SeqCst);
-            return Err(Error::Other(format!("{method}: {e}")));
-        }
-        match rx.recv_timeout(timeout) {
-            Ok(res) => res,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                if let Some(map) = self.pending.lock().unwrap().as_mut() {
-                    map.remove(&id);
-                }
-                self.stop();
-                Err(Error::Other(format!("Plugin timed out on {method}")))
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                if let Some(map) = self.pending.lock().unwrap().as_mut() {
-                    map.remove(&id);
-                }
-                Err(self.closed_error(method))
-            }
-        }
+        self.stop();
+        Err(match broken {
+            Broken::Stopped => Error::Cancelled,
+            Broken::TimedOut => Error::Other(format!("Plugin timed out on {}", call.method)),
+            Broken::TooManyAsks => Error::Other(format!(
+                "Plugin asked Detached more than {MAX_ASKS} times during {}",
+                call.method
+            )),
+            Broken::Closed => self.closed_error(call.method),
+        })
     }
 
     fn closed_error(&self, method: &str) -> Error {
@@ -241,7 +319,7 @@ impl Daemon {
 
     fn stop(&self) {
         self.dead.store(true, Ordering::SeqCst);
-        let _ = self.stdin.lock().unwrap().take();
+        self.outbox.close();
         let proc = self.proc.lock().unwrap();
         if proc.wait(STOP_GRACE).is_none() {
             proc.kill();
@@ -258,7 +336,13 @@ impl Drop for Daemon {
     }
 }
 
-fn read_loop(stdout: std::process::ChildStdout, pending: &Pending, dead: &AtomicBool) {
+fn read_loop(
+    stdout: std::process::ChildStdout,
+    pending: &Pending,
+    asks: &Asks,
+    outbox: &Outbox,
+    dead: &AtomicBool,
+) {
     let mut reader = BufReader::new(stdout);
     let mut buf = Vec::new();
     loop {
@@ -275,12 +359,13 @@ fn read_loop(stdout: std::process::ChildStdout, pending: &Pending, dead: &Atomic
                 let Ok(frame) = serde_json::from_slice::<Value>(&buf) else {
                     continue;
                 };
-                if frame.get("method").is_some() {
+                if asks.take(&frame, outbox) {
                     continue;
                 }
                 let Some(id) = frame.get("id").and_then(Value::as_u64) else {
                     continue;
                 };
+                asks.end(id);
                 if let Some(tx) = pending
                     .lock()
                     .unwrap()
@@ -296,7 +381,7 @@ fn read_loop(stdout: std::process::ChildStdout, pending: &Pending, dead: &Atomic
                     } else {
                         Ok(frame.get("result").cloned().unwrap_or(Value::Null))
                     };
-                    let _ = tx.send(reply);
+                    let _ = tx.send(Incoming::Reply(reply));
                 }
             }
             Err(_) => break,
@@ -311,217 +396,9 @@ fn fail_all(pending: &Pending, msg: &str) {
         return;
     };
     for (_, tx) in waiters {
-        let _ = tx.send(Err(Error::Other(msg.into())));
+        let _ = tx.send(Incoming::Reply(Err(Error::Other(msg.into()))));
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use std::env::consts::EXE_SUFFIX;
-    use std::fs;
-    use std::sync::Barrier;
-    use std::time::Instant;
-
-    use super::*;
-    use crate::git::testutil::Sandbox;
-    use crate::plugins;
-
-    fn install_fake_tracker(sb: &Sandbox, id: &str, extra: &str) -> Plugin {
-        let dir = sb.path(&format!("src-{id}"));
-        fs::create_dir_all(&dir).unwrap();
-        let bin = format!("fake_tracker{EXE_SUFFIX}");
-        fs::copy(crate::testutil::fake_tracker(), dir.join(&bin)).unwrap();
-        fs::write(
-            dir.join("plugin.toml"),
-            format!(
-                "detached = 2\nid = \"{id}\"\nname = \"Fake\"\nversion = \"0.1.0\"\n\n[tracker]\nrun = [\"./{bin}\"]\n{extra}"
-            ),
-        )
-        .unwrap();
-        let installed = plugins::install(&sb.state, &dir, &Scope::Global).unwrap();
-        plugins::set_on(&sb.state, &installed, true).unwrap();
-        plugins::accept(&sb.state, &installed).unwrap();
-        plugins::list(&sb.state, None)
-            .unwrap()
-            .into_iter()
-            .find(|p| p.manifest.id == id)
-            .unwrap()
-    }
-
-    #[test]
-    fn concurrent_first_calls_share_one_daemon() {
-        let sb = Sandbox::new();
-        let plugin = install_fake_tracker(&sb, "concurrent", "");
-        let pool = Pool::default();
-        let key = (plugin.scope.clone(), plugin.manifest.id.clone());
-        let barrier = Barrier::new(4);
-        let daemons: Vec<Arc<Daemon>> = thread::scope(|s| {
-            let handles: Vec<_> = (0..4)
-                .map(|_| {
-                    s.spawn(|| {
-                        barrier.wait();
-                        let d = pool.ensure(&sb.state, &plugin, Cmd::Tracker, &key).unwrap();
-                        let res = d.call("tracker/verify", json!({}), CALL_TIMEOUT).unwrap();
-                        assert_eq!(res["ok"], json!(true));
-                        d
-                    })
-                })
-                .collect();
-            handles.into_iter().map(|h| h.join().unwrap()).collect()
-        });
-        for d in &daemons[1..] {
-            assert!(Arc::ptr_eq(&daemons[0], d));
-        }
-    }
-
-    #[test]
-    fn call_fails_immediately_after_pending_is_closed() {
-        let sb = Sandbox::new();
-        let plugin = install_fake_tracker(&sb, "closed", "");
-        let spec = plugins::spec(&sb.state, &plugin, Cmd::Tracker, &plugin.dir).unwrap();
-        let daemon = Daemon::spawn(&spec, plugin.hash.clone(), Vec::new()).unwrap();
-        // Simulate read_loop closing pending just before dead is observed by call().
-        fail_all(&daemon.pending, "Plugin closed stdout");
-        let started = Instant::now();
-        let err = daemon
-            .call("tracker/verify", json!({}), CALL_TIMEOUT)
-            .unwrap_err();
-        assert!(started.elapsed() < Duration::from_secs(5), "{err}");
-    }
-
-    #[test]
-    fn timed_out_call_kills_and_evicts_daemon_and_stop_all_stops_pool() {
-        let sb = Sandbox::new();
-        let plugin = install_fake_tracker(&sb, "hang", "");
-        let pool = Pool::default();
-        let pid = || {
-            pool.call(&sb.state, &plugin, Cmd::Tracker, "tracker/pid", json!({}))
-                .unwrap()["pid"]
-                .as_u64()
-                .unwrap() as u32
-        };
-
-        let pid1 = pid();
-        let err = pool
-            .call_timed(
-                &sb.state,
-                &plugin,
-                Cmd::Tracker,
-                "tracker/hang",
-                json!({}),
-                Duration::from_millis(200),
-            )
-            .unwrap_err();
-        assert!(err.to_string().contains("timed out"), "{err}");
-        assert!(pool.daemons.lock().unwrap().is_empty());
-        crate::testutil::eventually("timed-out tracker killed", || !crate::testutil::alive(pid1));
-
-        let pid2 = pid();
-        assert_ne!(pid2, pid1);
-
-        pool.stop_all();
-        assert!(pool.daemons.lock().unwrap().is_empty());
-        crate::testutil::eventually("tracker stopped by stop_all", || {
-            !crate::testutil::alive(pid2)
-        });
-    }
-
-    #[test]
-    fn secret_rotation_stops_pooled_tracker_daemon() {
-        let sb = Sandbox::new();
-        let plugin = install_fake_tracker(
-            &sb,
-            "rot",
-            "\n[[secrets]]\nname = \"API_TOKEN\"\ntitle = \"Token\"\ndefault = \"initial\"\n",
-        );
-        let pid = || {
-            sb.state
-                .plugin_rpc
-                .call(&sb.state, &plugin, Cmd::Tracker, "tracker/pid", json!({}))
-                .unwrap()["pid"]
-                .as_u64()
-                .unwrap() as u32
-        };
-
-        let pid1 = pid();
-        crate::secrets::save_plugin(
-            &sb.state,
-            &plugin.scope,
-            &plugin.manifest.id,
-            &[("API_TOKEN".into(), Some("rotated-token".into()))],
-        )
-        .unwrap();
-        crate::testutil::eventually("tracker stopped on secret rotation", || {
-            !crate::testutil::alive(pid1)
-        });
-
-        let pid2 = pid();
-        assert_ne!(pid2, pid1);
-
-        crate::secrets::save_plugin(
-            &sb.state,
-            &plugin.scope,
-            &plugin.manifest.id,
-            &[("API_TOKEN".into(), Some(String::new()))],
-        )
-        .unwrap();
-        assert_eq!(pid(), pid2);
-    }
-
-    #[test]
-    fn closed_error_and_finish_redact_secrets_from_stderr() {
-        let sb = Sandbox::new();
-        let secret = "super-secret-token-xyz";
-        let dir = sb.path("src-leak");
-        fs::create_dir_all(&dir).unwrap();
-        let bin = format!("fake_hook{EXE_SUFFIX}");
-        fs::copy(crate::testutil::fake_hook(), dir.join(&bin)).unwrap();
-        fs::write(
-            dir.join("plugin.toml"),
-            format!(
-                "detached = 2\nid = \"leak\"\nname = \"Leak\"\nversion = \"0.1.0\"\n\n\
-                 [tracker]\nrun = [\"./{bin}\", \"boom\", \"{secret}\"]\n\n\
-                 [[secrets]]\nname = \"API_TOKEN\"\ntitle = \"Token\"\nrequired = true\n"
-            ),
-        )
-        .unwrap();
-        let installed = plugins::install(&sb.state, &dir, &Scope::Global).unwrap();
-        plugins::set_on(&sb.state, &installed, true).unwrap();
-        plugins::accept(&sb.state, &installed).unwrap();
-        crate::secrets::save_plugin(
-            &sb.state,
-            &installed.scope,
-            &installed.manifest.id,
-            &[("API_TOKEN".into(), Some(secret.into()))],
-        )
-        .unwrap();
-        let plugin = plugins::list(&sb.state, None)
-            .unwrap()
-            .into_iter()
-            .find(|p| p.manifest.id == "leak")
-            .unwrap();
-
-        let pool = Pool::default();
-        let key = (plugin.scope.clone(), plugin.manifest.id.clone());
-        let daemon = pool.ensure(&sb.state, &plugin, Cmd::Tracker, &key).unwrap();
-        crate::testutil::eventually("crashed tracker exited", || !daemon.alive());
-        let err = daemon
-            .call("tracker/verify", json!({}), CALL_TIMEOUT)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("[redacted]"), "{err}");
-        assert!(!err.contains(secret), "{err}");
-
-        let spec = plugins::spec(&sb.state, &plugin, Cmd::Tracker, &plugin.dir).unwrap();
-        let direct = Daemon::spawn(
-            &spec,
-            plugin.hash.clone(),
-            crate::processes::redactions([secret]),
-        )
-        .unwrap();
-        crate::testutil::eventually("direct tracker exited", || !direct.alive());
-        let stderr = direct.finish();
-        assert!(stderr.contains("[redacted]"), "{stderr}");
-        assert!(!stderr.contains(secret), "{stderr}");
-    }
-}
+mod tests;

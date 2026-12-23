@@ -505,10 +505,7 @@ fn pick_target(
 }
 
 fn parse_semver(tag: &str) -> Option<semver::Version> {
-    let s = tag
-        .strip_prefix('v')
-        .or_else(|| tag.strip_prefix('V'))
-        .unwrap_or(tag);
+    let s = tag.strip_prefix(['v', 'V']).unwrap_or(tag);
     semver::Version::parse(s).ok()
 }
 
@@ -534,39 +531,38 @@ fn newest_tag(tags: &BTreeMap<String, String>, current_tag: &str) -> Option<(Str
         .map(|(name, sha)| (name.clone(), sha.clone()))
 }
 
+fn parse_num(bytes: &[u8]) -> u128 {
+    std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0)
+}
+
 fn natural_cmp(a: &str, b: &str) -> Ordering {
     let (mut ai, mut bi) = (a.as_bytes(), b.as_bytes());
     while !ai.is_empty() && !bi.is_empty() {
         if ai[0].is_ascii_digit() && bi[0].is_ascii_digit() {
             let an = ai.iter().take_while(|c| c.is_ascii_digit()).count();
             let bn = bi.iter().take_while(|c| c.is_ascii_digit()).count();
-            let av: u128 = std::str::from_utf8(&ai[..an])
-                .ok()
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0);
-            let bv: u128 = std::str::from_utf8(&bi[..bn])
-                .ok()
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0);
-            let ord = av.cmp(&bv).then_with(|| an.cmp(&bn));
+            let ord = parse_num(&ai[..an])
+                .cmp(&parse_num(&bi[..bn]))
+                .then_with(|| an.cmp(&bn));
             if ord != Ordering::Equal {
                 return ord;
             }
-            ai = &ai[an..];
-            bi = &bi[bn..];
+            (ai, bi) = (&ai[an..], &bi[bn..]);
         } else {
             let ord = ai[0].cmp(&bi[0]);
             if ord != Ordering::Equal {
                 return ord;
             }
-            ai = &ai[1..];
-            bi = &bi[1..];
+            (ai, bi) = (&ai[1..], &bi[1..]);
         }
     }
     ai.len().cmp(&bi.len())
 }
 
-fn diff_plugin(old_files: &Files, new_files: &Files) -> Result<ManifestDiff> {
+pub(super) fn diff_plugin(old_files: &Files, new_files: &Files) -> Result<ManifestDiff> {
     let old = if old_files.is_empty() {
         toml::Table::new()
     } else {
@@ -586,7 +582,7 @@ fn diff_plugin(old_files: &Files, new_files: &Files) -> Result<ManifestDiff> {
         secrets: diff_sets(extract_secrets(&old), extract_secrets(&new)),
         hooks: diff_sets(extract_hooks(&old), extract_hooks(&new)),
         mcp: diff_sets(extract_mcp(&old), extract_mcp(&new)),
-        skills: diff_skills(&old, old_files, &new, new_files),
+        skills: diff_skills((&old, old_files), (&new, new_files)),
     })
 }
 
@@ -606,30 +602,43 @@ fn diff_sets(old: BTreeSet<String>, new: BTreeSet<String>) -> SectionDiff {
     }
 }
 
+fn strs(v: Option<&toml::Value>) -> impl Iterator<Item = &str> {
+    v.and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_str)
+}
+
 fn fmt_argv(v: &toml::Value) -> Option<String> {
-    let arr = v.as_array()?;
-    let parts: Vec<&str> = arr.iter().filter_map(toml::Value::as_str).collect();
+    let parts: Vec<&str> = strs(Some(v)).collect();
     (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+fn tables<'a>(t: &'a toml::Table, key: &str) -> impl Iterator<Item = &'a toml::Table> {
+    t.get(key)
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_table)
+}
+
+fn str_val<'a>(t: &'a toml::Table, key: &str) -> Option<&'a str> {
+    t.get(key).and_then(toml::Value::as_str)
 }
 
 fn extract_commands(t: &toml::Table) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    if let Some(tabs) = t.get("tabs").and_then(toml::Value::as_array) {
-        for tab in tabs.iter().filter_map(toml::Value::as_table) {
-            let id = tab.get("id").and_then(toml::Value::as_str).unwrap_or("?");
-            if let Some(cmd) = tab.get("source").and_then(fmt_argv) {
-                out.insert(format!("tab {id} source: {cmd}"));
+    for tab in tables(t, "tabs") {
+        let id = str_val(tab, "id").unwrap_or("?");
+        for (key, label) in [("source", "source"), ("tui", "tui")] {
+            if let Some(cmd) = tab.get(key).and_then(fmt_argv) {
+                out.insert(format!("tab {id} {label}: {cmd}"));
             }
-            if let Some(cmd) = tab.get("tui").and_then(fmt_argv) {
-                out.insert(format!("tab {id} tui: {cmd}"));
-            }
-            if let Some(actions) = tab.get("actions").and_then(toml::Value::as_array) {
-                for a in actions.iter().filter_map(toml::Value::as_table) {
-                    let aid = a.get("id").and_then(toml::Value::as_str).unwrap_or("?");
-                    if let Some(cmd) = a.get("run").and_then(fmt_argv) {
-                        out.insert(format!("tab {id} action {aid}: {cmd}"));
-                    }
-                }
+        }
+        for a in tables(tab, "actions") {
+            let aid = str_val(a, "id").unwrap_or("?");
+            if let Some(cmd) = a.get("run").and_then(fmt_argv) {
+                out.insert(format!("tab {id} action {aid}: {cmd}"));
             }
         }
     }
@@ -641,12 +650,10 @@ fn extract_commands(t: &toml::Table) -> BTreeSet<String> {
         }
     }
     for (section, label) in [("actions", "action"), ("schedules", "schedule")] {
-        if let Some(items) = t.get(section).and_then(toml::Value::as_array) {
-            for item in items.iter().filter_map(toml::Value::as_table) {
-                let id = item.get("id").and_then(toml::Value::as_str).unwrap_or("?");
-                if let Some(cmd) = item.get("run").and_then(fmt_argv) {
-                    out.insert(format!("{label} {id}: {cmd}"));
-                }
+        for item in tables(t, section) {
+            let id = str_val(item, "id").unwrap_or("?");
+            if let Some(cmd) = item.get("run").and_then(fmt_argv) {
+                out.insert(format!("{label} {id}: {cmd}"));
             }
         }
     }
@@ -660,23 +667,40 @@ fn extract_commands(t: &toml::Table) -> BTreeSet<String> {
             out.insert(format!("{section}: {cmd}"));
         }
     }
+    for f in tables(t, "files") {
+        let (exts, names) = (join_strs(f.get("extensions")), join_strs(f.get("names")));
+        let target = match (exts.is_empty(), names.is_empty()) {
+            (false, false) => format!("{exts}, {names}"),
+            (false, true) => exts,
+            _ => names,
+        };
+        let run = f
+            .get("run")
+            .and_then(fmt_argv)
+            .unwrap_or_else(|| "(mcp)".into());
+        let priv_part = str_val(f, "private")
+            .map(|p| format!(" (private: {p})"))
+            .unwrap_or_default();
+        out.insert(format!("files [{target}]{priv_part}: {run}"));
+    }
     out
+}
+
+fn join_strs(v: Option<&toml::Value>) -> String {
+    strs(v).collect::<Vec<_>>().join(", ")
 }
 
 fn extract_secrets(t: &toml::Table) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    let Some(items) = t.get("secrets").and_then(toml::Value::as_array) else {
-        return out;
-    };
-    for s in items.iter().filter_map(toml::Value::as_table) {
-        let Some(name) = s.get("name").and_then(toml::Value::as_str) else {
+    for s in tables(t, "secrets") {
+        let Some(name) = str_val(s, "name") else {
             continue;
         };
         let mut desc = name.to_string();
         if s.get("required").and_then(toml::Value::as_bool) == Some(true) {
             desc.push_str(" (required)");
         }
-        if let Some(def) = s.get("default").and_then(toml::Value::as_str) {
+        if let Some(def) = str_val(s, "default") {
             desc.push_str(&format!(" (default: {def})"));
         }
         out.insert(desc);
@@ -686,34 +710,13 @@ fn extract_secrets(t: &toml::Table) -> BTreeSet<String> {
 
 fn extract_hooks(t: &toml::Table) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    let Some(items) = t.get("hooks").and_then(toml::Value::as_array) else {
-        return out;
-    };
-    for h in items.iter().filter_map(toml::Value::as_table) {
-        let id = h.get("id").and_then(toml::Value::as_str).unwrap_or("?");
-        let on = h
-            .get("on")
-            .and_then(toml::Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(toml::Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-            .unwrap_or_default();
-        let branches = h
-            .get("branches")
-            .and_then(toml::Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(toml::Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-            .filter(|s| !s.is_empty());
+    for h in tables(t, "hooks") {
+        let id = str_val(h, "id").unwrap_or("?");
+        let on = join_strs(h.get("on"));
+        let branches = join_strs(h.get("branches"));
         let run = h.get("run").and_then(fmt_argv).unwrap_or_default();
         let mut line = format!("{id} [{on}]");
-        if let Some(branches) = branches {
+        if !branches.is_empty() {
             line.push_str(&format!(" ({branches})"));
         }
         if !run.is_empty() {
@@ -733,15 +736,13 @@ fn extract_mcp(t: &toml::Table) -> BTreeSet<String> {
         out.insert(format!("run: {cmd}"));
     }
     for key in ["prefix", "exposure"] {
-        if let Some(val) = mcp.get(key).and_then(toml::Value::as_str) {
+        if let Some(val) = str_val(mcp, key) {
             out.insert(format!("{key}: {val}"));
         }
     }
     for (key, label) in [("tools", "tool"), ("always_confirm", "always_confirm")] {
-        if let Some(arr) = mcp.get(key).and_then(toml::Value::as_array) {
-            for item in arr.iter().filter_map(toml::Value::as_str) {
-                out.insert(format!("{label}: {item}"));
-            }
+        for item in strs(mcp.get(key)) {
+            out.insert(format!("{label}: {item}"));
         }
     }
     out
@@ -749,7 +750,7 @@ fn extract_mcp(t: &toml::Table) -> BTreeSet<String> {
 
 fn extract_skills<'a>(t: &toml::Table, files: &'a Files) -> BTreeMap<String, &'a [u8]> {
     let mut out = BTreeMap::new();
-    let explicit = t.get("skills").and_then(toml::Value::as_str);
+    let explicit = str_val(t, "skills");
     let dir = explicit.unwrap_or("skills");
     let Ok(base) = inside(dir) else {
         return out;
@@ -758,22 +759,23 @@ fn extract_skills<'a>(t: &toml::Table, files: &'a Files) -> BTreeMap<String, &'a
         let Ok(rel) = path.strip_prefix(&base) else {
             continue;
         };
-        if rel.file_name() == Some("SKILL.md".as_ref()) {
-            let name = rel
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .map(|p| {
-                    p.components()
-                        .filter_map(|c| match c {
-                            Component::Normal(s) => s.to_str(),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>()
-                        .join("/")
-                })
-                .unwrap_or_else(|| dir.to_string());
-            out.insert(name, bytes.as_slice());
+        if rel.file_name() != Some("SKILL.md".as_ref()) {
+            continue;
         }
+        let name = rel
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| {
+                p.components()
+                    .filter_map(|c| match c {
+                        Component::Normal(s) => s.to_str(),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+            .unwrap_or_else(|| dir.to_string());
+        out.insert(name, bytes.as_slice());
     }
     if out.is_empty() && explicit.is_some() {
         out.insert(dir.to_string(), &[]);
@@ -781,14 +783,8 @@ fn extract_skills<'a>(t: &toml::Table, files: &'a Files) -> BTreeMap<String, &'a
     out
 }
 
-fn diff_skills(
-    old_t: &toml::Table,
-    old_files: &Files,
-    new_t: &toml::Table,
-    new_files: &Files,
-) -> SectionDiff {
-    let old = extract_skills(old_t, old_files);
-    let new = extract_skills(new_t, new_files);
+fn diff_skills(old: (&toml::Table, &Files), new: (&toml::Table, &Files)) -> SectionDiff {
+    let (old, new) = (extract_skills(old.0, old.1), extract_skills(new.0, new.1));
     let mut diff = SectionDiff::default();
     for (k, v) in &new {
         match old.get(k) {
@@ -797,11 +793,8 @@ fn diff_skills(
             Some(_) => {}
         }
     }
-    for k in old.keys() {
-        if !new.contains_key(k) {
-            diff.removed.push(k.clone());
-        }
-    }
+    diff.removed
+        .extend(old.keys().filter(|k| !new.contains_key(*k)).cloned());
     diff
 }
 

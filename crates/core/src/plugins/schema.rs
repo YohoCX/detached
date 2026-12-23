@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -44,6 +44,9 @@ pub struct Manifest {
     pub mcp: Option<Mcp>,
     #[serde(default)]
     pub docs: Option<Docs>,
+    /// Left out when empty: an older app linked to this host refuses fields it does not know.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileHandler>,
     #[serde(default)]
     pub secrets: Vec<Secret>,
     #[serde(default)]
@@ -66,6 +69,33 @@ pub struct DaemonDef {
 pub struct Docs {
     #[serde(default)]
     pub run: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileHandler {
+    #[serde(default)]
+    pub extensions: Vec<String>,
+    #[serde(default)]
+    pub names: Vec<String>,
+    #[serde(default)]
+    pub run: Option<Vec<String>>,
+    #[serde(default)]
+    pub private: Option<String>,
+}
+
+impl FileHandler {
+    pub fn matches(&self, path: &Path) -> bool {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            return false;
+        };
+        if self.names.iter().any(|n| n == name) {
+            return true;
+        }
+        path.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| self.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -400,12 +430,23 @@ impl Manifest {
             .chain(self.mcp.iter().map(|m| &m.run))
             .chain(self.hooks.iter().map(|h| &h.run))
             .chain(self.docs.iter().filter_map(|d| d.run.as_ref()))
+            .chain(self.files.iter().filter_map(|f| f.run.as_ref()))
     }
 
     pub fn docs_shares_mcp(&self) -> bool {
         match (&self.docs, &self.mcp) {
             (Some(d), Some(m)) => d.run.as_deref().is_none_or(|run| run == m.run.as_slice()),
             _ => false,
+        }
+    }
+
+    pub fn files_shares_mcp(&self, handler: &FileHandler) -> bool {
+        match &self.mcp {
+            Some(m) => handler
+                .run
+                .as_deref()
+                .is_none_or(|run| run == m.run.as_slice()),
+            None => false,
         }
     }
 

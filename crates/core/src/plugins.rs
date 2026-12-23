@@ -5,9 +5,11 @@
 pub mod catalog;
 pub mod check;
 mod dev;
+pub mod files;
 mod git;
 pub mod log;
 pub mod mcp;
+mod pipe;
 pub(crate) mod rpc;
 mod run;
 mod schema;
@@ -35,15 +37,17 @@ pub use git::{
     GitCheckout, GitSource, GitUpdate, ManifestDiff, SectionDiff, check_git_update, fetch_git,
     fetch_git_update, install_git, update_git,
 };
+pub use pipe::HostFn;
 pub use run::{Cmd, Output, Row, execute, execute_hook, rows, rows_for, run, spec, with_spec};
 use run::{docs_spec, expand_plugin_dir, format_argv, mcp_spec, program, verify_docs, verify_mcp};
 use schema::setting_values;
 pub use schema::{
-    Action, ActionContext, ActionOutput, Binary, DaemonDef, Docs, Exposure, GlobalAction,
-    HOOK_EVENTS, Hook, MIN_POLL_SECS, MIN_SCHEDULE_SECS, Manifest, Mcp, NoticeLevel, PluginFilter,
-    PluginInbox, PluginNotice, PluginOutput, Schedule, Secret, SettingDef, SettingKind,
-    SettingValue, Tab, Worktree,
+    Action, ActionContext, ActionOutput, Binary, DaemonDef, Docs, Exposure, FileHandler,
+    GlobalAction, HOOK_EVENTS, Hook, MIN_POLL_SECS, MIN_SCHEDULE_SECS, Manifest, Mcp, NoticeLevel,
+    PluginFilter, PluginInbox, PluginNotice, PluginOutput, Schedule, Secret, SettingDef,
+    SettingKind, SettingValue, Tab, Worktree,
 };
+use validate::{MAX_FILE_EXT_LEN, MAX_FILE_EXTENSIONS, valid_file_ext, valid_file_name};
 use validate::{bare, check_runner, consent_files, inside, manifest, needs_consent};
 pub(crate) use validate::{id, setting_key, valid};
 

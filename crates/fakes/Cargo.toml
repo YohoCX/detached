@@ -22,6 +22,11 @@ path = "src/bin/fake_codex.rs"
 test = false
 
 [[bin]]
+name = "fake_files"
+path = "src/bin/fake_files.rs"
+test = false
+
+[[bin]]
 name = "fake_hook"
 path = "src/bin/fake_hook.rs"
 test = false

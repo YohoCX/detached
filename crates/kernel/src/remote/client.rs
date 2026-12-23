@@ -346,16 +346,16 @@ async fn follow(
             },
             None => None,
         };
-        let (ticket, snapshot) = match (welcome, snapshot) {
+        let (host_plugin_files, ticket, snapshot) = match (welcome, snapshot) {
             (
-                _,
+                Welcome::Version(host),
                 Some(Frame {
                     ticket,
                     seq: 0,
                     body: snapshot @ Body::Snapshot(_),
                     ..
                 }),
-            ) => (ticket, snapshot),
+            ) => (host.plugin_files, ticket, snapshot),
             (
                 _,
                 Some(Frame {
@@ -397,7 +397,7 @@ async fn follow(
             let devices = apply(&scope, &ticket, snapshot, true, cx)?;
             remote.snapshot_gen = remote.snapshot_gen.saturating_add(1);
             remote.set_devices(devices, cx);
-            *remote.gate.borrow_mut() = Some(Connection::new(ticket.clone()));
+            *remote.gate.borrow_mut() = Some(Connection::new(ticket.clone(), host_plugin_files));
             resource::input(cx, Input::Reconnected(&scope));
             remote.attempt = 0;
             remote.last_seen = Some(cx.background_executor().now());

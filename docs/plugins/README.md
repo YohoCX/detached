@@ -59,7 +59,7 @@ folder layout and have no manifest keys.
 
 | Key | Type | Default | Notes / example |
 | :--- | :--- | :--- | :--- |
-| `detached` | `u32` | *required* | `1` or `2`. `2` is required for `[mcp]`, `[docs]`, `[[secrets]]`, `[[hooks]]`. `detached = 2` |
+| `detached` | `u32` | *required* | `1`, `2`, or `3`. `2` is required for `[mcp]`, `[docs]`, `[[secrets]]`, `[[hooks]]`; `3` is required for `[[files]]`. `detached = 3` |
 | `id` | `string` | *required* | `[a-z0-9-]`, 1–40 chars; must match installed folder name. `id = "outline"` |
 | `name` | `string` | *required* | Display name (non-empty). `name = "Outline"` |
 | `description` | `string` | `""` | Short summary. `description = "Search Outline docs."` |
@@ -72,6 +72,7 @@ folder layout and have no manifest keys.
 | `tracker` | `Tracker` | none | `[tracker]` JSON-RPC 2.0 issue-tracker provider. |
 | `mcp` | `Mcp` | none | `[mcp]` stdio MCP server (`detached = 2`). |
 | `docs` | `Docs` | none | `[docs]` external docs JSON-RPC provider (`detached = 2`). |
+| `files` | `FileHandler[]` | `[]` | `[[files]]` file handlers (`detached = 3`). |
 | `secrets` | `Secret[]` | `[]` | `[[secrets]]` encrypted credentials (`detached = 2`). |
 | `hooks` | `Hook[]` | `[]` | `[[hooks]]` lifecycle event hooks (`detached = 2`). |
 | `settings` | `Setting[]` | `[]` | `[[settings]]` editable options (`PLUGIN_OPT_<KEY>`). |
@@ -176,6 +177,18 @@ External docs provider (`docs/search`, `docs/get` over line-delimited JSON-RPC 2
 | :--- | :--- | :--- | :--- |
 | `run` | `string[]` | share `[mcp]` | Optional argv (`{plugin_dir}` in `run[1..]`, same `uvx`/`npx` pinning). Omit (or match `[mcp] run`) to share the `[mcp]` daemon; required when `[mcp]` is absent. `run = ["python3", "{plugin_dir}/docs_provider.py"]` |
 
+### `[[files]]` (`detached = 3`)
+
+File handler (`files/read`, `files/run`, `files/complete` over line-delimited JSON-RPC 2.0 stdio).
+At least one of `extensions` or `names` is required.
+
+| Key | Type | Default | Notes / example |
+| :--- | :--- | :--- | :--- |
+| `extensions` | `string[]` | `[]` | Lowercase `[a-z0-9]`, 1–12 chars, at most 32 across the manifest; matches a file's last extension. `extensions = ["http", "rest"]` |
+| `names` | `string[]` | `[]` | Exact file names with no slashes. `names = ["Makefile"]` |
+| `run` | `string[]` | share `[mcp]` | Optional argv (`{binary}` and `{plugin_dir}` work, same `uvx`/`npx` pinning). Omit (or match `[mcp] run`) to share the `[mcp]` daemon; required when `[mcp]` is absent. `run = ["{binary}"]` |
+| `private` | `string` | none | Optional name for private files kept by the plugin (non-empty, no slashes). `private = "Requests"` |
+
 ### `[tracker]`
 
 Issue tracker provider (`tracker/*` over line-delimited JSON-RPC 2.0 stdio). Prefix precedence:
@@ -234,6 +247,14 @@ every command/server of the plugin as `PLUGIN_OPT_<UPPER_KEY>`.
 - **`[docs]` JSON-RPC 2.0**:
   - `docs/search` `{query, limit}` → `{"hits": [{"id", "title", "collection?", "url?", "snippet?", "updated?"}]}`
   - `docs/get` `{id}` → `{"id", "title", "collection?", "url?", "markdown", "updated?"}`
+- **`[[files]]` JSON-RPC 2.0** (`line` from 1; `start`, `end` and `column` in characters; text over 2 MB is not sent; unknown kinds and fields are ignored; what lies outside the text is dropped; parts are capped with a note):
+  - `files/read` `{path, text}` → `{"marks": [{"line", "title"}], "colors": [{"line", "start", "end", "kind"}], "problems": [{"line", "level", "message"}], "environments": bool}`
+    - `color.kind`: `"keyword" | "string" | "number" | "comment" | "name" | "variable" | "type"`
+    - `problem.level`: `"error" | "warning"`
+  - `files/run` `{path, text, mark, environment?}` (`mark`: the line of a mark) → `{"title", "state": "good|warns|bad", "parts": [{"title", "kind": "json|text|markdown|table", "text?", "columns?", "rows?"}]}`
+  - `files/complete` `{path, text, line, column}` → `{"items": [{"label", "insert", "about?"}]}`
+  - Calls come one at a time, with `tools/call` when `[mcp]` serves them too. During one the plugin may send its own requests (`method` and `id`) on the same pipe, at most 64; one that Detached does not serve gets `method not found` (`-32601`), and so does one sent after the answer.
+  - A call has 30 seconds, without the time Detached takes to answer the plugin. A cancelled or late one ends the plugin's process, or sends `notifications/cancelled` when it is the one of `[mcp]`.
 - **`[tracker]` JSON-RPC 2.0** (Markdown on the wire; `statusCategory`: `"todo" | "inProgress" | "done" | "unknown"`):
   - `tracker/verify` `{}` → `{"ok": true, "user": "..."}`
   - `tracker/projects` `{}` → `{"projects": [{"key", "name", "issueTypes": [...]}]}`

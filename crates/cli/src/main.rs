@@ -571,6 +571,19 @@ fn print_plugin_test_report(report: &plugin_check::TestReport) -> ExitCode {
     if let Some(tracker) = &report.tracker {
         return print_tracker_report(tracker, report);
     }
+    if let Some(files) = report.files
+        && report.protocol_version.is_none()
+    {
+        println!(
+            "files/read: ok ({files} handler(s), {} ms)",
+            report.op_latency.as_millis()
+        );
+        println!("total: {} ms", report.total_latency.as_millis());
+        if !report.stderr.trim().is_empty() {
+            println!("stderr:\n{}", report.stderr.trim_end());
+        }
+        return ExitCode::SUCCESS;
+    }
     let mut exit = ExitCode::SUCCESS;
     let server = match (&report.server_name, &report.server_version) {
         (Some(n), Some(v)) => format!("{n} {v}, "),
@@ -619,6 +632,9 @@ fn print_plugin_test_report(report: &plugin_check::TestReport) -> ExitCode {
                 );
             }
         }
+    }
+    if let Some(files) = report.files {
+        println!("files/read: ok ({files} handler(s))");
     }
     println!("total: {} ms", report.total_latency.as_millis());
     if !report.stderr.trim().is_empty() {

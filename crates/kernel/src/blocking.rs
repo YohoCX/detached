@@ -228,7 +228,7 @@ impl QueryId {
         (query, rx)
     }
 
-    pub(crate) fn cancel(&self) {
+    pub fn cancel(&self) {
         match &self.target {
             QueryTarget::Local(core, wake) => {
                 core.ops.cancel(self.id);

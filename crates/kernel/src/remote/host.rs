@@ -134,7 +134,7 @@ impl Subscription {
             boot: host.boot.clone(),
             stream: host.next,
         };
-        let (connection, stop) = Connection::new(ticket.clone());
+        let (connection, stop) = Connection::new(ticket.clone(), true);
         let lost = connection.lost.clone();
         host.subscribers.borrow_mut().insert(
             ticket.stream,

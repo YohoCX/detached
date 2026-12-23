@@ -708,6 +708,7 @@ fn protocol_mismatch_and_remote_off_render_clear_states(cx: &mut TestAppContext)
     let old_version = Version {
         protocol: Version::current().protocol - 1,
         build: "0.7.0".into(),
+        plugin_files: false,
     };
     let (tx, mut rx) = mpsc::unbounded::<Pipe>();
     let reply = old_version.clone();

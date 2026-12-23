@@ -3,12 +3,47 @@ use std::path::Path;
 
 use super::super::mcp;
 use super::super::{
-    Binary, DaemonDef, GlobalAction, HOOK_EVENTS, Hook, MIN_POLL_SECS, MIN_SCHEDULE_SECS, Manifest,
-    Schedule, Secret, SettingDef, SettingKind, SettingValue, Tab, Worktree, bare, check_runner, id,
-    inside, setting_key, valid,
+    Binary, DaemonDef, GlobalAction, HOOK_EVENTS, Hook, MAX_FILE_EXT_LEN, MAX_FILE_EXTENSIONS,
+    MIN_POLL_SECS, MIN_SCHEDULE_SECS, Manifest, Schedule, Secret, SettingDef, SettingKind,
+    SettingValue, Tab, Worktree, bare, check_runner, id, inside, setting_key, valid,
+    valid_file_ext, valid_file_name,
 };
 use super::{Problem, has_path, push};
 use crate::store::{Files, Links};
+
+pub(super) fn check_version(raw: &toml::Table, problems: &mut Vec<Problem>) -> Option<i64> {
+    let version = match raw.get("detached").and_then(toml::Value::as_integer) {
+        Some(v @ 1..=3) => Some(v),
+        Some(4..) => {
+            push(problems, "detached", "This plugin needs a newer Detached");
+            None
+        }
+        _ => {
+            push(
+                problems,
+                "detached",
+                "plugin.toml needs detached = 1, 2 or 3",
+            );
+            None
+        }
+    };
+    if version == Some(1) {
+        for (key, msg) in [
+            ("mcp", "[mcp] requires detached = 2"),
+            ("docs", "[docs] requires detached = 2"),
+            ("secrets", "[[secrets]] requires detached = 2"),
+            ("hooks", "Hooks need detached = 2"),
+        ] {
+            if raw.contains_key(key) {
+                push(problems, key, msg);
+            }
+        }
+    }
+    if version.is_some_and(|v| v < 3) && raw.contains_key("files") {
+        push(problems, "files", "[[files]] requires detached = 3");
+    }
+    version
+}
 
 pub(super) fn validate_binaries(m: &Manifest, problems: &mut Vec<Problem>) {
     if !m.binary.is_empty() && m.mcp.as_ref().is_some_and(|mcp| !mcp.binary.is_empty()) {
@@ -587,6 +622,74 @@ pub(super) fn validate_docs(
         }
     } else if m.mcp.is_none() {
         push(problems, "docs", "[docs] needs run or an [mcp] server");
+    }
+}
+
+pub(super) fn validate_files(
+    m: &Manifest,
+    has_binary: bool,
+    files: &Files,
+    links: &Links,
+    problems: &mut Vec<Problem>,
+) {
+    let mut total_exts = 0usize;
+    let mut cap_reported = false;
+    for (i, f) in m.files.iter().enumerate() {
+        let fk = format!("files[{i}]");
+        if f.extensions.is_empty() && f.names.is_empty() {
+            push(
+                problems,
+                &fk,
+                "[[files]] needs at least one extension or name",
+            );
+        }
+        total_exts += f.extensions.len();
+        if total_exts > MAX_FILE_EXTENSIONS && !cap_reported {
+            cap_reported = true;
+            push(
+                problems,
+                format!("{fk}.extensions"),
+                format!("[[files]] can list at most {MAX_FILE_EXTENSIONS} extensions in all"),
+            );
+        }
+        for (j, ext) in f.extensions.iter().enumerate() {
+            if !valid_file_ext(ext) {
+                push(
+                    problems,
+                    format!("{fk}.extensions[{j}]"),
+                    format!(
+                        "{ext:?} is not a file extension: a-z and 0-9, 1 to {MAX_FILE_EXT_LEN} chars"
+                    ),
+                );
+            }
+        }
+        for (j, name) in f.names.iter().enumerate() {
+            if !valid_file_name(name) {
+                push(
+                    problems,
+                    format!("{fk}.names[{j}]"),
+                    format!("{name:?} is not a file name: non-empty with no slashes"),
+                );
+            }
+        }
+        if let Some(private) = &f.private
+            && !valid_file_name(private)
+        {
+            push(
+                problems,
+                format!("{fk}.private"),
+                format!("{private:?} is not a private name: non-empty with no slashes"),
+            );
+        }
+        if let Some(run) = &f.run {
+            let rk = format!("{fk}.run");
+            check_argv(&rk, run, has_binary, files, links, problems);
+            if let Err(e) = check_runner(run, "[[files]]") {
+                push(problems, rk, e.to_string());
+            }
+        } else if m.mcp.is_none() {
+            push(problems, &fk, "[[files]] needs run or an [mcp] server");
+        }
     }
 }
 

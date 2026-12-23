@@ -1,28 +1,28 @@
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::process::ChildStdin;
+use std::io::{BufRead, BufReader, Read};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::TICK;
 use crate::backend;
 use crate::error::{Error, Result};
+use crate::plugins::pipe::{self, Asks, Broken, HostFn, Incoming, MAX_ASKS, Outbox, RpcCall};
 use crate::proc::{Proc, StderrSink};
 use crate::state::Cancel;
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
 
-type Waiters = Arc<Mutex<HashMap<u64, mpsc::Sender<Result<Value>>>>>;
+type Waiters = Arc<Mutex<HashMap<u64, mpsc::Sender<Incoming>>>>;
 
 pub(in crate::plugins) struct Server {
     proc: Proc,
-    stdin: Mutex<Option<ChildStdin>>,
+    outbox: Arc<Outbox>,
     pending: Waiters,
+    asks: Arc<Asks>,
+    turn: Mutex<()>,
     dead: Arc<AtomicBool>,
     next_id: AtomicU64,
     pub(super) started_at: Instant,
@@ -31,7 +31,7 @@ pub(in crate::plugins) struct Server {
 impl Drop for Server {
     fn drop(&mut self) {
         // Closing stdin lets a well-behaved stdio server exit cleanly before a kill.
-        self.stdin.lock().unwrap().take();
+        self.outbox.close();
         if self.proc.wait(Duration::from_millis(200)).is_none() {
             self.proc.kill();
         }
@@ -87,17 +87,21 @@ impl Server {
             .stdout
             .take()
             .ok_or_else(|| Error::Other("MCP server has no stdout".into()))?;
+        let outbox = Outbox::new(stdin)?;
         let pending: Waiters = Default::default();
+        let asks = Arc::new(Asks::default());
         let dead = Arc::new(AtomicBool::new(false));
-        let reader_pending = pending.clone();
-        let reader_dead = dead.clone();
+        let (r_pending, r_asks, r_outbox, r_dead) =
+            (pending.clone(), asks.clone(), outbox.clone(), dead.clone());
         thread::Builder::new()
             .name("plugin-mcp-stdout".into())
-            .spawn(move || read_stdout(stdout, reader_pending, reader_dead))?;
+            .spawn(move || read_stdout(stdout, r_pending, &r_asks, &r_outbox, r_dead))?;
         let server = Self {
             proc,
-            stdin: Mutex::new(Some(stdin)),
+            outbox,
             pending,
+            asks,
+            turn: Mutex::new(()),
             dead,
             next_id: AtomicU64::new(1),
             started_at: Instant::now(),
@@ -118,7 +122,7 @@ impl Server {
     }
 
     pub(in crate::plugins) fn finish(self) -> String {
-        self.stdin.lock().unwrap().take();
+        self.outbox.close();
         if self.proc.wait(Duration::from_millis(200)).is_none() {
             self.proc.kill();
         }
@@ -129,23 +133,12 @@ impl Server {
         !self.dead.load(Ordering::SeqCst) && self.proc.running()
     }
 
-    fn write_line(&self, msg: &Value) -> Result<()> {
-        let mut guard = self.stdin.lock().unwrap();
-        let stdin = guard
-            .as_mut()
-            .ok_or_else(|| Error::Other("MCP server stdin is closed".into()))?;
-        serde_json::to_writer(&mut *stdin, msg)?;
-        stdin.write_all(b"\n")?;
-        stdin.flush()?;
-        Ok(())
-    }
-
     fn notify(&self, method: &str, params: Option<Value>) -> Result<()> {
         let msg = match params {
             Some(p) => json!({"jsonrpc": "2.0", "method": method, "params": p}),
             None => json!({"jsonrpc": "2.0", "method": method}),
         };
-        self.write_line(&msg)
+        self.outbox.send(&msg)
     }
 
     pub(in crate::plugins) fn request(
@@ -156,7 +149,33 @@ impl Server {
         cancel: &Cancel,
         stop: Option<&Cancel>,
     ) -> Result<Value> {
-        if cancel.load(Ordering::SeqCst) || stop.is_some_and(|s| s.load(Ordering::SeqCst)) {
+        self.request_with_host(
+            RpcCall {
+                method,
+                params,
+                timeout,
+                cancel,
+                alone: false,
+            },
+            stop,
+            None,
+        )
+    }
+
+    pub(in crate::plugins) fn request_with_host(
+        &self,
+        call: RpcCall<'_>,
+        stop: Option<&Cancel>,
+        host: Option<&mut HostFn<'_>>,
+    ) -> Result<Value> {
+        let cancelled =
+            || call.cancel.load(Ordering::SeqCst) || stop.is_some_and(|s| s.load(Ordering::SeqCst));
+        let stopped = || cancelled() || backend::call_ended();
+        let _turn = call
+            .alone
+            .then(|| pipe::take_turn(&self.turn, &stopped))
+            .transpose()?;
+        if cancelled() {
             return Err(Error::Cancelled);
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -166,56 +185,41 @@ impl Server {
             if self.dead.load(Ordering::SeqCst) {
                 return Err(self.exit_error("MCP server is not running"));
             }
-            waiters.insert(id, tx);
+            waiters.insert(id, tx.clone());
         }
-        let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        if let Err(e) = self.write_line(&msg) {
-            self.pending.lock().unwrap().remove(&id);
-            return Err(self.exit_error(&format!("Failed to write to MCP server: {e}")));
+        if host.is_some() {
+            self.asks.listen(id, tx);
         }
-        let deadline = Instant::now() + timeout;
-        loop {
-            if cancel.load(Ordering::SeqCst) || stop.is_some_and(|s| s.load(Ordering::SeqCst)) {
-                self.cancel_request(id);
-                return Err(Error::Cancelled);
-            }
-            if backend::call_ended() {
-                self.cancel_request(id);
-                return Err(Error::Other(
-                    "The agent exited before the call finished".into(),
-                ));
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                self.cancel_request(id);
-                return Err(Error::Other(format!(
-                    "MCP request {method} timed out after {}s",
-                    timeout.as_secs().max(1)
-                )));
-            }
-            match rx.recv_timeout(left.min(TICK)) {
-                Ok(Ok(reply)) => {
-                    if let Some(err) = reply.get("error") {
-                        let msg = err["message"]
-                            .as_str()
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| err.to_string());
-                        return Err(Error::Other(msg));
-                    }
-                    return Ok(reply.get("result").cloned().unwrap_or(Value::Null));
-                }
-                Ok(Err(e)) => return Err(self.exit_error(&e.to_string())),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => {
-                    return Err(self.exit_error("MCP server disconnected"));
-                }
-            }
-        }
-    }
-
-    fn cancel_request(&self, id: u64) {
+        let msg = json!({"jsonrpc": "2.0", "id": id, "method": call.method, "params": call.params});
+        let sent = self.outbox.send(&msg);
+        let reply = sent.map(|()| pipe::wait(&rx, &self.outbox, call.timeout, &stopped, host));
+        self.asks.end(id);
         self.pending.lock().unwrap().remove(&id);
+        pipe::refuse_rest(&rx, &self.outbox);
+        let broken = match reply {
+            Ok(Ok(Ok(reply))) => return result_of(&reply),
+            Ok(Ok(Err(e))) => return Err(self.exit_error(&e.to_string())),
+            Ok(Err(broken)) => broken,
+            Err(e) => return Err(self.exit_error(&format!("Failed to write to MCP server: {e}"))),
+        };
         let _ = self.notify("notifications/cancelled", Some(json!({"requestId": id})));
+        Err(match broken {
+            Broken::Stopped if cancelled() => Error::Cancelled,
+            Broken::Stopped => Error::Other("The agent exited before the call finished".into()),
+            Broken::TimedOut => Error::Other(format!(
+                "MCP request {} timed out after {}s",
+                call.method,
+                call.timeout.as_secs().max(1)
+            )),
+            Broken::TooManyAsks => Error::Other(format!(
+                "The plugin asked Detached more than {MAX_ASKS} times during {}",
+                call.method
+            )),
+            Broken::Closed => {
+                self.dead.store(true, Ordering::SeqCst);
+                self.exit_error("MCP server closed its input")
+            }
+        })
     }
 
     fn exit_error(&self, base: &str) -> Error {
@@ -233,7 +237,24 @@ impl Server {
     }
 }
 
-fn read_stdout(stdout: std::process::ChildStdout, pending: Waiters, dead: Arc<AtomicBool>) {
+fn result_of(reply: &Value) -> Result<Value> {
+    match reply.get("error").filter(|e| !e.is_null()) {
+        Some(err) => Err(Error::Other(
+            err["message"]
+                .as_str()
+                .map_or_else(|| err.to_string(), str::to_owned),
+        )),
+        None => Ok(reply.get("result").cloned().unwrap_or(Value::Null)),
+    }
+}
+
+fn read_stdout(
+    stdout: std::process::ChildStdout,
+    pending: Waiters,
+    asks: &Asks,
+    outbox: &Outbox,
+    dead: Arc<AtomicBool>,
+) {
     let mut reader = BufReader::new(stdout);
     let mut buf = Vec::new();
     let mut reason = "MCP server exited unexpectedly";
@@ -250,11 +271,13 @@ fn read_stdout(stdout: std::process::ChildStdout, pending: Waiters, dead: Arc<At
             break;
         }
         if let Ok(msg) = serde_json::from_str::<Value>(String::from_utf8_lossy(&buf).trim())
-            && msg.get("method").is_none()
+            && !asks.take(&msg, outbox)
             && let Some(id) = msg.get("id").and_then(Value::as_u64)
-            && let Some(tx) = pending.lock().unwrap().remove(&id)
         {
-            let _ = tx.send(Ok(msg));
+            asks.end(id);
+            if let Some(tx) = pending.lock().unwrap().remove(&id) {
+                let _ = tx.send(Incoming::Reply(Ok(msg)));
+            }
         }
         if buf.capacity() > 64 * 1024 {
             buf = Vec::new();
@@ -263,6 +286,6 @@ fn read_stdout(stdout: std::process::ChildStdout, pending: Waiters, dead: Arc<At
     dead.store(true, Ordering::SeqCst);
     let waiters: Vec<_> = pending.lock().unwrap().drain().map(|(_, tx)| tx).collect();
     for tx in waiters {
-        let _ = tx.send(Err(Error::Other(reason.into())));
+        let _ = tx.send(Incoming::Reply(Err(Error::Other(reason.into()))));
     }
 }

@@ -399,6 +399,19 @@ impl Scope {
         self.edit(cx, Call::EditSharing(edit), written)
     }
 
+    /// Refuses what the host could not take, before `text` goes to it.
+    pub(crate) fn check_plugin_files(&self, text: &str) -> Result<()> {
+        detached_core::plugins::files::check_text_size(text)?;
+        if let Some(connection) = self.connection()?
+            && !connection.plugin_files
+        {
+            return Err(Error::Other(
+                "This host does not know plugins for files. Update Detached on the host.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn query<T: 'static>(
         &self,
         cx: &App,
@@ -410,6 +423,17 @@ impl Scope {
             let _query = query;
             result(reply.await?)
         })
+    }
+
+    pub(crate) fn query_cancellable<T: 'static>(
+        &self,
+        cx: &App,
+        call: Call,
+        result: impl FnOnce(Reply) -> Result<T> + 'static,
+    ) -> (QueryId, Task<Result<T>>) {
+        let (query, reply) = self.invoke::<()>(cx, call, |_| None, |_, _| {});
+        let task = cx.spawn(async move |_| result(reply.await?));
+        (query, task)
     }
 
     pub fn log(

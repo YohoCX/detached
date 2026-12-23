@@ -37,6 +37,8 @@ const SILENCE: Duration = Duration::from_secs(12);
 pub struct Version {
     pub protocol: u32,
     pub build: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plugin_files: bool,
 }
 
 impl Version {
@@ -44,6 +46,7 @@ impl Version {
         Self {
             protocol: 18,
             build: env!("CARGO_PKG_VERSION").into(),
+            plugin_files: true,
         }
     }
 
@@ -165,15 +168,17 @@ type Lost = Shared<LocalBoxFuture<'static, Option<Access>>>;
 pub(crate) struct Connection {
     pub(crate) ticket: Ticket,
     pub(crate) lost: Lost,
+    pub(crate) plugin_files: bool,
 }
 
 impl Connection {
-    fn new(ticket: Ticket) -> (Self, oneshot::Sender<Access>) {
+    fn new(ticket: Ticket, plugin_files: bool) -> (Self, oneshot::Sender<Access>) {
         let (keep, lost) = oneshot::channel();
         (
             Self {
                 ticket,
                 lost: lost.map(std::result::Result::ok).boxed_local().shared(),
+                plugin_files,
             },
             keep,
         )

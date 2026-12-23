@@ -1035,3 +1035,109 @@ run = ["pg-dev", "list", "--json"]
         assert_eq!(msgs[1].text, "from schedule");
     });
 }
+
+#[gpui::test]
+fn plugin_files_calls_run_locally_and_on_host_with_op_id_and_cancel(cx: &mut TestAppContext) {
+    use std::env::consts::EXE_SUFFIX;
+
+    use detached_core::plugins::files::{Mark, RunState};
+
+    use crate::remote::{LinkState, Remote};
+    use crate::workspace::Workspace;
+
+    let sb = Sandbox::new();
+    let bin = sb.path("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::copy(
+        detached_core::testutil::fake_files(),
+        bin.join(format!("fake-files{EXE_SUFFIX}")),
+    )
+    .unwrap();
+    sb.state.env.write().unwrap().path = bin.display().to_string();
+    let src = sb.path("src/demo");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(
+        src.join("plugin.toml"),
+        "detached = 3\nid = \"demo\"\nname = \"Demo\"\n\
+         [[files]]\nextensions = [\"demo\"]\nrun = [\"fake-files\"]\n",
+    )
+    .unwrap();
+    let p = plugins::install(&sb.state, &src, &plugins::Scope::Global).unwrap();
+    plugins::set_on(&sb.state, &p, true).unwrap();
+    plugins::accept(&sb.state, &p).unwrap();
+
+    let mut host = cx.new_app();
+    let Sandbox {
+        dir: _host_dir,
+        state,
+    } = sb;
+    host.update(|cx| crate::init(Arc::new(state), cx));
+    crate::wait_until(&mut host, |cx| {
+        crate::settings::loaded(cx) && !crate::invalidate::rescanning(cx)
+    });
+    let _client_dir = crate::boot(cx);
+
+    let ws = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+    let local_scope = Scope::local(ws.clone());
+    let text = "run hello\n".to_string();
+    let task = host.read(|cx| local_scope.plugin_files_takers(cx, "a.demo".into()));
+    let local_takers = resolve(&mut host, task).unwrap();
+    assert_eq!(local_takers.len(), 1);
+    assert_eq!(local_takers[0].id, "demo");
+    let task = host
+        .read(|cx| local_scope.plugin_file_read(cx, "demo".into(), "a.demo".into(), text.clone()));
+    let local_read = resolve(&mut host, task).unwrap();
+    assert_eq!(local_read.marks.len(), 1);
+
+    let remote =
+        host.read(|server| cx.update(|cx| Remote::loopback("home".into(), ws.clone(), server, cx)));
+    crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+    let remote_scope = cx.read(|cx| remote.read(cx).scope().clone());
+
+    let task = cx.read(|cx| remote_scope.plugin_files_takers(cx, "a.demo".into()));
+    let takers = resolve(cx, task).unwrap();
+    assert_eq!(takers.len(), 1);
+    assert_eq!(takers[0].id, "demo");
+
+    let task = cx
+        .read(|cx| remote_scope.plugin_file_read(cx, "demo".into(), "a.demo".into(), text.clone()));
+    let read = resolve(cx, task).unwrap();
+    assert_eq!(
+        read.marks,
+        vec![Mark {
+            line: 1,
+            title: "hello".into()
+        }]
+    );
+
+    let (query, run_task) = cx.read(|cx| {
+        remote_scope.plugin_file_run(cx, "demo".into(), "a.demo".into(), text.clone(), 1, None)
+    });
+    assert_ne!(query.id, 0);
+    let run_out = resolve(cx, run_task).unwrap();
+    assert_eq!(run_out.title, "hello");
+    assert_eq!(run_out.state, RunState::Warns);
+    assert_eq!(run_out.parts[0].text.as_deref(), Some("method not found"));
+
+    let task = cx.read(|cx| {
+        remote_scope.plugin_file_complete(cx, "demo".into(), "a.demo".into(), "ru".into(), 1, 2)
+    });
+    let comp = resolve(cx, task).unwrap();
+    assert_eq!(comp.items.len(), 1);
+    assert_eq!(comp.items[0].label, "run");
+
+    // Cancel a remote run via its QueryId.
+    let (hang_query, hang_task) = cx.read(|cx| {
+        remote_scope.plugin_file_run(
+            cx,
+            "demo".into(),
+            "a.demo".into(),
+            "run hang\n".into(),
+            1,
+            None,
+        )
+    });
+    hang_query.cancel();
+    let cancelled = resolve(cx, hang_task);
+    assert!(matches!(cancelled, Err(Error::Cancelled)), "{cancelled:?}");
+}

@@ -135,6 +135,7 @@ fn a_manifest_parses_whole_and_a_bad_one_is_refused_with_why() {
         tracker: None,
         mcp: None,
         docs: None,
+        files: vec![],
         secrets: vec![],
         hooks: vec![],
         settings: vec![],
@@ -181,7 +182,7 @@ fn a_manifest_parses_whole_and_a_bad_one_is_refused_with_why() {
     };
     let refused = [
         (format!("{HEAD}colour = 1"), "unknown field `colour`"),
-        (HEAD.replace("= 1", "= 3"), "needs a newer Detached"),
+        (HEAD.replace("= 1", "= 4"), "needs a newer Detached"),
         (HEAD.replace("detached = 1\n", ""), "needs detached = 1"),
         (
             HEAD.replace("\"p\"", "\"Bad_Id\""),
@@ -2247,4 +2248,94 @@ fn plugin_lists_skill_and_playbook_files_for_consent() {
         p.manifest.secrets[1].summary(),
         "BASE_URL (default: https://api.example)"
     );
+}
+
+#[test]
+fn files_manifest_validation_consent_and_version_gate() {
+    const V2: &str = "detached = 2\nid = \"p\"\nname = \"P\"\n";
+    const V3: &str = "detached = 3\nid = \"p\"\nname = \"P\"\n";
+    let sha = "a".repeat(64);
+
+    // detached = 2 with [[files]] is refused with clear words.
+    let v2_err = err(parse(
+        &format!("{V2}[[files]]\nextensions = [\"http\"]\nrun = [\"pg-dev\"]\n"),
+        &[],
+    ));
+    assert!(
+        v2_err.contains("[[files]] requires detached = 3"),
+        "{v2_err}"
+    );
+
+    // An app that does not know the section still reads this one's list of plugins.
+    let plain = serde_json::to_value(parse(V2, &[]).unwrap()).unwrap();
+    assert!(plain.get("files").is_none());
+
+    // Valid v3 with {binary}, extensions, names, private, and shared [mcp].
+    let m = parse(
+        &format!(
+            "{V3}[mcp]\nrun = [\"{{binary}}\"]\n\
+             [[files]]\nextensions = [\"http\", \"rest\"]\nprivate = \"Requests\"\n\
+             [[files]]\nnames = [\"Makefile\"]\nrun = [\"{{binary}}\", \"--make\"]\n\
+             [binary.linux-x86_64]\nurl = \"https://x/b\"\nsha256 = \"{sha}\"\nsize = 10\n"
+        ),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(m.files.len(), 2);
+    assert!(m.files_shares_mcp(&m.files[0]));
+    assert!(!m.files_shares_mcp(&m.files[1]));
+    assert!(needs_consent(&m, &Files::new(), &Links::new()));
+
+    let too_many_exts: String = (0..33)
+        .map(|i| format!("\"e{i}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let refused = [
+        (
+            format!("{V3}[[files]]\nrun = [\"pg-dev\"]\n"),
+            "at least one extension or name",
+        ),
+        (
+            format!("{V3}[[files]]\nextensions = [\"HTTP\"]\nrun = [\"pg-dev\"]\n"),
+            "is not a file extension",
+        ),
+        (
+            format!("{V3}[[files]]\nextensions = [\"a-b\"]\nrun = [\"pg-dev\"]\n"),
+            "is not a file extension",
+        ),
+        (
+            format!("{V3}[[files]]\nextensions = [\"abcdefghijklm\"]\nrun = [\"pg-dev\"]\n"),
+            "is not a file extension",
+        ),
+        (
+            format!("{V3}[[files]]\nextensions = [{too_many_exts}]\nrun = [\"pg-dev\"]\n"),
+            "at most 32 extensions",
+        ),
+        (
+            format!("{V3}[[files]]\nnames = [\"dir/file\"]\nrun = [\"pg-dev\"]\n"),
+            "no slashes",
+        ),
+        (
+            format!("{V3}[[files]]\nnames = [\"a\\\\b\"]\nrun = [\"pg-dev\"]\n"),
+            "no slashes",
+        ),
+        (
+            format!(
+                "{V3}[[files]]\nextensions = [\"demo\"]\nprivate = \"a/b\"\nrun = [\"pg-dev\"]\n"
+            ),
+            "private name",
+        ),
+        (
+            format!("{V3}[[files]]\nextensions = [\"demo\"]\n"),
+            "needs run or an [mcp] server",
+        ),
+        (
+            format!("{V3}[[files]]\nextensions = [\"demo\"]\nrun = [\"uvx\", \"unpinned\"]\n"),
+            "Pin the uvx package version",
+        ),
+    ];
+    for (toml, why) in refused {
+        let got = err(parse(&toml, &[]));
+        assert!(got.contains(why), "{toml}\n{got}");
+    }
 }

@@ -1146,3 +1146,62 @@ fn vanished_worktree_branch_reload_raises_no_remote_activity_error(cx: &mut Test
     host.update(|cx| crate::invalidate::refs(cx, &host_scope, &b_str));
     crate::wait_until(cx, |cx| crate::activity::quiet(cx, ""));
 }
+
+#[gpui::test]
+fn older_host_answers_that_it_does_not_know_plugins_for_files(cx: &mut TestAppContext) {
+    let _client = crate::boot(cx);
+    let (remote, mut pipes) = mock(cx);
+    let foreground = cx.foreground_executor();
+    let mut feed = foreground.block_test(pipes.next()).unwrap();
+
+    // Simulate an older host whose Version JSON omits `plugin_files`.
+    let legacy: Version = serde_json::from_value(serde_json::json!({
+        "protocol": Version::current().protocol,
+        "build": "0.11.0"
+    }))
+    .unwrap();
+    assert!(!legacy.plugin_files);
+    foreground.block_test(async {
+        assert!(matches!(
+            feed.recv().await.unwrap(),
+            Request::Subscribe { .. }
+        ));
+        feed.send(&Welcome::Version(legacy)).await.unwrap();
+        feed.send(&Frame {
+            ticket: ticket("boot-old", 1),
+            seq: 0,
+            body: Body::Snapshot(snapshot("ok", 1, REPO)),
+            invalidations: BTreeSet::new(),
+            device_changes: Vec::new(),
+        })
+        .await
+        .unwrap();
+        assert_eq!(feed.recv::<u64>().await.unwrap(), 0);
+    });
+    cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Online));
+
+    let scope = cx.read(|cx| remote.read(cx).scope().clone());
+    let takers = foreground
+        .block_test(cx.read(|cx| scope.plugin_files_takers(cx, "a.demo".into())))
+        .unwrap_err()
+        .to_string();
+    let read = foreground
+        .block_test(
+            cx.read(|cx| scope.plugin_file_read(cx, "demo".into(), "a.demo".into(), String::new())),
+        )
+        .unwrap_err()
+        .to_string();
+    let (_q, run_task) = cx.read(|cx| {
+        scope.plugin_file_run(cx, "demo".into(), "a.demo".into(), String::new(), 1, None)
+    });
+    let run = foreground.block_test(run_task).unwrap_err().to_string();
+    let complete = foreground
+        .block_test(cx.read(|cx| {
+            scope.plugin_file_complete(cx, "demo".into(), "a.demo".into(), String::new(), 1, 0)
+        }))
+        .unwrap_err()
+        .to_string();
+    for msg in [takers, read, run, complete] {
+        assert!(msg.contains("does not know plugins for files"), "{msg}");
+    }
+}

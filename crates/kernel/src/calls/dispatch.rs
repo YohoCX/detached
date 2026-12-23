@@ -443,6 +443,42 @@ fn dispatch_plugin_read(
         Call::PluginExtDocGet { provider, id } => {
             crate::plugins::get_ext_doc(core, workspace, &provider, &id, cancel)
         }
+        Call::PluginFilesTakers { path } => {
+            crate::plugins::files::takers(core, workspace, Path::new(&path))
+        }
+        Call::PluginFileRead { plugin, path, text } => {
+            crate::plugins::files::read(core, workspace, &plugin, Path::new(&path), &text, cancel)
+        }
+        Call::PluginFileRun {
+            plugin,
+            path,
+            text,
+            mark,
+            environment,
+        } => {
+            let input = detached_core::plugins::files::RunInput {
+                path: Path::new(&path),
+                text: &text,
+                mark,
+                environment: environment.as_deref(),
+            };
+            crate::plugins::files::run(core, workspace, &plugin, &input, cancel)
+        }
+        Call::PluginFileComplete {
+            plugin,
+            path,
+            text,
+            line,
+            column,
+        } => {
+            let input = detached_core::plugins::files::CompleteInput {
+                path: Path::new(&path),
+                text: &text,
+                line,
+                column,
+            };
+            crate::plugins::files::complete(core, workspace, &plugin, &input, cancel)
+        }
         _ => unreachable!("plugin read call was matched before dispatch"),
     }
 }
@@ -560,7 +596,13 @@ fn run_read(
         | Call::PluginGlobalActionPreview(_)
         | Call::CheckPluginUpdate(_)
         | Call::PluginExtDocsSearch { .. }
-        | Call::PluginExtDocGet { .. }) => dispatch_plugin_read(ctx, captured.catalog_source, call),
+        | Call::PluginExtDocGet { .. }
+        | Call::PluginFilesTakers { .. }
+        | Call::PluginFileRead { .. }
+        | Call::PluginFileRun { .. }
+        | Call::PluginFileComplete { .. }) => {
+            dispatch_plugin_read(ctx, captured.catalog_source, call)
+        }
         call => dispatch_workspace_read(ctx, captured, call),
     }
 }

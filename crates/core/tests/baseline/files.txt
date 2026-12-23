@@ -12,9 +12,9 @@ crates/core/src/git/diff.rs src 1185
 crates/core/src/git/worktree.rs src 1216
 crates/core/src/jira/markup.rs src 813
 crates/core/src/owner.rs src 856
-crates/core/src/plugins/check.rs src 1204
-crates/core/src/plugins/git.rs src 1397
-crates/core/src/plugins/mcp.rs src 1251
+crates/core/src/plugins/check.rs src 1170
+crates/core/src/plugins/git.rs src 1390
+crates/core/src/plugins/mcp.rs src 1236
 crates/core/src/proc.rs src 844
 crates/core/src/processes.rs src 992
 crates/core/src/sessions/acceptance.rs src 968
@@ -28,7 +28,7 @@ crates/kernel/src/host/exec.rs src 1354
 crates/kernel/src/inbox.rs src 1192
 crates/kernel/src/invalidate.rs src 1310
 crates/kernel/src/jira.rs src 817
-crates/kernel/src/plugins.rs src 1496
+crates/kernel/src/plugins.rs src 1491
 crates/kernel/src/proc.rs src 900
 crates/kernel/src/pty.rs src 1465
 crates/kernel/src/remote/devices.rs src 961

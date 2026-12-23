@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use super::dev::load_dev;
 use super::schema::{
-    Action, ActionContext, GlobalAction, Manifest, SettingDef, SettingValue, setting_values,
+    Action, ActionContext, GlobalAction, Manifest, Secret, SettingDef, SettingValue, setting_values,
 };
 use super::validate::{bare, inside};
 use super::{MAX, Plugin, active, catalog, entry, home, load, log, other, setting_env_from};
@@ -40,6 +40,7 @@ pub enum Cmd<'a> {
     Mcp,
     Hook(&'a str),
     Docs,
+    Files(usize),
 }
 
 #[derive(Debug)]
@@ -182,7 +183,7 @@ pub(super) fn with_spec_redacted<T>(
     with_spec_resolved(state, p, cmd, cwd, &Cancel::default(), start)
 }
 
-fn with_spec_resolved<T>(
+pub(super) fn with_spec_resolved<T>(
     state: &AppState,
     p: &Plugin,
     cmd: Cmd<'_>,
@@ -315,38 +316,13 @@ where
             Cmd::Tracker => m.tracker.and_then(|t| t.run),
             Cmd::Mcp => m.mcp.map(|m| m.run),
             Cmd::Docs => m.docs.and_then(|d| d.run.or_else(|| m.mcp.map(|m| m.run))),
+            Cmd::Files(idx) => m.files.get(idx).and_then(|f| f.run.clone()),
             Cmd::Hook(h) => m.hooks.iter().find(|x| x.id == h).map(|h| h.run.clone()),
         };
         let argv = argv.ok_or_else(none)?;
-        let daemon = matches!(cmd, Cmd::Mcp | Cmd::Docs);
+        let daemon = matches!(cmd, Cmd::Mcp | Cmd::Docs | Cmd::Files(_));
         let mut env = env(state, matches!(cmd, Cmd::Tui(_)), &m.settings, &saved);
-        let mut redact = Vec::new();
-        if !m.secrets.is_empty() {
-            let stored = crate::secrets::plugin_values(state, &p.scope, &m.id)?;
-            redact = crate::processes::redactions(stored.values().map(String::as_str));
-            let norm = |k: &str| {
-                if cfg!(windows) {
-                    k.to_ascii_uppercase()
-                } else {
-                    k.to_owned()
-                }
-            };
-            for secret in &m.secrets {
-                let value = stored
-                    .get(&secret.name)
-                    .filter(|v| !v.is_empty())
-                    .or(secret.default.as_ref());
-                let Some(value) = value else {
-                    if secret.required {
-                        return Err(other(format!("{} requires secret {}", m.name, secret.name)));
-                    }
-                    continue;
-                };
-                let k = norm(&secret.name);
-                env.retain(|(existing, _)| existing != &k);
-                env.push((k, value.into()));
-            }
-        }
+        let redact = inject_secrets(state, p, &m.id, &m.name, &m.secrets, &mut env)?;
         let path = env
             .iter()
             .find(|(k, _)| k == "PATH")
@@ -355,7 +331,7 @@ where
             Cmd::Action(..) | Cmd::GlobalAction(..) => {
                 argv[1..].iter().map(OsString::from).collect()
             }
-            Cmd::Mcp | Cmd::Docs | Cmd::Hook(_) => argv[1..]
+            Cmd::Mcp | Cmd::Docs | Cmd::Hook(_) | Cmd::Files(_) => argv[1..]
                 .iter()
                 .map(|a| expand_plugin_dir(a, &dir))
                 .collect(),
@@ -392,6 +368,44 @@ where
         )?;
         Ok(SpecReady::Done(out))
     })
+}
+
+fn inject_secrets(
+    state: &AppState,
+    p: &Plugin,
+    id: &str,
+    name: &str,
+    secrets: &[Secret],
+    env: &mut Vec<(String, OsString)>,
+) -> Result<Vec<String>> {
+    if secrets.is_empty() {
+        return Ok(Vec::new());
+    }
+    let stored = crate::secrets::plugin_values(state, &p.scope, id)?;
+    let redact = crate::processes::redactions(stored.values().map(String::as_str));
+    let norm = |k: &str| {
+        if cfg!(windows) {
+            k.to_ascii_uppercase()
+        } else {
+            k.to_owned()
+        }
+    };
+    for secret in secrets {
+        let value = stored
+            .get(&secret.name)
+            .filter(|v| !v.is_empty())
+            .or(secret.default.as_ref());
+        let Some(value) = value else {
+            if secret.required {
+                return Err(other(format!("{name} requires secret {}", secret.name)));
+            }
+            continue;
+        };
+        let k = norm(&secret.name);
+        env.retain(|(existing, _)| existing != &k);
+        env.push((k, value.into()));
+    }
+    Ok(redact)
 }
 
 pub(super) fn cmd_timeout(cmd: Cmd<'_>) -> Duration {

@@ -83,6 +83,8 @@ pub struct TestReport {
     pub call: Option<CallReport>,
     pub hook: Option<HookTestReport>,
     pub tracker: Option<TrackerSmokeReport>,
+    /// How many `[[files]]` read an empty text.
+    pub files: Option<usize>,
     pub stderr: String,
 }
 
@@ -113,20 +115,14 @@ pub fn check(dir: &Path) -> Vec<Problem> {
     };
     let mut problems = Vec::new();
     let Some(bytes) = files.get(Path::new("plugin.toml")) else {
-        problems.push(Problem {
-            key: "plugin.toml".into(),
-            message: "No plugin.toml in the folder".into(),
-        });
+        push(&mut problems, "plugin.toml", "No plugin.toml in the folder");
         check_skills(&canon, &files, &links, &mut problems);
         return problems;
     };
     let text = match std::str::from_utf8(bytes) {
         Ok(s) => s,
         Err(_) => {
-            problems.push(Problem {
-                key: "plugin.toml".into(),
-                message: "plugin.toml is not UTF-8".into(),
-            });
+            push(&mut problems, "plugin.toml", "plugin.toml is not UTF-8");
             check_skills(&canon, &files, &links, &mut problems);
             return problems;
         }
@@ -134,10 +130,7 @@ pub fn check(dir: &Path) -> Vec<Problem> {
     let raw: toml::Table = match toml::from_str(text) {
         Ok(t) => t,
         Err(e) => {
-            problems.push(Problem {
-                key: "plugin.toml".into(),
-                message: e.message().to_owned(),
-            });
+            push(&mut problems, "plugin.toml", e.message().to_owned());
             check_skills(&canon, &files, &links, &mut problems);
             return problems;
         }
@@ -146,52 +139,9 @@ pub fn check(dir: &Path) -> Vec<Problem> {
     let mut stripped = raw.clone();
     check_unknown_keys(&mut stripped, &mut problems);
 
-    let version = match raw.get("detached").and_then(toml::Value::as_integer) {
-        Some(v @ (1 | 2)) => Some(v),
-        Some(3..) => {
-            problems.push(Problem {
-                key: "detached".into(),
-                message: "This plugin needs a newer Detached".into(),
-            });
-            None
-        }
-        _ => {
-            problems.push(Problem {
-                key: "detached".into(),
-                message: "plugin.toml needs detached = 1 or 2".into(),
-            });
-            None
-        }
-    };
-    if version == Some(1) {
-        if raw.contains_key("mcp") {
-            problems.push(Problem {
-                key: "mcp".into(),
-                message: "[mcp] requires detached = 2".into(),
-            });
-        }
-        if raw.contains_key("docs") {
-            problems.push(Problem {
-                key: "docs".into(),
-                message: "[docs] requires detached = 2".into(),
-            });
-        }
-        if raw.contains_key("secrets") {
-            problems.push(Problem {
-                key: "secrets".into(),
-                message: "[[secrets]] requires detached = 2".into(),
-            });
-        }
-        if raw.contains_key("hooks") {
-            problems.push(Problem {
-                key: "hooks".into(),
-                message: "Hooks need detached = 2".into(),
-            });
-        }
-    }
-
+    let version = sections::check_version(&raw, &mut problems);
     if version.is_none() {
-        stripped.insert("detached".into(), toml::Value::Integer(2));
+        stripped.insert("detached".into(), toml::Value::Integer(3));
     }
     match toml::Value::Table(stripped).try_into::<Manifest>() {
         Ok(m) => validate_manifest(&m, &files, &links, &mut problems),
@@ -234,6 +184,7 @@ fn check_unknown_keys(table: &mut toml::Table, problems: &mut Vec<Problem>) {
         "tracker",
         "mcp",
         "docs",
+        "files",
         "secrets",
         "hooks",
         "settings",
@@ -248,6 +199,7 @@ fn check_unknown_keys(table: &mut toml::Table, problems: &mut Vec<Problem>) {
         "binary",
     ];
     const DOCS: &[&str] = &["run"];
+    const FILES: &[&str] = &["extensions", "names", "run", "private"];
     const BINARY: &[&str] = &["url", "sha256", "size"];
     const WORKTREE: &[&str] = &[
         "install", "teardown", "profile", "base", "copies", "removes",
@@ -311,6 +263,7 @@ fn check_unknown_keys(table: &mut toml::Table, problems: &mut Vec<Problem>) {
     for (section, allowed) in [
         ("actions", GLOBAL_ACTION),
         ("schedules", SCHEDULE),
+        ("files", FILES),
         ("secrets", SECRET),
         ("hooks", HOOK),
         ("settings", SETTING),
@@ -381,6 +334,7 @@ fn validate_manifest(m: &Manifest, files: &Files, links: &Links, problems: &mut 
     sections::validate_settings(&m.settings, problems);
     sections::validate_mcp(m, has_binary, files, links, problems);
     sections::validate_docs(m, has_binary, files, links, problems);
+    sections::validate_files(m, has_binary, files, links, problems);
 }
 
 fn has_path(files: &Files, links: &Links, rel: &Path) -> bool {
@@ -525,6 +479,9 @@ pub fn test_plugin(dir: &Path, opts: &TestOptions, cancel: &Cancel) -> Result<Te
     let dir = crate::os::canonical(dir)?;
     let (files, links) = store::read_source(&dir, MAX)?;
     let m = manifest(&files, &links)?;
+    if m.mcp.is_none() && !m.files.is_empty() && opts.call.is_none() {
+        return runner::test_files(&dir, &m, opts, cancel);
+    }
     let mcp_def = m
         .mcp
         .as_ref()
@@ -541,8 +498,9 @@ pub fn test_plugin(dir: &Path, opts: &TestOptions, cancel: &Cancel) -> Result<Te
         mcp::check_exposed_name(m.mcp_prefix(), tool)?;
     }
 
-    let TestEnv { vars: env, redact } = test_env(&m, &opts.env)?;
-    let path = env
+    let env_cfg = test_env(&m, &opts.env)?;
+    let path = env_cfg
+        .vars
         .iter()
         .find(|(k, _)| k == "PATH")
         .map(|(_, v)| v.as_os_str())
@@ -553,23 +511,29 @@ pub fn test_plugin(dir: &Path, opts: &TestOptions, cancel: &Cancel) -> Result<Te
             .iter()
             .map(|a| expand_plugin_dir(a, &dir))
             .collect(),
-        cwd: dir,
-        env,
+        cwd: dir.clone(),
+        env: env_cfg.vars.clone(),
         temporary_dir: None,
     };
     let timeout = opts.timeout.unwrap_or(mcp::DEFAULT_TIMEOUT);
     let stop = Cancel::default();
     let started = Instant::now();
-    let (server, init) = Server::start_with(&spec, None, redact, timeout, cancel, &stop)?;
+    let (server, init) =
+        Server::start_with(&spec, None, env_cfg.redact.clone(), timeout, cancel, &stop)?;
     let init_latency = started.elapsed();
     let (server_name, server_version, protocol_version) = validate_init(&init)?;
 
     let op_start = Instant::now();
-    let (tools, call) = match &opts.call {
+    let (tools, call, files_report) = match &opts.call {
         None => {
             let raw = fetch_tools_strict(&server, timeout, cancel)?;
             let tools = mcp::apply_manifest_def(&m, raw)?;
-            (tools, None)
+            let files_report = if m.files.is_empty() {
+                None
+            } else {
+                Some(runner::check_files(&dir, &m, Some(&server), &env_cfg, timeout, cancel)?.0)
+            };
+            (tools, None, files_report)
         }
         Some((tool, args)) => {
             let params = json!({"name": tool, "arguments": args});
@@ -582,6 +546,7 @@ pub fn test_plugin(dir: &Path, opts: &TestOptions, cancel: &Cancel) -> Result<Te
                     result,
                     is_error,
                 }),
+                None,
             )
         }
     };
@@ -602,6 +567,7 @@ pub fn test_plugin(dir: &Path, opts: &TestOptions, cancel: &Cancel) -> Result<Te
         call,
         hook: None,
         tracker: None,
+        files: files_report,
         stderr,
     })
 }
