@@ -1,17 +1,16 @@
 //! How the findings of a round came to be: who raised them, what they merged into and the verdicts.
 
 use detached_core::council::{Finding, Run};
-use gpui_kit::{AvailableSpace, PathBuilder, Pixels, canvas, point, px, size};
+use gpui_kit::{AvailableSpace, PathBuilder, canvas, point, px, size};
 use kit::basis::{small, tiny};
 use kit::controls::dot;
 use kit::patterns::list_row;
-use kit::tokens::{HAIR, height, radius};
+use kit::tokens::{HAIR, LINE, height, radius};
 
 use super::*;
 
 const COLUMN: f32 = 240.;
 const GUTTER: f32 = 64.;
-const LINE: Pixels = px(1.5);
 
 fn head() -> f32 {
     f32::from(height::row()) + f32::from(space::MD)

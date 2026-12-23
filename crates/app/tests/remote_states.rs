@@ -11,7 +11,6 @@ use detached_remote::{PathKind, RelayIdentity, SecretKey};
 use futures::channel::mpsc;
 use futures::{SinkExt, StreamExt};
 use gpui_kit::base::test_support::texts;
-use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, Task, TestAppContext, VisualTestContext, px, size};
 use kernel::calls::{self, Pipe};
 use kernel::remote::devices::{self, Access, Command, Reply};

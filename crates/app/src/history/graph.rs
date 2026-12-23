@@ -2,7 +2,7 @@
 
 use detached_core::types::{Edge, LogRow};
 use gpui_kit::{Bounds, IntoElement, PathBuilder, Pixels, Styled, canvas, fill, point, px, size};
-use kit::tokens::{DOT, RING};
+use kit::tokens::{DOT, LINE};
 use ui::theme::theme;
 
 const LANE: f32 = 14.;
@@ -24,7 +24,7 @@ pub fn paint(row: &LogRow) -> impl IntoElement {
             // Butt caps: lyon's LineCap is not exported, and each end is clipped or under a dot.
             for (edges, y1, y2) in halves {
                 for &Edge { from, to, color } in edges {
-                    let mut p = PathBuilder::stroke(RING);
+                    let mut p = PathBuilder::stroke(LINE);
                     p.move_to(at(from, y1));
                     let mid = (y1 + y2) / 2.;
                     if from == to {

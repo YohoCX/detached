@@ -297,6 +297,8 @@ pub const METER: Pixels = px(3.);
 pub const CARET: Pixels = px(2.);
 /// The ring around what has the keyboard, and how far away it is.
 pub const RING: Pixels = px(2.);
+/// A line of a drawn graph.
+pub const LINE: Pixels = px(1.5);
 /// An edge or a separator.
 pub const HAIR: Pixels = px(1.);
 
