@@ -199,7 +199,7 @@ fn a_crash_report_newer_than_the_last_noticed_raises_a_notice_once(cx: &mut Test
 
 #[gpui_kit::test]
 fn a_notice_stands_over_the_foot_of_the_panel(cx: &mut TestAppContext) {
-    let cx = &mut open_app(cx);
+    let cx = &mut open_app_with(cx, |sb| drop(repo(sb, "api")));
     cx.click("sessions.row.main");
     wait_until(cx, |cx| cx.find("mission.foot").is_some());
     cx.activity(|s, cx| s.say("Fetched", false, cx));

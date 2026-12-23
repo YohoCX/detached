@@ -365,7 +365,7 @@ fn a_removed_repository_can_be_put_back_and_a_solo_one_goes_with_its_folder(
     assert_eq!(cx.workspace(|w, _| w.current().map(String::from)), current);
 
     cx.update(|w, cx| w.within("removed").click("fold", cx));
-    settle(cx);
+    wait_until(cx, |cx| paths(cx).contains(&lib));
     let id = row(cx, &lib);
     let ElementId::NamedInteger(_, n) = id.clone() else {
         panic!()
