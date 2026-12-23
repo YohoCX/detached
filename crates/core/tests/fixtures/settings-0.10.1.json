@@ -1,0 +1,167 @@
+{
+  "workspaces": [
+    {
+      "id": "office01",
+      "name": "Office",
+      "folders": [
+        "/home/me/work"
+      ],
+      "excludedRepos": [
+        "/home/me/work/old"
+      ],
+      "active": true
+    }
+  ],
+  "repoAccounts": {
+    "/home/me/work/api": "a1"
+  },
+  "forgeAccounts": {
+    "/home/me/work/api": {
+      "github.com": "a2"
+    }
+  },
+  "mrRemotes": {
+    "/home/me/work/api": "upstream"
+  },
+  "gitPath": "/opt/git/bin/git",
+  "fileNesting": {
+    ".vue": [
+      ".spec.ts"
+    ]
+  },
+  "agents": {
+    "cli": {
+      "claude": "/opt/bin/claude"
+    },
+    "claude": true,
+    "codex": true,
+    "codex_acp": false,
+    "antigravity": false,
+    "council": "ask"
+  },
+  "appearance": {
+    "textSize": 120
+  },
+  "chat": {
+    "provider": "codex",
+    "providers": {
+      "claude": {
+        "model": "opus",
+        "effort": "high",
+        "mode": "full",
+        "models": [
+          {
+            "value": "opus",
+            "resolved": "claude-opus",
+            "label": "Opus",
+            "auto": false,
+            "efforts": [
+              "low",
+              "high"
+            ]
+          }
+        ],
+        "cli": "2.1.0",
+        "account": {
+          "plan": "Claude Max",
+          "email": "me@example.com"
+        }
+      },
+      "codex": {
+        "model": "gpt",
+        "effort": "low",
+        "mode": "plan"
+      }
+    }
+  },
+  "council": {
+    "workspaces": [
+      {
+        "name": "office01",
+        "remote": null,
+        "forks": false
+      }
+    ],
+    "repos": [
+      {
+        "name": "/home/me/work/api",
+        "remote": "git@example.com:api.git",
+        "forks": true
+      }
+    ],
+    "branches": [
+      {
+        "repo": "/home/me/work/api",
+        "branch": "main",
+        "head": "abc"
+      }
+    ],
+    "identities": [
+      "me@example.com"
+    ],
+    "cap": 4,
+    "stall": 90,
+    "tool": 600
+  },
+  "envProfiles": {
+    "work": [
+      "TOKEN"
+    ]
+  },
+  "files": {
+    "hidden": [
+      "*.log"
+    ]
+  },
+  "git": {
+    "autoFetchSeconds": 0
+  },
+  "jira": {
+    "accounts": [
+      {
+        "id": "j1",
+        "flavor": "cloud",
+        "baseUrl": "https://jira.example.com",
+        "email": "me@example.com",
+        "label": "Work"
+      }
+    ],
+    "mrTransitions": {}
+  },
+  "keepAwake": "on",
+  "plugins": {
+    "global": {
+      "notes": {
+        "on": true,
+        "hash": "h1",
+        "source": "/home/me/plugins/notes",
+        "settings": {
+          "tone": "short"
+        }
+      }
+    },
+    "workspaces": {}
+  },
+  "remote_relays": [
+    "https://relay.example.com/"
+  ],
+  "skills": {
+    "agents": true,
+    "disabled": [
+      "deploy"
+    ]
+  },
+  "storeTrust": {
+    "/home/me/work/api": "h2"
+  },
+  "usage": {
+    "models": {
+      "opus": {
+        "input": 1.0,
+        "output": 2.0,
+        "cacheRead": 0.1,
+        "cacheWrite": 1.25
+      }
+    }
+  }
+}
