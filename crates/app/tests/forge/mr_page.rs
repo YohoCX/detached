@@ -757,17 +757,24 @@ fn mr_overview_hides_empty_description_and_activity_and_the_sheet_says_what_a_me
 
 #[gpui_kit::test]
 fn a_narrow_page_says_how_the_request_stands_under_its_title(cx: &mut TestAppContext) {
-    let (mut app, ..) = open_forge(cx);
+    let (mut app, _forge, _seed) = open_forge(cx);
     let cx = &mut app;
     open_mr(cx, "gitlab");
-    let under = |cx: &mut VisualTestContext| {
-        let [title, state] = ["mr.title", "mr.state"].map(|id| cx.find(id).unwrap().bounds());
-        state.top() >= title.bottom()
+    let bounds = |cx: &mut VisualTestContext| {
+        ["mr.title", "mr.state"].map(|id| cx.find(id).map(|e| e.bounds()))
     };
-    cx.simulate_resize(gpui_kit::size(px(1400.), px(800.)));
-    wait_until(cx, |cx| !under(cx));
-    cx.simulate_resize(gpui_kit::size(px(440.), px(800.)));
-    wait_until(cx, under);
+    let under = |cx: &mut VisualTestContext| match bounds(cx) {
+        [Some(title), Some(state)] => Some(state.top() >= title.bottom()),
+        _ => None,
+    };
+    for (width, wanted) in [(1400., false), (440., true)] {
+        cx.simulate_resize(gpui_kit::size(px(width), px(800.)));
+        wait_until_or(
+            cx,
+            |cx| under(cx) == Some(wanted),
+            |cx| format!("{width}: {:?}", bounds(cx)),
+        );
+    }
     assert_reachable(cx, "mr.pipeline");
     cx.click("mr.pipeline");
     cx.click("mr.more");
