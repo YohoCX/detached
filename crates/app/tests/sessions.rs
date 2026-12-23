@@ -59,18 +59,14 @@ pub fn open_archive_menu(cx: &mut VisualTestContext) {
     session_menu(cx, "archive");
 }
 
-/// The repositories of the tree.
-fn roots(cx: &mut VisualTestContext) -> Vec<String> {
+/// Whether the tree of files has a line `name`.
+fn in_tree(cx: &mut VisualTestContext, name: &str) -> bool {
     cx.update(|w, cx| {
         w.render_frame(cx);
-        let lines = (0usize..200).map_while(|i| w.within("tree.files").try_find(("line", i)));
-        lines
-            .filter(|line| {
-                let place = line.description().unwrap_or_default();
-                place.contains("repos") || place.contains("-topic")
-            })
-            .filter_map(|line| line.label().map(String::from))
-            .collect()
+        w.try_find("tree.files").is_some()
+            && (0usize..200)
+                .map_while(|i| w.within("tree.files").try_find(("line", i)))
+                .any(|line| line.label() == Some(name))
     })
 }
 
@@ -294,11 +290,12 @@ fn the_list_switches_the_tree_go_to_file_and_find_to_the_session_members(cx: &mu
     cx.click("sessions.row.main");
     assert!(in_list(cx, sessions::MAIN));
     cx.update(|w, cx| panel::open_tool("project", w, cx));
-    wait_until(cx, |cx| roots(cx) == ["api", "web"]);
+    wait_until(cx, |cx| in_tree(cx, "api") && in_tree(cx, "web"));
 
     cx.click(SharedString::from(format!("sessions.row.{id}")));
     cx.update(|w, cx| panel::open_tool("project", w, cx));
-    wait_until(cx, |cx| in_list(cx, &id) && roots(cx) == ["api"]);
+    wait_until(cx, |cx| in_list(cx, &id) && in_tree(cx, "api-topic.txt"));
+    assert!(!in_tree(cx, "web"));
     assert_eq!(
         cx.update(|_, cx| ui_state::get::<String>(&format!("session.current.{ws}"), cx))
             .as_deref(),
@@ -602,9 +599,7 @@ fn a_mission_takes_a_repository_and_comes_back_from_history_with_its_file(cx: &m
             .is_some_and(|e| e.label() == Some("Banner copy"))
     });
     app.press("enter");
-    wait_until(&mut app, |cx| in_list(cx, &set.id));
-    app.update(|w, cx| panel::open_tool("project", w, cx));
-    wait_until(&mut app, code_open);
+    wait_until(&mut app, |cx| in_list(cx, &set.id) && code_open(cx));
     let restored = app.update(|_, cx| detached_app::chat::find(api, 0, cx).unwrap());
     wait_until(&mut app, |app| {
         app.update(|_, cx| {
@@ -657,9 +652,7 @@ fn a_mission_takes_a_repository_and_comes_back_from_history_with_its_file(cx: &m
     archive::act(&mut app, "Banner copy", "history.bringBack");
     wait_until(&mut app, |cx| cx.find("sessions.resume.confirm").is_some());
     app.click("sessions.resume.confirm");
-    wait_until(&mut app, |cx| in_list(cx, &set.id));
-    app.update(|w, cx| panel::open_tool("project", w, cx));
-    wait_until(&mut app, code_open);
+    wait_until(&mut app, |cx| in_list(cx, &set.id) && code_open(cx));
     assert!(web.exists());
     assert!(PathBuf::from(api).join("draft.txt").exists());
 }
