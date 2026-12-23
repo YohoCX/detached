@@ -40,7 +40,15 @@ pub struct Workset {
     /// Its name is its first prompt's, until the agent or the owner names it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     prompted: bool,
+    /// Unix milliseconds.
+    #[serde(deserialize_with = "in_ms")]
     created: i64,
+}
+
+/// Missions started in 0.10 and before kept seconds.
+fn in_ms<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<i64, D::Error> {
+    let at = i64::deserialize(d)?;
+    Ok(if at < 100_000_000_000 { at * 1000 } else { at })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,7 +183,7 @@ impl Workset {
             draft: false,
             awaiting_repos: false,
             prompted: false,
-            created: crate::os::now(),
+            created: crate::council::record::now(),
         }
     }
 
