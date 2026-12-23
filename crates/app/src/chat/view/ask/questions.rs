@@ -1,7 +1,6 @@
 //! Questions with choices, and room for one's own words. Several come one after another.
 
 use detached_core::backend::Question;
-use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, IntoElement, ParentElement, SharedString, Styled, Window,
     div,
@@ -10,6 +9,7 @@ use kernel::calls::AskAnswer;
 use kernel::session::Answer;
 use kit::basis::{Icon, column, row, small};
 use kit::controls::{button, field};
+use kit::input::{InputEvent, InputState};
 use kit::patterns::{Ask, choice};
 use kit::tokens::{space, width};
 

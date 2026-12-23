@@ -4,7 +4,6 @@ use detached_core::jira as core_jira;
 use detached_core::tracker::{TrackerSource, Transition};
 use detached_core::types::{CreateMr, NewMr};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::base::input::Enter;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window,
@@ -14,6 +13,7 @@ use kernel::settings::Settings;
 use kit::Tone;
 use kit::basis::{code, row, small};
 use kit::controls::{AreaState, FieldState, button, checkbox, field, select, tip};
+use kit::input::Enter;
 use kit::patterns::sheet;
 
 use super::super::named;

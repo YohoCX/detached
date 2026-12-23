@@ -18,9 +18,8 @@ fast-forwards and branch pushes for an MR set. The host makes the same writes on
   inside.
 - `crates/kernel`: the app's live state and its exchange as GPUI entities (`blocking`, `ui_state`,
   `Activity`, `Doc`, `Session`, the `Settings` snapshot), on gpui-pre alone; it draws nothing. See [the kernel decision](docs/decisions/2026-12-07-kernel.md).
-- `crates/kit`: the app's own components (`detached-kit`, lib `kit`), in place of `ui` as
-  screens move to it; see [the decision](docs/decisions/2026-12-22-own-kit.md).
-- `crates/ui`: the older theme and widgets (`detached-ui`, lib `ui`) on GPUI (gpui-kit), until the last screens leave it.
+- `crates/kit`: the theme, display text and the app's own components (`detached-kit`, lib `kit`);
+  see [the decision](docs/decisions/2026-12-22-own-kit.md).
 - `crates/app`: the client on GPUI (gpui-kit), binary `detached`; see [the native client decision](docs/decisions/2026-12-07-native-client.md).
 - `crates/cli`: `detached-cli`, the console client on `core` alone.
 - `crates/remote`: the iroh link between desktop and host, on its own Tokio runtime.
@@ -90,7 +89,7 @@ bundle's `LSHandlerRank`) make Detached their default app.
   capitals. History belongs in the commit message.
 - This beats matching the surrounding style: in over-commented code, write the new code short and
   trim comments in what you touch.
-- No duplicated code: one home per helper kind (display text `ui::fmt`, notices
+- No duplicated code: one home per helper kind (display text `kit::fmt`, notices
   `kernel::activity`, tips `kit::controls::tip`, overlays `window`, git `core::git`); a helper moves
   there at its second user, a one-use helper stays private next to its use.
 - One responsibility per module, type and function. Crates depend down the layers of
@@ -135,8 +134,7 @@ bundle's `LSHandlerRank`) make Detached their default app.
   outside a job declares the repo's status stale with `kernel::invalidate::status`.
 - Screens are built from `crates/kit` ([decision](docs/decisions/2026-12-22-own-kit.md), [the look](docs/plans/0.11.0-LOOK.md)):
   `basis` (text, surfaces, lists), `controls`, `patterns` (page, rows, sheets, settings), `frame`. A piece that is
-  missing is added there in its own commit, with its states in the gallery (`make kit`). `crates/ui` serves
-  what has not moved yet; nothing new uses it.
+  missing is added there in its own commit, with its states in the gallery (`make kit`).
 - Colors come from `kit::colors(cx)` and `Tone`, sizes from `kit::tokens`, never literals in views.
 - The window ([decision](docs/decisions/2026-12-22-frame-and-keys.md)): the menu at the left, one page beside it. A page
   registers in `pages.rs`, a tool of a mission's panel in `panel.rs`; neither paints a ground of its own, so the

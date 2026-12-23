@@ -1410,7 +1410,6 @@ fn archive_and_rename_are_unavailable_in_main_checkouts(cx: &mut TestAppContext)
 #[gpui_kit::test]
 fn archive_and_provision_stay_bounded_with_long_names(cx: &mut TestAppContext) {
     use gpui_kit::{px, size};
-    use ui::theme::control;
 
     let long_repo = "extremely-long-backend-microservices-repository-identifier-alpha";
     let long_session = "Extremely Long Archived Session Name That Should Truncate Cleanly Without Shifting Actions";
@@ -1516,7 +1515,7 @@ fn archive_and_provision_stay_bounded_with_long_names(cx: &mut TestAppContext) {
         "provision modal controls stay inside modal: customize={customize:?} submit={submit:?} modal={modal:?}"
     );
     assert!(
-        submit.size.width <= control::action_button_max() + px(1.),
+        submit.size.width <= px(260.) * 1.3 + px(1.),
         "provision submit button capped: submit={submit:?}"
     );
 }

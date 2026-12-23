@@ -1,6 +1,7 @@
 use std::fs;
 
 use crate::common::*;
+use detached_app::appearance::{Mode, set_mode};
 use detached_core::adapters::CLAUDE;
 use detached_core::backend::{Limit, StopReason};
 use detached_core::limits;
@@ -154,8 +155,8 @@ fn quota_line_opens_usage_screen_filters_periods_and_exports_csv(cx: &mut TestAp
     wait_until(&mut app, |app| {
         label(app, "usage.total.turns").as_deref() == Some("Turns: 3")
     });
-    for mode in [ui::theme::Mode::Light, ui::theme::Mode::Dark] {
-        app.update(|w, cx| ui::theme::set_mode(mode, w, cx));
+    for mode in [Mode::Light, Mode::Dark] {
+        app.update(|_, cx| set_mode(mode, cx));
         assert!(app.find("usage.chart").is_some());
     }
 }

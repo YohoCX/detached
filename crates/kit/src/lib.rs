@@ -19,13 +19,15 @@ mod stage;
 pub mod theme;
 pub mod tokens;
 
+/// The state of a field and the actions of its keys.
+pub use gpui_kit::base::input;
 pub use theme::{Theme, Tone, colors, theme};
 
 /// Binds the kit's keys and gives it a theme until the app's own comes. Call it once, after
 /// `gpui_kit::init`.
 pub fn init(cx: &mut gpui_kit::App) {
     if !cx.has_global::<Theme>() {
-        cx.set_global(Theme::default());
+        Theme::default().install(cx);
     }
     highlight::init(cx);
     find::init(cx);

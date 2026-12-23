@@ -65,7 +65,7 @@ fn opened(
         crate::keymap::bind(&BTreeMap::new(), cx);
         kernel::init(Arc::new(state), cx);
         crate::register(cx);
-        ui::theme::init_active(None, cx);
+        crate::appearance::init(cx);
         let chat = kernel::chat::local(String::new(), MAIN.into(), repo.clone(), 0, vec![], cx);
         let session = Session::test_session(Spec::new(&CLAUDE, &repo, Kind::Chat), cx);
         session.update(cx, |s, _| s.items = items);

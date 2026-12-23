@@ -12,7 +12,6 @@ mod patterns;
 mod screen;
 mod views;
 
-use std::borrow::Cow;
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt;
@@ -26,17 +25,9 @@ use crate::basis::{column, divider, heading, row, scroll, small, surface, title}
 use crate::controls::button;
 use crate::frame::Ground;
 use crate::patterns::Background;
-use crate::theme::{Theme, colors, colors_of, names};
+use crate::theme::file::bundled;
+use crate::theme::{Theme, colors, load_fonts, names};
 use crate::tokens::space;
-
-const FONTS: [&[u8]; 6] = [
-    include_bytes!("../../app/fonts/Inter-Regular.ttf"),
-    include_bytes!("../../app/fonts/Inter-Medium.ttf"),
-    include_bytes!("../../app/fonts/Inter-SemiBold.ttf"),
-    include_bytes!("../../app/fonts/Inter-Bold.ttf"),
-    include_bytes!("../../app/fonts/JetBrainsMono-Regular.ttf"),
-    include_bytes!("../../app/fonts/JetBrainsMono-Bold.ttf"),
-];
 
 /// Text sizes a person can pick, the usual one in the middle.
 pub const TEXTS: [f32; 3] = [11., 13., 17.];
@@ -99,10 +90,7 @@ pub fn open(size: Size<Pixels>, cx: &mut App) -> Result<(AnyWindowHandle, Entity
 
 impl Gallery {
     fn new(window: &Window, cx: &mut App) -> Self {
-        if let Err(e) = cx
-            .text_system()
-            .add_fonts(FONTS.map(Cow::Borrowed).to_vec())
-        {
+        if let Err(e) = load_fonts(cx) {
             eprintln!("the gallery's fonts did not load: {e}");
         }
         let gallery = Self {
@@ -122,21 +110,10 @@ impl Gallery {
     }
 
     pub fn install(&self, cx: &mut App) {
-        let Some(colors) = colors_of(self.theme, self.dark) else {
-            return;
-        };
-        Theme {
-            colors: match self.ground.ground {
-                Ground::None => colors,
-                _ => colors.over_ground(),
-            },
-            ansi: colors.ansi(),
-            lanes: colors.lanes(),
-            font: "Inter".into(),
-            mono: "JetBrains Mono".into(),
-            text: self.text,
+        if let Some(file) = bundled(self.theme) {
+            let grounded = self.ground.ground != Ground::None;
+            Theme::new(file, self.dark, grounded, self.text).install(cx);
         }
-        .install(cx);
     }
 
     fn bar(&self, cx: &mut Context<Self>) -> impl IntoElement {

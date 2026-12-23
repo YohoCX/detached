@@ -146,7 +146,7 @@ fn main() {
         cx.set_app_identity("com.w-devs.detached", "Detached");
         actions::init(cx);
         ui_state::install(ui, cx);
-        ui::theme::seed_text_size(text_size, cx);
+        detached_app::appearance::seed_text_size(text_size, cx);
         kernel::init(core.clone(), cx);
         #[cfg(unix)]
         match terminal_broker {
@@ -166,7 +166,6 @@ fn main() {
         detached_app::register(cx);
         if headless {
             detached_app::appearance::init(cx);
-            ui::theme::sync_headless(cx);
         }
         if !smoke {
             detached_app::remote::install(service, cx);

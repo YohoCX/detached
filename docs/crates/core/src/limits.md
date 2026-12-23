@@ -16,8 +16,7 @@ for turn records, limit waits and the rail and composer meters.
 - `reset(windows, now)`: the latest reset among full windows.
 - `session::limits::get(cx, scope)` is the scoped resource; `supported(provider, scope, cx)` checks
   that workspace's configured backend.
-- `ui::quota_summary(provider, windows, cx)` draws one left-rail footer row for a provider.
-- `ui::quota_meter(limit, layout, cx)` draws an inline or More-menu reading.
+- `crates/app/src/shell/limits.rs` draws them at the foot of the menu.
 
 ## Flow
 
@@ -46,6 +45,5 @@ for turn records, limit waits and the rail and composer meters.
 
 Core: provider and account isolation, reload. Kernel: `host_limits_reload_without_an_open_chat`,
 `codex_uses_same_account_windows_for_turn_share_and_the_quota_resource`,
-`a_plan_sleeps_to_a_reset_reported_by_an_earlier_chat`. UI (`crates/ui`): `quota_meter.rs`'s unit
-tests and `crates/ui/src/lib.rs` layout test. App: `crates/app/tests/shell_overview.rs`,
+`a_plan_sleeps_to_a_reset_reported_by_an_earlier_chat`. App: `crates/app/tests/shell_overview.rs`,
 `crates/app/tests/usage.rs`, `crates/app/tests/chat.rs`. Run `cargo test -p detached-core limits::`.

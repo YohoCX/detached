@@ -429,7 +429,7 @@ fn drawn(run: &Run, high: f32, cx: &Context<round::RunView>) -> impl IntoElement
     let data = run.clone();
     canvas(
         move |bounds, window, cx| {
-            let font = font(gpui_kit::component::Theme::global(cx).font_family.clone());
+            let font = font(kit::theme(cx).font.clone());
             let measure = |s: &str| {
                 let words = TextRun {
                     len: s.len(),

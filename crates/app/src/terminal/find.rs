@@ -1,7 +1,7 @@
 //! Terminal find bar and counter over screen and scrollback (counter model from shellio, MIT;
 //! see `LICENSE-shellio.txt`).
 
-use gpui_kit::base::{TestSupportExt, input::Escape};
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, StatefulInteractiveElement, Subscription, Window, div,
@@ -9,6 +9,7 @@ use gpui_kit::{
 use kit::basis::{Icon, tiny};
 use kit::controls::{FieldEvent, FieldState, field, icon_button};
 use kit::find::{find_bar, over_corner};
+use kit::input::Escape;
 
 use super::ghostty::SearchStatus;
 use super::session::Session;

@@ -271,7 +271,7 @@ fn a_host_refusal_leaves_the_next_draft_in_the_focused_editor(cx: &mut TestAppCo
         f.app.press("secondary-=");
     }
     wait_until(&mut f.app, |app| app.settings(|s| s.text_size()) == 130);
-    assert!(ui::theme::control::height() > px(30.));
+    assert!(kit::tokens::height::control() > px(30.));
     f.app.simulate_resize(size(px(420.), px(760.)));
     let bubble = f.app.find(("chat.item", i)).unwrap().bounds();
     let reason = f.app.find(("chat.delivery.reason", i)).unwrap().bounds();
@@ -286,7 +286,7 @@ fn a_host_refusal_leaves_the_next_draft_in_the_focused_editor(cx: &mut TestAppCo
         "refusal reason stays inside bubble: {reason:?} vs {bubble:?}"
     );
     assert!(
-        (restore.size.height - ui::theme::control::height()).abs() <= px(1.),
+        (restore.size.height - kit::tokens::height::control()).abs() <= px(1.),
         "delivery button stays single-line: {restore:?}"
     );
     assert!(

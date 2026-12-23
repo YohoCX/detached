@@ -110,7 +110,7 @@ fn metrics(r: &Row) -> [String; 5] {
         format!("{} set aside", r.aside),
         format!(
             "{} tokens per fix",
-            r.per_fixed().map_or("–".into(), ui::fmt::tokens)
+            r.per_fixed().map_or("–".into(), kit::fmt::tokens)
         ),
         format!(
             "{} confirmed by verify and then dismissed",
@@ -214,10 +214,10 @@ impl Reviews {
                 "debate {} ({} unique, {}) vs single {} ({} unique, {}) · {} shared",
                 c.debate_findings,
                 c.debate_only,
-                ui::fmt::tokens(c.debate_tokens),
+                kit::fmt::tokens(c.debate_tokens),
                 c.single_findings,
                 c.single_only,
-                ui::fmt::tokens(c.single_tokens),
+                kit::fmt::tokens(c.single_tokens),
                 c.shared
             );
             let id = SharedString::from(format!("council.stats.debate.{}", c.task));

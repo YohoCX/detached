@@ -22,8 +22,6 @@ use std::time::{Duration, Instant};
 use detached_core::backend::Past;
 use detached_core::limits::Snapshot;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::base::input::InputContent;
-use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{
     App, AppContext, Context, Div, Entity, EntityId, ExternalPaths, FocusHandle, FollowMode,
     InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement, Pixels, Render,
@@ -38,6 +36,8 @@ use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::basis::{column, small};
 use kit::find::{Find, findable};
+use kit::input::InputContent;
+use kit::input::{InputEvent, TextareaState};
 use kit::tokens::space;
 
 pub(crate) use format::{

@@ -1,6 +1,5 @@
 //! Naming a workspace, and what asks before one or a machine goes away.
 
-use gpui_kit::component::input::Enter;
 use gpui_kit::{
     App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, Subscription, Window, div,
@@ -10,6 +9,7 @@ use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::basis::code;
 use kit::controls::{FieldState, button, field};
+use kit::input::Enter;
 use kit::patterns::sheet;
 
 use super::super::{State, workspace_then};

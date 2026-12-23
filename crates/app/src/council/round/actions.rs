@@ -3,9 +3,9 @@
 use detached_core::council::record::Disposition;
 use detached_core::council::track;
 use gpui_kit::ClipboardItem;
-use gpui_kit::component::input::Escape;
 use kernel::calls::{CouncilAction, CouncilRef};
 use kit::controls::{FieldEvent, button, field};
+use kit::input::Escape;
 
 use super::*;
 

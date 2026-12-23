@@ -8,7 +8,6 @@ use std::path::PathBuf;
 
 use detached_core::backend::Part;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Paste};
 use gpui_kit::{
     App, ClipboardEntry, ClipboardItem, Context, Div, ExternalPaths, ImageFormat,
     InteractiveElement, IntoElement, ParentElement, Styled, Window, deferred, div,
@@ -16,6 +15,7 @@ use gpui_kit::{
 use kernel::blocking;
 use kernel::calls::Attachment;
 use kit::basis::small;
+use kit::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Paste};
 use kit::patterns::{Composer, Sent, composer};
 use kit::tokens::{radius, space};
 
@@ -248,7 +248,7 @@ impl ChatView {
                     cx.stop_propagation();
                 }
             }))
-            .child(ui::anchor("chat.composer"))
+            .child(kit::basis::anchor("chat.composer"))
             .child(field);
         let offers = self.suggestions(cx).map(|offers| {
             div()

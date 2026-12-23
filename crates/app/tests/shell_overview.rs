@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use crate::common::*;
 use detached_app::actions;
+use detached_app::appearance::{Mode, set_mode};
 use detached_core::adapters::{BLOCK, CLAUDE, CODEX, Config};
 use detached_core::backend::Limit;
 use detached_core::limits;
@@ -60,8 +61,8 @@ fn the_menu_shows_a_saved_limit_near_its_end_and_hides_an_unsupported_backend(
     assert!(app.find("rail.limit.codex").is_none());
     assert!(app.find("rail.limit.claude.age").is_none());
     assert!(app.find("rail.meter.claude").is_some_and(|e| e.visible()));
-    for mode in [ui::theme::Mode::Light, ui::theme::Mode::Dark] {
-        app.update(|w, cx| ui::theme::set_mode(mode, w, cx));
+    for mode in [Mode::Light, Mode::Dark] {
+        app.update(|_, cx| set_mode(mode, cx));
         let limit = app.find("rail.limit.claude").unwrap();
         assert!(limit.visible());
         assert!(

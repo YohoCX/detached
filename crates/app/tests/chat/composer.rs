@@ -976,7 +976,7 @@ fn idle_chat_omits_footer_gap_and_the_working_line_follows_the_last_message(
         "idle chat omits empty footer stack"
     );
     assert!(
-        input_bounds.top() - items_bounds.bottom() <= ui::theme::chat::PAD + px(1.),
+        input_bounds.top() - items_bounds.bottom() <= kit::tokens::space::SM + px(1.),
         "no idle footer gap above composer: {items_bounds:?} vs {input_bounds:?}"
     );
 

@@ -7,7 +7,6 @@ allow_attr crates/core/src/trust.rs 1
 allow_attr crates/kernel/src/council/live.rs 1
 allow_attr crates/kernel/src/council/live/stages.rs 1
 allow_attr crates/kernel/src/hooks.rs 2
-allow_attr crates/ui/src/lib.rs 1
 command_new crates/app/src/main.rs 2
 command_new crates/app/src/owner/service.rs 2
 local_fmt crates/app/src/sessions/mission/next.rs 1

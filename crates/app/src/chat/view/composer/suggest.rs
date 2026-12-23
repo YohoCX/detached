@@ -3,13 +3,13 @@
 use std::collections::HashMap;
 
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::base::input::InlineToken;
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div,
 };
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, On, panel, small};
+use kit::input::InlineToken;
 use kit::patterns::list_row;
 use kit::tokens::space;
 

@@ -1,12 +1,12 @@
 //! The sheet that gives a chat another title.
 
-use gpui_kit::component::input::Enter;
 use gpui_kit::{
     App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
     Render, Subscription, Window, div,
 };
 use kernel::calls::Scope;
 use kit::controls::{FieldState, button, field};
+use kit::input::Enter;
 use kit::patterns::sheet;
 
 use crate::window;

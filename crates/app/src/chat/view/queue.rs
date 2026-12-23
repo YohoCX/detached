@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use detached_core::backend::Prompt;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::input::{Enter, Escape};
 use gpui_kit::{
     AnyElement, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
@@ -10,6 +9,7 @@ use gpui_kit::{
 use kernel::session::Submission;
 use kit::basis::{Icon, On, column, panel, row, small, tiny};
 use kit::controls::{AreaState, button, field, icon_button};
+use kit::input::{Enter, Escape};
 use kit::patterns::{list_row, movable};
 use kit::tokens::{space, width};
 

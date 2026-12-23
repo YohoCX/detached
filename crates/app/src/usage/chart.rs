@@ -9,10 +9,10 @@ use gpui_kit::{
 };
 use kit::basis::{column, row, small, tiny, title};
 use kit::controls::tip;
+use kit::fmt::tokens;
 use kit::patterns::empty;
 use kit::theme::Tone;
 use kit::tokens::{DOT, HAIR, bars, radius, space};
-use ui::fmt::tokens;
 
 use super::format::{cost, cost_source, share, share_tip, time, tokens_split};
 

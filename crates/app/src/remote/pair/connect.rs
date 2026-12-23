@@ -6,10 +6,10 @@ use detached_core::error::{Error, Result};
 use detached_core::remote::shared_words;
 use detached_remote::{EndpointId, OwnedRelay, RelayGrant, RelayUrl};
 use futures::channel::oneshot;
-use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{AppContext, AsyncApp, Context, Entity, Subscription, Task, Window};
 use kernel::calls::Pipe;
 use kernel::remote::{LinkState, Remote, knock};
+use kit::input::{InputEvent, InputState};
 
 use super::super::{client, client_fingerprint, client_id, connect, open, remember_host};
 use super::{

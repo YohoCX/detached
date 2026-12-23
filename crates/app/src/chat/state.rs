@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use detached_core::backend::Part;
-use gpui_kit::base::input::InputContent;
 use gpui_kit::{Entity, Global};
 use kernel::calls::{Attachment, IMAGE_MAX, ScopeId};
+use kit::input::InputContent;
 
 use super::view::Outgoing;
 

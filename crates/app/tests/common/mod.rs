@@ -591,7 +591,7 @@ pub fn boot_app(cx: &mut TestAppContext, sb: &Sandbox) -> VisualTestContext {
         cx.set_app_identity("com.w-devs.detached", "Detached");
         actions::init(cx);
         ui_state::install(ui, cx);
-        ui::theme::seed_text_size(text_size, cx);
+        detached_app::appearance::seed_text_size(text_size, cx);
         kernel::init(core.clone(), cx);
         if let Some(problem) = ui_problem {
             kernel::activity::Activity::config_problem(&problem, cx);
@@ -615,7 +615,7 @@ pub fn boot_app(cx: &mut TestAppContext, sb: &Sandbox) -> VisualTestContext {
                 && w.id() == first.map(|first| first.id.as_str())
                 && w.repos() == repos
                 && loaded
-                && ui::theme::ready(cx)
+                && detached_app::appearance::ready(cx)
         })
     });
     cx
@@ -655,7 +655,7 @@ pub fn headless(sb: &Sandbox, ui: impl FnOnce(&mut App)) -> (HeadlessAppContext,
         let w = Workspace::get(cx);
         let loaded =
             (w.repos().iter()).all(|r| Repo::get(cx, &r.path).is_some_and(|r| r.status.is_some()));
-        loaded && w.repos() == repos && ui::theme::ready(cx)
+        loaded && w.repos() == repos && detached_app::appearance::ready(cx)
     }) {
         let waited = cx.background_executor().now() - start;
         assert!(waited < Duration::from_secs(30), "the repos did not load");

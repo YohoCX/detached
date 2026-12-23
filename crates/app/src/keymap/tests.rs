@@ -1,12 +1,12 @@
 use std::cell::RefCell;
 
 use detached_core::settings::TerminalKeys;
-use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::{
     AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeybindingKeystroke,
     OperatingSystem, ParentElement, Render, TestAppContext, VisualTestContext, Window, div,
     prelude::FluentBuilder,
 };
+use kit::input::{Editor, EditorState};
 
 use super::chord::{conflict, disjoint_scopes, format_recorded, matches_chord, strokes};
 use super::terminal::{reaches_terminal, terminal_key_for, toggle_terminal_keys};

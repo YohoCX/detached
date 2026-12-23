@@ -9,7 +9,6 @@ mod shown;
 use detached_core::asks::Danger;
 use detached_core::backend::{Question, Tool};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     Pixels, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
@@ -20,6 +19,7 @@ use kernel::session::{Answer, Item};
 use kit::Tone;
 use kit::basis::{column, small, tiny};
 use kit::controls::{Button, button, context_menu, field};
+use kit::input::{InputEvent, InputState};
 use kit::patterns::{Ask, ask, work};
 use kit::tokens::{CHEVRON, height, space};
 

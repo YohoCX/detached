@@ -287,7 +287,7 @@ impl ChatView {
             .map(|r| r.metrics.total_tokens())
             .filter(|&n| n > 0);
         if let Some(total) = total {
-            let count = format!("{} tokens", ui::fmt::tokens(total));
+            let count = format!("{} tokens", kit::fmt::tokens(total));
             full.push(count.clone());
             short.push(count);
         }
