@@ -150,7 +150,7 @@ fn chats_found_say_whose_they_are(cx: &mut TestAppContext) {
     app.simulate_resize(size(px(1440.), px(900.)));
     app.update(|w, cx| actions::dispatch(w, cx, "session.switch"));
     search(app, "черника", &first);
-    assert_eq!(title(app).as_deref(), Some("Switch Session or Tab"));
+    assert_eq!(title(app).as_deref(), Some("Switch Mission or Tab"));
     let mut matches = rows(app);
     matches.sort();
     assert_eq!(
@@ -412,7 +412,7 @@ fn escaping_the_session_switcher_restores_editor_focus(cx: &mut TestAppContext) 
     assert!(matches!(&before, Some(Doc::File(location)) if location.path == "src/index.ts"));
 
     app.press("secondary-k");
-    assert_eq!(title(app).as_deref(), Some("Switch Session or Tab"));
+    assert_eq!(title(app).as_deref(), Some("Switch Mission or Tab"));
     app.input("main");
     assert!(focused(app, "palette.query"));
     app.press("escape");
@@ -437,9 +437,9 @@ fn find_action_opens_the_switcher_with_an_empty_query_and_preserves_escape_focus
     let before = shown(app);
 
     app.press("secondary-shift-p");
-    search(app, "Switch Session or Tab", "Switch Session or Tab");
+    search(app, "Switch Mission or Tab", "Switch Mission or Tab");
     app.press("enter");
-    assert_eq!(title(app).as_deref(), Some("Switch Session or Tab"));
+    assert_eq!(title(app).as_deref(), Some("Switch Mission or Tab"));
     assert_eq!(text_in(app, "palette.query").unwrap().value(), Some(""));
     assert!(rows(app).iter().any(|(label, _)| label == "Main checkouts"));
     app.press("escape");
@@ -682,7 +682,7 @@ fn working_tree_recents_stop_at_checkout_boundaries_on_offer_and_open(cx: &mut T
                 .read(cx)
                 .message
                 .as_ref()
-                .is_some_and(|m| m.text == "The recent file is outside the current session.")
+                .is_some_and(|m| m.text == "The file is not in this mission.")
         })
     });
     assert_eq!(shown(cx), before);
@@ -1365,7 +1365,7 @@ fn vcs_popup_and_find_action_groups_mod_digits_tools_and_switcher_ctrl_np(cx: &m
 
     // Session switcher (Mod+K): Ctrl+N / Ctrl+P move selection, Mod+1 picks row 0.
     cx.press("secondary-k");
-    assert_eq!(title(cx).as_deref(), Some("Switch Session or Tab"));
+    assert_eq!(title(cx).as_deref(), Some("Switch Mission or Tab"));
     assert_eq!(selected(cx).map(|(i, _)| i), Some(0));
     cx.press("ctrl-n");
     assert_eq!(selected(cx).map(|(i, _)| i), Some(1));

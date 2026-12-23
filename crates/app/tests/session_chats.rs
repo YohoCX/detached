@@ -850,7 +850,7 @@ fn the_plus_of_chats_lists_every_repository_of_the_mission(cx: &mut TestAppConte
     app.click("chats.new");
     wait_until(app, |app| app.find("menu").is_some());
     let items = menu_items(app);
-    assert!(items.iter().any(|(_, l)| l == "This session"), "{items:?}");
+    assert!(items.iter().any(|(_, l)| l == "This mission"), "{items:?}");
     assert!(items.iter().any(|(_, l)| l == "api"), "{items:?}");
     assert!(items.iter().any(|(_, l)| l == "web"), "{items:?}");
     let web_idx = items.iter().find(|(_, l)| l == "web").unwrap().0;

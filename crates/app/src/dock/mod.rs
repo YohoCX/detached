@@ -226,7 +226,7 @@ impl ToolStub {
 impl Render for ToolStub {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let reason = if self.app.is_some() {
-            "This tool is read-only in a saved session."
+            "This tool works only in a live mission."
         } else {
             "This tool is unavailable in this build."
         };
@@ -243,9 +243,9 @@ impl Render for ToolStub {
             .child(div().text_color(theme(cx).muted).child(reason))
             .when_some(self.live_tool(cx), |d, name| {
                 d.child(
-                    ui::button("dock.tool.openLive", "Open in live session", cx)
+                    ui::button("dock.tool.openLive", "Open in the mission", cx)
                         .role(Role::Button)
-                        .aria_label("Open in live session")
+                        .aria_label("Open in the mission")
                         .test_support()
                         .tab_index(0)
                         .on_hint_click(cx.listener(move |this, _, w, cx| {

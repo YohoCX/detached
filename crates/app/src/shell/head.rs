@@ -106,15 +106,20 @@ fn name_of(name: String, id: &str, cx: &mut Context<Shell>) -> AnyElement {
 fn repositories(cx: &App) -> SharedString {
     let w = Workspace::get(cx);
     let set = w.sessions().iter().find(|s| s.id == w.session_id());
-    let names: Vec<_> = match set {
-        Some(set) => set
-            .members
-            .iter()
-            .map(|m| util::folder_name(w.name_of(&m.repo)))
-            .collect(),
-        None => w.session_repos().iter().map(|r| r.name.as_str()).collect(),
+    let Some(set) = set else {
+        let names: Vec<_> = w.session_repos().iter().map(|r| r.name.as_str()).collect();
+        return names.join(", ").into();
     };
-    names.join(", ").into()
+    let names = set
+        .members
+        .iter()
+        .map(|m| util::folder_name(w.name_of(&m.repo)));
+    let names = names.collect::<Vec<_>>().join(", ");
+    let branch = set.members.first().and_then(|m| m.branch.as_ref());
+    match branch.filter(|b| set.members.iter().all(|m| m.branch.as_ref() == Some(*b))) {
+        Some(branch) => format!("{names} · {branch}").into(),
+        None => names.into(),
+    }
 }
 
 fn shown_chat(cx: &App) -> Option<Entity<chat::Chat>> {

@@ -148,7 +148,7 @@ fn a_mission_opens_with_its_chat_and_the_panel_beside_it(cx: &mut TestAppContext
     wait_until(app, |app| app.find("mission.chat").is_some());
     assert_eq!(app.find("title.session").unwrap().label(), Some("Renewal"));
     let repos = app.find("mission.repos").unwrap();
-    assert_eq!(repos.label(), Some("api"));
+    assert_eq!(repos.label(), Some("api · work"));
     let chat = app.find("mission.chat").unwrap().bounds();
     let panel = app.find("mission.panel.sheet").unwrap().bounds();
     assert!((panel.size.width - px(348.)).abs() <= px(1.));

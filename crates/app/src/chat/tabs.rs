@@ -264,7 +264,7 @@ pub(crate) fn attach_external_doc(
     });
     match view {
         Some(view) => view.update(cx, |v, cx| v.attach_part(part, window, cx)),
-        None => kernel::activity::say("Open a repository or session chat first", true, cx),
+        None => kernel::activity::say("Open a mission first", true, cx),
     }
 }
 
@@ -326,7 +326,7 @@ fn session_place(repo: &str, cx: &App) -> Option<String> {
         return None;
     }
     let (ws, id) = sessions::chat_owner(kernel::core(cx), repo)?;
-    Some(session_workset(ws, id, cx).map_or_else(|| "Session".into(), |s| s.name.clone()))
+    Some(session_workset(ws, id, cx).map_or_else(|| "Mission".into(), |s| s.name.clone()))
 }
 
 fn session_workset<'a>(ws: &str, id: &str, cx: &'a App) -> Option<&'a Workset> {

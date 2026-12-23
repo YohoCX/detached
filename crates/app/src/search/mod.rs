@@ -37,7 +37,7 @@ impl Mode {
             Mode::Action => "Find Action",
             Mode::Vcs => "VCS Operations",
             Mode::Recent => "Recent Files",
-            Mode::Session => "Switch Session or Tab",
+            Mode::Session => "Switch Mission or Tab",
             Mode::Tabs => "Switch Tab",
             Mode::Checkout(title, _) => title,
         }

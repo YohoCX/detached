@@ -62,10 +62,7 @@ pub(super) fn propose(
                     let tool = Tool {
                         id: decision.clone(),
                         kind: Some("mission".into()),
-                        title: Some(format!(
-                            "Approve mission scope, version {}?",
-                            saved.revision
-                        )),
+                        title: Some(format!("Approve the mission, version {}?", saved.revision)),
                         input: Some(json!({"revision": saved.revision, "brief": saved.brief})),
                         ..Tool::default()
                     };

@@ -694,8 +694,8 @@ fn a_mission_approval_reads_as_a_folded_brief(cx: &mut TestAppContext) {
         "requestApproval": true
     }});
     say(cx, &format!("act {proposal}"));
-    let i = index_of(cx, "Approve mission scope");
-    assert!(items(cx)[i].contains("Approve mission scope, version"));
+    let i = index_of(cx, "Approve the mission");
+    assert!(items(cx)[i].contains("Approve the mission, version"));
     let shown = |cx: &mut VisualTestContext| {
         cx.find(("chat.ask.input", i))
             .unwrap()
@@ -807,7 +807,7 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
         cx,
         &format!("act {}", proposal.to_string().replace(';', r"\u003b")),
     );
-    let approval = index_of(cx, "Approve mission scope");
+    let approval = index_of(cx, "Approve the mission");
     assert!(
         cx.find(("chat.ask.input", approval))
             .unwrap()
@@ -1795,7 +1795,7 @@ fn asks_say_their_place_and_a_mission_s_terms_open_from_its_card(cx: &mut TestAp
                 tool: Tool {
                     id: "mission-1".into(),
                     kind: Some("mission".into()),
-                    title: Some("Approve mission scope, version 1".into()),
+                    title: Some("Approve the mission, version 1".into()),
                     input: Some(json!({"brief": brief})),
                     ..Tool::default()
                 },
@@ -1807,7 +1807,7 @@ fn asks_say_their_place_and_a_mission_s_terms_open_from_its_card(cx: &mut TestAp
             cx.notify();
         });
     });
-    let m = index_of(cx, "Approve mission scope");
+    let m = index_of(cx, "Approve the mission");
     let worker_id = SharedString::from(format!("chat.ask.worker.{m}.0"));
     let single_worker_id = SharedString::from(format!("chat.ask.worker.{m}.1"));
     let loop_id = SharedString::from(format!("chat.ask.loop.{m}.0"));

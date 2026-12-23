@@ -39,7 +39,7 @@ const PAGES: &[(&str, &[&str])] = &[
     ),
     ("files", &["Hidden files"]),
     ("updates", &["Version", "Command line", "Tour"]),
-    ("agents", &["Log in", "Council", "Adapters", "Keep awake"]),
+    ("agents", &["Log in", "Council", "Versions", "Keep awake"]),
     (
         "chat",
         &["Model", "Effort", "Permission mode", "Default provider"],

@@ -78,7 +78,7 @@ pub(crate) fn mission_name(scope: &ScopeId, id: &str, cx: &App) -> String {
             if id == MAIN {
                 "Main checkouts"
             } else {
-                "Session"
+                "Mission"
             },
             |s| s.name.as_str(),
         );

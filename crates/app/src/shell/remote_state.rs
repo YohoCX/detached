@@ -30,7 +30,7 @@ pub(super) fn link_banner(host: &HostView, cx: &App) -> Option<AnyElement> {
                 t.header_bg,
                 Signal::Pulse,
                 format!("Connecting to {}…", host.name),
-                "Fetching latest session snapshot and PTY state.",
+                "Getting its missions and terminals.",
                 vec![],
             ),
             LinkState::Reconnecting => {
