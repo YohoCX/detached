@@ -31,24 +31,25 @@ needs WSL, which is not built yet, so it refuses to start there.
 
 ## Work with your repositories
 
-- **Overview** shows what needs your attention, which missions are ready to review and which are
-  still running. Open the **Needs you** sheet with Cmd+J to answer permission requests or find
-  ready fixes. **Working now**, **Events** and **Processes** sit on the right.
-  Stillness is the default theme.
-- **Main checkouts** shows repositories on their current branches. Create a session to work in
-  separate worktrees, or adopt existing ones. Each session keeps its panes, chats and terminals
-  when you switch. Find files and text in the selected session, browse history, inspect diffs
-  and manage merge requests and pipelines on GitHub and GitLab, including self-hosted instances.
-  Archive a session to keep its worktrees and read its tabs later.
-- **Files** open from the tree, the file manager or `detached <file>`. Save edits with Cmd+S,
-  preview Markdown and open images in tabs. Auto-fetch refreshes the selected workspace's Git
-  refs every five minutes by default. Turn it off for a repository on its page in
-  Settings, or set the interval in `settings.json` (`git.autoFetchSeconds`).
+- **Today** starts work from one field: say what to do, pick repositories and the agent. Under it stands what
+  needs you, answered in place, then finished work with its next step.
+- **Repositories** lists every repository with its branch and changes. A repository opens on its files, the
+  tree at the left and the open file at the right, with its log, changes, processes and settings in tabs.
+- **Main checkouts** shows the repositories on their current branches. A mission works in worktrees of its
+  own; `Adopt Worktrees…` takes over existing ones.
+- **Files** open from the tree, the file manager or `detached <file>`. Save edits with Cmd+S, preview
+  Markdown and open images in tabs. Auto-fetch refreshes the Git refs of the selected workspace every five
+  minutes; turn it off on a repository's page in Settings.
+- **Merge requests, Pipelines and Issues** stand behind More, for GitHub, GitLab and Jira, self-hosted
+  instances included.
 
-Use Cmd+K to find a session or tab. Cmd+Shift+Space shows the next keys in the default leader
-sequence, and `f` puts two-letter labels on visible controls when navigating. On Linux use Ctrl
-in place of Cmd, with Ctrl+Shift+K for the session switcher. Customize shortcuts in
-`keymap.json`. [Default keymap](docs/KEYMAP.md)
+Cmd+K finds a mission or a tab, Cmd+Shift+P an action, Cmd+J the next thing that waits for you.
+Cmd+Shift+Space shows the next keys of the leader sequence, and `f` puts two-letter labels on visible
+controls when navigating. On Linux use Ctrl in place of Cmd, with Ctrl+Shift+K for the switcher. Change
+shortcuts in Settings › Keys or in `keymap.json`. [Default keymap](docs/KEYMAP.md)
+
+Four themes, each dark and light, and backgrounds behind the window are in Settings › Appearance.
+[Your own themes](docs/THEMES.md)
 
 ## Missions and agents
 
@@ -56,20 +57,20 @@ Enable and check your installed CLI in Settings › Installed agents. Use Claude
 Codex 0.166.0 or later, or Antigravity 1.5.0 or later. Repository hooks, permissions and skills
 require per-repo trust.
 
-- **New mission** (Cmd+N) opens a chat. Describe the goal and how to check it. The conductor can
-  propose repositories and worktrees for approval, hand a brief to a worker or start a Council
-  for a brainstorm or review. Workers report back to the chat. Send line-anchored Diff Notes
-  from Changes when a worker needs feedback.
-- **The plan loop** runs one step at a time in a trusted stage worktree after you approve the
-  plan. A fresh worker commits each step. Detached verifies the commit, runs the repo's
-  configured check and records the result before advancing. It can resume after an interruption
-  and pauses when retries stop making progress or the budget is spent.
-- **Review** shows each repository's base, commit and check. You can fast-forward eligible
-  branches locally or push the session's branches and open a set of merge requests. Review can
-  draft a commit message from staged changes and marks it stale when HEAD or the staged tree moves.
-- **Quotas and resources.** The rail and composer show the account limits reported by each
-  provider. The session room and Working now show agents' CPU and memory. **Keep awake** can
-  hold off idle sleep while agents work or wait for you.
+- **A mission is one chat** with its tools in a panel at the right: Mission, Changes, Checks, Team, Files and
+  more behind the plus. The foot of the panel holds the one next step: commit, open merge requests, wait for
+  checks, merge.
+- **Tasks run themselves.** The lead writes a list of tasks. Those that do not depend on each other run at
+  once, each in its own worktree. Detached verifies the commits, runs the repository's check and merges the
+  task into the mission's branch. A task that fails is fixed up to five times, then says it is stuck while the
+  rest go on.
+- **Routine work does not ask.** An agent asks before a push to main or a deploy, what cannot be undone, what
+  the mission did not make, and what is done in your name. Settings › Asks you first lets each through.
+- **Council** has several agents review a change or argue over a question; a fix goes to a branch of its own.
+- **Finish and Archive** say what is still open. A mission that is gone keeps a line in History with its
+  tokens and cost.
+- **Limits.** The menu's foot and the composer show the account limits each provider reports. When a limit is
+  out, the chat says when it goes on. **Keep awake** can hold off idle sleep while agents work.
 
 ## Remote development
 
@@ -92,7 +93,7 @@ the app’s installed location and the config, data and cache directories select
 3. On the other desktop, open **Machines**, press **Connect a machine** and paste the code. Both
    sides show the same words: compare them and say so on both.
 
-After a restart, paired hosts reappear in **Remote hosts** and reconnect in the background.
+After a restart, paired hosts reappear in **Machines** and reconnect in the background.
 Remove a host on the **Machines** page to forget it on this desktop.
 
 **Pairing grants full owner access.** A paired desktop can use host repos, files, merge requests
@@ -100,9 +101,8 @@ and pipelines, chats, missions, Council, the plan loop, processes, plugins, Sett
 This includes credentials, environment values and device management. In a host workspace, Cmd+T
 opens a host terminal and Cmd+Shift+T opens a local one. Host work and shells keep running through
 a dropped connection. The desktop keeps drafts and pauses new writes until it reconnects. Forward
-a host's loopback ports to your desktop from **Ports** (Cmd+Shift+Space P, or `p` on a machine in
-Places); saved forwards come back on startup, and a toast offers to forward when a host process
-becomes ready.
+a host's loopback ports to your desktop from **Ports** (Cmd+Shift+Space P); saved forwards come back on
+startup.
 
 Direct connections use iroh. Public relays from n0 are enabled by default and carry encrypted
 traffic over TCP 443 when a direct path is unavailable. Add one or more of your own relays in
@@ -116,7 +116,7 @@ Paired devices can manage access on the **Machines** page. If you lose all paire
 as the service user. The host can also check for signed Debian updates and restart after
 confirmation. [Host setup, updates and recovery](docs/crates/kernel/src/remote.md#flow)
 
-[What’s new in 0.10.0](docs/releases/0.10.0.md)
+[What’s new in 0.11.0](docs/releases/0.11.0.md)
 
 In a Detached terminal on macOS or Linux, `detached-cli events --follow` writes JSON pages from
 the Events log. Resume with `--after <epoch>:<seq>` using the last page’s cursor. A page marked
@@ -210,7 +210,7 @@ atos -o detached.dSYM -arch arm64 -l <load address> <addresses> | rustfilt  # ca
 
 `crates/core` is the backend (git, forges, accounts, search, settings, agents' processes and
 clients), `crates/acp` the client of agents on the Agent Client Protocol, `crates/kernel` the app's
-live state, `crates/ui` the theme and shared widgets, `crates/render` Markdown, Mermaid and syntax
+live state, `crates/kit` the app's own components, `crates/ui` the theme and older widgets, `crates/render` Markdown, Mermaid and syntax
 highlighting, `crates/app` the GPUI client, `crates/cli` the `detached-cli` console client,
 `crates/remote` the iroh link between desktop and host, `crates/server` the `detached-server` relay,
 `crates/fakes` the standalone test binaries, and `crates/forge-fake` a local GitLab and GitHub
