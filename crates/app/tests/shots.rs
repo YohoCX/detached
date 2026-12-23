@@ -1,6 +1,6 @@
 //! Pictures of the window over a seeded sandbox, for a look by eye:
 //! `SHOTS=<dir> cargo test -p detached-app --test drive` writes `main.png` (a diff), `notices.png`,
-//! `chat.png`, `history.png` with its parts, the panel's tools (`PAGES=mission`), a mission's chat (`PAGES=mission-chat`), a plugin's tabs (`PAGES=plugin`), Council (`PAGES=council`), a machine that is away (`PAGES=away`) and each Settings page as `<dir>/<page id>.png` (Chat's as `chat-settings.png`), and
+//! `chat.png`, `history.png` with its parts, the panel's tools (`PAGES=mission`), a mission's chat (`PAGES=mission-chat`), a plugin's tabs (`PAGES=plugin`), Council (`PAGES=council`), the issues (`PAGES=issues`), a machine that is away (`PAGES=away`) and each Settings page as `<dir>/<page id>.png` (Chat's as `chat-settings.png`), and
 //! `<id>-end.png` scrolled down when the page is taller; `PAGES=main,skills` draws only those ids,
 //! `MODE=light|dark` in that mode, `THEME=<name>` in that theme.
 //! macOS only, on the main thread its platform needs (shares the `drive` test binary).
@@ -246,6 +246,9 @@ pub fn main() {
     }
     if wanted("council") {
         crate::council_shots::draw(&out);
+    }
+    if wanted("issues") {
+        crate::issues_shots::draw(&out);
     }
     if wanted("mr") {
         crate::mr_shots::draw(&out);

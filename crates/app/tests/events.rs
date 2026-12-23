@@ -1,7 +1,5 @@
 use crate::common::*;
 use detached_app::pages;
-use gpui_kit::base::test_support::texts;
-use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, TestAppContext, VisualTestContext, px, size};
 use kernel::activity::Level;
 
@@ -12,18 +10,6 @@ fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String>
 fn open_events_page(cx: &mut VisualTestContext) {
     cx.update(|w, cx| pages::open(pages::EVENTS, w, cx));
     settle(cx);
-}
-
-fn row_texts(cx: &mut VisualTestContext, row_ix: usize) -> Vec<String> {
-    let id = ElementId::from(("events.row", row_ix));
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        texts(w)
-            .into_iter()
-            .filter(|t| t.visible() && t.path().contains(&id))
-            .map(|t| t.text().to_string())
-            .collect()
-    })
 }
 
 #[gpui_kit::test]
@@ -67,7 +53,11 @@ fn events_group_by_day_with_dots_only_for_errors_and_warnings(cx: &mut TestAppCo
         Some("push rejected")
     );
     assert_eq!(label(app, ("events.dot", 0usize)).as_deref(), Some("Error"));
-    assert!(row_texts(app, 0).iter().any(|t| t == "api"));
+    assert!(
+        row_texts(app, ("events.row", 0usize))
+            .iter()
+            .any(|t| t == "api")
+    );
 
     assert_eq!(
         label(app, ("events.row", 1usize)).as_deref(),
