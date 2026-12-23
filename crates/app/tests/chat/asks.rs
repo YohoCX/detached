@@ -23,6 +23,21 @@ fn open_seeded_layout(cx: &mut TestAppContext, seed: impl FnOnce(&Sandbox)) -> T
     })
 }
 
+/// The chat of a mission that has no repositories yet.
+fn open_mission(cx: &mut TestAppContext, seed: impl FnOnce(&Sandbox)) -> TestApp {
+    let mut id = String::new();
+    let mut app = open_seeded_layout(cx, |sb| {
+        seed(sb);
+        let set = detached_core::sessions::new_mission(&sb.state, None).unwrap();
+        id = set.1.id;
+    });
+    app.click(SharedString::from(format!("sessions.row.{id}")));
+    wait_until(&mut app, |cx| {
+        cx.workspace(|w, _| w.session_tab_only()) && cx.find("chat.composer").is_some()
+    });
+    app
+}
+
 fn council_shown(cx: &mut VisualTestContext) -> bool {
     cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Council { .. })))
 }
@@ -579,13 +594,9 @@ fn the_env_file_is_denied_to_the_agent_s_reads(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut TestAppContext) {
-    let cx = &mut open_seeded_layout(cx, |sb| {
+    let cx = &mut open_mission(cx, |sb| {
         councils_per(CouncilStart::Free)(sb);
         manual(sb);
-    });
-    cx.press("secondary-n");
-    wait_until(cx, |cx| {
-        cx.workspace(|w, _| w.session_tab_only()) && cx.find("chat.composer").is_some()
     });
     let session = cx.workspace(|w, _| {
         assert!(w.session_tab_only());
@@ -630,8 +641,7 @@ fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut
     let i = index_of(cx, "waiting");
     cx.click(("chat.assemble", i));
     wait_for_item(cx, "1 of 1 worktrees ready.");
-    wait_until(cx, |cx| cx.find("doc.session-overview").is_some());
-    assert!(label(cx, "title.session").is_some_and(|title| !title.contains("No repos attached")));
+    wait_until(cx, |cx| cx.workspace(|w, _| !w.session_repos().is_empty()));
     let added = cx.workspace(|w, _| {
         assert_eq!(w.session_id(), session);
         assert!(!w.session_tab_only());
@@ -664,13 +674,9 @@ fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut
 fn a_mission_approval_reads_as_a_folded_brief(cx: &mut TestAppContext) {
     use detached_core::council::marks;
 
-    let cx = &mut open_seeded_layout(cx, |sb| {
+    let cx = &mut open_mission(cx, |sb| {
         councils_per(CouncilStart::Ask)(sb);
         marks::mark_repo(&sb.state, sb.repo("app").to_str().unwrap()).unwrap();
-    });
-    cx.press("secondary-n");
-    wait_until(cx, |cx| {
-        cx.workspace(|w, _| w.session_tab_only()) && cx.find("chat.composer").is_some()
     });
     let repo = cx.sb.repo("app").display().to_string();
     let assemble = json!({"action": "assemble", "args": {"branch": "brief-test", "repos": [
@@ -679,7 +685,7 @@ fn a_mission_approval_reads_as_a_folded_brief(cx: &mut TestAppContext) {
     say(cx, &format!("act {assemble}"));
     let i = index_of(cx, "Add worktrees");
     cx.click(("chat.assemble", i));
-    wait_until(cx, |cx| cx.find("doc.session-overview").is_some());
+    wait_until(cx, |cx| cx.workspace(|w, _| !w.session_repos().is_empty()));
     idle(cx);
     let checkout = cx.workspace(|w, _| w.session_repos()[0].path.clone());
     let work = json!({"action": "work", "args": {"repo": checkout, "brief": "Tidy the readme"}});
@@ -723,7 +729,7 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
     use detached_core::council::marks;
     use detached_core::run_record::{LimitShare, Metrics, Scope, Store, TurnOutcome, TurnRecord};
 
-    let cx = &mut open_seeded_layout(cx, |sb| {
+    let cx = &mut open_mission(cx, |sb| {
         councils_per(CouncilStart::Ask)(sb);
         Preset::save(&sb.state, |p| {
             p.choices(CLAUDE.id).model = Some("sonnet".into());
@@ -732,10 +738,6 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
         .unwrap();
         marks::mark_repo(&sb.state, sb.repo("app").to_str().unwrap()).unwrap();
     });
-    cx.press("secondary-n");
-    wait_until(cx, |cx| {
-        cx.workspace(|w, _| w.session_tab_only()) && cx.find("chat.composer").is_some()
-    });
     let repo = cx.sb.repo("app").display().to_string();
     let assemble = json!({"action": "assemble", "args": {"branch": "worker-test", "repos": [
         {"repo": repo, "base": "HEAD"}
@@ -743,7 +745,7 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
     say(cx, &format!("act {assemble}"));
     let i = index_of(cx, "Add worktrees");
     cx.click(("chat.assemble", i));
-    wait_until(cx, |cx| cx.find("doc.session-overview").is_some());
+    wait_until(cx, |cx| cx.workspace(|w, _| !w.session_repos().is_empty()));
     idle(cx);
     let checkout = cx.workspace(|w, _| w.session_repos()[0].path.clone());
     let conductor = cx.workspace(|w, _| w.shown().unwrap().clone());
@@ -906,7 +908,7 @@ fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
     use detached_core::council::marks;
     use detached_core::processes::{self, Agents, Definition, gate};
 
-    let cx = &mut open_seeded_layout(cx, |sb| {
+    let cx = &mut open_mission(cx, |sb| {
         councils_per(CouncilStart::Free)(sb);
         manual(sb);
         let repo = sb.repo("app");
@@ -923,10 +925,6 @@ fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
         )
         .unwrap();
     });
-    cx.press("secondary-n");
-    wait_until(cx, |cx| {
-        cx.workspace(|w, _| w.session_tab_only()) && cx.find("chat.composer").is_some()
-    });
     let repo = cx.sb.repo("app").display().to_string();
     let assemble = json!({"action": "assemble", "args": {"branch": "plan-stage", "repos": [
         {"repo": repo, "base": "HEAD"}
@@ -934,7 +932,7 @@ fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
     say(cx, &format!("act {assemble}"));
     let i = index_of(cx, "Add worktrees");
     cx.click(("chat.assemble", i));
-    wait_until(cx, |cx| cx.find("doc.session-overview").is_some());
+    wait_until(cx, |cx| cx.workspace(|w, _| !w.session_repos().is_empty()));
     idle(cx);
     let checkout = cx.workspace(|w, _| w.session_repos()[0].path.clone());
     let plan = json!({"action": "loop", "args": {

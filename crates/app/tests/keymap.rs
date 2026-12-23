@@ -88,17 +88,8 @@ fn labels_activate_the_visible_control_and_leave_text_input_alone(cx: &mut TestA
 
 #[gpui_kit::test]
 fn labels_follow_the_visible_sheet_and_escape_only_cancels_the_labels(cx: &mut TestAppContext) {
-    let app = &mut open_app_with(cx, |sb| {
-        repo(sb, "api");
-        claude(sb, &detached_core::testutil::claude::fake());
-        step_by_step(sb);
-    });
-    let repo = app.workspace(|w, _| w.repos()[0].path.clone());
-    app.update(|_, cx| detached_app::chat::ask(repo, "ask".into(), cx));
-    wait_until(app, |app| {
-        app.update(|_, cx| kernel::waiting::Waiting::get(cx).entries().next().is_some())
-    });
-    app.press("secondary-j");
+    let app = &mut open_app(cx);
+    app.press("secondary-/");
     assert!(app.find("overlay.panel").is_some());
     app.press("f");
     let sheet = labels(app);

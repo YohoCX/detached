@@ -303,6 +303,7 @@ fn remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting(cx: &mut 
     let mut client = open_app_with(cx, |sb| {
         repo(sb, "office");
         claude(sb, &detached_core::testutil::claude::fake());
+        step_by_step(sb);
     });
     client.simulate_resize(size(px(1400.), px(900.)));
     let home_repo = home.workspace(|w, _| w.repos()[0].path.clone());

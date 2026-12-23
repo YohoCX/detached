@@ -524,7 +524,7 @@ fn agent_jira_transition_shows_confirmation_card_and_approve_applies_it(cx: &mut
     );
     assert_eq!(
         label(cx, ("chat.jira.approve", idx)).as_deref(),
-        Some("Approve")
+        Some("Update")
     );
     assert!(forge.writes().is_empty(), "must not apply before approval");
 
