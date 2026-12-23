@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use detached_core::sessions::ComparisonBase;
+use detached_core::sessions::{ComparisonBase, Workset};
 use detached_core::types::{FileChange, Side, WorkingLineCounts};
 use gpui_kit::{App, Context};
 use kernel::doc::DiffDoc;
@@ -50,7 +50,10 @@ fn base(repo: &str, cx: &App) -> Option<Base> {
         });
     }
     let w = Workspace::get(cx);
-    let Some(set) = w.sessions().iter().find(|set| set.id == w.session_id()) else {
+    let member = |set: &Workset| set.members.iter().any(|m| m.path == repo);
+    let here = |set: &Workset| set.id == w.session_id();
+    let sets = w.sessions().iter().filter(|set| member(set) || here(set));
+    let Some(set) = sets.max_by_key(|set| (member(set), here(set))) else {
         return Some(DEFAULT);
     };
     match set.members.iter().find(|m| m.path == repo)?.base_ref() {

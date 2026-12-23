@@ -20,6 +20,8 @@ use super::super::changed::{Changed, ChangedFile};
 use super::next::{At, Checks, Next, Stand, next};
 
 pub(in crate::sessions) struct Facts {
+    /// The mission it is about; none for the one on screen.
+    mission: Option<String>,
     of: Option<(ScopeId, String)>,
     pub repos: Vec<RepoFacts>,
     rows: Option<(Workset, Interest<Vec<Row>>)>,
@@ -116,8 +118,15 @@ impl Facts {
         if let Some(facts) = shown(cx) {
             return facts;
         }
-        let facts = cx.new(|cx| {
+        let facts = Self::of(None, cx);
+        cx.set_global(Shown(facts.downgrade()));
+        facts
+    }
+
+    pub fn of(mission: Option<String>, cx: &mut App) -> Entity<Self> {
+        cx.new(|cx| {
             let mut this = Self {
+                mission,
                 of: None,
                 repos: Vec::new(),
                 rows: None,
@@ -126,24 +135,41 @@ impl Facts {
             };
             this.follow(cx);
             this
-        });
-        cx.set_global(Shown(facts.downgrade()));
-        facts
+        })
+    }
+
+    fn set<'a>(&self, cx: &'a App) -> Option<&'a Workset> {
+        match &self.mission {
+            Some(id) => named(id, cx),
+            None => set(cx),
+        }
+    }
+
+    /// The paths and names of its checkouts.
+    fn checkouts(&self, cx: &App) -> Vec<(String, String)> {
+        let w = Workspace::get(cx);
+        if self.mission.is_none() {
+            let here = w.session_checkouts();
+            return here.map(|r| (r.path.clone(), r.name.clone())).collect();
+        }
+        let members = self.set(cx).into_iter().flat_map(|set| &set.members);
+        members
+            .filter(|m| m.state.usable())
+            .map(|m| (m.path.clone(), w.name_of(&m.repo).to_owned()))
+            .collect()
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
         let w = Workspace::get(cx);
-        let of = (w.scope().id().clone(), w.session_id().to_owned());
+        let id = self.mission.as_deref().unwrap_or(w.session_id()).to_owned();
+        let of = (w.scope().id().clone(), id.clone());
         if self.of.as_ref() != Some(&of) {
             self.repos.clear();
             self.rows = None;
             self.of = Some(of);
         }
-        let listed: Vec<_> = w
-            .session_checkouts()
-            .map(|r| (r.path.clone(), r.name.clone()))
-            .collect();
-        let set = set(cx).cloned();
+        let listed = self.checkouts(cx);
+        let set = self.set(cx).cloned();
         let mut old = std::mem::take(&mut self.repos);
         for (path, name) in listed {
             let mut repo = match old.iter().position(|r| r.path == path) {
@@ -151,7 +177,7 @@ impl Facts {
                 None => RepoFacts::new(path, cx),
             };
             repo.name = name;
-            repo.follow(cx);
+            repo.follow(&id, cx);
             self.repos.push(repo);
         }
         if self.rows.as_ref().map(|(of, _)| of) != set.as_ref() {
@@ -176,11 +202,20 @@ impl Facts {
         rows.iter().find(|r| r.checkout == repo)
     }
 
-    /// Whether it is known how the repositories could join here.
+    /// Whether it is known how the repositories could join here, and which have a merge request.
     pub fn looked(&self, cx: &App) -> bool {
-        self.rows
-            .as_ref()
-            .is_some_and(|(_, rows)| rows.loaded(cx).is_some())
+        let asked = |r: &RepoFacts| {
+            let branch = r.branch.as_ref();
+            r.hosts.loaded(cx).is_some() && branch.is_none_or(|b| b.mr.loaded(cx).is_some())
+        };
+        let rows = self.rows.as_ref();
+        rows.is_some_and(|(_, rows)| rows.loaded(cx).is_some()) && self.repos.iter().all(asked)
+    }
+
+    /// Whether all of it goes into local main branches, by the settings of its repositories.
+    pub fn goes_to_main(&self, cx: &App) -> bool {
+        self.set(cx)
+            .is_some_and(|set| set.members.iter().all(|m| goes_to_main(&m.repo, cx)))
     }
 
     pub fn stands(&self, cx: &App) -> Vec<Stand> {
@@ -192,7 +227,7 @@ impl Facts {
     }
 
     pub fn next(&self, cx: &App) -> Option<Next> {
-        set(cx)?;
+        self.set(cx)?;
         next(&self.stands(cx))
     }
 
@@ -208,9 +243,12 @@ impl Facts {
 
 /// The mission on screen; none in the plain checkouts.
 pub(in crate::sessions) fn set(cx: &App) -> Option<&Workset> {
-    let w = Workspace::get(cx);
-    let id = w.session_id();
-    (w.sessions().iter()).find(|set| id != MAIN && set.id == id)
+    named(Workspace::get(cx).session_id(), cx)
+}
+
+fn named<'a>(id: &str, cx: &'a App) -> Option<&'a Workset> {
+    let mut sets = Workspace::get(cx).sessions().iter();
+    sets.find(|set| id != MAIN && set.id == id)
 }
 
 /// Whether the work of `repo` joins its main branch without a merge request.
@@ -232,9 +270,9 @@ pub(in crate::sessions) fn changed(cx: &App) -> usize {
     shown(cx).map_or(0, |facts| facts.read(cx).changed)
 }
 
-fn seen_key(cx: &App) -> String {
-    let w = Workspace::get(cx);
-    w.scope().id().ui_key("mission.mrs", &[w.session_id()])
+fn seen_key(mission: &str, cx: &App) -> String {
+    let scope = Workspace::get(cx).scope().id();
+    scope.ui_key("mission.mrs", &[mission])
 }
 
 impl RepoFacts {
@@ -253,7 +291,7 @@ impl RepoFacts {
         }
     }
 
-    fn follow(&mut self, cx: &mut Context<Facts>) {
+    fn follow(&mut self, mission: &str, cx: &mut Context<Facts>) {
         self.changed.follow(&self.path, true, follow, cx);
         let scope = Workspace::get(cx).scope().clone();
         let status = Repo::get(cx, &self.path).and_then(Repo::status);
@@ -270,7 +308,7 @@ impl RepoFacts {
                 key,
             });
         }
-        self.remember(cx);
+        self.remember(mission, cx);
         let mr = self.mr(cx).map(|mr| mr.number);
         if self.branch.is_none() {
             self.runs = None;
@@ -321,11 +359,11 @@ impl RepoFacts {
     }
 
     /// Keeps the number of an open merge request, by which its end is found later.
-    fn remember(&mut self, cx: &mut Context<Facts>) {
-        if set(cx).is_none() {
+    fn remember(&mut self, mission: &str, cx: &mut Context<Facts>) {
+        if mission == MAIN {
             return;
         }
-        let key = seen_key(cx);
+        let key = seen_key(mission, cx);
         let mut seen: BTreeMap<String, u64> = ui_state::get(&key, cx).unwrap_or_default();
         if let Some(number) = self.mr(cx).map(|mr| mr.number) {
             if seen.insert(self.path.clone(), number) != Some(number) {

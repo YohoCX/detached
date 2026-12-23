@@ -24,6 +24,7 @@ use super::needs::{self, Need};
 use super::start::Field;
 use super::{away, reviews, work};
 use crate::pages;
+use crate::sessions::NextStep;
 
 const SECOND: Duration = Duration::from_secs(1);
 const CALM: Duration = Duration::from_secs(20);
@@ -35,6 +36,8 @@ pub(super) struct Today {
     pub(super) confirm: Option<String>,
     pub(super) reviews: HashMap<String, Interest<Listed>>,
     pub(super) previews: HashMap<String, Interest<Vec<Row>>>,
+    /// By the mission's id.
+    pub(super) steps: HashMap<String, NextStep>,
     bases: HashMap<String, Interest<SessionBase>>,
     /// Runs while the page is on screen.
     shown: Option<Task<()>>,
@@ -67,6 +70,7 @@ impl Today {
             confirm: None,
             reviews: HashMap::new(),
             previews: HashMap::new(),
+            steps: HashMap::new(),
             bases: HashMap::new(),
             shown: None,
             _watch: watch,
@@ -119,7 +123,12 @@ impl Today {
         }
         let mut ahead = HashSet::new();
         let sets = sets.iter().filter(|s| work::has_commits_ahead(s, cx));
-        for set in sets.collect::<Vec<_>>() {
+        let sets: Vec<_> = sets.collect();
+        self.steps
+            .retain(|id, _| sets.iter().any(|set| set.id == *id));
+        for set in sets {
+            let step = self.steps.entry(set.id.clone());
+            step.or_insert_with_key(|id| NextStep::of(id, cx));
             let key = format!("{}\0{:?}", set.id, set.members);
             self.previews.entry(key.clone()).or_insert_with(|| {
                 Interest::shared_view(acceptance::preview(cx, scope.clone(), set), cx)
@@ -137,6 +146,7 @@ impl Today {
                     if !pages::is_open(pages::TODAY, window, cx) {
                         this.reviews.clear();
                         this.previews.clear();
+                        this.steps.clear();
                         this.bases.clear();
                         this.shown = None;
                         return None;

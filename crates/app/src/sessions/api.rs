@@ -1,9 +1,11 @@
 //! What other verticals call on `sessions`.
 
 use detached_core::sessions::{MAIN, Workset};
-use gpui_kit::{AnyView, App, AppContext, Window};
+use gpui_kit::{AnyView, App, AppContext, Context, Entity, SharedString, Subscription, Window};
 use kernel::workspace::Workspace;
 
+use super::mission::facts::Facts;
+use super::mission::next::Act;
 use crate::dock;
 
 pub(crate) fn archive_view(window: &mut Window, cx: &mut App) -> AnyView {
@@ -95,6 +97,40 @@ pub(crate) fn restore(window: &mut Window, cx: &mut App) {
 
 fn chatless(cx: &App) -> bool {
     Workspace::get(cx).session_id() != MAIN && dock::chat(cx).is_none()
+}
+
+/// The next step of a mission that is not on screen, by the rule of its panel.
+pub(crate) struct NextStep {
+    facts: Entity<Facts>,
+    _redraw: Subscription,
+}
+
+pub(crate) struct Step {
+    pub words: SharedString,
+    pub button: Option<&'static str>,
+    /// It is the merge into local main branches, where its repositories' settings send all of it.
+    pub local: bool,
+}
+
+impl NextStep {
+    pub fn of<V: 'static>(id: &str, cx: &mut Context<V>) -> Self {
+        let facts = Facts::of(Some(id.to_owned()), cx);
+        Self {
+            _redraw: cx.observe(&facts, |_, _, cx| cx.notify()),
+            facts,
+        }
+    }
+
+    /// None until it is known.
+    pub fn get(&self, cx: &App) -> Option<Step> {
+        let facts = self.facts.read(cx);
+        let next = facts.next(cx).filter(|_| facts.looked(cx))?;
+        Some(Step {
+            button: next.act.button().map(|(_, name, _)| name),
+            local: next.act == Act::Join && facts.goes_to_main(cx),
+            words: next.words,
+        })
+    }
 }
 
 pub(crate) fn shared_branch(set: &Workset) -> Option<&str> {
