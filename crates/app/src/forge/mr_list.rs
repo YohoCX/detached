@@ -216,7 +216,7 @@ impl MrList {
         self.repo_scope
             .resolve(w)
             .map(String::from)
-            .or_else(|| match w.session_repos() {
+            .or_else(|| match w.repos_at_hand() {
                 [only] => Some(only.path.clone()),
                 _ => None,
             })
@@ -671,7 +671,12 @@ impl Render for MrList {
         let show_controls = !matches!(items, MrItems::NoRepo | MrItems::Setup(..));
         let body = match items {
             MrItems::Rows(rows) => self.render_rows(rows, shown, window, cx),
-            MrItems::NoRepo => nothing(empty("No repository").id("mrs.note")),
+            MrItems::NoRepo => {
+                let add = button("mrs.addRepo", "Add a repository").on_click(|_, w, cx| {
+                    repos::open_add(w, cx);
+                });
+                nothing(empty("No repository").id("mrs.note").button(add))
+            }
             MrItems::Loading => nothing(empty("Loading…").id("mrs.note")),
             MrItems::Setup(repo, problem) => nothing(Self::setup(repo, problem)),
             MrItems::Error(error) => nothing(empty(error).id("mrs.note").button(Self::retry(cx))),

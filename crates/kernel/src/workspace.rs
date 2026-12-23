@@ -294,6 +294,14 @@ impl Workspace {
             .filter(move |r| seen.insert(self.path_key(&r.path)))
     }
 
+    /// The mission's repositories, or the workspace's while the mission has none.
+    pub fn repos_at_hand(&self) -> &[RepoInfo] {
+        match self.session_repos() {
+            [] => self.repos(),
+            repos => repos,
+        }
+    }
+
     pub fn session_current(&self) -> Option<&str> {
         self.current()
             .filter(|p| self.session_repos().iter().any(|r| r.path == *p))

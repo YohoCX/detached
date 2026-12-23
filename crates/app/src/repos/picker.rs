@@ -10,7 +10,8 @@ use kit::controls::{MenuButton, button, item, menu, menu_button};
 use kit::tokens::width;
 use ui::{RepoOption, RepoPickerOptions};
 
-/// Which repository a view shows; `Follow` tracks `Workspace::session_current()` until pinned.
+/// Which repository a view shows; `Follow` tracks `Workspace::session_current()` until pinned, and
+/// all of the workspace's while the mission has none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum RepoScope {
     #[default]
@@ -25,7 +26,7 @@ impl RepoScope {
         match self {
             Self::Follow => w.session_current(),
             Self::Pinned(path) => w
-                .session_repos()
+                .repos_at_hand()
                 .iter()
                 .any(|r| r.path == *path)
                 .then_some(path.as_str())
@@ -34,11 +35,11 @@ impl RepoScope {
         }
     }
 
-    /// Every repo covered by this scope in the current session.
+    /// Every repo this scope covers.
     pub fn repos<'a>(&'a self, w: &'a Workspace) -> Vec<&'a str> {
-        match self {
-            Self::All => w.session_repos().iter().map(|r| r.path.as_str()).collect(),
-            _ => self.resolve(w).into_iter().collect(),
+        match self.resolve(w) {
+            Some(repo) => vec![repo],
+            None => w.repos_at_hand().iter().map(|r| r.path.as_str()).collect(),
         }
     }
 
@@ -62,15 +63,15 @@ pub fn apply_repo_scope<T: 'static>(
     }
 }
 
-/// What a picker offers; nothing when the session has fewer than 2 repos.
+/// What a picker offers; nothing with fewer than 2 repos at hand.
 fn options(scope: &RepoScope, allow_all: bool, cx: &App) -> Option<RepoPickerOptions> {
     let w = Workspace::get(cx);
-    let repos = w.session_repos();
+    let repos = w.repos_at_hand();
     if repos.len() < 2 {
         return None;
     }
-    let all = allow_all && scope.is_all();
     let current = scope.resolve(w).map(str::to_owned);
+    let all = allow_all && current.is_none();
     let label: SharedString = if all {
         "All repos".into()
     } else {
@@ -108,7 +109,7 @@ fn options(scope: &RepoScope, allow_all: bool, cx: &App) -> Option<RepoPickerOpt
     })
 }
 
-/// Header repo selector for views. Returns `None` when the session has fewer than 2 repos.
+/// Header repo selector for views. Returns `None` with fewer than 2 repos at hand.
 /// Picking a repo pins this view without changing `Workspace::current()`.
 pub fn repo_picker(
     id: impl Into<ElementId>,

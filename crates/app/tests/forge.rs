@@ -1311,6 +1311,46 @@ fn the_page_of_merge_requests_creates_in_its_repository(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn a_mission_without_a_repository_lists_the_requests_of_the_workspace(cx: &mut TestAppContext) {
+    let mut mission = String::new();
+    let (mut app, _forge, _) = open_forge_setup(cx, |sb, _, _| {
+        let made = detached_core::sessions::new_mission(&sb.state, None).unwrap();
+        mission = made.1.id;
+    });
+    let cx = &mut app;
+    enter_room(cx, &mission);
+    assert!(cx.workspace(|w, _| w.session_repos().is_empty()));
+
+    act(cx, "panel.mergeRequests");
+    // One request of each repository, both with the number 1.
+    wait_until(cx, |cx| {
+        cx.find(("mr", 1u64)).is_some() && cx.find("mr.1.1").is_some()
+    });
+    assert_eq!(label(cx, "mrs.repo").as_deref(), Some("All repos"));
+    act(cx, "mr.create");
+    wait_until(cx, |cx| row_of(cx, "palette.row", "github").is_some());
+    cx.press("escape");
+
+    pick_repo(cx, "mrs.repo", "github");
+    let row = ("mr", 1u64);
+    wait_until(cx, |cx| {
+        cx.find(row).is_some() && row_texts(cx, row).iter().any(|t| t.starts_with("#1 · "))
+    });
+    cx.click(row);
+    assert_eq!(shown_mr(cx), Some(1));
+    wait_until(cx, |cx| cx.find("mr.approve").is_some());
+}
+
+#[gpui_kit::test]
+fn merge_requests_of_an_empty_workspace_lead_to_its_repositories(cx: &mut TestAppContext) {
+    let cx = &mut open_app(cx);
+    act(cx, "panel.mergeRequests");
+    assert_eq!(label(cx, "mrs.note").as_deref(), Some("No repository"));
+    cx.click("mrs.addRepo");
+    assert!(cx.update(|w, cx| pages::is_open(pages::REPOSITORIES, w, cx)));
+}
+
+#[gpui_kit::test]
 fn create_mr_sheet_pins_footer_and_submits_on_mod_enter_at_720x480_with_large_text(
     cx: &mut TestAppContext,
 ) {

@@ -674,6 +674,9 @@ fn page_repo(cx: &App) -> Option<Option<String>> {
 /// Whether the current focus is Overview or an "All repos" view in a multi-repo session.
 pub fn repo_ambiguous(cx: &App) -> bool {
     let w = Workspace::get(cx);
+    if let Some(picked) = page_repo(cx) {
+        return picked.is_none() && w.repos_at_hand().len() >= 2;
+    }
     if w.session_repos().len() < 2 {
         return false;
     }
@@ -682,7 +685,7 @@ pub fn repo_ambiguous(cx: &App) -> bool {
         return true;
     }
     if view.is_some_and(|v| v != HostView::Session) {
-        return page_repo(cx) == Some(None);
+        return false;
     }
     let focused = focused_doc_tab(cx);
     w.shown() == Some(&Doc::SessionOverview)
@@ -724,7 +727,7 @@ pub fn active_repo(cx: &App) -> Option<String> {
         }
     }
     (page_repo(cx).flatten())
-        .filter(|path| in_session(path))
+        .filter(|path| w.repos_at_hand().iter().any(|r| r.path == *path))
         .or_else(|| w.session_current().map(String::from))
 }
 
