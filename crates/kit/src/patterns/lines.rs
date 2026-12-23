@@ -1,24 +1,22 @@
 //! A long list walked with the keyboard. The list keeps the focus, for a row out of view is not
 //! drawn and could not hold it.
 
-use std::cell::Cell;
-use std::rc::Rc;
-
 use gpui_kit::base::actions::Confirm;
 use gpui_kit::{
-    App, Axis, ElementId, Entity, FocusHandle, InteractiveElement, Pixels, Point, ScrollStrategy,
+    App, Axis, ElementId, Entity, FocusHandle, InteractiveElement, ScrollStrategy,
     UniformListScrollHandle, Window,
 };
 
 use crate::basis::walks;
+use crate::controls::Spot;
 
 pub(super) struct Lines {
     focus: FocusHandle,
     pub scroll: UniformListScrollHandle,
     at: usize,
     count: usize,
-    /// Under the line it is at, when that is drawn.
-    pub under: Rc<Cell<Point<Pixels>>>,
+    /// Of the line it is at.
+    pub spot: Spot,
 }
 
 impl Lines {
@@ -37,7 +35,7 @@ impl Lines {
             scroll: UniformListScrollHandle::new(),
             at: 0,
             count,
-            under: Rc::default(),
+            spot: Spot::default(),
         });
         lines.update(cx, |s, _| {
             let picked = picked.filter(|_| !s.focus.is_focused(window));

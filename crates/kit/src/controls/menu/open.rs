@@ -1,5 +1,6 @@
 //! An open menu: its levels, the keys that walk in it and where it stands.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::base::actions::{Cancel, Confirm, SelectDown, SelectLeft, SelectRight, SelectUp};
@@ -7,9 +8,9 @@ use gpui_kit::base::{
     Align, FocusTrapElement, POPUP_PRIORITY, Placement, Positioner, TestSupportExt,
 };
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext, AvailableSpace, Context, Div, Element, ElementId, Entity,
-    Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Point, Role,
-    ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window, anchored, canvas,
+    Anchor, AnyElement, App, AppContext, AvailableSpace, Bounds, Context, Div, Element, ElementId,
+    Entity, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Point,
+    Role, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window, anchored, canvas,
     deferred, div, point, prelude::FluentBuilder, px, size,
 };
 
@@ -20,9 +21,13 @@ use crate::controls::{FieldEvent, FieldState, search};
 use crate::theme::{theme, within};
 use crate::tokens::{MENU, height, space, width};
 
-#[derive(Clone, Copy)]
+/// Where a line of a list was last drawn, kept by the list from one drawing to the next.
+pub type Spot = Rc<Cell<Bounds<Pixels>>>;
+
+#[derive(Clone)]
 pub(in crate::controls) enum Place {
     Under,
+    UnderLine(Spot),
     Beside,
     At(Point<Pixels>),
 }
@@ -182,7 +187,7 @@ impl Opener {
     /// The open menu, to stand in what it opens at.
     pub fn drawn(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         let open = this.read(cx).0.as_ref()?;
-        let place = open.place;
+        let place = open.place.clone();
         let find = open.find.as_ref().map(|f| f.0.clone());
         let first = find.as_ref().map(|f| f.focus_handle(cx));
         let focus = hold("menu", first, window, cx);
@@ -258,15 +263,16 @@ fn keyed<E: InteractiveElement>(list: E, this: &Entity<Opener>) -> E {
 pub(in crate::controls) fn afloat(place: Place, content: AnyElement) -> impl IntoElement {
     canvas(
         move |bounds, window, cx| {
-            let side = |placement| {
-                Positioner::side(bounds)
+            let side = |of, placement| {
+                Positioner::side(of)
                     .placement(placement)
                     .align(Align::Start)
                     .offset(space::XS)
             };
             let place = match place {
-                Place::Under => side(Placement::Bottom),
-                Place::Beside => side(Placement::Right),
+                Place::Under => side(bounds, Placement::Bottom),
+                Place::UnderLine(spot) => side(spot.get(), Placement::Bottom),
+                Place::Beside => side(bounds, Placement::Right),
                 Place::At(at) => Positioner::corner(Anchor::TopLeft, at),
             };
             let mut place = (place.margin(space::SM).occlude())

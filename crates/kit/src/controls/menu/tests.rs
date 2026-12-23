@@ -1,10 +1,15 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Bounds, Pixels, TestAppContext, VisualTestContext, div, px};
+use gpui_kit::{
+    Bounds, Pixels, ScrollStrategy, TestAppContext, UniformListScrollHandle, VisualTestContext,
+    div, px,
+};
 
 use super::*;
+use crate::basis::{column, list};
 use crate::controls::button;
 use crate::stage::{click_held, press, settle, stage};
 
@@ -236,4 +241,56 @@ fn the_keyboard_comes_back_past_a_sheet_the_menu_opened(cx: &mut TestAppContext)
     press(&mut cx, &["escape"]);
     assert!(!open.get());
     assert!(back_at_the_button(&mut cx));
+}
+
+#[gpui_kit::test]
+fn the_menu_key_opens_the_menu_of_a_line_under_it_after_a_scroll_too(cx: &mut TestAppContext) {
+    const LINE: Pixels = px(20.);
+    let (at, picked) = (Rc::new(Cell::new(1_usize)), Rc::new(Cell::new(None)));
+    let (lit, log) = (at.clone(), picked.clone());
+    let handle = UniformListScrollHandle::new();
+    let scroll = handle.clone();
+    let focus = cx.update(|cx| cx.focus_handle());
+    let held = focus.clone();
+    let kept = Spot::default();
+    let mut cx = stage(cx, move |window, cx| {
+        let (spot, at) = (kept.clone(), lit.get());
+        let set = spot.clone();
+        let rows = list("rows", 200, move |n, _, _| {
+            let set = (n == at).then(|| set.clone());
+            div()
+                .id(("line", n))
+                .test_support()
+                .h(LINE)
+                .when_some(set, |d, set| d.on_prepaint(move |b, _, _| set.set(b)))
+        });
+        let place = column()
+            .h(px(100.))
+            .ml(px(20.))
+            .track_focus(&held)
+            .child(rows.track(&scroll));
+        let (scroll, log) = (scroll.clone(), log.clone());
+        let make = move |_: &mut App| {
+            scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+            let log = log.clone();
+            menu().item(item("copy", "Copy").on_click(move |_, _| log.set(Some(at))))
+        };
+        line_menu("menu", place, spot, make, window, cx)
+    });
+    cx.update(|w, cx| focus.focus(w, cx));
+    settle(&mut cx);
+    for (line, key) in [(1, "menu"), (3, "shift-f10"), (150, "menu")] {
+        at.set(line);
+        settle(&mut cx);
+        press(&mut cx, &[key]);
+        cx.update(|w, _| {
+            let (line, menu) = (w.find(("line", line)), w.find(("menu", 0_usize)));
+            let under = menu.bounds().top() - line.bounds().bottom();
+            assert!(under >= px(0.) && under <= LINE, "{under:?} from its line");
+            assert_eq!(menu.bounds().left(), line.bounds().left());
+        });
+        press(&mut cx, &["enter"]);
+        assert_eq!(picked.take(), Some(line));
+        assert!(cx.update(|w, _| focus.is_focused(w)));
+    }
 }
