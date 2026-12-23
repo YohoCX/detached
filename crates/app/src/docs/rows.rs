@@ -1,18 +1,13 @@
 //! Doc formatting, filtering, repo picker, no-index prompt and section grouping.
 
 use detached_core::docs::{Doc, Docs, Kind};
-use gpui_kit::{
-    AnyElement, App, Context, IntoElement, ParentElement, SharedString, Styled,
-    prelude::FluentBuilder,
-};
+use gpui_kit::{AnyElement, App, Context, IntoElement, ParentElement, SharedString, Styled};
 use kernel::doc::Location;
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
-use kit::Tone;
-use kit::basis::{code, column, heading, small};
+use kit::basis::column;
 use kit::controls::{button, item, menu, menu_button};
 use kit::patterns::{banner, empty, section};
-use kit::tokens::space;
 
 use super::{DocsApp, preview};
 use crate::repos::RepoScope;
@@ -44,7 +39,7 @@ pub(super) fn stale_note(count: usize) -> String {
     format!("Possibly stale: {count} newer {unit}")
 }
 
-pub(super) fn doc_matches(d: &Doc, query: &str) -> bool {
+fn doc_matches(d: &Doc, query: &str) -> bool {
     query.split_whitespace().all(|term| {
         let has = |text: &str| text.to_lowercase().contains(term);
         has(&d.title)
@@ -67,28 +62,27 @@ pub(super) fn at(repo: &str, path: &str, line: Option<u32>) -> Location {
     }
 }
 
-pub(super) fn screen_detail(doc: &Doc) -> AnyElement {
-    column()
-        .gap(space::MD)
-        .child(heading(doc_title(doc).to_owned()))
-        .child(code(doc.path.clone()).dim())
-        .when_some(doc.when.clone(), |d, when| {
-            d.child(small(format!("Read when {when}.")).dim().wraps())
-        })
-        .when_some(doc.error.clone(), |d, err| {
-            d.child(small(err).tone(Tone::Bad).wraps())
-        })
-        .when(!doc.newer.is_empty(), |d| {
-            d.child(small(stale_note(doc.newer.len())).tone(Tone::Waits).wraps())
-        })
-        .when(!doc.sections.is_empty(), |d| {
-            let sections = doc
-                .sections
-                .iter()
-                .map(|s| code(format!(":{} {}", s.line, s.heading)));
-            d.child(column().gap(space::XS).children(sections))
-        })
-        .into_any_element()
+/// Its sections show under it. Of a decision they do not.
+pub(super) fn folds(d: &Doc) -> bool {
+    d.kind != Kind::Decision && !d.sections.is_empty()
+}
+
+/// The docs that have the words of `query`, by kind; no empty kinds.
+pub(super) fn groups<'a>(
+    docs: &'a Docs,
+    query: &str,
+) -> impl Iterator<Item = (&'static str, Vec<&'a Doc>)> {
+    let kinds = [
+        (Kind::Module, "Index"),
+        (Kind::Plan, "Plans"),
+        (Kind::Decision, "Decisions"),
+        (Kind::Contract, "Contracts"),
+    ];
+    kinds.into_iter().filter_map(move |(kind, name)| {
+        let of = |d: &&Doc| d.kind == kind && doc_matches(d, query);
+        let found: Vec<_> = docs.all.iter().filter(of).collect();
+        (!found.is_empty()).then_some((name, found))
+    })
 }
 
 impl DocsApp {
@@ -193,9 +187,7 @@ impl DocsApp {
     ) -> AnyElement {
         let count = docs.len();
         let section_id = SharedString::from(format!("docs.section.group.{title}"));
-        let expandable = docs
-            .iter()
-            .any(|d| d.kind != Kind::Decision && !d.sections.is_empty());
+        let expandable = docs.iter().any(|d| folds(d));
         let (mut items, mut first_rows, mut started) = (Vec::new(), Vec::new(), false);
         for d in docs {
             let row = self.doc_row(repo, d, expandable, cx);
@@ -236,22 +228,9 @@ impl DocsApp {
         query: &str,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let mut out = Vec::new();
-        for (kind, heading) in [
-            (Kind::Module, "Index"),
-            (Kind::Plan, "Plans"),
-            (Kind::Decision, "Decisions"),
-            (Kind::Contract, "Contracts"),
-        ] {
-            let of: Vec<_> = docs
-                .all
-                .iter()
-                .filter(|d| d.kind == kind && doc_matches(d, query))
-                .collect();
-            if !of.is_empty() {
-                out.push(self.doc_section(repo, heading, &of, cx));
-            }
-        }
+        let mut out: Vec<_> = groups(docs, query)
+            .map(|(name, docs)| self.doc_section(repo, name, &docs, cx))
+            .collect();
         if out.is_empty() && !query.is_empty() {
             let filter = self.filter.clone();
             let clear = button("docs.clear-search", "Clear search")

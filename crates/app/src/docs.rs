@@ -1,20 +1,17 @@
 //! The Docs page: the current repo's index, plans, decisions by date and contracts, each doc's
 //! sections and the places they cite, and what may have made a doc stale.
 
-mod api;
 mod preview;
 mod rows;
 
-pub use api::*;
+use std::collections::HashSet;
 
-use std::collections::{HashMap, HashSet};
-
-use detached_core::docs::{Doc, Docs, Kind};
+use detached_core::docs::{Doc, Docs};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, div, prelude::FluentBuilder,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::ScopeId;
 use kernel::doc::Location;
@@ -25,17 +22,13 @@ use kit::controls::{FieldEvent, FieldState, button, icon_button, search, tip};
 use kit::patterns::{ListRow, banner, empty, list_row};
 use kit::tokens::{CHEVRON, radius, space, width};
 use kit::{Tone, colors};
-use ui::Signal;
-use ui::overlay;
-use ui::screen::{Row, Screen};
 
 use crate::actions::{self, Group, Registration};
-use crate::dock;
 use crate::pages;
 use crate::panel::{self, Shelf, ToolSpec};
 use crate::repos::{self, RepoScope, RepoTab, apply_repo_scope};
 use crate::window;
-use rows::{at, doc_folder, doc_title, screen_detail, stale_note};
+use rows::{at, doc_folder, doc_title, folds, groups, stale_note};
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let docs = ToolSpec {
@@ -64,7 +57,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         "panel.docs",
         "Docs",
         Group::View,
-        toggle_screen,
+        |window, cx| pages::open_focused::<DocsApp>(pages::DOCS, window, cx),
     )]
 }
 
@@ -81,164 +74,6 @@ fn task_box(text: &'static str, cx: &App) -> AnyElement {
         .bg(colors(cx).code)
         .child(small(text).wraps())
         .into_any_element()
-}
-
-struct DocsScreenState {
-    scope: ScopeId,
-    repos: Vec<String>,
-    docs: HashMap<String, Interest<Docs>>,
-    _workspace: Subscription,
-}
-
-impl DocsScreenState {
-    fn new(cx: &mut Context<Self>) -> Self {
-        let _workspace = Workspace::observe(cx, |this: &mut Self, cx| this.sync(cx));
-        let mut this = Self {
-            scope: Workspace::get(cx).scope().id().clone(),
-            repos: Vec::new(),
-            docs: HashMap::new(),
-            _workspace,
-        };
-        this.sync(cx);
-        this
-    }
-
-    fn sync(&mut self, cx: &mut Context<Self>) {
-        let w = Workspace::get(cx);
-        let scope = w.scope().id().clone();
-        let repos: Vec<String> = w.session_repos().iter().map(|r| r.path.clone()).collect();
-        if scope != self.scope {
-            self.scope = scope;
-            self.docs.clear();
-        }
-        let active: HashSet<&str> = repos.iter().map(String::as_str).collect();
-        self.docs.retain(|r, _| active.contains(r.as_str()));
-        for repo in &repos {
-            self.docs
-                .entry(repo.clone())
-                .or_insert_with(|| Interest::view(kernel::docs::get(cx, repo), cx));
-        }
-        self.repos = repos;
-        cx.notify();
-    }
-
-    fn refresh(&self, cx: &mut Context<Self>) {
-        for i in self.docs.values() {
-            i.refresh(cx);
-        }
-    }
-
-    fn rows(&self, kind: Option<Kind>, cx: &App) -> Vec<Row> {
-        let w = Workspace::get(cx);
-        let multi = self.repos.len() > 1;
-        let mut out = Vec::new();
-        for repo in &self.repos {
-            let Some(docs) = self.docs.get(repo).and_then(|i| i.read(cx).value.as_ref()) else {
-                continue;
-            };
-            for d in docs.all.iter().filter(|d| kind.is_none_or(|k| d.kind == k)) {
-                let date = d
-                    .path
-                    .strip_prefix("docs/decisions/")
-                    .unwrap_or(&d.path)
-                    .get(..10)
-                    .unwrap_or_default();
-                let label = match d.kind {
-                    Kind::Decision => format!("{date} · {}", d.title),
-                    _ => d.path.clone(),
-                };
-                let mut detail = d.when.as_ref().map(|w| format!("Read when {w}"));
-                if multi {
-                    let rname = w.name_of(repo);
-                    detail = Some(match detail {
-                        Some(text) => format!("{rname} · {text}"),
-                        None => rname.to_string(),
-                    });
-                }
-                let signal = if d.error.is_some() {
-                    Some(Signal::Fail)
-                } else if !d.newer.is_empty() {
-                    Some(Signal::Wait)
-                } else {
-                    None
-                };
-                let (open_repo, open_path) = (repo.clone(), d.path.clone());
-                let mut row = Row::new(label)
-                    .id(format!("{repo}\0{}", d.path))
-                    .search(format!(
-                        "{} {} {}",
-                        d.path,
-                        d.title,
-                        d.when.as_deref().unwrap_or("")
-                    ))
-                    .open(move |window, cx| {
-                        overlay::close(window, cx);
-                        let loc = at(&open_repo, &open_path, None);
-                        kernel::nav::visit(cx, &loc);
-                        dock::open_doc(loc.into(), true, window, cx);
-                    });
-                if let Some(detail) = detail {
-                    row = row.detail(detail);
-                }
-                if !d.newer.is_empty() {
-                    row = row.meta(format!("stale ({})", d.newer.len()));
-                }
-                if let Some(signal) = signal {
-                    row = row.signal(signal);
-                }
-                if !d.sections.is_empty() {
-                    let (s_repo, s_path, s_title, sections) = (
-                        repo.clone(),
-                        d.path.clone(),
-                        d.title.clone(),
-                        d.sections.clone(),
-                    );
-                    row = row.drill(move |_, _| {
-                        let (s_repo, s_path, sections) =
-                            (s_repo.clone(), s_path.clone(), sections.clone());
-                        Screen::new("docs.sections", s_title.clone())
-                            .picker()
-                            .list_first()
-                            .open_label("Open section")
-                            .section("Sections", move |_| {
-                                sections
-                                    .iter()
-                                    .map(|s| {
-                                        let (r, p, line) =
-                                            (s_repo.clone(), s_path.clone(), s.line as u32);
-                                        Row::new(s.heading.clone()).meta(format!(":{line}")).open(
-                                            move |window, cx| {
-                                                overlay::close(window, cx);
-                                                let loc = at(&r, &p, Some(line));
-                                                kernel::nav::visit(cx, &loc);
-                                                dock::open_doc(loc.into(), true, window, cx);
-                                            },
-                                        )
-                                    })
-                                    .collect()
-                            })
-                    });
-                }
-                out.push(row);
-            }
-        }
-        out
-    }
-
-    fn detail(&self, row_id: &str, cx: &App) -> AnyElement {
-        let Some((repo, path)) = row_id.split_once('\0') else {
-            return small("Select a doc.").dim().into_any_element();
-        };
-        let Some(doc) = self
-            .docs
-            .get(repo)
-            .and_then(|i| i.read(cx).value.as_ref())
-            .and_then(|docs| docs.all.iter().find(|d| d.path == path))
-        else {
-            return small("No doc details.").dim().into_any_element();
-        };
-        screen_detail(doc)
-    }
 }
 
 struct DocsApp {
@@ -265,10 +100,10 @@ impl DocsApp {
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| FieldState::new(window, cx).placeholder("Filter docs"));
-        let _filter = cx.subscribe(&filter, |_, _, event: &FieldEvent, cx| {
-            if matches!(event, FieldEvent::Change) {
-                cx.notify();
-            }
+        let _filter = cx.subscribe(&filter, |v, _, event: &FieldEvent, cx| match event {
+            FieldEvent::Change => cx.notify(),
+            FieldEvent::PressEnter { .. } => v.open_first(cx),
+            _ => {}
         });
         let mut app = DocsApp {
             scope: None,
@@ -313,7 +148,23 @@ impl DocsApp {
         }
     }
 
-    fn head(&self, has_docs: bool, loading: bool, cx: &mut Context<Self>) -> Div {
+    fn query(&self, cx: &App) -> String {
+        self.filter.read(cx).value().trim().to_lowercase()
+    }
+
+    /// Opens the first doc that has the words of the filter.
+    fn open_first(&self, cx: &mut Context<Self>) {
+        let docs = self.docs.as_ref().and_then(|i| i.read(cx).value.as_ref());
+        let first = docs.and_then(|docs| {
+            let (_, found) = groups(docs, &self.query(cx)).next()?;
+            Some(found[0].path.clone())
+        });
+        if let (Some(repo), Some(path)) = (&self.repo, first) {
+            kernel::nav::open(cx, at(repo, &path, None));
+        }
+    }
+
+    fn head(&self, finds: bool, loading: bool, cx: &mut Context<Self>) -> Div {
         let refresh = icon_button("docs.refresh", Icon::Refresh, "Refresh docs")
             .on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.refresh(cx)));
         let left = row()
@@ -321,7 +172,7 @@ impl DocsApp {
             .min_w_0()
             .gap(space::SM)
             .when(!self.fixed, |r| r.child(title("Docs")))
-            .when(self.fixed && has_docs, |r| r.child(self.finder(cx)))
+            .when(self.fixed && finds, |r| r.child(self.finder(cx)))
             .when(loading, |r| {
                 r.child(
                     div()
@@ -348,8 +199,8 @@ impl DocsApp {
 
     fn doc_row(&self, repo: &str, d: &Doc, expandable: bool, cx: &mut Context<Self>) -> ListRow {
         let open = self.open.contains(&d.path);
-        // A doc with no sections to list opens on a click.
-        let leaf = d.kind == Kind::Decision || d.sections.is_empty();
+        // One that does not fold opens on a click.
+        let leaf = !folds(d);
         let mut row = list_row(
             SharedString::from(format!("docs.doc.{}", d.path)),
             doc_title(d).to_owned(),
@@ -409,44 +260,35 @@ impl DocsApp {
 
     fn doc_detail(&self, repo: &str, d: &Doc, cx: &App) -> AnyElement {
         let c = colors(cx);
-        let link = |id: String, label: String, dim: bool, indent: bool, loc: Location| {
-            let text = if dim {
-                code(label.clone()).dim()
-            } else {
-                code(label.clone())
-            };
+        let link = |id: String, label: String, loc: Location| {
             div()
                 .id(SharedString::from(id))
                 .test_support()
                 .role(Role::Button)
-                .aria_label(label)
+                .aria_label(label.clone())
                 .cursor_pointer()
                 .min_w_0()
                 .rounded(radius::ROW)
-                .pl(if indent { space::XL } else { space::SM })
+                .pl(space::XL)
                 .pr(space::SM)
                 .py(space::XS)
                 .hover(move |s| s.bg(c.hov))
                 .on_click(move |_, _, cx| kernel::nav::open(cx, loc.clone()))
-                .child(text)
+                .child(code(label).dim())
         };
         let sections = d.sections.iter().map(|s| {
             let place = format!("{}:{}", d.path, s.line);
             let cites = s.cites.iter().map(|(p, l)| {
                 let cite = format!("{p}:{l}");
                 let id = format!("docs.cite.{}:{}.{cite}", d.path, s.line);
-                link(id, cite, true, true, at(repo, p, Some(*l)))
+                link(id, cite, at(repo, p, Some(*l)))
             });
-            column()
-                .gap_0()
-                .child(link(
-                    format!("docs.section.{place}"),
-                    format!("{place} {}", s.heading),
-                    false,
-                    false,
-                    at(repo, &d.path, Some(s.line as u32)),
-                ))
-                .children(cites)
+            let loc = at(repo, &d.path, Some(s.line as u32));
+            let id = SharedString::from(format!("docs.section.{place}"));
+            let row = list_row(id, s.heading.clone())
+                .folder(format!("{place} "))
+                .on_click(move |_, _, cx| kernel::nav::open(cx, loc.clone()));
+            column().gap_0().child(row).children(cites)
         });
         let stale = d.newer.iter().map(|commit| {
             let sha: String = commit.sha.chars().take(8).collect();
@@ -530,6 +372,13 @@ impl DocsApp {
     }
 }
 
+/// The keyboard starts in the filter.
+impl Focusable for DocsApp {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.filter.read(cx).focus_handle(cx)
+    }
+}
+
 impl Render for DocsApp {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (docs, error, loading) = match (&self.repo, &self.docs) {
@@ -539,10 +388,11 @@ impl Render for DocsApp {
             }
             _ => (None, None, false),
         };
-        let has_docs = docs.as_ref().is_some_and(|d| !d.all.is_empty());
-        let query = self.filter.read(cx).value().trim().to_lowercase();
+        // There while the docs load, as it has the keyboard.
+        let finds = docs.as_ref().map_or(loading, |d| !d.all.is_empty());
+        let query = self.query(cx);
         let body = self.body(docs.as_ref(), error, loading, &query, cx);
-        let head = self.head(has_docs, loading, cx);
+        let head = self.head(finds, loading, cx);
         let middle = |inner: Div| {
             let inner = inner.w_full().max_w(width::page());
             row().w_full().justify_center().px(space::XL).child(inner)
@@ -557,7 +407,7 @@ impl Render for DocsApp {
             .min_h_0()
             .gap_0()
             .child(middle(head).flex_none().pt(top).pb(space::LG))
-            .when(has_docs && !self.fixed, |d| {
+            .when(finds && !self.fixed, |d| {
                 d.child(
                     middle(row().child(self.finder(cx)))
                         .flex_none()

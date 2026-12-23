@@ -69,7 +69,7 @@ scrolling or a focus change dismisses the labels.
 | `work.history` | What was finished before | — | Sessions | F |
 | `session.archive` | The History page | Cmd+Shift+Space A | Sessions | F |
 | `panel.log` | Log for the focused repository | Cmd+9 | M2 | F |
-| `panel.docs` | Docs app | Cmd+Shift+Space D | H7 | H7 |
+| `panel.docs` | Docs page | Cmd+Shift+Space D | H7 | H7 |
 | `panel.processes` | Processes app | — | H9 | H9 |
 | `vcs.update` | Update project (pull) | — | M1 | V1 |
 | `vcs.fetch` | Fetch the current repo | — | M1 | V1 |
@@ -171,8 +171,9 @@ In a list (missions and tabs, workspaces, branches, Find Action, Git operations,
 through Mod+9 pick the visible rows. Tab in the list of missions takes the query over to the
 workspaces.
 
-Merge requests, Pipelines, Issues and Ports are pages: their keys open them and do not close them again.
-The first three are also tabs beside a chat, added with the panel's +.
+Merge requests, Pipelines, Issues, Docs and Ports are pages: their keys open them and do not close them again.
+All but Ports are also tabs beside a chat, added with the panel's +. Docs starts in its filter, and Enter there opens
+the first doc found.
 
 Chats have no list among the tools. Mod+K finds a chat by its words, and the menu of its row renames,
 archives, deletes or ends it. Past chats are in History, and a new chat of the main checkouts is in
@@ -184,29 +185,20 @@ On the page's list: ↑ ↓ or j / k walk it, Enter opens or forwards the picked
 local port, X stops forwarding, R looks again, / goes to the filter and Enter there back to the list. The buttons under
 the picked port do the same.
 
-## Popup screens
+## Pickers
 
-Popup screens and pickers share one fixed key contract. A picker is a list that is
-filtered from the first letter: branches, workspaces, shortcuts, the palette. These keys are not
-rebindable. Esc always closes the whole overlay layer; leaving a screen's filter is Backspace, not Esc.
-What else can be done with a row of a picker is one step inside it, on →: a branch has its acts there,
-a workspace its missions, repositories, Rename and Delete.
+Pickers share one fixed key contract. A picker is a list that is filtered from the first letter: branches,
+workspaces, shortcuts, the palette. These keys are not rebindable. What else can be done with a row is one
+step inside it, on →: a branch has its acts there, a workspace its missions, repositories, Rename and Delete.
 
-| Key | Screen, list mode | Picker, or a screen while filtering |
-| --- | --- | --- |
-| ↑ ↓, Ctrl+P / Ctrl+N | Move selection | Move selection |
-| j / k | Move selection | Typed |
-| 1–9 | Pick the nth visible row (runs Enter) | Mod+1–9 picks in a picker |
-| Any other printable key, or / | Starts filtering with that character | Typed |
-| Backspace | Back (or close when there is no history) | Deletes; emptying a screen's filter returns to list mode, and Backspace on an empty picker filter goes Back |
-| Enter | Run the row's primary action | Same |
-| Shift+Enter | Open as a dock tab (screens with a dock app) | Same |
-| Mod+Enter | Run the screen's primary footer action | Same |
-| Space | Quick Look of the row | Typed |
-| → / l | Drill into a child screen or row actions | → when the caret is at the end |
-| ← / h, Mod+[ (Alt+← on Linux) | Back, or close when there is no history | ← when the caret is at 0 |
-| Tab / Shift+Tab | Next / previous section (or next control when there are no sections, trapped) | First row of the next / previous group |
-| Shift+F10 / Menu | Open the row's context menu | Same |
-| F | Navigation labels | Typed |
-| Screen row action letters | Run the row action shown in the footer | Unavailable (dimmed in the footer) |
-| Esc, opening chord, outside click, × | Close the layer and return focus | Same |
+| Key | Does |
+| --- | --- |
+| ↑ ↓, Ctrl+P / Ctrl+N | Move selection |
+| Enter | Run the row's primary action |
+| Mod+1–9 | Pick the nth row |
+| → at the end of the text | Step into the row |
+| ←, at the start of the text | Back |
+| Backspace on an empty filter | Back |
+| Tab / Shift+Tab | First row of the next / previous group |
+| Shift+F10 / Menu | Open the row's context menu |
+| Esc, opening chord, outside click, × | Close the layer and return focus |
