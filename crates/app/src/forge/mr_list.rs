@@ -1,32 +1,31 @@
 use std::collections::{HashMap, HashSet};
-use std::ops::Range;
 use std::rc::Rc;
 
 use detached_core::types::{MergeRequest, MrFilter, MrState, PipelineStatus};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::IndexPath;
-use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::searchable_list::SearchableVec;
-use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, ElementId, Entity, FocusHandle, FontWeight, Hsla,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role, ScrollStrategy,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle,
-    Window, div, prelude::FluentBuilder, uniform_list,
+    AnyElement, App, AppContext, BoxShadow, Context, Div, ElementId, Entity, FocusHandle,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role,
+    ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    UniformListScrollHandle, Window, div, point, prelude::FluentBuilder,
 };
-
-use super::mr::{bare_title, location, number};
-use super::{color, glyph, name, note, now, setup_note};
-use crate::repos::{self, RepoScope};
-use crate::util::{ago, fuzzy};
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
 use kernel::forge::{self, Listed};
 use kernel::nav;
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
-use ui::key_hints::HintClick;
-use ui::{self, Icon, radius, text, theme};
+use kit::basis::{Icon, column, divider, list, row, scroll, tiny, title};
+use kit::controls::{FieldEvent, FieldState, button, dot, icon_button, search, select, tag, tip};
+use kit::patterns::{Empty, ListRow, banner, empty, list_row};
+use kit::tokens::{RING, height, radius, space, width};
+use kit::{Tone, colors};
+
+use super::mr::{bare_title, location, number};
+use super::{name, now};
+use crate::repos::{self, RepoScope};
+use crate::settings;
+use crate::util::{ago, fuzzy};
 
 const FILTERS: [(MrFilter, &str); 5] = [
     (MrFilter::Open, "Open"),
@@ -35,6 +34,16 @@ const FILTERS: [(MrFilter, &str); 5] = [
     (MrFilter::Assigned, "Assigned to me"),
     (MrFilter::All, "All states"),
 ];
+
+pub(super) fn pipeline_tone(s: &PipelineStatus) -> Tone {
+    match s {
+        PipelineStatus::Success => Tone::Good,
+        PipelineStatus::Failed => Tone::Bad,
+        PipelineStatus::Running => Tone::Runs,
+        PipelineStatus::Pending | PipelineStatus::Manual => Tone::Waits,
+        PipelineStatus::Canceled | PipelineStatus::Skipped => Tone::Dim,
+    }
+}
 
 fn open_mr(repo: String, number: u64, window: &mut Window, cx: &mut App) {
     let loc = location(repo, number);
@@ -55,34 +64,55 @@ fn pipeline_explanation(status: Option<&PipelineStatus>) -> &'static str {
     }
 }
 
-fn mr_footer(text: &'static str, cx: &App) -> impl IntoElement + use<> {
-    let t = theme(cx);
+fn middle(inner: impl IntoElement) -> Div {
+    let inner = div().w_full().min_w_0().max_w(width::page()).child(inner);
+    row().w_full().justify_center().px(space::XL).child(inner)
+}
+
+fn empty_block(id: &'static str, label: impl Into<SharedString>, state: Empty) -> AnyElement {
     div()
+        .id(id)
+        .test_support()
+        .aria_label(label)
+        .w_full()
+        .child(state)
+        .into_any_element()
+}
+
+fn focus_ring(cx: &App) -> BoxShadow {
+    BoxShadow {
+        color: colors(cx).run.opacity(0.6),
+        offset: point(Pixels::ZERO, Pixels::ZERO),
+        blur_radius: Pixels::ZERO,
+        spread_radius: RING,
+        inset: true,
+    }
+}
+
+fn mr_footer(text: &'static str, cx: &App) -> impl IntoElement + use<> {
+    let inner = div()
+        .id("pipeline.explanation")
+        .test_support()
+        .aria_label(text)
+        .w_full()
+        .max_w(width::page())
+        .min_w_0()
+        .child(tiny(text).dim());
+    column()
         .id("mrs.footer")
         .test_support()
-        .absolute()
-        .left_0()
-        .right_0()
-        .bottom_0()
-        .flex()
-        .items_center()
-        .h(theme::forge::mr_footer())
-        .px(ui::space::MD)
-        .bg(t.on_panel(t.panel_bg))
-        .border_t_1()
-        .border_color(t.line)
-        .min_w_0()
-        .overflow_hidden()
+        .flex_none()
+        .w_full()
+        .gap_0()
+        .child(divider(cx))
         .child(
-            div()
-                .id("pipeline.explanation")
-                .test_support()
-                .aria_label(text)
-                .min_w_0()
-                .truncate()
-                .text_size(text::small())
-                .text_color(t.muted)
-                .child(text),
+            row()
+                .justify_center()
+                .w_full()
+                .h(height::row())
+                .px(space::XL)
+                .overflow_hidden()
+                .child(inner),
         )
 }
 
@@ -96,6 +126,7 @@ struct CachedMr {
 
 type RepoMrs = Vec<(String, MergeRequest)>;
 
+#[derive(Clone)]
 enum MrItems {
     NoRepo,
     Loading,
@@ -107,6 +138,7 @@ enum MrItems {
 }
 
 struct MrCache {
+    query: String,
     items: MrItems,
     stale_error: Option<String>,
 }
@@ -117,8 +149,7 @@ pub struct MrList {
     repo_scope: RepoScope,
     repos: Vec<String>,
     filter: usize,
-    query: Entity<InputState>,
-    pick: Entity<SelectState<SearchableVec<&'static str>>>,
+    query: Entity<FieldState>,
     mrs: HashMap<String, Interest<Listed>>,
     jira: crate::jira::JiraKeyCache,
     focus: FocusHandle,
@@ -130,10 +161,11 @@ pub struct MrList {
 
 impl MrList {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let query =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Number, title, author or branch"));
-        let labels = SearchableVec::new(FILTERS.map(|f| f.1).to_vec());
-        let pick = cx.new(|cx| SelectState::new(labels, Some(IndexPath::new(0)), window, cx));
+        let query = cx.new(|cx| {
+            FieldState::new(window, cx)
+                .placeholder("Number, title, author or branch")
+                .clean_on_escape()
+        });
         let focus = cx.focus_handle().tab_stop(true);
         let subscriptions = vec![
             Workspace::observe(cx, |this, cx| {
@@ -142,27 +174,22 @@ impl MrList {
             }),
             cx.on_focus(&focus, window, |_, _, cx| cx.notify()),
             cx.on_blur(&focus, window, |_, _, cx| cx.notify()),
-            cx.subscribe(&query, |this, _, e: &InputEvent, cx| {
-                if matches!(e, InputEvent::Change) {
+            cx.observe(&query, |this, query, cx| {
+                let text = query.read(cx).value().to_string();
+                if this.cache.as_ref().is_some_and(|c| c.query != text) {
+                    this.cache = None;
+                    this.focused_row = None;
+                    this.scroll = UniformListScrollHandle::new();
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&query, |this, _, e: &FieldEvent, cx| {
+                if matches!(e, FieldEvent::Change) {
                     this.cache = None;
                     this.focused_row = None;
                     this.scroll = UniformListScrollHandle::new();
                 }
                 cx.notify();
-            }),
-            cx.subscribe(&pick, |this, _, e: &SelectEvent<_>, cx| {
-                if let SelectEvent::Confirm(Some(label)) = e {
-                    let filter = FILTERS.iter().position(|f| f.1 == *label).unwrap_or(0);
-                    if filter != this.filter {
-                        this.filter = filter;
-                        this.mrs.clear();
-                        this.cache = None;
-                        this.focused_row = None;
-                        this.scroll = UniformListScrollHandle::new();
-                        this.watch(cx);
-                        cx.notify();
-                    }
-                }
             }),
         ];
         let mut this = MrList {
@@ -171,7 +198,6 @@ impl MrList {
             repos: Vec::new(),
             filter: 0,
             query,
-            pick,
             mrs: HashMap::new(),
             jira: crate::jira::JiraKeyCache::default(),
             focus,
@@ -193,6 +219,35 @@ impl MrList {
                 [only] => Some(only.path.clone()),
                 _ => None,
             })
+    }
+
+    fn refresh(&self, cx: &mut Context<Self>) {
+        for mrs in self.mrs.values() {
+            mrs.refresh(cx);
+        }
+    }
+
+    fn set_repo_scope(&mut self, next: RepoScope, cx: &mut Context<Self>) {
+        if self.repo_scope != next {
+            self.repo_scope = next;
+            self.cache = None;
+            self.focused_row = None;
+            self.scroll = UniformListScrollHandle::new();
+            self.sync(cx);
+            cx.notify();
+        }
+    }
+
+    fn set_filter(&mut self, filter: usize, cx: &mut Context<Self>) {
+        if filter != self.filter {
+            self.filter = filter;
+            self.mrs.clear();
+            self.cache = None;
+            self.focused_row = None;
+            self.scroll = UniformListScrollHandle::new();
+            self.watch(cx);
+            cx.notify();
+        }
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
@@ -231,186 +286,123 @@ impl MrList {
         }
     }
 
-    fn toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn head(&self, cx: &mut Context<Self>) -> Div {
         let entity = cx.entity();
-        let picker = repos::repo_picker(
+        let picker = repos::repo_menu(
             "mrs.repo",
             &self.repo_scope,
             true,
             move |next, _, cx| {
-                entity.update(cx, |this, cx| {
-                    if this.repo_scope != next {
-                        this.repo_scope = next;
-                        this.cache = None;
-                        this.focused_row = None;
-                        this.scroll = UniformListScrollHandle::new();
-                        this.sync(cx);
-                        cx.notify();
-                    }
-                });
+                entity.update(cx, |this, cx| this.set_repo_scope(next, cx));
             },
-            window,
             cx,
         );
-        ui::band(div(), cx)
-            .id("mrs.toolbar")
-            .test_support()
-            .flex()
-            .flex_wrap()
-            .flex_none()
-            .items_center()
-            .min_w_0()
-            .gap(ui::space::SM)
-            .px(ui::space::MD)
-            .py(ui::space::SM)
-            .text_size(text::small())
-            .children(picker)
-            .when(!self.repos.is_empty(), |d| {
-                d.child(
-                    ui::input(&self.query, cx)
-                        .id("mrs.search")
-                        .flex_1()
-                        .min_w(ui::space::PAGE * 3.),
-                )
-                // The kit's Select fills its parent whatever its own width.
-                .child(
-                    div()
-                        .flex_none()
-                        .w(theme::forge::mr_filter())
-                        .child(ui::page::select(&self.pick, "mrs.filter", cx)),
-                )
-            })
-            .when(self.repos.is_empty(), |d| d.child(div().flex_1()))
+        let refresh = icon_button("mrs.refresh", Icon::Refresh, "Refresh")
+            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+        row()
+            .gap(space::LG)
+            .child(div().flex_1().min_w_0().child(title("Merge requests")))
             .child(
-                ui::icon_button("mrs.refresh", Icon::Refresh, cx)
-                    .test_support()
-                    .tooltip(ui::tooltip::for_text("Refresh"))
-                    .on_hint_click(cx.listener(|this, _, _, cx| {
-                        for mrs in this.mrs.values() {
-                            mrs.refresh(cx);
-                        }
-                    })),
+                row()
+                    .flex_none()
+                    .gap(space::XS)
+                    .children(picker)
+                    .child(refresh),
             )
     }
 
-    fn row(
-        (repo, repo_chip): (&str, Option<String>),
-        row_id: ElementId,
-        m: &MergeRequest,
-        jira_chip: Option<AnyElement>,
-        (shown, focused): (bool, bool),
-        cx: &mut App,
-    ) -> impl IntoElement + use<> {
-        let t = theme(cx);
+    fn controls(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let entity = cx.entity();
+        let filter = select("mrs.filter", "State", FILTERS.map(|f| f.1))
+            .picked(Some(self.filter))
+            .on_pick(move |filter, _, cx| {
+                entity.update(cx, |this, cx| this.set_filter(filter, cx));
+            });
+        let find = search("mrs.search", &self.query, "Search merge requests", cx);
+        row()
+            .id("mrs.toolbar")
+            .test_support()
+            .w_full()
+            .child(div().flex_1().min_w_0().child(find))
+            .child(filter)
+    }
+
+    fn row(item: &CachedMr, jira_chip: Option<AnyElement>, shown: bool) -> ListRow {
+        let m = &item.mr;
         let (num, title) = (number(m), bare_title(m).to_string());
+        let branch = format!("{} → {}", m.source_branch, m.target_branch);
+        let mut meta = Vec::with_capacity(4);
+        if let Some(repo_name) = &item.repo_name {
+            meta.push(repo_name.clone());
+        }
+        meta.push(num);
+        if !m.author.is_empty() {
+            meta.push(m.author.clone());
+        }
+        meta.push(branch.clone());
+        let under = meta.join(" · ");
+
+        let pipeline_status = m.pipeline.as_ref().map(|s| format!("CI {}", name(s)));
+        let mut tip_parts = vec![m.title.as_str(), branch.as_str()];
+        if !m.author.is_empty() {
+            tip_parts.push(m.author.as_str());
+        }
+        if let Some(status) = pipeline_status.as_deref() {
+            tip_parts.push(status);
+        }
+        let tip_text = tip_parts.join(" · ");
         let state = match m.state {
             MrState::Open => None,
-            MrState::Merged => Some(("Merged", t.accent, t.accent.opacity(0.5))),
-            MrState::Closed => Some(("Closed", t.muted, t.muted.opacity(0.5))),
+            MrState::Merged => Some(tag("Merged").tone(Tone::Good)),
+            MrState::Closed => Some(tag("Closed")),
         };
-        let branch = format!("{} → {}", m.source_branch, m.target_branch);
-        let approvals = (!m.approved_by.is_empty()).then(|| format!("✓{}", m.approved_by.len()));
-        let when = (m.updated > 0).then(|| ago(m.updated, now()));
-        let draft = m.draft.then_some("Draft");
-        let opt = |s: Option<&str>| s.map(|s| format!(" {s}")).unwrap_or_default();
-        let pipeline_status = m.pipeline.as_ref().map(|s| format!("CI {}", name(s)));
-        let chip_part = repo_chip
-            .as_deref()
-            .map(|r| format!(" [{r}]"))
-            .unwrap_or_default();
-        let label = format!(
-            "{num} {title}{}{} {branch} {}{}{}{}{chip_part}",
-            opt(draft),
-            opt(state.map(|s| s.0)),
-            m.author,
-            opt(approvals.as_deref()),
-            opt(when.as_deref()),
-            opt(pipeline_status.as_deref()),
-        );
-        let (repo, n) = (repo.to_string(), m.number);
-        let tip_text = match &pipeline_status {
-            Some(status) => format!("{} · {branch} · {} · {status}", m.title, m.author),
-            None => format!("{} · {branch} · {}", m.title, m.author),
-        };
-        let explanation = pipeline_explanation(m.pipeline.as_ref());
-        let approved = format!("Approved by {}", m.approved_by.join(", "));
         let pipeline = m.pipeline.as_ref().zip(pipeline_status).map(|(s, label)| {
             div()
                 .id("pipeline")
                 .test_support()
-                .aria_label(label)
+                .aria_label(label.clone())
                 .flex_none()
-                .text_color(color(s, cx))
-                .text_size(text::label())
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(glyph(s))
+                .child(dot(pipeline_tone(s), label))
         });
-        let tag = |(text, ink, edge): (&'static str, Hsla, Hsla)| {
+        let approvals = (!m.approved_by.is_empty()).then(|| {
+            let count = format!("✓{}", m.approved_by.len());
+            let approved = format!("Approved by {}", m.approved_by.join(", "));
+            div()
+                .id("approvals")
+                .test_support()
+                .aria_label(count.clone())
+                .flex_none()
+                .tooltip(tip(approved))
+                .child(tiny(count).tone(Tone::Good))
+        });
+        let age = (m.updated > 0).then(|| {
+            let tone = if shown { Tone::Dim } else { Tone::Faint };
             div()
                 .flex_none()
-                .px(ui::space::SM)
-                .border_1()
-                .border_color(edge)
-                .rounded(radius::BADGE)
-                .text_color(ink)
-                .text_size(text::label())
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(text)
-        };
-        ui::row(row_id, shown, cx)
-            .test_support()
-            .role(Role::ListItem)
-            .aria_label(label)
-            .aria_description(explanation)
-            .aria_selected(shown)
-            .h(theme::control::height())
-            .gap(ui::space::SM)
-            .when(focused, |r| r.shadow(vec![ui::marker(cx)]))
-            .tooltip(ui::tooltip::for_text(tip_text))
-            .on_hint_click(move |_, w, cx| open_mr(repo.clone(), n, w, cx))
-            .children(repo_chip.map(|r| ui::repo_chip(r, cx)))
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(t.muted)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(num),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
-            )
+                .child(tiny(ago(m.updated, now())).tone(tone))
+        });
+        let end = row()
+            .flex_none()
             .children(jira_chip)
-            .children(draft.map(|d| tag((d, t.muted, t.line))))
-            .children(state.map(tag))
+            .children(m.draft.then(|| tag("Draft")))
+            .children(state)
             .children(pipeline)
-            .children(approvals.map(|a| {
-                div()
-                    .id("approvals")
-                    .flex_none()
-                    .text_size(text::label())
-                    .text_color(t.success)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .tooltip(ui::tooltip::for_text(approved))
-                    .child(a)
-            }))
-            .when_some(when, |d, when| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .text_size(text::label())
-                        .text_color(t.muted)
-                        .child(when),
-                )
-            })
+            .children(approvals)
+            .children(age);
+
+        let (repo, n) = (item.repo.clone(), m.number);
+        list_row(item.row_id.clone(), title)
+            .under(under)
+            .tip(tip_text)
+            .trailing(end)
+            .picked(shown)
+            .on_click(move |_, w, cx| open_mr(repo.clone(), n, w, cx))
     }
+
     fn ensure_cache(&mut self, cx: &App) -> &MrCache {
-        if self.cache.is_none() {
-            let built = self.build_cache(cx);
+        let query = self.query.read(cx).value().to_string();
+        if self.cache.as_ref().is_none_or(|c| c.query != query) {
+            let built = self.build_cache(query, cx);
             self.cache = Some(built);
         }
         match &self.cache {
@@ -487,9 +479,10 @@ impl MrList {
         }
     }
 
-    fn build_cache(&mut self, cx: &App) -> MrCache {
+    fn build_cache(&mut self, query: String, cx: &App) -> MrCache {
         if self.repos.is_empty() {
             return MrCache {
+                query,
                 items: MrItems::NoRepo,
                 stale_error: None,
             };
@@ -504,7 +497,6 @@ impl MrList {
                 {
                     self.focused_row = None;
                 }
-                let query = self.query.read(cx).value().to_string();
                 let workspace = Workspace::get(cx);
                 let keyed: Vec<_> = mrs
                     .iter()
@@ -561,7 +553,11 @@ impl MrList {
                 }
             }
         };
-        MrCache { items, stale_error }
+        MrCache {
+            query,
+            items,
+            stale_error,
+        }
     }
 
     fn focused_index(&self, rows: &[CachedMr]) -> usize {
@@ -606,6 +602,44 @@ impl MrList {
         }
     }
 
+    fn setup_empty(&self, repo: String, problem: String) -> AnyElement {
+        let text = if problem.starts_with("No account for ") {
+            "Connect GitLab or GitHub to see merge requests".to_owned()
+        } else {
+            problem
+        };
+        let connect = button("mrs.settings", "Connect…").on_click(move |_, _, cx| {
+            settings::open_repo(cx, "repository", repo.clone());
+        });
+        empty_block("mrs.setup", text.clone(), empty(text).button(connect))
+    }
+
+    fn error_empty(&self, err: String, cx: &mut Context<Self>) -> AnyElement {
+        let retry = button("mrs.retry", "Try again")
+            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+        empty_block("mrs.note", err.clone(), empty(err).button(retry))
+    }
+
+    fn no_match_empty(&self, cx: &mut Context<Self>) -> AnyElement {
+        let clear = button("mrs.clear", "Clear search")
+            .quiet()
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.query.update(cx, |f, cx| {
+                    f.set_value("", window, cx);
+                    f.focus(window, cx);
+                });
+                this.cache = None;
+                this.focused_row = None;
+                this.scroll = UniformListScrollHandle::new();
+                cx.notify();
+            }));
+        empty_block(
+            "mrs.note",
+            "No merge requests match",
+            empty("No merge requests match").button(clear),
+        )
+    }
+
     fn render_rows(
         &mut self,
         rows: Rc<Vec<CachedMr>>,
@@ -626,68 +660,70 @@ impl MrList {
                 (None, None)
             };
         let count = rows.len();
-        let list = uniform_list(
-            "mrs.rows",
-            count,
-            cx.processor(move |this, range: Range<usize>, window, cx| {
-                range
-                    .filter_map(|ix| {
-                        let item = rows.get(ix)?;
-                        let is_shown = shown
-                            .as_ref()
-                            .is_some_and(|(r, n)| r == &item.repo && *n == item.mr.number);
-                        let is_focused = focused_key
-                            .as_ref()
-                            .is_some_and(|(r, n)| r == &item.repo && *n == item.mr.number);
-                        let jira_chip = this
-                            .jira
-                            .key_for(
-                                &scope,
-                                [item.mr.source_branch.as_str(), item.mr.title.as_str()],
+        let this = cx.weak_entity();
+        let rows = list("mrs.rows", count, move |ix, window, cx| {
+            let item_row = this
+                .update(cx, |this, cx| {
+                    let item = rows.get(ix)?;
+                    let is_shown = shown
+                        .as_ref()
+                        .is_some_and(|(r, n)| r == &item.repo && *n == item.mr.number);
+                    let is_focused = focused_key
+                        .as_ref()
+                        .is_some_and(|(r, n)| r == &item.repo && *n == item.mr.number);
+                    let jira_chip = this
+                        .jira
+                        .key_for(
+                            &scope,
+                            [item.mr.source_branch.as_str(), item.mr.title.as_str()],
+                            cx,
+                        )
+                        .map(|(key, chip)| {
+                            crate::jira::issue_chip(
+                                item.chip_id.clone(),
+                                &key,
+                                &chip,
+                                scope.clone(),
+                                window,
                                 cx,
                             )
-                            .map(|(key, chip)| {
-                                crate::jira::issue_chip(
-                                    item.chip_id.clone(),
-                                    &key,
-                                    &chip,
-                                    scope.clone(),
-                                    window,
-                                    cx,
-                                )
-                                .into_any_element()
-                            });
-                        let row = Self::row(
-                            (&item.repo, item.repo_name.clone()),
-                            item.row_id.clone(),
-                            &item.mr,
-                            jira_chip,
-                            (is_shown, is_focused),
-                            cx,
-                        );
-                        Some(div().w_full().pb(ui::space::XXS).child(row))
-                    })
-                    .collect::<Vec<_>>()
-            }),
-        )
-        .track_scroll(&self.scroll)
-        .flex_1()
-        .min_h_0()
-        .px(ui::space::SM)
-        .when(explanation.is_some(), |d| d.pb(theme::forge::mr_footer()))
-        .test_support();
-        div()
+                            .into_any_element()
+                        });
+                    let row = Self::row(item, jira_chip, is_shown);
+                    Some(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .rounded(radius::ROW)
+                            .when(is_focused, |d| d.shadow(vec![focus_ring(cx)]))
+                            .child(row),
+                    )
+                })
+                .ok()
+                .flatten();
+            middle(div().w_full().min_w_0().children(item_row))
+        })
+        .track(&self.scroll);
+        column()
             .id("mrs.list")
             .role(Role::List)
             .aria_label("Merge requests")
             .track_focus(&self.focus)
-            .relative()
-            .flex()
-            .flex_col()
             .flex_1()
             .min_h_0()
+            .w_full()
+            .gap_0()
+            .overflow_hidden()
             .on_key_down(cx.listener(Self::on_key))
-            .child(list)
+            .child(
+                column()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .gap_0()
+                    .overflow_hidden()
+                    .child(rows),
+            )
             .when_some(explanation, |d, text| d.child(mr_footer(text, cx)))
             .into_any_element()
     }
@@ -695,81 +731,59 @@ impl MrList {
 
 impl Render for MrList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
         let shown = match Workspace::get(cx).shown() {
             Some(Doc::Mr { repo, number }) => Some((repo.clone(), *number)),
             _ => None,
         };
-        let (rows, note_body, stale_error) = {
+        let (items, stale_error) = {
             let cache = self.ensure_cache(cx);
-            let stale_error = cache.stale_error.clone();
-            match &cache.items {
-                MrItems::Rows(rows) => (Some(rows.clone()), None, stale_error),
-                MrItems::NoRepo => (
-                    None,
-                    Some(note("mrs.note", "No repository", t.muted)),
-                    stale_error,
-                ),
-                MrItems::Loading => (
-                    None,
-                    Some(note("mrs.note", "Loading…", t.muted)),
-                    stale_error,
-                ),
-                MrItems::Setup(repo, s) => (
-                    None,
-                    Some(setup_note(
-                        "mrs.setup",
-                        "mrs.settings",
-                        s.clone(),
-                        repo.clone(),
-                        cx,
-                    )),
-                    stale_error,
-                ),
-                MrItems::Error(err) => (
-                    None,
-                    Some(note("mrs.note", err.clone(), t.error)),
-                    stale_error,
-                ),
-                MrItems::Empty => (
-                    None,
-                    Some(note("mrs.note", "No merge requests", t.muted)),
-                    stale_error,
-                ),
-                MrItems::NoMatch => (
-                    None,
-                    Some(note("mrs.note", "No merge requests match", t.muted)),
-                    stale_error,
-                ),
+            (cache.items.clone(), cache.stale_error.clone())
+        };
+        let show_controls = !matches!(items, MrItems::NoRepo | MrItems::Setup(..));
+        let body = match items {
+            MrItems::Rows(rows) => self.render_rows(rows, shown, window, cx),
+            other => {
+                let state = match other {
+                    MrItems::NoRepo => {
+                        empty_block("mrs.note", "No repository", empty("No repository"))
+                    }
+                    MrItems::Loading => empty_block("mrs.note", "Loading…", empty("Loading…")),
+                    MrItems::Setup(repo, problem) => self.setup_empty(repo, problem),
+                    MrItems::Error(err) => self.error_empty(err, cx),
+                    MrItems::Empty => {
+                        empty_block("mrs.note", "No merge requests", empty("No merge requests"))
+                    }
+                    MrItems::NoMatch => self.no_match_empty(cx),
+                    MrItems::Rows(_) => unreachable!(),
+                };
+                scroll("mrs.empty", middle(state).pb(space::XL)).into_any_element()
             }
         };
-
-        let body = match (rows, note_body) {
-            (_, Some(override_body)) => override_body,
-            (Some(rows), None) => self.render_rows(rows, shown, window, cx),
-            (None, None) => div().into_any_element(),
-        };
         let stale = stale_error.map(|e| {
-            let tip = e.clone();
-            div()
-                .id("mrs.stale")
-                .test_support()
-                .aria_label(e.clone())
+            let retry = button("mrs.retry", "Try again")
+                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+            middle(banner("mrs.stale", e).tone(Tone::Bad).button(retry))
                 .flex_none()
-                .px(ui::space::XL)
-                .pb(ui::space::SM)
-                .text_size(text::label())
-                .text_color(t.error)
-                .truncate()
-                .tooltip(ui::tooltip::for_text(tip))
-                .child(e)
+                .pb(space::MD)
         });
-        div()
-            .flex()
-            .flex_col()
+        column()
+            .id("mrs.app")
+            .test_support()
+            .role(Role::Main)
+            .aria_label("Merge requests")
             .size_full()
-            .pb(ui::space::SM)
-            .child(self.toolbar(window, cx))
+            .min_h_0()
+            .gap_0()
+            .overflow_hidden()
+            .child(
+                middle(self.head(cx))
+                    .flex_none()
+                    .pt(space::XL)
+                    .pb(space::LG),
+            )
+            .when(show_controls, |d| {
+                d.child(middle(self.controls(cx)).flex_none().pb(space::MD))
+            })
             .children(stale)
             .child(body)
     }

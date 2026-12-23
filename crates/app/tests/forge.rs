@@ -52,11 +52,24 @@ fn mr_tab_id(repo: &str, number: u64) -> SharedString {
 }
 
 fn pick_menu_item(cx: &mut VisualTestContext, name: &str) {
-    let item = (0usize..20)
-        .map(|n| ("menu.item", n))
+    let item = ["menu.item", "repo"]
+        .into_iter()
+        .flat_map(|prefix| (0usize..20).map(move |n| (prefix, n)))
         .find(|&id| label(cx, id).as_deref() == Some(name))
         .unwrap_or_else(|| panic!("menu item {name:?}"));
     cx.click(item);
+}
+
+fn row_texts(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Vec<String> {
+    let id = id.into();
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        gpui_kit::base::test_support::texts(w)
+            .into_iter()
+            .filter(|t| t.visible() && t.path().contains(&id))
+            .map(|t| t.text().to_string())
+            .collect()
+    })
 }
 
 fn shown_mr(cx: &mut VisualTestContext) -> Option<u64> {
@@ -204,11 +217,13 @@ fn the_gitlab_list_row_opens_the_mr(cx: &mut TestAppContext) {
     pane_item(cx, "Merge requests");
     let row = ("mr", 1u64);
     wait_until(cx, |cx| label(cx, row).is_some());
-    let l = label(cx, row).unwrap();
+    assert_eq!(label(cx, row).as_deref(), Some("Add feature"));
+    let texts = row_texts(cx, row);
     assert!(
-        l.starts_with("!1 Add feature feature → main tester "),
-        "{l}"
+        texts.iter().any(|t| t == "!1 · tester · feature → main"),
+        "{texts:?}"
     );
+    act(cx, "pane.splitDown");
     assert_eq!(cx.find(row).unwrap().selected(), Some(false));
     cx.click(row);
     assert_eq!(shown_mr(cx), Some(1));
@@ -220,7 +235,7 @@ fn the_gitlab_list_row_opens_the_mr(cx: &mut TestAppContext) {
     api::mr_action(&core, &repo, 1, &MrAction::Approve { head_sha }).unwrap();
     cx.click("mrs.refresh");
     wait_until(cx, |cx| {
-        label(cx, row).is_some_and(|l| l.contains(" tester ✓1 "))
+        label_in(cx, row, "approvals").as_deref() == Some("✓1")
     });
 }
 
@@ -299,16 +314,21 @@ fn an_ambiguous_host_says_so_and_settings_picks_the_account(cx: &mut TestAppCont
     let ambiguous = |l: String| l.starts_with("Several accounts fit 127.0.0.1");
     wait_until(cx, |cx| label(cx, "mrs.setup").is_some_and(ambiguous));
     cx.click("mrs.settings");
-    let account = ElementId::from(("settings.forgeAccount", 0usize));
-    let option = ElementId::Name("option:Fake GitLab".into());
-    wait_until(cx, |cx| cx.find(account.clone()).is_some());
+    let account = ("settings.forgeAccount", 0usize);
+    wait_until(cx, |cx| cx.find(account).is_some());
+    let find_opt = |cx: &mut VisualTestContext| {
+        (0usize..10).find(|&n| label(cx, ("option", n)).as_deref() == Some("Fake GitLab"))
+    };
+    let mut picked = None;
     wait_until(cx, |cx| {
-        cx.find(account.clone()).is_some() && {
-            cx.click(account.clone());
-            cx.find(option.clone()).is_some()
+        picked = find_opt(cx);
+        if picked.is_none() {
+            cx.click(account);
+            picked = find_opt(cx);
         }
+        picked.is_some()
     });
-    cx.click(option);
+    cx.click(("option", picked.unwrap()));
     let repo = cx.workspace(|w, _| w.current().unwrap().to_string());
     wait_until(cx, |_| {
         api::get_settings(&core).forge_accounts.contains_key(&repo)
@@ -339,15 +359,16 @@ fn the_mr_list_is_one_request_and_a_repo_returned_to_shows_its_cache(cx: &mut Te
 
     show(cx, "github");
     wait_until(cx, |cx| {
-        label(cx, row).is_some_and(|l| l.starts_with("#1 "))
+        row_texts(cx, row).iter().any(|t| t.starts_with("#1 · "))
     });
     forge.delay(3000);
     let back = forge.requests().len();
     show(cx, "gitlab");
-    let l = label(cx, row).unwrap();
+    let texts = row_texts(cx, row);
     assert!(
-        l.starts_with("!1 Add feature "),
-        "the cached list shows at once: {l}"
+        label(cx, row).as_deref() == Some("Add feature")
+            && texts.iter().any(|t| t.starts_with("!1 · ")),
+        "the cached list shows at once: {texts:?}"
     );
     wait_until(cx, |_| forge.requests()[back..].contains(&graphql));
 }
@@ -384,19 +405,17 @@ fn the_list_filters_searches_and_polls_every_60_s(cx: &mut TestAppContext) {
     let (mut app, forge, _) = open_forge(cx);
     let cx = &mut app;
     show(cx, "gitlab");
+    wait_until(cx, |_| requested(&forge, "/gitlab/api/graphql") >= 1);
+    let before = requested(&forge, "/gitlab/api/graphql");
     open_tab(cx, "tool.MRs");
     let row = ("mr", 1u64);
     wait_until(cx, |cx| label(cx, row).is_some());
-    let pick = |cx: &mut VisualTestContext, keys: &[&str]| {
-        cx.click("mrs.filter");
-        keys.iter().for_each(|k| cx.press(k));
-        value(cx, "mrs.filter")
-    };
-    let review = pick(cx, &["down", "down", "enter"]);
-    assert_eq!(review.as_deref(), Some("Review requested"));
+    choose(cx, "mrs.filter", "Review requested");
+    assert_eq!(value(cx, "mrs.filter").as_deref(), Some("Review requested"));
     let none = |cx: &mut VisualTestContext| label(cx, "mrs.note");
     wait_until(cx, |cx| none(cx).as_deref() == Some("No merge requests"));
-    assert_eq!(pick(cx, &["up", "up", "enter"]).as_deref(), Some("Open"));
+    choose(cx, "mrs.filter", "Open");
+    assert_eq!(value(cx, "mrs.filter").as_deref(), Some("Open"));
     assert!(label(cx, row).is_some(), "the Open list is cached");
 
     type_into(cx, "mrs.search", "feat");
@@ -405,7 +424,7 @@ fn the_list_filters_searches_and_polls_every_60_s(cx: &mut TestAppContext) {
     assert!(label(cx, row).is_none());
     assert_eq!(none(cx).as_deref(), Some("No merge requests match"));
 
-    let count = || requested(&forge, "/gitlab/api/graphql");
+    let count = || requested(&forge, "/gitlab/api/graphql") - before;
     // Open, Review requested, Open again; the last may still be on its way.
     wait_until(cx, |_| count() == 3);
     let start = cx.executor().now();
@@ -473,6 +492,7 @@ fn the_live_frame_opens_failed_pipelines_and_merge_requests(cx: &mut TestAppCont
         seed.projects[0].pipelines[0].status = Status::Failed;
     });
     let cx = &mut app;
+    enter_room(cx, "main");
     show(cx, "gitlab");
     open_tab(cx, "tab.checks");
     wait_until(cx, |cx| {
@@ -783,6 +803,7 @@ fn the_checks_tab_says_that_a_run_goes_and_is_quiet_once_it_passed(cx: &mut Test
         seed.projects[0].pipelines[0].status = Status::Running;
     });
     let cx = &mut app;
+    enter_room(cx, "main");
     show(cx, "gitlab");
 
     open_tab(cx, "tab.checks");
@@ -829,6 +850,8 @@ fn forge_headers_merge_thread_and_run_form_stay_stable_at_narrow_130_text(cx: &m
     forge.reset(seed.clone());
 
     cx.simulate_resize(size(px(920.), px(760.)));
+    cx.update(|w, cx| detached_app::pages::open(detached_app::pages::MISSION, w, cx));
+    settle(cx);
     show(cx, "gitlab");
 
     // MrChip draft toggle keeps identical width.
@@ -960,10 +983,10 @@ fn mr_list_filter_scales_and_keyboard_focus_keeps_row_height_stable(cx: &mut Tes
     open_tab(cx, "tool.MRs");
     wait_until(cx, |cx| cx.find(("mr", 1u64)).is_some());
 
-    // Filter width scales with 130% text size.
+    // Filter scales with 130% text size.
     let filter_b = cx.find("mrs.filter").unwrap().bounds();
     assert!(
-        filter_b.size.width >= px(180.),
+        filter_b.size.height >= px(34.),
         "mrs.filter must scale at 130%: {filter_b:?}"
     );
 
@@ -1005,7 +1028,10 @@ fn mr_list_repo_picker_all_repos_disambiguated_tabs_and_settings(cx: &mut TestAp
     pane_item(cx, "Merge requests");
     wait_until(cx, |cx| {
         label(cx, "mrs.repo").as_deref() == Some("gitlab")
-            && label(cx, ("mr", 1u64)).is_some_and(|l| l.starts_with("!1 Add feature "))
+            && label(cx, ("mr", 1u64)).as_deref() == Some("Add feature")
+            && row_texts(cx, ("mr", 1u64))
+                .iter()
+                .any(|t| t.starts_with("!1 · "))
     });
 
     // Switch MrList to github without changing Workspace::current().
@@ -1013,7 +1039,9 @@ fn mr_list_repo_picker_all_repos_disambiguated_tabs_and_settings(cx: &mut TestAp
     pick_menu_item(cx, "github");
     wait_until(cx, |cx| {
         label(cx, "mrs.repo").as_deref() == Some("github")
-            && label(cx, ("mr", 1u64)).is_some_and(|l| l.starts_with("#1 Add feature "))
+            && row_texts(cx, ("mr", 1u64))
+                .iter()
+                .any(|t| t.starts_with("#1 · "))
     });
     assert_eq!(
         cx.workspace(|w, _| w.current().map(String::from)),
@@ -1032,22 +1060,21 @@ fn mr_list_repo_picker_all_repos_disambiguated_tabs_and_settings(cx: &mut TestAp
         Some(gitlab.clone())
     );
 
-    // Switch MrList to "All repos": both MR 1s render with repo chips and distinct element ids,
+    // Switch MrList to "All repos": both MR 1s render with repo names and distinct element ids,
     // and already-watched github is not redundantly refetched.
     let gh_before_all = requested(&forge, "/ghe/api/graphql");
     cx.click("tool.MRs");
     cx.click("mrs.repo");
     pick_menu_item(cx, "All repos");
     wait_until(cx, |cx| {
-        let a = label(cx, ("mr", 1u64));
-        let b = label(cx, SharedString::from("mr.1.1"));
-        let labels = [a, b];
-        labels
-            .iter()
-            .any(|l| l.as_deref().is_some_and(|l| l.contains("[gitlab]")))
-            && labels
+        let a = row_texts(cx, ("mr", 1u64));
+        let b = row_texts(cx, SharedString::from("mr.1.1"));
+        let all = [a, b];
+        all.iter()
+            .any(|t| t.iter().any(|s| s.starts_with("gitlab · !1 · ")))
+            && all
                 .iter()
-                .any(|l| l.as_deref().is_some_and(|l| l.contains("[github]")))
+                .any(|t| t.iter().any(|s| s.starts_with("github · #1 · ")))
     });
     assert_eq!(requested(&forge, "/ghe/api/graphql"), gh_before_all);
     assert_eq!(
@@ -1065,9 +1092,9 @@ fn mr_list_repo_picker_all_repos_disambiguated_tabs_and_settings(cx: &mut TestAp
     });
 
     // Click gitlab's row in All repos mode: both MR 1 tabs coexist without ID collision.
-    let gl_row: ElementId = if label(cx, ("mr", 1u64))
-        .as_deref()
-        .is_some_and(|l| l.contains("[gitlab]"))
+    let gl_row: ElementId = if row_texts(cx, ("mr", 1u64))
+        .iter()
+        .any(|s| s.starts_with("gitlab · "))
     {
         ("mr", 1u64).into()
     } else {
@@ -1135,6 +1162,12 @@ fn mr_list_open_settings_targets_picked_repo_without_changing_current(cx: &mut T
     cx.click("mrs.repo");
     pick_menu_item(cx, "github");
     wait_until(cx, |cx| cx.find("mrs.settings").is_some());
+    assert_eq!(
+        label(cx, "mrs.setup").as_deref(),
+        Some("Connect GitLab or GitHub to see merge requests")
+    );
+    assert_eq!(label(cx, "mrs.settings").as_deref(), Some("Connect…"));
+    assert!(cx.find("mrs.toolbar").is_none());
     cx.click("mrs.settings");
     wait_until(cx, |cx| cx.find("settings").is_some_and(|s| s.visible()));
     assert_eq!(
@@ -1519,22 +1552,29 @@ fn mr_list_merges_toolbar_and_renders_one_line_rows_with_hover_tooltip(cx: &mut 
     open_tab(cx, "tool.MRs");
     wait_until(cx, |cx| cx.find(("mr", 18u64)).is_some());
 
+    let repo_b = cx.find("mrs.repo").unwrap().bounds();
+    let refresh_b = cx.find("mrs.refresh").unwrap().bounds();
+    assert!(
+        (repo_b.center().y - refresh_b.center().y).abs() <= px(2.),
+        "mrs.repo and mrs.refresh must sit on the head row: repo={repo_b:?} refresh={refresh_b:?}"
+    );
     let bar = cx.find("mrs.toolbar").unwrap().bounds();
-    let first = cx.find("mrs.repo").unwrap().bounds();
-    for id in ["mrs.repo", "mrs.search", "mrs.filter", "mrs.refresh"] {
-        let b = cx.find(id).unwrap().bounds();
+    let search_b = cx.find("mrs.search").unwrap().bounds();
+    let filter_b = cx.find("mrs.filter").unwrap().bounds();
+    for (id, b) in [("mrs.search", search_b), ("mrs.filter", filter_b)] {
         assert!(
             b.top() >= bar.top() - px(1.)
                 && b.bottom() <= bar.bottom() + px(1.)
-                && (b.center().y - first.center().y).abs() <= px(2.),
-            "{id} must sit on one row in mrs.toolbar: item={b:?} first={first:?} bar={bar:?}"
+                && (b.center().y - search_b.center().y).abs() <= px(2.),
+            "{id} must sit on one row in mrs.toolbar: item={b:?} search={search_b:?} bar={bar:?}"
         );
     }
+    assert!(bar.top() >= repo_b.bottom() - px(1.));
 
     let row_b = cx.find(("mr", 18u64)).unwrap().bounds();
     assert!(
-        row_b.size.height <= px(36.),
-        "MR row must be one line: {row_b:?}"
+        row_b.size.height <= px(60.),
+        "MR row must stay compact: {row_b:?}"
     );
     assert_eq!(
         label_in(cx, ("mr", 18u64), "pipeline").as_deref(),
@@ -1547,10 +1587,7 @@ fn mr_list_merges_toolbar_and_renders_one_line_rows_with_hover_tooltip(cx: &mut 
     cx.update(|w, cx| {
         w.render_frame(cx);
         assert!(texts(w).iter().any(|t| {
-            t.visible()
-                && t.path().contains(&"tooltip-popup".into())
-                && t.text().contains("feature → main")
-                && t.text().contains("CI success")
+            t.visible() && t.text().contains("feature → main") && t.text().contains("CI success")
         }));
     });
 
@@ -1582,4 +1619,92 @@ fn mr_list_merges_toolbar_and_renders_one_line_rows_with_hover_tooltip(cx: &mut 
         last.bottom() <= footer.top() + px(1.),
         "last MR row must scroll clear of mrs.footer: last={last:?} footer={footer:?}"
     );
+}
+
+#[gpui_kit::test]
+fn mr_list_page_fits_wide_and_narrow_clears_search_and_retries_errors(cx: &mut TestAppContext) {
+    use detached_app::pages;
+    use detached_forge_fake::{Mr, MrState, Seed};
+    use gpui_kit::{Role, size};
+
+    let (mut app, forge, seed) = open_forge_setup(cx, |_, _, seed| {
+        let base = seed.projects[0].mrs[0].clone();
+        seed.projects[0].mrs.push(Mr {
+            number: 2,
+            title: "Work in progress".into(),
+            draft: true,
+            state: MrState::Open,
+            ..base.clone()
+        });
+        seed.projects[0].mrs.push(Mr {
+            number: 3,
+            title: "Old change".into(),
+            draft: false,
+            state: MrState::Merged,
+            ..base
+        });
+    });
+    let cx = &mut app;
+    show(cx, "gitlab");
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    cx.update(|w, cx| pages::open(pages::MERGE_REQUESTS, w, cx));
+    settle(cx);
+    wait_until(cx, |cx| label(cx, ("mr", 1u64)).is_some());
+
+    assert_eq!(cx.find("mrs.app").unwrap().role(), Some(Role::Main));
+    assert_eq!(label(cx, "mrs.app").as_deref(), Some("Merge requests"));
+    assert!(cx.find("mrs.toolbar").unwrap().bounds().size.width <= px(741.));
+    for id in ["mrs.repo", "mrs.refresh", "mrs.search", "mrs.filter"] {
+        assert_reachable(cx, id);
+    }
+    assert_reachable(cx, ("mr", 1u64));
+    assert_eq!(label(cx, ("mr", 2u64)).as_deref(), Some("Work in progress"));
+    assert!(row_texts(cx, ("mr", 2u64)).iter().any(|t| t == "Draft"));
+    assert!(cx.find(("mr", 3u64)).is_none());
+
+    choose(cx, "mrs.filter", "All states");
+    wait_until(cx, |cx| {
+        label(cx, ("mr", 3u64)).as_deref() == Some("Old change")
+    });
+    assert!(row_texts(cx, ("mr", 3u64)).iter().any(|t| t == "Merged"));
+    choose(cx, "mrs.filter", "Open");
+    wait_until(cx, |cx| cx.find(("mr", 3u64)).is_none());
+
+    type_into(cx, "mrs.search", "nomatchzzz");
+    assert_eq!(
+        label(cx, "mrs.note").as_deref(),
+        Some("No merge requests match")
+    );
+    assert_eq!(label(cx, "mrs.clear").as_deref(), Some("Clear search"));
+    cx.click("mrs.clear");
+    wait_until(cx, |cx| label(cx, ("mr", 1u64)).is_some());
+
+    // Narrow panel width (348 px page).
+    cx.simulate_resize(size(px(364.), px(600.)));
+    settle(cx);
+    for id in ["mrs.repo", "mrs.refresh", "mrs.search", "mrs.filter"] {
+        assert_reachable(cx, id);
+    }
+    assert_reachable(cx, ("mr", 1u64));
+
+    // Failed state shows the error with "Try again", and clicking it recovers.
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    settle(cx);
+    forge.reset(Seed {
+        user: "tester".into(),
+        projects: vec![],
+    });
+    cx.click("mrs.repo");
+    pick_menu_item(cx, "github");
+    wait_until(cx, |cx| cx.find("mrs.retry").is_some());
+    assert_eq!(label(cx, "mrs.retry").as_deref(), Some("Try again"));
+    assert!(label(cx, "mrs.note").is_some_and(|e| !e.is_empty()));
+
+    forge.reset(seed);
+    cx.click("mrs.retry");
+    wait_until(cx, |cx| {
+        label(cx, ("mr", 1u64)).as_deref() == Some("Add feature")
+    });
+    cx.click(("mr", 1u64));
+    assert_eq!(shown_mr(cx), Some(1));
 }
