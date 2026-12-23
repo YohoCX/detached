@@ -14,10 +14,6 @@ crates/app/src/remote/ports.rs start_inner 198
 crates/app/src/repos/mod.rs register_actions 145
 crates/app/src/repos/places.rs open_target 121
 crates/app/src/sessions/finish/steps.rs execute 126
-crates/app/src/sessions/provision/view.rs render_management 223
-crates/app/src/sessions/provision/view.rs render_result 213
-crates/app/src/sessions/provision/view.rs repository 172
-crates/app/src/sessions/sheet.rs render 182
 crates/app/src/shell.rs new 174
 crates/app/src/shell/view.rs sync_watchers 121
 crates/app/src/terminal/view.rs render 165

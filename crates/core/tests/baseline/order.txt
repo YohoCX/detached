@@ -1,6 +1,6 @@
 actions files 1
 actions shell 1
-chat shell 12
+chat shell 10
 chat waiting 1
 docs chat 1
 files chat 1
