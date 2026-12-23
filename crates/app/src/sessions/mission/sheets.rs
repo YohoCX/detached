@@ -46,6 +46,20 @@ fn uncommitted(repo: &RepoFacts, cx: &App) -> usize {
     status.map_or(0, |s| s.changes.len())
 }
 
+/// The title, text and draft of the requests that could not be opened.
+fn unsent(changed: &[(&RepoFacts, &Row)], cx: &App) -> Option<(String, String, bool)> {
+    let w = Workspace::get(cx);
+    let run = acceptance::peek(cx, w.scope().id(), w.session_id())?;
+    run.results.iter().find_map(|(of, action, outcome)| {
+        let Action::Publish { title, text, draft } = action else {
+            return None;
+        };
+        let failed = matches!(outcome, Outcome::Failed(_) | Outcome::Published(Err(_)));
+        let waits = changed.iter().any(|(r, _)| r.path == of.checkout);
+        (failed && waits).then(|| (title.clone(), text.clone(), *draft))
+    })
+}
+
 impl Mission {
     /// Opens the merge requests, or first asks for their words and repositories.
     pub(super) fn request(&mut self, ask: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -57,25 +71,33 @@ impl Mission {
             .collect();
         let clear = |(r, row): &(&RepoFacts, &Row)| row.can_publish() && uncommitted(r, cx) == 0;
         let name = set(cx).map_or_else(String::new, |set| set.name.clone());
+        let (title, text, draft) =
+            unsent(&changed, cx).unwrap_or_else(|| (name, String::new(), false));
         if let [one] = &changed[..]
             && !ask
             && clear(one)
         {
-            let new = Action::Publish {
-                title: name,
-                text: String::new(),
-                draft: false,
-            };
-            accept(facts, new, Row::can_publish, cx);
+            accept(
+                facts,
+                Action::Publish { title, text, draft },
+                Row::can_publish,
+                cx,
+            );
             return;
         }
-        let title = cx.new(|cx| FieldState::new(window, cx).default_value(name));
-        let text = cx.new(|cx| AreaState::new(window, cx).auto_grow(3, 10));
+        let title = cx.new(|cx| {
+            let field = FieldState::new(window, cx).placeholder("Title");
+            field.default_value(title)
+        });
+        let text = cx.new(|cx| {
+            let area = AreaState::new(window, cx).placeholder("What changed and why");
+            area.auto_grow(3, 10).default_value(text)
+        });
         self.show(
             Open::Request(Request {
                 title,
                 text,
-                draft: false,
+                draft,
                 without: BTreeSet::new(),
             }),
             cx,

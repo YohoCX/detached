@@ -139,6 +139,34 @@ fn two_repositories_open_and_merge_together_or_one_by_one(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn requests_that_could_not_open_keep_their_words(cx: &mut TestAppContext) {
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| of = Some(topic(sb, &["api", "web"])));
+    let topic = of.unwrap();
+    let bare = ["api", "web"].map(|name| app.sb.path(&format!("{name}.git")));
+    let away = |of: &Path| of.with_extension("away");
+    bare.iter().for_each(|b| fs::rename(b, away(b)).unwrap());
+    open(app, &topic.set.id, "mission");
+    stands(app, "2 files in api, web");
+    press(app, "mission.open");
+    press(app, "request.text");
+    app.input("Waits twice as long");
+    press(app, "request.open");
+    wait_until(app, |app| {
+        shown(app, "Could not open a merge request for web")
+    });
+
+    bare.iter().for_each(|b| fs::rename(away(b), b).unwrap());
+    press(app, "mission.open");
+    wait_until(app, |app| {
+        let text = find_in(app, "request.text", "input-state");
+        text.is_some_and(|t| t.value() == Some("Waits twice as long"))
+    });
+    press(app, "request.open");
+    stands(app, "Ready to merge");
+}
+
+#[gpui_kit::test]
 fn a_failed_check_and_a_conflict_go_to_the_agent(cx: &mut TestAppContext) {
     let mut of = None;
     let app = &mut open_app_with(cx, |sb| {
