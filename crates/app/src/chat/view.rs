@@ -27,7 +27,7 @@ use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{
     App, AppContext, Context, Div, Entity, EntityId, ExternalPaths, FocusHandle, FollowMode,
     InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement, Pixels, Render,
-    SharedString, Styled, Subscription, Task, WeakEntity, Window, canvas, div, px,
+    SharedString, Size, Styled, Subscription, Task, WeakEntity, Window, canvas, div, px,
 };
 use kernel::agents::Agents;
 use kernel::calls::ChatQuery;
@@ -36,10 +36,9 @@ use kernel::inbox::Messages;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
-use kit::basis::column;
+use kit::basis::{column, small};
 use kit::find::{Find, findable};
-use ui::theme::chat as size;
-use ui::{space, theme};
+use kit::tokens::space;
 
 pub(crate) use format::{
     ask_diff_in, ask_input, diff_text, model_name, tool_summary_in, tool_title_in,
@@ -63,8 +62,7 @@ pub struct ChatView {
     pasted: Vec<String>,
     attached: Vec<Attached>,
     outgoing: Vec<Entity<Outgoing>>,
-    panel_width: Pixels,
-    panel_height: Pixels,
+    panel: Size<Pixels>,
     transcript_height: Pixels,
     /// Lays out only the rows on screen, so a long chat costs a keystroke no more than a short one.
     list: ListState,
@@ -221,8 +219,7 @@ impl ChatView {
             pasted: draft.pasted,
             attached: draft.attached,
             outgoing,
-            panel_width: Pixels::ZERO,
-            panel_height: Pixels::ZERO,
+            panel: Size::default(),
             transcript_height: Pixels::ZERO,
             list,
             stick: true,
@@ -404,7 +401,7 @@ impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let chat = self.session.read(cx);
         if chat.is_mirror() && kernel::chat::by_id(chat.scope(), chat.id(), cx).is_none() {
-            return unavailable(cx).into_any_element();
+            return unavailable().into_any_element();
         }
         self.follow(window, cx);
         self.follow_act(cx);
@@ -421,32 +418,19 @@ impl Render for ChatView {
         let find = window.use_keyed_state("chat.find", cx, |window, cx| Find::new(&me, window, cx));
         let find_open = find.read(cx).is_open();
         self.found = (find.read(cx).found()).and_then(|(places, at)| places.get(at).copied());
-        let panel_w = if self.panel_width > Pixels::ZERO {
-            self.panel_width
-        } else {
-            window.viewport_size().width
-        };
-        let panel_h = if self.panel_height > Pixels::ZERO {
-            self.panel_height
-        } else {
-            window.viewport_size().height
-        };
-        let inset = if panel_w < size::CONVERSATION {
-            space::LG
-        } else {
-            size::INSET
+        let panel_h = match self.panel.height {
+            Pixels::ZERO => window.viewport_size().height,
+            height => height,
         };
         let me_panel = self.me.clone();
         let measure_panel = canvas(
             move |bounds, _, cx| {
-                let (w, h) = (bounds.size.width, bounds.size.height);
                 me_panel
                     .update(cx, |this, cx| {
-                        if (this.panel_width - w).abs() > px(0.5)
-                            || (this.panel_height - h).abs() > px(0.5)
-                        {
-                            this.panel_width = w;
-                            this.panel_height = h;
+                        // A new width wraps the talk anew, which moves its end.
+                        let moved = bounds.size - this.panel;
+                        if moved.width.abs().max(moved.height.abs()) > px(0.5) {
+                            this.panel = bounds.size;
                             cx.notify();
                         }
                     })
@@ -457,20 +441,20 @@ impl Render for ChatView {
         .absolute()
         .size_full();
         let fresh = row_count == 0;
-        let composer = self.foot(panel_h, inset, window, cx);
+        let composer = self.foot(panel_h, window, cx);
         let preparing = self.session.read(cx).preparing().cloned();
         let body = match (preparing, fresh) {
             (Some(preparing), _) => column()
                 .gap_0()
                 .size_full()
-                .child(self.preparing(&preparing, inset, cx))
+                .child(self.preparing(&preparing, cx))
                 .child(composer),
-            (None, true) => self.welcome(composer, inset, cx),
+            (None, true) => self.welcome(composer, cx),
             (None, false) => div()
                 .flex()
                 .flex_col()
                 .size_full()
-                .child(self.transcript_pane(transcript, inset, find_open, cx))
+                .child(self.transcript_pane(transcript, find_open, cx))
                 .child(composer),
         };
         let body = findable(&find, body, None, None, window, cx);
@@ -494,16 +478,13 @@ impl Render for ChatView {
 pub(super) struct Unavailable;
 
 impl Render for Unavailable {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        unavailable(cx)
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        unavailable()
     }
 }
 
-fn unavailable(cx: &App) -> Div {
-    div()
-        .text_color(theme(cx).muted)
-        .p(space::LG)
-        .child("Chat unavailable")
+fn unavailable() -> Div {
+    div().p(space::MD).child(small("Chat unavailable").dim())
 }
 
 /// The composer refilled with the prompt the chat handed back, if any.

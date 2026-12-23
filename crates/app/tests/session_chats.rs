@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use crate::common::*;
 use detached_app::{actions, chat, dock};
 use detached_core::chat_settings::Preset;
@@ -23,6 +25,12 @@ fn answered(cx: &mut VisualTestContext, repo: &str, prompt: &str) -> Entity<kern
         cx.update(|_, cx| chat.read(cx).state(cx) == chat::State::Done)
     });
     chat
+}
+
+fn archived(index: &Path, id: &str) -> bool {
+    let index = std::fs::read_to_string(index).unwrap_or_default();
+    let index: serde_json::Value = serde_json::from_str(&index).unwrap_or_default();
+    index[id]["archived"] == true
 }
 
 /// Opens the menu of the first chat the switcher finds by `query`.
@@ -124,6 +132,56 @@ fn a_working_chat_is_ended_from_the_switcher_but_neither_archived_nor_deleted(
     assert!(pick(app, "chat.end"));
     wait_until(app, |app| {
         app.update(|_, cx| chat::find(&repo, 0, cx).is_none())
+    });
+}
+
+#[gpui_kit::test]
+fn a_chat_is_archived_and_another_deleted_from_the_switcher(cx: &mut TestAppContext) {
+    let mut session = String::new();
+    let app = &mut open_app_with(cx, |sb| session = adopted(sb).id);
+    enter_room(app, &session);
+    let repo = app.workspace(|w, _| w.session_current().unwrap().to_owned());
+    let index = app.sb.state.data_dir.join("sessions.json");
+    let ended = |app: &mut VisualTestContext| {
+        wait_until(app, |app| {
+            app.update(|_, cx| chat::find(&repo, 0, cx).is_none())
+        });
+    };
+
+    let chat = answered(app, &repo, "keep me aside");
+    let id = app.update(|_, cx| chat.read(cx).conversation(cx).unwrap().to_owned());
+    assert!(!archived(&index, &id));
+    chat_menu(app, "keep me aside");
+    app.click("chat.archive");
+    wait_until(app, |_| archived(&index, &id));
+    ended(app);
+
+    let chat = answered(app, &repo, "forget me");
+    let id = app.update(|_, cx| chat.read(cx).conversation(cx).unwrap().to_owned());
+    let folder = repo.replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+    let transcript = app.sb.path("claude/projects").join(folder);
+    let transcript = transcript.join(format!("{id}.jsonl"));
+    assert!(transcript.exists());
+    // By the keyboard: the query field has a menu of its own.
+    switcher(app);
+    app.input("forget me");
+    wait_until(app, |app| app.find(("palette.row", 0usize)).is_some());
+    let row = app.find(("palette.row", 0usize)).unwrap().bounds();
+    app.press("shift-f10");
+    settle(app);
+    let menu = app.find(("menu", 0usize)).unwrap().bounds();
+    let under = menu.top() - row.bottom();
+    assert!(under >= px(0.) && under <= row.size.height, "{under:?}");
+    app.click("chat.delete");
+    assert!(transcript.exists());
+    app.simulate_prompt_answer("Delete");
+    wait_until(app, |_| !transcript.exists());
+    ended(app);
+    switcher(app);
+    app.input("forget me");
+    wait_until(app, |app| {
+        app.find(("palette.row", 0usize))
+            .is_some_and(|r| r.label() == Some("New mission “forget me”"))
     });
 }
 

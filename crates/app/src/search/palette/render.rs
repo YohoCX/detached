@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use gpui_kit::base::ElementExt;
 use gpui_kit::base::input::{Enter, Escape, MoveDown, MoveUp};
 use gpui_kit::{
     Context, InteractiveElement, IntoElement, ParentElement, Render, Window, div,
@@ -65,7 +66,8 @@ impl Palette {
         let rows = self.rows(window, cx);
         let lit = rows.get(resolve_sel(&rows, self.sel));
         if let Some(Item::Chat(_, _, chat)) = lit.map(|r| &r.item) {
-            self.chat_menu(chat, window.mouse_position(), window, cx);
+            let at = self.spot.get().bottom_left();
+            self.chat_menu(chat, at, window, cx);
         }
     }
 
@@ -105,9 +107,16 @@ impl Render for Palette {
                 let this = cx.weak_entity();
                 face.rows("palette.list", count, &self.scroll, move |i, _, cx| {
                     let row = this.update(cx, |this, cx| {
-                        rows.get(i).map(|row| this.row(i, numbers[i], row, cx))
+                        let spot = (i == this.sel).then(|| this.spot.clone());
+                        (
+                            rows.get(i).map(|row| this.row(i, numbers[i], row, cx)),
+                            spot,
+                        )
                     });
-                    div().children(row.ok().flatten())
+                    let (row, spot) = row.unwrap_or_default();
+                    div()
+                        .children(row)
+                        .when_some(spot, |d, spot| d.on_prepaint(move |at, _, _| spot.set(at)))
                 })
             }
         };
