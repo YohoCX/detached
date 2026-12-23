@@ -30,7 +30,10 @@ pub(crate) use field::{edits, look};
 pub(crate) use keys::chord;
 pub use keys::{Keys, keys};
 pub use mark::{Mark, State, mark};
-pub use menu::{Item, Menu, MenuButton, Spot, context_menu, item, line_menu, menu, menu_button};
+pub use menu::{
+    Item, Menu, MenuButton, Spot, asks, context_menu, item, line_menu, menu, menu_button,
+    menu_layer, show_menu,
+};
 pub(crate) use menu::{Shared, under};
 pub use popover::{Popover, popover};
 pub use segmented::{Segmented, segmented};

@@ -1,5 +1,6 @@
 //! A menu: rows that act, at a button or at the pointer, over everything and wholly in the window.
 
+mod anywhere;
 mod open;
 mod rows;
 
@@ -14,6 +15,7 @@ use gpui_kit::{
 
 use super::Button;
 use crate::basis::{Icon, KEYS};
+pub use anywhere::{menu_layer, show_menu};
 use open::Opener;
 pub use open::Spot;
 pub(super) use open::{Place, afloat, behind};
@@ -196,7 +198,7 @@ pub(crate) fn under<E: IntoElement>(
 }
 
 /// Whether the key opens a menu: the menu key, or Shift+F10.
-fn asks(e: &KeyDownEvent) -> bool {
+pub fn asks(e: &KeyDownEvent) -> bool {
     let key = &e.keystroke;
     match key.key.as_str() {
         "menu" => !key.modifiers.modified(),

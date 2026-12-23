@@ -294,3 +294,23 @@ fn the_menu_key_opens_the_menu_of_a_line_under_it_after_a_scroll_too(cx: &mut Te
         assert!(cx.update(|w, _| focus.is_focused(w)));
     }
 }
+
+#[gpui_kit::test]
+fn a_menu_opens_at_a_point_without_a_place(cx: &mut TestAppContext) {
+    let layer = Rc::new(RefCell::new(None));
+    let mut cx = stage(cx, move |window, cx| {
+        let mut layer = layer.borrow_mut();
+        let layer = layer.get_or_insert_with(|| menu_layer(window, cx));
+        div().size_full().child(layer.clone())
+    });
+    let ran = Ran::default();
+    let at = gpui_kit::point(px(40.), px(60.));
+    cx.update(|w, cx| show_menu(sample(&ran), at, w, cx));
+    settle(&mut cx);
+    let corner = cx.update(|w, _| w.find(("menu", 0_usize)).bounds().origin);
+    assert_eq!(corner, at);
+    cx.update(|w, cx| w.click("rename", cx));
+    settle(&mut cx);
+    assert_eq!(*ran.borrow(), ["rename"]);
+    assert!(!shown(&mut cx, "rename"));
+}
