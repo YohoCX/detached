@@ -130,9 +130,11 @@ pub(crate) fn register(cx: &mut App) {
 }
 
 impl Render for Float {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Settings let the ground through: what they were opened from waits unseen.
+        let page = self.page.clone().filter(|_| !super::covered(window, cx));
         div()
-            .children(self.page.clone())
+            .children(page)
             .children(self.shown.as_ref().map(|(_, view)| view.clone()))
     }
 }

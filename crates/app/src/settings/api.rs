@@ -1,12 +1,11 @@
 //! What features call to add a Settings page and to open Settings at one.
 
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use detached_core::state::AppState;
 use gpui_kit::{
     AnyView, App, AppContext, Context, EntityId, Global, IntoElement, Render, SharedString,
-    Subscription, Task, Window, WindowId,
+    Subscription, Task, Window,
 };
 use kernel::calls::{Machine, Scope, ScopeId, SettingsPage};
 use kernel::settings::Settings;
@@ -163,25 +162,7 @@ fn moved(id: &'static str) -> &'static str {
     }
 }
 
-/// The windows Settings are open in, where they stand in place of all else.
-#[derive(Default)]
-struct Shown(HashSet<WindowId>);
-
-impl Global for Shown {}
-
-pub(super) fn set_shown(window: WindowId, on: bool, cx: &mut App) {
-    let all = &mut cx.default_global::<Shown>().0;
-    match on {
-        true => all.insert(window),
-        false => all.remove(&window),
-    };
-    cx.refresh_windows();
-}
-
-pub(crate) fn shown(window: &Window, cx: &App) -> bool {
-    let id = window.window_handle().window_id();
-    cx.try_global::<Shown>().is_some_and(|s| s.0.contains(&id))
-}
+pub(crate) use crate::window::covered as shown;
 
 /// Opens Settings at page `id`, or shows that page when it is open.
 pub fn open(cx: &mut App, id: &'static str) {

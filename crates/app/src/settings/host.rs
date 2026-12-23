@@ -12,8 +12,9 @@ use kernel::workspace::Workspace;
 use super::screen::Screen;
 use super::{
     Close, GlobalOpener, Open, OpenTarget, RepoTarget, current_repo_target, set_active_pages,
-    set_repo_target, set_shown,
+    set_repo_target,
 };
+use crate::window;
 
 /// Holds the screen while it is open; it takes no room.
 pub(super) fn layer(window: &mut Window, cx: &mut App) -> AnyView {
@@ -145,7 +146,7 @@ impl Host {
             },
         );
         self.screen = Some((screen, closed));
-        set_shown(self.window, true, cx);
+        window::cover(self.window, true, cx);
         cx.notify();
     }
 
@@ -184,7 +185,7 @@ impl Host {
             set_active_pages(HashSet::new(), cx);
             set_repo_target(RepoTarget::Closed, cx);
             self.save_open(cx);
-            set_shown(self.window, false, cx);
+            window::cover(self.window, false, cx);
             cx.notify();
         }
     }

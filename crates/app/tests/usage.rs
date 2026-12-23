@@ -197,6 +197,7 @@ fn settings_lists_seen_models_with_builtin_prices_and_overrides_change_report_co
 
     // Open Settings › Usage: seen models appear in a table with built-in prices and unpriced status.
     app.click("usage.pricing");
+    wait_until(&mut app, |app| app.find("usage.page").is_none());
     wait_until(&mut app, |app| {
         label(app, ("usage.price.row", 0usize)).as_deref() == Some("codex-auto-review")
             && label(app, ("usage.price.row", 1usize)).as_deref() == Some("gpt-6.2-sol")

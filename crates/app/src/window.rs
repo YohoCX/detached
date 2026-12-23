@@ -4,8 +4,10 @@
 mod confirm;
 mod float;
 
+use std::collections::HashSet;
+
 use gpui_kit::base::Root;
-use gpui_kit::{AnyView, AnyWindowHandle, App, Entity, Global, Window};
+use gpui_kit::{AnyView, AnyWindowHandle, App, Entity, Global, Window, WindowId};
 use kernel::workspace::Workspace;
 
 pub(crate) use confirm::confirm;
@@ -75,6 +77,27 @@ pub(crate) fn register_controls(cx: &mut App, controls: Controls) {
 #[cfg(test)]
 pub(crate) fn has_controls(cx: &App) -> bool {
     cx.try_global::<Controls>().is_some()
+}
+
+/// The windows in which Settings stand in place of all else.
+#[derive(Default)]
+struct Covered(HashSet<WindowId>);
+
+impl Global for Covered {}
+
+pub(crate) fn cover(window: WindowId, on: bool, cx: &mut App) {
+    let all = &mut cx.default_global::<Covered>().0;
+    match on {
+        true => all.insert(window),
+        false => all.remove(&window),
+    };
+    cx.refresh_windows();
+}
+
+pub(crate) fn covered(window: &Window, cx: &App) -> bool {
+    let id = window.window_handle().window_id();
+    cx.try_global::<Covered>()
+        .is_some_and(|c| c.0.contains(&id))
 }
 
 /// The workspace of `window`.
