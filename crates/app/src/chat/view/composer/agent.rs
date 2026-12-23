@@ -19,6 +19,7 @@ use kit::patterns::agent;
 
 use super::super::ChatView;
 use super::super::format::model_name;
+use crate::chat::settings::WORKS;
 
 /// Under this the context is not worth a word.
 const CONTEXT_SHOWN: u64 = 70;
@@ -33,14 +34,18 @@ struct Chosen {
     effort: Option<String>,
 }
 
-/// How an agent works, in the words of a person, and what sets it apart from the others so called.
-fn how(mode: Mode) -> (&'static str, &'static str) {
+/// Whether it is one of the two ways to work every agent has.
+fn plain(mode: Mode) -> bool {
+    WORKS.iter().any(|(works, _)| works.mode() == mode)
+}
+
+fn how(mode: Mode) -> &'static str {
     match mode {
-        Mode::Auto => ("On its own", "asks when unsure"),
-        Mode::Full => ("On its own", "never asks"),
-        Mode::Edits => ("Step by step", "edits by itself"),
-        Mode::Plan => ("Step by step", "plans, changes nothing"),
-        Mode::Ask => ("Step by step", "asks before it acts"),
+        Mode::Auto => WORKS[0].1,
+        Mode::Ask => WORKS[1].1,
+        Mode::Full => "Never asks",
+        Mode::Edits => "Edits by itself",
+        Mode::Plan => "Plans first",
     }
 }
 
@@ -160,7 +165,7 @@ impl ChatView {
     pub(super) fn how_button(&self, cx: &App) -> impl IntoElement + use<> {
         let mode = self.chosen(cx).mode;
         let me = self.me.clone();
-        agent("chat.mode", how(mode.mode).0, "")
+        agent("chat.mode", how(mode.mode), "")
             .tip(mode.about)
             .menu(move |cx| {
                 me.upgrade()
@@ -170,18 +175,23 @@ impl ChatView {
 
     fn how_menu(&self, cx: &App) -> Menu {
         let Chosen { provider, mode, .. } = self.chosen(cx);
-        provider.modes.iter().fold(menu(), |menu, m| {
-            let (name, apart) = how(m.mode);
+        let row = |m: &ModeSpec| {
             let value = m.mode.as_str();
             let act = self.commands(move || ChatAction::Setting(Setting::Mode(value.into())));
-            menu.item(
-                item(id("mode", value), name)
-                    .place(apart)
-                    .tip(m.about)
-                    .checked(m.mode == mode.mode)
-                    .on_click(act),
-            )
-        })
+            item(id("mode", value), how(m.mode))
+                .tip(m.about)
+                .checked(m.mode == mode.mode)
+                .on_click(act)
+        };
+        let (two, finer): (Vec<_>, Vec<_>) = provider.modes.iter().partition(|m| plain(m.mode));
+        let menu = two.into_iter().map(row).fold(menu(), Menu::item);
+        match finer.is_empty() {
+            true => menu,
+            false => finer
+                .into_iter()
+                .map(row)
+                .fold(menu.group("More"), Menu::item),
+        }
     }
 
     /// The agent, its plan and whose it is.

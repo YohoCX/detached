@@ -9,7 +9,7 @@ use kernel::settings::Settings;
 use kit::controls::{segmented, select};
 use kit::patterns::{empty, setting, settings, settings_page};
 
-const WORKS: [(Works, &str); 2] = [
+pub(super) const WORKS: [(Works, &str); 2] = [
     (Works::OnItsOwn, "On its own"),
     (Works::StepByStep, "Step by step"),
 ];

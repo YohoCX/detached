@@ -320,8 +320,7 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
     let chat_row = |app: &mut VisualTestContext| {
         (0usize..4).find(|&i| {
             app.find(("palette.row", i)).is_some_and(|r| {
-                r.label() == Some("New mission")
-                    && r.description() == Some("New mission · Conductor")
+                r.label() == Some("New mission") && r.description() == Some("New mission · Lead")
             })
         })
     };
