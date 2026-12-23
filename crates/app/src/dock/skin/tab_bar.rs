@@ -3,6 +3,7 @@ use std::rc::Rc;
 use super::super::{DocTab, hooks, panes};
 use super::{Group, Label, Preview, estimate, measured};
 use crate::actions;
+use crate::pages::Badge;
 use gpui_kit::base::dock::{NodeId, PanelId, TabGroupContext};
 use gpui_kit::base::{ElementExt, ObservedElement, TestSupportExt};
 use gpui_kit::{
@@ -10,6 +11,8 @@ use gpui_kit::{
     IntoElement, MouseButton, ParentElement, Role, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
+use kit::basis::small;
+use kit::controls::dot;
 use ui::key_hints::HintClick;
 use ui::menu::ContextMenu;
 use ui::{self, DrawnMenu, Icon, TAB_TITLE, radius, space, text, theme, theme::control::CHEVRON};
@@ -21,6 +24,8 @@ pub(super) struct TabMeta {
     pub can_close: Vec<bool>,
     pub badges: Vec<Option<AnyElement>>,
     pub has_icon: Vec<bool>,
+    /// What each says after its title.
+    pub says: Vec<Option<Badge>>,
 }
 
 pub(super) struct TabStrip<'a> {
@@ -62,7 +67,9 @@ pub(super) fn collect_meta(group: &TabGroupContext, labels: &[Label], cx: &App) 
                 .is_some_and(|d| !matches!(d.read(cx).doc, kernel::doc::Doc::NewTab))
         })
         .collect();
+    let says = labels.iter().map(|l| l.doc.as_ref()?.read(cx).says(cx));
     TabMeta {
+        says: says.collect(),
         ids,
         can_close,
         badges,
@@ -98,7 +105,7 @@ impl Group {
                         inline_close,
                         labels[ix].unsaved,
                         meta.has_icon[ix],
-                        meta.badges[ix].is_some(),
+                        meta.badges[ix].is_some() || meta.says[ix].is_some(),
                         window,
                         cx,
                     ),
@@ -111,7 +118,7 @@ impl Group {
         &self,
         ix: usize,
         strip: &TabStrip<'_>,
-        badge: Option<AnyElement>,
+        (badge, says): (Option<AnyElement>, Option<Badge>),
         window: &mut Window,
         cx: &mut App,
     ) -> ObservedElement<Stateful<Div>> {
@@ -212,6 +219,16 @@ impl Group {
                     .child(l.title.clone())
                     .into_any_element(),
             })
+            .children(says.map(|says| match says {
+                Badge::Count(n) => small(n.to_string()).faint().into_any_element(),
+                Badge::State(tone, words) => div()
+                    .id("tab.state")
+                    .test_support()
+                    .aria_label(words.clone())
+                    .flex_none()
+                    .child(dot(tone, words))
+                    .into_any_element(),
+            }))
             .when(!closable && l.unsaved, |d| {
                 d.child(div().id("tab.dirty").test_support().flex_none().child("•"))
             })

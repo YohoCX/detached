@@ -13,6 +13,8 @@ pub(crate) use float::{afloat, float, gives_way, register, sink};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Foot {
+    /// Not in a foot: beside the repositories in the mission's head.
+    Head,
     Branch,
     /// The merge request and the pipelines, after the branch.
     Center,

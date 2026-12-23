@@ -9,7 +9,7 @@ use gpui_kit::{
     SharedString, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kit::Tone;
-use kit::basis::{Icon, column, scroll, spinner};
+use kit::basis::{Icon, column, row, scroll, spinner};
 use kit::controls::{button, dot, icon_button};
 use kit::patterns::{ListRow, Section, empty, list_row, section};
 use kit::tokens::{ICON_SMALL, space};
@@ -17,6 +17,7 @@ use kit::tokens::{ICON_SMALL, space};
 use super::mission::acts::{accept, open_log, run_again};
 use super::mission::facts::{Check, Facts, RepoFacts};
 use crate::forge;
+use crate::pages::Badge;
 use crate::panel::{self, Shelf, ToolSpec};
 
 pub(super) const NAME: &str = "checks";
@@ -29,12 +30,17 @@ pub(super) fn register(cx: &mut App) {
         icon: Icon::Check,
         shelf: Shelf::Add(10),
         action: Some("room.ci"),
-        badge: None,
+        badge: Some(badge),
         view: |_, cx| cx.new(ChecksTool::new).into(),
         shown: None,
         repo: None,
     };
     panel::register_tool(cx, tool);
+}
+
+/// Whether a check failed or runs, and where.
+pub(super) fn badge(cx: &App) -> Option<Badge> {
+    forge::runs(cx).map(|(tone, words)| Badge::State(tone, words))
 }
 
 fn mark(status: &PipelineStatus, cx: &App) -> gpui_kit::AnyElement {
@@ -148,7 +154,7 @@ struct ChecksTool {
 
 impl ChecksTool {
     fn new(cx: &mut Context<Self>) -> Self {
-        let facts = Facts::new(cx);
+        let facts = Facts::shared(cx);
         Self {
             _facts: cx.observe(&facts, |_, _, cx| cx.notify()),
             facts,
@@ -164,15 +170,17 @@ impl ChecksTool {
         let head = section(("checks.repo", at), repo.name.clone())
             .icon(Icon::Repo)
             .rows(rows);
-        if !runs.iter().any(|run| run.retryable) {
-            return Some(head);
-        }
-        let again = button(("checks.again", at), "Run again").quiet();
-        Some(
-            head.action(again.on_click(cx.listener(move |this, _, _, cx| {
+        let path = repo.path.clone();
+        let all = format!("All runs of {}", repo.name);
+        let all = icon_button(("checks.all", at), Icon::History, all)
+            .on_click(move |_, w, cx| forge::show_runs(path.clone(), w, cx));
+        let again = runs.iter().any(|run| run.retryable).then(|| {
+            let again = button(("checks.again", at), "Run again").quiet();
+            again.on_click(cx.listener(move |this, _, _, cx| {
                 run_again(&this.facts.read(cx).repos[at], cx);
-            }))),
-        )
+            }))
+        });
+        Some(head.action(row().gap(space::XS).children(again).child(all)))
     }
 }
 

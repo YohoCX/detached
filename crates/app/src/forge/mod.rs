@@ -2,7 +2,6 @@
 
 mod ansi;
 mod api;
-mod badge;
 mod chip;
 mod job_log;
 mod merge;
@@ -11,6 +10,7 @@ mod mr_council;
 mod mr_list;
 mod mr_page;
 mod pipelines;
+mod runs;
 mod screens;
 mod thread;
 
@@ -80,9 +80,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     window::foot(cx, Foot::Center, 0, |w, cx| {
         cx.new(|cx| MrChip::new(w, cx)).into()
     });
-    window::foot(cx, Foot::Center, 1, |w, cx| {
-        cx.new(|cx| PipelineBadge::new(w, cx)).into()
-    });
     vec![
         actions::register(
             cx,
@@ -98,6 +95,12 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             Group::View,
             screens::toggle_pipelines,
         ),
+        actions::register(cx, "pipeline.run", "Run Pipeline…", Group::Vcs, |w, cx| {
+            let target = dock::active_repo(cx);
+            if let Some(view) = dock::open_view::<Pipelines>("pipelines", w, cx) {
+                view.update(cx, |p, cx| p.open_run_for(target, w, cx));
+            }
+        }),
     ]
 }
 

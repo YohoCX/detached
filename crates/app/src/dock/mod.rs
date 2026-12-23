@@ -48,6 +48,7 @@ use gpui_kit::{
 };
 
 use crate::actions::{self, Group, Registration};
+use crate::pages::Badge;
 use crate::panel::{self, Shelf, ToolSpec};
 use kernel::doc::Doc;
 use kernel::ui_state;
@@ -165,6 +166,10 @@ impl DocKind for ToolDocs {
     fn tip(&self, doc: &Doc, cx: &App) -> Option<SharedString> {
         let app = tool(doc, cx)?;
         Some(crate::keymap::tip(app.title, app.action?, cx).into())
+    }
+
+    fn says(&self, doc: &Doc, cx: &App) -> Option<Badge> {
+        tool(doc, cx)?.badge?(cx)
     }
 
     fn view(&self, doc: &mut Doc, read_only: bool, _: &mut Window, cx: &mut App) -> AnyView {

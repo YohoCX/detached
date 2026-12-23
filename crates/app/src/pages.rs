@@ -34,11 +34,11 @@ pub enum Place {
 }
 
 /// What a row of the menu or a tab says about what is behind it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Badge {
     Count(usize),
-    /// Something there is wrong.
-    Dot,
+    /// A dot whose words come up under the pointer.
+    State(kit::Tone, SharedString),
 }
 
 /// An open page, and of what when there are several.

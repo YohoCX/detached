@@ -46,7 +46,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         repo: None,
     };
     panel::register_tool(cx, app);
-    window::foot(cx, Foot::Branch, 1, |w, cx| {
+    window::foot(cx, Foot::Head, 0, |w, cx| {
         cx.new(|cx| chip::BranchJiraChip::new(w, cx)).into()
     });
     vec![actions::register(

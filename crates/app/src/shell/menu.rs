@@ -227,7 +227,7 @@ fn place(page: PageSpec, open: &pages::Page, cx: &App) -> AnyElement {
     .picked(page.id == open.id);
     let row = match badge {
         Some(Badge::Count(n)) => row.aside(n.to_string()),
-        Some(Badge::Dot) => row.trailing(kit::controls::dot(kit::Tone::Bad, "Something is wrong")),
+        Some(Badge::State(tone, words)) => row.trailing(kit::controls::dot(tone, words)),
         None => row,
     };
     let id = page.id.clone();

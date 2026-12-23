@@ -1,17 +1,17 @@
-//! Reusable interactive Jira issue chip, lazy per-key cache, and top-bar branch chip.
+//! An issue's key as a tag, what is known of each key, and the tag of the mission's branch.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use detached_core::capped::CapMap;
 use detached_core::git::branches::own_commit_subjects;
-use detached_core::tracker::{Board, StatusCategory, TrackerSource, extract_keys};
+use detached_core::tracker::{Board, TrackerSource, extract_keys};
 use detached_core::types::RepoStatus;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, AppContext, Context, Div, ElementId, Entity, FontWeight, Global, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
+    App, AppContext, Context, Div, ElementId, Entity, Global, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Render, Role,
+    StatefulInteractiveElement, Styled, Subscription, Window, div,
 };
 use kernel::calls::{JiraIssueDetail, Scope, ScopeId};
 use kernel::jira as kernel_jira;
@@ -19,11 +19,10 @@ use kernel::repo::Repo;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::workspace::{Event as WorkspaceEvent, Workspace};
-use ui::{self, DrawnMenu, radius, space, text, theme, theme::mono};
+use kit::controls::{Menu, item, menu, tag_menu};
+use ui::{self, radius, space, text, theme, theme::mono};
 
-use super::{
-    apply_transition, open_in_browser, open_issue, status_bg, status_color, transition_target,
-};
+use super::{apply_transition, open_in_browser, open_issue, transition_target};
 
 #[derive(Clone, Default)]
 pub(crate) struct JiraChipState {
@@ -151,153 +150,68 @@ impl JiraKeyCache {
     }
 }
 
-/// Interactive Jira chip: shows `<KEY>` + status colored by status category; hover shows tooltip,
-/// click opens a menu with summary, assignee, status, Open in Jira, Open in Jira app & transitions.
+/// The issue's key and state as a tag; its menu opens the issue and moves it.
 pub(crate) fn issue_chip(
     id: impl Into<ElementId>,
     key: &str,
     state: &JiraChipState,
     scope: Scope,
-    window: &mut Window,
-    cx: &mut App,
+    _: &mut Window,
+    _: &mut App,
 ) -> Div {
-    let t = theme(cx);
-    let id = id.into();
-    let menu_id = SharedString::from(format!("{id}.menu"));
-    let detail = state.detail.as_ref();
-    let cat = detail.map_or(StatusCategory::Unknown, |d| d.issue.status_category);
-    let ink = status_color(cat, cx);
-    let bg = status_bg(cat, cx);
-
-    let (status_label, tip, aria) = match detail {
-        Some(d) => {
-            let assignee = d.issue.assignee.as_deref().unwrap_or("Unassigned");
-            let tip = format!(
-                "{}: {} · {} · {}",
-                d.issue.key, d.issue.summary, d.issue.status, assignee
-            );
-            let aria = format!("{} {}", d.issue.key, d.issue.status);
-            (Some(d.issue.status.clone()), tip, aria)
+    let failed = state.error.clone().filter(|_| !state.loading);
+    let (aside, about) = match (&state.detail, &failed) {
+        (Some(d), _) => {
+            let who = d.issue.assignee.as_deref().unwrap_or("Unassigned");
+            let about = format!("{} · {} · {who}", d.issue.summary, d.issue.status);
+            (Some(d.issue.status.clone()), about)
         }
-        None => match &state.error {
-            Some(err) if !state.loading => (
-                None,
-                format!("{key} · {err}"),
-                format!("{key} error: {err}"),
-            ),
-            _ => (None, format!("{key} · Loading…"), key.to_string()),
-        },
+        (None, Some(why)) => (Some("unavailable".into()), why.clone()),
+        (None, None) => (None, "Loading…".into()),
     };
-
-    let mut menu = DrawnMenu::default();
-    if let Some(d) = detail {
-        let assignee = d.issue.assignee.as_deref().unwrap_or("Unassigned");
-        let info = div()
-            .flex()
-            .flex_col()
-            .gap(space::XXS)
-            .px(space::MD)
-            .py(space::XS)
-            .max_w(ui::theme::control::modal_button_max())
-            .child(
-                div()
-                    .text_size(text::small())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.fg)
-                    .child(format!("{}: {}", d.issue.key, d.issue.summary)),
-            )
-            .child(
-                div()
-                    .text_size(text::label())
-                    .text_color(t.muted)
-                    .child(format!("{} · {}", d.issue.status, assignee)),
-            );
-        menu = menu.child(info).separator();
-        let url = d.issue.web_url.clone();
-        menu = menu.item("Open in browser", move |_, cx| {
-            open_in_browser(url.clone(), cx);
-        });
-    } else if let Some(err) = &state.error
-        && !state.loading
-    {
-        menu = menu
-            .child(
-                div()
-                    .px(space::MD)
-                    .py(space::XS)
-                    .max_w(ui::theme::control::modal_button_max())
-                    .text_size(text::label())
-                    .text_color(t.error)
-                    .child(err.clone()),
-            )
-            .separator();
-    }
-    let open_key = key.to_string();
-    let open_source = state.source.clone();
-    menu = menu.item("Open in Issues", move |window, cx| {
-        open_issue(open_key.clone(), open_source.clone(), window, cx);
+    let (state, tip) = (state.clone(), format!("{key}: {about}"));
+    let made = key.to_owned();
+    let tag = tag_menu(id, key.to_owned(), move |_| {
+        issue_menu(&made, &about, &state, &scope)
     });
-    if let Some(d) = detail
-        && !d.transitions.is_empty()
-    {
-        menu = menu.separator().section("Move to");
-        for tr in &d.transitions {
-            let sc = scope.clone();
-            let src = state.source.clone();
-            let k = d.issue.key.clone();
-            let to = transition_target(src.as_ref(), tr);
-            let tname = tr.name.clone();
-            menu = menu.item(tr.name.clone(), move |_, cx| {
-                apply_transition(
-                    sc.clone(),
-                    src.clone(),
-                    k.clone(),
-                    to.clone(),
-                    tname.clone(),
-                    cx,
-                );
-            });
-        }
-    }
-
-    let trigger = ui::pressable_shrink(id)
-        .test_support()
-        .role(Role::Button)
-        .aria_label(aria)
-        .aria_description(tip.clone())
-        .h(ui::theme::room::chip())
-        .px(space::SM)
-        .gap(space::XS)
-        .rounded(radius::BADGE)
-        .bg(bg)
-        .border_1()
-        .border_color(ink.opacity(0.4))
-        .text_size(text::label())
-        .hover(|s| s.bg(t.hover))
-        .tooltip(ui::tooltip::for_text(tip))
-        .child(
-            div()
-                .flex_none()
-                .font_family(mono(cx))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(ink)
-                .child(key.to_string()),
-        )
-        .when_some(status_label, |d, status| {
-            d.child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .max_w(ui::theme::control::repo_chip_max())
-                    .text_color(t.muted)
-                    .child(status),
-            )
-        });
-
+    let tag = match aside {
+        Some(word) => tag.aside(word),
+        None => tag,
+    };
     div()
         .flex_none()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(menu.button(menu_id, trigger, window, cx))
+        .child(tag.tip(tip))
+}
+
+fn issue_menu(key: &str, about: &str, state: &JiraChipState, scope: &Scope) -> Menu {
+    let (of, source) = (key.to_owned(), state.source.clone());
+    let all = menu().group(about.to_owned()).item(
+        item("issue.open", "Open in Issues")
+            .on_click(move |w, cx| open_issue(of.clone(), source.clone(), w, cx)),
+    );
+    let Some(detail) = &state.detail else {
+        return all;
+    };
+    let url = detail.issue.web_url.clone();
+    let mut all = all.item(
+        item("issue.browser", "Open in browser")
+            .on_click(move |_, cx| open_in_browser(url.clone(), cx)),
+    );
+    if !detail.transitions.is_empty() {
+        all = all.line().group("Move to");
+    }
+    for (i, tr) in detail.transitions.iter().enumerate() {
+        let (scope, source, key) = (scope.clone(), state.source.clone(), key.to_owned());
+        let (to, name) = (transition_target(source.as_ref(), tr), tr.name.clone());
+        all = all.item(
+            item(("issue.move", i), tr.name.clone()).on_click(move |_, cx| {
+                let (scope, source) = (scope.clone(), source.clone());
+                apply_transition(scope, source, key.clone(), to.clone(), name.clone(), cx);
+            }),
+        );
+    }
+    all
 }
 
 /// Compact chip for a local/remote git branch linked to a Jira issue on a board card.
@@ -603,7 +517,7 @@ impl OwnCommits {
     }
 }
 
-/// Top-bar Jira chip placed right next to the current branch pill.
+/// The issue of the mission's branch, beside its repositories.
 pub(super) struct BranchJiraChip {
     cache: JiraKeyCache,
     _own: Subscription,

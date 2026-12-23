@@ -23,6 +23,8 @@ pub(in crate::sessions) struct Facts {
     of: Option<(ScopeId, String)>,
     pub repos: Vec<RepoFacts>,
     rows: Option<(Workset, Interest<Vec<Row>>)>,
+    /// How many files the mission changed.
+    changed: usize,
     _workspace: Subscription,
 }
 
@@ -109,19 +111,24 @@ fn checks_of(runs: &[&Pipeline], jobs: &[Check]) -> Checks {
 }
 
 impl Facts {
-    pub fn new(cx: &mut App) -> Entity<Self> {
-        cx.new(|cx| {
+    /// Those of the mission on screen, one for every tool that shows them.
+    pub fn shared(cx: &mut App) -> Entity<Self> {
+        if let Some(facts) = shown(cx) {
+            return facts;
+        }
+        let facts = cx.new(|cx| {
             let mut this = Self {
                 of: None,
                 repos: Vec::new(),
                 rows: None,
+                changed: 0,
                 _workspace: Workspace::observe(cx, |this: &mut Self, cx| this.follow(cx)),
             };
             this.follow(cx);
-            let shown = cx.weak_entity();
-            cx.set_global(Shown(shown));
             this
-        })
+        });
+        cx.set_global(Shown(facts.downgrade()));
+        facts
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
@@ -154,6 +161,12 @@ impl Facts {
                 let rows = acceptance::preview(cx, scope, &set);
                 (set, watch(rows, cx))
             });
+        }
+        let files = |r: &RepoFacts| r.files(cx).map_or(0, |files| files.len());
+        let changed = self.repos.iter().map(files).sum();
+        if self.changed != changed {
+            self.changed = changed;
+            cx.refresh_windows();
         }
         cx.notify();
     }
@@ -211,11 +224,13 @@ struct Shown(WeakEntity<Facts>);
 
 impl Global for Shown {}
 
+fn shown(cx: &App) -> Option<Entity<Facts>> {
+    cx.try_global::<Shown>()?.0.upgrade()
+}
+
 /// How many files the mission on screen changed.
 pub(in crate::sessions) fn changed(cx: &App) -> usize {
-    let facts = cx.try_global::<Shown>().and_then(|s| s.0.upgrade());
-    let files = |r: &RepoFacts| r.files(cx).map_or(0, |files| files.len());
-    facts.map_or(0, |facts| facts.read(cx).repos.iter().map(files).sum())
+    shown(cx).map_or(0, |facts| facts.read(cx).changed)
 }
 
 fn seen_key(cx: &App) -> String {
