@@ -2,8 +2,8 @@
 
 use detached_core::adapters::{self, Config, LoginStatus};
 use gpui_kit::{
-    App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Subscription, Task,
-    Window, prelude::FluentBuilder,
+    App, AppContext, Context, Entity, Global, IntoElement, ParentElement, Render, Subscription,
+    Task, Window, prelude::FluentBuilder,
 };
 use kernel::agents::{Agents, Edit};
 use kernel::settings::Settings;
@@ -26,7 +26,7 @@ pub(super) fn register(cx: &mut App) {
             icon: Icon::Today,
             place: Place::Hidden,
             badge: None,
-            view: |_: &Page, window, cx| cx.new(|cx| First::new(window, cx)).into(),
+            view: |_: &Page, _, cx| cx.new(First::new).into(),
             whole: false,
         },
     );
@@ -41,6 +41,28 @@ pub fn welcome(cx: &mut App) {
         }
         None => tour::auto_start(cx),
     }
+}
+
+/// Waits for the first repository. Not the page's own: with it comes a workspace, and pages are
+/// built anew.
+struct Adding {
+    _seen: Subscription,
+}
+
+impl Global for Adding {}
+
+/// Shows the page again once there is a repository.
+fn come_back(window: &mut Window, cx: &mut App) {
+    if !Workspace::get(cx).repos().is_empty() {
+        return;
+    }
+    let seen = window.observe(&Workspace::global(cx), cx, |ws, window, cx| {
+        if cx.has_global::<Adding>() && !ws.read(cx).repos().is_empty() {
+            cx.remove_global::<Adding>();
+            pages::open(pages::FIRST, window, cx);
+        }
+    });
+    cx.set_global(Adding { _seen: seen });
 }
 
 fn repositories(cx: &App) -> usize {
@@ -59,14 +81,12 @@ fn ready(cx: &App) -> bool {
 struct First {
     agents: Entity<Agents>,
     accounts: usize,
-    /// The page of repositories is open to add the first one.
-    adding: bool,
     _load: Task<()>,
     _subs: [Subscription; 4],
 }
 
 impl First {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(cx: &mut Context<Self>) -> Self {
         let ws = Workspace::get(cx);
         let scope = ws.local_id().clone();
         if let Some(scope) = ws.scope_in(&scope) {
@@ -78,26 +98,16 @@ impl First {
             cx.observe(&agents, |_, _, cx| cx.notify()),
             cx.observe(&hosts, |_, _, cx| cx.notify()),
             cx.observe(&Settings::global(cx), |this, _, cx| this.load(cx)),
-            cx.observe_in(&Workspace::global(cx), window, Self::added),
+            cx.observe(&Workspace::global(cx), |_, _, cx| cx.notify()),
         ];
         let mut first = Self {
             agents,
             accounts: 0,
-            adding: false,
             _load: Task::ready(()),
             _subs: subs,
         };
         first.load(cx);
         first
-    }
-
-    /// Comes back once there is a repository.
-    fn added(&mut self, ws: Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.adding && !ws.read(cx).repos().is_empty() {
-            self.adding = false;
-            pages::open(pages::FIRST, window, cx);
-        }
-        cx.notify();
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -157,10 +167,10 @@ impl Render for First {
                 0 => "A folder on the disk, or an address to clone".into(),
                 n => format!("{} here", count(n, "repository", "repositories")),
             },
-            button("first.repositories", "Add").on_click(cx.listener(|this, _, window, cx| {
-                this.adding = Workspace::get(cx).repos().is_empty();
+            button("first.repositories", "Add").on_click(|_, window, cx| {
+                come_back(window, cx);
                 repos::open_add(window, cx);
-            })),
+            }),
         );
         let (line, can) = self.agents(cx);
         let agent = row(

@@ -34,21 +34,14 @@ fn page(shows: Shows, window: &mut Window, cx: &mut App) -> AnyView {
     let scope = Workspace::get(cx).scope().clone();
     let ws = Workspace::get(cx).id().map(str::to_owned);
     cx.new(|cx| {
-        let stored = scope.plugin_catalog(cx, false);
-        kernel::spawn_entity(cx, async move |page, cx| {
-            if let Ok(Some(cat)) = stored.await {
-                let _ = page.update(cx, |p: &mut Page, cx| {
-                    if p.catalog.is_none() {
-                        p.catalog = Some(cat);
-                        cx.notify();
-                    }
-                });
-            }
-        })
-        .detach();
         let mut page = Page {
             ws,
-            list: Interest::view(kernel::plugins::list(cx, scope.clone()), cx),
+            list: Interest::observe_view(
+                kernel::plugins::list(cx, scope.clone()),
+                true,
+                Page::read_catalog,
+                cx,
+            ),
             scope,
             source: None,
             path: cx.new(|cx| FieldState::new(window, cx).placeholder("/home/me/plugin")),
@@ -66,6 +59,7 @@ fn page(shows: Shows, window: &mut Window, cx: &mut App) -> AnyView {
             busy: false,
             error: None,
         };
+        page.read_catalog(cx);
         if shows == Shows::Catalog {
             page.load_catalog(cx);
         }
@@ -613,6 +607,20 @@ impl Page {
         cx.notify();
     }
 
+    /// Takes the catalog that was read last, on this page or the other.
+    fn read_catalog(&mut self, cx: &mut Context<Self>) {
+        let stored = self.scope.plugin_catalog(cx, false);
+        kernel::spawn_entity(cx, async move |page, cx| {
+            if let Ok(Some(cat)) = stored.await {
+                _ = page.update(cx, |p, cx| {
+                    p.catalog = Some(cat);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn load_catalog(&mut self, cx: &mut Context<Self>) {
         if self.busy || self.catalog_loading {
             return;
@@ -625,7 +633,10 @@ impl Page {
             let _ = page.update(cx, |p, cx| {
                 p.catalog_loading = false;
                 match done {
-                    Ok(cat) => p.catalog = cat,
+                    Ok(cat) => {
+                        p.catalog = cat;
+                        p.list.refresh(cx);
+                    }
                     Err(e) => p.catalog_error = Some(e.to_string()),
                 }
                 cx.notify();

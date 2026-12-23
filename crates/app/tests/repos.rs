@@ -1451,7 +1451,6 @@ fn settings_saves_from_either_window_reach_the_host(cx: &mut TestAppContext) {
     wait_until(&mut client, |cx| {
         labels(cx, "accounts.row") == ["Home forge updated"]
     });
-    in_account(&mut client, 0, "verify");
     wait_until(&mut client, |cx| check_of(cx, 0) == "Signed in as tester");
 }
 
@@ -1511,7 +1510,13 @@ fn an_account_whose_token_died_marks_the_menu_until_it_has_a_new_one(cx: &mut Te
         sb.state.tokens.set(&id, "dead").unwrap();
     });
     let cx = &mut app;
-    let marked = |cx: &mut VisualTestContext| cx.find("A token no longer works").is_some();
+    let marked = |cx: &mut VisualTestContext| {
+        cx.update(|w, _| {
+            let nav = w.within("settings.nav");
+            let mut all = nav.elements().into_iter();
+            all.any(|e| e.label() == Some("A token no longer works"))
+        })
+    };
     cx.update(|_, cx| settings::open(cx, "accounts"));
     wait_until(cx, |cx| check_of(cx, 0) == "The token no longer works");
     wait_until(cx, marked);
@@ -1667,8 +1672,9 @@ fn a_repo_removed_from_the_list_is_restored_from_settings(cx: &mut TestAppContex
     wait_until(cx, |cx| label(cx, ("settings.excluded", 0usize)) == api);
     let restore = ElementId::from(("settings.excluded", 0usize));
     click_in(cx, &restore, "restore");
-    wait_until(cx, |cx| paths(cx).contains(&api));
     wait_until(cx, |cx| cx.find(("settings.excluded", 0usize)).is_none());
+    cx.click("settings.close");
+    wait_until(cx, |cx| paths(cx).contains(&api));
 }
 
 #[gpui_kit::test]

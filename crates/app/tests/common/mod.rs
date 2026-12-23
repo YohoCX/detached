@@ -1115,11 +1115,12 @@ pub fn current_line(cx: &mut VisualTestContext) -> String {
 pub fn choices(cx: &mut VisualTestContext, id: &str) -> Vec<String> {
     let id = SharedString::from(id.to_owned());
     cx.click(id.clone());
-    let shown = |n: usize| {
-        cx.find(("option", n))
-            .and_then(|e| e.label().map(str::to_owned))
-    };
-    let names = (0..).map_while(shown).collect();
+    let names = cx.update(|w, cx| {
+        w.render_frame(cx);
+        let menu = w.within(("menu", 0usize));
+        let shown = |n: usize| menu.try_find(("option", n))?.label().map(str::to_owned);
+        (0..).map_while(shown).collect()
+    });
     cx.press("escape");
     names
 }
@@ -1142,7 +1143,11 @@ pub fn choose(cx: &mut VisualTestContext, id: &str, option: &str) {
     let n = names.iter().position(|o| o == option);
     let n = n.unwrap_or_else(|| panic!("{option} is not in {names:?}"));
     cx.click(SharedString::from(id.to_owned()));
-    cx.click(("option", n));
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        w.within(("menu", 0usize)).click(("option", n), cx);
+    });
+    settle(cx);
 }
 
 /// Clicks the cross of the tab `id` in a strip of the kit.

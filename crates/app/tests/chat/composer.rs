@@ -385,10 +385,11 @@ fn settings_chat_reports_an_empty_model_cache_and_keeps_the_saved_model(cx: &mut
     });
     cx.update(|_, cx| detached_app::settings::open(cx, "chat"));
     settle(cx);
-    assert!(
-        cx.find("about")
-            .is_some_and(|e| e.label().is_some_and(|l| l.contains("first mission")))
-    );
+    let about = cx.update(|w, _| {
+        let row = w.within("chat.defaults.claude.model.row");
+        row.find("about").label().map(String::from)
+    });
+    assert!(about.is_some_and(|l| l.contains("first mission")));
     let models = choices(cx, "chat.defaults.claude.model");
     assert_eq!(models, ["Default", "mine"], "the saved model stays");
 }
