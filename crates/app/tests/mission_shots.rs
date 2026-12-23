@@ -12,13 +12,26 @@ use detached_core::git::testutil::Sandbox;
 use detached_core::sessions::tasks::State;
 use detached_forge_fake::Status;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{AnyWindowHandle, HeadlessAppContext};
+use gpui_kit::{AnyWindowHandle, HeadlessAppContext, point, px, size};
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 
 fn open(cx: &mut HeadlessAppContext, window: AnyWindowHandle, tool: &'static str) {
     cx.update_window(window, |_, w, cx| panel::open_tool(tool, w, cx))
         .unwrap();
+}
+
+/// Drags the edge of the panel until it is `width` wide.
+fn widen(cx: &mut HeadlessAppContext, window: AnyWindowHandle, width: f32) {
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let edge = w.find("mission.panel.sheet").bounds();
+        let y = edge.center().y;
+        let to = point(edge.right() - px(width), y);
+        w.drag(point(edge.left(), y), to, cx);
+    })
+    .unwrap();
+    common::tick(cx);
 }
 
 fn click(cx: &mut HeadlessAppContext, window: AnyWindowHandle, id: &'static str) {
@@ -46,10 +59,32 @@ pub fn seed(sb: &Sandbox) -> mission::Topic {
     topic
 }
 
+/// A long name, many files and tasks, a deep path.
+fn crowd(sb: &Sandbox, topic: &mission::Topic) {
+    let name = "Retry payments that failed at the bank and tell the customer what happened";
+    detached_core::sessions::rename(&sb.state, &topic.ws, &topic.set.id, name).unwrap();
+    let deep = "src/payments/providers/international/settlement/reconciliation_of_failed_attempts";
+    for tree in &topic.trees {
+        fs::create_dir_all(tree.join(deep)).unwrap();
+        for i in 0..18 {
+            let line = "pub fn attempt() -> u32 { 3 }\n".repeat(i * 7 + 1);
+            fs::write(tree.join(deep).join(format!("attempt_{i}.rs")), line).unwrap();
+        }
+    }
+    topic.add_task(
+        sb,
+        "Ask the bank which of its answers are final and which can be tried again later",
+        State::Later,
+    );
+}
+
 pub fn draw(out: &Path) {
     let sb = Sandbox::new();
     fs::create_dir_all(sb.path("repos")).unwrap();
     let topic = seed(&sb);
+    if std::env::var_os("LONG").is_some() {
+        crowd(&sb, &topic);
+    }
     let (mut cx, window) = common::headless(&sb, |cx| {
         if let Ok(mode) = std::env::var("MODE") {
             ui_state::set("theme.mode", mode, cx);
@@ -70,6 +105,17 @@ pub fn draw(out: &Path) {
     };
     chat("");
     chat("say The delay now doubles after each failure, in both services.");
+    for (width, page) in [(520., 1440.), (800., 1600.), (348., 1440.)] {
+        cx.update_window(window, |_, w, _| w.resize(size(px(page), px(900.))))
+            .unwrap();
+        common::tick(&mut cx);
+        widen(&mut cx, window, width);
+        for tool in ["mission", "checks", "team", "changes"] {
+            open(&mut cx, window, tool);
+            (0..40).for_each(|_| common::tick(&mut cx));
+            save(&mut cx, window, out, &format!("{tool}-{width}"));
+        }
+    }
     open(&mut cx, window, "mission");
     wait_until(&mut cx, |cx| {
         shows(cx, window, "mission.next".into(), "lint failed")
