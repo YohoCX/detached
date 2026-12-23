@@ -16,7 +16,6 @@ use ui::{self, space, text, theme};
 
 use super::Log;
 use crate::history::Pick;
-use crate::history::graph::ROW;
 use crate::repos::{self, CheckoutTarget};
 
 pub(super) struct NewBranch {
@@ -39,7 +38,7 @@ impl Log {
             return;
         };
         let sha = row.sha.clone();
-        let at = ui::menu::list_anchor(&self.scroll, index, theme::scale(px(ROW)));
+        let at = ui::menu::list_anchor(&self.scroll, index, kit::tokens::height::row());
         self.menu(&sha, at, window, cx);
     }
 

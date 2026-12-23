@@ -1,12 +1,15 @@
 //! A log row's slice of the graph, painted on a canvas.
 
 use detached_core::types::{Edge, LogRow};
-use gpui_kit::{Bounds, IntoElement, PathBuilder, Styled, canvas, fill, point, px, size};
-
+use gpui_kit::{Bounds, IntoElement, PathBuilder, Pixels, Styled, canvas, fill, point, px, size};
+use kit::tokens::{DOT, RING};
 use ui::theme::theme;
 
-pub const LANE: f32 = 14.;
-pub const ROW: f32 = 28.;
+const LANE: f32 = 14.;
+
+pub fn width(lanes: usize) -> Pixels {
+    px(lanes as f32 * LANE)
+}
 
 /// The row's edges and its dot, filling the space it is given.
 pub fn paint(row: &LogRow) -> impl IntoElement {
@@ -21,7 +24,7 @@ pub fn paint(row: &LogRow) -> impl IntoElement {
             // Butt caps: lyon's LineCap is not exported, and each end is clipped or under a dot.
             for (edges, y1, y2) in halves {
                 for &Edge { from, to, color } in edges {
-                    let mut p = PathBuilder::stroke(px(2.));
+                    let mut p = PathBuilder::stroke(RING);
                     p.move_to(at(from, y1));
                     let mid = (y1 + y2) / 2.;
                     if from == to {
@@ -34,8 +37,8 @@ pub fn paint(row: &LogRow) -> impl IntoElement {
                     }
                 }
             }
-            let dot = Bounds::centered_at(at(column, height / 2.), size(px(8.), px(8.)));
-            window.paint_quad(fill(dot, t.lane(color)).corner_radii(px(4.)));
+            let dot = Bounds::centered_at(at(column, height / 2.), size(DOT, DOT));
+            window.paint_quad(fill(dot, t.lane(color)).corner_radii(DOT));
         },
     )
     .size_full()
