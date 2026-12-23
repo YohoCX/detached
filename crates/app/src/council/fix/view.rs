@@ -275,7 +275,7 @@ impl FixCard {
             );
         let commits = state.map_or(&[][..], |s| &s.commits[..]);
         let commits = commits.iter().enumerate().map(|(i, [sha, _, subject])| {
-            let short = ui::fmt::short_sha(sha, 8).to_owned();
+            let short = kit::fmt::short_sha(sha, 8).to_owned();
             let (repo, sha) = (self.repo.clone(), sha.clone());
             list_row(("council.fix.commit", i), subject.clone())
                 .says(format!("{short} {subject}"))

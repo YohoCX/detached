@@ -15,9 +15,9 @@ use kernel::settings::Settings;
 use kit::Tone;
 use kit::basis::{column, row};
 use kit::controls::{Button, button};
+use kit::fmt::short_sha;
 use kit::patterns::{empty, said, setting, settings};
 use kit::tokens::space;
-use ui::fmt::short_sha;
 
 use super::{Change, Page, plugin_title};
 

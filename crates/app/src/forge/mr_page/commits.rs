@@ -25,7 +25,7 @@ impl MrPage {
         }
         let rows = r.commits.iter().enumerate().map(|(i, c)| {
             let sha = c.sha.clone();
-            let short = ui::fmt::short_sha(&c.sha, 8);
+            let short = kit::fmt::short_sha(&c.sha, 8);
             list_row(("commit", i), c.subject.clone())
                 .says(format!("{short} {}", c.subject))
                 .tip(format!("{short} · {} · {}", c.author, when(c.time)))

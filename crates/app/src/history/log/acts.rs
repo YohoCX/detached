@@ -50,7 +50,7 @@ impl Log {
             self.choose(i, Pick::One, false, cx);
         }
         let sha = sha.to_string();
-        let short = ui::fmt::short_sha(&sha, 8).to_owned();
+        let short = kit::fmt::short_sha(&sha, 8).to_owned();
         let scope = self.scope.id().clone();
         let log = cx.weak_entity();
         let act = move |id: &'static str, name: String, f: Act| {
@@ -224,7 +224,7 @@ impl Log {
         b: &NewBranch,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let short = ui::fmt::short_sha(&b.sha, 10).to_string();
+        let short = kit::fmt::short_sha(&b.sha, 10).to_string();
         let blank = self.name.read(cx).value().trim().is_empty();
         let what = row()
             .id("log.new")

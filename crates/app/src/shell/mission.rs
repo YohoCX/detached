@@ -95,7 +95,7 @@ impl Shell {
                     .relative()
                     .p(space::SM)
                     .overflow_hidden()
-                    .child(ui::anchor("mission.foot"))
+                    .child(kit::basis::anchor("mission.foot"))
                     .children(self.branches.iter().cloned())
                     .child(div().flex_1())
                     .children(self.center.iter().cloned())

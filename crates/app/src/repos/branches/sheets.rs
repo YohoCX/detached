@@ -159,7 +159,7 @@ pub(super) fn not_merged(
 
 /// A commit that would be lost.
 fn lost((n, c): (usize, &CommitSummary)) -> impl IntoElement + use<> {
-    let sha = ui::fmt::short_sha(&c.sha, 8);
+    let sha = kit::fmt::short_sha(&c.sha, 8);
     row()
         .id(("branches.commit", n))
         .test_support()

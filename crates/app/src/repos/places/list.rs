@@ -11,8 +11,8 @@ use kernel::waiting::Waiting;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::Icon;
+use kit::fuzzy;
 use kit::patterns::{Chooser, Level, Line, group, level, line};
-use ui::fuzzy;
 
 use super::sheets::{delete_workspace, new_workspace, remove_host, rename_workspace};
 use super::{

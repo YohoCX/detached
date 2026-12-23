@@ -8,10 +8,10 @@ use std::path::{Component, Path, PathBuf};
 use detached_core::types::RepoInfo;
 
 pub use detached_core::os::now;
+pub use kit::fuzzy;
 pub use links::{open_link, open_link_as};
 pub use paths::{base_name, checkout_path, copy_path, dir_name};
 pub use status::{Status, letter, status_of, tone};
-pub use ui::fuzzy;
 
 /// The first line, cut to fit a tab.
 pub fn first_line(text: &str) -> String {
@@ -52,7 +52,7 @@ pub(crate) fn repo_counts(repos: &[RepoInfo]) -> (usize, usize) {
     (main, repos.len() - main)
 }
 
-pub(crate) use ui::fmt::count as count_label;
+pub(crate) use kit::fmt::count as count_label;
 
 /// Unix seconds as local "Nov 4, 2026, 3:05 PM".
 pub fn when(t: i64) -> String {

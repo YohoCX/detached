@@ -415,7 +415,7 @@ impl Tree {
                 })
             }
             repos => {
-                let count = ui::fmt::count(repos.len(), "repository", "repositories");
+                let count = kit::fmt::count(repos.len(), "repository", "repositories");
                 head.pl(space::SM).child(small(count).dim())
             }
         };

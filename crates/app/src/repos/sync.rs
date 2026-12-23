@@ -49,8 +49,8 @@ fn describe(r: Option<&PullResult>) -> String {
         Some(PullResult::UpToDate) => "Up to date".into(),
         Some(PullResult::FastForwarded { from, to }) => format!(
             "Fast-forwarded {}..{}",
-            ui::fmt::short_sha(from, 7),
-            ui::fmt::short_sha(to, 7)
+            kit::fmt::short_sha(from, 7),
+            kit::fmt::short_sha(to, 7)
         ),
         Some(PullResult::Diverged { ahead, behind }) => {
             format!("Diverged (↑{ahead} ↓{behind}), not updated")
@@ -440,7 +440,7 @@ impl Render for SyncButtons {
             return div().into_any_element();
         }
         let target = w.session_name().to_owned();
-        let repos = ui::fmt::count(count, "repository", "repositories");
+        let repos = kit::fmt::count(count, "repository", "repositories");
         let button = |kind, id: &'static str, icon: Icon, verb: &str| {
             let progress = bulk.filter(|b| b.kind == kind);
             let title = match progress {

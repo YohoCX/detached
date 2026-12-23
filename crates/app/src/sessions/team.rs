@@ -179,7 +179,7 @@ fn worker(group: &'static str, card: &Card, acts: bool, cx: &App) -> ListRow {
     };
     let act = act.filter(|_| acts).map(|act| util::first_line(act));
     let used =
-        (acts && card.tokens > 0).then(|| format!("{} tokens", ui::fmt::tokens(card.tokens)));
+        (acts && card.tokens > 0).then(|| format!("{} tokens", kit::fmt::tokens(card.tokens)));
     let load = session_of(card, cx).filter(|_| acts);
     let load = load.and_then(|s| Some(load_text(&s.read(cx).resources(cx)?)));
     let under: Vec<_> = act

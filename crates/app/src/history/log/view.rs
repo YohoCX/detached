@@ -144,7 +144,7 @@ impl Log {
         let status = match (self.loading, count) {
             (true, _) => "Loading…".to_owned(),
             (_, 1) => "1 commit".to_owned(),
-            _ => format!("{} commits", ui::fmt::thousands(count)),
+            _ => format!("{} commits", kit::fmt::thousands(count)),
         };
         div()
             .id("log.status")

@@ -193,7 +193,7 @@ impl MrPage {
             if n == 0 {
                 return row;
             }
-            let threads = ui::fmt::count(n, "comment thread", "comment threads");
+            let threads = kit::fmt::count(n, "comment thread", "comment threads");
             row.trailing(
                 line()
                     .id("count")
@@ -205,7 +205,7 @@ impl MrPage {
                     .child(tiny(n.to_string())),
             )
         });
-        let head = ui::fmt::count(r.files.len(), "file", "files");
+        let head = kit::fmt::count(r.files.len(), "file", "files");
         let review = self.pending_review.as_ref().map(|pending| {
             button(
                 "mr.review.open",

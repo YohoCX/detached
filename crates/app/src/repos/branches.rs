@@ -87,7 +87,10 @@ impl Render for Widget {
         let shared = w.session_id() != MAIN && repos.all(|r| branch(&r.path) == branch(current));
         let named = w.session_repos().len() > 1 && !shared;
         let label = st.map_or("—".to_string(), |st| {
-            let head = st.head.as_deref().map_or("?", |h| ui::fmt::short_sha(h, 8));
+            let head = st
+                .head
+                .as_deref()
+                .map_or("?", |h| kit::fmt::short_sha(h, 8));
             st.branch.clone().unwrap_or(format!("{head} (detached)"))
         });
         let label = match named {

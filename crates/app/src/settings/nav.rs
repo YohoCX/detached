@@ -114,7 +114,7 @@ impl Screen {
         let query = query.trim();
         if group == Group::Repositories {
             let projects = self.projects(cx);
-            return ui::fuzzy::filter(&projects, query, |r| r.name.as_str())
+            return kit::fuzzy::filter(&projects, query, |r| r.name.as_str())
                 .into_iter()
                 .map(|hit| (NavTarget::Project(hit.item.path.clone()), None))
                 .collect();
@@ -122,7 +122,7 @@ impl Screen {
         (self.pages.iter())
             .filter(|(p, _)| p.group == group)
             .filter_map(|(p, _)| {
-                let titled = !ui::fuzzy::filter(&[p.title], query, |t| t).is_empty();
+                let titled = !kit::fuzzy::filter(&[p.title], query, |t| t).is_empty();
                 let setting = named(p.id, query).filter(|_| !titled);
                 (titled || setting.is_some()).then_some((NavTarget::Page(p.id), setting))
             })

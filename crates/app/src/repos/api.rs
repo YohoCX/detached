@@ -49,7 +49,7 @@ pub(crate) fn checkout_in(
 ) -> Task<()> {
     let from = branch_before(cx, scope.id(), repo);
     let (name, rev) = match &target {
-        CheckoutTarget::Rev { sha } => (ui::fmt::short_sha(sha, 10).to_string(), true),
+        CheckoutTarget::Rev { sha } => (kit::fmt::short_sha(sha, 10).to_string(), true),
         CheckoutTarget::Local { name } | CheckoutTarget::Remote { name, .. } => {
             (name.clone(), false)
         }
@@ -166,7 +166,7 @@ fn checkout_notice(repo: &str, name: &str, r: CheckoutResult) -> (Notice, Option
                 body: Some(format!(
                     "{}\nStash kept: {stash_message} ({}){}",
                     error_summary(&error),
-                    ui::fmt::short_sha(&stash, 10),
+                    kit::fmt::short_sha(&stash, 10),
                     if conflicts.is_empty() {
                         ""
                     } else {

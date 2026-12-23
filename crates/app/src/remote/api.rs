@@ -445,7 +445,7 @@ pub(crate) fn work_on(scope: &ScopeId, cx: &App) -> String {
     ]
     .into_iter()
     .filter(|(n, ..)| *n > 0)
-    .map(|(n, one, many)| ui::fmt::count(n, one, many))
+    .map(|(n, one, many)| kit::fmt::count(n, one, many))
     .collect();
     match parts.is_empty() {
         true => "Nothing on it yet".into(),

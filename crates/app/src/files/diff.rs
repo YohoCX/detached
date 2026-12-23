@@ -268,7 +268,7 @@ impl DiffView {
         match (all.len(), on) {
             (0, _) => "No changes".into(),
             (n, Some(ix)) => format!("{} of {n}", ix + 1),
-            (n, None) => ui::fmt::count(n, "change", "changes"),
+            (n, None) => kit::fmt::count(n, "change", "changes"),
         }
     }
 
@@ -483,7 +483,7 @@ fn side_name(side: &Side) -> String {
         Side::Rev { rev }
             if rev.len() == 40 && rev.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
         {
-            ui::fmt::short_sha(rev, 10).into()
+            kit::fmt::short_sha(rev, 10).into()
         }
         Side::Rev { rev } => rev.clone(),
     }

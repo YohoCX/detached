@@ -202,7 +202,7 @@ impl RunView {
             Some((a, b)) => format!("Reviewed range: {a}..{b}"),
             None => "Archive has no pinned revisions. Diff: HEAD → working tree.".into(),
         };
-        let short = |sha: &str| ui::fmt::short_sha(sha, 8).to_owned();
+        let short = |sha: &str| kit::fmt::short_sha(sha, 8).to_owned();
         let of = match &self.range {
             Some((a, b)) => format!("{} → {}", short(a), short(b)),
             None => "HEAD → working tree".into(),

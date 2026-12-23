@@ -94,7 +94,7 @@ impl Render for Notices {
             })
             .collect();
         let spare = ["chat.composer", "mission.foot"];
-        let spare = spare.map(|of| ui::anchors::bounds(of, window, cx));
+        let spare = spare.map(|of| kit::basis::anchors::bounds(of, window, cx));
         notices("notices", items, spare.into_iter().flatten(), window).into_any_element()
     }
 }

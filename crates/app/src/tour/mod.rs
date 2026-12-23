@@ -19,7 +19,7 @@ pub const WELCOME_ID: &str = "welcome";
 
 #[derive(Clone, Copy)]
 pub struct Step {
-    /// The `ui::anchor` it points at; a step without one on the screen is left out.
+    /// The `kit::basis::anchor` it points at; a step without one on the screen is left out.
     pub target: &'static str,
     pub title: &'static str,
     pub body: &'static str,

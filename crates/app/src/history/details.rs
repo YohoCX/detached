@@ -18,9 +18,9 @@ use kernel::calls::{CommitComparison, CommitView, EMPTY_TREE, Scope};
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, code, column, list, row, small, target, tiny};
 use kit::controls::{icon_button, tip};
+use kit::fmt::{count, short_sha};
 use kit::tokens::{height, radius, space, text};
 use kit::{Tone, colors};
-use ui::fmt::{count, short_sha};
 
 const BRANCHES: &str = "Show branches containing this commit";
 

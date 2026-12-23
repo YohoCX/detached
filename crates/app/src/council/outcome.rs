@@ -196,7 +196,7 @@ fn edits(path: &str, run: &Run) -> AnyElement {
     let copy = (count > 0).then(|| {
         button("council.edits.copy", "Copy edits").on_click(move |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(markdown.clone()));
-            let copied = ui::fmt::count(count, "proposed edit", "proposed edits");
+            let copied = kit::fmt::count(count, "proposed edit", "proposed edits");
             kernel::activity::say(format!("Copied {copied}"), false, cx);
         })
     });

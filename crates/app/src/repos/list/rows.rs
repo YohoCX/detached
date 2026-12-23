@@ -203,14 +203,14 @@ fn in_status(s: &RepoStatus) -> Option<(Tone, String)> {
         InProgress::Bisect => "A bisect is not finished",
     });
     if conflicts > 0 {
-        let files = ui::fmt::count(conflicts, "file has", "files have");
+        let files = kit::fmt::count(conflicts, "file has", "files have");
         return Some((Tone::Bad, format!("{files} conflicts")));
     }
     if let Some(half) = half {
         return Some((Tone::Waits, half.into()));
     }
     if s.branch.is_none() {
-        let at = s.head.as_deref().map_or("", |h| ui::fmt::short_sha(h, 8));
+        let at = s.head.as_deref().map_or("", |h| kit::fmt::short_sha(h, 8));
         return Some((Tone::Waits, format!("On no branch, at {at}")));
     }
     if s.upstream_gone {
@@ -228,7 +228,7 @@ pub(super) fn ahead_behind(s: &RepoStatus) -> (String, String) {
     let some = parts.into_iter().filter(|(_, n, _)| *n > 0);
     let (arrows, words): (Vec<_>, Vec<_>) = some
         .map(|(arrow, n, to)| {
-            let commits = ui::fmt::count(n as usize, "commit", "commits");
+            let commits = kit::fmt::count(n as usize, "commit", "commits");
             (format!("{arrow}{n}"), format!("{commits} {to}"))
         })
         .unzip();
