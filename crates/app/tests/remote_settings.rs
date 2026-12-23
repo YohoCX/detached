@@ -375,13 +375,14 @@ fn a_machine_shuts_others_out_and_forgets_this_one(cx: &mut TestAppContext) {
         });
         ("machine.may", n).into()
     };
-    wait_until(app, |cx| {
-        cx.update(|w, _| {
-            w.within(there())
-                .try_find(("machine.may", 1usize))
-                .is_some()
+    let listed = |cx: &mut VisualTestContext| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let second = ("machine.may", 1usize);
+            w.within(there()).try_find(second).is_some()
         })
-    });
+    };
+    wait_until(app, listed);
 
     let other = row(&far, &lost);
     tap(app, &[there(), other.clone(), "shutOut".into()]);
@@ -389,7 +390,8 @@ fn a_machine_shuts_others_out_and_forgets_this_one(cx: &mut TestAppContext) {
     assert!(paired(&far.host, &lost));
     tap(app, &[there(), other.clone(), "shutOut".into()]);
     tap(app, &[there(), other, "yes".into()]);
-    wait_until(app, |_| !paired(&far.host, &lost));
+    // The page hears of it after the host; until then its rows have the old numbers.
+    wait_until(app, |cx| !paired(&far.host, &lost) && !listed(cx));
 
     let mine = row(&far, &far.me);
     tap(app, &[there(), mine.clone(), "shutOut".into()]);
