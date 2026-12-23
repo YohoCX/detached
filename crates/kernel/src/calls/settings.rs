@@ -1,6 +1,7 @@
 use detached_core::api;
 use detached_core::error::Result;
 use detached_core::git::pull::{set_auto_fetch_seconds, set_auto_fetches};
+use detached_core::sessions::tasks::Goes;
 use detached_core::settings::{Settings, WorkLimit};
 use detached_core::state::AppState;
 use detached_core::types::{Account, AccountInput, EnvInfo, ForgeHosts, HostAccount, VerifyResult};
@@ -46,6 +47,10 @@ pub enum SettingsEdit {
         on: bool,
     },
     Workers(WorkLimit),
+    WorkGoes {
+        repo: String,
+        goes: Goes,
+    },
 }
 
 impl Scope {
@@ -126,6 +131,7 @@ pub(super) fn edit(edit: SettingsEdit, cx: &App) -> Task<Result<Reply>> {
                 set_auto_fetches(&core, repo, on)?;
             }
             SettingsEdit::Workers(limit) => limit.save(&core)?,
+            SettingsEdit::WorkGoes { repo, goes } => drop(goes.set(&core, repo)?),
             SettingsEdit::RemoteRelays(relays) => {
                 core.set_block("remote_relays", relays)?;
             }

@@ -6,6 +6,7 @@ mod alerts;
 mod api;
 mod appearance;
 mod asks;
+mod check;
 mod cli;
 mod env;
 mod ground;

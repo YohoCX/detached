@@ -1255,3 +1255,55 @@ fn a_workspace_with_nothing_removed_says_nothing_of_it_and_hidden_rows_are_one_l
         "hidden entry row stays single-line without repeated subtitle: {row:?}"
     );
 }
+
+#[gpui_kit::test]
+fn a_repository_says_where_finished_work_goes_and_what_it_passes(cx: &mut TestAppContext) {
+    use std::path::Path;
+
+    use detached_core::processes::{self, Agents, gate};
+    use detached_core::sessions::tasks::Goes;
+
+    let cx = &mut open_app_with(cx, |sb| {
+        let api = repo(sb, "api");
+        let scripts = r#"{"scripts":{"test":"node test.js"}}"#;
+        sb.commit(&api, "package.json", scripts, "scripts");
+    });
+    let api = cx.workspace(|w, _| w.repos()[0].path.clone());
+    let check = |cx: &mut TestApp| {
+        let core = cx.update(|_, cx| kernel::core(cx).clone());
+        let entry = processes::entry(&core, Path::new(&api), gate::NAME).unwrap();
+        entry.map(|e| e.def.unwrap()).map(|d| (d.command, d.agents))
+    };
+    let state = |cx: &mut VisualTestContext| {
+        let state = cx.find("project.check.state");
+        state.and_then(|e| e.label().map(String::from))
+    };
+    cx.update(|_, cx| settings::open_project(cx, api.clone()));
+    wait_until(cx, |cx| cx.find("project.goes.row").is_some());
+    reveal_setting(cx, "project.goes.row");
+    cx.update(|w, cx| w.within("project.goes").click(("option", 1usize), cx));
+    wait_until(cx, |cx| cx.settings(|s| Goes::of(s, &api) == Goes::Main));
+    cx.update(|w, cx| w.within("project.goes").click(("option", 0usize), cx));
+    wait_until(cx, |cx| {
+        cx.settings(|s| Goes::of(s, &api) == Goes::MergeRequest)
+    });
+
+    reveal_setting(cx, "project.check.change");
+    cx.click("project.check.change");
+    wait_until(cx, |cx| cx.find(("project.check.script", 0usize)).is_some());
+    cx.click(("project.check.script", 0usize));
+    wait_until(cx, |cx| state(cx).as_deref() == Some("npm run test"));
+    assert_eq!(check(cx), Some(("npm run test".into(), Agents::Start)));
+
+    cx.click("project.check.change");
+    cx.click("project.check.command");
+    cx.press("secondary-a");
+    cx.input("make check");
+    cx.press("enter");
+    wait_until(cx, |cx| state(cx).as_deref() == Some("make check"));
+
+    cx.click("project.check.change");
+    cx.click("project.check.remove");
+    wait_until(cx, |cx| state(cx).is_some_and(|s| s.starts_with("None.")));
+    assert_eq!(check(cx), None);
+}
