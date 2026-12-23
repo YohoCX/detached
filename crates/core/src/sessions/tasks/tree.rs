@@ -162,15 +162,8 @@ pub fn brief(core: &AppState, list: &List, task: &Task) -> String {
             );
         }
     }
-    text.push_str(
-        "\nWork in this worktree, which is yours alone, and commit on its branch. Leave the worktree \
-         clean, other refs alone and pushing to the owner. Run every command in the foreground and wait \
-         for it; give a long command a long timeout. Ending your turn ends your work and kills what \
-         still runs. When it is done, call report_step with the full commit SHA and a summary of what \
-         changed and what you checked, then end your turn. When nothing had to change, report the SHA \
-         you started from. When you cannot go on without a decision, call ask_lead with one question \
-         and end your turn.",
-    );
+    text.push('\n');
+    text.push_str(include_str!("../../playbooks/step.md").trim_end());
     text
 }
 

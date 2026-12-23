@@ -26,6 +26,7 @@ use crate::waiting::Waiting;
 use crate::workspace::Workspace;
 use exec::{CouncilDisk, CouncilSnap, FindingSnap, Need, ProcSnap, RepoSnap, SessionSnap, Snap};
 
+mod agents;
 mod exec;
 mod gql;
 #[cfg(test)]
@@ -349,6 +350,9 @@ fn hold(cx: &mut App, scope: &ScopeId, who: &Identity, needs: &[Need]) -> Held {
                 let i = Interest::new(crate::proc::definitions(cx, repo), cx);
                 held.processes.push((repo.clone(), i));
             }
+            Need::Agents if scope.is_local() => {
+                crate::agents::Agents::global(cx).update(cx, |a, cx| a.ensure_loaded(cx));
+            }
             _ => {}
         }
     }
@@ -357,39 +361,53 @@ fn hold(cx: &mut App, scope: &ScopeId, who: &Identity, needs: &[Need]) -> Held {
 
 /// Whether what the query waits for is in: the held resources and the statuses it found loading.
 fn ready(cx: &App, scope: &ScopeId, held: &Held, needs: &[Need]) -> bool {
-    let status = |n: &Need| match n {
+    let check = |n: &Need| match n {
         Need::Status(r) => Repo::get_in(cx, scope, r).is_none_or(|r| r.status.is_some()),
+        Need::Agents => crate::agents::Agents::known(cx, scope).is_none_or(|a| a.loaded()),
         _ => true,
     };
     held.mrs.iter().all(|(_, _, i)| i.loaded(cx).is_some())
         && held.skills.iter().all(|(_, i)| i.loaded(cx).is_some())
         && held.docs.iter().all(|(_, i)| i.loaded(cx).is_some())
         && held.processes.iter().all(|(_, i)| i.loaded(cx).is_some())
-        && needs.iter().all(status)
+        && needs.iter().all(check)
 }
 
-/// What `who` reads now, with the held MRs as they loaded.
-fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
+fn held_skills(
+    cx: &App,
+    held: &Held,
+    path: Option<&str>,
+    allow_plugin_skills: bool,
+) -> Option<std::result::Result<Vec<Skill>, String>> {
+    let (_, i) = held.skills.iter().find(|(r, _)| r.as_deref() == path)?;
+    let r = i.loaded(cx)?;
+    Some(match (&r.error, &r.value) {
+        (Some(e), _) => Err(e.clone()),
+        (None, Some(s)) if allow_plugin_skills => Ok(s.active().cloned().collect()),
+        (None, Some(s)) => Ok(s
+            .without_plugins()
+            .into_iter()
+            .filter(|s| s.loads())
+            .collect()),
+        (None, None) => Err("not loaded".into()),
+    })
+}
+
+fn repo_snaps(
+    cx: &App,
+    scope: &ScopeId,
+    who: &Identity,
+    held: &Held,
+    visible: &[RepoInfo],
+) -> Vec<RepoSnap> {
     let sees = |path: &str| who.subject.as_ref().is_none_or(|s| s.repo == path);
-    let mrs = |path: &str| {
-        let held = held.mrs.iter().filter(|(r, ..)| r == path);
-        held.map(|(_, open, i)| (*open, listed(cx, i, who)))
-            .collect()
-    };
     let allow_plugin_skills = who.allows_plugin_skills();
-    let skills = |path: Option<&str>| {
-        let (_, i) = held.skills.iter().find(|(r, _)| r.as_deref() == path)?;
-        let r = i.loaded(cx)?;
-        Some(match (&r.error, &r.value) {
-            (Some(e), _) => Err(e.clone()),
-            (None, Some(s)) if allow_plugin_skills => Ok(s.active().cloned().collect()),
-            (None, Some(s)) => Ok(s
-                .without_plugins()
-                .into_iter()
-                .filter(|s| s.loads())
-                .collect()),
-            (None, None) => Err("not loaded".into()),
-        })
+    let mrs = |path: &str| {
+        held.mrs
+            .iter()
+            .filter(|(r, ..)| r == path)
+            .map(|(_, open, i)| (*open, listed(cx, i, who)))
+            .collect()
     };
     let docs = |path: &str| {
         let (_, i) = held.docs.iter().find(|(r, _)| r == path)?;
@@ -409,21 +427,22 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
             (None, None) => Err("not loaded".into()),
         })
     };
-    let workspace = Workspace::get(cx);
-    let visible_repos = who.repos_in(scope, cx);
-    let repos: Vec<RepoSnap> = visible_repos
+    visible
         .iter()
         .filter(|r| sees(&r.path))
         .map(|info| RepoSnap {
             info: info.clone(),
             status: Repo::get_in(cx, scope, &info.path).and_then(|r| r.status.clone()),
             mrs: mrs(&info.path),
-            skills: skills(Some(&info.path)),
+            skills: held_skills(cx, held, Some(&info.path), allow_plugin_skills),
             docs: docs(&info.path),
             processes: processes(&info.path),
         })
-        .collect();
-    let sessions = session::all(cx)
+        .collect()
+}
+
+fn session_snaps(cx: &App, who: &Identity) -> Vec<SessionSnap> {
+    session::all(cx)
         .filter(|_| who.subject.is_none())
         .filter_map(|s| {
             let waiting = Waiting::get(cx).has_ask(s.entity_id());
@@ -448,7 +467,16 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
                 },
                 repo: s.spec.repo.clone(),
             })
-        });
+        })
+        .collect()
+}
+
+/// What `who` reads now, with the held MRs as they loaded.
+fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
+    let allow_plugin_skills = who.allows_plugin_skills();
+    let workspace = Workspace::get(cx);
+    let visible_repos = who.repos_in(scope, cx);
+    let repos = repo_snaps(cx, scope, who, held, visible_repos);
     let m = crate::inbox::Messages::get(cx);
     let me = who.session.as_deref().filter(|_| who.can.contains(&"send"));
     let group = me.and_then(|id| m.group(id).map(|g| (id, g)));
@@ -509,7 +537,7 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
         own.skills.clone()
     } else {
         match repos.as_slice() {
-            [] => skills(None),
+            [] => held_skills(cx, held, None, allow_plugin_skills),
             [sole] => sole.skills.clone(),
             many => merge_skills(many),
         }
@@ -529,7 +557,7 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
         awaiting_repos,
         session_needs_repos,
         current,
-        sessions: sessions.collect(),
+        sessions: session_snaps(cx, who),
         inbox: me
             .and_then(|id| m.saved.inboxes.get(id))
             .cloned()
@@ -545,6 +573,7 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
         allow_plugins: allow_plugin_skills && allow_plugins,
         gate_logs: who.subject.is_none(),
         skills: session_skills,
+        agents: agents::snap(cx, scope),
         subject_mr: who.subject.as_ref().map(|s| s.mr),
         plugins_ws,
     }

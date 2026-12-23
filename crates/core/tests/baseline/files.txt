@@ -24,7 +24,6 @@ crates/core/src/tracker.rs src 1089
 crates/core/src/trust.rs src 921
 crates/core/src/types.rs src 861
 crates/core/src/watch.rs src 1006
-crates/kernel/src/host/exec.rs src 1354
 crates/kernel/src/inbox.rs src 1192
 crates/kernel/src/invalidate.rs src 1310
 crates/kernel/src/jira.rs src 817

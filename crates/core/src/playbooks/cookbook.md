@@ -101,6 +101,11 @@ Omit `query` to list every active skill; read any listed file with `file(path: "
 ```
 `state` is IDLE, RUNNING, WAITING (asks the owner) or ENDED.
 
+### Who can work and what is left
+```graphql
+{ agents { provider name ready why models { id label efforts } limits { name left resets of } } }
+```
+
 ### Check token usage and spend
 ```graphql
 { usage(period: DAYS_7, groupBy: PROVIDER) { totals { turns inputTokens outputTokens cacheReadTokens cacheWriteTokens totalTokens durationMs reportedCostUsd estimatedCostUsd limitShare { window percent } } rows { key label totals { turns totalTokens reportedCostUsd estimatedCostUsd } } } }
@@ -289,7 +294,7 @@ arrive as inbox reports.
 ```json
 {"action": "resume_loop", "args": {"plan": "<plan id>", "hint": "The fixture path moved to tests/data"}}
 ```
-After a trust checkpoint the owner confirms; after a patience pause or a spent budget too, unless
+After a trust checkpoint the owner confirms; after a patience pause too, unless
 you are in Auto or Full mode.
 
 If the step is already done and committed on the stage branch, accept it instead of rerunning it:

@@ -21,48 +21,148 @@ fn a_mission_s_read_tool_advertises_the_playbooks() {
     assert!(!description(Role::Session).contains("mission conductor"));
 }
 
+fn backtick_calls(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut in_fence = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'`'
+                && let Some(end) = line[i + 1..].find('`')
+            {
+                let name = &line[i + 1..i + 1 + end];
+                let after = i + 1 + end + 1;
+                if !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                    && bytes.get(after) == Some(&b'(')
+                {
+                    out.push(name);
+                }
+                i = after;
+            } else {
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
 #[test]
 fn the_cookbook_s_actions_exist_with_their_required_args() {
-    let listed = tools(Role::Mission);
-    let of = |listed: &Value, name: &Value| {
-        let act = &listed["tools"][1]["inputSchema"]["properties"];
+    let schema_of = |role: Role, name: &Value| {
+        let listed = tools(role);
+        let act = listed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == ACT)
+            .unwrap()["inputSchema"]["properties"]
+            .clone();
         let names = act["action"]["enum"].as_array().unwrap();
         let i = names.iter().position(|n| n == name)?;
         Some(act["args"]["anyOf"][i].clone())
     };
-    let session = tools(Role::Session);
     let book = crate::playbooks::load("cookbook", None).unwrap();
-    let guide = crate::playbooks::load("conductor", None).unwrap();
-    let blocks: Vec<&str> = book
-        .split("```json\n")
-        .skip(1)
-        .chain(guide.split("```json\n").skip(1))
-        .map(|b| b.split("```").next().unwrap())
-        .collect();
-    assert!(blocks.len() > 10);
-    for block in blocks {
-        let call: Value = serde_json::from_str(block).unwrap_or_else(|e| panic!("{block}{e}"));
-        let schema = of(&listed, &call["action"])
-            .or_else(|| of(&session, &call["action"]))
-            .unwrap_or_else(|| panic!("no such action: {block}"));
-        for key in schema["required"].as_array().unwrap() {
-            let key = key.as_str().unwrap();
-            assert!(call["args"].get(key).is_some(), "{block} lacks {key}");
+    let texts: Vec<(&str, String, &[Role])> = vec![
+        (
+            "conductor",
+            crate::playbooks::load("conductor", None).unwrap(),
+            &[Role::Mission],
+        ),
+        (
+            "work",
+            crate::playbooks::load("work", None).unwrap(),
+            &[Role::Session],
+        ),
+        (
+            "loop",
+            crate::playbooks::load("loop", None).unwrap(),
+            &[Role::Session],
+        ),
+        (
+            "brainstorm",
+            crate::playbooks::load("brainstorm", None).unwrap(),
+            &[Role::Chat],
+        ),
+        (
+            "plan-review",
+            crate::playbooks::load("plan-review", None).unwrap(),
+            &[Role::Chat],
+        ),
+        ("cookbook", book.clone(), &[Role::Mission, Role::Session]),
+        ("common", crate::playbooks::COMMON.into(), &[Role::Worker]),
+        ("step", crate::playbooks::STEP.into(), &[Role::Step]),
+    ];
+    let mut total_blocks = 0;
+    for (source, text, roles) in &texts {
+        for block in text
+            .split("```json\n")
+            .skip(1)
+            .map(|b| b.split("```").next().unwrap())
+        {
+            total_blocks += 1;
+            let call: Value =
+                serde_json::from_str(block).unwrap_or_else(|e| panic!("{source}: {block}{e}"));
+            let schema = roles
+                .iter()
+                .find_map(|&r| schema_of(r, &call["action"]))
+                .unwrap_or_else(|| panic!("{source}: no such action for {roles:?}: {block}"));
+            for key in schema["required"].as_array().unwrap() {
+                let key = key.as_str().unwrap();
+                assert!(
+                    call["args"].get(key).is_some(),
+                    "{source}: {block} lacks {key}"
+                );
+            }
+            if let Some(props) = schema["properties"].as_object()
+                && let Some(given) = call["args"].as_object()
+            {
+                for key in given.keys() {
+                    assert!(
+                        props.contains_key(key),
+                        "{source}: {block} has unknown arg {key}"
+                    );
+                }
+            }
+            serde_json::from_value::<Act>(call).unwrap_or_else(|e| panic!("{source}: {block}{e}"));
         }
-        serde_json::from_value::<Act>(call).unwrap_or_else(|e| panic!("{block}{e}"));
+        for name in backtick_calls(text) {
+            let exists = roles.iter().any(|&r| schema_of(r, &json!(name)).is_some());
+            assert!(exists, "{source}: `{name}`( is not an action for {roles:?}");
+        }
     }
+    assert!(total_blocks > 10);
+    assert_eq!(backtick_calls("use `work`(a) not `x` (b)"), vec!["work"]);
+
+    let listed = tools(Role::Mission);
     let read = listed["tools"][0]["description"].as_str().unwrap();
     let act = listed["tools"][1]["description"].as_str().unwrap();
     for entry in [read, act, crate::backend::SESSION_CHAT_INSTRUCTIONS] {
         assert!(entry.contains(r#"playbook(name: "conductor")"#));
-        assert!(entry.contains("Auto or Full"));
     }
+    assert!(crate::backend::SESSION_CHAT_INSTRUCTIONS.contains("Auto and Full"));
     let opening = book
         .split("## Look around")
         .next()
         .unwrap()
         .replace('\n', " ");
     assert!(opening.contains("In Auto or Full routine actions run at once"));
+
+    let track = schema_of(Role::Mission, &json!("track")).unwrap();
+    assert_eq!(
+        track["properties"]["items"]["items"]["properties"]["title"]["description"],
+        "the result in the owner's words, up to eight words"
+    );
 }
 
 #[test]

@@ -36,7 +36,6 @@ crates/kernel/src/council/launch.rs start 169
 crates/kernel/src/council/live/participant.rs act 125
 crates/kernel/src/council/live/participant.rs watch 123
 crates/kernel/src/finish.rs finish_session 149
-crates/kernel/src/host.rs snapshot 180
 crates/kernel/src/invalidate.rs pass 131
 crates/kernel/src/plugins.rs change 150
 crates/kernel/src/proc/define.rs define 123

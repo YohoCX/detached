@@ -4,99 +4,63 @@ use serde_json::{Value, json};
 
 use super::{ACT, READ, Role};
 
-const SESSION_ACTIONS: &str = " `answer` allows, once, or refuses what a worker of this chat asks permission for: \
-     in Auto or Full mode the ask arrives in this chat's inbox first. \
-     `resume_loop` retries the paused step of a running plan with the same worker \
-     conversation, or with `commit` accepts a step that is already done; `stop_loop` stops \
-     the plan and frees its checkout. \
-     `finish_session` removes this session's managed worktrees through Detached and \
-     archives the session; never remove managed worktrees with git or shell commands. It \
-     refuses if any worktree has uncommitted, untracked or ignored files unless `force: true` \
-     is passed. Auto or Full skips eligible action confirmations; \
-     `finish_session` with `force: true` and resuming after a trust checkpoint always wait \
-     for the user.";
+const SESSION_ACTIONS: &str = " `answer` allows or refuses a worker's permission ask; \
+     `resume_loop` retries a paused plan step, or with `commit` verifies and accepts a finished one; \
+     `stop_loop` stops a plan and frees its checkout; \
+     `finish_session` removes managed worktrees and archives the session (refuses dirty, untracked \
+     or ignored files without `force: true`).";
 
-const WORKER_ACTIONS: &str = " `work` launches a worker in a trusted worktree of this session under the Council \
-     launch policy. Include the brief's `scope` to show Detached's \
-     estimate from comparable runs. The action returns the worker's conversation id and \
-     any estimate on dispatch. Read its final report through `detached_read`'s `inbox`. \
-     `agent` picks the provider, model and effort of a worker or of every plan step; what \
-     it leaves out comes from this chat, and another provider starts on its defaults. \
-     `plugins` limits a worker or plan step to the listed plugin ids; omit it to inherit \
-     this session's selection. \
-     `loop` starts a sequential plan in a stage worktree and returns its plan id. Its \
-     progress and any pause arrive as inbox reports. The user confirms `work` and `loop` \
-     unless this chat is in Auto or Full mode.";
+const WORKER_ACTIONS: &str = " `work` starts a worker in a trusted worktree and returns its id \
+     and any estimate (final report arrives in `inbox`); \
+     `loop` starts a sequential plan in a stage worktree and returns its plan id (progress and \
+     pauses arrive in `inbox`). Omitted `agent` fields and `plugins` inherit this chat's.";
 
-const MISSION_ACTIONS: &str = " As the mission conductor, follow detached_read's `{ playbook(name: \"conductor\") }`. \
-     `track` is this mission's list of tasks, and Detached runs it: a task in `next` starts by itself \
-     once what it comes `after` is done and no running task changes the same `paths`, with a worker \
-     in a worktree of its own off the mission's branch. Finished work is joined with the mission's \
-     branch and checked; a failed check or a conflict goes back to the worker, five times at most. \
-     You are woken when a worker asks, when a task is stuck and when nothing is left to start; \
-     finished tasks wait for your next turn. Only you and the owner change the list; no approval \
-     is needed. `track` answers with the list as it stands, and without arguments only reads it. \
-     `name` names this mission once, in place of its first prompt; the \
-     owner's name stays. `finish` proposes ending this session: it opens the owner's Finish \
-     work form filled with `goal`, `result`, `checks` and `remaining` and waits for the owner \
-     in every mode. It answers `finished` once the owner confirms, or says that the owner declined \
-     or cancelled. Without a desktop to show the form it errors at once: report your summary instead.";
+const MISSION_ACTIONS: &str = " As the mission conductor, follow `{ playbook(name: \"conductor\") }`. \
+     `track` updates and returns the task list (`{}` reads it; running tasks cannot be redefined \
+     and `title` is at most 80 characters); \
+     `name` names the mission once (refused if the owner named it); \
+     `finish` opens the owner's Finish form with `goal`, `result`, `checks` and `remaining` and \
+     returns `finished` or declined/cancelled (errors without a desktop).";
 
-const CONDUCTOR_READS: &str = " As the mission conductor, follow \
-             `{ playbook(name: \"conductor\") }`; recipes are in `{ playbook(name: \"cookbook\") }`. Answer a question directly when it only needs a reply. \
-             Ask the owner only for what the repos, tracker and docs do not answer. \
-             In Auto or Full routine work never asks. Pass `repo` with \
-             a session checkout's path for its override of a playbook, or omit it for the built-in.";
+const CONDUCTOR_READS: &str = " As the mission conductor, follow `{ playbook(name: \"conductor\") }`; \
+     pass `repo` for a checkout's override, or omit it for the built-in.";
 
-const FORGE_ACTIONS: &str = " `forge` runs forge ops (`open_mr`, `comment`, `reply`, `resolve`, `unresolve`, \
-         `retry_job`, `cancel_pipeline`, `run_pipeline`, `approve`, `merge`) through Detached's \
-         account; `open_mr` needs the branch pushed already. Ops confirm unless Auto or Full; \
-         `approve`, `merge` and a deploy wait for the user in every mode. `retry_job` needs `pipeline`.";
+const FORGE_ACTIONS: &str = " `forge` runs `open_mr` (branch must be pushed), `comment`, `reply`, \
+     `resolve`, `unresolve`, `retry_job` (needs `pipeline`), `cancel_pipeline`, `run_pipeline`, \
+     `approve` or `merge`.";
 
-const READS: &str = "Reads Detached's data: its repos, their status, merge requests (with threads, pipelines \
-         and paged diff), forge issues (`issue`), CI pipelines with jobs and job logs (`pipelines`), \
-         tracker issues (`trackerIssue`, `trackerSearch`, `trackerProjects`, with `jiraIssue`/`jiraSearch`/`jiraProjects` aliases), \
-         external docs plugins (`externalDocs`, `externalDoc`), skills, docs and defined processes with their logs, the agent sessions, \
-         and this session's `inbox` and `group`. \
-         Check skills for the task at hand with `{ skills(query: \"...\") { name description body files } }` \
-         (or `{ skills { name source plugin description } }` to list all), and read extra files with `file(path)`. \
-         Use `inboxPage` for large queues and reports. \
-         A repo's `docs(query)` routes module docs by their index and searches plans and decisions \
-         by text. `{ schema }` returns the schema. Recipes: `{ playbook(name: \"cookbook\") }`. \
-         Queries only, without fragments, variables, directives or introspection; at most 8 deep \
-         and 256 KB of result.";
+const READS: &str = "GraphQL reads of Detached's data: `workspace`, `repo` (status, diff, log, \
+     search, `mrs`/`mr`, `issue`, `pipelines`, `docs(query)`, `skills`, `processes`), `agents`, \
+     `sessions`, `councils`, `inbox`/`inboxPage`, `group`, `trackerIssue`/`trackerSearch`/`trackerProjects` \
+     (`jira*` aliases), `externalDocs`/`externalDoc`, `skills(query: \"...\")` and `usage`. \
+     `{ schema }` lists every field; recipes: `{ playbook(name: \"cookbook\") }`. Queries only \
+     (no fragments, variables, directives or introspection); max depth 8, 256 KB result.";
 
-const WORKER_ACTS: &str = "`proc` starts, stops or restarts a defined process where its definition lets agents: run servers and long builds this way, as they outlive a restart of this chat; `define` creates or changes one; `gate` runs a trusted checkout's agent-enabled `check` process and waits for its exit result and failure summary; `send` messages a session of this one's group; `watch` puts one message into this session's inbox when a process is ready or a pipeline ends; `title` titles this chat in Detached's lists.";
+const WORKER_ACTS: &str = "`proc` starts, stops or restarts an agent-enabled process; \
+     `define` creates or replaces one (refused if owner-locked); \
+     `gate` runs `check` and returns `passed`, `exitCode`, `summary` and `logQuery`; \
+     `send` messages `group`; \
+     `watch` notifies `inbox` when ready or done; \
+     `title` titles this chat.";
 
 const STEP_ACTS: &str = "Manage a defined process with proc, report the committed SHA and a summary with report_step, or put a question to the lead of the mission with ask_lead.";
 
 const PARTICIPANT_ACTS: &str = "Reports to Detached: a finding, a verdict on a finding, a group of duplicate findings or ideas, a triage's outcome, a dialectic's synthesis, an idea, an idea's rank, or `done` at the end of the work.";
 
-const CHAT_ACTS: &str = "Reports to Detached: a finding, a verdict on a finding, a group of duplicate findings \
-         or ideas, a triage's outcome, a dialectic's synthesis, an idea, an idea's rank, or `done` \
-         at the end of the work, which every turn of a council ends with; `proc` starts, stops or \
-         restarts a defined process where its definition lets agents; `define` creates a repo's \
-         defined process that agents may start, or changes one that already lets them; one its \
-         owner keeps from agents is refused; `gate` runs a trusted checkout's agent-enabled \
-         `check` process and waits for its exit result and failure summary. Use the returned \
-         `logQuery` in `detached_read` for its log. `send` messages a session of \
-         this one's group; `watch` puts one message into this session's inbox when a process is \
-         ready or a pipeline ends; `council` starts a Council, several agents that review a branch, \
-         MR, issue or document or argue a question, as the person's setting allows: it may ask them \
-         first. Give the decision it informs (`intent`) and what to look for (`focus`); `depth` \
-         sizes it. A run on the same head, mode, depth and lenses is reused, and the result \
-         arrives in this session's inbox when the run ends: do not poll `councils`. A \
-         Council's own participants cannot. `assemble` adds repositories in managed worktrees \
-         to this chat's named session after the user confirms, unless this chat is in Auto or Full \
-         mode. Call it with `repos: []` to list \
-         its workspace's repositories. Include the proposed work's `scope` when assembling for a mission. \
-         `tracker` (alias `jira`) acts on any connected issue tracker (`transition`, `comment`, `assign`, `create`) and \
-         returns the issue key and new status. \
-         The user confirms `council`, `assemble`, `tracker`/`jira` and `define` first unless this chat is in \
-         Auto or Full mode; in those modes they run at once, so use them on your own whenever they \
-         serve the task, without asking first. Giving a defined process a `profile`, stopping one this mission did not start \
-         and a Council blocked on unaccepted agent settings wait for the user in every mode. \
-         `title` titles this chat in Detached's lists; retitle it when its work changes.";
+const CHAT_ACTS: &str = "Council reports (`report_finding`, `report_verdict`, `report_group`, \
+     `report_outcome`, `report_synthesis`, `report_idea`, `report_rank`, `done`); \
+     `proc` starts, stops or restarts an agent-enabled defined process; \
+     `define` creates or replaces one (refused when its owner keeps it from agents); \
+     `gate` runs a trusted checkout's `check` process and returns `passed`, `exitCode`, `summary` \
+     and `logQuery` for `detached_read`; \
+     `send` messages a session of `group`; \
+     `watch` posts one inbox message when a process is ready or a pipeline ends; \
+     `council` starts a Council (same head, mode, depth and lenses are reused; result arrives in \
+     `inbox`; participants are refused); \
+     `assemble` adds repo worktrees (`repos: []` lists workspace repos); \
+     `tracker` (alias `jira`) runs `transition`, `comment`, `assign` or `create` and returns `key` \
+     and `status`; \
+     `title` titles this chat.";
 
 const REPORTS: [&str; 8] = [
     "report_finding",

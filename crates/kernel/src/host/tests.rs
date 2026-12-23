@@ -716,7 +716,7 @@ fn playbooks_use_the_requested_repo_only_when_it_is_in_scope(cx: &mut TestAppCon
         out["data"]["builtin"]
             .as_str()
             .unwrap()
-            .starts_with("# Work")
+            .starts_with("# One worker")
     );
     let own = out["data"]["own"].as_str().unwrap();
     assert!(own.starts_with("Check this repository's API."));
@@ -2510,5 +2510,155 @@ fn plugin_playbooks_list_and_resolve_for_trusted_sessions_only_and_lose_to_repo(
             "title": "Repo Incident",
         })),
         "{out}"
+    );
+}
+
+#[gpui::test]
+fn agents_query_loads_installed_agents_models_and_limits(cx: &mut TestAppContext) {
+    use detached_core::adapters::{BLOCK, CLAUDE, CODEX, Config, LoginStatus, PROVIDERS, Version};
+    use detached_core::backend::{Limit, Model};
+    use detached_core::chat_settings::Preset;
+    use detached_core::limits;
+
+    let (_dir, _forge, _, _) = boot(cx);
+    let missing_cli = "/nonexistent/detached-test-claude";
+    let config = Config {
+        cli: [(CLAUDE.id.into(), missing_cli.into())].into(),
+        claude: true,
+        codex: false,
+        antigravity: false,
+        ..Config::default()
+    };
+    let saved = config.clone();
+    let setup = cx.update(|cx| {
+        let core = crate::core(cx).clone();
+        crate::blocking::run(cx, move || {
+            core.set_block(BLOCK, &saved).unwrap();
+            Preset::remember(
+                &core,
+                CLAUDE.id,
+                vec![Model {
+                    value: "sonnet".into(),
+                    label: "Sonnet".into(),
+                    efforts: vec!["medium".into(), "high".into()],
+                    ..Model::default()
+                }],
+                None,
+                None,
+            )
+            .unwrap();
+            let now = detached_core::os::now_ms();
+            limits::record(
+                &core,
+                CLAUDE.id,
+                None,
+                &[
+                    Limit {
+                        name: "5h".into(),
+                        used: 25.0,
+                        resets: Some(now + 3_600_000),
+                        read_at: now,
+                        of: vec![],
+                    },
+                    Limit {
+                        name: "Old".into(),
+                        used: 90.0,
+                        resets: Some(now.saturating_sub(60_000)),
+                        read_at: now.saturating_sub(120_000),
+                        of: vec![],
+                    },
+                ],
+            )
+            .unwrap();
+        })
+    });
+    cx.executor().allow_parking();
+    cx.foreground_executor().block_test(setup);
+    let scope = cx.read(|cx| Workspace::get(cx).local_id().clone());
+    wait_until(cx, |cx| {
+        crate::settings::Settings::in_scope(cx, &scope).is_some_and(|s| {
+            s.block::<Config>(BLOCK) == Some(config.clone())
+                && !Preset::read(s).models(CLAUDE.id).is_empty()
+        })
+    });
+
+    let q = "{ agents { provider name ready why models { id label efforts } limits { name left resets of } } }";
+    let find = |out: &Value, id: &str| {
+        out["data"]["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["provider"] == id)
+            .unwrap()
+            .clone()
+    };
+    let out = ask(cx, &Identity::owner(), q);
+    assert!(out.get("errors").is_none(), "{out}");
+    assert_eq!(
+        out["data"]["agents"].as_array().unwrap().len(),
+        PROVIDERS.len()
+    );
+    let claude = find(&out, CLAUDE.id);
+    assert_eq!(
+        (claude["name"].as_str(), claude["ready"].as_bool()),
+        (Some(CLAUDE.name), Some(false))
+    );
+    assert_eq!(claude["why"], format!("Nothing at {missing_cli}"));
+    assert_eq!(
+        claude["models"],
+        json!([{"id": "sonnet", "label": "Sonnet", "efforts": ["medium", "high"]}])
+    );
+    let claude_limits = claude["limits"].as_array().unwrap();
+    assert_eq!(claude_limits.len(), 1, "{claude_limits:?}");
+    assert_eq!(
+        (
+            claude_limits[0]["name"].as_str(),
+            claude_limits[0]["left"].as_f64()
+        ),
+        (Some("5h"), Some(75.0))
+    );
+    assert!(
+        claude_limits[0]["resets"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    let codex = find(&out, CODEX.id);
+    assert_eq!(
+        (codex["ready"].as_bool(), codex["why"].as_str()),
+        (Some(false), Some("Off in Settings"))
+    );
+    assert_eq!(codex["limits"], json!([]));
+
+    let agents = cx.read(crate::agents::Agents::global);
+    agents.update(cx, |a, _| {
+        let row = a
+            .rows
+            .iter_mut()
+            .find(|r| r.provider.id == CLAUDE.id)
+            .unwrap();
+        row.cli = Some(crate::agents::CliInfo {
+            path: missing_cli.into(),
+            version: Some(Version::parse("9.0.0").unwrap()),
+            login: LoginStatus::LoggedIn,
+        });
+    });
+    let claude = find(&ask(cx, &Identity::owner(), q), CLAUDE.id);
+    assert_eq!(
+        (claude["ready"].as_bool(), claude["why"].is_null()),
+        (Some(true), true)
+    );
+
+    agents.update(cx, |a, _| {
+        let row = a
+            .rows
+            .iter_mut()
+            .find(|r| r.provider.id == CLAUDE.id)
+            .unwrap();
+        row.cli.as_mut().unwrap().login = LoginStatus::LoggedOut;
+    });
+    let claude = find(&ask(cx, &Identity::owner(), q), CLAUDE.id);
+    assert_eq!(
+        (claude["ready"].as_bool(), claude["why"].as_str()),
+        (Some(false), Some("Not logged in"))
     );
 }

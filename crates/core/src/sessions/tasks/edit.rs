@@ -167,8 +167,22 @@ impl Edit {
     }
 }
 
+const TITLE_MAX: usize = 80;
+
+fn check_titles(edit: &Edit) -> Result<()> {
+    for item in &edit.items {
+        if trimmed(&item.title).is_some_and(|t| t.chars().count() > TITLE_MAX) {
+            return Err(Error::Other(format!(
+                "Keep the task title within {TITLE_MAX} characters; put the rest into `brief`."
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// The owner's edit: the lead reads of it on its next turn. A new task is `Later` unless it says.
 pub fn edit(core: &AppState, workspace: &str, session: &str, edit: &Edit) -> Result<List> {
+    check_titles(edit)?;
     let (list, ()) = change(core, workspace, session, |list| {
         let news = owner_news(list, edit);
         apply(list, edit, State::Later)?;
@@ -196,6 +210,7 @@ pub fn edit_as_lead(
     edit: &Edit,
     lead: Lead,
 ) -> Result<List> {
+    check_titles(edit)?;
     let (list, ()) = change(core, workspace, session, |list| {
         apply(list, edit, State::Next)?;
         list.lead = Some(lead);

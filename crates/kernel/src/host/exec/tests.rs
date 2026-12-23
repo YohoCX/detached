@@ -49,16 +49,62 @@ fn refused(query: &str) -> String {
         .unwrap_or_else(|| panic!("{query} ran"))
 }
 
+fn inline_graphql(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut in_fence = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'`'
+                && let Some(end) = line[i + 1..].find('`')
+            {
+                let span = line[i + 1..i + 1 + end].trim();
+                if span.starts_with('{') && span.ends_with('}') && !span.starts_with("{\"") {
+                    out.push(span);
+                }
+                i = i + 1 + end + 1;
+            } else {
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
 #[test]
 fn the_cookbook_s_queries_pass_the_schema() {
-    let book = playbooks::load("cookbook", None).unwrap();
-    let blocks: Vec<&str> = (book.split("```graphql\n").skip(1))
-        .map(|b| b.split("```").next().unwrap())
+    let mut texts: Vec<(&str, String)> = playbooks::BUILTIN_NAMES
+        .iter()
+        .map(|&name| (name, playbooks::load(name, None).unwrap()))
         .collect();
-    assert!(blocks.len() > 15);
-    for q in blocks {
-        run(&Snap::default(), q).unwrap_or_else(|e| panic!("{q}{e}"));
+    texts.push(("common", playbooks::COMMON.into()));
+    texts.push(("step", playbooks::STEP.into()));
+    let mut blocks = 0;
+    let mut inline = 0;
+    for (name, text) in &texts {
+        for q in text
+            .split("```graphql\n")
+            .skip(1)
+            .map(|b| b.split("```").next().unwrap())
+        {
+            blocks += 1;
+            run(&Snap::default(), q).unwrap_or_else(|e| panic!("{name}: {q}{e}"));
+        }
+        for q in inline_graphql(text) {
+            inline += 1;
+            run(&Snap::default(), q).unwrap_or_else(|e| panic!("{name}: {q}{e}"));
+        }
     }
+    assert!(blocks > 15);
+    assert!(inline >= 3);
 }
 
 #[test]
@@ -101,7 +147,7 @@ fn every_sdl_field_has_a_resolver_and_every_resolver_a_field() {
             assert!(resolver(o.name, f.name).is_some(), "{}.{}", o.name, f.name);
         }
     }
-    for (ty, name, _) in RESOLVERS {
+    for (ty, name, _) in RESOLVERS.iter().chain(rows::RESOLVERS) {
         assert!(field(ty, name).is_some(), "{ty}.{name} is not in the SDL");
     }
 }
@@ -211,6 +257,7 @@ fn aliases_stop_the_build_once_past_the_limit() {
         env: OnceCell::new(),
         available: OnceCell::new(),
         mission: OnceCell::new(),
+        limits: OnceCell::new(),
         full_mrs: RefCell::default(),
         errors: RefCell::default(),
         read: RefCell::default(),
@@ -361,4 +408,99 @@ fn usage_query_returns_period_totals_and_grouped_rows() {
     .unwrap();
     assert_eq!(all["data"]["usage"]["totals"]["turns"], 2);
     assert_eq!(all["data"]["usage"]["rows"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn agents_query_returns_readiness_models_and_remaining_limits() {
+    let sb = detached_core::git::testutil::Sandbox::new();
+    let now = detached_core::os::now_ms();
+    detached_core::limits::record(
+        &sb.state,
+        "claude",
+        None,
+        &[
+            detached_core::backend::Limit {
+                name: "5h".into(),
+                used: 31.0,
+                resets: Some(now + 3_600_000),
+                read_at: now,
+                of: vec![],
+            },
+            detached_core::backend::Limit {
+                name: "Fable".into(),
+                used: 100.0,
+                resets: Some(now + 7_200_000),
+                read_at: now,
+                of: vec!["fable".into()],
+            },
+            detached_core::backend::Limit {
+                name: "Expired".into(),
+                used: 95.0,
+                resets: Some(now.saturating_sub(60_000)),
+                read_at: now.saturating_sub(120_000),
+                of: vec![],
+            },
+        ],
+    )
+    .unwrap();
+    let query = "{ agents { provider name ready why models { id label efforts } limits { name left resets of } } }";
+    let (unloaded, needs, _) = run(&Snap::default(), query).unwrap();
+    assert_eq!(unloaded["data"]["agents"], Value::Null);
+    assert_eq!(needs, [Need::Agents]);
+
+    let _dir = sb.dir;
+    let snap = Snap {
+        core: Some(Arc::new(sb.state)),
+        agents: Some(vec![
+            AgentSnap {
+                provider: "claude".into(),
+                name: "Claude Agent".into(),
+                ready: true,
+                why: None,
+                models: vec![AgentModelSnap {
+                    id: "sonnet".into(),
+                    label: "Sonnet".into(),
+                    efforts: vec!["medium".into(), "high".into()],
+                }],
+                limits_supported: true,
+            },
+            AgentSnap {
+                provider: "codex".into(),
+                name: "Codex".into(),
+                ready: false,
+                why: Some("Not logged in".into()),
+                models: vec![],
+                limits_supported: false,
+            },
+        ]),
+        ..Snap::default()
+    };
+    let (out, needs, _) = run(&snap, query).unwrap();
+    assert!(needs.is_empty());
+    assert!(out.get("errors").is_none(), "{out}");
+    let rows = out["data"]["agents"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["provider"], "claude");
+    assert_eq!(rows[0]["name"], "Claude Agent");
+    assert_eq!(rows[0]["ready"], true);
+    assert_eq!(rows[0]["why"], Value::Null);
+    assert_eq!(
+        rows[0]["models"],
+        json!([{"id": "sonnet", "label": "Sonnet", "efforts": ["medium", "high"]}])
+    );
+    let limits = rows[0]["limits"].as_array().unwrap();
+    assert_eq!(limits.len(), 2, "{limits:?}");
+    assert_eq!(limits[0]["name"], "5h");
+    assert_eq!(limits[0]["left"], 69.0);
+    let resets = limits[0]["resets"].as_str().unwrap();
+    assert!(!resets.is_empty() && !resets.ends_with(" UTC"), "{resets}");
+    assert_eq!(limits[0]["of"], json!([]));
+    assert_eq!(limits[1]["name"], "Fable");
+    assert_eq!(limits[1]["left"], 0.0);
+    assert_eq!(limits[1]["of"], json!(["fable"]));
+
+    assert_eq!(rows[1]["provider"], "codex");
+    assert_eq!(rows[1]["ready"], false);
+    assert_eq!(rows[1]["why"], "Not logged in");
+    assert_eq!(rows[1]["limits"], json!([]));
 }

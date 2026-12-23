@@ -39,6 +39,23 @@ pub struct Snap {
     pub group: Vec<String>,
     /// Active skills across the session's sources; None until asked for and loaded.
     pub skills: Option<Result<Vec<Skill>, String>>,
+    /// Every known agent's readiness and cached models; None until `Agents` has loaded.
+    pub agents: Option<Vec<AgentSnap>>,
+}
+
+pub struct AgentSnap {
+    pub provider: String,
+    pub name: String,
+    pub ready: bool,
+    pub why: Option<String>,
+    pub models: Vec<AgentModelSnap>,
+    pub limits_supported: bool,
+}
+
+pub struct AgentModelSnap {
+    pub id: String,
+    pub label: String,
+    pub efforts: Vec<String>,
 }
 
 pub enum CouncilDisk {
@@ -190,4 +207,5 @@ pub enum Need {
     SessionSkills,
     Docs(String),
     Processes(String),
+    Agents,
 }

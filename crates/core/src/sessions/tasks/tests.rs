@@ -141,6 +141,51 @@ fn a_bad_edit_changes_nothing() {
 }
 
 #[test]
+fn task_titles_longer_than_80_characters_are_refused() {
+    let sb = Sandbox::new();
+    let (ws, set) = new_mission(&sb.state, None).unwrap();
+    let core = &sb.state;
+    let exact = "a".repeat(80);
+    let padded = format!("  {exact}  ");
+    let wide = "é".repeat(80);
+    let made = edit_as_lead(core, &ws, &set.id, &items(vec![add(&padded)]), lead()).unwrap();
+    assert_eq!(made.tasks[0].title, exact);
+    let made = edit(core, &ws, &set.id, &items(vec![add(&wide)])).unwrap();
+    assert_eq!(made.tasks[1].title, wide);
+
+    let long = "a".repeat(81);
+    for res in [
+        edit(core, &ws, &set.id, &items(vec![add(&long)])),
+        edit_as_lead(core, &ws, &set.id, &items(vec![add(&long)]), lead()),
+        edit(
+            core,
+            &ws,
+            &set.id,
+            &items(vec![Item {
+                id: Some(1),
+                ..add(&long)
+            }]),
+        ),
+    ] {
+        let msg = res.unwrap_err().to_string();
+        assert!(msg.contains("80") && msg.contains("brief"), "{msg}");
+    }
+    let updated = edit(
+        core,
+        &ws,
+        &set.id,
+        &items(vec![Item {
+            id: Some(1),
+            brief: Some("Details go in brief.".into()),
+            ..Item::default()
+        }]),
+    )
+    .unwrap();
+    assert_eq!(updated.tasks[0].title, exact);
+    assert_eq!(updated.tasks[0].brief, "Details go in brief.");
+}
+
+#[test]
 fn a_list_of_0_10_opens_and_starts_nothing_by_itself() {
     let sb = Sandbox::new();
     let (ws, set) = new_mission(&sb.state, None).unwrap();

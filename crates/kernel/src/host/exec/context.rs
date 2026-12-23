@@ -443,6 +443,58 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    pub(super) fn limits(&self) -> &detached_core::limits::Snapshot {
+        self.limits.get_or_init(|| {
+            self.snap
+                .core
+                .as_deref()
+                .and_then(|core| detached_core::limits::Snapshot::load(core).ok())
+                .unwrap_or_default()
+        })
+    }
+
+    pub(super) fn agents(&self) -> Result<Out<'a>, String> {
+        let Some(agents) = self.snap.agents.as_deref() else {
+            self.needs.borrow_mut().push(Need::Agents);
+            return Err("agents did not load in time".into());
+        };
+        let now = detached_core::os::now_ms();
+        let limits = self.limits();
+        let rows = agents
+            .iter()
+            .map(|a| {
+                let models: Vec<Value> = a
+                    .models
+                    .iter()
+                    .map(|m| json!({"id": m.id, "label": m.label, "efforts": m.efforts}))
+                    .collect();
+                let windows: Vec<Value> = if a.limits_supported {
+                    limits
+                        .current(&a.provider)
+                        .iter()
+                        .filter(|l| l.used.is_finite() && l.resets.is_none_or(|at| at > now))
+                        .map(|l| {
+                            let left = ((100.0 - l.used.clamp(0.0, 100.0)) * 10.0).round() / 10.0;
+                            let resets = l.resets.map(detached_core::limits::reset_time);
+                            json!({"name": l.name, "left": left, "resets": resets, "of": l.of})
+                        })
+                        .collect()
+                } else {
+                    vec![]
+                };
+                json!({
+                    "provider": a.provider,
+                    "name": a.name,
+                    "ready": a.ready,
+                    "why": a.why,
+                    "models": models,
+                    "limits": windows,
+                })
+            })
+            .collect();
+        Ok(Out::Rows(rows))
+    }
+
     pub(super) fn error(&self, message: String, path: &[Value]) {
         let e = json!({"message": message, "path": path});
         let mut errors = self.errors.borrow_mut();

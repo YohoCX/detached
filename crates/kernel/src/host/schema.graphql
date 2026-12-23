@@ -9,6 +9,7 @@ type Query {
   playbooks(repo: String): [PlaybookInfo!]! # built-ins, repo playbooks, and enabled plugin playbooks
   playbook(name: String!, repo: String): String # built-in, repo, or <plugin-id>:<name>; omit repo for defaults
   sessions(repo: String): [Session!]!
+  agents: [Agent!] # every known agent, its readiness, last listed models and remaining limits
   councils(run: String, repo: String): [Council!]! # this session's runs and its conductor's; a participant its own run alone
   inbox(all: Boolean): [Message!]!           # this session's unread messages, or all; read once returned
   inboxPage(after: String, limit: Int, all: Boolean): [Message!]! # up to 32 KiB of text, default 50 rows (1-100). Pass the last cursor to continue.
@@ -101,6 +102,12 @@ type Message { id: ID!  from: String!  replyTo: ID  text: String!  read: Boolean
                cursor: String!  complete: Boolean! }
 type Session { id: ID!  provider: String!  model: String  title: String  state: SessionState!
                repo: Repo }
+type Agent {
+  provider: String!  name: String!  ready: Boolean!  why: String
+  models: [AgentModel!]!  limits: [AgentLimit!]!
+}
+type AgentModel { id: String!  label: String!  efforts: [String!]! }
+type AgentLimit { name: String!  left: Float!  resets: String  of: [String!]! }
 enum ChangeKind { ADDED MODIFIED DELETED RENAMED CONFLICTED UNTRACKED }
 enum MrState { OPENED MERGED CLOSED }
 enum SessionState { IDLE RUNNING WAITING ENDED }

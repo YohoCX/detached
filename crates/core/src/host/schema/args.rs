@@ -352,7 +352,7 @@ pub(super) fn track() -> Value {
     let texts = |d: &str| json!({"type": "array", "items": {"type": "string"}, "description": d});
     let item = json!({
         "id": {"type": "integer", "description": "A task's id; leave out to add one"},
-        "title": text("What to do, in a line; required for a new task"),
+        "title": text("the result in the owner's words, up to eight words"),
         "brief": text("What the worker has to know beyond the title: what may change, what was decided, where to look"),
         "check": text("How the worker proves it is done"),
         "repo": text("The repository's name or path; needed when the mission has several"),

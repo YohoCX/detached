@@ -16,6 +16,17 @@ const SCOPE: &str = "Estimate scope in work items, files and repositories likely
     decisions the owner must make, and whether the work fits in one agent context. Never estimate \
     time or usage. Leave those estimates to Detached. Revise the scope when the owner corrects it.";
 
+pub const COMMON: &str = include_str!("playbooks/common.md");
+pub const STEP: &str = include_str!("playbooks/step.md");
+pub const BUILTIN_NAMES: [&str; 6] = [
+    "work",
+    "brainstorm",
+    "plan-review",
+    "loop",
+    "cookbook",
+    "conductor",
+];
+
 const BUILTINS: [(&str, &str); 6] = [
     ("work", include_str!("playbooks/work.md")),
     ("brainstorm", include_str!("playbooks/brainstorm.md")),
@@ -346,10 +357,10 @@ mod tests {
     #[test]
     fn the_playbooks_describe_the_work_and_estimate_scope() {
         for (name, expected) in [
-            ("work", "call `work`"),
+            ("work", "`work` fits"),
             ("brainstorm", "\"mode\": \"brainstorm\""),
             ("plan-review", "\"mode\": \"plan-review\""),
-            ("loop", "`report_step`"),
+            ("loop", "`resume_loop`"),
         ] {
             let text = load(name, None).unwrap();
             assert!(text.contains(expected), "{text}");
@@ -361,16 +372,32 @@ mod tests {
     }
 
     #[test]
-    fn built_in_playbooks_name_no_budget_number() {
-        for (name, text) in BUILTINS {
-            for line in text.lines() {
-                if line.to_ascii_lowercase().contains("budget") {
-                    assert!(
-                        !line.chars().any(|c| c.is_ascii_digit()),
-                        "{name} names a budget number: {line}"
-                    );
-                }
-            }
+    fn built_in_playbooks_drop_budget_and_stay_within_size_limits() {
+        let texts: [(&str, &str, usize); 9] = [
+            ("common", COMMON, 220),
+            (
+                "session_chat",
+                crate::backend::SESSION_CHAT_INSTRUCTIONS,
+                220,
+            ),
+            ("step", STEP, 170),
+            ("conductor", BUILTINS[5].1, 1000),
+            ("work", BUILTINS[0].1, 200),
+            ("loop", BUILTINS[3].1, 200),
+            ("brainstorm", BUILTINS[1].1, 130),
+            ("plan-review", BUILTINS[2].1, 130),
+            ("cookbook", BUILTINS[4].1, 2900),
+        ];
+        for (name, text, max_words) in texts {
+            assert!(
+                !text.to_ascii_lowercase().contains("budget"),
+                "{name} mentions budget"
+            );
+            let words = text.split_whitespace().count();
+            assert!(
+                words <= max_words,
+                "{name} has {words} words (limit {max_words})"
+            );
         }
     }
 
