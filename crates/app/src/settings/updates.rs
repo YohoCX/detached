@@ -155,7 +155,7 @@ impl Render for Updates {
             .control(
                 button("settings.first.open", "Open").on_click(|_, window, cx| {
                     super::close(cx);
-                    pages::open(super::first::FIRST, window, cx);
+                    pages::open(pages::FIRST, window, cx);
                 }),
             );
         let tour = setting("settings.tour", "Tour")

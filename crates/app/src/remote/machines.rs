@@ -373,7 +373,7 @@ fn turn_on(host: Option<&HostView>) -> Button {
         .quiet()
         .on_click(move |_, _, cx| {
             go(cx);
-            cx.defer(|cx| super::open(cx, "remote"));
+            cx.defer(|cx| crate::settings::open(cx, "remote"));
         })
 }
 

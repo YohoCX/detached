@@ -12,6 +12,7 @@ pub const REPOSITORY: &str = "repository";
 /// A file opened from outside.
 pub const FILE: &str = "file";
 pub const MACHINES: &str = "machines";
+pub const FIRST: &str = "first-start";
 pub const HISTORY: &str = "history";
 pub const AGENTS: &str = "agents";
 pub const ISSUES: &str = "issues";

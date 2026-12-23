@@ -3,24 +3,19 @@
 
 use detached_core::asks::{self, Row, Rule, Rules};
 use gpui_kit::{
-    AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, SharedString, Window,
+    AnyView, App, Context, IntoElement, ParentElement, Render, SharedString, Window,
     prelude::FluentBuilder,
 };
 use kernel::settings::Settings;
 use kit::controls::{button, segmented, tag};
 use kit::patterns::{Setting, setting, settings, settings_page};
 
-use super::save;
+use super::{save, shows_settings};
 
 struct Page;
 
 pub(super) fn page(_: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|cx| {
-        cx.observe(&Settings::global(cx), |_, _, cx| cx.notify())
-            .detach();
-        Page
-    })
-    .into()
+    shows_settings(Page, cx)
 }
 
 fn row(row: Row, rules: &Rules) -> Setting {

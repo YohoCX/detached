@@ -385,7 +385,7 @@ impl Render for Screen {
                     cx.emit(DismissEvent);
                 }
             }))
-            .child(super::ground::stand(page, false, cx));
+            .child(super::ground::on_ground(page, false, cx));
         let all = div().w(vp.width).h(vp.height).child(
             div()
                 .size_full()

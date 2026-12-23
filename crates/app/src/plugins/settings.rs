@@ -14,7 +14,7 @@ use gpui_kit::{
     AnyView, App, AppContext, AsyncWindowContext, Context, Entity, IntoElement, ParentElement,
     PathPromptOptions, PromptLevel, Render, Subscription, WeakEntity, Window,
 };
-use kernel::calls::{Machine, Scope as Route};
+use kernel::calls::Scope as Route;
 use kernel::plugins::Edit;
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
@@ -369,79 +369,15 @@ impl Page {
                         Change::Add(_) | Change::AddDev(_) | Change::Update(_)
                     );
                 let folder = if pick {
-                    let picked = page
-                        .update(cx, |_, cx| {
-                            cx.prompt_for_paths(PathPromptOptions {
-                                files: false,
-                                directories: true,
-                                multiple: false,
-                                prompt: None,
-                            })
-                        })
-                        .map_err(|_| Error::Cancelled)?;
-                    let Ok(paths) = picked.await else {
-                        return Ok(false);
-                    };
-                    let Some(path) = paths
-                        .map_err(|e| Error::Other(e.to_string()))?
-                        .and_then(|paths| paths.into_iter().next())
-                    else {
-                        return Ok(false);
-                    };
-                    Some(path)
+                    match pick_folder(&page, cx).await? {
+                        Some(path) => Some(path),
+                        None => return Ok(false),
+                    }
                 } else {
                     folder
                 };
-                if let Change::Remove(p) = &change
-                    && !p.dev
-                {
-                    let title = format!("Remove {}?", p.manifest.id);
-                    let detail = format!(
-                        "Detached deletes its installed copy at {}.",
-                        p.dir.display()
-                    );
-                    let prompt = page.update_in(cx, |_, w, cx| {
-                        w.prompt(
-                            PromptLevel::Warning,
-                            &title,
-                            Some(&detail),
-                            &["Remove", "Cancel"],
-                            cx,
-                        )
-                    });
-                    let Ok(prompt) = prompt else { return Ok(false) };
-                    if !matches!(prompt.await, Ok(0)) {
-                        return Ok(false);
-                    }
-                }
-                if let Change::Disable(plugin) = &change {
-                    let active = page
-                        .update(cx, |_, cx| {
-                            super::tab::open_tuis(plugin, &scope.id().machine, cx)
-                        })
-                        .map_err(|_| Error::Cancelled)?;
-                    if !active.is_empty() {
-                        let name = plugin_title(plugin);
-                        let title = format!("Turn off {name}?");
-                        let detail = format!(
-                            "Turning it off ends these TUI sessions:\n{}",
-                            active.join("\n")
-                        );
-                        let prompt = page
-                            .update_in(cx, |_, window, cx| {
-                                window.prompt(
-                                    PromptLevel::Warning,
-                                    &title,
-                                    Some(&detail),
-                                    &["Cancel", "Turn off"],
-                                    cx,
-                                )
-                            })
-                            .map_err(|_| Error::Cancelled)?;
-                        if !matches!(prompt.await, Ok(1)) {
-                            return Ok(false);
-                        }
-                    }
+                if !sure(&change, &scope, &page, cx).await? {
+                    return Ok(false);
                 }
                 let edit = match change {
                     Change::Add(scope) => Edit::Add(scope, folder.ok_or(Error::Cancelled)?),
@@ -720,19 +656,79 @@ fn secret_placeholder(secret: &Secret, saved: bool) -> String {
     }
 }
 
+async fn pick_folder(
+    page: &WeakEntity<Page>,
+    cx: &mut AsyncWindowContext,
+) -> Result<Option<PathBuf>> {
+    let picked = page
+        .update(cx, |_, cx| {
+            cx.prompt_for_paths(PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: None,
+            })
+        })
+        .map_err(|_| Error::Cancelled)?;
+    let Ok(paths) = picked.await else {
+        return Ok(None);
+    };
+    let paths = paths.map_err(|e| Error::Other(e.to_string()))?;
+    Ok(paths.and_then(|paths| paths.into_iter().next()))
+}
+
+/// Asks before a change that deletes files or ends what runs.
+async fn sure(
+    change: &Change,
+    scope: &Route,
+    page: &WeakEntity<Page>,
+    cx: &mut AsyncWindowContext,
+) -> Result<bool> {
+    let (title, detail, buttons, yes) = match change {
+        Change::Remove(p) if !p.dev => (
+            format!("Remove {}?", p.manifest.id),
+            format!(
+                "Detached deletes its installed copy at {}.",
+                p.dir.display()
+            ),
+            ["Remove", "Cancel"],
+            0,
+        ),
+        Change::Disable(plugin) => {
+            let active = page
+                .update(cx, |_, cx| {
+                    super::tab::open_tuis(plugin, &scope.id().machine, cx)
+                })
+                .map_err(|_| Error::Cancelled)?;
+            if active.is_empty() {
+                return Ok(true);
+            }
+            (
+                format!("Turn off {}?", plugin_title(plugin)),
+                format!(
+                    "Turning it off ends these TUI sessions:\n{}",
+                    active.join("\n")
+                ),
+                ["Cancel", "Turn off"],
+                1,
+            )
+        }
+        _ => return Ok(true),
+    };
+    let prompt = page
+        .update_in(cx, |_, window, cx| {
+            window.prompt(PromptLevel::Warning, &title, Some(&detail), &buttons, cx)
+        })
+        .map_err(|_| Error::Cancelled)?;
+    Ok(matches!(prompt.await, Ok(n) if n == yes))
+}
+
 impl Render for Page {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_texts(window, cx);
         let fault = self.error.as_ref().or(self.list.read(cx).error.as_ref());
         let fault = fault.map(|e| said("plugins.error", e.clone(), Tone::Bad));
-        let on = match &self.scope.id().machine {
-            Machine::Host(host) => Some(said(
-                "settings.plugins.host",
-                format!("On {}", crate::remote::host_name(host, cx)),
-                Tone::Dim,
-            )),
-            Machine::Local => None,
-        };
+        let on = crate::settings::on_host("settings.plugins.host", self.scope.id(), cx);
         let page = match self.shows {
             Shows::Installed => settings_page("settings.plugins", "Installed", []),
             Shows::Catalog => settings_page("settings.catalog", "Catalog", []),

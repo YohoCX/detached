@@ -3,9 +3,7 @@
 use detached_core::adapters::Provider;
 use detached_core::backend::{Model, effort_label};
 use detached_core::chat_settings::{Preset, Works};
-use gpui_kit::{
-    AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, SharedString, Window,
-};
+use gpui_kit::{AnyView, App, Context, IntoElement, ParentElement, Render, SharedString, Window};
 use kernel::settings::Settings;
 use kit::controls::{segmented, select};
 use kit::patterns::{empty, setting, settings, settings_page};
@@ -18,12 +16,7 @@ const WORKS: [(Works, &str); 2] = [
 struct Page;
 
 pub(super) fn page(_: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|cx| {
-        cx.observe(&Settings::global(cx), |_, _, cx| cx.notify())
-            .detach();
-        Page
-    })
-    .into()
+    crate::settings::shows_settings(Page, cx)
 }
 
 fn save(cx: &mut App, edit: impl FnOnce(&mut Preset) + Send + 'static) {

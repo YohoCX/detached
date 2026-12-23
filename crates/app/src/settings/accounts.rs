@@ -11,7 +11,7 @@ use gpui_kit::{
     IntoElement, ParentElement, Render, SharedString, Styled, Task, Window, div,
     prelude::FluentBuilder,
 };
-use kernel::calls::{JiraEdit, Machine, Scope, ScopeId, SettingsEdit, SettingsPage};
+use kernel::calls::{JiraEdit, Scope, ScopeId, SettingsEdit, SettingsPage};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
@@ -547,14 +547,7 @@ impl Render for Page {
         let add: Button = button("accounts.add", "Add account")
             .disabled(self.form.is_some())
             .on_click(cx.listener(|page, _, window, cx| page.open(None, window, cx)));
-        let host = match &self.scope.id().machine {
-            Machine::Host(host) => Some(said(
-                "accounts.host",
-                format!("On {}", crate::remote::host_name(host, cx)),
-                Tone::Dim,
-            )),
-            Machine::Local => None,
-        };
+        let host = super::on_host("accounts.host", self.scope.id(), cx);
         let rows = entries.iter().enumerate();
         let rows: Vec<_> = rows.map(|(n, e)| self.row(n, e, cx)).collect();
         let none = self.entries.is_some() && rows.is_empty() && self.form.is_none();

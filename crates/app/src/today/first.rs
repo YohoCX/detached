@@ -15,15 +15,13 @@ use kit::patterns::{page, said, setting, settings};
 use ui::fmt::count;
 
 use crate::pages::{self, Page, PageSpec, Place};
-use crate::{remote, repos, tour};
-
-pub(super) const FIRST: &str = "first-start";
+use crate::{remote, repos, settings, tour};
 
 pub(super) fn register(cx: &mut App) {
     pages::register(
         cx,
         PageSpec {
-            id: FIRST.into(),
+            id: pages::FIRST.into(),
             title: "First start".into(),
             icon: Icon::Today,
             place: Place::Hidden,
@@ -39,7 +37,7 @@ pub fn welcome(cx: &mut App) {
     let bare = tour::seen_version(cx).is_none() && !ready(cx);
     match crate::window::main_window(cx).filter(|_| bare) {
         Some(window) => {
-            _ = window.update(cx, |_, window, cx| pages::open(FIRST, window, cx));
+            _ = window.update(cx, |_, window, cx| pages::open(pages::FIRST, window, cx));
         }
         None => tour::auto_start(cx),
     }
@@ -72,7 +70,7 @@ impl First {
         let ws = Workspace::get(cx);
         let scope = ws.local_id().clone();
         if let Some(scope) = ws.scope_in(&scope) {
-            super::notice_failure(scope.edit_agents(cx, Edit::Scan), cx);
+            settings::notice_failure(scope.edit_agents(cx, Edit::Scan), cx);
         }
         let agents = Agents::in_scope(cx, &scope);
         let hosts = remote::Hosts::global(cx);
@@ -97,7 +95,7 @@ impl First {
     fn added(&mut self, ws: Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) {
         if self.adding && !ws.read(cx).repos().is_empty() {
             self.adding = false;
-            pages::open(FIRST, window, cx);
+            pages::open(pages::FIRST, window, cx);
         }
         cx.notify();
     }
@@ -111,7 +109,7 @@ impl First {
         self._load = kernel::spawn_entity(cx, async move |this, cx| {
             if let Ok(data) = read.await {
                 _ = this.update(cx, |this, cx| {
-                    this.accounts = super::accounts::entries(&data).len();
+                    this.accounts = settings::accounts_in(&data);
                     cx.notify();
                 });
             }
@@ -169,7 +167,7 @@ impl Render for First {
             "agents",
             "An agent",
             line,
-            button("first.agents", "Set up").on_click(|_, _, cx| super::open(cx, "agents")),
+            button("first.agents", "Set up").on_click(|_, _, cx| settings::open(cx, "agents")),
         )
         .when(!can, |row| row.control(tag("Advised")));
         let names: Vec<_> = machines.iter().map(|m| m.name.as_str()).collect();
@@ -191,7 +189,7 @@ impl Render for First {
                 0 => "GitHub, GitLab or Jira, for merge requests and issues".into(),
                 n => format!("{} here", count(n, "account", "accounts")),
             },
-            button("first.accounts", "Add").on_click(|_, _, cx| super::open(cx, "accounts")),
+            button("first.accounts", "Add").on_click(|_, _, cx| settings::open(cx, "accounts")),
         );
         let start = button("first.start", "Start")
             .main()
@@ -204,7 +202,7 @@ impl Render for First {
             let line = "It starts with one repository, or a machine that has some";
             said("first.need", line, Tone::Dim)
         });
-        page(FIRST, "What Detached works with")
+        page(pages::FIRST, "What Detached works with")
             .action(start)
             .child(settings().children([own, agent, machine, account]))
             .children(need)

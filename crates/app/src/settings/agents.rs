@@ -12,7 +12,7 @@ use gpui_kit::{
     Styled, Task, Window, div, prelude::FluentBuilder,
 };
 use kernel::agents::{Agents, Edit, Row, State};
-use kernel::calls::{Machine, Scope};
+use kernel::calls::Scope;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
@@ -23,9 +23,8 @@ use kit::controls::{
 use kit::patterns::{Setting, said, setting, settings, settings_page};
 use kit::tokens::space;
 
-use super::console::{Closed, Console, console};
-use super::notice_failure;
-use crate::terminal;
+use super::{notice_failure, on_host};
+use crate::terminal::{self, Closed, Console, console};
 
 /// How often a login on the page is checked for having worked.
 const LOGIN_EVERY: Duration = Duration::from_secs(4);
@@ -404,13 +403,7 @@ impl Render for Page {
                 cx,
             )
             .busy(a.checking);
-        let host = match &self.scope.id().machine {
-            Machine::Host(host) => {
-                let line = format!("On {}", crate::remote::host_name(host, cx));
-                Some(said("settings.agents.host", line, Tone::Dim))
-            }
-            Machine::Local => None,
-        };
+        let host = on_host("settings.agents.host", self.scope.id(), cx);
         let rows: Vec<_> = (a.rows.iter().enumerate())
             .map(|r| self.agent(r, a, &config, cx))
             .collect();

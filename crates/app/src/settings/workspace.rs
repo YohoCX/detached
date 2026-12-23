@@ -7,7 +7,7 @@ use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window,
     div, prelude::FluentBuilder,
 };
-use kernel::calls::{Machine, Scope, ScopeId, WorkspaceEdit};
+use kernel::calls::{Scope, ScopeId, WorkspaceEdit};
 use kernel::settings::Settings;
 use kernel::sharing::{SharingEdit, TrustEdit, TrustTarget};
 use kernel::workspace::Workspace;
@@ -16,8 +16,8 @@ use kit::controls::{FieldEvent, FieldState, button, field, toggle};
 use kit::patterns::{said, setting, settings, settings_page};
 use kit::tokens::width;
 
-use super::notice_failure;
-use crate::repos::workspace_then;
+use super::{notice_failure, on_host};
+use crate::repos::{self, workspace_then};
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
@@ -149,7 +149,7 @@ impl Page {
             row.control(rename).when(!current, |row| {
                 row.control(button("use", "Use").on_click(move |_, _, cx| {
                     let (machine, workspace) = (machine.clone(), open.clone());
-                    crate::repos::switch_only(ScopeId { machine, workspace }, cx)
+                    repos::switch_only(ScopeId { machine, workspace }, cx)
                 }))
                 .control(button("delete", "Delete").quiet().on_click(cx.listener(
                     move |page, _, _, cx| {
@@ -173,13 +173,7 @@ impl Render for Page {
         let name = w.name(cx).unwrap_or("Workspace").to_owned();
         let saved = Settings::in_scope(cx, scope.id());
         let all = saved.map_or_else(Vec::new, |s| s.workspaces.clone());
-        let host = match &scope.id().machine {
-            Machine::Host(host) => {
-                let line = format!("On {}", crate::remote::host_name(host, cx));
-                Some(said("settings.workspace.host", line, Tone::Dim))
-            }
-            Machine::Local => None,
-        };
+        let host = on_host("settings.workspace.host", scope.id(), cx);
 
         let mains = w.repos().iter().filter(|r| r.worktree_of.is_none());
         let repos: Vec<_> = (mains.enumerate())
@@ -211,7 +205,7 @@ impl Render for Page {
             .then(|| said("settings.workspace.empty", "No repositories yet", Tone::Dim));
         let add = button("settings.workspace.add", "Add a folder").on_click(|_, window, cx| {
             super::close(cx);
-            crate::repos::open_add(window, cx);
+            repos::open_add(window, cx);
         });
         let repositories = settings()
             .title(format!("Repositories of {name}"))
