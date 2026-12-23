@@ -174,6 +174,10 @@ workspaces.
 Merge requests, Pipelines and Issues are pages: their keys open them and do not close them again. As
 tabs beside a chat they are added with the panel's +.
 
+Chats have no list among the tools. Mod+K finds a chat by its words, and the menu of its row renames,
+archives, deletes or ends it. Past chats are in History, and a new chat of the main checkouts is in
+their row's menu.
+
 ## Popup screens
 
 Popup screens (such as Ports) and pickers share one fixed key contract. A picker is a list that is

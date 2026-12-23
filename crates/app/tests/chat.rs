@@ -27,9 +27,8 @@ use gpui_kit::base::dock::{DockAreaState, PanelInfo, PanelState};
 use gpui_kit::base::test_support::texts;
 use gpui_kit::test::{ElementSnapshot, TestQueryExt, TestWindowExt};
 use gpui_kit::{
-    AppContext, ClipboardEntry, ClipboardItem, ExternalPaths, Image, ImageFormat, Role,
-    ScrollDelta, SharedString, SystemNotificationResponse, TestAppContext, VisualTestContext,
-    point, px, size,
+    ClipboardEntry, ClipboardItem, ExternalPaths, Image, ImageFormat, Role, ScrollDelta,
+    SharedString, SystemNotificationResponse, TestAppContext, VisualTestContext, point, px, size,
 };
 use kernel::doc::Doc;
 use kernel::repo::Repo;
@@ -1267,6 +1266,7 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     });
     let row = SharedString::from(format!("sessions.row.{session}"));
     cx.click(row.clone());
+    assert!(cx.find("tab.chats").is_none(), "a tab of 0.10");
     new_chat(cx);
     let repo = detached_core::os::canonical(&cx.sb.root().join("adopted"))
         .unwrap()
@@ -1277,19 +1277,6 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     };
     let owner = detached_core::sessions::chat_owner(&cx.sb.state, &cwd).unwrap();
     assert_eq!(owner.1, session);
-    open_tab(cx, "tab.chats");
-    wait_until(cx, |cx| {
-        label(cx, ("chats.past", 0usize)).as_deref() == Some("Adopted worktree history")
-    });
-    assert!(cx.find(("chats.past", 1usize)).is_none());
-    cx.click("chats.new");
-    let places: Vec<_> = (0..8usize)
-        .filter_map(|n| label(cx, ("menu.item", n)))
-        .collect();
-    assert_eq!(places, ["This mission", "solo", "Refresh"]);
-    cx.press("escape");
-
-    back_to_chat(cx);
     say(cx, "write brief.md Scratch; hello");
     wait_for_item(cx, "said hello");
     assert_eq!(

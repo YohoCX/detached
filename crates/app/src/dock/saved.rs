@@ -23,9 +23,13 @@ pub(super) struct SavedLayout {
 }
 
 impl SavedLayout {
-    /// Before 0.11 the chats and the files stood among the other tabs.
+    /// Before 0.11 the chats, a list of them and the files stood among the other tabs.
     pub(super) fn gather(&mut self, workspace: &str, session: &str) {
         let center = &mut self.dock.center;
+        held::take(
+            center,
+            &|p| matches!(saved_doc(p, workspace, session), Some(Doc::Tool { name, .. }) if name == "chats"),
+        );
         let chat = |doc: &Doc| matches!(doc, Doc::Chat { .. });
         for (held, wanted) in [
             (&mut self.chats, &chat as &dyn Fn(&Doc) -> bool),
