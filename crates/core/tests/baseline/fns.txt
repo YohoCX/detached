@@ -1,6 +1,5 @@
-crates/app/src/chat/list.rs line 161
 crates/app/src/chat/open/history.rs chats_of 216
-crates/app/src/chat/view.rs new 163
+crates/app/src/chat/view.rs new 149
 crates/app/src/chat/view/transcript.rs transcript 124
 crates/app/src/council/flow.rs layout 171
 crates/app/src/council/timeline.rs layout 138
@@ -16,7 +15,6 @@ crates/app/src/jira/board.rs render_card 218
 crates/app/src/jira/board.rs render_filter_row 166
 crates/app/src/jira/view.rs render_list 218
 crates/app/src/main.rs main 202
-crates/app/src/plugins/log_tab.rs render 142
 crates/app/src/plugins/tab.rs render 240
 crates/app/src/remote.rs install_inner 143
 crates/app/src/remote/ports.rs build_screen 127
