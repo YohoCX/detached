@@ -167,7 +167,7 @@ fn starts_council_from_an_mr_page(cx: &mut TestAppContext) {
         app.workspace(|w, _| w.shown().cloned()),
         Some(Doc::Council { ref task, .. }) if task == "mr_7"
     ));
-    wait_watched(&mut app, |cx| round_over(cx));
+    wait_watched(&mut app, round_over);
     wait_until(&mut app, |cx| cx.find("council.finding.f1-1").is_some());
 }
 
@@ -295,7 +295,7 @@ fn starts_council_from_a_markdown_file(cx: &mut TestAppContext) {
         app.workspace(|w, _| w.shown().cloned()),
         Some(Doc::Council { ref task, .. }) if task == "doc_PLAN.md"
     ));
-    wait_watched(&mut app, |cx| round_over(cx));
+    wait_watched(&mut app, round_over);
     wait_until(&mut app, |cx| cx.find("council.finding.f1-1").is_some());
 }
 

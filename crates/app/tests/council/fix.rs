@@ -238,7 +238,7 @@ fn a_remote_branch_s_fix_offers_no_merge_and_keeps_its_branch(cx: &mut TestAppCo
         round,
     };
     app.workspace(|w, cx| w.show(doc, cx));
-    wait_watched(&mut app, |cx| round_over(cx));
+    wait_watched(&mut app, round_over);
     wait_until(&mut app, |cx| cx.find("council.finding.f1-1").is_some());
     wait_until(&mut app, |cx| cx.find("council.fix").is_some());
 
@@ -283,7 +283,7 @@ fn a_recheck_that_cannot_start_shows_why_and_offers_re_check(cx: &mut TestAppCon
         cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
     });
     app.click("council.form.start");
-    wait_watched(&mut app, |cx| round_over(cx));
+    wait_watched(&mut app, round_over);
     wait_until(&mut app, |cx| cx.find("council.finding.f1-1").is_some());
     wait_until(&mut app, |cx| cx.find("council.fix").is_some());
     quiet(&app.sb);
@@ -324,7 +324,7 @@ fn a_fix_whose_re_check_fails_merges_only_anyway_after_a_confirm(cx: &mut TestAp
         cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
     });
     app.click("council.form.start");
-    wait_watched(&mut app, |cx| round_over(cx));
+    wait_watched(&mut app, round_over);
     wait_until(&mut app, |cx| cx.find("council.finding.f1-1").is_some());
     wait_until(&mut app, |cx| cx.find("council.fix").is_some());
     // The finder raises x again in the re-check: the Fix leaves it.
@@ -398,7 +398,7 @@ fn an_mr_s_triage_from_the_council_app_shows_six_answers_and_its_fix_keeps_its_b
         round,
     };
     app.workspace(|w, cx| w.show(doc, cx));
-    wait_watched(&mut app, |cx| round_over(cx));
+    wait_watched(&mut app, round_over);
     wait_until(&mut app, |cx| cx.find("council.finding.f1-1").is_some());
     wait_until(&mut app, |cx| cx.find("council.fix").is_some());
     quiet(&app.sb);
@@ -421,7 +421,7 @@ fn an_mr_s_triage_from_the_council_app_shows_six_answers_and_its_fix_keeps_its_b
         "an MR is no branch to mark"
     );
     app.click("council.form.start");
-    wait_watched(&mut app, |cx| round_over(cx));
+    wait_watched(&mut app, round_over);
     wait_until(&mut app, |cx| cx.find("council.outcome").is_some());
     assert_eq!(
         label(&mut app, "council.outcome").as_deref(),
@@ -470,7 +470,7 @@ fn a_commit_of_a_fix_opens_what_it_changed(cx: &mut TestAppContext) {
         cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
     });
     app.click("council.form.start");
-    wait_watched(&mut app, |cx| round_over(cx));
+    wait_watched(&mut app, round_over);
     wait_until(&mut app, |cx| cx.find("council.finding.f1-1").is_some());
     wait_until(&mut app, |cx| cx.find("council.fix").is_some());
     quiet(&app.sb);

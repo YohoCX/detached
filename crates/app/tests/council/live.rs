@@ -65,7 +65,7 @@ fn a_live_review_starts_from_the_council_app_and_ends_with_a_verified_card_whose
     );
     app.click("council.form.start");
     wait_until(&mut app, |cx| cx.find("council.live").is_some());
-    wait_watched(&mut app, |cx| round_over(cx));
+    wait_watched(&mut app, round_over);
     assert_eq!(label(&mut app, "council.state").as_deref(), Some("Done"));
     assert!(app.find("council.ended").is_none(), "the head has said it");
     assert!(app.find(("council.participant.live", 0usize)).is_none());
@@ -144,7 +144,7 @@ fn a_live_finding_defers_reopens_and_is_dismissed_and_the_loop_runs_its_next_rou
         cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
     });
     app.click("council.form.start");
-    wait_watched(&mut app, |cx| round_over(cx));
+    wait_watched(&mut app, round_over);
     wait_until(&mut app, |cx| {
         label(cx, "council.mark.f1-1").as_deref() == Some("confirmed · open")
     });
@@ -199,7 +199,7 @@ fn a_live_finding_defers_reopens_and_is_dismissed_and_the_loop_runs_its_next_rou
         label(cx, "council.task.loop").as_deref() == Some("1 major or critical still open")
     });
     app.click("council.task.next");
-    wait_watched(&mut app, |cx| round_over(cx));
+    wait_watched(&mut app, round_over);
     wait_until(&mut app, |cx| {
         label(cx, "council.compare").is_some_and(|c| c.ends_with(": 1 still open"))
     });
@@ -341,7 +341,7 @@ fn a_dialectic_and_a_brainstorm_on_a_question_from_the_council_app_show_their_ou
             cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
         });
         app.click("council.form.start");
-        wait_watched(app, |cx| round_over(cx));
+        wait_watched(app, round_over);
         wait_until(app, |cx| cx.find("council.outcome").is_some());
     };
 
@@ -588,7 +588,7 @@ fn council_live_participants_and_stats_toggle_keep_stable_bounds(cx: &mut TestAp
     });
     app.click("council.form.start");
     wait_until(&mut app, |cx| cx.find("council.live").is_some());
-    wait_watched(&mut app, |cx| round_over(cx));
+    wait_watched(&mut app, round_over);
 
     let council = app.update(|_, cx| live::all(cx).into_iter().next().unwrap());
     app.update(|w, cx| {
@@ -769,7 +769,7 @@ fn live_participants_render_as_one_line_rows_hiding_empty_tokens_with_tooltip_de
         cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
     });
     app.click("council.form.start");
-    wait_watched(&mut app, |cx| round_over(cx));
+    wait_watched(&mut app, round_over);
 
     let council = app.update(|_, cx| live::all(cx).into_iter().next().unwrap());
     app.update(|w, cx| {
@@ -1648,7 +1648,7 @@ fn agent_council_keeps_picked_tab_while_person_council_opens_and_shows_truthful_
     );
 
     fs::write(app.sb.path("claude/go"), "").unwrap();
-    wait_watched(&mut app, |cx| round_over(cx));
+    wait_watched(&mut app, round_over);
     wait_until(&mut app, |cx| {
         label(cx, "council.reported").as_deref() == Some("2/2 reported")
     });
