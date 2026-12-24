@@ -21,8 +21,8 @@ jobs:
       matrix:
         os: [macos-latest, ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.os }}
-    # Windows builds and runs the UI tests slowest.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 150 || 60 }}
+    # Windows is the slowest, and a hosted Mac may take twice its usual time.
+    timeout-minutes: ${{ matrix.os == 'ubuntu-22.04' && 60 || 150 }}
     defaults:
       run:
         shell: bash
