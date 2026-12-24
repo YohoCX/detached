@@ -23,7 +23,7 @@ use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::{Icon, column, divider, list_keys, on_escape, row, scroll, small, title};
+use kit::basis::{Icon, column, list_keys, on_escape, row, scroll, small, title};
 use kit::controls::{Button, button};
 use kit::patterns::{banner, empty};
 use kit::tokens::{height, space, width};
@@ -666,10 +666,14 @@ impl Render for Processes {
                         .pb(space::SM),
                     )
                 })
-                .child(scroll("processes.body", middle(body).pb(space::LG)))
-                .when_some(footer, |d, foot| {
-                    d.child(divider(cx))
-                        .child(middle(foot).flex_none().py(space::SM))
+                .map(|d| {
+                    let body = scroll("processes.body", middle(body).pb(space::LG));
+                    let Some(foot) = footer else {
+                        return d.child(body);
+                    };
+                    // As tall as the fields, so their buttons stand right under them.
+                    d.child(column().flex_initial().min_h_0().gap_0().child(body))
+                        .child(middle(foot).flex_none().pb(space::LG))
                 }),
             {
                 let this = cx.weak_entity();
