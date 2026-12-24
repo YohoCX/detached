@@ -145,6 +145,7 @@ fn send_asks_for_all_that_is_missing_and_runs_what_it_needs_first(cx: &mut TestA
     assert!(app.find("plugin.fill.once").is_none());
     assert_eq!(name(app, "plugin.last.2").as_deref(), Some("200 OK, 12 ms"));
     assert!(app.find("plugin.last.23").is_none());
+    assert_eq!(app.find("plugin.form").unwrap().focused(), Some(true));
     assert_eq!(ran(app).as_deref(), Some("Get a token, Create the run"));
     // What it needed is made by now.
     app.press("secondary-enter");

@@ -105,9 +105,13 @@ impl Form {
         let Some(running) = running else {
             let send = button(id, "Send").icon(Icon::Play);
             let send = if lit { send.main() } else { send.quiet() };
-            let send = send.on_click(cx.listener(move |_, e: &gpui_kit::ClickEvent, _, cx| {
-                cx.emit(FormEvent::Send(line, e.position()));
-            }));
+            let send = send.on_click(cx.listener(
+                move |form, e: &gpui_kit::ClickEvent, window, cx| {
+                    // The button is another one while it is busy and would lose the keyboard.
+                    form.focus.focus(window, cx);
+                    cx.emit(FormEvent::Send(line, e.position()));
+                },
+            ));
             return send.into_any_element();
         };
         let stop = icon_button("plugin.stop", Icon::Stop, "Cancel")
