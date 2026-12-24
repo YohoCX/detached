@@ -23,14 +23,32 @@ pub(in crate::calls) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> T
         OpenChat::GoOn(earlier) => return mission(scope, Some(earlier), cx),
         _ => {}
     }
+    let mut past = None;
+    if let OpenChat::New {
+        workset,
+        repo: None,
+        prompt: None,
+    } = &open
+        && workset != MAIN
+    {
+        match own(workset, &scope, cx) {
+            Some(Own::Open(chat)) => {
+                return Task::ready(Ok(opened(&chat, &scope, workset.clone(), cx)));
+            }
+            Some(Own::Past(resume)) => past = Some(resume),
+            None => {}
+        }
+    }
     crate::spawn_or(
         cx,
         || Err(crate::app_closed()),
         async move |cx| {
             let ws = scope.workspace.clone();
-            let place = cx
-                .update(|cx| crate::blocking::run(cx, move || find(&core, &ws, open)))
-                .await?;
+            let find = move || match past.map(|past| find(&core, &ws, past)) {
+                Some(Ok(Some(place))) => Ok(Some(place)),
+                _ => find(&core, &ws, open),
+            };
+            let place = cx.update(|cx| crate::blocking::run(cx, find)).await?;
             cx.update(|cx| match place {
                 Some(place) => show(place, &scope, cx),
                 None => {
@@ -42,6 +60,31 @@ pub(in crate::calls) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> T
             })
         },
     )
+}
+
+enum Own {
+    Open(Entity<Chat>),
+    Past(OpenChat),
+}
+
+/// The one chat a mission has, of which who asks for a new one may not have heard yet.
+fn own(workset: &str, scope: &ScopeId, cx: &App) -> Option<Own> {
+    let core = crate::core(cx);
+    let ws = scope.workspace.as_str();
+    let is_own = |folder: &str| sessions::chat_owner(core, folder) == Some((ws, workset));
+    if let Some(chat) = chat::all(scope, cx).find(|c| is_own(&c.read(cx).repo)) {
+        return Some(Own::Open(chat.clone()));
+    }
+    let config = chat::provider_config(cx);
+    let (id, provider, folder, _) = chat::placed(ws, workset, cx)
+        .into_iter()
+        .find(|(_, provider, folder, _)| is_own(folder) && config.shows(provider))?;
+    Some(Own::Past(OpenChat::Resume {
+        workset: workset.into(),
+        repo: folder.into(),
+        provider: provider.id.into(),
+        id: id.into(),
+    }))
 }
 
 fn worker(entry: &str, scope: &ScopeId, cx: &mut App) -> Result<Reply> {

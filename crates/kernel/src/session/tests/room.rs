@@ -2161,3 +2161,53 @@ fn archiving_session_during_turn_raises_no_activity_or_chat_errors(cx: &mut Test
         );
     });
 }
+
+#[gpui::test]
+fn a_mission_asked_for_a_new_chat_gives_the_one_it_has(cx: &mut TestAppContext) {
+    use crate::calls::{ChatAction, OpenChat, WriteOutcome};
+    use crate::chat::{self, State as ChatState};
+
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let scope = cx.read(|cx| Scope::local(Workspace::get(cx).id().unwrap().to_owned()));
+    let executor = cx.foreground_executor().clone();
+    let open = |open: OpenChat, cx: &mut TestAppContext| {
+        executor
+            .block_test(cx.read(|cx| scope.open_chat(cx, open)))
+            .unwrap()
+    };
+    let mission = open(OpenChat::Mission, cx);
+    let new = || OpenChat::New {
+        workset: mission.workset.clone(),
+        repo: None,
+        prompt: None,
+    };
+    let count = |cx: &App| chat::all(scope.id(), cx).count();
+    assert_eq!(open(new(), cx).id, mission.id);
+    assert_eq!(cx.read(count), 1);
+
+    let say = ChatAction::Prompt {
+        receipt: "first".into(),
+        prompt: "say hello".into(),
+        waits: false,
+    };
+    let done = cx.read(|cx| scope.chat_action(cx, mission.id.clone(), say));
+    assert!(matches!(
+        executor.block_test(done),
+        WriteOutcome::Confirmed(())
+    ));
+    let chat = cx.read(|cx| chat::by_id(scope.id(), &mission.id, cx).unwrap());
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
+    let said = cx.read(|cx| chat.read(cx).conversation(cx).map(String::from));
+    assert!(said.is_some());
+    let placed = |cx: &App| chat::placed(&scope.id().workspace, &mission.workset, cx).len();
+    wait_until(cx, |cx| placed(cx) == 1);
+    cx.update(|cx| chat::close(&chat, cx));
+    assert_eq!(cx.read(count), 0);
+
+    let back = open(new(), cx);
+    assert_eq!(cx.read(count), 1);
+    let chat = cx.read(|cx| chat::by_id(scope.id(), &back.id, cx).unwrap());
+    let shows = said.unwrap();
+    assert!(cx.read(|cx| chat.read(cx).shows(&shows, cx)));
+}
