@@ -608,7 +608,9 @@ fn a_mission_takes_a_repository_and_comes_back_from_history_with_its_file(cx: &m
     open_archive_menu(&mut app);
     wait_until(&mut app, |cx| gone(cx, &set.id));
     assert!(app.find("sessions.provision").is_none(), "nothing is asked");
-    assert_eq!(app.find("page.today").unwrap().selected(), Some(true));
+    wait_until(&mut app, |cx| {
+        cx.find("page.today").unwrap().selected() == Some(true) && cx.find("notice.act").is_some()
+    });
     app.click("notice.act");
     wait_until(&mut app, |cx| in_list(cx, &set.id) && code_open(cx));
 

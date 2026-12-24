@@ -17,7 +17,7 @@ mod tell;
 
 pub(crate) use api::*;
 pub(crate) use away::bring_back;
-pub(crate) use mission::open as open_mission;
+pub(crate) use mission::{await_first, open as open_mission};
 
 use gpui_kit::{App, Window};
 

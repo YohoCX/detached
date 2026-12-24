@@ -1871,7 +1871,7 @@ fn terminal_strip_hides_with_running_mark_resizes_expands_and_stands_under_whole
     assert!(cx.find("terminal.strip").unwrap().bounds().size.height > strip_b.size.height);
     assert!(typed(cx));
 
-    cx.click("terminal.close");
+    close_terminal(cx);
     if cx.find("closing").is_some() {
         cx.click("closing.go");
     }
