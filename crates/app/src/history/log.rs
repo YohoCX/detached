@@ -33,7 +33,7 @@ const DEBOUNCE: Duration = Duration::from_millis(300);
 
 /// Registers `vcs.fileHistory`, which works with the Log closed.
 pub(super) fn register(cx: &mut App) -> Registration {
-    let title = "Show History for File";
+    let title = "Show history for file";
     actions::register(cx, "vcs.fileHistory", title, Group::Vcs, file_history)
 }
 

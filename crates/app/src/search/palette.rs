@@ -242,13 +242,13 @@ impl Palette {
             reg("vcs.popup", Group::Vcs, Mode::Vcs),
             reg("file.recent", Group::Navigate, Mode::Recent),
             reg("session.switch", Group::View, Mode::Session),
-            actions::register(cx, "tabs.switcher", "Switch Tab", Group::View, |_, cx| {
+            actions::register(cx, "tabs.switcher", "Switch tab", Group::View, |_, cx| {
                 open_tabs(1, cx)
             }),
             actions::register(
                 cx,
                 "tabs.switcherBack",
-                "Switch Tab Backward",
+                "Switch tab backward",
                 Group::View,
                 |_, cx| open_tabs(-1, cx),
             ),

@@ -610,50 +610,50 @@ pub(super) fn new_menu(node: NodeId) -> impl IntoElement {
 type Run = fn(&mut Window, &mut App);
 
 const ACTIONS: [(&str, &str, Run); 16] = [
-    ("pane.splitDown", "Second Tool Under This One", |w, cx| {
+    ("pane.splitDown", "Second tool under this one", |w, cx| {
         split(w, cx)
     }),
-    ("pane.next", "Next Part of the Page", |w, cx| next(1, w, cx)),
-    ("pane.prev", "Previous Part of the Page", |w, cx| {
+    ("pane.next", "Next part of the page", |w, cx| next(1, w, cx)),
+    ("pane.prev", "Previous part of the page", |w, cx| {
         next(-1, w, cx)
     }),
-    ("pane.focusLeft", "Focus the Chat", |w, cx| {
+    ("pane.focusLeft", "Focus the chat", |w, cx| {
         super::focus_chat(w, cx);
     }),
-    ("pane.focusRight", "Focus the Panel", |w, cx| {
+    ("pane.focusRight", "Focus the panel", |w, cx| {
         focus_half(0, w, cx)
     }),
-    ("pane.focusUp", "Focus the Panel's Upper Half", |w, cx| {
+    ("pane.focusUp", "Focus the panel's upper half", |w, cx| {
         focus_half(0, w, cx)
     }),
-    ("pane.focusDown", "Focus the Panel's Lower Half", |w, cx| {
+    ("pane.focusDown", "Focus the panel's lower half", |w, cx| {
         focus_half(1, w, cx)
     }),
-    ("tab.moveLeft", "Move Tab Left", |w, cx| {
+    ("tab.moveLeft", "Move tab left", |w, cx| {
         shift_tab(-1, w, cx)
     }),
-    ("tab.moveRight", "Move Tab Right", |w, cx| {
+    ("tab.moveRight", "Move tab right", |w, cx| {
         shift_tab(1, w, cx)
     }),
-    ("pane.maximize", "Panel Over the Whole Window", |w, cx| {
+    ("pane.maximize", "Panel over the whole window", |w, cx| {
         super::toggle_fill(super::Fill::Window, w, cx)
     }),
     (
         "pane.close",
-        "Close the Lower Half or the Panel",
+        "Close the lower half or the panel",
         close_half,
     ),
-    ("tab.close", "Close Tab", close),
-    ("pane.resizeLeft", "Wider Panel", |w, cx| {
+    ("tab.close", "Close tab", close),
+    ("pane.resizeLeft", "Wider panel", |w, cx| {
         super::widen(1., w, cx)
     }),
-    ("pane.resizeRight", "Narrower Panel", |w, cx| {
+    ("pane.resizeRight", "Narrower panel", |w, cx| {
         super::widen(-1., w, cx)
     }),
-    ("pane.resizeUp", "Higher Lower Half", |w, cx| {
+    ("pane.resizeUp", "Higher lower half", |w, cx| {
         adjust_split(Some(-40.), w, cx);
     }),
-    ("pane.resizeDown", "Shorter Lower Half", |w, cx| {
+    ("pane.resizeDown", "Shorter lower half", |w, cx| {
         adjust_split(Some(40.), w, cx);
     }),
 ];

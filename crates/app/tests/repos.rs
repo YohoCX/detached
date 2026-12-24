@@ -622,7 +622,7 @@ fn fetch_update_and_prune_run_on_the_current_repo_and_say_how_it_went(cx: &mut T
     cx.input("update project");
     wait_until(cx, |cx| {
         cx.find(("palette.row", 0usize))
-            .is_some_and(|row| row.label() == Some("Update Project (Pull)"))
+            .is_some_and(|row| row.label() == Some("Update project (pull)"))
     });
     cx.press("enter");
     says(cx, "app: Up to date", false);

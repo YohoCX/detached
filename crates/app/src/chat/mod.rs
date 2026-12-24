@@ -66,7 +66,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         actions::register_when(
             cx,
             "agent.chat",
-            "New Chat in Main Checkouts",
+            "New chat in main checkouts",
             actions::Group::View,
             |cx| {
                 Workspace::get(cx).session_id() == detached_core::sessions::MAIN
@@ -77,14 +77,14 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         actions::register(
             cx,
             "agent.chatInRepo",
-            "New Mission Here",
+            "New mission here",
             actions::Group::View,
             open::new_mission_here,
         ),
         actions::register_when(
             cx,
             "chat.stop",
-            "Stop Agent",
+            "Stop agent",
             actions::Group::View,
             |cx| open::active_stoppable(cx).is_some(),
             |window, cx| {

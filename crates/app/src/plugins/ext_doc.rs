@@ -174,7 +174,7 @@ impl View {
         let attach = actions::register_when(
             cx,
             "extDoc.attach",
-            "Attach Document to Chat",
+            "Attach document to chat",
             Group::View,
             move |cx| {
                 enabled.upgrade().is_some_and(|v| {

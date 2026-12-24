@@ -63,7 +63,7 @@ fn selected(cx: &mut VisualTestContext) -> Option<(usize, String)> {
 }
 
 /// An action that cannot run in a window without a chat at work.
-const STOP: &str = "Stop Agent";
+const STOP: &str = "Stop agent";
 
 fn title(cx: &mut VisualTestContext) -> Option<String> {
     cx.find("palette").and_then(|e| e.label().map(String::from))
@@ -150,7 +150,7 @@ fn chats_found_say_whose_they_are(cx: &mut TestAppContext) {
     app.simulate_resize(size(px(1440.), px(900.)));
     app.update(|w, cx| actions::dispatch(w, cx, "session.switch"));
     search(app, "черника", &first);
-    assert_eq!(title(app).as_deref(), Some("Switch Mission or Tab"));
+    assert_eq!(title(app).as_deref(), Some("Switch mission or tab"));
     let mut matches = rows(app);
     matches.sort();
     assert_eq!(
@@ -261,7 +261,7 @@ fn go_to_file_filters_moves_by_keyboard_under_a_resting_mouse_opens_and_ignores_
     let (mut app, repo) = open(cx);
     let cx = &mut app;
     cx.press("secondary-p");
-    assert_eq!(title(cx).as_deref(), Some("Go to File"));
+    assert_eq!(title(cx).as_deref(), Some("Go to file"));
     pick_repo(cx, "palette.repo", "app");
     assert_eq!(scope_label(cx, "palette.repo").as_deref(), Some("app"));
     search(cx, "comp", "src/components/comp-01.ts");
@@ -323,7 +323,7 @@ fn go_to_file_again_toggles_all_repositories(cx: &mut TestAppContext) {
     assert_eq!(details, names);
 
     cx.press("secondary-p");
-    assert_eq!(title(cx).as_deref(), Some("Go to File"));
+    assert_eq!(title(cx).as_deref(), Some("Go to file"));
     assert_eq!(scope_label(cx, "palette.repo").as_deref(), Some("app"));
     assert_eq!(placeholder(cx).as_deref(), Some("Files in app"));
     wait_until(cx, |cx| rows(cx).len() == 1);
@@ -360,7 +360,7 @@ fn go_to_file_searches_the_tree_ref_and_lists_recent_files(cx: &mut TestAppConte
         ["src/index.ts", "README.md"].map(|p| (p.into(), "app @ other".into()));
     wait_until(cx, |cx| rows(cx) == recent);
     cx.press("secondary-e");
-    assert_eq!(title(cx).as_deref(), Some("Recent Files"));
+    assert_eq!(title(cx).as_deref(), Some("Recent files"));
     wait_until(cx, |cx| rows(cx) == recent);
     cx.press("up");
     assert_eq!(selected(cx).unwrap().0, 1, "Up from the first row wraps");
@@ -370,7 +370,7 @@ fn go_to_file_searches_the_tree_ref_and_lists_recent_files(cx: &mut TestAppConte
 
     // A mode change keeps the query: an empty one would list src/index.ts first.
     cx.press("secondary-p");
-    assert_eq!(title(cx).as_deref(), Some("Go to File"));
+    assert_eq!(title(cx).as_deref(), Some("Go to file"));
     wait_until(cx, |cx| {
         cx.find(row(0))
             .is_some_and(|e| e.label() == Some("README.md"))
@@ -413,13 +413,13 @@ fn keymap_opens_each_palette_and_settings(cx: &mut TestAppContext) {
     let (mut app, _) = open(cx);
     let cx = &mut app;
     double_shift(cx);
-    assert_eq!(title(cx).as_deref(), Some("Search Everywhere"));
+    assert_eq!(title(cx).as_deref(), Some("Search everywhere"));
     cx.press("escape");
     assert_eq!(title(cx), None);
     let chords = [
-        ("secondary-shift-p", "Find Action"),
-        (VCS, "VCS Operations"),
-        ("secondary-e", "Recent Files"),
+        ("secondary-shift-p", "Find action"),
+        (VCS, "VCS operations"),
+        ("secondary-e", "Recent files"),
     ];
     for (key, mode) in chords {
         cx.press(key);
@@ -443,7 +443,7 @@ fn escaping_the_session_switcher_restores_editor_focus(cx: &mut TestAppContext) 
     assert!(matches!(&before, Some(Doc::File(location)) if location.path == "src/index.ts"));
 
     app.press("secondary-k");
-    assert_eq!(title(app).as_deref(), Some("Switch Mission or Tab"));
+    assert_eq!(title(app).as_deref(), Some("Switch mission or tab"));
     app.input("main");
     assert!(focused(app, "palette.query"));
     app.press("escape");
@@ -468,9 +468,9 @@ fn find_action_opens_the_switcher_with_an_empty_query_and_preserves_escape_focus
     let before = shown(app);
 
     app.press("secondary-shift-p");
-    search(app, "Switch Mission or Tab", "Switch Mission or Tab");
+    search(app, "Switch mission or tab", "Switch mission or tab");
     app.press("enter");
-    assert_eq!(title(app).as_deref(), Some("Switch Mission or Tab"));
+    assert_eq!(title(app).as_deref(), Some("Switch mission or tab"));
     assert_eq!(text_in(app, "palette.query").unwrap().value(), Some(""));
     assert!(
         rows(app)
@@ -570,7 +570,7 @@ fn find_action_runs_the_chosen_one_and_reopens_at_the_top(cx: &mut TestAppContex
         .map(|a| a.title.into())
         .collect();
     let pull = cx.update(|_, cx| keymap::chord_for("vcs.update", cx));
-    assert_eq!(rows(cx)[0], ("Update Project (Pull)".into(), pull));
+    assert_eq!(rows(cx)[0], ("Update project (pull)".into(), pull));
     let mut passed = Vec::new();
     loop {
         let (at, title) = selected(cx).unwrap();
@@ -736,8 +736,8 @@ fn an_empty_pane_opens_palettes_from_its_hints_and_shows_their_chords(cx: &mut T
     });
     settle(cx);
     let hints = [
-        ("file.goto", "Go to File"),
-        ("search.everywhere", "Search Everywhere"),
+        ("file.goto", "Go to file"),
+        ("search.everywhere", "Search everywhere"),
     ];
     for (i, (id, palette)) in hints.into_iter().enumerate() {
         let chord = cx.update(|_, cx| keymap::chord_for(id, cx));
@@ -866,7 +866,7 @@ fn find_in_files_groups_by_file_highlights_and_a_new_query_replaces_the_old_one(
     cx.press("secondary-shift-f");
     assert_eq!(
         cx.find("find").and_then(|e| e.label().map(String::from)),
-        Some("Find in Files".into())
+        Some("Find in files".into())
     );
     pick_repo(cx, "find.repo", "solo");
     assert!(cx.find("find.scope").is_none());
@@ -1371,7 +1371,7 @@ fn vcs_popup_and_find_action_groups_mod_digits_tools_and_switcher_ctrl_np(cx: &m
 
     // Git operations (Mod+Shift+G): Tab goes between groups, Ctrl+N/P moves, Mod+digit acts.
     cx.press(VCS);
-    assert_eq!(title(cx).as_deref(), Some("VCS Operations"));
+    assert_eq!(title(cx).as_deref(), Some("VCS operations"));
     assert_eq!(groups(cx)[..2], ["Sync", "Branches"]);
     cx.press("ctrl-n");
     assert_eq!(selected(cx).map(|(i, _)| i), Some(1));
@@ -1379,7 +1379,7 @@ fn vcs_popup_and_find_action_groups_mod_digits_tools_and_switcher_ctrl_np(cx: &m
     assert_eq!(selected(cx).map(|(i, _)| i), Some(0));
     cx.press("tab");
     let (at, name) = selected(cx).unwrap();
-    assert_eq!(name, "Checkout Branch…");
+    assert_eq!(name, "Checkout branch…");
     // With 2 repos, Enter picks the checkout.
     cx.press(&format!("secondary-{}", at + 1));
     wait_until(cx, |cx| {
@@ -1394,7 +1394,7 @@ fn vcs_popup_and_find_action_groups_mod_digits_tools_and_switcher_ctrl_np(cx: &m
 
     // Find Action (Mod+Shift+P) reaches the panel's tools.
     cx.press("secondary-shift-p");
-    assert_eq!(title(cx).as_deref(), Some("Find Action"));
+    assert_eq!(title(cx).as_deref(), Some("Find action"));
     assert_eq!(groups(cx)[0], "Go to");
     search(cx, "Council", "Council");
     cx.press("enter");
@@ -1403,7 +1403,7 @@ fn vcs_popup_and_find_action_groups_mod_digits_tools_and_switcher_ctrl_np(cx: &m
 
     // Session switcher (Mod+K): Ctrl+N / Ctrl+P move selection, Mod+1 picks row 0.
     cx.press("secondary-k");
-    assert_eq!(title(cx).as_deref(), Some("Switch Mission or Tab"));
+    assert_eq!(title(cx).as_deref(), Some("Switch mission or tab"));
     assert_eq!(selected(cx).map(|(i, _)| i), Some(0));
     cx.press("ctrl-n");
     assert_eq!(selected(cx).map(|(i, _)| i), Some(1));

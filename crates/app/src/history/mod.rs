@@ -57,7 +57,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         actions::register_when(
             cx,
             "panel.log",
-            "Git Log",
+            "Git log",
             Group::View,
             |cx| dock::active_repo(cx).is_some() || !Workspace::get(cx).session_repos().is_empty(),
             |w, cx| {

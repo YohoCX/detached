@@ -36,7 +36,7 @@ needs WSL, which is not built yet, so it refuses to start there.
 - **Repositories** lists every repository with its branch and changes. A repository opens on its files, the
   tree at the left and the open file at the right, with its log, changes, processes and settings in tabs.
 - **Changes, Terminal and New chat** on Home work on all repositories in their own folders. A mission works in
-  worktrees of its own; `Adopt Worktrees…` takes over existing ones.
+  worktrees of its own; `Adopt worktrees…` takes over existing ones.
 - **Files** open from the tree, the file manager or `detached <file>`. Save edits with Cmd+S, preview
   Markdown and open images in tabs. Auto-fetch refreshes the Git refs of the selected workspace every five
   minutes; turn it off on a repository's page in Settings.

@@ -12,7 +12,7 @@
 Record chords in Settings › Keys. To edit by action id, open `keymap.json` in the config directory
 (`~/Library/Application Support/com.w-devs.detached`, `~/.config/com.w-devs.detached` or
 `DETACHED_CONFIG_DIR`) and choose Reload in Keymap to apply changes. For example,
-`{"file.goto": "Cmd+Shift+N"}` changes Go to File. An empty or invalid override unbinds the action;
+`{"file.goto": "Cmd+Shift+N"}` changes Go to file. An empty or invalid override unbinds the action;
 an unknown id is ignored. An override to a key without Cmd, Ctrl or Alt (other than function keys)
 applies only from navigation. The Owner column names the vertical that owns an action
 ([verticals](decisions/2026-12-07-vertical-contracts.md)). On macOS the menu keeps Cmd+Q, Cmd+H,
@@ -27,11 +27,11 @@ tab is active. Bind either form in `keymap.json` and reload. Installed plugins s
 chords.
 
 Press Cmd+Shift+Space (Ctrl+Shift+Space on Linux and Windows) to see the which-key hint. Follow it with:
-- Go to: O Home, S Switch Mission, H Workspaces, R Repositories, Y Machines, A History, Space Find Action.
-- Mission: N New Mission, C Changes, I Checks, K Agents, X Processes, B Branches, P Ports, Down for a second
+- Go to: O Home, S Switch mission, H Workspaces, R Repositories, Y Machines, A History, Space Find action.
+- Mission: N New mission, C Changes, I Checks, K Agents, X Processes, B Branches, P Ports, Down for a second
   tool, Z for the panel over the whole window.
-- Tools: T Terminal, M Merge Requests, G Pipelines, L Issues, D Docs, Q Usage.
-- Window: F navigation labels, ? Keyboard Shortcuts.
+- Tools: T Terminal, M Merge requests, G Pipelines, L Issues, D Docs, Q Usage.
+- Window: F navigation labels, ? Keyboard shortcuts.
 
 Esc dismisses the hint.
 An override can be a sequence of chords separated by spaces, such as `"panel.repositories": "Ctrl+G R"`.
@@ -61,7 +61,7 @@ scrolling or a focus change dismisses the labels.
 | `panel.repositories` | The Repositories page | Cmd+Shift+Space R | 0.7.1 | V1 |
 | `panel.machines` | The Machines page | Cmd+Shift+Space Y | 0.11.0 | F |
 | `mission.new` | Home, its field ready for a new mission | Cmd+N, Cmd+Shift+Space N | 0.8.0 | M1 |
-| `session.adopt` | Adopt Worktrees… | — | Sessions | F |
+| `session.adopt` | Adopt worktrees… | — | Sessions | F |
 | `session.addRepo` | Add a repository to the mission | — | Sessions | F |
 | `session.archiveCurrent` | Archive the mission | — | Sessions | F |
 | `session.rename` | Rename the mission in its head | — | Sessions | F |
@@ -75,7 +75,7 @@ scrolling or a focus change dismisses the labels.
 | `vcs.update` | Update project (pull) | — | M1 | V1 |
 | `vcs.fetch` | Fetch the current repo | — | M1 | V1 |
 | `vcs.fetchAll` / `vcs.pullAll` | Fetch / pull all repos | — | M1 | V1 |
-| `vcs.checkout` | Checkout Branch… | Cmd+B, Cmd+Shift+Space B | M1 | V1 |
+| `vcs.checkout` | Checkout branch… | Cmd+B, Cmd+Shift+Space B | M1 | V1 |
 | `vcs.newBranch` / `vcs.deleteBranch` | New / delete branch | — | M1 | V1 |
 | `vcs.prune` / `vcs.pruneAll` | Prune remote branches (focused / all session repos) | — | M1 | V1 |
 | `vcs.popup` | Git operations popup | Cmd+Shift+G | M1 | V3 |
@@ -102,13 +102,13 @@ scrolling or a focus change dismisses the labels.
 | `room.ci` | Checks | Cmd+I, Cmd+Shift+Space I | Sessions | F |
 | `room.processes` | Processes (over a mission, or page) | Cmd+6, Cmd+Shift+Space X | Sessions | F |
 | `chat.workers` | Agents of the mission | Cmd+5, Cmd+Shift+Space K | Sessions | F |
-| `text.increase` | Increase Text Size | Cmd+= / Cmd+Shift+= / Cmd++ | 0.8.0 | F1 |
-| `text.decrease` | Decrease Text Size | Cmd+- | 0.8.0 | F1 |
-| `text.reset` | Reset Text Size | Cmd+0 | 0.8.0 | F1 |
+| `text.increase` | Increase text size | Cmd+= / Cmd+Shift+= / Cmd++ | 0.8.0 | F1 |
+| `text.decrease` | Decrease text size | Cmd+- | 0.8.0 | F1 |
+| `text.reset` | Reset text size | Cmd+0 | 0.8.0 | F1 |
 | `panel.rightRail` | Show or hide the panel | Cmd+Alt+B (unbound on Windows) | 0.8.0 | F |
 | `session.chatOnly` | Hide the menu and the panel, and bring them back | Cmd+Shift+M | 0.8.0 | F |
 | `session.switch` | Switch mission or tab | Cmd+K, Cmd+Shift+Space S | Sessions | F |
-| `hints.open` | Show Navigation Labels | F, Cmd+Shift+Space F | 0.8.0 | X4 |
+| `hints.open` | Show navigation labels | F, Cmd+Shift+Space F | 0.8.0 | X4 |
 | `keymap.sheet` | Keyboard shortcuts sheet | Cmd+/, ?, Cmd+Shift+Space ? | 0.9.0 | F |
 | `waiting.show` | The next thing that waits for one, wherever it is; Home when nothing does | Cmd+J, Cmd+Shift+Space O | 0.8.0 | F |
 | `session.next` | Next mission | Alt+Down | Sessions | F |
@@ -119,14 +119,14 @@ scrolling or a focus change dismisses the labels.
 | `pane.maximize` | The panel over the whole window, and back | Cmd+Shift+Enter, Cmd+Shift+Space Z | Sessions | F |
 | `pane.close` | Close the panel's lower half, then the panel | Cmd+Shift+W | Sessions | F |
 | `tab.close` | Close the tab in focus, never the window | Cmd+W | Sessions | F |
-| `tabs.switcher` | Switch Tab | Ctrl+Tab | Sessions | F |
-| `tabs.switcherBack` | Switch Tab Backward | Ctrl+Shift+Tab | Sessions | F |
+| `tabs.switcher` | Switch tab | Ctrl+Tab | Sessions | F |
+| `tabs.switcherBack` | Switch tab backward | Ctrl+Shift+Tab | Sessions | F |
 | `pane.focusLeft` | Focus the chat | Cmd+Alt+Left / Ctrl+Shift+Left on Linux | Sessions | F |
 | `pane.resizeLeft` | Wider panel | Ctrl+Cmd+Left / Alt+Shift+Left on Linux | Sessions | F |
-| `tab.moveLeft` | Move Tab Left | Cmd+Alt+Shift+Left / Ctrl+Shift+PgUp on Linux | Sessions | F |
+| `tab.moveLeft` | Move tab left | Cmd+Alt+Shift+Left / Ctrl+Shift+PgUp on Linux | Sessions | F |
 | `pane.focusRight` | Focus the panel | Cmd+Alt+Right / Ctrl+Shift+Right on Linux | Sessions | F |
 | `pane.resizeRight` | Narrower panel | Ctrl+Cmd+Right / Alt+Shift+Right on Linux | Sessions | F |
-| `tab.moveRight` | Move Tab Right | Cmd+Alt+Shift+Right / Ctrl+Shift+PgDn on Linux | Sessions | F |
+| `tab.moveRight` | Move tab right | Cmd+Alt+Shift+Right / Ctrl+Shift+PgDn on Linux | Sessions | F |
 | `pane.focusUp` | Focus the panel's upper half | Cmd+Alt+Up / Ctrl+Shift+Up on Linux | Sessions | F |
 | `pane.resizeUp` | Higher lower half | Ctrl+Cmd+Up / Alt+Shift+Up on Linux | Sessions | F |
 | `pane.focusDown` | Focus the panel's lower half | Cmd+Alt+Down / Ctrl+Shift+Down on Linux | Sessions | F |
@@ -169,7 +169,7 @@ terminal find (`terminal.find`, `terminal.findNext`, `terminal.findPrev`), Mod+=
 size, and `keymap.json`'s `"terminal": {"shell": [...], "app": [...]}` moves actions either way
 (`"*"` in `shell` keeps only the leader).
 
-In a list (missions and tabs, workspaces, branches, Find Action, Git operations, shortcuts), Mod+1
+In a list (missions and tabs, workspaces, branches, Find action, Git operations, shortcuts), Mod+1
 through Mod+9 pick the visible rows. Tab in the list of missions takes the query over to the
 workspaces.
 

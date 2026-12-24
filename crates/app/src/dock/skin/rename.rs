@@ -28,7 +28,7 @@ pub(super) fn register(cx: &mut App) -> Registration {
     actions::register_with_context(
         cx,
         "terminal.rename",
-        "Rename Terminal Tab",
+        "Rename terminal tab",
         Group::View,
         |_, cx| active_terminal_tab(cx).is_some(),
         rename_active,

@@ -20,10 +20,10 @@ pub(super) fn register(cx: &mut App) -> Vec<Registration> {
         actions::register(cx, id, title, Group::View, f)
     };
     vec![
-        reg(cx, "tabs.next", "Next Tab", |w, cx| {
+        reg(cx, "tabs.next", "Next tab", |w, cx| {
             super::panes::step_tab(1, w, cx)
         }),
-        reg(cx, "tabs.prev", "Previous Tab", |w, cx| {
+        reg(cx, "tabs.prev", "Previous tab", |w, cx| {
             super::panes::step_tab(-1, w, cx)
         }),
     ]

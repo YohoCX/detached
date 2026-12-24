@@ -120,23 +120,23 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         view(cx, "panel.machines", "Machines", |w, cx| {
             pages::open(pages::MACHINES, w, cx)
         }),
-        view(cx, "panel.sessions", "Show or Hide the Menu", toggle_menu),
+        view(cx, "panel.sessions", "Show or hide the menu", toggle_menu),
         view(
             cx,
             "menu.customize",
-            "Customize Menu",
+            "Customize menu",
             menu::customize::start,
         ),
         view(
             cx,
             "panel.rightRail",
-            "Show or Hide the Panel",
+            "Show or hide the panel",
             toggle_panel,
         ),
         actions::register_when(
             cx,
             "session.rename",
-            "Rename the Mission",
+            "Rename the mission",
             Group::View,
             |cx| Workspace::get(cx).session_id() != detached_core::sessions::MAIN,
             missions::rename_current,
@@ -144,19 +144,19 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         view(
             cx,
             "session.chatOnly",
-            "Only the Chat, and Back",
+            "Only the chat, and back",
             toggle_chat_alone,
         ),
-        view(cx, "session.next", "Next Mission", |w, cx| {
+        view(cx, "session.next", "Next mission", |w, cx| {
             missions::step(1, w, cx)
         }),
-        view(cx, "session.prev", "Previous Mission", |w, cx| {
+        view(cx, "session.prev", "Previous mission", |w, cx| {
             missions::step(-1, w, cx)
         }),
         actions::register(
             cx,
             "hints.open",
-            "Show Navigation Labels",
+            "Show navigation labels",
             Group::Navigate,
             |w, cx| {
                 if keymap::navigating(w)

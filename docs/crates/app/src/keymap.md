@@ -47,7 +47,7 @@ draws which-key and the two-letter navigation labels (`crates/kit/src/frame/hint
 - A `keymap.json` read error is reported as a config problem and the defaults are bound.
 - Sequences and `hints.open` bind only under `Detached && !Input && !Terminal`, so text fields
   and terminals keep their keys.
-- Increase Text Size has three defaults (Cmd+=, Cmd+Shift+=, Cmd++)
+- Increase text size has three defaults (Cmd+=, Cmd+Shift+=, Cmd++)
   ([decision](../../../decisions/2026-12-01-text-size-keys.md)).
 - Labels last until a pick, Escape, a mouse press, a scroll or focus loss; there are at most 676.
 

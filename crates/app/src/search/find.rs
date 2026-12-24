@@ -110,7 +110,7 @@ impl Find {
         let action = actions::register(
             cx,
             "find.inFiles",
-            "Find in Files",
+            "Find in files",
             Group::Search,
             |_, cx| show(true, cx),
         );
@@ -445,7 +445,7 @@ impl Render for Find {
         if self.count > 0 || !self.running {
             self.tall = self.count > 0;
         }
-        let mut face = palette("find", "Find in Files", query, |_, cx| show(false, cx))
+        let mut face = palette("find", "Find in files", query, |_, cx| show(false, cx))
             .wide()
             .tall(self.tall)
             .under(div().flex_1().min_w_0().child(glob))

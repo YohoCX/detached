@@ -178,7 +178,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     regs.push(crate::actions::register_when(
         cx,
         "settings.project",
-        "Repository Settings…",
+        "Repository settings…",
         crate::actions::Group::View,
         |cx| {
             crate::dock::active_repo(cx).is_some() || !Workspace::get(cx).session_repos().is_empty()

@@ -55,7 +55,7 @@ pub(super) fn register_actions(cx: &mut App) -> Vec<Registration> {
         actions::register_with_context(
             cx,
             "terminal.selectAll",
-            "Select All in Terminal",
+            "Select all in terminal",
             Group::View,
             available,
             on_focused(|s, cx| {
@@ -65,7 +65,7 @@ pub(super) fn register_actions(cx: &mut App) -> Vec<Registration> {
         actions::register_with_context(
             cx,
             "terminal.fontIncrease",
-            "Increase Terminal Font Size",
+            "Increase terminal font size",
             Group::View,
             available,
             on_focused(|s, cx| s.change_font(1, cx)),
@@ -73,7 +73,7 @@ pub(super) fn register_actions(cx: &mut App) -> Vec<Registration> {
         actions::register_with_context(
             cx,
             "terminal.fontDecrease",
-            "Decrease Terminal Font Size",
+            "Decrease terminal font size",
             Group::View,
             available,
             on_focused(|s, cx| s.change_font(-1, cx)),
@@ -81,7 +81,7 @@ pub(super) fn register_actions(cx: &mut App) -> Vec<Registration> {
         actions::register_with_context(
             cx,
             "terminal.fontReset",
-            "Reset Terminal Font Size",
+            "Reset terminal font size",
             Group::View,
             available,
             on_focused(Session::reset_font),
@@ -89,7 +89,7 @@ pub(super) fn register_actions(cx: &mut App) -> Vec<Registration> {
         actions::register_with_context(
             cx,
             "terminal.find",
-            "Find in Terminal",
+            "Find in terminal",
             Group::Search,
             active_available,
             on_active(Session::open_find),
@@ -97,7 +97,7 @@ pub(super) fn register_actions(cx: &mut App) -> Vec<Registration> {
         actions::register_with_context(
             cx,
             "terminal.findNext",
-            "Find Next in Terminal",
+            "Find next in terminal",
             Group::Search,
             active_available,
             on_active(|s, _, cx| s.find_next(cx)),
@@ -105,7 +105,7 @@ pub(super) fn register_actions(cx: &mut App) -> Vec<Registration> {
         actions::register_with_context(
             cx,
             "terminal.findPrev",
-            "Find Previous in Terminal",
+            "Find previous in terminal",
             Group::Search,
             active_available,
             on_active(|s, _, cx| s.find_prev(cx)),

@@ -32,13 +32,13 @@ impl Mode {
     /// The palette's title, which is also its action's.
     fn title(self) -> &'static str {
         match self {
-            Mode::Everywhere => "Search Everywhere",
-            Mode::File => "Go to File",
-            Mode::Action => "Find Action",
-            Mode::Vcs => "VCS Operations",
-            Mode::Recent => "Recent Files",
-            Mode::Session => "Switch Mission or Tab",
-            Mode::Tabs => "Switch Tab",
+            Mode::Everywhere => "Search everywhere",
+            Mode::File => "Go to file",
+            Mode::Action => "Find action",
+            Mode::Vcs => "VCS operations",
+            Mode::Recent => "Recent files",
+            Mode::Session => "Switch mission or tab",
+            Mode::Tabs => "Switch tab",
             Mode::Checkout(title, _) => title,
         }
     }
@@ -118,7 +118,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     vec![actions::register(
         cx,
         "keymap.sheet",
-        "Keyboard Shortcuts",
+        "Keyboard shortcuts",
         actions::Group::View,
         shortcuts::toggle,
     )]

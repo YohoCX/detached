@@ -28,7 +28,7 @@ commits. The merge request page reuses the commit details view.
 3. Commit Quick Look lists changed files with the same diff renderer; Open in tab selects the
    peeked commit in a Log tab.
 4. Open in Browser resolves the commit URL (`commit_url`) on the repo's machine and opens it on the
-   client. New Branch… uses the named branch write, with optional checkout in the same request.
+   client. New branch… uses the named branch write, with optional checkout in the same request.
 5. Compare selected revisions uses the two selected commits as exact diff endpoints. The existing
    selection view still includes the change introduced by the earliest selected commit.
 6. Line history uses `git log -L` on the commit the editor is showing. A working-tree editor uses

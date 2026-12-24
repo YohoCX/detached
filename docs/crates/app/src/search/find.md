@@ -9,7 +9,7 @@ covers:
 
 ## Purpose
 
-Find in Files (`find.inFiles`) streams matches from the current repository or every repository of
+Find in files (`find.inFiles`) streams matches from the current repository or every repository of
 the active session, on the workspace's own kernel.
 
 ## Public API

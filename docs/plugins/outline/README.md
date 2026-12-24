@@ -44,7 +44,7 @@ Then in **Settings › Catalog**, press **From a folder** and choose `docs/plugi
 
 ## External docs provider
 
-`[docs]` omits `run` and shares the `[mcp]` daemon. Search Everywhere / Find Action shows Outline
+`[docs]` omits `run` and shares the `[mcp]` daemon. Search everywhere / Find action shows Outline
 hits after local results (Enter opens the page read-only as Markdown; Alt+Enter or Attach adds it
 to the chat composer), and trusted agent chats can query `externalDocs` and `externalDoc` through
 `detached_read`.

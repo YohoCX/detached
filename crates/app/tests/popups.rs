@@ -473,7 +473,7 @@ fn the_shortcuts_are_found_by_name_and_by_key_run_and_lead_to_their_settings(
     });
     assert_eq!(
         label(app, ("keymap.sheet.row", 0usize)).as_deref(),
-        Some("Git Log")
+        Some("Git log")
     );
     app.press("escape");
     assert!(app.find("keymap.sheet").is_none());

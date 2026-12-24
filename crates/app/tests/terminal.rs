@@ -275,10 +275,10 @@ fn terminal_passes_b5_chords_and_keeps_shell_keys(cx: &mut TestAppContext) {
         // Palette opened from a terminal shows the Shift form on Linux.
         cx.press("ctrl-shift-p");
         assert!(cx.find("palette.query").is_some());
-        cx.input("Switch Mission or Tab");
+        cx.input("Switch mission or tab");
         wait_until(cx, |cx| {
             cx.find(("palette.row", 0usize))
-                .is_some_and(|r| r.label() == Some("Switch Mission or Tab"))
+                .is_some_and(|r| r.label() == Some("Switch mission or tab"))
         });
         assert_eq!(
             cx.find(("palette.row", 0usize))

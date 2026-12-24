@@ -846,7 +846,7 @@ fn the_tab_switcher_goes_between_the_tabs_of_the_panel(cx: &mut TestAppContext) 
     wait_until(app, |cx| cx.find("doc.file.README.md").is_some());
     app.update(|w, cx| actions::dispatch(w, cx, "tabs.switcher"));
     settle(app);
-    assert_eq!(label(app, "palette").as_deref(), Some("Switch Tab"));
+    assert_eq!(label(app, "palette").as_deref(), Some("Switch tab"));
     let rows: Vec<_> = (0usize..12)
         .map_while(|i| label(app, ("palette.row", i)))
         .collect();
@@ -1365,7 +1365,7 @@ fn archive_and_rename_are_unavailable_in_main_checkouts(cx: &mut TestAppContext)
         repo(sb, "api");
     });
     open_all(app);
-    for title in ["Archive the Mission…", "Rename the Mission"] {
+    for title in ["Archive the mission", "Rename the mission"] {
         let row = session_palette_action(app, title);
         assert_eq!(
             row.disabled(),

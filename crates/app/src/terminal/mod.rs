@@ -164,7 +164,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         actions::register(
             cx,
             "panel.terminalLocal",
-            "New Local Terminal",
+            "New local terminal",
             Group::View,
             open_local,
         ),

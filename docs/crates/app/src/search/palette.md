@@ -10,7 +10,7 @@ covers:
 
 ## Purpose
 
-One palette view serves Go to File, Search Everywhere, Find Action, the VCS popup, Recent Files
+One palette view serves Go to file, Search everywhere, Find action, the VCS popup, Recent files
 and the session switcher, each a `Mode` of the `Search` global.
 
 ## Public API
@@ -23,7 +23,7 @@ and the session switcher, each a `Mode` of the `Search` global.
 
 ## Flow
 
-1. Go to File ranks paths on the selected workspace's kernel; Search Everywhere adds branch names
+1. Go to file ranks paths on the selected workspace's kernel; Search everywhere adds branch names
    from that kernel, then actions. A chosen file opens in the current workspace.
 2. Selecting a tab or focusing a pane records a visit (`dock::visit`, called from `panes.rs`).
 3. With an empty query the session switcher lists the global waiting queue, then recent chat and
@@ -43,8 +43,8 @@ and the session switcher, each a `Mode` of the `Search` global.
 
 ## Tests
 
-- `crates/app/tests/search.rs`: palettes from the keymap, Go to File, Search Everywhere order,
-  Find Action, recent files, a loopback host result.
+- `crates/app/tests/search.rs`: palettes from the keymap, Go to file, Search everywhere order,
+  Find action, recent files, a loopback host result.
 - `crates/app/tests/sessions.rs`: `a_waiting_chat_appears_in_its_overview_and_the_global_queue`
   (waiting first, `secondary-1`), `the_switcher_finds_a_session_by_mr_and_prefills_an_unmatched_name`.
 - `crates/app/tests/shell_overview.rs`: `an_empty_mission_is_reachable_as_its_chat_tab`;

@@ -123,10 +123,10 @@ fn the_palette_arranges_a_hidden_menu(cx: &mut TestAppContext) {
     assert!(app.find(row(TODAY)).is_none());
     act(app, "action.find");
     wait_until(app, |cx| cx.find("palette.query").is_some());
-    app.input("Customize Menu");
+    app.input("Customize menu");
     wait_until(app, |cx| {
         let row = cx.find(("palette.row", 0usize));
-        row.is_some_and(|row| row.label() == Some("Customize Menu"))
+        row.is_some_and(|row| row.label() == Some("Customize menu"))
     });
     app.press("enter");
     wait_until(app, |cx| cx.find("menu.done").is_some());

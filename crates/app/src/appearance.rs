@@ -389,10 +389,10 @@ pub(crate) fn register(cx: &mut App) -> Vec<Registration> {
         })
     };
     let mut all = vec![
-        register("text.increase", "Increase Text Size", |n| {
+        register("text.increase", "Increase text size", |n| {
             n + TEXT_SIZE_STEP
         }),
-        register("text.decrease", "Decrease Text Size", |n| {
+        register("text.decrease", "Decrease text size", |n| {
             n - TEXT_SIZE_STEP
         }),
     ];
@@ -401,7 +401,7 @@ pub(crate) fn register(cx: &mut App) -> Vec<Registration> {
             change_text_size(|_| DEFAULT_TEXT_SIZE, cx)
         }
     };
-    let title = "Reset Text Size";
+    let title = "Reset text size";
     all.push(actions::register(
         cx,
         "text.reset",
