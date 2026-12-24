@@ -1,8 +1,7 @@
-# 0.11.0: the look
+# The look
 
-**Status (2026-12-22): approved by the owner on a drawn sample; everything new is drawn by it. Where this page and the
-other plan pages differ in how a thing looks, this page wins.** The choice is recorded in
-[the decision](../decisions/2026-12-22-graphite-and-grounds.md).
+Approved by the owner on a drawn sample on 2026-12-22; everything new is drawn by it. Where a plan differs in how a thing
+looks, this page wins. The choice is recorded in [the decision](decisions/2026-12-22-graphite-and-grounds.md).
 
 ## Rules
 
@@ -85,7 +84,7 @@ What is behind the window's content. The menu stands straight on it; the chat an
 - **Aurora drifts** by −40 to 50 px over 26 and 34 seconds. **Snow** is 150 soft flakes of 3, 5 and 8 px, alpha .6, .75
   and .85, falling through the window in 30, 21 and 14 seconds, swaying 8 to 26 px over 3 to 6 seconds; it is dimmed under
   text (the menu .35, the text of a chat .5, the panel .6) and full at the edges and in the empty lower part.
-- Motion stops when the window is not seen or the system asks for less motion ([decision](../decisions/2026-12-24-motion-while-seen.md)).
+- Motion stops when the window is not seen or the system asks for less motion ([decision](decisions/2026-12-24-motion-while-seen.md)).
 - With a ground other than None the colors change:
 
 | | t1, t2, t3 | line, ring | lift, lift2 | hov, sel, at | bub, code, card | box, popover |
@@ -106,12 +105,13 @@ the popover offers Snow once; nothing turns on by itself.
 
 ## The mission's screen
 
-As drawn: the menu, the chat with its head, the panel. It settles these points of [the mission](0.11.0-MISSION.md):
+As drawn: the menu, the chat with its head, the panel. It settles these points of
+[the mission](decisions/2026-12-22-mission-chat.md):
 
 - **The panel starts with Mission, Changes and Files**; `+` adds Terminal, Team, Checks, Processes, Log, Docs and the rest.
 - **Mission** is everything about it in one place, from the top: the next step as a card with its button (`!482 Checks
   passed`, `Merge` with its arrow), changed files by repository, Checks, Tasks, Team, Services. Each group is there only
-  when it has something. The card replaces the foot of the panel (C5), with the same states.
+  when it has something. The card stands in place of a foot of the panel.
 - **The head:** the name, its repositories dim, then on the right `…`, `Terminal` as an ordinary button, and an icon
   that hides the panel.
 - **The menu:** the window's buttons and an icon that hides the menu; the workspace, search, a new mission; Today,

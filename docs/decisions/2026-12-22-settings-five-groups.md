@@ -1,7 +1,6 @@
 # Settings in five groups, and nothing saved is lost
 
-Decided 2026-12-22 by the owner; pages, the way of each old setting and the steps to connect things are in
-[the plan](../plans/0.11.0.md), block B.
+Decided 2026-12-22 by the owner; built in 0.11.0.
 
 - Settings take the whole window. Groups: General, Agents, Connections, Repositories ([one page of defaults and exceptions](2026-12-23-repository-defaults.md)), Plugins. They stand [at the top](2026-12-24-settings-groups-on-top.md).
 - The path to git, the nesting rules and Council's timeouts and identities are only in `settings.json`.

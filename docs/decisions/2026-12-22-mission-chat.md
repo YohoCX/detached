@@ -3,8 +3,7 @@
 Superseded in part by [the frame](2026-12-22-frame-and-keys.md) (the room, the right column) and
 [settings in five groups](2026-12-22-settings-five-groups.md).
 Decided 2026-12-22 by the owner, who disliked how the chat used its space and how Settings were
-laid out; built on `feat/quiet-ui`, the base of
-[0.11.0](../plans/0.11.0.md).
+laid out; built on `feat/quiet-ui`, the base of 0.11.0.
 
 - **A mission is its chat.** Its row opens the tabs it had, or its chat when it had none. The room is
   one click further: its tab, or the row of the mission already open.
@@ -22,6 +21,14 @@ laid out; built on `feat/quiet-ui`, the base of
 - **Enter while the agent works** puts the message in the queue; Mod+Enter gives it to the agent at once.
 - **A mission opens** at the first line not read yet, else at the end.
 - **Notes on lines in Changes** gather and go to the agent as one message.
+
+- **The panel** of a new mission is hidden until there is something in it, and stands beside the chat while the chat keeps
+  420 px and the panel 320.
+- **The next step** is one button for all repositories of the mission: `Open merge request`, `Fix it`, `Resolve`, `Merge`,
+  `Finish`, or `Push` where work goes to `main`.
+- **The limit is out:** the chat says until when, and `Go on with …` names another agent only when one is on, logged in and
+  not used up; it goes on in the same chat with the mission's memory.
+- **Finish** shows what is left and what will happen to each thing; with nothing left it just finishes.
 
 Rejected: the room as a mission's first screen (it says little before the first prompt); copy buttons
 only on hover (they were not found).

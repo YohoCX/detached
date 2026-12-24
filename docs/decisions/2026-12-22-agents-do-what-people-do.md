@@ -1,6 +1,6 @@
 # An agent can do what a person can, and asks only about what is dangerous
 
-Decided 2026-12-22 by the owner, the list included; built in step 3 of [0.11.0](../plans/0.11.0.md).
+Decided 2026-12-22 by the owner, the list included; built in 0.11.0.
 
 - **Same reach.** Whatever a person can do in Detached, an agent can do through its tools.
 - **Routine work never asks.** An agent given a task finishes it: files, commands, commits, pushes of its own branches,
@@ -20,6 +20,8 @@ Decided 2026-12-22 by the owner, the list included; built in step 3 of [0.11.0](
 - **Only the owner answers these.** They never go to a lead or another mission, and no agent can answer one. A worker's
   ordinary ask is still answered by its lead.
 - What a mission made is its own, by a record it keeps: it drops its database, branch and worktree without asking.
+- A shell command is judged in the folder it runs in. Where the script does not tell the folder, it is judged in the
+  chat's own as well.
 - An ask says why it is on the list ("Can't be undone, others use this database"). Settings shows the list, and each row but
   the last two can be set to "Do it".
 - An owner's question is still answered before anything is done ([conductor scope](2026-12-09-conductor-scope.md)); it is not

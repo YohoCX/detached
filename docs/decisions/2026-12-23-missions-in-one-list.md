@@ -12,7 +12,7 @@ Decided 2026-12-23 by the owner, after using 0.11.0.
 
 Why: a mission changes its state many times an hour, so groups by state moved the very row the person worked with.
 
-Replaces the four groups in the menu from [the look of 0.11.0](../plans/0.11.0-LOOK.md). Today keeps its groups: it is
+Replaces the four groups in the menu from [the look of 0.11.0](../LOOK.md). Today keeps its groups: it is
 opened to see what waits.
 
 Rejected: groups that wait before they move a row; the order of the last activity, which moves rows as well.

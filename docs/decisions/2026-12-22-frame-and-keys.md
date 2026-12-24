@@ -1,6 +1,6 @@
 # A menu, the chat and one panel
 
-Decided 2026-12-22 by the owner; the full table of keys is in [the plan](../plans/0.11.0.md), A5.
+Decided 2026-12-22 by the owner; the full table of keys is [KEYMAP.md](../KEYMAP.md).
 
 - **On the left** a menu: Today, Repositories, Machines, History, More, the missions, Settings as a word. Mod+2 hides
   it; the slim form goes.

@@ -133,7 +133,7 @@ bundle's `LSHandlerRank`) make Detached their default app.
 - What a view loads and others share or reload is a kernel `Resource` the view holds an `Interest`
   in; its policy, not the view, decides when it reloads. A Refresh button calls `refresh()`; a write
   outside a job declares the repo's status stale with `kernel::invalidate::status`.
-- Screens are built from `crates/kit` ([decision](docs/decisions/2026-12-22-own-kit.md), [the look](docs/plans/0.11.0-LOOK.md)):
+- Screens are built from `crates/kit` ([decision](docs/decisions/2026-12-22-own-kit.md), [the look](docs/LOOK.md)):
   `basis` (text, surfaces, lists), `controls`, `patterns` (page, rows, sheets, settings), `frame`. A piece that is
   missing is added there in its own commit, with its states in the gallery (`make kit`).
 - Colors come from `kit::colors(cx)` and `Tone`, sizes from `kit::tokens`, never literals in views.
@@ -204,7 +204,7 @@ bundle's `LSHandlerRank`) make Detached their default app.
   CLAUDE.md and LICENSE only; README describes what a user installs today.
 - Plans in docs/plans/ keep a dated status line; update it when a step closes. A finished plan is
   deleted: its decisions go to docs/decisions/, what is left to docs/BACKLOG.md.
-- docs/KEYMAP.md and docs/THEMES.md are contracts; docs/BACKLOG.md takes features, docs/TECHDEBT.md
+- docs/KEYMAP.md, docs/THEMES.md and docs/LOOK.md are contracts; docs/BACKLOG.md takes features, docs/TECHDEBT.md
   bugs and shortcuts found along the way.
 - docs/decisions/ holds one file per owner decision, `YYYY-MM-DD-<topic>.md`: what was decided,
   why, what was rejected. Write one when the owner settles a question; plans link to it.

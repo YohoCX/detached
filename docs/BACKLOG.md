@@ -4,7 +4,13 @@ Features after milestone 1, newest first.
 
 | Item | Notes |
 | --- | --- |
-| Failed pipelines reach the agent by themselves | Now only an agent that called `watch` for the merge request hears of it ([plan](plans/0.11.1.md), N14). |
+| Agents of any mission, workspace and machine find each other | Addresses, tags, `@` and `Link a mission`, the page Agents, a workspace closed to others ([decision](decisions/2026-12-22-agents-find-each-other.md)). |
+| Machines paired with each other | One pairing gives the way back too: both ways, one way, access taken back ([decision](decisions/2026-12-22-settings-five-groups.md)). |
+| Ports both ways, databases for missions, Docker of another machine | After the machines paired with each other ([decision](decisions/2026-12-22-ports-both-ways.md)). |
+| Several windows | A workspace in each; the current one belongs to its window already ([decision](decisions/2026-12-22-several-windows.md)). |
+| A plugin for `.sql`; JavaScript, gRPC and WebSocket in the HTTP one | The next for files ([decision](decisions/2026-12-23-plugins-take-files.md)). |
+| Old and new instructions of the agents compared | The same small missions on both: finished or not, questions, Councils, tokens. It spends limits and waits for the owner's yes. |
+| Failed pipelines reach the agent by themselves | Now only an agent that called `watch` for the merge request hears of it. |
 | A plugin's private files in Settings › Sharing | Share and Make local stand in the menu of the Files tree alone. |
 | Usage of a machine that is off for every period | It keeps what the last period in sight had. |
 | Needs you on a phone from a Mac host | A Mac host cannot send Needs you notifications to a phone; revisit when Detached has a mobile app. |

@@ -1,6 +1,6 @@
 # A mission's plan runs itself
 
-Decided 2026-12-22 by the owner; the details are in [the plan](../plans/0.11.0.md), block L.
+Decided 2026-12-22 by the owner; built in 0.11.0.
 
 - A mission has one list of tasks that name what they come after. Detached itself starts a worker for every task that is
   ready, side by side or in order, checks the result, puts it into the mission's branch and starts what follows. The plan

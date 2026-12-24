@@ -3,7 +3,7 @@
 Decided 2026-12-22 by the owner, on a sample drawn as a whole window in both modes.
 
 - The look is Graphite: calm greys, round buttons, one bright control in a place, color only where it means something. Its
-  sizes, colors and rules are in [the look](../plans/0.11.0-LOOK.md).
+  sizes, colors and rules are in [the look](../LOOK.md).
 - Behind the window stands a ground of the owner's choice: None, Depth, Aurora, Sunset, Snow or a picture of one's own. The
   menu is straight on it, the chat and the panel are a mist over it, and `Behind the chat` off makes them solid.
 - Graphite takes the place of Stillness among [the four themes](2026-12-22-four-themes.md).
