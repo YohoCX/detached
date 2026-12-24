@@ -29,7 +29,7 @@ pub const CONTEXT: &str = "Terminal";
 const PATH_MOST: usize = 40;
 
 /// The path of a terminal's folder; a click copies it.
-pub(crate) fn folder(path: String) -> Button {
+fn folder(path: String) -> Button {
     let copy = util::copy_path(&path);
     let short = util::elide_path(&util::shorten_home(&path), PATH_MOST);
     button("terminal.cwd", short)
@@ -300,7 +300,7 @@ impl Session {
     }
 
     fn host_link(&self, cx: &App) -> Option<(String, String)> {
-        let (scope, pty) = self.host_target()?;
+        let (scope, _) = self.host_target()?;
         let Machine::Host(id) = &scope.id().machine else {
             return None;
         };
@@ -315,7 +315,7 @@ impl Session {
                 }
             },
         );
-        Some((format!("PTY #{} on {name}", pty.id.as_u64()), link))
+        Some((format!("On {name}"), link))
     }
 
     /// The viewport row and column of the cell under `pos`.
@@ -366,7 +366,7 @@ impl Session {
     }
 
     /// The link covering `pos` when `pos` lies inside the viewport and input is not paused.
-    fn link_at(&self, pos: Point<Pixels>) -> Option<links::TerminalLink> {
+    pub(super) fn link_at(&self, pos: Point<Pixels>) -> Option<links::TerminalLink> {
         let (b, cell) = self.layout?;
         if !b.contains(&pos) || self.host_status().is_some() {
             return None;
@@ -377,6 +377,10 @@ impl Session {
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if e.button == MouseButton::Right && !self.reports(&e.modifiers) {
+            window.focus(&self.focus, cx);
+            return self.show_menu(e.position, window, cx);
+        }
         if !self.focus.is_focused(window) {
             window.focus(&self.focus, cx);
             self.focus_click = Some(e.button);

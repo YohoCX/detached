@@ -771,7 +771,7 @@ fn a_workspace_with_a_docked_terminal_is_not_deleted_and_otherwise_its_tabs_go(
     cx.press("escape");
 
     switch(cx, "Other");
-    cx.click("terminal.close");
+    close_terminal(cx);
     settle(cx);
     switch(cx, "Default");
     in_place(cx, "Other", "Delete…");

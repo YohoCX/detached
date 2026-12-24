@@ -1,13 +1,15 @@
-//! The terminal strip under the chat: tabs when more than one, up to two shells side by side.
+//! The terminal strip under the chat: its tabs and up to two shells, side by side where both can
+//! be read.
 
 use gpui_kit::{
-    AnyElement, App, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Role,
-    ScrollHandle, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
+    Role, ScrollHandle, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    px,
 };
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 use kit::TestSupportExt;
-use kit::basis::{Icon, column, ring_inside, row, small, target};
+use kit::basis::{Icon, column, divider, ring_inside, row, small, target};
 use kit::controls::{Menu, button, context_menu, cross, icon_button, item, menu, menu_button, tip};
 use kit::frame::split;
 use kit::patterns::follow;
@@ -19,16 +21,15 @@ use crate::terminal::{self, StripTab};
 
 const SPLIT_WIDTH: &str = "size.terminal.split";
 
-pub(super) fn strip(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+/// The strip `wide` across.
+pub(super) fn strip(wide: Pixels, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let (tabs, shown, beside) = terminal::strip_tabs(cx);
     if tabs.is_empty() || !terminal::is_open(cx) {
         return None;
     }
-    let active = tabs.get(shown)?.clone();
-    let several = tabs.len() > 1 || terminal::rename_input(Some(&active), cx).is_some();
-    let scroll = several.then(|| follow("terminal.tabs".into(), shown, window, cx));
-    let bar = bar(&tabs, shown, &active, scroll, cx);
-    let body = body(&tabs, shown, beside, cx);
+    let scroll = follow("terminal.tabs".into(), shown, window, cx);
+    let bar = bar(&tabs, shown, &scroll, cx);
+    let body = body(&tabs, shown, beside, wide, cx);
     Some(
         column()
             .id("terminal.strip")
@@ -46,25 +47,17 @@ pub(super) fn strip(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
 fn bar(
     tabs: &[Entity<StripTab>],
     shown: usize,
-    active: &Entity<StripTab>,
-    scroll: Option<ScrollHandle>,
+    scroll: &ScrollHandle,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let focused = terminal::strip_focused(cx);
-    let show_tabs = scroll.is_some();
-    let sole_badge = (!show_tabs).then(|| active.read(cx).badge(cx)).flatten();
-    let sole_path = (!show_tabs).then(|| terminal::strip_folder(active, cx));
-    let tab_els: Vec<_> = if show_tabs {
-        tabs.iter()
-            .enumerate()
-            .map(|(ix, tab)| tab_item(ix, tab, ix == shown, focused, tabs.len() > 1, cx))
-            .collect()
-    } else {
-        vec![]
-    };
+    let tab_els: Vec<_> = tabs
+        .iter()
+        .enumerate()
+        .map(|(ix, tab)| tab_item(ix, tab, ix == shown, focused, tabs.len() > 1, cx))
+        .collect();
     let is_split = terminal::is_split(cx);
     let expanded = terminal::is_expanded(cx);
-    let close_tab = active.clone();
     let expand_tip = if expanded {
         "Restore terminal size"
     } else {
@@ -77,21 +70,17 @@ fn bar(
         .h(height::code_head())
         .px(space::SM)
         .gap(space::XS)
-        .children(sole_badge)
-        .when_some(scroll, |d, scroll| {
-            d.child(
-                row()
-                    .id("terminal.tabs")
-                    .test_support()
-                    .role(Role::TabList)
-                    .min_w_0()
-                    .gap(space::XS)
-                    .overflow_x_scroll()
-                    .track_scroll(&scroll)
-                    .children(tab_els),
-            )
-        })
-        .children(sole_path.flatten().map(terminal::folder))
+        .child(
+            row()
+                .id("terminal.tabs")
+                .test_support()
+                .role(Role::TabList)
+                .min_w_0()
+                .gap(space::XS)
+                .overflow_x_scroll()
+                .track_scroll(scroll)
+                .children(tab_els),
+        )
         .child(new_button(cx))
         .child(div().flex_1())
         .child(
@@ -109,10 +98,6 @@ fn bar(
                 .toggles(expanded)
                 .on_click(|_, w, cx| terminal::toggle_expanded(w, cx)),
         )
-        .child(
-            icon_button("terminal.close", Icon::Close, "Close terminal")
-                .on_click(move |_, w, cx| terminal::close_strip_tab(close_tab.clone(), w, cx)),
-        )
 }
 
 fn new_button(cx: &App) -> AnyElement {
@@ -129,12 +114,7 @@ fn new_button(cx: &App) -> AnyElement {
             .keys(keymap::chord_for("panel.terminal", cx))
             .on_click(|w, cx| {
                 if Workspace::get(cx).session_repos().len() >= 2 {
-                    crate::search::choose_checkout(
-                        "Choose checkout for terminal",
-                        terminal::open_tab,
-                        w,
-                        cx,
-                    );
+                    crate::search::choose_checkout("Open a terminal in", terminal::open_tab, w, cx);
                 } else {
                     terminal::open_current(None, w, cx);
                 }
@@ -251,7 +231,13 @@ fn tab_menu(tab: &Entity<StripTab>, ix: usize, has_others: bool, cx: &App) -> Me
         )
 }
 
-fn body(tabs: &[Entity<StripTab>], shown: usize, beside: Option<usize>, cx: &App) -> AnyElement {
+fn body(
+    tabs: &[Entity<StripTab>],
+    shown: usize,
+    beside: Option<usize>,
+    wide: Pixels,
+    cx: &App,
+) -> AnyElement {
     let pane = |ix: usize| {
         div()
             .size_full()
@@ -264,12 +250,20 @@ fn body(tabs: &[Entity<StripTab>], shown: usize, beside: Option<usize>, cx: &App
         return pane(shown).into_any_element();
     };
     let (left, right) = (shown.min(other), shown.max(other));
-    let width = ui_state::get::<f32>(SPLIT_WIDTH, cx)
-        .map(px)
-        .unwrap_or(term_size::SPLIT_DEFAULT);
+    if wide < term_size::SPLIT_DEFAULT * 2. {
+        let half = |ix| div().w_full().flex_1().min_h_0().child(pane(ix));
+        return column()
+            .size_full()
+            .gap_0()
+            .child(half(left))
+            .child(divider(cx))
+            .child(half(right))
+            .into_any_element();
+    }
+    let saved = ui_state::get::<f32>(SPLIT_WIDTH, cx).map(px);
     split(
         "terminal.beside",
-        width,
+        saved.unwrap_or(wide / 2.),
         pane(left),
         pane(right),
         |to, w, cx| {
@@ -278,5 +272,6 @@ fn body(tabs: &[Entity<StripTab>], shown: usize, beside: Option<usize>, cx: &App
         },
     )
     .least(term_size::PANE_LEAST, term_size::PANE_LEAST)
+    .usual(wide / 2.)
     .into_any_element()
 }

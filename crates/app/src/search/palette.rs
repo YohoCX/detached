@@ -384,7 +384,7 @@ impl Palette {
             (Some(Mode::Vcs), _) => "Find a git action".into(),
             (Some(Mode::Session), _) => "Go to a mission, chat, tab or !123".into(),
             (Some(Mode::Tabs), _) => "Switch to a tab".into(),
-            (Some(Mode::Checkout(..)), _) => "Find a checkout".into(),
+            (Some(Mode::Checkout(title, _)), _) => (*title).into(),
             (None, _) => String::new(),
         };
         if *self.input.read(cx).presentation().placeholder() != placeholder {

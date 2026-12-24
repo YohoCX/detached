@@ -42,7 +42,8 @@ pub(super) fn parts(
     if place(cx).awaited {
         crate::sessions::await_first(bring_panel, window, cx);
     }
-    let cols = columns(room(menu, window), cx);
+    let room = room(menu, window);
+    let cols = columns(room, cx);
     let chat = dock::chat(cx);
     let tools = cols.panel.is_some().then(|| {
         column()
@@ -80,7 +81,8 @@ pub(super) fn parts(
             .child(chat)
     });
     let (inside, beside) = if alone { (tools, None) } else { (None, tools) };
-    let term = terminal_strip::strip(window, cx);
+    let taken = cols.panel.filter(|_| has_beside).unwrap_or_default();
+    let term = terminal_strip::strip(room - taken, window, cx);
     let center = center_body(chat_el, inside, term, expanded, has_head, window, cx);
     let page = column()
         .id("mission.page")

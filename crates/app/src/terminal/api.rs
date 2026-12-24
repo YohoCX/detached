@@ -231,7 +231,7 @@ pub(crate) fn open_local(window: &mut Window, cx: &mut App) {
     let local = Workspace::get(cx).scope().id().is_local();
     if local && dock::repo_ambiguous(cx) {
         crate::search::choose_checkout(
-            "Choose checkout for terminal",
+            "Open a terminal in",
             |repo, w, cx| open_local_in(Some(repo), w, cx),
             window,
             cx,
@@ -274,26 +274,18 @@ pub(crate) fn local_shell_folder(
         .iter()
         .find(|folder| valid(folder))
         .cloned()
-        .map(|folder| (folder, "local workspace folder"))
-        .or_else(|| {
-            home()
-                .filter(|folder| valid(folder))
-                .map(|folder| (folder, "home folder"))
-        });
-    let Some((folder, source)) = folder else {
-        kernel::activity::say("No available local terminal folder", true, cx);
+        .or_else(|| home().filter(|folder| valid(folder)));
+    let Some(folder) = folder else {
+        kernel::activity::say("There is no folder to open a terminal in.", true, cx);
         return None;
     };
     let reason = match (preferred, remote) {
-        (Some(path), _) => format!("Checkout {path} is unavailable"),
-        (None, true) => "The selected workspace is remote".into(),
-        (None, false) => "No checkout is selected".into(),
+        (Some(path), _) => format!("{path} is not there"),
+        (None, true) => "This workspace is on another computer".into(),
+        (None, false) => return Some(folder),
     };
-    kernel::activity::say(
-        format!("{reason}. Terminal will use the {source} {folder}."),
-        false,
-        cx,
-    );
+    let words = format!("{reason}. The terminal opened in {folder}.");
+    kernel::activity::say(words, false, cx);
     Some(folder)
 }
 
@@ -414,7 +406,7 @@ fn open_another(window: &mut Window, cx: &mut App) {
     }
     if repo_ambiguous(cx) {
         crate::search::choose_checkout(
-            "Choose checkout for terminal",
+            "Open a terminal in",
             |repo, w, cx| open_current(Some(repo), w, cx),
             window,
             cx,

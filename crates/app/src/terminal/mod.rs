@@ -12,6 +12,7 @@ mod ime;
 mod input;
 mod keys;
 mod links;
+mod menu;
 mod resize;
 mod session;
 mod shell;
@@ -20,7 +21,6 @@ mod view;
 pub use api::*;
 pub(crate) use beside::{Said, beside, beside_for_agent};
 pub(crate) use console::{Closed, Console, console};
-pub(crate) use view::folder;
 
 use std::path::{Path, PathBuf};
 
@@ -38,7 +38,7 @@ use kernel::doc::Doc;
 use kernel::pty::Ptys;
 use kernel::workspace::Workspace;
 use kit::basis::{row, tiny};
-use kit::controls::dot;
+use kit::controls::{button, dot};
 use kit::patterns::empty;
 use kit::tokens::{space, width};
 use kit::{Tone, colors};
@@ -68,7 +68,7 @@ fn toggle_default(window: &mut Window, cx: &mut App) {
     if Workspace::get(cx).scope().id().is_local() {
         if dock::repo_ambiguous(cx) {
             crate::search::choose_checkout(
-                "Choose checkout for terminal",
+                "Open a terminal in",
                 |repo, w, cx| dock::terminal_below_in(Some(repo), w, cx),
                 window,
                 cx,
@@ -279,11 +279,11 @@ impl DocKind for TerminalDocs {
         if term_machine == mission_machine {
             return None;
         }
-        let (name, number, signal) = match session
+        let (name, signal) = match session
             .host_target()
             .filter(|(scope, _)| !scope.id().is_local())
         {
-            Some((scope, pty)) => {
+            Some((scope, _)) => {
                 let Machine::Host(host) = &scope.id().machine else {
                     return None;
                 };
@@ -299,22 +299,15 @@ impl DocKind for TerminalDocs {
                 } else {
                     dot(Tone::Good, "Connected")
                 };
-                (
-                    name,
-                    Some(format!("PTY #{}", pty.id.as_u64())),
-                    Some(signal),
-                )
+                (name, Some(signal))
             }
-            None => ("Local", None, None),
+            None => ("Local", None),
         };
-        let label = number
-            .as_ref()
-            .map_or_else(|| name.to_owned(), |n| format!("{name} · {n}"));
         Some(
             row()
                 .id("terminal.scope")
                 .test_support()
-                .aria_label(label)
+                .aria_label(name.to_owned())
                 .flex_none()
                 .gap(space::XS)
                 .rounded_full()
@@ -322,7 +315,6 @@ impl DocKind for TerminalDocs {
                 .px(space::SM)
                 .children(signal)
                 .child(div().max_w(width::tag()).child(tiny(name.to_owned()).dim()))
-                .children(number.map(|n| tiny(n).dim()))
                 .into_any_element(),
         )
     }
@@ -371,7 +363,10 @@ struct UnavailableTerminal;
 
 impl Render for UnavailableTerminal {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        empty("Cannot start a shell in this worktree.")
+        empty("The shell of this tab could not start.").button(
+            button("terminal.unavailable.new", "New terminal")
+                .on_click(|_, window, cx| open_new(window, cx)),
+        )
     }
 }
 
