@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, Div, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    AnyElement, App, Div, Empty, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     ParentElement, Pixels, RenderOnce, Role, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder,
 };
@@ -203,9 +203,11 @@ impl RenderOnce for Frame {
                 split("frame", side.size, page, panel, side.resize)
                     .least(width::page_least(), width::panel_least())
                     .when_some(self.page_most, |s, most| s.main_most(most))
-                    .into_any_element()
             }
-            None => pane(div().rounded(corner), under_page, view, on_page).into_any_element(),
+            None => {
+                let page = pane(div().rounded(corner), under_page, view, on_page);
+                split("frame", Pixels::ZERO, page, Empty, |_, _, _| ()).closed(true)
+            }
         };
         // Its edge is on the ground, not on the panes.
         let panes = div()

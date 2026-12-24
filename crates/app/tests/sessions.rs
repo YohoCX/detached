@@ -476,6 +476,15 @@ fn a_branch_git_refuses_adds_no_repository(cx: &mut TestAppContext) {
     assert_eq!(set.members.len(), 1);
 }
 
+#[gpui_kit::test]
+fn a_menu_of_the_head_stays_when_the_panel_comes(cx: &mut TestAppContext) {
+    let (app, _) = &mut mission_of_api(cx, |_| ());
+    app.click("mission.more");
+    app.update(|w, cx| actions::dispatch(w, cx, "panel.rightRail"));
+    wait_until(app, |cx| cx.find("mission.panel.wide").is_some());
+    assert!(app.find("add").is_some());
+}
+
 /// The app at a mission of a worktree of `api`.
 fn mission_of_api(cx: &mut TestAppContext, more: impl FnOnce(&Sandbox)) -> (TestApp, String) {
     let mut id = String::new();
