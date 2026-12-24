@@ -7,7 +7,7 @@ use gpui_kit::{
     StyledText, Task, Window, div,
 };
 
-use crate::basis::{Icon, column, row, tiny};
+use crate::basis::{Icon, column, edged, row, tiny};
 use crate::controls::{copy, counts};
 use crate::highlight::{Colors, Language, Styles, Syntax};
 use crate::theme::{colors, theme};
@@ -19,6 +19,7 @@ pub struct Card {
     name: SharedString,
     counts: Option<(usize, usize)>,
     copy: Option<SharedString>,
+    inset: bool,
     body: Vec<AnyElement>,
 }
 
@@ -29,6 +30,7 @@ pub fn card(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Card {
         name: name.into(),
         counts: None,
         copy: None,
+        inset: false,
         body: Vec::new(),
     }
 }
@@ -43,6 +45,12 @@ impl Card {
     /// What its button copies.
     pub fn copy(mut self, text: impl Into<SharedString>) -> Self {
         self.copy = Some(text.into());
+        self
+    }
+
+    /// Only an edge around it, for one that lies on a card and takes its ground.
+    pub fn inset(mut self) -> Self {
+        self.inset = true;
         self
     }
 }
@@ -70,13 +78,16 @@ impl RenderOnce for Card {
             .children(self.counts.map(|(added, removed)| counts(added, removed)))
             .child(div().flex_1())
             .children(self.copy.map(|text| copy("copy", "Copy the code", text)));
-        column()
+        let ground = match self.inset {
+            true => edged(column(), c.line),
+            false => column().bg(c.code),
+        };
+        ground
             .id(self.id)
             .test_support()
             .w_full()
             .gap_0()
             .rounded(radius::CARD)
-            .bg(c.code)
             .child(head)
             .children(self.body)
     }

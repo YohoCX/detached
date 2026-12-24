@@ -3,7 +3,7 @@ use gpui_kit::{
 };
 
 use super::{Cell, Section};
-use crate::basis::{column, small};
+use crate::basis::{column, raised, small};
 use crate::code::{Code, EditorState, Mark, Notes, ProblemNote, Word, card, code, lines, log};
 use crate::diff::{File, Line, Mode, Side, State, diff};
 use crate::highlight::Language;
@@ -194,16 +194,28 @@ pub(super) const SECTIONS: &[Section] = &[
     },
     Section {
         name: "Code in a text",
-        cells: &[Cell {
-            state: "Changed",
-            draw: |_, _| {
-                let text = lines("card.lines", Language::of_path("a.rs"), CARD);
-                let card = card("card", "retry.rs").counts(3, 9).copy(CARD);
-                (div().w(sheet::USUAL))
-                    .child(card.child(text))
-                    .into_any_element()
+        cells: &[
+            Cell {
+                state: "Changed",
+                draw: |_, _| {
+                    let text = lines("card.lines", Language::of_path("a.rs"), CARD);
+                    let card = card("card", "retry.rs").counts(3, 9).copy(CARD);
+                    (div().w(sheet::USUAL))
+                        .child(card.child(text))
+                        .into_any_element()
+                },
             },
-        }],
+            Cell {
+                state: "On a card",
+                draw: |_, cx| {
+                    let text = lines("inset.lines", Language::of_path("a.rs"), CARD);
+                    let code = card("inset", "retry.rs").inset().copy(CARD);
+                    (raised(cx).w(sheet::USUAL))
+                        .child(code.child(text))
+                        .into_any_element()
+                },
+            },
+        ],
     },
     Section {
         name: "A program's log",

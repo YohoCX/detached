@@ -374,6 +374,11 @@ pub mod files {
     pub fn code_least() -> Pixels {
         grown(320.)
     }
+
+    /// With less room a form has nothing at its side until it is asked for.
+    pub fn form_beside() -> Pixels {
+        grown(1000.)
+    }
 }
 
 /// A chart of bars: its height and how narrow a bar gets.

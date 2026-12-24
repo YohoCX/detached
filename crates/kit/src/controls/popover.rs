@@ -1,11 +1,13 @@
 //! A small place that opens at a button and keeps the keyboard until it closes.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::base::{FocusTrapElement, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    RenderOnce, Role, StatefulInteractiveElement, Styled, Window, div,
+    AnyElement, App, Bounds, Div, ElementId, FocusHandle, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Pixels, RenderOnce, Role, StatefulInteractiveElement, Styled,
+    Window, div,
 };
 
 use super::Button;
@@ -44,6 +46,63 @@ impl Popover {
     }
 }
 
+/// `content` under `by`, for one who keeps what is open: Esc and a press beside it call `close`. The
+/// keyboard goes to `first`, and back when it is gone.
+pub fn float_by(
+    id: impl Into<ElementId>,
+    by: Bounds<Pixels>,
+    first: Option<FocusHandle>,
+    content: impl IntoElement,
+    close: impl Fn(&mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let place = Place::UnderLine(Rc::new(Cell::new(by)));
+    let content = face(cx).child(content);
+    float(
+        id.into(),
+        (place, first),
+        content,
+        Rc::new(close),
+        window,
+        cx,
+    )
+    .into_any_element()
+}
+
+fn face(cx: &App) -> Div {
+    panel(cx).rounded(radius::MENU).p(space::MD)
+}
+
+fn float(
+    id: ElementId,
+    (place, first): (Place, Option<FocusHandle>),
+    content: Div,
+    close: Rc<dyn Fn(&mut App)>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let focus = hold((id.clone(), "hold"), first, window, cx);
+    let escape = close.clone();
+    let content = content
+        .id(id.clone())
+        .test_support()
+        .role(Role::Dialog)
+        .on_key_down(move |e: &KeyDownEvent, _, cx| {
+            if e.keystroke.key == "escape" {
+                cx.stop_propagation();
+                escape(cx);
+            }
+        })
+        .focus_trap((id, "trap"), &focus);
+    let content = within(theme(cx).colors.panel(), content).into_any_element();
+    div()
+        .absolute()
+        .inset_0()
+        .child(behind(window, move |cx| close(cx)))
+        .child(afloat(place, content))
+}
+
 impl RenderOnce for Popover {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id: ElementId = (self.button.id().clone(), "popover").into();
@@ -58,32 +117,11 @@ impl RenderOnce for Popover {
             }
         };
         let is_open = *open.read(cx);
-        let float = is_open.then(|| {
-            let focus = hold((id.clone(), "hold"), None, window, cx);
-            let face = match self.bare {
-                true => div(),
-                false => panel(cx).rounded(radius::MENU).p(space::MD),
-            };
-            let place = face
-                .id(id.clone())
-                .test_support()
-                .role(Role::Dialog)
-                .child((self.draw)(window, cx));
-            let escape = set(false);
-            let place = place
-                .on_key_down(move |e: &KeyDownEvent, _, cx| {
-                    if e.keystroke.key == "escape" {
-                        cx.stop_propagation();
-                        escape(cx);
-                    }
-                })
-                .focus_trap((id, "trap"), &focus);
-            let place = within(theme(cx).colors.panel(), place).into_any_element();
-            div()
-                .absolute()
-                .inset_0()
-                .child(behind(window, set(false)))
-                .child(afloat(Place::Under, place))
+        let shown = is_open.then(|| {
+            let face = if self.bare { div() } else { face(cx) };
+            let content = face.child((self.draw)(window, cx));
+            let close = Rc::new(set(false));
+            float(id, (Place::Under, None), content, close, window, cx)
         });
         let show = set(true);
         div()
@@ -95,7 +133,7 @@ impl RenderOnce for Popover {
                     .expanded(is_open)
                     .on_click(move |_, _, cx| show(cx)),
             )
-            .children(float)
+            .children(shown)
     }
 }
 

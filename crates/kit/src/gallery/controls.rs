@@ -293,6 +293,31 @@ pub(super) const SECTIONS: &[Section] = &[
         ],
     },
     Section {
+        name: "Chip",
+        cells: &[
+            Cell {
+                state: "A value",
+                draw: |_, _| {
+                    chip("chip.value", "https://api.dev.example.com", Holds::Value)
+                        .tip("host\nhttps://api.dev.example.com\nIn this file")
+                        .into_any_element()
+                },
+            },
+            Cell {
+                state: "A secret",
+                draw: |_, _| chip("chip.secret", "client_secret", Holds::Secret).into_any_element(),
+            },
+            Cell {
+                state: "Made by a run",
+                draw: |_, _| chip("chip.made", "auth", Holds::Made).into_any_element(),
+            },
+            Cell {
+                state: "No value",
+                draw: |_, _| chip("chip.none", "client_id", Holds::Nothing).into_any_element(),
+            },
+        ],
+    },
+    Section {
         name: "Caret",
         cells: &[
             Cell {

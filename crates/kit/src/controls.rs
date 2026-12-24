@@ -2,6 +2,7 @@
 
 mod button;
 mod checkbox;
+mod chip;
 mod copy;
 mod counts;
 mod cross;
@@ -22,6 +23,7 @@ mod toggle;
 pub use button::{Button, button, icon_button};
 pub(crate) use checkbox::tick;
 pub use checkbox::{Checkbox, checkbox};
+pub use chip::{Chip, Holds, chip};
 pub use copy::{Copy, copy};
 pub use counts::{Counts, counts};
 pub use cross::{cross, row_button};
@@ -37,7 +39,7 @@ pub use menu::{
     menu_layer, show_menu,
 };
 pub(crate) use menu::{Shared, under};
-pub use popover::{Popover, popover};
+pub use popover::{Popover, float_by, popover};
 pub use segmented::{Segmented, segmented};
 pub use select::{Select, select};
 pub use send::{Send, send, stop};
