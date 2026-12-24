@@ -1,5 +1,6 @@
 //! Fake files plugin speaking `files/*` (and optional MCP) JSON-RPC 2.0 over stdio, for tests.
 
+use std::collections::VecDeque;
 use std::io::{self, BufRead, Write};
 
 use serde_json::{Value, json};
@@ -24,7 +25,9 @@ fn main() {
     let mut lines = stdin.lock().lines();
     let mut stdout = io::stdout();
 
-    while let Some(Ok(line)) = lines.next() {
+    let mut early = VecDeque::new();
+
+    while let Some(line) = early.pop_front().or_else(|| lines.next()?.ok()) {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -89,7 +92,15 @@ fn main() {
             }
         }
         if text.starts_with("late") {
-            let _ = ask_host(&mut lines, &mut stdout, "late", "host/late", json!({}));
+            write_line(&mut stdout, &json!({ "id": "late", "method": "host/late" }));
+            // The next call may come before the answer.
+            let answer = |l: &String| l.contains(r#""id":"late""#);
+            early.extend(
+                lines
+                    .by_ref()
+                    .map_while(Result::ok)
+                    .take_while(|l| !answer(l)),
+            );
         }
     }
 }
