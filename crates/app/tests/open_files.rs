@@ -267,12 +267,12 @@ fn closing_a_changed_tab_asks_to_save_or_discard(cx: &mut TestAppContext) {
     cx.input("X");
     wait_until(cx, |cx| changed(cx, &file));
     close_tab(cx, &file);
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Cancel");
+    assert!(cx.find("closing").is_some());
+    cx.click("closing.cancel");
     settle(cx);
     assert!(cx.find(loose_id(&file)).is_some());
     close_tab(cx, &file);
-    cx.simulate_prompt_answer("Save");
+    cx.click("closing.main");
     wait_until(cx, |cx| cx.find(loose_id(&file)).is_none());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "Xtext");
 
@@ -281,7 +281,7 @@ fn closing_a_changed_tab_asks_to_save_or_discard(cx: &mut TestAppContext) {
     cx.input("X");
     wait_until(cx, |cx| changed(cx, &other));
     close_tab(cx, &other);
-    cx.simulate_prompt_answer("Discard");
+    cx.click("closing.go");
     wait_until(cx, |cx| cx.find(loose_id(&other)).is_none());
     assert_eq!(std::fs::read_to_string(&other).unwrap(), "text");
 }
@@ -327,8 +327,8 @@ fn a_change_on_disk_reloads_a_clean_buffer_and_is_offered_to_a_changed_one(
     cx.press("secondary-s");
     refused(cx);
     close_tab(cx, &file);
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Save");
+    assert!(cx.find("closing").is_some());
+    cx.click("closing.main");
     refused(cx);
 
     std::fs::write(&file, "latest").unwrap();
@@ -387,16 +387,13 @@ fn closing_two_config_files_identifies_both_repositories_and_keeps_the_failed_dr
     let confirm = |cx: &mut VisualTestContext| {
         assert!(!cx.simulate_close());
         settle(cx);
-        let (title, detail) = cx
-            .pending_prompt()
-            .expect("both open drafts need a decision");
-        assert_eq!(title, "Save changes before closing?");
+        let detail = label(cx, "closing.says").expect("both open drafts need a decision");
         let mut listed: Vec<_> = detail.lines().collect();
         listed.sort();
         assert_eq!(listed, ["api · config.json", "web · config.json"]);
     };
     confirm(app);
-    app.simulate_prompt_answer("Cancel");
+    app.click("closing.cancel");
     settle(app);
     for (path, text) in [(&api, "Xapi"), (&web, "Xweb")] {
         open(app, path);
@@ -404,7 +401,7 @@ fn closing_two_config_files_identifies_both_repositories_and_keeps_the_failed_dr
     }
     std::fs::write(&web, "external").unwrap();
     confirm(app);
-    app.simulate_prompt_answer("Save");
+    app.click("closing.main");
     let dirty_tabs = |cx: &mut VisualTestContext| {
         cx.update(|w, cx| {
             w.render_frame(cx);
@@ -448,7 +445,7 @@ fn closing_two_config_files_identifies_both_repositories_and_keeps_the_failed_dr
         focus,
     );
     confirm(app);
-    app.simulate_prompt_answer("Discard 2 files");
+    app.click("closing.go");
     wait_until_or(
         app,
         |cx| cx.cx.read(|cx| cx.windows().is_empty()),
@@ -478,15 +475,15 @@ fn closing_the_window_asks_and_saves_or_discards(outer: &mut TestAppContext) {
 
     assert!(!cx.simulate_close());
     settle(&cx);
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Cancel");
+    assert!(cx.find("closing").is_some());
+    cx.click("closing.cancel");
     settle(&cx);
     assert!(!cx.cx.read(|cx| cx.windows().is_empty()));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "text");
 
     assert!(!cx.simulate_close());
     settle(&cx);
-    cx.simulate_prompt_answer("Save");
+    cx.click("closing.main");
     wait_until(&mut cx, |cx| cx.cx.read(|cx| cx.windows().is_empty()));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "Xtext");
     drop(cx);
@@ -503,7 +500,7 @@ fn closing_the_window_asks_and_saves_or_discards(outer: &mut TestAppContext) {
     wait_until(&mut cx, |cx| changed(cx, &file));
     assert!(!cx.simulate_close());
     settle(&cx);
-    cx.simulate_prompt_answer("Discard");
+    cx.click("closing.go");
     wait_until(&mut cx, |cx| cx.cx.read(|cx| cx.windows().is_empty()));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "orig");
     drop(cx);
@@ -599,8 +596,8 @@ fn an_unprompted_quit_keeps_drafts_across_restarts_and_save_or_discard_clears_th
 
     cx.cx.update(dock::quit);
     settle(&cx);
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Discard");
+    assert!(cx.find("closing").is_some());
+    cx.click("closing.go");
     wait_until(&mut cx, |_| repo_draft.load(data).is_none());
     assert!(!repo_dirty(&mut cx));
     assert_eq!(std::fs::read_to_string(&repo_file).unwrap(), "repo text\n");
@@ -662,20 +659,20 @@ fn explicit_quit_asks_about_live_chats_before_touching_unsaved_edits(cx: &mut Te
 
     cx.update(|_, cx| dock::quit(cx));
     settle(cx);
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Cancel");
+    assert!(cx.find("closing").is_some());
+    cx.click("closing.cancel");
     settle(cx);
-    assert!(!cx.has_pending_prompt());
+    assert!(cx.find("closing").is_none());
     assert!(changed(cx, &file));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "before");
 
     cx.update(|_, cx| dock::quit(cx));
     settle(cx);
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Quit");
+    assert!(cx.find("closing").is_some());
+    cx.click("closing.go");
     settle(cx);
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Save");
+    assert!(cx.find("closing").is_some());
+    cx.click("closing.main");
     wait_until(cx, |cx| !changed(cx, &file));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "Xbefore");
 }

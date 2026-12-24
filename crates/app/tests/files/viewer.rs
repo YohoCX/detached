@@ -387,12 +387,12 @@ fn closing_a_changed_file_tab_asks_and_a_disk_change_is_offered_to_it(cx: &mut T
     assert!(readme_changed(cx) && editor_text(cx).is_some_and(|t| t.starts_with("Yline 1\n")));
 
     close_tab(cx, README_TAB);
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Cancel");
+    assert!(cx.find("closing").is_some());
+    cx.click("closing.cancel");
     settle(cx);
     assert!(cx.find(README_TAB).is_some());
     close_tab(cx, README_TAB);
-    cx.simulate_prompt_answer("Discard");
+    cx.click("closing.go");
     wait_until(cx, |cx| cx.find(README_TAB).is_none());
     assert!(
         !std::fs::read_to_string(app.join("README.md"))

@@ -573,6 +573,7 @@ mod tests {
     use detached_core::git::testutil::Sandbox;
     use futures::channel::oneshot;
     use gpui_kit::TestAppContext;
+    use gpui_kit::test::TestWindowExt;
 
     use super::*;
 
@@ -706,11 +707,11 @@ mod tests {
         });
         let mut window = gpui_kit::VisualTestContext::from_window(handle, cx);
         assert!(!window.simulate_close());
-        cx.simulate_prompt_answer("Cancel");
+        window.update(|w, cx| w.click("closing.cancel", cx));
         cx.run_until_parked();
         assert!(windowed.borrow().is_some());
         assert!(!window.simulate_close());
-        cx.simulate_prompt_answer("Keep running in the background");
+        window.update(|w, cx| w.click("closing.main", cx));
         cx.run_until_parked();
         assert!(windowed.borrow().is_none());
         send_show(cx, &data, DisplayEnv::default()).unwrap();

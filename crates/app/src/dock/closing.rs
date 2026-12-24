@@ -45,12 +45,12 @@ pub fn confirm_window_close(window: &mut Window, cx: &mut App) -> bool {
             panes::confirm_live(
                 work,
                 "Close the last window with work in progress?",
-                &["Keep running in the background", "Stop and quit", "Cancel"],
-                move |choice, w, cx| {
+                ("Stop and quit", Some("Keep running in the background")),
+                move |kept, w, cx| {
                     confirm_and_discard(
                         tabs,
                         move |w, cx| {
-                            if choice == 0 {
+                            if kept {
                                 hooks::stay_on_close(cx);
                             }
                             w.remove_window();
@@ -83,7 +83,7 @@ pub fn quit(cx: &mut App) {
                     panes::confirm_live(
                         live,
                         "Quit Detached and stop live work?",
-                        &["Quit", "Cancel"],
+                        ("Quit", None),
                         move |_, w, cx| confirm_and_discard(tabs, |_, cx| cx.quit(), w, cx),
                         w,
                         cx,

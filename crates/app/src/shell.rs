@@ -54,10 +54,11 @@ fn register_hosts(cx: &mut App) {
         dock::ShellHost {
             enter_session,
             active_view: |cx| {
+                use dock::HostView;
                 window::active_view(cx).map(|v| match v {
-                    ShellView::Overview => dock::HostView::Overview,
-                    ShellView::Session => dock::HostView::Session,
-                    ShellView::Page => dock::HostView::Other,
+                    ShellView::Overview => HostView::Overview,
+                    ShellView::Session => HostView::Session,
+                    ShellView::Page => HostView::Other,
                 })
             },
             main_window: window::main_window,
@@ -70,6 +71,13 @@ fn register_hosts(cx: &mut App) {
             stay_on_close: crate::owner::stay_on_close,
         },
     );
+    dock::register_ask(cx, |asked, window, cx| {
+        let sheet = window::confirm("closing", asked.title, asked.says, (asked.go, |_, _| ()));
+        match asked.keep {
+            Some(keep) => sheet.choose(keep, window, cx),
+            None => sheet.answer(window, cx),
+        }
+    });
 }
 
 type Act = fn(&mut Window, &mut App);

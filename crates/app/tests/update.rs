@@ -321,16 +321,16 @@ fn restart_now_asks_about_unsaved_edits_before_installing(cx: &mut TestAppContex
     wait_until(cx, |cx| state(cx) == State::Ready);
 
     cx.click("settings.update.restart");
-    assert!(cx.has_pending_prompt());
+    assert!(cx.find("closing").is_some());
     assert_eq!(state(cx), State::Ready);
-    cx.simulate_prompt_answer("Cancel");
+    cx.click("closing.cancel");
     settle(cx);
     assert_eq!(state(cx), State::Ready);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "orig");
 
     cx.click("settings.update.restart");
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Discard");
+    assert!(cx.find("closing").is_some());
+    cx.click("closing.go");
     wait_until(cx, |cx| matches!(state(cx), State::Failed(_)));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "orig");
     assert!(dirty(cx), "a failed install keeps unsaved edits");
@@ -339,8 +339,8 @@ fn restart_now_asks_about_unsaved_edits_before_installing(cx: &mut TestAppContex
     cx.click("settings.update.download");
     wait_until(cx, |cx| state(cx) == State::Ready);
     cx.click("settings.update.restart");
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Save");
+    assert!(cx.find("closing").is_some());
+    cx.click("closing.main");
     wait_until(cx, |cx| matches!(state(cx), State::Failed(_)));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "Xorig");
     assert!(!dirty(cx));
@@ -376,18 +376,18 @@ fn restart_anyway_asks_about_unsaved_edits_after_the_live_warning(cx: &mut TestA
     page(cx);
     cx.click("settings.update.restart");
     assert!(cx.find("settings.update.warning").is_some());
-    assert!(!cx.has_pending_prompt());
+    assert!(cx.find("closing").is_none());
 
     cx.click("settings.update.anyway");
-    assert!(cx.has_pending_prompt());
+    assert!(cx.find("closing").is_some());
     assert_eq!(state(cx), State::Ready);
-    cx.simulate_prompt_answer("Cancel");
+    cx.click("closing.cancel");
     settle(cx);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "orig");
 
     cx.click("settings.update.restart");
     cx.click("settings.update.anyway");
-    cx.simulate_prompt_answer("Save");
+    cx.click("closing.main");
     wait_until(cx, |_| {
         std::fs::read_to_string(&file).is_ok_and(|s| s == "Xorig")
     });

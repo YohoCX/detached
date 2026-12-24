@@ -1,15 +1,16 @@
 //! A sheet that asks before what cannot be brought back.
 
 use std::cell::Cell;
+use std::rc::Rc;
 
 use futures::channel::oneshot;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, ElementId, FocusHandle, IntoElement, ParentElement,
     Render, SharedString, Window, prelude::FluentBuilder,
 };
-use kit::basis::small;
+use kit::Tone;
 use kit::controls::button;
-use kit::patterns::sheet;
+use kit::patterns::{said, sheet};
 
 use super::{float, sink};
 
@@ -23,6 +24,7 @@ pub(crate) struct Confirm {
     below: Option<Below>,
     cancel: Act,
     go: (SharedString, Act),
+    main: Option<(SharedString, Act)>,
 }
 
 /// `title` names the thing; `go` names its button and is what it does; the sheet is gone by then.
@@ -42,6 +44,7 @@ pub(crate) fn confirm(
         below: None,
         cancel: Box::new(|_, _| ()),
         go: (go.0.into(), Box::new(go.1)),
+        main: None,
     }
 }
 
@@ -71,14 +74,37 @@ impl Confirm {
     }
 
     /// Asks for a task that waits: `Ok` is a yes, a closed sheet is an error.
-    pub(crate) fn answer(mut self, window: &mut Window, cx: &mut App) -> oneshot::Receiver<()> {
+    pub(crate) fn answer(mut self, window: &mut Window, cx: &mut App) -> oneshot::Receiver<bool> {
         let (yes, answer) = oneshot::channel();
         let yes = Cell::new(Some(yes));
         self.go.1 = Box::new(move |_, _| {
             if let Some(yes) = yes.take() {
-                let _ = yes.send(());
+                let _ = yes.send(false);
             }
         });
+        self.show(window, cx);
+        answer
+    }
+
+    /// Like `answer`, with a bright button beside it that loses nothing: `Ok(true)` is that one.
+    pub(crate) fn choose(
+        mut self,
+        main: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> oneshot::Receiver<bool> {
+        let (chosen, answer) = oneshot::channel();
+        let chosen = Rc::new(Cell::new(Some(chosen)));
+        let send = |main: bool| -> Act {
+            let chosen = chosen.clone();
+            Box::new(move |_, _| {
+                if let Some(chosen) = chosen.take() {
+                    let _ = chosen.send(main);
+                }
+            })
+        };
+        self.go.1 = send(false);
+        self.main = Some((main.into(), send(true)));
         self.show(window, cx);
         answer
     }
@@ -106,7 +132,7 @@ impl Render for Asked {
         sheet(asks.id, asks.title.clone(), close)
             .first(&self.cancel)
             .when(!asks.says.is_empty(), |s| {
-                s.child(small(asks.says.clone()).dim().wraps())
+                s.child(said(asks.id("says"), asks.says.clone(), Tone::Dim))
             })
             .when_some(below, |s, below| s.child(below))
             .act(
@@ -122,5 +148,17 @@ impl Render for Asked {
                         (this.asks.go.1)(w, cx);
                     })),
             )
+            .when_some(asks.main.as_ref(), |s, (label, _)| {
+                s.act(
+                    button(asks.id("main"), label.clone())
+                        .main()
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            sink(w, cx);
+                            if let Some((_, act)) = &this.asks.main {
+                                act(w, cx);
+                            }
+                        })),
+                )
+            })
     }
 }

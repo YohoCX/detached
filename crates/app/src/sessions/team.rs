@@ -11,7 +11,7 @@ use detached_core::sessions::tasks::List as TasksList;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     App, AppContext, Context, Entity, EntityId, InteractiveElement, IntoElement, ParentElement,
-    PromptLevel, Render, Styled, Subscription, Task, Window, prelude::FluentBuilder,
+    Render, Styled, Subscription, Task, Window, prelude::FluentBuilder,
 };
 use kernel::calls::{ChatAction, CouncilAction, Scope, ScopeId};
 use kernel::council::{fixes, live};
@@ -31,6 +31,7 @@ use kit::tokens::space;
 use crate::chat::board::{self, Card, CardKind, Lane};
 use crate::pages::Badge;
 use crate::panel::{self, Shelf, ToolSpec};
+use crate::window::confirm;
 use crate::{chat, council, util, waiting};
 use councils::Councils;
 
@@ -431,15 +432,11 @@ fn stop(card: &Card, window: &mut Window, cx: &mut App) {
         halt(&scope, chat, &session, cx);
         return;
     }
-    let answer = window.prompt(
-        PromptLevel::Warning,
-        "Stop them all?",
-        Some(&with.join("\n")),
-        &["Cancel", "Stop all"],
-        cx,
-    );
+    let title = "Stop it with the agents under it?";
+    let answer = confirm("team.stop", title, with.join("\n"), ("Stop all", |_, _| ()));
+    let answer = answer.answer(window, cx);
     crate::spawn_window(window, cx, async move |cx| {
-        if matches!(answer.await, Ok(1)) {
+        if answer.await.is_ok() {
             cx.update(|_, cx| {
                 if kernel::inbox::stop_preview(cx, session.read(cx)) == with {
                     halt(&scope, chat, &session, cx);

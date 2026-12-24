@@ -3,8 +3,9 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use futures::channel::oneshot::{Receiver, channel};
 use gpui_kit::base::dock::NodeId;
-use gpui_kit::{AnyElement, AnyWindowHandle, App, FocusHandle, Global, Window};
+use gpui_kit::{AnyElement, AnyWindowHandle, App, FocusHandle, Global, SharedString, Window};
 use kit::controls::Menu;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -54,6 +55,14 @@ pub(crate) type NewTabBuilder = fn(Menu, PaneTarget, &mut App) -> Menu;
 pub(crate) type ChatVisibilityFn = fn(&[(String, u32)], &mut App);
 pub(crate) type LiveWorkFn = fn(&App) -> Vec<String>;
 pub(crate) type FocusBlockerFn = fn(&App) -> bool;
+/// What is asked before work or changes go. `Ok(true)` is `keep`, the button that loses nothing.
+pub(crate) struct Question {
+    pub title: &'static str,
+    pub says: String,
+    pub go: SharedString,
+    pub keep: Option<&'static str>,
+}
+pub(crate) type AskFn = fn(Question, &mut Window, &mut App) -> Receiver<bool>;
 /// Whether the page in sight shows the file itself, so that the mission need not come forward.
 pub(crate) type FilePageFn = fn(&kernel::doc::Doc, &mut Window, &mut App) -> bool;
 pub(crate) type AppOpenerFn = fn(&mut Window, &mut App);
@@ -83,6 +92,7 @@ struct Hooks {
     checkout_picker: Option<CheckoutPicker>,
     chat_visibility: Option<ChatVisibilityFn>,
     file_page: Option<FilePageFn>,
+    ask: Option<AskFn>,
     live_work: Vec<(&'static str, LiveWorkFn)>,
     focus_blockers: Vec<(&'static str, FocusBlockerFn)>,
     openers: HashMap<&'static str, AppOpenerFn>,
@@ -109,6 +119,18 @@ pub(crate) fn register_strip_ends(cx: &mut App, ends: StripEnds) {
 
 pub(crate) fn register_file_page(cx: &mut App, page: FilePageFn) {
     cx.default_global::<Hooks>().file_page = Some(page);
+}
+
+pub(crate) fn register_ask(cx: &mut App, ask: AskFn) {
+    cx.default_global::<Hooks>().ask = Some(ask);
+}
+
+/// Without a sheet to ask in, the answer is a no.
+pub(super) fn ask(question: Question, window: &mut Window, cx: &mut App) -> Receiver<bool> {
+    match cx.try_global::<Hooks>().and_then(|h| h.ask) {
+        Some(ask) => ask(question, window, cx),
+        None => channel().1,
+    }
 }
 
 pub(super) fn on_file_page(doc: &kernel::doc::Doc, window: &mut Window, cx: &mut App) -> bool {
@@ -269,6 +291,7 @@ pub(crate) fn missing_hooks(cx: &App) -> Vec<&'static str> {
         checkout_picker,
         chat_visibility,
         file_page,
+        ask,
         live_work,
         focus_blockers,
         openers,
@@ -286,6 +309,7 @@ pub(crate) fn missing_hooks(cx: &App) -> Vec<&'static str> {
         ("checkout_picker", checkout_picker.is_some()),
         ("chat_visibility", chat_visibility.is_some()),
         ("file_page", file_page.is_some()),
+        ("ask", ask.is_some()),
         ("live_work", !live_work.is_empty()),
         ("focus_blockers", !focus_blockers.is_empty()),
         ("opener:terminal", openers.contains_key("terminal")),

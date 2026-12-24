@@ -1,12 +1,15 @@
 //! Closes tabs and halves, after asking about running work and unsaved files.
 
 use gpui_kit::base::dock::{DockArea, DockPlacement, InsertTarget, NodeId, PanelId, PanelView};
-use gpui_kit::{App, PromptLevel, Window};
+use gpui_kit::{App, Window};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
 use super::{Panes, groups, other_half};
-use crate::dock::{self, DocTab, chat};
+use crate::dock::{
+    self, DocTab, chat,
+    hooks::{Question, ask},
+};
 
 pub(in crate::dock) fn confirm_close(
     area: gpui_kit::Entity<DockArea>,
@@ -79,63 +82,45 @@ pub(in crate::dock) fn confirm_close(
             });
         }
     };
-    let stop = move |w: &mut Window, cx: &mut App| {
-        if busy.is_empty() {
-            return close(w, cx);
-        }
-        let title = if pane.is_some() {
-            "Close pane and stop its running work?"
-        } else {
-            "Close tab and stop its running work?"
-        };
-        let prompt = w.prompt(
-            PromptLevel::Warning,
-            title,
-            Some(&busy.join("\n")),
-            &["Close", "Cancel"],
-            cx,
-        );
-        crate::spawn_window(w, cx, async move |cx| {
-            if matches!(prompt.await, Ok(0)) {
-                let _ = cx.update(close);
-            }
-        })
-        .detach();
+    let title = match pane {
+        Some(_) => "Close this half and stop its work?",
+        None => "Close this tab and stop its work?",
     };
-    confirm_unsaved(changed, |_, w, cx| stop(w, cx), w, cx);
+    let stop = move |_, w: &mut Window, cx: &mut App| {
+        confirm_live(busy, title, ("Close", None), |_, w, cx| close(w, cx), w, cx);
+    };
+    confirm_unsaved(changed, stop, w, cx);
 }
 
+/// Asks before `live` work stops, then runs `then`; the second of `acts` goes on without
+/// stopping it, and `then` gets true.
 pub(in crate::dock) fn confirm_live(
     live: Vec<String>,
-    title: &str,
-    buttons: &[&str],
-    then: impl FnOnce(usize, &mut Window, &mut App) + 'static,
+    title: &'static str,
+    acts: (&'static str, Option<&'static str>),
+    then: impl FnOnce(bool, &mut Window, &mut App) + 'static,
     w: &mut Window,
     cx: &mut App,
 ) {
     if live.is_empty() {
-        return then(0, w, cx);
+        return then(false, w, cx);
     }
-    if cx.default_global::<Panes>().asking {
+    if std::mem::replace(&mut cx.default_global::<Panes>().asking, true) {
         return;
     }
-    cx.default_global::<Panes>().asking = true;
-    let cancel = buttons.len() - 1;
-    let prompt = w.prompt(
-        PromptLevel::Warning,
+    let question = Question {
         title,
-        Some(&live.join("\n")),
-        buttons,
-        cx,
-    );
+        says: live.join("\n"),
+        go: acts.0.into(),
+        keep: acts.1,
+    };
+    let answer = ask(question, w, cx);
     crate::spawn_window(w, cx, async move |cx| {
-        let choice = prompt.await;
+        let answer = answer.await;
         let _ = cx.update(|w, cx| {
             cx.default_global::<Panes>().asking = false;
-            if let Ok(i) = choice
-                && i < cancel
-            {
-                then(i, w, cx);
+            if let Ok(kept) = answer {
+                then(kept, w, cx);
             }
         });
     })
@@ -153,10 +138,9 @@ pub(in crate::dock) fn confirm_unsaved(
     if tabs.is_empty() {
         return then(false, w, cx);
     }
-    if cx.default_global::<Panes>().asking {
+    if std::mem::replace(&mut cx.default_global::<Panes>().asking, true) {
         return;
     }
-    cx.default_global::<Panes>().asking = true;
     let destinations: Vec<_> = tabs
         .iter()
         .map(|tab| {
@@ -210,21 +194,18 @@ pub(in crate::dock) fn confirm_unsaved(
         })
         .collect();
     let discard = match tabs.len() {
-        1 => "Discard".into(),
+        1 => "Discard".to_owned(),
         count => format!("Discard {count} files"),
     };
-    let prompt = w.prompt(
-        PromptLevel::Warning,
-        "Save changes before closing?",
-        Some(&names.join(
-            "
-",
-        )),
-        &["Save", &discard, "Cancel"],
-        cx,
-    );
-    crate::spawn_window(w, cx, async move |cx| match prompt.await {
-        Ok(0) => {
+    let question = Question {
+        title: "Save changes before closing?",
+        says: names.join("\n"),
+        go: discard.into(),
+        keep: Some("Save"),
+    };
+    let answer = ask(question, w, cx);
+    crate::spawn_window(w, cx, async move |cx| match answer.await {
+        Ok(true) => {
             let save = |w: &mut Window, cx: &mut App| {
                 let saves = tabs.iter().map(|t| t.update(cx, |t, cx| t.save(w, cx)));
                 saves.collect::<Vec<_>>()
@@ -241,7 +222,7 @@ pub(in crate::dock) fn confirm_unsaved(
                 }
             });
         }
-        Ok(1) => {
+        Ok(false) => {
             let _ = cx.update(|w, cx| {
                 cx.default_global::<Panes>().asking = false;
                 then(true, w, cx);
