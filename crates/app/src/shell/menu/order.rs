@@ -95,7 +95,7 @@ mod tests {
         let page = PageSpec {
             id: id.into(),
             title: id.into(),
-            icon: Icon::Today,
+            icon: Icon::Home,
             place,
             badge: None,
             view: |_, _, cx| cx.new(|_| Empty).into(),

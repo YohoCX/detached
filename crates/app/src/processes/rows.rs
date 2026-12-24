@@ -3,7 +3,6 @@
 use detached_core::host::Op;
 use detached_core::processes::{Agents, Definition, gate};
 use detached_core::secrets::Profiles;
-use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
@@ -11,11 +10,11 @@ use gpui_kit::{
 };
 use kernel::proc::{self as procs, Proc, State};
 use kernel::workspace::Workspace;
-use kit::Tone;
 use kit::basis::{Icon, column, raised, row, small, tiny};
 use kit::controls::{Button, Menu, MenuButton, button, dot, item, menu, segmented};
 use kit::patterns::list_row;
 use kit::tokens::{ICON_SMALL, space};
+use kit::{TestSupportExt, Tone};
 
 use super::{Processes, Row, tracked};
 use crate::repos;
