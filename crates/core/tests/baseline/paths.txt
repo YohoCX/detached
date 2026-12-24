@@ -190,7 +190,7 @@ path_dock crates/app/src/settings/api.rs 1
 path_dock crates/app/src/settings/host.rs 2
 path_dock crates/app/src/settings/mod.rs 2
 path_dock crates/app/src/settings/updates.rs 2
-path_dock crates/app/src/shell.rs 17
+path_dock crates/app/src/shell.rs 16
 path_dock crates/app/src/shell/controls.rs 10
 path_dock crates/app/src/shell/head.rs 11
 path_dock crates/app/src/shell/mission.rs 7

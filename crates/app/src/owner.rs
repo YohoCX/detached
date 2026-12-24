@@ -572,8 +572,7 @@ mod tests {
 
     use detached_core::git::testutil::Sandbox;
     use futures::channel::oneshot;
-    use gpui_kit::TestAppContext;
-    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{TestAppContext, test::TestWindowExt};
 
     use super::*;
 
