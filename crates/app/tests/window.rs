@@ -1,12 +1,13 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
 use crate::common::*;
-use detached_app::pages;
+use detached_app::{appearance, pages, settings};
 use detached_core::sessions::{self, MAIN};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     InputEvent, PinchEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, TestAppContext,
-    VisualTestContext, point, px, size,
+    TouchPhase, VisualTestContext, point, px, size,
 };
 use kernel::doc::Doc;
 use kernel::ui_state;
@@ -386,6 +387,81 @@ fn shrinking_an_enlarged_window_clamps_the_picture_offset(cx: &mut TestAppContex
         at,
         point(px(900.) * (1. - 1. / by), px(600.) * (1. - 1. / by))
     );
+}
+
+/// The size of the text on screen and in the settings, and how often the settings were saved.
+fn text_sizes(app: &mut VisualTestContext) -> (i32, i32, u64) {
+    app.update(|_, cx| {
+        let core = kernel::core(cx);
+        let saved = core.get_settings().text_size();
+        (appearance::text_size(cx), saved, core.revision())
+    })
+}
+
+fn pinches(app: &mut VisualTestContext, times: usize, delta: f32) {
+    for _ in 0..times {
+        pinch(app, point(px(300.), px(200.)), delta);
+    }
+}
+
+fn let_go(app: &mut VisualTestContext) {
+    let phase = TouchPhase::Ended;
+    sends(
+        app,
+        PinchEvent {
+            phase,
+            ..Default::default()
+        },
+    );
+}
+
+#[gpui_kit::test]
+fn a_pinch_changes_the_text_size_when_chosen(cx: &mut TestAppContext) {
+    let app = &mut open_app(cx);
+    wide(app);
+    app.update(|_, cx| settings::open(cx, "appearance"));
+    settle(app);
+    pinch(app, Point::default(), 1.);
+    assert!(picture(app).0 > 1.);
+    app.update(|w, cx| w.within("settings.pinch").click(("option", 1usize), cx));
+    settle(app);
+    assert_eq!(picture(app), (1., Point::default()));
+
+    let (_, _, saves) = text_sizes(app);
+    let before = app.update(|w, _| w.rem_size());
+    pinches(app, 9, 0.01);
+    assert_eq!(text_sizes(app), (100, 100, saves));
+    pinches(app, 11, 0.01);
+    assert_eq!(text_sizes(app), (120, 100, saves));
+    assert_eq!(app.update(|w, _| w.rem_size()), before * 1.2);
+    assert_eq!(app.find("settings.textSize").unwrap().label(), Some("120%"));
+    let_go(app);
+    wait_until(app, |app| text_sizes(app) == (120, 120, saves + 1));
+    let_go(app);
+    assert_eq!(text_sizes(app), (120, 120, saves + 1));
+
+    pinches(app, 9, 0.5);
+    let_go(app);
+    wait_until(app, |app| text_sizes(app) == (200, 200, saves + 2));
+    pinches(app, 9, -0.5);
+    let_go(app);
+    wait_until(app, |app| text_sizes(app) == (80, 80, saves + 3));
+    assert_eq!(picture(app), (1., Point::default()));
+
+    app.press("secondary-0");
+    wait_until(app, |app| text_sizes(app) == (100, 100, saves + 4));
+}
+
+#[gpui_kit::test]
+fn a_text_size_is_saved_after_a_pinch_without_an_end(cx: &mut TestAppContext) {
+    let app = &mut open_app(cx);
+    app.update(|w, cx| appearance::set_pinch_text(true, w, cx));
+    settle(app);
+    let (_, _, saves) = text_sizes(app);
+    pinches(app, 20, 0.01);
+    assert_eq!(text_sizes(app), (120, 100, saves));
+    app.executor().advance_clock(Duration::from_millis(500));
+    wait_until(app, |app| text_sizes(app) == (120, 120, saves + 1));
 }
 
 fn first_text_top(app: &mut VisualTestContext, scope: &'static str) -> Pixels {

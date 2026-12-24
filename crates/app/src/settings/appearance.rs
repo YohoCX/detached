@@ -8,7 +8,6 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, div,
 };
 use kernel::blocking;
-use kernel::settings::Settings;
 use kit::Tone;
 use kit::controls::{button, segmented, toggle};
 use kit::patterns::{said, setting, settings, settings_page, stepper, theme_tile};
@@ -116,7 +115,7 @@ impl Render for Page {
         let modes = segmented("settings.mode", "Mode", MODES.map(|m| m.1))
             .picked(MODES.iter().position(|m| m.0 == mode).unwrap_or(0))
             .on_pick(|n, _, cx| appearance::set_mode(MODES[n].0, cx));
-        let percent = Settings::get(cx).text_size();
+        let percent = appearance::text_size(cx);
         let size: SharedString = format!("{percent}%").into();
         let act = |id: &'static str, label: &'static str, on: bool| {
             button(id, label)
@@ -132,6 +131,10 @@ impl Render for Page {
         let text = setting("settings.text", "Text size")
             .control(act("text.reset", "Reset", percent != DEFAULT_TEXT_SIZE).quiet())
             .control(step);
+        let pinches = ["Enlarge the picture", "Change the text size"];
+        let pinch = segmented("settings.pinch", "Pinch", pinches)
+            .picked(appearance::pinch_text(cx).into())
+            .on_pick(|n, window, cx| appearance::set_pinch_text(n == 1, window, cx));
         let files = setting("settings.files", "Theme files")
             .about("Each file is a theme over the one it extends; an edit shows at once")
             .control(
@@ -154,6 +157,7 @@ impl Render for Page {
                             .control(modes),
                     )
                     .child(text)
+                    .child(setting("settings.pinches", "Pinch").control(pinch))
                     .child(files),
             )
             .child(backgrounds(cx))

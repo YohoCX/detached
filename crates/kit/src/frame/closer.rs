@@ -1,16 +1,24 @@
 use gpui_kit::{
-    App, DispatchPhase, IntoElement, PinchEvent, Pixels, Point, ScrollEvent, Styled, Window,
-    canvas, point, px,
+    App, DispatchPhase, IntoElement, PinchEvent, Pixels, Point, ScrollEvent, Styled, TouchPhase,
+    Window, canvas, point, px,
 };
 
 const MOST: f32 = 4.;
 /// Glyphs are drawn anew at every size, so sizes go in steps.
 const STEP: f32 = 1.02;
+/// How much a pinch grows for one step of the text.
+const TEXT_STEP: f32 = 1.1;
 
 /// Goes first in a window's root: a pinch draws the whole picture larger at the fingers, two
-/// fingers move it until its edge and then scroll what is under them.
-pub fn closer(window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
+/// fingers move it until its edge and then scroll what is under them. With `text` the picture stays,
+/// and `text` is given the steps of each movement, up or down.
+pub fn closer(
+    text: Option<fn(i32, TouchPhase, &mut App)>,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
     let raw = window.use_state(cx, |_, _| 1f32);
+    let gathered = window.use_state(cx, |_, _| 0f32);
     canvas(
         |_, _, _| (),
         move |_, _, window, _| {
@@ -19,6 +27,10 @@ pub fn closer(window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
                     return;
                 }
                 cx.stop_propagation();
+                if let Some(text) = text {
+                    let steps = gathered.update(cx, |gathered, _| text_steps(gathered, e));
+                    return text(steps, e.phase, cx);
+                }
                 let (old, at) = window.magnification();
                 let to = raw.update(cx, |raw, _| {
                     // Another way back to the usual size starts it over.
@@ -60,6 +72,17 @@ pub fn whole(window: &mut Window) -> bool {
         window.magnify(1., Point::default());
     }
     larger
+}
+
+/// The whole steps of what is `gathered`; the rest waits for the next movement.
+fn text_steps(gathered: &mut f32, e: &PinchEvent) -> i32 {
+    if e.phase == TouchPhase::Started {
+        *gathered = 0.;
+    }
+    *gathered += (1. + e.delta).max(0.1).ln() / TEXT_STEP.ln();
+    let steps = gathered.trunc();
+    *gathered -= steps;
+    steps as i32
 }
 
 fn stepped(raw: f32) -> f32 {

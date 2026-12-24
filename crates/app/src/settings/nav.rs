@@ -30,7 +30,13 @@ const GROUPS: [Group; 5] = [
 const PAGES: &[(&str, &[&str])] = &[
     (
         "appearance",
-        &["Theme", "Light and dark mode", "Text size", "Background"],
+        &[
+            "Theme",
+            "Light and dark mode",
+            "Text size",
+            "Pinch",
+            "Background",
+        ],
     ),
     ("alerts", &["Notifications", "Tell me when I am needed"]),
     (

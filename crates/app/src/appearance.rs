@@ -4,14 +4,15 @@
 mod files;
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use detached_core::plugins::{Plugin, State as PluginState};
-use detached_core::settings::{DEFAULT_TEXT_SIZE, TEXT_SIZE_STEP};
+use detached_core::settings::{DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE, TEXT_SIZE_STEP};
 use detached_core::state::AppState;
 use detached_core::themes::{self, Stamp};
 // The window's edge and the size of a rem are gpui-component's, which has a theme of its own.
 use gpui_kit::component::{Theme as Frame, ThemeMode};
-use gpui_kit::{App, Global, Task, Window, WindowAppearance, px};
+use gpui_kit::{App, Global, Task, TouchPhase, Window, WindowAppearance, px};
 use kernel::blocking;
 use kernel::invalidate;
 use kernel::resource::Interest;
@@ -24,6 +25,9 @@ use crate::actions::{self, Group, Registration};
 
 const NAME: &str = "theme.name";
 const MODE: &str = "theme.mode";
+const PINCH_TEXT: &str = "pinch.text";
+/// A cancelled pinch comes without an end on macOS.
+const PINCH_END: Duration = Duration::from_millis(500);
 
 /// Light, dark, or as the system is.
 #[derive(Clone, Copy, Default, PartialEq, Debug, Serialize, Deserialize)]
@@ -39,6 +43,16 @@ pub enum Mode {
 struct TextSizeSave(Option<Task<()>>);
 
 impl Global for TextSizeSave {}
+
+/// The size a pinch gave the text, until the settings have it.
+#[derive(Default)]
+struct Pinched {
+    size: Option<i32>,
+    /// There until the size goes to the settings.
+    save: Option<Task<()>>,
+}
+
+impl Global for Pinched {}
 
 /// The size of the text until the settings are read.
 struct StartSize(i32);
@@ -117,7 +131,8 @@ pub fn init(cx: &mut App) {
     show(cx);
     // The mode, the ground behind the window and the size of the text.
     cx.observe_global::<UiState>(show).detach();
-    cx.observe(&Settings::global(cx), |_, cx| show(cx)).detach();
+    cx.observe(&Settings::global(cx), |_, cx| show_saved(cx))
+        .detach();
     reload(cx);
 }
 
@@ -133,11 +148,7 @@ fn show(cx: &mut App) {
     let Some(active) = cx.try_global::<Active>() else {
         return;
     };
-    let percent = match (Settings::ready(cx), cx.try_global::<StartSize>()) {
-        (false, Some(start)) => start.0,
-        _ => Settings::get(cx).text_size(),
-    };
-    let text = kit::tokens::BODY * percent as f32 / 100.;
+    let text = kit::tokens::BODY * text_size(cx) as f32 / 100.;
     let over_ground = kernel::ground::ground(cx).shows_through();
     let theme = kit::Theme::new(&active.file, is_dark(cx), over_ground, text);
     if *kit::theme(cx) != theme {
@@ -290,7 +301,70 @@ pub fn previews(core: &AppState) -> Vec<(String, File)> {
     names.into_iter().filter_map(load).collect()
 }
 
+/// The size of the text on screen, in percent.
+pub fn text_size(cx: &App) -> i32 {
+    if let Some(size) = cx.try_global::<Pinched>().and_then(|p| p.size) {
+        return size;
+    }
+    match (Settings::ready(cx), cx.try_global::<StartSize>()) {
+        (false, Some(start)) => start.0,
+        _ => Settings::get(cx).text_size(),
+    }
+}
+
+/// Whether a pinch changes the size of the text, not of the picture.
+pub fn pinch_text(cx: &App) -> bool {
+    ui_state::get(PINCH_TEXT, cx).unwrap_or_default()
+}
+
+pub fn set_pinch_text(on: bool, window: &mut Window, cx: &mut App) {
+    ui_state::set(PINCH_TEXT, on, cx);
+    kit::frame::whole(window);
+    cx.refresh_windows();
+}
+
+/// Shows the text `steps` larger at once and saves its size when the fingers let go.
+pub fn pinched(steps: i32, phase: TouchPhase, cx: &mut App) {
+    let old = text_size(cx);
+    let size = (old + steps * TEXT_SIZE_STEP).clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
+    if size != old {
+        let save = kernel::spawn(cx, async move |cx| {
+            cx.background_executor().timer(PINCH_END).await;
+            cx.update(save_pinched);
+        });
+        cx.set_global(Pinched {
+            size: Some(size),
+            save: Some(save),
+        });
+        show(cx);
+    }
+    if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+        save_pinched(cx);
+    }
+}
+
+fn save_pinched(cx: &mut App) {
+    let pinched = cx.default_global::<Pinched>();
+    if let (Some(_), Some(size)) = (pinched.save.take(), pinched.size) {
+        save_text_size(move |_| size, cx);
+    }
+}
+
+/// Shows the size in the settings, unless a pinch has one to save.
+fn show_saved(cx: &mut App) {
+    let pinched = cx.default_global::<Pinched>();
+    if pinched.save.is_none() {
+        pinched.size = None;
+    }
+    show(cx);
+}
+
 fn change_text_size(change: fn(i32) -> i32, cx: &mut App) {
+    save_pinched(cx);
+    save_text_size(change, cx);
+}
+
+fn save_text_size(change: impl FnOnce(i32) -> i32 + Send + 'static, cx: &mut App) {
     let previous = cx.default_global::<TextSizeSave>().0.take();
     let core = kernel::core(cx).clone();
     let save = kernel::spawn(cx, async move |cx| {
@@ -299,7 +373,10 @@ fn change_text_size(change: fn(i32) -> i32, cx: &mut App) {
         }
         let saved = cx.update(|cx| blocking::run(cx, move || core.change_text_size(change)));
         if let Err(error) = saved.await {
-            cx.update(|cx| kernel::activity::say(error.to_string(), true, cx));
+            cx.update(|cx| {
+                show_saved(cx);
+                kernel::activity::say(error.to_string(), true, cx)
+            });
         }
     });
     cx.default_global::<TextSizeSave>().0 = Some(save);

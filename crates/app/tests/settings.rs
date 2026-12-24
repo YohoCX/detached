@@ -992,6 +992,13 @@ fn settings_nav_moves_with_j_k_filters_pages_and_traps_focus(cx: &mut TestAppCon
     cx.input("knowledge");
     assert!(on(cx, "workspace"));
     assert!(cx.find("settings.nav.keymap").is_none());
+    for setting in ["text size", "pinch"] {
+        cx.press("secondary-a");
+        cx.input(setting);
+        assert!(on(cx, "appearance"), "{setting}");
+    }
+    cx.press("secondary-a");
+    cx.input("knowledge");
 
     // Clearing the filter and pressing Backspace returns to nav; Tab stays trapped in Settings.
     cx.press("secondary-a");

@@ -18,7 +18,7 @@ use kit::frame::{frame, next_keys, top_bar};
 use kit::tokens::{space, width, window as size};
 
 use super::{Shell, current_view, data, ground, menu, mission, remote_state};
-use crate::{actions, chat, dock, keymap, pages, settings, window};
+use crate::{actions, appearance, chat, dock, keymap, pages, settings, window};
 
 /// All but the ground, so that a ground that moves draws nothing else again.
 pub(super) struct Content(WeakEntity<Shell>);
@@ -369,11 +369,12 @@ impl Render for Shell {
         let panel = columns.filter(|c| c.chat).and_then(|c| c.panel);
         let c = kit::theme(cx).colors;
         let filled = StyleRefinement::default().size_full();
+        let text = appearance::pinch_text(cx).then_some(appearance::pinched as _);
         div()
             .relative()
             .size_full()
             .bg(c.bg)
-            .child(kit::frame::closer(window, cx))
+            .child(kit::frame::closer(text, window, cx))
             .child(div().absolute().inset_0().child(ground::behind(
                 menu,
                 panel.unwrap_or_default(),
