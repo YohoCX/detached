@@ -124,7 +124,7 @@ impl RenderOnce for Sheet {
 }
 
 /// `Dialog` takes Enter for its own; this gives it on to the button that has the keyboard.
-pub(super) fn enter(_: &ClickEvent, _: &mut Window, cx: &mut App) -> bool {
+fn enter(_: &ClickEvent, _: &mut Window, cx: &mut App) -> bool {
     cx.propagate();
     false
 }
