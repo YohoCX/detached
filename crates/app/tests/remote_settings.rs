@@ -16,7 +16,8 @@ use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui_kit::test::{ScopedWindow, TestWindowExt};
 use gpui_kit::{
-    ElementId, Entity, ScrollDelta, Task, TestAppContext, VisualTestContext, point, px,
+    ElementId, Entity, ScrollDelta, SharedString, Task, TestAppContext, VisualTestContext, point,
+    px,
 };
 use kernel::calls::{self, Pipe};
 use kernel::remote::devices::{self, Access, Command, Reply};
@@ -163,6 +164,13 @@ fn reach(mut at: ScopedWindow, path: &[ElementId], act: &mut dyn FnMut(ScopedWin
 }
 
 /// Clicks what is at `path` on the Machines page, scrolled to when an edge hides it.
+/// Presses the button that does it in the question `id`.
+fn agree(app: &mut TestApp, id: &str) {
+    let go = SharedString::from(format!("{id}.go"));
+    wait_until(app, |cx| cx.find(go.clone()).is_some());
+    app.click(go);
+}
+
 fn tap(app: &mut TestApp, path: &[ElementId]) {
     app.update(|w, cx| {
         let page = w.find("machines").bounds();
@@ -382,16 +390,18 @@ fn a_machine_shuts_others_out_and_forgets_this_one(cx: &mut TestAppContext) {
 
     let other = row(&far, &lost);
     tap(app, &[there(), other.clone(), "shutOut".into()]);
-    tap(app, &[there(), other.clone(), "keep".into()]);
+    wait_until(app, |cx| cx.find("machine.shutOut.cancel").is_some());
+    app.press("enter");
+    wait_until(app, |cx| cx.find("machine.shutOut").is_none());
     assert!(paired(&far.host, &lost));
-    tap(app, &[there(), other.clone(), "shutOut".into()]);
-    tap(app, &[there(), other, "yes".into()]);
+    tap(app, &[there(), other, "shutOut".into()]);
+    agree(app, "machine.shutOut");
     // The page hears of it after the host; until then its rows have the old numbers.
     wait_until(app, |cx| !paired(&far.host, &lost) && !listed(cx));
 
     let mine = row(&far, &far.me);
-    tap(app, &[there(), mine.clone(), "shutOut".into()]);
-    tap(app, &[there(), mine, "yes".into()]);
+    tap(app, &[there(), mine, "shutOut".into()]);
+    agree(app, "machine.shutOut");
     far.wait(app, LinkState::Refused(Access::Revoked));
     wait_until(app, |cx| {
         cx.update(|w, _| {
@@ -404,7 +414,7 @@ fn a_machine_shuts_others_out_and_forgets_this_one(cx: &mut TestAppContext) {
     });
 
     tap(app, &[there(), "forget".into()]);
-    tap(app, &[there(), "yes".into()]);
+    agree(app, "machine.remove");
     wait_until(app, |cx| {
         cx.find(("machines.machine", 1usize)).is_none()
             && cx.update(|_, cx| remote::hosts(cx).is_empty())

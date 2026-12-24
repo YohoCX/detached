@@ -113,24 +113,23 @@ impl Invitation {
     }
 
     pub fn decode(raw: &str) -> Result<Self> {
+        let cut = || Error::Other("Part of the code is missing. Copy the whole of it again".into());
         let compact: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
         if compact.is_empty() {
-            return Err(Error::Other("Paste an invitation code to continue.".into()));
+            return Err(Error::Other("Paste the code first".into()));
         }
-        let body = compact
-            .strip_prefix(INVITE_PREFIX)
-            .ok_or_else(|| Error::Other("Invitation code must start with dtch-inv-1:".into()))?;
-        let bytes = base64::decode_url_no_pad(body.trim_end_matches('='))
-            .map_err(|_| Error::Other("Invitation code is corrupted.".into()))?;
-        let mut inv: Self = serde_json::from_slice(&bytes)
-            .map_err(|_| Error::Other("Invitation code could not be decoded.".into()))?;
+        let body = compact.strip_prefix(INVITE_PREFIX).ok_or_else(|| {
+            Error::Other(format!(
+                "This is not a code of Detached: that one begins with {INVITE_PREFIX}"
+            ))
+        })?;
+        let bytes = base64::decode_url_no_pad(body.trim_end_matches('=')).map_err(|_| cut())?;
+        let mut inv: Self = serde_json::from_slice(&bytes).map_err(|_| cut())?;
         inv.host = inv.host.trim().to_owned();
         inv.code = inv.code.trim().to_owned();
         inv.name = inv.name.trim().to_owned();
         if inv.host.is_empty() || inv.code.is_empty() {
-            return Err(Error::Other(
-                "Invitation code is missing host or pairing token.".into(),
-            ));
+            return Err(cut());
         }
         if inv.name.is_empty() {
             inv.name = inv.host.clone();

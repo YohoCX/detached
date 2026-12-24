@@ -16,7 +16,7 @@ use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, row};
 use kit::controls::{Button, button};
-use kit::patterns::{banner, page, said, setting, settings};
+use kit::patterns::{page, said, setting, settings};
 
 use super::host_update::{HostUpdates, host_updates};
 use super::network::manage;
@@ -24,6 +24,7 @@ use crate::pages::{self, Page, PageSpec, Place};
 use crate::remote::pair::{InviteTarget, default_host_name, open_confirm};
 use crate::remote::{self, HostView, live_path};
 use crate::util;
+use crate::window::confirm;
 
 pub(super) fn register(cx: &mut App) {
     pages::register(
@@ -45,17 +46,8 @@ fn view(_: &Page, window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| Machines::new(window, cx)).into()
 }
 
-/// What waits for a yes.
-#[derive(Clone, PartialEq)]
-enum Asks {
-    Forget(String),
-    /// The machine, none for this one, and who loses it.
-    ShutOut(Option<String>, String),
-}
-
 struct Machines {
     updates: HashMap<ScopeId, Entity<HostUpdates>>,
-    asks: Option<Asks>,
     fault: Option<String>,
     remotes: Vec<Subscription>,
     _subs: Vec<Subscription>,
@@ -91,7 +83,6 @@ impl Machines {
         ];
         let mut page = Self {
             updates: HashMap::new(),
-            asks: None,
             fault: None,
             remotes: vec![],
             _subs: subs,
@@ -129,13 +120,7 @@ impl Machines {
         cx.notify();
     }
 
-    fn ask(&mut self, asks: Option<Asks>, cx: &mut Context<Self>) {
-        self.asks = asks;
-        cx.notify();
-    }
-
     fn shut_out(&mut self, host: Option<HostView>, endpoint: String, cx: &mut Context<Self>) {
-        self.asks = None;
         let done = manage(
             host.as_ref(),
             Command::Revoke {
@@ -198,7 +183,7 @@ impl Machines {
                 .child(row)
                 .children(self.updates.get(&scope).cloned())
                 .children(devices.map(|d| self.visitors(&name, host.as_ref(), d, cx)))
-                .when_some(host, |s, host| s.child(self.forget(&host, cx))),
+                .when_some(host, |s, host| s.child(forget(&host))),
         )
     }
 
@@ -210,7 +195,7 @@ impl Machines {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let me = remote::client_id(cx);
-        let (id, now) = (host.map(|h| h.id.clone()), util::now());
+        let now = util::now();
         let writes = host.is_none_or(|h| h.state == LinkState::Online);
         let wait = devices.pending.iter().enumerate().map(|(n, knock)| {
             let (target, knock) = (target(name, host, cx), knock.clone());
@@ -227,8 +212,6 @@ impl Machines {
         });
         let may = devices.paired.iter().enumerate().map(|(n, (endpoint, who))| {
             let own = host.is_some() && me.as_deref() == Some(endpoint);
-            let asks = Asks::ShutOut(id.clone(), endpoint.clone());
-            let sure = self.asks.as_ref() == Some(&asks);
             let seen = match devices.last_seen.get(endpoint) {
                 _ if devices.online.contains(endpoint) => "Connected now".into(),
                 Some(at) => format!("Was here {}", util::ago_text(*at, now)),
@@ -239,31 +222,33 @@ impl Machines {
                 true => format!("{who}, this computer"),
                 false => who.clone(),
             };
+            let asks = match own {
+                true => "Shut out this computer?".into(),
+                false => format!("Shut out {who}?"),
+            };
             let drops = match own {
                 true => format!("{name} forgets this computer. To connect again you need a new code from it."),
                 false => format!("{who} drops at once. To connect again it needs a new code."),
             };
-            let (host, endpoint) = (host.cloned(), endpoint.clone());
+            let (this, host, endpoint) = (cx.weak_entity(), host.cloned(), endpoint.clone());
             setting(("machine.may", n), title)
                 .says("state", format!("{seen}. Its words: {words}"))
                 .control(
-                    button("shutOut", "Shut out")
+                    button("shutOut", "Shut out…")
                         .quiet()
                         .disabled(!writes)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.ask(Some(asks.clone()), cx);
-                        })),
-                )
-                .when(sure, |r| {
-                    r.under(sure_of(
-                        drops,
-                        "Shut out",
-                        cx.listener(move |this, _, _, cx| {
-                            this.shut_out(host.clone(), endpoint.clone(), cx);
+                        .on_click(move |_, window, cx| {
+                            let (this, host) = (this.clone(), host.clone());
+                            let endpoint = endpoint.clone();
+                            let go = move |_: &mut Window, cx: &mut App| {
+                                let (host, endpoint) = (host.clone(), endpoint.clone());
+                                _ = this.update(cx, |this, cx| this.shut_out(host, endpoint, cx));
+                            };
+                            let (asks, drops) = (asks.clone(), drops.clone());
+                            confirm("machine.shutOut", asks, drops, ("Shut out", go))
+                                .show(window, cx);
                         }),
-                        cx,
-                    ))
-                })
+                )
         });
         let none = devices.paired.is_empty() && devices.pending.is_empty();
         let off = !devices.enabled;
@@ -287,42 +272,19 @@ impl Machines {
                 s.child(said("machine.nobody", line, Tone::Dim))
             })
     }
-
-    fn forget(&self, host: &HostView, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let (id, name) = (host.id.clone(), host.name.clone());
-        let asks = Asks::Forget(id.clone());
-        let sure = self.asks.as_ref() == Some(&asks);
-        setting("machine.forget", format!("Disconnect {name}"))
-            .about("Work on it goes on; this computer no longer shows it")
-            .control(button("forget", "Disconnect").quiet().on_click(
-                cx.listener(move |this, _, _, cx| this.ask(Some(asks.clone()), cx)),
-            ))
-            .when(sure, |r| {
-                r.under(sure_of(
-                    format!("Its missions leave the menu. To connect again you need a new code from {name}."),
-                    "Disconnect",
-                    cx.listener(move |this, _, window, cx| {
-                        this.asks = None;
-                        remote::remove_host(&id, window, cx);
-                        cx.notify();
-                    }),
-                    cx,
-                ))
-            })
-    }
 }
 
-fn sure_of(
-    text: String,
-    yes: &'static str,
-    go: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
-    cx: &Context<Machines>,
-) -> impl IntoElement {
-    let keep = cx.listener(|this: &mut Machines, _, _, cx| this.ask(None, cx));
-    banner("sure", text)
-        .tone(Tone::Waits)
-        .button(button("keep", "Keep").quiet().on_click(keep))
-        .button(button("yes", yes).bad().on_click(go))
+fn forget(host: &HostView) -> impl IntoElement + use<> {
+    let (id, name) = (host.id.clone(), host.name.clone());
+    setting("machine.forget", format!("Disconnect {name}"))
+        .about("Work on it goes on; this computer no longer shows it")
+        .control(
+            button("forget", "Disconnect…")
+                .quiet()
+                .on_click(move |_, window, cx| {
+                    remote::ask_to_remove(id.clone(), &name, window, cx);
+                }),
+        )
 }
 
 fn target(name: &str, host: Option<&HostView>, cx: &App) -> InviteTarget {

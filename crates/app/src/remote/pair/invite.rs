@@ -237,7 +237,7 @@ impl InviteSheet {
 
     fn stands(&self, cx: &App) -> String {
         match &self.state {
-            InviteState::Off => "It lets nobody in now".into(),
+            InviteState::Off => "Other computers cannot connect to it now".into(),
             InviteState::Loading => "Making a code".into(),
             InviteState::Ready { deadline, .. } => {
                 countdown(deadline.saturating_duration_since(cx.background_executor().now()))
@@ -266,12 +266,7 @@ impl Render for InviteSheet {
                         .main()
                         .on_click(cx.listener(|this, _, _, cx| this.let_in(cx))),
                 );
-                body.child(said(
-                    "remote.invite.off",
-                    format!("Other computers cannot connect to {name} now"),
-                    Tone::Waits,
-                ))
-                .child(
+                body.child(
                     small("One that connects works here as you do. It needs a code from this window, and both of you compare four words first.")
                         .wraps(),
                 )

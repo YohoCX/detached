@@ -122,13 +122,7 @@ impl HostView {
                 None => "Online".into(),
             },
             LinkState::Connecting => "Connecting…".into(),
-            LinkState::Reconnecting => {
-                if self.attempt > 0 {
-                    format!("Reconnecting… ({})", self.attempt)
-                } else {
-                    "Reconnecting…".into()
-                }
-            }
+            LinkState::Reconnecting => "Reconnecting…".into(),
             LinkState::Down => match self.last_seen_at {
                 Some(ts) => format!("Offline · seen {}", crate::util::ago_text(ts, now)),
                 None => "Offline".into(),
@@ -509,6 +503,21 @@ pub fn switch_to_local(cx: &mut App) {
     } else {
         Workspace::global(cx).update(cx, |w, cx| w.switch_scope(&local, cx));
     }
+}
+
+/// Asks before [`remove_host`].
+pub(crate) fn ask_to_remove(id: String, name: &str, window: &mut Window, cx: &mut App) {
+    crate::window::confirm(
+        "machine.remove",
+        format!("Disconnect {name}?"),
+        format!(
+            "Its missions leave the menu; work on it goes on. To connect again you need a new code from {name}."
+        ),
+        ("Disconnect", move |window: &mut Window, cx: &mut App| {
+            remove_host(&id, window, cx);
+        }),
+    )
+    .show(window, cx);
 }
 
 pub fn remove_host(host_id: &str, window: &mut Window, cx: &mut App) {

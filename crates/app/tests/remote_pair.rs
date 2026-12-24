@@ -9,15 +9,16 @@ use detached_core::remote::shared_words;
 use detached_remote::{Relays, SecretKey};
 use futures::StreamExt;
 use futures::channel::mpsc;
-use gpui_kit::{ElementId, Task, TestAppContext, VisualTestContext};
+use gpui_kit::{Task, TestAppContext, VisualTestContext};
 use kernel::activity::Activity;
 use kernel::calls::{self, Pipe};
 use kernel::remote::devices::{self, Access, Command, Knock, Reply};
 use kernel::remote::{HostInfo, LinkState, Remote, knock};
 use kernel::workspace::Workspace;
 
-fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
-    cx.find(id).and_then(|e| e.label().map(String::from))
+fn value(cx: &mut VisualTestContext, id: &'static str) -> String {
+    let field = text_in(cx, id).unwrap();
+    field.value().unwrap_or_default().to_owned()
 }
 
 fn has_saved_host(cx: &mut VisualTestContext, id: &str) -> bool {
@@ -152,9 +153,14 @@ fn both_sides_compare_the_same_words_and_connect_once_both_said_yes(cx: &mut Tes
     laptop.input("not a code");
     laptop.click("remote.connect.continue");
     assert!(laptop.find("remote.connect.error").is_some());
-    laptop.click("remote.connect.code");
-    laptop.press("secondary-a");
+    // What was typed waits for the sheet, all selected, so that the right code replaces it.
+    laptop.press("escape");
+    assert!(laptop.find("remote.connect.sheet").is_none());
+    laptop.update(|w, cx| detached_app::actions::dispatch(w, cx, "remote.connect"));
+    settle(laptop);
+    assert_eq!(value(laptop, "remote.connect.code"), "not a code");
     laptop.input(&code);
+    assert_eq!(value(laptop, "remote.connect.code"), code);
     laptop.click("remote.connect.name");
     laptop.press("secondary-a");
     laptop.input("Office Mac");
@@ -488,7 +494,7 @@ fn invite_sheet_copies_code_renders_quad_qr_and_replaces_with_confirm_on_knock(
     assert!(
         label(&mut app, "remote.invite.expiry")
             .unwrap_or_default()
-            .contains("The code lives")
+            .contains("The code works for")
     );
 
     app.click("remote.invite.copy");

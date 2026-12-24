@@ -35,13 +35,8 @@ pub(super) fn link_banner(host: &HostView) -> Option<AnyElement> {
             format!("Connecting to {name}. Its missions and terminals come next."),
         ),
         LinkState::Reconnecting => {
-            let attempt = match host.attempt {
-                0 => String::new(),
-                n => format!(", attempt {n}"),
-            };
-            let text = format!(
-                "Reconnecting to {name}{attempt}. Chats and changes can be read, sending waits."
-            );
+            let text =
+                format!("Reconnecting to {name}. Chats and changes can be read, sending waits.");
             (Tone::Waits, text)
         }
         LinkState::Down => (
@@ -209,10 +204,10 @@ fn pair_again(id: &'static str) -> Button {
 }
 
 fn forget(id: &'static str, host: &HostView) -> Button {
-    let host_id = host.id.clone();
-    button(id, "Remove the machine")
+    let (host_id, name) = (host.id.clone(), host.name.clone());
+    button(id, format!("Disconnect {name}…"))
         .quiet()
-        .on_click(move |_, window, cx| remote::remove_host(&host_id, window, cx))
+        .on_click(move |_, window, cx| remote::ask_to_remove(host_id.clone(), &name, window, cx))
 }
 
 /// The words the other machine knows this one by.

@@ -32,6 +32,7 @@ use crate::window;
 use kit::Tone;
 use kit::basis::{body, row};
 use kit::controls::Button;
+use kit::fmt::count;
 use kit::patterns::{Sheet, said, sheet};
 use kit::theme::colors;
 use kit::tokens::{radius, space};
@@ -49,6 +50,8 @@ type PipeOpener = Rc<dyn Fn(&Invitation) -> Result<Pipe>>;
 #[derive(Default)]
 struct PairConfig {
     pipe_opener: Option<PipeOpener>,
+    /// The code typed into a sheet that was closed.
+    typed: Option<(connect::Way, String)>,
 }
 
 impl Global for PairConfig {}
@@ -348,8 +351,12 @@ fn unix_secs(time: SystemTime) -> Option<u64> {
 }
 
 pub(crate) fn countdown(remaining: Duration) -> String {
-    let secs = remaining.as_secs();
-    format!("The code lives {}:{:02} more", secs / 60, secs % 60)
+    let secs = remaining.as_secs() as usize;
+    let left = match secs > 60 {
+        true => count(secs.div_ceil(60), "more minute", "more minutes"),
+        false => count(secs, "more second", "more seconds"),
+    };
+    format!("The code works for {left}")
 }
 
 pub(crate) fn this_device_label() -> &'static str {

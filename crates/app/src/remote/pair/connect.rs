@@ -13,7 +13,8 @@ use kit::input::{InputEvent, InputState};
 
 use super::super::{client, client_fingerprint, client_id, connect, open, remember_host};
 use super::{
-    Invitation, PipeOpener, deadline_from, default_device_name, endpoint_addr, pipe_opener,
+    Invitation, PairConfig, PipeOpener, deadline_from, default_device_name, endpoint_addr,
+    pipe_opener,
 };
 
 enum ConnectStep {
@@ -35,7 +36,7 @@ enum ConnectStep {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Way {
+pub(super) enum Way {
     Computer,
     Server,
 }
@@ -110,7 +111,8 @@ pub(super) struct ConnectSheet {
     code_input: Entity<InputState>,
     name_input: Entity<InputState>,
     step: ConnectStep,
-    error: Option<String>,
+    /// Under the code, and under the name.
+    faults: [Option<String>; 2],
     _knock_task: Option<Task<()>>,
     _tick_task: Option<Task<()>>,
     _remote_sub: Option<Subscription>,
@@ -119,7 +121,16 @@ pub(super) struct ConnectSheet {
 
 impl ConnectSheet {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let code_input = cx.new(|cx| InputState::new(window, cx).placeholder("dtch-inv-1:…"));
+        let typed = cx.default_global::<PairConfig>().typed.clone();
+        let (step, code) = match typed {
+            Some((way, code)) => (ConnectStep::Paste(way), code),
+            None => (ConnectStep::Choose, String::new()),
+        };
+        let code_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("dtch-inv-1:…")
+                .default_value(code)
+        });
         let name_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Device name")
@@ -127,19 +138,30 @@ impl ConnectSheet {
         });
         let code_sub = cx.subscribe(&code_input, |this, _, e: &InputEvent, cx| match e {
             InputEvent::PressEnter { .. } => this.decode_and_continue(cx),
-            InputEvent::Change if this.error.take().is_some() => cx.notify(),
+            InputEvent::Change => {
+                let code = this.code_input.read(cx).value().to_string();
+                if let ConnectStep::Paste(way) = this.step {
+                    let typed = (!code.is_empty()).then_some((way, code));
+                    cx.global_mut::<PairConfig>().typed = typed;
+                }
+                this.faults[0] = None;
+                cx.notify();
+            }
             _ => {}
         });
         let name_sub = cx.subscribe(&name_input, |this, _, e: &InputEvent, cx| match e {
             InputEvent::PressEnter { .. } => this.decode_and_continue(cx),
-            InputEvent::Change if this.error.take().is_some() => cx.notify(),
+            InputEvent::Change if this.faults[1].take().is_some() => cx.notify(),
             _ => {}
         });
+        if let ConnectStep::Paste(_) = step {
+            focus(&code_input, window, cx);
+        }
         Self {
             code_input,
             name_input,
-            step: ConnectStep::Choose,
-            error: None,
+            step,
+            faults: [None, None],
             _knock_task: None,
             _tick_task: None,
             _remote_sub: None,
@@ -149,10 +171,7 @@ impl ConnectSheet {
 
     fn choose(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
         self.step = ConnectStep::Paste(way);
-        let input = self.code_input.clone();
-        window.defer(cx, move |window, cx| {
-            input.update(cx, |input, cx| input.focus(window, cx))
-        });
+        focus(&self.code_input, window, cx);
         cx.notify();
     }
 
@@ -167,7 +186,7 @@ impl ConnectSheet {
         self._knock_task = None;
         self._tick_task = None;
         self._remote_sub = None;
-        self.error = None;
+        self.faults = [None, None];
     }
 
     /// Asks for a code again, with the last one kept when `same`.
@@ -177,6 +196,7 @@ impl ConnectSheet {
         if same {
             return self.decode_and_continue(cx);
         }
+        cx.global_mut::<PairConfig>().typed = None;
         self.code_input
             .update(cx, |input, cx| input.set_value("", window, cx));
     }
@@ -200,13 +220,12 @@ impl ConnectSheet {
         }
         let raw = self.code_input.read(cx).value().to_string();
         let name = self.name_input.read(cx).value().trim().to_owned();
-        let fault = match Invitation::decode(&raw) {
-            Err(e) => e.to_string(),
-            Ok(_) if name.is_empty() => "Give this computer a name.".into(),
-            Ok(_) if name.len() > 128 => "The name is too long.".into(),
+        self.faults = match Invitation::decode(&raw) {
+            Err(e) => [Some(e.to_string()), None],
+            Ok(_) if name.is_empty() => [None, Some("Give this computer a name".into())],
+            Ok(_) if name.len() > 128 => [None, Some("The name is too long".into())],
             Ok(invitation) => return self.knock(invitation, name, cx),
         };
-        self.error = Some(fault);
         cx.notify();
     }
 
@@ -214,7 +233,7 @@ impl ConnectSheet {
         let deadline = invitation
             .expires_at
             .map(|secs| deadline_from(UNIX_EPOCH + Duration::from_secs(secs), cx));
-        self.error = None;
+        self.faults = [None, None];
         self.step = ConnectStep::Waiting {
             invitation: Box::new(invitation.clone()),
             device_name: device_name.clone(),
@@ -306,6 +325,7 @@ impl ConnectSheet {
             None => connect(addr.clone(), invitation.workspace.clone(), cx),
         };
         remember_host(invitation.name.clone(), addr, remote.clone(), cx);
+        cx.global_mut::<PairConfig>().typed = None;
         if remote.read(cx).state() == &LinkState::Online {
             self.step = ConnectStep::Connected {
                 invitation: Box::new(invitation),
@@ -420,11 +440,11 @@ impl ConnectSheet {
             ConnectStep::Choose => ("Connect a machine", "What do you want to connect?".into()),
             ConnectStep::Paste(Way::Computer) => (
                 "A computer with Detached",
-                "Paste the code it shows you".into(),
+                "There: Machines, Connect a machine, Let one connect to this computer. Paste the code it shows.".into(),
             ),
             ConnectStep::Paste(Way::Server) => (
                 "A server without a screen",
-                "Paste the code its terminal shows".into(),
+                "Run this in its terminal and paste the code it shows".into(),
             ),
             ConnectStep::Waiting {
                 invitation, status, ..
@@ -452,6 +472,17 @@ impl ConnectSheet {
             ),
         }
     }
+}
+
+/// The keyboard to the code, all of it selected, so that a new one replaces it.
+fn focus(code: &Entity<InputState>, window: &mut Window, cx: &mut Context<ConnectSheet>) {
+    let code = code.clone();
+    window.defer(cx, move |window, cx| {
+        code.update(cx, |code, cx| {
+            code.focus(window, cx);
+            code.select_all(window, cx);
+        });
+    });
 }
 
 async fn open_knock_pipe(

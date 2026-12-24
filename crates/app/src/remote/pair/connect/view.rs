@@ -34,7 +34,13 @@ impl Render for ConnectSheet {
             } => connected(invitation, remote, cx),
         };
         let (title, sub) = self.head();
-        sheet_page("remote.connect.sheet", title, small(sub).dim(), body, acts)
+        sheet_page(
+            "remote.connect.sheet",
+            title,
+            small(sub).dim().wraps(),
+            body,
+            acts,
+        )
     }
 }
 
@@ -63,33 +69,32 @@ fn choices(cx: &Context<ConnectSheet>) -> impl IntoElement + use<> {
 
 impl ConnectSheet {
     fn paste(&self, way: Way, cx: &Context<Self>) -> (AnyElement, Vec<Button>) {
-        let how = match way {
-            Way::Computer => row().child(
-                small("There: Machines, Connect a machine, Let one connect to this computer")
-                    .dim()
-                    .wraps(),
-            ),
-            Way::Server => row()
-                .child(small("Run in its terminal").dim())
+        let command = (way == Way::Server).then(|| {
+            row()
                 .child(code(PAIR))
-                .child(copy("remote.connect.command", "Copy the command", PAIR)),
-        };
+                .child(copy("remote.connect.command", "Copy the command", PAIR))
+        });
+        let [no_code, no_name] = self.faults.clone();
         let body = column()
             .gap(space::LG)
-            .child(how)
-            .child(field("remote.connect.code", &self.code_input, "Code"))
+            .children(command)
+            .child(
+                column()
+                    .child(field("remote.connect.code", &self.code_input, "Code"))
+                    .children(no_code.map(|e| said("remote.connect.error", e, Tone::Bad))),
+            )
             .child(
                 setting("remote.connect.name.row", "Name of this computer")
                     .about("How the other one will call it")
-                    .under(field("remote.connect.name", &self.name_input, "Name")),
-            )
-            .children((self.error.clone()).map(|e| said("remote.connect.error", e, Tone::Bad)));
+                    .under(field("remote.connect.name", &self.name_input, "Name").fault(no_name)),
+            );
         let acts = vec![
             button("remote.connect.back", "Back")
                 .quiet()
                 .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
             button("remote.connect.continue", "Continue")
                 .main()
+                .disabled(self.code_input.read(cx).value().trim().is_empty())
                 .on_click(cx.listener(|this, _, _, cx| this.decode_and_continue(cx))),
         ];
         (body.into_any_element(), acts)
