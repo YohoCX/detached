@@ -65,11 +65,11 @@ fn a_live_review_starts_from_the_council_app_and_ends_with_a_verified_card_whose
     );
     app.click("council.form.start");
     wait_until(&mut app, |cx| cx.find("council.live").is_some());
-    wait_watched(&mut app, |cx| cx.find("council.ended").is_some());
-    assert_eq!(
-        app.find("council.ended").unwrap().label(),
-        Some("Ended: done")
-    );
+    wait_watched(&mut app, |cx| round_over(cx));
+    assert_eq!(label(&mut app, "council.state").as_deref(), Some("Done"));
+    assert!(app.find("council.ended").is_none(), "the head has said it");
+    assert!(app.find(("council.participant.live", 0usize)).is_none());
+    app.update(|w, cx| w.within("council.participants").click("fold", cx));
     let row = app
         .find(("council.participant.live", 0usize))
         .unwrap()
@@ -144,7 +144,7 @@ fn a_live_finding_defers_reopens_and_is_dismissed_and_the_loop_runs_its_next_rou
         cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
     });
     app.click("council.form.start");
-    wait_watched(&mut app, |cx| cx.find("council.ended").is_some());
+    wait_watched(&mut app, |cx| round_over(cx));
     wait_until(&mut app, |cx| {
         label(cx, "council.mark.f1-1").as_deref() == Some("confirmed · open")
     });
@@ -196,10 +196,10 @@ fn a_live_finding_defers_reopens_and_is_dismissed_and_the_loop_runs_its_next_rou
     };
     app.workspace(|w, cx| w.show(doc.clone(), cx));
     wait_until(&mut app, |cx| {
-        label(cx, "council.task.loop").as_deref() == Some("Loop goes on: 1 major or critical open")
+        label(cx, "council.task.loop").as_deref() == Some("1 major or critical still open")
     });
     app.click("council.task.next");
-    wait_watched(&mut app, |cx| cx.find("council.ended").is_some());
+    wait_watched(&mut app, |cx| round_over(cx));
     wait_until(&mut app, |cx| {
         label(cx, "council.compare").is_some_and(|c| c.ends_with(": 1 still open"))
     });
@@ -213,8 +213,7 @@ fn a_live_finding_defers_reopens_and_is_dismissed_and_the_loop_runs_its_next_rou
     });
     app.workspace(|w, cx| w.show(doc, cx));
     wait_until(&mut app, |cx| {
-        label(cx, "council.task.loop").as_deref()
-            == Some("Loop stops: no major or critical is open")
+        label(cx, "council.task.loop").as_deref() == Some("No major or critical finding is open")
     });
     assert!(app.find("council.task.next").is_none());
 }
@@ -342,7 +341,7 @@ fn a_dialectic_and_a_brainstorm_on_a_question_from_the_council_app_show_their_ou
             cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
         });
         app.click("council.form.start");
-        wait_watched(app, |cx| cx.find("council.ended").is_some());
+        wait_watched(app, |cx| round_over(cx));
         wait_until(app, |cx| cx.find("council.outcome").is_some());
     };
 
@@ -474,10 +473,8 @@ fn council_sidebar_and_start_form_fit_narrow_pane_at_130_text(cx: &mut TestAppCo
 
     app.click("council.new");
     wait_until(&mut app, |cx| cx.find("council.form.start").is_some());
-    let form = app.find("council.form").unwrap().bounds();
+    let form = app.find("council.form.sheet").unwrap().bounds();
     let step2 = app.find("council.form.step.2").unwrap().bounds();
-    let bar = app.find("council.form.bar").unwrap().bounds();
-    let estimate = app.find("council.form.estimate").unwrap().bounds();
     let start = app.find("council.form.start").unwrap().bounds();
     assert!(step2.right() <= form.right() + px(1.));
     app.update(|w, cx| {
@@ -487,10 +484,8 @@ fn council_sidebar_and_start_form_fit_narrow_pane_at_130_text(cx: &mut TestAppCo
             assert!(row.right() <= form.right() + px(1.), "{row:?} vs {form:?}");
         }
     });
-    assert!(start.right() <= bar.right() + px(1.));
-    assert!(start.left() >= bar.left() - px(1.));
-    assert!(start.top() >= bar.top() - px(1.) && start.bottom() <= bar.bottom() + px(1.));
-    assert!((estimate.center().y - start.center().y).abs() <= px(2.));
+    assert!(start.right() <= form.right() && start.bottom() <= form.bottom());
+    assert!(start.left() >= form.left() && start.top() >= form.top());
 }
 
 #[gpui_kit::test]
@@ -593,7 +588,7 @@ fn council_live_participants_and_stats_toggle_keep_stable_bounds(cx: &mut TestAp
     });
     app.click("council.form.start");
     wait_until(&mut app, |cx| cx.find("council.live").is_some());
-    wait_watched(&mut app, |cx| cx.find("council.ended").is_some());
+    wait_watched(&mut app, |cx| round_over(cx));
 
     let council = app.update(|_, cx| live::all(cx).into_iter().next().unwrap());
     app.update(|w, cx| {
@@ -774,7 +769,7 @@ fn live_participants_render_as_one_line_rows_hiding_empty_tokens_with_tooltip_de
         cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
     });
     app.click("council.form.start");
-    wait_watched(&mut app, |cx| cx.find("council.ended").is_some());
+    wait_watched(&mut app, |cx| round_over(cx));
 
     let council = app.update(|_, cx| live::all(cx).into_iter().next().unwrap());
     app.update(|w, cx| {
@@ -1645,7 +1640,7 @@ fn agent_council_keeps_picked_tab_while_person_council_opens_and_shows_truthful_
     let tab = app
         .find(format!("doc.council.{repo}.{task}.{round}"))
         .unwrap();
-    assert_eq!(tab.label(), Some("Council"));
+    assert_eq!(tab.label(), Some("Review · feat"));
     let tab_tip = tab.description().unwrap_or_default().to_string();
     assert!(
         tab_tip.contains("feat") && tab_tip.contains(&round),
@@ -1653,7 +1648,7 @@ fn agent_council_keeps_picked_tab_while_person_council_opens_and_shows_truthful_
     );
 
     fs::write(app.sb.path("claude/go"), "").unwrap();
-    wait_watched(&mut app, |cx| cx.find("council.ended").is_some());
+    wait_watched(&mut app, |cx| round_over(cx));
     wait_until(&mut app, |cx| {
         label(cx, "council.reported").as_deref() == Some("2/2 reported")
     });
@@ -1739,6 +1734,27 @@ fn a_round_the_app_left_in_the_middle_does_not_run_on(cx: &mut TestAppContext) {
     wait_until(&mut app, |cx| cx.find("council.task.loop").is_some());
     assert_eq!(
         label(&mut app, "council.task.loop").as_deref(),
-        Some("Loop goes on: the latest round did not finish")
+        Some("The latest round did not finish")
+    );
+}
+
+#[gpui_kit::test]
+fn the_start_form_keeps_its_words_through_escape(cx: &mut TestAppContext) {
+    let mut app = open_app_with(cx, |sb| {
+        claude(sb, &detached_core::testutil::claude::fake());
+        repo(sb, "reviewed");
+    });
+    open_tab(&mut app, "tab.council");
+    app.click("council.new");
+    wait_until(&mut app, |cx| cx.find("council.form.branch").is_some());
+    app.click("council.form.branch");
+    app.press("secondary-a");
+    app.input("some-branch");
+    app.press("escape");
+    wait_until(&mut app, |cx| cx.find("council.form").is_none());
+    app.click("council.new");
+    assert_eq!(
+        field_value(&mut app, "council.form.branch").as_deref(),
+        Some("some-branch")
     );
 }

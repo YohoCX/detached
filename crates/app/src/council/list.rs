@@ -1,4 +1,4 @@
-//! The Council tool: a repository's tasks and the start form.
+//! The Council tool: a repository's tasks.
 
 use detached_core::council::Run;
 use kit::basis::{scroll, small, tiny};
@@ -13,7 +13,8 @@ pub(super) struct List {
     repo_scope: RepoScope,
     pub(super) repo: Option<String>,
     rounds: Option<Interest<Rounds>>,
-    form: Option<(Entity<live::Form>, Subscription)>,
+    /// The start form as it was closed, kept for the words typed into it.
+    form: Option<Entity<live::Form>>,
     _workspace: Subscription,
 }
 
@@ -56,25 +57,18 @@ impl List {
         self.form = None;
     }
 
-    /// Opens the start form on the current repo's branch, or closes it.
-    fn toggle_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.form.take().is_some() {
-            return cx.notify();
-        }
+    /// Opens the start form on the current repo's branch.
+    fn open_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        let status = kernel::repo::Repo::get(cx, &repo).and_then(|r| r.status());
-        let branch = status.and_then(|s| s.branch.clone()).unwrap_or_default();
-        let form = cx.new(|cx| live::Form::new(repo, branch, window, cx));
-        let watch = cx.observe(&form, |v: &mut Self, f, cx| {
-            if f.read(cx).done {
-                v.form = None;
-            }
-            cx.notify();
+        let form = self.form.take().filter(|f| f.read(cx).typed);
+        let form = form.unwrap_or_else(|| {
+            let scope = Workspace::get(cx).scope().clone();
+            cx.new(|cx| live::Form::new(scope, repo, None, window, cx))
         });
-        self.form = Some((form, watch));
-        cx.notify();
+        live::show(&form, window, cx);
+        self.form = Some(form);
     }
 }
 
@@ -82,7 +76,7 @@ impl List {
 fn stands(run: &Run) -> (Tone, &'static str) {
     let counts = run.counts();
     if run.participants.iter().any(|p| p.degraded) || !run.warnings.is_empty() {
-        (Tone::Waits, "Degraded: an agent failed or warned")
+        (Tone::Waits, "An agent failed or gave a warning")
     } else if counts.critical + counts.major > 0 {
         (Tone::Bad, "Critical or major findings")
     } else {
@@ -123,17 +117,18 @@ impl List {
             0 => String::new(),
             t => format!(" · {}", crate::util::ago_text(t / 1000, now)),
         };
-        let facts = format!("{}{ago}", kit::fmt::count(n, "round", "rounds"));
+        let found = format!("{}{ago}", finding::counted(run.counts()));
+        let rounds = kit::fmt::count(n, "round", "rounds");
         let (tone, state) = stands(run);
         let task = run.task.clone();
         list_row(
             SharedString::from(format!("council.task.{task}")),
             task.clone(),
         )
-        .says(format!("{task} · {facts}"))
-        .tip(format!("{task}\n{state}"))
+        .says(format!("{task} · {rounds} · {found}"))
+        .tip(format!("{task}\n{state} · {rounds}"))
         .leading(dot(tone, state))
-        .aside(facts)
+        .aside(found)
         .picked(shown)
         .on_click(move |_, _, cx| {
             let doc = Doc::CouncilTask {
@@ -178,12 +173,11 @@ impl List {
         };
         let reads = |r: &str| Workspace::get(cx).is_read_only(r);
         let new = (!self.repo.as_deref().is_some_and(reads)).then(|| {
-            let shown = self.form.is_some();
-            let new = button("council.new", if shown { "Cancel" } else { "Start" });
-            let new = if shown { new } else { new.main() };
-            new.tip("Start a Council on this repository")
+            button("council.new", "Start")
+                .main()
+                .tip("Start a Council on this repository")
                 .disabled(self.repo.is_none())
-                .on_click(cx.listener(|v, _, window, cx| v.toggle_form(window, cx)))
+                .on_click(cx.listener(|v, _, window, cx| v.open_form(window, cx)))
         });
         let stats = icon_button("council.list.stats", Icon::Chart, "Statistics of roles").on_click(
             cx.listener(|v, _, window, cx| {
@@ -246,7 +240,8 @@ impl Render for List {
             let resource = rounds.read(cx);
             resource.error.clone().filter(|_| resource.value.is_some())
         });
-        let list = column()
+        let body = self.body(cx);
+        column()
             .id("council.list")
             .test_support()
             .size_full()
@@ -257,14 +252,8 @@ impl Render for List {
                 div()
                     .px(space::SM)
                     .child(banner("council.list.stale", e).tone(Tone::Bad))
-            }));
-        match &self.form {
-            Some((form, _)) => list.child(form.clone()),
-            None => {
-                let body = self.body(cx);
-                list.child(scroll("council.rounds", div().px(space::XS).child(body)))
-            }
-        }
+            }))
+            .child(scroll("council.rounds", div().px(space::XS).child(body)))
     }
 }
 

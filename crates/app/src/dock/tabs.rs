@@ -67,16 +67,6 @@ pub(crate) fn close_terminal(id: u64, window: &mut Window, cx: &mut App) {
     }
 }
 
-/// How many tabs of document `kind` are open in the current mission's panel.
-pub(super) fn open_count(kind: &str, cx: &App) -> usize {
-    super::current_area(cx).map_or(0, |area| {
-        super::docs(area.read(cx))
-            .into_iter()
-            .filter(|(_, tab)| tab.read(cx).doc.kind() == kind)
-            .count()
-    })
-}
-
 /// Closes workspace `id`'s tabs.
 pub fn forget(id: &str, window: &mut Window, cx: &mut App) {
     let tabs = tabs_of(id, cx);

@@ -11,11 +11,21 @@ use super::*;
 
 /// From this width the code has two sides.
 const SPLIT: usize = 100;
+/// From this width the picked finding stands beside the list.
+const BESIDE: usize = 125;
+const LIST: usize = 45;
 
 impl RunView {
     /// Too narrow for the place of a finding beside its title.
     pub(super) fn narrow(&self) -> bool {
         self.width < width::letters(70)
+    }
+
+    /// How wide the list is with the picked finding beside it; none where it opens under its row.
+    /// An outcome's text needs the whole width.
+    pub(super) fn beside(&self, cx: &App) -> Option<Pixels> {
+        let outcome = self.record(cx).is_some_and(super::super::outcome::has);
+        (self.width >= width::letters(BESIDE) && !outcome).then(|| width::letters(LIST))
     }
 
     /// What there is to know before the findings: how a live run goes, what waits, what came out.
@@ -45,7 +55,7 @@ impl RunView {
             list_row(("council.participant", i), p.name.clone())
                 .says(label.clone())
                 .tip(label)
-                .leading(kit::controls::dot(tone, "Degraded"))
+                .leading(kit::controls::dot(tone, "Failed"))
                 .aside(p.cause.clone())
         });
         let outcome = (self.mode == FINDINGS)
@@ -68,7 +78,7 @@ impl RunView {
                 let view = cx.entity();
                 let fold = move |folded, _: &mut Window, cx: &mut App| {
                     view.update(cx, |v, cx| {
-                        v.who_folded = folded;
+                        v.who_folded = Some(folded);
                         cx.notify();
                     });
                 };
@@ -105,6 +115,7 @@ impl RunView {
         };
         let record = self.record(cx).cloned();
         if self.selected.is_none()
+            && (!self.folded || self.beside(cx).is_some())
             && self.mode == FINDINGS
             && let Some(f) = self.visible_findings(&run, cx).first()
         {
@@ -171,7 +182,8 @@ impl Render for RunView {
             }
         }
         self.sync_selection(cx);
-        let split = self.width >= width::letters(SPLIT);
+        let room = self.width - self.beside(cx).unwrap_or_default();
+        let split = room >= width::letters(SPLIT);
         self.patch.update(cx, |p, cx| p.split(split, cx));
         let body = self.body(cx);
         let view = cx.entity();

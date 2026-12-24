@@ -461,7 +461,7 @@ pub(super) fn render(run: &Run, expanded: bool, cx: &Context<round::RunView>) ->
         return column()
             .id("council.timeline")
             .test_support()
-            .child(empty("The archive has no events with times."))
+            .child(empty("This round was kept without its times."))
             .into_any_element();
     }
     let whole = layout(run, NAME + TICK * 3., |_| 0.);

@@ -189,20 +189,24 @@ impl Form {
         let why = &p.trust.why;
         let (how, tone) = match p.trust.trusted {
             true => (
-                format!("Trusted ({why}): participants work unsandboxed in worktrees of their own"),
+                format!(
+                    "Trusted ({why}): the agents work in copies of their own and may run commands"
+                ),
                 Tone::Ink,
             ),
             false => (
-                format!("Untrusted ({why}): a sandboxed, read-only review"),
+                format!("Not trusted ({why}): the agents only read"),
                 Tone::Waits,
             ),
         };
         let theirs: Vec<_> = p.authors.iter().filter(|a| !a.2).collect();
-        let authors = format!(
-            "{}, {} not by your identities. Authorship can be forged.",
-            kit::fmt::count(p.authors.len(), "commit", "commits"),
-            theirs.len()
-        );
+        let authors = (!theirs.is_empty()).then(|| {
+            let commits = kit::fmt::count(p.authors.len(), "commit", "commits");
+            tiny(format!(
+                "{} of {commits} not by you. A name on a commit can be forged.",
+                theirs.len()
+            ))
+        });
         let theirs = theirs.into_iter().take(5);
         step.child(
             div()
@@ -211,7 +215,7 @@ impl Form {
                 .aria_label(how.clone())
                 .child(small(how).tone(tone).wraps()),
         )
-        .child(tiny(authors).dim().wraps())
+        .children(authors.map(|words| words.dim().wraps()))
         .children(theirs.map(|(sha, who, _)| tiny(format!("{sha} {who}")).faint()))
         .children(self.trust_actions(p, cx))
     }
@@ -219,7 +223,7 @@ impl Form {
     fn trust_actions(&self, p: &Preview, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
         if !p.items.is_empty() && !p.accepted {
-            let asks = small("Its agent settings are not accepted:").tone(Tone::Waits);
+            let asks = small("It brings agent settings you have not accepted:").tone(Tone::Waits);
             out.push(asks.into_any_element());
             let items = p.items.iter().map(|i| tiny(i.clone()).dim().wraps());
             out.extend(items.map(IntoElement::into_any_element));
@@ -273,7 +277,7 @@ impl Form {
     pub(super) fn estimated(&self, cx: &App) -> impl IntoElement + use<> {
         let words = match self.estimate(cx) {
             Some(e) => format!("About {} tokens, from earlier runs", kit::fmt::tokens(e)),
-            None => "No estimate: no earlier run of this mode".into(),
+            None => "No estimate before the first run of this kind".into(),
         };
         div()
             .id("council.form.estimate")
@@ -309,10 +313,8 @@ impl Form {
                 f.busy = false;
                 match result {
                     Ok(()) => {
-                        f.done = true;
-                        if f.floats {
-                            window::sink(window, cx);
-                        }
+                        f.typed = false;
+                        window::sink(window, cx);
                     }
                     Err(e) => f.preview = Some(Err(e.to_string())),
                 }
@@ -320,20 +322,5 @@ impl Form {
             });
         }));
         cx.notify();
-    }
-
-    /// The estimate and Start, below the rest.
-    pub(super) fn bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        row()
-            .id("council.form.bar")
-            .test_support()
-            .flex_none()
-            .min_w_0()
-            .overflow_hidden()
-            .p(space::SM)
-            .border_t(kit::tokens::HAIR)
-            .border_color(kit::colors(cx).line)
-            .child(self.estimated(cx))
-            .child(self.starts(cx))
     }
 }

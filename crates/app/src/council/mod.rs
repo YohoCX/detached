@@ -79,6 +79,11 @@ fn confirm(
     ]
 }
 
+/// "Plan review" for `plan-review`.
+fn mode_name(mode: &str) -> String {
+    capital(&mode.replace('-', " "))
+}
+
 fn capital(s: &str) -> String {
     let mut c = s.chars();
     c.next()

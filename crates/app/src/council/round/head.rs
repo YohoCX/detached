@@ -17,7 +17,7 @@ fn record_participant_label(p: &RecordParticipant, runs: bool) -> String {
         Status::Queued => "queued",
         Status::Running => "running",
         Status::Done => "done",
-        Status::Degraded => "degraded",
+        Status::Degraded => "failed",
     };
     let model = match p.actual.as_deref().unwrap_or(&p.model) {
         "" => "model unavailable",
@@ -48,7 +48,7 @@ const FILTERS: [(Filter, &str); 3] = [
 ];
 
 pub(super) fn participant_label(p: &Participant) -> String {
-    let state = if p.degraded { "degraded" } else { "done" };
+    let state = if p.degraded { "failed" } else { "done" };
     let model = match p.actual_model.as_str() {
         "" => "model unavailable",
         model => model,
@@ -88,7 +88,7 @@ fn lasted(run: &Run, record: Option<&State>, runs: bool) -> Option<String> {
         }
         None => run.duration_ms,
     };
-    (ms > 0).then(|| format!("{}m {:02}s", ms / 60_000, ms / 1000 % 60))
+    (ms > 0).then(|| crate::forge::took(Some(ms / 1000)))
 }
 
 impl RunView {
@@ -105,7 +105,7 @@ impl RunView {
 
     pub(super) fn head(&self, run: &Run, record: Option<&State>, cx: &Context<Self>) -> AnyElement {
         let started = record.and_then(|s| s.started.as_ref());
-        let title = started.map_or(run.task.clone(), |s| capital(&s.mode.replace('-', " ")));
+        let title = started.map_or(run.task.clone(), |s| mode_name(&s.mode));
         let (state, tone) = self.state(record, cx);
         let name = row()
             .min_w_0()
@@ -168,15 +168,20 @@ impl RunView {
         let live = self.live.as_ref().map(|(p, ..)| p.read(cx));
         let runs = self.is_running(cx);
         let tokens = live.map_or(run.tokens, |p| p.tokens(cx));
-        let facts = [
+        let join = |facts: &[Option<String>]| {
+            let facts: Vec<_> = facts.iter().flatten().map(String::as_str).collect();
+            facts.join(" · ")
+        };
+        let facts = join(&[
             Some(super::super::finding::counted(run.counts())),
+            lasted(run, record, runs),
+            Some(format!("{} tokens", kit::fmt::tokens(tokens))),
+        ]);
+        let which = join(&[
             Some(run.round.clone()),
             at,
             (!run.profile.is_empty()).then(|| run.profile.clone()),
-            lasted(run, record, runs),
-            Some(format!("{} tokens", kit::fmt::tokens(tokens))),
-        ];
-        let facts = facts.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        ]);
         let (done, all, who) = match record {
             Some(s) => (
                 s.participants
@@ -214,7 +219,7 @@ impl RunView {
                 div()
                     .id("council.facts")
                     .min_w_0()
-                    .tooltip(tip(facts.clone()))
+                    .tooltip(tip(format!("{facts}\n{which}")))
                     .child(tiny(facts).faint()),
             )
             .children(reported)

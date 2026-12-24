@@ -1189,6 +1189,16 @@ pub fn wait_watched(cx: &mut VisualTestContext, done: impl FnMut(&mut VisualTest
     wait_for(cx, Duration::from_secs(60), done, |_| String::new());
 }
 
+/// Closes the first terminal under the chat by its tab.
+pub fn close_terminal(cx: &mut VisualTestContext) {
+    cx.update(|w, cx| w.within("terminal.tabs").click("tab.close", cx));
+}
+
+/// Whether the round on the screen has ended.
+pub fn round_over(cx: &mut VisualTestContext) -> bool {
+    cx.find("council.live").is_some() && cx.find("council.rail").is_none()
+}
+
 #[track_caller]
 fn wait_for(
     cx: &mut VisualTestContext,

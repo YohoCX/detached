@@ -52,6 +52,8 @@ pub(super) struct FixCard {
     finding: String,
     rounds: Interest<Rounds>,
     text: Option<Entity<AreaState>>,
+    /// The brief is open to be changed.
+    edits: bool,
     preview: Option<Preview>,
     error: Option<(Step, String)>,
     focus: FocusHandle,
@@ -82,6 +84,7 @@ impl FixCard {
             round: round.into(),
             finding: finding.into(),
             text: None,
+            edits: false,
             preview: None,
             error: None,
             focus: cx.focus_handle().tab_stop(true),
@@ -167,7 +170,7 @@ impl FixCard {
                                     .default_value(brief)
                             })
                         });
-                        if v.focus.is_focused(window) {
+                        if v.edits && v.focus.is_focused(window) {
                             window.focus(&text.read(cx).focus_handle(cx), cx);
                         }
                         v.preview = Some(pv);
@@ -175,7 +178,7 @@ impl FixCard {
                     Ok(None) => match step {
                         Step::Accept => v.request(Step::Preview, window, cx),
                         Step::Start => {
-                            v.text = None;
+                            (v.text, v.edits) = (None, false);
                             v.preview = None;
                         }
                         Step::Preview => {}
@@ -194,9 +197,19 @@ impl FixCard {
         }
         self.preview = None;
         self.error = None;
-        self.text = None;
+        if !self.edits {
+            self.text = None;
+        }
         window.focus(&self.back, cx);
         cx.notify();
+    }
+
+    fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = &self.text {
+            self.edits = true;
+            window.focus(&text.read(cx).focus_handle(cx), cx);
+            cx.notify();
+        }
     }
 
     fn act(&self, action: FixAction, cx: &mut App) {

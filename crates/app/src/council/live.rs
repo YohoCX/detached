@@ -3,11 +3,11 @@
 
 mod form;
 
-pub(super) use form::Form;
+pub(super) use form::{Form, show};
 pub use form::{Prefill, open_form};
 
 use detached_core::council::mode::Stage;
-use detached_core::council::record::{Participant, State};
+use detached_core::council::record::{End, Gate, Participant, State};
 use detached_core::council::run::Start;
 use gpui_kit::{Task, WeakEntity};
 use kernel::calls::{CouncilAction, CouncilRef, Scope};
@@ -74,6 +74,10 @@ fn remote_stale(p: &Council, cx: &App) -> bool {
             .is_none_or(|r| r.read(cx).state() != &kernel::remote::LinkState::Online)
 }
 
+fn over(p: &Council) -> bool {
+    matches!(p.phase, Phase::Ended | Phase::Failed(_))
+}
+
 /// What a run is at, in words.
 pub(super) fn rail(p: &Council) -> String {
     match &p.phase {
@@ -118,7 +122,7 @@ fn at_work(p: &Council) -> String {
     words
 }
 
-/// A live run's stages with Cancel, its limits, and Resume or how it ended.
+/// A live run's stages with Cancel, its limits, and Resume or why it ended without a result.
 pub(super) fn header(council: &Entity<Council>, cx: &App) -> AnyElement {
     let p = council.read(cx);
     let mut stages = rail(p);
@@ -135,20 +139,22 @@ pub(super) fn header(council: &Entity<Council>, cx: &App) -> AnyElement {
             CouncilAction::Stop,
         )
     });
-    let rail = row()
-        .min_w_0()
-        .px(space::SM)
-        .child(
-            div()
-                .id("council.rail")
-                .test_support()
-                .aria_label(stages.clone())
-                .tooltip(kit::controls::tip(stages.clone()))
-                .flex_1()
-                .min_w_0()
-                .child(small(stages).dim()),
-        )
-        .children(cancel);
+    let rail = (!over(p)).then(|| {
+        row()
+            .min_w_0()
+            .px(space::SM)
+            .child(
+                div()
+                    .id("council.rail")
+                    .test_support()
+                    .aria_label(stages.clone())
+                    .tooltip(kit::controls::tip(stages.clone()))
+                    .flex_1()
+                    .min_w_0()
+                    .child(small(stages).dim()),
+            )
+            .children(cancel)
+    });
     let failed = match &p.phase {
         Phase::Failed(e) => Some(banner("council.failed", e.clone()).tone(Tone::Bad)),
         _ => None,
@@ -165,21 +171,20 @@ pub(super) fn header(council: &Entity<Council>, cx: &App) -> AnyElement {
         }
     });
     let ended = p.state.ended.as_ref().filter(|_| p.phase == Phase::Ended);
-    let ended = ended.map(|end| {
-        let words = format!("Ended: {}", live::ended(end));
-        div()
-            .id("council.ended")
-            .test_support()
-            .aria_label(words.clone())
-            .px(space::SM)
-            .child(small(words).dim())
+    let ended = ended.and_then(|end| match end {
+        End::Failed { reason } => Some((reason.clone(), Tone::Bad)),
+        End::Done {
+            gate: Some(Gate::Incomplete),
+        } => Some(("Not every agent reported.".into(), Tone::Waits)),
+        _ => None,
     });
+    let ended = ended.map(|(why, tone)| banner("council.ended", why).tone(tone));
     column()
         .id("council.live")
         .test_support()
         .min_w_0()
         .gap(space::SM)
-        .child(rail)
+        .children(rail)
         .children(failed)
         .children(paused)
         .children(ended)
@@ -199,7 +204,7 @@ fn standing(l: &Live, recorded: Option<&Participant>, quiet: u64) -> (String, To
         Status::Done => ("done".into(), Tone::Good),
         Status::Degraded => {
             let cause = recorded.map_or("", |r| r.cause.as_str());
-            (format!("degraded: {cause}"), Tone::Bad)
+            (format!("failed: {cause}"), Tone::Bad)
         }
     }
 }
@@ -209,9 +214,8 @@ fn participant(council: &Entity<Council>, i: usize, l: &Live, cx: &App) -> ListR
     let recorded = p.state.participants.iter().find(|x| x.name == l.name);
     let now = cx.background_executor().now();
     let quiet = now.saturating_duration_since(l.last).as_secs();
-    let over = matches!(p.phase, Phase::Ended | Phase::Failed(_));
     let (state, tone) = match l.status {
-        Status::Queued | Status::Running | Status::Retrying if over => {
+        Status::Queued | Status::Running | Status::Retrying if over(p) => {
             ("stopped".into(), Tone::Dim)
         }
         _ => standing(l, recorded, quiet),
@@ -242,7 +246,7 @@ fn participant(council: &Entity<Council>, i: usize, l: &Live, cx: &App) -> ListR
         (r, n) => format!("{r} found · {}", kit::fmt::tokens(n)),
     };
     let word = match l.status {
-        Status::Degraded => "degraded".into(),
+        Status::Degraded => "failed".into(),
         _ => state.clone(),
     };
     let word = tiny(word).tone(if tone == Tone::Good { Tone::Dim } else { tone });
@@ -271,14 +275,17 @@ fn participant(council: &Entity<Council>, i: usize, l: &Live, cx: &App) -> ListR
     )
 }
 
-/// The participants of a live run, a line each.
+/// The participants of a live run, a line each; folded once it is over, unless one failed.
 pub(super) fn participants(
     council: &Entity<Council>,
-    folded: bool,
+    folded: Option<bool>,
     fold: impl Fn(bool, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
-    let live = &council.read(cx).live;
+    let p = council.read(cx);
+    let live = &p.live;
+    let folded =
+        folded.unwrap_or_else(|| over(p) && live.iter().all(|l| l.status != Status::Degraded));
     let rows = live.iter().enumerate();
     section("council.participants", "Participants")
         .count(live.len())

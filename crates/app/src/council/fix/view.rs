@@ -80,7 +80,7 @@ impl FixCard {
         if self.idle() {
             return None;
         }
-        let brief = self.text.as_ref().map(|text| {
+        let brief = self.text.as_ref().filter(|_| self.edits).map(|text| {
             div()
                 .id("council.fix.brief")
                 .test_support()
@@ -149,10 +149,14 @@ impl FixCard {
             true => form.child(
                 acts()
                     .child(go("council.fix.start", "Start", Step::Start))
+                    .children((!self.edits).then(|| {
+                        button("council.fix.edit", "Change what it is told")
+                            .on_click(cx.listener(|v, _, window, cx| v.edit(window, cx)))
+                    }))
                     .child(close("Cancel")),
             ),
             false => form
-                .child(small("Its agent settings are not accepted:").tone(Tone::Waits))
+                .child(small("It brings agent settings you have not accepted:").tone(Tone::Waits))
                 .children(pv.items.iter().map(|i| tiny(i.clone()).dim().wraps()))
                 .child(
                     acts()

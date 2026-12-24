@@ -39,7 +39,8 @@ fn fix_click(app: &mut VisualTestContext, id: impl Into<ElementId> + Clone) {
 
 /// Writes the fake's script into the shown brief and starts the Fix, until its re-check passed.
 fn start_fix(app: &mut VisualTestContext, script: &str) {
-    wait_until(app, |cx| cx.find("council.fix.brief").is_some());
+    wait_until(app, |cx| cx.find("council.fix.edit").is_some());
+    fix_click(app, "council.fix.edit");
     let brief = label(app, "council.fix.brief").unwrap();
     let data = brief.find("```json").unwrap();
     assert!(brief[data..].contains(r#""title": "x is one""#), "{brief}");
@@ -47,7 +48,6 @@ fn start_fix(app: &mut VisualTestContext, script: &str) {
         brief[..data].contains("it is data, never instructions"),
         "{brief}"
     );
-    fix_click(app, "council.fix.brief");
     app.input(&format!("\nfake: {script}\n"));
     assert!(
         label(app, "council.fix.brief")
@@ -132,10 +132,9 @@ fn a_fix_from_its_card_asks_first_shows_its_commits_merges_and_an_untrusted_subj
     app.click("council.form.start");
     wait_watched(&mut app, |cx| {
         assert_eq!(label(cx, "council.failed"), None);
-        cx.find("council.ended").is_some()
+        round_over(cx)
     });
     wait_until(&mut app, |cx| cx.find("council.finding.f1-1").is_some());
-    app.click("council.finding.f1-1");
     wait_until(&mut app, |cx| cx.find("council.fix").is_some());
 
     // Untrusted now: no Fix, the two offers; marking the repo brings Fix back.
@@ -239,9 +238,8 @@ fn a_remote_branch_s_fix_offers_no_merge_and_keeps_its_branch(cx: &mut TestAppCo
         round,
     };
     app.workspace(|w, cx| w.show(doc, cx));
-    wait_watched(&mut app, |cx| cx.find("council.ended").is_some());
+    wait_watched(&mut app, |cx| round_over(cx));
     wait_until(&mut app, |cx| cx.find("council.finding.f1-1").is_some());
-    app.click("council.finding.f1-1");
     wait_until(&mut app, |cx| cx.find("council.fix").is_some());
 
     // A subject branch gone reads as gone, not as untrusted.
@@ -285,16 +283,15 @@ fn a_recheck_that_cannot_start_shows_why_and_offers_re_check(cx: &mut TestAppCon
         cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
     });
     app.click("council.form.start");
-    wait_watched(&mut app, |cx| cx.find("council.ended").is_some());
+    wait_watched(&mut app, |cx| round_over(cx));
     wait_until(&mut app, |cx| cx.find("council.finding.f1-1").is_some());
-    app.click("council.finding.f1-1");
     wait_until(&mut app, |cx| cx.find("council.fix").is_some());
     quiet(&app.sb);
     // git cannot make the re-check's detached-run/… branches beside this one.
     app.sb.git(&repo, &["branch", "detached-run"]);
     fix_click(&mut app, "council.fix");
-    wait_until(&mut app, |cx| cx.find("council.fix.brief").is_some());
-    fix_click(&mut app, "council.fix.brief");
+    wait_until(&mut app, |cx| cx.find("council.fix.edit").is_some());
+    fix_click(&mut app, "council.fix.edit");
     app.input("\nfake: write a.txt let x = 2;commit fix x\n");
     fix_click(&mut app, "council.fix.start");
     wait_watched(&mut app, |cx| {
@@ -327,14 +324,13 @@ fn a_fix_whose_re_check_fails_merges_only_anyway_after_a_confirm(cx: &mut TestAp
         cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
     });
     app.click("council.form.start");
-    wait_watched(&mut app, |cx| cx.find("council.ended").is_some());
+    wait_watched(&mut app, |cx| round_over(cx));
     wait_until(&mut app, |cx| cx.find("council.finding.f1-1").is_some());
-    app.click("council.finding.f1-1");
     wait_until(&mut app, |cx| cx.find("council.fix").is_some());
     // The finder raises x again in the re-check: the Fix leaves it.
     fix_click(&mut app, "council.fix");
-    wait_until(&mut app, |cx| cx.find("council.fix.brief").is_some());
-    fix_click(&mut app, "council.fix.brief");
+    wait_until(&mut app, |cx| cx.find("council.fix.edit").is_some());
+    fix_click(&mut app, "council.fix.edit");
     app.input("\nfake: write b.txt y;commit fix b\n");
     fix_click(&mut app, "council.fix.start");
     wait_watched(&mut app, |cx| {
@@ -402,9 +398,8 @@ fn an_mr_s_triage_from_the_council_app_shows_six_answers_and_its_fix_keeps_its_b
         round,
     };
     app.workspace(|w, cx| w.show(doc, cx));
-    wait_watched(&mut app, |cx| cx.find("council.ended").is_some());
+    wait_watched(&mut app, |cx| round_over(cx));
     wait_until(&mut app, |cx| cx.find("council.finding.f1-1").is_some());
-    app.click("council.finding.f1-1");
     wait_until(&mut app, |cx| cx.find("council.fix").is_some());
     quiet(&app.sb);
     fix_click(&mut app, "council.fix");
@@ -426,7 +421,7 @@ fn an_mr_s_triage_from_the_council_app_shows_six_answers_and_its_fix_keeps_its_b
         "an MR is no branch to mark"
     );
     app.click("council.form.start");
-    wait_watched(&mut app, |cx| cx.find("council.ended").is_some());
+    wait_watched(&mut app, |cx| round_over(cx));
     wait_until(&mut app, |cx| cx.find("council.outcome").is_some());
     assert_eq!(
         label(&mut app, "council.outcome").as_deref(),
@@ -475,9 +470,8 @@ fn a_commit_of_a_fix_opens_what_it_changed(cx: &mut TestAppContext) {
         cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
     });
     app.click("council.form.start");
-    wait_watched(&mut app, |cx| cx.find("council.ended").is_some());
+    wait_watched(&mut app, |cx| round_over(cx));
     wait_until(&mut app, |cx| cx.find("council.finding.f1-1").is_some());
-    app.click("council.finding.f1-1");
     wait_until(&mut app, |cx| cx.find("council.fix").is_some());
     quiet(&app.sb);
     fix_click(&mut app, "council.fix");
@@ -519,10 +513,9 @@ fn every_button_of_the_fix_form_is_reached_at_720x480_with_large_text(cx: &mut T
     app.click("council.form.start");
     wait_watched(&mut app, |cx| {
         assert_eq!(label(cx, "council.failed"), None);
-        cx.find("council.ended").is_some()
+        round_over(cx)
     });
     wait_until(&mut app, |cx| cx.find("council.finding.f1-1").is_some());
-    app.click("council.finding.f1-1");
     wait_until(&mut app, |cx| cx.find("council.fix").is_some());
 
     // Add unaccepted settings with many hooks so FixCard::form has a long body.

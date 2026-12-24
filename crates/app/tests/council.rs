@@ -100,7 +100,9 @@ fn only(app: &mut TestApp, filter: usize) {
 
 /// Scrolls the findings until `id` is in the middle.
 fn bring(app: &mut VisualTestContext, id: impl Into<ElementId>) {
-    let list = app.find("council.findings.list").unwrap().bounds();
+    let list = app.find("council.finding.beside");
+    let list = list.or_else(|| app.find("council.findings.list"));
+    let list = list.unwrap().bounds();
     let dy = list.center().y - app.find(id).unwrap().bounds().center().y;
     // On the list's edge: a field under its middle would take the wheel.
     app.simulate_event(ScrollEvent {
@@ -124,7 +126,7 @@ fn round_shows_four_degraded_participants(cx: &mut TestAppContext) {
     });
     for i in 0..4usize {
         let row = app.find(("council.participant", i)).unwrap();
-        assert!(row.label().unwrap().contains("degraded"));
+        assert!(row.label().unwrap().contains("failed"));
         assert!(row.label().unwrap().contains("exited 1"));
     }
     assert!(
@@ -650,6 +652,7 @@ fn a_picked_finding_opens_under_its_row_at_the_top_of_the_list(cx: &mut TestAppC
         )
         .unwrap();
     });
+    app.simulate_resize(gpui_kit::size(px(1000.), px(900.)));
     open_tab(&mut app, "tab.council");
     open_round(&mut app, "task", "round");
     wait_until(&mut app, |cx| {
@@ -687,6 +690,35 @@ fn a_picked_finding_opens_under_its_row_at_the_top_of_the_list(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+fn on_a_wide_page_the_picked_finding_stands_beside_the_list(cx: &mut TestAppContext) {
+    let mut app = open_app_with(cx, |sb| {
+        let repo = repo(sb, "reviewed");
+        copy_round(&repo, "foundation-8-watcher/03-after-fix-retry");
+    });
+    app.simulate_resize(gpui_kit::size(px(1680.), px(900.)));
+    open_tab(&mut app, "tab.council");
+    open_round(&mut app, "foundation-8-watcher", "03-after-fix-retry");
+    wait_until(&mut app, |cx| {
+        cx.find("council.finding.bugs+impl-2").is_some()
+    });
+    app.click("council.finding.bugs+impl-2");
+    settle(&app);
+    let row = bounds_of(&mut app, "council.finding.bugs+impl-2");
+    let detail = bounds_of(&mut app, "council.findings.detail");
+    assert!(detail.left() >= row.right(), "{detail:?} beside {row:?}");
+    app.click("council.finding.bugs+impl-2");
+    assert!(app.find("council.findings.detail").is_some(), "it stays");
+
+    app.simulate_resize(gpui_kit::size(px(1000.), px(900.)));
+    settle(&app);
+    let row = bounds_of(&mut app, "council.finding.bugs+impl-2");
+    let detail = bounds_of(&mut app, "council.findings.detail");
+    assert!(detail.top() >= row.bottom(), "{detail:?} under {row:?}");
+    app.click("council.finding.bugs+impl-2");
+    assert!(app.find("council.findings.detail").is_none(), "it folds");
+}
+
+#[gpui_kit::test]
 fn task_history_orders_rounds_expands_fates_and_remembers_expansion(cx: &mut TestAppContext) {
     let mut app = open_app_with(cx, |sb| {
         let repo = repo(sb, "reviewed");
@@ -709,10 +741,10 @@ fn task_history_orders_rounds_expands_fates_and_remembers_expansion(cx: &mut Tes
     );
     let mut previous = px(-1.);
     for (round, counts) in [
-        ("04", "1C 1M 1m"),
-        ("03", "1C 0M 1m"),
-        ("02", "0C 1M 1m"),
-        ("01", "0C 1M 0m"),
+        ("04", "1 critical, 1 major, 1 minor"),
+        ("03", "1 critical, 1 minor"),
+        ("02", "1 major, 1 minor"),
+        ("01", "1 major"),
     ] {
         let row = app.find(format!("council.task.round.{round}")).unwrap();
         assert!(row.bounds().origin.y > previous);
@@ -1721,7 +1753,7 @@ fn healthy_participants_fold_into_reported_tooltip_while_degraded_stay_inline(
     assert!(app.find(("council.participant", 1usize)).is_none());
     let degraded = label(&mut app, ("council.participant", 0usize)).unwrap();
     assert!(
-        degraded.contains("security · degraded") && degraded.contains("timed out"),
+        degraded.contains("security · failed") && degraded.contains("timed out"),
         "{degraded}"
     );
     assert_eq!(
@@ -1730,7 +1762,7 @@ fn healthy_participants_fold_into_reported_tooltip_while_degraded_stay_inline(
     );
     let tip = description(&mut app, "council.reported");
     assert!(
-        tip.contains("bugs · done") && tip.contains("security · degraded"),
+        tip.contains("bugs · done") && tip.contains("security · failed"),
         "{tip}"
     );
 }
@@ -1848,6 +1880,7 @@ fn finding_rows_are_one_line_hide_clean_unverified_and_keep_details_on_hover(
         .unwrap();
     });
 
+    app.simulate_resize(gpui_kit::size(px(1200.), px(900.)));
     open_tab(&mut app, "tab.council");
     open_round(&mut app, "dense-rows", "01-review");
     wait_until(&mut app, |cx| {

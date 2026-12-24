@@ -86,7 +86,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     let opener = panel::Opener {
         tool: open,
         doc,
-        open_count: tabs::open_count,
         return_to_chat: place::return_to_chat,
     };
     panel::set_opener(cx, opener);

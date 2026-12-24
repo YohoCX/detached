@@ -165,8 +165,7 @@ pub fn draw(out: &Path) {
     s.click("council.form.start");
     s.wait("council.live", "");
     s.save("live");
-    s.wait("council.ended", "");
-    s.click("council.finding.f1-1");
+    s.wait("council.finding.f1-1", "");
     s.save("found");
     s.mode(1);
     s.save("times");

@@ -1,4 +1,4 @@
-//! Start form for a live Council run, shown inline in Council or in a sheet from an MR or plan.
+//! The sheet that starts a live Council run.
 
 mod modes;
 mod steps;
@@ -18,7 +18,7 @@ use kernel::repo::Repo;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
-use kit::basis::{column, scroll};
+use kit::basis::column;
 use kit::controls::{FieldEvent, FieldState, button};
 use kit::patterns::sheet;
 use kit::tokens::space;
@@ -38,15 +38,14 @@ pub enum Prefill {
     Document(String),
 }
 
-enum Initial {
-    Branch(String),
-    Prefill(Prefill),
+/// Opens Council's start form with `scope`, `repo` and `prefill` selected.
+pub fn open_form(scope: Scope, repo: String, prefill: Prefill, window: &mut Window, cx: &mut App) {
+    let form = cx.new(|cx| Form::new(scope, repo, Some(prefill), window, cx));
+    show(&form, window, cx);
 }
 
-/// Opens Council's start form in a sheet with `scope`, `repo` and `prefill` selected.
-pub fn open_form(scope: Scope, repo: String, prefill: Prefill, window: &mut Window, cx: &mut App) {
-    let form = cx.new(|cx| Form::prefilled(scope, repo, prefill, window, cx));
-    window::float(SHEET, form, window, cx);
+pub(in crate::council) fn show(form: &Entity<Form>, window: &mut Window, cx: &mut App) {
+    window::float(SHEET, form.clone(), window, cx);
 }
 
 fn repo_branch(cx: &App, scope: &ScopeId, repo: &str) -> String {
@@ -80,9 +79,8 @@ pub(in crate::council) struct Form {
     generation: u32,
     synced_branch: Option<String>,
     typing: Option<Task<()>>,
-    pub(in crate::council) done: bool,
-    /// Stands in a sheet of its own.
-    floats: bool,
+    /// Holds words of the owner that no run has taken yet.
+    pub(in crate::council) typed: bool,
     _repo: Option<Subscription>,
     _settings: Subscription,
     _inputs: Vec<Subscription>,
@@ -91,41 +89,17 @@ pub(in crate::council) struct Form {
 
 impl Form {
     pub(in crate::council) fn new(
-        repo: String,
-        branch: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let scope = Workspace::get(cx).scope().clone();
-        Self::init(scope, repo, Initial::Branch(branch), false, window, cx)
-    }
-
-    fn prefilled(
         scope: Scope,
         repo: String,
-        prefill: Prefill,
+        prefill: Option<Prefill>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::init(scope, repo, Initial::Prefill(prefill), true, window, cx)
-    }
-
-    fn init(
-        scope: Scope,
-        repo: String,
-        initial: Initial,
-        floats: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let (kind, branch_val, item_val) = match initial {
-            Initial::Branch(branch) => (0, branch, String::new()),
-            Initial::Prefill(Prefill::Mr(number)) => {
-                (1, repo_branch(cx, scope.id(), &repo), number.to_string())
-            }
-            Initial::Prefill(Prefill::Document(path)) => {
-                (3, repo_branch(cx, scope.id(), &repo), path)
-            }
+        let branch_val = repo_branch(cx, scope.id(), &repo);
+        let (kind, item_val) = match prefill {
+            None => (0, String::new()),
+            Some(Prefill::Mr(number)) => (1, number.to_string()),
+            Some(Prefill::Document(path)) => (3, path),
         };
         let input = |text: &str, hint: &str, window: &mut Window, cx: &mut Context<Self>| {
             let (text, hint) = (text.to_string(), hint.to_string());
@@ -157,6 +131,7 @@ impl Form {
                         {
                             return;
                         }
+                        f.typed = true;
                         f.edited(cx)
                     }
                 })
@@ -205,8 +180,7 @@ impl Form {
             generation: 0,
             synced_branch: None,
             typing: None,
-            done: false,
-            floats,
+            typed: false,
             _repo,
             _settings: cx.observe(&Settings::global(cx), |this: &mut Form, _, cx| {
                 this.check(cx)
@@ -349,24 +323,18 @@ impl Render for Form {
             .child(self.modes(cx))
             .child(self.who(cx))
             .child(self.access(cx));
-        let form = column()
+        let cancel = button("council.form.cancel", "Cancel").quiet();
+        let face = sheet(SHEET, "Start a Council", |w, cx| window::sink(w, cx))
+            .child(steps)
+            .child(self.estimated(cx))
+            .act(cancel.on_click(|_, window, cx| window::sink(window, cx)))
+            .act(self.starts(cx));
+        column()
             .id("council.form")
             .test_support()
             .min_w_0()
-            .min_h_0();
-        if self.floats {
-            let cancel = button("council.form.cancel", "Cancel").quiet();
-            let face = sheet(SHEET, "Start a Council", |w, cx| window::sink(w, cx))
-                .child(steps)
-                .child(self.estimated(cx))
-                .act(cancel.on_click(|_, window, cx| window::sink(window, cx)))
-                .act(self.starts(cx));
-            return form.child(face);
-        }
-        let steps = steps.px(space::SM).pb(space::MD);
-        form.flex_1()
-            .child(scroll("council.form.scroll", steps))
-            .child(self.bar(cx))
+            .min_h_0()
+            .child(face)
     }
 }
 

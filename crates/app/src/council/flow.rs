@@ -417,7 +417,7 @@ pub(super) fn render(run: &Run, picked: Option<usize>, cx: &Context<round::RunVi
         .test_support()
         .gap(space::MD)
         .child(div().px(space::SM).child(match raw {
-            true => tiny("The archive has no first findings of the agents.").dim(),
+            true => tiny("This round was kept without what each agent found first.").dim(),
             false => small(summary(run)).dim(),
         }))
         .child(

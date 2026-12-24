@@ -65,13 +65,18 @@ pub(super) struct RunView {
     rounds: Interest<Rounds>,
     patch: Entity<Patch>,
     show_aside: bool,
-    who_folded: bool,
+    /// What the owner chose for the list of participants.
+    who_folded: Option<bool>,
     mode: usize,
     selected: Option<String>,
+    /// The owner folded the open finding.
+    folded: bool,
     selected_data: Option<Finding>,
     range: Option<(String, String)>,
     markdown: Option<Entity<Markdown>>,
     scroll: ScrollHandle,
+    /// Of the finding beside the list.
+    beside: ScrollHandle,
     /// The picked finding comes to the top with the next frame.
     bring: bool,
     width: Pixels,
@@ -108,12 +113,14 @@ impl RunView {
             task,
             round,
             show_aside: false,
-            who_folded: false,
+            who_folded: None,
             selected: None,
+            folded: false,
             selected_data: None,
             range: None,
             markdown: None,
             scroll: ScrollHandle::new(),
+            beside: ScrollHandle::new(),
             bring: false,
             width: Pixels::ZERO,
             _subscriptions: [
@@ -310,7 +317,10 @@ impl RunView {
 
     pub(super) fn select(&mut self, f: &Finding, cx: &mut Context<Self>) {
         self.flow_selection = None;
-        self.bring = true;
+        (self.bring, self.folded) = (true, false);
+        if self.selected.as_ref() != Some(&f.id) {
+            self.beside = ScrollHandle::new();
+        }
         let run = self.run(cx);
         let range = run.as_ref().and_then(|r| r.reviewed_range.clone());
         if run.is_some_and(|r| r.set_aside.iter().any(|a| a.id == f.id)) {

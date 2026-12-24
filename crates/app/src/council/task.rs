@@ -175,13 +175,13 @@ impl TaskView {
                 .is_some_and(|c| c.read(cx).state.ended.is_none())
         });
         let (words, next) = match () {
-            _ if track.running && runs => ("Loop: the latest round is running".to_string(), false),
-            _ if due => ("Loop goes on: re-check due, the subject moved".into(), true),
+            _ if track.running && runs => ("The latest round is running".to_string(), false),
+            _ if due => ("Changed since the latest round".into(), true),
             _ if track.running || !track.complete => {
-                ("Loop goes on: the latest round did not finish".into(), true)
+                ("The latest round did not finish".into(), true)
             }
-            _ if open == 0 => ("Loop stops: no major or critical is open".into(), false),
-            _ => (format!("Loop goes on: {open} major or critical open"), true),
+            _ if open == 0 => ("No major or critical finding is open".into(), false),
+            _ => (format!("{open} major or critical still open"), true),
         };
         let start = rounds.next(&self.task).filter(|_| next && !self.read_only);
         let start = start.map(|s| {
@@ -272,17 +272,17 @@ impl TaskView {
             0 => "–".into(),
             at => crate::util::ago_text(at / 1000, crate::util::now()),
         };
-        let found = format!("{}C {}M {}m", counts.critical, counts.major, counts.minor);
+        let found = finding::counted(counts);
         let who = who(run);
         let label = format!("{name} · {who} · {found} · {time}");
         let degraded = run.participants.iter().any(|p| p.degraded) || !run.warnings.is_empty();
-        let degraded = degraded.then(|| dot(Tone::Waits, "An agent failed or warned"));
+        let degraded = degraded.then(|| dot(Tone::Waits, "An agent failed or gave a warning"));
         let bar = column()
             .id(SharedString::from(format!("council.task.bar.{name}")))
             .test_support()
             .aria_label(found.clone())
             .flex_none()
-            .w(kit::tokens::width::letters(16))
+            .w(kit::tokens::width::letters(24))
             .gap(space::XS / 2.)
             .child(tiny(found).dim())
             .child(bar(counts, most, cx));

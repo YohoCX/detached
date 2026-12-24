@@ -1,13 +1,13 @@
-//! The findings of a round: a row each, and the picked one open under its row.
+//! The findings of a round: a row each, and the picked one beside them or open under its row.
 
 use std::path::Path;
 
 use gpui_kit::KeyDownEvent;
-use kit::basis::{scroll, tiny};
+use kit::basis::{heading, scroll, tiny};
 use kit::controls::{button, icon_button};
 use kit::diff::diff;
 use kit::patterns::{ListRow, empty};
-use kit::tokens::{CHEVRON, height, radius};
+use kit::tokens::{CHEVRON, height, radius, width};
 
 use super::*;
 use crate::files::Shown;
@@ -66,7 +66,8 @@ impl RunView {
             fate,
             Some(Fate::Fixed | Fate::Dismissed(_) | Fate::Deferred)
         );
-        let shows_place = !f.file.is_empty() && !picked && !self.narrow();
+        let beside = self.beside(cx).is_some();
+        let shows_place = !f.file.is_empty() && !picked && !self.narrow() && !beside;
         let facts = row()
             .flex_none()
             .children(works.then(|| kit::basis::spinner(Tone::Runs.color(cx))))
@@ -90,13 +91,20 @@ impl RunView {
             .says(format!("{} · {verdict} · {}", f.severity, f.title))
             .tip(tip)
             .tone(if settled { Tone::Dim } else { Tone::Ink })
-            .leading(fold.size(CHEVRON))
             .facts(facts)
             .picked(picked)
             .on_click(cx.listener(move |v, _, window, cx| {
                 window.focus(&v.focus, cx);
+                if picked && !beside {
+                    v.folded = true;
+                    v.clear_selection(cx);
+                    return cx.notify();
+                }
                 v.select(&finding, cx);
             }));
+        if !beside {
+            line = line.leading(fold.size(CHEVRON));
+        }
         for act in self.row_actions(f, fate.as_ref(), cx) {
             line = line.action(act);
         }
@@ -243,24 +251,50 @@ impl RunView {
             .pb(space::LG)
             .px(space::SM)
             .child(self.meta(f, cx))
-            .children(
-                self.markdown
-                    .clone()
-                    .map(|m| div().w_full().min_w_0().child(m)),
+            .child(
+                column()
+                    .w_full()
+                    .min_w_0()
+                    .max_w(width::page())
+                    .gap(space::MD)
+                    .children(self.markdown.clone())
+                    .children(self.fixes.get(&f.id).map(|(card, _)| card.clone()))
+                    .children(self.actions(f, cx)),
             )
-            .children(self.fixes.get(&f.id).map(|(card, _)| card.clone()))
-            .children(self.actions(f, cx))
             .children(self.code(cx))
             .into_any_element()
     }
 
     fn line(&self, f: &Finding, cx: &Context<Self>) -> AnyElement {
-        let picked = self.selected.as_ref() == Some(&f.id);
+        let picked = self.selected.as_ref() == Some(&f.id) && self.beside(cx).is_none();
         column()
             .gap_0()
             .child(self.finding_row(f, cx))
             .children(picked.then(|| self.detail(f, cx)))
             .into_any_element()
+    }
+
+    fn picked_beside(&self, shown: &[Finding], cx: &Context<Self>) -> impl IntoElement + use<> {
+        let picked = shown
+            .iter()
+            .find(|f| self.selected.as_ref() == Some(&f.id))
+            .map(|f| {
+                column()
+                    .gap_0()
+                    .child(
+                        div()
+                            .px(space::SM)
+                            .max_w(width::page())
+                            .child(heading(f.title.clone()).wraps()),
+                    )
+                    .child(self.detail(f, cx))
+            });
+        column()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .h_full()
+            .child(scroll("council.finding.beside", column().children(picked)).track(&self.beside))
     }
 
     /// `about` and the findings in one scroll, with the keys that walk them.
@@ -271,6 +305,7 @@ impl RunView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let shown = self.visible_findings(run, cx);
+        let beside = self.beside(cx).filter(|_| !shown.is_empty());
         if std::mem::take(&mut self.bring)
             && let Some(at) = shown
                 .iter()
@@ -278,8 +313,11 @@ impl RunView {
         {
             let aside = run.set_aside.iter().any(|f| f.id == shown[at].id);
             // `about` comes first, and the row of the aside ones before theirs.
-            self.scroll
-                .scroll_to_top_of_item(at + 1 + usize::from(aside));
+            let at = at + 1 + usize::from(aside);
+            match beside {
+                Some(_) => self.scroll.scroll_to_item(at),
+                None => self.scroll.scroll_to_top_of_item(at),
+            }
         }
         let own = shown.len()
             - if self.show_aside {
@@ -317,6 +355,17 @@ impl RunView {
             .children(clean)
             .children(aside)
             .children(shown[own..].iter().map(|f| self.line(f, cx)));
+        let list = match beside {
+            Some(wide) => row()
+                .size_full()
+                .min_h_0()
+                .items_start()
+                .gap(space::MD)
+                .child(column().flex_none().w(wide).h_full().min_h_0().child(list))
+                .child(self.picked_beside(&shown, cx))
+                .into_any_element(),
+            None => list.into_any_element(),
+        };
         column()
             .id("council.findings")
             .test_support()
