@@ -155,6 +155,8 @@ pub enum Call {
         plugin: String,
         path: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        environment: Option<String>,
     },
     PluginFileRun {
         plugin: String,
@@ -181,6 +183,14 @@ pub enum Call {
     },
     PluginPrivateFiles {
         repo: String,
+    },
+    PluginFileKeep {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        environment: Option<String>,
+        name: String,
+        value: String,
+        to: detached_core::plugins::files::Keep,
     },
     PluginPrivateNew {
         repo: String,
@@ -460,6 +470,7 @@ impl Call {
             | Self::EditSettings(_)
             | Self::EditSkills(_)
             | Self::EditPlugin(_)
+            | Self::PluginFileKeep { .. }
             | Self::PluginPrivateNew { .. }
             | Self::PluginPrivateMove { .. }
             | Self::SavePluginSecrets { .. }
@@ -639,6 +650,7 @@ pub(crate) enum Reply {
     PluginFileComplete(detached_core::plugins::files::CompleteResult),
     PluginFileEnvironments(Vec<String>),
     PluginFileWaiting(Option<String>),
+    PluginFileKept,
     PluginPrivateFiles(Vec<crate::plugins::files::PrivateGroup>),
     PluginPrivatePath(PathBuf),
     EnvOverrides([detached_core::secrets::Profiles; 2]),

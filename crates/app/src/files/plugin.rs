@@ -246,7 +246,13 @@ impl PluginFile {
             return;
         };
         let (path, text) = (file.path.clone(), self.editor.read(cx).text().to_string());
-        let query = (file.scope).plugin_file_read(cx, plugin.id.clone(), path, text);
+        let query = (file.scope).plugin_file_read(
+            cx,
+            plugin.id.clone(),
+            path,
+            text,
+            self.selected_env.clone(),
+        );
         let edits = self.edits;
         self.read_task = cx.spawn(async move |this, cx| {
             let read = query.await;
@@ -465,11 +471,14 @@ struct Run {
 impl Run {
     async fn outcome(self, pane: &WeakEntity<ResultPane>, cx: &mut AsyncApp) -> Result<RunResult> {
         let (scope, path) = (self.file.scope, self.file.path);
+        let environment = self.environment.clone();
         let notes = match self.notes {
             Some(notes) => notes,
             None => loop {
                 let (plugin, path, text) = (self.plugin.clone(), path.clone(), self.text.clone());
-                let read = cx.update(|cx| scope.plugin_file_read(cx, plugin, path, text));
+                let read = cx.update(|cx| {
+                    scope.plugin_file_read(cx, plugin, path, text, environment.clone())
+                });
                 let read = read.await?;
                 if !read.late {
                     break Rc::new(notes_of(&read));

@@ -1,5 +1,7 @@
 //! Plugins that take files (`[[files]]`): discovery, `files/read`, `files/run`, `files/complete`.
 
+mod form;
+
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
@@ -13,6 +15,8 @@ use super::schema::FileHandler;
 use super::{Cmd, Plugin, Scope, State, list, other};
 use crate::error::{Error, Result};
 use crate::state::{AppState, Cancel};
+
+pub use form::{Card, Code, Keep, Piece, Row, Step, Variable, VariableState};
 
 pub const MAX_TEXT_BYTES: usize = 2 << 20;
 pub const MAX_PARTS: usize = 16;
@@ -73,6 +77,11 @@ pub struct Problem {
     pub line: u32,
     pub level: ProblemLevel,
     pub message: String,
+    /// In characters, as `end`; without them it is about the whole line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +94,11 @@ pub struct ReadResult {
     pub problems: Vec<Problem>,
     #[serde(default)]
     pub environments: bool,
+    /// The file as a form; empty when the plugin gives none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cards: Vec<Card>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variables: Vec<Variable>,
     /// The plugin is busy and this is its answer to an earlier text, or none: read again later.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub late: bool,
@@ -199,8 +213,8 @@ pub fn takes(state: &AppState, ws: Option<&str>, path: &Path) -> Result<Vec<Take
 pub fn read(
     state: &AppState,
     plugin: &Plugin,
-    path: &Path,
-    text: &str,
+    (path, text): (&Path, &str),
+    environment: Option<&str>,
     cancel: &Cancel,
     host: Option<&mut HostFn<'_>>,
 ) -> Result<ReadResult> {
@@ -215,10 +229,13 @@ pub fn read(
     if busy() {
         return Ok(late());
     }
-    let params = json!({
+    let mut params = json!({
         "path": path.to_string_lossy(),
         "text": text,
     });
+    if let Some(env) = environment {
+        params["environment"] = json!(env);
+    }
     let call = RpcCall {
         gives_way: Some(&busy),
         ..call("files/read", params, cancel)
@@ -356,6 +373,8 @@ pub(super) fn parse_read_result(value: &Value, text: &str) -> Result<ReadResult>
             line: line(item)?.0,
             level: field(item, "level")?,
             message: label(item.get("message")?.as_str()?),
+            start: None,
+            end: None,
         })
     };
     Ok(ReadResult {
@@ -372,6 +391,8 @@ pub(super) fn parse_read_result(value: &Value, text: &str) -> Result<ReadResult>
             .take(MAX_LINE_NOTES)
             .collect(),
         environments: field(value, "environments").unwrap_or(false),
+        cards: Vec::new(),
+        variables: Vec::new(),
         late: false,
     })
 }

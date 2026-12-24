@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::error::{Error, Result};
 use crate::git::git_common_dir;
+use crate::plugins::files::Keep;
 use crate::secrets;
 use crate::state::AppState;
 
@@ -93,6 +94,17 @@ pub(super) fn load_all(state: &AppState, path: &Path) -> Result<Vec<EnvData>> {
 pub fn names(state: &AppState, path: &Path) -> Result<Vec<String>> {
     let all = load_all(state, path)?;
     Ok(all.into_iter().map(|env| env.name).collect())
+}
+
+/// Gives the variable `name` a value in `environment` for the files beside `path`.
+pub fn keep(
+    _state: &AppState,
+    _path: &Path,
+    _environment: Option<&str>,
+    (_name, _value): (&str, &str),
+    _to: Keep,
+) -> Result<()> {
+    Err(Error::Other("Not built yet".into()))
 }
 
 fn env_dirs(repo: Option<&Path>, start: Option<&Path>) -> Vec<PathBuf> {

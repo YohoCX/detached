@@ -1186,9 +1186,9 @@ fn older_host_answers_that_it_does_not_know_plugins_for_files(cx: &mut TestAppCo
         .unwrap_err()
         .to_string();
     let read = foreground
-        .block_test(
-            cx.read(|cx| scope.plugin_file_read(cx, "demo".into(), "a.demo".into(), String::new())),
-        )
+        .block_test(cx.read(|cx| {
+            scope.plugin_file_read(cx, "demo".into(), "a.demo".into(), String::new(), None)
+        }))
         .unwrap_err()
         .to_string();
     let (_q, run_task) = cx.read(|cx| {

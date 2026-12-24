@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use detached_core::error::Result;
 use detached_core::plugins;
 use detached_core::plugins::files::{
-    CompleteInput, CompleteResult, ReadResult, RunInput, RunResult, Taker,
+    CompleteInput, CompleteResult, Keep, ReadResult, RunInput, RunResult, Taker,
 };
 use detached_core::plugins::host::{self, Host};
 use detached_core::state::{AppState, Cancel};
@@ -42,13 +42,19 @@ impl Scope {
         plugin: String,
         path: String,
         text: String,
+        environment: Option<String>,
     ) -> Task<Result<ReadResult>> {
         if let Err(err) = self.check_plugin_files(&text) {
             return Task::ready(Err(err));
         }
         self.query(
             cx,
-            Call::PluginFileRead { plugin, path, text },
+            Call::PluginFileRead {
+                plugin,
+                path,
+                text,
+                environment,
+            },
             |reply| match reply {
                 Reply::PluginFileRead(read) => Ok(read),
                 _ => Err(invalid()),
@@ -125,6 +131,31 @@ impl Scope {
                 _ => Err(invalid()),
             },
         )
+    }
+
+    /// Fills in a variable of the file at `path`.
+    pub fn plugin_file_keep(
+        &self,
+        cx: &App,
+        path: String,
+        environment: Option<String>,
+        (name, value): (String, String),
+        to: Keep,
+    ) -> Task<Result<()>> {
+        if let Err(err) = self.check_plugin_files("") {
+            return Task::ready(Err(err));
+        }
+        let call = Call::PluginFileKeep {
+            path,
+            environment,
+            name,
+            value,
+            to,
+        };
+        self.edit(cx, call, |reply| match reply {
+            Reply::PluginFileKept => Ok(()),
+            _ => Err(invalid()),
+        })
     }
 
     pub fn plugin_file_waiting(&self, cx: &App, plugin: String) -> Task<Result<Option<String>>> {
@@ -206,14 +237,14 @@ pub(crate) fn read(
     core: &AppState,
     workspace: &str,
     plugin_id: &str,
-    path: &Path,
-    text: &str,
+    file: (&Path, &str),
+    environment: Option<&str>,
     cancel: &Cancel,
 ) -> Result<Reply> {
     let plugin = plugins::active(core, workspace_id(workspace), plugin_id)?;
-    let mut host = Host::reading(core, &plugin, path, cancel);
+    let mut host = Host::reading(core, &plugin, file.0, cancel);
     let mut handle = |method: &str, params: Value| host.handle(method, params);
-    plugins::files::read(core, &plugin, path, text, cancel, Some(&mut handle))
+    plugins::files::read(core, &plugin, file, environment, cancel, Some(&mut handle))
         .map(Reply::PluginFileRead)
 }
 
@@ -253,6 +284,16 @@ pub(crate) fn complete(
 
 pub(crate) fn environments(core: &AppState, path: &Path) -> Result<Reply> {
     host::environments(core, path).map(Reply::PluginFileEnvironments)
+}
+
+pub(crate) fn keep(
+    core: &AppState,
+    path: &Path,
+    environment: Option<&str>,
+    variable: (&str, &str),
+    to: Keep,
+) -> Result<Reply> {
+    host::keep_variable(core, path, environment, variable, to).map(|()| Reply::PluginFileKept)
 }
 
 pub(crate) fn waiting(core: &AppState, workspace: &str, plugin_id: &str) -> Reply {

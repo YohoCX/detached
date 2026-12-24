@@ -514,7 +514,9 @@ fn a_plugin_that_waits_does_not_hold_up_what_reads_its_files() {
     let plugin = dummy_plugin(&sb);
     let cancel = Cancel::default();
     let path = repo.join("a.demo");
-    let read = |path: &Path, text: &str| files::read(&sb.state, &plugin, path, text, &cancel, None);
+    let read = |path: &Path, text: &str| {
+        files::read(&sb.state, &plugin, (path, text), None, &cancel, None)
+    };
     let first = read(&path, "run ping\n").unwrap();
     assert!(first.marks.len() == 1 && !first.late);
 
@@ -591,7 +593,15 @@ fn the_http_plugin_sends_a_secret_that_neither_it_nor_an_agent_gets() {
     let file = repo.join("api.http");
     let mut reading = Host::reading(&sb.state, &plugin, &file, &cancel);
     let mut serve = |method: &str, params: Value| reading.handle(method, params);
-    let read = files::read(&sb.state, &plugin, &file, &text, &cancel, Some(&mut serve)).unwrap();
+    let read = files::read(
+        &sb.state,
+        &plugin,
+        (&file, &text),
+        None,
+        &cancel,
+        Some(&mut serve),
+    )
+    .unwrap();
     assert!(read.environments && read.problems.is_empty(), "{read:?}");
     let titles: Vec<_> = read.marks.iter().map(|m| m.title.as_str()).collect();
     assert_eq!(titles, ["Ping", "Big"]);
@@ -675,7 +685,15 @@ fn cancel_frees_the_http_plugin_while_the_owner_or_the_server_is_silent() {
         // Another file is answered meanwhile.
         let file = repo.join("b.http");
         let calm = Cancel::default();
-        let read = files::read(&sb.state, &plugin, &file, "GET http://a\n", &calm, None).unwrap();
+        let read = files::read(
+            &sb.state,
+            &plugin,
+            (&file, "GET http://a\n"),
+            None,
+            &calm,
+            None,
+        )
+        .unwrap();
         assert!(read.late);
         cancel.store(true, Ordering::SeqCst);
         let cancelled = run.join().unwrap();

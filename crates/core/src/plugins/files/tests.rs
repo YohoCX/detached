@@ -120,7 +120,15 @@ fn read_marks_run_lines_filters_wrong_lines_ignores_unknowns_and_rejects_over_2m
     let cancel = Cancel::default();
 
     let text = "run alpha\nbadline junk\nwarn careful\nrun beta\n";
-    let res = read(&sb.state, &p, Path::new("a.demo"), text, &cancel, None).unwrap();
+    let res = read(
+        &sb.state,
+        &p,
+        (Path::new("a.demo"), text),
+        None,
+        &cancel,
+        None,
+    )
+    .unwrap();
     assert_eq!(
         res.marks,
         vec![
@@ -157,15 +165,24 @@ fn read_marks_run_lines_filters_wrong_lines_ignores_unknowns_and_rejects_over_2m
             line: 3,
             level: ProblemLevel::Warning,
             message: "careful".into(),
+            start: None,
+            end: None,
         }]
     );
     assert!(res.environments);
 
     // Text over 2 MB is refused before sending.
     let huge = "a".repeat(MAX_TEXT_BYTES + 1);
-    let err = read(&sb.state, &p, Path::new("a.demo"), &huge, &cancel, None)
-        .unwrap_err()
-        .to_string();
+    let err = read(
+        &sb.state,
+        &p,
+        (Path::new("a.demo"), &huge),
+        None,
+        &cancel,
+        None,
+    )
+    .unwrap_err()
+    .to_string();
     assert!(err.contains("2 MB"), "{err}");
 }
 
@@ -368,13 +385,23 @@ fn an_update_that_gains_files_asks_again_and_a_shadowed_plugin_takes_none() {
     assert_ne!(new.hash, hash);
     assert_eq!(new.state, State::Consent);
     assert!(takes(&sb.state, None, path).unwrap().is_empty());
-    assert!(read(&sb.state, &new, path, "", &Cancel::default(), None).is_err());
+    assert!(read(&sb.state, &new, (path, ""), None, &Cancel::default(), None).is_err());
     // A copy from before the update does not get past the check at the start of the process.
     let stale = Plugin {
         state: State::On,
         ..new.clone()
     };
-    assert!(read(&sb.state, &stale, path, "", &Cancel::default(), None).is_err());
+    assert!(
+        read(
+            &sb.state,
+            &stale,
+            (path, ""),
+            None,
+            &Cancel::default(),
+            None
+        )
+        .is_err()
+    );
 
     accept(&sb.state, &new).unwrap();
     assert_eq!(takes(&sb.state, None, path).unwrap().len(), 1);

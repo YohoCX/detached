@@ -39,6 +39,7 @@ pub(super) fn dispatch_write(
         Call::EditSettings(edit) => settings::edit(edit, cx),
         Call::EditSkills(edit) => edit_skills(edit, cx),
         call @ (Call::EditPlugin(_)
+        | Call::PluginFileKeep { .. }
         | Call::PluginPrivateNew { .. }
         | Call::PluginPrivateMove { .. }
         | Call::SavePluginSecrets { .. }
@@ -202,6 +203,20 @@ pub(super) fn dispatch_write(
 fn edit_plugin(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Task<Result<Reply>> {
     match call {
         Call::EditPlugin(edit) => crate::plugins::change(edit, scope, remote, cx),
+        Call::PluginFileKeep {
+            path,
+            environment,
+            name,
+            value,
+            to,
+        } => {
+            let core = crate::core(cx).clone();
+            blocking::run(cx, move || {
+                let variable = (name.as_str(), value.as_str());
+                let path = Path::new(&path);
+                crate::plugins::files::keep(&core, path, environment.as_deref(), variable, to)
+            })
+        }
         Call::PluginPrivateNew { repo, kind, name } => {
             edit_private(scope, repo, cx, move |core, path| {
                 crate::plugins::files::private_new(core, path, &kind, &name)
@@ -493,8 +508,15 @@ fn dispatch_plugin_read(
         Call::PluginFilesTakers { path } => {
             crate::plugins::files::takers(core, workspace, Path::new(&path))
         }
-        Call::PluginFileRead { plugin, path, text } => {
-            crate::plugins::files::read(core, workspace, &plugin, Path::new(&path), &text, cancel)
+        Call::PluginFileRead {
+            plugin,
+            path,
+            text,
+            environment,
+        } => {
+            let file = (Path::new(&path), text.as_str());
+            let environment = environment.as_deref();
+            crate::plugins::files::read(core, workspace, &plugin, file, environment, cancel)
         }
         Call::PluginFileRun {
             plugin,

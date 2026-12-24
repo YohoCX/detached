@@ -1084,8 +1084,9 @@ fn plugin_files_calls_run_locally_and_on_host_with_op_id_and_cancel(cx: &mut Tes
     let local_takers = resolve(&mut host, task).unwrap();
     assert_eq!(local_takers.len(), 1);
     assert_eq!(local_takers[0].id, "demo");
-    let task = host
-        .read(|cx| local_scope.plugin_file_read(cx, "demo".into(), "a.demo".into(), text.clone()));
+    let task = host.read(|cx| {
+        local_scope.plugin_file_read(cx, "demo".into(), "a.demo".into(), text.clone(), None)
+    });
     let local_read = resolve(&mut host, task).unwrap();
     assert_eq!(local_read.marks.len(), 1);
 
@@ -1099,8 +1100,9 @@ fn plugin_files_calls_run_locally_and_on_host_with_op_id_and_cancel(cx: &mut Tes
     assert_eq!(takers.len(), 1);
     assert_eq!(takers[0].id, "demo");
 
-    let task = cx
-        .read(|cx| remote_scope.plugin_file_read(cx, "demo".into(), "a.demo".into(), text.clone()));
+    let task = cx.read(|cx| {
+        remote_scope.plugin_file_read(cx, "demo".into(), "a.demo".into(), text.clone(), None)
+    });
     let read = resolve(cx, task).unwrap();
     assert_eq!(
         read.marks,
