@@ -13,6 +13,9 @@ use kernel::workspace::Workspace;
 
 use crate::pages::{self, OverHost, Page};
 
+/// Pages of plain rows; the others draw only what is in view and need all the room.
+const FITS: [&str; 4] = [pages::USAGE, pages::PROCESSES, pages::PORTS, pages::DOCS];
+
 /// One thing in the peek; `page` is its own page, when it has one.
 struct Shown {
     page: Option<Page>,
@@ -89,6 +92,7 @@ impl Render for Peek {
             .child(top.view.clone());
         let mut over = kit::patterns::over("page.over", top.title.clone(), close_over)
             .first(Some(self.top_focus()))
+            .fits(top.page.as_ref().is_some_and(|p| FITS.contains(&&*p.id)))
             .body(body);
         if let Some(page) = top.page.clone() {
             over = over.as_page(move |w, cx| open_as_page(page.clone(), w, cx));

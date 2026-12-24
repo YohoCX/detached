@@ -1225,12 +1225,16 @@ fn left_menu_opens_a_page_and_small_window_fills_with_the_float(cx: &mut TestApp
     assert!(app.update(|w, cx| pages::is_open(pages::PIPELINES, w, cx)));
 
     enter_room(&mut app, &topic.set.id);
+    let peek = |app: &mut VisualTestContext| app.find("page.over").unwrap().bounds();
+    leader(&mut app, "x");
+    wait_until(&mut app, |cx| cx.find("processes").is_some());
+    let short = peek(&mut app);
     leader(&mut app, "g");
-    wait_until(&mut app, |cx| cx.find("page.over").is_some());
-    assert_eq!(
-        app.find("page.over").unwrap().bounds().size,
-        size(px(1092.), px(738.))
-    );
+    wait_until(&mut app, |cx| cx.find("pipelines.app").is_some());
+    let whole = peek(&mut app);
+    assert_eq!(whole.size, size(px(1092.), px(738.)));
+    assert!(short.size.height < px(500.), "{short:?}");
+    assert_eq!(short.origin, whole.origin, "its head stays in place");
 
     app.simulate_resize(size(px(640.), px(420.)));
     settle(&app);
