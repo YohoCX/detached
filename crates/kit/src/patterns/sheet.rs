@@ -4,9 +4,9 @@ use std::rc::Rc;
 
 use gpui_kit::base::{Dialog, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder,
+    AnyElement, App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, prelude::FluentBuilder,
 };
 
 use crate::basis::Icon;
@@ -105,7 +105,7 @@ impl RenderOnce for Sheet {
         Dialog::new(cx)
             .focus_handle(focus)
             .backdrop(veil(close.clone(), cx))
-            .on_ok(|_, _, _| false)
+            .on_ok(enter)
             .request_close(move |_, window, cx| close(window, cx))
             .popup(
                 div()
@@ -121,6 +121,12 @@ impl RenderOnce for Sheet {
                     .child(within(theme(cx).colors.panel(), self.face)),
             )
     }
+}
+
+/// `Dialog` takes Enter for its own; this gives it on to the button that has the keyboard.
+pub(super) fn enter(_: &ClickEvent, _: &mut Window, cx: &mut App) -> bool {
+    cx.propagate();
+    false
 }
 
 /// Dims the page and keeps the pointer off it. `Dialog` takes presses under its backdrop, which this
@@ -298,7 +304,7 @@ impl RenderOnce for Over {
         Dialog::new(cx)
             .focus_handle(focus)
             .backdrop(veil(close.clone(), cx))
-            .on_ok(|_, _, _| false)
+            .on_ok(enter)
             .request_close(move |_, window, cx| close(window, cx))
             .popup(frame)
     }
@@ -355,6 +361,25 @@ mod tests {
             w.render_frame(cx);
             assert_eq!(w.find("open").focused(), Some(true));
         });
+    }
+
+    #[gpui_kit::test]
+    fn enter_presses_the_button_that_has_the_keyboard(cx: &mut TestAppContext) {
+        let pressed = Rc::new(Cell::new(0));
+        let count = pressed.clone();
+        let mut cx = stage(cx, move |_, _| {
+            let count = count.clone();
+            sheet("sheet", "Delete?", |_, _| {})
+                .act(button("no", "Cancel").on_click(move |_, _, _| count.set(count.get() + 1)))
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            while w.find("no").focused() != Some(true) {
+                w.press("tab", cx);
+            }
+            w.press("enter", cx);
+        });
+        assert_eq!(pressed.get(), 1);
     }
 
     #[gpui_kit::test]

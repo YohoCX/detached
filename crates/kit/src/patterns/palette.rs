@@ -10,7 +10,7 @@ use gpui_kit::{
     Window, div, prelude::FluentBuilder,
 };
 
-use super::sheet::{Close, veil};
+use super::sheet::{Close, enter, veil};
 use crate::basis::{Icon, divider, hold, list, panel, row, small, tiny};
 use crate::controls::Field;
 use crate::theme::{theme, within};
@@ -194,7 +194,7 @@ impl RenderOnce for Palette {
             .items_start()
             .pt(tall / 8.)
             .backdrop(veil(close.clone(), cx))
-            .on_ok(|_, _, _| false)
+            .on_ok(enter)
             .request_close(move |_, window, cx| close(window, cx))
             .popup(place)
     }
