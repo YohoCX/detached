@@ -1,5 +1,5 @@
 {
-  "serial": 3,
+  "serial": 4,
   "plugins": [
     {
       "id": "linear",
@@ -30,6 +30,16 @@
       "url": "https://github.com/YohoCX/detached/releases/download/plugins/slack-ci-0.1.0.tar.gz",
       "sha256": "f491c31acc49c4fa1a2d19808a1e93feb4710c479f3af325393c3a71d1e5025c",
       "size": 1478
+    },
+    {
+      "id": "http",
+      "name": "HTTP",
+      "description": "Run .http and .rest request files and send requests from agents without exposing secrets.",
+      "version": "0.1.0",
+      "min_app": "0.11.1",
+      "url": "https://github.com/YohoCX/detached/releases/download/plugins/http-0.1.0.tar.gz",
+      "sha256": "19d23557d1b98e1055dc0931773b010279560cea305aed76506cf40e41d81402",
+      "size": 2213
     },
     {
       "id": "linear",
