@@ -226,6 +226,7 @@ impl RenderOnce for Found {
                 .flex_1()
                 .min_w_0()
                 .truncate()
+                .text_ellipsis_start()
                 .text_size(text::tiny())
                 .text_color(c.t3)
                 .child(p.drawn(cx))
