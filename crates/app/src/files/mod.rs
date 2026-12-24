@@ -13,6 +13,7 @@ mod loose;
 mod markdown;
 mod open;
 mod patch;
+mod pictures;
 mod plugin;
 mod report;
 mod result;

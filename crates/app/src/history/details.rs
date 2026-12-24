@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use super::{line, message};
-use crate::files::{self, DiffDoc};
+use crate::files::{self, DiffDoc, OnClose};
 use crate::util::{self, Status, ago_text, base_name, dir_name, now, status_of, when};
 use kernel::calls::{CommitComparison, CommitView, EMPTY_TREE, Scope};
 use kernel::workspace::Workspace;
@@ -72,7 +72,8 @@ fn dot() -> impl IntoElement {
     div().flex_none().child(tiny("·").faint())
 }
 
-type OnClose = Rc<dyn Fn(&mut Window, &mut App)>;
+/// Gets a file's diff and whether it takes the focus.
+type OnOpen = Rc<dyn Fn(DiffDoc, bool, &mut Window, &mut App)>;
 
 /// The details of one or more commits: the log's side panel and the MR page's Commits tab.
 pub struct CommitDetails {
@@ -89,6 +90,7 @@ pub struct CommitDetails {
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     on_close: Option<OnClose>,
+    on_open: Option<OnOpen>,
     load: Task<()>,
 }
 
@@ -151,12 +153,22 @@ impl CommitDetails {
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             on_close: None,
+            on_open: None,
             load,
         }
     }
 
     pub(super) fn with_close(mut self, on_close: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_close = Some(Rc::new(on_close));
+        self
+    }
+
+    /// Shows a file's diff with `on_open` in place of the panel beside.
+    pub(super) fn with_open(
+        mut self,
+        on_open: impl Fn(DiffDoc, bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_open = Some(Rc::new(on_open));
         self
     }
 
@@ -213,7 +225,10 @@ impl CommitDetails {
         };
         self.sel = Some(i);
         self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
-        files::show_companion_diff(doc, focus, w, cx);
+        match self.on_open.clone() {
+            Some(on_open) => on_open(doc, focus, w, cx),
+            None => files::show_companion_diff(doc, focus, w, cx),
+        }
         cx.notify();
     }
 
@@ -326,7 +341,7 @@ impl CommitDetails {
         let revision = act("Commit", sha.clone(), format!("{sha}\nClick to copy"), cx)
             .on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(sha.clone()));
-                kernel::activity::say(format!("Copied {sha}"), false, cx);
+                kernel::activity::say(format!("Copied {}", short_sha(&sha, 8)), false, cx);
             })
             .child(code(short_sha(&c.sha, 10).to_owned()));
         let at = when(c.author_time);

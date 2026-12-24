@@ -172,6 +172,8 @@ pub struct Annotation {
     pub view: AnyView,
 }
 
+pub type OnClose = Rc<dyn Fn(&mut Window, &mut App)>;
+
 #[derive(Default)]
 pub struct DiffOptions {
     /// Forced on or off; None follows `viewer.sideBySide`.
@@ -183,6 +185,8 @@ pub struct DiffOptions {
     pub commentable: Option<Rc<dyn Fn(Line) -> bool>>,
     /// Shown inside a tab that already names the file.
     pub in_tab: bool,
+    /// What its × does; None shows no ×.
+    pub on_close: Option<OnClose>,
 }
 
 /// Where a markdown text's relative links and images resolve.

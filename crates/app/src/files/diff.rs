@@ -20,11 +20,12 @@ use kit::diff::{Line, Pressed, Side as Half, State, diff};
 use kit::patterns::empty;
 use kit::tokens::{space, width};
 
-use super::api::{Annotation, DiffDoc, DiffOptions, OnAdd, Side};
+use super::api::{Annotation, DiffDoc, DiffOptions, OnAdd, OnClose, Side};
 use super::code::Code;
 use super::goto::{Goto, GotoLine};
 use super::lines::{order, other_line, starts};
 use super::patch::{Landed, Patch, Shown};
+use super::pictures::Pictures;
 use super::{head, viewer};
 use crate::actions::{self, Group, Registration};
 use crate::keymap;
@@ -40,9 +41,11 @@ pub struct DiffView {
     in_tab: bool,
     annotations: Vec<Annotation>,
     on_add: Option<OnAdd>,
+    on_close: Option<OnClose>,
     commentable: Option<Rc<dyn Fn(Line) -> bool>>,
     /// The text with its conflict markers, in an editor made once the window is known.
     code: Option<Entity<Code>>,
+    pictures: Option<Pictures>,
     /// Whether the editor still has to take the conflict that landed.
     conflict: bool,
     goto: Option<(Entity<GotoLine>, Subscription)>,
@@ -100,8 +103,10 @@ impl DiffView {
             in_tab: options.in_tab,
             annotations: options.annotations,
             on_add: options.on_add,
+            on_close: options.on_close,
             commentable: options.commentable,
             code: None,
+            pictures: None,
             conflict: false,
             goto: None,
             at: None,
@@ -154,6 +159,8 @@ impl DiffView {
 
     fn landed(&mut self, cx: &mut Context<Self>) {
         self.conflict = self.conflicted(cx).is_some();
+        let of = self.patch.read(cx).of.clone();
+        self.pictures = of.and_then(|patch| Pictures::of(&self.scope, &self.doc, &patch, cx));
         if !self.is_diff(cx) {
             if !self.conflict {
                 self.goto = None;
@@ -280,8 +287,10 @@ impl DiffView {
         let place = (!viewer::is_single_repo(scope, &doc.repo, cx))
             // One outside the scope's list has its whole path for a name.
             .then(|| crate::util::base_name(workspace.name_of_in(scope, &doc.repo)).to_owned());
-        let sides: SharedString =
-            format!("{} ↔ {}", side_name(&doc.left), side_name(&doc.right)).into();
+        let renamed = doc.orig_path.as_ref().filter(|was| **was != doc.path);
+        let from = renamed.map_or(String::new(), |was| format!("From {was} · "));
+        let (left, right) = (side_name(&doc.left), side_name(&doc.right));
+        let sides = SharedString::from(format!("{from}{left} ↔ {right}"));
         let sides = div()
             .id("diff.pill")
             .test_support()
@@ -291,10 +300,16 @@ impl DiffView {
             .tooltip(tip(sides.clone()))
             .child(small(sides).faint());
         let head = head::head(&doc.path, place.as_deref(), false, !self.in_tab).child(sides);
-        let steps = match &self.patch.read(cx).shown {
-            Shown::Words(_) => return head,
-            _ => !self.patch.read(cx).changes.is_empty(),
-        };
+        let close = self.on_close.clone().map(|close| {
+            icon_button("diff.close", Icon::Close, "Close the file")
+                .on_click(move |_, window, cx| close(window, cx))
+        });
+        let patch = self.patch.read(cx);
+        if matches!(patch.shown, Shown::Words(_)) {
+            return head.child(div().flex_1()).children(close);
+        }
+        let steps = !patch.changes.is_empty();
+        let columns = self.split.is_none() && !patch.whole;
         let count = self.count(cx);
         let step = |id: &'static str, icon, name: &'static str, forward| {
             icon_button(id, icon, name)
@@ -303,7 +318,7 @@ impl DiffView {
         };
         let this = cx.weak_entity();
         let split = self.is_split(cx);
-        let mode = self.split.is_none().then(|| {
+        let mode = columns.then(|| {
             segmented("diff.mode", "Columns", ["Split", "Unified"])
                 .picked(usize::from(!split))
                 .on_pick(move |n, _, cx| {
@@ -325,6 +340,7 @@ impl DiffView {
         .child(step("diff.prev", Icon::Up, "Previous change", false))
         .child(step("diff.next", Icon::Next, "Next change", true))
         .children(mode)
+        .children(close)
     }
 
     fn is_split(&self, cx: &App) -> bool {
@@ -357,7 +373,7 @@ impl DiffView {
         cx.notify();
     }
 
-    fn focus_body(&self, window: &mut Window, cx: &mut App) {
+    pub(crate) fn focus_body(&self, window: &mut Window, cx: &mut App) {
         match self.code.as_ref().filter(|_| self.conflicted(cx).is_some()) {
             Some(code) => code.update(cx, |c, cx| c.focus(window, cx)),
             None => window.focus(&self.lines(cx).focus_handle(cx), cx),
@@ -374,6 +390,10 @@ impl DiffView {
                 .test_support()
                 .child(empty("Reading the file…"))
                 .into_any_element(),
+            Shown::Words(_) if self.pictures.is_some() => {
+                let pictures = self.pictures.as_ref().map(|p| p.draw(&self.scope, cx));
+                div().size_full().children(pictures).into_any_element()
+            }
             Shown::Words(words) => div()
                 .id("diff.placeholder")
                 .test_support()

@@ -43,25 +43,9 @@ impl Filters {
         }
     }
 
-    /// What narrows the log, in words.
-    pub(super) fn words(&self) -> Vec<String> {
-        let refs = match &self.refs {
-            LogRefs::Head => Some("Revision: HEAD".into()),
-            LogRefs::Branch { name } => Some(format!("Branch: {name}")),
-            LogRefs::Lines { .. } => self.lines(),
-            LogRefs::All => None,
-        };
-        let ranged = matches!(self.refs, LogRefs::Lines { .. });
-        let fields = FIELDS.iter().zip(&self.fields).enumerate();
-        let fields = fields.filter_map(|(i, ((_, label, _), value))| {
-            let value = match (ranged, i) {
-                (true, PATH) => value.as_str(),
-                (true, _) => return None,
-                (false, _) => value.trim(),
-            };
-            (!value.is_empty()).then(|| format!("{label}: {value}"))
-        });
-        refs.into_iter().chain(fields).collect()
+    /// Whether nothing narrows the log.
+    pub(super) fn are_empty(&self) -> bool {
+        self.refs == LogRefs::All && self.fields.iter().all(|f| f.trim().is_empty())
     }
 }
 

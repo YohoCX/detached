@@ -1,7 +1,8 @@
 //! The Log panel: the current repo's commits with their graph, streamed in batches, its filters, and
-//! the rows' context menu with its New Branch bar.
+//! the rows' context menu.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::time::Duration;
 
 use detached_core::types::{LogQuery, LogRefs, LogRow};
@@ -15,11 +16,11 @@ mod filters;
 mod rows;
 mod view;
 
-use acts::NewBranch;
 use filters::{FIELDS, Filters, LogFilters, PATH};
 
 use super::{CommitDetails, Pick, lanes, pick};
 use crate::actions::{self, Group, Registration};
+use crate::files::{DiffDoc, DiffOptions, DiffView};
 use crate::repos::RepoScope;
 use kernel::blocking::QueryId;
 use kernel::calls::{CommitComparison, Scope, ScopeId};
@@ -94,8 +95,9 @@ pub struct Log {
     comparison: CommitComparison,
     /// The side panel's commits, newest first, its comparison and the view.
     details: Option<(Vec<String>, CommitComparison, Entity<CommitDetails>)>,
-    branch: Option<NewBranch>,
-    name: Entity<FieldState>,
+    /// On a repository's page a commit's file stands in the list's place, not in a panel beside it.
+    in_page: bool,
+    diff: Option<Entity<DiffView>>,
     jira: crate::jira::JiraKeyCache,
     _subscriptions: Vec<Subscription>,
 }
@@ -109,7 +111,6 @@ impl Log {
         let workspace = Workspace::global(cx);
         let inputs =
             FIELDS.map(|(_, hint, _)| cx.new(|cx| FieldState::new(window, cx).placeholder(hint)));
-        let name = cx.new(|cx| FieldState::new(window, cx).placeholder("Branch name"));
         let mut subscriptions = vec![
             cx.observe_in(&workspace, window, |this, _, window, cx| {
                 this.sync(window, cx)
@@ -122,10 +123,6 @@ impl Log {
                     this.load(cx);
                 }
                 this.sync(window, cx);
-            }),
-            cx.subscribe(&name, |this, _, e: &FieldEvent, cx| match e {
-                FieldEvent::PressEnter { .. } => this.create(cx),
-                _ => cx.notify(),
             }),
         ];
         for (i, input) in inputs.iter().enumerate() {
@@ -180,13 +177,18 @@ impl Log {
             focus: cx.focus_handle().tab_stop(true),
             comparison: CommitComparison::Range,
             details: None,
-            branch: None,
-            name,
+            in_page: false,
+            diff: None,
             jira: crate::jira::JiraKeyCache::default(),
             _subscriptions: subscriptions,
         };
         log.sync(window, cx);
         log
+    }
+
+    pub(super) fn in_page(mut self) -> Self {
+        self.in_page = true;
+        self
     }
 
     pub(super) fn picked_repo(&self) -> Option<String> {
@@ -223,8 +225,13 @@ impl Log {
             .and_then(|r| Repo::get_in(cx, self.scope.id(), r)?.branch_names.as_ref());
         let names = names.map_or(&[][..], Vec::as_slice);
         if names != self.names {
+            // Another branch puts its name on a commit.
+            let reload = !self.names.is_empty() && self.filters.repo == repo;
             self.names = names.to_vec();
             cx.notify();
+            if reload {
+                self.load(cx);
+            }
         }
         let f = self.edit_filters(cx);
         if f.repo != repo {
@@ -236,6 +243,7 @@ impl Log {
             return;
         }
         self.jump = None;
+        self.diff = None;
         let fields = self.filters.fields.iter().zip(&f.fields);
         for (input, (old, new)) in self.inputs.iter().zip(fields) {
             if old != new && input.read(cx).value().as_ref() != new {
@@ -246,7 +254,6 @@ impl Log {
             self.rows.clear();
             self.sel.clear();
             self.details = None;
-            self.branch = None;
             if let Some(repo) = f.repo.clone() {
                 Repo::update_in(cx, self.scope.id(), &repo, |r, cx| r.load_branch_names(cx));
             }
@@ -428,7 +435,39 @@ impl Log {
         self.sel.clear();
         self.jump = None;
         self.details = None;
+        self.diff = None;
         self.comparison = CommitComparison::Range;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn show_diff(
+        &mut self,
+        doc: DiffDoc,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(diff) = &self.diff {
+            diff.update(cx, |diff, cx| diff.show(doc, cx));
+        } else {
+            let log = cx.weak_entity();
+            let options = DiffOptions {
+                on_close: Some(Rc::new(move |window, cx| {
+                    log.update(cx, |this, cx| this.close_diff(window, cx)).ok();
+                })),
+                ..DiffOptions::default()
+            };
+            self.diff = Some(cx.new(|cx| DiffView::in_scope(self.scope.clone(), doc, options, cx)));
+        }
+        if let Some(diff) = self.diff.clone().filter(|_| focus) {
+            diff.update(cx, |diff, cx| diff.focus_body(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn close_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.diff = None;
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -454,14 +493,30 @@ impl Log {
             return;
         }
         let repo = self.filters.repo.clone().unwrap_or_default();
-        let log = cx.weak_entity();
+        self.diff = None;
+        let (log, opener) = (cx.weak_entity(), cx.weak_entity());
+        let in_page = self.in_page;
         self.details = (!shas.is_empty()).then(|| {
             let view = cx.new(|cx| {
-                CommitDetails::comparison(self.scope.clone(), repo, shas.clone(), comparison, cx)
-                    .with_close(move |window, cx| {
-                        log.update(cx, |this, cx| this.clear_selection(window, cx))
+                let details = CommitDetails::comparison(
+                    self.scope.clone(),
+                    repo,
+                    shas.clone(),
+                    comparison,
+                    cx,
+                )
+                .with_close(move |window, cx| {
+                    log.update(cx, |this, cx| this.clear_selection(window, cx))
+                        .ok();
+                });
+                match in_page {
+                    true => details.with_open(move |doc, focus, window, cx| {
+                        opener
+                            .update(cx, |this, cx| this.show_diff(doc, focus, window, cx))
                             .ok();
-                    })
+                    }),
+                    false => details,
+                }
             });
             (shas, comparison, view)
         });

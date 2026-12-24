@@ -47,7 +47,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         order: 30,
         view: |repo, w, cx| {
             let repo = Some(repo.to_owned());
-            cx.new(|cx| Log::for_repo(w, repo, cx)).into()
+            cx.new(|cx| Log::for_repo(w, repo, cx).in_page()).into()
         },
     };
     repos::register_tab(cx, tab);

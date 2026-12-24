@@ -426,7 +426,7 @@ fn show_diff_compares_a_file_with_its_ref_or_with_head(cx: &mut TestAppContext) 
     });
     assert_eq!(
         label(cx, "diff.pill").as_deref(),
-        Some("HEAD ↔ Working tree")
+        Some("From src/old.ts · HEAD ↔ Working tree")
     );
     let old = text(cx, "old", 1);
     assert_eq!(

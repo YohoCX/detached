@@ -2,23 +2,25 @@
 
 use std::rc::Rc;
 
+use detached_core::git::error_summary;
 use detached_core::types::LogRefs;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    Pixels, Render, Role, StatefulInteractiveElement, Styled, Window, canvas, div,
+    AnyElement, App, Bounds, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Pixels, Render, Role, StatefulInteractiveElement, Styled, Window, canvas, div,
     prelude::FluentBuilder, px,
 };
 use kernel::ui_state;
 use kernel::workspace::Workspace;
-use kit::Tone;
 use kit::basis::{Icon, column, list, row, tiny};
 use kit::controls::{button, field, icon_button, line_menu, menu, select, tip};
 use kit::frame::split;
 use kit::tokens::{space, width};
+use kit::{Tone, colors};
 
 use super::Log;
 use super::filters::{FIELDS, choices};
+use crate::files::DiffView;
 use crate::history::{Pick, message};
 use crate::repos;
 use crate::shell::popups::{QuickLookItem, open_quick_look};
@@ -143,6 +145,7 @@ impl Log {
         let count = self.rows.len();
         let status = match (self.loading, count) {
             (true, _) => "Loading…".to_owned(),
+            _ if self.error.is_some() => String::new(),
             (_, 1) => "1 commit".to_owned(),
             _ => format!("{} commits", kit::fmt::thousands(count)),
         };
@@ -158,7 +161,7 @@ impl Log {
     fn instead(&self, cx: &Context<Self>) -> Option<AnyElement> {
         const ID: &str = "log.message";
         if let Some(e) = &self.error {
-            return Some(message(ID, e.clone(), Tone::Bad).into_any_element());
+            return Some(message(ID, error_summary(e), Tone::Bad).into_any_element());
         }
         if !self.rows.is_empty() {
             return None;
@@ -166,19 +169,17 @@ impl Log {
         if self.loading {
             return Some(message("log.loading", "Loading…", Tone::Faint).into_any_element());
         }
-        let words = self.filters.words();
-        if words.is_empty() {
-            let none = "No commits in this repository";
+        if self.filters.are_empty() {
+            let none = "No commits yet.";
             return Some(message(ID, none, Tone::Dim).into_any_element());
         }
-        let none = format!("No commits match · {}", words.join(" · "));
         let clear = button("log.clearFilters", "Clear filters")
             .on_click(cx.listener(|this, _, window, cx| this.clear_filters(window, cx)));
         let none = column()
             .track_focus(&self.focus)
             .flex_1()
             .items_center()
-            .child(message(ID, none, Tone::Dim))
+            .child(message(ID, "No commits match.", Tone::Dim))
             .child(clear);
         Some(none.into_any_element())
     }
@@ -249,14 +250,29 @@ impl Log {
         open_quick_look(items, at - start, Some(Rc::new(step)), window, cx);
     }
 
+    /// A file of the picked commit in the list's place.
+    fn file(&self, diff: Entity<DiffView>, cx: &App) -> AnyElement {
+        div()
+            .id("log.file")
+            .test_support()
+            .size_full()
+            .p(space::SM)
+            .when(self.wide(), |d| {
+                d.border_r_1().border_color(colors(cx).line)
+            })
+            .child(diff)
+            .into_any_element()
+    }
+
     /// The list, and a picked commit's details beside it or under it.
     fn parts(&self, list: AnyElement, cx: &App) -> impl IntoElement + use<> {
         let list = div().flex().size_full().min_h_0().child(list);
         let details = self.details.as_ref().map(|(_, _, view)| view.clone());
         let wide = self.wide();
-        let (id, key, usual, least) = match wide {
-            true => ("log.side", "size.log.side", 420., 260.),
-            false => ("log.under", "size.log.under", 360., 160.),
+        let (id, key, usual, least) = match (wide, self.diff.is_some()) {
+            (true, _) => ("log.side", "size.log.side", 420., 260.),
+            (_, false) => ("log.under", "size.log.under", 360., 160.),
+            (_, true) => ("log.under", "size.log.under.file", 220., 120.),
         };
         let size: f32 = ui_state::get(key, cx).unwrap_or(usual);
         let resize = move |to: Pixels, _: &mut Window, cx: &mut App| {
@@ -285,16 +301,25 @@ impl Render for Log {
         }
         self.jira.sync(&self.scope, cx);
         let bar = self.bar(cx);
-        let branch = self.branch.as_ref().map(|b| self.branch_bar(b, cx));
-        let body = self.instead(cx).unwrap_or_else(|| self.list(window, cx));
+        let body = match self.diff.clone() {
+            Some(diff) => self.file(diff, cx),
+            None => (self.instead(cx)).unwrap_or_else(|| self.list(window, cx)),
+        };
         let parts = div().flex_1().min_h_0().child(self.parts(body, cx));
         column()
             .relative()
             .size_full()
             .gap_0()
             .child(measure(|log| &mut log.room, cx))
+            .when(self.diff.is_some(), |d| {
+                d.on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                    if e.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                        this.close_diff(window, cx);
+                    }
+                }))
+            })
             .child(bar)
-            .children(branch)
             .child(parts)
             .into_any_element()
     }

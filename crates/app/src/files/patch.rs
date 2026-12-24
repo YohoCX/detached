@@ -12,6 +12,7 @@ use kernel::resource::Interest;
 use kit::diff::{File, Line, Mode, State};
 use kit::highlight::Language;
 
+use super::content::describe;
 use super::lines::{LineChange, line_changes, starts};
 
 pub(crate) enum Shown {
@@ -33,6 +34,8 @@ pub(crate) struct Patch {
     pub(crate) shown: Shown,
     pub(crate) state: Entity<State>,
     pub(crate) changes: Rc<Vec<LineChange>>,
+    /// A new file or a deleted one, which has nothing for the other column.
+    pub(crate) whole: bool,
     /// The line to open at in place of the first change.
     at: Option<Line>,
     _read: Task<()>,
@@ -42,16 +45,6 @@ impl EventEmitter<Landed> for Patch {}
 
 fn landed(this: &mut Patch, cx: &mut Context<Patch>) {
     this.landed(cx);
-}
-
-fn content(side: &Content) -> &'static str {
-    match side {
-        Content::Binary => "a binary file",
-        Content::TooLarge { .. } => "too large to show",
-        Content::Missing => "not there",
-        Content::Submodule { .. } => "a submodule",
-        _ => "text",
-    }
 }
 
 /// Off the UI thread: the text of `patch` as the diff draws it, or why it cannot.
@@ -69,8 +62,15 @@ fn read(path: &str, patch: &FilePatch) -> (Result<File, String>, Vec<LineChange>
             ..
         }) => Err("It has conflicts to resolve.".into()),
         FilePatch::Sides(sides) => {
-            let (left, right) = (content(&sides.left), content(&sides.right));
-            Err(format!("Before it was {left}, now it is {right}."))
+            let (what, how) = match (&sides.left, &sides.right) {
+                (Content::Missing, Content::Missing) => {
+                    return (Err("No file here.".into()), changes);
+                }
+                (Content::Missing, now) => (now, "new"),
+                (was, Content::Missing) => (was, "deleted"),
+                (_, now) => (now, "changed"),
+            };
+            Err(format!("{}, {how}.", describe(what)))
         }
     };
     (file, changes)
@@ -86,6 +86,7 @@ impl Patch {
             shown: Shown::Reading,
             state: cx.new(|cx| State::new(Mode::Unified, cx)),
             changes: Rc::default(),
+            whole: false,
             at: None,
             _read: Task::ready(()),
         }
@@ -109,7 +110,11 @@ impl Patch {
     }
 
     pub(crate) fn split(&self, split: bool, cx: &mut App) {
-        let mode = if split { Mode::Split } else { Mode::Unified };
+        let mode = if split && !self.whole {
+            Mode::Split
+        } else {
+            Mode::Unified
+        };
         if self.state.read(cx).mode() != mode {
             self.state.update(cx, |state, cx| state.set_mode(mode, cx));
         }
@@ -157,6 +162,8 @@ impl Patch {
         cx: &mut Context<Self>,
     ) {
         let first = self.of.is_none();
+        self.whole = matches!(&patch, FilePatch::Patch(text) if text.contains("\n--- /dev/null\n")
+            || text.contains("\n+++ /dev/null\n"));
         self.of = Some(patch);
         self.changes = Rc::new(changes);
         self.shown = match file {
