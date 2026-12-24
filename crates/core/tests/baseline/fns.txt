@@ -2,7 +2,7 @@ crates/app/src/chat/open/history.rs chats_of 216
 crates/app/src/council/flow.rs layout 171
 crates/app/src/council/timeline.rs layout 138
 crates/app/src/forge/job_log.rs fetch 127
-crates/app/src/main.rs main 196
+crates/app/src/main.rs main 193
 crates/app/src/remote.rs install_inner 143
 crates/app/src/remote/ports.rs start_inner 198
 crates/app/src/repos/mod.rs register_actions 145

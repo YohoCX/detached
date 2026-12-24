@@ -34,10 +34,7 @@ fn main() {
     install_panic_hook();
     let args: Vec<String> = std::env::args().collect();
     #[cfg(unix)]
-    if let [_, flag, dir] = args.as_slice()
-        && flag == "--pty-broker"
-    {
-        detached_app::terminal::run_broker(dir.into());
+    if ran_terminal(&args) {
         return;
     }
     // Before GPUI starts any thread: the self-test sets environment variables.
@@ -209,6 +206,21 @@ fn main() {
     });
 }
 
+/// Runs as the helper of one terminal, when started as one.
+#[cfg(unix)]
+fn ran_terminal(args: &[String]) -> bool {
+    let [_, flag, dir] = args else {
+        return false;
+    };
+    if flag != "--pty-broker" {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    hide_from_dock();
+    detached_app::terminal::run_broker(dir.into());
+    true
+}
+
 fn application(headless: bool, smoke: bool) -> gpui_kit::Application {
     let hidden = smoke && cfg!(target_os = "macos");
     #[cfg(target_os = "macos")]
@@ -225,8 +237,8 @@ fn application(headless: bool, smoke: bool) -> gpui_kit::Application {
     }
 }
 
-/// An update tries the new app while the old one runs, and the Dock would keep its icon. It hears of an app before GPUI
-/// can set a policy, by this key of the bundle.
+/// The trial run of an update and the helper of each terminal run beside the app, and the Dock would keep their icons. It
+/// hears of an app before GPUI can set a policy, by this key of the bundle.
 #[cfg(target_os = "macos")]
 fn hide_from_dock() {
     use objc2_foundation::{NSBundle, ns_string};
