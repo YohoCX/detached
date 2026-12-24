@@ -13,7 +13,7 @@ use kit::Tone;
 use kit::basis::{Icon, row, small, target};
 use kit::controls::{Menu, icon_button, item, menu, menu_button, tip};
 use kit::frame::{grab, lights, window_buttons};
-use kit::tokens::{DOT, height, space, width};
+use kit::tokens::{DOT, height, space};
 
 use super::Shell;
 use super::menu::{marked, menu_button as show_menu};
@@ -31,13 +31,10 @@ pub(super) fn head(
     let (id, name) = (w.session_id().to_string(), w.session_name().to_string());
     let repos = repositories(cx);
     let named = id != MAIN;
-    let title = match shell.name_field(&id, Spot::Head, cx) {
-        Some(field) => div()
-            .flex_1()
-            .min_w_0()
-            .max_w(width::menu_most())
-            .child(field)
-            .into_any_element(),
+    let field = shell.name_field(&id, Spot::Head, cx);
+    let renames = field.is_some();
+    let title = match field {
+        Some(field) => div().flex_1().min_w_0().child(field).into_any_element(),
         None => name_of(name, &id, cx),
     };
     let back = match named {
@@ -131,9 +128,11 @@ pub(super) fn head(
         .children(top_left.then(show_menu))
         .children(back)
         .child(title)
-        .children(repos.filter(|_| named || panel_shown))
-        .children(shell.head.iter().cloned())
-        .child(drag)
+        .when(!renames, |d| {
+            d.children(repos.filter(|_| named || panel_shown))
+                .children(shell.head.iter().cloned())
+                .child(drag)
+        })
         .child(marked(more, "mission.more"))
         .child(term)
         .child(marked(panel, "mission.panel.hide"))
