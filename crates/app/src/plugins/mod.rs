@@ -8,17 +8,15 @@ pub(crate) use api::*;
 
 use detached_core::error::Error;
 use detached_core::plugins::{ActionOutput, NoticeLevel, Plugin, Scope, State};
-use gpui_kit::base::TestSupportExt;
-use gpui_kit::{
-    App, ClipboardItem, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div,
-};
+use gpui_kit::{App, ClipboardItem, IntoElement, ParentElement, SharedString, Styled, Window};
 use kernel::activity::{Level, Notice, ToastAction};
 use kernel::plugins::{ActionResult, CommandPreview, GlobalActionRef};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
-use kit::basis::{Icon, code, column, small};
+use kit::Tone;
+use kit::basis::{Icon, column};
 use kit::controls::{Menu, item};
+use kit::patterns::said;
 use kit::tokens::space;
 
 use crate::actions::Registration;
@@ -113,10 +111,6 @@ fn agreed(
             .collect::<Vec<_>>()
             .join(" ");
         let title = format!("{}?", preview.title);
-        let line = |id: &'static str, words: &str| {
-            let words = SharedString::from(words.to_owned());
-            div().id(id).test_support().aria_label(words)
-        };
         window::confirm(
             "plugin.confirm",
             title,
@@ -124,16 +118,13 @@ fn agreed(
             (preview.title.clone(), |_, _| ()),
         )
         .below(move |_, _| {
-            let row = on.as_deref().map(|on| {
-                line("plugin.confirm.row", on).child(small(on.to_owned()).strong().wraps())
-            });
+            let row = on
+                .clone()
+                .map(|on| said("plugin.confirm.row", on, Tone::Ink));
             column()
                 .gap(space::SM)
                 .children(row)
-                .child(
-                    line("plugin.confirm.command", &command)
-                        .child(code(command.clone()).dim().wraps()),
-                )
+                .child(said("plugin.confirm.command", command.clone(), Tone::Dim))
                 .into_any_element()
         })
         .answer(window, cx)
