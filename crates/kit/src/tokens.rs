@@ -258,6 +258,11 @@ pub mod width {
         grown(740.)
     }
 
+    /// The most a page of rows with columns takes.
+    pub fn table() -> Pixels {
+        grown(1080.)
+    }
+
     /// The bar that finds words in code.
     pub fn find() -> Pixels {
         grown(400.)

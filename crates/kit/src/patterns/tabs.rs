@@ -221,7 +221,11 @@ fn face(tab: Tab, picked: bool, window: &Window, cx: &App) -> Base {
         .cursor_pointer()
         .text_color(if picked { c.t1 } else { c.t2 })
         .when(picked, |b| b.bg(c.sel))
-        .when(!picked, |b| b.hover(|s| s.bg(c.hov).text_color(c.t1)))
+        // A picked tab watches the pointer too, or once left it still looks pointed at.
+        .hover(|s| match picked {
+            true => s,
+            false => s.bg(c.hov).text_color(c.t1),
+        })
         .focus_visible(|s| ring_inside(s, c))
         .when_some(
             tab.tip.or_else(|| cut.then(|| tab.title.clone())),

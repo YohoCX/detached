@@ -2,8 +2,8 @@
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    AnyElement, App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
 
 use crate::basis::{column, row, scroll, title};
@@ -13,6 +13,7 @@ use crate::tokens::{space, width};
 pub struct Page {
     id: ElementId,
     title: SharedString,
+    most: Pixels,
     actions: Vec<AnyElement>,
     body: Vec<AnyElement>,
 }
@@ -22,12 +23,19 @@ pub fn page(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Page {
     Page {
         id: id.into(),
         title: title.into(),
+        most: width::page(),
         actions: Vec::new(),
         body: Vec::new(),
     }
 }
 
 impl Page {
+    /// For rows with columns, which are read across and not as text.
+    pub fn wide(mut self) -> Self {
+        self.most = width::table();
+        self
+    }
+
     /// A button, or one with a menu. The main one comes last.
     pub fn action(mut self, action: impl IntoElement) -> Self {
         self.actions.push(action.into_any_element());
@@ -44,7 +52,7 @@ impl ParentElement for Page {
 impl RenderOnce for Page {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let middle = |inner: Div| {
-            let inner = inner.w_full().max_w(width::page());
+            let inner = inner.w_full().max_w(self.most);
             row().w_full().justify_center().px(space::XL).child(inner)
         };
         let head = row()

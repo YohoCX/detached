@@ -201,26 +201,38 @@ pub(super) const SECTIONS: &[Section] = &[
     },
     Section {
         name: "Page",
-        cells: &[Cell {
-            state: "With acts",
-            draw: |_, cx| {
-                let chat = section("p.chat", "Chat").rows([
-                    list_row("p.sound", "Sound when a turn ends")
-                        .trailing(toggle("p.sound.on", "").on(true)),
-                    list_row("p.view", "Changes").trailing(segmented(
-                        "p.view.as",
-                        "Changes",
-                        ["Split", "Unified"],
-                    )),
-                ]);
-                let page = page("p", "Settings")
-                    .action(button("p.reset", "Reset").quiet())
-                    .action(button("p.file", "Open the file"))
-                    .child(body("What you change here is kept on this computer.").wraps())
-                    .child(chat);
-                wide(surface(cx).h(TIP).child(page))
+        cells: &[
+            Cell {
+                state: "With acts",
+                draw: |_, cx| {
+                    let chat = section("p.chat", "Chat").rows([
+                        list_row("p.sound", "Sound when a turn ends")
+                            .trailing(toggle("p.sound.on", "").on(true)),
+                        list_row("p.view", "Changes").trailing(segmented(
+                            "p.view.as",
+                            "Changes",
+                            ["Split", "Unified"],
+                        )),
+                    ]);
+                    let page = page("p", "Settings")
+                        .action(button("p.reset", "Reset").quiet())
+                        .action(button("p.file", "Open the file"))
+                        .child(body("What you change here is kept on this computer.").wraps())
+                        .child(chat);
+                    wide(surface(cx).h(TIP).child(page))
+                },
             },
-        }],
+            Cell {
+                state: "Wide, of rows with columns",
+                draw: |_, cx| {
+                    let row = list_row("pw.app", "app").aside("2 to pull");
+                    let page = page("pw", "Repositories")
+                        .wide()
+                        .child(section("pw.all", "Folder").rows([row]));
+                    wide(surface(cx).h(TIP).child(page))
+                },
+            },
+        ],
     },
     Section {
         name: "Tabs",
