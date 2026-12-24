@@ -182,8 +182,12 @@ fn the_panel_of_a_new_mission_comes_once_with_its_first_change(cx: &mut TestAppC
     assert!(!panel(app), "nothing is in it yet");
     app.input("half a thought");
 
+    app.click("mission.more");
     change(app, "one.txt");
     wait_until(app, panel);
+    assert!(app.find("archive").is_some(), "the open menu stays");
+    app.press("escape");
+    assert!(app.find("archive").is_none());
     app.input(", and the rest");
     let typed = crate::chat::try_composer(app).unwrap();
     assert_eq!(typed.value(), Some("half a thought, and the rest"));
