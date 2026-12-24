@@ -104,7 +104,7 @@ fn backgrounds(cx: &App) -> impl IntoElement + use<> {
         )
         .child(
             setting("settings.ground.behind.row", "Behind the chat")
-                .about("Off: the chat and the panel are solid")
+                .about("The background shows through the chat and the panel")
                 .control(behind),
         )
 }

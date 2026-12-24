@@ -433,11 +433,7 @@ pub(crate) fn new_mission_here(window: &mut Window, cx: &mut App) {
 /// Shows a new chat on `repo`, reusing an untouched blank tab when possible.
 pub fn new_chat(repo: String, cx: &mut App) {
     if read_only_target(&repo, cx) {
-        kernel::activity::say(
-            "Cannot start a chat in a read-only knowledge base repository",
-            false,
-            cx,
-        );
+        kernel::activity::say("Cannot start a chat in a read-only repository", false, cx);
         return;
     }
     if open_in_host(Some(repo.clone()), None, cx) {
@@ -495,11 +491,7 @@ pub fn compose(repo: String, draft: String, cx: &mut App) {
 /// Sends `prompt` in a chat on `repo` with nothing in it, and shows it.
 pub fn ask(repo: String, prompt: String, cx: &mut App) {
     if read_only_target(&repo, cx) {
-        kernel::activity::say(
-            "Cannot start a chat in a read-only knowledge base repository",
-            false,
-            cx,
-        );
+        kernel::activity::say("Cannot start a chat in a read-only repository", false, cx);
         return;
     }
     if open_in_host(Some(repo.clone()), Some(prompt.clone()), cx) {

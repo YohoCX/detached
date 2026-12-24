@@ -52,7 +52,7 @@ impl Row {
     pub fn title(self) -> &'static str {
         match self {
             Row::Main => "Main and deploy",
-            Row::Lost => "Can't come back",
+            Row::Lost => "Can't be undone",
             Row::Foreign => "Not its own",
             Row::Plugins => "Plugins",
             Row::Name => "In your name",
