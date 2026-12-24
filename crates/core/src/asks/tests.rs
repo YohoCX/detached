@@ -746,12 +746,140 @@ fn a_folder_that_is_not_there_leaves_the_script_where_it_was() {
     let c = chat();
     c.asks(
         Row::Main,
-        &["cd nowhere; git push", "cd ../nowhere/web\ngit push"],
+        &[
+            "cd nowhere; git push",
+            "cd ../nowhere/web\ngit push",
+            "git -C nowhere push",
+            "mkdir -p made/web; cd made; git push",
+            "mkdir -p made/web && git -C made/web push",
+            "ls ../nowhere; cd ../nowhere; git push",
+        ],
     );
     c.free(&[
         "git worktree add -b feat ../new\ncd ../new\ngit push",
         "git clone https://git.test/a/tool.git; cd tool/web; git push",
-        "mkdir -p made/web; cd made; git push",
+        "git clone https://git.test/a/tool.git && git -C tool push",
+        "mkdir -p ../all && cd ../all && git clone https://git.test/a/tool.git && cd tool && git push",
+    ]);
+}
+
+/// A chat in `api` on its main branch, with `web` on `feat` beside it.
+fn beside_web() -> Chat {
+    let c = chat();
+    let web = c.sb.clone_pair("web");
+    c.git(&web, &["switch", "-qc", "feat"]);
+    c
+}
+
+#[test]
+fn a_push_is_judged_in_the_folder_it_runs_in() {
+    let c = beside_web();
+    c.asks(
+        Row::Main,
+        &[
+            "(cd ../web && make); git push",
+            "cd ../web && cd ../api; git push",
+            "cd nowhere && cd ../web; git push",
+            "cd ../api || cd ../web; git push",
+            "cd ../web; cd -; git push",
+            "pushd ../web; popd; git push",
+            "pushd ../web && make && pushd && git push",
+            "cd -P ../web && cd -- ../api && git push",
+            "eval 'cd ../web'; eval 'cd ../api'; git push",
+            "git -C ../web status; git push",
+            "git -C ../web -C ../api push",
+            "git --work-tree ../web push",
+            "cd ../web && git --git-dir=../api/.git push",
+            "cd ../web && env -C ../api git push",
+            "cd ../web && echo $(cd ../api && git push)",
+            "cd ../web && echo \"$(git -C ../api push)\"",
+        ],
+    );
+    c.free(&[
+        "cd ../web && git push",
+        "cd ../web || exit 1; git push",
+        "cd nowhere || cd ../web && git push",
+        "(cd ../web && git push)",
+        "pushd ../web && git push && popd",
+        "eval 'cd ../web'; git push",
+        "git -C ../web push",
+        "env --chdir=../web git push",
+        "sh -c 'cd ../web && git push'",
+        "for d in ../web; do (cd $d && git push); done",
+    ]);
+}
+
+#[test]
+fn a_push_from_a_folder_that_is_not_known_is_judged_in_the_chat_s_own_too() {
+    let c = beside_web();
+    c.asks(
+        Row::Main,
+        &[
+            "cd $SOMEWHERE; git push",
+            "cd ../web; cd \"$SOMEWHERE\"; git push",
+            "cd ../web; cd $(cat place) && git push",
+            "cd ../web; git -C $SOMEWHERE push",
+            "ls -d ../* | xargs -I{} git -C {} push",
+        ],
+    );
+    c.git(&c.repo, &["switch", "-qc", "mine"]);
+    c.free(&[
+        "cd $SOMEWHERE; git push",
+        "cd \"$(git rev-parse --show-toplevel)\" && git push",
+    ]);
+}
+
+#[test]
+fn what_runs_a_push_does_not_hide_it() {
+    let c = chat();
+    c.asks(
+        Row::Main,
+        &[
+            "env X=1 git push",
+            "env -u X -C . git push",
+            "command git push",
+            "command -p git push",
+            "sudo -n git push",
+            "/usr/bin/time -l git push",
+            "exec -a x git push",
+            "echo origin main | xargs git push",
+            "echo main | xargs -n 1 git push origin",
+            "echo main | xargs -I{} git push origin {}",
+            "git push origin $(git branch --show-current)",
+            "B=$(git rev-parse --abbrev-ref HEAD); git push -u origin \"$B\"",
+            "git push origin HEAD:heads/main",
+        ],
+    );
+    c.git(&c.repo, &["switch", "-qc", "feat"]);
+    c.free(&[
+        "env X=1 git push",
+        "command git push",
+        "echo feat | xargs git push origin",
+        "git push origin $(git branch --show-current)",
+    ]);
+}
+
+#[test]
+fn a_branch_is_switched_in_one_folder_and_not_by_bringing_files_back() {
+    let c = beside_web();
+    std::fs::write(c.repo.join("notes.txt"), "").unwrap();
+    std::fs::create_dir(c.repo.join("sub")).unwrap();
+    c.asks(
+        Row::Main,
+        &[
+            "git checkout notes.txt && git push",
+            "git checkout . ; git push",
+            "git checkout HEAD -- gone.txt; git push",
+            "(cd ../web && git switch other); git push",
+            "git -C ../web switch main && git -C ../web push",
+            "cd ../web && git switch main && cd ../web && git push",
+        ],
+    );
+    c.free(&[
+        "git checkout -b fix && git push",
+        "git switch -c fix && cd sub && git push",
+        "git checkout -b fix origin/main && git push",
+        "git checkout main && cd ../web && git push",
     ]);
 }
 

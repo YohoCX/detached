@@ -2,13 +2,15 @@
 //! an agent wrote is about to do.
 
 mod loops;
+mod place;
 mod runner;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use loops::Loop;
-use runner::unwrap;
+use place::Place;
+use runner::{git_folders, unwrap};
 
 /// One command, its quotes, assignments and wrappers (`env`, `sudo`, `timeout`) taken off.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -18,6 +20,8 @@ pub(super) struct Cmd {
     /// The way to where it runs: `docker exec pg`, or docker's own `docker --context x`.
     pub via: Vec<String>,
     pub dir: PathBuf,
+    /// Where it may run instead, when the script does not tell.
+    pub or: Option<PathBuf>,
     /// A here-document or here-string.
     pub stdin: String,
     /// The files its output goes to.
@@ -65,7 +69,7 @@ pub(super) fn path(dir: &Path, word: &str) -> PathBuf {
 pub(super) fn commands(script: &str, dir: &Path) -> Vec<Cmd> {
     let mut p = Parser {
         text: script.chars().collect(),
-        dir: dir.into(),
+        place: Place::new(dir),
         turns: 1,
         ..Parser::default()
     };
@@ -81,11 +85,12 @@ pub(super) fn commands(script: &str, dir: &Path) -> Vec<Cmd> {
     p.out
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 enum Next {
     And,
     Or,
     End,
+    #[default]
     Other,
 }
 
@@ -95,11 +100,14 @@ struct Parser {
     at: usize,
     /// Where the here-documents of the running line end.
     after: usize,
-    dir: PathBuf,
+    place: Place,
+    /// What joins the running command to the last one, and whether that was a `cd` that went.
+    by: Next,
+    went: Option<bool>,
     via: Vec<String>,
     vars: HashMap<String, String>,
-    /// Folders to go back to at each `)`.
-    outer: Vec<PathBuf>,
+    /// Places to go back to at each `)`.
+    outer: Vec<Place>,
     /// Where the running pipeline and its last command began.
     pipe: usize,
     start: usize,
@@ -160,11 +168,13 @@ impl Parser {
                 '&' => self.end(Next::Other),
                 '(' => {
                     self.end(Next::Other);
-                    self.outer.push(self.dir.clone());
+                    self.outer.push(self.place.clone());
                 }
                 ')' => {
                     self.end(Next::Other);
-                    self.dir = self.outer.pop().unwrap_or_else(|| self.dir.clone());
+                    if let Some(place) = self.outer.pop() {
+                        self.place = place;
+                    }
                 }
                 '<' | '>' if self.peek(0) == '(' => {
                     self.at += 1;
@@ -282,12 +292,12 @@ impl Parser {
     }
 
     /// As `nest`, where `via` leads; a container has variables of its own.
-    fn nest_at(&mut self, script: &str, next: Next, via: Vec<String>) {
+    fn nest_at(&mut self, script: &str, next: Next, via: Vec<String>) -> Parser {
         let vars = match via == self.via {
             true => self.vars.clone(),
             false => HashMap::new(),
         };
-        self.read(script.chars().collect(), next, via, vars);
+        self.read(script.chars().collect(), next, via, vars)
     }
 
     fn read(
@@ -299,7 +309,7 @@ impl Parser {
     ) -> Parser {
         let mut p = Parser {
             text: script,
-            dir: self.dir.clone(),
+            place: self.place.clone(),
             via,
             vars,
             turns: self.turns(),
@@ -446,7 +456,6 @@ impl Parser {
         let from: String = from.iter().collect();
         let began = self.start;
         (self.pipe, self.start) = (self.at, self.at);
-        cmd.dir.clone_from(&self.dir);
         let skip = (cmd.words.iter())
             .take_while(|w| KEYWORDS.contains(&w.as_str()))
             .count();
@@ -454,19 +463,45 @@ impl Parser {
             self.keyword(&word, began);
         }
         self.head(&cmd.words);
+        if cmd.words.is_empty() && cmd.writes.is_empty() {
+            return;
+        }
+        let by = std::mem::replace(&mut self.by, next);
+        let passed_over = self.passed_over(by);
+        if !passed_over {
+            self.went = None;
+        }
         if self.assign(&mut cmd.words) {
             return;
         }
         cmd.via.clone_from(&self.via);
-        let mut piped = unwrap(&mut cmd.words);
+        let mut run = unwrap(&mut cmd.words);
         while super::container::enter(&mut cmd.words, &mut cmd.via) {
-            piped |= unwrap(&mut cmd.words);
+            run.piped |= unwrap(&mut cmd.words).piped;
         }
-        if piped {
-            cmd.words.push(format!("$({from})"));
+        if run.piped {
+            match echoed(&from) {
+                Some(words) => cmd.words.extend(words),
+                None => cmd.words.push(format!("$({from})")),
+            }
         } else if cmd.stdin.is_empty() {
             cmd.stdin = from;
         }
+        run.dirs.extend(git_folders(&mut cmd.words));
+        let outside = (!run.dirs.is_empty()).then(|| self.place.clone());
+        for dir in run.dirs {
+            if let Some((at, _)) = self.lead(&dir) {
+                self.place.at = at;
+            }
+        }
+        self.command(cmd, next, passed_over);
+        if let Some(place) = outside {
+            self.place = place;
+        }
+    }
+
+    fn command(&mut self, mut cmd: Cmd, next: Next, passed_over: bool) {
+        (cmd.dir, cmd.or) = (self.place.at.dir.clone(), self.place.at.or.clone());
         let Some(program) = cmd.words.first_mut() else {
             if !cmd.writes.is_empty() || !cmd.via.is_empty() {
                 self.push(cmd, next);
@@ -475,13 +510,9 @@ impl Parser {
         };
         *program = name(program).into();
         match program.as_str() {
-            "cd" | "pushd" => {
-                if let Some(to) = cmd.words.get(1).filter(|w| !w.contains('$') && *w != "-") {
-                    let to = path(&self.dir, to);
-                    // A `cd` that fails leaves the script where it was.
-                    if to.is_dir() || !self.dir.is_dir() || self.makes(&to) {
-                        self.dir = to;
-                    }
+            "cd" | "pushd" | "popd" => {
+                if !passed_over {
+                    self.went = self.go(&cmd.words);
                 }
             }
             "export" => _ = self.assign(&mut cmd.words.split_off(1)),
@@ -489,23 +520,16 @@ impl Parser {
                 self.vars.retain(|name, _| !cmd.words.contains(name));
                 self.push(cmd, next);
             }
-            "eval" => self.nest_at(&cmd.words[1..].join(" "), next, cmd.via),
+            "eval" => {
+                let here = cmd.via == self.via;
+                let read = self.nest_at(&cmd.words[1..].join(" "), next, cmd.via);
+                if here {
+                    (self.place, self.vars) = (read.place, read.vars);
+                }
+            }
             shell if SHELLS.contains(&shell) => self.shell(cmd, next),
             _ => self.push(cmd, next),
         }
-    }
-
-    /// Whether a command so far names the missing folder `to`, as `mkdir` or `git clone` does.
-    fn makes(&self, to: &Path) -> bool {
-        let missing: Vec<_> = (to.ancestors().take_while(|a| !a.exists()))
-            .filter_map(Path::file_name)
-            .collect();
-        self.out.iter().any(|cmd| {
-            cmd.words.iter().skip(1).any(|word| {
-                let made = path(&cmd.dir, word.trim_end_matches(".git"));
-                made.starts_with(to) || made.file_name().is_some_and(|n| missing.contains(&n))
-            })
-        })
     }
 
     fn push(&mut self, cmd: Cmd, next: Next) {
@@ -521,13 +545,13 @@ impl Parser {
             .clone()
             .any(|w| !w.starts_with("--") && w.contains('c'));
         match cmd.words.get(script).cloned() {
-            Some(text) if inline => self.nest_at(&text, next, cmd.via),
+            Some(text) if inline => _ = self.nest_at(&text, next, cmd.via),
             Some(file) => {
                 cmd.words.drain(..script);
                 cmd.words[0] = file.rsplit('/').next().unwrap_or(&file).to_string();
                 self.push(cmd, next);
             }
-            None => self.nest_at(&cmd.stdin, next, cmd.via),
+            None => _ = self.nest_at(&cmd.stdin, next, cmd.via),
         }
     }
 
@@ -551,6 +575,15 @@ fn assignment(word: &str) -> bool {
             && !name.starts_with(|c: char| c.is_ascii_digit())
             && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     })
+}
+
+/// The words that a plain `echo` gives to the pipe after it.
+fn echoed(from: &str) -> Option<Vec<String>> {
+    let words = from.trim().strip_prefix("echo ")?;
+    let plain = !words.contains([
+        '|', ';', '&', '$', '`', '\'', '"', '\\', '<', '>', '(', '\n',
+    ]);
+    plain.then(|| words.split_whitespace().map(String::from).collect())
 }
 
 #[cfg(test)]
@@ -594,6 +627,8 @@ mod tests {
                 "lsof -ti:3000 | xargs kill -9",
                 vec!["lsof -ti:3000", "kill -9 $(lsof -ti:3000 )"],
             ),
+            ("echo a b | xargs kill", vec!["echo a b", "kill a b"]),
+            ("git -C a --no-pager -c x=y log -1", vec!["git log -1"]),
             ("if true; then git push; fi", vec!["true", "git push"]),
             ("make 2>&1 | tail -5", vec!["make", "tail -5"]),
             ("(cd x; make) || true", vec!["make", "true"]),

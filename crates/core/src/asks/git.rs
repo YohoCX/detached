@@ -1,5 +1,6 @@
 //! What a `git` command would do to the branches on the server.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use super::shell::{self, Cmd};
@@ -14,28 +15,14 @@ pub(super) struct Git<'a> {
     pub made: &'a Record,
 }
 
+/// What the script did so far in each worktree.
+pub(super) type Moves = HashMap<PathBuf, Moved>;
+
 /// The branch the script itself switched to, and whether it rewrote commits.
 #[derive(Default)]
 pub(super) struct Moved {
     branch: Option<String>,
     rewrote: bool,
-}
-
-/// A `git` call without its own options: the folder it runs in and the words from the subcommand on.
-fn call(cmd: &Cmd) -> (PathBuf, &[String]) {
-    let (mut dir, mut at) = (cmd.dir.clone(), 1);
-    while let Some(word) = cmd.words.get(at) {
-        match word.as_str() {
-            "-C" | "--work-tree" => {
-                dir = shell::path(&dir, cmd.words.get(at + 1).map_or("", |w| w));
-                at += 2;
-            }
-            "-c" | "--git-dir" | "--namespace" | "--exec-path" => at += 2,
-            w if w.starts_with('-') => at += 1,
-            _ => break,
-        }
-    }
-    (dir, &cmd.words[at.min(cmd.words.len())..])
 }
 
 struct Push<'a> {
@@ -50,16 +37,16 @@ struct Push<'a> {
 }
 
 impl Git<'_> {
-    pub fn dangers(&self, cmd: &Cmd, moved: &mut Moved) -> Vec<Danger> {
-        let (dir, words) = call(cmd);
-        let Some((sub, args)) = words.split_first() else {
+    pub fn dangers(&self, cmd: &Cmd, moves: &mut Moves) -> Vec<Danger> {
+        let Some((sub, args)) = cmd.words[1..].split_first() else {
             return vec![];
         };
         let has = |flags: &[&str]| args.iter().any(|a| flags.contains(&a.as_str()));
+        let moved = moves.entry(worktree(&cmd.dir)).or_default();
         match sub.as_str() {
             "checkout" | "switch" => {
-                let to = args.iter().find(|a| !a.starts_with('-'));
-                moved.branch = to.cloned().or(moved.branch.take());
+                let to = switched(&cmd.dir, sub, args).map(String::from);
+                moved.branch = to.or(moved.branch.take());
             }
             "rebase" | "reset" | "filter-branch" | "filter-repo" => moved.rewrote = true,
             "commit" => moved.rewrote |= has(&["--amend"]),
@@ -70,7 +57,16 @@ impl Git<'_> {
                 ];
             }
             "push" if !has(&["-n", "--dry-run"]) => {
-                return self.pushed(&dir, args, moved).unwrap_or_default();
+                let still = Moved::default();
+                let folders = [
+                    Some(&cmd.dir).filter(|d| cmd.or.is_none() || d.is_dir()),
+                    cmd.or.as_ref(),
+                ];
+                let pushed = folders.into_iter().flatten().filter_map(|dir| {
+                    let moved = moves.get(&worktree(dir)).unwrap_or(&still);
+                    self.pushed(dir, args, moved)
+                });
+                return pushed.flatten().collect();
             }
             _ => {}
         }
@@ -79,8 +75,8 @@ impl Git<'_> {
 
     /// The branches and worktrees that the command makes.
     pub fn makes(&self, cmd: &Cmd) -> Vec<(Kind, String)> {
-        let (dir, words) = call(cmd);
-        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        let dir = &cmd.dir;
+        let words: Vec<&str> = cmd.words[1..].iter().map(String::as_str).collect();
         let named = |flags: &[&str]| {
             let is = |w: &str, f: &str| w == f || f.len() == 2 && short(w) && w.ends_with(&f[1..]);
             let at = words.iter().position(|w| flags.iter().any(|f| is(w, f)))?;
@@ -96,14 +92,14 @@ impl Git<'_> {
                     !w.starts_with('-') && Some(**w) != named(&["-b", "--reason", "--orphan"])
                 });
                 if let Some(path) = path {
-                    let path = shell::path(&dir, path).to_string_lossy().into_owned();
+                    let path = shell::path(dir, path).to_string_lossy().into_owned();
                     makes.push((Kind::Worktree, path));
                 }
                 named(&["-b", "--orphan"])
             }
             _ => None,
         };
-        if let Some(name) = branch.and_then(|b| branch_name(&self.core.env(), &dir, b)) {
+        if let Some(name) = branch.and_then(|b| branch_name(&self.core.env(), dir, b)) {
             makes.push((Kind::Branch, name));
         }
         makes
@@ -231,6 +227,27 @@ impl Git<'_> {
     }
 }
 
+/// The top folder of the worktree that `dir` is in; `dir` itself when there is none.
+fn worktree(dir: &Path) -> PathBuf {
+    let Ok(at) = crate::os::canonical(dir) else {
+        return dir.into();
+    };
+    let top = at.ancestors().find(|d| d.join(".git").exists());
+    top.unwrap_or(&at).into()
+}
+
+/// The branch that `git checkout` or `git switch` goes to; None when it brings files back.
+fn switched<'a>(dir: &Path, sub: &str, args: &'a [String]) -> Option<&'a str> {
+    let mut plain = args.iter().filter(|a| !a.starts_with('-'));
+    let to = plain.next()?;
+    let new = args
+        .iter()
+        .any(|a| short(a) && a.to_lowercase().ends_with('b'))
+        || sub == "switch";
+    let files = args.iter().any(|a| a == "--") || plain.next().is_some() || dir.join(to).exists();
+    (new || !files).then_some(to)
+}
+
 /// Whether `word` is one-letter flags, as `-qb`.
 fn short(word: &str) -> bool {
     word.starts_with('-') && !word.starts_with("--")
@@ -246,6 +263,13 @@ pub(super) fn repository(env: &Env, dir: &Path) -> Option<String> {
     let common = crate::git::git_common_dir(env, dir).ok()?;
     let main = common.parent().filter(|_| common.ends_with(".git"));
     Some(main.unwrap_or(&common).to_string_lossy().into_owned())
+}
+
+/// Whether `to` is a substitution that prints the current branch.
+fn names_current(to: &str) -> bool {
+    to.starts_with("$(git ")
+        && !to.contains('|')
+        && (to.contains("--show-current") || to.ends_with("HEAD)"))
 }
 
 fn parse<'a>(
@@ -293,7 +317,10 @@ fn parse<'a>(
         let (from, to) = word.split_once(':').unwrap_or((word, word));
         let to = match to {
             "HEAD" | "@" => current?,
-            to => to.strip_prefix("refs/heads/").unwrap_or(to),
+            to if names_current(to) => current?,
+            to => (to.strip_prefix("refs/heads/"))
+                .or_else(|| to.strip_prefix("heads/"))
+                .unwrap_or(to),
         };
         if to.starts_with("refs/") {
             continue;

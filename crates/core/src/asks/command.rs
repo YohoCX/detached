@@ -2,7 +2,7 @@
 
 use super::container;
 use super::data::{compose, title};
-use super::git::{Git, Moved};
+use super::git::{Git, Moves};
 use super::process::{probe, stopped};
 use super::shell::{self, Cmd};
 use super::{Danger, Kind, Record, Row};
@@ -90,7 +90,7 @@ fn access(why: &str) -> Danger {
 
 impl Scene<'_> {
     pub fn dangers(&self, script: &str, dir: &std::path::Path) -> Vec<Danger> {
-        let mut moved = Moved::default();
+        let mut moves = Moves::default();
         let git = Git {
             core: self.core,
             made: self.made,
@@ -110,7 +110,7 @@ impl Scene<'_> {
                 continue;
             }
             if program == "git" {
-                dangers.extend(git.dangers(&cmd, &mut moved));
+                dangers.extend(git.dangers(&cmd, &mut moves));
                 continue;
             }
             let found = [

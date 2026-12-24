@@ -60,7 +60,7 @@ impl Parser {
                 self.vars.insert(var.clone(), item);
                 let (via, vars) = (self.via.clone(), self.vars.clone());
                 let read = self.read(body.clone(), Next::Other, via, vars);
-                (self.dir, self.vars) = (read.dir, read.vars);
+                (self.place, self.vars) = (read.place, read.vars);
             }
             self.vars.remove(&var);
         }
