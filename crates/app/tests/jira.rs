@@ -626,6 +626,24 @@ fn jira_board_columns_keyboard_drag_context_menu_unmatched_and_filters(cx: &mut 
     wait_until(cx, |cx| {
         label(cx, "jira.detail.key").as_deref() == Some("DET-101")
     });
+    // The issue and a column are as wide as one drags them, and stay so.
+    let place = |cx: &mut VisualTestContext, id: ElementId| cx.find(id).unwrap().bounds();
+    for (id, left, by) in [
+        (ElementId::from("jira.board.detail"), true, -80.),
+        (("jira.board.col", 0usize).into(), false, 60.),
+    ] {
+        let was = place(cx, id.clone());
+        let edge = if left { was.left() } else { was.right() };
+        let from = point(edge, was.center().y);
+        cx.update(|w, cx| w.drag(from, from + point(px(by), px(0.)), cx));
+        settle(cx);
+        let now = place(cx, id.clone()).size.width;
+        assert!(now > was.size.width + px(40.), "{id:?}: {was:?}, {now:?}");
+    }
+    for key in ["size.jira.detail", "size.jira.columns"] {
+        let kept = cx.read(|cx| kernel::ui_state::get::<serde_json::Value>(key, cx));
+        assert!(kept.is_some(), "{key}");
+    }
     cx.click("jira.board.detail.close");
     wait_until(cx, |cx| cx.find("jira.board.detail").is_none());
 

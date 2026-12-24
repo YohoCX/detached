@@ -332,7 +332,10 @@ impl ListRow {
                 .gap(space::SM)
                 .child(div().flex_none().max_w_full().min_w_0().child(title))
                 .child(div().flex_1().min_w_0().child(small(beside).dim())),
-            (None, None, Some(n)) => div().w_full().min_w_0().line_clamp(n).child(title),
+            (None, None, Some(n)) => (div().w_full().min_w_0())
+                .line_clamp(n)
+                .text_ellipsis()
+                .child(title),
             (None, None, None) => div().w_full().min_w_0().child(title),
         };
         column()

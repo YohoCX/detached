@@ -96,6 +96,7 @@ impl RenderOnce for Notice {
                     .min_w_0()
                     .py(space::XS)
                     .line_clamp(3)
+                    .text_ellipsis()
                     .child(small(self.title.clone()).strong().wraps()),
             )
             .child(

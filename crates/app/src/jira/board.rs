@@ -13,19 +13,23 @@ use std::collections::BTreeSet;
 use detached_core::tracker::{BoardData, BoardKind};
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
+use kernel::ui_state;
 use kit::basis::{Icon, column, divider, row, scroll, small, tiny};
-use kit::colors;
 use kit::controls::{button, icon_button, item, menu, menu_button, search, tag};
+use kit::frame::split;
 use kit::patterns::empty;
-use kit::tokens::{HAIR, space, width};
+use kit::tokens::{space, width};
 
 use crate::keymap;
 use format::format_sprint_header;
 use state::AssigneeFilter;
 
 use super::view::{JiraView, middle, tagged};
+
+/// How wide the issue beside the board is.
+const DETAIL: &str = "size.jira.detail";
 
 impl JiraView {
     fn board_picker(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -270,13 +274,10 @@ impl JiraView {
     fn render_detail_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let detail = self.render_detail(window, cx);
         tagged("jira.board.detail")
-            .w(width::letters(52))
-            .flex_none()
+            .size_full()
             .flex()
             .flex_col()
             .min_h_0()
-            .border_l(HAIR)
-            .border_color(colors(cx).line)
             .child(
                 row()
                     .flex_none()
@@ -349,10 +350,22 @@ impl JiraView {
             div().flex_1().into_any_element()
         };
 
-        let detail_pane = self
-            .board
-            .detail_open
-            .then(|| self.render_detail_drawer(window, cx));
+        let detail = (self.board.detail_open).then(|| self.render_detail_drawer(window, cx));
+        let (usual, least) = (width::letters(52), width::letters(36));
+        let size = ui_state::get(DETAIL, cx).map_or(usual, px).max(least);
+        let parts = split(
+            "jira.board.split",
+            size,
+            main,
+            div().size_full().children(detail),
+            |to, _, cx| {
+                ui_state::set(DETAIL, f32::from(to), cx);
+                cx.refresh_windows();
+            },
+        )
+        .closed(!self.board.detail_open)
+        .least(width::letters(16), least)
+        .usual(usual);
         let choice_overlay = self
             .board
             .pending_choice
@@ -374,8 +387,7 @@ impl JiraView {
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .child(main)
-                    .children(detail_pane),
+                    .child(parts),
             )
             .children(choice_overlay)
             .into_any_element()

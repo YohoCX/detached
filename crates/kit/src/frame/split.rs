@@ -36,6 +36,7 @@ pub struct Split {
     below: bool,
     first: bool,
     closed: bool,
+    alone: bool,
     on_resize: Resize,
 }
 
@@ -59,7 +60,21 @@ pub fn split(
         below: false,
         first: false,
         closed: false,
+        alone: false,
         on_resize: Rc::new(on_resize),
+    }
+}
+
+/// `side` with no `main`: one of a row, `size` wide, whose right edge is dragged.
+pub fn stretch(
+    id: impl Into<ElementId>,
+    size: Pixels,
+    side: impl IntoElement,
+    on_resize: impl Fn(Pixels, &mut Window, &mut App) + 'static,
+) -> Split {
+    Split {
+        alone: true,
+        ..split(id, size, Empty, side, on_resize).first()
     }
 }
 
@@ -112,7 +127,8 @@ impl Split {
                 true => d.w(GRIP).h(RING),
                 false => d.w(RING).h(GRIP),
             });
-        let half = -space::SM / 2. - HAIR;
+        // Past the line between the parts, which one alone has not.
+        let half = -space::SM / 2. - if self.alone { Pixels::ZERO } else { HAIR };
         let (by_key, by_click, by_menu) = (
             self.on_resize.clone(),
             self.on_resize.clone(),
@@ -142,7 +158,7 @@ impl Split {
             .justify_center()
             .map(|d| match below {
                 true => (d.w_full().h(space::SM).top(half)).cursor_row_resize(),
-                false => (d.h_full().w(space::SM))
+                false => (d.h_full().top_0().w(space::SM))
                     .map(|d| if first { d.right(half) } else { d.left(half) })
                     .cursor_col_resize(),
             })
@@ -195,18 +211,10 @@ impl RenderOnce for Split {
             self.main_most,
             self.on_resize,
         );
-        let first = self.first;
+        let (first, alone) = (self.first, self.alone);
         let part = || div().flex().flex_col().min_w_0().min_h_0();
-        div()
-            .id(self.id)
-            .test_support()
-            .flex()
-            .size_full()
-            .min_w_0()
-            .min_h_0()
-            .when(below, |d| d.flex_col())
-            .when(first, |d| d.flex_row_reverse())
-            .on_drag_move(move |e: &DragMoveEvent<Edge>, window, cx| {
+        let whole = div().id(self.id).test_support().on_drag_move(
+            move |e: &DragMoveEvent<Edge>, window, cx| {
                 if e.drag(cx).0 != id {
                     return;
                 }
@@ -219,9 +227,29 @@ impl RenderOnce for Split {
                     Some(most) => least.1.max(whole - most),
                     None => least.1,
                 };
-                let most = (whole - least.0).max(side_least);
+                let most = match alone {
+                    true => Pixels::MAX,
+                    false => (whole - least.0).max(side_least),
+                };
                 resize(at.clamp(side_least, most), window, cx);
-            })
+            },
+        );
+        if alone {
+            return whole
+                .relative()
+                .flex_none()
+                .w(self.size)
+                .h_full()
+                .child(self.side)
+                .children(grip);
+        }
+        whole
+            .flex()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .when(below, |d| d.flex_col())
+            .when(first, |d| d.flex_row_reverse())
             .child(
                 part()
                     .flex_1()
@@ -287,6 +315,36 @@ mod tests {
             assert_eq!(drag(-50.), px(250.));
             assert_eq!(drag(400.), px(100.));
             assert_eq!(drag(-700.), px(500.));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn one_of_a_row_is_stretched_by_its_right_edge(cx: &mut TestAppContext) {
+        let size = Rc::new(Cell::new(px(200.)));
+        let kept = size.clone();
+        let mut cx = stage(cx, move |_, _| {
+            let to = kept.clone();
+            let second = stretch("second", kept.get(), div(), move |s, window, _| {
+                to.set(s);
+                window.refresh();
+            });
+            div()
+                .flex()
+                .w(px(600.))
+                .h(px(300.))
+                .child(div().flex_none().w(px(150.)))
+                .child(second.least(px(0.), px(120.)))
+        });
+        cx.update(|w, cx| {
+            let mut drag = |by: f32| {
+                let from = w.find("grip").bounds().center();
+                w.drag(from, point(from.x + px(by), from.y), cx);
+                w.render_frame(cx);
+                size.get()
+            };
+            assert_eq!(drag(500.), px(700.));
+            assert_eq!(drag(-450.), px(250.));
+            assert_eq!(drag(-200.), px(120.));
         });
     }
 

@@ -1,16 +1,18 @@
 //! Kanban board columns, draggable cards, hover actions, context menu and transition picker.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use detached_core::tracker::{BoardData, Issue};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder,
+    ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, prelude::FluentBuilder, px,
 };
+use kernel::ui_state;
 use kit::basis::{code, column, panel, raised, row, small, tiny};
 use kit::controls::{button, context_menu, dot, tag, tip};
+use kit::frame::stretch;
 use kit::tokens::{height, radius, space, width};
 use kit::{Tone, colors};
 
@@ -19,6 +21,10 @@ use super::state::{LinkedInfo, PendingTransition, VisibleColumn};
 use crate::jira::chip::{branch_link_chip, mr_link_chip};
 use crate::jira::start_mission_for_issue;
 use crate::jira::view::{JiraView, issue_menu, tagged};
+
+/// The columns' widths by their names.
+const SIZES: &str = "size.jira.columns";
+type Sizes = BTreeMap<String, f32>;
 
 #[derive(Clone)]
 struct CardDrag {
@@ -136,10 +142,13 @@ impl JiraView {
             })
             .collect();
 
-        tagged(("jira.board.col", col_ix))
+        let name = vc.column.name.clone();
+        let sizes: Sizes = ui_state::get(SIZES, cx).unwrap_or_default();
+        let (least, most) = (width::letters(20), width::letters(100));
+        let size = sizes.get(&name).map_or(width::letters(34), |w| px(*w));
+        let all = tagged(("jira.board.col", col_ix))
             .aria_label(vc.column.name.clone())
-            .w(width::letters(34))
-            .flex_none()
+            .w_full()
             .flex()
             .flex_col()
             .h_full()
@@ -179,8 +188,17 @@ impl JiraView {
                     .gap(space::SM)
                     .p(space::XS)
                     .children(cards),
-            )
-            .into_any_element()
+            );
+        let id = ("jira.board.col.size", col_ix);
+        stretch(id, size.clamp(least, most), all, move |to, _, cx| {
+            let mut sizes: Sizes = ui_state::get(SIZES, cx).unwrap_or_default();
+            sizes.insert(name.clone(), f32::from(to.min(most)));
+            ui_state::set(SIZES, sizes, cx);
+            cx.refresh_windows();
+        })
+        .least(Pixels::ZERO, least)
+        .usual(width::letters(34))
+        .into_any_element()
     }
 
     fn card_top_row(&self, issue: &Issue, cx: &App) -> AnyElement {
@@ -311,6 +329,7 @@ impl JiraView {
                 div()
                     .min_w_0()
                     .line_clamp(2)
+                    .text_ellipsis()
                     .child(small(issue.summary.clone()).strong().wraps()),
             )
             .child(meta)

@@ -6,7 +6,7 @@ use gpui_kit::{
 use super::{Cell, Section};
 use crate::basis::{Icon, body, column, divider, raised, row, small, surface};
 use crate::controls::icon_button;
-use crate::frame::{Chrome, buttons, grab, lights_for, split, window_buttons_for};
+use crate::frame::{Chrome, buttons, grab, lights_for, split, stretch, window_buttons_for};
 use crate::tokens::{HAIR, height, sheet as width, space};
 
 fn part(name: &'static str, cx: &App) -> Div {
@@ -147,6 +147,16 @@ pub const SECTIONS: &[Section] = &[
                         .child(
                             split("under", height::row() * 2., tool, second, |_, _, _| {}).below(),
                         )
+                        .into_any_element()
+                },
+            },
+            Cell {
+                state: "One of a row",
+                draw: |_, cx| {
+                    let part = part("To Do", cx);
+                    row()
+                        .h(height::row() * 4.)
+                        .child(stretch("one", height::row() * 6., part, |_, _, _| {}))
                         .into_any_element()
                 },
             },

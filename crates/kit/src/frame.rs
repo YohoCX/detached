@@ -14,5 +14,5 @@ pub use bar::{
 pub(crate) use bar::{buttons, lights_for, window_buttons_for};
 pub use closer::{closer, whole};
 pub use hints::{KeyGroup, Labels, next_keys};
-pub use split::{Split, split};
+pub use split::{Split, split, stretch};
 pub use window::{Frame, Rail, frame, narrow, rail};
