@@ -126,7 +126,14 @@ fn recording_rejects_a_conflict_and_replaces_the_active_shortcut(cx: &mut TestAp
     assert!(app.find("keymap.error").is_some());
     assert!(!app.sb.state.config_dir.join("keymap.json").exists());
 
-    app.click("keymap.cancel");
+    app.click("keymap.take");
+    wait_until(app, |app| app.find("keymap.capture").is_none());
+    let taken = app.sb.state.read_keymap().unwrap().overrides;
+    assert_eq!(taken.get("action.find").map(String::as_str), Some(""));
+    app.click("keymap.reset.file.goto");
+    wait_until(app, |app| app.find("keymap.reset.file.goto").is_none());
+    app.click("keymap.reset.action.find");
+    wait_until(app, |app| app.find("keymap.reset.action.find").is_none());
     assert!(app.find("keymap.terminal.panel.project").is_some());
     record(app);
     app.press("ctrl-f12");
@@ -204,7 +211,7 @@ fn reset_conflict_cancels_other_row_recording_and_shows_error(cx: &mut TestAppCo
     app.click("keymap.reset.file.goto");
     assert!(app.find("keymap.capture").is_none());
     let err = app.find("keymap.error").unwrap();
-    assert!(err.label().is_some_and(|l| l.contains("Conflicts with")));
+    assert!(err.label().is_some_and(|l| l.contains(" has ")));
 }
 
 #[gpui_kit::test]

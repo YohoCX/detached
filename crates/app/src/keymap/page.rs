@@ -19,9 +19,11 @@ use kit::tokens::{height, space};
 use super::chord::{conflict, disjoint_scopes, format_recorded, key_name, matches_chord, strokes};
 use super::terminal::{reaches_terminal, toggle_terminal_keys};
 use super::{
-    Bound, DoubleShift, Keys, MAC, Platform, bind_config, bindings_for, chord_for, format, parse,
+    Bound, Chord, DoubleShift, Keys, MAC, Platform, bind_config, bindings_for, chord_for, format,
+    parse,
 };
 use crate::actions::{self, Action};
+use crate::util::shorten_home;
 
 /// The Keymap page of Settings.
 pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
@@ -53,6 +55,7 @@ pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
             shift: DoubleShift::default(),
             saving: false,
             error: None,
+            taken: vec![],
             _keys: keys,
             _query,
         }
@@ -69,6 +72,8 @@ struct Page {
     shift: DoubleShift,
     saving: bool,
     error: Option<String>,
+    /// The actions that have the recorded keys now.
+    taken: Vec<&'static str>,
     _keys: Subscription,
     _query: Subscription,
 }
@@ -80,7 +85,7 @@ impl Page {
         }
         self.editing = Some(id);
         self.recorded.clear();
-        self.error = None;
+        self.forgive();
         self.shift.last = None;
         DoubleShift::reset(cx);
         self.capture.focus(window, cx);
@@ -113,7 +118,7 @@ impl Page {
             }
             self.recorded.push(format_recorded(&keys, MAC));
         }
-        self.error = None;
+        self.forgive();
         cx.notify();
         true
     }
@@ -121,7 +126,12 @@ impl Page {
     fn cancel_edit(&mut self) {
         self.editing = None;
         self.recorded.clear();
+        self.forgive();
+    }
+
+    fn forgive(&mut self) {
         self.error = None;
+        self.taken.clear();
     }
 
     fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -141,7 +151,11 @@ impl Page {
         cx: &mut Context<Self>,
     ) {
         let core = kernel::core(cx).clone();
+        let taken = std::mem::take(&mut self.taken);
         let saved = blocking::run(cx, move || {
+            let current = (taken.into_iter()).try_fold(current, |now, other| {
+                core.write_keymap_override(&now, other, Some(""))
+            })?;
             core.write_keymap_override(&current, id, chord.as_deref())
         });
         self.saving = true;
@@ -207,9 +221,8 @@ impl Page {
         let Some(id) = self.editing.filter(|_| !self.saving) else {
             return;
         };
-        let current = cx
-            .try_global::<Bound>()
-            .map_or_else(Keymap::default, |b| b.config.clone());
+        self.forgive();
+        let current = saved_keys(cx);
         let chord = if unbind {
             String::new()
         } else {
@@ -229,22 +242,26 @@ impl Page {
                 cx.notify();
                 return;
             }
-            if let Some((other, other_chord)) = bindings_for(&current.overrides, Platform::CURRENT)
-                .into_iter()
-                .find(|(other, keys)| {
-                    *other != id && !disjoint_scopes(id, other) && conflict(&candidate, keys)
-                })
-            {
-                let title = actions::find(other).map_or(other, |a| a.title);
-                self.error = Some(format!(
-                    "Conflicts with {title} ({})",
-                    format(&other_chord, MAC)
-                ));
+            let mut taken = bindings_for(&current.overrides, Platform::CURRENT);
+            taken.retain(|(other, keys)| {
+                *other != id && !disjoint_scopes(id, other) && conflict(&candidate, keys)
+            });
+            if let Some((other, keys)) = taken.first() {
+                self.error = Some(clash(other, keys));
+                self.taken = taken.into_iter().map(|t| t.0).collect();
                 cx.notify();
                 return;
             }
         }
         self.write_override(id, current, Some(chord), window, cx);
+    }
+
+    /// Gives the recorded keys to this action, and none to those that had them.
+    fn take(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.editing.filter(|_| !self.saving) {
+            let chord = self.recorded.join(" ");
+            self.write_override(id, saved_keys(cx), Some(chord), window, cx);
+        }
     }
 
     fn reset(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
@@ -255,9 +272,7 @@ impl Page {
             self.cancel_edit();
             self.return_focus = None;
         }
-        let current = cx
-            .try_global::<Bound>()
-            .map_or_else(Keymap::default, |b| b.config.clone());
+        let current = saved_keys(cx);
         if !current.overrides.contains_key(id) {
             return;
         }
@@ -272,11 +287,7 @@ impl Page {
                 })
             })
         {
-            let title = actions::find(other).map_or(*other, |a| a.title);
-            self.error = Some(format!(
-                "Conflicts with {title} ({})",
-                format(other_chord, MAC)
-            ));
+            self.error = Some(clash(other, other_chord));
             cx.notify();
             return;
         }
@@ -309,6 +320,16 @@ impl Page {
         })
         .detach();
     }
+}
+
+fn saved_keys(cx: &App) -> Keymap {
+    cx.try_global::<Bound>()
+        .map_or_else(Keymap::default, |b| b.config.clone())
+}
+
+fn clash(other: &str, keys: &Chord) -> String {
+    let title = actions::find(other).map_or(other, |a| a.title);
+    format!("{title} has {}", format(keys, MAC))
 }
 
 /// What the search asks for: words, and the keys they may name.
@@ -402,11 +423,15 @@ impl Page {
     fn recorder(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let shown = match self.recorded.is_empty() {
             true => small("Press the new keys").dim(),
-            false => small(self.recorded.join(" ")),
+            false => {
+                let keys = self.recorded.join(" ");
+                small(parse(&keys, MAC).map_or(keys, |chord| format(&chord, MAC)))
+            }
         };
         let act = |id: &'static str, label: &'static str, on: bool| {
             button(id, label).disabled(self.saving || !on)
         };
+        let ready = !self.recorded.is_empty() && self.taken.is_empty();
         let fault = self.error.as_ref();
         column()
             .gap(space::XS)
@@ -425,7 +450,7 @@ impl Page {
                             .child(shown),
                     )
                     .child(
-                        act("keymap.save", "Save", !self.recorded.is_empty())
+                        act("keymap.save", "Save", ready)
                             .main()
                             .on_click(cx.listener(|p, _, window, cx| p.save(false, window, cx))),
                     )
@@ -439,7 +464,15 @@ impl Page {
                             .on_click(cx.listener(|p, _, window, cx| p.finish(window, cx))),
                     ),
             )
-            .children(fault.map(|e| said("keymap.error", e.clone(), Tone::Bad)))
+            .children(fault.map(|e| {
+                let take = (!self.taken.is_empty()).then(|| {
+                    act("keymap.take", "Use them here", true)
+                        .on_click(cx.listener(|p, _, window, cx| p.take(window, cx)))
+                });
+                row()
+                    .child(said("keymap.error", e.clone(), Tone::Bad))
+                    .children(take)
+            }))
     }
 }
 
@@ -469,24 +502,24 @@ impl Render for Page {
                 .child(empty("No keys found"))
         });
         let file = kernel::core(cx).config_dir.join("keymap.json");
-        let own = setting("settings.keymapNote", "Click a row to record its keys")
-            .says("settings.keymapFile", file.display().to_string())
+        let own = setting("settings.keymapNote", "Keys file")
+            .says("settings.keymapFile", shorten_home(&file.to_string_lossy()))
             .control(
                 button("keymap.reload", "Reload")
-                    .tip("Read the file again")
+                    .tip("Read the file again after an edit")
                     .disabled(self.saving)
                     .on_click(cx.listener(|page, _, _, cx| page.reload(cx))),
             );
         let fault = self.error.as_ref().filter(|_| self.editing.is_none());
         settings_page("settings.keymap", "Keys", [])
-            .child(settings().child(own).child(search(
-                "keymap.search",
-                &self.query,
-                "Search keys",
-                cx,
-            )))
+            .child(
+                settings()
+                    .child(small("Click a row to record its keys").dim())
+                    .child(search("keymap.search", &self.query, "Search keys", cx)),
+            )
             .children(fault.map(|e| said("keymap.error", e.clone(), Tone::Bad)))
             .children(none)
             .children(groups)
+            .child(settings().child(own))
     }
 }
