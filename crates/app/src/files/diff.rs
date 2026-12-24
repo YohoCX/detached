@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use detached_core::git::patch::FilePatch;
 use detached_core::types::{Content, FileDiff};
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EntityId, Focusable, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
@@ -30,7 +30,9 @@ use super::{head, viewer};
 use crate::actions::{self, Group, Registration};
 use crate::keymap;
 
+/// Two columns, and the same where there is little room for them.
 const SPLIT: &str = "viewer.sideBySide";
+const SPLIT_NARROW: &str = "viewer.sideBySideNarrow";
 
 pub struct DiffView {
     doc: DiffDoc,
@@ -38,6 +40,7 @@ pub struct DiffView {
     patch: Entity<Patch>,
     /// Which column mode the place asks for; None follows the choice in the head.
     split: Option<bool>,
+    narrow: bool,
     in_tab: bool,
     annotations: Vec<Annotation>,
     on_add: Option<OnAdd>,
@@ -100,6 +103,7 @@ impl DiffView {
             scope,
             patch,
             split: options.side_by_side,
+            narrow: false,
             in_tab: options.in_tab,
             annotations: options.annotations,
             on_add: options.on_add,
@@ -317,12 +321,12 @@ impl DiffView {
                 .on_click(cx.listener(move |this, _, _, cx| this.step(forward, cx)))
         };
         let this = cx.weak_entity();
-        let split = self.is_split(cx);
+        let (split, key) = (self.is_split(cx), self.split_key());
         let mode = columns.then(|| {
             segmented("diff.mode", "Columns", ["Split", "Unified"])
                 .picked(usize::from(!split))
                 .on_pick(move |n, _, cx| {
-                    ui_state::set(SPLIT, n == 0, cx);
+                    ui_state::set(key, n == 0, cx);
                     this.update(cx, |_, cx| cx.notify()).ok();
                 })
         });
@@ -345,7 +349,11 @@ impl DiffView {
 
     fn is_split(&self, cx: &App) -> bool {
         self.split
-            .unwrap_or_else(|| ui_state::get(SPLIT, cx).unwrap_or(true))
+            .unwrap_or_else(|| ui_state::get(self.split_key(), cx).unwrap_or(!self.narrow))
+    }
+
+    fn split_key(&self) -> &'static str {
+        if self.narrow { SPLIT_NARROW } else { SPLIT }
     }
 
     fn open_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -475,12 +483,25 @@ impl Render for DiffView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prepare(window, cx);
         let conflicted = self.conflicted(cx).is_some();
+        let view = cx.entity();
         div()
             .key_context(keymap::DIFF)
             .flex()
             .flex_col()
             .size_full()
             .gap(space::SM)
+            .on_prepaint(move |bounds, _, cx| {
+                let narrow = bounds.size.width < width::letters(90);
+                if view.read(cx).narrow != narrow {
+                    let view = view.clone();
+                    cx.defer(move |cx| {
+                        view.update(cx, |view, cx| {
+                            view.narrow = narrow;
+                            cx.notify();
+                        });
+                    });
+                }
+            })
             .child(self.head(cx))
             .children(conflicted.then(head::conflicts))
             .child(
