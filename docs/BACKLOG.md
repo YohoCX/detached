@@ -4,6 +4,11 @@ Features after milestone 1, newest first.
 
 | Item | Notes |
 | --- | --- |
+| A merge conflict or the log of a failed job goes to the agent | Both are shown, neither can be handed over with a button. |
+| Suggestions in a merge request are applied | A `suggestion` block is shown as code; the forge's write is missing in core. |
+| Issues: a comment, a new one, a move that asks for fields | People can read, assign and move; the rest is open to agents alone. |
+| Replace in files | Find in Files finds only. |
+| Undo after a relay of one's own is removed | Its key would have to be kept for ten seconds. |
 | Agents of any mission, workspace and machine find each other | Addresses, tags, `@` and `Link a mission`, the page Agents, a workspace closed to others ([decision](decisions/2026-12-22-agents-find-each-other.md)). |
 | Machines paired with each other | One pairing gives the way back too: both ways, one way, access taken back ([decision](decisions/2026-12-22-settings-five-groups.md)). |
 | Ports both ways, databases for missions, Docker of another machine | After the machines paired with each other ([decision](decisions/2026-12-22-ports-both-ways.md)). |

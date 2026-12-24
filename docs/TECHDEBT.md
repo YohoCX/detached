@@ -4,6 +4,9 @@ Bugs and shortcuts found after milestone 1, newest first. Features go to [BACKLO
 
 | Issue | Where | Notes |
 | --- | --- | --- |
+| Sharing, Worktrees and Skills of a repository opened inside Settings have no title of their own | `settings/screen.rs` | General stays lit in the list; they need a place there or on the repository's page. |
+| `Repair…` of a mission opens a sheet with the choices its line already gives | `sessions/mission` | The line could make the worktree again itself once it shows the progress. |
+| The columns an issue may move to cannot be walked with the arrows | `jira` | The menu stands in the middle of the board, not at the card. |
 | A shell without command marks names its tab by the folder | `terminal/session.rs` | bash on macOS says no command that runs; zsh and fish do. |
 | A hidden terminal of the last start shows no running mark | `dock/terminals.rs` | Its shell starts when the strip is opened. |
 | Menus over an enlarged picture keep to the window as it was | `kit::frame::closer`, menus | Near an edge a menu can stand partly out of sight; a pinch back brings it in. |
