@@ -5,6 +5,7 @@ Bugs and shortcuts found after milestone 1, newest first. Features go to [BACKLO
 | Issue | Where | Notes |
 | --- | --- | --- |
 | Sharing, Worktrees and Skills of a repository opened inside Settings have no title of their own | `settings/screen.rs` | General stays lit in the list; they need a place there or on the repository's page. |
+| `actions::register` takes a title that a built-in action ignores | `actions.rs` | The titles stand in `ACTIONS`; those still passed by files, repos, forge, jira, sessions and today can go. |
 | `Repair…` of a mission opens a sheet with the choices its line already gives | `sessions/mission` | The line could make the worktree again itself once it shows the progress. |
 | The columns an issue may move to cannot be walked with the arrows | `jira` | The menu stands in the middle of the board, not at the card. |
 | A shell without command marks names its tab by the folder | `terminal/session.rs` | bash on macOS says no command that runs; zsh and fish do. |
