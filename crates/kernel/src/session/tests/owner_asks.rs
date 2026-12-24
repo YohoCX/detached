@@ -6,6 +6,8 @@ use super::resilience::{conductor, work};
 use super::*;
 use crate::waiting::Waiting;
 
+const WAITS: &str = "Waits for the owner's answer";
+
 fn git(dir: &str, args: &[&str]) {
     let done = std::process::Command::new("git")
         .args(args)
@@ -192,11 +194,79 @@ fn a_worker_s_force_push_waits_for_the_owner_and_not_for_its_lead(cx: &mut TestA
             .any(|m| m.text.contains("waits for permission"))
     };
     assert!(!cx.read(told));
+    // It cannot answer and is not woken, but must not report the worker as at work.
+    assert!(lead.read_with(cx, |s, _| {
+        s.state == State::Idle && !s.items.contains(&Item::Woken)
+    }));
+    let heard = turn(&lead, "status", cx);
+    assert!(heard.contains(WAITS), "{heard}");
+    assert!(!turn(&lead, "again", cx).contains(WAITS));
     let answered = json!({"action": "answer", "args": {"ask": ask, "allow": true}});
     let refused = turn(&lead, &act_prompt(&answered), cx);
     assert!(refused.contains("waits for that answer"), "{refused}");
     assert!(worker.read_with(cx, |s, _| s.replies.contains_key(&ask)));
     assert!(answer(&worker, &ask, Answer::Rejected, cx).contains("refused"));
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_plan_task_worker_stopping_at_an_owner_ask_tells_the_lead_once_on_its_next_turn(
+    cx: &mut TestAppContext,
+) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (owner, _) = plan_room(&f, "true", cx);
+    let root = sessions::chat_root(&f.core, &owner.0, &owner.1).unwrap();
+    let mut spec = Spec::new(f.provider, root.join("chat").to_str().unwrap(), Kind::Chat);
+    spec.mode = Mode::Auto.as_str().into();
+    let lead = cx.update(|cx| Session::open_in_workset(spec, None, vec![], owner.clone(), cx));
+    wait_until(cx, |cx| lead.read(cx).state == State::Idle);
+
+    let track = json!({
+        "action": "track",
+        "args": {
+            "items": [{
+                "title": "Clean database",
+                "paths": ["a.txt"],
+                "brief": "fake: bash dropdb shop; bash dropdb shop2; write a.txt 1; commit done; report-step Cleaned"
+            }]
+        }
+    });
+    turn(&lead, &act_prompt(&track), cx);
+
+    let find_worker = |cx: &App| {
+        all(cx).find(|s| {
+            let s = s.read(cx);
+            s.is_worker() && !s.replies.is_empty()
+        })
+    };
+    wait_until(cx, |cx| find_worker(cx).is_some());
+    let worker = cx.read(find_worker).unwrap();
+    let ask = worker.read_with(cx, |s, _| s.replies.keys().next().unwrap().clone());
+    assert!(cx.read(|cx| Waiting::get(cx).ask(&ask).is_some()));
+    assert!(lead.read_with(cx, |s, _| {
+        s.state == State::Idle && !s.items.contains(&Item::Woken)
+    }));
+
+    let heard = turn(&lead, "status", cx);
+    assert!(
+        heard.contains(&format!("{WAITS}: Clean database")),
+        "{heard}"
+    );
+    assert!(!turn(&lead, "again", cx).contains(WAITS));
+
+    worker.update(cx, |s, cx| s.answer(&ask, Answer::Once, cx).unwrap());
+    let second = |s: &Session| s.replies.keys().next().cloned();
+    wait_until(cx, |cx| second(worker.read(cx)).is_some());
+    let ask = worker.read_with(cx, |s, _| second(s).unwrap());
+    assert!(turn(&lead, "now", cx).contains(WAITS), "it waits again");
+
+    worker.update(cx, |s, cx| s.answer(&ask, Answer::Once, cx).unwrap());
+    wait_until(cx, |_| {
+        sessions::tasks::list(&f.core, &owner.0, &owner.1)
+            .unwrap()
+            .task(1)
+            .is_some_and(|t| t.state == sessions::tasks::State::Done)
+    });
 }
 
 #[cfg(unix)]

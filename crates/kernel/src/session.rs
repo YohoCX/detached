@@ -319,6 +319,8 @@ pub struct Session {
     picked: Vec<Setting>,
     /// Waiting asks by id, with their keys; dropped before `open`, so their answers go out first.
     replies: HashMap<String, (backend::Reply, Option<String>)>,
+    /// The asks of its workers that waited for the owner when this lead last heard of them.
+    told_waits: HashSet<String>,
     assembly: Option<AssemblyChange>,
     assembly_resume: Option<Access>,
     gate_op: Option<blocking::QueryId>,

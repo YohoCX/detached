@@ -84,7 +84,6 @@ impl Tasks {
     }
 
     fn write(&mut self, what: Writes, window: &mut Window, cx: &mut Context<Mission>) {
-        super::set_folded("tasks", false, window, cx);
         let hint = match what {
             Writes::Add => "What else is there to do?",
             Writes::Tell(_) => "What should its agent know?",
@@ -106,6 +105,10 @@ impl Tasks {
 
     pub fn add(&mut self, window: &mut Window, cx: &mut Context<Mission>) {
         self.write(Writes::Add, window, cx);
+    }
+
+    pub fn tell(&mut self, id: u32, window: &mut Window, cx: &mut Context<Mission>) {
+        self.write(Writes::Tell(id), window, cx);
     }
 
     /// Saves what is written; after a new task the field stays for one more.
@@ -222,7 +225,7 @@ impl Tasks {
         });
         let s = section("mission.tasks", "Tasks")
             .action(action)
-            .folded(super::folded("tasks", all_done, cx))
+            .folded(self.field.is_none() && super::folded("tasks", all_done, cx))
             .on_fold(|to, w, cx| super::set_folded("tasks", to, w, cx))
             .children(stopped)
             .children(rows)
@@ -385,7 +388,7 @@ fn waiting_entry(task: &Task, cx: &App) -> Option<Entry> {
         .cloned()
 }
 
-fn task_title(title: &str) -> String {
+pub(super) fn task_title(title: &str) -> String {
     title.lines().next().unwrap_or_default().trim().to_owned()
 }
 

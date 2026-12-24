@@ -10,7 +10,6 @@ use kernel::calls::{Machine, ScopeId};
 use kernel::places as kplaces;
 use kernel::remote::{LinkState, Remote};
 use kernel::settings::Settings;
-use kernel::waiting::{Kind as WaitKind, Waiting};
 use kernel::workspace::Workspace;
 use kit::fuzzy;
 
@@ -280,40 +279,14 @@ struct Activity {
 }
 
 fn workspace_activity(target: &ScopeId, cx: &App) -> Activity {
-    let asks = asks_for_scope(target, cx);
-    if target.is_local() {
-        let working = kernel::chat::all(target, cx)
-            .filter(|c| c.read(cx).state(cx) == kernel::chat::State::Working)
-            .count();
-        return Activity {
-            working,
-            waits: asks,
-        };
-    }
-    let loaded = kplaces::loaded_sessions(cx, target);
-    let working = loaded
-        .as_ref()
-        .map_or(0, |list| list.iter().map(|m| m.working).sum());
-    let loaded_asks = loaded
-        .as_ref()
-        .map_or(0, |list| list.iter().map(|m| m.asks).sum());
-    Activity {
-        working,
-        waits: asks.max(loaded_asks),
-    }
-}
-
-fn asks_for_scope(scope: &ScopeId, cx: &App) -> usize {
-    Waiting::get(cx)
-        .entries()
-        .filter(|e| match &e.kind {
-            WaitKind::Ask { session, .. } if scope.is_local() => session
-                .upgrade()
-                .is_some_and(|s| s.read(cx).workspace() == scope),
-            WaitKind::Ask { .. } => e.scope.as_ref() == Some(scope),
-            _ => false,
-        })
-        .count()
+    let (working, waits) = if Workspace::get(cx).scope().id() == target
+        && let Some(counts) = super::api::workspace_activity(cx)
+    {
+        counts
+    } else {
+        kplaces::activity(cx, target)
+    };
+    Activity { working, waits }
 }
 
 fn workspace_detail(folders: Option<usize>, target: &ScopeId, cx: &App) -> Option<String> {

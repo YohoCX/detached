@@ -47,6 +47,7 @@ pub struct ListRow {
     lines: Option<usize>,
     tone: Tone,
     under: Option<SharedString>,
+    beside: Option<SharedString>,
     folder: Option<SharedString>,
     tip: Option<SharedString>,
     says: Option<SharedString>,
@@ -74,6 +75,7 @@ pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Lis
         lines: None,
         tone: Tone::Ink,
         under: None,
+        beside: None,
         folder: None,
         tip: None,
         says: None,
@@ -111,6 +113,12 @@ impl ListRow {
     /// A short line under the title.
     pub fn under(mut self, line: impl Into<SharedString>) -> Self {
         self.under = Some(line.into());
+        self
+    }
+
+    /// Dim words beside the title on the same line; gives way before the title.
+    pub fn beside(mut self, words: impl Into<SharedString>) -> Self {
+        self.beside = Some(words.into());
         self
     }
 
@@ -304,8 +312,8 @@ impl ListRow {
             None => title,
         };
         // The folder gives way first, down to its dots, so that all rows begin at one edge.
-        let title = match (self.folder.clone(), self.lines) {
-            (Some(folder), _) => div()
+        let title = match (self.folder.clone(), self.beside.clone(), self.lines) {
+            (Some(folder), _, _) => div()
                 .flex()
                 .min_w_0()
                 .child(
@@ -315,8 +323,17 @@ impl ListRow {
                         .child(small(folder).faint().elides_middle()),
                 )
                 .child(div().min_w_0().child(title)),
-            (None, Some(n)) => div().w_full().min_w_0().line_clamp(n).child(title),
-            (None, None) => div().w_full().min_w_0().child(title),
+            (None, Some(beside), _) => div()
+                .flex()
+                .items_center()
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
+                .gap(space::SM)
+                .child(div().flex_none().max_w_full().min_w_0().child(title))
+                .child(div().flex_1().min_w_0().child(small(beside).dim())),
+            (None, None, Some(n)) => div().w_full().min_w_0().line_clamp(n).child(title),
+            (None, None, None) => div().w_full().min_w_0().child(title),
         };
         column()
             .flex_1()
@@ -485,6 +502,26 @@ mod tests {
                 two <= height::words() * 2. + space::XS * 2. + px(2.),
                 "capped at two lines: {two:?}"
             );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn beside_stays_one_line_and_keeps_row_height(cx: &mut TestAppContext) {
+        let mut cx = stage(cx, move |_, _| {
+            column()
+                .w(px(240.))
+                .child(list_row("plain", "Search finds words").aside("2m"))
+                .child(
+                    list_row("busy", "Search finds words")
+                        .beside("Running a long cargo test command across the workspace")
+                        .aside("2m"),
+                )
+        });
+        cx.update(|w, _| {
+            let plain = w.find("plain").bounds();
+            let busy = w.find("busy").bounds();
+            assert_eq!(busy.size.height, plain.size.height);
+            assert!(busy.size.width <= px(240.1));
         });
     }
 }

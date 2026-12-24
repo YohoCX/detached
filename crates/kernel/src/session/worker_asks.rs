@@ -1,15 +1,17 @@
 //! A worker's permission asks go to the conductor that started it, then to the owner.
 
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use detached_core::backend::Tool;
 use detached_core::host::AnswerAct;
-use gpui::{App, Context, Entity};
+use gpui::{App, Context, Entity, EntityId};
 use serde_json::Value;
 
 use super::recovery::wake_target;
 use super::{Answer, Session, State, plan, plan_loop};
 use crate::inbox::{self, Messages};
+use crate::waiting::{Kind, Waiting};
 
 /// How long the conductor has before the owner is asked.
 const WAIT: Duration = Duration::from_secs(120);
@@ -24,10 +26,7 @@ impl Session {
         let (id, tool) = (id.to_string(), tool.clone());
         self.task(cx, async move |this, cx| {
             let sent = cx.update(|cx| {
-                let conductor = inbox::dispatch_info(cx, &me)
-                    .map(|d| d.conductor)
-                    .or_else(|| plan_loop::conductor_of(cx, this.entity_id()))
-                    .or_else(|| plan::lead_of(cx, this.entity_id()))?;
+                let conductor = conductor_of(cx, this.entity_id(), Some(&me))?;
                 answers(&conductor, cx)
                     .then(|| inbox::report_as(cx, &me, &conductor, key(&id), request(&id, &tool)))
             });
@@ -45,6 +44,55 @@ impl Session {
             .ok();
         });
     }
+
+    /// The asks of this lead's workers that wait for the owner, and what to add to its prompt
+    /// about the workers it was not told of.
+    pub(super) fn owner_waits(&self, cx: &Context<Self>) -> (HashSet<String>, String) {
+        let mut waits: HashMap<EntityId, (String, bool)> = HashMap::new();
+        let mut asks = HashSet::new();
+        for entry in Waiting::get(cx).entries().filter(|e| e.scope.is_none()) {
+            let Kind::Ask { id, session, .. } = &entry.kind else {
+                continue;
+            };
+            let at = session.entity_id();
+            let Some(worker) = session.upgrade().filter(|_| at != cx.entity_id()) else {
+                continue;
+            };
+            let name = worker.read(cx).id.as_deref();
+            let lead = conductor_of(cx, at, name);
+            if lead.is_none() || lead != self.id {
+                continue;
+            }
+            let (_, told) = waits
+                .entry(at)
+                .or_insert_with(|| (task_of(cx, at, name), false));
+            *told |= self.told_waits.contains(id);
+            asks.insert(id.clone());
+        }
+        let new = waits.into_values().filter(|(_, told)| !told);
+        let words = new.map(|(task, _)| format!("\n\nWaits for the owner's answer: {task}"));
+        (asks, words.collect())
+    }
+}
+
+/// The conversation that started `worker`, whose own id is `id`.
+fn conductor_of(cx: &App, worker: EntityId, id: Option<&str>) -> Option<String> {
+    id.and_then(|id| inbox::dispatch_info(cx, id))
+        .map(|d| d.conductor)
+        .or_else(|| plan_loop::conductor_of(cx, worker))
+        .or_else(|| plan::lead_of(cx, worker))
+}
+
+/// What `worker` does, in a line.
+fn task_of(cx: &App, worker: EntityId, id: Option<&str>) -> String {
+    let header = |line: &str| line.starts_with("Checkout:") || line.starts_with("Mission:");
+    let text = plan::task_title(cx, worker)
+        .or_else(|| plan_loop::step_title(cx, worker))
+        .or_else(|| Some(inbox::dispatch_info(cx, id?)?.brief))
+        .unwrap_or_default();
+    let mut lines = text.lines().map(str::trim);
+    let line = lines.find(|line| !line.is_empty() && !header(line));
+    line.unwrap_or("A worker").to_owned()
 }
 
 fn key(ask: &str) -> String {

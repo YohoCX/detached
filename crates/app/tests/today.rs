@@ -869,3 +869,152 @@ fn a_fix_and_a_now_task_show_working_while_a_kept_server_stays_ready(cx: &mut Te
     let stopped = app.update(|_, cx| kernel::proc::stop(cx, &tree, "dev", false));
     app.foreground_executor().block_test(stopped).unwrap();
 }
+
+#[gpui_kit::test]
+fn a_mission_says_what_its_pipeline_is_at_also_once_nothing_reads_it(cx: &mut TestAppContext) {
+    let mut made = None;
+    let app = &mut open_app_with(cx, |sb| {
+        let mut t = topic(sb, &["api"]);
+        t.open_mr(sb, 0, 142, &[("lint", Status::Failed)]);
+        made = Some(t);
+        claude(sb, &fake());
+    });
+    let mut topic = made.unwrap();
+    let tree = topic.trees[0].display().to_string();
+    let ready = SharedString::from(format!("today.ready.{}", topic.set.id));
+    let about = SharedString::from(format!("sessions.about.{}", topic.set.id));
+    let says = |app: &mut VisualTestContext, words: &str| {
+        label(app, about.clone()).is_some_and(|l| l.contains(words))
+    };
+    let read = |app: &mut VisualTestContext| {
+        app.update(|_, cx| {
+            let scope = Workspace::get(cx).scope().id();
+            let runs = kernel::forge::loaded_pipelines_in(cx, scope, &tree, Some(142));
+            runs.map(|r| r.read(cx).value.is_some())
+        })
+    };
+    let leave = |app: &mut VisualTestContext| {
+        app.update(|w, cx| pages::open(pages::HISTORY, w, cx));
+        app.executor().advance_clock(Duration::from_secs(21));
+        wait_until(app, |app| read(app).is_none());
+        settle(app);
+    };
+    app.simulate_resize(size(px(1600.), px(1000.)));
+
+    wait_until(app, |app| read(app) == Some(true));
+    settle(app);
+    assert!(app.find(ready.clone()).is_none() && !says(app, "Ready for review"));
+    leave(app);
+    assert!(!says(app, "Ready for review"), "it failed when last seen");
+
+    topic.open_mr(&app.sb, 0, 142, &[("e2e", Status::Running)]);
+    app.update(|w, cx| pages::open(pages::TODAY, w, cx));
+    wait_until(app, |app| says(app, "Pipeline"));
+    assert!(app.find(ready.clone()).is_none());
+    leave(app);
+    assert!(!says(app, "Pipeline"), "nobody would see it end");
+    assert!(!says(app, "Ready for review"));
+
+    topic.open_mr(&app.sb, 0, 142, &[("e2e", Status::Success)]);
+    app.update(|w, cx| pages::open(pages::TODAY, w, cx));
+    wait_until(app, |app| app.find(ready.clone()).is_some());
+    leave(app);
+    assert!(says(app, "Ready for review"), "it passed at this commit");
+}
+
+#[gpui_kit::test]
+fn the_workspace_chooser_counts_missions_with_mission_state(cx: &mut TestAppContext) {
+    use detached_core::adapters::CouncilStart;
+    use detached_core::council::marks;
+    use detached_core::sessions::tasks::{Edit as TaskEdit, Item as TaskItem, State as TaskState};
+    use detached_core::settings::WorkLimit;
+
+    let mut ids = Vec::new();
+    let mut config = std::path::PathBuf::new();
+    let app = &mut open_app_with(cx, |sb| {
+        config = claude(sb, &fake());
+        WorkLimit::NoLimit.save(&sb.state).unwrap();
+        sb.state
+            .change_block(BLOCK, |c: &mut Config| c.council = CouncilStart::Free)
+            .unwrap();
+        let api = repo(sb, "api");
+        marks::mark_repo(&sb.state, &api.display().to_string()).unwrap();
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        for name in ["Alpha", "Beta", "Gamma"] {
+            let tree = sb.path(&format!("trees/{name}"));
+            sb.git(
+                &api,
+                &["worktree", "add", "-qb", name, tree.to_str().unwrap()],
+            );
+            marks::mark_repo(&sb.state, &tree.display().to_string()).unwrap();
+            let set = sessions::adopt(&sb.state, &ws, name, &[tree.display().to_string()]).unwrap();
+            ids.push(set.id);
+        }
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+
+    let add_task = |app: &mut VisualTestContext,
+                    session_id: &str,
+                    title: &str,
+                    state: TaskState,
+                    brief: Option<&str>| {
+        let edit = TaskEdit {
+            items: vec![TaskItem {
+                title: Some(title.into()),
+                state: Some(state),
+                brief: brief.map(Into::into),
+                ..TaskItem::default()
+            }],
+            ..TaskEdit::default()
+        };
+        let done = app.update(|_, cx| {
+            let scope = Workspace::get(cx).scope().clone();
+            kernel::workset::tasks::edit(cx, scope, session_id.to_owned(), edit)
+        });
+        app.foreground_executor().block_test(done).unwrap();
+    };
+    add_task(
+        app,
+        &ids[0],
+        "First work",
+        TaskState::Now,
+        Some("fake: wait wgo"),
+    );
+    add_task(
+        app,
+        &ids[0],
+        "Second task same mission",
+        TaskState::Now,
+        Some("fake: wait wgo"),
+    );
+    add_task(
+        app,
+        &ids[1],
+        "Other work",
+        TaskState::Now,
+        Some("fake: wait wgo"),
+    );
+    add_task(app, &ids[2], "Needs decision", TaskState::Waiting, None);
+
+    wait_until(app, |app| {
+        app.find(SharedString::from(format!("today.working.{}", ids[0])))
+            .is_some()
+            && app
+                .find(SharedString::from(format!("today.working.{}", ids[1])))
+                .is_some()
+            && app.find("today.open.0").is_some()
+    });
+
+    app.press("secondary-o");
+    wait_until(app, |app| app.find("places").is_some());
+    wait_until(app, |app| {
+        shown(app, "2 at work") && shown(app, "1 waits for you")
+    });
+    let desc = app
+        .find(("places.row", 1usize))
+        .and_then(|e| e.description().map(String::from));
+    assert_eq!(desc.as_deref(), Some("2 at work, 1 waits for you"));
+
+    std::fs::write(config.join("wgo"), "").unwrap();
+    settle(app);
+}

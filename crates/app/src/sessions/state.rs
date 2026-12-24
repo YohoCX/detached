@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use detached_core::processes::gate::Status;
 use detached_core::sessions::acceptance::Merge;
 use detached_core::sessions::tasks::State as TaskState;
-use detached_core::sessions::{MemberState, Workset};
+use detached_core::sessions::{MAIN, Member, MemberState, Workset};
 use gpui_kit::App;
 use kernel::council::owner::{council_mission, fix_mission};
 use kernel::council::{fixes, live};
@@ -16,6 +16,7 @@ use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::fmt::count;
 
+use super::pipeline::{self, Pipe};
 use crate::chat;
 use crate::council::{council_active, council_paused, council_progress};
 
@@ -83,6 +84,7 @@ struct Work {
     plans: usize,
     agents: usize,
     tasks: usize,
+    pipelines: usize,
     /// Plans that go on by themselves once a limit is over.
     plans_asleep: usize,
     /// Tasks that are to be done and do not run.
@@ -132,16 +134,19 @@ impl Work {
             _ if self.plans > 0 => "Plan".into(),
             _ if self.agents > 0 => count(self.agents, "agent", "agents"),
             _ if self.tasks > 0 => count(self.tasks, "task", "tasks"),
+            _ if self.pipelines > 0 => "Pipeline".into(),
             _ if self.plans_asleep > 0 => "Waits for a limit".into(),
             _ => return None,
         })
     }
 }
 
-fn work(id: &str, cx: &App) -> Work {
+fn work(set: Option<&Workset>, id: &str, cx: &App) -> Work {
     let w = Workspace::get(cx);
     let scope = w.scope().id();
     let mut work = Work::default();
+    let runs = |m: &&Member| m.state.usable() && matches!(pipeline::of(&m.path, cx), Pipe::Runs(_));
+    work.pipelines = set.map_or(0, |set| set.members.iter().filter(runs).count());
     for entry in waits_in(&scope.workspace, id, cx) {
         match entry.kind {
             Kind::Ask { .. } => work.asks += 1,
@@ -212,10 +217,11 @@ fn work(id: &str, cx: &App) -> Work {
 
 /// Its work is committed, whole and not shipped yet.
 fn finished(set: &Workset, cx: &App) -> bool {
-    let calm = |m: &detached_core::sessions::Member| {
+    let calm = |m: &Member| {
         let status = Repo::get(cx, &m.path).and_then(Repo::status);
         m.state == MemberState::Ready
             && status.is_none_or(|s| s.in_progress.is_none() && s.changes.is_empty())
+            && pipeline::of(&m.path, cx) == Pipe::Calm
     };
     set.visible()
         && !set.worktrees_gone()
@@ -226,12 +232,32 @@ fn finished(set: &Workset, cx: &App) -> bool {
 
 /// What `id` is at in the current workspace, in order: waiting, failed, working, ready, quiet.
 pub(crate) fn mission_state(set: Option<&Workset>, id: &str, cx: &App) -> MissionState {
-    work(id, cx).state(|| set.is_some_and(|set| finished(set, cx)))
+    work(set, id, cx).state(|| set.is_some_and(|set| finished(set, cx)))
 }
 
 /// Its work is committed and nothing of it runs, waits or is broken.
 pub(crate) fn is_ready(set: &Workset, cx: &App) -> bool {
     mission_state(Some(set), &set.id, cx) == MissionState::Ready
+}
+
+/// Working and waiting missions in the current workspace.
+pub(super) fn workspace_activity(cx: &App) -> (usize, usize) {
+    let w = Workspace::get(cx);
+    let (mut working, mut waits) = (0, 0);
+    let missions = w
+        .sessions()
+        .iter()
+        .filter(|s| s.visible())
+        .map(|s| (Some(s), s.id.as_str()))
+        .chain(std::iter::once((None, MAIN)));
+    for (set, id) in missions {
+        match mission_state(set, id, cx) {
+            MissionState::Waiting(_) | MissionState::Failed(_) => waits += 1,
+            MissionState::Working(_) => working += 1,
+            MissionState::Ready | MissionState::Quiet => {}
+        }
+    }
+    (working, waits)
 }
 
 #[cfg(test)]
@@ -347,6 +373,17 @@ mod tests {
                 "a plan sleeps, the lead runs",
                 at!(plans_asleep: 1, agents: 1),
                 works("1 agent"),
+            ),
+            ("an MR pipeline runs", at!(pipelines: 1), works("Pipeline")),
+            (
+                "an MR pipeline runs while an agent works",
+                at!(pipelines: 1, agents: 1),
+                works("1 agent"),
+            ),
+            (
+                "an MR pipeline runs while an ask waits",
+                at!(pipelines: 1, asks: 1),
+                waits("1 ask"),
             ),
         ];
         for (name, work, want) in table {

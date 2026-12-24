@@ -59,6 +59,18 @@ pub(super) const SECTIONS: &[Section] = &[
                 draw: |_, _| usual(list_row("r.plain", "Old invoices").on_click(|_, _, _| {})),
             },
             Cell {
+                state: "With status beside",
+                draw: |_, _| {
+                    usual(
+                        list_row("r.beside", "Search finds words")
+                            .beside("Running cargo test")
+                            .leading(works())
+                            .aside("2m")
+                            .on_click(|_, _, _| {}),
+                    )
+                },
+            },
+            Cell {
                 state: "With all it can have",
                 draw: |_, _| {
                     usual(

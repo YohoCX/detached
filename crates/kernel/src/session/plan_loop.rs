@@ -120,6 +120,12 @@ pub(super) fn conductor_of(cx: &App, worker: EntityId) -> Option<String> {
     Some(loops.find(at_work)?.view.conductor.clone())
 }
 
+pub(super) fn step_title(cx: &App, worker: EntityId) -> Option<String> {
+    let mut loops = cx.global::<Sessions>().loops.values();
+    let at_work = |c: &&Control| c.worker.as_ref().is_some_and(|w| w.entity_id() == worker);
+    Some(loops.find(at_work)?.view.step.item.clone())
+}
+
 pub(crate) fn stop(cx: &mut App, group: &[String]) -> Vec<Entity<Session>> {
     stop_where(cx, |_, c| {
         group

@@ -321,6 +321,11 @@ impl Session {
     ) {
         let mut prompt = submission.prompt.clone();
         prompt.text.push_str(&ready.news);
+        let (waits, words) = self.owner_waits(cx);
+        let command = submission.prompt.text.starts_with('/');
+        if !command {
+            prompt.text.push_str(&words);
+        }
         let Some(o) = self.open.as_ref().filter(|_| self.state == State::Running) else {
             if submission.receipt.is_some() {
                 self.retract(&submission);
@@ -340,8 +345,9 @@ impl Session {
         }
         match sent {
             Ok(()) => {
-                if !submission.prompt.text.starts_with('/') {
+                if !command {
                     self.renewal.fresh = None;
+                    self.told_waits = waits;
                 }
                 if let Some(id) = submission.receipt {
                     self.prompt_states.insert(id, PromptState::Sent);

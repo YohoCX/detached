@@ -319,7 +319,13 @@ fn worker(
     let row = list_row(id, title)
         .tip(tip)
         .leading(dot(tone, word))
-        .aside(aside_text);
+        .aside(aside_text.clone());
+    let now = card.step.as_ref().and(doing);
+    let now = now.filter(|&d| !acts && card.lane == Lane::Working && d != aside_text);
+    let row = match now {
+        Some(d) => row.beside(d.to_owned()),
+        None => row,
+    };
     let act = doing.filter(|_| acts).map(str::to_owned);
     let used =
         (acts && card.tokens > 0).then(|| format!("{} tokens", kit::fmt::tokens(card.tokens)));

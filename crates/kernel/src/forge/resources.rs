@@ -4,7 +4,7 @@ use detached_core::types::{MergeRequest, MrFilter, Pipeline, PipelineStatus, Pro
 use gpui::{App, Entity};
 use serde::{Deserialize, Serialize};
 
-use crate::calls::{ForgeRead, ForgeView, MrDetail, PipelineHosts, Scope};
+use crate::calls::{ForgeRead, ForgeView, MrDetail, PipelineHosts, Scope, ScopeId};
 use crate::resource::{self, On, Policy, Resource};
 use crate::workspace::Workspace;
 
@@ -132,12 +132,17 @@ pub fn loaded_mrs(cx: &App, scope: &crate::calls::ScopeId, repo: &str) -> Vec<Me
     out
 }
 
+pub fn loaded_pipelines_in(
+    cx: &App,
+    scope: &ScopeId,
+    repo: &str,
+    mr: Option<u64>,
+) -> Option<Entity<Resource<Vec<Pipeline>>>> {
+    resource::find_named(cx, scope, &format!("pipelines\0{repo}\0{mr:?}\0false"))
+}
+
 pub fn loaded_pipelines(cx: &App, repo: &str) -> Option<Entity<Resource<Vec<Pipeline>>>> {
-    resource::find_named(
-        cx,
-        Workspace::get(cx).scope().id(),
-        &format!("pipelines\0{repo}\0None\0false"),
-    )
+    loaded_pipelines_in(cx, Workspace::get(cx).scope().id(), repo, None)
 }
 
 pub fn pipelines(

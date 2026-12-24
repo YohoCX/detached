@@ -1,5 +1,7 @@
 //! The Checks tool: the last run of each repository of the mission.
 
+use std::collections::HashSet;
+
 use detached_core::processes::gate::Status;
 use detached_core::sessions::acceptance::{Action, Merge, Row};
 use detached_core::types::PipelineStatus;
@@ -142,15 +144,21 @@ fn summary_text(counts: &[(&str, usize)]) -> String {
         .join(", ")
 }
 
+/// Rows with the place of their repository.
+type Placed = Vec<(usize, ListRow)>;
+
+#[derive(Default)]
 struct Collected {
     failed: Vec<((String, String), ListRow)>,
-    running: Vec<ListRow>,
+    running: Placed,
     unaccepted: Vec<(String, ListRow)>,
-    pending: Vec<ListRow>,
-    passed: Vec<ListRow>,
-    skipped: Vec<ListRow>,
+    pending: Placed,
+    passed: Placed,
+    skipped: Placed,
     not_run: usize,
     can_run_all: bool,
+    /// The repositories where a check failed or has not ended.
+    open: HashSet<usize>,
 }
 
 impl Collected {
@@ -181,31 +189,27 @@ fn collect_checks(facts: &Entity<Facts>, cx: &App) -> Collected {
         true => row.folder(format!("{} ", repo.name)),
         false => row,
     };
-    let mut out = Collected {
-        failed: Vec::new(),
-        running: Vec::new(),
-        unaccepted: Vec::new(),
-        pending: Vec::new(),
-        passed: Vec::new(),
-        skipped: Vec::new(),
-        not_run: 0,
-        can_run_all: false,
-    };
+    let mut out = Collected::default();
     for (at, repo) in all.repos.iter().enumerate() {
         for (i, check) in repo.checks(cx).into_iter().enumerate() {
             let row = label_repo(
                 job(format!("mission.check.{at}.{i}"), &repo.path, &check, cx),
                 repo,
             );
+            if check.job.status == PipelineStatus::Failed
+                || kernel::forge::active(&check.job.status)
+            {
+                out.open.insert(at);
+            }
             match check.job.status {
                 PipelineStatus::Failed => {
                     let key = (check.job.name.to_lowercase(), repo.name.to_lowercase());
                     out.failed.push((key, row));
                 }
-                PipelineStatus::Running => out.running.push(row),
-                PipelineStatus::Pending | PipelineStatus::Manual => out.pending.push(row),
-                PipelineStatus::Success => out.passed.push(row),
-                PipelineStatus::Canceled | PipelineStatus::Skipped => out.skipped.push(row),
+                PipelineStatus::Running => out.running.push((at, row)),
+                PipelineStatus::Pending | PipelineStatus::Manual => out.pending.push((at, row)),
+                PipelineStatus::Success => out.passed.push((at, row)),
+                PipelineStatus::Canceled | PipelineStatus::Skipped => out.skipped.push((at, row)),
             }
         }
         let Some(row) = all.row(&repo.path, cx) else {
@@ -223,11 +227,12 @@ fn collect_checks(facts: &Entity<Facts>, cx: &App) -> Collected {
                 if let Some(el) = own_check(format!("mission.check.own.{at}"), facts, row, cx) {
                     let key = ("repository's check".into(), repo.name.to_lowercase());
                     out.failed.push((key, label_repo(el, repo)));
+                    out.open.insert(at);
                 }
             }
             Ok(Status::Passed) => {
                 if let Some(el) = own_check(format!("mission.check.own.{at}"), facts, row, cx) {
-                    out.passed.push(label_repo(el, repo));
+                    out.passed.push((at, label_repo(el, repo)));
                 }
             }
             Err(why) if why == "Accept it on the Sharing page first." => {
@@ -241,6 +246,21 @@ fn collect_checks(facts: &Entity<Facts>, cx: &App) -> Collected {
     }
     out.failed.sort_by(|(a, _), (b, _)| a.cmp(b));
     out
+}
+
+fn grouped_label(verb: &str, repos: usize) -> String {
+    let repos = kit::fmt::count(repos, "repository", "repositories");
+    format!("{verb} in {repos}")
+}
+
+/// `rows` that say the same; one row for them once they are of several repositories.
+fn grouped(rows: Placed, id: &'static str, verb: &str, lead: impl IntoElement) -> Vec<ListRow> {
+    let repos = rows.iter().map(|(at, _)| at).collect::<HashSet<_>>().len();
+    if repos < 2 {
+        return rows.into_iter().map(|(_, row)| row).collect();
+    }
+    let one = list_row(id, grouped_label(verb, repos)).leading(lead);
+    vec![one.on_click(|_, w, cx| panel::open_tool(NAME, w, cx))]
 }
 
 /// The checks of the whole mission, collapsed and ordered by urgency.
@@ -261,7 +281,8 @@ pub(super) fn group(facts: &Entity<Facts>, cx: &App) -> Option<Section> {
     let all_done = c.all_done();
     let can_run_all = c.can_run_all;
     let mut list: Vec<ListRow> = c.failed.into_iter().map(|(_, r)| r).collect();
-    list.extend(c.running);
+    let spin = spinner_in(ICON_SMALL, Tone::Runs.color(cx));
+    list.extend(grouped(c.running, "mission.check.running", "Running", spin));
     if c.unaccepted.len() > 1 {
         let first = c.unaccepted[0].0.clone();
         list.push(
@@ -275,7 +296,8 @@ pub(super) fn group(facts: &Entity<Facts>, cx: &App) -> Option<Section> {
     } else if let Some((_, row)) = c.unaccepted.into_iter().next() {
         list.push(row);
     }
-    list.extend(c.pending);
+    let wait = dot(Tone::Waits, "Waits to run");
+    list.extend(grouped(c.pending, "mission.check.pending", "Pending", wait));
     if c.not_run > 0 {
         let label = kit::fmt::count(c.not_run, "check not run", "checks not run");
         list.push(
@@ -285,8 +307,13 @@ pub(super) fn group(facts: &Entity<Facts>, cx: &App) -> Option<Section> {
                 .on_click(|_, w, cx| panel::open_tool(NAME, w, cx)),
         );
     }
-    list.extend(c.passed);
-    list.extend(c.skipped);
+    let (part, whole): (Placed, Placed) =
+        (c.passed.into_iter()).partition(|(at, _)| c.open.contains(at));
+    let tick = mark(&PipelineStatus::Success, cx);
+    list.extend(grouped(whole, "mission.check.passed", "Passed", tick));
+    list.extend(part.into_iter().map(|(_, row)| row));
+    let dim = dot(Tone::Dim, "Did not run");
+    list.extend(grouped(c.skipped, "mission.check.skipped", "Skipped", dim));
     let more = list.len() > super::mission::LIMIT;
     list.truncate(super::mission::LIMIT);
     if more {
@@ -378,7 +405,7 @@ impl Render for ChecksTool {
 
 #[cfg(test)]
 mod tests {
-    use super::summary_text;
+    use super::{grouped_label, summary_text};
 
     #[test]
     fn summary_text_joins_only_nonzero_counts() {
@@ -388,5 +415,11 @@ mod tests {
             summary_text(&[("failed", 1), ("running", 2), ("passed", 4)]),
             "1 failed, 2 running, 4 passed"
         );
+    }
+
+    #[test]
+    fn grouped_label_counts_repositories() {
+        assert_eq!(grouped_label("Passed", 6), "Passed in 6 repositories");
+        assert_eq!(grouped_label("Running", 2), "Running in 2 repositories");
     }
 }

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::mem::take;
 use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
@@ -437,6 +437,7 @@ impl Session {
             access: Access::default(),
             rules: vec![],
             replies: HashMap::new(),
+            told_waits: HashSet::new(),
             assembly: None,
             assembly_resume: None,
             gate_op: None,

@@ -10,15 +10,17 @@ pub(super) mod next;
 mod sheets;
 mod tasks;
 mod trouble;
+mod waits;
 
 use std::collections::HashSet;
 
 use detached_core::sessions::{MAIN, Overlap};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, Styled, Subscription, Window, prelude::FluentBuilder,
+    AnyView, App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, Styled, Subscription, Window, prelude::FluentBuilder,
 };
+use kernel::calls::ScopeId;
 use kernel::doc::Doc;
 use kernel::resource::Interest;
 use kernel::ui_state;
@@ -38,12 +40,37 @@ use sheets::Open;
 
 pub(super) const LIMIT: usize = 5;
 
+/// The sections the person opened, by mission; they do not fold by themselves while the app runs.
+#[derive(Default)]
+struct Opened(HashSet<(ScopeId, String, String)>);
+
+impl Global for Opened {}
+
+fn fold_slot(name: &str, cx: &App) -> (ScopeId, String, String) {
+    let w = Workspace::get(cx);
+    (
+        w.scope().id().clone(),
+        w.session_id().to_owned(),
+        name.to_owned(),
+    )
+}
+
 pub(super) fn folded(name: &str, all_done: bool, cx: &App) -> bool {
-    ui_state::get(&format!("mission.fold.{name}"), cx).unwrap_or(all_done)
+    let opened = |o: &Opened| o.0.contains(&fold_slot(name, cx));
+    ui_state::get(&format!("mission.fold.{name}"), cx) == Some(true)
+        || all_done && !cx.try_global::<Opened>().is_some_and(opened)
 }
 
 pub(super) fn set_folded(name: &str, folded: bool, window: &mut Window, cx: &mut App) {
-    ui_state::set(&format!("mission.fold.{name}"), folded, cx);
+    let key = format!("mission.fold.{name}");
+    let slot = fold_slot(name, cx);
+    if folded {
+        ui_state::set(&key, true, cx);
+        cx.default_global::<Opened>().0.remove(&slot);
+    } else {
+        ui_state::remove(&key, cx);
+        cx.default_global::<Opened>().0.insert(slot);
+    }
     window.refresh();
 }
 
@@ -186,6 +213,7 @@ impl Render for Mission {
         let card = next.map(|next| self.card(&next, cx).into_any_element());
         let trouble = trouble::banners(cx);
         let plain = Workspace::get(cx).session_id() == MAIN;
+        let waits = waits::group(cx);
         let team = self.team.read(cx).group(cx);
         let tasks = self.tasks.group(cx);
         let changed = match plain {
@@ -195,7 +223,8 @@ impl Render for Mission {
         let elsewhere = self.elsewhere(cx);
         let checks = checks::group(&self.facts, cx);
         let services = self.services.read(cx).group(cx);
-        let bare = team.is_none()
+        let bare = waits.is_none()
+            && team.is_none()
             && tasks.is_none()
             && changed.is_none()
             && elsewhere.is_none()
@@ -214,6 +243,7 @@ impl Render for Mission {
             .test_support()
             .gap(space::MD)
             .pb(space::MD)
+            .children(waits)
             .children(team)
             .children(tasks)
             .children(changed)

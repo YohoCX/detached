@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use detached_core::error::{Error, Result};
+use detached_core::sessions::tasks::{List, State as TaskState};
 use detached_core::sessions::{self, MAIN, Workset};
 use detached_core::state::AppState;
 use gpui::{App, Entity, Task};
@@ -11,9 +12,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::calls::{Machine, Scope, ScopeId};
 use crate::chat::{self, State as ChatState};
+use crate::council::owner::{council_mission, fix_mission};
+use crate::council::{fixes, live};
+use crate::inbox;
 use crate::remote::{LinkState, Remote};
 use crate::resource::{self, Policy, Resource};
+use crate::session::plan_loop::{self, StepState};
 use crate::waiting;
+use crate::workset::tasks;
 use crate::workspace::Workspace;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,16 +39,71 @@ pub(crate) struct Counts {
 
 impl Counts {
     pub(crate) fn capture(scope: &ScopeId, cx: &App) -> Self {
-        let asks = waiting::session_ask_counts(scope, cx);
+        let mut asks = waiting::session_wait_counts(scope, cx);
         let mut working = HashMap::new();
+        for run in live::all_in(scope, cx) {
+            let c = run.read(cx);
+            let (id, _) = council_mission(scope, c, cx);
+            if c.paused_for_owner() && c.phase == live::Phase::Running && c.state.ended.is_none() {
+                *asks.entry(id).or_default() += 1;
+            } else if matches!(
+                c.phase,
+                live::Phase::Preparing | live::Phase::Running | live::Phase::Ending
+            ) && c.state.ended.is_none()
+            {
+                *working.entry(id).or_default() += 1;
+            }
+        }
+        for fix in fixes::all_in(scope, cx) {
+            let f = fix.read(cx);
+            if f.phase.active() {
+                let (id, _) = fix_mission(scope, f, cx);
+                *working.entry(id).or_default() += 1;
+            }
+        }
+        for plan in plan_loop::plans(scope, cx) {
+            match plan.state {
+                StepState::Paused(_) => *asks.entry(plan.workset.clone()).or_default() += 1,
+                StepState::Settled(_) => {}
+                _ => *working.entry(plan.workset.clone()).or_default() += 1,
+            }
+        }
         for c in chat::all(scope, cx) {
             let chat = c.read(cx);
-            if chat.state(cx) == ChatState::Working {
-                let id = chat.owner().map_or(MAIN, |(_, id)| id);
+            let id = chat.owner().map_or(MAIN, |(_, id)| id);
+            match chat.state(cx) {
+                ChatState::Failed => *asks.entry(id.to_owned()).or_default() += 1,
+                ChatState::Waiting => {}
+                at if at == ChatState::Working
+                    || chat.current().is_some_and(|s| !s.read(cx).quiet()) =>
+                {
+                    *working.entry(id.to_owned()).or_default() += 1;
+                }
+                _ => {}
+            }
+        }
+        for s in inbox::workers(scope, cx) {
+            let s = s.read(cx);
+            if s.workspace() == scope && s.busy() {
+                let id = s.who.workset.as_ref().map_or(MAIN, |(_, id)| id);
                 *working.entry(id.to_owned()).or_default() += 1;
             }
         }
         Self { asks, working }
+    }
+
+    fn with_tasks<'a>(mut self, all: impl IntoIterator<Item = (&'a String, &'a List)>) -> Self {
+        for (id, list) in all {
+            for task in &list.tasks {
+                let counts = match task.state {
+                    TaskState::Waiting => &mut self.asks,
+                    TaskState::Now => &mut self.working,
+                    _ => continue,
+                };
+                *counts.entry(id.clone()).or_default() += 1;
+            }
+        }
+        self
     }
 
     fn build(mut self, sets: impl IntoIterator<Item = Workset>) -> Vec<SessionPlace> {
@@ -73,7 +134,8 @@ pub(crate) fn list(core: &AppState, workspace: &str, counts: Counts) -> Result<V
         return Ok(vec![]);
     }
     let listing = sessions::list(core, workspace)?;
-    Ok(counts.build(listing.sets))
+    let tasks = sessions::tasks::all(core, workspace)?;
+    Ok(counts.with_tasks(&tasks).build(listing.sets))
 }
 
 fn sessions_key(machine: &Machine, workspace: &str) -> String {
@@ -125,18 +187,32 @@ pub fn sessions(
     })
 }
 
-/// Already-loaded sessions for `scope` (live from `Workspace` if projected, else cached resource).
+/// Already-loaded sessions for `scope`: live for the workspace on screen, else as last loaded.
 pub fn loaded_sessions(cx: &App, scope: &ScopeId) -> Option<Vec<SessionPlace>> {
     let ws = Workspace::get(cx);
-    if ws.loaded_in(scope) {
-        let counts = Counts::capture(scope, cx);
-        return Some(counts.build(ws.sessions_in(scope).iter().cloned()));
+    let live = || {
+        let counts = ws.loaded_in(scope).then(|| Counts::capture(scope, cx))?;
+        let tasks = tasks::loaded_all(cx, scope).into_iter().flatten();
+        let sets = ws.sessions_in(scope).iter().cloned();
+        Some(counts.with_tasks(tasks).build(sets))
+    };
+    if ws.scope().id() == scope
+        && let Some(all) = live()
+    {
+        return Some(all);
     }
     let key = sessions_key(&scope.machine, &scope.workspace);
-    resource::find::<Vec<SessionPlace>>(cx, &key)?
-        .read(cx)
-        .value
-        .clone()
+    resource::find::<Vec<SessionPlace>>(cx, &key)
+        .and_then(|r| r.read(cx).value.clone())
+        .or_else(live)
+}
+
+/// How many missions of `scope` work, and how many wait for the person.
+pub fn activity(cx: &App, scope: &ScopeId) -> (usize, usize) {
+    let all = loaded_sessions(cx, scope).unwrap_or_default();
+    let waits = all.iter().filter(|m| m.asks > 0).count();
+    let working = all.iter().filter(|m| m.asks == 0 && m.working > 0);
+    (working.count(), waits)
 }
 
 #[cfg(test)]
@@ -206,5 +282,90 @@ mod tests {
         });
         let local_list = host.read(|cx| local_res.read(cx).value.clone().unwrap());
         assert!(local_list.iter().any(|s| s.id == MAIN));
+    }
+
+    #[gpui::test]
+    fn places_count_waiting_tasks_and_non_ask_waits_by_mission(cx: &mut gpui::TestAppContext) {
+        let _client = crate::boot(cx);
+        let mut host = cx.new_app();
+        let sb = Sandbox::new();
+        let repo_a = sb.clone_pair("api");
+        let (ws1, _) = api::add_folder_in(&sb.state, None, repo_a.display().to_string()).unwrap();
+        let ws2 = api::save_workspace(&sb.state, "Other".into(), None).unwrap();
+        let repo_b = sb.clone_pair("web");
+        api::add_folder_in(&sb.state, Some(ws2.clone()), repo_b.display().to_string()).unwrap();
+        let tree_w = sb.path("waiting-tree");
+        let tree_n = sb.path("working-tree");
+        sb.git(
+            &repo_b,
+            &["worktree", "add", "-b", "wait", tree_w.to_str().unwrap()],
+        );
+        sb.git(
+            &repo_b,
+            &["worktree", "add", "-b", "work", tree_n.to_str().unwrap()],
+        );
+        let waiting =
+            sessions::adopt(&sb.state, &ws2, "Wait", &[tree_w.display().to_string()]).unwrap();
+        let working =
+            sessions::adopt(&sb.state, &ws2, "Work", &[tree_n.display().to_string()]).unwrap();
+
+        let core = Arc::new(sb.state);
+        host.update(|cx| crate::init(core.clone(), cx));
+        crate::wait_until(&mut host, |cx| {
+            crate::settings::loaded(cx) && !crate::invalidate::rescanning(cx)
+        });
+        sessions::tasks::edit(
+            &core,
+            &ws2,
+            &waiting.id,
+            &sessions::tasks::Edit::add("Need answer".into(), TaskState::Waiting),
+        )
+        .unwrap();
+        sessions::tasks::edit(
+            &core,
+            &ws2,
+            &waiting.id,
+            &sessions::tasks::Edit::add("Second wait".into(), TaskState::Waiting),
+        )
+        .unwrap();
+        sessions::tasks::edit(
+            &core,
+            &ws2,
+            &working.id,
+            &sessions::tasks::Edit::add("Runs".into(), TaskState::Next),
+        )
+        .unwrap();
+        sessions::tasks::change_task(&core, (&ws2, &working.id), 1, |t| {
+            t.state = TaskState::Now;
+        })
+        .unwrap();
+
+        let remote = host.read(|server| {
+            cx.update(|cx| Remote::loopback("studio".into(), ws1.clone(), server, cx))
+        });
+        crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+
+        let scope = ScopeId {
+            machine: Machine::Host("studio".into()),
+            workspace: ws2.clone(),
+        };
+        let res = cx.update(|cx| sessions(cx, Machine::Host("studio".into()), ws2));
+        let held = cx.update(|cx| Interest::new(res.clone(), cx));
+        crate::wait_until(cx, |cx| {
+            held.loaded(cx).and_then(|r| r.value.as_ref()).is_some()
+        });
+        let list = cx.read(|cx| res.read(cx).value.clone().unwrap());
+        let w_row = list.iter().find(|s| s.id == waiting.id).unwrap();
+        assert_eq!(w_row.asks, 2);
+        let n_row = list.iter().find(|s| s.id == working.id).unwrap();
+        assert_eq!(n_row.working, 1);
+        assert_eq!(cx.read(|cx| activity(cx, &scope)), (1, 1));
+
+        for id in [1, 2] {
+            let done = |t: &mut sessions::tasks::Task| t.state = TaskState::Done;
+            sessions::tasks::change_task(&core, (&scope.workspace, &waiting.id), id, done).unwrap();
+        }
+        cx.update(|cx| held.refresh(cx));
+        crate::wait_until(cx, |cx| activity(cx, &scope) == (1, 0));
     }
 }

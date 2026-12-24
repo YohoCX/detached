@@ -635,7 +635,7 @@ fn toast_countdown_re_renders_toast_without_notifying_activity(cx: &mut TestAppC
 #[gpui_kit::test]
 fn places_shows_workspace_badges_live_activity_uniform_rows_and_alt_menu(cx: &mut TestAppContext) {
     use detached_core::api;
-    use detached_core::sessions::MAIN;
+    use detached_core::sessions::{self, MAIN};
     use kernel::calls::ScopeId;
     use kernel::chat;
     use kernel::waiting::{Kind as WaitKind, Waiting};
@@ -644,12 +644,22 @@ fn places_shows_workspace_badges_live_activity_uniform_rows_and_alt_menu(cx: &mu
     let mut repo_a = String::new();
     let mut repo_b = String::new();
     let mut work_ws = String::new();
+    let mut missions = Vec::new();
     let app = &mut open_app_with(cx, |sb| {
-        repo_a = repo(sb, "app")
-            .canonicalize()
-            .unwrap()
-            .display()
-            .to_string();
+        let app_repo = repo(sb, "app");
+        repo_a = app_repo.canonicalize().unwrap().display().to_string();
+        let default_ws = sb.state.get_settings().workspaces[0].id.clone();
+        for name in ["Alpha", "Beta"] {
+            let tree = sb.path(&format!("trees/{name}"));
+            sb.git(
+                &app_repo,
+                &["worktree", "add", "-qb", name, tree.to_str().unwrap()],
+            );
+            let path = tree.canonicalize().unwrap().display().to_string();
+            let set =
+                sessions::adopt(&sb.state, &default_ws, name, std::slice::from_ref(&path)).unwrap();
+            missions.push((set.id, path));
+        }
         let other = sb.path("work-repos");
         let work_repo = other.join("svc");
         std::fs::create_dir_all(&work_repo).unwrap();
@@ -676,17 +686,17 @@ fn places_shows_workspace_badges_live_activity_uniform_rows_and_alt_menu(cx: &mu
     let _chats = app.update(|_, cx| {
         let c0 = chat::local(
             default_ws.clone(),
-            MAIN.into(),
-            repo_a.clone(),
+            missions[0].0.clone(),
+            missions[0].1.clone(),
             0,
             vec![],
             cx,
         );
         let c1 = chat::local(
             default_ws.clone(),
-            MAIN.into(),
-            repo_a.clone(),
-            1,
+            missions[1].0.clone(),
+            missions[1].1.clone(),
+            0,
             vec![],
             cx,
         );
@@ -694,7 +704,7 @@ fn places_shows_workspace_badges_live_activity_uniform_rows_and_alt_menu(cx: &mu
             default_ws.clone(),
             MAIN.into(),
             repo_a.clone(),
-            2,
+            0,
             vec![],
             cx,
         );

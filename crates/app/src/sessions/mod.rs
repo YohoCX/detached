@@ -7,6 +7,7 @@ mod checks;
 mod delete;
 mod finish;
 mod mission;
+mod pipeline;
 pub(crate) mod provision;
 mod sheet;
 mod state;
@@ -62,6 +63,7 @@ fn register_dock(cx: &mut App) {
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     kernel::workset::register_shell_blocker(cx, crate::terminal::live_in);
+    crate::repos::register_workspace_activity(cx, state::workspace_activity);
     finish::watch(cx);
     register_dock(cx);
     mission::register(cx);

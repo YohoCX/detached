@@ -3,7 +3,7 @@
 use detached_core::error::{Error, Result};
 use detached_core::git::error_summary;
 use detached_core::types::CheckoutResult;
-use gpui_kit::{App, Task, Window};
+use gpui_kit::{App, Global, Task, Window};
 
 pub use detached_core::types::CheckoutTarget;
 
@@ -227,6 +227,19 @@ pub(crate) fn open_place(
     cx: &mut App,
 ) {
     places::open(target, session, window, cx);
+}
+
+struct WorkspaceActivity(fn(&App) -> (usize, usize));
+
+impl Global for WorkspaceActivity {}
+
+/// Counts working and waiting missions in the workspace open in this window.
+pub(crate) fn register_workspace_activity(cx: &mut App, f: fn(&App) -> (usize, usize)) {
+    cx.set_global(WorkspaceActivity(f));
+}
+
+pub(super) fn workspace_activity(cx: &App) -> Option<(usize, usize)> {
+    Some((cx.try_global::<WorkspaceActivity>()?.0)(cx))
 }
 
 #[cfg(test)]

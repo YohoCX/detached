@@ -62,7 +62,10 @@ impl Seen {
                     cx.notify();
                 }),
                 cx.observe(&waiting, |_, _, cx| cx.notify()),
+                cx.observe(&kernel::inbox::Messages::global(cx), |_, _, cx| cx.notify()),
                 cx.observe_global::<kernel::chat::Chats>(|_, cx| cx.notify()),
+                kernel::council::live::observe_all(cx, |_, cx| cx.notify()),
+                kernel::council::fixes::observe_all(cx, |_, cx| cx.notify()),
             ],
         };
         seen.sync_online(cx);
@@ -87,7 +90,7 @@ impl Seen {
                 });
             }
         }
-        needed.retain(|s| !ws.loaded_in(s));
+        needed.retain(|s| ws.scope().id() != s);
         self.missions.retain(|s, _| needed.contains(s));
         for scope in needed {
             self.watch(scope, cx);
@@ -377,7 +380,7 @@ fn mission(target: &ScopeId, m: &SessionPlace, cx: &App) -> Line {
 }
 
 pub(super) fn inside(target: ScopeId, seen: &Entity<Seen>, cx: &mut App) -> Level {
-    if !Workspace::get(cx).loaded_in(&target) {
+    if Workspace::get(cx).scope().id() != &target {
         let target_watch = target.clone();
         seen.update(cx, |seen, cx| seen.watch(target_watch, cx));
     }

@@ -67,6 +67,8 @@ fn a_plan_step_s_act_on_the_list_waits_for_the_owner(cx: &mut TestAppContext) {
     let ask = worker.read_with(cx, |s, _| s.replies.keys().next().unwrap().clone());
     assert!(cx.read(|cx| crate::waiting::Waiting::get(cx).ask(&ask).is_some()));
     wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    let heard = turn(&chat, "status", cx);
+    assert!(heard.contains("Waits for the owner's answer"), "{heard}");
     let answer = json!({"action": "answer", "args": {"ask": ask, "allow": true}});
     let said = turn(&chat, &act_prompt(&answer), cx);
     assert!(said.contains("waits for that answer"), "{said}");

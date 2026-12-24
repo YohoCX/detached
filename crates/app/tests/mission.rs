@@ -840,6 +840,13 @@ fn sections_fold_remember_across_missions_and_fold_when_all_done(cx: &mut TestAp
         topic.add_task(sb, "Write the parser", Step::Done);
         let (_, tree2) = member(sb, "web", true);
         second = adopt(sb, "Second", &tree2);
+        tasks::edit(
+            &sb.state,
+            &topic.ws,
+            &second,
+            &tasks::Edit::add("Ship web".into(), Step::Done),
+        )
+        .unwrap();
         of = Some(topic);
     });
     let topic = of.unwrap();
@@ -862,6 +869,7 @@ fn sections_fold_remember_across_missions_and_fold_when_all_done(cx: &mut TestAp
     assert!(shown(app, "1 of 1"));
     assert!(shown(app, "1 passed"));
 
+    // Opening a self-folded section keeps it open for this mission without storing `false`.
     app.update(|w, cx| w.within("mission.tasks").click("fold", cx));
     wait_until(app, |app| app.find(("mission.task", 1usize)).is_some());
     assert_eq!(
@@ -870,9 +878,10 @@ fn sections_fold_remember_across_missions_and_fold_when_all_done(cx: &mut TestAp
     );
     assert_eq!(
         app.update(|_, cx| ui_state::get::<bool>("mission.fold.tasks", cx)),
-        Some(false)
+        None
     );
 
+    // Folding by hand stores `true` across missions.
     app.update(|w, cx| w.within("mission.changes").click("fold", cx));
     wait_until(app, |app| app.find("mission.file.0.0").is_none());
     assert_eq!(
@@ -886,12 +895,47 @@ fn sections_fold_remember_across_missions_and_fold_when_all_done(cx: &mut TestAp
     );
 
     open(app, &second, "mission");
-    wait_until(app, |app| app.find("mission.changes").is_some());
+    wait_until(app, |app| {
+        app.find("mission.changes").is_some() && app.find("mission.tasks").is_some()
+    });
     assert_eq!(
         find_in(app, "mission.changes", "fold").unwrap().expanded(),
         Some(false)
     );
     assert!(app.find("mission.file.0.0").is_none());
+    assert_eq!(
+        find_in(app, "mission.tasks", "fold").unwrap().expanded(),
+        Some(false),
+        "all-done tasks still fold by themselves on another mission"
+    );
+    app.click("mission.tasks.add");
+    wait_until(app, |app| app.find("mission.tasks.field").is_some());
+    app.press("enter");
+    wait_until(app, |app| app.find("mission.tasks.field").is_none());
+
+    // Opening a user-folded section forgets the stored fold.
+    app.update(|w, cx| w.within("mission.changes").click("fold", cx));
+    wait_until(app, |app| app.find("mission.file.0.0").is_some());
+    assert_eq!(
+        app.update(|_, cx| ui_state::get::<bool>("mission.fold.changes", cx)),
+        None
+    );
+
+    // Returning to the first mission keeps its opened self-folded section open while running.
+    open(app, &topic.set.id, "mission");
+    wait_until(app, |app| {
+        app.find(("mission.task", 1usize)).is_some()
+            && app.find("mission.changes").is_some()
+            && app.find("mission.file.0.0").is_some()
+    });
+    assert_eq!(
+        find_in(app, "mission.tasks", "fold").unwrap().expanded(),
+        Some(true)
+    );
+    assert_eq!(
+        find_in(app, "mission.changes", "fold").unwrap().expanded(),
+        Some(true)
+    );
 }
 
 #[gpui_kit::test]
@@ -1097,4 +1141,142 @@ fn mission_head_terminal_toggles_strip_and_changed_file_widens_changes(cx: &mut 
     settle(app);
     assert_eq!(narrow, name(app));
     assert!(few < repos(app), "{few:?}");
+}
+
+#[gpui_kit::test]
+fn waits_for_you_section_sits_between_next_step_and_agents_and_opens_what_waits(
+    cx: &mut TestAppContext,
+) {
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| {
+        claude(sb, &fake());
+        let topic = asked(sb, &[("api", 142, &[("lint", Status::Failed)])]);
+        seed_done_workers(sb, &topic, 1);
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    let core = core(app);
+    open(app, &topic.set.id, "mission");
+    stands(app, "lint failed");
+    wait_until(app, |app| app.find("mission.team").is_some());
+    assert!(
+        app.find("mission.waits").is_none(),
+        "next step card failures are not repeated in Waits for you"
+    );
+
+    tasks::edit(
+        &core,
+        &topic.ws,
+        &topic.set.id,
+        &tasks::Edit::add("Pick the currency".into(), Step::Waiting),
+    )
+    .unwrap();
+    app.update(|_, cx| {
+        let scope = Workspace::get(cx).scope().clone();
+        workset::tasks::get(cx, scope).update(cx, |r, cx| r.refresh(cx));
+    });
+    wait_until(app, |app| app.find(("mission.wait", 0usize)).is_some());
+    assert!(shown(app, "Waits for you"));
+    assert_eq!(
+        label(app, ("mission.wait", 0usize)).as_deref(),
+        Some("Pick the currency")
+    );
+    let next = app.find("mission.next").unwrap().bounds();
+    let waits = app.find("mission.waits").unwrap().bounds();
+    let agents = app.find("mission.team").unwrap().bounds();
+    assert!(
+        next.top() < waits.top() && waits.top() < agents.top(),
+        "order: next={next:?} waits={waits:?} agents={agents:?}"
+    );
+
+    app.click(("mission.wait.open", 0usize));
+    wait_until(app, |app| app.find("mission.tasks.field").is_some());
+}
+
+#[gpui_kit::test]
+fn working_agent_row_shows_activity_beside_name_without_growing_height(cx: &mut TestAppContext) {
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| {
+        claude(sb, &fake());
+        WorkLimit::NoLimit.save(&sb.state).unwrap();
+        let topic = topic(sb, &["api"]);
+        topic.add_task(sb, "Build the search index", Step::Later);
+        marks::mark_repo(&sb.state, &topic.set.members[0].path).unwrap();
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click(SharedString::from(format!("sessions.row.{}", topic.set.id)));
+    wait_until(app, |app| app.find("chat.composer").is_some());
+    let repo = topic.set.members[0].path.clone();
+    let call = work_act(
+        &repo,
+        &format!("Checkout: {repo}\nMission: Retry payments\n\nIndex files\nfake: stall"),
+    );
+    send_lead(app, &topic.ws, &topic.set.id, call);
+
+    let id = |app: &mut VisualTestContext| {
+        app.update(|_, cx| {
+            let worker = inbox::workers(Workspace::get(cx).scope().id(), cx).next()?;
+            worker.read(cx).id.clone()
+        })
+    };
+    wait_until(app, |app| id(app).is_some());
+    let worker_id = id(app).unwrap();
+    let row_id = SharedString::from(format!("mission.worker.{worker_id}"));
+    wait_until(app, |app| {
+        app.find(row_id.clone()).is_some()
+            && app.find(("mission.task", 1usize)).is_some()
+            && shown(app, "sleep")
+    });
+    let worker_bounds = app.find(row_id).unwrap().bounds();
+    let task_bounds = app.find(("mission.task", 1usize)).unwrap().bounds();
+    assert_eq!(worker_bounds.size.height, task_bounds.size.height);
+
+    app.update(|_, cx| {
+        let worker = inbox::workers(Workspace::get(cx).scope().id(), cx).next();
+        if let Some(worker) = worker {
+            inbox::stop(cx, &worker);
+        }
+    });
+    settle(app);
+}
+
+#[gpui_kit::test]
+fn checks_of_several_repositories_collapse_when_the_same_and_keep_failed_first(
+    cx: &mut TestAppContext,
+) {
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| {
+        of = Some(asked(
+            sb,
+            &[
+                (
+                    "r1",
+                    1,
+                    &[("lint", Status::Failed), ("test", Status::Success)],
+                ),
+                ("r2", 2, &[("e2e", Status::Running)]),
+                ("r3", 3, &[("e2e", Status::Running)]),
+                ("r4", 4, &[("test", Status::Success)]),
+                ("r5", 5, &[("test", Status::Success)]),
+                ("r6", 6, &[("test", Status::Success)]),
+            ],
+        ));
+    });
+    let topic = of.unwrap();
+    open(app, &topic.set.id, "mission");
+    // The first repository passed one check, but failed another.
+    wait_until(app, |app| {
+        app.find("mission.check.0.1").is_some()
+            && label(app, "mission.check.running").as_deref() == Some("Running in 2 repositories")
+            && label(app, "mission.check.passed").as_deref() == Some("Passed in 3 repositories")
+    });
+    let failed = app.find("mission.check.0.0").unwrap().bounds();
+    let running = app.find("mission.check.running").unwrap().bounds();
+    let passed = app.find("mission.check.passed").unwrap().bounds();
+    assert!(
+        failed.top() < running.top() && running.top() < passed.top(),
+        "failed first: failed={failed:?} running={running:?} passed={passed:?}"
+    );
 }

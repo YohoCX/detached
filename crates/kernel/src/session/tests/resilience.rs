@@ -789,6 +789,8 @@ fn a_worker_s_ask_goes_to_the_owner_when_the_conductor_is_silent_or_not_in_auto(
     assert!(cx.read(|cx| Waiting::get(cx).ask(&ask).is_none()));
     cx.executor().advance_clock(Duration::from_secs(121));
     wait_until(cx, |cx| Waiting::get(cx).ask(&ask).is_some());
+    let heard = turn(&conductor, "status", cx);
+    assert!(heard.contains("Waits for the owner's answer"), "{heard}");
 
     conductor
         .update(cx, |s, _| s.set(Setting::Mode(Mode::Ask.as_str().into())))

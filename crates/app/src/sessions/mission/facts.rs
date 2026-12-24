@@ -18,6 +18,7 @@ use kernel::workset::acceptance;
 use kernel::workspace::Workspace;
 
 use super::super::changed::{Changed, ChangedFile};
+use super::super::pipeline::{self, Pipe};
 use super::next::{At, Checks, Next, Stand, next};
 
 pub(in crate::sessions) struct Facts {
@@ -190,8 +191,13 @@ impl Facts {
         }
         let files = |r: &RepoFacts| r.files(cx).map_or(0, |files| files.len());
         let changed = self.repos.iter().map(files).sum();
-        if self.changed != changed {
-            self.changed = changed;
+        let mut moved = std::mem::replace(&mut self.changed, changed) != changed;
+        for repo in &self.repos {
+            if let Some(at) = repo.pipeline(cx) {
+                moved |= pipeline::keep(&repo.path, at, cx);
+            }
+        }
+        if moved {
             cx.refresh_windows();
         }
         cx.notify();
@@ -411,6 +417,32 @@ impl RepoFacts {
     pub fn last_runs<'a>(&self, cx: &'a App) -> Vec<&'a Pipeline> {
         let runs = self.runs.as_ref().and_then(|r| r.list.loaded(cx));
         last_runs(runs.and_then(|r| r.value.as_deref()).unwrap_or_default())
+    }
+
+    /// What the pipeline of its merge request is at; None until that is read.
+    fn pipeline(&self, cx: &App) -> Option<Pipe> {
+        self.hosts.loaded(cx)?.value.as_ref()?;
+        let Some(branch) = &self.branch else {
+            return Some(Pipe::Calm);
+        };
+        if !ready(&branch.mr, cx) {
+            return None;
+        }
+        let Some(mr) = self.mr(cx) else {
+            return Some(Pipe::Calm);
+        };
+        let runs = self.runs.as_ref().filter(|r| r.mr == Some(mr.number))?;
+        if !ready(&runs.list, cx) {
+            return None;
+        }
+        let last = self.last_runs(cx);
+        Some(if last.iter().any(|r| r.status == PipelineStatus::Failed) {
+            Pipe::Failed
+        } else if last.iter().any(|r| kforge::active(&r.status)) {
+            Pipe::Runs(mr.number)
+        } else {
+            Pipe::Calm
+        })
     }
 
     /// The checks of the last run.

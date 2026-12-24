@@ -34,8 +34,14 @@ pub fn get(cx: &mut App, scope: Scope) -> Entity<Resource<Tasks>> {
 
 /// The list of `session` in `scope`, once loaded.
 pub fn loaded<'a>(cx: &'a App, scope: &ScopeId, session: &str) -> Option<&'a List> {
-    let tasks = resource::find_named::<Tasks>(cx, scope, KEY)?;
-    tasks.read(cx).value.as_ref()?.get(session)
+    loaded_all(cx, scope)?.get(session)
+}
+
+pub(crate) fn loaded_all<'a>(cx: &'a App, scope: &ScopeId) -> Option<&'a Tasks> {
+    resource::find_named::<Tasks>(cx, scope, KEY)?
+        .read(cx)
+        .value
+        .as_ref()
 }
 
 /// `done` of `total` of the current workspace's `session`, once loaded and with tasks.

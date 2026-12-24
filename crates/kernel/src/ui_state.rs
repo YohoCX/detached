@@ -120,6 +120,13 @@ pub fn set(key: &str, value: impl Serialize, cx: &mut App) {
     schedule_write(cx);
 }
 
+/// Forgets `key` in memory and writes `ui.json` off the UI thread after a short debounce.
+pub fn remove(key: &str, cx: &mut App) {
+    if cx.has_global::<UiState>() && cx.global_mut::<UiState>().values.remove(key).is_some() {
+        schedule_write(cx);
+    }
+}
+
 fn schedule_write(cx: &mut App) {
     let s = cx.default_global::<UiState>();
     if s.file.is_none() {
@@ -307,6 +314,11 @@ mod tests {
                 get::<Vec<String>>("sidebar.collapsed", cx).unwrap(),
                 ["workspace:Default"]
             );
+            remove("size.repos", cx);
+            assert_eq!(get::<f64>("size.repos", cx), None);
+            flush(cx);
+            init(dir.path(), cx);
+            assert_eq!(get::<f64>("size.repos", cx), None);
         });
     }
 

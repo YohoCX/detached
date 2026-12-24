@@ -458,7 +458,7 @@ pub(crate) fn ask_session(
     (run.workspace() == scope && run.entry_id() == entry).then_some(s)
 }
 
-pub(crate) fn session_ask_counts(scope: &ScopeId, cx: &App) -> HashMap<String, usize> {
+pub(crate) fn session_wait_counts(scope: &ScopeId, cx: &App) -> HashMap<String, usize> {
     let waiting = Waiting::get(cx);
     let mut counts = HashMap::new();
     if scope.is_local() {
@@ -468,16 +468,33 @@ pub(crate) fn session_ask_counts(scope: &ScopeId, cx: &App) -> HashMap<String, u
             };
             let Some(s) = session.upgrade() else { continue };
             let run = s.read(cx);
-            if run.workspace() == scope {
-                let id = run.who.workset.as_ref().map_or(MAIN, |(_, id)| id);
-                *counts.entry(id.to_owned()).or_default() += 1;
+            if run.workspace() != scope {
+                continue;
+            }
+            let id = owning_chat(entry, session.entity_id(), cx)
+                .and_then(|c| c.read(cx).owner().map(|(_, id)| id.to_owned()))
+                .or_else(|| run.who.workset.as_ref().map(|(_, id)| id.clone()))
+                .or_else(|| run_mission(session.entity_id(), cx).map(|(_, id)| id))
+                .unwrap_or_else(|| MAIN.into());
+            *counts.entry(id).or_default() += 1;
+        }
+        for (repo, checkout) in &waiting.repos {
+            let here = |(ws, _): &&Place| ws == &scope.workspace;
+            let places: Vec<_> = checkout.places.iter().filter(here).collect();
+            for entry in checkout.entries.iter().filter(|_| !places.is_empty()) {
+                if let Kind::Council { task, round, .. } = &entry.kind
+                    && let Some((id, _)) = round_mission(scope, repo, task, round, cx)
+                {
+                    *counts.entry(id).or_default() += 1;
+                    continue;
+                }
+                for (_, id) in &places {
+                    *counts.entry(id.clone()).or_default() += 1;
+                }
             }
         }
     } else if let Some(entries) = waiting.mirrors.get(scope) {
         for entry in entries.values() {
-            if !matches!(entry.kind, Kind::Ask { .. }) {
-                continue;
-            }
             if entry.worksets.is_empty() {
                 *counts.entry(MAIN.to_owned()).or_default() += 1;
             } else {
