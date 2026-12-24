@@ -23,7 +23,7 @@ crates/core/src/git/log.rs stream 173
 crates/core/src/git/runner.rs run 199
 crates/core/src/inbox.rs report 123
 crates/core/src/plugins/mcp.rs ensure_server 141
-crates/core/src/plugins/validate.rs manifest 249
+crates/core/src/plugins/validate.rs manifest 214
 crates/core/src/processes/gate.rs run_check 159
 crates/core/src/sessions/acceptance.rs accept 125
 crates/core/src/sessions/acceptance/draft.rs one_turn 195

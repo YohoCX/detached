@@ -3,7 +3,7 @@ use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
 use super::schema::{
-    Binary, HOOK_EVENTS, MIN_POLL_SECS, MIN_SCHEDULE_SECS, Manifest, SettingKind, SettingValue,
+    Binary, HOOK_EVENTS, MIN_POLL_SECS, MIN_SCHEDULE_SECS, Manifest, SettingKind, SettingValue, Tab,
 };
 use super::{catalog, mcp, other};
 use crate::error::Result;
@@ -85,42 +85,7 @@ pub(super) fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
         if !tabs.insert(&t.id) {
             return Err(other(format!("Two tabs are {}", t.id)));
         }
-        if t.source.is_some() == t.tui.is_some() {
-            return Err(other(format!("Tab {} needs one of source and tui", t.id)));
-        }
-        if t.tui.is_some()
-            && !(t.columns.is_empty()
-                && t.actions.is_empty()
-                && t.detail.is_none()
-                && t.url.is_none()
-                && t.poll_secs.is_none())
-        {
-            return Err(other(format!(
-                "Tab {}: a TUI has no columns, actions, detail, url or poll_secs",
-                t.id
-            )));
-        }
-        if t.detail.as_deref().is_some_and(|f| f.trim().is_empty()) {
-            return Err(other(format!("Tab {}: detail field cannot be empty", t.id)));
-        }
-        if t.url.as_deref().is_some_and(|f| f.trim().is_empty()) {
-            return Err(other(format!("Tab {}: url field cannot be empty", t.id)));
-        }
-        if let Some(secs) = t.poll_secs
-            && secs < MIN_POLL_SECS
-        {
-            return Err(other(format!(
-                "Tab {}: poll_secs must be at least {MIN_POLL_SECS}",
-                t.id
-            )));
-        }
-        let mut actions = BTreeSet::new();
-        for a in &t.actions {
-            id(&a.id)?;
-            if !actions.insert(&a.id) {
-                return Err(other(format!("Tab {} has two actions {}", t.id, a.id)));
-            }
-        }
+        check_tab(t)?;
     }
     let mut global_actions = BTreeSet::new();
     for a in &m.actions {
@@ -302,6 +267,46 @@ pub(super) fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
     }
     check_docs_and_files(&m, version)?;
     Ok(m)
+}
+
+fn check_tab(t: &Tab) -> Result<()> {
+    if t.source.is_some() == t.tui.is_some() {
+        return Err(other(format!("Tab {} needs one of source and tui", t.id)));
+    }
+    if t.tui.is_some()
+        && !(t.columns.is_empty()
+            && t.actions.is_empty()
+            && t.detail.is_none()
+            && t.url.is_none()
+            && t.poll_secs.is_none())
+    {
+        return Err(other(format!(
+            "Tab {}: a TUI has no columns, actions, detail, url or poll_secs",
+            t.id
+        )));
+    }
+    if t.detail.as_deref().is_some_and(|f| f.trim().is_empty()) {
+        return Err(other(format!("Tab {}: detail field cannot be empty", t.id)));
+    }
+    if t.url.as_deref().is_some_and(|f| f.trim().is_empty()) {
+        return Err(other(format!("Tab {}: url field cannot be empty", t.id)));
+    }
+    if let Some(secs) = t.poll_secs
+        && secs < MIN_POLL_SECS
+    {
+        return Err(other(format!(
+            "Tab {}: poll_secs must be at least {MIN_POLL_SECS}",
+            t.id
+        )));
+    }
+    let mut actions = BTreeSet::new();
+    for a in &t.actions {
+        id(&a.id)?;
+        if !actions.insert(&a.id) {
+            return Err(other(format!("Tab {} has two actions {}", t.id, a.id)));
+        }
+    }
+    Ok(())
 }
 
 fn check_docs_and_files(m: &Manifest, version: i64) -> Result<()> {
