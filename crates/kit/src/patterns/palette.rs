@@ -7,7 +7,7 @@ use gpui_kit::base::{Dialog, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
     RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle,
-    Window, div,
+    Window, div, prelude::FluentBuilder,
 };
 
 use super::sheet::{Close, veil};
@@ -22,7 +22,8 @@ pub struct Palette {
     name: SharedString,
     field: Field<InputMode>,
     width: Pixels,
-    most: Option<Pixels>,
+    most: Pixels,
+    tall: bool,
     ends: Vec<AnyElement>,
     under: Vec<AnyElement>,
     rows: AnyElement,
@@ -43,7 +44,8 @@ pub fn palette(
         name: name.into(),
         field,
         width: sheet::FIND,
-        most: None,
+        most: height::menu(),
+        tall: false,
         ends: Vec::new(),
         under: Vec::new(),
         rows: div().into_any_element(),
@@ -59,10 +61,16 @@ impl Palette {
         self
     }
 
-    /// For lines of a file; it keeps its height while they come in.
+    /// For lines of a file.
     pub fn wide(mut self) -> Self {
         self.width = sheet::WIDE;
-        self.most = Some(height::menu() * 1.5);
+        self.most = height::menu() * 1.5;
+        self
+    }
+
+    /// Keeps its whole height while rows come in.
+    pub fn tall(mut self, tall: bool) -> Self {
+        self.tall = tall;
         self
     }
 
@@ -171,12 +179,8 @@ impl RenderOnce for Palette {
         let (id, name, close) = (self.id.clone(), self.name.clone(), self.close.clone());
         let tall = window.viewport_size().height;
         let room = tall - tall / 8. - space::XL;
-        let (fixed, most) = (self.most, self.most.unwrap_or(height::menu()));
-        let face = self.face(cx).max_h(most.min(room));
-        let face = match fixed {
-            Some(high) => face.h(high.min(room)),
-            None => face,
-        };
+        let (high, full) = (self.most.min(room), self.tall);
+        let face = self.face(cx).max_h(high).when(full, |face| face.h(high));
         let place = div().max_w_full().px(space::XL).child(
             div()
                 .id(id)
