@@ -8,7 +8,9 @@ use crate::archive;
 use crate::common::mission::{Topic, topic};
 use crate::common::*;
 use detached_app::{chat, dock, panel};
+use detached_core::adapters::CLAUDE;
 use detached_core::chat_index::{self, Home};
+use detached_core::chat_settings::Preset;
 use detached_core::council::marks;
 use detached_core::inbox::{Message, Saved, Store, WorkerOutcome, WorkerReport};
 use detached_core::processes::{self, Agents, Definition, gate};
@@ -1314,4 +1316,38 @@ fn checks_of_several_repositories_collapse_when_the_same_and_keep_failed_first(
         failed.top() < running.top() && running.top() < passed.top(),
         "failed first: failed={failed:?} running={running:?} passed={passed:?}"
     );
+}
+
+#[gpui_kit::test]
+fn an_ask_in_sight_in_the_chat_is_not_told_beside_it_too(cx: &mut TestAppContext) {
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| {
+        claude(sb, &fake());
+        Preset::save(&sb.state, |p| {
+            p.choices(CLAUDE.id).mode = Some("ask".into());
+        })
+        .unwrap();
+        of = Some(topic(sb, &["api"]));
+    });
+    let topic = of.unwrap();
+    app.simulate_resize(size(px(1600.), px(1000.)));
+    app.click(SharedString::from(format!("sessions.row.{}", topic.set.id)));
+    wait_until(app, |app| app.find("chat.composer").is_some());
+    app.update(|w, cx| panel::open_tool("mission", w, cx));
+    send_lead(app, &topic.ws, &topic.set.id, "ask".into());
+    let asked = |app: &mut VisualTestContext| {
+        app.update(|_, cx| {
+            kernel::waiting::asks_in(&topic.ws, &topic.set.id, cx)
+                .next()
+                .is_some()
+        })
+    };
+    wait_until(app, asked);
+    settle(app);
+    assert!(app.find("mission.chat").is_some() && app.find("mission.panel.sheet").is_some());
+    assert!(app.find("mission.waits").is_none());
+
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "pane.maximize"));
+    wait_until(app, |app| app.find("mission.waits").is_some());
+    assert!(app.find("mission.chat").is_none());
 }

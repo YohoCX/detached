@@ -30,8 +30,8 @@ use held::Held;
 pub(crate) use hooks::*;
 pub(crate) use panes::open_companion;
 pub(crate) use place::{
-    Fill, bring_panel, columns, hide_panel, place, set_panel_width, set_place, show_panel,
-    toggle_fill,
+    Fill, bring_panel, chat_in_sight, columns, hide_panel, place, set_panel_width, set_place,
+    show_panel, toggle_fill,
 };
 use place::{Place, widen};
 pub use saved::save_current;

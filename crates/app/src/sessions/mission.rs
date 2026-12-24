@@ -32,7 +32,7 @@ use kit::patterns::{Section, empty, list_row, section};
 use kit::tokens::space;
 
 use super::{checks, team};
-use crate::dock::{self, DocKind};
+use crate::dock::{self, DocKind, chat_in_sight};
 use crate::pages::Badge;
 use acts::How;
 use facts::{Facts, set};
@@ -250,7 +250,7 @@ impl Render for Mission {
         let card = next.map(|next| self.card(&next, cx).into_any_element());
         let trouble = trouble::banners(cx);
         let plain = Workspace::get(cx).session_id() == MAIN;
-        let waits = waits::group(cx);
+        let waits = waits::group(chat_in_sight(cx), cx);
         let team = self.team.read(cx).group(cx);
         let tasks = self.tasks.group(cx);
         let changed = match plain {

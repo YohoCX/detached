@@ -1,6 +1,7 @@
 //! How the chat and the panel of a mission share the page.
 
 use gpui_kit::{App, Pixels, Window, px};
+use kernel::doc::Doc;
 use kernel::ui_state;
 use kit::tokens::{files as file_size, space, width, window as size};
 use serde::{Deserialize, Serialize};
@@ -169,6 +170,12 @@ pub(crate) fn columns(room: Pixels, cx: &App) -> Columns {
 fn shown(cx: &App) -> Columns {
     let room = cx.try_global::<Layouts>().map(|l| l.room.get());
     columns(room.unwrap_or_default(), cx)
+}
+
+/// The mission's chat, unless the panel stands over it.
+pub(crate) fn chat_in_sight(cx: &App) -> Option<Doc> {
+    let tab = chats::chat(cx).filter(|_| shown(cx).chat)?;
+    Some(tab.read(cx).doc.clone())
 }
 
 /// Changes the place as the person wants it, which no longer changes by itself.

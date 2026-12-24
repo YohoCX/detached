@@ -98,13 +98,19 @@ fn entry_row(at: usize, entry: &Entry, cx: &App) -> ListRow {
     })
 }
 
-pub(super) fn group(cx: &Context<Mission>) -> Option<Section> {
+/// Without those of the chat `beside` the panel, which shows them itself.
+pub(super) fn group(beside: Option<Doc>, cx: &Context<Mission>) -> Option<Section> {
     let w = Workspace::get(cx);
     let scope = w.scope().id();
     let session_id = w.session_id();
     let mut rows = Vec::new();
 
-    for entry in waits_in(&scope.workspace, session_id, cx) {
+    let beside = match beside {
+        Some(Doc::Chat { repo, n }) => chat::find(&repo, n, cx),
+        _ => None,
+    };
+    let told = |entry: &&Entry| beside.is_some() && waiting::entry_chat(entry, cx) == beside;
+    for entry in waits_in(&scope.workspace, session_id, cx).filter(|e| !told(e)) {
         rows.push(entry_row(rows.len(), entry, cx));
     }
 
