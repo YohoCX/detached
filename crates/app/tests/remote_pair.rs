@@ -931,7 +931,10 @@ fn escape_closes_pairing_sheets_with_one_sheet_even_when_inputs_are_focused(
     for input in ["remote.connect.code", "remote.connect.name"] {
         app.update(|w, cx| detached_app::actions::dispatch(w, cx, "remote.connect"));
         settle(&app);
-        app.click("remote.connect.computer");
+        // The second time it opens where the code was typed.
+        if input == "remote.connect.code" {
+            app.click("remote.connect.computer");
+        }
         app.click(input);
         app.input("partial");
         app.press("escape");

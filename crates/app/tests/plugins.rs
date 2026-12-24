@@ -194,6 +194,19 @@ fn a_folder_table_confirms_before_dropping_and_reloads_rows(cx: &mut TestAppCont
         app.find("plugin.row.1")
             .is_some_and(|row| row.label() == Some(second_label.as_str()))
     });
+    app.update(|w, cx| w.hover("plugin.row.1", cx));
+    settle(app);
+    app.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    settle(app);
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        let texts = gpui_kit::base::test_support::texts(w);
+        let tip = texts
+            .iter()
+            .any(|t| t.visible() && t.text() == second_label);
+        assert!(tip, "a long row says all of itself in its tip");
+    });
     assert_eq!(app.find("plugin.row.copy").unwrap().disabled(), Some(true));
     let rows_before = app.find("plugin.rows").unwrap().bounds();
     app.click("plugin.row.1");
@@ -225,7 +238,7 @@ fn a_folder_table_confirms_before_dropping_and_reloads_rows(cx: &mut TestAppCont
         app.find("plugin.confirm.cancel").unwrap().focused(),
         Some(true)
     );
-    app.press("enter");
+    enter(app);
     wait_until(app, |cx| {
         cx.find("plugin.action.drop")
             .is_some_and(|e| e.disabled() != Some(true))
@@ -2515,7 +2528,7 @@ fn a_new_plugin_goes_to_the_installed_and_its_tab_uses_dense_rows_and_copy_icon(
         "plugin table row should be dense: {row0:?}"
     );
 
-    // Hovering a row shows its full label in the tooltip.
+    // A row that shows all of itself has no tip.
     app.update(|w, cx| w.hover("plugin.row.0", cx));
     settle(&app);
     app.executor().advance_clock(Duration::from_secs(1));
@@ -2528,10 +2541,10 @@ fn a_new_plugin_goes_to_the_installed_and_its_tab_uses_dense_rows_and_copy_icon(
             .map(|t| t.text().to_string())
             .collect();
         assert!(
-            visible
+            !visible
                 .iter()
                 .any(|t| t.contains("Database first · Owner first")),
-            "row tooltip must carry full row label; got {visible:?}"
+            "{visible:?}"
         );
     });
 

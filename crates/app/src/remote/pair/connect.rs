@@ -154,9 +154,7 @@ impl ConnectSheet {
             InputEvent::Change if this.faults[1].take().is_some() => cx.notify(),
             _ => {}
         });
-        if let ConnectStep::Paste(_) = step {
-            focus(&code_input, window, cx);
-        }
+        code_input.update(cx, |code, cx| code.select_all(window, cx));
         Self {
             code_input,
             name_input,
@@ -171,7 +169,10 @@ impl ConnectSheet {
 
     fn choose(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
         self.step = ConnectStep::Paste(way);
-        focus(&self.code_input, window, cx);
+        let input = self.code_input.clone();
+        window.defer(cx, move |window, cx| {
+            input.update(cx, |input, cx| input.focus(window, cx))
+        });
         cx.notify();
     }
 
@@ -472,17 +473,6 @@ impl ConnectSheet {
             ),
         }
     }
-}
-
-/// The keyboard to the code, all of it selected, so that a new one replaces it.
-fn focus(code: &Entity<InputState>, window: &mut Window, cx: &mut Context<ConnectSheet>) {
-    let code = code.clone();
-    window.defer(cx, move |window, cx| {
-        code.update(cx, |code, cx| {
-            code.focus(window, cx);
-            code.select_all(window, cx);
-        });
-    });
 }
 
 async fn open_knock_pipe(

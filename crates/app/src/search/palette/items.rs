@@ -72,12 +72,6 @@ fn can_run(item: &Item) -> bool {
     !matches!(item, Item::Action(_, Some(_)))
 }
 
-/// What cannot be done here comes after what can.
-fn runnable_first(mut rows: Vec<Row>) -> Vec<Row> {
-    rows.sort_by_key(|row| !can_run(&row.item));
-    rows
-}
-
 /// `items` under their names, in the order of `names`.
 fn grouped(items: Vec<Item>, names: &[&'static str], of: fn(&Item) -> &'static str) -> Vec<Group> {
     let of_name = |name: &'static str| {
@@ -112,7 +106,7 @@ impl Palette {
                     .map(|(a, off)| Item::Action(a, off))
                     .collect();
                 if !query.trim().is_empty() {
-                    return runnable_first(hits(&git, &query));
+                    return hits(&git, &query);
                 }
                 git.retain(can_run);
                 let names = ["Sync", "Branches", "History and merge requests"];
@@ -208,7 +202,7 @@ impl Palette {
                 .map(|(a, off)| Item::Action(a, off)),
         );
         if !query.trim().is_empty() {
-            let mut rows = runnable_first(hits(&items, query));
+            let mut rows = hits(&items, query);
             self.append_ext_docs(&mut rows);
             return rows;
         }
@@ -241,7 +235,7 @@ impl Palette {
             .partition(|i| matches!(i, Item::Action(a, _) if a.group == actions::Group::Plugins));
         let mut rows = listed(vec![
             ("Missions", missions),
-            ("Actions", few(runnable_first(hits(&actions, query)))),
+            ("Actions", few(hits(&actions, query))),
             ("Files", self.files.clone()),
             ("Branches", few(hits(&self.branches, query))),
             ("Merge requests", few(hits(&merge_requests(cx), query))),

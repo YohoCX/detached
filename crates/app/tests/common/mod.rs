@@ -22,8 +22,8 @@ use gpui_kit::base::dock::{DockPlacement, PaneRef};
 use gpui_kit::platform::{current_headless_renderer, current_platform};
 use gpui_kit::test::{ElementSnapshot, TestQueryExt, TestWindowExt};
 use gpui_kit::{
-    AnyWindowHandle, App, Context, ElementId, HeadlessAppContext, Role, ScrollDelta, SharedString,
-    TestAppContext, VisualTestContext, Window, point, px,
+    AnyWindowHandle, App, Context, ElementId, HeadlessAppContext, KeyUpEvent, Keystroke, Role,
+    ScrollDelta, SharedString, TestAppContext, VisualTestContext, Window, point, px,
 };
 use kernel::activity::{Activity, Level};
 use kernel::calls::Pipe;
@@ -1386,6 +1386,14 @@ impl Drive for VisualTestContext {
 
 pub fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
     cx.find(id).and_then(|e| e.label().map(String::from))
+}
+
+/// Presses Enter and lets it go, which is what presses a button that has the keyboard.
+pub fn enter(cx: &mut VisualTestContext) {
+    cx.press("enter");
+    let keystroke = Keystroke::parse("enter").unwrap();
+    cx.simulate_event(KeyUpEvent { keystroke });
+    settle(cx);
 }
 
 /// Shows a mission with its room in the panel.

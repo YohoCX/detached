@@ -391,7 +391,7 @@ fn a_machine_shuts_others_out_and_forgets_this_one(cx: &mut TestAppContext) {
     let other = row(&far, &lost);
     tap(app, &[there(), other.clone(), "shutOut".into()]);
     wait_until(app, |cx| cx.find("machine.shutOut.cancel").is_some());
-    app.press("enter");
+    enter(app);
     wait_until(app, |cx| cx.find("machine.shutOut").is_none());
     assert!(paired(&far.host, &lost));
     tap(app, &[there(), other, "shutOut".into()]);

@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use gpui_kit::{
-    AnyElement, App, Context, Entity, IntoElement, ParentElement, Render, Styled, Window,
+    AnyElement, App, Context, Entity, Focusable, IntoElement, ParentElement, Render, Styled, Window,
 };
 use kernel::remote::Remote;
 use kit::Tone;
@@ -34,13 +34,17 @@ impl Render for ConnectSheet {
             } => connected(invitation, remote, cx),
         };
         let (title, sub) = self.head();
-        sheet_page(
+        let sheet = sheet_page(
             "remote.connect.sheet",
             title,
             small(sub).dim().wraps(),
             body,
             acts,
-        )
+        );
+        match self.step {
+            ConnectStep::Paste(_) => sheet.first(&self.code_input.focus_handle(cx)),
+            _ => sheet,
+        }
     }
 }
 

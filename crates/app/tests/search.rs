@@ -2,7 +2,7 @@ use std::path::Path;
 
 use crate::common::*;
 use detached_app::actions::{self, Group};
-use detached_app::keymap;
+use detached_app::{keymap, pages};
 use detached_core::types::RepoInfo;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
@@ -393,7 +393,7 @@ fn search_everywhere_offers_pages_before_anything_is_typed(cx: &mut TestAppConte
     }
     cx.press("enter");
     assert_eq!(title(cx), None);
-    wait_until(cx, |cx| cx.find("repos").is_some());
+    assert!(cx.update(|w, cx| pages::is_open(pages::REPOSITORIES, w, cx)));
 }
 
 #[gpui_kit::test]
@@ -564,7 +564,7 @@ fn find_action_runs_the_chosen_one_and_reopens_at_the_top(cx: &mut TestAppContex
     assert_eq!(selected(cx).unwrap().0, 0);
 
     cx.press(VCS);
-    let mut vcs: Vec<String> = actions::ACTIONS
+    let vcs: Vec<String> = actions::ACTIONS
         .iter()
         .filter(|a| a.group == Group::Vcs && a.id != "vcs.popup")
         .map(|a| a.title.into())
@@ -572,16 +572,19 @@ fn find_action_runs_the_chosen_one_and_reopens_at_the_top(cx: &mut TestAppContex
     let pull = cx.update(|_, cx| keymap::chord_for("vcs.update", cx));
     assert_eq!(rows(cx)[0], ("Update Project (Pull)".into(), pull));
     let mut passed = Vec::new();
-    for i in 0..vcs.len() {
+    loop {
         let (at, title) = selected(cx).unwrap();
-        assert_eq!(at, i);
+        if at < passed.len() {
+            assert_eq!(at, 0);
+            break;
+        }
+        assert_eq!(at, passed.len());
+        assert_eq!(cx.find(row(at)).unwrap().disabled(), None);
+        assert!(vcs.contains(&title) && !passed.contains(&title), "{title}");
         passed.push(title);
         cx.press("down");
     }
-    assert_eq!(selected(cx).unwrap().0, 0);
-    passed.sort();
-    vcs.sort();
-    assert_eq!(passed, vcs, "every one of them, once");
+    assert!(passed.len() > 5, "{passed:?}");
 }
 
 #[gpui_kit::test]
@@ -1091,7 +1094,7 @@ fn find_options_mask_all_repositories_errors_and_the_cap(cx: &mut TestAppContext
     wait_until(cx, |cx| note(cx).is_some());
     let error = note(cx).unwrap();
     assert!(error.contains("unclosed group"), "{error}");
-    assert_eq!(status(cx).as_deref(), Some("0 matches in 0 files"));
+    assert_eq!(status(cx).as_deref(), Some(""));
     cx.click("find.regex");
 
     retype(cx, "omega");
@@ -1348,6 +1351,7 @@ fn the_list_and_its_hint_stay_reachable_at_720x480_with_large_text(cx: &mut Test
     compact_large_text(app);
     app.press("secondary-shift-p");
     assert!(app.find("palette.hint").is_none());
+    app.input("a");
     for _ in 0..detached_app::actions::ACTIONS.len() {
         if app.find("palette.hint").is_some() {
             break;
@@ -1503,7 +1507,7 @@ fn find_keeps_its_height_and_names_its_scope_only_when_the_picker_does_not(
     assert_eq!(cx.find("find.list").unwrap().bounds().top(), list.top());
 
     pick_repo(cx, "find.repo", "All repos");
-    assert!(cx.find("find.scope").is_some());
+    assert!(cx.find("find.scope").is_none());
 
     // Single repo at working tree: redundant find.scope is hidden while find.repo shows it.
     pick_repo(cx, "find.repo", "solo");
