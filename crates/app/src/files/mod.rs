@@ -144,8 +144,8 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     crate::settings::register_page(
         cx,
         "files",
-        "Files",
-        crate::settings::Group::General,
+        "Hidden files",
+        crate::settings::Group::Repositories,
         settings::page,
     );
     let project = ToolSpec {

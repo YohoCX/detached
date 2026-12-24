@@ -299,6 +299,12 @@ pub(crate) fn sink(window: &Window, cx: &mut App) {
     set(None, window, cx);
 }
 
+/// Takes away the palette and what floats.
+pub(crate) fn clear(window: &Window, cx: &mut App) {
+    close_others(cx);
+    sink(window, cx);
+}
+
 pub(crate) fn afloat(window: &Window, cx: &App) -> Option<&'static str> {
     Some(of(window, cx)?.read(cx).shown.as_ref()?.0)
 }

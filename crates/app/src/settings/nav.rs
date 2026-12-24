@@ -43,18 +43,26 @@ const PAGES: &[(&str, &[&str])] = &[
         "keymap",
         &["Shortcuts", "Leader key", "Double Shift", "Terminal keys"],
     ),
-    ("files", &["Hidden files"]),
-    ("updates", &["Version", "Command line", "Tour", "Log"]),
-    ("agents", &["Log in", "Council", "Versions", "Keep awake"]),
+    (
+        "updates",
+        &["Version", "Command line", "First start", "Tour", "Log"],
+    ),
+    ("agents", &["Log in", "Versions", "Path to the program"]),
     (
         "chat",
-        &["Model", "Effort", "Permission mode", "Default provider"],
+        &[
+            "Model",
+            "Effort",
+            "Permission mode",
+            "Second opinion",
+            "Default agent",
+        ],
     ),
     (
         "asks",
         &["Push into main", "Deploy", "Always allowed", "Approvals"],
     ),
-    ("usage", &["Tokens", "Costs", "Pricing", "Limits"]),
+    ("usage", &["Workers", "Councils", "Keep awake", "Costs"]),
     ("accounts", &["GitLab", "GitHub", "Jira", "Tokens"]),
     (
         "remote",
@@ -75,8 +83,10 @@ const PAGES: &[(&str, &[&str])] = &[
             "Exceptions",
         ],
     ),
-    ("workspace", &["Repositories", "Knowledge base"]),
-    ("plugins", &["Catalog", "MCP tools", "Hooks"]),
+    ("workspace", &["Folders", "Read-only repositories"]),
+    ("files", &["File tree"]),
+    ("plugins", &["MCP tools", "Hooks", "Secrets"]),
+    ("catalog", &["Add a plugin", "From Git", "From a folder"]),
 ];
 
 /// Where page `id` stands among the others; one that is not known comes last.

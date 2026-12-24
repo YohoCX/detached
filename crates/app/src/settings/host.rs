@@ -8,6 +8,7 @@ use gpui_kit::{
 };
 use kernel::calls::ScopeId;
 use kernel::workspace::Workspace;
+use kit::patterns::Sought;
 
 use super::screen::Screen;
 use super::{
@@ -76,7 +77,7 @@ struct Host {
 
 impl Host {
     fn open(&mut self, e: &Open, window: &mut Window, cx: &mut Context<Self>) {
-        crate::window::sink(window, cx);
+        window::clear(window, cx);
         if e.1.is_some_and(|target| target != self.window) {
             return;
         }
@@ -152,6 +153,7 @@ impl Host {
 
     fn save_open(&mut self, cx: &mut Context<Self>) -> Option<FocusHandle> {
         let (screen, _) = self.screen.take()?;
+        cx.set_global(Sought::default());
         let (context, pages, agents, sharing, return_focus) = {
             let screen = screen.read(cx);
             let pages = screen

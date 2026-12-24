@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use detached_core::settings::repo_defaults::Resolver;
-use gpui_kit::base::{FocusTrapElement, POPUP_PRIORITY, TestSupportExt};
+use gpui_kit::base::{FocusTrapElement, TestSupportExt};
 use gpui_kit::{
     AnyView, App, AppContext, Context, DismissEvent, Entity, EntityId, EventEmitter, FocusHandle,
     Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Point, Render,
@@ -16,6 +16,7 @@ use kit::basis::{Icon, column, row};
 use kit::controls::icon_button;
 use kit::frame::{frame, narrow};
 use kit::input::{Enter, Escape, InputEvent, InputState, MoveDown, MoveUp};
+use kit::patterns::Sought;
 use kit::tokens::{space, width};
 
 use super::host::{AgentPageKey, DraftContext, Drafts};
@@ -64,6 +65,8 @@ impl Screen {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
         let _filter = cx.subscribe(&filter, |this: &mut Self, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
+                let query = this.filter.read(cx).value().trim().to_owned();
+                cx.set_global(Sought(query.into()));
                 let visible = this.visible_nav(cx);
                 let cur = this.selected_nav(cx);
                 if cur.as_ref().is_none_or(|c| !visible.contains(c))
@@ -274,7 +277,10 @@ impl Screen {
             }))
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                 if this.filter_focused(window, cx) {
-                    cx.emit(DismissEvent);
+                    match this.filter.read(cx).value().is_empty() {
+                        true => cx.emit(DismissEvent),
+                        false => (this.filter).update(cx, |f, cx| f.set_value("", window, cx)),
+                    }
                     cx.stop_propagation();
                 }
             }))
@@ -364,8 +370,7 @@ impl Render for Screen {
                 .child(screen)
                 .focus_trap("settings.trap", &self.focus),
         );
-        // After the top bar's popups at their priority; its own selects nest, so they draw over it.
-        deferred(anchored().position(point(px(0.), px(0.))).child(all))
-            .with_priority(POPUP_PRIORITY)
+        // Over the window, under every sheet and menu, which open over Settings too.
+        deferred(anchored().position(point(px(0.), px(0.))).child(all)).with_priority(1)
     }
 }

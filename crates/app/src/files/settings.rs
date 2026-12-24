@@ -1,4 +1,4 @@
-//! The Files page of Settings: names the file tree hides in every repository.
+//! The Hidden files page of Settings: names the file tree hides in every repository.
 
 use detached_core::git::files::{self, TreeSettings};
 use gpui_kit::{
@@ -10,7 +10,7 @@ use kernel::calls::{FileSettingsEdit, Scope, ScopeId, WriteOutcome};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::row;
+use kit::basis::{row, small};
 use kit::controls::{FieldEvent, FieldState, button, field};
 use kit::patterns::{said, setting, settings, settings_page};
 
@@ -161,13 +161,12 @@ impl Render for Page {
             );
         let fault = self.fault.clone();
         let fault = fault.map(|f| said("files.hidden.error", f, Tone::Bad));
-        settings_page("settings.files", "Files", []).child(
+        settings_page("settings.files", "Hidden files", []).child(
             settings()
-                .title("Hidden files")
-                .about("The file tree leaves them out in every repository")
-                .children(rows)
+                .child(small("The file tree leaves them out in every repository").dim())
                 .child(add)
-                .children(fault),
+                .children(fault)
+                .children(rows),
         )
     }
 }

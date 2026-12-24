@@ -269,10 +269,7 @@ fn the_pages_list_by_group_and_a_registered_one_shows_in_its_own(cx: &mut TestAp
     });
     cx.press("secondary-,");
     let groups: [(&str, &[&str]); 5] = [
-        (
-            "general",
-            &["Appearance", "Alerts", "Keys", "Files", "Updates"],
-        ),
+        ("general", &["Appearance", "Alerts", "Keys", "Updates"]),
         (
             "agents",
             &[
@@ -282,7 +279,10 @@ fn the_pages_list_by_group_and_a_registered_one_shows_in_its_own(cx: &mut TestAp
                 "Limits and prices",
             ],
         ),
-        ("repositories", &["Repositories", "Workspaces"]),
+        (
+            "repositories",
+            &["Repositories", "Workspaces", "Hidden files"],
+        ),
         ("plugins", &["Installed", "Catalog"]),
         (
             "connections",
@@ -989,7 +989,7 @@ fn settings_nav_moves_with_j_k_filters_pages_and_traps_focus(cx: &mut TestAppCon
 
     // A page is found by a setting it holds, too.
     cx.press("secondary-a");
-    cx.input("knowledge");
+    cx.input("read-only");
     assert!(on(cx, "workspace"));
     assert!(cx.find("settings.nav.keymap").is_none());
     for setting in ["text size", "pinch"] {
@@ -1042,15 +1042,18 @@ fn the_groups_of_settings_are_at_the_top_and_open_their_pages(cx: &mut TestAppCo
 
     // The keys go through the pages of all groups, and a search looks in all of them.
     cx.click("settings.group.general");
-    for _ in 0..5 {
+    for _ in 0..4 {
         cx.press("j");
     }
     assert!(picked(cx, "agents"));
     cx.press("/");
-    cx.input("token");
-    for page in ["settings.nav.usage", "settings.nav.accounts"] {
+    cx.input("council");
+    for page in ["settings.nav.usage", "settings.nav.repositories"] {
         assert!(cx.find(page).is_some(), "{page}");
     }
+    // Escape clears the words first, and closes Settings only then.
+    cx.press("escape");
+    assert!(cx.find("settings.nav.repositories").is_none());
     cx.click("settings.group.general");
     assert!(cx.find("settings.nav.usage").is_none());
 
@@ -1253,6 +1256,8 @@ fn a_section_with_its_own_environments_says_so(cx: &mut TestAppContext) {
     assert!(cx.find("repos.exception.0.env.reset").is_some());
 
     // Values that go for good are asked about first.
+    reveal(cx, "settings.body", ("repos.exception.toggle", 0usize));
+    cx.click(("repos.exception.toggle", 0usize));
     let has_values = |cx: &mut gpui_kit::VisualTestContext| {
         let repo = cx.workspace(|w, _| w.repos()[0].path.clone());
         let core = cx.update(|_, cx| kernel::core(cx).clone());
@@ -1552,15 +1557,7 @@ fn repositories_settings_groups_exceptions_holds_trust_whole_and_resets_with_bac
     });
     let acme_api = cx.sb.path("repos/acme/api").display().to_string();
 
-    // Workspaces holds no second copy of Council trust; its link opens Repositories.
-    cx.update(|_, cx| settings::open(cx, "workspace"));
-    wait_until(cx, |cx| {
-        cx.find("settings.workspace.repositories.open").is_some()
-    });
-    assert!(cx.find("settings.workspace.trust").is_none());
-    assert!(cx.find("settings.workspace.forks").is_none());
-    reveal_setting(cx, "settings.workspace.repositories.open");
-    cx.click("settings.workspace.repositories.open");
+    cx.update(|_, cx| settings::open(cx, "repositories"));
     wait_until(cx, |cx| cx.find("settings.repositories").is_some());
 
     // Trust default holds forks and remote branch.
@@ -1643,7 +1640,10 @@ fn repositories_settings_groups_exceptions_holds_trust_whole_and_resets_with_bac
         Some("beta")
     );
 
-    // Whole-exception reset says "Back to the default" and clears acme/api's overrides.
+    // A folded exception goes back to the default whole.
+    reveal(cx, "settings.body", ("repos.exception.toggle", 0usize));
+    assert!(cx.find("repos.exception.0.all.reset").is_none());
+    cx.click(("repos.exception.toggle", 0usize));
     reveal_setting(cx, "repos.exception.0.all.reset");
     assert_eq!(
         cx.find("repos.exception.0.all.reset")
@@ -1658,4 +1658,24 @@ fn repositories_settings_groups_exceptions_holds_trust_whole_and_resets_with_bac
             !repo_defaults::effective(s, ws, &acme_api).has_own()
         })
     });
+}
+
+#[gpui_kit::test]
+fn a_repository_is_only_read_from_the_page_of_workspaces(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        repo(sb, "app");
+    });
+    let app = cx.sb.path("repos/app").display().to_string();
+    cx.update(|_, cx| settings::open(cx, "workspace"));
+    wait_until(cx, |cx| cx.find("settings.workspace.base.add").is_some());
+    cx.click("settings.workspace.base.add");
+    cx.click(("settings.workspace.base.pick", 1usize));
+    wait_until(cx, |cx| cx.workspace(|w, _| w.is_read_only(&app)));
+    let base = ("settings.workspace.base", 0usize);
+    wait_until(cx, |cx| {
+        cx.find(base).is_some_and(|row| row.label() == Some("app"))
+    });
+    cx.update(|w, cx| w.within(base).click("remove", cx));
+    wait_until(cx, |cx| cx.workspace(|w, _| !w.is_read_only(&app)));
 }

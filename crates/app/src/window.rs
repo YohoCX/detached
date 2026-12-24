@@ -11,7 +11,7 @@ use gpui_kit::{AnyView, AnyWindowHandle, App, Entity, Global, Window, WindowId};
 use kernel::workspace::Workspace;
 
 pub(crate) use confirm::confirm;
-pub(crate) use float::{afloat, float, gives_way, register, sink};
+pub(crate) use float::{afloat, clear, float, gives_way, register, sink};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Foot {
