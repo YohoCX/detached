@@ -74,7 +74,7 @@ const TAB_GAP: f32 = 4.;
 #[derive(Debug, PartialEq)]
 struct Fitted {
     kept: Vec<usize>,
-    /// Unpicked standing tabs show as icons with a tip.
+    /// Unpicked tools show as icons with a tip.
     icons: bool,
     /// Opened tabs shrink to at most this width.
     open_max: Option<f32>,
@@ -101,11 +101,12 @@ fn cap_for(widths: &[f32], indices: &[usize], room: f32, floor: f32) -> f32 {
     floor
 }
 
-/// Fits tabs in `room`: standing tabs never leave the strip; unpicked ones become icons first,
-/// then opened tabs shrink to `min_open`, then opened tabs go to `…` (keeping the active one).
+/// Fits tabs in `room`: standing tabs never leave the strip; the unpicked `tools`, which they are
+/// among, become icons first, then opened tabs shrink to `min_open`, then opened tabs go to `…`
+/// (keeping the active one).
 fn fit(
     widths: &[f32],
-    standing: &[bool],
+    (standing, tools): (&[bool], &[bool]),
     active: Option<usize>,
     room: f32,
     icon_w: f32,
@@ -121,14 +122,12 @@ fn fit(
             open_max: None,
         };
     }
-    let eff = |i: usize| {
-        if standing[i] && active != Some(i) {
-            icon_w.min(widths[i])
-        } else {
-            widths[i]
-        }
+    let narrowed = |i: usize| match tools[i] && active != Some(i) {
+        true => icon_w.min(widths[i]),
+        false => widths[i],
     };
-    if all.iter().map(|&i| slot(eff(i))).sum::<f32>() <= room {
+    let widths: Vec<f32> = all.iter().map(|&i| narrowed(i)).collect();
+    if widths.iter().map(|&w| slot(w)).sum::<f32>() <= room {
         return Fitted {
             kept: all,
             icons: true,
@@ -138,7 +137,7 @@ fn fit(
     let standing_used: f32 = all
         .iter()
         .filter(|&&i| standing[i])
-        .map(|&i| slot(eff(i)))
+        .map(|&i| slot(widths[i]))
         .sum();
     let opened: Vec<usize> = all.iter().copied().filter(|&i| !standing[i]).collect();
     if opened.is_empty() {
@@ -151,7 +150,7 @@ fn fit(
     let open_min = |i: usize| slot(widths[i].min(min_open));
     let opened_min: f32 = opened.iter().map(|&i| open_min(i)).sum();
     if standing_used + opened_min <= room {
-        let cap = cap_for(widths, &opened, room - standing_used, min_open);
+        let cap = cap_for(&widths, &opened, room - standing_used, min_open);
         return Fitted {
             kept: all,
             icons: true,
@@ -182,7 +181,7 @@ fn fit(
         }
         kept_open.push(a);
     }
-    let cap = (!kept_open.is_empty()).then(|| cap_for(widths, &kept_open, avail, min_open));
+    let cap = (!kept_open.is_empty()).then(|| cap_for(&widths, &kept_open, avail, min_open));
     let mut kept: Vec<usize> = all
         .into_iter()
         .filter(|&i| standing[i] || kept_open.contains(&i))
@@ -409,12 +408,12 @@ impl TabGroupRenderer for Group {
         let at = (active < count).then_some(active);
         let room = self.1.room.borrow().get(&node).copied();
         let icon_w = height::control().as_f32();
-        let min_open = width::letters(8).as_f32();
+        let min_open = width::letters(12).as_f32();
         let more_w = (height::control() + space::XS).as_f32();
         let fitted = match room {
             Some(room) => fit(
                 &widths,
-                &standing,
+                (&standing, &meta.tools),
                 at,
                 room.as_f32(),
                 icon_w,
@@ -434,6 +433,7 @@ impl TabGroupRenderer for Group {
             labels: &labels,
             ids: &meta.ids,
             can_close: &meta.can_close,
+            tools: &meta.tools,
             active,
             focused,
             sole: kept.len() == 1,
@@ -627,25 +627,28 @@ mod tests {
         let w = [96.; 5];
         let open = [false; 5];
         assert_eq!(
-            fit(&w, &open, Some(4), 500., 28., 96., 32.).kept,
+            fit(&w, (&open, &open), Some(4), 500., 28., 96., 32.).kept,
             [0, 1, 2, 3, 4],
             "all fit"
         );
         assert_eq!(
-            fit(&w, &open, Some(0), 400., 28., 96., 32.).kept,
+            fit(&w, (&open, &open), Some(0), 400., 28., 96., 32.).kept,
             [0, 1, 2],
             "room for the button"
         );
         assert_eq!(
-            fit(&w, &open, Some(4), 400., 28., 96., 32.).kept,
+            fit(&w, (&open, &open), Some(4), 400., 28., 96., 32.).kept,
             [0, 1, 4],
             "the active one takes the last slot"
         );
-        assert_eq!(fit(&w, &open, Some(4), 50., 28., 96., 32.).kept, [4]);
+        assert_eq!(
+            fit(&w, (&open, &open), Some(4), 50., 28., 96., 32.).kept,
+            [4]
+        );
         assert_eq!(
             fit(
                 &[180., 180., 180.],
-                &[false; 3],
+                (&[false; 3], &[false; 3]),
                 Some(0),
                 404.,
                 28.,
@@ -659,29 +662,40 @@ mod tests {
     }
 
     #[test]
+    fn an_opened_tool_becomes_an_icon_before_a_document_shrinks() {
+        let w = [80., 110., 110.];
+        let (standing, tools) = ([true, false, false], [true, true, false]);
+        let fit = |active, room| fit(&w, (&standing, &tools), Some(active), room, 28., 64., 32.);
+        let icons = fit(0, 240.);
+        assert_eq!((&icons.kept[..], icons.open_max), (&[0, 1, 2][..], None));
+        let picked = fit(1, 240.);
+        assert!(picked.open_max.is_some(), "the picked tool keeps its name");
+    }
+
+    #[test]
     fn standing_tabs_iconify_then_opened_tabs_shrink_then_overflow() {
         // 3 standing (Mission, Changes, Files) + 4 opened tabs.
         let w = [80., 80., 70., 110., 110., 110., 110.];
         let s = [true, true, true, false, false, false, false];
         // Plenty of room: everything full.
-        let full = fit(&w, &s, Some(0), 800., 28., 64., 32.);
+        let full = fit(&w, (&s, &s), Some(0), 800., 28., 64., 32.);
         assert_eq!(
             (&full.kept[..], full.icons, full.open_max),
             (&[0, 1, 2, 3, 4, 5, 6][..], false, None)
         );
         // Short of room: unpicked standing tabs become icons, opened tabs still full.
-        let icons = fit(&w, &s, Some(0), 620., 28., 64., 32.);
+        let icons = fit(&w, (&s, &s), Some(0), 620., 28., 64., 32.);
         assert_eq!(
             (&icons.kept[..], icons.icons, icons.open_max),
             (&[0, 1, 2, 3, 4, 5, 6][..], true, None)
         );
         // Tighter: opened tabs shrink, none overflow yet.
-        let shrunk = fit(&w, &s, Some(0), 440., 28., 64., 32.);
+        let shrunk = fit(&w, (&s, &s), Some(0), 440., 28., 64., 32.);
         assert_eq!(&shrunk.kept[..], &[0, 1, 2, 3, 4, 5, 6]);
         assert!(shrunk.icons);
         assert!(shrunk.open_max.is_some_and(|c| (64.0..110.0).contains(&c)));
         // Narrowest panel width: standing tabs still stay, opened tabs overflow to `…`.
-        let narrow = fit(&w, &s, Some(6), 280., 28., 64., 32.);
+        let narrow = fit(&w, (&s, &s), Some(6), 280., 28., 64., 32.);
         assert!(narrow.icons);
         assert!(narrow.kept.contains(&0) && narrow.kept.contains(&1) && narrow.kept.contains(&2));
         assert!(narrow.kept.contains(&6), "active opened tab stays");

@@ -22,6 +22,8 @@ type TabAction = Rc<dyn Fn(&mut Window, &mut App)>;
 pub(super) struct TabMeta {
     pub ids: Vec<PanelId>,
     pub can_close: Vec<bool>,
+    /// An icon says what they are.
+    pub tools: Vec<bool>,
     pub badges: Vec<Option<AnyElement>>,
     pub has_icon: Vec<bool>,
     /// What each says after its title.
@@ -33,6 +35,7 @@ pub(super) struct TabStrip<'a> {
     pub labels: &'a [Label],
     pub ids: &'a [PanelId],
     pub can_close: &'a [bool],
+    pub tools: &'a [bool],
     pub active: usize,
     pub focused: bool,
     pub sole: bool,
@@ -77,9 +80,14 @@ pub(super) fn collect_meta(group: &TabGroupContext, labels: &[Label], cx: &App) 
                 .is_some_and(|d| doc_icon(&d.read(cx).doc).is_some())
         })
         .collect();
+    let tool = |(l, closable): (&Label, &bool)| {
+        let doc = l.doc.as_ref().map(|d| &d.read(cx).doc);
+        !closable || matches!(doc, Some(kernel::doc::Doc::Tool { .. }))
+    };
     let says = labels.iter().map(|l| l.doc.as_ref()?.read(cx).says(cx));
     TabMeta {
         says: says.collect(),
+        tools: labels.iter().zip(&can_close).map(tool).collect(),
         ids,
         can_close,
         badges,
@@ -136,15 +144,16 @@ impl Group {
     ) -> impl IntoElement + use<> {
         let l = &strip.labels[ix];
         let (on, id, closable) = (strip.active == ix, strip.ids[ix], strip.can_close[ix]);
-        let icon_only = strip.icons && !closable && !on;
-        let max_w = (closable && !strip.sole)
+        let icon_only = strip.icons && strip.tools[ix] && !on;
+        let max_w = (closable && !strip.sole && !icon_only)
             .then_some(strip.open_max)
             .flatten();
         let node = strip.group.node();
         let preview = l.doc.as_ref().is_some_and(|d| !d.read(cx).keep);
         let (select, closed) = tab_actions(ix, strip);
         let inline_close = closable && (on || l.unsaved);
-        let trailing = closable.then(|| tab_trailing(l, inline_close, closed.clone(), cx));
+        let trailing =
+            (closable && !icon_only).then(|| tab_trailing(l, inline_close, closed.clone(), cx));
         let targets = close_targets(ix, strip.ids, strip.can_close);
         let copy_path = tab_copy_path(l.doc.as_ref(), cx);
         let tab_focus = tab_focus_handle(id, copy_path.as_deref(), window, cx);
