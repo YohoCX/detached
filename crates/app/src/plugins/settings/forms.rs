@@ -3,13 +3,15 @@
 use std::path::PathBuf;
 
 use detached_core::plugins::SectionDiff;
-use gpui_kit::{Context, Entity, IntoElement, ParentElement, SharedString, Styled};
+use gpui_kit::{
+    AnyElement, Context, Entity, IntoElement, ParentElement, SharedString, Styled, div,
+};
 use kit::Tone;
 use kit::basis::{code, column, row, small};
 use kit::controls::{Button, FieldState, button, field};
 use kit::fmt::short_sha;
-use kit::patterns::{said, setting};
-use kit::tokens::space;
+use kit::patterns::{said, setting, settings, sheet};
+use kit::tokens::{space, width};
 
 use super::{GitForm, Page, SecretsForm, TestResult, UpdateView};
 
@@ -30,26 +32,42 @@ impl Page {
             }))
     }
 
-    pub(super) fn git_form(&self, form: &GitForm, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn git_sheet(
+        &self,
+        form: &GitForm,
+        fault: Option<AnyElement>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let line = |id: &'static str, name: &'static str, input: &Entity<FieldState>| {
-            setting(SharedString::from(format!("{id}.row")), name).under(field(id, input, name))
+            setting(SharedString::from(format!("{id}.row")), name)
+                .control(div().w(width::letters(40)).child(field(id, input, name)))
         };
+        let close = |page: &mut Self| page.git_open = false;
         let install = button("plugins.git.submit", "Continue")
             .main()
             .busy(self.busy)
             .on_click(cx.listener(|page, _, w, cx| page.install_git(w, cx)));
-        column()
-            .child(line("plugins.git.url", "Address", &form.url))
-            .child(line("plugins.git.rev", "Tag, branch or commit", &form.rev))
-            .child(line(
-                "plugins.git.subdir",
-                "Folder in it, if not the top",
-                &form.subdir,
-            ))
-            .child(foot([
-                self.cancel("plugins.git.cancel", |page| page.git = None, cx),
-                install,
-            ]))
+        let this = cx.weak_entity();
+        sheet("plugins.git", "Plugin from Git", move |_, cx| {
+            _ = this.update(cx, |page, cx| {
+                close(page);
+                page.error = None;
+                cx.notify();
+            });
+        })
+        .wide()
+        .child(
+            settings()
+                .child(line("plugins.git.url", "Address", &form.url))
+                .child(line("plugins.git.rev", "Tag, branch or commit", &form.rev))
+                .child(
+                    line("plugins.git.subdir", "Folder", &form.subdir)
+                        .about("If it is not at the top"),
+                ),
+        )
+        .children(fault)
+        .act(self.cancel("plugins.git.cancel", close, cx))
+        .act(install)
     }
 
     /// Asks for a folder of another machine by its path.

@@ -12,7 +12,7 @@ use detached_core::plugins::catalog::{Catalog, Version};
 use detached_core::plugins::{GitUpdate, Plugin, Scope, Secret, mcp::ToolInfo};
 use gpui_kit::{
     AnyView, App, AppContext, AsyncWindowContext, Context, Entity, IntoElement, ParentElement,
-    PathPromptOptions, PromptLevel, Render, Subscription, WeakEntity, Window,
+    PathPromptOptions, Render, Subscription, WeakEntity, Window,
 };
 use kernel::calls::Scope as Route;
 use kernel::plugins::Edit;
@@ -21,6 +21,8 @@ use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::controls::FieldState;
 use kit::patterns::{said, settings_page};
+
+use crate::window::confirm;
 
 pub(super) fn installed(window: &mut Window, cx: &mut App) -> AnyView {
     page(Shows::Installed, window, cx)
@@ -48,6 +50,7 @@ fn page(shows: Shows, window: &mut Window, cx: &mut App) -> AnyView {
             secrets: None,
             tested: None,
             git: None,
+            git_open: false,
             update: None,
             catalog: None,
             open: HashSet::new(),
@@ -126,7 +129,9 @@ struct Page {
     scope: Route,
     source: Option<Change>,
     path: Entity<FieldState>,
+    /// What was typed for a plugin from Git; kept while its sheet is closed.
     git: Option<GitForm>,
+    git_open: bool,
     update: Option<(Scope, String, UpdateView)>,
     ws: Option<String>,
     list: Interest<Vec<Plugin>>,
@@ -165,13 +170,13 @@ impl Page {
         }
         self.source = None;
         self.error = None;
-        self.git = Some(GitForm {
-            url: cx
-                .new(|cx| FieldState::new(window, cx).placeholder("https://host/org/plugin.git")),
-            rev: cx.new(|cx| {
-                FieldState::new(window, cx).placeholder("Tag, branch, or full commit SHA")
-            }),
-            subdir: cx.new(|cx| FieldState::new(window, cx).placeholder("Optional subfolder")),
+        self.git_open = true;
+        let mut typed =
+            |example: &'static str| cx.new(|cx| FieldState::new(window, cx).placeholder(example));
+        self.git.get_or_insert_with(|| GitForm {
+            url: typed("https://host/org/plugin.git"),
+            rev: typed("v1.0.0"),
+            subdir: typed("plugins/mine"),
         });
         cx.notify();
     }
@@ -217,22 +222,19 @@ impl Page {
         self.error = None;
         let scope = self.scope.clone();
         crate::spawn_entity_in(window, cx, async move |page, cx| {
-            let result: Result<()> = async {
+            let result = async {
                 let task = page
                     .update(cx, |_, cx| scope.edit_plugin(cx, edit))
                     .map_err(|_| Error::Cancelled)?;
-                if let Some(plugin) = task.await? {
-                    let _ = page.update(cx, |p, _| p.update = None);
-                    Self::review(&scope, plugin, &page, cx).await?;
-                }
-                Ok(())
+                task.await
             }
             .await;
+            let (waits, error) = outcome(result);
             let _ = page.update(cx, |p, cx| {
                 p.busy = false;
-                if result.is_ok() {
+                if error.is_none() {
                     if clear_git {
-                        p.git = None;
+                        (p.git, p.git_open) = (None, false);
                         crate::settings::open(cx, "plugins");
                     }
                     p.update = None;
@@ -244,10 +246,11 @@ impl Page {
                         p.tested = None;
                     }
                 }
-                p.error = result.err().map(|e| e.to_string());
+                p.error = error;
                 p.list.refresh(cx);
                 cx.notify();
             });
+            review(scope, waits, &page, cx);
         })
         .detach();
         cx.notify();
@@ -316,11 +319,48 @@ impl Page {
         self.run_edit(edit, false, clear_tested, window, cx);
     }
 
+    /// Asks first when `change` deletes files or ends what runs.
     fn change(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
-        self.git = None;
+        let Some((title, says, act)) = self.asks(&change, cx) else {
+            return self.start(change, window, cx);
+        };
+        let page = cx.weak_entity();
+        let go = move |window: &mut Window, cx: &mut App| {
+            let change = change.clone();
+            _ = page.update(cx, |page, cx| page.start(change, window, cx));
+        };
+        confirm("plugins.sure", title, says, (act, go)).show(window, cx);
+    }
+
+    fn asks(&self, change: &Change, cx: &App) -> Option<(String, String, &'static str)> {
+        match change {
+            Change::Remove(p) if !p.dev => Some((
+                format!("Remove {}?", plugin_title(p)),
+                "Its files and the secrets saved for it are deleted.".into(),
+                "Remove",
+            )),
+            Change::Disable(p) => {
+                let live = super::tab::open_tuis(p, &self.scope.id().machine, cx);
+                (!live.is_empty()).then(|| {
+                    let title = format!("Turn off {}?", plugin_title(p));
+                    (
+                        title,
+                        format!("This ends:\n{}", live.join("\n")),
+                        "Turn off",
+                    )
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn start(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
+        if let Change::Review(plugin) = change {
+            return consent::ask(self.scope.clone(), plugin, window, cx);
+        }
         if matches!(change, Change::Add(_) | Change::Update(_)) && !self.scope.id().is_local() {
             self.source = Some(change);
             self.error = None;
@@ -356,7 +396,7 @@ impl Page {
             _ => None,
         };
         crate::spawn_entity_in(window, cx, async move |page, cx| {
-            let result: Result<bool> = async {
+            let result: Result<Option<Option<Plugin>>> = async {
                 let pick = folder.is_none()
                     && matches!(
                         change,
@@ -365,14 +405,11 @@ impl Page {
                 let folder = if pick {
                     match pick_folder(&page, cx).await? {
                         Some(path) => Some(path),
-                        None => return Ok(false),
+                        None => return Ok(None),
                     }
                 } else {
                     folder
                 };
-                if !sure(&change, &scope, &page, cx).await? {
-                    return Ok(false);
-                }
                 let edit = match change {
                     Change::Add(scope) => Edit::Add(scope, folder.ok_or(Error::Cancelled)?),
                     Change::AddDev(scope) => Edit::AddDev(scope, folder.ok_or(Error::Cancelled)?),
@@ -384,25 +421,21 @@ impl Page {
                     Change::Enable(p) => Edit::Enable((&p).into(), true),
                     Change::Disable(p) => Edit::Enable((&p).into(), false),
                     Change::Remove(p) => Edit::Remove((&p).into()),
-                    Change::Review(p) => {
-                        Self::review(&scope, p, &page, cx).await?;
-                        return Ok(true);
-                    }
+                    Change::Review(_) => return Ok(None),
                 };
                 let task = page
                     .update(cx, |_, cx| scope.edit_plugin(cx, edit))
                     .map_err(|_| Error::Cancelled)?;
-                if let Some(plugin) = task.await? {
-                    Self::review(&scope, plugin, &page, cx).await?;
-                }
-                Ok(true)
+                task.await.map(Some)
             }
             .await;
+            let applied = matches!(result, Ok(Some(_)));
+            let (waits, error) = outcome(result.map(Option::flatten));
             let _ = page.update(cx, |p, cx| {
                 p.busy = false;
-                if let Ok(applied) = &result {
+                if error.is_none() {
                     p.source = None;
-                    if *applied {
+                    if applied {
                         p.update = None;
                         if adds {
                             crate::settings::open(cx, "plugins");
@@ -423,42 +456,14 @@ impl Page {
                         }
                     }
                 }
-                p.error = result.err().map(|e| e.to_string());
+                p.error = error;
                 p.list.refresh(cx);
                 cx.notify();
             });
+            review(scope, waits, &page, cx);
         })
         .detach();
         cx.notify();
-    }
-
-    async fn review(
-        scope: &Route,
-        plugin: Plugin,
-        page: &WeakEntity<Self>,
-        cx: &mut AsyncWindowContext,
-    ) -> Result<()> {
-        let (title, detail) = consent::prompt(&plugin, scope.id().is_local());
-        let prompt = page.update_in(cx, |p, w, cx| {
-            p.list.refresh(cx);
-            w.prompt(
-                PromptLevel::Warning,
-                &title,
-                Some(&detail),
-                &["Allow", "Cancel"],
-                cx,
-            )
-        });
-        let Ok(prompt) = prompt else { return Ok(()) };
-        if matches!(prompt.await, Ok(0)) {
-            let task = page.update(cx, |_, cx| {
-                scope.edit_plugin(cx, Edit::Approve((&plugin).into()))
-            });
-            if let Ok(task) = task {
-                task.await?;
-            }
-        }
-        Ok(())
     }
 
     fn open_secrets(&mut self, p: Plugin, window: &mut Window, cx: &mut Context<Self>) {
@@ -565,7 +570,6 @@ impl Page {
                     Ok(()) => {
                         page.secrets = None;
                         page.tested = None;
-                        kernel::activity::say("Plugin secrets saved.", false, cx);
                     }
                     Err(e) => page.error = Some(e.to_string()),
                 }
@@ -688,66 +692,46 @@ async fn pick_folder(
     Ok(paths.and_then(|paths| paths.into_iter().next()))
 }
 
-/// Asks before a change that deletes files or ends what runs.
-async fn sure(
-    change: &Change,
-    scope: &Route,
+/// The plugin that waits for a yes, or what went wrong.
+fn outcome(done: Result<Option<Plugin>>) -> (Option<Plugin>, Option<String>) {
+    match done {
+        Ok(waits) => (waits, None),
+        Err(e) => (None, Some(e.to_string())),
+    }
+}
+
+/// Shows what `plugin` would run, once the page it was added on has given way.
+fn review(
+    scope: Route,
+    plugin: Option<Plugin>,
     page: &WeakEntity<Page>,
     cx: &mut AsyncWindowContext,
-) -> Result<bool> {
-    let (title, detail, buttons, yes) = match change {
-        Change::Remove(p) if !p.dev => (
-            format!("Remove {}?", p.manifest.id),
-            format!(
-                "Detached deletes its installed copy at {}.",
-                p.dir.display()
-            ),
-            ["Remove", "Cancel"],
-            0,
-        ),
-        Change::Disable(plugin) => {
-            let active = page
-                .update(cx, |_, cx| {
-                    super::tab::open_tuis(plugin, &scope.id().machine, cx)
-                })
-                .map_err(|_| Error::Cancelled)?;
-            if active.is_empty() {
-                return Ok(true);
-            }
-            (
-                format!("Turn off {}?", plugin_title(plugin)),
-                format!(
-                    "Turning it off ends these TUI sessions:\n{}",
-                    active.join("\n")
-                ),
-                ["Cancel", "Turn off"],
-                1,
-            )
-        }
-        _ => return Ok(true),
-    };
-    let prompt = page
-        .update_in(cx, |_, window, cx| {
-            window.prompt(PromptLevel::Warning, &title, Some(&detail), &buttons, cx)
-        })
-        .map_err(|_| Error::Cancelled)?;
-    Ok(matches!(prompt.await, Ok(n) if n == yes))
+) {
+    if let Some(plugin) = plugin {
+        _ = page.update_in(cx, |_, window, cx| consent::ask(scope, plugin, window, cx));
+    }
 }
 
 impl Render for Page {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_texts(window, cx);
         let fault = self.error.as_ref().or(self.list.read(cx).error.as_ref());
-        let fault = fault.map(|e| said("plugins.error", e.clone(), Tone::Bad));
+        let fault = fault.map(|e| said("plugins.error", e.clone(), Tone::Bad).into_any_element());
         let on = crate::settings::on_host("settings.plugins.host", self.scope.id(), cx);
         let page = match self.shows {
             Shows::Installed => settings_page("settings.plugins", "Installed", []),
             Shows::Catalog => settings_page("settings.catalog", "Catalog", []),
         };
-        let page = page.children(on).children(fault);
-        match self.shows {
-            Shows::Installed => page.children(self.installed(cx)),
-            Shows::Catalog => page.child(self.sources(cx)).child(self.catalog(cx)),
+        let page = page.children(on);
+        match (self.shows, self.git.as_ref().filter(|_| self.git_open)) {
+            (Shows::Installed, _) => page.children(fault).children(self.installed(cx)),
+            (_, Some(form)) => (page.children(self.add_to_row(cx)))
+                .child(self.catalog(cx))
+                .child(self.sources(cx))
+                .child(self.git_sheet(form, fault, cx)),
+            _ => (page.children(fault).children(self.add_to_row(cx)))
+                .child(self.catalog(cx))
+                .child(self.sources(cx)),
         }
     }
 }

@@ -6,6 +6,7 @@ use detached_core::plugins::catalog::Entry;
 use gpui_kit::{
     AnyElement, Context, IntoElement, ParentElement, SharedString, div, prelude::FluentBuilder,
 };
+use kernel::settings::Settings;
 use kit::Tone;
 use kit::controls::{button, segmented};
 use kit::patterns::{said, setting, settings};
@@ -18,6 +19,24 @@ impl Page {
             Some(ws) if !self.into_all => Scope::Workspace(ws.clone()),
             _ => Scope::Global,
         }
+    }
+
+    /// Where a new plugin works; there is a choice from the second workspace on.
+    pub(super) fn add_to_row(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let all = Settings::in_scope(cx, self.scope.id())?.workspaces.len();
+        (self.ws.is_some() && all > 1).then(|| {
+            let choice = segmented("plugins.into", "Add to", ["Every workspace", "This one"])
+                .picked(usize::from(!self.into_all))
+                .on_pick(cx.processor(|page, n, _, cx| {
+                    page.into_all = n == 0;
+                    cx.notify();
+                }));
+            settings().child(
+                setting("plugins.into.row", "Add to")
+                    .about("A plugin of one workspace is not seen in others")
+                    .control(choice),
+            )
+        })
     }
 
     pub(super) fn sources(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -33,28 +52,12 @@ impl Page {
             .disabled(self.busy)
             .on_click(cx.listener(|page, _, w, cx| page.open_git(w, cx)));
         settings()
-            .when(self.ws.is_some(), |s| {
-                s.child(
-                    setting("plugins.into.row", "Add to")
-                        .about("A plugin of one workspace is not seen in others")
-                        .control(
-                            segmented("plugins.into", "Add to", ["Every workspace", "This one"])
-                                .picked(usize::from(!self.into_all))
-                                .on_pick(cx.processor(|page, n, _, cx| {
-                                    page.into_all = n == 0;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-            })
+            .title("Not in the catalog")
             .child(
-                setting("plugins.own", "Your own")
-                    .about("It shows what it runs and what it adds before it is on")
+                setting("plugins.own", "Add one you have")
+                    .about("You see what it runs before it is on")
                     .control(git)
-                    .control(add("plugins.add", "From a folder", Change::Add))
-                    .when_some(self.git.as_ref(), |r, form| {
-                        r.under(self.git_form(form, cx))
-                    }),
+                    .control(add("plugins.add", "From a folder", Change::Add)),
             )
             .children(self.host_path(cx))
             .when(self.scope.id().is_local(), |s| {
@@ -106,8 +109,8 @@ impl Page {
     fn offer(&self, entry: &Entry, cx: &Context<Self>) -> AnyElement {
         let id = |what: &str| SharedString::from(format!("plugins.catalog.{what}.{}", entry.id));
         let installed = self.list.read(cx).value.as_deref().unwrap_or(&[]);
-        let have =
-            (installed.iter()).find(|p| p.scope == Scope::Global && p.manifest.id == entry.id);
+        let into = self.chosen_scope();
+        let have = (installed.iter()).find(|p| p.scope == into && p.manifest.id == entry.id);
         let app = adapters::app_version();
         let next = have.and_then(|p| self.catalog.as_ref()?.update_for(p, &app));
         let act = |what: &str, label: &'static str, change: Change| {
@@ -129,8 +132,8 @@ impl Page {
                 (Some(_), None) => r.control(said(id("status"), "Installed", Tone::Dim)),
                 (None, _) => {
                     let version = entry.version.clone();
-                    let change = Change::InstallCatalog(Scope::Global, entry.id.clone(), version);
-                    r.control(act("install", "Install", change).main())
+                    let change = Change::InstallCatalog(into, entry.id.clone(), version);
+                    r.control(act("install", "Install", change))
                 }
             })
             .into_any_element()

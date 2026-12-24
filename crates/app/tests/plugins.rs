@@ -81,6 +81,20 @@ fn to_catalog(app: &mut TestApp) {
     });
 }
 
+/// What the sheet that asks about a new plugin says under `part`.
+fn consent(app: &mut TestApp, part: &str) -> String {
+    let id = SharedString::from(format!("plugins.consent.{part}"));
+    wait_until(app, |cx| cx.find(id.clone()).is_some());
+    let part = app.find(id).unwrap();
+    part.label().unwrap_or_default().to_owned()
+}
+
+fn allow(app: &mut TestApp) {
+    wait_until(app, |cx| cx.find("plugins.consent.allow").is_some());
+    app.click("plugins.consent.allow");
+    wait_until(app, |cx| cx.find("plugins.consent").is_none());
+}
+
 /// Shows what else can be done to a plugin.
 fn more(app: &mut TestApp, plugin: &str) {
     let id = SharedString::from(format!("plugins.more.{plugin}"));
@@ -96,8 +110,7 @@ fn open(cx: &mut TestAppContext) -> TestApp {
     app.click("plugins.add");
     wait_until(&mut app, |_| cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(move |_| Some(vec![plugin]));
-    wait_until(&mut app, |_| cx.has_pending_prompt());
-    app.simulate_prompt_answer("Allow");
+    allow(&mut app);
     wait_until(&mut app, |cx| {
         cx.find("plugins.disable.local-postgres").is_some()
             && cx.find("plugins.review.local-postgres").is_none()
@@ -238,9 +251,9 @@ fn a_folder_table_confirms_before_dropping_and_reloads_rows(cx: &mut TestAppCont
     });
     app.click("plugins.disable.local-postgres");
     wait_until(app, |app| {
-        cx.has_pending_prompt() || app.find("plugins.enable.local-postgres").is_some()
+        app.find("plugins.sure").is_some() || app.find("plugins.enable.local-postgres").is_some()
     });
-    assert!(!cx.has_pending_prompt());
+    assert!(app.find("plugins.sure").is_none());
     app.update(|_, cx| detached_app::settings::close(cx));
     wait_until(app, |app| {
         app.find("page.plugin.local-postgres.databases").is_none()
@@ -262,15 +275,19 @@ fn a_plugin_tui_takes_keys_and_ends_on_disable(cx: &mut TestAppContext) {
         cx.find("plugins.disable.local-postgres").is_some()
     });
     app.click("plugins.disable.local-postgres");
-    wait_until(app, |_| cx.has_pending_prompt());
-    let (title, detail) = cx.pending_prompt().unwrap();
-    assert_eq!(title, "Turn off Local Postgres?");
-    assert!(
-        detail.contains("Console · session All repositories ·")
-            && detail.contains(app.sb.path("repos/api").to_str().unwrap()),
-        "{detail}"
-    );
-    app.simulate_prompt_answer("Cancel");
+    wait_until(app, |cx| cx.find("plugins.sure").is_some());
+    let sheet = app.find("plugins.sure").unwrap();
+    assert_eq!(sheet.label(), Some("Turn off Local Postgres?"));
+    let repo = app.sb.path("repos/api").display().to_string();
+    let says = app.update(|w, cx| {
+        w.render_frame(cx);
+        let mut words = gpui_kit::base::test_support::texts(w).into_iter();
+        words.any(|t| {
+            t.text().contains("Console · session All repositories ·") && t.text().contains(&repo)
+        })
+    });
+    assert!(says);
+    app.click("plugins.sure.cancel");
     wait_until(app, |app| {
         app.find("plugins.disable.local-postgres")
             .is_some_and(|button| button.disabled() != Some(true))
@@ -285,8 +302,8 @@ fn a_plugin_tui_takes_keys_and_ends_on_disable(cx: &mut TestAppContext) {
         app.find("plugins.disable.local-postgres").is_some()
     });
     app.click("plugins.disable.local-postgres");
-    wait_until(app, |_| cx.has_pending_prompt());
-    app.simulate_prompt_answer("Turn off");
+    wait_until(app, |cx| cx.find("plugins.sure").is_some());
+    app.click("plugins.sure.go");
     wait_until(app, |cx| cx.find("plugins.enable.local-postgres").is_some());
     app.update(|_, cx| detached_app::settings::close(cx));
     wait_until(app, |cx| {
@@ -372,8 +389,7 @@ fn host_plugins_install_read_act_and_open_a_tui_on_the_host(cx: &mut TestAppCont
     app.click("plugins.hostPath");
     app.input(source.to_str().unwrap());
     app.click("plugins.useHostPath");
-    wait_until(app, |_| cx.has_pending_prompt());
-    app.simulate_prompt_answer("Allow");
+    allow(app);
     wait_until(app, |cx| {
         cx.find("plugins.disable.local-postgres").is_some()
             && cx.find("plugins.review.local-postgres").is_none()
@@ -415,8 +431,8 @@ fn host_plugins_install_read_act_and_open_a_tui_on_the_host(cx: &mut TestAppCont
         cx.find("plugins.disable.local-postgres").is_some()
     });
     app.click("plugins.disable.local-postgres");
-    wait_until(app, |_| cx.has_pending_prompt());
-    app.simulate_prompt_answer("Turn off");
+    wait_until(app, |cx| cx.find("plugins.sure").is_some());
+    app.click("plugins.sure.go");
     wait_until(app, |cx| cx.find("plugins.enable.local-postgres").is_some());
     app.update(|_, cx| detached_app::settings::close(cx));
     wait_until(app, |cx| {
@@ -447,8 +463,7 @@ fn plugin_actions_wrap_in_subrow_within_page_at_130_percent(cx: &mut TestAppCont
     app.click("plugins.add");
     wait_until(&mut app, |_| cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(move |_| Some(vec![plugin]));
-    wait_until(&mut app, |_| cx.has_pending_prompt());
-    app.simulate_prompt_answer("Allow");
+    allow(&mut app);
     more(&mut app, "local-postgres");
     wait_until(&mut app, |cx| {
         cx.find("plugins.folder.local-postgres").is_some()
@@ -510,8 +525,7 @@ tui = ["definitely-missing-tui-bin"]
     app.click("plugins.add");
     wait_until(app, |_| cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(move |_| Some(vec![plugin]));
-    wait_until(app, |_| cx.has_pending_prompt());
-    app.simulate_prompt_answer("Allow");
+    allow(app);
     wait_until(app, |cx| {
         cx.find("plugins.disable.cwd-probe").is_some()
             && cx.find("plugins.review.cwd-probe").is_none()
@@ -663,8 +677,7 @@ run = ["fake-mcp", "--long-tool"]
     app.click("plugins.add");
     wait_until(&mut app, |_| cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(move |_| Some(vec![plugin]));
-    wait_until(&mut app, |_| cx.has_pending_prompt());
-    app.simulate_prompt_answer("Allow");
+    allow(&mut app);
     more(&mut app, "mcp-demo");
     wait_until(&mut app, |cx| {
         cx.find("plugins.secrets.mcp-demo").is_some() && cx.find("plugins.test.mcp-demo").is_some()
@@ -762,8 +775,8 @@ run = ["fake-mcp", "--long-tool"]
         cx.find("plugins.secret.mcp-demo.DEMO_TOKEN").is_some()
     });
     app.click("plugins.remove.mcp-demo");
-    wait_until(&mut app, |_| cx.has_pending_prompt());
-    app.simulate_prompt_answer("Remove");
+    wait_until(&mut app, |cx| cx.find("plugins.sure").is_some());
+    app.click("plugins.sure.go");
     wait_until(&mut app, |cx| {
         cx.find("plugins.remove.mcp-demo").is_none()
             && cx.find("plugins.secret.mcp-demo.DEMO_TOKEN").is_none()
@@ -785,8 +798,7 @@ run = ["fake-mcp", "--long-tool"]
     app.click("plugins.add");
     wait_until(&mut app, |_| cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(move |_| Some(vec![long_plugin]));
-    wait_until(&mut app, |_| cx.has_pending_prompt());
-    app.simulate_prompt_answer("Allow");
+    allow(&mut app);
     more(&mut app, "long-tool-demo");
     wait_until(&mut app, |cx| {
         cx.find("plugins.test.long-tool-demo").is_some()
@@ -1085,8 +1097,7 @@ source = ["echo", "[]"]
     app.input("v0.1.0");
     app.click("plugins.git.submit");
 
-    wait_until(app, |_| cx.has_pending_prompt());
-    app.simulate_prompt_answer("Allow");
+    allow(app);
     more(app, "git-demo");
     wait_until(app, |cx| {
         cx.find("plugins.disable.git-demo").is_some()
@@ -1146,17 +1157,16 @@ source = ["echo", "[1]"]
     );
 
     app.click("plugins.git.applyUpdate");
-    wait_until(app, |_| cx.has_pending_prompt());
-    // Cancel consent first to verify the updated plugin waits for consent.
-    app.simulate_prompt_answer("Cancel");
+    wait_until(app, |cx| cx.find("plugins.consent").is_some());
+    // Not now first: the updated plugin waits for a yes.
+    app.click("plugins.consent.cancel");
     wait_until(app, |cx| {
         cx.find("plugins.review.git-demo")
             .is_some_and(|b| b.disabled() != Some(true))
     });
 
     app.click("plugins.review.git-demo");
-    wait_until(app, |_| cx.has_pending_prompt());
-    app.simulate_prompt_answer("Allow");
+    allow(app);
     wait_until(app, |cx| {
         cx.find("plugins.disable.git-demo").is_some()
             && cx.find("plugins.review.git-demo").is_none()
@@ -1554,7 +1564,7 @@ required = false
         }) && cx.find("plugins.logs.dev-demo").is_some()
             && cx.find("plugins.test.dev-demo").is_some()
     });
-    assert!(!cx.has_pending_prompt());
+    assert!(app.find("plugins.consent").is_none());
     assert!(app.find("plugins.update.dev-demo").is_none());
 
     // Start the MCP server via Test so log entries exist, then open the Logs tab.
@@ -1610,6 +1620,9 @@ fn plugin_catalog_browses_installs_and_updates_with_consent(cx: &mut TestAppCont
 
     let mut app = open_app_with(cx, |sb| {
         repo(sb, "api");
+        for name in ["One", "Two"] {
+            detached_core::api::save_workspace(&sb.state, name.into(), None).unwrap();
+        }
     });
     let f = Fixture::new();
     let (url, key) = (f.url(), f.key.clone());
@@ -1643,8 +1656,7 @@ fn plugin_catalog_browses_installs_and_updates_with_consent(cx: &mut TestAppCont
             && cx.find("plugins.catalog.install.demo").is_some()
     });
     app.click("plugins.catalog.install.demo");
-    wait_until(&mut app, |_| cx.has_pending_prompt());
-    app.simulate_prompt_answer("Allow");
+    allow(&mut app);
     wait_until(&mut app, |cx| {
         cx.find("plugins.disable.demo").is_some() && cx.find("plugins.review.demo").is_none()
     });
@@ -1674,7 +1686,7 @@ fn plugin_catalog_browses_installs_and_updates_with_consent(cx: &mut TestAppCont
         cx.find("plugins.catalog.update.demo").is_some()
     });
     // A failed refresh keeps what the last good catalog said.
-    f.publish_signed_by(&other_signer(), 3, &[v2]);
+    f.publish_signed_by(&other_signer(), 3, std::slice::from_ref(&v2));
     app.click("plugins.catalog.browse");
     wait_until(&mut app, |cx| cx.find("plugins.catalog.error").is_some());
     assert!(app.find("plugins.catalog.update.demo").is_some());
@@ -1686,8 +1698,7 @@ fn plugin_catalog_browses_installs_and_updates_with_consent(cx: &mut TestAppCont
                 .is_some_and(|e| e.label() == Some("On, 0.1.0, 0.2.0 is out"))
     });
     app.click("plugins.catalog_update.demo");
-    wait_until(&mut app, |_| cx.has_pending_prompt());
-    app.simulate_prompt_answer("Allow");
+    allow(&mut app);
     wait_until(&mut app, |cx| {
         cx.find("plugins.catalog_update.demo").is_none()
             && cx.find("plugins.disable.demo").is_some()
@@ -1698,6 +1709,24 @@ fn plugin_catalog_browses_installs_and_updates_with_consent(cx: &mut TestAppCont
     assert!(updated[0].from_catalog);
     assert_eq!(updated[0].manifest.version, "0.2.0");
     assert_eq!(updated[0].state, State::On);
+
+    // With two workspaces a plugin can be added to this one alone.
+    f.publish(4, &[v2]);
+    app.update(|_, cx| detached_app::settings::open(cx, "catalog"));
+    wait_until(&mut app, |cx| cx.find("plugins.into.row").is_some());
+    app.update(|w, cx| w.within("plugins.into").click(("option", 1usize), cx));
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.catalog.install.demo")
+            .is_some_and(|b| b.disabled() != Some(true))
+    });
+    app.click("plugins.catalog.install.demo");
+    allow(&mut app);
+    let ws = app.workspace(|w, _| w.scope().id().workspace.clone());
+    let all = app.update(|_, cx| plugins::list(kernel::core(cx), Some(&ws)).unwrap());
+    assert!(
+        all.iter()
+            .any(|p| p.scope == plugins::Scope::Workspace(ws.clone()))
+    );
 }
 
 #[gpui_kit::test]
@@ -1789,14 +1818,13 @@ size = 12
     app.click("plugins.hostPath");
     app.input(source.to_str().unwrap());
     app.click("plugins.useHostPath");
-    wait_until(app, |_| cx.has_pending_prompt());
-    let (_, detail) = cx.pending_prompt().unwrap();
+    let detail = consent(app, "runs");
     assert!(
         detail.contains("Binary (linux-x86_64): https://example.test/linux-bin")
             && detail.contains("Binary (macos-aarch64): https://example.test/macos-bin"),
         "{detail}"
     );
-    app.simulate_prompt_answer("Cancel");
+    app.click("plugins.consent.cancel");
     to_catalog(app);
     app.click("plugins.add");
     wait_until(app, |cx| cx.find("plugins.hostPath").is_some());
@@ -1805,14 +1833,13 @@ size = 12
     app.press("backspace");
     app.input(hook_source.to_str().unwrap());
     app.click("plugins.useHostPath");
-    wait_until(app, |_| cx.has_pending_prompt());
-    let (_, hook_detail) = cx.pending_prompt().unwrap();
+    let hook_detail = consent(app, "runs");
     assert!(
         hook_detail.contains("Binary (linux-x86_64): https://example.test/linux-hook")
             && hook_detail.contains("Binary (macos-aarch64): https://example.test/macos-hook"),
         "{hook_detail}"
     );
-    app.simulate_prompt_answer("Cancel");
+    app.click("plugins.consent.cancel");
 }
 
 #[gpui_kit::test]
@@ -1851,13 +1878,12 @@ size = 12
     app.click("plugins.add");
     wait_until(&mut app, |_| cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(move |_| Some(vec![local_hook]));
-    wait_until(&mut app, |_| cx.has_pending_prompt());
-    let (_, detail) = cx.pending_prompt().unwrap();
+    let detail = consent(&mut app, "runs");
     assert!(
         detail.contains("Binary: https://example.test/local-hook"),
         "{detail}"
     );
-    app.simulate_prompt_answer("Cancel");
+    app.click("plugins.consent.cancel");
 }
 
 #[gpui_kit::test]
@@ -2455,10 +2481,7 @@ fn a_new_plugin_goes_to_the_installed_and_its_tab_uses_dense_rows_and_copy_icon(
     let mut app = open_app_with(cx, fixture);
     app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
     wait_until(&mut app, |cx| {
-        detail_has(
-            cx,
-            "No plugins yet. The Catalog has some, and takes your own",
-        )
+        detail_has(cx, "No plugins yet") && cx.find("plugins.none.catalog").is_some()
     });
     assert!(app.find("plugins.section.workspace").is_none());
 
@@ -2469,8 +2492,7 @@ fn a_new_plugin_goes_to_the_installed_and_its_tab_uses_dense_rows_and_copy_icon(
     app.click("plugins.add");
     wait_until(&mut app, |_| cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(move |_| Some(vec![plugin]));
-    wait_until(&mut app, |_| cx.has_pending_prompt());
-    app.simulate_prompt_answer("Allow");
+    allow(&mut app);
     wait_until(&mut app, |cx| {
         cx.find("plugins.disable.local-postgres").is_some()
             && cx.find("plugins.review.local-postgres").is_none()
@@ -2659,22 +2681,19 @@ default = "https://api.example"
     app.click("plugins.add");
     wait_until(&mut app, |_| cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(move |_| Some(vec![full]));
-    wait_until(&mut app, |_| cx.has_pending_prompt());
-    let (title, detail) = cx.pending_prompt().unwrap();
-    assert_eq!(title, "Allow Full Plugin to run code?");
-    assert!(
-        detail.contains("Secrets:\nAPI_TOKEN (required)\nAPI_URL (default: https://api.example)"),
-        "{detail}"
+    assert_eq!(
+        consent(&mut app, "secrets"),
+        "API_TOKEN (required)\nAPI_URL (default: https://api.example)"
     );
-    assert!(
-        detail.contains("Skills:\nskills/triage/SKILL.md"),
-        "{detail}"
-    );
-    assert!(
-        detail.contains("Playbooks:\nplaybooks/incident.md"),
-        "{detail}"
-    );
-    app.simulate_prompt_answer("Cancel");
+    let title = app
+        .find("plugins.consent")
+        .unwrap()
+        .label()
+        .map(str::to_owned);
+    assert_eq!(title.as_deref(), Some("Allow Full Plugin to run code?"));
+    assert_eq!(consent(&mut app, "skills"), "skills/triage/SKILL.md");
+    assert_eq!(consent(&mut app, "playbooks"), "playbooks/incident.md");
+    app.click("plugins.consent.cancel");
     wait_until(&mut app, |cx| {
         cx.find("plugins.review.full-plugin")
             .is_some_and(|b| b.disabled() != Some(true))
@@ -2685,18 +2704,19 @@ default = "https://api.example"
     app.click("plugins.add");
     wait_until(&mut app, |_| cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(move |_| Some(vec![docs_only]));
-    wait_until(&mut app, |_| cx.has_pending_prompt());
-    let (title, detail) = cx.pending_prompt().unwrap();
-    assert_eq!(title, "Allow Docs Only's skills and playbooks?");
-    assert!(
-        detail.contains("Skills:\nskills/guide/SKILL.md"),
-        "{detail}"
+    assert_eq!(consent(&mut app, "skills"), "skills/guide/SKILL.md");
+    let title = app
+        .find("plugins.consent")
+        .unwrap()
+        .label()
+        .map(str::to_owned);
+    assert_eq!(
+        title.as_deref(),
+        Some("Allow Docs Only's skills and playbooks?")
     );
-    assert!(
-        detail.contains("Playbooks:\nplaybooks/release.md"),
-        "{detail}"
-    );
-    app.simulate_prompt_answer("Cancel");
+    assert_eq!(consent(&mut app, "playbooks"), "playbooks/release.md");
+    assert!(app.find("plugins.consent.runs").is_none());
+    app.click("plugins.consent.cancel");
     wait_until(&mut app, |cx| {
         cx.find("plugins.review.docs-only")
             .is_some_and(|b| b.disabled() != Some(true))

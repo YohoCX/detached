@@ -13,10 +13,10 @@ use gpui_kit::{
 use kernel::blocking;
 use kernel::settings::Settings;
 use kit::Tone;
-use kit::basis::{column, row};
-use kit::controls::{Button, button};
+use kit::basis::{Icon, column, row};
+use kit::controls::{Button, button, icon_button, toggle};
 use kit::fmt::short_sha;
-use kit::patterns::{empty, said, setting, settings};
+use kit::patterns::{Setting, empty, said, setting, settings};
 use kit::tokens::space;
 
 use super::{Change, Page, plugin_title};
@@ -197,32 +197,49 @@ impl Page {
         let here = |scope: &Scope, id: &str| scope == &p.scope && id == p.manifest.id;
         let update = update.filter(|_| !matches!(p.state, State::Broken(_)));
         let (line, tone) = state(p, update);
-        let main = match p.state {
-            State::Broken(_) => None,
-            State::Off => Some(self.act(id("enable"), "Turn on", Change::Enable(p.clone()), cx)),
-            State::Consent => {
-                let review = self.act(id("review"), "Look", Change::Review(p.clone()), cx);
-                Some(review.main())
+        let title = plugin_title(p);
+        let look = (p.state == State::Consent).then(|| {
+            let review = self.act(id("review"), "Look", Change::Review(p.clone()), cx);
+            review.main()
+        });
+        let switch = matches!(p.state, State::On | State::Off).then(|| {
+            let on = p.state == State::On;
+            let p = p.clone();
+            toggle(
+                id(if on { "disable" } else { "enable" }),
+                format!("Use {title}"),
+            )
+            .on(on)
+            .disabled(self.busy)
+            .on_change(cx.processor(move |page, on: bool, window, cx| {
+                let change = match on {
+                    true => Change::Enable(p.clone()),
+                    false => Change::Disable(p.clone()),
+                };
+                page.change(change, window, cx);
+            }))
+        });
+        let more = icon_button(
+            id("more"),
+            if open { Icon::Down } else { Icon::Chevron },
+            "Details",
+        )
+        .on_click(cx.listener(move |page, _, _, cx| {
+            if !page.open.remove(&of) {
+                page.open.insert(of.clone());
             }
-            State::On => Some(self.act(id("disable"), "Turn off", Change::Disable(p.clone()), cx)),
-        };
-        let more = button(id("more"), if open { "Less" } else { "More" })
-            .quiet()
-            .on_click(cx.listener(move |page, _, _, cx| {
-                if !page.open.remove(&of) {
-                    page.open.insert(of.clone());
-                }
-                cx.notify();
-            }));
-        setting(id("item"), plugin_title(p).to_owned())
+            cx.notify();
+        }));
+        setting(id("item"), title.to_owned())
             .says(id("state"), line)
             .tone(tone)
             .when_some(update, |r, next| {
                 let change = Change::UpdateCatalog(p.clone(), next.version.clone());
                 r.control(self.act(id("catalog_update"), "Update", change, cx).main())
             })
-            .when_some(main, |r, main| r.control(main))
+            .when_some(look, Setting::control)
             .control(more)
+            .when_some(switch, Setting::control)
             .when(open, |r| r.under(self.details(p, &id, cx)))
             .when_some(self.update.as_ref(), |r, (scope, of, view)| {
                 match here(scope, of) {
@@ -266,7 +283,7 @@ impl Page {
         parts.extend(host_path);
         let none = (all.is_empty() && own.is_empty()).then(|| match list.loading() {
             true => empty("Loading"),
-            false => empty("No plugins yet. The Catalog has some, and takes your own").button(
+            false => empty("No plugins yet").button(
                 button("plugins.none.catalog", "Open the Catalog")
                     .on_click(|_, _, cx| crate::settings::open(cx, "catalog")),
             ),

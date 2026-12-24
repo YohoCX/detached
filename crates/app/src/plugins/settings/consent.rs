@@ -1,98 +1,154 @@
-use detached_core::plugins::{Plugin, Scope, Secret};
+//! The sheet that shows what a plugin runs and brings, and waits for a yes.
 
-pub(super) fn prompt(plugin: &Plugin, local: bool) -> (String, String) {
-    let mut commands: Vec<String> = plugin
-        .manifest
-        .commands()
-        .map(|c| format!("{c:?}"))
-        .collect();
-    let binaries = plugin.manifest.binaries();
-    if local {
-        if let Some(bin) = detached_core::plugins::catalog::select_binary(binaries) {
-            commands.push(format!("Binary: {}", bin.url));
-        }
-    } else {
-        for (target, bin) in binaries {
-            commands.push(format!("Binary ({target}): {}", bin.url));
-        }
-    }
-    let commands = commands.join("\n");
-    let title = if commands.is_empty() {
-        format!("Allow {}'s skills and playbooks?", plugin.manifest.name)
-    } else {
-        format!("Allow {} to run code?", plugin.manifest.name)
-    };
-    let machine = if local { "this machine" } else { "the host" };
-    let scope_label = match plugin.scope {
-        Scope::Global => "global",
-        Scope::Workspace(_) => "workspace",
-    };
-    let mut extra = String::new();
-    append_section(
-        &mut extra,
-        "Hooks",
-        plugin
-            .manifest
-            .hooks
-            .iter()
-            .map(|h| format!("{}: {}", h.id, h.on.join(", "))),
-    );
-    append_section(
-        &mut extra,
-        "Secrets",
-        plugin.manifest.secrets.iter().map(Secret::summary),
-    );
-    if !plugin.manifest.files.is_empty() {
-        let mut names = Vec::new();
-        for handler in &plugin.manifest.files {
-            for ext in &handler.extensions {
-                names.push(format!(".{ext}"));
-            }
-            for name in &handler.names {
-                names.push(name.clone());
-            }
-        }
-        append_section(
-            &mut extra,
-            "Files",
-            [
-                "Sends requests with your secrets to addresses you allow".into(),
-                format!("Reads {} files you open", names.join(", ")),
-            ],
-        );
-    }
-    append_section(&mut extra, "Skills", plugin.skills.iter().cloned());
-    append_section(&mut extra, "Playbooks", plugin.playbooks.iter().cloned());
+use detached_core::plugins::catalog::select_binary;
+use detached_core::plugins::{Plugin, Secret};
+use gpui_kit::{
+    App, AppContext, Context, IntoElement, ParentElement, Render, SharedString, Styled, Window,
+};
+use kernel::calls::Scope as Route;
+use kernel::plugins::Edit;
+use kit::Tone;
+use kit::basis::{column, small};
+use kit::controls::button;
+use kit::patterns::{said, sheet};
+use kit::tokens::space;
 
-    let detail = if commands.is_empty() {
-        format!(
-            "{} ({scope_label}) provides agent skills or playbooks on {machine}. Review its files before allowing agents to load them.{extra}",
-            plugin.manifest.id,
-        )
-    } else {
-        format!(
-            "{} ({scope_label}) runs code as you on {machine}. It can read, change and send anything your account can.\n\n{commands}{extra}\n\nPrograms on PATH can change independently of these files.",
-            plugin.manifest.id,
-        )
-    };
-    (title, detail)
+use super::plugin_title;
+use crate::window::{float, sink};
+
+struct Consent {
+    scope: Route,
+    plugin: Plugin,
+    busy: bool,
+    fault: Option<String>,
 }
 
-fn append_section(out: &mut String, heading: &str, items: impl IntoIterator<Item = String>) {
-    let lines: Vec<String> = items.into_iter().collect();
-    if lines.is_empty() {
-        return;
+pub(super) fn ask(scope: Route, plugin: Plugin, window: &mut Window, cx: &mut App) {
+    let view = cx.new(|_| Consent {
+        scope,
+        plugin,
+        busy: false,
+        fault: None,
+    });
+    float("plugins.consent", view, window, cx);
+}
+
+/// A command as it is typed; a part with a space in it stands in quotes.
+fn typed(command: &[String]) -> String {
+    let parts = command
+        .iter()
+        .map(|part| match part.contains(char::is_whitespace) {
+            true => format!("{part:?}"),
+            false => part.clone(),
+        });
+    parts.collect::<Vec<_>>().join(" ")
+}
+
+/// What the plugin runs and brings, by name; `local` has the binaries of this computer alone.
+fn parts(plugin: &Plugin, local: bool) -> Vec<(&'static str, Vec<String>)> {
+    let m = &plugin.manifest;
+    let mut runs: Vec<_> = m.commands().map(|c| typed(c)).collect();
+    if local {
+        runs.extend(select_binary(m.binaries()).map(|b| format!("Binary: {}", b.url)));
+    } else {
+        let all = m.binaries().iter();
+        runs.extend(all.map(|(target, b)| format!("Binary ({target}): {}", b.url)));
     }
-    out.push_str("\n\n");
-    out.push_str(heading);
-    out.push_str(":\n");
-    out.push_str(&lines.join("\n"));
+    let hooks = m.hooks.iter();
+    let hooks = hooks.map(|h| format!("{}: {}", h.id, h.on.join(", ")));
+    let names = m.files.iter().flat_map(|f| {
+        let extensions = f.extensions.iter().map(|ext| format!(".{ext}"));
+        extensions.chain(f.names.iter().cloned())
+    });
+    let names = names.collect::<Vec<_>>().join(", ");
+    let files = match m.files.is_empty() {
+        true => vec![],
+        false => vec![
+            "Sends requests with your secrets to addresses you allow".into(),
+            format!("Reads {names} files you open"),
+        ],
+    };
+    let parts = [
+        ("Runs", runs),
+        ("Hooks", hooks.collect()),
+        ("Secrets", m.secrets.iter().map(Secret::summary).collect()),
+        ("Files", files),
+        ("Skills", plugin.skills.clone()),
+        ("Playbooks", plugin.playbooks.clone()),
+    ];
+    parts.into_iter().filter(|p| !p.1.is_empty()).collect()
+}
+
+impl Consent {
+    fn allow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        (self.busy, self.fault) = (true, None);
+        let done = (self.scope).edit_plugin(cx, Edit::Approve((&self.plugin).into()));
+        let list = kernel::plugins::list(cx, self.scope.clone());
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
+            let done = done.await;
+            _ = this.update_in(cx, |this, window, cx| {
+                list.update(cx, |list, cx| list.refresh(cx));
+                match done {
+                    Ok(_) => sink(window, cx),
+                    Err(e) => (this.busy, this.fault) = (false, Some(e.to_string())),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+impl Render for Consent {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let name = plugin_title(&self.plugin);
+        let place = match self.scope.id().is_local() {
+            true => "this computer",
+            false => "the other machine",
+        };
+        let parts = parts(&self.plugin, self.scope.id().is_local());
+        let (title, says) = match parts.iter().any(|p| p.0 == "Runs") {
+            true => (
+                format!("Allow {name} to run code?"),
+                format!(
+                    "It runs as you on {place}: it can read, change and send anything you can. \
+                     Programs it calls by name can change without asking again."
+                ),
+            ),
+            false => (
+                format!("Allow {name}'s skills and playbooks?"),
+                "Agents read them and do what they say. Look at its files first.".into(),
+            ),
+        };
+        let parts = parts.into_iter().map(|(name, lines)| {
+            let id = SharedString::from(format!("plugins.consent.{name}").to_lowercase());
+            column().gap(space::XS / 2.).child(small(name)).child(said(
+                id,
+                lines.join("\n"),
+                Tone::Dim,
+            ))
+        });
+        let fault = self.fault.clone();
+        sheet("plugins.consent", title, |w, cx| sink(w, cx))
+            .wide()
+            .child(small(says).dim().wraps())
+            .children(parts)
+            .children(fault.map(|e| said("plugins.consent.fault", e, Tone::Bad)))
+            .act(button("plugins.consent.cancel", "Not now").on_click(|_, w, cx| sink(w, cx)))
+            .act(
+                button("plugins.consent.allow", "Allow")
+                    .main()
+                    .busy(self.busy)
+                    .on_click(cx.listener(|this, _, w, cx| this.allow(w, cx))),
+            )
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use detached_core::plugins::{Exposure, FileHandler, Manifest, Mcp, State};
+    use detached_core::plugins::{Exposure, FileHandler, Manifest, Mcp, Scope, State};
 
     #[test]
     fn consent_for_files_plugin_names_secrets_and_extensions() {
@@ -130,8 +186,15 @@ mod tests {
                 ..Default::default()
             },
         };
-        let (_, detail) = prompt(&plugin, true);
-        assert!(detail.contains("Sends requests with your secrets to addresses you allow"));
-        assert!(detail.contains("Reads .http, .rest files you open"));
+        let parts = parts(&plugin, true);
+        let (_, files) = parts.iter().find(|p| p.0 == "Files").unwrap();
+        assert_eq!(
+            files,
+            &[
+                "Sends requests with your secrets to addresses you allow",
+                "Reads .http, .rest files you open"
+            ]
+        );
+        assert_eq!(parts[0], ("Runs", vec!["detached-http".to_owned()]));
     }
 }

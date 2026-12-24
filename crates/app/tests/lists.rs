@@ -255,8 +255,8 @@ columns = [["name", "Database"], ["owner", "Owner"]]
     app.click("plugins.add");
     wait_until(&mut app, |_| cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(move |_| Some(vec![plugin]));
-    wait_until(&mut app, |_| cx.has_pending_prompt());
-    app.simulate_prompt_answer("Allow");
+    wait_until(&mut app, |cx| cx.find("plugins.consent.allow").is_some());
+    app.click("plugins.consent.allow");
     wait_until(&mut app, |cx| {
         cx.find("plugins.disable.local-postgres").is_some()
             && cx.find("plugins.review.local-postgres").is_none()
