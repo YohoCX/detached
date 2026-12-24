@@ -1799,7 +1799,8 @@ fn terminal_strip_hides_with_running_mark_resizes_expands_and_stands_under_whole
     assert!((restored_h - dragged_h).abs() <= px(4.), "{restored_h:?}");
 
     // Hiding while a command runs marks the head button and keeps the command alive.
-    run(cx, os("sleep 60", "Start-Sleep 60"));
+    // On Windows a command runs while the shell has a child.
+    run(cx, os("sleep 60", "ping -n 60 127.0.0.1"));
     wait_until(cx, |cx| session(cx, Session::running));
     cx.click("terminal.hide");
     assert!(cx.find("terminal.strip").is_none());

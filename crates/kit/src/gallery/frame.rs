@@ -156,6 +156,7 @@ pub const SECTIONS: &[Section] = &[
                     let part = part("To Do", cx);
                     row()
                         .h(height::row() * 4.)
+                        .pr(space::MD)
                         .child(stretch("one", height::row() * 6., part, |_, _, _| {}))
                         .into_any_element()
                 },

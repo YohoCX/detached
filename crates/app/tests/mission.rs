@@ -774,6 +774,9 @@ fn eight_repositories_thirty_agents_and_a_thousand_files_fit_900_px_without_a_sc
     app.simulate_resize(size(px(1400.), px(900.)));
     app.click(SharedString::from(format!("sessions.row.{}", topic.set.id)));
     wait_until(app, |app| app.find("chat.composer").is_some());
+    wait_until(app, |app| {
+        app.read(|cx| !kernel::session::plan_loop::recovering(cx))
+    });
     let repo = topic.set.members[0].path.clone();
     let prompt = (0..6)
         .map(|i| {

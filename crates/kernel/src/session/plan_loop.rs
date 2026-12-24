@@ -90,6 +90,11 @@ struct Pause {
     trust: bool,
 }
 
+/// Whether the plans saved by the last run are still being read; no worker starts before that.
+pub fn recovering(cx: &App) -> bool {
+    cx.global::<Sessions>().recovering_plans
+}
+
 pub(super) fn busy(cx: &App, repo: &str) -> bool {
     holder(cx, repo).is_some()
 }
@@ -97,7 +102,7 @@ pub(super) fn busy(cx: &App, repo: &str) -> bool {
 /// Why a plan holds the checkout, for the refusal that tells the agent what to do.
 pub(super) fn holder(cx: &App, repo: &str) -> Option<String> {
     let sessions = cx.global::<Sessions>();
-    if sessions.recovering_plans {
+    if recovering(cx) {
         return Some("Saved plans are still being recovered; try again shortly.".into());
     }
     let (id, c) = sessions.loops.iter().find(|(_, c)| c.view.repo == repo)?;
