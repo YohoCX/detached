@@ -1205,10 +1205,8 @@ fn deleting_an_unmerged_branch_lists_its_commits_and_asks_first(cx: &mut TestApp
         "{commits:?}"
     );
     assert!(has_branch(cx, "app", "spike"));
-    // Enter deletes nothing by itself.
+    // The keyboard begins on Cancel, so Enter deletes nothing.
     cx.press("enter");
-    assert!(has_branch(cx, "app", "spike"));
-    cx.click("branches.notMerged.cancel");
     assert!(cx.find("branches.picker").is_some());
     assert!(has_branch(cx, "app", "spike"));
     cx.press("escape");
@@ -1492,7 +1490,6 @@ fn deleting_a_remote_branch_asks_first_then_runs_as_an_op(cx: &mut TestAppContex
         "Delete topic on origin?"
     );
     cx.press("enter");
-    cx.click("branches.deleteRemote.cancel");
     assert_eq!(label(cx, "branches.picker"), "Branches");
     search(cx, "topic", "origin/topic");
     cx.press("right");

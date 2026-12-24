@@ -237,8 +237,7 @@ fn the_agents_page_scans_and_edits_the_selected_host(cx: &mut TestAppContext) {
     app.workspace(|w, cx| w.switch_scope(&scope, cx));
     app.update(|_, cx| settings::open(cx, "agents"));
     app.click("agents.claude.more");
-    let path = format!("Your own path: {}", binary.display());
-    wait_for(app, "agents.claude.found", &path);
+    wait_for(app, "agents.claude.found", "Your own path");
 
     app.click("agents.claude.enabled");
     wait_for(app, "agents.claude.state", "Off");

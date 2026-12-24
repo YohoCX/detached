@@ -1485,7 +1485,7 @@ fn mrs_and_pipelines_open_their_pages_on_the_leader(cx: &mut TestAppContext) {
     cx.press("enter");
     wait_until(cx, |cx| cx.find("mr.approve").is_some());
     assert!(cx.update(|w, cx| pages::is_open("merge-request", w, cx)));
-    enter_room(cx, "main");
+    open_all(cx);
 
     // With a mission open, leader floats Pipelines over it and drills into the job log inside.
     leader(cx, "g");
