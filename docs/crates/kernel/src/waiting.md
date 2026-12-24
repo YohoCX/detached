@@ -11,7 +11,7 @@ covers:
 
 ## Purpose
 
-One observable queue of pending asks and ready Council fixes, local and from paired hosts. Today
+One observable queue of pending asks and ready Council fixes, local and from paired hosts. Home
 (Cmd+J), the menu's missions, the switcher and the macOS Dock badge read it.
 Stale docs stay on the Docs page ([decision](../../../decisions/2026-12-03-stale-docs-off-needs-you.md)).
 
@@ -36,13 +36,13 @@ Stale docs stay on the Docs page ([decision](../../../decisions/2026-12-03-stale
    re-check passed and that await merge or discard.
 4. For each host subscription, `capture` sends rows by workspace and entry id, plus snapshots of
    asking sessions no chat projects; the client's `project` rebuilds them, and `clear_scope` drops them.
-5. Today answers permissions (Deny, Always allow, Allow once) and questions in place, merges
+5. Home answers permissions (Deny, Always allow, Allow once) and questions in place, merges
    or dismisses a ready fix, or opens the entry in its owning workspace and session through
    `Workspace::show_in_scope`. Fix actions go to the serving workspace, which rechecks the record.
 6. `alerts::refresh` runs on every queue change: it updates the Dock badge (waiting items
    plus unseen chat completions and failures) and, while Detached is inactive, alerts new rows.
 7. A new chat ask posts a system notification naming host and chat; clicking opens that chat.
-   Rows without a chat post one "Needs you" notification that opens Today.
+   Rows without a chat post one "Needs you" notification that opens Home.
 
 ## Gotchas
 

@@ -386,14 +386,14 @@ pub fn floating_view<V: 'static>(id: &str, window: &Window, cx: &App) -> Option<
     open.views.get(&page)?.clone().downcast::<V>().ok()
 }
 
-/// Opens Today with `work` in its field.
+/// Opens Home with `work` in its field.
 pub fn new_work(work: Work, window: &mut Window, cx: &mut App) {
     cx.set_global(NewWork(Some(work)));
     open(TODAY, window, cx);
     window.refresh();
 }
 
-/// The work Today was opened for, once.
+/// The work Home was opened for, once.
 pub fn take_work(cx: &mut App) -> Option<Work> {
     // To take tells the observers, and one of them is who asks.
     cx.try_global::<NewWork>()?.0.as_ref()?;
@@ -473,7 +473,7 @@ mod tests {
         PageSpec {
             id: id.into(),
             title: title.into(),
-            icon: Icon::Today,
+            icon: Icon::Home,
             place,
             badge: None,
             view: |_, _, cx| cx.new(|_| Blank).into(),
@@ -493,12 +493,12 @@ mod tests {
             register(cx, page("history", "History", Place::Menu(30)));
             register(cx, page("today", "Overview", Place::Menu(10)));
             register(cx, page("pipelines", "Pipelines", Place::More(10)));
-            register(cx, page("today", "Today", Place::Menu(10)));
+            register(cx, page("today", "Home", Place::Menu(10)));
             register(cx, page("settings", "Settings", Place::Hidden));
             let titles = |cx: &App| listed(cx).into_iter().map(|p| p.title).collect::<Vec<_>>();
-            assert_eq!(titles(cx), ["Today", "History", "Pipelines"]);
+            assert_eq!(titles(cx), ["Home", "History", "Pipelines"]);
             retain(cx, |p| p.id != "pipelines");
-            assert_eq!(titles(cx), ["Today", "History"]);
+            assert_eq!(titles(cx), ["Home", "History"]);
         });
     }
 
@@ -520,7 +520,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_page_keeps_its_view_until_reset(cx: &mut TestAppContext) {
-        cx.update(|cx| register(cx, page("today", "Today", Place::Menu(1))));
+        cx.update(|cx| register(cx, page("today", "Home", Place::Menu(1))));
         window(cx).update(|w, cx| {
             let first = view(w, cx).unwrap().entity_id();
             assert_eq!(view(w, cx).unwrap().entity_id(), first);

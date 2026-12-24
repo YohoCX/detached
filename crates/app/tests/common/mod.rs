@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use detached_app::{actions, keymap, shell};
+use detached_app::{actions, keymap, pages, shell};
 use detached_core::api;
+use detached_core::sessions::MAIN;
 use detached_core::settings::Settings;
 use detached_core::state::AppState;
 use detached_core::types::{AccountInput, Provider};
@@ -22,7 +23,7 @@ use gpui_kit::platform::{current_headless_renderer, current_platform};
 use gpui_kit::test::{ElementSnapshot, TestQueryExt, TestWindowExt};
 use gpui_kit::{
     AnyWindowHandle, App, Context, ElementId, HeadlessAppContext, Role, ScrollDelta, SharedString,
-    TestAppContext, VisualTestContext, point, px,
+    TestAppContext, VisualTestContext, Window, point, px,
 };
 use kernel::activity::{Activity, Level};
 use kernel::calls::Pipe;
@@ -107,6 +108,26 @@ pub fn repo(sb: &Sandbox, name: &str) -> PathBuf {
     let repo = sb.path("repos").join(name);
     Sandbox::copy_tree(&tpl.path().join("repo"), &repo);
     repo
+}
+
+/// `repos/<name>` whose main is pushed to a server of its own.
+pub fn pushed(sb: &Sandbox, name: &str) -> PathBuf {
+    let at = repo(sb, name);
+    sb.git(&at, &["branch", "-M", "main"]);
+    let bare = sb.path(&format!("{name}.git"));
+    let ends = [at.to_str().unwrap(), bare.to_str().unwrap()];
+    sb.git(&sb.root(), &["clone", "-q", "--bare", ends[0], ends[1]]);
+    sb.git(&at, &["remote", "add", "origin", ends[1]]);
+    sb.git(&at, &["push", "-qu", "origin", "main"]);
+    at
+}
+
+/// `repos/<name>` with one commit to pull.
+pub fn behind(sb: &Sandbox, name: &str) {
+    let at = pushed(sb, name);
+    sb.git(&at, &["commit", "-q", "--allow-empty", "-m", "later"]);
+    sb.git(&at, &["push", "-q", "origin", "main"]);
+    sb.git(&at, &["reset", "-q", "--hard", "HEAD~1"]);
 }
 
 /// The fake forge seeded with `seed`; `sb`'s config gets a GitLab and a GHE account on it.
@@ -709,9 +730,20 @@ impl Said for Activity {
     }
 }
 
+/// Opens the chats and the panel of all repositories, which belong to no mission.
+pub fn open_all(cx: &mut VisualTestContext) {
+    cx.update(enter_all);
+    settle(cx);
+}
+
+pub fn enter_all(window: &mut Window, cx: &mut App) {
+    Workspace::global(cx).update(cx, |w, cx| w.switch_session(MAIN, cx));
+    pages::open(pages::MISSION, window, cx);
+}
+
 /// Opens the page of repositories.
 pub fn open_repositories(cx: &mut VisualTestContext) {
-    cx.update(|w, cx| detached_app::pages::open(detached_app::pages::REPOSITORIES, w, cx));
+    cx.update(|w, cx| pages::open(pages::REPOSITORIES, w, cx));
     settle(cx);
 }
 
@@ -767,7 +799,7 @@ pub fn act(cx: &mut VisualTestContext, id: &str) {
     settle(cx);
 }
 
-/// Starts a mission on Today over the named repositories and waits for its worktrees. Its name is
+/// Starts a mission on Home over the named repositories and waits for its worktrees. Its name is
 /// the message until the agent gives another.
 pub fn start_mission(cx: &mut VisualTestContext, message: &str, repos: &[&str]) {
     act(cx, "mission.new");

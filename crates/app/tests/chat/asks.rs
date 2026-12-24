@@ -2043,7 +2043,7 @@ fn a_workers_ask_shows_in_the_leads_chat_and_is_answered_there(cx: &mut TestAppC
     assert!(cx.find("chat.waiting.deny.0").is_some());
     assert!(cx.find("chat.waiting.next").is_none());
 
-    // Menu tip says what is asked, and clicking the mission from Today opens its chat.
+    // Menu tip says what is asked, and clicking the mission from Home opens its chat.
     wait_until(cx, |cx| {
         label(cx, about_id.clone())
             .is_some_and(|l| l.contains("Delete the database app_task8_test"))

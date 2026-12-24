@@ -35,8 +35,8 @@ pub(crate) use place::{
 };
 use place::{Place, widen};
 pub use saved::save_current;
+pub(crate) use saved::session_chats;
 use saved::{SavedLayout, persist, persist_key, saved_focus};
-pub(crate) use saved::{has_files, session_chats};
 pub(crate) use skin::{commit_rename, rename_input, render_rename_input, start_rename};
 pub use tabs::tabs_of;
 pub(crate) use tabs::{

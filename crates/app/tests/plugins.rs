@@ -266,7 +266,7 @@ fn a_plugin_tui_takes_keys_and_ends_on_disable(cx: &mut TestAppContext) {
     let (title, detail) = cx.pending_prompt().unwrap();
     assert_eq!(title, "Turn off Local Postgres?");
     assert!(
-        detail.contains("Console · session Main checkouts ·")
+        detail.contains("Console · session All repositories ·")
             && detail.contains(app.sb.path("repos/api").to_str().unwrap()),
         "{detail}"
     );

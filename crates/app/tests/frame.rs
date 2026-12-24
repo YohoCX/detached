@@ -28,7 +28,7 @@ fn history_is_a_page_beside_the_menu(cx: &mut TestAppContext) {
         assert!(w.find("rail").visible());
         assert!(w.try_find("mission.page").is_none());
     });
-    app.click("sessions.row.main");
+    open_all(app);
     assert!(app.find("history.page").is_none());
     assert_eq!(app.find("page.history").unwrap().selected(), Some(false));
 }
@@ -200,7 +200,7 @@ fn a_crash_report_newer_than_the_last_noticed_raises_a_notice_once(cx: &mut Test
 #[gpui_kit::test]
 fn a_notice_stands_over_the_foot_of_the_panel(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| drop(repo(sb, "api")));
-    cx.click("sessions.row.main");
+    open_all(cx);
     wait_until(cx, |cx| cx.find("mission.foot").is_some());
     cx.activity(|s, cx| s.say("Fetched", false, cx));
     settle(cx);

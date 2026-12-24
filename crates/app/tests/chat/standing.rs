@@ -26,7 +26,7 @@ fn the_draft_outlives_the_app_and_a_cut_off_turn_goes_on(cx: &mut TestAppContext
     settle(app);
     let mut again = TestAppContext::single();
     let cx = &mut boot_app(&mut again, &app.sb);
-    cx.click("sessions.row.main");
+    open_all(cx);
     wait_until(cx, |cx| cx.find("chat").is_some());
     assert_eq!(composer(cx).value(), Some("then this\n\nhalf a thought"));
     wait_until(cx, |cx| cx.find("chat.cut").is_some());

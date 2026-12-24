@@ -6,7 +6,7 @@ use crate::common::*;
 use detached_app::chat;
 use detached_core::adapters::CLAUDE;
 use detached_core::chat_settings::Preset;
-use detached_core::sessions::{self, MAIN};
+use detached_core::sessions;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext, px, size};
 use kernel::ui_state;
@@ -72,11 +72,9 @@ fn a_state_change_moves_no_row_and_keeps_heights(cx: &mut TestAppContext) {
     let head = app.find("missions.head").unwrap().bounds();
     let row_second = app.find(row(&second.0)).unwrap().bounds();
     let row_first = app.find(row(&first.0)).unwrap().bounds();
-    let row_main = app.find(row(MAIN)).unwrap().bounds();
     assert_eq!(head.size.height, height::tag());
-    assert!(row_second.top() < row_first.top() && row_first.top() < row_main.top());
+    assert!(row_second.top() < row_first.top());
     assert_eq!(row_second.size.height, row_first.size.height);
-    assert_eq!(row_first.size.height, row_main.size.height);
     let mark_ids = [
         "missions.filter.waiting",
         "missions.filter.running",
@@ -106,7 +104,6 @@ fn a_state_change_moves_no_row_and_keeps_heights(cx: &mut TestAppContext) {
     assert_eq!(mark_ids.map(|id| app.find(id).unwrap().bounds()), marks);
     assert_eq!(app.find(row(&second.0)).unwrap().bounds(), row_second);
     assert_eq!(app.find(row(&first.0)).unwrap().bounds(), row_first);
-    assert_eq!(app.find(row(MAIN)).unwrap().bounds(), row_main);
     assert!(row_texts(app, row(&first.0)).iter().any(|t| t == "1 agent"));
 
     // It pauses for an ask: still in the same place and at the same height.
@@ -119,7 +116,6 @@ fn a_state_change_moves_no_row_and_keeps_heights(cx: &mut TestAppContext) {
     assert_eq!(mark_ids.map(|id| app.find(id).unwrap().bounds()), marks);
     assert_eq!(app.find(row(&second.0)).unwrap().bounds(), row_second);
     assert_eq!(app.find(row(&first.0)).unwrap().bounds(), row_first);
-    assert_eq!(app.find(row(MAIN)).unwrap().bounds(), row_main);
     assert!(row_texts(app, row(&first.0)).iter().any(|t| t == "1 ask"));
 
     app.click("page.today");
@@ -132,7 +128,7 @@ fn a_state_change_moves_no_row_and_keeps_heights(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn dragging_reorders_missions_keeps_main_last_and_survives_restart(cx: &mut TestAppContext) {
+fn dragging_reorders_missions_and_survives_restart(cx: &mut TestAppContext) {
     let mut a = String::new();
     let mut b = String::new();
     let mut c = String::new();
@@ -143,31 +139,14 @@ fn dragging_reorders_missions_keeps_main_last_and_survives_restart(cx: &mut Test
     });
     wide(&mut app);
 
-    let all = [a.as_str(), b.as_str(), c.as_str(), MAIN];
-    assert_eq!(
-        order_of(&mut app, &all),
-        [c.clone(), b.clone(), a.clone(), MAIN.into()]
-    );
+    let all = [a.as_str(), b.as_str(), c.as_str()];
+    assert_eq!(order_of(&mut app, &all), [c.clone(), b.clone(), a.clone()]);
 
     drag_row(&mut app, &c, &a);
-    assert_eq!(
-        order_of(&mut app, &all),
-        [b.clone(), a.clone(), c.clone(), MAIN.into()]
-    );
+    assert_eq!(order_of(&mut app, &all), [b.clone(), a.clone(), c.clone()]);
 
     drag_row(&mut app, &a, &b);
-    assert_eq!(
-        order_of(&mut app, &all),
-        [a.clone(), b.clone(), c.clone(), MAIN.into()]
-    );
-
-    // Main checkouts stays last and cannot be dragged or dropped onto.
-    drag_row(&mut app, &a, MAIN);
-    drag_row(&mut app, MAIN, &a);
-    assert_eq!(
-        order_of(&mut app, &all),
-        [a.clone(), b.clone(), c.clone(), MAIN.into()]
-    );
+    assert_eq!(order_of(&mut app, &all), [a.clone(), b.clone(), c.clone()]);
 
     app.update(|_, cx| ui_state::flush(cx));
     app.update(|w, _| w.remove_window());
@@ -180,7 +159,7 @@ fn dragging_reorders_missions_keeps_main_last_and_survives_restart(cx: &mut Test
     wide(&mut again);
     assert_eq!(
         order_of(&mut again, &all),
-        [a.clone(), b.clone(), c.clone(), MAIN.into()]
+        [a.clone(), b.clone(), c.clone()]
     );
 
     // A new mission goes to the top while the dragged ones keep their order.
@@ -192,8 +171,8 @@ fn dragging_reorders_missions_keeps_main_last_and_survives_restart(cx: &mut Test
     let d = sessions::adopt(&sb.state, &ws, "Delta", &[at]).unwrap().id;
     again.update(|_, cx| kernel::invalidate::rescan(cx));
     wait_until(&mut again, |app| app.find(row(&d)).is_some());
-    let with_new = [a.as_str(), b.as_str(), c.as_str(), d.as_str(), MAIN];
-    assert_eq!(order_of(&mut again, &with_new), [d, a, b, c, MAIN.into()]);
+    let with_new = [a.as_str(), b.as_str(), c.as_str(), d.as_str()];
+    assert_eq!(order_of(&mut again, &with_new), [d, a, b, c]);
 }
 
 #[gpui_kit::test]
@@ -232,7 +211,7 @@ fn filter_counts_keep_changed_and_open_rows_persist_and_show_empty_state(cx: &mu
         Some(false)
     );
 
-    // Start a working turn on `quiet`, return to Today, filter by Working, then let it finish.
+    // Start a working turn on `quiet`, return to Home, filter by Working, then let it finish.
     let tree = quiet.1.clone();
     app.update(|_, cx| chat::ask(tree, "wait filter-gate; say Done".into(), cx));
     wait_until(&mut app, |app| {
@@ -246,7 +225,6 @@ fn filter_counts_keep_changed_and_open_rows_persist_and_show_empty_state(cx: &mu
     );
     assert!(app.find(row(&quiet.0)).is_some());
     assert!(app.find(row(&ready.0)).is_none());
-    assert!(app.find(row(MAIN)).is_none());
 
     std::fs::write(app.sb.path("claude/filter-gate"), "").unwrap();
     wait_until(&mut app, |app| {
@@ -286,7 +264,6 @@ fn filter_counts_keep_changed_and_open_rows_persist_and_show_empty_state(cx: &mu
     );
     assert!(app.find(row(&quiet.0)).is_some());
     assert!(app.find(row(&ready.0)).is_some());
-    assert!(app.find(row(MAIN)).is_some());
 
     // The open mission always stays under a filter that does not match it.
     app.click(row(&quiet.0));
@@ -296,7 +273,6 @@ fn filter_counts_keep_changed_and_open_rows_persist_and_show_empty_state(cx: &mu
         app.find(row(&quiet.0)).is_some(),
         "the open mission always stays"
     );
-    assert!(app.find(row(MAIN)).is_none());
 
     // Save the Waiting filter in ui_state, answer the ask, and restart to check the empty filter state.
     let tree = quiet.1.clone();
@@ -333,7 +309,6 @@ fn filter_counts_keep_changed_and_open_rows_persist_and_show_empty_state(cx: &mu
     assert!(again.find("missions.empty").is_none());
     assert!(again.find(row(&quiet.0)).is_some());
     assert!(again.find(row(&ready.0)).is_some());
-    assert!(again.find(row(MAIN)).is_some());
 }
 
 #[gpui_kit::test]
@@ -351,13 +326,10 @@ fn alt_up_and_alt_down_follow_visible_rows_and_filter(cx: &mut TestAppContext) {
     wait_until(app, |app| {
         label(app, "missions.filter.ready").as_deref() == Some("Ready 2")
     });
-    // Reorder [c, b, a, main] -> [a, c, b, main].
+    // Reorder [c, b, a] -> [a, c, b].
     drag_row(app, &a, &c);
-    let all = [a.as_str(), b.as_str(), c.as_str(), MAIN];
-    assert_eq!(
-        order_of(app, &all),
-        [a.clone(), c.clone(), b.clone(), MAIN.into()]
-    );
+    let all = [a.as_str(), b.as_str(), c.as_str()];
+    assert_eq!(order_of(app, &all), [a.clone(), c.clone(), b.clone()]);
 
     app.click(row(&a));
     let current = |app: &mut VisualTestContext| app.workspace(|w, _| w.session_id().to_owned());
@@ -367,11 +339,7 @@ fn alt_up_and_alt_down_follow_visible_rows_and_filter(cx: &mut TestAppContext) {
     app.press("alt-down");
     assert_eq!(current(app), b);
     app.press("alt-down");
-    assert_eq!(current(app), MAIN);
-    app.press("alt-down");
     assert_eq!(current(app), a);
-    app.press("alt-up");
-    assert_eq!(current(app), MAIN);
     app.press("alt-up");
     assert_eq!(current(app), b);
 
@@ -388,4 +356,81 @@ fn alt_up_and_alt_down_follow_visible_rows_and_filter(cx: &mut TestAppContext) {
     assert_eq!(current(app), c);
     app.press("alt-up");
     assert_eq!(current(app), b);
+}
+
+#[gpui_kit::test]
+fn a_chat_without_a_mission_has_a_row_of_its_own(cx: &mut TestAppContext) {
+    let mut a = String::new();
+    let mut app = open_app_with(cx, |sb| {
+        claude(sb, &detached_core::testutil::claude::fake());
+        Preset::save(&sb.state, |p| {
+            p.choices(CLAUDE.id).mode = Some("ask".into());
+        })
+        .unwrap();
+        a = mission(sb, "api", "Alpha", false).0;
+        repo(sb, "web");
+    });
+    wide(&mut app);
+    let main = |app: &mut VisualTestContext, name: &str| {
+        app.workspace(|w, _| {
+            w.repos()
+                .iter()
+                .find(|r| r.name == name)
+                .unwrap()
+                .path
+                .clone()
+        })
+    };
+    let chats = [main(&mut app, "api"), main(&mut app, "web")].map(|repo| format!("{repo}#0"));
+    let of = |i: usize| row(&chats[i]);
+    assert!(app.find(of(0)).is_none());
+    for (name, words) in [("api", "ask"), ("web", "say Tidy up")] {
+        let repo = main(&mut app, name);
+        app.update(|_, cx| chat::ask(repo, words.into(), cx));
+    }
+    wait_until(&mut app, |app| {
+        label(app, "missions.filter.waiting").as_deref() == Some("Needs you 1")
+    });
+    assert_eq!(label(&mut app, of(1)).as_deref(), Some("say Tidy up"));
+    let all = [a.as_str(), &chats[0], &chats[1]];
+    assert_eq!(order_of(&mut app, &all), all);
+
+    let picked = |app: &mut VisualTestContext| {
+        let is = |id: &&str| {
+            app.find(row(id))
+                .is_some_and(|r| r.selected() == Some(true))
+        };
+        all.into_iter().filter(is).collect::<Vec<_>>()
+    };
+    app.click(row(&a));
+    app.press("alt-down");
+    assert_eq!(picked(&mut app), [&chats[0]]);
+    app.press("alt-down");
+    assert_eq!(picked(&mut app), [&chats[1]]);
+    app.press("alt-down");
+    assert_eq!(picked(&mut app), [&a]);
+    app.click(of(1));
+    assert_eq!(picked(&mut app), [&chats[1]]);
+
+    app.click("page.today");
+    app.click("missions.filter.waiting");
+    assert_eq!(order_of(&mut app, &all), [chats[0].as_str()]);
+    app.click("missions.filter.waiting");
+
+    app.update(|_, cx| ui_state::flush(cx));
+    app.update(|w, _| w.remove_window());
+    settle(&app);
+    let TestApp { cx: old_window, sb } = app;
+    drop(old_window);
+    let mut restarted = cx.new_app();
+    let mut again = boot_app(&mut restarted, &sb);
+    wide(&mut again);
+    wait_until(&mut again, |app| {
+        label(app, of(1)).as_deref() == Some("say Tidy up")
+    });
+    again.update(|w, cx| w.right_click(of(1), cx));
+    wait_until(&mut again, |app| app.find("chat.rename").is_some());
+    again.click("chat.archive");
+    wait_until(&mut again, |app| app.find(of(1)).is_none());
+    assert_eq!(order_of(&mut again, &all), all[..2]);
 }

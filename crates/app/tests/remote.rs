@@ -437,7 +437,7 @@ fn remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting(cx: &mut 
     wait_until(&mut client, |app| app.find("today.allow.1").is_some());
     assert_eq!(
         label(&mut client, "today.mission.1").as_deref(),
-        Some("Home · linux › Default › Main checkouts")
+        Some("Home · linux › Default › All repositories")
     );
     assert_eq!(client.workspace(|w, _| w.scope().id().clone()), local);
 
@@ -709,7 +709,7 @@ fn places_keyboard_navigates_local_to_inactive_host_second_workspace_session_and
     client.press("down");
     client.press("right");
     wait_until(&mut client, |cx| {
-        label(cx, ("places.row", 0usize)).as_deref() == Some("Main checkouts")
+        label(cx, ("places.row", 0usize)).as_deref() == Some("All repositories")
     });
     pick_place(&mut client, "New mission…");
     wait_until(&mut client, |cx| {
@@ -859,7 +859,7 @@ fn places_shows_down_host_workspaces_dimmed_and_connects_on_select(cx: &mut Test
     );
     assert!(
         client.find("today").is_some(),
-        "workspace switch from Places lands on Today"
+        "workspace switch from Places lands on Home"
     );
 
     // Switch back to Local, then take Studio down.

@@ -235,7 +235,7 @@ fn with_nothing_here_pages_lead_to_the_first_repository_and_mission(cx: &mut Tes
     cx.click("history.new");
     wait_until(cx, |cx| cx.find("today.addRepo").is_some());
 
-    assert!(cx.find("sessions.row.main").is_none());
+    assert!(cx.find("today.repositories").is_none());
     cx.click("menu.more");
     cx.click("page.processes");
     wait_until(cx, |cx| cx.find("processes.add-repository").is_some());
@@ -250,7 +250,8 @@ fn with_nothing_here_pages_lead_to_the_first_repository_and_mission(cx: &mut Tes
     assert!(cx.find("add.look").is_none() && cx.find("add.choose").is_some());
     cx.click("add.go");
     wait_until(cx, |cx| paths(cx) == [lib.as_str()]);
-    wait_until(cx, |cx| cx.find("sessions.row.main").is_some());
+    cx.click("page.today");
+    wait_until(cx, |cx| cx.find("today.repositories").is_some());
 }
 
 #[gpui_kit::test]
@@ -329,12 +330,12 @@ fn a_link_is_cloned_into_the_chosen_folder_and_its_page_opens(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn the_main_checkouts_menu_opens_the_window_that_adds(cx: &mut TestAppContext) {
+fn the_menu_of_all_repositories_opens_the_window_that_adds(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         repo(sb, "app");
     });
-    cx.click("sessions.row.main");
-    cx.update(|w, cx| w.right_click("sessions.row.main", cx));
+    open_all(cx);
+    cx.click("mission.more");
     cx.click("add-repositories");
     assert!(cx.find("add.sheet").is_some());
 }
@@ -506,7 +507,7 @@ fn fetch_all_and_pull_all_report_per_repo_and_the_diverged_repo_is_left_as_it_wa
         |cx: &TestApp, repo: &str, rev: &str| cx.sb.git(&cx.sb.repo(repo), &["rev-parse", rev]);
     let web_head = rev(cx, "group/web", "HEAD");
 
-    cx.click("sessions.row.main");
+    open_all(cx);
     cx.click("sync.fetch");
     says(cx, "Fetched 5 of 5 repositories", false);
     for repo in [&app, &api, &web, &solo] {
@@ -559,7 +560,7 @@ fn fetch_reports_a_short_red_failure_and_keeps_the_git_details_in_events(cx: &mu
             &["remote", "add", "origin", missing.to_str().unwrap()],
         );
     });
-    cx.click("sessions.row.main");
+    open_all(cx);
     cx.click("sync.fetch");
     says(cx, "Fetched 1 of 2 repositories", true);
     let missing = cx.sb.path("bare/repo-1.git");
@@ -664,7 +665,7 @@ fn the_bulk_buttons_count_while_a_sync_runs_and_start_no_second_one(cx: &mut Tes
         sb.git(&hang, &["remote", "add", "origin", &url]);
         sb.git(&hang, &["config", "remote.origin.proxy", ""]);
     });
-    cx.click("sessions.row.main");
+    open_all(cx);
     let label = |cx: &mut VisualTestContext, id: &'static str| {
         cx.find(id).unwrap().label().unwrap().to_string()
     };
@@ -732,10 +733,7 @@ fn the_switcher_swaps_the_sidebar_a_rename_keeps_the_id_and_a_delete_leaves_the_
     cx.press("enter");
     wait_until(cx, |cx| label(cx, "workspaces") == "Home");
     assert!(cx.find("places").is_none(), "a new one is switched to");
-    assert!(
-        cx.find("today").is_some(),
-        "workspace switch lands on Today"
-    );
+    assert!(cx.find("today").is_some(), "workspace switch lands on Home");
     open_repositories(cx);
     wait_until(cx, |cx| paths(cx).is_empty());
     cx.click("add");
@@ -756,7 +754,7 @@ fn the_switcher_swaps_the_sidebar_a_rename_keeps_the_id_and_a_delete_leaves_the_
     wait_until(cx, |cx| label(cx, "workspaces") == "Default");
     assert!(
         cx.find("today").is_some(),
-        "switching workspace lands on Today"
+        "switching workspace lands on Home"
     );
     open_repositories(cx);
     wait_until(cx, |cx| paths(cx).len() == 5);
@@ -1068,7 +1066,7 @@ fn a_host_session_pull_checks_each_checkout_again_after_the_prompt(cx: &mut Test
     });
     let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
     cx.workspace(|w, cx| w.switch_scope(&scope, cx));
-    cx.click("sessions.row.main");
+    open_all(cx);
     cx.click("sync.fetch");
     says(cx, "Fetched 1 of 1 repositories", false);
     wait_until(cx, |cx| {
@@ -1731,7 +1729,7 @@ fn an_edit_without_a_token_keeps_it_remove_asks_first_and_the_service_fixes_the_
 fn settings_opened_over_a_popup_takes_the_clicks(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
     let app = path(cx.sb.repo("app"));
-    cx.click("sessions.row.main");
+    open_all(cx);
     cx.workspace(|w, cx| w.set_current(Some(app), cx));
     wait_until(cx, |cx| ready(cx, "branches"));
     cx.click("branches");
@@ -1990,7 +1988,7 @@ fn branch_trigger_stays_visible_without_shift_and_sync_tooltip_names_session_sco
             .id;
     });
     cx.simulate_resize(size(px(1400.), px(900.)));
-    cx.click("sessions.row.main");
+    open_all(cx);
     cx.workspace(|w, cx| w.set_current(Some(app_path.clone()), cx));
     wait_until(cx, |cx| {
         cx.find("branches")
@@ -2063,7 +2061,7 @@ fn branches_and_workspaces_popups_stay_bounded_with_long_names_and_many_entries(
     });
     let app_path = path(cx.sb.path("repos/app"));
     cx.workspace(|w, cx| w.set_current(Some(app_path), cx));
-    cx.click("sessions.row.main");
+    open_all(cx);
     cx.simulate_resize(size(px(900.), px(520.)));
 
     // Branches picker actions & not-merged sheet keep summary and commit rows inside the overlay.
@@ -2107,7 +2105,7 @@ fn branches_picker_open_for_top_bar_prefix_and_sidebar_menu_keep_current_repo(
     });
     let api = path(cx.sb.path("repos/api"));
     let web = path(cx.sb.path("repos/web"));
-    cx.click("sessions.row.main");
+    open_all(cx);
     cx.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
     wait_until_or(
         cx,
@@ -2445,7 +2443,7 @@ fn workspaces_detail_and_inspect_exclude_worktrees(cx: &mut TestAppContext) {
     assert_eq!(
         labels(cx, "places.row"),
         [
-            "Main checkouts",
+            "All repositories",
             "New mission…",
             "console/api",
             "console/web",
@@ -2638,7 +2636,7 @@ fn two_repositories_named_api_in_two_groups_and_in_the_picker(cx: &mut TestAppCo
     assert_eq!(listed.last().map(|r| r.0.as_str()), Some(notes.as_str()));
     assert_eq!(label(cx, "other-folders"), "Other folders");
 
-    cx.click("sessions.row.main");
+    open_all(cx);
     cx.workspace(|w, cx| w.set_current(Some(acme_api.clone()), cx));
     cx.click("branches");
     wait_until_or(

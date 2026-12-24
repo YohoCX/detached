@@ -11,14 +11,14 @@ use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, row, small, target};
-use kit::controls::{Menu, icon_button, item, menu_button, tip};
+use kit::controls::{Menu, icon_button, item, menu, menu_button, tip};
 use kit::frame::{grab, lights, window_buttons};
 use kit::tokens::{DOT, height, space, width};
 
 use super::Shell;
 use super::menu::{marked, menu_button as show_menu};
-use super::missions::{Spot, acts, main_acts};
-use crate::{actions, chat, dock, util};
+use super::missions::{Spot, acts};
+use crate::{actions, chat, dock, pages, repos, sessions, util};
 
 pub(super) fn head(
     shell: &Shell,
@@ -40,10 +40,16 @@ pub(super) fn head(
             .into_any_element(),
         None => name_of(name, &id, cx),
     };
-    let back = dock::beside_first(cx).then(|| {
-        icon_button("mission.back", Icon::Chat, "Back to the mission's chat")
-            .on_click(|_, w, cx| dock::show_first(w, cx))
-    });
+    let back = match named {
+        true => dock::beside_first(cx).then(|| {
+            icon_button("mission.back", Icon::Chat, "Back to the mission's chat")
+                .on_click(|_, w, cx| dock::show_first(w, cx))
+        }),
+        false => Some(
+            icon_button("mission.home", Icon::Home, "Back to Home")
+                .on_click(|_, w, cx| pages::open(pages::TODAY, w, cx)),
+        ),
+    };
     let repos = (!repos.is_empty()).then(|| {
         let open = |w: &mut Window, cx: &mut App| {
             dock::open_doc(Doc::SessionOverview, true, w, cx);
@@ -222,6 +228,20 @@ fn mission_menu(shell: gpui_kit::WeakEntity<Shell>, cx: &mut App) -> Menu {
         item("save", "Use these settings for new missions")
             .on_click(move |_, cx| chat::command(&save, ChatAction::SaveDefaults, cx)),
     )
+}
+
+/// What is done with all repositories.
+fn main_acts() -> Menu {
+    menu()
+        .item(item("chat", "New chat").on_click(|_, cx| chat::new_session_chat(cx)))
+        .item(item("repo", "New mission here").on_click(chat::new_mission_here))
+        .line()
+        .item(item("room", "Repositories").on_click(sessions::open_mission))
+        .item(item("add-repositories", "Add repositories…").on_click(repos::open_add))
+        .item(
+            item("adopt", "Make a mission of worktrees…")
+                .on_click(|window, cx| actions::dispatch(window, cx, "session.adopt")),
+        )
 }
 
 /// The first of the panel's strip while the chat has no place beside it.

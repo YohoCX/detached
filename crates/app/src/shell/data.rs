@@ -2,12 +2,13 @@
 
 use std::collections::HashSet;
 
-use detached_core::sessions::{MAIN, MemberState, Workset};
+use detached_core::sessions::{MAIN, MAIN_NAME, MemberState, Workset};
 use gpui_kit::App;
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
 use kit::Tone;
 
+use crate::chat::{self, SessionChat};
 use crate::repos::status::{CheckoutStatus, listing_note};
 use crate::sessions::{self, MissionState, mission_state};
 use crate::util;
@@ -34,7 +35,7 @@ pub(crate) fn workspace_repos(cx: &App) -> Vec<(String, String, String, String)>
             out.push((
                 r.path.clone(),
                 r.name.clone(),
-                "Main checkouts".into(),
+                MAIN_NAME.into(),
                 MAIN.into(),
             ));
         }
@@ -139,11 +140,32 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
     }
 }
 
+/// The same for a chat without a mission.
+pub(super) fn chat_signal(chat: &SessionChat, cx: &App) -> SessionRowMeta {
+    let live = chat.tab.chat.as_ref();
+    let (signal, work) = match live.map(|c| c.read(cx).state(cx)) {
+        Some(chat::State::Waiting) => (Tone::Waits, Some("Asks you")),
+        Some(chat::State::Failed) => (Tone::Bad, Some("Chat failed")),
+        Some(chat::State::Working) => (Tone::Runs, Some("Working")),
+        _ => (Tone::Dim, None),
+    };
+    let ask = live.and_then(|chat| {
+        let ws = Workspace::get(cx).id()?;
+        crate::waiting::asks_in(ws, MAIN, cx)
+            .find(|entry| crate::waiting::entry_chat(entry, cx).as_ref() == Some(chat))
+    });
+    SessionRowMeta {
+        signal,
+        work: work.map(Into::into),
+        asks: ask.and_then(|entry| chat::entry_summary(entry, cx)),
+        repositories: chat.tab.place.clone(),
+    }
+}
+
 /// What the first waiting ask in `session_id` asks, in plain words.
 fn waiting_summary(session_id: &str, cx: &App) -> Option<String> {
     let ws = Workspace::get(cx).id()?;
-    crate::waiting::asks_in(ws, session_id, cx)
-        .find_map(|entry| crate::chat::entry_summary(entry, cx))
+    crate::waiting::asks_in(ws, session_id, cx).find_map(|entry| chat::entry_summary(entry, cx))
 }
 
 /// When anything last happened in a session's chats, in milliseconds.
@@ -152,12 +174,14 @@ pub(super) fn touched(id: &str, cx: &App) -> Option<i64> {
     let chats = kernel::chat::all(scope, cx).map(|c| c.read(cx));
     chats
         .filter(|c| c.owned_by(&scope.workspace, id))
-        .filter_map(|c| {
-            let session = c.current()?.read(cx);
-            let done = session.last_run().map(|run| run.finished_at_ms);
-            session.turn_began_ms().or(done)
-        })
+        .filter_map(|c| chat_touched(c, cx))
         .max()
+}
+
+pub(super) fn chat_touched(chat: &chat::Chat, cx: &App) -> Option<i64> {
+    let session = chat.current()?.read(cx);
+    let done = session.last_run().map(|run| run.finished_at_ms);
+    session.turn_began_ms().or(done)
 }
 
 #[cfg(test)]

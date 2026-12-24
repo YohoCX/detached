@@ -109,7 +109,7 @@ fn the_welcome_tour_steps_through_its_targets_in_a_wide_and_the_smallest_window(
 
     let steps = [
         "Start a mission",
-        "Today",
+        "Home",
         "One search",
         "Workspaces",
         "Settings",
@@ -179,6 +179,8 @@ fn whats_new_starts_once_after_an_update_and_gives_the_page_back(cx: &mut TestAp
 
     let app = &mut open_app_with(cx, |sb| {
         repo(sb, "app");
+        let ws = &sb.state.get_settings().workspaces[0].id;
+        detached_core::sessions::new_mission(&sb.state, Some(ws)).unwrap();
     });
     app.simulate_resize(size(px(1280.), px(800.)));
     app.update(|w, cx| {
@@ -191,7 +193,7 @@ fn whats_new_starts_once_after_an_update_and_gives_the_page_back(cx: &mut TestAp
         walk_all_steps(app, 10),
         [
             "One mission, one chat",
-            "Today",
+            "Home",
             "The panel beside the chat",
             "One search",
             "Backgrounds",

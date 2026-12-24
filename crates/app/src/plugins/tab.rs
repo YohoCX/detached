@@ -236,7 +236,7 @@ pub(super) fn open_tuis(plugin: &Plugin, machine: &Machine, cx: &App) -> Vec<Str
                 return None;
             }
             let session = match session.as_deref() {
-                None | Some(detached_core::sessions::MAIN) => "Main checkouts",
+                None | Some(detached_core::sessions::MAIN) => detached_core::sessions::MAIN_NAME,
                 Some(id) => workspace
                     .sessions_in(view.scope.id())
                     .iter()

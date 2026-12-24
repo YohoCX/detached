@@ -436,9 +436,10 @@ fn a_live_mission_is_deleted_from_its_menus_once_nothing_runs_in_it(cx: &mut Tes
     let ws = workspace(&app.sb);
     let row_of = |id: &str| SharedString::from(format!("sessions.row.{id}"));
     let confirm = "sessions.delete.confirm";
-    app.update(|w, cx| w.right_click("sessions.row.main", cx));
+    open_all(app);
+    app.click("mission.more");
     wait_until(app, |cx| cx.find("adopt").is_some());
-    assert!(app.find("delete").is_none(), "Main checkouts stay");
+    assert!(app.find("delete").is_none(), "all repositories stay");
     app.press("escape");
 
     app.click(row_of(&ids[0]));

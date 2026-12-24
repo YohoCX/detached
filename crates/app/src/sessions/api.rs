@@ -8,6 +8,8 @@ use kernel::calls::ScopeId;
 use kernel::chat::when_indexed;
 use kernel::workspace::Workspace;
 
+pub(crate) use super::changes::show_all as show_changes;
+pub(crate) use super::mission::checkouts::{checkout, has_work};
 use super::mission::facts::Facts;
 use super::mission::next::Act;
 pub(crate) use super::state::{MissionState, has_commits_ahead, is_ready, mission_state};
@@ -57,6 +59,12 @@ pub(crate) fn select(id: &str, window: &mut Window, cx: &mut App) {
     set_expanded(id, true, cx);
     crate::window::enter_session(window, cx);
     Workspace::global(cx).update(cx, |w, cx| w.switch_session(id, cx));
+}
+
+/// Goes to the mission `id` with its tabs back, so that something can be opened there at once.
+pub(crate) fn enter(id: &str, window: &mut Window, cx: &mut App) {
+    select(id, window, cx);
+    restore(window, cx);
 }
 
 pub(crate) fn open_finish(id: &str, window: &mut Window, cx: &mut App) {

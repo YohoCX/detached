@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use detached_core::sessions::MAIN;
+use detached_core::sessions::{MAIN, MAIN_NAME};
 use gpui_kit::{App, Entity, IntoElement, SharedString, Window};
 use kernel::council::owner::{council_mission, fix_mission, session_name_in};
 use kernel::council::{fixes, live};
@@ -280,7 +280,7 @@ pub(super) fn working(cx: &App) -> Option<impl IntoElement + use<>> {
         .iter()
         .filter(|s| s.visible())
         .map(|s| (Some(s), s.id.as_str(), s.name.as_str()))
-        .chain(std::iter::once((None, MAIN, "Main checkouts")));
+        .chain(std::iter::once((None, MAIN, MAIN_NAME)));
     let mut rows = Vec::new();
     for (set, id, place) in missions {
         let MissionState::Working(words) = mission_state(set, id, cx) else {

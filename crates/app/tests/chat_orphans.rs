@@ -323,7 +323,7 @@ fn clicking_unmounted_saved_chat_tab_on_gone_folder_closes_it_and_opens_archive(
         write(&sb.state.config_dir, [("ui.json", ui.to_string())]);
     });
 
-    app.click("sessions.row.main");
+    open_all(app);
     wait_until(app, |app| {
         app.update(|_, cx| {
             chat_index::index(kernel::core(cx))

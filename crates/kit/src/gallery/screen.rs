@@ -75,7 +75,7 @@ fn menu_rail(chooser: Popover, cx: &App) -> Rail {
         .child(icon_button("s.new", Icon::Edit, "New mission").plain());
     let places = column()
         .gap_0()
-        .child(place("s.today", Icon::Today, "Today").aside("3"))
+        .child(place("s.home", Icon::Home, "Home").aside("3"))
         .child(place("s.repos", Icon::Repo, "Repositories"))
         .child(place("s.history", Icon::History, "History"));
     let foot = row()

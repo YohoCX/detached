@@ -365,7 +365,7 @@ mod drive {
         let sock = socket(dir.path());
         let listener = listen(dir.path(), &sock);
         let cmds = [
-            "click sessions.row.main",
+            "click today.changes",
             "tree",
             "click menu.new",
             "wait today",

@@ -23,8 +23,8 @@ use super::needs::{self, Need};
 use super::start::Field;
 use super::{away, reviews, work};
 use crate::chat::AskPicks;
-use crate::pages;
 use crate::sessions::{self, NextStep};
+use crate::{pages, repos};
 
 const SECOND: Duration = Duration::from_secs(1);
 const CALM: Duration = Duration::from_secs(20);
@@ -38,6 +38,8 @@ pub(super) struct Today {
     pub(super) previews: HashMap<String, Interest<Vec<Row>>>,
     /// By the mission's id.
     pub(super) steps: HashMap<String, NextStep>,
+    /// The repositories that are up to date are unfolded.
+    pub(super) shows_done: bool,
     bases: HashMap<String, Interest<SessionBase>>,
     tasks: Option<(
         kernel::calls::ScopeId,
@@ -51,9 +53,8 @@ pub(super) struct Today {
 impl Today {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let watch = vec![
-            cx.observe(&Workspace::global(cx), |this: &mut Self, _, cx| {
-                this.changed(cx)
-            }),
+            Workspace::observe(cx, |this: &mut Self, cx| this.changed(cx)),
+            repos::observe_sync(cx),
             cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
             cx.observe(&kernel::settings::Settings::global(cx), |_, _, cx| {
                 cx.notify()
@@ -75,6 +76,7 @@ impl Today {
             reviews: HashMap::new(),
             previews: HashMap::new(),
             steps: HashMap::new(),
+            shows_done: false,
             bases: HashMap::new(),
             tasks: None,
             shown: None,
@@ -201,6 +203,7 @@ impl Render for Today {
         let working = work::working(cx);
         let reviews = reviews::section_of(&self.reviews, cx);
         let away = away::section_of(cx);
+        let repositories = self.repositories(cx);
         page("today", needs::title(&needs))
             .child(div().pb(space::SM).child(self.field.clone()))
             .children(cards)
@@ -208,6 +211,7 @@ impl Render for Today {
             .children(working)
             .children(reviews)
             .children(away)
+            .children(repositories)
             .map(|page| div().size_full().child(page))
     }
 }

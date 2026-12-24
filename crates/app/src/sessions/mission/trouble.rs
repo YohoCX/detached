@@ -51,17 +51,23 @@ fn trees(set: &Workset, cx: &App) -> Option<impl IntoElement + use<>> {
     )
 }
 
+pub(super) fn unfinished(op: &InProgress) -> &'static str {
+    match op {
+        InProgress::Merge => "a merge is not finished",
+        InProgress::Rebase => "a rebase is not finished",
+        InProgress::CherryPick => "a cherry-pick is not finished",
+        InProgress::Revert => "a revert is not finished",
+        InProgress::Bisect => "a bisect is not finished",
+    }
+}
+
 /// Merges and rebases left in the middle, and work on no branch.
 fn stopped(cx: &App) -> Vec<AnyElement> {
     let repos = Workspace::get(cx).session_repos().iter().enumerate();
     let one = |(at, repo): (usize, &detached_core::types::RepoInfo)| {
         let status = Repo::get(cx, &repo.path)?.status()?;
         let what = match &status.in_progress {
-            Some(InProgress::Merge) => "a merge is not finished",
-            Some(InProgress::Rebase) => "a rebase is not finished",
-            Some(InProgress::CherryPick) => "a cherry-pick is not finished",
-            Some(InProgress::Revert) => "a revert is not finished",
-            Some(InProgress::Bisect) => "a bisect is not finished",
+            Some(op) => unfinished(op),
             None if status.branch.is_none() && set(cx).is_some() => "it is on no branch",
             None => return None,
         };

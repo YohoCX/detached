@@ -26,7 +26,7 @@ pub(super) const WELCOME: &[Step] = &[
     },
     Step {
         target: "page.today",
-        title: "Today",
+        title: "Home",
         body: "What waits for you stands first: a question, finished work to look at, a failed pipeline.",
         key: Some("panel.overview"),
         prepare: over_the_page,
@@ -61,7 +61,7 @@ pub(super) const NEWS: &[News] = &[News {
         },
         Step {
             target: "page.today",
-            title: "Today",
+            title: "Home",
             body: "The new first page: what waits for you, what runs, what is done.",
             key: Some("panel.overview"),
             prepare: over_the_page,

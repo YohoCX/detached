@@ -1,6 +1,6 @@
 //! Whose Councils and Fixes these are.
 
-use detached_core::sessions::MAIN;
+use detached_core::sessions::{MAIN, MAIN_NAME};
 use gpui::{App, Entity, EntityId};
 
 use super::{fixes, live};
@@ -10,7 +10,7 @@ use crate::workspace::Workspace;
 
 pub fn session_name_in(scope: &ScopeId, id: &str, cx: &App) -> String {
     if id == MAIN {
-        return "Main checkouts".into();
+        return MAIN_NAME.into();
     }
     Workspace::get(cx)
         .sessions_in(scope)
@@ -26,7 +26,7 @@ fn repo_session_in(scope: &ScopeId, repo: &str, cx: &App) -> (String, String) {
             return (set.id.clone(), set.name.clone());
         }
     }
-    (MAIN.into(), "Main checkouts".into())
+    (MAIN.into(), MAIN_NAME.into())
 }
 
 fn chat_owner_of(scope: &ScopeId, asker: &str, cx: &App) -> Option<String> {

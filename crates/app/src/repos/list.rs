@@ -29,7 +29,7 @@ use kit::tokens::{height, space, width};
 
 use super::State;
 use super::status::listing_note;
-use super::sync::{Kind as Sync, sync_repos_in};
+use super::sync::{Kind as Sync, pull_button, sync_repos_in};
 use crate::pages::{self, PageSpec, Place};
 use add::Add;
 use cleanup::{CleanWorktree, Cleanup};
@@ -454,7 +454,8 @@ fn open_key(scope: &ScopeId) -> String {
     scope.ui_key(OPEN, &[])
 }
 
-fn behind(cx: &App) -> Vec<String> {
+/// The repositories whose branches can move forward to what their servers have.
+pub(crate) fn behind(cx: &App) -> Vec<String> {
     let w = Workspace::get(cx);
     w.repos()
         .iter()
@@ -677,13 +678,9 @@ impl Repositories {
             .filter(|r| r.worktree_of.is_none())
             .map(|r| r.path.clone())
             .collect();
-        let behind = behind(cx);
-        let behind_count = behind.len();
         let running = State::global(cx).read(cx).sync.get(scope.id()).copied();
         let fetching = running.filter(|b| b.kind == Sync::Fetch);
-        let pulling = running.filter(|b| b.kind == Sync::Pull);
 
-        let fetch_scope = scope.clone();
         let fetch = button(
             "fetch-all",
             match fetching {
@@ -695,29 +692,10 @@ impl Repositories {
         .busy(fetching.is_some())
         .disabled(running.is_some() || mains.is_empty())
         .on_click(move |_, _, cx| {
-            sync_repos_in(fetch_scope.clone(), Sync::Fetch, mains.clone(), cx);
+            sync_repos_in(scope.clone(), Sync::Fetch, mains.clone(), cx);
         });
 
-        let pull_label = match pulling {
-            Some(b) => format!("Pulling {} of {}", b.done, b.total),
-            None => "Pull".into(),
-        };
-        let pull = button("pull-all", pull_label)
-            .icon(Icon::Pull)
-            .when(pulling.is_none() && behind_count > 0, |b| {
-                b.aside(behind_count.to_string())
-            })
-            .busy(pulling.is_some())
-            .disabled(running.is_some() || behind_count == 0)
-            .tip(kit::fmt::count(
-                behind_count,
-                "repository has commits to pull",
-                "repositories have commits to pull",
-            ))
-            .on_click(move |_, _, cx| {
-                sync_repos_in(scope.clone(), Sync::Pull, behind.clone(), cx);
-            });
-        (fetch, pull)
+        (fetch, pull_button("pull-all", "Pull", behind(cx), cx))
     }
 }
 

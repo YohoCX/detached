@@ -31,7 +31,7 @@ target, or pushes the mission's branches and opens their MRs. It also drafts a c
 
 ## Flow
 
-1. `mission/next.rs` picks the most urgent step over the mission's repositories; Today lists the
+1. `mission/next.rs` picks the most urgent step over the mission's repositories; Home lists the
    missions that are ready (`today/ready.rs`) with the same step.
 2. A repository counts commits ahead of the saved base SHA and resolves the target branch from the
    saved base label.

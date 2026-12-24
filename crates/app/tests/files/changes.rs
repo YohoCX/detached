@@ -288,7 +288,7 @@ fn the_tree_shows_the_status_of_a_file_and_a_changed_file_has_its_menu(cx: &mut 
             ],
         );
     });
-    cx.click("sessions.row.main");
+    open_all(cx);
     open_tree(cx, "app");
     for dir in ["src", "deep"] {
         click_row(cx, dir);
@@ -365,7 +365,7 @@ fn the_tab_counts_a_checkout_listed_twice_once(cx: &mut TestAppContext) {
         assert_eq!(w.session_repos().len(), 2);
         assert_eq!(w.session_checkouts().count(), 1);
     });
-    cx.click("sessions.row.main");
+    open_all(cx);
     wait_count(cx, "1");
     open_changes(cx);
     compare(cx, 1);
@@ -392,7 +392,7 @@ fn the_tab_counts_the_changes_of_the_mission_on_screen(cx: &mut TestAppContext) 
         let ws = &sb.state.get_settings().workspaces[0].id;
         id = sessions::adopt(&sb.state, ws, "Work", &trees).unwrap().id;
     });
-    cx.click("sessions.row.main");
+    open_all(cx);
     wait_count(cx, "3");
     cx.workspace(|w, cx| w.switch_session(&id, cx));
     wait_count(cx, "2");
@@ -416,7 +416,7 @@ fn changes_widens_with_tabs_folds_its_list_and_restores_width_on_close(cx: &mut 
     });
     cx.simulate_resize(gpui_kit::size(px(1400.), px(900.)));
     let root = cx.sb.path("repos/app").display().to_string();
-    cx.click("sessions.row.main");
+    open_all(cx);
     cx.update(|_, cx| detached_app::chat::new_chat(root, cx));
     settle(cx);
     open_changes(cx);
@@ -479,7 +479,7 @@ fn changes_and_files_sort_numbers_as_people_count(cx: &mut TestAppContext) {
             ],
         );
     });
-    cx.click("sessions.row.main");
+    open_all(cx);
     open_tree(cx, "parts");
     wait_until(cx, |cx| {
         tree_rows(cx)

@@ -34,7 +34,7 @@ pub(crate) fn notification_response(tag: &str, cx: &mut App) -> bool {
         return false;
     }
     if Waiting::get(cx).entries().next().is_some() {
-        open_today(cx);
+        open_home(cx);
     }
     true
 }
@@ -127,12 +127,12 @@ fn notify(count: usize, cx: &App) {
         },
         actions: vec![SystemNotificationAction {
             id: "open".into(),
-            label: "Open Today".into(),
+            label: "Open Home".into(),
         }],
     });
 }
 
-fn open_today(cx: &mut App) {
+fn open_home(cx: &mut App) {
     cx.defer(|cx| {
         dismiss(cx);
         let shown = owner::show(owner::current_display(), cx);

@@ -2,7 +2,7 @@
 
 **Mod** is Cmd on macOS and Ctrl on Linux and Windows. On Linux, `Super` names the Super key (`Meta` is also accepted in `keymap.json`).
 
-- **Mod+letter does the usual thing:** N new, T terminal, W close, S save, F find, D diff, B branches, J today, E recent files, L line, `,` settings, `.` stop.
+- **Mod+letter does the usual thing:** N new, T terminal, W close, S save, F find, D diff, B branches, J what waits for you, E recent files, L line, `,` settings, `.` stop.
 - **The pickers:** Mod+P files, Mod+Shift+P commands, Mod+K missions and tabs, Mod+O workspaces, Ctrl+Tab recent, Shift Shift everything.
 - **Mod+digit opens a part of the window:** 1 files, 2 menu, 3 changes, 5 agents, 6 processes, 9 log.
 - **Mod+Shift+Space is the leader.** A letter for every page and tool follows it, and which-key lists them.
@@ -27,7 +27,7 @@ tab is active. Bind either form in `keymap.json` and reload. Installed plugins s
 chords.
 
 Press Cmd+Shift+Space (Ctrl+Shift+Space on Linux and Windows) to see the which-key hint. Follow it with:
-- Go to: O Today, S Switch Mission, H Workspaces, R Repositories, Y Machines, A History, Space Find Action.
+- Go to: O Home, S Switch Mission, H Workspaces, R Repositories, Y Machines, A History, Space Find Action.
 - Mission: N New Mission, C Changes, I Checks, K Agents, X Processes, B Branches, P Ports, Down for a second
   tool, Z for the panel over the whole window.
 - Tools: T Terminal, M Merge Requests, G Pipelines, L Issues, D Docs, Q Usage.
@@ -59,7 +59,7 @@ scrolling or a focus change dismisses the labels.
 | `panel.project` | The files of the mission, in its panel | Cmd+1 | M1 | F |
 | `panel.repositories` | The Repositories page | Cmd+Shift+Space R | 0.7.1 | V1 |
 | `panel.machines` | The Machines page | Cmd+Shift+Space Y | 0.11.0 | F |
-| `mission.new` | Today, its field ready for a new mission | Cmd+N, Cmd+Shift+Space N | 0.8.0 | M1 |
+| `mission.new` | Home, its field ready for a new mission | Cmd+N, Cmd+Shift+Space N | 0.8.0 | M1 |
 | `session.adopt` | Adopt Worktrees… | — | Sessions | F |
 | `session.addRepo` | Add a repository to the mission | — | Sessions | F |
 | `session.archiveCurrent` | Archive the mission | — | Sessions | F |
@@ -109,7 +109,7 @@ scrolling or a focus change dismisses the labels.
 | `session.switch` | Switch mission or tab | Cmd+K, Cmd+Shift+Space S | Sessions | F |
 | `hints.open` | Show Navigation Labels | F, Cmd+Shift+Space F | 0.8.0 | X4 |
 | `keymap.sheet` | Keyboard shortcuts sheet | Cmd+/, ?, Cmd+Shift+Space ? | 0.9.0 | F |
-| `waiting.show` | The next thing that waits for one, wherever it is; Today when nothing does | Cmd+J, Cmd+Shift+Space O | 0.8.0 | F |
+| `waiting.show` | The next thing that waits for one, wherever it is; Home when nothing does | Cmd+J, Cmd+Shift+Space O | 0.8.0 | F |
 | `session.next` | Next mission | Alt+Down | Sessions | F |
 | `session.prev` | Previous mission | Alt+Up | Sessions | F |
 | `pane.splitDown` | A second tool under the first | Cmd+\ (unbound on Linux), Cmd+Shift+Space Down | Sessions | F |

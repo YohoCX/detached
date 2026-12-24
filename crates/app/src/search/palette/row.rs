@@ -21,7 +21,7 @@ fn icon(item: &Item) -> Option<Icon> {
         Item::Branch { .. } => Icon::Branch,
         Item::Mr { .. } => Icon::Mr,
         Item::Checkout { .. } => Icon::Tree,
-        Item::Session(..) => Icon::Home,
+        Item::Session(..) => Icon::Repo,
         Item::Archived(..) => Icon::Archive,
         Item::Chat(..) => Icon::Chat,
         Item::NewSession { .. } => Icon::Plus,

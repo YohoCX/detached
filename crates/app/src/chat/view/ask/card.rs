@@ -1,4 +1,4 @@
-//! Shared card for a waiting ask, used in Today and over a mission's message box.
+//! Shared card for a waiting ask, used on Home and over a mission's message box.
 
 use std::collections::{BTreeMap, HashMap};
 

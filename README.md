@@ -31,12 +31,12 @@ needs WSL, which is not built yet, so it refuses to start there.
 
 ## Work with your repositories
 
-- **Today** starts work from one field: say what to do, pick repositories and the agent. Under it stands what
-  needs you, answered in place, then finished work with its next step.
+- **Home** starts work from one field: say what to do, pick repositories and the agent. Under it stands what
+  needs you, answered in place, finished work with its next step, and the repositories with something to do.
 - **Repositories** lists every repository with its branch and changes. A repository opens on its files, the
   tree at the left and the open file at the right, with its log, changes, processes and settings in tabs.
-- **Main checkouts** shows the repositories on their current branches. A mission works in worktrees of its
-  own; `Adopt Worktrees…` takes over existing ones.
+- **Changes, Terminal and New chat** on Home work on all repositories in their own folders. A mission works in
+  worktrees of its own; `Adopt Worktrees…` takes over existing ones.
 - **Files** open from the tree, the file manager or `detached <file>`. Save edits with Cmd+S, preview
   Markdown and open images in tabs. Auto-fetch refreshes the Git refs of the selected workspace every five
   minutes; turn it off on a repository's page in Settings.

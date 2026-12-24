@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use detached_core::error::{Error, Result};
 use detached_core::sessions::tasks::{List, State as TaskState};
-use detached_core::sessions::{self, MAIN, Workset};
+use detached_core::sessions::{self, MAIN, MAIN_NAME, Workset};
 use detached_core::state::AppState;
 use gpui::{App, Entity, Task};
 use serde::{Deserialize, Serialize};
@@ -120,7 +120,7 @@ impl Counts {
             .collect();
         out.push(SessionPlace {
             id: MAIN.into(),
-            name: "Main checkouts".into(),
+            name: MAIN_NAME.into(),
             mission: false,
             asks: self.asks.remove(MAIN).unwrap_or(0),
             working: self.working.remove(MAIN).unwrap_or(0),
@@ -270,7 +270,7 @@ mod tests {
         assert_eq!(list[1].id, MAIN);
         assert!(!list[1].mission);
 
-        // Local path uses blocking::run and also returns Main checkouts.
+        // Local path uses blocking::run and also returns MAIN.
         let local_ws = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
         let local_res = host.update(|cx| sessions(cx, Machine::Local, local_ws));
         let local_held = host.update(|cx| Interest::new(local_res.clone(), cx));

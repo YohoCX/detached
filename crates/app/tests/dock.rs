@@ -138,7 +138,7 @@ fn the_plus_of_a_half_opens_a_tool_or_a_terminal_there(cx: &mut TestAppContext) 
 fn the_palette_brings_a_tool_into_the_panel(cx: &mut TestAppContext) {
     plain_shell();
     let cx = &mut open_app_with(cx, |sb| drop(repo(sb, "only")));
-    cx.click("sessions.row.main");
+    open_all(cx);
     for (title, kind) in [
         ("Council", "tool"),
         ("Log", "log"),
@@ -174,7 +174,7 @@ fn a_terminal_opens_directly_for_a_single_checkout(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         repo(sb, "only");
     });
-    cx.click("sessions.row.main");
+    open_all(cx);
     cx.click("mission.terminal");
     settle(cx);
     assert!(cx.find("palette").is_none());
@@ -372,7 +372,7 @@ fn open_documents_come_back_after_a_restart_and_close_on_their_button(cx: &mut T
     cx.update(|_, cx| chat::new_chat(solo, cx));
     settle(cx);
     let again = reopen(cx);
-    in_window(cx, again, |w, cx| w.click("sessions.row.main", cx));
+    in_window(cx, again, enter_all);
     settle(cx);
     let tab = "doc.diff.README.md";
     in_window(cx, again, |w, _| {
@@ -499,7 +499,7 @@ fn a_workspace_switch_hides_its_tabs_shows_the_other_s_and_a_restart_keeps_both(
         Some(file(&app, "README.md"))
     );
     let again = reopen(cx);
-    in_window(cx, again, |w, cx| w.click("sessions.row.main", cx));
+    in_window(cx, again, enter_all);
     settle(cx);
     assert!(in_window(cx, again, |w, _| w
         .try_find("doc.file.README.md")
@@ -795,7 +795,7 @@ fn dropping_a_terminal_tab_on_the_bottom_zone_splits_and_releasing_outside_keeps
 ) {
     let cx = &mut open_app_with(cx, |sb| drop(repo(sb, "only")));
     cx.simulate_resize(gpui_kit::size(px(1400.), px(900.)));
-    cx.click("sessions.row.main");
+    open_all(cx);
     cx.update(|w, cx| dock::open("docs", w, cx));
     settle(cx);
     let tab = SharedString::from("tab.docs");
@@ -882,7 +882,7 @@ fn strip_at_panel_least_width_keeps_standing_tabs_with_four_opened_tabs(cx: &mut
         );
     });
     let root = cx.sb.root().join("repos/only");
-    cx.click("sessions.row.main");
+    open_all(cx);
     cx.update(|_, cx| chat::new_chat(root.display().to_string(), cx));
     settle(cx);
     // Menu (250) + margins (10) + chat least (420) + panel least (400) = 1080.
@@ -986,7 +986,7 @@ fn a_file_widens_the_panel_remembers_list_and_file_widths_apart_and_restores_on_
     });
     cx.simulate_resize(gpui_kit::size(px(1400.), px(900.)));
     let root = cx.sb.path("repos/api");
-    cx.click("sessions.row.main");
+    open_all(cx);
     cx.update(|_, cx| chat::new_chat(root.display().to_string(), cx));
     settle(cx);
     let panel_w =
@@ -1022,7 +1022,7 @@ fn a_file_widens_the_panel_remembers_list_and_file_widths_apart_and_restores_on_
 
     let again = reopen(cx);
     in_window(cx, again, |w, cx| {
-        w.click("sessions.row.main", cx);
+        enter_all(w, cx);
     });
     settle(cx);
     let after_restart = in_window(cx, again, |w, _| {
@@ -1051,7 +1051,7 @@ fn a_file_takes_the_whole_page_in_a_narrow_window_and_back_or_esc_returns_to_cha
     // Room = 1100 - 250 - 10 = 840: chat (420) + list (400) fits; chat (420) + wide (520) does not.
     cx.simulate_resize(gpui_kit::size(px(1100.), px(800.)));
     let root = cx.sb.path("repos/api");
-    cx.click("sessions.row.main");
+    open_all(cx);
     cx.update(|_, cx| chat::new_chat(root.display().to_string(), cx));
     settle(cx);
     assert!(cx.find("mission.chat").is_some());
@@ -1083,7 +1083,7 @@ fn the_keys_widen_the_panel_from_the_width_it_has(cx: &mut TestAppContext) {
     });
     cx.simulate_resize(gpui_kit::size(px(1700.), px(900.)));
     let root = cx.sb.path("repos/api");
-    cx.click("sessions.row.main");
+    open_all(cx);
     cx.update(|_, cx| chat::new_chat(root.display().to_string(), cx));
     settle(cx);
     show(cx, file(&root, "a.rs"));
@@ -1133,7 +1133,7 @@ fn terminals_saved_in_the_panel_by_0_11_0_migrate_to_the_terminal_strip(cx: &mut
             )],
         );
     });
-    cx.click("sessions.row.main");
+    open_all(cx);
     wait_until(cx, |cx| {
         cx.find("terminal.strip").is_some() && cx.find("terminal").is_some()
     });

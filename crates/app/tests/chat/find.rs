@@ -61,7 +61,7 @@ fn a_chat_that_went_on_out_of_sight_opens_at_the_first_unread_line(cx: &mut Test
     talk(cx, "First unread".into());
     talk(cx, "line\n\n".repeat(80));
     cx.executor().advance_clock(Duration::from_secs(2));
-    cx.click("sessions.row.main");
+    open_all(cx);
     wait_until(cx, |cx| cx.find(("chat.item", read)).is_some());
     let page = cx.find("chat").unwrap().bounds();
     let first = cx.find(("chat.item", read)).unwrap().bounds();

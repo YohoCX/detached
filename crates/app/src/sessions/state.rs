@@ -1,4 +1,4 @@
-//! What a mission is at right now, shared by the menu, Today and readiness checks.
+//! What a mission is at right now, shared by the menu, Home and readiness checks.
 
 use std::collections::HashSet;
 

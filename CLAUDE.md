@@ -151,7 +151,7 @@ bundle's `LSHandlerRank`) make Detached their default app.
 - Repo scope ([decision](docs/decisions/2026-12-20-repo-scope.md)):
   - Single-repo views use `repos::repo_menu`, defaulting to `Workspace::session_current()` until pinned; aggregate views offer "All repos".
   - Picking a repo in a view never changes `Workspace::current()`; only opening a repository's page or a place in the chooser does.
-  - Item actions act on that item's repo; global single-repo actions act on the focused view's repo (or prompt via `search::choose_checkout` on Today / "All repos" with 2+ repos); bulk sync acts on `Workspace::session_repos()`.
+  - Item actions act on that item's repo; global single-repo actions act on the focused view's repo (or prompt via `search::choose_checkout` on Home / "All repos" with 2+ repos); bulk sync acts on `Workspace::session_repos()`.
   - The panel's foot (branch, merge request) follows `session_current()`; the state of the checks on their tab covers `session_repos()`; agent GraphQL `workspace.current` is the agent's own repo (`spec.repo`, or null in multi-repo chats).
 - A mission is one chat with its tools in a panel at the right; it keeps its tabs, sizes and focus, and switching
   missions preserves running work.

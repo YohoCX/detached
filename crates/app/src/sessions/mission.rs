@@ -2,7 +2,7 @@
 
 pub(super) mod acts;
 mod card;
-mod checkouts;
+pub(super) mod checkouts;
 pub(super) mod facts;
 pub(super) mod files;
 mod group;

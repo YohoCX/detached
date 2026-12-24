@@ -284,15 +284,13 @@ fn the_list_switches_the_tree_go_to_file_and_find_to_the_session_members(cx: &mu
     });
     let ws = workspace(&app.sb);
     let cx = &mut app;
-    let main = cx.find("sessions.row.main").unwrap();
     let named = cx
         .find(SharedString::from(format!("sessions.row.{id}")))
         .unwrap();
-    assert_eq!(main.label(), Some("Main checkouts"));
     assert_eq!(named.label(), Some("Renewal"));
-    assert!(named.bounds().top() < main.bounds().top());
-    cx.click("sessions.row.main");
-    assert!(in_list(cx, sessions::MAIN));
+    open_all(cx);
+    let title = label(cx, "title.session");
+    assert_eq!(title.as_deref(), Some("All repositories"));
     cx.update(|w, cx| panel::open_tool("project", w, cx));
     wait_until(cx, |cx| in_tree(cx, "api") && in_tree(cx, "web"));
 
@@ -335,7 +333,7 @@ fn the_list_switches_the_tree_go_to_file_and_find_to_the_session_members(cx: &mu
         Some("Session scope marker")
     );
     cx.press("escape");
-    cx.click("sessions.row.main");
+    open_all(cx);
     cx.press("secondary-p");
     cx.input("main.txt");
     wait_until(cx, |cx| cx.find(("palette.row", 1usize)).is_some());
@@ -358,7 +356,8 @@ fn adopts_one_worktree_per_repo_and_keeps_the_name_editable(cx: &mut TestAppCont
             ],
         );
     });
-    cx.update(|w, cx| w.right_click("sessions.row.main", cx));
+    open_all(cx);
+    cx.click("mission.more");
     cx.click("adopt");
     wait_until(cx, |cx| cx.find(("sessions.candidate", 1usize)).is_some());
     let mut candidate = |name: &str| {
@@ -775,7 +774,7 @@ fn a_terminal_moves_live_and_restarts_in_its_pane_and_worktree(cx: &mut TestAppC
         shell::open(cx).unwrap()
     });
     let mut again = VisualTestContext::from_window(again, &app.cx.cx);
-    again.click("sessions.row.main");
+    open_all(&mut again);
     wait_until(&mut again, |cx| terminal(cx).is_some_and(|new| new != id));
     assert!(again.find("terminal.strip").is_some());
     let new = terminal(&mut again).unwrap();
@@ -890,7 +889,7 @@ fn a_live_layout_keeps_an_unavailable_document_as_a_closable_tab(cx: &mut TestAp
             .map(|i| SharedString::from(format!("tab.missing.{i}")))
             .find(|id| label(app, id.clone()).is_some_and(|tab| tab.contains(name)))
     };
-    app.click("sessions.row.main");
+    open_all(app);
     wait_until(app, |cx| missing(cx, "memento.txt").is_some());
     let first = missing(app, "memento.txt").unwrap();
     app.click(first);
@@ -1085,7 +1084,7 @@ fn session_rails_restore_each_sessions_active_tab(cx: &mut TestAppContext) {
                 && app.find(tab).is_some_and(|e| e.selected() == Some(true))
         });
     };
-    app.click("sessions.row.main");
+    open_all(app);
     let main = show_file(app, "repos/api", "api-main.txt");
     assert_active(app, sessions::MAIN, &main, "doc.file.api-main.txt");
 
@@ -1097,12 +1096,12 @@ fn session_rails_restore_each_sessions_active_tab(cx: &mut TestAppContext) {
     let topic = show_file(app, "api-topic", "api-topic.txt");
     assert_active(app, &named, &topic, "doc.file.api-topic.txt");
 
-    app.click("sessions.row.main");
+    open_all(app);
     assert_active(app, sessions::MAIN, &main, "doc.file.api-main.txt");
     app.click(row);
     assert_active(app, &named, &topic, "doc.file.api-topic.txt");
 
-    app.click("sessions.row.main");
+    open_all(app);
     app.update(|w, cx| detached_app::actions::dispatch(w, cx, "session.switch"));
     app.input("Review");
     let hit = ("palette.row", 0usize);
@@ -1136,7 +1135,7 @@ fn revealing_a_background_document_restores_its_session_and_existing_tab(cx: &mu
     });
     app.workspace(|w, cx| w.show_tab(doc.clone(), true, cx));
     wait_until(&mut app, |cx| cx.find("doc.file.api-topic.txt").is_some());
-    app.click("sessions.row.main");
+    open_all(&mut app);
     assert!(app.find("doc.file.api-topic.txt").is_none());
     app.workspace(|w, cx| w.show_in_session(ws, named.clone(), doc.clone(), cx));
     wait_until(&mut app, |cx| {
@@ -1361,7 +1360,7 @@ fn archive_and_rename_are_unavailable_in_main_checkouts(cx: &mut TestAppContext)
     let app = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
     });
-    app.click("sessions.row.main");
+    open_all(app);
     for title in ["Archive the Mission…", "Rename the Mission"] {
         let row = session_palette_action(app, title);
         assert_eq!(

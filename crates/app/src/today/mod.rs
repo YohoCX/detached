@@ -8,6 +8,7 @@ mod needs;
 mod page;
 pub(crate) mod readiness;
 mod ready;
+mod repositories;
 mod reviews;
 mod start;
 mod work;

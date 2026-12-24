@@ -156,7 +156,7 @@ fn chats_found_say_whose_they_are(cx: &mut TestAppContext) {
     assert_eq!(
         matches,
         [
-            (first.clone(), "Main checkouts · Earlier chat".into()),
+            (first.clone(), "All repositories · Earlier chat".into()),
             (first, "Review · Earlier chat".into()),
         ]
     );
@@ -306,7 +306,10 @@ fn go_to_file_again_toggles_all_repositories(cx: &mut TestAppContext) {
         scope_label(cx, "palette.repo").as_deref(),
         Some("All repos")
     );
-    assert_eq!(placeholder(cx).as_deref(), Some("Files in Main checkouts"));
+    assert_eq!(
+        placeholder(cx).as_deref(),
+        Some("Files in All repositories")
+    );
     search(cx, "readme", "README.md");
     let mut details: Vec<_> = rows(cx).into_iter().map(|r| r.1).collect();
     details.sort();
@@ -441,7 +444,11 @@ fn find_action_opens_the_switcher_with_an_empty_query_and_preserves_escape_focus
     app.press("enter");
     assert_eq!(title(app).as_deref(), Some("Switch Mission or Tab"));
     assert_eq!(text_in(app, "palette.query").unwrap().value(), Some(""));
-    assert!(rows(app).iter().any(|(label, _)| label == "Main checkouts"));
+    assert!(
+        rows(app)
+            .iter()
+            .any(|(label, _)| label == "All repositories")
+    );
     app.press("escape");
     assert_eq!(title(app), None);
     assert_eq!(shown(app), before);
@@ -1331,7 +1338,7 @@ fn the_list_and_its_hint_stay_reachable_at_720x480_with_large_text(cx: &mut Test
 fn vcs_popup_and_find_action_groups_mod_digits_tools_and_switcher_ctrl_np(cx: &mut TestAppContext) {
     let (mut app, _) = open(cx);
     let cx = &mut app;
-    cx.click("sessions.row.main");
+    open_all(cx);
 
     // Git operations (Mod+Shift+G): Tab goes between groups, Ctrl+N/P moves, Mod+digit acts.
     cx.press(VCS);

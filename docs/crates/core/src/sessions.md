@@ -17,7 +17,7 @@ provisions, archives, resumes and removes members.
 
 ## Public API
 
-- `MAIN` is the built-in Main checkouts view; `NEW_MISSION` the default name of a new mission.
+- `MAIN` is the repositories in their own folders, `MAIN_NAME` its name; `NEW_MISSION` the default name of a new mission.
 - `Workset` is the manifest. `visible()`: not archived, not a draft. `tab_only()`: a new mission
   awaiting its first repository. `listed()`: visible with repos, what Review and MR lookup take.
 - `Member` is one repository's checkout and its provisioning journal (`Stage`); `base_ref()`

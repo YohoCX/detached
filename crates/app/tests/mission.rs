@@ -645,23 +645,10 @@ fn finishing_says_what_is_left_and_keeps_it(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_main_checkouts_say_what_comes_next_in_each_repository(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| {
-        let fork = |name: &str| {
-            let at = repo(sb, name);
-            sb.git(&at, &["branch", "-M", "main"]);
-            let bare = sb.path(&format!("{name}.git"));
-            let ends = [at.to_str().unwrap(), bare.to_str().unwrap()];
-            sb.git(&sb.root(), &["clone", "-q", "--bare", ends[0], ends[1]]);
-            sb.git(&at, &["remote", "add", "origin", ends[1]]);
-            sb.git(&at, &["push", "-qu", "origin", "main"]);
-            at
-        };
-        let api = fork("api");
+        let api = pushed(sb, "api");
         fs::write(api.join("new.txt"), "one\n").unwrap();
-        fs::write(fork("docs").join("page.txt"), "one\n").unwrap();
-        let web = fork("web");
-        sb.git(&web, &["commit", "-q", "--allow-empty", "-m", "later"]);
-        sb.git(&web, &["push", "-q", "origin", "main"]);
-        sb.git(&web, &["reset", "-q", "--hard", "HEAD~1"]);
+        fs::write(pushed(sb, "docs").join("page.txt"), "one\n").unwrap();
+        behind(sb, "web");
     });
     open(app, sessions::MAIN, "mission");
     let next = |at: usize| ("mission.checkout.next", at);

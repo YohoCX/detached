@@ -207,7 +207,7 @@ fn jira_chip_on_branch_and_mr_row_and_apply_transition(cx: &mut TestAppContext) 
         .unwrap();
     });
     let cx = &mut app;
-    cx.click("sessions.row.main");
+    open_all(cx);
 
     // The tag in the mission's head loads lazily for DET-101.
     wait_until(cx, |cx| {
@@ -430,7 +430,7 @@ fn jira_chip_shows_error_for_missing_issue_and_branches_picker_is_interactive(
         .unwrap();
     });
     let cx = &mut app;
-    cx.click("sessions.row.main");
+    open_all(cx);
 
     // Missing issue (404) shows error text instead of "Loading…" forever.
     wait_until(cx, |cx| {
@@ -1490,7 +1490,7 @@ fn branch_issue_chip_uses_branch_name_or_own_non_merge_commits_only(cx: &mut Tes
         .unwrap();
     });
     let cx = &mut app;
-    cx.click("sessions.row.main");
+    open_all(cx);
     let app_repo = cx.workspace(|w, _| w.repos()[0].path.clone());
 
     // Open Branches picker: own-commit and named branches show chips, base-tip merge branch does not.
@@ -1526,7 +1526,7 @@ fn branch_issue_chip_uses_branch_name_or_own_non_merge_commits_only(cx: &mut Tes
     });
     cx.update(|w, cx| w.within("jira.mode").click(("option", 1usize), cx));
     wait_until(cx, |cx| cx.find("jira.board.card.DET-101").is_some());
-    cx.click("sessions.row.main");
+    open_all(cx);
 
     // Switching to the branch with its own commit naming DET-101 shows the chip.
     cx.sb.git(

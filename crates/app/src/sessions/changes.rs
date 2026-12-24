@@ -92,7 +92,7 @@ struct Wanted(Option<Want>);
 impl Global for Wanted {}
 
 /// Shows every changed file of the mission in Changes.
-pub(super) fn show_all(window: &mut Window, cx: &mut App) {
+pub(crate) fn show_all(window: &mut Window, cx: &mut App) {
     cx.set_global(Wanted(Some(Want::All)));
     panel::open_tool(NAME, window, cx);
 }

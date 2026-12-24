@@ -23,7 +23,7 @@ pub(super) fn register(cx: &mut App) {
         PageSpec {
             id: pages::FIRST.into(),
             title: "First start".into(),
-            icon: Icon::Today,
+            icon: Icon::Home,
             place: Place::Hidden,
             badge: None,
             view: |_: &Page, _, cx| cx.new(First::new).into(),

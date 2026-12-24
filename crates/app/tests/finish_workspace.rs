@@ -311,7 +311,7 @@ fn workspace_finish_keeps_the_other_workspace_running_and_preserves_its_own_repo
     assert_eq!(draft_key.load(&core.data_dir).unwrap().text, DRAFT_TEXT);
 
     switch_workspace(&mut app, "Neighbor", &other);
-    app.click("sessions.row.main");
+    open_all(&mut app);
     app.update(|w, cx| panel::open_tool("project", w, cx));
     assert!(app.find("doc.file.neighbor.txt").is_some());
     assert!(running(&mut app, &neighbor_scope, neighbor_path));

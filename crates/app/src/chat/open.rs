@@ -417,7 +417,7 @@ fn read_only_target(path: &str, cx: &App) -> bool {
     inside.peek().is_some() && inside.all(|r| r.read_only)
 }
 
-/// Today, with the repository in view picked for the new mission.
+/// Home, with the repository in view picked for the new mission.
 pub(crate) fn new_mission_here(window: &mut Window, cx: &mut App) {
     let main = dock::active_repo(cx).map(|path| {
         let repo = Workspace::get(cx).repos().iter().find(|r| r.path == path);

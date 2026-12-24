@@ -364,10 +364,10 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
     app.click("page.today");
     assert!(app.find(row.clone()).is_some());
     assert!(app.find("today.ready").is_none());
-    app.click("sessions.row.main");
+    open_all(app);
     app.update(|w, cx| actions::dispatch(w, cx, "session.next"));
     assert!(app.workspace(|w, _| w.session_id() == id));
-    app.click("sessions.row.main");
+    open_all(app);
     assert!(app.workspace(|w, _| w.session_id() == sessions::MAIN));
     app.press("secondary-k");
     wait_until(app, |app| {

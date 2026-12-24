@@ -1,6 +1,7 @@
-//! The missions in the menu: one steady list with state filters.
+//! The missions in the menu and, after them, the chats without one: one steady list with state filters.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use detached_core::sessions::{MAIN, Stage, Workset};
 use gpui_kit::base::{Button as BaseButton, TestSupportExt};
@@ -10,6 +11,7 @@ use gpui_kit::{
     Subscription, WeakEntity, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::{EditSession, ScopeId};
+use kernel::doc::Doc;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 use kit::Tone;
@@ -22,7 +24,8 @@ use kit::tokens::{height, space, width};
 use serde::{Deserialize, Serialize};
 
 use super::{Shell, data};
-use crate::{actions, chat, dock, pages, repos, sessions, util};
+use crate::chat::SessionChat;
+use crate::{chat, dock, pages, sessions, util};
 
 const ORDER_PREFIX: &str = "missions.order";
 const FILTER_PREFIX: &str = "missions.filter";
@@ -75,8 +78,60 @@ impl Global for Held {}
 #[derive(Clone)]
 struct Moved(String);
 
+enum Of {
+    Mission(Workset),
+    /// A chat begun without a mission.
+    Chat(SessionChat),
+}
+
+impl Of {
+    fn id(&self) -> String {
+        match self {
+            Self::Mission(set) => set.id.clone(),
+            Self::Chat(chat) => chat_id(&chat.tab.repo, chat.tab.n),
+        }
+    }
+
+    fn name(&self, cx: &App) -> String {
+        match self {
+            Self::Mission(set) => set.name.clone(),
+            Self::Chat(chat) => chat.title(cx),
+        }
+    }
+
+    fn touched(&self, cx: &App) -> Option<i64> {
+        match self {
+            Self::Mission(set) => data::touched(&set.id, cx),
+            Self::Chat(chat) => data::chat_touched(chat.tab.chat.as_ref()?.read(cx), cx),
+        }
+    }
+
+    fn open(&self, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::Mission(set) => sessions::resume(&set.id, window, cx),
+            Self::Chat(chat) => {
+                super::enter_session(window, cx);
+                chat.open(cx);
+            }
+        }
+    }
+}
+
+fn chat_id(repo: &str, n: u32) -> String {
+    format!("{repo}#{n}")
+}
+
+/// The row of what is open: a mission or a chat without one.
+fn current(cx: &App) -> String {
+    let id = Workspace::get(cx).session_id();
+    match dock::chat(cx).map(|tab| tab.read(cx).doc.clone()) {
+        Some(Doc::Chat { repo, n }) if id == MAIN => chat_id(&repo, n),
+        _ => id.to_owned(),
+    }
+}
+
 struct Entry {
-    set: Option<Workset>,
+    of: Of,
     id: String,
     state: State,
     meta: data::SessionRowMeta,
@@ -88,8 +143,6 @@ struct Plan {
     rows: Vec<Entry>,
     picked: Option<String>,
     has_any: bool,
-    /// Something can be filtered, not the quiet main checkouts alone.
-    has_marks: bool,
 }
 
 /// Where a mission's name is edited.
@@ -324,28 +377,28 @@ fn apply_filter(
 }
 
 fn plan(window: &Window, cx: &mut App) -> Plan {
-    let (scope, newest, checkouts, picked) = {
+    let (scope, newest) = {
         let w = Workspace::get(cx);
         let scope = w.scope().id().clone();
         let visible = w.sessions().iter().filter(|s| s.visible());
         let newest: Vec<Workset> = visible.rev().cloned().collect();
-        // Without a repository they still hold the files left open.
-        let checkouts = !w.repos().is_empty() || dock::has_files(MAIN, cx);
-        let picked = pages::is_open(pages::MISSION, window, cx).then(|| w.session_id().to_owned());
-        (scope, newest, checkouts, picked)
+        (scope, newest)
     };
+    let picked = pages::is_open(pages::MISSION, window, cx).then(|| current(cx));
     let saved: Vec<String> = ui_state::get(&order_key(&scope), cx).unwrap_or_default();
     let filter: Option<Filter> = ui_state::get(&filter_key(&scope), cx);
     let newest_ids: Vec<&str> = newest.iter().map(|s| s.id.as_str()).collect();
     let order = ordered_ids(&newest_ids, &saved);
     let mut counts = [0; 3];
-    let mut all = Vec::with_capacity(order.len() + usize::from(checkouts));
-    for set in order
-        .into_iter()
-        .map(|ix| Some(newest[ix].clone()))
-        .chain(checkouts.then_some(None))
-    {
-        let meta = data::session_signal(cx, set.as_ref());
+    let mut all = Vec::with_capacity(order.len());
+    let missions = order.into_iter().map(|ix| Of::Mission(newest[ix].clone()));
+    let chats = chat::chats_of(&scope, MAIN, cx).into_iter();
+    let chats = chats.filter(SessionChat::can_end).map(Of::Chat);
+    for of in missions.chain(chats) {
+        let meta = match &of {
+            Of::Mission(set) => data::session_signal(cx, Some(set)),
+            Of::Chat(chat) => data::chat_signal(chat, cx),
+        };
         let at = state(meta.signal);
         match at {
             State::Waiting => counts[0] += 1,
@@ -353,18 +406,14 @@ fn plan(window: &Window, cx: &mut App) -> Plan {
             State::Ready => counts[2] += 1,
             State::Quiet => {}
         }
-        let id = set
-            .as_ref()
-            .map_or_else(|| MAIN.to_owned(), |s| s.id.clone());
         all.push(Entry {
-            set,
-            id,
+            id: of.id(),
+            of,
             state: at,
             meta,
         });
     }
     let has_any = !all.is_empty();
-    let has_marks = filter.is_some() || newest.len() + counts.iter().sum::<usize>() > 0;
     let rows = apply_filter(all, &scope, filter, picked.as_deref(), cx);
     Plan {
         counts,
@@ -372,7 +421,6 @@ fn plan(window: &Window, cx: &mut App) -> Plan {
         rows,
         picked,
         has_any,
-        has_marks,
     }
 }
 
@@ -381,14 +429,13 @@ pub(super) fn step(by: isize, window: &mut Window, cx: &mut App) {
     if rows.is_empty() {
         return;
     }
-    let current = Workspace::get(cx).session_id();
+    let current = current(cx);
     let next = match rows.iter().position(|row| row.id == current) {
-        Some(ix) => &rows[(ix as isize + by).rem_euclid(rows.len() as isize) as usize].id,
-        None if by < 0 => &rows[rows.len() - 1].id,
-        None => &rows[0].id,
-    }
-    .clone();
-    sessions::resume(&next, window, cx);
+        Some(ix) => (ix as isize + by).rem_euclid(rows.len() as isize) as usize,
+        None if by < 0 => rows.len() - 1,
+        None => 0,
+    };
+    rows[next].of.open(window, cx);
 }
 
 pub(super) fn list(
@@ -402,7 +449,6 @@ pub(super) fn list(
         rows,
         picked,
         has_any,
-        has_marks,
     } = plan(window, cx);
     let show_head = has_any || filter.is_some();
     let empty_view = rows.is_empty().then_some(filter).flatten().map(|active| {
@@ -427,21 +473,14 @@ pub(super) fn list(
         .relative()
         .gap_0()
         .child(kit::basis::anchor("missions"))
-        .children(show_head.then(|| head(counts, filter, has_marks, cx)))
+        .children(show_head.then(|| head(counts, filter, cx)))
         .children(rows)
         .children(empty_view)
 }
 
-fn head(
-    counts: [usize; 3],
-    active: Option<Filter>,
-    has_marks: bool,
-    cx: &App,
-) -> impl IntoElement + use<> {
-    let filters = if has_marks { &FILTERS[..] } else { &[] };
-    let marks = filters
-        .iter()
-        .copied()
+fn head(counts: [usize; 3], active: Option<Filter>, cx: &App) -> impl IntoElement + use<> {
+    let marks = FILTERS
+        .into_iter()
         .zip(counts)
         .map(|(filter, count)| filter_mark(filter, count, active == Some(filter), cx));
     row()
@@ -515,22 +554,22 @@ fn mission(
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let Entry {
-        set,
+        of,
         id,
         state: at_state,
         meta,
     } = entry;
-    let name = set
-        .as_ref()
-        .map_or("Main checkouts", |set| set.name.as_str());
+    let name = SharedString::from(of.name(cx));
     if let Some(name) = shell.name_field(&id, Spot::Menu, cx) {
         return name.into_any_element();
     }
-    let since = data::touched(&id, cx).map(|at| util::age((util::now() - at / 1000).max(0)));
+    let since = of
+        .touched(cx)
+        .map(|at| util::age((util::now() - at / 1000).max(0)));
     let aside = meta.work.clone().or(since);
     let row = list_row(
         SharedString::from(format!("sessions.row.{id}")),
-        name.to_owned(),
+        name.clone(),
     )
     .on(On::Ground)
     .leading(mark(at_state))
@@ -540,9 +579,7 @@ fn mission(
         Some(aside) => row.aside(aside),
         None => row,
     };
-    let tasks = set
-        .as_ref()
-        .and_then(|set| kernel::workset::tasks::progress(cx, &set.id));
+    let tasks = kernel::workset::tasks::progress(cx, &id);
     let about = tasks
         .map(|(done, total)| format!("{done} of {total} tasks done"))
         .into_iter()
@@ -551,10 +588,9 @@ fn mission(
         .chain([meta.repositories])
         .collect::<Vec<_>>()
         .join("\n");
-    let open = id.clone();
-    let row = row.on_click(move |_, window, cx| {
-        sessions::resume(&open, window, cx);
-    });
+    let of = Rc::new(of);
+    let open = of.clone();
+    let row = row.on_click(move |_, window, cx| open.open(window, cx));
     let words = SharedString::from(format!("{name}\n{about}"));
     let row = div()
         .id(SharedString::from(format!("sessions.about.{id}")))
@@ -563,17 +599,16 @@ fn mission(
         .tooltip(tip(words))
         .child(row);
     let shell = cx.entity().downgrade();
-    let title = SharedString::from(name.to_owned());
-    let is_named = set.is_some();
+    let is_mission = matches!(*of, Of::Mission(_));
     let row = context_menu(
         SharedString::from(format!("sessions.menu.{id}")),
         row,
-        move |cx| match &set {
-            Some(set) => acts(set, Spot::Menu, shell.clone(), cx),
-            None => main_acts(),
+        move |cx| match &*of {
+            Of::Mission(set) => acts(set, Spot::Menu, shell.clone(), cx),
+            Of::Chat(chat) => chat.menu(cx),
         },
     );
-    if !is_named {
+    if !is_mission {
         return row.into_any_element();
     }
     let target_id = id.clone();
@@ -581,7 +616,7 @@ fn mission(
     movable(
         place,
         at,
-        (Moved(id), title),
+        (Moved(id), name),
         row,
         move |Moved(from), window, cx| {
             move_mission(from, &target_id, cx);
@@ -589,28 +624,6 @@ fn mission(
         },
     )
     .into_any_element()
-}
-
-pub(super) fn main_acts() -> Menu {
-    menu()
-        .item(item("chat", "New chat").on_click(|window, cx| {
-            sessions::select(MAIN, window, cx);
-            chat::new_session_chat(cx);
-        }))
-        .item(item("repo", "New mission here").on_click(|window, cx| {
-            sessions::select(MAIN, window, cx);
-            chat::new_mission_here(window, cx);
-        }))
-        .line()
-        .item(item("room", "Repositories").on_click(|window, cx| {
-            sessions::select(MAIN, window, cx);
-            sessions::open_mission(window, cx);
-        }))
-        .item(item("add-repositories", "Add repositories…").on_click(repos::open_add))
-        .item(
-            item("adopt", "Make a mission of worktrees…")
-                .on_click(|window, cx| actions::dispatch(window, cx, "session.adopt")),
-        )
 }
 
 /// What is done with a whole mission, for its row and for the `…` of its head.

@@ -8,7 +8,7 @@ mod tests;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use detached_core::sessions::{MAIN, Workset};
+use detached_core::sessions::{MAIN, MAIN_NAME, Workset};
 use detached_core::settings;
 use detached_core::types::RepoInfo;
 use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, Subscription};
@@ -279,7 +279,7 @@ impl Workspace {
         self.sessions()
             .iter()
             .find(|s| s.id == self.session_id())
-            .map_or("Main checkouts", |s| &s.name)
+            .map_or(MAIN_NAME, |s| &s.name)
     }
 
     pub fn session_repos(&self) -> &[RepoInfo] {

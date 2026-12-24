@@ -1,6 +1,6 @@
 //! What each mode of the palette lists, the way through it, and what a picked row does.
 
-use detached_core::sessions::MAIN;
+use detached_core::sessions::{MAIN, MAIN_NAME};
 use gpui_kit::{App, Context, Focusable, ScrollStrategy, Window};
 use kernel::calls::ScopeId;
 use kernel::doc::{Doc, Location};
@@ -245,7 +245,7 @@ impl Palette {
         } else {
             vec![]
         };
-        let mut missions = vec![Item::Session(MAIN.into(), "Main checkouts".into())];
+        let mut missions = vec![Item::Session(MAIN.into(), MAIN_NAME.into())];
         missions.extend(
             (w.sessions().iter())
                 .filter(|s| s.visible())
@@ -630,7 +630,7 @@ pub(super) fn session_name<'a>(id: &str, w: &'a Workspace) -> &'a str {
     w.sessions()
         .iter()
         .find(|s| s.id == id)
-        .map_or("Main checkouts", |s| &s.name)
+        .map_or(MAIN_NAME, |s| &s.name)
 }
 
 fn chat_items(id: &str, cx: &App) -> Vec<Item> {

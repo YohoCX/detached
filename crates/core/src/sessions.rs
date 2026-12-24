@@ -17,6 +17,8 @@ use crate::types::RepoInfo;
 
 const MANIFEST: &str = "manifest.json";
 pub const MAIN: &str = "main";
+/// The name of `MAIN`, the repositories in their own folders.
+pub const MAIN_NAME: &str = "All repositories";
 pub const NEW_MISSION: &str = "New mission";
 
 pub struct Listing {

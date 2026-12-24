@@ -323,7 +323,7 @@ fn the_mr_list_is_one_request_and_a_repo_returned_to_shows_its_cache(cx: &mut Te
         method: "POST".into(),
         path: "/gitlab/api/graphql".into(),
     };
-    // Today asks for what waits for a review.
+    // Home asks for what waits for a review.
     wait_until(cx, |_| forge.requests().contains(&graphql));
     let before = forge.requests().len();
     open_tab(cx, "tool.MRs");

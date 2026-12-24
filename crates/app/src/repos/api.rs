@@ -3,30 +3,46 @@
 use detached_core::error::{Error, Result};
 use detached_core::git::error_summary;
 use detached_core::types::CheckoutResult;
-use gpui_kit::{App, Global, Task, Window};
+use gpui_kit::{App, Context, Global, Subscription, Task, Window};
 
 pub use detached_core::types::CheckoutTarget;
 
-pub(crate) use super::list::open_add;
+pub(crate) use super::list::{behind, open_add};
 pub use super::picker::{RepoScope, apply_repo_scope, repo_controls, repo_menu};
 pub(crate) use super::places::LOCAL_NAME;
 pub use super::repository::{RepoTab, open, open_tab, register_tab, shown};
 
+use super::sync::{Kind, pull_button, sync_one};
 use super::{GlobalState, State, places};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::calls::{BranchEdit, BranchResult, Scope, ScopeId, WorkspaceEdit};
 use kernel::invalidate;
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
+use kit::controls::Button;
 
 use crate::pages::{self, Work};
 
 /// Moves the branch of `repo` forward to what its server has, and says how it went.
 pub(crate) fn pull(repo: String, cx: &mut App) {
-    super::sync::sync_one(super::sync::Kind::Pull, repo, cx);
+    sync_one(Kind::Pull, repo, cx);
 }
 
-/// Today, with `repo` picked for the new mission.
+/// Pulls the repositories in `behind`; none for a single one, which has a button of its own.
+pub(crate) fn pull_all(behind: Vec<String>, cx: &mut App) -> Option<Button> {
+    let id = Workspace::get(cx).scope().id().clone();
+    let running = State::global(cx).read(cx).sync.get(&id);
+    let pulling = running.is_some_and(|bulk| bulk.kind == Kind::Pull);
+    (behind.len() > 1 || pulling).then(|| pull_button("today.pull", "Pull all", behind, cx))
+}
+
+/// Redraws `V` as Fetch and Pull of several repositories go on.
+pub(crate) fn observe_sync<V: 'static>(cx: &mut Context<V>) -> Subscription {
+    let state = State::global(cx);
+    cx.observe(&state, |_, _, cx| cx.notify())
+}
+
+/// Home, with `repo` picked for the new mission.
 pub(super) fn start_mission(repo: String, window: &mut Window, cx: &mut App) {
     let work = Work {
         repos: vec![repo],

@@ -8,7 +8,7 @@ use detached_core::types::{PullResult, RepoStatus};
 use futures::{FutureExt, StreamExt, stream};
 use gpui_kit::{
     AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Subscription,
-    Task, Window, div,
+    Task, Window, div, prelude::FluentBuilder,
 };
 
 use super::State;
@@ -17,7 +17,7 @@ use kernel::calls::{Scope, ScopeId, SyncOp};
 use kernel::repo::{Outcome, Repo};
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, row};
-use kit::controls::icon_button;
+use kit::controls::{Button, button, icon_button};
 use kit::tokens::space;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -424,6 +424,36 @@ pub fn sync_buttons(cx: &mut App) -> AnyView {
         SyncButtons { _subscriptions }
     })
     .into()
+}
+
+/// Pulls the repositories in `behind`, and says how far it is.
+pub(super) fn pull_button(
+    id: &'static str,
+    word: &'static str,
+    behind: Vec<String>,
+    cx: &mut App,
+) -> Button {
+    let scope = Workspace::get(cx).scope().clone();
+    let running = State::global(cx).read(cx).sync.get(scope.id()).copied();
+    let pulling = running.filter(|b| b.kind == Kind::Pull);
+    let label = match pulling {
+        Some(b) => format!("Pulling {} of {}", b.done, b.total),
+        None => word.into(),
+    };
+    let count = behind.len();
+    button(id, label)
+        .icon(Icon::Pull)
+        .when(pulling.is_none() && count > 0, |b| {
+            b.aside(count.to_string())
+        })
+        .busy(pulling.is_some())
+        .disabled(running.is_some() || count == 0)
+        .tip(kit::fmt::count(
+            count,
+            "repository has commits to pull",
+            "repositories have commits to pull",
+        ))
+        .on_click(move |_, _, cx| sync_repos_in(scope.clone(), Kind::Pull, behind.clone(), cx))
 }
 
 struct SyncButtons {

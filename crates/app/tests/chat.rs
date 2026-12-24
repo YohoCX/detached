@@ -883,7 +883,7 @@ fn an_opened_chat_starts_nothing_until_the_first_message(cx: &mut TestAppContext
     settle(&app);
     let mut restarted = TestAppContext::single();
     let cx = &mut boot_app(&mut restarted, &app.sb);
-    cx.click("sessions.row.main");
+    open_all(cx);
     wait_until(cx, |cx| cx.find("chat").is_some());
     cx.update(|_, cx| {
         let chat = chat::find(&solo, 0, cx).unwrap();
@@ -1297,7 +1297,7 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     say(cx, "die");
     wait_for_item(cx, "exited with code 3");
     idle(cx);
-    cx.click("sessions.row.main");
+    open_all(cx);
     assert_eq!(
         cx.workspace(|w, _| w.session_id().to_owned()),
         detached_core::sessions::MAIN

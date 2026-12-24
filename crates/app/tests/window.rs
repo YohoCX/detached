@@ -102,7 +102,7 @@ fn the_menu_opens_pages_and_back_returns(cx: &mut TestAppContext) {
     on(app, "page.today");
     app.click("page.history");
     on(app, "page.history");
-    app.click(row(MAIN));
+    open_all(app);
     assert!(app.find("mission.page").is_some());
     assert!(app.find("history.page").is_none());
     act(app, "nav.back");
@@ -152,10 +152,7 @@ fn missions_stand_newest_first_with_ready_counted_in_the_head(cx: &mut TestAppCo
     let about = SharedString::from(format!("sessions.about.{}", ids[1]));
     let about = app.find(about).unwrap();
     assert_eq!(about.label(), Some("work · 1 repo · Ready for review"));
-    assert!(
-        top(app, &ids[0]) < top(app, MAIN),
-        "the checkouts stand last"
-    );
+    assert!(app.find(row(MAIN)).is_none(), "no one began it");
 }
 
 /// Writes `file` in the mission's worktree and waits until the app knows.
@@ -257,7 +254,7 @@ fn the_panel_is_dragged_and_keeps_its_width(cx: &mut TestAppContext) {
     settle(app);
     let dragged = width(app, "mission.panel.sheet");
     assert!((dragged - px(528.)).abs() <= px(2.), "{dragged:?}");
-    app.click(row(MAIN));
+    open_all(app);
     app.click(row(&id));
     assert_eq!(width(app, "mission.panel.sheet"), dragged);
 }

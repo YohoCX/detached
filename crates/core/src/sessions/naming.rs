@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use super::{MAIN, MANIFEST, NEW_MISSION, lock, require_workspace, root, segment};
+use super::{MAIN, MAIN_NAME, MANIFEST, NEW_MISSION, lock, require_workspace, root, segment};
 use crate::error::{Error, Result};
 use crate::state::AppState;
 
@@ -11,12 +11,12 @@ const PROMPT_NAME_MAX: usize = 60;
 pub(super) fn name(value: &str) -> Result<String> {
     let value = value.trim();
     if value.is_empty()
-        || value.eq_ignore_ascii_case("Main checkouts")
+        || value.eq_ignore_ascii_case(MAIN_NAME)
         || value.chars().any(char::is_control)
     {
-        return Err(Error::Other(
-            "Enter a session name other than Main checkouts".into(),
-        ));
+        return Err(Error::Other(format!(
+            "Enter a session name other than {MAIN_NAME}"
+        )));
     }
     Ok(value.into())
 }

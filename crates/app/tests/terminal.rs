@@ -202,9 +202,9 @@ fn cmd_t_opens_a_terminal_beside_the_chat_and_refocuses_it(cx: &mut TestAppConte
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "session.switch"));
     let row = |cx: &mut VisualTestContext, i: usize| cx.find(("palette.row", i)).unwrap();
     let chat = row(cx, 0).label().map(String::from);
-    assert_eq!(row(cx, 0).description(), Some("Main checkouts"));
+    assert_eq!(row(cx, 0).description(), Some("All repositories"));
     assert_ne!(row(cx, 1).label().map(String::from), chat);
-    assert_eq!(row(cx, 1).description(), Some("Main checkouts"));
+    assert_eq!(row(cx, 1).description(), Some("All repositories"));
     cx.press("secondary-2");
     assert!(focused(cx));
     assert!(cx.find("palette").is_none());
@@ -1743,7 +1743,7 @@ fn terminal_strip_hides_with_running_mark_resizes_expands_and_stands_under_whole
     });
     cx.simulate_resize(size(px(1400.), px(900.)));
     let repo = cx.sb.path("repos/api");
-    cx.click("sessions.row.main");
+    open_all(cx);
     cx.update(|_, cx| detached_app::chat::new_chat(repo.display().to_string(), cx));
     wait_until(cx, |cx| cx.find("chat.composer").is_some());
 
@@ -1861,7 +1861,7 @@ fn terminal_tabs_show_for_several_split_side_by_side_and_name_by_command_folder_
     let cx = &mut open_app_with(cx, |sb| drop(repo(sb, "api")));
     cx.simulate_resize(size(px(1400.), px(900.)));
     let repo_str = cx.sb.path("repos/api").display().to_string();
-    cx.click("sessions.row.main");
+    open_all(cx);
     cx.click("mission.terminal");
     wait_until(cx, |cx| sessions(cx) == 1);
     assert!(cx.find("terminal.tabs").is_none());
@@ -1947,7 +1947,7 @@ fn the_tab_of_the_terminal_in_sight_is_in_sight_in_a_narrow_strip(cx: &mut TestA
     let repo = cx
         .sb
         .path("repos/a-repository-with-a-name-longer-than-a-tab");
-    cx.click("sessions.row.main");
+    open_all(cx);
     cx.update(|_, cx| detached_app::chat::new_chat(repo.display().to_string(), cx));
     cx.click("mission.terminal");
     wait_until(cx, |cx| sessions(cx) == 1);

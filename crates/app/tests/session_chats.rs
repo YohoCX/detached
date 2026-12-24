@@ -53,12 +53,13 @@ fn adopted(sb: &Sandbox) -> sessions::Workset {
 }
 
 #[gpui_kit::test]
-fn the_menu_of_main_checkouts_starts_a_chat_and_a_mission(cx: &mut TestAppContext) {
+fn the_menu_of_all_repositories_starts_a_chat_and_a_mission(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| _ = adopted(sb));
     let pick = |app: &mut VisualTestContext, act: &'static str| {
-        app.update(|w, cx| w.right_click("sessions.row.main", cx));
-        wait_until(app, |app| app.find(act).is_some());
-        app.click(act);
+        open_all(app);
+        app.click("mission.more");
+        app.update(|w, cx| w.within(("menu", 0usize)).click(act, cx));
+        settle(app);
     };
     pick(app, "chat");
     let Some(doc @ Doc::Chat { .. }) = app.workspace(|w, _| w.shown().cloned()) else {
@@ -86,7 +87,7 @@ fn search_reopens_a_closed_chat_in_its_owner(cx: &mut TestAppContext) {
         })
     });
     app.update(|w, cx| dock::close_docs(|d| matches!(d, Doc::Chat { .. }), w, cx));
-    app.click("sessions.row.main");
+    open_all(app);
     switcher(app);
     app.input("needle in closed");
     wait_until(app, |app| {
@@ -345,7 +346,7 @@ fn a_mission_says_what_its_chats_need_first(cx: &mut TestAppContext) {
         let mut texts = texts(w).into_iter();
         texts.any(|t| t.text() == "1" && t.path().contains(&"page.today".into()))
     });
-    assert!(count, "Today counts what waits");
+    assert!(count, "Home counts what waits");
     let row = SharedString::from(format!("sessions.row.{session}"));
     cx.click(row.clone());
     assert_eq!(cx.find(row.clone()).unwrap().selected(), Some(true));
@@ -395,7 +396,7 @@ fn restored_chats_start_nothing_until_their_mission_is_opened(cx: &mut TestAppCo
     });
     let main = cx.sb.solo().display().to_string();
     assert!(cx.update(|_, cx| chat::open(cx).is_empty()));
-    cx.click("sessions.row.main");
+    open_all(cx);
     assert!(cx.update(|_, cx| chat::find(&checkout, 0, cx).is_none()));
 
     cx.update(|_, cx| chat::new_chat(main.clone(), cx));
@@ -552,7 +553,7 @@ fn a_restored_chat_tab_goes_on_with_its_conversation_and_settings(cx: &mut TestA
             json!({format!("session.{workspace}.main.layout"): {"dock": dock, "focus": 0}});
         write(&sb.state.config_dir, [("ui.json", layout.to_string())]);
     });
-    cx.click("sessions.row.main");
+    open_all(cx);
     wait_until(cx, |cx| {
         cx.update(|_, cx| {
             chat::find(&main, 0, cx).is_some_and(|c| {
@@ -643,7 +644,7 @@ fn a_new_chat_in_main_checkouts_knows_every_repository(cx: &mut TestAppContext) 
     let api = app.sb.path("repos/api").display().to_string();
     let web = app.sb.path("repos/web").display().to_string();
 
-    app.click("sessions.row.main");
+    open_all(app);
     act(app, "agent.chat");
     assert!(app.find("palette").is_none());
     assert_eq!(
@@ -738,7 +739,7 @@ fn multi_folder_main_new_chat_scopes_sibling_repos_in_ui_and_prompt(cx: &mut Tes
         })
     });
 
-    app.click("sessions.row.main");
+    open_all(app);
     act(app, "agent.chat");
     assert!(app.find("palette").is_none());
     let Some(Doc::Chat { repo: cwd, n }) = app.workspace(|w, _| w.shown().cloned()) else {

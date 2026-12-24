@@ -1,5 +1,5 @@
-use detached_core::sessions::MAIN;
 use detached_core::sessions::tasks::{State, Task};
+use detached_core::sessions::{MAIN, MAIN_NAME};
 use gpui_kit::{App, Entity};
 use kernel::calls::ScopeId;
 use kernel::council::live;
@@ -108,14 +108,9 @@ pub(crate) fn mission_name(scope: &ScopeId, id: &str, cx: &App) -> String {
         .sessions_in(scope)
         .iter()
         .find(|s| s.id == id)
-        .map_or(
-            if id == MAIN {
-                "Main checkouts"
-            } else {
-                "Mission"
-            },
-            |s| s.name.as_str(),
-        );
+        .map_or(if id == MAIN { MAIN_NAME } else { "Mission" }, |s| {
+            s.name.as_str()
+        });
     if !scope.is_local() {
         return format!(
             "{} › {workspace} › {name}",

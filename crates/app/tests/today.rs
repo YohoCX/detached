@@ -1046,3 +1046,102 @@ fn the_workspace_chooser_counts_missions_with_mission_state(cx: &mut TestAppCont
     std::fs::write(config.join("wgo"), "").unwrap();
     settle(app);
 }
+
+#[gpui_kit::test]
+fn repositories_with_something_to_do_stand_over_those_up_to_date(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        for name in ["api", "web"] {
+            behind(sb, name);
+        }
+        repo(sb, "docs");
+        std::fs::write(repo(sb, "app").join("new.txt"), "one\n").unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(1200.)));
+    let done = |app: &mut VisualTestContext| label(app, "today.done");
+    let rows = |app: &mut VisualTestContext| {
+        let rows = (0..4usize).filter_map(|i| app.find(("mission.checkout", i)));
+        let names = rows.map(|row| row.label().unwrap_or_default().to_owned());
+        names.collect::<Vec<_>>()
+    };
+    wait_until(app, |app| {
+        label(app, "today.pull").as_deref() == Some("Pull all 2")
+    });
+    wait_until(app, |app| done(app).as_deref() == Some("1 up to date"));
+    assert_eq!(rows(app), ["api", "app", "web"]);
+    app.click("today.done");
+    assert_eq!(rows(app), ["api", "app", "docs", "web"]);
+    app.click("today.done");
+
+    app.click("today.pull");
+    wait_until(app, |app| done(app).as_deref() == Some("3 up to date"));
+    assert_eq!(rows(app), ["app"]);
+    wait_until(app, |app| app.find("today.pull").is_none());
+
+    let path = app.workspace(|w, _| {
+        w.repos()
+            .iter()
+            .find(|r| r.name == "app")
+            .unwrap()
+            .path
+            .clone()
+    });
+    app.click(("mission.checkout", 1usize));
+    let page = app.update(|w, cx| pages::current(w, cx));
+    assert_eq!(page, pages::Page::of(pages::REPOSITORY, path));
+}
+
+#[gpui_kit::test]
+fn the_tools_of_all_repositories_open_from_home_and_lead_back(cx: &mut TestAppContext) {
+    let mut mission = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let api = repo(sb, "api");
+        std::fs::write(api.join("new.txt"), "one\n").unwrap();
+        claude(sb, &fake());
+        let ws = &sb.state.get_settings().workspaces[0].id;
+        mission = sessions::new_mission(&sb.state, Some(ws)).unwrap().1.id;
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    let row = SharedString::from(format!("sessions.row.{mission}"));
+    let on_all = |app: &mut VisualTestContext| {
+        assert!(app.workspace(|w, _| w.session_id() == sessions::MAIN));
+        let title = label(app, "title.session");
+        assert_eq!(title.as_deref(), Some("All repositories"));
+        app.click("mission.home");
+        assert!(on_page(app, "today"));
+    };
+    let from_a_mission = |app: &mut VisualTestContext, id: &'static str| {
+        app.click(row.clone());
+        app.click("page.today");
+        app.click(id);
+    };
+    from_a_mission(app, "today.changes");
+    wait_until(app, |app| app.find("changes.file.0.0").is_some());
+    on_all(app);
+
+    from_a_mission(app, "today.terminal");
+    wait_until(app, |app| app.find("terminal.strip").is_some());
+    on_all(app);
+    from_a_mission(app, "today.terminal");
+    assert!(app.find("terminal.strip").is_some(), "it does not close");
+    on_all(app);
+
+    from_a_mission(app, "today.chat");
+    wait_until(app, |app| app.find("chat.composer").is_some());
+    on_all(app);
+
+    let next = ("mission.checkout.next", 0usize);
+    assert_eq!(label(app, next).as_deref(), Some("Commit"));
+    app.click(row.clone());
+    app.click("page.today");
+    app.click(next);
+    wait_until(app, |app| app.find("mission.chat").is_some());
+    let asked = app.update(|_, cx| {
+        let chats = chat::open(cx).into_iter().map(|(.., chat)| chat);
+        let mut chats = chats.filter(|c| c.read(cx).owner().is_some_and(|o| o.1 == sessions::MAIN));
+        let chat = chats.next().unwrap().read(cx);
+        chat.topic(cx).map(String::from)
+    });
+    let asked = asked.unwrap_or_default();
+    assert!(asked.starts_with("Commit the work"), "{asked}");
+    on_all(app);
+}

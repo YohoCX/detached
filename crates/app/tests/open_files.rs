@@ -219,9 +219,9 @@ fn opened(cx: &mut VisualTestContext, name: &str, text: &str) -> PathBuf {
     file
 }
 
-/// The files of Main checkouts, where the ones left open come back.
+/// The files of all repositories, where the ones left open come back.
 fn open_tool(cx: &mut VisualTestContext) {
-    cx.click("sessions.row.main");
+    open_all(cx);
     cx.click("tool.Project");
     settle(cx);
 }

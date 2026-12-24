@@ -74,7 +74,7 @@ fn plugin_tracker_drives_branch_chip_board_and_source_picker(cx: &mut TestAppCon
         .unwrap();
     });
     let cx = &mut app;
-    cx.click("sessions.row.main");
+    open_all(cx);
 
     // The tag in the mission's head resolves ENG-1 from the plugin tracker.
     wait_until(cx, |cx| {
@@ -183,7 +183,7 @@ fn plugin_tracker_offers_mr_open_transition(cx: &mut TestAppContext) {
         install_fake_tracker(sb, "linear", "Linear", "ENG");
     });
     let cx = &mut app;
-    cx.click("sessions.row.main");
+    open_all(cx);
 
     wait_until(cx, |cx| {
         label(cx, "branch.jira").as_deref() == Some("ENG-1 In Progress")
@@ -214,7 +214,7 @@ fn opening_jira_chip_before_sources_load_keeps_jira_source(cx: &mut TestAppConte
         .unwrap();
     });
     let cx = &mut app;
-    cx.click("sessions.row.main");
+    open_all(cx);
 
     wait_until(cx, |cx| {
         label(cx, "branch.jira").as_deref() == Some("DET-101 In Progress")
@@ -252,7 +252,7 @@ fn branch_chip_reloads_when_plugin_takes_over_prefix(cx: &mut TestAppContext) {
     });
     let ws_plugin = ws_plugin.unwrap();
     let cx = &mut app;
-    cx.click("sessions.row.main");
+    open_all(cx);
 
     wait_until(cx, |cx| {
         label(cx, "branch.jira").as_deref() == Some("ENG-1 In Progress")
