@@ -47,9 +47,7 @@ pub(super) fn open(
     } else {
         hooks::enter_session(window, cx);
         let area = super::area(window, cx);
-        if super::place(cx).hidden {
-            super::set_place(|place| place.hidden = false, window, cx);
-        }
+        super::place::uncover(window, cx);
         let tool = tool_doc(TOOL, cx)?;
         area.update(cx, |a, cx| panes::bring(a, tool, window, cx));
     }

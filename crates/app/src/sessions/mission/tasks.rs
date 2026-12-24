@@ -83,6 +83,10 @@ impl Tasks {
         all.get(&set(cx)?.id)
     }
 
+    pub fn any(&self, cx: &App) -> bool {
+        self.list(cx).is_some_and(|list| !list.tasks.is_empty())
+    }
+
     fn write(&mut self, what: Writes, window: &mut Window, cx: &mut Context<Mission>) {
         let hint = match what {
             Writes::Add => "What else is there to do?",

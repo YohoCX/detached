@@ -1086,9 +1086,7 @@ fn agent_names_use_task_title_and_skip_brief_headers_in_mission_and_agents_tab(
 }
 
 #[gpui_kit::test]
-fn panel_button_opens_mission_tab_when_empty_and_new_mission_starts_with_it(
-    cx: &mut TestAppContext,
-) {
+fn panel_button_opens_mission_tab_in_a_new_mission_and_when_empty(cx: &mut TestAppContext) {
     let mut id = String::new();
     let app = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
@@ -1098,8 +1096,12 @@ fn panel_button_opens_mission_tab_when_empty_and_new_mission_starts_with_it(
     app.simulate_resize(size(px(1400.), px(900.)));
     app.click(SharedString::from(format!("sessions.row.{id}")));
     wait_until(app, |app| app.find("chat.composer").is_some());
+    assert!(app.find("mission.panel.sheet").is_none());
+    app.click("mission.panel.hide");
     assert!(app.find("mission.panel.sheet").is_some());
     assert!(app.find("doc.session-overview").is_some());
+    app.click("mission.panel.hide");
+    assert!(app.find("mission.panel.sheet").is_none());
 
     app.update(|w, cx| {
         let area = dock::current_area(cx).unwrap();
@@ -1113,8 +1115,6 @@ fn panel_button_opens_mission_tab_when_empty_and_new_mission_starts_with_it(
             }
         });
     });
-    wait_until(app, |app| app.find("mission.panel.sheet").is_none());
-
     app.click("mission.panel.hide");
     wait_until(app, |app| {
         app.find("mission.panel.sheet").is_some() && app.find("doc.session-overview").is_some()

@@ -16,6 +16,7 @@ use crate::waiting::{Kind, Waiting};
 /// How long the conductor has before the owner is asked.
 const WAIT: Duration = Duration::from_secs(120);
 const INPUT_MAX: usize = 4000;
+pub(super) const WAITS: &str = "\n\nWaits for the owner's answer:";
 
 impl Session {
     /// Shows the waiting ask `id`: a worker's to its conductor in Auto or Full, any other to the owner.
@@ -70,7 +71,7 @@ impl Session {
             asks.insert(id.clone());
         }
         let new = waits.into_values().filter(|(_, told)| !told);
-        let words = new.map(|(task, _)| format!("\n\nWaits for the owner's answer: {task}"));
+        let words = new.map(|(task, _)| format!("{WAITS} {task}"));
         (asks, words.collect())
     }
 }

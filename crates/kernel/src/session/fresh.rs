@@ -106,20 +106,20 @@ impl Session {
     }
 }
 
+pub(super) const GOES_ON: &str = "\n\nThis conversation goes on from an earlier one.";
+
 pub(super) fn opening(core: &AppState, room: Option<&Room>, last: &str) -> String {
     let memory = room.and_then(|r| memory::read(core, &r.owner.0, &r.owner.1).ok());
     format!(
-        "\n\nThis conversation goes on from an earlier one. What the mission \
-         remembers:\n\n{}\n## The last messages\n\n{last}",
+        "{GOES_ON} What the mission remembers:\n\n{}\n## The last messages\n\n{last}",
         memory.unwrap_or_default()
     )
 }
 
 fn last(items: &[Item]) -> String {
     let said = items.iter().rev().filter_map(|i| match i {
-        Item::User(t) => Some(("Owner", t)),
-        Item::Text(t) if !t.trim().is_empty() => Some(("You", t)),
-        _ => None,
+        Item::Text(t) if !t.trim().is_empty() => Some(("You", t.as_str())),
+        _ => i.asked().map(|t| ("Owner", t)),
     });
     let mut said: Vec<_> = said
         .take(MESSAGES)

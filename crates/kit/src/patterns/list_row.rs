@@ -12,7 +12,7 @@ use gpui_kit::{
 
 use crate::Tone;
 use crate::basis::{
-    Icon, KEYS, On, column, fills, ring_inside, row, small, target, tiny, unfocused,
+    Icon, KEYS, On, column, fills, ring_inside, row, small, target, tiny, unfocused, unselecting,
 };
 use crate::controls::{Button, Menu, Shared, context_menu, icon_button, tip};
 use crate::theme::colors;
@@ -265,7 +265,7 @@ fn arrow(branch: Branch, in_section: bool) -> AnyElement {
         return base.into_any_element();
     };
     let id = if in_section { "branch-fold" } else { "fold" };
-    base.id(id)
+    unselecting(base.id(id))
         .test_support()
         .cursor_pointer()
         .on_click(move |_, window, cx| {

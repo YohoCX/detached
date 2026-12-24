@@ -53,6 +53,9 @@ impl ChatView {
                 .tone(tone)
                 .into_any_element()
         };
+        if let Some(own) = item.own_line() {
+            return line(own.into(), Tone::Faint);
+        }
         match item {
             Item::User(text) => self.mine(i, at, text.clone(), cx),
             Item::Text(text) => self.text_item(pos, text, cx),
@@ -68,11 +71,10 @@ impl ChatView {
                 Some(asked) => self.ask(i, asked, ctx, cx),
                 None => div().into_any_element(),
             },
-            Item::Changes { .. } | Item::Docs { .. } => unreachable!(),
+            Item::Changes { .. } | Item::Docs { .. } | Item::Woken => unreachable!(),
             Item::Note(text) => line(text.clone(), Tone::Faint),
             Item::Error(text) => self.failure(i, at, text, cx),
             Item::Attached(chips) => self.attached_item(pos, chips, ctx, cx),
-            Item::Woken => line("Woken by new messages".into(), Tone::Faint),
             Item::Act(act) => line(act_text(act, cx), Tone::Faint),
         }
     }

@@ -236,10 +236,7 @@ impl Chat {
     }
 
     pub(super) fn first_user<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
-        self.feed(cx).find_map(|(_, i)| match i {
-            Item::User(t) => Some(t.as_str()),
-            _ => None,
-        })
+        self.feed(cx).find_map(|(_, i)| i.asked())
     }
 
     pub(super) fn summary(&self, cx: &App) -> Summary {

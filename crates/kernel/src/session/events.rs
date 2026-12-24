@@ -447,7 +447,6 @@ impl Session {
                     ) || assembly.interrupted && stop == Some(StopReason::Cancelled))
                     && was.assembly_change(&found, &assembly.paths, true)
                 {
-                    s.note("Reopening the chat with the assembled checkouts.".into());
                     s.assembly_resume = Some(found);
                     s.restart_at = Some(cx.background_executor().now());
                 }

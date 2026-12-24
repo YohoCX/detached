@@ -12,7 +12,7 @@ use kernel::doc::Doc;
 use kernel::forge::{self, active};
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::{Icon, column, row, scroll, small, target, tiny};
+use kit::basis::{Icon, column, row, scroll, small, target, tiny, unselecting};
 use kit::code::log;
 use kit::controls::{button, icon_button, tip};
 use kit::patterns::{banner, empty};
@@ -479,7 +479,7 @@ fn span(k: usize, s: &Span, c: Colors) -> impl IntoElement + use<> {
         .when(st.italic, |d| d.italic())
         .when(st.underline, |d| d.underline())
         .when_some(href, |d, href| {
-            d.underline()
+            unselecting(d.underline())
                 .when(st.fg.is_none(), |d| d.text_color(c.run_word))
                 .cursor_pointer()
                 .on_click(move |_, _, cx| {

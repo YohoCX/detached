@@ -101,6 +101,14 @@ pub(super) struct FocusSpec {
     pub(super) reveal: Option<PathBuf>,
 }
 
+/// A turn that the app stopped to go on at once: the line after it says both.
+fn goes_on(feed: &[(At, &Item)]) -> bool {
+    let [(_, end), (_, next @ Item::User(_)), ..] = feed else {
+        return false;
+    };
+    next.own_line().is_some() && Ended::of(end).is_some_and(|end| !end.ok)
+}
+
 /// Before a row; the line under an answer leaves room of its own.
 fn row_gap(prev: Option<&Item>, curr: Option<&Item>) -> Pixels {
     match (prev, curr) {
@@ -366,7 +374,7 @@ impl ChatView {
             };
             let j = i + 1 + after.take_while(between).count();
             let (at, end) = feed.get(j)?;
-            (at.0 == session && Ended::of(end).is_some()).then_some(j)
+            (at.0 == session && Ended::of(end).is_some() && !goes_on(&feed[j..])).then_some(j)
         };
         let mut ended = None;
         let cut = chat.cleared(&feed, cx);
@@ -394,7 +402,7 @@ impl ChatView {
                 }
                 continue;
             }
-            if ended == Some(i) {
+            if ended == Some(i) || goes_on(&feed[i..]) {
                 i += 1;
                 continue;
             }

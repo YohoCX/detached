@@ -36,6 +36,16 @@ fn with_mission(cx: &mut TestAppContext, done: bool) -> (TestApp, String) {
     (app, id)
 }
 
+/// The mission's page with its panel, which a new mission has hidden.
+fn open_panel(app: &mut TestApp, id: &str) {
+    app.click(row(id));
+    wait_until(app, |app| app.find("mission.chat").is_some());
+    if app.find("mission.panel.sheet").is_none() {
+        app.click("mission.panel.hide");
+    }
+    assert!(app.find("mission.panel.sheet").is_some());
+}
+
 fn mission(sb: &Sandbox, name: &str, title: &str, done: bool) -> String {
     let main = repo(sb, name);
     sb.git(&main, &["update-ref", "refs/remotes/origin/HEAD", "HEAD"]);
@@ -148,12 +158,68 @@ fn missions_stand_newest_first_with_ready_counted_in_the_head(cx: &mut TestAppCo
     );
 }
 
+/// Writes `file` in the mission's worktree and waits until the app knows.
+fn change(app: &mut TestApp, file: &str) {
+    let tree = app.sb.path("api-tree");
+    std::fs::write(tree.join(file), "new\n").unwrap();
+    let tree = tree.display().to_string();
+    app.update(|_, cx| kernel::invalidate::status(cx, &tree).detach());
+    let known = |app: &mut VisualTestContext| {
+        app.update(|_, cx| {
+            let status = kernel::repo::Repo::get(cx, &tree).and_then(|r| r.status());
+            status.is_some_and(|s| s.changes.iter().any(|c| c.path == file))
+        })
+    };
+    wait_until(app, known);
+    settle(app);
+}
+
+#[gpui_kit::test]
+fn the_panel_of_a_new_mission_comes_once_with_its_first_change(cx: &mut TestAppContext) {
+    let (mut app, id) = with_mission(cx, false);
+    let app = &mut app;
+    let panel = |app: &mut VisualTestContext| app.find("mission.panel.sheet").is_some();
+    app.click(row(&id));
+    wait_until(app, |app| app.find("mission.chat").is_some());
+    settle(app);
+    assert!(!panel(app), "nothing is in it yet");
+    app.input("half a thought");
+
+    change(app, "one.txt");
+    wait_until(app, panel);
+    app.input(", and the rest");
+    let typed = crate::chat::try_composer(app).unwrap();
+    assert_eq!(typed.value(), Some("half a thought, and the rest"));
+
+    app.click("mission.panel.hide");
+    change(app, "two.txt");
+    assert!(!panel(app), "the person closed it");
+    app.click("sessions.row.main");
+    app.click(row(&id));
+    wait_until(app, |app| app.find("mission.chat").is_some());
+    settle(app);
+    assert!(!panel(app), "the mission keeps it closed");
+}
+
+#[gpui_kit::test]
+fn a_panel_the_person_opened_or_closed_does_not_move_by_itself(cx: &mut TestAppContext) {
+    let (mut app, id) = with_mission(cx, false);
+    let app = &mut app;
+    let panel = |app: &mut VisualTestContext| app.find("mission.panel.sheet").is_some();
+    app.click(row(&id));
+    wait_until(app, |app| app.find("mission.chat").is_some());
+    act(app, "panel.changes");
+    assert!(panel(app), "what is opened in it is seen");
+    app.click("mission.panel.hide");
+    change(app, "one.txt");
+    assert!(!panel(app));
+}
+
 #[gpui_kit::test]
 fn a_mission_opens_with_its_chat_and_the_panel_beside_it(cx: &mut TestAppContext) {
     let (mut app, id) = with_mission(cx, false);
     let app = &mut app;
-    app.click(row(&id));
-    wait_until(app, |app| app.find("mission.chat").is_some());
+    open_panel(app, &id);
     assert_eq!(app.find("title.session").unwrap().label(), Some("Renewal"));
     let repos = app.find("mission.repos").unwrap();
     assert_eq!(repos.label(), Some("api · work"));
@@ -184,8 +250,7 @@ fn a_mission_opens_with_its_chat_and_the_panel_beside_it(cx: &mut TestAppContext
 fn the_panel_is_dragged_and_keeps_its_width(cx: &mut TestAppContext) {
     let (mut app, id) = with_mission(cx, false);
     let app = &mut app;
-    app.click(row(&id));
-    wait_until(app, |app| app.find("mission.panel.sheet").is_some());
+    open_panel(app, &id);
     let edge = app.find("mission.panel.sheet").unwrap().bounds();
     let from = point(edge.left(), edge.center().y);
     app.update(|w, cx| w.drag(from, from - point(px(100.), px(0.)), cx));
@@ -201,8 +266,7 @@ fn the_panel_is_dragged_and_keeps_its_width(cx: &mut TestAppContext) {
 fn the_panel_takes_the_page_or_the_window_and_gives_it_back(cx: &mut TestAppContext) {
     let (mut app, id) = with_mission(cx, false);
     let app = &mut app;
-    app.click(row(&id));
-    wait_until(app, |app| app.find("mission.chat").is_some());
+    open_panel(app, &id);
     app.click("mission.panel.wide");
     assert!(app.find("mission.chat").is_none());
     assert!(app.find("rail").is_some());
@@ -265,8 +329,7 @@ fn a_mission_is_renamed_where_its_name_stands(cx: &mut TestAppContext) {
 fn a_second_tool_stands_under_the_first_and_closes_before_the_panel(cx: &mut TestAppContext) {
     let (mut app, id) = with_mission(cx, false);
     let app = &mut app;
-    app.click(row(&id));
-    wait_until(app, |app| app.find("mission.panel.sheet").is_some());
+    open_panel(app, &id);
     app.workspace(|w, cx| w.show(Doc::SessionOverview, cx));
     act(app, "pane.splitDown");
     assert_eq!(pane_count(app), 2);
@@ -575,10 +638,7 @@ fn window_buttons_and_traffic_light_room_follow_the_system(cx: &mut TestAppConte
 
     let (mut app, id) = with_mission(cx, false);
     let app = &mut app;
-    app.click(row(&id));
-    wait_until(app, |app| {
-        app.find("mission.chat").is_some() && app.find("mission.panel.sheet").is_some()
-    });
+    open_panel(app, &id);
 
     // macOS: traffic light room at top-left when menu is closed, no right window buttons, none in fullscreen.
     app.update(|_, cx| set_chrome(Some(Chrome::Mac), cx));
@@ -660,10 +720,7 @@ fn panel_keeps_four_standing_tabs_and_takes_empty_chat_sides(cx: &mut TestAppCon
     app.update(|_, cx| set_chrome(Some(Chrome::Mac), cx));
     app.simulate_resize(size(px(1280.), px(720.)));
     settle(app);
-    app.click(row(&id));
-    wait_until(app, |app| {
-        app.find("mission.chat").is_some() && app.find("mission.panel.sheet").is_some()
-    });
+    open_panel(app, &id);
     app.update(|w, cx| {
         detached_app::panel::open_tool("checks", w, cx);
         detached_app::panel::open_tool("mission", w, cx);

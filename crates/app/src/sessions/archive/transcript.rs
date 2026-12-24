@@ -16,7 +16,7 @@ use kernel::session::{Item, messages};
 use kit::basis::{code, column, heading, row, small};
 use kit::controls::button;
 use kit::markdown::Markdown;
-use kit::patterns::{banner, bubble, empty, held, work};
+use kit::patterns::{banner, bubble, empty, happened, held, work};
 use kit::theme::Tone;
 use kit::tokens::{space, width};
 
@@ -28,6 +28,7 @@ const OUTPUT_LINES: usize = 40;
 #[derive(Clone)]
 enum Row {
     Asked(String),
+    Happened(&'static str),
     Said(String),
     Attached(String),
     Work(Vec<Tool>),
@@ -36,6 +37,10 @@ enum Row {
 fn rows(items: Vec<Item>) -> Vec<Row> {
     let mut rows = vec![];
     for item in items {
+        if let Some(line) = item.own_line() {
+            rows.push(Row::Happened(line));
+            continue;
+        }
         match (item, rows.last_mut()) {
             (Item::Tool(tool), Some(Row::Work(tools))) => tools.push(tool),
             (Item::Tool(tool), _) => rows.push(Row::Work(vec![tool])),
@@ -125,6 +130,7 @@ impl Transcript {
                 let mine = bubble(id, words).child(text);
                 row().justify_end().child(mine).into_any_element()
             }
+            Some(Row::Happened(line)) => happened(id, line).into_any_element(),
             Some(Row::Said(words)) => div()
                 .id(id)
                 .test_support()

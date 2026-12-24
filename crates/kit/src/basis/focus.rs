@@ -1,5 +1,6 @@
 //! The ring around what has the keyboard.
 
+use gpui_kit::base::GlobalState;
 use gpui_kit::{
     App, BoxShadow, Div, ElementId, FocusHandle, Hsla, InteractiveElement, MouseButton, Pixels,
     Styled, Window, div, point, px,
@@ -14,9 +15,16 @@ pub(crate) fn focus_of(id: &ElementId, window: &mut Window, cx: &mut App) -> Foc
     kept.read(cx).clone()
 }
 
-/// A press on it leaves the keyboard where it is, so that one goes on typing.
+/// A press on it leaves the keyboard where it is, so that one goes on typing, and selects no text.
 pub(crate) fn unfocused<E: InteractiveElement>(place: E) -> E {
-    place.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+    unselecting(place).on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+}
+
+/// A press on it begins no selection of the text around it.
+pub fn unselecting<E: InteractiveElement>(place: E) -> E {
+    place.on_mouse_down(MouseButton::Left, |_, _, cx| {
+        GlobalState::suppress_text_selection(cx);
+    })
 }
 
 fn color(c: Colors) -> Hsla {

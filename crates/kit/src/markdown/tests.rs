@@ -396,6 +396,44 @@ fn copy_takes_the_whole_block_and_says_so(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_pointer_selects_nothing_after_copy(cx: &mut TestAppContext) {
+    use gpui_kit::base::TextSelection;
+    use gpui_kit::{Modifiers, MouseButton, point, px};
+
+    let blocks = [
+        "```sh\nmake kit\n```",
+        "| a | b |\n|---|---|\n| 1 | 2 |",
+        "> First line.\n>\n> Second line.",
+    ];
+    for block in blocks {
+        let text = format!("{block}\n\nWords under the block.\n\nMore words under it.");
+        let (_, mut cx) = drawn(&text, Options::default(), cx);
+        let selected = |cx: &mut VisualTestContext| {
+            cx.update(|w, cx| TextSelection::selected_text(w, cx).to_string())
+        };
+        let bottom = cx.update(|w, _| w.find("markdown").bounds().bottom_left());
+        cx.update(|w, cx| w.click("md.copy", cx));
+        cx.simulate_mouse_move(bottom + point(px(60.), px(-4.)), None, Modifiers::none());
+        settle(&mut cx);
+        assert_eq!(selected(&mut cx), "", "{block}");
+
+        let left = MouseButton::Left;
+        let (from, to) = (
+            bottom + point(px(1.), px(-10.)),
+            bottom + point(px(60.), px(-10.)),
+        );
+        cx.simulate_mouse_down(from, left, Modifiers::none());
+        cx.simulate_mouse_move(to, Some(left), Modifiers::none());
+        cx.simulate_mouse_up(to, left, Modifiers::none());
+        let made = selected(&mut cx);
+        assert!(!made.is_empty(), "{block}");
+        cx.simulate_mouse_move(bottom + point(px(1.), px(-60.)), None, Modifiers::none());
+        settle(&mut cx);
+        assert_eq!(selected(&mut cx), made, "{block}");
+    }
+}
+
+#[gpui_kit::test]
 fn an_image_is_loaded_once_from_where_the_policy_says(cx: &mut TestAppContext) {
     let asked = Rc::new(std::cell::RefCell::new(vec![]));
     let log = asked.clone();

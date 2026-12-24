@@ -302,14 +302,22 @@ impl Field {
             provider: provider.into(),
             model,
             effort: None,
-            prompt: text.into(),
+            prompt: text.clone().into(),
         };
         self.starting = true;
         cx.notify();
+        let draft = key("draft", &self.scope);
         let scope = Workspace::get(cx).scope().clone();
         let begun = chat::begin(scope, start, cx);
         crate::spawn_entity_in(window, cx, async move |this, cx| {
             let begun = begun.await;
+            // The page may be closed by now.
+            cx.update(|_, cx| {
+                if begun && ui_state::get(&draft, cx).is_some_and(|d: String| d.trim() == text) {
+                    ui_state::remove(&draft, cx);
+                }
+            })
+            .ok();
             this.update_in(cx, |this, window, cx| {
                 this.starting = false;
                 if begun {

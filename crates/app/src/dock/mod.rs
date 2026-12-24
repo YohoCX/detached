@@ -30,7 +30,8 @@ use held::Held;
 pub(crate) use hooks::*;
 pub(crate) use panes::open_companion;
 pub(crate) use place::{
-    Fill, columns, hide_panel, place, set_panel_width, set_place, show_panel, toggle_fill,
+    Fill, bring_panel, columns, hide_panel, place, set_panel_width, set_place, show_panel,
+    toggle_fill,
 };
 use place::{Place, widen};
 pub use saved::save_current;
@@ -71,6 +72,7 @@ use gpui_kit::{
 
 use crate::actions::{self, Group, Registration};
 use crate::panel;
+use detached_core::sessions::MAIN;
 use kernel::doc::Doc;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
@@ -232,6 +234,10 @@ fn build_area(key: String, window: &mut Window, cx: &mut App) -> Entity<DockArea
                 layout.place,
             )
         });
+    let place = match saved.is_none() && session != MAIN {
+        true => Place::of_new_mission(),
+        false => place,
+    };
     let (chats, files, term_strip) = (
         Held::load(chats, cx),
         Held::load(files, cx),
@@ -449,7 +455,7 @@ pub(crate) fn show(doc: Doc, window: &mut Window, cx: &mut App) {
 fn comes_under(doc: &Doc, window: &Window, cx: &App) -> bool {
     matches!(doc, Doc::Chat { .. })
         && crate::pages::is_floating(window, cx)
-        && Workspace::get(cx).session_id() != detached_core::sessions::MAIN
+        && Workspace::get(cx).session_id() != MAIN
         && chat(cx).is_none()
 }
 
@@ -472,6 +478,7 @@ pub(crate) fn open_doc(doc: Doc, keep: bool, window: &mut Window, cx: &mut App) 
     } else if matches!(doc, Doc::Terminal { .. }) {
         terminals::open(doc, window, cx);
     } else {
+        place::uncover(window, cx);
         area.update(cx, |area, cx| show_doc(area, doc, keep, window, cx));
     }
 }
@@ -489,6 +496,7 @@ pub(crate) fn open_doc_view(doc: Doc, window: &mut Window, cx: &mut App) -> Opti
     } else if matches!(doc, Doc::Terminal { .. }) {
         terminals::open(doc, window, cx)?
     } else {
+        place::uncover(window, cx);
         area.update(cx, |a, cx| {
             panes::show_doc(a, doc, kind, panes::Open::Keep, None, window, cx)
         })?
@@ -589,6 +597,7 @@ pub(crate) fn select_tab(id: PanelId, w: &mut Window, cx: &mut App) {
         return;
     }
     if current_area(cx).is_some_and(|a| a.read(cx).panel(id).is_some()) {
+        place::uncover(w, cx);
         return with(cx, |a, cx| reveal(a, id, w, cx));
     }
     let tab = all_tabs(cx).into_iter().find(|t| t.panel_id(cx) == id);

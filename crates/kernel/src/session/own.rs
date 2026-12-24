@@ -1,0 +1,69 @@
+//! What the app tells an agent by itself: a chat shows one quiet line in its place.
+
+use super::{CONTINUE, CONTINUE_ASSEMBLY, Item, fresh, plan, worker_asks};
+use crate::inbox::WAKE;
+
+const LINES: [(&str, &str); 3] = [
+    (CONTINUE, "Went on from where it stopped"),
+    (
+        CONTINUE_ASSEMBLY,
+        "The setup is approved, the agent went on",
+    ),
+    (WAKE, WOKEN),
+];
+const WOKEN: &str = "Woken by new messages";
+/// How the news a prompt takes along begin; an agent's log has them in one text with it.
+const NEWS: [&str; 3] = [plan::NEWS, fresh::GOES_ON, worker_asks::WAITS];
+
+fn line(text: &str) -> Option<&'static str> {
+    let own = |rest: &str| rest.trim().is_empty() || NEWS.iter().any(|n| rest.starts_with(n));
+    let found = LINES
+        .iter()
+        .find(|(told, _)| text.strip_prefix(told).is_some_and(own));
+    found.map(|(_, line)| *line)
+}
+
+impl Item {
+    /// The line in place of a text that the app sent by itself.
+    pub fn own_line(&self) -> Option<&'static str> {
+        match self {
+            Item::User(text) => line(text),
+            Item::Woken => Some(WOKEN),
+            _ => None,
+        }
+    }
+
+    /// What the person wrote.
+    pub fn asked(&self) -> Option<&str> {
+        match self {
+            Item::User(text) if self.own_line().is_none() => Some(text),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use detached_core::backend::Update;
+
+    use super::*;
+    use crate::session::messages;
+
+    #[test]
+    fn an_agents_log_shows_what_the_app_sent_as_a_line() {
+        let news = format!("{CONTINUE}{}\n- The owner added a task: Docs", plan::NEWS);
+        for sent in [CONTINUE, CONTINUE_ASSEMBLY, WAKE, &news] {
+            let read = messages(vec![Update::User(sent.into()), Update::Break]);
+            assert!(read[0].own_line().is_some(), "{sent}");
+            assert_eq!(read[0].asked(), None);
+        }
+    }
+
+    #[test]
+    fn what_a_person_wrote_stays_their_message() {
+        for wrote in ["Go on", &format!("{CONTINUE}\n\nThen fix the test.")] {
+            let item = Item::User(wrote.into());
+            assert_eq!((item.own_line(), item.asked()), (None, Some(wrote)));
+        }
+    }
+}

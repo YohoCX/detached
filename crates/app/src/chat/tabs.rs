@@ -394,10 +394,8 @@ pub fn name_of(id: &str, cx: &App) -> String {
     });
     match worker {
         Some(s) => {
-            let task = s.read(cx).items.iter().find_map(|i| match i {
-                kernel::session::Item::User(t) => Some(t.as_str()),
-                _ => None,
-            });
+            let items = &s.read(cx).items;
+            let task = items.iter().find_map(kernel::session::Item::asked);
             let mut lines = task.unwrap_or_default().lines().map(str::trim);
             // A plan step's brief opens with an "Item" heading over the item's text.
             let topic = match lines.find(|l| !l.is_empty()) {

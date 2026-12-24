@@ -22,7 +22,7 @@ use kernel::ui_state;
 use kernel::workset::tasks::{self, Tasks};
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::{Icon, row, small, tiny};
+use kit::basis::{Icon, row, small, tiny, unselecting};
 use kit::controls::{FieldEvent, FieldState, button, icon_button, menu, menu_button, search, tip};
 use kit::patterns::{ListRow, Section, empty, list_row, page, section};
 use kit::tokens::{height, space, width};
@@ -521,8 +521,7 @@ fn repository_row(
             let label: SharedString =
                 kit::fmt::count(r.worktrees.len(), "worktree", "worktrees").into();
             let toggle = on_toggle.clone();
-            div()
-                .id(("worktrees", ix))
+            unselecting(div().id(("worktrees", ix)))
                 .test_support()
                 .aria_label(label.clone())
                 .cursor_pointer()

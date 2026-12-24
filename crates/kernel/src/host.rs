@@ -450,10 +450,8 @@ fn session_snaps(cx: &App, who: &Identity) -> Vec<SessionSnap> {
             if who.workset.is_some() && who.workset != s.who.workset {
                 return None;
             }
-            let title = s.items.iter().find_map(|i| match i {
-                Item::User(t) => t.lines().next().map(|l| l.chars().take(80).collect()),
-                _ => None,
-            });
+            let title = s.items.iter().find_map(Item::asked);
+            let title = title.and_then(|t| Some(t.lines().next()?.chars().take(80).collect()));
             Some(SessionSnap {
                 id: s.id.clone()?,
                 provider: s.spec.provider.id.into(),

@@ -39,7 +39,6 @@ impl RenderOnce for Copy {
             false => (Icon::Copy, self.name),
         };
         icon_button(self.id, icon, name).on_click(move |_, _, cx| {
-            cx.stop_propagation();
             cx.write_to_clipboard(ClipboardItem::new_string(self.text.to_string()));
             said.update(cx, |said, cx| {
                 *said = Some(cx.spawn(async move |said, cx| {

@@ -106,6 +106,34 @@ fn new_work_starts_in_the_chat_with_the_picked_repositories(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn the_words_of_a_started_mission_are_not_in_a_page_made_anew(cx: &mut TestAppContext) {
+    let app = &mut open(cx, &["api"]);
+    let draft = |app: &mut TestApp| {
+        app.update(|_, cx| {
+            let key = Workspace::get(cx).scope().id().ui_key("today.draft", &[]);
+            ui_state::get::<String>(&key, cx).unwrap_or_default()
+        })
+    };
+    app.press("secondary-n");
+    app.input("say Ready to work");
+    assert_eq!(draft(app), "say Ready to work");
+    app.press("enter");
+    wait_until(app, |app| app.find("mission.chat").is_some());
+    assert_eq!(draft(app), "");
+
+    app.update(|w, cx| {
+        cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+        w.remove_window();
+    });
+    app.run_until_parked();
+    let window = app.cx.cx.update(detached_app::shell::open).unwrap();
+    app.cx = VisualTestContext::from_window(window, &app.cx);
+    settle(app);
+    act(app, "mission.new");
+    assert!(off(app, "today.start"), "the field is empty");
+}
+
+#[gpui_kit::test]
 fn a_mission_that_could_not_be_prepared_says_why_and_tries_again(cx: &mut TestAppContext) {
     let app = &mut open(cx, &["api"]);
     let main = app.workspace(|w, _| w.repos()[0].path.clone());

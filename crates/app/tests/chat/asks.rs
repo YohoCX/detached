@@ -655,6 +655,11 @@ fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut
     let path = serde_json::to_string(&added).unwrap();
     wait_for_item(cx, &format!(r#""path":{path}"#));
     idle(cx);
+    let shown = items(cx);
+    let own = "The setup is approved, the agent went on";
+    assert_eq!(shown.iter().filter(|i| *i == own).count(), 1, "{shown:?}");
+    let sent = |i: &String| i.starts_with("You: The approved") || i.starts_with("Reopening");
+    assert!(!shown.iter().any(sent), "{shown:?}");
     say(cx, "argv");
     wait_for_item(cx, &format!(r#""--add-dir",{path}"#));
     cx.simulate_resize(size(px(1400.), px(900.)));

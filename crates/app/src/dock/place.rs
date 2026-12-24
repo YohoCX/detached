@@ -35,8 +35,22 @@ pub(crate) enum Fill {
 pub(crate) struct Place {
     pub width: f32,
     pub hidden: bool,
+    /// The person has not opened or closed it: it comes by itself with the first thing to show.
+    #[serde(default)]
+    pub awaited: bool,
     #[serde(skip)]
     pub fill: Fill,
+}
+
+impl Place {
+    /// A new mission is its chat alone.
+    pub(super) fn of_new_mission() -> Self {
+        Place {
+            hidden: true,
+            awaited: true,
+            ..Place::default()
+        }
+    }
 }
 
 impl Default for Place {
@@ -44,6 +58,7 @@ impl Default for Place {
         Place {
             width: PANEL,
             hidden: false,
+            awaited: false,
             fill: Fill::Beside,
         }
     }
@@ -156,13 +171,38 @@ fn shown(cx: &App) -> Columns {
     columns(room.unwrap_or_default(), cx)
 }
 
+/// Changes the place as the person wants it, which no longer changes by itself.
 pub(crate) fn set_place(change: impl FnOnce(&mut Place), window: &mut Window, cx: &mut App) {
     let key = layout_key(cx);
     let places = &mut cx.default_global::<Layouts>().places;
-    change(places.entry(key).or_default());
+    let place = places.entry(key).or_default();
+    change(place);
+    place.awaited = false;
     super::save_current(cx);
     super::sync_chat_visibility(cx);
     window.refresh();
+}
+
+/// Puts an awaited panel beside the chat, which keeps the keyboard; it waits on where only one of
+/// them has room.
+pub(crate) fn bring_panel(cx: &mut App) {
+    let key = layout_key(cx);
+    let layouts = cx.default_global::<Layouts>();
+    let fits = layouts.room.get() >= px(CHAT_LEAST) + size::panel_least();
+    let Some(place) = layouts.places.get_mut(&key).filter(|p| fits && p.awaited) else {
+        return;
+    };
+    (place.hidden, place.awaited) = (false, false);
+    super::save_current(cx);
+    super::sync_chat_visibility(cx);
+    cx.refresh_windows();
+}
+
+/// Shows the panel for what is opened in it.
+pub(super) fn uncover(window: &mut Window, cx: &mut App) {
+    if place(cx).hidden {
+        set_place(|place| place.hidden = false, window, cx);
+    }
 }
 
 pub(crate) fn set_panel_width(to: Pixels, window: &mut Window, cx: &mut App) {
@@ -287,6 +327,17 @@ mod tests {
                 panel: Some(px(900.))
             }
         );
+    }
+
+    #[test]
+    fn a_place_saved_before_stays_as_it_was() {
+        let old: Place = serde_json::from_str(r#"{"width":500.0,"hidden":false}"#).unwrap();
+        let as_was = Place {
+            width: 500.,
+            ..Place::default()
+        };
+        assert_eq!(old, as_was);
+        assert!(!old.awaited);
     }
 
     #[test]

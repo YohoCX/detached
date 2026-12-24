@@ -66,6 +66,11 @@ fn cards(cx: &App) -> Vec<Card> {
     }
 }
 
+/// Whether anyone works or worked for the mission.
+pub(super) fn any(cx: &App) -> bool {
+    !cards(cx).is_empty()
+}
+
 /// Follows everyone who works for the mission.
 pub(super) struct Members {
     scope: ScopeId,

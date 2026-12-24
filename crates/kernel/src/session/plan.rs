@@ -100,6 +100,8 @@ fn lead(s: &Session) -> Option<Lead> {
     })
 }
 
+pub(super) const NEWS: &str = "\n\nIn the task list since your last turn:";
+
 /// What to add to the lead's prompt.
 pub(super) fn news(core: &AppState, room: Option<&Room>) -> String {
     let Some(Room {
@@ -112,10 +114,7 @@ pub(super) fn news(core: &AppState, room: Option<&Room>) -> String {
     let news = tasks::take_news(core, ws, id).unwrap_or_default();
     match news.is_empty() {
         true => String::new(),
-        false => format!(
-            "\n\nIn the task list since your last turn:\n- {}",
-            news.join("\n- ")
-        ),
+        false => format!("{NEWS}\n- {}", news.join("\n- ")),
     }
 }
 

@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 
 use super::tip;
-use crate::basis::{Icon, ring_inside, target};
+use crate::basis::{Icon, ring_inside, target, unselecting};
 use crate::theme::colors;
 use crate::tokens::{CHEVRON, height};
 
@@ -41,7 +41,7 @@ pub fn row_button(
 
 fn round(id: ElementId, icon: Icon, name: SharedString, act: Act, cx: &App) -> Base {
     let c = colors(cx);
-    Base::new(id)
+    unselecting(Base::new(id))
         .accessibility_label(name)
         .flex_none()
         .size(height::letter())

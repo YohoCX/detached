@@ -404,10 +404,8 @@ pub(crate) fn blocker_except(
                 chat.spec.provider.name,
                 chat.items
                     .iter()
-                    .find_map(|item| match item {
-                        crate::session::Item::User(text) => text.lines().next(),
-                        _ => None,
-                    })
+                    .find_map(crate::session::Item::asked)
+                    .and_then(|text| text.lines().next())
                     .unwrap_or("a chat")
             ));
         }

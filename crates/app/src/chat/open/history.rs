@@ -73,10 +73,7 @@ impl SessionChat {
             return s
                 .items
                 .iter()
-                .find_map(|item| match item {
-                    kernel::session::Item::User(text) => Some(text.as_str()),
-                    _ => None,
-                })
+                .find_map(kernel::session::Item::asked)
                 .unwrap_or(&self.tab.place);
         }
         if let Some((.., title)) = &self.past {

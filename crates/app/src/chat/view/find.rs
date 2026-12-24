@@ -35,6 +35,9 @@ impl Searched for ChatView {
         let folded = cut.is_some() && self.earlier != cut;
         let from = cut.filter(|_| folded).unwrap_or(0);
         let text = |(at, item): &(At, &Item)| {
+            if let Some(line) = item.own_line() {
+                return Some((*at, line.to_owned()));
+            }
             let text = match item {
                 Item::User(text) | Item::Text(text) | Item::Thought(text) => text.clone(),
                 Item::Note(text) | Item::Error(text) => text.clone(),

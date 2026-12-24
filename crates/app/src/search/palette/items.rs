@@ -612,10 +612,8 @@ fn session_hits(items: &[Item], query: &str, cx: &App) -> Vec<Row> {
                 let c = entity.read(cx);
                 c.queued(cx).iter().any(|text| contains(text))
                     || c.feed(cx).any(|(_, item)| match item {
-                        kernel::session::Item::User(text) | kernel::session::Item::Text(text) => {
-                            contains(text)
-                        }
-                        _ => false,
+                        kernel::session::Item::Text(text) => contains(text),
+                        _ => item.asked().is_some_and(contains),
                     })
             });
         if matches {

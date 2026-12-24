@@ -13,7 +13,9 @@ use kit::theme::colors;
 use kit::tokens::{HAIR, height, space, terminal as term_size, window as size};
 
 use super::{Shell, head, terminal_strip};
-use crate::dock::{self, columns, shrink_terminal, terminal_expanded, terminal_focused};
+use crate::dock::{
+    self, bring_panel, columns, place, shrink_terminal, terminal_expanded, terminal_focused,
+};
 
 const TERMINAL_HEIGHT: &str = "size.terminal.height";
 
@@ -37,6 +39,9 @@ pub(super) fn parts(
     cx: &mut Context<Shell>,
 ) -> Parts {
     let area = dock::area(window, cx);
+    if place(cx).awaited {
+        crate::sessions::await_first(bring_panel, window, cx);
+    }
     let cols = columns(room(menu, window), cx);
     let chat = dock::chat(cx);
     let tools = cols.panel.is_some().then(|| {

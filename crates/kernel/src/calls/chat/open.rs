@@ -203,6 +203,7 @@ impl Earlier {
         let mut text = format!("# {}\n\nIt was in {}.\n", self.title, self.repo);
         for item in session::messages(updates) {
             text += &match item {
+                Item::User(_) if item.own_line().is_some() => continue,
                 Item::User(words) => format!("\n## The person\n\n{words}\n"),
                 Item::Text(words) => format!("\n## The agent\n\n{words}\n"),
                 Item::Tool(tool) => {

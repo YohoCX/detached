@@ -175,6 +175,15 @@ impl Mission {
         cx.notify();
     }
 
+    /// Whether it has a change, a task, an agent, a check or a service.
+    fn holds(&self, cx: &App) -> bool {
+        facts::changed(cx) > 0
+            || self.tasks.any(cx)
+            || team::any(cx)
+            || checks::group(&self.facts, cx).is_some()
+            || self.services.read(cx).group(cx).is_some()
+    }
+
     /// What other missions change in the same places.
     fn elsewhere(&self, cx: &App) -> Option<Section> {
         let overlaps = self.overlaps.as_ref()?.loaded(cx)?.value.as_ref()?;
@@ -205,6 +214,34 @@ impl Mission {
         let rows: Vec<_> = rows.collect();
         (!rows.is_empty()).then(|| section("mission.overlaps", "Changed elsewhere too").rows(rows))
     }
+}
+
+/// Follows a mission until there is something in it to show.
+struct Awaited {
+    _mission: Entity<Mission>,
+    _seen: Subscription,
+}
+
+impl Awaited {
+    fn new(comes: fn(&mut App), cx: &mut Context<Self>) -> Self {
+        let mission = cx.new(Mission::new);
+        let seen = cx.observe(&mission, move |_, mission, cx| {
+            if mission.read(cx).holds(cx) {
+                comes(cx);
+            }
+        });
+        mission.update(cx, |_, cx| cx.notify());
+        Self {
+            _mission: mission,
+            _seen: seen,
+        }
+    }
+}
+
+/// Calls `comes` once the mission on screen has something to show; it waits while each frame asks.
+pub(crate) fn await_first(comes: fn(&mut App), window: &mut Window, cx: &mut App) {
+    let id = format!("mission.awaited.{}", Workspace::get(cx).session_id());
+    window.use_keyed_state(SharedString::from(id), cx, |_, cx| Awaited::new(comes, cx));
 }
 
 impl Render for Mission {
