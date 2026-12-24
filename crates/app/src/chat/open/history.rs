@@ -17,6 +17,7 @@ use super::{
 };
 use crate::chat::tabs::{Tab, chat_place, next_owned_number, place_in};
 use crate::dock;
+use crate::pages::{self, Page};
 use crate::util::first_line;
 
 #[derive(Clone)]
@@ -224,6 +225,7 @@ impl SessionChat {
                 let past_only = self.past_only;
                 let has_chat = self.tab.chat.is_some();
                 let (ws, session, repo, n) = (ws.clone(), session.clone(), repo.clone(), *n);
+                let shown = pages_in_front(cx);
                 kernel::spawn(cx, async move |cx| {
                     let found = lookup.await;
                     cx.update(|cx| {
@@ -235,7 +237,7 @@ impl SessionChat {
                                 kernel::session::archive(r.id.clone(), true, cx).detach();
                             }
                             open_gone_in_archive(r.repo, r.provider, r.id, Some(r.title), cx);
-                        } else {
+                        } else if pages_in_front(cx) == shown {
                             this.open_live(cx);
                         }
                     });
@@ -447,6 +449,13 @@ pub(crate) fn session_history(
                 },
             )
         })
+        .collect()
+}
+
+fn pages_in_front(cx: &App) -> Vec<Page> {
+    let windows = cx.windows().into_iter();
+    windows
+        .map(|w| pages::current_in(w.window_id(), cx))
         .collect()
 }
 

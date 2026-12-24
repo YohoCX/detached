@@ -1,7 +1,9 @@
 //! What other verticals call on `sessions`.
 
 use detached_core::sessions::{MAIN, Workset};
-use gpui_kit::{AnyView, App, AppContext, Context, Entity, SharedString, Subscription, Window};
+use gpui_kit::{
+    AnyView, App, AppContext, Context, Entity, SharedString, Subscription, Window, WindowId,
+};
 use kernel::calls::ScopeId;
 use kernel::chat::when_indexed;
 use kernel::workspace::Workspace;
@@ -84,8 +86,9 @@ pub(super) fn open_bare(id: &str, window: &mut Window, cx: &mut App) {
             return;
         }
         restore(window, cx);
+        let at = window.window_handle().window_id();
         when_indexed(cx, move |cx| {
-            if !is_current(&scope, &id, cx) {
+            if !is_open(at, &scope, &id, cx) {
                 return;
             }
             if crate::waiting::asks_in(&scope.workspace, &id, cx)
@@ -114,9 +117,10 @@ pub(crate) fn restore(window: &mut Window, cx: &mut App) {
     dock::restore(window, cx);
     let w = Workspace::get(cx);
     let (scope, id) = (w.scope().id().clone(), w.session_id().to_owned());
+    let at = window.window_handle().window_id();
     // The chats of a mission just brought back are archived until the index is read again.
     when_indexed(cx, move |cx| {
-        if is_current(&scope, &id, cx) && chatless(cx) {
+        if is_open(at, &scope, &id, cx) && chatless(cx) {
             let chats = crate::chat::chats_of(&scope, &id, cx);
             if let Some(chat) = chats.into_iter().find(|c| c.conductor) {
                 chat.open(cx);
@@ -128,6 +132,11 @@ pub(crate) fn restore(window: &mut Window, cx: &mut App) {
 fn is_current(scope: &ScopeId, id: &str, cx: &App) -> bool {
     let w = Workspace::get(cx);
     w.scope().id() == scope && w.session_id() == id
+}
+
+/// The person may have gone to a page before the index was read.
+fn is_open(at: WindowId, scope: &ScopeId, id: &str, cx: &App) -> bool {
+    is_current(scope, id, cx) && crate::pages::current_in(at, cx).id == crate::pages::MISSION
 }
 
 fn chatless(cx: &App) -> bool {

@@ -2089,7 +2089,11 @@ fn a_workers_ask_shows_in_the_leads_chat_and_is_answered_there(cx: &mut TestAppC
     cx.click("chat.composer");
     say(
         cx,
-        &format!("act {}", work2.to_string().replace(';', r"\u003b")),
+        // What waits for the owner is added to the last step.
+        &format!(
+            "act {}; say Sent",
+            work2.to_string().replace(';', r"\u003b")
+        ),
     );
     wait_until(cx, |cx| {
         within(cx, "chat.waiting").contains(" of 2") && cx.find("chat.waiting.next").is_some()
