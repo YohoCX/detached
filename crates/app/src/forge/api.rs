@@ -21,27 +21,3 @@ pub(crate) fn show_runs(repo: String, window: &mut Window, cx: &mut App) {
 pub(crate) fn name(s: &PipelineStatus) -> String {
     format!("{s:?}").to_lowercase()
 }
-
-/// `Ns`, `Mm SSs` or `Hh MMm`; empty for None.
-pub fn took(secs: Option<u64>) -> String {
-    let Some(secs) = secs else {
-        return String::new();
-    };
-    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
-    match (h, m) {
-        (0, 0) => format!("{s}s"),
-        (0, _) => format!("{m}m {s:02}s"),
-        _ => format!("{h}h {m:02}m"),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn took_formats_durations() {
-        let got = [None, Some(0), Some(59), Some(65), Some(3600 + 125)].map(took);
-        assert_eq!(got, ["", "0s", "59s", "1m 05s", "1h 02m"]);
-    }
-}

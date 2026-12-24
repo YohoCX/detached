@@ -88,7 +88,7 @@ fn lasted(run: &Run, record: Option<&State>, runs: bool) -> Option<String> {
         }
         None => run.duration_ms,
     };
-    (ms > 0).then(|| crate::forge::took(Some(ms / 1000)))
+    (ms > 0).then(|| kit::fmt::took(Some(ms / 1000)))
 }
 
 impl RunView {

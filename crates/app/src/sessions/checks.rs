@@ -67,7 +67,7 @@ fn mark(status: &PipelineStatus, cx: &App) -> gpui_kit::AnyElement {
 fn aside(status: &PipelineStatus, took: Option<u64>) -> String {
     use PipelineStatus::*;
     match (status, took) {
-        (Success | Failed | Running, Some(secs)) => forge::took(Some(secs)),
+        (Success | Failed | Running, Some(secs)) => kit::fmt::took(Some(secs)),
         (Success, None) => String::new(),
         (Manual, _) => "by hand".into(),
         (status, _) => forge::name(status),

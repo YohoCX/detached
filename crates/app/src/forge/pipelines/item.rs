@@ -15,7 +15,7 @@ use kit::controls::{dot, icon_button, tag, tip};
 use kit::patterns::{ListRow, list_row};
 use kit::tokens::{ICON_SMALL, height, space};
 
-use super::super::{name, now, pipeline_tone, took};
+use super::super::{name, now, pipeline_tone};
 use super::keys::Held;
 use super::{Pipelines, status_word};
 use crate::util::{ago, when};
@@ -77,7 +77,9 @@ impl Pipelines {
     ) -> ListRow {
         let sha = kit::fmt::short_sha(&p.sha, 8).to_string();
         let end = p.finished.unwrap_or_else(now);
-        let dur_text = p.started.map(|s| took(Some((end - s).max(0) as u64)));
+        let dur_text = p
+            .started
+            .map(|s| kit::fmt::took(Some((end - s).max(0) as u64)));
         let age_text = (p.created > 0).then(|| ago(p.created, now()));
         let mut meta = p.source.clone();
         if p.created > 0 {
@@ -242,7 +244,7 @@ impl Pipelines {
         inline_stage: Option<(usize, &Stage)>,
         cx: &Context<Self>,
     ) -> ListRow {
-        let duration = took(j.duration);
+        let duration = kit::fmt::took(j.duration);
         let open = self.opens(repo, p, j);
         let inline_name = inline_stage.filter(|(_, g)| !g.name.eq_ignore_ascii_case(&j.name));
         let lead = row()
