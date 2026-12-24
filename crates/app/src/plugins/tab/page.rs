@@ -49,6 +49,13 @@ impl View {
             .into_any_element()
     }
 
+    fn reload(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(rows) = &self.rows_res {
+            rows.update(cx, |rows, cx| rows.refresh(cx));
+        }
+        self.list.refresh(cx);
+    }
+
     fn acts(&self, cx: &Context<Self>) -> Vec<Button> {
         let Some((_, tab)) = &self.current else {
             return vec![];
@@ -56,12 +63,7 @@ impl View {
         let picked = self.selected(cx);
         let refresh = icon_button("plugin.refresh", Icon::Refresh, "Refresh")
             .disabled(self.busy)
-            .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
-                if let Some(res) = &v.rows_res {
-                    res.update(cx, |r, cx| r.refresh(cx));
-                }
-                v.list.refresh(cx);
-            }));
+            .on_click(cx.listener(Self::reload));
         let own = tab.actions.iter().map(|action| {
             let id = action.id.clone();
             let name = SharedString::from(format!("plugin.action.{id}"));
@@ -141,9 +143,11 @@ impl View {
             return self.missing(cx);
         }
         let detail = self.detail(cx);
+        let again = button("plugin.again", "Try again").on_click(cx.listener(Self::reload));
         let failed = |e: &String| {
             banner("plugin.failed", e.clone())
                 .tone(Tone::Bad)
+                .button(again)
                 .into_any_element()
         };
         let (Some((_, tab)), Some(rows)) = (&self.current, &self.rows_res) else {

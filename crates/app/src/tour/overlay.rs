@@ -406,7 +406,7 @@ impl TourOverlay {
         };
         let next = button("tour.next", if last { "Done" } else { "Next" }).main();
         let back = button("tour.back", "Back").quiet();
-        let skip = button("tour.skip", "Skip tour").plain();
+        let skip = button("tour.skip", "Skip tour").quiet();
         panel(cx)
             .id("tour.card")
             .test_support()

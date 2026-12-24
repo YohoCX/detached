@@ -14,6 +14,9 @@ use kit::tokens::{height, radius, space};
 
 use super::View;
 
+/// The letters of a cell that may not fit it, so that its row says all in a tip.
+const LONG: usize = 24;
+
 impl View {
     pub(super) fn selected(&self, cx: &App) -> Option<&Row> {
         let row = self.selected.as_ref()?;
@@ -53,7 +56,7 @@ impl View {
             return true;
         }
         if notify_missing {
-            kernel::activity::say("Selected row has no http(s) URL", false, cx);
+            kernel::activity::say("This row has no link", false, cx);
         }
         false
     }
@@ -122,7 +125,7 @@ impl View {
             .min_h_0()
             .gap_0()
             .map(|d| match count {
-                0 => d.child(empty("No rows")),
+                0 => d.child(empty("Nothing here now.")),
                 _ => d.child(rows.track(&self.scroll)),
             })
     }
@@ -137,8 +140,10 @@ impl View {
         let (pressed, entered) = (row.clone(), row.clone());
         let cells = tab.columns.iter().map(|(key, _)| {
             let text = row.get(key).map(cell_text).unwrap_or_default();
-            table_cell(small(text.replace(['\r', '\n'], " ")))
+            text.replace(['\r', '\n'], " ")
         });
+        let cells: Vec<_> = cells.collect();
+        let cut = cells.iter().any(|text| text.chars().count() > LONG);
         let line = kit::basis::row()
             .id(SharedString::from(format!("plugin.row.{ix}")))
             .test_support()
@@ -146,7 +151,7 @@ impl View {
             .aria_label(label.clone())
             .aria_selected(picked)
             .tab_index(0)
-            .tooltip(tip(label.clone()))
+            .when(cut, |d| d.tooltip(tip(label.clone())))
             .relative()
             .w_full()
             .h(height::row())
@@ -172,7 +177,7 @@ impl View {
                     cx.notify();
                 }
             }))
-            .children(cells);
+            .children(cells.into_iter().map(|text| table_cell(small(text))));
         Some(line)
     }
 }
