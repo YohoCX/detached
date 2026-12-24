@@ -5,7 +5,6 @@ use std::collections::HashMap;
 use gpui_kit::{
     AnyView, App, Entity, FocusHandle, Focusable, Global, SharedString, Window, WindowId,
 };
-use kernel::ui_state;
 use kit::basis::Icon;
 
 pub const TODAY: &str = "today";
@@ -30,7 +29,7 @@ pub const SETTINGS: &str = "settings";
 /// The chat of the current mission with its panel; the window draws it itself.
 pub const MISSION: &str = "mission";
 
-/// Where the menu shows a page; a lower number stands higher.
+/// Where the usual menu shows a page; a lower number stands higher.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Place {
     Menu(i32),
@@ -204,40 +203,12 @@ pub fn spec(id: &str, cx: &App) -> Option<PageSpec> {
     pages.specs.iter().find(|p| p.id == id).cloned()
 }
 
-const KEPT: &str = "menu.kept";
-
-/// Whether the person keeps the page, or the plugin's tab, out of More.
-pub fn is_kept(id: &str, cx: &App) -> bool {
-    ui_state::has(KEPT, id, cx)
-}
-
-pub fn keep(id: &str, on: bool, cx: &mut App) {
-    ui_state::keep(KEPT, id, on, cx);
-    cx.refresh_windows();
-}
-
-/// The pages the menu shows itself, then those the person keeps there.
-pub fn menu(cx: &App) -> Vec<PageSpec> {
-    listed(cx, |page| match page.place {
-        Place::Menu(_) => true,
-        Place::More(_) => is_kept(&page.id, cx),
-        _ => false,
-    })
-}
-
-/// The pages behind the menu's More.
-pub fn more(cx: &App) -> Vec<PageSpec> {
-    listed(cx, |page| {
-        matches!(page.place, Place::More(_)) && !is_kept(&page.id, cx)
-    })
-}
-
-fn listed(cx: &App, wanted: impl Fn(&PageSpec) -> bool) -> Vec<PageSpec> {
-    let mut pages: Vec<_> = cx
-        .try_global::<Pages>()
-        .into_iter()
-        .flat_map(|pages| &pages.specs)
-        .filter(|page| wanted(page))
+/// The pages the menu can show, in its usual order.
+pub fn listed(cx: &App) -> Vec<PageSpec> {
+    let specs = cx.try_global::<Pages>().map(|pages| &pages.specs);
+    let shown = specs.into_iter().flatten();
+    let mut pages: Vec<_> = shown
+        .filter(|page| page.place != Place::Hidden)
         .cloned()
         .collect();
     pages.sort_by_key(|page| page.place);
@@ -523,11 +494,11 @@ mod tests {
             register(cx, page("today", "Overview", Place::Menu(10)));
             register(cx, page("pipelines", "Pipelines", Place::More(10)));
             register(cx, page("today", "Today", Place::Menu(10)));
-            let titles: Vec<_> = menu(cx).into_iter().map(|p| p.title).collect();
-            assert_eq!(titles, ["Today", "History"]);
-            assert_eq!(more(cx).len(), 1);
+            register(cx, page("settings", "Settings", Place::Hidden));
+            let titles = |cx: &App| listed(cx).into_iter().map(|p| p.title).collect::<Vec<_>>();
+            assert_eq!(titles(cx), ["Today", "History", "Pipelines"]);
             retain(cx, |p| p.id != "pipelines");
-            assert!(more(cx).is_empty());
+            assert_eq!(titles(cx), ["Today", "History"]);
         });
     }
 

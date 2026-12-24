@@ -82,7 +82,7 @@ resolves the commands their tabs and worktree recipes run. The UI side is
 2. A `[[tabs]]` entry has `id`, `title`, and exactly one of `source` or `tui` (argv). A source
    prints a JSON array of objects shown through `columns` (`[key, label]`), with optional
    `detail` (markdown field), `url` (row URL field) and `poll_secs` (`>= 10`); a TUI runs on a PTY
-   and has none of those fields.
+   and has none of those fields. Either may have an `icon` of `TAB_ICONS`.
 3. `[[schedules]]` entries have `id`, `every_secs` (`>= 60`) and `run` (argv), counted as commands
    for hash consent and validation.
 4. `[[tabs.actions]]` has `id`, `title`, `run` and optional `confirm`. The selected row fills

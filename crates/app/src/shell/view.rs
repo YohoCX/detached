@@ -294,6 +294,7 @@ impl Shell {
         if self.synced.is_none() {
             self.synced = Some(());
             self.sync_watchers(cx);
+            self.meet_plugins(cx);
         }
         if std::mem::take(&mut self.labels_after_palette) {
             // Wait for the underlying controls to paint after the palette closes.

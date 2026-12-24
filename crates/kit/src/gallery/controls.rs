@@ -163,6 +163,13 @@ pub(super) const SECTIONS: &[Section] = &[
                 },
             },
             Cell {
+                state: "In a row",
+                draw: |_, cx| {
+                    row_button("i.row", Icon::Plus, "Keep in the menu", |_, _| {}, cx)
+                        .into_any_element()
+                },
+            },
+            Cell {
                 state: "Sends",
                 draw: |_, _| send("i.send", "Send").into_any_element(),
             },

@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 
 use crate::theme::{colors, theme};
-use crate::tokens::{height, radius, text};
+use crate::tokens::{ICON, height, radius, text};
 
 #[derive(IntoElement)]
 pub struct Badge {
@@ -53,6 +53,26 @@ fn hash(name: &str) -> u32 {
     name.bytes().fold(0x811c_9dc5u32, |h, b| {
         (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
     })
+}
+
+/// The first letter of `name` in the room of an icon, for what has none of its own.
+pub fn initial(name: &str, cx: &App) -> impl IntoElement + use<> {
+    let letter: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
+    // As large as the square, whatever the size of the text.
+    let font = ICON * 0.65;
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(ICON)
+        .rounded(radius::JOINT)
+        .border_1()
+        .border_color(colors(cx).t3)
+        .text_size(font)
+        .line_height(font * 1.2)
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(letter)
 }
 
 impl RenderOnce for Badge {

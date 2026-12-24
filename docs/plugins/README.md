@@ -87,6 +87,7 @@ required; TUI tabs cannot set `columns`, `actions`, `detail`, `url`, or `poll_se
 | :--- | :--- | :--- | :--- |
 | `id` | `string` | *required* | `[a-z0-9-]`, 1–40 chars; unique across `tabs` and global `actions`. `id = "dbs"` |
 | `title` | `string` | *required* | Tab label. `title = "Databases"` |
+| `icon` | `string` | none | The page's icon in the menu, one of the list below; without it the first letter of the plugin's name. `icon = "database"` |
 | `source` | `string[]` | none | Command argv printing a JSON array of objects (max 8 MB). `source = ["python3", "{plugin_dir}/list.py"]` |
 | `columns` | `[string, string][]` | `[]` | `[field_key, header_label]` pairs. `columns = [["name", "Name"], ["status", "Status"]]` |
 | `detail` | `string` | none | Row field rendered as Markdown in a right-hand pane (non-empty). `detail = "notes"` |
@@ -94,6 +95,13 @@ required; TUI tabs cannot set `columns`, `actions`, `detail`, `url`, or `poll_se
 | `poll_secs` | `u64` | none | Visibility-gated refresh interval (`>= 10`). `poll_secs = 30` |
 | `tui` | `string[]` | none | Interactive PTY command argv. `tui = ["psql"]` |
 | `actions` | `TabAction[]` | `[]` | `[[tabs.actions]]` row actions (table tabs only). |
+
+Icons, by their names in [Lucide](https://lucide.dev): `activity`, `archive`, `bell`, `book-open`,
+`bot`, `bug`, `calendar`, `chart-column`, `chart-line`, `clock`, `cloud`, `code`, `database`,
+`file-text`, `folder`, `git-branch`, `globe`, `image`, `inbox`, `key`, `link`, `list-todo`, `mail`,
+`message-square`, `package`, `rocket`, `server`, `shield`, `square-terminal`, `tag`, `users`,
+`workflow`. Another name is an error of the manifest.
+Detached before 0.11.2 refuses a manifest with `icon`.
 
 `[[tabs.actions]]`:
 
@@ -460,6 +468,7 @@ run = ["python3", "{plugin_dir}/tracker.py"]
 [[tabs]]
 id        = "incidents"
 title     = "Incidents"
+icon      = "bell"
 source    = ["python3", "{plugin_dir}/incidents.py"]
 columns   = [["id", "ID"], ["title", "Title"], ["state", "State"]]
 detail    = "summary_md"

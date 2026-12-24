@@ -92,6 +92,7 @@ pub const ACTIONS: &[Action] = &[
     a("session.rename", "Rename the Mission", Group::View),
     a("session.archive", "History", Group::View),
     a("panel.sessions", "Show or Hide the Menu", Group::View),
+    a("menu.customize", "Customize Menu", Group::View),
     a("panel.changes", "Changes", Group::View),
     a("room.processes", "Processes", Group::View),
     a("chat.workers", "Agents", Group::View),

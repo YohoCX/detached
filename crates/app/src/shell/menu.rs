@@ -1,26 +1,23 @@
 //! The menu on the left: the workspace, the pages, the missions, what needs a look at its foot.
 
-use detached_core::plugins::State as PluginState;
+pub(super) mod customize;
+mod order;
+mod places;
+
 use detached_core::update::Install;
-use gpui_kit::{
-    AnyElement, App, Context, IntoElement, ParentElement, SharedString, Styled, Window, div,
-    prelude::FluentBuilder,
-};
+use gpui_kit::{App, Context, IntoElement, ParentElement, SharedString, Styled, Window, div};
 use kernel::update::{State as UpdateState, Update};
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, On, column, row, tiny};
-use kit::controls::{button, context_menu, icon_button, item, menu, popover};
+use kit::controls::{button, icon_button, popover};
 use kit::frame::{Rail, rail};
 use kit::patterns::{ListRow, agent, list_row};
 use kit::tokens::{height, space};
 
 use super::missions;
 use super::{Shell, ground};
-use crate::pages::{self, Badge, PageSpec, Place};
 use crate::repos::LOCAL_NAME;
 use crate::{actions, settings, util};
-
-const MORE: &str = "menu.more";
 
 impl Shell {
     pub(super) fn menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Rail {
@@ -31,60 +28,6 @@ impl Shell {
             .top(self.places(window, cx))
             .child(missions)
             .foot(self.foot(window, cx))
-    }
-
-    fn places(&self, window: &Window, cx: &App) -> impl IntoElement + use<> {
-        let open = pages::current(window, cx);
-        let more = pages::more(cx);
-        let unfolded = kernel::ui_state::get(MORE, cx).unwrap_or(false)
-            || more.iter().any(|page| page.id == open.id);
-        let place = |page: PageSpec| place(page, &open, cx);
-        let shown = pages::menu(cx).into_iter().map(place);
-        let rest = unfolded.then(|| more.iter().cloned().map(place));
-        let kept = self.plugin_rows(true, cx);
-        let tabs = self.plugin_rows(false, cx);
-        let any = !more.is_empty() || !tabs.is_empty();
-        let word = if unfolded { "Less" } else { "More" };
-        let fold = list_row("menu.more", word)
-            .leading(Icon::More)
-            .on(On::Ground)
-            .on_click(move |_, _, cx| {
-                kernel::ui_state::set(MORE, !unfolded, cx);
-                cx.refresh_windows();
-            });
-        column()
-            .gap_0()
-            .children(shown)
-            .children(kept)
-            .children(rest.into_iter().flatten())
-            .children(unfolded.then_some(tabs).into_iter().flatten())
-            .when(any, |d| {
-                d.child(
-                    div()
-                        .relative()
-                        .child(fold)
-                        .child(kit::basis::anchor("menu.more")),
-                )
-            })
-    }
-
-    /// The tabs plugins add: those kept in the menu, or those behind More.
-    fn plugin_rows(&self, kept: bool, cx: &App) -> Vec<AnyElement> {
-        let plugins = self.plugins.1.read(cx).value.as_deref().unwrap_or_default();
-        (plugins.iter())
-            .filter(|p| p.state == PluginState::On && !p.shadowed)
-            .flat_map(|p| p.manifest.tabs.iter().map(move |tab| (&p.manifest.id, tab)))
-            .map(|(plugin, tab)| (format!("plugin.{plugin}.{}", tab.id), tab))
-            .filter(|(id, _)| pages::is_kept(id, cx) == kept)
-            .map(|(id, tab)| {
-                let row = list_row(SharedString::from(format!("page.{id}")), tab.title.clone())
-                    .on(On::Ground)
-                    .leading(Icon::Plugin);
-                let run = id.clone();
-                let row = row.on_click(move |_, w, cx| actions::dispatch(w, cx, &run));
-                movable(id.into(), row, cx)
-            })
-            .collect()
     }
 
     fn foot(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -185,48 +128,6 @@ pub(super) fn marked(control: impl IntoElement, anchor: &'static str) -> impl In
         .flex_none()
         .child(control)
         .child(kit::basis::anchor(anchor))
-}
-
-/// The row of a page that stands behind More until the person keeps it in the menu.
-fn movable(id: SharedString, row: ListRow, cx: &App) -> AnyElement {
-    let kept = pages::is_kept(&id, cx);
-    let menu_id = SharedString::from(format!("page.menu.{id}"));
-    let word = if kept {
-        "Move to More"
-    } else {
-        "Keep in the menu"
-    };
-    context_menu(menu_id, row, move |_| {
-        let id = id.clone();
-        menu().item(item("keep", word).on_click(move |_, cx| pages::keep(&id, !kept, cx)))
-    })
-    .into_any_element()
-}
-
-fn place(page: PageSpec, open: &pages::Page, cx: &App) -> AnyElement {
-    let badge = page.badge.and_then(|badge| badge(cx));
-    let row = list_row(
-        SharedString::from(format!("page.{}", page.id)),
-        page.title.clone(),
-    )
-    .on(On::Ground)
-    .leading(page.icon)
-    .picked(page.id == open.id);
-    let row = match badge {
-        Some(Badge::Count(n)) => row.aside(n.to_string()),
-        Some(Badge::State(tone, words)) => row.trailing(kit::controls::dot(tone, words)),
-        None => row,
-    };
-    let id = page.id.clone();
-    let row = row.on_click(move |_, w, cx| pages::open(&id, w, cx));
-    div()
-        .relative()
-        .child(match page.place {
-            Place::More(_) => movable(page.id.clone(), row, cx),
-            _ => row.into_any_element(),
-        })
-        .child(kit::basis::anchor(format!("page.{}", page.id)))
-        .into_any_element()
 }
 
 /// An offered release, with the download's percent; a click opens the Updates page.

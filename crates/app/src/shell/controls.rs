@@ -80,12 +80,19 @@ pub(crate) fn set_menu(shown: bool, window: &mut Window, cx: &mut App) {
     if shown && menu_covered(window, cx) {
         set_place(|place| place.fill = Fill::Page, window, cx);
     }
-    if !kit::frame::narrow(window) {
+    let narrow = kit::frame::narrow(window);
+    if !narrow {
         ui_state::set(MENU_HIDDEN, !shown, cx);
-    } else if let Some(shell) = shell(window, cx) {
+    }
+    if let Some(shell) = shell(window, cx) {
         let over = shown.then(|| pages::current(window, cx));
         shell.update(cx, |shell, cx| {
-            shell.menu_over = over;
+            if narrow {
+                shell.menu_over = over;
+            }
+            if !shown {
+                shell.customizing = None;
+            }
             cx.notify();
         });
     }

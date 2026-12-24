@@ -299,6 +299,9 @@ fn check_tab(t: &Tab) -> Result<()> {
             t.id
         )));
     }
+    if let Some(problem) = t.icon_problem() {
+        return Err(other(problem));
+    }
     let mut actions = BTreeSet::new();
     for a in &t.actions {
         id(&a.id)?;

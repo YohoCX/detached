@@ -1,9 +1,10 @@
 //! What other verticals call on `plugins`.
 
 use detached_core::ext_docs::DocHit;
-use detached_core::plugins::{Plugin, State};
+use detached_core::plugins::{Plugin, State, Tab};
 use gpui_kit::{App, Window};
 use kernel::workspace::Workspace;
+use kit::basis::Icon;
 
 use super::{NEEDS_REPO, open, run_global};
 use crate::actions::{self, Registration};
@@ -37,6 +38,11 @@ pub(crate) fn register_tabs(plugins: &[Plugin], cx: &mut App) -> Vec<Registratio
         }
     }
     regs
+}
+
+/// What the plugin named for the tab.
+pub(crate) fn icon(tab: &Tab) -> Option<Icon> {
+    Icon::named(tab.icon.as_deref()?)
 }
 
 pub(crate) fn open_ext_doc(hit: DocHit, window: &mut Window, cx: &mut App) {

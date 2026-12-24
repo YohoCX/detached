@@ -15,7 +15,7 @@ mod text;
 
 pub use anchors::anchor;
 pub use appear::appear;
-pub use badge::{Badge, badge_of};
+pub use badge::{Badge, badge_of, initial};
 pub use focus::ring_inside;
 pub(crate) use focus::{focus_of, ring, unfocused};
 pub(crate) use ground::still;

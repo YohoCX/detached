@@ -46,7 +46,7 @@ pub use schema::{
     Action, ActionContext, ActionOutput, Binary, DaemonDef, Docs, Exposure, FileHandler,
     GlobalAction, HOOK_EVENTS, Hook, MIN_POLL_SECS, MIN_SCHEDULE_SECS, Manifest, Mcp, NoticeLevel,
     PluginFilter, PluginInbox, PluginNotice, PluginOutput, Schedule, Secret, SettingDef,
-    SettingKind, SettingValue, Tab, Worktree,
+    SettingKind, SettingValue, TAB_ICONS, Tab, Worktree,
 };
 use validate::{MAX_FILE_EXT_LEN, MAX_FILE_EXTENSIONS, valid_file_ext, valid_file_name};
 use validate::{bare, check_runner, consent_files, inside, manifest, needs_consent};

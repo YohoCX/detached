@@ -107,6 +107,55 @@ fn open(cx: &mut TestAppContext) -> TestApp {
 }
 
 #[gpui_kit::test]
+fn a_plugin_turned_on_offers_its_tabs_to_the_menu_once(cx: &mut TestAppContext) {
+    let app = &mut open(cx);
+    let words = "Local Postgres added Databases, Console";
+    wait_until(app, |cx| cx.find("menu.offer").is_some());
+    assert_eq!(app.find("menu.offer").unwrap().label(), Some(words));
+    app.click("menu.offer.close");
+    assert!(app.find("menu.offer").is_none());
+
+    app.update(|_, cx| kernel::ui_state::set("menu.met", ["plugin.other.tab"], cx));
+    app.update(|_, cx| cx.refresh_windows());
+    settle(app);
+    app.click("menu.offer.keep");
+    assert!(app.find("menu.offer").is_none());
+    let databases = "page.plugin.local-postgres.databases";
+    assert!(app.find(databases).is_some());
+    assert!(app.find("page.plugin.local-postgres.console").is_some());
+
+    act(app, "menu.customize");
+    app.click("menu.reset");
+    app.click("menu.done");
+    assert!(app.find(databases).is_none());
+    assert!(app.find("menu.offer").is_none(), "it is said once");
+}
+
+#[gpui_kit::test]
+fn a_plugin_that_was_on_before_is_not_offered(cx: &mut TestAppContext) {
+    use detached_core::plugins::{self, Scope};
+    let app = &mut open_app_with(cx, |sb| {
+        fixture(sb);
+        let dir = sb.path("local-postgres");
+        let plugin = plugins::install(&sb.state, &dir, &Scope::Global).unwrap();
+        plugins::accept(&sb.state, &plugin).unwrap();
+        plugins::set_on(&sb.state, &plugin, true).unwrap();
+    });
+    app.click("menu.more");
+    wait_until(app, |cx| {
+        cx.find("page.plugin.local-postgres.databases").is_some()
+    });
+    assert!(app.find("menu.offer").is_none());
+}
+
+#[test]
+fn each_icon_a_tab_may_name_is_drawn() {
+    for name in detached_core::plugins::TAB_ICONS {
+        assert!(kit::basis::Icon::named(name).is_some(), "{name}");
+    }
+}
+
+#[gpui_kit::test]
 fn a_folder_table_confirms_before_dropping_and_reloads_rows(cx: &mut TestAppContext) {
     let app = &mut open(cx);
     let first = "staging-eu-migration-rehearsal-with-shared-prefix-keep";

@@ -139,6 +139,24 @@ pub(super) const SECTIONS: &[Section] = &[
         }],
     },
     Section {
+        name: "Plugin's icon",
+        cells: &[
+            Cell {
+                state: "Its own",
+                draw: |_, _| {
+                    let named = ["list-todo", "bug", "calendar", "cloud"].map(Icon::named);
+                    row()
+                        .children(named.into_iter().flatten())
+                        .into_any_element()
+                },
+            },
+            Cell {
+                state: "None",
+                draw: |_, cx| initial("Linear", cx).into_any_element(),
+            },
+        ],
+    },
+    Section {
         name: "Surfaces",
         cells: &[
             Cell {

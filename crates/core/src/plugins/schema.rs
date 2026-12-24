@@ -7,6 +7,42 @@ use serde_json::Value;
 pub const MIN_POLL_SECS: u64 = 10;
 pub const MIN_SCHEDULE_SECS: u64 = 60;
 
+/// The icons a tab may name, all of Lucide.
+pub const TAB_ICONS: &[&str] = &[
+    "activity",
+    "archive",
+    "bell",
+    "book-open",
+    "bot",
+    "bug",
+    "calendar",
+    "chart-column",
+    "chart-line",
+    "clock",
+    "cloud",
+    "code",
+    "database",
+    "file-text",
+    "folder",
+    "git-branch",
+    "globe",
+    "image",
+    "inbox",
+    "key",
+    "link",
+    "list-todo",
+    "mail",
+    "message-square",
+    "package",
+    "rocket",
+    "server",
+    "shield",
+    "square-terminal",
+    "tag",
+    "users",
+    "workflow",
+];
+
 pub const HOOK_EVENTS: &[&str] = &[
     "session.started",
     "session.waiting",
@@ -336,6 +372,21 @@ pub struct Tab {
     pub url: Option<String>,
     #[serde(default)]
     pub poll_secs: Option<u64>,
+    /// One of `TAB_ICONS`; left out when none, for an older app linked to this host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
+impl Tab {
+    /// What is wrong with its icon, if anything.
+    pub(super) fn icon_problem(&self) -> Option<String> {
+        let icon = self.icon.as_deref().filter(|i| !TAB_ICONS.contains(i))?;
+        let known = TAB_ICONS.join(", ");
+        Some(format!(
+            "Tab {}: there is no icon {icon}, take one of {known}",
+            self.id
+        ))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

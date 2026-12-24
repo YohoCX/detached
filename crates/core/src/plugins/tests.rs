@@ -158,6 +158,7 @@ fn a_manifest_parses_whole_and_a_bad_one_is_refused_with_why() {
                 detail: None,
                 url: None,
                 poll_secs: None,
+                icon: Some("database".into()),
             },
             Tab {
                 id: "psql".into(),
@@ -169,6 +170,7 @@ fn a_manifest_parses_whole_and_a_bad_one_is_refused_with_why() {
                 detail: None,
                 url: None,
                 poll_secs: None,
+                icon: None,
             },
         ],
     };
@@ -297,6 +299,10 @@ run = ["pg-dev", "args", "ok"]
             "a TUI has no columns",
         ),
         (tab("tui = [\"a\"]\nurl = \"link\""), "a TUI has no columns"),
+        (
+            tab("tui = [\"a\"]\nicon = \"sparkle\""),
+            "Tab t: there is no icon sparkle, take one of activity, archive, bell",
+        ),
         (tab("tui = [\"a\"]\npoll_secs = 10"), "a TUI has no columns"),
         (
             format!("{v2}{}", sched("s", 59, "[\"a\"]")),

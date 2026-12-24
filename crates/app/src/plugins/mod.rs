@@ -227,7 +227,7 @@ fn tab_items(menu: Menu, target: dock::PaneTarget, cx: &mut App) -> Menu {
     tabs.fold(menu, |menu, (plugin, tab)| {
         let (plugin, id) = (plugin.clone(), tab.id.clone());
         let name = SharedString::from(format!("{plugin}.{id}"));
-        let row = item(name, tab.title.clone()).icon(Icon::Plugin);
+        let row = item(name, tab.title.clone()).icon(icon(tab).unwrap_or(Icon::Plugin));
         menu.item(row.on_click(move |w, cx| {
             target.focus(w, cx);
             open(&plugin, &id, w, cx);

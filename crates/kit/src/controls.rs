@@ -24,7 +24,7 @@ pub(crate) use checkbox::tick;
 pub use checkbox::{Checkbox, checkbox};
 pub use copy::{Copy, copy};
 pub use counts::{Counts, counts};
-pub use cross::cross;
+pub use cross::{cross, row_button};
 pub(crate) use dot::signal;
 pub use dot::{Dot, dot};
 pub use field::{AreaState, Field, FieldEvent, FieldState, field, search};

@@ -142,6 +142,9 @@ pub(super) fn validate_tabs<'a>(
                 format!("Two tabs are {}", t.id),
             );
         }
+        if let Some(problem) = t.icon_problem() {
+            push(problems, format!("{tk}.icon"), problem);
+        }
         validate_tab(&tk, t, has_binary, files, links, problems);
     }
     seen

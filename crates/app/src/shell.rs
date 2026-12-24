@@ -100,6 +100,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         },
     );
     stubs::register(cx);
+    menu::customize::bind_keys(cx);
     crate::search::register_mission_mark(cx, missions::mark_of);
     let view = |cx: &mut App, id: &'static str, title: &'static str, run: Act| {
         actions::register(cx, id, title, Group::View, run)
@@ -112,6 +113,12 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             pages::open(pages::MACHINES, w, cx)
         }),
         view(cx, "panel.sessions", "Show or Hide the Menu", toggle_menu),
+        view(
+            cx,
+            "menu.customize",
+            "Customize Menu",
+            menu::customize::start,
+        ),
         view(
             cx,
             "panel.rightRail",
@@ -204,6 +211,8 @@ pub struct Shell {
     page: pages::Page,
     /// The page of a narrow window the menu is over.
     menu_over: Option<pages::Page>,
+    /// Has the keyboard while the menu is arranged.
+    customizing: Option<FocusHandle>,
     renaming: Option<missions::Renaming>,
     content: Option<Entity<view::Content>>,
     /// What stands beside the repositories in the mission's head.
@@ -246,7 +255,6 @@ impl Shell {
         window.focus(&focus, cx);
         dock::new_window(window, cx);
         let scope = workspace.read(cx).scope().clone();
-        let plugin_scope = scope.id().clone();
         let plugins_interest = Interest::observe_view(
             kernel::plugins::list(cx, scope.clone()),
             true,
@@ -254,7 +262,7 @@ impl Shell {
             cx,
         );
         let quota = Interest::shared_view(session::limits::get(cx, scope.clone()), cx);
-        let tasks = Interest::shared_view(kernel::workset::tasks::get(cx, scope), cx);
+        let tasks = Interest::shared_view(kernel::workset::tasks::get(cx, scope.clone()), cx);
         let hosts = crate::remote::Hosts::global(cx);
         window.on_window_should_close(cx, dock::confirm_window_close);
         let subscriptions = vec![
@@ -380,6 +388,7 @@ impl Shell {
             which_pending: false,
             page: pages::Page::new(pages::TODAY),
             menu_over: None,
+            customizing: None,
             renaming: None,
             content: None,
             head: bar(Foot::Head),
@@ -389,7 +398,7 @@ impl Shell {
             beside_machine: bar(Foot::Machine),
             overlays: overlays.iter().map(|view| view(window, cx)).collect(),
             review_bases: HashMap::new(),
-            plugins: (plugin_scope, plugins_interest),
+            plugins: (scope.id().clone(), plugins_interest),
             quota,
             _runs: crate::forge::watch_runs(cx),
             tasks,

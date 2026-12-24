@@ -96,6 +96,7 @@ scrolling or a focus change dismisses the labels.
 | `chat.stop` | Stop the running agent in the active chat | Cmd+. | 0.9.0 | H11 |
 | `tabs.next` / `tabs.prev` | Next / previous tab in the focused pane | Cmd+Shift+] / Cmd+Shift+[ (Ctrl+PgDn / Ctrl+PgUp on Linux) | W4 | F |
 | `panel.sessions` | Show or hide the menu | Cmd+2 | Sessions | F |
+| `menu.customize` | Customize the menu | — | 0.11.2 | F |
 | `panel.changes` | Changes screen | Cmd+3, Cmd+Shift+Space C | Sessions | F |
 | `room.ci` | Checks | Cmd+I, Cmd+Shift+Space I | Sessions | F |
 | `room.processes` | Processes (over a mission, or page) | Cmd+6, Cmd+Shift+Space X | Sessions | F |

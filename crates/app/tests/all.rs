@@ -20,6 +20,7 @@ mod jira;
 mod keymap;
 mod knowledge;
 mod lists;
+mod menu;
 mod mission;
 mod open_files;
 mod panels;
