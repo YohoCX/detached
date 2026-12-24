@@ -39,7 +39,6 @@ path_base crates/app/src/files/goto.rs 1
 path_base crates/app/src/files/head.rs 1
 path_base crates/app/src/files/report.rs 1
 path_base crates/app/src/files/tree.rs 1
-path_base crates/app/src/files/tree/at.rs 1
 path_base crates/app/src/files/view.rs 1
 path_base crates/app/src/forge/chip/form.rs 1
 path_base crates/app/src/forge/job_log.rs 1
@@ -55,7 +54,6 @@ path_base crates/app/src/forge/pipelines/rows.rs 1
 path_base crates/app/src/forge/pipelines/toolbar.rs 1
 path_base crates/app/src/forge/thread.rs 1
 path_base crates/app/src/history/details.rs 1
-path_base crates/app/src/history/log/acts.rs 1
 path_base crates/app/src/history/log/rows.rs 1
 path_base crates/app/src/history/log/view.rs 1
 path_base crates/app/src/history/mod.rs 1
@@ -159,7 +157,7 @@ path_dock crates/app/src/forge/mod.rs 5
 path_dock crates/app/src/forge/mr.rs 1
 path_dock crates/app/src/forge/mr_list.rs 1
 path_dock crates/app/src/forge/pipelines/item.rs 1
-path_dock crates/app/src/history/api.rs 3
+path_dock crates/app/src/history/api.rs 1
 path_dock crates/app/src/history/mod.rs 5
 path_dock crates/app/src/lib.rs 1
 path_dock crates/app/src/main.rs 1

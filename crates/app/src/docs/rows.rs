@@ -14,25 +14,23 @@ use super::{DocsApp, preview};
 use crate::repos;
 
 pub(super) fn doc_title(d: &Doc) -> &str {
-    if d.title.is_empty() {
-        d.path.rsplit_once('/').map_or(d.path.as_str(), |(_, f)| f)
+    if d.title.is_empty() || d.title == d.path {
+        crate::util::base_name(&d.path)
     } else {
         d.title.as_str()
     }
 }
 
+/// The date of a decision; the folder of another, unless its group says it.
 pub(super) fn doc_folder(d: &Doc) -> Option<String> {
-    if d.kind == Kind::Decision {
-        let date = d
-            .path
-            .strip_prefix("docs/decisions/")
-            .and_then(|rest| rest.get(..10))
-            .unwrap_or_default();
-        if !date.is_empty() {
-            return Some(format!("{date} · "));
-        }
-    }
-    d.path.rsplit_once('/').map(|(dir, _)| format!("{dir} · "))
+    let (dir, name) = d.path.rsplit_once('/')?;
+    let date = |s: &&str| s.bytes().all(|b| b.is_ascii_digit() || b == b'-');
+    let before = match d.kind {
+        Kind::Decision => name.get(..10).filter(date),
+        Kind::Plan if dir == "docs/plans" => None,
+        _ => Some(dir),
+    };
+    before.map(|words| format!("{words} · "))
 }
 
 pub(super) fn stale_note(count: usize) -> String {
@@ -108,13 +106,13 @@ impl DocsApp {
                     button("docs.write-index", "Create index…").on_click(move |_, window, cx| {
                         preview::open(id.clone(), repo.clone(), provider, window, cx);
                     });
-                if is_empty {
+                if is_empty && !self.fixed {
                     act = act.main();
                 }
-                (format!("{name} has no docs/INDEX.md."), Some(act))
+                (format!("{name} has no index of its docs."), Some(act))
             }
             (false, _) => (
-                format!("{name} has no docs/INDEX.md. Reconnect to the host to create it."),
+                format!("{name} has no index of its docs. Reconnect to the host to create it."),
                 None,
             ),
             (true, None) => {
@@ -124,7 +122,7 @@ impl DocsApp {
                     act = act.quiet();
                 }
                 (
-                    format!("{name} has no docs/INDEX.md. Enable an agent to create it."),
+                    format!("{name} has no index of its docs. Turn on an agent to create it."),
                     Some(act),
                 )
             }
@@ -149,12 +147,22 @@ impl DocsApp {
         repo: &str,
         title: &'static str,
         docs: &[&Doc],
+        expandable: bool,
         ringed: Option<&str>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let count = docs.len();
-        let section_id = SharedString::from(format!("docs.section.group.{title}"));
-        let expandable = docs.iter().any(|d| folds(d));
+        let id = SharedString::from(format!("docs.section.group.{title}"));
+        let fold = cx.processor(move |this, on, _, cx| {
+            match on {
+                true => this.folded.insert(title),
+                false => this.folded.remove(title),
+            };
+            cx.notify();
+        });
+        let head = section(id, title).count(docs.len()).on_fold(fold);
+        if self.is_folded(title, cx) {
+            return head.folded(true).into_any_element();
+        }
         let (mut items, mut first_rows, mut started) = (Vec::new(), Vec::new(), false);
         for d in docs {
             let row = self.doc_row(repo, d, expandable, ringed == Some(d.path.as_str()), cx);
@@ -165,12 +173,6 @@ impl DocsApp {
             if !started {
                 first_rows.push(row);
                 if let Some(detail) = detail {
-                    items.push(
-                        section(section_id.clone(), title)
-                            .count(count)
-                            .rows(std::mem::take(&mut first_rows))
-                            .into_any_element(),
-                    );
                     items.push(detail);
                     started = true;
                 }
@@ -179,13 +181,13 @@ impl DocsApp {
                 items.extend(detail);
             }
         }
-        if !started {
-            return section(section_id, title)
-                .count(count)
-                .rows(first_rows)
-                .into_any_element();
-        }
-        column().w_full().gap_0().children(items).into_any_element()
+        let head = head.rows(first_rows);
+        column()
+            .w_full()
+            .gap_0()
+            .child(head)
+            .children(items)
+            .into_any_element()
     }
 
     pub(super) fn sections_view(
@@ -196,8 +198,10 @@ impl DocsApp {
         ringed: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        // All groups leave room for the arrow, so that their rows stand in one line.
+        let expandable = docs.all.iter().any(folds);
         let mut out: Vec<_> = groups(docs, query)
-            .map(|(name, docs)| self.doc_section(repo, name, &docs, ringed, cx))
+            .map(|(name, docs)| self.doc_section(repo, name, &docs, expandable, ringed, cx))
             .collect();
         if out.is_empty() && !query.is_empty() {
             let filter = self.filter.clone();

@@ -14,6 +14,7 @@ use kit::controls::{Item, Menu, item, menu};
 use kit::patterns::{Node, node};
 
 use super::model::Row;
+use super::private::new_file;
 use super::{DragFile, Tree, root_open, set_ref, tree_state};
 use crate::util::checkout_path;
 use crate::util::{Status, base_name, folder_name, letter};
@@ -163,13 +164,9 @@ impl Line {
             Kind::PrivateGroup {
                 kind, default_ext, ..
             } => {
-                let (repo, kind, default_ext, tree) =
-                    (repo, kind.clone(), default_ext.clone(), tree.clone());
+                let (kind, default_ext) = (kind.clone(), default_ext.clone());
                 return menu().item(item("private.new", "New…").on_click(move |w, cx| {
-                    tree.update(cx, |t, cx| {
-                        t.start_new_private(repo.clone(), kind.clone(), default_ext.clone(), w, cx);
-                    })
-                    .ok();
+                    new_file(repo.clone(), kind.clone(), default_ext.clone(), w, cx);
                 }));
             }
             Kind::PrivateFile { item: entry, .. } => {

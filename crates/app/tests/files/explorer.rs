@@ -288,7 +288,7 @@ fn a_branch_or_a_commit_is_browsed_and_the_way_back_is_one_click(cx: &mut TestAp
     cx.update(|w, _| w.activate_window());
     let names = |cx: &mut VisualTestContext| -> Vec<String> {
         (0usize..)
-            .map_while(|i| cx.find(("ref", i)))
+            .map_while(|i| cx.find(("tree.refs.row", i)))
             .filter_map(|e| e.label().map(String::from))
             .collect()
     };
@@ -544,7 +544,7 @@ fn a_late_file_does_not_close_the_choice_of_a_branch(cx: &mut TestAppContext) {
     wait_until(cx, |cx| {
         editor_text(cx).is_some_and(|text| text.contains("extra"))
     });
-    assert!(cx.find("tree.ref.name").is_some());
+    assert!(cx.find("chooser.find").is_some());
 }
 
 #[gpui_kit::test]

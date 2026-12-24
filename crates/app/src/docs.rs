@@ -92,6 +92,8 @@ struct DocsApp {
     picked: Option<String>,
     /// The docs whose sections show.
     open: HashSet<String>,
+    /// The groups that are folded.
+    folded: HashSet<&'static str>,
     _filter: Subscription,
     _workspace: Subscription,
 }
@@ -122,6 +124,7 @@ impl DocsApp {
             focus,
             picked: None,
             open: HashSet::new(),
+            folded: HashSet::new(),
             _filter,
             _workspace: Workspace::observe(cx, |v: &mut Self, cx| {
                 v.follow(cx);
@@ -155,6 +158,11 @@ impl DocsApp {
         if let Some(i) = &self.docs {
             i.refresh(cx);
         }
+    }
+
+    /// What is looked for is not left in a folded group.
+    fn is_folded(&self, group: &str, cx: &App) -> bool {
+        self.folded.contains(group) && self.query(cx).is_empty()
     }
 
     fn query(&self, cx: &App) -> String {
@@ -413,7 +421,8 @@ impl Render for DocsApp {
         let mut flat: Vec<(String, bool)> = Vec::new();
         let mut sections: Vec<usize> = Vec::new();
         if let Some(docs) = docs.as_ref() {
-            for (_, found) in groups(docs, &query) {
+            let open = groups(docs, &query).filter(|(name, _)| !self.is_folded(name, cx));
+            for (_, found) in open {
                 sections.push(flat.len());
                 flat.extend(found.into_iter().map(|d| (d.path.clone(), !folds(d))));
             }

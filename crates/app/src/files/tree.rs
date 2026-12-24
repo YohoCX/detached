@@ -4,10 +4,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use detached_core::git::error_summary;
 use detached_core::git::files::TreeSettings;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
+    App, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
     ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
     div, prelude::FluentBuilder,
 };
@@ -33,9 +34,7 @@ mod rows;
 #[cfg(test)]
 mod tests;
 
-use at::{Browse, Done};
 use model::{Dir, Row, build_tree, directory, flatten, rules};
-use private::NewPrivate;
 use rows::{Kind, Line};
 
 const NESTING: &str = "tree.nesting";
@@ -80,8 +79,6 @@ pub(super) struct Tree {
     /// The one repository to show; without it those of the session.
     only: Option<String>,
     focus: FocusHandle,
-    browse: Option<(Entity<Browse>, Subscription)>,
-    new_private: Option<(Entity<NewPrivate>, Subscription)>,
     roots: HashMap<String, Listing>,
     scope: ScopeId,
     hidden: Option<(ScopeId, Option<u64>, HiddenMatcher)>,
@@ -106,8 +103,6 @@ impl Tree {
         let mut this = Tree {
             only,
             focus: cx.focus_handle().tab_stop(true),
-            browse: None,
-            new_private: None,
             roots: HashMap::new(),
             scope: workspace.read(cx).scope().id().clone(),
             hidden: None,
@@ -136,8 +131,6 @@ impl Tree {
         if scope != &self.scope {
             self.scope = scope.clone();
             self.roots.clear();
-            self.browse = None;
-            self.new_private = None;
         }
         self.sync_roots(cx);
         cx.notify();
@@ -231,7 +224,7 @@ impl Tree {
                 status: None,
                 open: false,
                 kids: false,
-                error: Some(error.clone().into()),
+                error: Some(error_summary(error).into()),
             }];
         }
         let Some(root) = &listed.value else {
@@ -297,14 +290,8 @@ impl Tree {
             Kind::PrivateNew {
                 kind, default_ext, ..
             } => {
-                self.start_new_private(
-                    line.repo.clone(),
-                    kind.clone(),
-                    default_ext.clone(),
-                    window,
-                    cx,
-                );
-                return;
+                let (repo, kind) = (line.repo.clone(), kind.clone());
+                return private::new_file(repo, kind, default_ext.clone(), window, cx);
             }
             Kind::PrivateFile { item, .. } => match item.scope {
                 detached_core::store::Scope::Shared => Doc::File(Location {
@@ -335,24 +322,6 @@ impl Tree {
         window.defer(cx, move |w, cx| dock::open_doc(doc, keep, w, cx));
     }
 
-    pub(super) fn start_new_private(
-        &mut self,
-        repo: String,
-        kind: String,
-        default_ext: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let prompt = cx.new(|cx| NewPrivate::new(repo, kind, default_ext, window, cx));
-        let done = cx.subscribe_in(&prompt, window, |this, _, _: &Done, window, cx| {
-            this.new_private = None;
-            window.focus(&this.focus, cx);
-            cx.notify();
-        });
-        self.new_private = Some((prompt, done));
-        cx.notify();
-    }
-
     pub(super) fn move_private(
         &self,
         repo: String,
@@ -371,18 +340,16 @@ impl Tree {
         .detach();
     }
 
-    fn choose_ref(&mut self, repo: String, window: &mut Window, cx: &mut Context<Self>) {
-        let browse = cx.new(|cx| Browse::new(repo.clone(), window, cx));
-        let done = cx.subscribe_in(&browse, window, move |this, _, _: &Done, window, cx| {
-            this.browse = None;
-            if this.repos(cx).len() > 1 {
-                this.expand(&repo, "", true, cx);
-            }
-            window.focus(&this.focus, cx);
-            cx.notify();
-        });
-        self.browse = Some((browse, done));
-        cx.notify();
+    fn choose_ref(&self, repo: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (this, of) = (cx.weak_entity(), repo.clone());
+        let picked = move |cx: &mut App| {
+            _ = this.update(cx, |this, cx| {
+                if this.repos(cx).len() > 1 {
+                    this.expand(&of, "", true, cx);
+                }
+            });
+        };
+        at::choose(repo, picked, window, cx);
     }
 
     /// Reads the folders of the open lines that are listed only on demand.
@@ -509,12 +476,6 @@ impl Render for Tree {
             .size_full()
             .min_h_0()
             .gap(space::XS);
-        if let Some((browse, _)) = &self.browse {
-            return panel.child(browse.clone());
-        }
-        if let Some((prompt, _)) = &self.new_private {
-            return panel.child(prompt.clone());
-        }
         let panel = panel.when(self.only.is_none(), |d| {
             d.on_key_down(|e: &gpui_kit::KeyDownEvent, window, cx| {
                 if !e.keystroke.modifiers.modified()
@@ -530,9 +491,11 @@ impl Render for Tree {
         let repos = self.repos(cx);
         let panel = panel.child(self.header(repos.clone(), cx));
         if lines.is_empty() {
-            let words = match repos.is_empty() {
-                true => "No repositories here.",
-                false => "Reading the files…",
+            let read = |l: &Listing| l.listed(cx).is_some_and(|r| !r.loading());
+            let words = match (repos.is_empty(), self.roots.values().all(read)) {
+                (true, _) => "No repositories here.",
+                (_, true) => "No files yet.",
+                _ => "Reading the files…",
             };
             // Holds the keyboard while the tree is read again.
             return panel.child(

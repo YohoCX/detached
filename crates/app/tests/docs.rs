@@ -74,7 +74,7 @@ fn the_docs_app_shows_the_index_sections_their_cites_staleness_and_decisions_by_
         cx.update(|_, cx| kernel::waiting::Waiting::get(cx).entries().next().is_none()),
         "a stale doc stays off Needs you"
     );
-    assert_eq!(label(cx, "docs.doc.docs/plans/A.md"), "docs/plans · Plan A");
+    assert_eq!(label(cx, "docs.doc.docs/plans/A.md"), "Plan A");
     assert!(cx.find("docs.stale.docs/plans/A.md").is_none());
     let decisions = cx.update(|w, cx| {
         w.render_frame(cx);

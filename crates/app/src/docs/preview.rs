@@ -93,11 +93,7 @@ impl Render for PreviewOverlay {
             crate::chat::ask(req.repo.clone(), kernel::docs::WRITE_INDEX.into(), cx);
         });
         sheet("docs.index-preview", title, close)
-            .child(
-                small("Send task creates a new chat and immediately sends this message.")
-                    .dim()
-                    .wraps(),
-            )
+            .child(small("A new chat starts with this message.").dim().wraps())
             .child(super::task_box(kernel::docs::WRITE_INDEX, cx))
             .act(
                 button("docs.index-preview.cancel", "Cancel")
@@ -105,7 +101,7 @@ impl Render for PreviewOverlay {
                     .on_click(cancel),
             )
             .act(
-                button("docs.index-preview.send", "Send task")
+                button("docs.index-preview.send", "Start")
                     .main()
                     .on_click(send),
             )

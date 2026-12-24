@@ -1,21 +1,31 @@
-//! Prompt to create a new private file for a plugin (e.g. under `Requests`).
+//! The sheet that makes a private file of a plugin (e.g. under `Requests`).
 
 use gpui_kit::{
-    AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, Styled, Subscription, Window,
+    App, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render, SharedString,
+    Subscription, Window,
 };
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
-use kit::basis::{column, row, small};
+use kit::Tone;
 use kit::controls::{FieldEvent, FieldState, button, field};
-use kit::patterns::said;
-use kit::tokens::space;
-use kit::{TestSupportExt, Tone};
+use kit::patterns::{said, sheet};
 
-use super::at::Done;
-use crate::panel;
+use crate::{panel, window};
 
-pub(super) struct NewPrivate {
+const NEW: &str = "tree.private.new";
+
+pub(super) fn new_file(
+    repo: String,
+    kind: String,
+    default_ext: Option<String>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let form = cx.new(|cx| NewPrivate::new(repo, kind, default_ext, window, cx));
+    window::float(NEW, form, window, cx);
+}
+
+struct NewPrivate {
     repo: String,
     kind: String,
     default_ext: Option<String>,
@@ -25,10 +35,8 @@ pub(super) struct NewPrivate {
     _sub: Subscription,
 }
 
-impl EventEmitter<Done> for NewPrivate {}
-
 impl NewPrivate {
-    pub(super) fn new(
+    fn new(
         repo: String,
         kind: String,
         default_ext: Option<String>,
@@ -39,12 +47,7 @@ impl NewPrivate {
             Some(ext) => format!("name.{ext}"),
             None => "File name".into(),
         };
-        let field = cx.new(|cx| {
-            FieldState::new(window, cx)
-                .placeholder(placeholder)
-                .clean_on_escape()
-        });
-        field.update(cx, |f, cx| f.focus(window, cx));
+        let field = cx.new(|cx| FieldState::new(window, cx).placeholder(placeholder));
         let _sub = cx.subscribe_in(
             &field,
             window,
@@ -95,7 +98,7 @@ impl NewPrivate {
                 match result {
                     Ok(path) => {
                         let doc = Doc::Loose(path.to_string_lossy().into_owned());
-                        cx.emit(Done);
+                        window::sink(window, cx);
                         window.defer(cx, move |w, cx| panel::open_doc(doc, w, cx));
                     }
                     Err(err) => {
@@ -116,31 +119,18 @@ impl Render for NewPrivate {
             .clone()
             .map(|e| said("tree.private.error", e, Tone::Bad));
         let empty_name = self.field.read(cx).value().trim().is_empty();
-        column()
-            .id("tree.private.new")
-            .test_support()
-            .w_full()
-            .gap(space::SM)
-            .p(space::SM)
-            .child(small(format!("New file in {}", self.kind)).strong())
+        let title = format!("New file in {}", self.kind);
+        sheet(NEW, title, |w, cx| window::sink(w, cx))
+            .first(&self.field.focus_handle(cx))
             .child(field("tree.private.name", &self.field, "File name"))
             .children(error)
-            .child(
-                row()
-                    .justify_end()
-                    .gap(space::XS)
-                    .child(
-                        button("tree.private.cancel", "Cancel")
-                            .quiet()
-                            .disabled(self.busy)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Done))),
-                    )
-                    .child(
-                        button("tree.private.create", "Create")
-                            .main()
-                            .disabled(self.busy || empty_name)
-                            .on_click(cx.listener(|this, _, w, cx| this.create(w, cx))),
-                    ),
+            .act(button("tree.private.cancel", "Cancel").on_click(|_, w, cx| window::sink(w, cx)))
+            .act(
+                button("tree.private.create", "Create")
+                    .main()
+                    .busy(self.busy)
+                    .disabled(empty_name)
+                    .on_click(cx.listener(|this, _, w, cx| this.create(w, cx))),
             )
     }
 }

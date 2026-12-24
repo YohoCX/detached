@@ -422,7 +422,7 @@ fn a_binary_side_shows_what_each_side_is_and_the_next_text_diff_takes_focus(
     wait_until(cx, |cx| cx.find("diff.placeholder").is_some());
     assert_eq!(
         label(cx, "diff.placeholder").as_deref(),
-        Some("Before it was not there, now it is a binary file.")
+        Some("Binary file, new.")
     );
 
     let doc = readme(cx);
