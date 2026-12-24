@@ -411,6 +411,8 @@ pub mod sheet {
 
     pub const OVER_MIN_W: Pixels = px(720.);
     pub const OVER_MIN_H: Pixels = px(480.);
+    /// A page over the window with little in it.
+    pub const OVER_LEAST: Pixels = px(320.);
     pub const OVER_MAX_W: Pixels = px(1240.);
     pub const OVER_MAX_H: Pixels = px(900.);
 

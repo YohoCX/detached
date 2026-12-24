@@ -4,9 +4,9 @@ use std::rc::Rc;
 
 use gpui_kit::base::{Dialog, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement,
+    AnyElement, App, Bounds, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, prelude::FluentBuilder,
+    Styled, Window, canvas, div, prelude::FluentBuilder,
 };
 
 use crate::basis::Icon;
@@ -198,6 +198,7 @@ pub struct Over {
     as_page: Option<Close>,
     close: Close,
     body: Option<AnyElement>,
+    fits: bool,
 }
 
 pub fn over(
@@ -213,6 +214,7 @@ pub fn over(
         as_page: None,
         close: Rc::new(close),
         body: None,
+        fits: false,
     }
 }
 
@@ -236,6 +238,12 @@ impl Over {
         self.body = Some(body.into_any_element());
         self
     }
+
+    /// Only as tall as its body, which draws all it has and does not only what is in view.
+    pub fn fits(mut self, fits: bool) -> Self {
+        self.fits = fits;
+        self
+    }
 }
 
 impl RenderOnce for Over {
@@ -243,6 +251,12 @@ impl RenderOnce for Over {
         let focus = hold(self.id.clone(), self.first, window, cx);
         let close = self.close;
         let (bounds, full) = width::over(window.viewport_size());
+        // It grows while its body loads and never shrinks under the pointer.
+        let tallest = window.use_keyed_state((self.id.clone(), self.name.clone()), cx, |_, _| {
+            width::OVER_LEAST
+        });
+        let least = (*tallest.read(cx)).min(bounds.height);
+        let fits = self.fits && !full;
         let close_btn = close.clone();
         let has_back = self.back.is_some();
         let head = row()
@@ -273,21 +287,20 @@ impl RenderOnce for Over {
                     .on_click(move |_, window, cx| close_btn(window, cx)),
             );
         let body = div()
-            .flex_1()
+            .map(|d| if fits { d.flex_auto() } else { d.flex_1() })
             .min_h_0()
             .w_full()
             .overflow_hidden()
             .children(self.body);
         let surface = match full {
-            true => div()
-                .flex()
-                .flex_col()
-                .size_full()
-                .occlude()
-                .bg(colors(cx).popover)
-                .overflow_hidden(),
-            false => panel(cx).occlude().size_full().overflow_hidden(),
+            true => div().flex().flex_col().bg(colors(cx).popover),
+            false => panel(cx),
         }
+        .occlude()
+        .w_full()
+        .flex_auto()
+        .min_h_0()
+        .overflow_hidden()
         .child(head)
         .when(has_back, |d| d.child(divider(cx)))
         .child(body);
@@ -299,8 +312,25 @@ impl RenderOnce for Over {
             .flex()
             .flex_col()
             .w(bounds.width)
+            .map(|d| match fits {
+                true => d.min_h(least).max_h(bounds.height),
+                false => d.h(bounds.height),
+            })
+            .child(within(theme(cx).colors.panel(), surface))
+            .when(fits, |d| {
+                let keep = move |at: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
+                    tallest.update(cx, |tall, _| *tall = (*tall).max(at.size.height));
+                };
+                d.relative()
+                    .child(canvas(keep, |_, (), _, _| ()).absolute().inset_0())
+            });
+        // Its head stays in place while it grows.
+        let frame = div()
+            .flex()
+            .flex_col()
+            .w(bounds.width)
             .h(bounds.height)
-            .child(within(theme(cx).colors.panel(), surface));
+            .child(frame);
         Dialog::new(cx)
             .focus_handle(focus)
             .backdrop(veil(close.clone(), cx))
