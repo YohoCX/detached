@@ -2,19 +2,36 @@
 
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    AnyElement, App, Div, ElementId, Global, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder,
 };
 
 type Observed = ObservedElement<Stateful<Div>>;
 
-use crate::Tone;
-use crate::basis::{column, heading, row, small, title};
+use crate::basis::{Text, column, heading, row, small, title};
 use crate::controls::Button;
-use crate::tokens::{height, space, width};
+use crate::tokens::{height, radius, space, width};
+use crate::{Tone, colors};
 
 /// The letters of room its words have at least; a control that leaves less goes under them.
 const WORDS: usize = 20;
+
+/// What a search over settings looks for; a setting and a group whose name has it are marked.
+#[derive(Default)]
+pub struct Sought(pub SharedString);
+
+impl Global for Sought {}
+
+fn marked(name: &str, text: Text, cx: &App) -> Div {
+    let sought = cx.try_global::<Sought>().map(|s| s.0.to_lowercase());
+    let hit = sought.is_some_and(|s| !s.is_empty() && name.to_lowercase().contains(&s));
+    div()
+        .flex()
+        .child(div().min_w_0().child(text).when(hit, |d| {
+            d.px(space::XS).rounded(radius::LETTER).bg(colors(cx).at)
+        }))
+}
 
 #[derive(IntoElement)]
 pub struct Setting {
@@ -75,12 +92,12 @@ impl Setting {
 }
 
 impl RenderOnce for Setting {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let words = column()
             .flex_grow(1.)
             .flex_basis(width::letters(WORDS))
             .gap(space::XS / 2.)
-            .child(small(self.name.clone()))
+            .child(marked(&self.name, small(self.name.clone()), cx))
             .children(self.about.map(|(id, line)| said(id, line, self.tone)));
         let line = row()
             .flex_1()
@@ -206,12 +223,12 @@ impl ParentElement for Settings {
 }
 
 impl RenderOnce for Settings {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let head = self.title.map(|title| {
             let words = column()
                 .flex_1()
                 .gap(space::XS / 2.)
-                .child(heading(title))
+                .child(marked(&title, heading(title.clone()), cx))
                 .children(self.about.map(|a| small(a).dim().wraps()));
             row().pb(space::XS).child(words).children(self.action)
         });
@@ -249,6 +266,19 @@ mod tests {
             let (line, switch) = (w.find("alerts").bounds(), w.find("on").bounds());
             assert!(switch.right() <= line.right() && line.contains(&switch.origin));
             assert!(line.size.height > switch.size.height * 2.);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_name_the_search_looks_for_is_marked(cx: &mut TestAppContext) {
+        let mut cx = stage(cx, |_, _| {
+            settings().child(setting("fetch", "Fetch by itself"))
+        });
+        cx.update(|w, cx| {
+            let plain = w.painted_quads().len();
+            cx.set_global(Sought("FETCH".into()));
+            w.render_frame(cx);
+            assert!(w.painted_quads().len() > plain);
         });
     }
 
