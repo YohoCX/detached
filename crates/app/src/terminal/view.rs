@@ -12,6 +12,7 @@ use gpui_kit::{
 };
 use kernel::calls::Machine;
 use kernel::remote::LinkState;
+use kernel::workspace::Workspace;
 use kit::basis::{panel, row, small, tiny};
 use kit::colors;
 use kit::controls::{Button, button};
@@ -29,14 +30,32 @@ pub const CONTEXT: &str = "Terminal";
 const PATH_MOST: usize = 40;
 
 /// The path of a terminal's folder; a click copies it.
-fn folder(path: String) -> Button {
+fn folder(path: String, cx: &App) -> Button {
     let copy = util::copy_path(&path);
-    let short = util::elide_path(&util::shorten_home(&path), PATH_MOST);
+    let repos = match Workspace::get(cx).session_repos() {
+        [_] => &[],
+        repos => repos,
+    };
+    let around = repos.iter().filter(|r| util::in_folder(&path, &r.path));
+    let short = match around.max_by_key(|r| r.path.len()) {
+        Some(repo) => named(&repo.name, &repo.path, &path),
+        None => util::shorten_home(&path),
+    };
+    let short = util::elide_path(&short, PATH_MOST);
     button("terminal.cwd", short)
         .quiet()
         .shrinks(width::page())
         .tip(format!("Terminal in {path}. Copy folder path."))
         .on_click(move |_, window, cx| copy(window, cx))
+}
+
+/// `path` inside the checkout `root` of `repo`: the worktrees of a mission all end alike.
+fn named(repo: &str, root: &str, path: &str) -> String {
+    let (at, inside) = (util::folder_name(root), &path[root.len()..]);
+    match at == repo {
+        true => format!("{repo}{inside}"),
+        false => format!("{repo} · {at}{inside}"),
+    }
 }
 
 impl Render for Session {
@@ -74,7 +93,7 @@ impl Render for Session {
             .as_ref()
             .map(|link| links::render_hover_plate(link, row_count, cx));
         let path = (!self.docked).then(|| {
-            let path = folder(self.cwd.display().to_string());
+            let path = folder(self.cwd.display().to_string(), cx);
             // The path's letters stand over the text of the screen.
             row().flex_none().ml(-space::WORDS).child(path)
         });
@@ -712,6 +731,17 @@ mod tests {
         }
         let got: Vec<_> = row.iter().map(|p| (p.col, p.text.as_str())).collect();
         assert_eq!(got, [(0, "ab"), (2, "│"), (3, "\u{f07b}"), (4, "cd")]);
+    }
+
+    #[test]
+    fn a_folder_begins_with_its_repository() {
+        let named = |root: &str, path: &str| super::named("api", root, path);
+        assert_eq!(named("/trees/api/retry", "/trees/api/retry"), "api · retry");
+        assert_eq!(
+            named("/trees/api/retry", "/trees/api/retry/src"),
+            "api · retry/src"
+        );
+        assert_eq!(named("/dev/api", "/dev/api/src"), "api/src");
     }
 
     #[test]
