@@ -3,9 +3,9 @@
 
 use gpui_kit::base::Button as Base;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Toggled, Window, div,
-    prelude::FluentBuilder, transparent_black,
+    AnyElement, App, ClickEvent, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Toggled,
+    Window, div, prelude::FluentBuilder, transparent_black,
 };
 
 use super::tip;
@@ -61,6 +61,7 @@ pub struct Button {
     disabled: bool,
     expanded: Option<bool>,
     tab_stop: bool,
+    focus: Option<FocusHandle>,
     on_click: Option<Click>,
 }
 
@@ -83,6 +84,7 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Butto
         disabled: false,
         expanded: None,
         tab_stop: true,
+        focus: None,
         on_click: None,
     }
 }
@@ -206,6 +208,12 @@ impl Button {
         self
     }
 
+    /// So that whoever has `focus` can give it the keyboard.
+    pub fn track(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
+        self
+    }
+
     pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Box::new(f));
         self
@@ -241,7 +249,7 @@ impl RenderOnce for Button {
             c.sel
         };
         let size = height::control();
-        let focus = focus_of(&self.id, window, cx);
+        let focus = (self.focus.clone()).unwrap_or_else(|| focus_of(&self.id, window, cx));
         let ring = ring(&focus, size / 2., window, cx);
         let lead = self.lead(ink);
         // The edge takes a pixel of the room beside the words.
