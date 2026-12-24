@@ -6,7 +6,7 @@ Bugs and shortcuts found after milestone 1, newest first. Features go to [BACKLO
 | --- | --- | --- |
 | Sharing, Worktrees and Skills of a repository opened inside Settings have no title of their own | `settings/screen.rs` | General stays lit in the list; they need a place there or on the repository's page. |
 | `actions::register` takes a title that a built-in action ignores | `actions.rs` | The titles stand in `ACTIONS`; those still passed by files, repos, forge, jira, sessions and today can go. |
-| A chat that loads late may take the keyboard from an open sheet | `chat/view.rs` | It asks for the keyboard when it is made, and knows of pages over the window, not of sheets. Seen as one failed test on a slow runner, `a_branch_git_refuses_adds_no_repository`; not proven. |
+| An agent may not be told to go on after its mission was put together | `kernel/session/events.rs` | When its turn ends before the app has marked the work as done, it is reopened in silence. Seen once on a slow runner (`direct_codex_continues_after_assembly…`), not in 54 runs here. |
 | `Repair…` of a mission opens a sheet with the choices its line already gives | `sessions/mission` | The line could make the worktree again itself once it shows the progress. |
 | The columns an issue may move to cannot be walked with the arrows | `jira` | The menu stands in the middle of the board, not at the card. |
 | A shell without command marks names its tab by the folder | `terminal/session.rs` | bash on macOS says no command that runs; zsh and fish do. |

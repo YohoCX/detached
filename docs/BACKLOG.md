@@ -5,6 +5,7 @@ Features after milestone 1, newest first.
 | Item | Notes |
 | --- | --- |
 | A merge conflict or the log of a failed job goes to the agent | Both are shown, neither can be handed over with a button. |
+| A tab of the terminal strip begins with its repository | In a mission of several, two worktrees of one branch both read `banner`; the terminal over the page says it already. |
 | Suggestions in a merge request are applied | A `suggestion` block is shown as code; the forge's write is missing in core. |
 | Issues: a comment, a new one, a move that asks for fields | People can read, assign and move; the rest is open to agents alone. |
 | Replace in files | Find in Files finds only. |
