@@ -532,6 +532,7 @@ fn ask(
     cwd: &std::path::Path,
     cx: &mut App,
 ) -> Task<std::result::Result<(), &'static str>> {
+    let refused = "The owner did not allow it.";
     let turn = cx.global::<Owner>().asking.clone();
     let title = format!("Allow env profile {:?} in this terminal?", key.1);
     let says = format!(
@@ -540,19 +541,18 @@ fn ask(
     );
     kernel::spawn_or(
         cx,
-        || Err("The owner did not allow it."),
+        move || Err(refused),
         async move |cx| {
             let _turn = turn.lock().await;
             let asked = cx.update(|cx| {
                 let go = ("Allow this profile", |_: &mut Window, _: &mut App| ());
-                let ask = |_, w: &mut Window, cx: &mut App| {
-                    crate::window::confirm("env.allow", title, says, go).answer(w, cx)
-                };
+                let sheet = crate::window::confirm("env.allow", title, says, go);
+                let ask = |_, w: &mut Window, cx: &mut App| sheet.answer(w, cx);
                 crate::shell::main_window(cx).and_then(|w| w.update(cx, ask).ok())
             });
             let answer = match asked {
                 None => Err("No window to ask in."),
-                Some(answer) => answer.await.map_err(|_| "The owner did not allow it."),
+                Some(yes) => yes.await.map_or(Err(refused), |_| Ok(())),
             };
             if answer.is_err() {
                 cx.update_global::<Owner, _>(|o, _| o.allowed.remove(&key));
