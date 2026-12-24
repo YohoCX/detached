@@ -2090,6 +2090,9 @@ fn branches_and_workspaces_popups_stay_bounded_with_long_names_and_many_entries(
     let panel = cx.find("branches.notMerged").unwrap().bounds();
     let commit = cx.find(("branches.commit", 0usize)).unwrap().bounds();
     assert!(commit.right() <= panel.right() + px(1.));
+    // Escape leaves the branch alone and goes back to the list.
+    cx.press("escape");
+    wait_until(cx, |cx| cx.find("branches.picker").is_some());
     cx.press("escape");
     wait_until(cx, |cx| cx.find("branches.picker").is_none());
 
@@ -2274,6 +2277,8 @@ fn host_folders_and_branches_not_merged_pin_actions_at_720x480_with_large_text(
     });
     assert_reachable(cx, "branches.notMerged.cancel");
     assert_reachable(cx, "branches.notMerged.go");
+    cx.press("escape");
+    wait_until(cx, |cx| cx.find("branches.picker").is_some());
     cx.press("escape");
 
     // 2. Host folder picker sheet with many folders pins Add this folder.

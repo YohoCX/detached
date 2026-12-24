@@ -238,7 +238,7 @@ fn a_folder_table_confirms_before_dropping_and_reloads_rows(cx: &mut TestAppCont
         app.find("plugin.confirm.cancel").unwrap().focused(),
         Some(true)
     );
-    enter(app);
+    app.press("enter");
     wait_until(app, |cx| {
         cx.find("plugin.action.drop")
             .is_some_and(|e| e.disabled() != Some(true))
