@@ -731,14 +731,10 @@ fn what_a_loop_does_after_it_or_in_another_folder_is_still_read() {
     let c = chat();
     let other = c.sb.clone_pair("web");
     c.git(&other, &["switch", "-qc", "feat"]);
-    let other = other.display();
     c.asks(
         Row::Main,
         &[
-            &format!(
-                "cd {other}; for d in {}; do cd $d; done; git push",
-                c.repo.display()
-            ),
+            "cd ../web; for d in ../api; do cd $d; done; git push",
             "for b in feat main; do git push origin $b; done",
             "for i in 1; do echo $i; done && git push origin main",
         ],
