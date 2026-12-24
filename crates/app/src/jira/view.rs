@@ -46,7 +46,7 @@ pub(super) fn tagged(id: impl Into<ElementId>) -> ObservedElement<Stateful<Div>>
 
 pub(super) fn framed(inner: impl IntoElement) -> Div {
     let inner = div().w_full().min_w_0().max_w(width::page()).child(inner);
-    row().w_full().px(space::XL).child(inner)
+    row().w_full().justify_center().px(space::XL).child(inner)
 }
 
 /// What is typed as a query: words are looked for in the text, a key and a query are taken as they are.

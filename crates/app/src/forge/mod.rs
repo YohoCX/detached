@@ -268,7 +268,7 @@ fn named(name: &'static str, field: impl IntoElement) -> impl IntoElement {
 
 fn framed(inner: impl IntoElement) -> Div {
     let inner = div().w_full().min_w_0().max_w(width::page()).child(inner);
-    row().w_full().px(space::XL).child(inner)
+    row().w_full().justify_center().px(space::XL).child(inner)
 }
 
 /// Why a repo's forge view is empty, and the way to Settings.
