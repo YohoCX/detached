@@ -363,6 +363,24 @@ fn keeps_values_for_the_next_requests_of_the_repository() {
 }
 
 #[test]
+fn a_server_cannot_name_a_secret_in_two_parts() {
+    let login = "POST http://a.test\n\n> {%\n client.global.set('a', response.body.a);\n client.global.set('b', response.body.b);\n%}";
+    let next = |a: &str, b: &str, body: &str| {
+        let kept = json!({"a": a, "b": b}).to_string();
+        let mut host = Fake::new([answer(200, &kept), answer(200, "")]);
+        let mut state = State::default();
+        run_at(&mut state, &mut host, Path::new("/r/x.http"), login, 1).unwrap();
+        let text = format!("POST a.test\n\n{body}");
+        let sent = run_at(&mut state, &mut host, Path::new("/r/x.http"), &text, 1);
+        sent.map(|_| ())
+    };
+    assert!(next("{", "{key}}", "{{a}}{{b}}").is_err());
+    assert!(next("{key}", "", "{{{a}}}").is_err());
+    assert!(next("{key}}", "", "{{{a}}").is_err());
+    assert_eq!(next(r#"{"id":1}"#, "2", r#"[{{a}},{"n":{{b}}}]"#), Ok(()));
+}
+
+#[test]
 fn tells_the_answer() {
     let mut image = answer(200, &format!("{}==", "A".repeat(4094))).unwrap();
     image["base64"] = json!(true);

@@ -209,7 +209,16 @@ impl<'a> Scope<'a> {
         for (span, name) in placeholders(text) {
             out.push_str(&text[at..span.start]);
             at = span.end;
-            match self.value(line, name, within, problems) {
+            let value = self.value(line, name, within, problems);
+            // Two braces that meet here would make a secret's name nobody wrote.
+            let value = value.and_then(|value| {
+                let joins = out.ends_with('{') && value.starts_with('{');
+                match joins && !value.starts_with("{{") {
+                    true => Err(format!("`{name}` begins with a brace after another one")),
+                    false => Ok(value),
+                }
+            });
+            match value {
                 Ok(value) => out.push_str(&value),
                 Err(text) => problems.push(Problem {
                     line,
@@ -255,9 +264,9 @@ impl<'a> Scope<'a> {
     }
 }
 
-/// Whether a value that a script made has a secret's name in it.
+/// Whether a value that a script made has a secret's name in it, or the brace one could begin with.
 pub fn has_secret(text: &str) -> bool {
-    text.contains("{{") || text.contains('⟦')
+    text.contains("{{") || text.contains('⟦') || text.ends_with('{')
 }
 
 /// `a = 1 & b = 2 &` without the spaces that only set it out.
