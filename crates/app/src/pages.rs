@@ -125,9 +125,12 @@ pub type FocusOf = fn(&AnyView, &App) -> Option<FocusHandle>;
 #[derive(Clone, Copy)]
 pub(crate) struct OverHost {
     pub show: fn(Page, SharedString, AnyView, Option<FocusHandle>, &mut Window, &mut App),
-    pub push: fn(SharedString, AnyView, Option<FocusHandle>, &mut Window, &mut App),
+    pub push: fn(Option<Page>, SharedString, AnyView, Option<FocusHandle>, &mut Window, &mut App),
     pub pop: fn(&mut Window, &mut App) -> bool,
     pub close: fn(&mut Window, &mut App),
+    /// Whether anything is over the page.
+    pub up: fn(WindowId, &App) -> bool,
+    /// The page that was put there first.
     pub shown: fn(WindowId, &App) -> Option<Page>,
 }
 
@@ -348,7 +351,7 @@ pub fn replace_over(page: Page, window: &mut Window, cx: &mut App) {
     open_page(page, window, cx);
 }
 
-/// Shows a detail view inside the currently open float, with a way back.
+/// Shows one item over the page; over what stands there already it has a way back.
 pub fn push_over(
     title: SharedString,
     view: AnyView,
@@ -356,8 +359,20 @@ pub fn push_over(
     window: &mut Window,
     cx: &mut App,
 ) {
+    peek(None, title, view, focus, window, cx);
+}
+
+/// [`push_over`] for an item that has a `page` of its own to open as.
+pub fn peek(
+    page: Option<Page>,
+    title: SharedString,
+    view: AnyView,
+    focus: Option<FocusHandle>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     if let Some(host) = cx.try_global::<Pages>().and_then(|p| p.over) {
-        (host.push)(title, view, focus, window, cx);
+        (host.push)(page, title, view, focus, window, cx);
     }
 }
 
@@ -385,11 +400,12 @@ pub fn floating_in(window: WindowId, cx: &App) -> Option<Page> {
 }
 
 pub fn is_floating(window: &Window, cx: &App) -> bool {
-    floating(window, cx).is_some()
+    is_floating_in(window.window_handle().window_id(), cx)
 }
 
 pub fn is_floating_in(window: WindowId, cx: &App) -> bool {
-    floating_in(window, cx).is_some()
+    let host = cx.try_global::<Pages>().and_then(|p| p.over);
+    host.is_some_and(|host| (host.up)(window, cx))
 }
 
 pub fn floating_view<V: 'static>(id: &str, window: &Window, cx: &App) -> Option<Entity<V>> {
@@ -567,9 +583,10 @@ mod tests {
                 cx,
                 OverHost {
                     show: |page, _, view, _, _, cx| cx.set_global(Slot(Some((page, view)))),
-                    push: |_, _, _, _, _| {},
+                    push: |_, _, _, _, _, _| {},
                     pop: |_, _| false,
                     close: |_, cx| cx.set_global(Slot(None)),
+                    up: |_, cx| cx.try_global::<Slot>().is_some_and(|s| s.0.is_some()),
                     shown: |_, cx| cx.try_global::<Slot>()?.0.as_ref().map(|(p, _)| p.clone()),
                 },
             );

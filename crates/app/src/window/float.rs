@@ -4,58 +4,81 @@ use std::collections::HashMap;
 
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, FocusHandle, Global, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled, Window, WindowId, div,
+    IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled, Subscription, Window,
+    WindowId, div,
 };
+
+use kernel::calls::ScopeId;
+use kernel::workspace::Workspace;
 
 use crate::pages::{self, OverHost, Page};
 
-struct Pushed {
+/// One thing in the peek; `page` is its own page, when it has one.
+struct Shown {
+    page: Option<Page>,
     title: SharedString,
     view: AnyView,
     focus: Option<FocusHandle>,
 }
 
-struct PageOver {
-    page: Page,
-    title: SharedString,
-    view: AnyView,
-    focus: Option<FocusHandle>,
-    stack: Vec<Pushed>,
+/// One item looked at over the page, and those it was reached from.
+struct Peek {
+    /// The last one is in sight; there is always one.
+    stack: Vec<Shown>,
+    /// The mission it was opened in.
+    of: (ScopeId, String),
     own: FocusHandle,
 }
 
-impl PageOver {
+fn mission(cx: &App) -> (ScopeId, String) {
+    let w = Workspace::get(cx);
+    (w.scope().id().clone(), w.session_id().to_owned())
+}
+
+impl Peek {
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.top_focus(), cx);
+    }
+
     fn top_focus(&self) -> FocusHandle {
-        self.stack
-            .last()
-            .and_then(|top| top.focus.clone())
-            .or_else(|| self.stack.is_empty().then(|| self.focus.clone()).flatten())
-            .unwrap_or_else(|| self.own.clone())
+        let top = self.stack.last().and_then(|top| top.focus.clone());
+        top.unwrap_or_else(|| self.own.clone())
     }
 
     fn pop(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.stack.pop().is_none() {
+        if self.stack.len() < 2 {
             return false;
         }
-        window.focus(&self.top_focus(), cx);
+        self.stack.pop();
+        self.focus(window, cx);
         cx.notify();
         true
     }
 }
 
-impl Render for PageOver {
+fn open_as_page(page: Page, window: &mut Window, cx: &mut App) {
+    pages::open_page(page, window, cx);
+    window.blur(cx);
+    window.on_next_frame(|w, cx| {
+        let id = pages::current(w, cx).id;
+        if let Some(view) = pages::view(w, cx)
+            && let Some(focus) = pages::focus_of(&id, &view, cx)
+        {
+            w.focus(&focus, cx);
+        }
+    });
+}
+
+impl Render for Peek {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (title, view, has_back) = match self.stack.last() {
-            Some(top) => (top.title.clone(), top.view.clone(), true),
-            None => (self.title.clone(), self.view.clone(), false),
+        let Some(top) = self.stack.last() else {
+            return div().into_any_element();
         };
-        let page = self.page.clone();
         let body = div()
             .size_full()
             .track_focus(&self.own)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                if !this.stack.is_empty()
-                    && e.keystroke.key == "left"
+                if e.keystroke.key == "left"
                     && !e.keystroke.modifiers.modified()
                     && !window.context_stack().iter().any(|c| c.contains("Input"))
                     && this.pop(window, cx)
@@ -63,23 +86,14 @@ impl Render for PageOver {
                     cx.stop_propagation();
                 }
             }))
-            .child(view);
-        let mut over = kit::patterns::over("page.over", title, close_over)
+            .child(top.view.clone());
+        let mut over = kit::patterns::over("page.over", top.title.clone(), close_over)
             .first(Some(self.top_focus()))
-            .as_page(move |w, cx| {
-                pages::open_page(page.clone(), w, cx);
-                w.blur(cx);
-                w.on_next_frame(|w, cx| {
-                    let id = pages::current(w, cx).id;
-                    if let Some(view) = pages::view(w, cx)
-                        && let Some(focus) = pages::focus_of(&id, &view, cx)
-                    {
-                        w.focus(&focus, cx);
-                    }
-                });
-            })
             .body(body);
-        if has_back {
+        if let Some(page) = top.page.clone() {
+            over = over.as_page(move |w, cx| open_as_page(page.clone(), w, cx));
+        }
+        if self.stack.len() > 1 {
             let this = cx.entity();
             over = over.back(move |w, cx| {
                 this.update(cx, |this, cx| {
@@ -87,13 +101,14 @@ impl Render for PageOver {
                 });
             });
         }
-        over
+        over.into_any_element()
     }
 }
 
 struct Float {
-    page: Option<Entity<PageOver>>,
+    peek: Option<Entity<Peek>>,
     shown: Option<(&'static str, AnyView)>,
+    _missions: Subscription,
 }
 
 #[derive(Default)]
@@ -111,6 +126,7 @@ pub(crate) fn register(cx: &mut App) {
         OverHost {
             show: show_over,
             push: push_over,
+            up: |id, cx| peek_in(id, cx).is_some(),
             pop: pop_over,
             close: close_over,
             shown: shown_over,
@@ -118,9 +134,17 @@ pub(crate) fn register(cx: &mut App) {
     );
     super::overlay(cx, kit::controls::menu_layer);
     super::overlay(cx, |window, cx| {
-        let float = cx.new(|_| Float {
-            page: None,
+        let float = cx.new(|cx| Float {
+            peek: None,
             shown: None,
+            _missions: Workspace::observe(cx, |float: &mut Float, cx| {
+                if let Some(peek) = &float.peek
+                    && peek.read(cx).of != mission(cx)
+                {
+                    float.peek = None;
+                    cx.notify();
+                }
+            }),
         });
         let id = window.window_handle().window_id();
         let floats = cx.default_global::<Floats>();
@@ -131,10 +155,11 @@ pub(crate) fn register(cx: &mut App) {
 
 impl Render for Float {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Settings let the ground through: what they were opened from waits unseen.
-        let page = self.page.clone().filter(|_| !super::covered(window, cx));
+        // Settings let the ground through, and a sheet stands in the place of the peek it came from.
+        let peek =
+            (self.peek.clone()).filter(|_| self.shown.is_none() && !super::covered(window, cx));
         div()
-            .children(page)
+            .children(peek)
             .children(self.shown.as_ref().map(|(_, view)| view.clone()))
     }
 }
@@ -174,76 +199,84 @@ fn show_over(
     let Some(float) = of(window, cx) else {
         return;
     };
-    let existing = float.read(cx).page.clone();
-    if let Some(over) = existing {
-        float.update(cx, |float, cx| {
-            float.shown = None;
-            cx.notify();
-        });
-        over.update(cx, |over, cx| {
-            over.page = page;
-            over.title = title;
-            over.view = view;
-            over.focus = focus;
-            over.stack.clear();
-            window.focus(&over.top_focus(), cx);
-            cx.notify();
-        });
-        return;
-    }
-    let over = cx.new(|cx| PageOver {
-        page,
+    let shown = Shown {
+        page: Some(page),
         title,
         view,
         focus,
-        stack: Vec::new(),
+    };
+    float.update(cx, |float, _| float.shown = None);
+    put(float, shown, false, window, cx);
+}
+
+/// `shown` after what the peek has, or in its place.
+fn put(float: Entity<Float>, shown: Shown, after: bool, window: &mut Window, cx: &mut App) {
+    let of = mission(cx);
+    if let Some(peek) = float.read(cx).peek.clone() {
+        peek.update(cx, |peek, cx| {
+            if !after {
+                peek.stack.clear();
+            }
+            peek.stack.push(shown);
+            peek.of = of;
+            peek.focus(window, cx);
+            cx.notify();
+        });
+        return float.update(cx, |_, cx| cx.notify());
+    }
+    let peek = cx.new(|cx| Peek {
+        stack: vec![shown],
+        of,
         own: cx.focus_handle(),
     });
     float.update(cx, |float, cx| {
-        float.shown = None;
-        float.page = Some(over);
+        float.peek = Some(peek);
         cx.notify();
     });
 }
 
 fn push_over(
+    page: Option<Page>,
     title: SharedString,
     view: AnyView,
     focus: Option<FocusHandle>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let Some(over) = of(window, cx).and_then(|f| f.read(cx).page.clone()) else {
+    let Some(float) = of(window, cx) else {
         return;
     };
-    over.update(cx, |over, cx| {
-        over.stack.push(Pushed { title, view, focus });
-        window.focus(&over.top_focus(), cx);
-        cx.notify();
-    });
+    let shown = Shown {
+        page,
+        title,
+        view,
+        focus,
+    };
+    put(float, shown, true, window, cx);
+}
+
+fn peek_in(id: WindowId, cx: &App) -> Option<Entity<Peek>> {
+    of_id(id, cx)?.read(cx).peek.clone()
 }
 
 fn pop_over(window: &mut Window, cx: &mut App) -> bool {
-    let Some(over) = of(window, cx).and_then(|f| f.read(cx).page.clone()) else {
-        return false;
-    };
-    over.update(cx, |over, cx| over.pop(window, cx))
+    peek_in(window.window_handle().window_id(), cx)
+        .is_some_and(|peek| peek.update(cx, |peek, cx| peek.pop(window, cx)))
 }
 
 fn close_over(window: &mut Window, cx: &mut App) {
     if let Some(float) = of(window, cx)
-        && float.read(cx).page.is_some()
+        && float.read(cx).peek.is_some()
     {
         float.update(cx, |float, cx| {
-            float.page = None;
+            float.peek = None;
             cx.notify();
         });
     }
 }
 
 fn shown_over(id: WindowId, cx: &App) -> Option<Page> {
-    let over = of_id(id, cx)?.read(cx).page.clone()?;
-    Some(over.read(cx).page.clone())
+    peek_in(id, cx)?.read(cx).stack.first()?.page.clone()
 }
 
 /// `close` takes away what stands in the same place and is not shown by [`float`].
@@ -275,7 +308,7 @@ fn any_afloat(cx: &App) -> bool {
     floats.is_some_and(|f| {
         f.windows.values().any(|float| {
             let float = float.read(cx);
-            float.shown.is_some() || float.page.is_some()
+            float.shown.is_some() || float.peek.is_some()
         })
     })
 }

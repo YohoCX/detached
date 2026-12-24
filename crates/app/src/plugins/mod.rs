@@ -8,16 +8,21 @@ pub(crate) use api::*;
 
 use detached_core::error::Error;
 use detached_core::plugins::{ActionOutput, NoticeLevel, Plugin, Scope, State};
-use gpui_kit::{App, ClipboardItem, PromptLevel, SharedString, Window};
+use gpui_kit::base::TestSupportExt;
+use gpui_kit::{
+    App, ClipboardItem, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div,
+};
 use kernel::activity::{Level, Notice, ToastAction};
-use kernel::plugins::{ActionResult, GlobalActionRef};
+use kernel::plugins::{ActionResult, CommandPreview, GlobalActionRef};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
-use kit::basis::Icon;
+use kit::basis::{Icon, code, column, small};
 use kit::controls::{Menu, item};
+use kit::tokens::space;
 
 use crate::actions::Registration;
-use crate::{dock, shell};
+use crate::{dock, shell, window};
 
 const NEEDS_REPO: &str = "Select a repository first";
 const LOG_GLOBAL: &str = "__log_global";
@@ -69,22 +74,11 @@ fn run_global(plugin_id: &str, action_id: &str, window: &mut Window, cx: &mut Ap
                     .update(|_, cx| scope.preview_global_plugin_action(cx, target.clone()))
                     .map_err(|_| Error::Cancelled)?;
                 let preview = prep.await?;
-                if let Some(message) = &preview.confirmation {
-                    let detail = format!("{message}\n\n{:?} {:?}", preview.program, preview.args);
-                    let prompt = cx
-                        .update(|window, cx| {
-                            window.prompt(
-                                PromptLevel::Warning,
-                                &preview.title,
-                                Some(&detail),
-                                &[&preview.title, "Cancel"],
-                                cx,
-                            )
-                        })
-                        .map_err(|_| Error::Cancelled)?;
-                    if !matches!(prompt.await, Ok(0)) {
-                        return Ok(None);
-                    }
+                let agreed = cx
+                    .update(|window, cx| agreed(&preview, None, window, cx))
+                    .map_err(|_| Error::Cancelled)?;
+                if !agreed.await {
+                    return Ok(None);
                 }
                 Some(preview)
             } else {
@@ -103,6 +97,53 @@ fn run_global(plugin_id: &str, action_id: &str, window: &mut Window, cx: &mut Ap
         });
     })
     .detach();
+}
+
+/// Asks before `preview` runs, when its plugin wants that; `on` is the picked row.
+fn agreed(
+    preview: &CommandPreview,
+    on: Option<String>,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl Future<Output = bool> + use<> {
+    let answer = preview.confirmation.clone().map(|says| {
+        let args = preview.args.iter().map(|arg| arg.to_string_lossy());
+        let command = std::iter::once(preview.program.to_string_lossy())
+            .chain(args)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let title = format!("{}?", preview.title);
+        let line = |id: &'static str, words: &str| {
+            let words = SharedString::from(words.to_owned());
+            div().id(id).test_support().aria_label(words)
+        };
+        window::confirm(
+            "plugin.confirm",
+            title,
+            says,
+            (preview.title.clone(), |_, _| ()),
+        )
+        .below(move |_, _| {
+            let row = on.as_deref().map(|on| {
+                line("plugin.confirm.row", on).child(small(on.to_owned()).strong().wraps())
+            });
+            column()
+                .gap(space::SM)
+                .children(row)
+                .child(
+                    line("plugin.confirm.command", &command)
+                        .child(code(command.clone()).dim().wraps()),
+                )
+                .into_any_element()
+        })
+        .answer(window, cx)
+    });
+    async move {
+        match answer {
+            Some(answer) => answer.await.is_ok(),
+            None => true,
+        }
+    }
 }
 
 fn show_output(out: ActionResult, cx: &mut App) {

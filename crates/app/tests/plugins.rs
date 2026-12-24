@@ -150,18 +150,20 @@ fn a_folder_table_confirms_before_dropping_and_reloads_rows(cx: &mut TestAppCont
         Some(second_label.as_str())
     );
     app.click("plugin.action.drop");
-    wait_until(app, |_| cx.has_pending_prompt());
-    let (title, detail) = cx.pending_prompt().unwrap();
-    assert_eq!(title, "Drop");
+    wait_until(app, |cx| cx.find("plugin.confirm.go").is_some());
+    assert_eq!(label(app, "plugin.confirm").as_deref(), Some("Drop?"));
+    assert_eq!(label(app, "plugin.confirm.row"), Some(second_label.clone()));
+    let command = label(app, "plugin.confirm.command").unwrap();
     assert!(
-        detail.contains(&format!("Selected row: {second_label}")),
-        "{detail}"
+        command.contains(second) && !command.contains(first),
+        "{command}"
     );
-    assert!(
-        detail.contains(second) && !detail.contains(first),
-        "{detail}"
+    // The keyboard begins on Cancel, so Enter does no harm.
+    assert_eq!(
+        app.find("plugin.confirm.cancel").unwrap().focused(),
+        Some(true)
     );
-    app.simulate_prompt_answer("Cancel");
+    app.press("enter");
     wait_until(app, |cx| {
         cx.find("plugin.action.drop")
             .is_some_and(|e| e.disabled() != Some(true))
@@ -169,8 +171,8 @@ fn a_folder_table_confirms_before_dropping_and_reloads_rows(cx: &mut TestAppCont
     assert_eq!(actual_rows(), rows);
     assert_eq!(app.find("plugin.row.1").unwrap().selected(), Some(true));
     app.click("plugin.action.drop");
-    wait_until(app, |_| cx.has_pending_prompt());
-    app.simulate_prompt_answer("Drop");
+    wait_until(app, |cx| cx.find("plugin.confirm.go").is_some());
+    app.click("plugin.confirm.go");
     let first_label = format!("Database {first} · Owner operator");
     wait_until(app, |cx| {
         cx.find("plugin.row.0").is_some_and(|row| {
@@ -339,13 +341,12 @@ fn host_plugins_install_read_act_and_open_a_tui_on_the_host(cx: &mut TestAppCont
     });
     app.click("plugin.row.0");
     app.click("plugin.action.drop");
-    wait_until(app, |_| cx.has_pending_prompt());
-    let (_, detail) = cx.pending_prompt().unwrap();
-    assert!(
-        detail.contains("Selected row: Database host-db · Owner host"),
-        "{detail}"
+    wait_until(app, |cx| cx.find("plugin.confirm.go").is_some());
+    assert_eq!(
+        label(app, "plugin.confirm.row").as_deref(),
+        Some("Database host-db · Owner host")
     );
-    app.simulate_prompt_answer("Drop");
+    app.click("plugin.confirm.go");
     wait_until(app, |app| {
         fs::read_to_string(&dbs).is_ok_and(|s| s == "[]") && app.find("plugin.row.0").is_none()
     });
@@ -909,11 +910,9 @@ run = ["pg-dev", "args", "pong"]
             == Some("Toolkit · Guarded")
     });
     app.press("enter");
-    wait_until(app, |_| cx.has_pending_prompt());
-    let (title, detail) = cx.pending_prompt().unwrap();
-    assert_eq!(title, "Guarded");
-    assert!(detail.contains("Run on main?"), "{detail}");
-    app.simulate_prompt_answer("Cancel");
+    wait_until(app, |cx| cx.find("plugin.confirm").is_some());
+    assert_eq!(label(app, "plugin.confirm").as_deref(), Some("Guarded?"));
+    app.press("escape");
     settle(app);
     assert!(app.update(|_, cx| {
         Activity::global(cx)
@@ -933,8 +932,8 @@ run = ["pg-dev", "args", "pong"]
             == Some("Toolkit · Guarded")
     });
     app.press("enter");
-    wait_until(app, |_| cx.has_pending_prompt());
-    app.simulate_prompt_answer("Guarded");
+    wait_until(app, |cx| cx.find("plugin.confirm.go").is_some());
+    app.click("plugin.confirm.go");
     wait_until(app, |cx| {
         cx.update(|_, cx| {
             Activity::global(cx).read(cx).notices.iter().any(|n| {

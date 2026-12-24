@@ -1342,6 +1342,10 @@ impl Drive for VisualTestContext {
     }
 }
 
+pub fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
+    cx.find(id).and_then(|e| e.label().map(String::from))
+}
+
 /// Shows a mission with its room in the panel.
 pub fn enter_room(cx: &mut VisualTestContext, session: &str) {
     cx.update(|_, cx| {

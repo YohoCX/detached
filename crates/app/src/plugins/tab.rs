@@ -4,8 +4,8 @@ use std::time::Duration;
 use detached_core::error::Error;
 use detached_core::plugins::{Plugin, Row, State, Tab};
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, FocusHandle, PromptLevel, SharedString,
-    Subscription, UniformListScrollHandle, Window,
+    AnyView, App, AppContext, Context, Entity, FocusHandle, SharedString, Subscription,
+    UniformListScrollHandle, Window,
 };
 use kernel::blocking;
 use kernel::calls::{HostedPty, Machine, Scope, ScopeId, WriteOutcome};
@@ -556,30 +556,13 @@ impl View {
         crate::spawn_entity_in(window, cx, async move |view, cx| {
             let result = async {
                 let preview = prep.await?;
-                if let Some(message) = &preview.confirmation {
-                    let detail = target.as_ref().map_or_else(
-                        || format!("{message}\n\n{:?} {:?}", preview.program, preview.args),
-                        |target| {
-                            format!(
-                                "{message}\n\nSelected row: {target}\n\n{:?} {:?}",
-                                preview.program, preview.args
-                            )
-                        },
-                    );
-                    let prompt = view
-                        .update_in(cx, |_, window, cx| {
-                            window.prompt(
-                                PromptLevel::Warning,
-                                &preview.title,
-                                Some(&detail),
-                                &[&preview.title, "Cancel"],
-                                cx,
-                            )
-                        })
-                        .map_err(|_| Error::Cancelled)?;
-                    if !matches!(prompt.await, Ok(0)) {
-                        return Ok(());
-                    }
+                let agreed = view
+                    .update_in(cx, |_, window, cx| {
+                        super::agreed(&preview, target, window, cx)
+                    })
+                    .map_err(|_| Error::Cancelled)?;
+                if !agreed.await {
+                    return Ok(());
                 }
                 let task = view
                     .update(cx, |v, cx| {

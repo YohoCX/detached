@@ -15,10 +15,6 @@ const PNG_1X1: &[u8] = &[
     0x42, 0x60, 0x82,
 ];
 
-fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
-    cx.find(id).and_then(|e| e.label().map(String::from))
-}
-
 /// The Log of a repository whose last commit changes, adds and deletes files.
 fn quick_look_log(cx: &mut TestAppContext) -> TestApp {
     let mut app = open_app_with(cx, |sb| {
@@ -1182,6 +1178,34 @@ fn floating_pipeline_opens_job_log_inside_with_back_by_left_mod_bracket_and_butt
             && cx.find("page.over.back").is_none()
             && cx.find(("pipeline", 1420u64)).is_some()
     });
+}
+
+#[gpui_kit::test]
+fn a_sheet_stands_in_the_place_of_a_peek_and_another_mission_closes_it(cx: &mut TestAppContext) {
+    let (mut app, _topic) = mission_with_mr(cx);
+    let box_focus = focus_composer(&mut app);
+    let over = |cx: &mut VisualTestContext| cx.find("page.over").is_some();
+
+    leader(&mut app, "m");
+    wait_until(&mut app, |cx| cx.find(("mr", 142u64)).is_some());
+    app.click(("mr", 142u64));
+    wait_until(&mut app, |cx| cx.find("page.over.back").is_some());
+    assert!(app.find("page.over.asPage").is_none(), "it has no page");
+
+    app.press("secondary-/");
+    wait_until(&mut app, |cx| cx.find("keymap.sheet").is_some());
+    assert!(!over(&mut app));
+    app.press("escape");
+    wait_until(&mut app, |cx| cx.find("page.over.back").is_some());
+
+    app.press("escape");
+    wait_until(&mut app, |cx| cx.find("page.over").is_none());
+    assert_eq!(app.update(|w, cx| w.focused(cx)), box_focus);
+
+    leader(&mut app, "m");
+    wait_until(&mut app, over);
+    enter_room(&mut app, detached_core::sessions::MAIN);
+    wait_until(&mut app, |cx| cx.find("page.over").is_none());
 }
 
 #[gpui_kit::test]

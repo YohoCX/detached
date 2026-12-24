@@ -18,9 +18,12 @@ fn visible(loc: &Location, cx: &App) -> bool {
     loc.doc.is_some() || work.session_repos().iter().any(|r| r.path == loc.repo)
 }
 
-/// Inside a floating page first, then among the places of the mission, then among the pages.
+/// Out of the peek first, then among the places of the mission, then among the pages.
 fn travel(forward: bool, w: &mut Window, cx: &mut App) {
-    if !forward && pages::pop_over(w, cx) {
+    if pages::is_floating(w, cx) {
+        if !forward && !pages::pop_over(w, cx) {
+            pages::close_over(w, cx);
+        }
         return;
     }
     if pages::is_open(pages::MISSION, w, cx) {
@@ -30,8 +33,5 @@ fn travel(forward: bool, w: &mut Window, cx: &mut App) {
             }
         }
     }
-    if !pages::step(forward, w, cx) {
-        let direction = if forward { "forward" } else { "back" };
-        kernel::activity::say(format!("Nothing to go {direction} to"), false, cx);
-    }
+    pages::step(forward, w, cx);
 }

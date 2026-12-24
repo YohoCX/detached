@@ -1,8 +1,11 @@
 //! A sheet that asks before what cannot be brought back.
 
+use std::cell::Cell;
+
+use futures::channel::oneshot;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, ElementId, IntoElement, ParentElement, Render,
-    SharedString, Window, prelude::FluentBuilder,
+    AnyElement, App, AppContext, Context, ElementId, FocusHandle, IntoElement, ParentElement,
+    Render, SharedString, Window, prelude::FluentBuilder,
 };
 use kit::basis::small;
 use kit::controls::button;
@@ -22,12 +25,15 @@ pub(crate) struct Confirm {
     go: (SharedString, Act),
 }
 
-/// `go` names its button and is what it does; the sheet is gone by then.
+/// `title` names the thing; `go` names its button and is what it does; the sheet is gone by then.
 pub(crate) fn confirm(
     id: &'static str,
     title: impl Into<SharedString>,
     says: impl Into<SharedString>,
-    go: (&'static str, impl Fn(&mut Window, &mut App) + 'static),
+    go: (
+        impl Into<SharedString>,
+        impl Fn(&mut Window, &mut App) + 'static,
+    ),
 ) -> Confirm {
     Confirm {
         id,
@@ -49,7 +55,7 @@ impl Confirm {
         self
     }
 
-    /// Where Cancel goes.
+    /// Where Cancel, Esc and a click beside it go.
     pub(crate) fn on_cancel(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.cancel = Box::new(f);
         self
@@ -57,8 +63,24 @@ impl Confirm {
 
     pub(crate) fn show(self, window: &mut Window, cx: &mut App) {
         let id = self.id;
-        let view = cx.new(|_| self);
+        let view = cx.new(|cx| Asked {
+            asks: self,
+            cancel: cx.focus_handle(),
+        });
         float(id, view, window, cx);
+    }
+
+    /// Asks for a task that waits: `Ok` is a yes, a closed sheet is an error.
+    pub(crate) fn answer(mut self, window: &mut Window, cx: &mut App) -> oneshot::Receiver<()> {
+        let (yes, answer) = oneshot::channel();
+        let yes = Cell::new(Some(yes));
+        self.go.1 = Box::new(move |_, _| {
+            if let Some(yes) = yes.take() {
+                let _ = yes.send(());
+            }
+        });
+        self.show(window, cx);
+        answer
     }
 
     fn id(&self, part: &str) -> ElementId {
@@ -66,24 +88,38 @@ impl Confirm {
     }
 }
 
-impl Render for Confirm {
+struct Asked {
+    asks: Confirm,
+    cancel: FocusHandle,
+}
+
+impl Render for Asked {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let below = self.below.as_ref().map(|f| f(window, cx));
-        sheet(self.id, self.title.clone(), |w, cx| sink(w, cx))
-            .child(small(self.says.clone()).dim().wraps())
+        let asks = &self.asks;
+        let below = asks.below.as_ref().map(|f| f(window, cx));
+        let this = cx.entity();
+        let cancel = move |window: &mut Window, cx: &mut App| {
+            sink(window, cx);
+            this.update(cx, |this, cx| (this.asks.cancel)(window, cx));
+        };
+        let close = cancel.clone();
+        sheet(asks.id, asks.title.clone(), close)
+            .first(&self.cancel)
+            .when(!asks.says.is_empty(), |s| {
+                s.child(small(asks.says.clone()).dim().wraps())
+            })
             .when_some(below, |s, below| s.child(below))
             .act(
-                button(self.id("cancel"), "Cancel").on_click(cx.listener(|this, _, w, cx| {
-                    sink(w, cx);
-                    (this.cancel)(w, cx);
-                })),
+                button(asks.id("cancel"), "Cancel")
+                    .track(&self.cancel)
+                    .on_click(move |_, w, cx| cancel(w, cx)),
             )
             .act(
-                button(self.id("go"), self.go.0.clone())
+                button(asks.id("go"), asks.go.0.clone())
                     .bad()
                     .on_click(cx.listener(|this, _, w, cx| {
                         sink(w, cx);
-                        (this.go.1)(w, cx);
+                        (this.asks.go.1)(w, cx);
                     })),
             )
     }

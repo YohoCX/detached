@@ -22,10 +22,6 @@ use kernel::remote::devices::{self, Access, Command, Reply};
 use kernel::remote::{LinkState, Remote, knock};
 use kernel::workspace::Workspace;
 
-fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
-    cx.find(id).and_then(|el| el.label().map(String::from))
-}
-
 fn desc(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
     cx.find(id)
         .and_then(|el| el.description().map(String::from))

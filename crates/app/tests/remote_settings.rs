@@ -23,10 +23,6 @@ use kernel::remote::devices::{self, Access, Command, Reply};
 use kernel::remote::{self as kremote, HostInfo, LinkState, NetEndpoint, Remote, knock};
 use kernel::update::{HostInstaller, Update, serve_host};
 
-fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
-    cx.find(id).and_then(|e| e.label().map(String::from))
-}
-
 fn says(cx: &mut VisualTestContext, id: impl Into<ElementId>, part: &str) -> bool {
     label(cx, id).is_some_and(|l| l.contains(part))
 }
