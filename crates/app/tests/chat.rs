@@ -956,7 +956,7 @@ fn a_crash_says_why_and_the_next_message_resumes(cx: &mut TestAppContext) {
     idle(cx);
     let id = id(cx, 0);
     say(cx, "die");
-    wait_for_item(cx, "exited with code 3");
+    wait_for_item(cx, "stopped unexpectedly");
     assert!(items(cx).iter().any(|i| i.contains("died mid-turn")));
     idle(cx);
     say(cx, "session; after");
@@ -998,7 +998,7 @@ fn restart_reopens_an_exited_agent_without_sending_a_prompt(cx: &mut TestAppCont
     });
     assert!(cx.find("chat.restart").is_none());
     assert_eq!(prompts(), before);
-    let failed = index_of(cx, "exited with code 3");
+    let failed = index_of(cx, "stopped unexpectedly");
     assert_eq!(
         label(cx, ("chat.retry", failed)).as_deref(),
         Some("Try again"),
@@ -1301,7 +1301,7 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     assert!(!Path::new(&repo).join("brief.md").exists());
     idle(cx);
     say(cx, "die");
-    wait_for_item(cx, "exited with code 3");
+    wait_for_item(cx, "stopped unexpectedly");
     idle(cx);
     open_all(cx);
     assert_eq!(

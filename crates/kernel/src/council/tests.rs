@@ -503,7 +503,7 @@ fn a_crashed_participant_resumes_on_its_own_model_and_finishes(cx: &mut TestAppC
         p.state
             .timeline
             .iter()
-            .any(|e| e.kind == "attempt" && e.text.contains("exited"))
+            .any(|e| e.kind == "attempt" && e.text.contains("stopped unexpectedly"))
     });
     assert!(said, "{:?}", s.timeline);
 }

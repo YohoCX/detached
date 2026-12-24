@@ -175,9 +175,9 @@ impl Provider {
 
     pub fn out_of_extra_usage(&self) -> String {
         format!(
-            "{} is out of extra usage: past the plan's limits this session drew from extra \
-             usage, and that has run out. {} in a terminal tab (`{}`) stays on the plan's limits.",
-            self.name, self.short_name, self.cli
+            "{} is out of extra usage: the plan's limit is reached, and what was paid for beyond it \
+             has run out. Add more, or go on with `{}` in a terminal tab, which keeps to the plan.",
+            self.name, self.cli
         )
     }
 }

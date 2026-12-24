@@ -1237,7 +1237,7 @@ fn a_start_answered_after_its_adapter_exited_ends_crashed_and_the_next_starts_an
     let State::Ended(End::Crashed(why)) = state(&s, cx) else {
         panic!("{:?}", state(&s, cx));
     };
-    assert!(why.contains("code 3"), "{why}");
+    assert!(why.contains("died at its model"), "{why}");
     s.read_with(cx, |s, _| {
         assert!(s.version.is_none());
         assert_eq!(s.returned.as_deref(), Some("hello"));
@@ -1377,7 +1377,7 @@ fn an_adapter_crash_ends_every_session_on_it_with_its_cause(cx: &mut TestAppCont
             panic!("{:?}", state(&s, cx));
         };
         assert!(
-            why.contains("code 3") && why.contains("died mid-turn"),
+            why.contains("stopped unexpectedly") && why.contains("died mid-turn"),
             "{why}"
         );
     }

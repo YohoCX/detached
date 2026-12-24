@@ -25,6 +25,7 @@ use super::{
     ActiveTurn, Back, End, HISTORY_UNAVAILABLE, Item, Job, NO_DONE, Session, Sessions, State,
     history_changed, limits, prompt_rows,
 };
+use crate::activity::{Activity, Level};
 use crate::blocking;
 use crate::inbox::{self, Wake};
 
@@ -96,9 +97,10 @@ pub(super) fn wake(cx: &mut App) {
 
 /// The cause an agent's exit gives its session.
 fn crashed(x: &Exit) -> String {
-    let code = x.code.map_or("a signal".into(), |c| format!("code {c}"));
-    let last = x.stderr.trim().lines().last().unwrap_or_default();
-    format!("The agent exited with {code}. {last}")
+    match x.stderr.trim().lines().last() {
+        Some(last) => format!("The agent stopped unexpectedly: {last}"),
+        None => "The agent stopped unexpectedly.".into(),
+    }
 }
 
 struct TurnDiff {
@@ -188,6 +190,9 @@ impl Session {
             Event::Closed => self.close(End::Closed, cx),
             Event::Exited(x) => {
                 let said = crashed(&x);
+                let code = x.code.map_or("a signal".into(), |c| format!("code {c}"));
+                let log = format!("{} exited with {code}. {said}", self.spec.provider.name);
+                Activity::global(cx).update(cx, |a, cx| a.record(Level::Warn, log, cx));
                 self.fail(said.clone());
                 if self.assembly.is_none() {
                     let cut = self.state == State::Running
@@ -560,7 +565,8 @@ impl Session {
         if exhausted {
             self.retries = 0;
             self.note(format!(
-                "The provider's API failed {} times in a row, so the turn stays stopped.",
+                "{}'s servers did not answer {} times in a row, so the turn stopped. Try again later.",
+                self.spec.provider.short_name,
                 RETRY_AFTER.len() + 1
             ));
         }

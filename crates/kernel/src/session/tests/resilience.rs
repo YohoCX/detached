@@ -6,6 +6,7 @@ use detached_core::council::marks;
 use detached_core::git::runner::{Kind as Git, out};
 
 use super::*;
+use crate::activity::Activity;
 use crate::chat::{self, Chat, State as ChatState};
 use crate::waiting::Waiting;
 
@@ -41,6 +42,11 @@ fn a_crash_or_failed_turn_shows_failed_and_a_stop_stopped(cx: &mut TestAppContex
     send(&chat, "die", cx);
     wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Failed);
     assert!(chat.read_with(cx, |c, cx| c.can_restart(cx)));
+    let logged = cx.read(|cx| Activity::global(cx).read(cx).events("", None).entries);
+    assert!(
+        logged.iter().any(|e| e.text.contains("exited with code 3")),
+        "the code is for the log"
+    );
 
     chat.update(cx, |c, cx| c.restart(cx));
     send(&chat, "say back", cx);

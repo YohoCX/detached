@@ -223,7 +223,8 @@ impl Session {
         self.retry_at = Some((at, wake));
         let when = council_record::now().max(0) as u64 + delay.as_millis() as u64;
         self.note(format!(
-            "The provider's API failed. The turn is tried again at {}.",
+            "{}'s servers did not answer. The turn is tried again at {}.",
+            self.spec.provider.short_name,
             detached_core::limits::reset_time(when)
         ));
         self.task(cx, async move |this, cx| {
