@@ -17,7 +17,7 @@ use kit::patterns::empty;
 use kit::tokens::{height, space};
 
 use super::notes::{self, Anchor};
-use crate::files::{Patch, Shown};
+use crate::files::{Landed, Patch, Pictures, Shown};
 use crate::panel;
 
 struct Draft {
@@ -29,17 +29,22 @@ struct Draft {
 
 pub(super) struct Pane {
     patch: Entity<Patch>,
+    pictures: Option<Pictures>,
     hovered: Option<Line>,
     draft: Option<Draft>,
-    _patch: Subscription,
+    _patch: [Subscription; 2],
 }
 
 impl Pane {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let patch = cx.new(|cx| Patch::new(Workspace::get(cx).scope().clone(), cx));
         Self {
-            _patch: cx.observe(&patch, |_, _, cx| cx.notify()),
+            _patch: [
+                cx.observe(&patch, |_, _, cx| cx.notify()),
+                cx.subscribe(&patch, |this, _, _: &Landed, cx| this.landed(cx)),
+            ],
             patch,
+            pictures: None,
             hovered: None,
             draft: None,
         }
@@ -47,9 +52,17 @@ impl Pane {
 
     pub fn show(&mut self, doc: Option<DiffDoc>, cx: &mut Context<Self>) {
         if self.patch.read(cx).doc != doc {
-            self.draft = None;
+            (self.draft, self.pictures) = (None, None);
             (self.patch).update(cx, |patch, cx| patch.show(doc, None, cx));
         }
+    }
+
+    fn landed(&mut self, cx: &mut Context<Self>) {
+        let patch = self.patch.read(cx);
+        let read = patch.doc.clone().zip(patch.of.clone());
+        let scope = Workspace::get(cx).scope().clone();
+        self.pictures = read.and_then(|(doc, of)| Pictures::of(&scope, &doc, &of, cx));
+        cx.notify();
     }
 
     /// Two sides, unless the file is new or gone and one of them would be empty.
@@ -124,10 +137,12 @@ impl Pane {
     }
 
     fn head(&self, doc: &DiffDoc, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let was = doc.orig_path.as_ref().filter(|was| **was != doc.path);
         let place = format!(
-            "{} / {}",
+            "{} / {}{}",
             Workspace::get(cx).name_of(&doc.repo),
-            doc.path.replace('/', " / ")
+            doc.path.replace('/', " / "),
+            was.map_or(String::new(), |was| format!(", was {was}"))
         );
         let at = Location {
             repo: doc.repo.clone(),
@@ -179,6 +194,11 @@ impl Pane {
     fn body(&self, doc: &DiffDoc, cx: &Context<Self>) -> AnyElement {
         match &self.patch.read(cx).shown {
             Shown::Reading => empty("Reading the file…").into_any_element(),
+            Shown::Words(_) if self.pictures.is_some() => {
+                let scope = Workspace::get(cx).scope();
+                let pictures = self.pictures.as_ref().map(|p| p.draw(scope, cx));
+                div().size_full().children(pictures).into_any_element()
+            }
             Shown::Words(words) => {
                 let doc = doc.clone();
                 let open = button("changes.open", "Open it").on_click(move |_, window, cx| {

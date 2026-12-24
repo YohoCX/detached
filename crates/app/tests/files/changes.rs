@@ -164,6 +164,8 @@ fn a_changed_file_shows_its_diff_and_the_keys_go_to_the_next(cx: &mut TestAppCon
     assert_eq!(label(cx, "changes.place").as_deref(), Some(place));
     cx.press("down");
     assert_eq!(picked(cx).as_deref(), Some("src/new.ts"));
+    let place = "app / src / new.ts, was src/old.ts";
+    assert_eq!(label(cx, "changes.place").as_deref(), Some(place));
     for (key, file) in [
         ("j", "src/new.ts"),
         ("k", "README.md"),
@@ -182,6 +184,30 @@ fn a_changed_file_shows_its_diff_and_the_keys_go_to_the_next(cx: &mut TestAppCon
     cx.click("changes.file.1.2");
     cx.press("secondary-d");
     wait_until(cx, |cx| cx.find("doc.diff.src/new.ts").is_some());
+}
+
+#[gpui_kit::test]
+fn a_changed_picture_is_shown_as_it_was_and_as_it_is(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let api = repo(sb, "api");
+        let picture = api.join("dot.ppm");
+        std::fs::write(&picture, b"P6\n1 1\n255\n\xff\x00\x00").unwrap();
+        sb.git(&api, &["add", "."]);
+        sb.git(&api, &["commit", "-qm", "picture"]);
+        std::fs::write(&picture, b"P6\n1 1\n255\n\x00\xff\x00").unwrap();
+    });
+    open_changes(cx);
+    compare(cx, 1);
+    wait_until(cx, |cx| changes(cx) == ["dot.ppm"]);
+    cx.click("changes.file.0.0");
+    wait_until(cx, |cx| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let sides = w.find_all("file.image");
+            let sides: Vec<_> = sides.iter().filter_map(|side| side.label()).collect();
+            sides == ["Before", "Now"]
+        })
+    });
 }
 
 #[gpui_kit::test]

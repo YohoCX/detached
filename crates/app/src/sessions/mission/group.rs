@@ -44,7 +44,7 @@ fn state(p: &Proc, port: Option<u16>) -> String {
         (State::Running, None) => "runs".into(),
         (State::Starting, _) => "starts".into(),
         (State::Failed(_), _) => "failed".into(),
-        (State::Exited(Some(code)), _) if *code != 0 => format!("ended with {code}"),
+        (State::Exited(Some(code)), _) if *code != 0 => format!("Failed with code {code}"),
         _ => "stopped".into(),
     }
 }

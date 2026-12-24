@@ -4,7 +4,7 @@ use std::path::Path;
 
 use detached_core::git::patch::FilePatch;
 use detached_core::types::{Content, FileDiff, Side};
-use gpui_kit::{App, Context, IntoElement, ParentElement, Styled, div};
+use gpui_kit::{App, Context, InteractiveElement, IntoElement, ParentElement, Styled, div};
 use kernel::calls::{FileSource, Scope};
 use kernel::doc::DiffDoc;
 use kernel::resource::Interest;
@@ -12,17 +12,16 @@ use kit::basis::{column, row, small};
 use kit::tokens::space;
 
 use super::content::{self, Loaded, TabContent};
-use super::diff::DiffView;
 
-pub(super) struct Pictures(Vec<(&'static str, Interest<TabContent>)>);
+pub(crate) struct Pictures(Vec<(&'static str, Interest<TabContent>)>);
 
 impl Pictures {
     /// None for a file that is no picture, or staged, which cannot be read as one.
-    pub(super) fn of(
+    pub(crate) fn of<V: 'static>(
         scope: &Scope,
         doc: &DiffDoc,
         patch: &FilePatch,
-        cx: &mut Context<DiffView>,
+        cx: &mut Context<V>,
     ) -> Option<Self> {
         let FilePatch::Sides(FileDiff { left, right, .. }) = patch else {
             return None;
@@ -50,7 +49,7 @@ impl Pictures {
         Some(Self(all))
     }
 
-    pub(super) fn draw(&self, scope: &Scope, cx: &App) -> impl IntoElement + use<> {
+    pub(crate) fn draw(&self, scope: &Scope, cx: &App) -> impl IntoElement + use<> {
         let sides = self.0.iter().map(|(name, read)| {
             let read = content::tab_value(read.read(cx), scope).map(|tab| tab.content);
             let body = match read {
@@ -60,6 +59,7 @@ impl Pictures {
                 Some(Err(e)) => small(e).wraps().into_any_element(),
             };
             column()
+                .id(*name)
                 .flex_1()
                 .min_w_0()
                 .h_full()

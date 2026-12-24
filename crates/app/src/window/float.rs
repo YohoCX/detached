@@ -10,7 +10,6 @@ use gpui_kit::{
 
 use kernel::calls::ScopeId;
 use kernel::workspace::Workspace;
-use kit::patterns::above_deferred;
 
 use crate::pages::{self, OverHost, Page};
 
@@ -156,16 +155,12 @@ pub(crate) fn register(cx: &mut App) {
 
 impl Render for Float {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let covered = super::covered(window, cx);
         // Settings let the ground through, and a sheet stands in the place of the peek it came from.
-        let peek = (self.peek.clone()).filter(|_| self.shown.is_none() && !covered);
-        let shown = self.shown.as_ref().map(|(_, view)| view.clone());
-        let shown = shown.map(|view| match covered {
-            // Settings are deferred, so what asks over them has to be too.
-            true => above_deferred(view, window).into_any_element(),
-            false => view.into_any_element(),
-        });
-        div().children(peek).children(shown)
+        let peek =
+            (self.peek.clone()).filter(|_| self.shown.is_none() && !super::covered(window, cx));
+        div()
+            .children(peek)
+            .children(self.shown.as_ref().map(|(_, view)| view.clone()))
     }
 }
 
