@@ -78,8 +78,10 @@ pub fn quit(cx: &mut App) {
     let window = hooks::main_window(cx);
     match window.filter(|_| !tabs.is_empty() || !live.is_empty()) {
         Some(window) => cx.defer(move |cx| {
+            cx.activate(true);
             window
                 .update(cx, |_, w, cx| {
+                    w.activate_window();
                     panes::confirm_live(
                         live,
                         "Quit Detached and stop live work?",
