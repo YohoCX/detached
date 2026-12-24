@@ -1940,7 +1940,7 @@ dependencies = [
 
 [[package]]
 name = "detached-acp"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "agent-client-protocol",
  "detached-core",
@@ -1953,7 +1953,7 @@ dependencies = [
 
 [[package]]
 name = "detached-app"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "block2 0.6.2",
  "cc",
@@ -1979,7 +1979,7 @@ dependencies = [
 
 [[package]]
 name = "detached-cli"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "detached-core",
  "serde",
@@ -1988,7 +1988,7 @@ dependencies = [
 
 [[package]]
 name = "detached-core"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "blake3",
  "detached-forge-fake",
@@ -2023,7 +2023,7 @@ dependencies = [
 
 [[package]]
 name = "detached-fakes"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "libc",
  "serde_json",
@@ -2032,7 +2032,7 @@ dependencies = [
 
 [[package]]
 name = "detached-forge-fake"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2041,7 +2041,7 @@ dependencies = [
 
 [[package]]
 name = "detached-kernel"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "detached-acp",
  "detached-core",
@@ -2057,7 +2057,7 @@ dependencies = [
 
 [[package]]
 name = "detached-kit"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "futures",
  "gpui-kit",
@@ -2097,7 +2097,7 @@ dependencies = [
 
 [[package]]
 name = "detached-plugins-native"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "base64 0.23.1",
  "md-5",
@@ -2108,7 +2108,7 @@ dependencies = [
 
 [[package]]
 name = "detached-remote"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "anyhow",
  "detached-server",
@@ -2129,7 +2129,7 @@ dependencies = [
 
 [[package]]
 name = "detached-server"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "anyhow",
  "blake3",
