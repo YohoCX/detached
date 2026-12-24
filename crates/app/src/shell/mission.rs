@@ -8,7 +8,7 @@ use gpui_kit::{
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 use kit::basis::{column, divider, row};
-use kit::frame::split;
+use kit::frame::{Over, split};
 use kit::theme::colors;
 use kit::tokens::{HAIR, height, space, terminal as term_size, window as size};
 
@@ -22,6 +22,7 @@ const TERMINAL_HEIGHT: &str = "size.terminal.height";
 /// The parts of the page the window lays out.
 pub(super) struct Parts {
     pub page: AnyElement,
+    pub over: Over,
     pub panel: Option<(AnyElement, Pixels)>,
 }
 
@@ -94,6 +95,7 @@ pub(super) fn parts(
         .child(center);
     Parts {
         page: page.into_any_element(),
+        over: if alone { Over::Panel } else { Over::Chat },
         panel: beside.map(|tools| tools.into_any_element()).zip(cols.panel),
     }
 }

@@ -15,6 +15,7 @@ mod open;
 mod patch;
 mod pictures;
 mod plugin;
+mod reading;
 mod report;
 mod result;
 mod settings;

@@ -10,16 +10,15 @@ use gpui_kit::{
     RenderImage, SharedString, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
 };
 
-use super::api::{Links, markdown_options_in};
-use super::code::Code;
+use super::api::Links;
+use super::code::{Code, Done};
 use super::content::{self, Loaded, TabContent};
 use super::goto::{Goto, GotoLine};
-use super::{head, viewer};
+use super::{head, reading, viewer};
 use crate::actions::{self, Group, Registration};
 use kernel::calls::{FileSource, Scope};
 use kernel::doc::Location;
 use kernel::resource::Interest;
-use kernel::ui_state;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::column;
@@ -53,7 +52,7 @@ pub(super) struct FileView {
     goto: Option<(Entity<GotoLine>, Subscription)>,
     _load: Option<(Interest<TabContent>, Subscription)>,
     _workspace: Subscription,
-    _code: Subscription,
+    _code: [Subscription; 2],
     _actions: Vec<Registration>,
 }
 
@@ -69,6 +68,48 @@ impl FileView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let scope = Workspace::get(cx).scope().clone();
+        let _workspace = Workspace::observe(cx, |this: &mut FileView, cx| {
+            if matches!(this.body, Body::Text { .. }) {
+                let editable = this.editable(cx);
+                let file = editable.then(|| (this.scope.clone(), this.source()));
+                this.code.update(cx, |c, cx| {
+                    c.set_editable(editable, cx);
+                    c.set_file(file);
+                });
+            }
+            cx.notify();
+        });
+        let code = cx.new(|cx| Code::new(window, cx));
+        let _code = [
+            cx.observe(&code, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&code, window, |v, _, _: &Done, window, cx| {
+                v.edit(false, window, cx);
+            }),
+        ];
+        let mut view = FileView {
+            viewer,
+            read_only,
+            loc,
+            scope,
+            code,
+            body: Body::Loading,
+            load_error: None,
+            preview: None,
+            reveal: true,
+            keys: None,
+            restored: None,
+            goto: None,
+            _load: None,
+            _workspace,
+            _code,
+            _actions: Self::register(cx),
+        };
+        view.load(window, cx);
+        view
+    }
+
+    fn register(cx: &mut Context<Self>) -> Vec<Registration> {
         let this = cx.weak_entity();
         let goto = move |window: &mut Window, cx: &mut App| {
             this.update(cx, |v, cx| v.open_goto(window, cx)).ok();
@@ -78,10 +119,15 @@ impl FileView {
         let preview = move |window: &mut Window, cx: &mut App| {
             this.update(cx, |v, cx| {
                 if v.is_markdown() {
-                    v.toggle(v.preview.is_none(), window, cx);
+                    v.edit(v.preview.is_some(), window, cx);
                 }
             })
             .ok();
+        };
+        let edit_target = cx.weak_entity();
+        let this = cx.weak_entity();
+        let edit = move |window: &mut Window, cx: &mut App| {
+            this.update(cx, |v, cx| v.edit(true, window, cx)).ok();
         };
         let this = cx.weak_entity();
         let save = move |_: &mut Window, cx: &mut App| {
@@ -101,8 +147,20 @@ impl FileView {
             })
             .ok();
         };
-        let actions = vec![
+        vec![
             actions::register(cx, "file.save", "Save", Group::View, save),
+            actions::register_when(
+                cx,
+                "file.edit",
+                "Edit File",
+                Group::View,
+                move |cx| {
+                    edit_target
+                        .upgrade()
+                        .is_some_and(|v| v.read(cx).can_edit(cx))
+                },
+                edit,
+            ),
             actions::register_when(
                 cx,
                 "file.run",
@@ -138,41 +196,7 @@ impl FileView {
                 },
                 preview,
             ),
-        ];
-        let scope = Workspace::get(cx).scope().clone();
-        let _workspace = Workspace::observe(cx, |this: &mut FileView, cx| {
-            if matches!(this.body, Body::Text { .. }) {
-                let editable = this.editable(cx);
-                let file = editable.then(|| (this.scope.clone(), this.source()));
-                this.code.update(cx, |c, cx| {
-                    c.set_editable(editable, cx);
-                    c.set_file(file);
-                });
-            }
-            cx.notify();
-        });
-        let code = cx.new(|cx| Code::new(window, cx));
-        let _code = cx.observe(&code, |_, _, cx| cx.notify());
-        let mut view = FileView {
-            viewer,
-            read_only,
-            loc,
-            scope,
-            code,
-            body: Body::Loading,
-            load_error: None,
-            preview: None,
-            reveal: true,
-            keys: None,
-            restored: None,
-            goto: None,
-            _load: None,
-            _workspace,
-            _code,
-            _actions: actions,
-        };
-        view.load(window, cx);
-        view
+        ]
     }
 
     fn line_history(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -197,6 +221,11 @@ impl FileView {
 
     fn editable(&self, cx: &App) -> bool {
         !self.read_only && !self.repo_read_only(cx) && self.loc.rev.is_none()
+    }
+
+    /// Whether it is a text that can be changed.
+    fn can_edit(&self, cx: &App) -> bool {
+        matches!(self.body, Body::Text { .. }) && self.editable(cx)
     }
 
     pub(super) fn unsaved(&self, cx: &App) -> bool {
@@ -230,8 +259,7 @@ impl FileView {
     }
 
     pub(super) fn input_focus(&self, cx: &App) -> Option<gpui_kit::FocusHandle> {
-        (self.editable(cx) && self.preview.is_none() && matches!(self.body, Body::Text { .. }))
-            .then(|| self.code.read(cx).input_focus(cx))
+        (self.can_edit(cx) && self.preview.is_none()).then(|| self.code.read(cx).input_focus(cx))
     }
 
     pub(super) fn position(&self, cx: &App) -> Option<crate::dock::ViewPosition> {
@@ -253,11 +281,7 @@ impl FileView {
         self.restored = None;
         self.reveal = true;
         if !same_file {
-            self.code.update(cx, |c, cx| {
-                c.set_editable(false, cx);
-                c.set_file(None);
-                c.detach_plugin(cx);
-            });
+            self.code.update(cx, |c, cx| c.leave(cx));
         }
         self.load(window, cx);
         cx.notify();
@@ -348,17 +372,19 @@ impl FileView {
         if !self.is_markdown() || reveal {
             self.preview = None;
         }
+        let edits = self.is_markdown() && reading::edits_markdown(cx);
+        self.code.update(cx, |c, cx| c.open(edits, cx));
         if let Some(p) = &self.preview {
             let text = self.code.read(cx).text(cx);
             p.update(cx, |m, cx| m.set_text(text, cx));
         } else if (reveal || first)
             && restored.is_none()
-            && !self.code.read(cx).unsaved()
             && self.is_markdown()
             && self.loc.line.is_none()
+            && !self.code.read(cx).editing()
         {
-            let on = ui_state::get("viewer.mdPreview", cx).unwrap_or(true);
-            self.set_preview(on, shown, window, cx);
+            let of = (self.scope.clone(), self.links());
+            self.preview = Some(reading::rendered(&self.code, of, shown, window, cx));
         }
         cx.notify();
     }
@@ -367,32 +393,18 @@ impl FileView {
         matches!(self.body, Body::Text { conflicted: false }) && is_markdown(&self.loc.path)
     }
 
-    fn toggle(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
-        ui_state::set("viewer.mdPreview", on, cx);
-        self.set_preview(on, true, window, cx);
+    fn links(&self) -> Links {
+        Links::Repo {
+            repo: self.loc.repo.clone(),
+            rev: self.loc.rev.clone(),
+            path: self.loc.path.clone(),
+        }
     }
 
-    fn set_preview(&mut self, on: bool, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !on {
-            self.preview = None;
-            if focus {
-                self.code.update(cx, |c, cx| c.focus(window, cx));
-            }
-        } else if self.preview.is_none() {
-            let l = &self.loc;
-            let links = Links::Repo {
-                repo: l.repo.clone(),
-                rev: l.rev.clone(),
-                path: l.path.clone(),
-            };
-            let text = self.code.read(cx).text(cx);
-            let opts = markdown_options_in(self.scope.clone(), links, false);
-            let preview = cx.new(|cx| Markdown::new(text, opts, cx));
-            if focus {
-                preview.read(cx).focus_handle(cx).focus(window, cx);
-            }
-            self.preview = Some(preview);
-        }
+    /// Goes to Edit or to Read.
+    fn edit(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let of = (self.is_markdown()).then(|| (self.scope.clone(), self.links()));
+        reading::switch(&self.code, &mut self.preview, on, of, window, cx);
         cx.notify();
     }
 
@@ -455,12 +467,12 @@ impl FileView {
         let head = head::head(&l.path, place.as_deref(), read_only, false)
             .children(plugin_controls)
             .children(save);
-        if !self.is_markdown() {
+        if !self.can_edit(cx) {
             return head;
         }
         let this = cx.weak_entity();
-        let reading = head::reading(self.preview.is_some(), move |on, window, cx| {
-            this.update(cx, |v, cx| v.toggle(on, window, cx)).ok();
+        let reading = head::reading(self.code.read(cx).editing(), move |on, window, cx| {
+            this.update(cx, |v, cx| v.edit(on, window, cx)).ok();
         });
         let (scope, repo, path) = (self.scope.clone(), l.repo.clone(), l.path.clone());
         let council = button("viewer.council", "Council")
@@ -475,7 +487,8 @@ impl FileView {
                     cx,
                 );
             });
-        head.when(editable, |h| h.child(council)).child(reading)
+        head.when(self.is_markdown(), |h| h.child(council))
+            .child(reading)
     }
 }
 

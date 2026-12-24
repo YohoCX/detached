@@ -147,6 +147,7 @@ fn an_edited_text_runs_the_mark_that_was_pressed(cx: &mut TestAppContext) {
     wait_label(app, "code.mark.1", "D: one");
 
     // The mark still stands at the first line until the plugin reads the text again.
+    act(app, "file.edit");
     app.input("run new\n");
     assert_eq!(label(app, "code.mark.1").as_deref(), Some("D: one"));
     app.click("code.mark.1");

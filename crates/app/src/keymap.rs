@@ -84,6 +84,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("action.find", "Cmd+Shift+P"),
     ("file.recent", "Cmd+E"),
     ("editor.gotoLine", "Cmd+L"),
+    ("file.edit", "Cmd+Shift+E"),
     ("file.save", "Cmd+S"),
     ("file.run", "Cmd+Enter"),
     ("file.reveal", "Cmd+Shift+R"),

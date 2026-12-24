@@ -29,7 +29,7 @@ pub use self::quote::clean_quote;
 
 use self::diagram::Diagram;
 use self::paint::{Code, Paint};
-use self::prepare::{Def, PIECE, Prep, Prepared, heading};
+use self::prepare::{Def, PIECE, Prep, Prepared, block_lines, heading};
 use crate::basis::{row, tiny};
 use crate::controls::{Copy, copy};
 use crate::highlight;
@@ -117,6 +117,9 @@ pub struct Markdown {
     /// A long text's pieces still to show, last first, and the length shown so far.
     rest: Vec<String>,
     fed: usize,
+    /// A line to scroll to once it is laid out, and the block it was put at last.
+    sought: Option<u32>,
+    placed: usize,
     preparing: Option<Task<()>>,
     pending: Option<SharedString>,
     kept: Vec<Box<dyn Any>>,
@@ -156,6 +159,8 @@ impl Markdown {
             pad: space::XL,
             rest: vec![],
             fed: 0,
+            sought: None,
+            placed: 0,
             preparing: None,
             pending: None,
             kept: vec![],
@@ -230,13 +235,50 @@ impl Markdown {
 
     /// Adds the next piece once the last is laid out.
     fn feed(&mut self, cx: &mut Context<Self>) {
-        let shown = self.state.read(cx).rendered_text().source().len();
-        if shown == self.fed
-            && let Some(piece) = self.rest.pop()
+        let text = self.state.read(cx).rendered_text();
+        if self.preparing.is_some() || text.source().len() != self.fed {
+            return;
+        }
+        if let Some(line) = self.sought.map(|line| line as usize)
+            && (self.rest.is_empty() || text.source().lines().count() > line)
         {
+            let lines = block_lines(text.source());
+            self.placed = lines.partition_point(|at| *at <= line).saturating_sub(1);
+            self.sought = None;
+            let list = self.state.read(cx).list_state();
+            // Its first layout does the same, and would forget where it is scrolled to.
+            if list.item_count() != lines.len() {
+                list.reset(lines.len());
+            }
+            list.scroll_to(ListOffset {
+                item_ix: self.placed,
+                offset_in_item: px(0.),
+            });
+        }
+        if let Some(piece) = self.rest.pop() {
             self.fed += piece.len();
             self.state.update(cx, |s, cx| s.push_str(&piece, cx));
         }
+    }
+
+    /// Brings what is written at `line`, counted from 1, to the top.
+    pub fn show_line(&mut self, line: u32, cx: &mut Context<Self>) {
+        self.sought = Some(line);
+        cx.notify();
+    }
+
+    /// The line of what stands at the top, once the place it was put at is out of sight.
+    pub fn line(&self, cx: &App) -> Option<u32> {
+        let state = self.state.read(cx);
+        let list = state.list_state();
+        let view = list.viewport_bounds();
+        let put = list.bounds_for_item(self.placed);
+        if put.is_some_and(|put| put.top() < view.bottom() && put.bottom() > view.top()) {
+            return None;
+        }
+        let lines = block_lines(state.rendered_text().source());
+        let top = list.logical_scroll_top().item_ix;
+        lines.get(top).map(|line| *line as u32)
     }
 
     pub fn focus_handle(&self, cx: &App) -> FocusHandle {

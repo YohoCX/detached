@@ -288,6 +288,7 @@ fn edit_loose(cx: &mut TestApp, name: &str, text: &str) -> (PathBuf, SharedStrin
     settle(cx);
     wait_until(cx, |cx| editor_text(cx).as_deref() == Some(text));
     let tab = SharedString::from(format!("doc.loose.{}", canonical(&file).unwrap().display()));
+    act(cx, "file.edit");
     cx.input("X");
     wait_until(cx, |cx| {
         cx.find(tab.clone())

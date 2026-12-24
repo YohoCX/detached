@@ -74,14 +74,14 @@ pub(super) fn head(path: &str, place: Option<&str>, read_only: bool, show_name: 
         .child(words)
 }
 
-/// Between the text of a Markdown file as it reads and as it is written.
+/// Between reading a file and editing it.
 pub(super) fn reading(
-    reads: bool,
-    change: impl Fn(bool, &mut Window, &mut gpui_kit::App) + 'static,
+    edits: bool,
+    edit: impl Fn(bool, &mut Window, &mut gpui_kit::App) + 'static,
 ) -> Segmented {
-    segmented("viewer.md", "How the file is shown", ["Read", "Source"])
-        .picked(usize::from(!reads))
-        .on_pick(move |n, window, cx| change(n == 0, window, cx))
+    segmented("viewer.md", "How the file is shown", ["Read", "Edit"])
+        .picked(usize::from(edits))
+        .on_pick(move |n, window, cx| edit(n == 1, window, cx))
 }
 
 pub(super) fn conflicts() -> Banner {

@@ -510,3 +510,54 @@ fn a_multiline_quote_has_copy_in_sight_and_right_click_copies_markdown(cx: &mut 
     let raw = cx.read_from_clipboard().and_then(|c| c.text());
     assert_eq!(raw.as_deref(), Some(md));
 }
+
+#[gpui_kit::test]
+fn a_long_page_opens_at_a_line_and_tells_the_one_it_is_scrolled_to(cx: &mut TestAppContext) {
+    let text = "one\ntwo\n\n".repeat(PIECE);
+    let options = Options {
+        page: true,
+        ..Options::default()
+    };
+    let (md, mut window) = drawn(&text, options, cx);
+    let line = |cx: &mut VisualTestContext| md.read_with(cx, |m, cx| m.line(cx));
+    let top = |cx: &mut VisualTestContext| {
+        md.read_with(cx, |m, cx| {
+            m.state.read(cx).list_state().logical_scroll_top().item_ix
+        })
+    };
+    assert_eq!(line(&mut window), None, "it was not scrolled");
+    md.update(&mut window, |m, cx| m.show_line(302, cx));
+    settle(&mut window);
+    assert_eq!(top(&mut window), 100);
+    assert_eq!(line(&mut window), None, "it stands where it was put");
+    md.update(&mut window, |m, cx| {
+        m.state.read(cx).list_state().scroll_to(ListOffset {
+            item_ix: 40,
+            offset_in_item: px(0.),
+        });
+        cx.notify();
+    });
+    settle(&mut window);
+    assert_eq!(line(&mut window), Some(121));
+    md.update(&mut window, |m, cx| m.show_line(3 * PIECE as u32 - 2, cx));
+    settle(&mut window);
+    assert_eq!(line(&mut window), None, "the end does not go to the top");
+}
+
+#[gpui_kit::test]
+fn a_page_not_drawn_yet_opens_at_a_line(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+    let text = "one\ntwo\n\n".repeat(2 * PIECE);
+    let options = Options {
+        page: true,
+        ..Options::default()
+    };
+    let md = cx.new(|cx| Markdown::new(text, options, cx));
+    md.update(cx, |m, cx| m.show_line(302, cx));
+    let view = md.clone();
+    let mut window = stage(cx, move |_, _| view.clone());
+    settle(&mut window);
+    let top = |m: &Markdown, cx: &App| m.state.read(cx).list_state().logical_scroll_top().item_ix;
+    assert_eq!(md.read_with(&window, top), 100);
+}

@@ -40,7 +40,7 @@ The bundled files hold every token with its value.
 
 | Tokens | What they color |
 | --- | --- |
-| `ground`, `panel`, `code`, `popup` | The window, panes, code views, menus and fields |
+| `ground`, `panel`, `code`, `popup` | The window, panes, code in a chat or a document, menus and fields |
 | `card` | Cards in the dark; in the light a card is of `popup` with an edge |
 | `fg`, `muted`, `faint`, `line` | Text, secondary text, small words such as a time, separators |
 | `primary`, `primary_hover`, `primary_fg` | The main button and a switch that is on |

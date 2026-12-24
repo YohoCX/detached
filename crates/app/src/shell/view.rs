@@ -14,7 +14,7 @@ use kernel::resource::Interest;
 use kernel::session;
 use kernel::workspace::Workspace;
 use kit::basis::column;
-use kit::frame::{frame, next_keys, top_bar};
+use kit::frame::{Over, frame, next_keys, top_bar};
 use kit::tokens::{space, width, window as size};
 
 use super::{Shell, current_view, data, ground, menu, mission, remote_state};
@@ -251,6 +251,7 @@ impl Shell {
         let beside = super::menu_beside(window, cx);
         let alone = |page: gpui_kit::Div| mission::Parts {
             page: page.into_any_element(),
+            over: Over::Panel,
             panel: None,
         };
         let sheet = || column().size_full().gap_0();
@@ -273,6 +274,7 @@ impl Shell {
         } else {
             mission::Parts {
                 page: self.page(!beside, band, window, cx),
+                over: Over::Panel,
                 panel: None,
             }
         };
@@ -286,7 +288,7 @@ impl Shell {
             .when_some(parts.panel, |frame, (view, width)| {
                 frame.panel(view, width, mission::resize)
             });
-        settings::on_ground(framed, has_panel, cx)
+        settings::on_ground(framed, parts.over, has_panel, cx)
     }
 
     fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

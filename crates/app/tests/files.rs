@@ -2,6 +2,8 @@
 mod changes;
 #[path = "files/explorer.rs"]
 mod explorer;
+#[path = "files/reading.rs"]
+mod reading;
 #[path = "files/viewer.rs"]
 mod viewer;
 
@@ -21,8 +23,8 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::base::test_support::{TextSnapshot, texts};
 use gpui_kit::test::{ElementSnapshot, TestQueryExt, TestWindowExt};
 use gpui_kit::{
-    AppContext, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render, Styled,
-    TestAppContext, VisualContext, VisualTestContext, Window, div, point, px,
+    AppContext, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
+    ScrollDelta, Styled, TestAppContext, VisualContext, VisualTestContext, Window, div, point, px,
 };
 use kernel::doc::Doc;
 use kernel::invalidate;

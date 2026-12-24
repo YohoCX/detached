@@ -14,6 +14,7 @@ use kernel::workspace::Workspace;
 use kit::basis::{self as text, body, column, scroll, tiny};
 use kit::code::code;
 use kit::patterns::{ListRow, empty, list_row, section};
+use kit::theme::colors;
 use kit::tokens::{radius, space};
 
 use super::{Loaded, QuickLook, QuickLookItem};
@@ -36,12 +37,15 @@ fn filled(id: &'static str, name: impl Into<SharedString>) -> ObservedElement<St
 
 impl QuickLook {
     pub(super) fn body(&self, name: &str, cx: &Context<Self>) -> AnyElement {
+        let ground = colors(cx).code;
         match &self.loaded {
             Loaded::Loading => filled("ql.loading", "Loading").child(empty("Loading…")),
-            Loaded::Diff(view) => filled("ql.diff", format!("Diff · {name}")).child(view.clone()),
-            Loaded::Code { lang, state, .. } => {
-                filled("ql.code", format!("{lang} · {name}")).child(code(name.to_owned(), state))
-            }
+            Loaded::Diff(view) => filled("ql.diff", format!("Diff · {name}"))
+                .bg(ground)
+                .child(view.clone()),
+            Loaded::Code { lang, state, .. } => filled("ql.code", format!("{lang} · {name}"))
+                .bg(ground)
+                .child(code(name.to_owned(), state)),
             Loaded::Markdown { view, .. } => {
                 filled("ql.markdown", name.to_owned()).child(view.clone())
             }

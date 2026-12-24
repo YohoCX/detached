@@ -19,6 +19,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder,
+    px, transparent_black,
 };
 
 pub use gpui_kit::base::input::EditorState;
@@ -53,8 +54,8 @@ pub struct Code {
     demo_words: Option<Vec<Word>>,
 }
 
-/// The text of `state`, as large as its place and only to read. `name` is what a screen reader calls
-/// it; the language is the state's, by the name of a `highlight::Language`.
+/// The text of `state`, as large as its place, on the ground of that place and only to read. `name` is
+/// what a screen reader calls it; the language is the state's, by the name of a `highlight::Language`.
 pub fn code(name: impl Into<SharedString>, state: &Entity<EditorState>) -> Code {
     Code {
         name: name.into(),
@@ -125,10 +126,7 @@ impl RenderOnce for Code {
         if is_new {
             indented.write(cx, true);
         }
-        let plugin = window.use_keyed_state(("plugin_layer", id), cx, |_, cx| {
-            PluginLayer::new(&self.state, cx)
-        });
-        plugin.update(cx, |layer, cx| {
+        PluginLayer::of(&self.state, cx).update(cx, |layer, cx| {
             layer.sync(&self.state, self.notes.as_ref(), cx);
         });
         let words = window.use_keyed_state(("code.words", id), cx, |_, cx| {
@@ -146,12 +144,18 @@ impl RenderOnce for Code {
                 state.set_tab_size(indent(state.text()), cx);
             }
         });
+        // The base lays the line numbers over text that slides sideways.
+        let numbers = match self.state.read(cx).scroll_offset().x < px(0.) {
+            true => c.popover,
+            false => transparent_black(),
+        };
         let style = InputEditorStyle {
+            foreground: c.plain(),
             highlight_styles: Arc::new(highlight::Colors::of(c)),
-            editor_active_line: self.editable.then_some(c.card),
-            editor_gutter_background: Some(c.code),
+            editor_active_line: self.editable.then_some(c.hov),
+            editor_gutter_background: Some(numbers),
             fold_icon_renderer: self.fold_mark,
-            ..look(c, c.code)
+            ..look(c, transparent_black())
         };
         let editor = Editor::new(&self.state);
         let typed = self.state.clone();
@@ -194,8 +198,7 @@ impl RenderOnce for Code {
             .test_support()
             .relative()
             .size_full()
-            .bg(c.code)
-            .text_color(c.t1)
+            .text_color(c.plain())
             .font_family(theme(cx).mono.clone())
             .text_size(tokens::text::code())
             .line_height(height::line())

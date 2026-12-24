@@ -76,9 +76,8 @@ fn a_late_read_of_the_same_file_in_another_workspace_leaves_focus_in_the_shown_t
 #[gpui_kit::test]
 fn a_file_at_a_ref_shows_the_ref_and_its_text(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
-    md_source(cx);
     let app = cx.sb.repo("app");
-    open(cx, &app, Some("main"), "README.md", None);
+    open(cx, &app, Some("main"), "README.md", Some(1));
     shown(cx, "line 60");
     assert_eq!(editor_text(cx), Some(readme_text(&[])));
     assert_eq!(label(cx, "viewer.place").as_deref(), Some("app @ main"));
@@ -311,6 +310,7 @@ fn a_local_save_checks_the_disk_before_the_file_watch_returns(cx: &mut TestAppCo
     let dirty = |cx: &mut VisualTestContext| is_dirty(cx, tab);
     open(cx, &root, None, "a/notes.txt", Some(1));
     shown(cx, "base");
+    act(cx, "file.edit");
     cx.input("my ");
     wait_until(cx, dirty);
 
@@ -404,9 +404,8 @@ fn closing_a_changed_file_tab_asks_and_a_disk_change_is_offered_to_it(cx: &mut T
 #[gpui_kit::test]
 fn show_diff_compares_a_file_with_its_ref_or_with_head(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
-    md_source(cx);
     let app = cx.sb.repo("app");
-    open(cx, &app, Some("main"), "README.md", None);
+    open(cx, &app, Some("main"), "README.md", Some(1));
     shown(cx, "line 60");
     cx.press("secondary-d");
     wait_until(cx, |cx| {
@@ -916,6 +915,7 @@ fn host_edits_survive_a_drop_and_reopen_until_saved_by_the_user(outer: &mut Test
     });
     open(&mut app, &host.path, None, "notes.txt", Some(1));
     shown(&mut app, "host before");
+    act(&mut app, "file.edit");
     app.input("X");
     assert_eq!(editor_text(&mut app).as_deref(), Some("Xhost before\n"));
     let notes = host.path.join("notes.txt");
@@ -934,6 +934,7 @@ fn host_edits_survive_a_drop_and_reopen_until_saved_by_the_user(outer: &mut Test
     let doc = Doc::Loose(loose.display().to_string());
     app.workspace(|w, cx| w.show_tab(doc.clone(), true, cx));
     shown(&mut app, "loose before");
+    act(&mut app, "file.edit");
     app.input("Y");
     host.drop_link(&mut app);
     app.press("secondary-s");
@@ -1015,6 +1016,7 @@ fn disk_conflict_compare_shows_disk_vs_draft_diff_and_toggles_back(cx: &mut Test
     let repo_path = root.display().to_string();
     open(cx, &root, None, "notes.txt", Some(1));
     shown(cx, "base line");
+    act(cx, "file.edit");
     cx.input("draft ");
     wait_until(cx, |cx| is_dirty(cx, "doc.file.notes.txt"));
 
@@ -1146,6 +1148,7 @@ fn a_file_changed_on_disk_keeps_its_choices_in_sight_in_a_narrow_window(cx: &mut
     let repo_path = root.display().to_string();
     open(cx, &root, None, "notes.txt", Some(1));
     shown(cx, "base line");
+    act(cx, "file.edit");
     cx.input("draft ");
     wait_until(cx, |cx| is_dirty(cx, "doc.file.notes.txt"));
     write(&root, [("notes.txt", "disk line\n")]);

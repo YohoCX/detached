@@ -207,6 +207,7 @@ fn workspace_finish_keeps_the_other_workspace_running_and_preserves_its_own_repo
     wait_until(&mut app, |app| {
         editor_text(app).as_deref() == Some(DIRTY_TEXT)
     });
+    act(&mut app, "file.edit");
     app.press("secondary-a");
     app.input(DRAFT_TEXT);
     wait_until(&mut app, |app| {

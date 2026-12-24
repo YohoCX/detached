@@ -5,9 +5,9 @@ use detached_core::git::diff::{format_text, text_version};
 use detached_core::types::Content;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas,
-    div, point, px,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, canvas, div, point, px,
 };
 use kit::input::{Position, RopeExt};
 
@@ -30,13 +30,21 @@ use kit::tokens::radius;
 const SAVE_CONFLICT: &str =
     "The file changed on disk. Choose which version to keep in the file tab.";
 
+/// Escape, with nothing left to save.
+pub(super) struct Done;
+
+impl EventEmitter<Done> for Code {}
+
 pub(super) struct Code {
     editor: Entity<EditorState>,
     /// A line to center once the editor is laid out.
     center: Option<u32>,
     restored: Option<ViewPosition>,
     file: Option<(Scope, FileSource)>,
+    /// Whether it can be edited at all.
     editable: bool,
+    /// Whether it is in Edit and not in Read, once it was opened.
+    edit: Option<bool>,
     dirty: bool,
     saving: bool,
     kept: Option<Draft>,
@@ -57,7 +65,7 @@ impl Code {
             if matches!(e, InputEvent::Change) {
                 if this.editable {
                     this.reload_requested = false;
-                    this.dirty = true;
+                    this.compare_with_disk(cx);
                 }
                 this.plugin.update(cx, |p, cx| p.text_changed(cx));
                 cx.notify();
@@ -70,6 +78,7 @@ impl Code {
             restored: None,
             file: None,
             editable: false,
+            edit: None,
             dirty: false,
             saving: false,
             kept: None,
@@ -131,6 +140,65 @@ impl Code {
     pub(super) fn set_editable(&mut self, editable: bool, cx: &mut Context<Self>) {
         self.editable = editable;
         cx.notify();
+    }
+
+    /// Another file comes in the place of this one.
+    pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
+        self.edit = None;
+        self.set_editable(false, cx);
+        self.set_file(None);
+        self.detach_plugin(cx);
+    }
+
+    pub(super) fn editing(&self) -> bool {
+        self.editable && self.edit == Some(true)
+    }
+
+    /// Decides once what the file is opened in: with a draft or nothing to read yet, in Edit.
+    pub(super) fn open(&mut self, edit: bool, cx: &App) {
+        let edit = edit || self.dirty || self.editor.read(cx).text().len() == 0;
+        self.edit.get_or_insert(edit);
+    }
+
+    pub(super) fn set_edit(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.edit = Some(on);
+        cx.notify();
+    }
+
+    /// Puts a caret that is out of sight on the first whole line in sight: typing scrolls nothing.
+    pub(super) fn bring_caret(&self, cx: &mut Context<Self>) {
+        let line = self.line_in_sight(cx) as usize - 1;
+        self.editor.update(cx, |e, cx| {
+            if e.cursor_position().line as usize != line {
+                let (at, scroll) = (e.text().line_start_offset(line), e.scroll_offset());
+                e.set_selected_range(at..at, cx);
+                e.set_scroll_offset(scroll, cx);
+            }
+        });
+    }
+
+    /// The caret's line, or the first whole one in sight when that is not. Counted from 1.
+    pub(super) fn line_in_sight(&self, cx: &App) -> u32 {
+        let e = self.editor.read(cx);
+        let caret = e.cursor_position().line;
+        match e.visible_row_range() {
+            Some(rows) if !rows.contains(&(caret as usize)) => {
+                (rows.start + 2).min(rows.end) as u32
+            }
+            _ => caret + 1,
+        }
+    }
+
+    /// A text equal to the one on disk is not changed and needs no draft.
+    fn compare_with_disk(&mut self, cx: &mut Context<Self>) {
+        let disk = self.external.as_ref().unwrap_or(&self.disk).as_deref();
+        let text = self.editor.read(cx).text();
+        self.dirty = disk.is_none_or(|disk| text.len() != disk.len() || *text != disk);
+        if !self.dirty {
+            self.disk = self.external.take().unwrap_or_else(|| self.disk.take());
+            self.compare = None;
+            self.remove_draft(cx).detach();
+        }
     }
 
     pub(super) fn unsaved(&self) -> bool {
@@ -605,7 +673,10 @@ impl Render for Code {
             match e.line_height() {
                 Some(h) => {
                     let view = e.input_bounds().size.height;
-                    let top = (h * (line - 1) as f32 - (view - h) / 2.).max(px(0.));
+                    let row = line as usize - 1;
+                    let rows = e.display_map().buffer_line_to_display_row_range(row);
+                    let row = rows.map_or(row, |rows| rows.start);
+                    let top = (h * row as f32 - (view - h) / 2.).max(px(0.));
                     let x = e.scroll_offset().x;
                     self.editor
                         .update(cx, |e, cx| e.set_scroll_offset(point(x, -top), cx));
@@ -627,12 +698,12 @@ impl Render for Code {
                 let p = self.plugin.read(cx);
                 let plugin = self.plugin.clone();
                 let mut editor = code("Text of the file", &self.editor)
-                    .editable(self.editable)
+                    .editable(self.editing())
                     .notes(p.notes())
                     .on_run(move |line, _, cx| {
                         plugin.update(cx, |p, cx| p.run_mark(line, cx));
                     });
-                if let Some(ask) = p.words(self.editable) {
+                if let Some(ask) = p.words(self.editing()) {
                     editor = editor.words(ask);
                 }
                 let view = div()
@@ -644,6 +715,12 @@ impl Render for Code {
                     })
                     .size_full()
                     .min_h_0()
+                    .on_key_down(cx.listener(|c, e: &KeyDownEvent, _, cx| {
+                        if e.keystroke.key == "escape" && c.editing() && !c.unsaved() {
+                            cx.stop_propagation();
+                            cx.emit(Done);
+                        }
+                    }))
                     .child(editor);
                 if let Some(pane) = p.pane() {
                     let plugin = self.plugin.clone();

@@ -140,6 +140,7 @@ pub(super) const SECTIONS: &[Section] = &[
                         colors: Vec::new(),
                         problems: vec![ProblemNote {
                             line: 9,
+                            chars: None,
                             error: false,
                             message: "The log is long".into(),
                         }],

@@ -549,6 +549,7 @@ fn notes_of(read: &ReadResult) -> Notes {
     });
     let problems = read.problems.iter().map(|p| ProblemNote {
         line: p.line,
+        chars: p.start.zip(p.end).map(|(start, end)| start..end),
         error: p.level == ProblemLevel::Error,
         message: p.message.clone().into(),
     });

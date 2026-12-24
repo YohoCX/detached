@@ -141,18 +141,27 @@ impl Colors {
         self.t1.l > 0.5
     }
 
+    /// Plain text in a file, a little quieter than words.
+    pub fn plain(&self) -> Hsla {
+        self.t2.blend(self.t1.opacity(0.5))
+    }
+
     /// Behind selected text.
     pub fn selection(&self) -> Hsla {
         self.run.opacity(0.3)
     }
 
-    /// Behind a line that was added or removed, over `code`.
+    /// Behind a line that was added or removed.
     pub fn added(&self) -> Hsla {
-        self.good.opacity(0.1)
+        self.good.opacity(self.tint())
     }
 
     pub fn removed(&self) -> Hsla {
-        self.bad.opacity(0.1)
+        self.bad.opacity(self.tint())
+    }
+
+    fn tint(&self) -> f32 {
+        if self.grounded { 0.08 } else { 0.1 }
     }
 
     /// Behind a sheet.

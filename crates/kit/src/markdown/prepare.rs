@@ -364,15 +364,27 @@ pub(super) fn slug(text: &str) -> String {
         .collect()
 }
 
-/// The first heading whose slug is `id`: its top-level block, a row of the view's list, and its
-/// source range.
-pub(super) fn heading(source: &str, id: &str) -> Option<(usize, Range<usize>)> {
-    // The view's own options, so the blocks are its rows.
+/// The top-level blocks, by the view's own options: the rows of its list.
+fn blocks(source: &str) -> Vec<Node> {
     let mut options = ParseOptions::gfm();
     options.constructs.math_text = true;
     options.constructs.math_flow = true;
-    let root = markdown::to_mdast(source, &options).ok()?;
-    root.children()?.iter().enumerate().find_map(|(i, block)| {
+    match markdown::to_mdast(source, &options) {
+        Ok(Node::Root(root)) => root.children,
+        _ => Vec::new(),
+    }
+}
+
+/// The lines the top-level blocks start at, counted from 1.
+pub(super) fn block_lines(source: &str) -> Vec<usize> {
+    let blocks = blocks(source);
+    let starts = blocks.iter().filter_map(Node::position);
+    starts.map(|p| p.start.line).collect()
+}
+
+/// The first heading whose slug is `id`: its top-level block and its source range.
+pub(super) fn heading(source: &str, id: &str) -> Option<(usize, Range<usize>)> {
+    blocks(source).iter().enumerate().find_map(|(i, block)| {
         let mut found = None;
         visit(block, &mut |n| {
             if let Node::Heading(_) = n

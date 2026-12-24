@@ -2,7 +2,9 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use gpui_kit::{TestAppContext, VisualTestContext, WindowVisibility, div, prelude::*, px};
+use gpui_kit::{
+    Hsla, Rgba, TestAppContext, VisualTestContext, WindowVisibility, div, prelude::*, px,
+};
 use image::RgbImage;
 
 use super::light::{Sky, along};
@@ -10,6 +12,7 @@ use super::mist::{DARK, LIGHT, SIDE};
 use super::snow::Snow;
 use super::*;
 use crate::stage::{settle, stage};
+use crate::theme::{colors_of, names};
 
 const LIT: [Ground; 5] = [
     Ground::Depth,
@@ -27,6 +30,11 @@ const ZONES: Zones = Zones {
 };
 
 type Rgb = [f32; 3];
+
+fn part(color: Hsla) -> Rgb {
+    let c = Rgba::from(color);
+    [c.r, c.g, c.b]
+}
 
 fn rgb(color: u32) -> Rgb {
     let [_, r, g, b] = color.to_be_bytes().map(|c| f32::from(c) / 255.);
@@ -118,6 +126,36 @@ fn words_are_readable_everywhere_on_every_ground() {
                         "{}, dark {dark}, {name} at {x}, {y}: {word:06x} is {is}",
                         kind.name()
                     );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn code_is_readable_across_a_page_on_every_ground() {
+    for (kind, dark) in LIT.iter().flat_map(|k| [(k, true), (k, false)]) {
+        let sky = Sky::of(kind, dark).unwrap();
+        let shade = if dark { DARK } else { LIGHT };
+        let mist = gpui_kit::rgb(shade.color).opacity(shade.words);
+        for name in names() {
+            let c = colors_of(name, dark).unwrap().over_ground();
+            let inks = [c.t2, c.plain(), c.kw, c.ty, c.func, c.string, c.number];
+            for (x, y) in (0..=24).flat_map(|x| (0..=18).map(move |y| (x, y))) {
+                let (x, y) = (250. + 1190. * x as f32 / 24., 900. * y as f32 / 18.);
+                let [r, g, b, a] = sky.at(x / WINDOW.0, y / WINDOW.1);
+                let page = Hsla::from(Rgba { r, g, b, a }).blend(mist.into());
+                let check = |ink: Hsla, under: Hsla| {
+                    let is = contrast(part(ink), part(under));
+                    let kind = kind.name();
+                    assert!(
+                        is >= 4.5,
+                        "{kind}, {name}, dark {dark} at {x}, {y}: {ink:?} is {is}"
+                    );
+                };
+                check(c.t3, page);
+                for under in [page, page.blend(c.added()), page.blend(c.removed())] {
+                    inks.iter().for_each(|ink| check(*ink, under));
                 }
             }
         }

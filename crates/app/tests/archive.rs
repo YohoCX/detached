@@ -302,7 +302,8 @@ fn archive_keeps_legacy_tabs_and_opens_the_transcript_read_only(cx: &mut TestApp
         w.render_frame(cx);
         assert!(w.find("markdown").visible());
     });
-    cx.update(|w, cx| w.within("viewer.md").click(("option", 1usize), cx));
+    assert!(cx.find("viewer.md").is_none(), "it is only read");
+    crate::common::act(cx, "markdown.preview");
     let source = |cx: &mut VisualTestContext| {
         cx.update(|w, cx| {
             w.render_frame(cx);

@@ -1,8 +1,9 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
-    AppContext, Context, ElementId, Entity, Focusable, IntoElement, MouseButton, ParentElement,
-    Render, Styled, Task, TestAppContext, VisualTestContext, Window, WindowOptions,
+    AppContext, Context, ElementId, Entity, Focusable, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Render, Styled, Task, TestAppContext, VisualTestContext, Window,
+    WindowOptions,
     base::{
         input::{EditorState, Rope},
         test_support::texts,
@@ -11,7 +12,7 @@ use gpui_kit::{
     test::TestWindowExt,
 };
 
-use super::{Word, Words, code, indent::indent};
+use super::{ColorSpan, Notes, ProblemNote, Word, Words, code, indent::indent, plugin::RETURNED};
 use crate::highlight::{Language, Syntax};
 use crate::stage::{FIND, dress};
 use crate::theme::colors;
@@ -28,6 +29,8 @@ struct Host {
     /// How many fold marks the last frame has.
     folds: Rc<Cell<usize>>,
     words: Option<Words>,
+    notes: Option<Rc<Notes>>,
+    place: &'static str,
 }
 
 impl Render for Host {
@@ -35,6 +38,7 @@ impl Render for Host {
         let folds = self.folds.clone();
         let mut view = code("main.rs", &self.state)
             .editable(self.editable)
+            .notes(self.notes.clone())
             .fold_mark(move |_, _| {
                 folds.set(folds.get() + 1);
                 div()
@@ -42,7 +46,8 @@ impl Render for Host {
         if let Some(ask) = &self.words {
             view = view.words(ask.clone());
         }
-        div().child(div().w(px(600.)).h(px(200.)).child(view))
+        let place = div().id(self.place).w(px(600.)).h(px(200.));
+        div().child(place.child(view))
     }
 }
 
@@ -75,6 +80,8 @@ impl Stand {
                     editable,
                     folds,
                     words: None,
+                    notes: None,
+                    place: "here",
                 });
                 host = Some(view.clone());
                 view
@@ -474,4 +481,70 @@ fn words_menu_replaces_prefix_walks_scrolls_and_removes_provider(cx: &mut TestAp
     stand.draw();
     stand.write("po");
     assert!(!stand.shows("code.words"));
+}
+
+fn note(stand: &mut Stand, place: &'static str, notes: Notes) {
+    stand.host.update(&mut stand.cx, |host, cx| {
+        (host.place, host.notes) = (place, Some(notes.into()));
+        cx.notify();
+    });
+    stand.draw();
+    stand.draw();
+}
+
+#[gpui_kit::test]
+fn colors_that_come_after_the_editor_moved_are_shown(cx: &mut TestAppContext) {
+    let mut stand = Stand::new("GET /".into(), false, cx);
+    let get = ColorSpan {
+        line: 1,
+        start: 0,
+        end: 3,
+        token: "keyword",
+    };
+    let notes = Notes {
+        colors: vec![get],
+        ..Notes::default()
+    };
+    note(&mut stand, "there", notes);
+    let keyword = stand.cx.update(|_, cx| colors(cx).kw);
+    assert_eq!(RETURNED.take().first(), Some(&(0..3, keyword.into())));
+}
+
+#[gpui_kit::test]
+fn a_problem_underlines_its_words_and_paints_no_block(cx: &mut TestAppContext) {
+    let mut stand = Stand::new("  get {{host}}  \nlet a = 1;".into(), false, cx);
+    let problem = |line, chars, error| ProblemNote {
+        line,
+        chars,
+        error,
+        message: "Not set".into(),
+    };
+    let quads = |stand: &mut Stand| stand.cx.update(|window, _| window.painted_quads().len());
+    let before = quads(&mut stand);
+    let notes = Notes {
+        problems: vec![problem(1, Some(6..14), true), problem(2, None, false)],
+        ..Notes::default()
+    };
+    note(&mut stand, "here", notes);
+    assert_eq!(quads(&mut stand), before);
+    stand.cx.update(|window, cx| {
+        let (c, lines) = (colors(cx), window.painted_underlines());
+        let width = |color| {
+            let of = lines.iter().filter(|line| line.color == color);
+            of.map(|line| line.bounds.size.width.as_f32()).sum::<f32>()
+        };
+        let (host, line) = (width(c.bad), width(c.wait));
+        assert!(host > 0. && line > host, "{host} and {line}");
+        assert!(lines.iter().all(|line| line.wavy == false.into()));
+    });
+}
+
+#[gpui_kit::test]
+fn a_file_stands_on_the_ground_of_its_page(cx: &mut TestAppContext) {
+    let mut stand = Stand::new("let a = 1;".into(), false, cx);
+    stand.cx.update(|window, cx| {
+        let quads = window.painted_quads();
+        let mut solid = quads.iter().filter_map(|quad| quad.background.as_solid());
+        assert!(solid.all(|color| color != colors(cx).code));
+    });
 }

@@ -8,7 +8,7 @@ use gpui_kit::{
 
 use crate::basis::column;
 use crate::theme::{colors, theme};
-use crate::tokens::{height, radius, space, text as size};
+use crate::tokens::{height, space, text as size};
 
 /// `count` lines, each drawn by `line` as high as `height::line`; the place is as wide as the line
 /// `widest`. It fills what it stands in.
@@ -19,7 +19,6 @@ pub fn log<E: IntoElement + 'static>(
     line: impl Fn(usize, &mut Window, &mut App) -> E + 'static,
     cx: &App,
 ) -> Div {
-    let c = colors(cx);
     let lines = uniform_list(id, count, move |range, window, cx| {
         range.map(|n| line(n, window, cx)).collect::<Vec<_>>()
     })
@@ -35,9 +34,7 @@ pub fn log<E: IntoElement + 'static>(
         .w_full()
         .gap_0()
         .p(space::SM)
-        .rounded(radius::ROW)
-        .bg(c.code)
-        .text_color(c.t1)
+        .text_color(colors(cx).t1)
         .font_family(theme(cx).mono.clone())
         .text_size(size::code())
         .line_height(height::line())

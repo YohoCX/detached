@@ -178,5 +178,5 @@ fn body(cx: &App) -> Div {
         .font_family(theme(cx).mono.clone())
         .text_size(size::code())
         .line_height(height::line())
-        .text_color(colors(cx).t1)
+        .text_color(colors(cx).plain())
 }

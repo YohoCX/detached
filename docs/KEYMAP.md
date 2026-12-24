@@ -52,6 +52,7 @@ scrolling or a focus change dismisses the labels.
 | `action.find` | Find action | Cmd+Shift+P, Cmd+Shift+Space Space | M1 | V3 |
 | `file.recent` | Recent files | Cmd+E | M1 | V3 |
 | `editor.gotoLine` | Go to line | Cmd+L | M1 | V2 |
+| `file.edit` | Edit the open file; Escape goes back to reading when nothing is left to save | Cmd+Shift+E | 0.11.2 | F |
 | `file.save` | Save the open file | Cmd+S | 0.7.2 | F |
 | `file.run` | Run the plugin mark at or above the caret | Cmd+Enter | 0.11.1 | F |
 | `file.reveal` | Reveal focused file or chat row in Finder / Show in Folder | Cmd+Shift+R | 0.9.0 | F |
@@ -154,7 +155,7 @@ scrolling or a focus change dismisses the labels.
 
 Chords are bound in the window's context, so a focused text field or editor keeps its own binding of
 a chord: Cmd+[ and Cmd+] (outdent, indent) in an editable multi-line field, and on macOS Cmd+Shift+F
-(replace) in an editor. The viewer's read-only editor is the exception: there the app's chords win,
+(replace) in an editor. A file in Read is the exception: there the app's chords win,
 while Cmd+F (its search) and Cmd+C stay its own. The `jira.board.*` keys work only on the Jira board, and
 N / P for `diff.next` / `diff.prev` work only in a diff, outside text fields.
 

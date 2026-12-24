@@ -31,7 +31,8 @@ pub(crate) fn background(cx: &App) -> Background {
 }
 
 /// `frame` on the ground the window draws under it: the page and the panel are a mist, or solid.
-pub(crate) fn on_ground(frame: Frame, panel: bool, cx: &App) -> AnyElement {
+/// `over` is what the page shows.
+pub(crate) fn on_ground(frame: Frame, over: Over, panel: bool, cx: &App) -> AnyElement {
     let (now, plain) = (background(cx), kit::theme(cx).colors);
     let on = now.ground != Ground::None;
     let framed = if on && now.behind_chat {
@@ -49,7 +50,7 @@ pub(crate) fn on_ground(frame: Frame, panel: bool, cx: &App) -> AnyElement {
             top_right: corner,
             bottom_right: corner,
         };
-        frame.ground(Empty, mist(Over::Chat, left), mist(Over::Panel, right))
+        frame.ground(Empty, mist(over, left), mist(Over::Panel, right))
     } else {
         frame.ground_beside(Empty, plain)
     };

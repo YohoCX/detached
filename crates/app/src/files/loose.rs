@@ -10,18 +10,17 @@ use gpui_kit::{
     SharedString, Styled, Subscription, Task, Window, div,
 };
 
-use super::api::{Links, markdown_options_in};
-use super::code::Code;
+use super::api::Links;
+use super::code::{Code, Done};
 use super::content::{self, Loaded, TabContent};
-use super::head;
 use super::open::{OpenFrom, open_in};
+use super::{head, reading};
 use crate::actions::{self, Group, Registration};
 use crate::dock::DocKind;
 use crate::util::folder_name;
 use kernel::calls::{FileSource, Scope, WorkspaceEdit};
 use kernel::doc::Doc;
 use kernel::resource::Interest;
-use kernel::ui_state;
 use kernel::workspace::Workspace;
 use kit::basis::column;
 use kit::controls::button;
@@ -44,7 +43,7 @@ pub(super) struct Loose {
     preview: Option<Entity<Markdown>>,
     repo: Option<PathBuf>,
     _load: (Interest<TabContent>, Subscription),
-    _code: Subscription,
+    _code: [Subscription; 2],
     _actions: Vec<Registration>,
 }
 
@@ -71,13 +70,23 @@ impl Loose {
         let preview = move |window: &mut Window, cx: &mut App| {
             this.update(cx, |v, cx| {
                 if v.is_markdown() {
-                    v.toggle(v.preview.is_none(), window, cx);
+                    v.edit(v.preview.is_some(), window, cx);
                 }
             })
             .ok();
         };
         let code = cx.new(|cx| Code::new(window, cx));
-        let _code = cx.observe(&code, |_, _, cx| cx.notify());
+        let _code = [
+            cx.observe(&code, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&code, window, |v, _, _: &Done, window, cx| {
+                v.edit(false, window, cx);
+            }),
+        ];
+        let edit_target = cx.weak_entity();
+        let this = cx.weak_entity();
+        let edit = move |window: &mut Window, cx: &mut App| {
+            this.update(cx, |v, cx| v.edit(true, window, cx)).ok();
+        };
         let run_check = cx.weak_entity();
         let this = cx.weak_entity();
         let run_mark = move |_: &mut Window, cx: &mut App| {
@@ -100,6 +109,14 @@ impl Loose {
             _code,
             _actions: vec![
                 actions::register(cx, "file.save", "Save", Group::View, save),
+                actions::register_when(
+                    cx,
+                    "file.edit",
+                    "Edit File",
+                    Group::View,
+                    move |cx| edit_target.upgrade().is_some_and(|v| v.read(cx).can_edit()),
+                    edit,
+                ),
                 actions::register_when(
                     cx,
                     "file.run",
@@ -171,16 +188,20 @@ impl Loose {
             c.attach_plugin(self.scope.clone(), self.path.clone(), repo, cx);
         });
         self.body = Body::Text;
+        let edits = self.is_markdown() && reading::edits_markdown(cx);
+        self.code.update(cx, |c, cx| c.open(edits, cx));
         if let (Some(preview), Some(previous)) = (&self.preview, previous) {
             let text = self.code.read(cx).text(cx);
             if text != previous {
                 preview.update(cx, |m, cx| m.set_text(text, cx));
             }
         } else if first {
-            let on = self.is_markdown()
-                && !self.code.read(cx).unsaved()
-                && ui_state::get("viewer.mdPreview", cx).unwrap_or(true);
-            self.set_preview(on, focus, window, cx);
+            if self.is_markdown() && !self.code.read(cx).editing() {
+                let of = (self.scope.clone(), self.links());
+                self.preview = Some(reading::rendered(&self.code, of, focus, window, cx));
+            } else if focus {
+                self.code.update(cx, |c, cx| c.focus(window, cx));
+            }
         }
         cx.notify();
     }
@@ -195,31 +216,22 @@ impl Loose {
         matches!(self.body, Body::Text) && is_markdown(&self.path)
     }
 
-    fn toggle(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
-        ui_state::set("viewer.mdPreview", on, cx);
-        self.set_preview(on, true, window, cx);
-        cx.notify();
+    /// Whether it is a text that can be changed.
+    fn can_edit(&self) -> bool {
+        self.editable && matches!(self.body, Body::Text)
     }
 
-    fn set_preview(&mut self, on: bool, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if on {
-            let preview = self.preview.get_or_insert_with(|| {
-                let links = Links::Loose {
-                    path: PathBuf::from(&self.path),
-                };
-                let text = self.code.read(cx).text(cx);
-                let opts = markdown_options_in(self.scope.clone(), links, false);
-                cx.new(|cx| Markdown::new(text, opts, cx))
-            });
-            if focus {
-                preview.read(cx).focus_handle(cx).focus(window, cx);
-            }
-        } else {
-            self.preview = None;
-            if focus {
-                self.code.update(cx, |c, cx| c.focus(window, cx));
-            }
+    fn links(&self) -> Links {
+        Links::Loose {
+            path: PathBuf::from(&self.path),
         }
+    }
+
+    /// Goes to Edit or to Read.
+    fn edit(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let of = (self.is_markdown()).then(|| (self.scope.clone(), self.links()));
+        reading::switch(&self.code, &mut self.preview, on, of, window, cx);
+        cx.notify();
     }
 
     fn draft(&self, cx: &App) -> Option<(PathBuf, Draft)> {
@@ -270,10 +282,10 @@ impl Render for Loose {
                     .detach();
                 })
         });
-        let reading = self.is_markdown().then(|| {
+        let reading = self.can_edit().then(|| {
             let this = cx.weak_entity();
-            head::reading(self.preview.is_some(), move |on, window, cx| {
-                this.update(cx, |v, cx| v.toggle(on, window, cx)).ok();
+            head::reading(self.code.read(cx).editing(), move |on, window, cx| {
+                this.update(cx, |v, cx| v.edit(on, window, cx)).ok();
             })
         });
         let shown = self.path.replace('\\', "/");
@@ -331,8 +343,7 @@ impl DocKind for LooseDocs {
     fn input_focus(&self, view: &AnyView, cx: &App) -> Option<gpui_kit::FocusHandle> {
         let view = view.clone().downcast::<Loose>().ok()?;
         let view = view.read(cx);
-        (view.editable && view.preview.is_none() && matches!(view.body, Body::Text))
-            .then(|| view.code.read(cx).input_focus(cx))
+        (view.can_edit() && view.preview.is_none()).then(|| view.code.read(cx).input_focus(cx))
     }
 
     fn unsaved(&self, view: &AnyView, cx: &App) -> bool {

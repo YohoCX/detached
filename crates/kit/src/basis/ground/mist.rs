@@ -8,7 +8,9 @@ use crate::theme::colors;
 /// What stands on the mist.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Over {
+    /// Words in the middle alone.
     Chat,
+    /// Words from side to side, in a page as well.
     Panel,
 }
 

@@ -14,7 +14,7 @@ use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, column, row};
 use kit::controls::icon_button;
-use kit::frame::{frame, narrow};
+use kit::frame::{Over, frame, narrow};
 use kit::input::{Enter, Escape, InputEvent, InputState, MoveDown, MoveUp};
 use kit::patterns::Sought;
 use kit::tokens::{space, width};
@@ -363,7 +363,7 @@ impl Render for Screen {
                     cx.emit(DismissEvent);
                 }
             }))
-            .child(super::ground::on_ground(page, false, cx));
+            .child(super::ground::on_ground(page, Over::Chat, false, cx));
         let all = div().w(vp.width).h(vp.height).child(
             div()
                 .size_full()

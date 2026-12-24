@@ -1,26 +1,26 @@
 //! Plugin marks in the gutter, plugin syntax colors, and line problems for `Code`.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::base::input::{
     self, EditorState, FoldRange, HighlightStyleResolver, InputHighlighter,
-    InputHighlighterFactory, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle,
-    Rope, RopeExt,
+    InputHighlighterFactory, Rope, RopeExt, TextDecoration, TextDecorationCollection,
 };
 use gpui_kit::{
-    AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div,
+    AnyElement, App, AppContext, Context, Entity, EntityId, Global, HighlightStyle,
+    InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, UnderlineStyle, Window, div,
 };
 
 use crate::basis::Icon;
 use crate::controls::{icon_button, tip};
-use crate::find::mark;
 use crate::highlight::{self, Styles};
 use crate::theme::colors;
-use crate::tokens::{self, height, space};
+use crate::tokens::{self, HAIR, height, space};
 
 const LANG_A: &str = "__plugin_a";
 const LANG_B: &str = "__plugin_b";
@@ -53,30 +53,62 @@ pub struct ColorSpan {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProblemNote {
     pub line: u32,
+    /// The characters of the line it is about, or the whole line.
+    pub chars: Option<Range<usize>>,
     pub error: bool,
     pub message: SharedString,
 }
 
+impl ProblemNote {
+    /// The bytes of `line` to underline.
+    fn place(&self, line: &str) -> Range<usize> {
+        let at = |n| line.char_indices().nth(n).map_or(line.len(), |(at, _)| at);
+        let words = self.chars.as_ref().map(|c| at(c.start)..at(c.end));
+        words.filter(|words| !words.is_empty()).unwrap_or_else(|| {
+            let start = line.len() - line.trim_start().len();
+            start..start + line.trim().len()
+        })
+    }
+}
+
 pub(super) type RunHandler = Rc<dyn Fn(u32, &mut Window, &mut App)>;
+
+/// By editor: it keeps the first list of colors it is given, wherever it is drawn later.
+#[derive(Default)]
+struct Layers(HashMap<EntityId, Entity<PluginLayer>>);
+
+impl Global for Layers {}
 
 pub(super) struct PluginLayer {
     spans: Rc<RefCell<Spans>>,
     notes: Option<Rc<Notes>>,
-    problem_marks: RangeDecorationCollection,
+    problem_marks: TextDecorationCollection,
     saved_lang: Option<SharedString>,
     flip: bool,
 }
 
 impl PluginLayer {
-    pub fn new(state: &Entity<EditorState>, cx: &mut Context<Self>) -> Self {
+    pub fn of(state: &Entity<EditorState>, cx: &mut App) -> Entity<Self> {
+        let id = state.entity_id();
+        if let Some(layer) = cx.default_global::<Layers>().0.get(&id) {
+            return layer.clone();
+        }
+        let layer = cx.new(|cx| Self::new(state, cx));
+        cx.global_mut::<Layers>().0.insert(id, layer.clone());
+        cx.observe_release(state, move |_, cx| {
+            cx.global_mut::<Layers>().0.remove(&id);
+        })
+        .detach();
+        layer
+    }
+
+    fn new(state: &Entity<EditorState>, cx: &mut Context<Self>) -> Self {
         let spans = Rc::<RefCell<Spans>>::default();
         let factory = factory_with(Rc::clone(&spans));
         let problem_marks = state.update(cx, |state, cx| {
             state.ensure_highlighter_factory(factory);
-            state.create_range_decorations_collection(Vec::new(), cx)
+            state.create_decorations_collection(Vec::new(), cx)
         });
-        cx.on_release(|layer, cx| layer.problem_marks.dispose(cx))
-            .detach();
         Self {
             spans,
             notes: None,
@@ -148,13 +180,22 @@ impl PluginLayer {
             let row = (p.line as usize)
                 .checked_sub(1)
                 .filter(|row| *row < total)?;
-            let line = text.line_start_offset(row)..text.line_end_offset(row);
-            let tint = if p.error { c.bad } else { c.wait };
-            (!line.is_empty()).then(|| {
-                RangeDecoration::new(line)
-                    .with_style(RangeDecorationStyle::Fill)
-                    .with_color(mark(tint, false))
-            })
+            let start = text.line_start_offset(row);
+            let line = text.slice(start..text.line_end_offset(row)).to_string();
+            let words = p.place(&line);
+            let underline = UnderlineStyle {
+                color: Some(if p.error { c.bad } else { c.wait }),
+                thickness: HAIR,
+                wavy: false,
+            };
+            let style = HighlightStyle {
+                underline: Some(underline),
+                ..Default::default()
+            };
+            Some(TextDecoration::new(
+                start + words.start..start + words.end,
+                style,
+            ))
         });
         self.problem_marks.set(marks.collect::<Vec<_>>(), cx);
     }
@@ -244,6 +285,9 @@ fn factory_with(spans: Rc<RefCell<Spans>>) -> InputHighlighterFactory {
     })
 }
 
+#[cfg(test)]
+thread_local!(pub(super) static RETURNED: std::cell::Cell<Styles> = std::cell::Cell::default());
+
 struct PluginHighlighter {
     tag: SharedString,
     spans: Rc<RefCell<Spans>>,
@@ -275,7 +319,10 @@ impl InputHighlighter for PluginHighlighter {
             let part = r.start.max(range.start)..r.end.min(range.end);
             Some((part, colors.style(token)?))
         });
-        highlight::flatten(range.clone(), styles.collect())
+        let styles = highlight::flatten(range.clone(), styles.collect());
+        #[cfg(test)]
+        RETURNED.set(styles.clone());
+        styles
     }
 
     fn fold_ranges(&self, _: &Rope) -> Vec<FoldRange> {
@@ -345,7 +392,6 @@ pub(super) fn gutter(
         .flex_none()
         .w(height::control())
         .h_full()
-        .bg(c.code)
         .overflow_hidden()
         .children(marks)
         .children(problems);
@@ -376,6 +422,24 @@ mod tests {
             old_end_position: at,
             new_end_position: at,
         }
+    }
+
+    #[test]
+    fn a_problem_is_about_its_characters_or_its_line() {
+        let of = |line: &'static str, chars| {
+            let note = ProblemNote {
+                line: 1,
+                chars,
+                error: true,
+                message: "".into(),
+            };
+            &line[note.place(line)]
+        };
+        assert_eq!(of("  é{{host}} x\r", Some(3..11)), "{{host}}");
+        assert_eq!(of("  é{{host}} x\r", None), "é{{host}} x");
+        assert_eq!(of("  é x", Some(4..99)), "x");
+        assert_eq!(of("  é x", Some(50..99)), "é x");
+        assert_eq!(of("   ", None), "");
     }
 
     fn shown<'a>(text: &'a str, spans: &Spans) -> Vec<&'a str> {

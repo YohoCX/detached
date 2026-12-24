@@ -250,6 +250,7 @@ fn several_files_opened_at_once_each_open_in_a_tab(cx: &mut TestAppContext) {
 fn a_loose_file_is_edited_and_saved(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
     let file = opened(cx, "notes.txt", "plain\ntext\n");
+    act(cx, "file.edit");
     cx.input("X");
     wait_until(cx, |cx| changed(cx, &file));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "plain\ntext\n");
@@ -262,6 +263,7 @@ fn a_loose_file_is_edited_and_saved(cx: &mut TestAppContext) {
 fn closing_a_changed_tab_asks_to_save_or_discard(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
     let file = opened(cx, "notes.txt", "text");
+    act(cx, "file.edit");
     cx.input("X");
     wait_until(cx, |cx| changed(cx, &file));
     close_tab(cx, &file);
@@ -275,6 +277,7 @@ fn closing_a_changed_tab_asks_to_save_or_discard(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "Xtext");
 
     let other = opened(cx, "other.txt", "text");
+    act(cx, "file.edit");
     cx.input("X");
     wait_until(cx, |cx| changed(cx, &other));
     close_tab(cx, &other);
@@ -300,6 +303,7 @@ fn a_change_on_disk_reloads_a_clean_buffer_and_is_offered_to_a_changed_one(
     activate(cx);
     wait_until(cx, |cx| editor_text(cx).as_deref() == Some("second"));
 
+    act(cx, "file.edit");
     cx.input("X");
     wait_until(cx, |cx| changed(cx, &file));
     std::fs::write(&file, "third").unwrap();
@@ -372,6 +376,7 @@ fn closing_two_config_files_identifies_both_repositories_and_keeps_the_failed_dr
             },
             focus,
         );
+        act(app, "file.edit");
         app.input("X");
         wait_until_or(
             app,
@@ -467,6 +472,7 @@ fn closing_the_window_asks_and_saves_or_discards(outer: &mut TestAppContext) {
     std::fs::write(&file, "text").unwrap();
     open(&mut cx, &file);
     wait_until(&mut cx, |cx| editor_text(cx).as_deref() == Some("text"));
+    act(&mut cx, "file.edit");
     cx.input("X");
     wait_until(&mut cx, |cx| changed(cx, &file));
 
@@ -492,6 +498,7 @@ fn closing_the_window_asks_and_saves_or_discards(outer: &mut TestAppContext) {
     std::fs::write(&file, "orig").unwrap();
     open(&mut cx, &file);
     wait_until(&mut cx, |cx| editor_text(cx).as_deref() == Some("orig"));
+    act(&mut cx, "file.edit");
     cx.input("X");
     wait_until(&mut cx, |cx| changed(cx, &file));
     assert!(!cx.simulate_close());
@@ -530,6 +537,7 @@ fn an_unprompted_quit_keeps_drafts_across_restarts_and_save_or_discard_clears_th
     wait_until(&mut cx, |cx| {
         editor_text(cx).as_deref() == Some("repo text\n")
     });
+    act(&mut cx, "file.edit");
     cx.input("R");
     wait_until(&mut cx, repo_dirty);
 
@@ -539,6 +547,7 @@ fn an_unprompted_quit_keeps_drafts_across_restarts_and_save_or_discard_clears_th
     wait_until(&mut cx, |cx| {
         editor_text(cx).as_deref() == Some("loose text")
     });
+    act(&mut cx, "file.edit");
     cx.input("L");
     wait_until(&mut cx, |cx| changed(cx, &loose));
 
@@ -621,6 +630,7 @@ fn an_unprompted_window_close_keeps_drafts_for_the_next_window(outer: &mut TestA
     std::fs::write(&file, "before").unwrap();
     open(&mut cx, &file);
     wait_until(&mut cx, |cx| editor_text(cx).as_deref() == Some("before"));
+    act(&mut cx, "file.edit");
     cx.input("X");
     wait_until(&mut cx, |cx| changed(cx, &file));
 
@@ -642,6 +652,7 @@ fn an_unprompted_window_close_keeps_drafts_for_the_next_window(outer: &mut TestA
 fn explicit_quit_asks_about_live_chats_before_touching_unsaved_edits(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
     let file = opened(cx, "notes.txt", "before");
+    act(cx, "file.edit");
     cx.input("X");
     wait_until(cx, |cx| changed(cx, &file));
     cx.update(|_, cx| {
@@ -682,6 +693,7 @@ fn closing_second_editor_returns_keyboard_to_first_editor(cx: &mut TestAppContex
     });
     let doc = loose_id(&first);
     cx.update(|w, cx| w.double_click(doc, cx));
+    act(cx, "file.edit");
     cx.click("viewer.code");
     assert_eq!(editor(cx).unwrap().focused(), Some(true));
     open(cx, &second);
@@ -735,6 +747,7 @@ fn closing_repository_file_tab_returns_keyboard_to_previous_editor(cx: &mut Test
         editor_text(cx).as_deref() == Some("alpha contents")
     });
     cx.update(|w, cx| w.double_click("doc.file.alpha.txt", cx));
+    act(cx, "file.edit");
     open(cx, "beta.txt");
     wait_until_or(
         cx,

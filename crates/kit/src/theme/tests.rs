@@ -23,6 +23,11 @@ fn readable(what: &str, inks: &[Hsla], under: &[Hsla], place: Hsla) {
     }
 }
 
+/// Of code, but its comments.
+fn inks(c: &Colors) -> [Hsla; 7] {
+    [c.t2, c.plain(), c.kw, c.ty, c.func, c.string, c.number]
+}
+
 fn each(check: impl Fn(&str, Colors)) {
     for (name, dark) in names().flat_map(|n| [(n, true), (n, false)]) {
         let c = colors_of(name, dark).unwrap();
@@ -43,8 +48,9 @@ fn words_are_readable_on_every_surface_they_stand_on() {
         readable(name, &words, &places, c.pane);
         readable(name, &[c.bad], &[c.lift, c.popover], c.pane);
         readable(name, &[c.onpri], &[c.pri, c.pri2], c.pane);
-        let code = [c.t1, c.t2, c.kw, c.ty, c.func, c.string, c.number];
-        readable(name, &code, &[c.code, c.added(), c.removed()], c.code);
+        for place in [c.code, c.pane] {
+            readable(name, &inks(&c), &[place, c.added(), c.removed()], place);
+        }
         readable(name, &c.data, &places, c.pane);
     });
 }
@@ -57,8 +63,7 @@ fn words_are_readable_over_a_ground() {
         let words = [c.t1, c.t2, c.t3, c.good, c.bad, c.wait_word, c.run_word];
         readable(name, &words, &[c.card, c.input, c.popover], mist);
         readable(name, &words[..3], &[c.hov, c.at, c.bub, c.lift], mist);
-        let code = [c.t1, c.t2, c.kw, c.ty, c.func, c.string, c.number];
-        readable(name, &code, &[c.code], mist);
+        readable(name, &inks(&c), &[c.code], mist);
         readable(name, &c.data, &[c.card, c.popover], mist);
         let menu = c.menu();
         readable(name, &[menu.t1, menu.t2, menu.t3], &[c.popover], mist);

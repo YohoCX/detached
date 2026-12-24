@@ -162,8 +162,7 @@ impl Diff {
             .key_context(keys::CONTEXT)
             .role(Role::Document)
             .aria_label(name)
-            .bg(c.code)
-            .text_color(c.t1)
+            .text_color(c.plain())
             .font_family(theme(cx).mono.clone())
             .text_size(text::code())
             .line_height(height::line())
@@ -480,7 +479,11 @@ impl Frame {
         let (Some(marks), side) = (&self.marks, cell.side as usize) else {
             return self.marks(cell).collect();
         };
-        let code = highlight::Colors::of(self.colors);
+        let code = highlight::Colors {
+            // The faint one is lost over the tint of a changed line.
+            comment: self.colors.t2,
+            ..highlight::Colors::of(self.colors)
+        };
         let words = [self.colors.bad, self.colors.good][side].opacity(0.3);
         let words = HighlightStyle {
             background_color: Some(words),
