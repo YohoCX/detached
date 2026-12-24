@@ -13,7 +13,7 @@ use detached_core::council::marks;
 use detached_core::inbox::{Message, Saved, Store, WorkerOutcome, WorkerReport};
 use detached_core::processes::{self, Agents, Definition, gate};
 use detached_core::sessions::tasks::{self, State as Step};
-use detached_core::sessions::{self, finish};
+use detached_core::sessions::{self, Stage, finish};
 use detached_core::settings::WorkLimit;
 use detached_core::state::AppState;
 use detached_core::testutil::claude::fake;
@@ -455,7 +455,12 @@ fn a_finished_mission_brought_back_has_its_worktree_and_its_chat(cx: &mut TestAp
 
     app.click("page.history");
     wait_until(app, |app| {
-        archive::row(app, "Retry payments · Archived").is_some()
+        let gone = app.workspace(|w, _| {
+            let mut sets = w.sessions().iter();
+            let set = sets.find(|s| s.id == topic.set.id);
+            set.is_some_and(|s| s.members.iter().all(|m| m.stage == Stage::Removed))
+        });
+        gone && archive::row(app, "Retry payments · Archived").is_some()
     });
     app.click(("history.more", 0usize));
     let trees = app.find("history.removeTrees").unwrap();
@@ -948,7 +953,8 @@ fn agent_names_use_task_title_and_skip_brief_headers_in_mission_and_agents_tab(
         config = claude(sb, &fake());
         WorkLimit::NoLimit.save(&sb.state).unwrap();
         let topic = topic(sb, &["api"]);
-        topic.add_task(sb, "Search finds words across all files", Step::Now);
+        // Not `Now`, which would start an agent of its own.
+        topic.add_task(sb, "Search finds words across all files", Step::Later);
         marks::mark_repo(&sb.state, &topic.set.members[0].path).unwrap();
         of = Some(topic);
     });
@@ -1177,6 +1183,10 @@ fn waits_for_you_section_sits_between_next_step_and_agents_and_opens_what_waits(
     });
     wait_until(app, |app| app.find(("mission.wait", 0usize)).is_some());
     assert!(shown(app, "Waits for you"));
+    assert!(
+        app.find(("mission.task", 1usize)).is_none(),
+        "the short list does not repeat it"
+    );
     assert_eq!(
         label(app, ("mission.wait", 0usize)).as_deref(),
         Some("Pick the currency")

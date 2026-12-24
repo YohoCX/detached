@@ -167,7 +167,9 @@ impl Tasks {
         let picked: Vec<&Task> = if self.expanded {
             open.into_iter().chain(done.into_iter().rev()).collect()
         } else if !open.is_empty() {
-            open.into_iter().take(super::LIMIT).collect()
+            // `Waits for you` above names these.
+            let rest = open.into_iter().filter(|t| t.state != State::Waiting);
+            rest.take(super::LIMIT).collect()
         } else {
             done.into_iter().rev().take(super::LIMIT).collect()
         };

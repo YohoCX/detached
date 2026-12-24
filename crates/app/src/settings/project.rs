@@ -336,7 +336,7 @@ impl Page {
             .child(self.check.clone())
             .child(
                 setting("repos.default.trust.row", "Council trust")
-                    .about("Councils work without a sandbox")
+                    .about("Workers, checks and Councils run here, without a sandbox")
                     .control(trust),
             )
             .children(forks)

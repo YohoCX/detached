@@ -22,13 +22,17 @@ use kit::tokens::{HAIR, height, space, width};
 use super::ghostty::{self, Cell, Cursor, Gesture, MatchSpan, Rgb, Shape, Term};
 use super::links;
 use super::session::{Grid, Session};
+use crate::util;
 
 pub const CONTEXT: &str = "Terminal";
+/// The characters of a folder's path that the bar shows.
+const PATH_MOST: usize = 40;
 
 /// The path of a terminal's folder; a click copies it.
 pub(crate) fn folder(path: String) -> Button {
-    let copy = crate::util::copy_path(&path);
-    button("terminal.cwd", crate::util::shorten_home(&path))
+    let copy = util::copy_path(&path);
+    let short = util::elide_path(&util::shorten_home(&path), PATH_MOST);
+    button("terminal.cwd", short)
         .quiet()
         .shrinks(width::page())
         .tip(format!("Terminal in {path}. Copy folder path."))

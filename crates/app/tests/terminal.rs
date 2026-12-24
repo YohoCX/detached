@@ -1752,7 +1752,8 @@ fn terminal_strip_hides_with_running_mark_resizes_expands_and_stands_under_whole
     let (bar, path) = ("terminal.strip.bar", "terminal.cwd");
     let bar = cx.find(bar).unwrap().bounds();
     let path = cx.find(path).unwrap();
-    assert_eq!(path.label(), Some(&*repo.display().to_string()));
+    let said = path.label().unwrap();
+    assert!(said.contains('…') && said.ends_with("api"), "{said}");
     assert!(bar.contains(&path.bounds().center()));
     let screen = cx.find(("terminal.row", 0usize)).unwrap().bounds();
     assert!(screen.top() - bar.bottom() < px(12.), "{bar:?} {screen:?}");
