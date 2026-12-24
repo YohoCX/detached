@@ -207,6 +207,19 @@ fn the_gitlab_list_row_opens_the_mr(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_create_form_waits_for_a_status_not_read_yet(cx: &mut TestAppContext) {
+    let (mut app, _forge, _) = open_forge(cx);
+    let cx = &mut app;
+    let (gitlab, _) = on_topic(cx);
+    cx.update(|_, cx| Repo::update(cx, &gitlab, |r, _| r.status = None));
+    act(cx, "mr.create");
+    pick_checkout(cx, "gitlab");
+    wait_until(cx, |cx| cx.find("mr.form").is_some());
+    let from = label(cx, "mr.from");
+    assert_eq!(from.as_deref(), Some("group/app:topic into group/app"));
+}
+
+#[gpui_kit::test]
 fn creates_an_mr_from_the_current_branch(cx: &mut TestAppContext) {
     let (mut app, forge, _) = open_forge(cx);
     let cx = &mut app;

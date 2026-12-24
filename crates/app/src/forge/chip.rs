@@ -49,6 +49,10 @@ fn branch_key(repo: &str, cx: &App) -> Option<String> {
     Some(format!("{branch}\0{upstream}"))
 }
 
+fn unread(repo: &str, cx: &App) -> bool {
+    Repo::get(cx, repo).is_some_and(|r| r.status.is_none())
+}
+
 /// The Create Merge Request form and its action.
 pub struct MrChip {
     scope: Scope,
@@ -186,6 +190,9 @@ impl MrChip {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if unread(&repo, cx) {
+            return self.load_form_once_read(repo, switching, window, cx);
+        }
         if branch_key(&repo, cx).is_none() {
             let text = "Create Merge Request needs a branch with an upstream";
             if switching && let Some(f) = &mut self.form {
@@ -236,6 +243,36 @@ impl MrChip {
                             kernel::activity::say(e.to_string(), true, cx);
                         }
                     }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn load_form_once_read(
+        &mut self,
+        repo: String,
+        switching: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.form_seq += 1;
+        let seq = self.form_seq;
+        let read = kernel::invalidate::status_in(cx, self.scope.id(), &repo);
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
+            read.await;
+            this.update_in(cx, |this, window, cx| {
+                if this.form_seq != seq {
+                    return;
+                }
+                this.sync(cx);
+                if unread(&repo, cx) {
+                    kernel::activity::say("The repository's status did not load", true, cx);
+                } else if switching {
+                    this.load_form(repo, true, window, cx);
+                } else {
+                    this.open_form_for(Some(repo), window, cx);
                 }
             })
             .ok();
