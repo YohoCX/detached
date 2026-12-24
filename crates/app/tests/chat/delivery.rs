@@ -329,7 +329,7 @@ fn lost_request_and_lost_reply_reconcile_one_receipt_on_reconnect(cx: &mut TestA
     };
     let first = read_prompt(&executor.block_test(pipe.rx.next()).unwrap());
     drop(pipe);
-    let retry = wait_status(&mut f.app, "Delivery unconfirmed");
+    let retry = wait_status(&mut f.app, "It may not have arrived");
     assert_eq!(f.count(message), 0);
     f.app.input("next phrase");
     let lookup = f.hold_request();

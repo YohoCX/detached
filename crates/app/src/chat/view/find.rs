@@ -41,7 +41,13 @@ impl Searched for ChatView {
             let text = match item {
                 Item::User(text) | Item::Text(text) | Item::Thought(text) => text.clone(),
                 Item::Note(text) | Item::Error(text) => text.clone(),
+                Item::Tool(_) if self.held_by_ask(*at, item, cx) => return None,
                 Item::Tool(tool) => format!("{} {}", kind(tool), title(tool)),
+                Item::Ask {
+                    tool, questions, ..
+                } => questions
+                    .iter()
+                    .fold(title(tool), |all, q| all + "\n" + &q.question),
                 _ => return None,
             };
             Some((*at, text))

@@ -639,6 +639,14 @@ fn queued_edits_and_removal_undo_preserve_the_composer(cx: &mut TestAppContext) 
     queued_two(cx);
     cx.click("chat.composer");
     cx.input("the next draft");
+    cx.click("chat.queue.0");
+    wait_until(cx, |cx| cx.find("chat.queue.editor").is_some());
+    let numbers = cx.update(|w, _| {
+        let all = texts(w);
+        ["1", "2"].map(|n| all.iter().any(|t| t.text() == n))
+    });
+    assert_eq!(numbers, [true, true], "the one after it keeps its number");
+    cx.click("chat.queue.cancel");
     cx.click("chat.queue.1");
     wait_until(cx, |cx| cx.find("chat.queue.editor").is_some());
     cx.input(" cancelled edit");
@@ -687,6 +695,8 @@ fn stop_puts_the_queued_messages_back_into_the_input(cx: &mut TestAppContext) {
     idle(cx);
     assert!(cx.find("chat.queue.0").is_none());
     assert!(!items(cx).iter().any(|i| i.contains("said two")));
+    cx.input(" more");
+    assert_eq!(composer(cx).value(), Some("two\n\nthree more"));
 }
 
 #[gpui_kit::test]

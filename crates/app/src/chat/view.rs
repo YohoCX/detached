@@ -145,7 +145,7 @@ impl ChatView {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 10)
-                .placeholder(placeholder(p.name))
+                .placeholder(placeholder(p.short_name))
         });
         input.update(cx, |s, cx| {
             s.set_value(draft.text, window, cx);
@@ -337,7 +337,7 @@ impl ChatView {
         let p = chat.provider;
         if self.named != p.id {
             self.named = p.id;
-            let text = placeholder(p.name);
+            let text = placeholder(p.short_name);
             self.input
                 .update(cx, |s, cx| s.set_placeholder(text, window, cx));
         }

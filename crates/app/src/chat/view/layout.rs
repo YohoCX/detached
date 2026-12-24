@@ -186,7 +186,10 @@ impl ChatView {
                 .items_center()
                 .gap(space::XS)
                 // A press on it does not reach the text under it.
-                .children(latest.map(|latest| div().occlude().child(latest)))
+                .children(latest.map(|latest| {
+                    let ground = kit::colors(cx).popover;
+                    div().occlude().rounded_full().bg(ground).child(latest)
+                }))
                 .children(removed)
         })
     }

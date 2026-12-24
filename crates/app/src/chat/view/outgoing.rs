@@ -58,12 +58,12 @@ impl Status {
     pub(super) fn label(self, i: usize) -> impl IntoElement + use<> {
         let label = match self {
             Self::Sending => "Sending…",
-            Self::Accepted => "Accepted by host",
+            Self::Accepted => "Received",
             Self::Queued => "Queued",
             Self::Sent => "Sent",
             Self::Refused => "Refused",
-            Self::Unconfirmed => "Delivery unconfirmed",
-            Self::Checking => "Checking delivery…",
+            Self::Unconfirmed => "It may not have arrived",
+            Self::Checking => "Checking…",
             Self::SavedDraft => "Saved draft",
         };
         div()
@@ -184,7 +184,8 @@ impl ChatView {
         self.input.update(cx, |s, cx| {
             let input = s.value();
             if input.is_empty() {
-                return s.set_value(&text, window, cx);
+                s.set_value(&text, window, cx);
+                return s.set_selected_range(text.len()..text.len(), cx);
             }
             let offset = text.len() + 1;
             let range = s.selected_range();
@@ -455,7 +456,7 @@ impl ChatView {
             let entry = entry.clone();
             let enabled = !chat.terminal && !self.send_paused(cx);
             actions.push(
-                button(("chat.retry", i), "Retry")
+                button(("chat.retry", i), "Try again")
                     .disabled(!enabled)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.retry(entry.clone(), cx);
@@ -465,9 +466,11 @@ impl ChatView {
         }
         if matches!(status, Status::Refused | Status::SavedDraft) {
             let entry = entry.clone();
-            actions.push(button(("chat.restoreDraft", i), "Restore draft").on_click(
-                cx.listener(move |this, _, window, cx| this.restore(&entry, window, cx)),
-            ));
+            actions.push(
+                button(("chat.restoreDraft", i), "Put back in the box").on_click(
+                    cx.listener(move |this, _, window, cx| this.restore(&entry, window, cx)),
+                ),
+            );
         }
         let text = prompt_text(p.draft.text.text(), &p.draft.pasted);
         let files = p

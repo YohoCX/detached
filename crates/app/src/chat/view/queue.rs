@@ -157,10 +157,13 @@ impl ChatView {
         let mut rows: Vec<_> = queue
             .into_iter()
             .enumerate()
-            .map(|(i, (key, title))| self.queue_row(i, key, title, cx))
+            .map(|(i, (key, title))| {
+                let number = i + 1 + usize::from(at.is_some_and(|at| at <= i));
+                self.queue_row((i, number), key, title, cx)
+            })
             .collect();
         if let (Some(at), Some(edit)) = (at, &self.queue_edit) {
-            rows.insert(at, self.queue_editor(edit, cx));
+            rows.insert(at, self.queue_editor(at, edit, cx));
         }
         Some(
             column()
@@ -176,7 +179,13 @@ impl ChatView {
         )
     }
 
-    fn queue_row(&self, i: usize, key: u64, title: String, cx: &Context<Self>) -> AnyElement {
+    fn queue_row(
+        &self,
+        (i, number): (usize, usize),
+        key: u64,
+        title: String,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let id = |part: &str| SharedString::from(format!("chat.queue.{i}{part}"));
         let now = button(id(".now"), "Send now").quiet().on_click(cx.listener(
             move |this, _, window, cx| {
@@ -188,7 +197,7 @@ impl ChatView {
             .on_click(cx.listener(move |this, _, _, cx| this.remove_queued(key, cx)));
         let line = list_row(id(""), title.clone())
             .on(On::Raised)
-            .leading(small((i + 1).to_string()).faint())
+            .leading(small(number.to_string()).faint())
             .trailing(row().gap_0().child(now).child(remove))
             .on_click(cx.listener(move |this, _, window, cx| this.edit_queued(key, window, cx)));
         let to_here = cx.listener(move |this, Queued(key): &Queued, _, cx| {
@@ -197,7 +206,7 @@ impl ChatView {
         movable(id(".place"), i, (Queued(key), title.into()), line, to_here).into_any_element()
     }
 
-    fn queue_editor(&self, edit: &QueueEdit, cx: &Context<Self>) -> AnyElement {
+    fn queue_editor(&self, at: usize, edit: &QueueEdit, cx: &Context<Self>) -> AnyElement {
         let files: Vec<_> = (edit.original.prompt.chips().into_iter())
             .map(|chip| chip.name)
             .collect();
@@ -211,6 +220,8 @@ impl ChatView {
             .test_support()
             .aria_label("Edit queued message")
             .gap(space::XS)
+            .px(space::SM)
+            .py(space::XS)
             .capture_action(cx.listener(|this, e: &Enter, window, cx| {
                 if e.secondary || !(e.shift || window.modifiers().shift) {
                     cx.stop_propagation();
@@ -224,6 +235,12 @@ impl ChatView {
             .child(
                 row()
                     .items_end()
+                    .child(
+                        div()
+                            .self_start()
+                            .pt(space::SM)
+                            .child(small((at + 1).to_string()).faint()),
+                    )
                     .child(div().flex_1().min_w_0().child(field(
                         "chat.queue.text",
                         &edit.input,

@@ -89,6 +89,7 @@ fn wake_item(chat: &Entity<Chat>, run: Option<&Session>, cx: &App) -> Item {
     let target = chat.clone();
     item("chat.wake", "Wake on messages")
         .checked(wake)
+        .place(if wake { "On" } else { "Off" })
         .disabled(!on)
         .on_click(move |_, cx| {
             super::command(

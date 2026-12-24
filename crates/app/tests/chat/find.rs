@@ -38,6 +38,22 @@ fn find_goes_through_what_was_said_and_opens_folded_work(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn find_goes_to_what_was_refused_and_not_to_its_hidden_step(cx: &mut TestAppContext) {
+    let cx = &mut open_seeded(cx, step_by_step);
+    say(cx, ASK);
+    let i = index_of(cx, "Allow Run: rm -rf build waiting");
+    cx.click(("chat.deny", i));
+    assert_eq!(composer(cx).focused(), Some(true));
+    idle(cx);
+    assert!(cx.find(("chat.group", i - 1)).is_none());
+
+    cx.press("secondary-f");
+    cx.input("rm -rf build");
+    // My message and the ask.
+    wait_until(cx, |cx| drawn(cx, "1 of 2"));
+}
+
+#[gpui_kit::test]
 fn a_chat_that_went_on_out_of_sight_opens_at_the_first_unread_line(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     say(cx, "say Read before");
