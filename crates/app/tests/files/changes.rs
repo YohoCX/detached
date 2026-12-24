@@ -208,6 +208,7 @@ fn a_changed_picture_is_shown_as_it_was_and_as_it_is(cx: &mut TestAppContext) {
             sides == ["Before", "Now"]
         })
     });
+    assert!(cx.find("changes.edit").is_none());
 }
 
 #[gpui_kit::test]

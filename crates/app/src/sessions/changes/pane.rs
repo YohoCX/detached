@@ -151,6 +151,14 @@ impl Pane {
             line: self.at(cx),
             doc: None,
         };
+        let edit = self.pictures.is_none().then(|| {
+            button("changes.edit", "Edit")
+                .quiet()
+                .icon(Icon::Edit)
+                .on_click(move |_, window, cx| {
+                    panel::open_doc(Doc::File(at.clone()), window, cx);
+                })
+        });
         let whole = doc.clone();
         row()
             .flex_none()
@@ -167,14 +175,7 @@ impl Pane {
                     .tooltip(tip(place.clone()))
                     .child(small(place).dim()),
             )
-            .child(
-                button("changes.edit", "Edit")
-                    .quiet()
-                    .icon(Icon::Edit)
-                    .on_click(move |_, window, cx| {
-                        panel::open_doc(Doc::File(at.clone()), window, cx);
-                    }),
-            )
+            .children(edit)
             .child(
                 icon_button("changes.whole", Icon::External, "Open in a tab of its own").on_click(
                     move |_, window, cx| {
