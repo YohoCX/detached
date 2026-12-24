@@ -466,22 +466,27 @@ fn within(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> Str
 
 /// What comes up under the pointer over `id`.
 fn tip_of(cx: &mut VisualTestContext, id: &'static str) -> String {
-    let before = cx.update(|w, cx| {
-        w.render_frame(cx);
-        texts(w).len()
-    });
+    let drawn = |cx: &mut VisualTestContext| {
+        settle(cx);
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let all = texts(w).into_iter();
+            all.map(|t| t.text().to_owned()).collect::<Vec<_>>()
+        })
+    };
+    let mut before = drawn(cx);
     cx.update(|w, cx| w.hover(id, cx));
     settle(cx);
     cx.executor().advance_clock(Duration::from_millis(500));
-    settle(cx);
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        let drawn = texts(w).into_iter().skip(before);
-        drawn
-            .map(|t| t.text().to_owned())
-            .collect::<Vec<_>>()
-            .join(" ")
-    })
+    let mut tip = drawn(cx);
+    tip.retain(|text| match before.iter().position(|b| b == text) {
+        Some(i) => {
+            before.swap_remove(i);
+            false
+        }
+        None => true,
+    });
+    tip.join(" ")
 }
 
 /// Opens `trigger`'s drawn menu and picks `label` in it.
@@ -702,7 +707,8 @@ fn disabling_the_selected_provider_keeps_the_first_message_in_the_composer(
         })
     });
     cx.update(|_, cx| detached_app::settings::close(cx));
-    assert!(tip_of(cx, "chat.agent").contains("Codex"));
+    let tip = tip_of(cx, "chat.agent");
+    assert!(tip.contains("Codex"), "{tip}");
     cx.click("chat.input");
     cx.press("enter");
     assert_eq!(composer(cx).value(), Some("hello"));
