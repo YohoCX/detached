@@ -92,7 +92,6 @@ impl Scene {
     pub(super) fn moves(&self, window: &Window, cx: &gpui_kit::App) -> bool {
         self.look.kind.moves()
             && self.look.motion
-            && window.is_window_active()
             && window.visibility().is_visible()
             && !cx.reduce_motion()
     }
@@ -102,10 +101,7 @@ impl Scene {
             (self.seen, self.tick) = (None, None);
             return;
         }
-        let pace = match self.look.kind {
-            Ground::Snow => SNOW,
-            _ => AURORA,
-        };
+        let pace = if self.look.kind.snows() { SNOW } else { AURORA };
         let now = cx.background_executor().now();
         if let Some(seen) = self.seen.replace(now) {
             // A window that was away does not jump.
@@ -205,7 +201,7 @@ impl Scene {
                 let _ = window.paint_image(place, whole, corners.into(), layer.clone(), 0, false);
             }
         }
-        if let (Ground::Snow, Some(zones)) = (&self.look.kind, self.look.zones) {
+        if let Some(zones) = self.look.zones.filter(|_| self.look.kind.snows()) {
             let snow = self.snow.get_or_insert_with(Snow::new);
             snow.paint(time, place, zones, window);
         }

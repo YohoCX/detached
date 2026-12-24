@@ -7,7 +7,7 @@ Decided 2026-12-22 by the owner, on a sample drawn as a whole window in both mod
 - Behind the window stands a ground of the owner's choice: None, Depth, Aurora, Sunset, Snow or a picture of one's own. The
   menu is straight on it, the chat and the panel are a mist over it, and `Behind the chat` off makes them solid.
 - Graphite takes the place of Stillness among [the four themes](2026-12-22-four-themes.md).
-- Motion stops when the window is not active or the system asks for less motion. Snow is offered at New Year and never
+- Motion stops when [the window is not seen](2026-12-24-motion-while-seen.md) or the system asks for less motion. Snow is offered at New Year and never
   turns on by itself.
 
 Why: the looks before it were flat and heavy at once. The owner picked Graphite's buttons and the gradient of another

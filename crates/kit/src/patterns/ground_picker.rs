@@ -86,22 +86,25 @@ impl GroundPicker {
 }
 
 const COLUMNS: usize = 3;
-const TILES: usize = 6;
+const TILES: usize = 7;
 
-fn tiles(now: &Background) -> [(Ground, &'static str); TILES] {
+/// The person's own picture is the last, and `Night` is there in a dark theme alone.
+fn tiles(now: &Background, dark: bool) -> Vec<(Ground, &'static str)> {
     let own = now.picture.clone().map_or(Ground::None, Ground::Picture);
     let named = |ground: Ground| {
         let name = ground.name();
         (ground, name)
     };
-    [
+    let mut all = vec![
         named(Ground::None),
         named(Ground::Depth),
         named(Ground::Aurora),
         named(Ground::Sunset),
         named(Ground::Snow),
-        (own, "Your picture"),
-    ]
+    ];
+    all.extend(dark.then(|| named(Ground::Night)));
+    all.push((own, "Your picture"));
+    all
 }
 
 /// The tile the arrows are at.
@@ -112,7 +115,7 @@ struct Walk {
 
 impl Walk {
     fn go(&mut self, to: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(to) = to.filter(|to| *to < TILES) {
+        if let Some(to) = to {
             self.at = to;
             self.focus[to].focus(window, cx);
             cx.notify();
@@ -162,7 +165,7 @@ fn picture(ground: &Ground, own: bool, c: Colors) -> Div {
         .when(!empty, |d| {
             d.child(still(ground.clone(), c.dark()).corners(radius::TILE))
         })
-        .when(*ground == Ground::Snow, |d| d.children(stars))
+        .when(ground.snows(), |d| d.children(stars))
         .when(empty, |d| d.child(Icon::Plus))
         .child(edge)
 }
@@ -170,17 +173,18 @@ fn picture(ground: &Ground, own: bool, c: Colors) -> Div {
 impl RenderOnce for GroundTiles {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = colors(cx);
-        let all = tiles(&self.now);
-        let own = TILES - 1;
+        let all = tiles(&self.now, c.dark());
+        let own = all.len() - 1;
         let picked = match &self.now.ground {
             Ground::Picture(_) => own,
+            Ground::Night if !c.dark() => own - 1,
             ground => all.iter().position(|(g, _)| g == ground).unwrap_or(0),
         };
         let walk = window.use_keyed_state("walk", cx, |_, cx| Walk {
             at: picked,
             focus: std::array::from_fn(|_| cx.focus_handle()),
         });
-        let (at, focus) = (walk.read(cx).at, walk.read(cx).focus.clone());
+        let (at, focus) = (walk.read(cx).at.min(own), walk.read(cx).focus.clone());
         let tile = |n: usize, (ground, name): (Ground, &'static str)| {
             let picked = n == picked;
             let drawn = picture(&ground, n == own, c).when(picked, |d| {
@@ -216,7 +220,7 @@ impl RenderOnce for GroundTiles {
             Radio::new(("ground", n))
                 .accessibility_label(name)
                 .checked(picked)
-                .set_position(n + 1, TILES)
+                .set_position(n + 1, own + 1)
                 .tab_stop(n == at)
                 .track_focus(&focus[n])
                 .relative()
@@ -237,16 +241,20 @@ impl RenderOnce for GroundTiles {
                 .on_click(move |_, window, cx| press(window, cx))
         };
         let mut drawn = all.into_iter().enumerate().map(|(n, t)| tile(n, t));
-        let rows = [(); TILES / COLUMNS].map(|()| {
+        let rows: Vec<_> = std::iter::from_fn(|| {
             let of: Vec<_> = drawn.by_ref().take(COLUMNS).collect();
-            row().w_full().children(of)
-        });
+            (!of.is_empty()).then(|| row().w_full().children(of))
+        })
+        .collect();
         let go = |to: Option<usize>| {
             let walk = walk.clone();
             move |window: &mut Window, cx: &mut App| walk.update(cx, |w, cx| w.go(to, window, cx))
         };
-        let (left, right) = (go(at.checked_sub(1)), go(Some(at + 1)));
-        let (up, down) = (go(at.checked_sub(COLUMNS)), go(Some(at + COLUMNS)));
+        let (left, right) = (go(at.checked_sub(1)), go(Some((at + 1).min(own))));
+        let (up, down) = (
+            go(at.checked_sub(COLUMNS)),
+            go(Some((at + COLUMNS).min(own))),
+        );
         RadioGroup::new("grounds")
             .aria_label("Background")
             .key_context(KEYS)
@@ -374,14 +382,21 @@ mod tests {
         assert_eq!(now.borrow().ground, Ground::Depth);
         press(&mut cx, &["enter"]);
         assert_eq!(now.borrow().ground, Ground::Sunset);
-        press(&mut cx, &["right", "right", "right", "space"]);
+        press(&mut cx, &["right", "down", "right", "space"]);
         assert_eq!((asked.get(), &now.borrow().ground), (1, &Ground::Sunset));
-        cx.update(|w, _| {
-            let own = w.find(("ground", 5_usize));
+        cx.update(|w, cx| {
+            let own = w.find(("ground", tiles(&now.borrow(), colors(cx).dark()).len() - 1));
             assert_eq!(own.focused(), Some(true));
             assert_eq!(own.role(), Some(Role::RadioButton));
             assert_eq!(own.label(), Some("Your picture"));
         });
+    }
+
+    #[test]
+    fn snow_on_black_is_offered_in_the_dark_alone() {
+        let names = |dark| tiles(&Background::default(), dark).into_iter().map(|t| t.1);
+        assert!(names(true).any(|n| n == "Night snow"));
+        assert!(names(false).all(|n| n != "Night snow"));
     }
 
     #[gpui_kit::test]
@@ -392,7 +407,10 @@ mod tests {
         cx.update(|w, _| w.refresh());
         for asks in [0, 1] {
             settle(&mut cx);
-            cx.update(|w, cx| w.click(("ground", 5_usize), cx));
+            cx.update(|w, cx| {
+                let own = tiles(&now.borrow(), colors(cx).dark()).len() - 1;
+                w.click(("ground", own), cx);
+            });
             assert_eq!(now.borrow().ground, Ground::Picture(path.clone()));
             assert_eq!(asked.get(), asks);
         }

@@ -65,6 +65,10 @@ pub const SECTIONS: &[Section] = &[
                 state: "Snow",
                 draw: |_, cx| small(Ground::Snow, cx),
             },
+            Cell {
+                state: "Night snow",
+                draw: |_, cx| small(Ground::Night, cx),
+            },
         ],
     },
     Section {

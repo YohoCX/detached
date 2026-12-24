@@ -19,6 +19,7 @@ pub(crate) fn background(cx: &App) -> Background {
         Kind::Aurora => Ground::Aurora,
         Kind::Sunset => Ground::Sunset,
         Kind::Snow => Ground::Snow,
+        Kind::Night => Ground::Night,
         Kind::Picture => picture.clone().map_or(Ground::None, Ground::Picture),
     };
     Background {
@@ -66,6 +67,7 @@ pub(crate) fn set_background(to: Background, cx: &mut App) {
         Ground::Aurora => Kind::Aurora,
         Ground::Sunset => Kind::Sunset,
         Ground::Snow => Kind::Snow,
+        Ground::Night => Kind::Night,
         Ground::Picture(_) => Kind::Picture,
     };
     let choice = Choice {

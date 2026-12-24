@@ -100,7 +100,7 @@ fn backgrounds(cx: &App) -> impl IntoElement + use<> {
         .child(div().py(space::SM).child(ground::tiles(cx)))
         .child(
             setting("settings.ground.motion.row", "Motion")
-                .about("Aurora drifts and snow falls while the window is in front")
+                .about("Aurora drifts and snow falls while the window can be seen")
                 .control(motion),
         )
         .child(

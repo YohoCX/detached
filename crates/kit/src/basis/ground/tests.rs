@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use gpui_kit::{TestAppContext, VisualTestContext, div, prelude::*, px};
+use gpui_kit::{TestAppContext, VisualTestContext, WindowVisibility, div, prelude::*, px};
 use image::RgbImage;
 
 use super::light::{Sky, along};
@@ -11,7 +11,13 @@ use super::snow::Snow;
 use super::*;
 use crate::stage::{settle, stage};
 
-const LIT: [Ground; 4] = [Ground::Depth, Ground::Aurora, Ground::Sunset, Ground::Snow];
+const LIT: [Ground; 5] = [
+    Ground::Depth,
+    Ground::Aurora,
+    Ground::Sunset,
+    Ground::Snow,
+    Ground::Night,
+];
 /// The window the design is drawn on.
 const WINDOW: (f32, f32) = (1440., 900.);
 const ZONES: Zones = Zones {
@@ -189,12 +195,13 @@ impl Shown {
 }
 
 #[gpui_kit::test]
-fn only_a_moving_ground_in_an_active_window_asks_for_frames(cx: &mut TestAppContext) {
+fn only_a_moving_ground_asks_for_frames(cx: &mut TestAppContext) {
     for (kind, motion, moves) in [
         (Ground::None, true, false),
         (Ground::Depth, true, false),
         (Ground::Aurora, true, true),
         (Ground::Snow, true, true),
+        (Ground::Night, true, true),
         (Ground::Snow, false, false),
     ] {
         let mut shown = shown(kind.clone(), motion, cx);
@@ -203,11 +210,13 @@ fn only_a_moving_ground_in_an_active_window_asks_for_frames(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
-fn motion_stops_with_the_window_or_the_system(cx: &mut TestAppContext) {
+fn motion_goes_on_while_the_window_is_seen_and_the_system_lets_it(cx: &mut TestAppContext) {
     let mut shown = shown(Ground::Snow, true, cx);
     shown.cx.deactivate_window();
+    assert!(shown.goes());
+    (shown.cx).simulate_visibility_change(WindowVisibility::Hidden);
     assert!(!shown.goes());
-    shown.cx.update(|w, _| w.activate_window());
+    (shown.cx).simulate_visibility_change(WindowVisibility::Visible);
     assert!(shown.goes());
     shown.cx.update(|_, cx| cx.set_reduce_motion(true));
     assert!(!shown.goes());

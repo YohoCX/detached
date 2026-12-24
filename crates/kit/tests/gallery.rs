@@ -129,6 +129,7 @@ fn shots(dir: &Path) {
             Ground::Aurora,
             Ground::Sunset,
             Ground::Snow,
+            Ground::Night,
         ];
         let ground = grounds.into_iter().find(|g| g.name() == behind);
         let ground = ground.expect("GROUND is a ground");

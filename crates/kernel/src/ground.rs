@@ -16,6 +16,7 @@ pub enum Kind {
     Aurora,
     Sunset,
     Snow,
+    Night,
     Picture,
 }
 

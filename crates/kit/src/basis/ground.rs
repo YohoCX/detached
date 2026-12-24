@@ -25,6 +25,8 @@ pub enum Ground {
     Aurora,
     Sunset,
     Snow,
+    /// Snow on black. A light theme has no black, there it is `Snow`.
+    Night,
     Picture(Arc<Path>),
 }
 
@@ -36,12 +38,17 @@ impl Ground {
             Ground::Aurora => "Aurora",
             Ground::Sunset => "Sunset",
             Ground::Snow => "Snow",
+            Ground::Night => "Night snow",
             Ground::Picture(_) => "Your picture",
         }
     }
 
     pub fn moves(&self) -> bool {
-        matches!(self, Ground::Aurora | Ground::Snow)
+        self.snows() || *self == Ground::Aurora
+    }
+
+    pub(crate) fn snows(&self) -> bool {
+        matches!(self, Ground::Snow | Ground::Night)
     }
 }
 

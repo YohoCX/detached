@@ -108,6 +108,12 @@ const SNOW: [Sky; 2] = [
     },
 ];
 
+const NIGHT: Sky = Sky {
+    base: 0x000000,
+    front: &[],
+    back: &[],
+};
+
 /// How a glow fades from its center to its edge.
 const FADE: [(f32, f32); 8] = [
     (0., 1.),
@@ -158,7 +164,8 @@ impl Sky {
             Ground::Depth => &DEPTH,
             Ground::Aurora => &AURORA,
             Ground::Sunset => &SUNSET,
-            Ground::Snow => &SNOW,
+            Ground::Night if dark => return Some(&NIGHT),
+            Ground::Snow | Ground::Night => &SNOW,
             Ground::None | Ground::Picture(_) => return None,
         };
         Some(if dark { night } else { day })
