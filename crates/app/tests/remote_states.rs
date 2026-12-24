@@ -10,7 +10,6 @@ use detached_core::error::Error;
 use detached_remote::{PathKind, RelayIdentity, SecretKey};
 use futures::channel::mpsc;
 use futures::{SinkExt, StreamExt};
-use gpui_kit::base::test_support::texts;
 use gpui_kit::{ElementId, Task, TestAppContext, VisualTestContext, px, size};
 use kernel::calls::{self, Pipe};
 use kernel::remote::devices::{self, Access, Command, Reply};
@@ -25,25 +24,14 @@ fn desc(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> 
     cx.find(id).and_then(|e| e.description().map(String::from))
 }
 
-/// What the menu's foot says of the machine: its name, how the link is, and that in full.
-fn machine(cx: &mut VisualTestContext) -> (String, String, String) {
-    let (name, full) = (label(cx, "menu.machine"), desc(cx, "menu.machine"));
-    let short = cx.update(|w, _| {
-        let row = ElementId::from("menu.machine");
-        let words = texts(w);
-        let mut words = words.iter().filter(|t| t.path().contains(&row));
-        let short = words.find(|t| Some(t.text()) != name.as_deref());
-        short.map(|t| t.text().to_string())
-    });
-    (
-        name.unwrap(),
-        short.unwrap_or_default(),
-        full.unwrap_or_default(),
-    )
+/// What the menu's foot says of the machine: its name and how the link is.
+fn machine(cx: &mut VisualTestContext) -> (String, String) {
+    let (name, link) = (label(cx, "menu.machine"), desc(cx, "menu.machine"));
+    (name.unwrap(), link.unwrap_or_default())
 }
 
-fn linked(name: &str, short: &str, full: &str) -> (String, String, String) {
-    (name.into(), short.into(), full.into())
+fn linked(name: &str, link: &str) -> (String, String) {
+    (name.into(), link.into())
 }
 
 const LOCAL: &str = if cfg!(target_os = "macos") {
@@ -298,7 +286,7 @@ fn local_has_no_host_chip_and_switcher_groups_hosts_and_opens_connect_sheet(
     let cx = &mut open_app_with(cx, |sb| {
         repo(sb, "local-app");
     });
-    assert_eq!(machine(cx), linked(LOCAL, "", ""));
+    assert_eq!(machine(cx), linked(LOCAL, ""));
     assert!(cx.find("shell.linkBanner").is_none());
 
     cx.press("secondary-o");
@@ -366,10 +354,7 @@ fn host_chip_and_banner_cover_connecting_direct_and_relayed_states(cx: &mut Test
     cx.update(|_, cx| remote::switch_to_host(pending.clone(), cx));
     settle(&cx);
 
-    assert_eq!(
-        machine(&mut cx),
-        linked("Studio · linux", "connecting…", "Connecting…")
-    );
+    assert_eq!(machine(&mut cx), linked("Studio · linux", "Connecting…"));
     assert!(
         label(&mut cx, "shell.linkBanner")
             .unwrap_or_default()
@@ -406,7 +391,7 @@ fn host_chip_and_banner_cover_connecting_direct_and_relayed_states(cx: &mut Test
 
     assert_eq!(
         machine(&mut cx),
-        linked("Home · linux", "9 ms", "Online · direct 9 ms")
+        linked("Home · linux", "Online · direct 9 ms")
     );
     assert!(
         cx.find("shell.linkBanner").is_none(),
@@ -426,10 +411,10 @@ fn host_chip_and_banner_cover_connecting_direct_and_relayed_states(cx: &mut Test
     settle(&cx);
     assert_eq!(
         machine(&mut cx),
-        linked("Home · linux", "relay · 48 ms", "Online · via relay 48 ms")
+        linked("Home · linux", "Online · via relay 48 ms")
     );
     assert!(cx.find("shell.linkBanner").is_none(), "relay has no banner");
-    assert_eq!(machine(&mut cx).2, "Online · via relay 48 ms");
+    assert_eq!(machine(&mut cx).1, "Online · via relay 48 ms");
 
     cx.click("workspaces");
     let home = row_of(&mut cx, "places.row", "Home · linux").unwrap();
@@ -442,7 +427,7 @@ fn host_chip_and_banner_cover_connecting_direct_and_relayed_states(cx: &mut Test
     wait_until(&mut cx, |cx| {
         cx.update(|_, cx| Workspace::get(cx).scope().id().is_local())
     });
-    assert_eq!(machine(&mut cx), linked(LOCAL, "", ""));
+    assert_eq!(machine(&mut cx), linked(LOCAL, ""));
     assert!(cx.find("shell.linkBanner").is_none());
 }
 
@@ -533,12 +518,7 @@ fn reconnecting_down_cached_read_and_retry_show_last_seen_and_live_work(cx: &mut
     wait_until(&mut cx, |cx| {
         cx.update(|_, cx| remote.read(cx).state() == &LinkState::Reconnecting)
     });
-    let (name, short, full) = machine(&mut cx);
-    assert_eq!(
-        (name.as_str(), short.as_str()),
-        ("Home · linux", "reconnecting…")
-    );
-    assert!(full.starts_with("Reconnecting…"), "{full}");
+    assert_eq!(machine(&mut cx), linked("Home · linux", "Reconnecting…"));
     let banner = label(&mut cx, "shell.linkBanner").unwrap_or_default();
     assert!(banner.contains("Reconnecting to Home · linux"), "{banner}");
     assert!(banner.contains("Chats and changes can be read"), "{banner}");
@@ -549,9 +529,9 @@ fn reconnecting_down_cached_read_and_retry_show_last_seen_and_live_work(cx: &mut
     wait_until(&mut cx, |cx| {
         cx.update(|_, cx| remote.read(cx).state() == &LinkState::Down)
     });
-    let (name, short, full) = machine(&mut cx);
-    assert_eq!((name.as_str(), short.as_str()), ("Home · linux", "down"));
-    assert!(full.starts_with("Offline"), "{full}");
+    let (name, link) = machine(&mut cx);
+    assert_eq!(name, "Home · linux");
+    assert!(link.starts_with("Offline"), "{link}");
     assert!(cx.find("shell.hostDown").is_some());
     assert!(cx.find("shell.linkBanner").is_none());
     assert!(
@@ -590,7 +570,7 @@ fn reconnecting_down_cached_read_and_retry_show_last_seen_and_live_work(cx: &mut
     settle(&cx);
     assert_eq!(
         machine(&mut cx),
-        linked("Home · linux", "9 ms", "Online · direct 9 ms")
+        linked("Home · linux", "Online · direct 9 ms")
     );
 
     let _ = std::fs::write(&gate_file, "");
@@ -644,10 +624,7 @@ fn revoked_device_shows_fingerprint_and_supports_pair_switch_and_remove(cx: &mut
         cx.update(|_, cx| remote.read(cx).state() == &LinkState::Refused(Access::Revoked))
     });
 
-    assert_eq!(
-        machine(&mut cx),
-        linked("Home · linux", "revoked", "Revoked")
-    );
+    assert_eq!(machine(&mut cx), linked("Home · linux", "Revoked"));
     assert!(cx.find("shell.hostRevoked").is_some());
     assert!(cx.find("shell.linkBanner").is_none());
     assert_eq!(
@@ -664,7 +641,7 @@ fn revoked_device_shows_fingerprint_and_supports_pair_switch_and_remove(cx: &mut
     wait_until(&mut cx, |cx| {
         cx.update(|_, cx| Workspace::get(cx).scope().id().is_local())
     });
-    assert_eq!(machine(&mut cx), linked(LOCAL, "", ""));
+    assert_eq!(machine(&mut cx), linked(LOCAL, ""));
     assert!(cx.find("shell.hostRevoked").is_none());
 
     cx.click("workspaces");
@@ -694,16 +671,13 @@ fn protocol_mismatch_and_remote_off_render_clear_states(cx: &mut TestAppContext)
     });
     cx.update(|_, cx| remote::switch_to_host(off.clone(), cx));
     settle(&cx);
-    assert_eq!(
-        machine(&mut cx),
-        linked("Home · off", "remote off", "Remote off")
-    );
+    assert_eq!(machine(&mut cx), linked("Home · off", "Remote off"));
     assert!(cx.find("shell.hostRefused").is_some());
     cx.click("shell.hostRefused.switch");
     wait_until(&mut cx, |cx| {
         cx.update(|_, cx| Workspace::get(cx).scope().id().is_local())
     });
-    assert_eq!(machine(&mut cx), linked(LOCAL, "", ""));
+    assert_eq!(machine(&mut cx), linked(LOCAL, ""));
 
     let old_version = Version {
         protocol: Version::current().protocol - 1,
@@ -735,10 +709,7 @@ fn protocol_mismatch_and_remote_off_render_clear_states(cx: &mut TestAppContext)
     });
     cx.update(|_, cx| remote::switch_to_host(mismatch.clone(), cx));
     settle(&cx);
-    assert_eq!(
-        machine(&mut cx),
-        linked("Home · old", "version mismatch", "Version mismatch")
-    );
+    assert_eq!(machine(&mut cx), linked("Home · old", "Version mismatch"));
     assert!(cx.find("shell.hostIncompatible").is_some());
     let versions = label(&mut cx, "shell.hostIncompatible.versions").unwrap_or_default();
     assert!(versions.contains(&Version::current().build), "{versions}");

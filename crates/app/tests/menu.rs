@@ -145,3 +145,16 @@ fn an_order_with_pages_that_are_gone_still_shows_the_rest(cx: &mut TestAppContex
     settle(app);
     assert_eq!(order(app, &USUAL), [TODAY, HISTORY, "machines"]);
 }
+
+#[gpui_kit::test]
+fn a_repository_lights_its_list_in_the_menu(cx: &mut TestAppContext) {
+    let app = &mut open_app(cx);
+    let lit = |app: &mut VisualTestContext| app.find(row("repositories")).unwrap().selected();
+    assert_eq!(lit(app), Some(false));
+    let solo = app.sb.solo().display().to_string();
+    app.update(|w, cx| {
+        pages::open_page(pages::Page::of(pages::REPOSITORY, solo), w, cx);
+    });
+    settle(app);
+    assert_eq!(lit(app), Some(true));
+}

@@ -717,6 +717,13 @@ fn missions_of_the_past_are_filtered_read_and_brought_back(cx: &mut TestAppConte
     let n = row(app, "web work").unwrap();
     app.click(("history.mission", n));
     wait_until(app, |cx| cx.find("history.reader").is_some());
+    history(app);
+    assert!(
+        app.find("history.reader").is_none(),
+        "the menu goes to the list"
+    );
+    app.click(("history.mission", n));
+    wait_until(app, |cx| cx.find("history.reader").is_some());
     assert!(label(app, "history.when").is_some_and(|l| l.contains("archived")));
     app.click("history.bringBack");
     wait_until(app, |cx| cx.workspace(|w, _| w.session_id() == set.id));

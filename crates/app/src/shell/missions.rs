@@ -646,7 +646,7 @@ pub(super) fn acts(set: &Workset, spot: Spot, shell: WeakEntity<Shell>, cx: &App
     if set.members.iter().any(|member| member.claims_path()) {
         let set = set.clone();
         acts = acts.item(
-            item("worktrees", "Remove worktrees…").on_click(move |_, cx| {
+            item("worktrees", "Remove its worktrees from disk…").on_click(move |_, cx| {
                 let scope = Workspace::get(cx).scope().clone();
                 sessions::provision::cleanup(scope, set.clone(), cx);
             }),
@@ -664,7 +664,7 @@ pub(super) fn acts(set: &Workset, spot: Spot, shell: WeakEntity<Shell>, cx: &App
             };
             menu.item(item(id, name).on_click(less))
         });
-        acts = acts.item(item("without", "Take out a repository").inside(without));
+        acts = acts.item(item("without", "Take a repository out of the mission").inside(without));
     }
     let broken = |m: &detached_core::sessions::Member| !m.state.usable();
     if set
@@ -693,7 +693,7 @@ pub(super) fn acts(set: &Workset, spot: Spot, shell: WeakEntity<Shell>, cx: &App
         .item(item("finish", "Finish…").on_click(move |window, cx| {
             sessions::open_finish(&finish, window, cx);
         }))
-        .item(item("archive", "Archive…").on_click(with(sessions::provision::archive)))
+        .item(item("archive", "Archive").on_click(with(sessions::provision::archive)))
         .item(
             item("delete", "Delete…")
                 .danger()

@@ -6,10 +6,12 @@ mod places;
 
 use detached_core::update::Install;
 use gpui_kit::{App, Context, IntoElement, ParentElement, SharedString, Styled, Window, div};
+use kernel::remote::LinkState;
 use kernel::update::{State as UpdateState, Update};
 use kernel::workspace::Workspace;
+use kit::Tone;
 use kit::basis::{Icon, On, column, row, tiny};
-use kit::controls::{button, icon_button, popover};
+use kit::controls::{button, dot, icon_button, popover};
 use kit::frame::{Rail, rail};
 use kit::patterns::{ListRow, agent, list_row};
 use kit::tokens::{height, space};
@@ -37,9 +39,12 @@ impl Shell {
             actions::dispatch(w, cx, "workspace.switch")
         });
         let machine = match &host {
-            Some(host) => machine
-                .aside(host.chip_meta())
-                .tip(host.link_line(util::now())),
+            Some(host) => {
+                let link = host.link_line(util::now());
+                machine
+                    .trailing(dot(tone(&host.state), link.clone()))
+                    .tip(link)
+            }
             None => machine,
         };
         let ground = icon_button("menu.ground", Icon::Picture, "Background");
@@ -151,4 +156,13 @@ fn update(cx: &App) -> Option<impl IntoElement + use<>> {
         true => line.action(restart),
         false => line,
     })
+}
+
+fn tone(link: &LinkState) -> Tone {
+    match link {
+        LinkState::Online => Tone::Good,
+        LinkState::Connecting => Tone::Runs,
+        LinkState::Reconnecting => Tone::Waits,
+        _ => Tone::Bad,
+    }
 }

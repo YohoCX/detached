@@ -10,7 +10,7 @@ use kit::tokens::space;
 use super::{action_row, customize, order};
 use crate::pages::{self, Badge, PageSpec};
 use crate::shell::Shell;
-use crate::{actions, plugins};
+use crate::{actions, plugins, sessions};
 
 const MORE: &str = "menu.more";
 
@@ -34,14 +34,21 @@ pub(super) struct Entries {
 
 impl Entry {
     fn page(page: PageSpec, open: &pages::Page, cx: &App) -> Self {
+        let inside = open.id == pages::REPOSITORY && page.id == pages::REPOSITORIES;
+        let picked = page.id == open.id || inside;
+        // From a mission that is read there, back to the list.
+        let list = picked && page.id == pages::HISTORY;
         Self {
-            picked: page.id == open.id,
+            picked,
             id: page.id,
             title: page.title,
             tip: None,
             icon: page.icon.into_any_element(),
             badge: page.badge.and_then(|badge| badge(cx)),
-            open: pages::open,
+            open: match list {
+                true => |_, w, cx| sessions::open_archive(w, cx),
+                false => pages::open,
+            },
         }
     }
 
