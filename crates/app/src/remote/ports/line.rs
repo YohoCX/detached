@@ -55,6 +55,22 @@ impl Line {
         self.far && self.forward.is_none() && self.info.as_ref().is_some_and(|p| !p.forwardable)
     }
 
+    /// Forwarded, or of a process or a terminal of the app.
+    pub fn own(&self) -> bool {
+        let other = |p: &Port| p.owner == Owner::Other;
+        self.forward.is_some() || !self.info.as_ref().is_some_and(other)
+    }
+
+    /// Where it listens, and the number of its program.
+    pub fn cells(&self) -> [String; 2] {
+        let info = self.info.as_ref();
+        let pid = info.and_then(|p| p.pid).map(|pid| format!("pid {pid}"));
+        [
+            info.map(|p| p.addr.to_string()).unwrap_or_default(),
+            pid.unwrap_or_default(),
+        ]
+    }
+
     pub fn local(&self) -> u16 {
         self.forward.as_ref().map_or(self.port, |f| f.local)
     }
@@ -152,20 +168,13 @@ impl Line {
     pub fn facts(&self) -> Vec<(String, Tone)> {
         let mut facts = vec![];
         if let Some(info) = &self.info {
-            facts.push((
-                match self.shut() {
-                    true => format!("Listens on {} only, so it cannot be forwarded", info.addr),
-                    false => format!("Listens on {}", info.addr),
-                },
-                Tone::Dim,
-            ));
+            if self.shut() {
+                let why = format!("Listens on {} only, so it cannot be forwarded", info.addr);
+                facts.push((why, Tone::Dim));
+            }
             let command = info.command.clone();
             let command = command.filter(|_| info.owner != Owner::Other);
-            let pid = info.pid.map(|pid| format!("pid {pid}"));
-            let run: Vec<_> = command.into_iter().chain(pid).collect();
-            if !run.is_empty() {
-                facts.push((run.join(" · "), Tone::Dim));
-            }
+            facts.extend(command.map(|command| (command, Tone::Dim)));
         }
         let Some(forward) = &self.forward else {
             return facts;
@@ -243,6 +252,12 @@ mod tests {
                 (3000, None, Some("Forward")),
                 (5432, None, None),
             ]
+        );
+        let own: Vec<_> = lines.iter().filter(|l| l.own()).map(|l| l.port).collect();
+        assert_eq!(
+            own,
+            [8080, 3000],
+            "another program's port once it is forwarded"
         );
         let here = combined(ports, None);
         let shut = here.iter().find(|l| l.port == 5432).unwrap();

@@ -11,14 +11,16 @@ use gpui_kit::{
     prelude::FluentBuilder,
 };
 use kernel::calls::{Machine, Scope, ScopeId};
-use kernel::ports::{self as kports, Owner, Port};
+use kernel::ports::{self as kports, Port};
+use kernel::remote::LinkState;
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::{Icon, column, filter_keys, list_keys, on_escape, raised, row, small, tiny};
+use kit::basis::{Icon, column, filter_keys, list_keys, on_escape, row, small, tiny};
 use kit::controls::{
-    Button, FieldEvent, FieldState, button, dot, field, icon_button, search, segmented, select,
+    Button, FieldEvent, FieldState, button, dot, field, icon_button, search, select,
 };
+use kit::fmt::count;
 use kit::patterns::{banner, empty, list_row, page, said};
 use kit::tokens::{DOT, space, width};
 
@@ -95,42 +97,6 @@ pub fn open_for(machine: Machine, window: &mut Window, cx: &mut App) {
     });
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Show {
-    All,
-    Forwarded,
-    Processes,
-    Terminals,
-    Other,
-}
-
-impl Show {
-    fn of(machine: &Machine) -> Vec<(Self, &'static str)> {
-        let mut all = vec![
-            (Self::All, "All"),
-            (Self::Forwarded, "Forwarded"),
-            (Self::Processes, "Processes"),
-            (Self::Terminals, "Terminals"),
-            (Self::Other, "Other"),
-        ];
-        if *machine == Machine::Local {
-            all.remove(1);
-        }
-        all
-    }
-
-    fn has(self, line: &Line) -> bool {
-        let owner = line.info.as_ref().map(|p| &p.owner);
-        match self {
-            Self::All => true,
-            Self::Forwarded => line.forward.is_some(),
-            Self::Processes => matches!(owner, Some(Owner::Process { .. })),
-            Self::Terminals => matches!(owner, Some(Owner::Terminal { .. })),
-            Self::Other => matches!(owner, Some(Owner::Other)),
-        }
-    }
-}
-
 /// The form that asks for the port on this computer.
 struct Edit {
     port: u16,
@@ -142,7 +108,8 @@ struct Edit {
 struct Ports {
     machine: Machine,
     listening: Option<Interest<Vec<Port>>>,
-    show: Show,
+    /// Those of programs that were not started from here stand in the list too.
+    others: bool,
     query: Entity<FieldState>,
     picked: Option<u16>,
     edit: Option<Edit>,
@@ -166,7 +133,7 @@ impl Ports {
         let mut this = Self {
             machine,
             listening: None,
-            show: Show::All,
+            others: false,
             _subs: [
                 cx.observe(&forwards, |_, _, cx| cx.notify()),
                 cx.observe(&hosts, |this, _, cx| this.follow(cx)),
@@ -196,14 +163,24 @@ impl Ports {
         }
     }
 
-    fn lines(&self, cx: &App) -> Vec<Line> {
+    /// The machine, when nothing can be asked of it now.
+    fn away(&self, cx: &App) -> Option<String> {
+        let host = host_for(&scope_id(&self.machine)?, cx)?;
+        (host.state != LinkState::Online).then_some(host.name)
+    }
+
+    /// The lines to show, and how many of other programs are left out. A filter looks in all.
+    fn lines(&self, cx: &App) -> (Vec<Line>, usize) {
         let listening = self.listening.as_ref();
         let ports = listening.and_then(|l| l.read(cx).value.clone());
         let forwards = self.host().map(|id| for_host(id, cx));
         let typed = self.query.read(cx).text().to_string().to_lowercase();
         let mut lines = combined(ports.unwrap_or_default(), forwards);
-        lines.retain(|line| self.show.has(line) && line.words().contains(typed.trim()));
-        lines
+        lines.retain(|line| line.words().contains(typed.trim()));
+        let found = lines.len();
+        lines.retain(|line| self.others || !typed.is_empty() || line.own());
+        let left = found - lines.len();
+        (lines, left)
     }
 
     /// The picked line, the first one until something is picked.
@@ -301,7 +278,7 @@ impl Ports {
         if e.keystroke.modifiers.modified() || !self.focus.is_focused(window) {
             return;
         }
-        let lines = self.lines(cx);
+        let (lines, _) = self.lines(cx);
         let at = self.at(&lines);
         let act = match e.keystroke.key.as_str() {
             "r" => {
@@ -361,10 +338,12 @@ impl Ports {
             .into_iter()
             .map(|(text, tone)| small(text).tone(tone).wraps());
         let form = self.edit.as_ref().filter(|e| e.port == line.port);
-        raised(cx)
+        column()
             .id("ports.detail")
             .test_support()
             .w_full()
+            .pl(DOT + space::SM)
+            .pb(space::SM)
             .children(facts)
             .child(
                 row()
@@ -418,7 +397,11 @@ impl Ports {
         list_row(("ports.row", n), line.title())
             .says(says)
             .leading(mark)
-            .under(owner)
+            .beside(owner)
+            .facts(row().min_w_0().children(line.cells().map(|cell| {
+                let words = tiny(cell).dim();
+                div().w(width::letters(16)).min_w_0().child(words)
+            })))
             .aside(state)
             .picked(picked)
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -428,31 +411,47 @@ impl Ports {
     }
 
     fn list(&self, cx: &Context<Self>) -> AnyElement {
-        let lines = self.lines(cx);
-        let at = self.at(&lines);
-        if lines.is_empty() {
-            let reading = self
-                .listening
-                .as_ref()
-                .is_some_and(|l| l.read(cx).loading());
-            let all = self.show == Show::All && self.query.read(cx).text().len() == 0;
-            return empty(match (&self.listening, reading, all) {
-                (None, ..) => "This machine is not connected.",
-                (_, true, _) => "Looking for ports…",
-                (_, _, true) => "No program listens on a port here.",
-                _ => "No port like this.",
-            })
-            .id("ports.empty")
-            .into_any_element();
+        let quiet = |words: String| empty(words).id("ports.empty").into_any_element();
+        if let Some(name) = self.away(cx) {
+            return quiet(format!("Ports show once {name} is connected."));
         }
+        let (lines, left) = self.lines(cx);
+        let at = self.at(&lines);
+        let typed = self.query.read(cx).text().len() > 0;
+        let reading = self.listening.as_ref().is_none_or(|l| l.read(cx).loading());
         let mut rows = vec![];
+        if lines.is_empty() {
+            rows.push(quiet(match (reading, typed) {
+                (true, _) => "Looking for ports…".into(),
+                (_, true) => "No port like this.".into(),
+                _ => "Nothing started from here listens on a port.".into(),
+            }));
+        }
         for (n, line) in lines.iter().enumerate() {
             rows.push(self.line(n, line, n == at, cx).into_any_element());
             if n == at {
                 rows.push(self.detail(line, cx));
             }
         }
-        column().gap(space::XS).children(rows).into_any_element()
+        let words = match left {
+            0 => "Hide the ports of other programs".into(),
+            n => format!(
+                "Show {}",
+                count(n, "port of another program", "ports of other programs")
+            ),
+        };
+        let others = button("ports.others", words).quiet().on_click(cx.listener(
+            |this, _: &ClickEvent, _, cx| {
+                this.others ^= true;
+                cx.notify();
+            },
+        ));
+        let others = (left > 0 || self.others && !typed).then(|| row().child(others));
+        column()
+            .gap(space::XS)
+            .children(rows)
+            .children(others)
+            .into_any_element()
     }
 
     /// Which machine, when there is more than this one.
@@ -489,28 +488,16 @@ impl Focusable for Ports {
 
 impl Render for Ports {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let shows = Show::of(&self.machine);
-        let at = shows.iter().position(|(show, _)| *show == self.show);
-        let this = cx.weak_entity();
-        let names: Vec<_> = shows.iter().map(|(_, name)| *name).collect();
-        let show = segmented("ports.show", "Which ports", names)
-            .picked(at.unwrap_or_default())
-            .on_pick(move |n, _, cx| {
-                this.update(cx, |this, cx| {
-                    (this.show, this.edit) = (shows[n].0, None);
-                    cx.notify();
-                })
-                .ok();
-            });
         let refresh = icon_button("ports.refresh", Icon::Refresh, "Look again")
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.refresh(cx)));
         let error = self
             .listening
             .as_ref()
-            .and_then(|l| l.read(cx).error.clone());
-        let lines = Rc::new(self.lines(cx));
+            .and_then(|l| l.read(cx).error.clone())
+            .filter(|_| self.away(cx).is_none());
+        let lines = Rc::new(self.lines(cx).0);
         let cur = self.at(&lines);
-        let count = lines.len();
+        let total = lines.len();
         let go_lines = lines.clone();
         let go = cx.processor(move |this, to: usize, window, cx| {
             this.pick(go_lines.get(to).map(|l| l.port), cx);
@@ -523,7 +510,7 @@ impl Render for Ports {
                 this.act(act, line, window, cx);
             }
         });
-        let list = list_keys(cur, count, &self.focus, go)
+        let list = list_keys(cur, total, &self.focus, go)
             .on_run(run)
             .filter(&self.query)
             .reserved("cexr")
@@ -538,14 +525,7 @@ impl Render for Ports {
         let view = page("ports", "Ports")
             .when_some(self.machines(cx), |p, machines| p.action(machines))
             .action(refresh)
-            .child(row().flex_wrap().child(show).child(
-                div().flex_1().min_w(width::letters(16)).child(search(
-                    "ports.filter",
-                    &self.query,
-                    "Filter the ports",
-                    cx,
-                )),
-            ))
+            .child(search("ports.filter", &self.query, "Filter the ports", cx))
             .when(self.relayed(cx), |p| {
                 let slow = "This machine is reached through a relay, so its ports are slower";
                 p.child(said("ports.relay", slow, Tone::Dim))
