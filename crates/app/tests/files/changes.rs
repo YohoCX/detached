@@ -433,6 +433,18 @@ fn changes_widens_with_tabs_folds_its_list_and_restores_width_on_close(cx: &mut 
     );
     assert!(cx.find("changes.split").is_some());
 
+    // The next file takes the tab, unless a double click has kept it.
+    let first = |cx: &mut VisualTestContext| {
+        let tab = cx.find(("changes.tab", 0usize)).unwrap();
+        tab.label().map(str::to_owned)
+    };
+    cx.click("changes.file.0.1");
+    wait_until(cx, |cx| first(cx).as_deref() == Some("b.rs"));
+    assert!(cx.find(("changes.tab", 1usize)).is_none());
+    cx.click("changes.file.0.0");
+    wait_until(cx, |cx| first(cx).as_deref() == Some("a.rs"));
+    cx.update(|w, cx| w.double_click(("changes.tab", 0usize), cx));
+    settle(cx);
     cx.click("changes.file.0.1");
     wait_until(cx, |cx| cx.find(("changes.tab", 1usize)).is_some());
 

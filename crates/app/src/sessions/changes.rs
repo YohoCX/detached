@@ -146,6 +146,8 @@ struct Changes {
     fixed: bool,
     picked: Option<DiffDoc>,
     opened: Vec<DiffDoc>,
+    /// The one of them that the next file takes the place of; a double click keeps it.
+    passing: Option<DiffDoc>,
     over: bool,
     pane: Entity<Pane>,
     width: Pixels,
@@ -187,6 +189,7 @@ impl Changes {
             fixed: false,
             picked: None,
             opened: Vec::new(),
+            passing: None,
             over: false,
             _subscriptions: vec![
                 Workspace::observe(cx, follow),
@@ -303,7 +306,15 @@ impl Changes {
         match &doc {
             Some(doc) => {
                 if !self.opened.contains(doc) {
-                    self.opened.push(doc.clone());
+                    let passing = self.passing.replace(doc.clone());
+                    match self
+                        .opened
+                        .iter_mut()
+                        .find(|d| Some(&**d) == passing.as_ref())
+                    {
+                        Some(tab) => *tab = doc.clone(),
+                        None => self.opened.push(doc.clone()),
+                    }
                 }
                 self.over = false;
             }
@@ -374,15 +385,25 @@ impl Changes {
             .unwrap_or(usize::MAX);
         let faces = self.opened.iter().enumerate().map(|(ix, doc)| {
             let name = doc.path.rsplit('/').next().unwrap_or(&doc.path).to_owned();
-            tab(("changes.tab", ix), name).tip(doc.path.clone())
+            tab(("changes.tab", ix), name)
+                .tip(doc.path.clone())
+                .passing(self.passing.as_ref() == Some(doc))
         });
-        let (view_pick, view_close) = (cx.entity(), cx.entity());
+        let (view_pick, view_close, view_keep) = (cx.entity(), cx.entity(), cx.entity());
         let strip = tabs("changes.tabs", faces)
             .picked(at)
             .on_pick(move |ix, _, cx| {
                 view_pick.update(cx, |this, cx| {
                     if let Some(doc) = this.opened.get(ix).cloned() {
                         this.pick(Some(doc), cx);
+                    }
+                });
+            })
+            .on_again(move |ix, _, cx| {
+                view_keep.update(cx, |this, cx| {
+                    if this.passing.as_ref() == this.opened.get(ix) {
+                        this.passing = None;
+                        cx.notify();
                     }
                 });
             })
