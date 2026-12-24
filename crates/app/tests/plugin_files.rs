@@ -4,6 +4,8 @@ use std::env::consts::EXE_SUFFIX;
 use std::fs;
 use std::path::Path;
 
+mod form;
+
 use crate::common::*;
 use detached_core::plugins::{self, Scope};
 use gpui_kit::test::TestWindowExt;

@@ -1,0 +1,323 @@
+//! What a form asks for: values of variables, runs, and the pane at its side.
+
+use std::rc::Rc;
+
+use detached_core::plugins::files::{ReadResult, VariableState};
+use gpui_kit::{
+    AnyElement, App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Pixels,
+    Point, SharedString, Styled, Window, canvas, div, px, size,
+};
+use kit::basis::{Icon, column};
+use kit::controls::{Button, icon_button};
+use kit::fmt::count;
+use kit::frame::split;
+use kit::input::RopeExt;
+use kit::patterns::{tab, tabs};
+use kit::tokens::{self, height, space};
+
+use super::PluginFile;
+use crate::files::form::{
+    Fill, FillEvent, Filled, FormEvent, is_known, missing_for, named, variables,
+};
+use crate::files::result::MarkId;
+
+/// The pane beside a file: the variables of its form, and what ran last.
+#[derive(Default)]
+pub(super) struct Side {
+    /// As it was asked; else a form has it where there is room.
+    pub open: Option<bool>,
+    pub shows_result: bool,
+}
+
+/// The place of a control pressed at `at`, for what opens under it.
+fn under(at: Point<Pixels>) -> Bounds<Pixels> {
+    Bounds::centered_at(at, size(px(0.), height::control()))
+}
+
+impl PluginFile {
+    pub(super) fn asked(&mut self, event: &FormEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            FormEvent::Send(line, at) => self.run_line(*line, *at, window, cx),
+            FormEvent::Stop => self.cancel_run(cx),
+            FormEvent::Show(line) => {
+                let mark = MarkId::at(&self.marks(), *line);
+                self.pane.update(cx, |p, cx| p.pick(mark, cx));
+                self.side = Side {
+                    open: Some(true),
+                    shows_result: true,
+                };
+                cx.notify();
+            }
+            FormEvent::Pick(name) => self.pick_env(Some(name.clone()), cx),
+            FormEvent::Ask(name, by) => {
+                self.ask(std::slice::from_ref(name), *by, None, window, cx);
+            }
+        }
+    }
+
+    /// Runs the mark on a line, once what it lacks is filled in.
+    pub(super) fn run_line(
+        &mut self,
+        line: u32,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lacks = match self.fresh {
+            true => missing_for(&self.read, line),
+            false => Vec::new(),
+        };
+        match lacks.is_empty() {
+            true => self.run_known(line, cx),
+            false => self.ask(&lacks, under(at), Some(line), window, cx),
+        }
+    }
+
+    fn ask(
+        &mut self,
+        names: &[String],
+        by: Bounds<Pixels>,
+        then: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let read = self.read.clone();
+        let fill = cx.new(|cx| Fill::new(&read, names, (by, then), window, cx));
+        let events = cx.subscribe(&fill, |this, _, event, cx| match event {
+            FillEvent::Close => {
+                this.fill = None;
+                cx.notify();
+            }
+            FillEvent::Pick(name) => this.pick_env(Some(name.clone()), cx),
+            FillEvent::Keep(values) => this.keep(values.clone(), cx),
+            FillEvent::Run(line) => {
+                this.fill = None;
+                this.run_known(*line, cx);
+            }
+        });
+        self.fill = Some((fill, events));
+        self.show_environments(cx);
+        cx.notify();
+    }
+
+    fn keep(&mut self, values: Vec<Filled>, cx: &mut Context<Self>) {
+        let Some(file) = self.file.clone() else {
+            return;
+        };
+        let environment = self.selected_env.clone();
+        self.keep_task = cx.spawn(async move |this, cx| {
+            for Filled { name, value, to } in values {
+                let (path, environment) = (file.path.clone(), environment.clone());
+                let kept = cx.update(|cx| {
+                    (file.scope).plugin_file_keep(cx, path, environment, (name, value), to)
+                });
+                if let Err(error) = kept.await {
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some((fill, _)) = &this.fill {
+                            fill.update(cx, |fill, cx| fill.fail(error.to_string(), cx));
+                        }
+                    });
+                    return;
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                let fill = this.fill.take();
+                this.then = fill.and_then(|(fill, _)| fill.read(cx).then());
+                this.read(cx);
+                cx.notify();
+            });
+        });
+    }
+
+    pub(super) fn show_read(&mut self, read: Rc<ReadResult>, cx: &mut Context<Self>) {
+        self.read = read.clone();
+        let is_first = self.form(cx).is_none();
+        self.form
+            .update(cx, |form, cx| form.set_read(read.clone(), cx));
+        if is_first {
+            let caret = self.editor.read(cx).cursor_position().line + 1;
+            self.show_line(caret, cx);
+        }
+        self.show_last(cx);
+        if read.late {
+            return;
+        }
+        if let Some((fill, _)) = &self.fill
+            && !fill.update(cx, |fill, cx| fill.still_lacks(&read, cx))
+        {
+            self.then = fill.read(cx).then();
+            self.fill = None;
+        }
+        if let Some(line) = self.then.take() {
+            self.run_known(line, cx);
+        }
+    }
+
+    /// Goes to the card of a line, when there are cards.
+    pub(in crate::files) fn show_line(&mut self, line: u32, cx: &mut Context<Self>) {
+        self.form.update(cx, |form, cx| form.show_line(line, cx));
+    }
+
+    pub(super) fn show_last(&mut self, cx: &mut Context<Self>) {
+        let last = self.pane.read(cx).last(&self.marks(), cx);
+        self.form.update(cx, |form, cx| form.set_last(last, cx));
+    }
+
+    pub(super) fn show_environments(&mut self, cx: &mut Context<Self>) {
+        let all = match self.wants_env {
+            true => self.environments.clone().unwrap_or_default(),
+            false => Vec::new(),
+        };
+        let picked = self.selected_env.clone();
+        if let Some((fill, _)) = &self.fill {
+            let (picked, all) = (picked.clone(), all.clone());
+            fill.update(cx, |fill, cx| fill.set_environments(picked, all, cx));
+        }
+        self.form
+            .update(cx, |form, cx| form.set_environments(picked, all, cx));
+    }
+
+    /// The card at `line` is busy, now with the one named `first` when that runs before it.
+    pub(super) fn runs(
+        &mut self,
+        (line, first): (u32, Option<SharedString>),
+        cx: &mut Context<Self>,
+    ) {
+        self.form.update(cx, |form, cx| form.run(line, first, cx));
+    }
+
+    /// Opens the variable under a press on the text, when its caret is in one.
+    pub(in crate::files) fn press(
+        &mut self,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = self.editor.read(cx);
+        let (text, caret) = (editor.text(), editor.selected_range().start);
+        let row = editor.cursor_position().line as usize;
+        let start = text.line_start_offset(row);
+        let line = text.slice(start..text.line_end_offset(row)).to_string();
+        let found = named(&line).find_map(|(range, name)| {
+            let range = start + range.start..start + range.end;
+            let by = editor.range_to_bounds(&range)?;
+            let here = caret >= range.start && caret <= range.end && by.contains(&at);
+            here.then(|| (name.to_owned(), by))
+        });
+        if let Some((name, by)) = found.filter(|(name, _)| is_known(&self.read, name)) {
+            self.ask(&[name], by, None, window, cx);
+        }
+    }
+
+    pub(super) fn overlay(&self) -> Option<Entity<Fill>> {
+        self.fill.as_ref().map(|(fill, _)| fill.clone())
+    }
+
+    fn is_side_open(&self, cx: &App) -> bool {
+        self.side.open.unwrap_or_else(|| {
+            let has_room = self
+                .width
+                .is_some_and(|w| w >= tokens::files::form_beside());
+            match self.form(cx) {
+                Some(form) => has_room && (self.side.shows_result || form.read(cx).has_variables()),
+                None => self.side.shows_result,
+            }
+        })
+    }
+
+    pub(super) fn side_button(plugin: &Entity<Self>, cx: &App) -> Option<Button> {
+        let p = plugin.read(cx);
+        p.form(cx)?;
+        let (open, plugin) = (p.is_side_open(cx), plugin.clone());
+        let side = icon_button("plugin.side", Icon::PanelRight, "Variables and result");
+        Some(side.toggles(open).on_click(move |_, _, cx| {
+            plugin.update(cx, |p, cx| {
+                p.side.open = Some(!open);
+                cx.notify();
+            });
+        }))
+    }
+
+    fn side(plugin: &Entity<Self>, cx: &App) -> Option<AnyElement> {
+        let p = plugin.read(cx);
+        if !p.is_side_open(cx) {
+            return None;
+        }
+        if !p.form.read(cx).has_variables() {
+            return Some(p.pane.clone().into_any_element());
+        }
+        let missing = p.read.variables.iter();
+        let missing = missing
+            .filter(|v| v.state == VariableState::Missing)
+            .count();
+        let waits =
+            (missing > 0).then(|| format!("{} to fill in", count(missing, "value", "values")));
+        let plugin = plugin.clone();
+        let strip = tabs(
+            "plugin.side.tabs",
+            [
+                tab("plugin.side.variables", "Variables").waits(waits),
+                tab("plugin.side.result", "Result"),
+            ],
+        )
+        .picked(usize::from(p.side.shows_result))
+        .on_pick(move |ix, _, cx| {
+            plugin.update(cx, |p, cx| {
+                p.side.shows_result = ix == 1;
+                cx.notify();
+            });
+        });
+        let body = match p.side.shows_result {
+            true => p.pane.clone().into_any_element(),
+            false => variables(&p.form, cx).into_any_element(),
+        };
+        let side = column()
+            .size_full()
+            .min_h_0()
+            .gap(space::XS)
+            .p(space::XS)
+            .child(strip)
+            .child(div().flex().flex_col().flex_1().min_h_0().child(body));
+        Some(side.into_any_element())
+    }
+
+    /// `view` with the pane beside it, or under it where there is little room.
+    pub(in crate::files) fn beside(
+        plugin: &Entity<Self>,
+        view: AnyElement,
+        cx: &App,
+    ) -> AnyElement {
+        let p = plugin.read(cx);
+        let side = Self::side(plugin, cx);
+        if side.is_none() && p.form(cx).is_none() && p.fill.is_none() {
+            return view;
+        }
+        let resized = plugin.clone();
+        let resize = move |size, _: &mut Window, cx: &mut App| {
+            resized.update(cx, |p, cx| p.set_split_size(size, cx));
+        };
+        let closed = side.is_none();
+        let side = side.unwrap_or_else(|| div().into_any_element());
+        let layout = split("plugin.split", p.split_size, view, side, resize)
+            .least(tokens::files::code_least(), tokens::CONSOLE)
+            .closed(closed);
+        let narrow = p.width.is_some_and(|w| w < tokens::width::page());
+        let layout = if narrow { layout.below() } else { layout };
+        let measured = plugin.clone();
+        let measure = canvas(
+            |bounds, _, _| bounds.size.width,
+            move |_, width, _, cx| {
+                let plugin = measured.clone();
+                cx.defer(move |cx| plugin.update(cx, |p, cx| p.set_width(width, cx)));
+            },
+        );
+        div()
+            .relative()
+            .size_full()
+            .min_h_0()
+            .child(measure.absolute().inset_0())
+            .child(layout)
+            .children(p.overlay())
+            .into_any_element()
+    }
+}

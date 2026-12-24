@@ -26,6 +26,7 @@ fn main() {
     let mut stdout = io::stdout();
 
     let mut early = VecDeque::new();
+    let mut made = Vec::new();
 
     while let Some(line) = early.pop_front().or_else(|| lines.next()?.ok()) {
         let trimmed = line.trim();
@@ -68,6 +69,16 @@ fn main() {
                 };
                 Ok(json!({ "content": [{ "type": "text", "text": text }] }))
             }
+            "files/read" if Form::is_in(&params) => {
+                let path = params["path"].clone();
+                let ask = json!({ "path": path });
+                let all = ask_host(&mut lines, &mut stdout, "env", "host/environments", ask);
+                Ok(Form::of(&params, &made).read(&all.unwrap_or_default()))
+            }
+            "files/run" if Form::is_in(&params) && !hangs(&params) => {
+                let before = made.clone();
+                Ok(Form::of(&params, &before).run(&mut made))
+            }
             "files/read" => Ok(handle_read(&prefix, &params)),
             "files/run" => handle_run(&prefix, &params, &mut lines, &mut stdout),
             "files/complete" => Ok(handle_complete(&params)),
@@ -103,6 +114,190 @@ fn main() {
             );
         }
     }
+}
+
+fn hangs(params: &Value) -> bool {
+    let line = params["mark"].as_u64().unwrap_or(0) as usize;
+    let text = params["text"].as_str().unwrap_or("");
+    text.lines().nth(line.max(1) - 1) == Some("run hang")
+}
+
+/// A text whose first line is `form`, read as cards:
+/// ```text
+/// run Get a token
+/// # What it is for
+/// POST {{host}}/token
+/// id: {{id}}
+/// code json
+/// {}
+/// end
+/// sets auth
+/// ```
+/// A title that begins with `fail` runs badly.
+struct Form<'a> {
+    cards: Vec<(usize, Vec<&'a str>)>,
+    environment: &'a str,
+    /// Set by the runs so far.
+    made: &'a [String],
+    mark: usize,
+}
+
+impl<'a> Form<'a> {
+    fn is_in(params: &Value) -> bool {
+        params["text"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("form\n"))
+    }
+
+    fn of(params: &'a Value, made: &'a [String]) -> Self {
+        let mut cards: Vec<(usize, Vec<&str>)> = Vec::new();
+        for (ix, line) in params["text"].as_str().unwrap_or("").lines().enumerate() {
+            match cards.last_mut() {
+                _ if line.starts_with("run ") => cards.push((ix + 1, vec![&line[4..]])),
+                Some((_, lines)) => lines.push(line),
+                None => {}
+            }
+        }
+        Self {
+            cards,
+            environment: params["environment"].as_str().unwrap_or(""),
+            made,
+            mark: params["mark"].as_u64().unwrap_or(0) as usize,
+        }
+    }
+
+    fn sets<'b>(lines: &'b [&'a str]) -> impl Iterator<Item = &'a str> + use<'a, 'b> {
+        lines.iter().filter_map(|line| line.strip_prefix("sets "))
+    }
+
+    fn maker(&self, name: &str) -> Option<usize> {
+        let mut cards = self.cards.iter();
+        cards.find_map(|(line, lines)| Self::sets(lines).any(|n| n == name).then_some(*line))
+    }
+
+    fn is_made(&self, name: &str) -> bool {
+        self.made.iter().any(|n| n == name)
+    }
+
+    fn read(&self, environments: &Value) -> Value {
+        let marks = self.cards.iter();
+        let marks: Vec<_> = marks
+            .map(|(line, l)| json!({ "line": line, "title": l[0] }))
+            .collect();
+        let cards: Vec<_> = self
+            .cards
+            .iter()
+            .map(|(line, l)| self.card(*line, l))
+            .collect();
+        let mut names: Vec<&str> = Vec::new();
+        for name in self
+            .cards
+            .iter()
+            .flat_map(|(_, lines)| lines)
+            .flat_map(|l| used(l))
+        {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        let all = environments["result"]["environments"].as_array();
+        let mut all = all.into_iter().flatten();
+        let here = all.find(|e| e["name"].as_str() == Some(self.environment));
+        let variables: Vec<_> = names.iter().map(|n| self.variable(n, here)).collect();
+        json!({ "marks": marks, "cards": cards, "variables": variables, "environments": true })
+    }
+
+    fn variable(&self, name: &str, here: Option<&Value>) -> Value {
+        let value = here.and_then(|e| e["values"][name].as_str());
+        let secrets = here.and_then(|e| e["secrets"].as_array());
+        let is_secret = secrets.is_some_and(|all| all.iter().any(|s| s == name));
+        let place = format!("shared.json, {}", self.environment);
+        match (value, self.maker(name)) {
+            (Some(value), _) => {
+                json!({ "name": name, "state": "value", "text": value, "place": place })
+            }
+            _ if is_secret => json!({ "name": name, "state": "secret", "place": place }),
+            (_, Some(from)) => json!({
+                "name": name,
+                "state": "made",
+                "from": from,
+                "text": self.is_made(name).then(|| format!("{name}-1")),
+            }),
+            _ => json!({ "name": name, "state": "missing" }),
+        }
+    }
+
+    fn card(&self, line: usize, lines: &[&str]) -> Value {
+        let (mut about, mut kind, mut head) = ("", "", Value::Null);
+        let (mut rows, mut steps, mut code) = (Vec::new(), Vec::new(), Vec::new());
+        let mut rest = lines[1..].iter();
+        while let Some(line) = rest.next() {
+            if let Some(words) = line.strip_prefix("# ") {
+                about = words;
+            } else if let Some(language) = line.strip_prefix("code ") {
+                let text: Vec<_> = rest
+                    .by_ref()
+                    .take_while(|l| **l != "end")
+                    .copied()
+                    .collect();
+                let text = text.join("\n");
+                code.push(json!({ "title": "Body", "language": language, "text": text }));
+            } else if line.starts_with("sets ") {
+                steps.push(json!({ "when": "After", "text": line }));
+            } else if let Some((name, value)) = line.split_once(": ") {
+                rows.push(json!({ "name": name, "value": pieces(value) }));
+            } else if let Some((word, address)) = line.split_once(' ') {
+                (kind, head) = (word, pieces(address));
+            }
+        }
+        let needs = lines
+            .iter()
+            .flat_map(|l| used(l))
+            .filter(|name| !self.is_made(name));
+        let mut first: Vec<_> = needs.filter_map(|name| self.maker(name)).collect();
+        first.sort_unstable();
+        first.dedup();
+        first.retain(|l| *l != line);
+        json!({
+            "line": line, "title": lines[0], "about": about, "kind": kind, "head": head,
+            "rows": rows, "steps": steps, "code": code, "first": first,
+        })
+    }
+
+    /// The run of the mark, whose part `Runs` names what ran in this process.
+    fn run(&self, all: &mut Vec<String>) -> Value {
+        let card = self.cards.iter().find(|(line, _)| *line == self.mark);
+        let lines = card.map_or(&[][..], |(_, lines)| lines);
+        let title = lines.first().copied().unwrap_or("nothing");
+        let fails = title.starts_with("fail");
+        if !fails {
+            all.extend(Self::sets(lines).map(str::to_owned));
+        }
+        all.push(format!("ran {title}"));
+        let ran: Vec<_> = all.iter().filter_map(|l| l.strip_prefix("ran ")).collect();
+        json!({
+            "title": if fails { "401 Unauthorized" } else { "200 OK, 12 ms" },
+            "state": if fails { "bad" } else { "good" },
+            "parts": [{ "title": "Runs", "kind": "text", "text": ran.join(", ") }],
+        })
+    }
+}
+
+/// The names in `{{` and `}}`.
+fn used(line: &str) -> impl Iterator<Item = &str> {
+    let parts = line.split("{{").skip(1);
+    parts.filter_map(|part| Some(part.split_once("}}")?.0))
+}
+
+fn pieces(text: &str) -> Value {
+    let mut parts = text.split("{{");
+    let mut all = vec![json!({ "text": parts.next().unwrap_or("") })];
+    for (name, after) in parts.filter_map(|part| part.split_once("}}")) {
+        all.push(json!({ "variable": name }));
+        all.push(json!({ "text": after }));
+    }
+    all.retain(|piece| piece["text"] != "");
+    all.into()
 }
 
 fn write_line(stdout: &mut io::Stdout, msg: &Value) {

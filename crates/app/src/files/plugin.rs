@@ -1,28 +1,31 @@
 //! Connects an open file editor to a `[[files]]` plugin: marks, colors, problems, environments, runs.
 
+mod ask;
+mod run;
+mod words;
+
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
 use detached_core::error::{Error, Result};
-use detached_core::plugins::files::{
-    ColorKind, MAX_TEXT_BYTES, ProblemLevel, ReadResult, RunResult, Taker,
-};
-use futures::future::{self, Either};
-use futures::pin_mut;
+use detached_core::plugins::files::{ColorKind, ProblemLevel, ReadResult, RunResult, Taker};
 use gpui_kit::{
-    AnyElement, App, AppContext, AsyncApp, Context, Entity, IntoElement, Pixels, SharedString,
-    Subscription, Task, WeakEntity,
+    AnyElement, App, AppContext, Context, Entity, IntoElement, Pixels, SharedString, Subscription,
+    Task, Window,
 };
 use kernel::calls::Scope;
 use kernel::ui_state;
 use kit::Tone;
 use kit::basis::Icon;
-use kit::code::{ColorSpan, EditorState, Mark, Notes, ProblemNote, Word, Words};
+use kit::code::{ColorSpan, EditorState, Mark, Notes, ProblemNote, Words};
 use kit::controls::{button, icon_button, item, menu, menu_button, select};
 use kit::patterns::{Banner, banner};
 use kit::tokens;
 
+use self::ask::Side;
+use self::run::{Run, above};
+use super::form::{Fill, Form};
 use super::result::{MarkId, PaneEvent, ResultPane};
 use crate::util::base_name;
 
@@ -30,9 +33,6 @@ const READ_DEBOUNCE: Duration = Duration::from_millis(300);
 const WAIT_POLL: Duration = Duration::from_millis(500);
 /// When to ask a plugin again that was busy.
 const LATE: Duration = Duration::from_secs(1);
-const COMPLETE_TIMEOUT: Duration = Duration::from_secs(2);
-/// Typing on drops the question before it is asked.
-const COMPLETE_PAUSE: Duration = Duration::from_millis(60);
 
 #[derive(Clone)]
 struct File {
@@ -49,36 +49,52 @@ pub(super) struct PluginFile {
     takers: Vec<Taker>,
     chosen: Option<Taker>,
     words: Option<Words>,
+    read: Rc<ReadResult>,
     notes: Option<Rc<Notes>>,
-    /// `notes` are of the text as it is now.
+    /// `read` and `notes` are of the text as it is now.
     fresh: bool,
     failure: Option<String>,
     wants_env: bool,
     environments: std::result::Result<Vec<String>, String>,
     selected_env: Option<String>,
+    form: Entity<Form>,
+    fill: Option<(Entity<Fill>, Subscription)>,
+    /// The line of the mark to run once the text is read with what was filled in.
+    then: Option<u32>,
     pane: Entity<ResultPane>,
-    show_result: bool,
+    side: Side,
     split_size: Pixels,
-    narrow: bool,
+    width: Option<Pixels>,
     running: bool,
     takers_task: Task<()>,
     read_task: Task<()>,
     env_task: Task<()>,
     run_task: Task<()>,
     wait_task: Task<()>,
-    _pane: Subscription,
+    keep_task: Task<()>,
+    _subs: [Subscription; 2],
 }
 
 impl PluginFile {
-    pub(super) fn new(editor: Entity<EditorState>, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(
+        editor: Entity<EditorState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let pane = cx.new(|_| ResultPane::new());
-        let _pane = cx.subscribe(&pane, |this, _, event, cx| {
-            this.cancel_run(cx);
-            if matches!(event, PaneEvent::Close) {
-                this.show_result = false;
-                cx.notify();
-            }
-        });
+        let form = cx.new(Form::new);
+        let _subs = [
+            cx.subscribe(&pane, |this, _, event, cx| {
+                this.cancel_run(cx);
+                if matches!(event, PaneEvent::Close) {
+                    this.side.open = Some(false);
+                    cx.notify();
+                }
+            }),
+            cx.subscribe_in(&form, window, |this, _, event, window, cx| {
+                this.asked(event, window, cx);
+            }),
+        ];
         Self {
             editor,
             edits: 0,
@@ -86,23 +102,28 @@ impl PluginFile {
             takers: Vec::new(),
             chosen: None,
             words: None,
+            read: Rc::default(),
             notes: None,
             fresh: false,
             failure: None,
             wants_env: false,
             environments: Ok(Vec::new()),
             selected_env: None,
+            form,
+            fill: None,
+            then: None,
             pane,
-            show_result: false,
+            side: Side::default(),
             split_size: tokens::window::page_least(),
-            narrow: false,
+            width: None,
             running: false,
             takers_task: Task::ready(()),
             read_task: Task::ready(()),
             env_task: Task::ready(()),
             run_task: Task::ready(()),
             wait_task: Task::ready(()),
-            _pane,
+            keep_task: Task::ready(()),
+            _subs,
         }
     }
 
@@ -114,31 +135,26 @@ impl PluginFile {
         self.notes.clone()
     }
 
+    fn marks(&self) -> Vec<Mark> {
+        marks_of(&self.read)
+    }
+
     pub(super) fn words(&self, editable: bool) -> Option<Words> {
         editable.then(|| self.words.clone()).flatten()
     }
 
-    pub(super) fn pane(&self) -> Option<&Entity<ResultPane>> {
-        self.show_result.then_some(&self.pane)
+    /// The file as cards, when its plugin gives it so.
+    pub(super) fn form(&self, cx: &App) -> Option<&Entity<Form>> {
+        self.form.read(cx).has_cards().then_some(&self.form)
     }
 
-    pub(super) fn split_size(&self) -> Pixels {
-        self.split_size
-    }
-
-    pub(super) fn is_narrow(&self) -> bool {
-        self.narrow
-    }
-
-    pub(super) fn set_split_size(&mut self, size: Pixels, cx: &mut Context<Self>) {
+    fn set_split_size(&mut self, size: Pixels, cx: &mut Context<Self>) {
         self.split_size = size;
         cx.notify();
     }
 
-    pub(super) fn set_width(&mut self, width: Pixels, cx: &mut Context<Self>) {
-        let narrow = width < tokens::width::page();
-        if self.narrow != narrow {
-            self.narrow = narrow;
+    fn set_width(&mut self, width: Pixels, cx: &mut Context<Self>) {
+        if self.width.replace(width) != Some(width) {
             cx.notify();
         }
     }
@@ -189,14 +205,19 @@ impl PluginFile {
         self.takers.clear();
         self.chosen = None;
         self.words = None;
-        self.forget_read();
-        self.show_result = false;
+        self.forget_read(cx);
+        self.side = Side::default();
         self.takers_task = Task::ready(());
         cx.notify();
     }
 
-    fn forget_read(&mut self) {
+    fn forget_read(&mut self, cx: &mut Context<Self>) {
+        self.form.update(cx, |form, cx| form.clear(cx));
         self.notes = None;
+        self.read = Rc::default();
+        self.fill = None;
+        self.then = None;
+        self.keep_task = Task::ready(());
         self.fresh = false;
         self.failure = None;
         self.wants_env = false;
@@ -226,10 +247,14 @@ impl PluginFile {
         };
         let key = (file.scope.id().clone(), file.path.clone(), taker.id.clone());
         self.cancel_run(cx);
-        self.words = Some(make_words(file.scope, taker.id.clone(), file.path));
+        self.words = Some(words::make_words(file.scope, taker.id.clone(), file.path));
         self.chosen = Some(taker);
-        self.forget_read();
-        self.show_result = self.pane.update(cx, |p, cx| p.open(key, cx));
+        self.forget_read(cx);
+        let has_result = self.pane.update(cx, |p, cx| p.open(key, cx));
+        self.side = Side {
+            open: None,
+            shows_result: has_result,
+        };
         self.read(cx);
         cx.notify();
     }
@@ -253,6 +278,7 @@ impl PluginFile {
             text,
             self.selected_env.clone(),
         );
+        self.fresh = false;
         let edits = self.edits;
         self.read_task = cx.spawn(async move |this, cx| {
             let read = query.await;
@@ -273,9 +299,13 @@ impl PluginFile {
                 if read.late {
                     self.read_after(LATE, cx);
                 }
+                self.show_read(Rc::new(read), cx);
             }
             Err(Error::Cancelled) => {}
-            Err(error) => self.failure = Some(error.to_string()),
+            Err(error) => {
+                self.then = None;
+                self.failure = Some(error.to_string());
+            }
         }
         cx.notify();
     }
@@ -289,11 +319,15 @@ impl PluginFile {
             let all = query.await;
             let _ = this.update(cx, |this, cx| {
                 if let Ok(all) = &all {
-                    let picked = this.selected_env.take();
-                    let picked = picked.or_else(|| this.remembered_env(cx));
+                    let before = this.selected_env.clone();
+                    let picked = before.clone().or_else(|| this.remembered_env(cx));
                     this.selected_env = picked.filter(|name| all.contains(name));
+                    if this.selected_env != before {
+                        this.read(cx);
+                    }
                 }
                 this.environments = all.map_err(|e| e.to_string());
+                this.show_environments(cx);
                 cx.notify();
             });
         });
@@ -315,16 +349,34 @@ impl PluginFile {
         if let Some(key) = self.env_ui_key() {
             ui_state::set(&key, name.unwrap_or_default(), cx);
         }
+        self.show_environments(cx);
+        self.read(cx);
         cx.notify();
     }
 
-    pub(super) fn run_at_caret(&mut self, cx: &mut Context<Self>) {
-        self.run(None, cx);
+    /// Runs the card the keyboard is at when the form is in sight, or the mark over the caret.
+    pub(super) fn run_here(&mut self, reads: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let line = match self.form(cx).filter(|_| reads) {
+            Some(form) => form.read(cx).line(),
+            None => {
+                self.side.open = Some(true);
+                let caret = self.editor.read(cx).cursor_position().line + 1;
+                above(&self.marks(), caret).filter(|_| self.fresh)
+            }
+        };
+        match line {
+            Some(line) => self.run_line(line, window.mouse_position(), window, cx),
+            None => self.run(None, cx),
+        }
     }
 
-    pub(super) fn run_mark(&mut self, line: u32, cx: &mut Context<Self>) {
-        let marks = self.notes.as_ref().map_or(&[][..], |notes| &notes.marks);
-        if let Some(mark) = MarkId::at(marks, line) {
+    pub(super) fn run_mark(&mut self, line: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.side.open = Some(true);
+        self.run_line(line, window.mouse_position(), window, cx);
+    }
+
+    fn run_known(&mut self, line: u32, cx: &mut Context<Self>) {
+        if let Some(mark) = MarkId::at(&self.marks(), line) {
             self.run(Some(mark), cx);
         }
     }
@@ -336,7 +388,7 @@ impl PluginFile {
         };
         self.cancel_run(cx);
         self.running = true;
-        self.show_result = true;
+        self.side.shows_result = true;
         self.pane.update(cx, |p, cx| p.start(mark.clone(), cx));
         self.poll_waiting(file.scope.clone(), plugin.id.clone(), cx);
         let editor = self.editor.read(cx);
@@ -347,17 +399,29 @@ impl PluginFile {
             caret: editor.cursor_position().line + 1,
             mark,
             environment: self.selected_env.clone(),
-            notes: self.notes.clone().filter(|_| self.fresh),
+            read: self.fresh.then(|| self.read.clone()),
         };
         let pane = self.pane.downgrade();
         self.run_task = cx.spawn(async move |this, cx| {
-            let outcome = run.outcome(&pane, cx).await;
-            let _ = this.update(cx, |this, cx| {
-                this.running = false;
-                this.wait_task = Task::ready(());
-                this.pane.update(cx, |p, cx| p.finish(outcome, cx));
-            });
+            let outcome = run.outcome(&this, &pane, cx).await;
+            let _ = this.update(cx, |this, cx| this.finish(outcome, cx));
         });
+        cx.notify();
+    }
+
+    fn finish(&mut self, outcome: Result<RunResult>, cx: &mut Context<Self>) {
+        self.running = false;
+        self.wait_task = Task::ready(());
+        if matches!(&outcome, Err(error) if !matches!(error, Error::Cancelled)) {
+            self.side.open = Some(true);
+        }
+        self.pane.update(cx, |p, cx| p.finish(outcome, cx));
+        self.form.update(cx, |form, cx| form.rest(cx));
+        self.show_last(cx);
+        if self.form(cx).is_some() {
+            // It may have made variables.
+            self.read(cx);
+        }
         cx.notify();
     }
 
@@ -380,6 +444,7 @@ impl PluginFile {
             self.run_task = Task::ready(());
             self.wait_task = Task::ready(());
             self.pane.update(cx, |p, cx| p.stop(cx));
+            self.form.update(cx, |form, cx| form.rest(cx));
         }
     }
 
@@ -428,6 +493,7 @@ impl PluginFile {
                 });
             out.push(sel.into_any_element());
         }
+        out.extend(Self::side_button(plugin, cx).map(IntoElement::into_any_element));
         if p.takers.len() > 1 {
             let plugin = plugin.clone();
             let more = icon_button("plugin.more", Icon::More, "File options");
@@ -451,96 +517,17 @@ impl PluginFile {
         }
         out
     }
-
-    pub(super) fn min_sizes() -> (Pixels, Pixels) {
-        (tokens::files::code_least(), tokens::CONSOLE)
-    }
 }
 
-struct Run {
-    file: File,
-    plugin: String,
-    text: String,
-    caret: u32,
-    mark: Option<MarkId>,
-    environment: Option<String>,
-    /// Of `text`.
-    notes: Option<Rc<Notes>>,
-}
-
-impl Run {
-    async fn outcome(self, pane: &WeakEntity<ResultPane>, cx: &mut AsyncApp) -> Result<RunResult> {
-        let (scope, path) = (self.file.scope, self.file.path);
-        let environment = self.environment.clone();
-        let notes = match self.notes {
-            Some(notes) => notes,
-            None => loop {
-                let (plugin, path, text) = (self.plugin.clone(), path.clone(), self.text.clone());
-                let read = cx.update(|cx| {
-                    scope.plugin_file_read(cx, plugin, path, text, environment.clone())
-                });
-                let read = read.await?;
-                if !read.late {
-                    break Rc::new(notes_of(&read));
-                }
-                cx.background_executor().timer(LATE).await;
-            },
-        };
-        let above = || {
-            let marks = notes.marks.iter().map(|mark| mark.line);
-            marks.filter(|line| *line <= self.caret).max()
-        };
-        let line = match &self.mark {
-            Some(mark) => mark.line(&notes.marks),
-            None => above(),
-        };
-        let line = line.ok_or_else(|| Error::Other("There is nothing to run here".into()))?;
-        let mark = MarkId::at(&notes.marks, line);
-        let _ = pane.update(cx, |p, cx| p.start(mark, cx));
-        // Dropped with this task, `_op` stops the run.
-        let (_op, run) = cx.update(|cx| {
-            scope.plugin_file_run(cx, self.plugin, path, self.text, line, self.environment)
-        });
-        run.await
-    }
-}
-
-fn make_words(scope: Scope, plugin: String, path: String) -> Words {
-    Rc::new(move |text, line, column, _, cx| {
-        if text.len() > MAX_TEXT_BYTES {
-            return Task::ready(Vec::new());
-        }
-        let (scope, plugin, path) = (scope.clone(), plugin.clone(), path.clone());
-        cx.spawn(async move |cx| {
-            cx.background_executor().timer(COMPLETE_PAUSE).await;
-            let query =
-                cx.update(|cx| scope.plugin_file_complete(cx, plugin, path, text, line, column));
-            let timeout = cx.background_executor().timer(COMPLETE_TIMEOUT);
-            pin_mut!(query, timeout);
-            let Ok(result) = (match future::select(query, timeout).await {
-                Either::Left((res, _)) => res,
-                Either::Right(_) => return Vec::new(),
-            }) else {
-                return Vec::new();
-            };
-            result
-                .items
-                .into_iter()
-                .map(|item| Word {
-                    label: item.label.into(),
-                    insert: item.insert.into(),
-                    about: item.about.map(Into::into),
-                })
-                .collect()
-        })
-    })
-}
-
-fn notes_of(read: &ReadResult) -> Notes {
+fn marks_of(read: &ReadResult) -> Vec<Mark> {
     let marks = read.marks.iter().map(|m| Mark {
         line: m.line,
         title: m.title.clone().into(),
     });
+    marks.collect()
+}
+
+fn notes_of(read: &ReadResult) -> Notes {
     let colors = read.colors.iter().map(|c| ColorSpan {
         line: c.line,
         start: c.start,
@@ -556,7 +543,7 @@ fn notes_of(read: &ReadResult) -> Notes {
     let mut colors: Vec<_> = colors.collect();
     colors.sort_by_key(|c| (c.line, c.start));
     Notes {
-        marks: marks.collect(),
+        marks: marks_of(read),
         colors,
         problems: problems.collect(),
     }

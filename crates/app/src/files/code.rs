@@ -6,12 +6,13 @@ use detached_core::types::Content;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, canvas, div, point, px,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, StatefulInteractiveElement,
+    Styled, Subscription, Task, Window, div, point, px,
 };
 use kit::input::{Position, RopeExt};
 
 use super::content::{self, Loaded, TabContent};
+use super::form::Form;
 use super::plugin::PluginFile;
 use crate::dock::ViewPosition;
 use crate::keymap;
@@ -22,7 +23,6 @@ use kit::Tone;
 use kit::code::{EditorState, code};
 use kit::controls::{Button, FieldEvent as InputEvent, button};
 use kit::diff::{File, Mode, State as DiffState, diff};
-use kit::frame::split;
 use kit::highlight::Language;
 use kit::patterns::{Banner, banner};
 use kit::tokens::radius;
@@ -60,7 +60,7 @@ pub(super) struct Code {
 impl Code {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let editor = cx.new(|cx| EditorState::new(window, cx));
-        let plugin = cx.new(|cx| PluginFile::new(editor.clone(), cx));
+        let plugin = cx.new(|cx| PluginFile::new(editor.clone(), window, cx));
         let change = cx.subscribe(&editor, |this, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 if this.editable {
@@ -111,8 +111,10 @@ impl Code {
         self.plugin.read(cx).has_marks()
     }
 
-    pub(super) fn run_at_caret(&mut self, cx: &mut Context<Self>) {
-        self.plugin.update(cx, |p, cx| p.run_at_caret(cx));
+    pub(super) fn run_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reads = !self.editing();
+        self.plugin
+            .update(cx, |p, cx| p.run_here(reads, window, cx));
     }
 
     pub(super) fn plugin_controls(&self, cx: &App) -> Vec<AnyElement> {
@@ -162,6 +164,10 @@ impl Code {
 
     pub(super) fn set_edit(&mut self, on: bool, cx: &mut Context<Self>) {
         self.edit = Some(on);
+        if !on {
+            let line = self.line_in_sight(cx);
+            self.plugin.update(cx, |p, cx| p.show_line(line, cx));
+        }
         cx.notify();
     }
 
@@ -449,6 +455,7 @@ impl Code {
                 e.set_selected_range(offset..offset, cx);
             }
         });
+        self.plugin.update(cx, |p, cx| p.show_line(line, cx));
         self.center = Some(line.max(1));
         self.restored = None;
         cx.notify();
@@ -640,6 +647,55 @@ impl Code {
     }
 }
 
+impl Code {
+    /// The cards of the file, when it is read as such.
+    fn form<'a>(&'a self, cx: &'a App) -> Option<&'a Entity<Form>> {
+        self.plugin.read(cx).form(cx).filter(|_| !self.editing())
+    }
+
+    /// The line of the card at hand.
+    pub(super) fn card_line(&self, cx: &App) -> Option<u32> {
+        self.form(cx)?.read(cx).line()
+    }
+
+    fn text_view(&self, cx: &Context<Self>) -> AnyElement {
+        let p = self.plugin.read(cx);
+        let (run, press) = (self.plugin.clone(), self.plugin.clone());
+        let mut editor = code("Text of the file", &self.editor)
+            .editable(self.editing())
+            .notes(p.notes())
+            .on_run(move |line, window, cx| {
+                run.update(cx, |p, cx| p.run_mark(line, window, cx));
+            });
+        if let Some(ask) = p.words(self.editing()) {
+            editor = editor.words(ask);
+        }
+        div()
+            .id("viewer.code")
+            .test_support()
+            .key_context(match p.has_marks() {
+                true => keymap::MARKED,
+                false => keymap::VIEWER,
+            })
+            .size_full()
+            .min_h_0()
+            .on_key_down(cx.listener(|c, e: &KeyDownEvent, _, cx| {
+                if e.keystroke.key == "escape" && c.editing() && !c.unsaved() {
+                    cx.stop_propagation();
+                    cx.emit(Done);
+                }
+            }))
+            // The editor has put its caret there by then.
+            .on_mouse_up(MouseButton::Left, move |e, window, cx| {
+                if e.modifiers.secondary(cx) {
+                    press.update(cx, |p, cx| p.press(e.position, window, cx));
+                }
+            })
+            .child(editor)
+            .into_any_element()
+    }
+}
+
 fn wraps_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     [".md", ".markdown", ".mdx", ".txt"]
@@ -695,67 +751,18 @@ impl Render for Code {
                 .child(diff("On disk and yours", state))
                 .into_any_element(),
             None => {
-                let p = self.plugin.read(cx);
-                let plugin = self.plugin.clone();
-                let mut editor = code("Text of the file", &self.editor)
-                    .editable(self.editing())
-                    .notes(p.notes())
-                    .on_run(move |line, _, cx| {
-                        plugin.update(cx, |p, cx| p.run_mark(line, cx));
-                    });
-                if let Some(ask) = p.words(self.editing()) {
-                    editor = editor.words(ask);
-                }
-                let view = div()
-                    .id("viewer.code")
-                    .test_support()
-                    .key_context(match p.has_marks() {
-                        true => keymap::MARKED,
-                        false => keymap::VIEWER,
-                    })
-                    .size_full()
-                    .min_h_0()
-                    .on_key_down(cx.listener(|c, e: &KeyDownEvent, _, cx| {
-                        if e.keystroke.key == "escape" && c.editing() && !c.unsaved() {
-                            cx.stop_propagation();
-                            cx.emit(Done);
+                let form = self.form(cx).cloned();
+                let view = match form {
+                    Some(form) => {
+                        // It came in the place of the text that had the keyboard.
+                        if self.editor.focus_handle(cx).is_focused(window) {
+                            form.focus_handle(cx).focus(window, cx);
                         }
-                    }))
-                    .child(editor);
-                if let Some(pane) = p.pane() {
-                    let plugin = self.plugin.clone();
-                    let resize = move |size, _: &mut Window, cx: &mut App| {
-                        plugin.update(cx, |p, cx| p.set_split_size(size, cx));
-                    };
-                    let (main, side) = PluginFile::min_sizes();
-                    let layout = split("plugin.split", p.split_size(), view, pane.clone(), resize)
-                        .least(main, side);
-                    let layout = match p.is_narrow() {
-                        true => layout.below(),
-                        false => layout,
-                    };
-                    let plugin_width = self.plugin.clone();
-                    let measure = canvas(
-                        |bounds, _, _| bounds.size.width,
-                        move |_, width, _, cx| {
-                            let plugin_width = plugin_width.clone();
-                            cx.defer(move |cx| {
-                                plugin_width.update(cx, |p, cx| p.set_width(width, cx));
-                            });
-                        },
-                    )
-                    .absolute()
-                    .inset_0();
-                    div()
-                        .relative()
-                        .size_full()
-                        .min_h_0()
-                        .child(measure)
-                        .child(layout)
-                        .into_any_element()
-                } else {
-                    view.into_any_element()
-                }
+                        form.into_any_element()
+                    }
+                    None => self.text_view(cx),
+                };
+                PluginFile::beside(&self.plugin, view, cx)
             }
         };
         div()

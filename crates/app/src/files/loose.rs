@@ -89,10 +89,10 @@ impl Loose {
         };
         let run_check = cx.weak_entity();
         let this = cx.weak_entity();
-        let run_mark = move |_: &mut Window, cx: &mut App| {
+        let run_mark = move |window: &mut Window, cx: &mut App| {
             this.update(cx, |v, cx| {
                 if v.preview.is_none() && matches!(v.body, Body::Text) {
-                    v.code.update(cx, |c, cx| c.run_at_caret(cx));
+                    v.code.update(cx, |c, cx| c.run_here(window, cx));
                 }
             })
             .ok();

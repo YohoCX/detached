@@ -46,7 +46,10 @@ pub(super) fn switch(
         ui_state::set(READS_MARKDOWN, !edit, cx);
     }
     let left = preview.take();
-    let read_to = left.as_ref().and_then(|shown| shown.read(cx).line(cx));
+    let read_to = match &left {
+        Some(shown) => shown.read(cx).line(cx),
+        None => code.read(cx).card_line(cx),
+    };
     code.update(cx, |c, cx| {
         c.set_edit(edit, cx);
         if let Some(line) = read_to {

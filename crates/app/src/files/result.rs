@@ -50,6 +50,29 @@ impl MarkId {
 /// A file read by one plugin.
 pub(super) type FileKey = (ScopeId, String, String);
 
+/// What the last run of a mark came to.
+pub(super) struct Last {
+    pub tone: Tone,
+    pub word: &'static str,
+    pub title: SharedString,
+}
+
+impl Last {
+    fn of(state: RunState, title: &str) -> Self {
+        let (tone, word) = match state {
+            RunState::Good => (Tone::Good, "Good"),
+            RunState::Warns => (Tone::Waits, "Warning"),
+            RunState::Bad => (Tone::Bad, "Failed"),
+        };
+        let title = if title.is_empty() { word } else { title };
+        Self {
+            tone,
+            word,
+            title: title.to_owned().into(),
+        }
+    }
+}
+
 /// The last one is the latest.
 #[derive(Default)]
 struct Results(HashMap<FileKey, Vec<(MarkId, Rc<RunResult>)>>);
@@ -197,6 +220,22 @@ impl ResultPane {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// The last result of each of `marks` that ran, by its line.
+    pub(super) fn last(&self, marks: &[Mark], cx: &App) -> HashMap<u32, Last> {
+        let ran = self.results(cx).iter();
+        ran.filter_map(|(mark, result)| {
+            Some((mark.line(marks)?, Last::of(result.state, &result.title)))
+        })
+        .collect()
+    }
+
+    pub(super) fn pick(&mut self, mark: Option<MarkId>, cx: &mut Context<Self>) {
+        if !matches!(self.now, Now::Runs { .. }) {
+            self.now = Now::Still;
+            self.show(mark, cx);
+        }
+    }
+
     fn show(&mut self, mark: Option<MarkId>, cx: &mut Context<Self>) {
         let mut results = self.results(cx).iter();
         let result = results.find(|(other, _)| Some(other) == mark.as_ref());
@@ -222,10 +261,7 @@ impl ResultPane {
                 .disabled(runs || marks.len() < 2)
                 .on_pick(move |ix, _, cx| {
                     let mark = marks.get(ix).cloned();
-                    pane.update(cx, |p, cx| {
-                        p.now = Now::Still;
-                        p.show(mark, cx);
-                    });
+                    pane.update(cx, |p, cx| p.pick(mark, cx));
                 })
         });
         let cancel = runs.then(|| {
@@ -279,16 +315,8 @@ impl ResultPane {
             (Now::Failed(_), _) => done("Failed".into(), Tone::Bad, "Failed"),
             (Now::Still, None) => ("Result".into(), div().into_any_element()),
             (Now::Still, Some(shown)) => {
-                let (tone, word) = match shown.state {
-                    RunState::Good => (Tone::Good, "Good"),
-                    RunState::Warns => (Tone::Waits, "Warning"),
-                    RunState::Bad => (Tone::Bad, "Failed"),
-                };
-                let title = match shown.title.is_empty() {
-                    true => word.into(),
-                    false => shown.title.clone(),
-                };
-                done(title, tone, word)
+                let last = Last::of(shown.state, &shown.title);
+                done(last.title, last.tone, last.word)
             }
         }
     }

@@ -54,7 +54,7 @@ scrolling or a focus change dismisses the labels.
 | `editor.gotoLine` | Go to line | Cmd+L | M1 | V2 |
 | `file.edit` | Edit the open file; Escape goes back to reading when nothing is left to save | Cmd+Shift+E | 0.11.2 | F |
 | `file.save` | Save the open file | Cmd+S | 0.7.2 | F |
-| `file.run` | Run the plugin mark at or above the caret | Cmd+Enter | 0.11.1 | F |
+| `file.run` | Run the plugin mark at or above the caret, or the card at hand in Read; ↑ ↓ walk the cards | Cmd+Enter | 0.11.1 | F |
 | `file.reveal` | Reveal focused file or chat row in Finder / Show in Folder | Cmd+Shift+R | 0.9.0 | F |
 | `nav.back` / `nav.forward` | Back / forward | Cmd+[ / Cmd+] (Alt+Left / Alt+Right on Linux) | M1 | F |
 | `panel.project` | The files of the mission, in its panel | Cmd+1 | M1 | F |

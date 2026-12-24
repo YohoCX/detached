@@ -6,6 +6,7 @@ mod code;
 mod content;
 mod diff;
 mod file;
+mod form;
 mod goto;
 mod head;
 mod lines;
