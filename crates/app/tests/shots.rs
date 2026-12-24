@@ -63,7 +63,7 @@ fn skill(dir: &Path, description: &str) {
 }
 
 fn seed(sb: &Sandbox, history: bool) -> String {
-    let r = sb.path("repos/eligibility");
+    let r = sb.path("repos/storefront");
     std::fs::create_dir_all(&r).unwrap();
     sb.git(&r, &["init", "-q"]);
     sb.commit(&r, "README.md", "hello\n", "initial");
