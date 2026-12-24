@@ -161,6 +161,24 @@ fn a_command_its_output_and_a_prompt_copy_themselves(cx: &mut TestAppContext) {
     cx.click(("chat.step", run));
     cx.click(("chat.command.copy", run));
     assert_eq!(copied(cx), "echo a");
+    let solo = cx.sb.solo().display().to_string();
+    cx.update(|_, cx| {
+        let chat = chat::find(&solo, 0, cx).unwrap();
+        let session = chat.read(cx).current().unwrap().clone();
+        session.update(cx, |s, cx| {
+            let Item::Tool(tool) = &mut s.items[run] else {
+                panic!("not a step")
+            };
+            tool.input = Some(serde_json::json!({"command": "echo a\necho b"}));
+            cx.notify();
+        });
+    });
+    cx.click(("chat.command.copy", run));
+    assert_eq!(
+        copied(cx),
+        "echo a\necho b",
+        "the title is only a line of it"
+    );
     cx.update(|w, cx| w.within(("chat.output.card", run)).click("copy", cx));
     assert_eq!(copied(cx).trim_end(), "a");
     let prompt = index_of(cx, "You: tools");
@@ -1256,6 +1274,12 @@ fn thoughts_and_tools_between_words_are_one_line_which_says_what_goes_on(cx: &mu
         Some("Editing notes.md")
     );
     let live = cx.find(group).unwrap().bounds().size.height;
+    let wide = |e: ElementSnapshot| e.bounds().size.width;
+    let room = wide(cx.find("chat.working").unwrap());
+    assert!(
+        room > wide(cx.find("chat.items").unwrap()) / 2.,
+        "the time that grows is not cut"
+    );
     assert!(cx.find(("chat.thought", start)).is_none(), "folded");
 
     cx.click("chat.stop");
@@ -1434,4 +1458,43 @@ fn the_queue_lists_its_messages_one_under_another_and_a_click_edits_one(cx: &mut
     );
     cx.click("chat.stop");
     idle(cx);
+}
+
+#[gpui_kit::test]
+fn a_turn_that_waits_to_be_tried_again_goes_on_now_or_stays_stopped(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    say(cx, "api-error 529 Overloaded");
+    let i = index_of(cx, "The turn failed");
+    wait_until(cx, |cx| cx.find(("chat.retry.now", i)).is_some());
+    assert!(
+        cx.find("chat.working").is_none(),
+        "nothing goes on meanwhile"
+    );
+    cx.click(("chat.retry.stop", i));
+    assert!(cx.find(("chat.retry.now", i)).is_none());
+    assert_eq!(label(cx, ("chat.retry", i)).as_deref(), Some("Try again"));
+
+    cx.click(("chat.retry", i));
+    let next = |cx: &mut VisualTestContext| {
+        let count = items(cx).len();
+        (i + 1..count).find(|i| cx.find(("chat.retry.now", *i)).is_some())
+    };
+    wait_until(cx, |cx| next(cx).is_some());
+    let i = next(cx).unwrap();
+    cx.click(("chat.retry.now", i));
+    wait_for_item(cx, "Continue where you left off.");
+    assert!(cx.find(("chat.retry.now", i)).is_none());
+}
+
+#[gpui_kit::test]
+fn an_agent_out_of_extra_usage_offers_the_terminal(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    say(cx, "out-of-usage");
+    let i = index_of(cx, "is out of extra usage");
+    idle(cx);
+    assert!(!items(cx)[i].contains('`'));
+    assert_eq!(
+        label(cx, ("chat.note.terminal", i)).as_deref(),
+        Some("Continue in a terminal")
+    );
 }

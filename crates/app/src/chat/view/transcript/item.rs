@@ -72,7 +72,7 @@ impl ChatView {
                 None => div().into_any_element(),
             },
             Item::Changes { .. } | Item::Docs { .. } | Item::Woken => unreachable!(),
-            Item::Note(text) => line(text.clone(), Tone::Faint),
+            Item::Note(text) => self.note(i, at, text, cx),
             Item::Error(text) => self.failure(i, at, text, cx),
             Item::Attached(chips) => self.attached_item(pos, chips, ctx, cx),
             Item::Act(act) => line(act_text(act, cx), Tone::Faint),

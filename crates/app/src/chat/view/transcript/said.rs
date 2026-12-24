@@ -4,7 +4,7 @@ use detached_core::backend::{Model, TurnConfig, effort_label};
 use detached_core::run_record::TurnRecord;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use kernel::session::{Item, Session};
@@ -12,7 +12,7 @@ use kit::Tone;
 use kit::basis::{Icon, row, tiny};
 use kit::controls::{button, copy, icon_button, tip};
 use kit::patterns::{bubble, happened};
-use kit::tokens::{height, space};
+use kit::tokens::{ICON, height, space};
 
 use super::super::format::{duration, model_label, turn_labels};
 use super::super::{At, ChatView};
@@ -169,7 +169,7 @@ impl ChatView {
     }
 
     /// Puts a message back in the box, over what is written there.
-    fn put_in_box(&mut self, text: &str, window: &mut Window, cx: &mut gpui_kit::Context<Self>) {
+    fn put_in_box(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |s, cx| {
             s.set_selected_range(0..0, cx);
             let after = if s.value().is_empty() { "" } else { "\n" };
@@ -191,15 +191,33 @@ impl ChatView {
     pub(super) fn failure(&self, i: usize, at: At, text: &str, cx: &App) -> AnyElement {
         let chat = self.session.read(cx);
         let s = chat.sessions[at.0].read(cx);
-        let last = at.0 + 1 == chat.sessions.len()
-            && s.items[at.1 + 1..]
-                .iter()
-                .all(|it| matches!(it, Item::End { .. }));
-        let free = last && s.quiet() && !chat.can_restart(cx) && self.composer_empty(cx);
+        let later = chat.sessions[at.0 + 1..].iter().flat_map(|s| {
+            let s = s.read(cx);
+            &s.items[s.history.min(s.items.len())..]
+        });
+        let mut after = s.items[at.1 + 1..].iter().chain(later);
+        let last = after.all(|it| matches!(it, Item::End { .. } | Item::Note(_)));
+        let quiet = chat.current().is_some_and(|s| s.read(cx).quiet());
+        let free = last && quiet && !chat.can_restart(cx) && self.composer_empty(cx);
         let said = s.items[..at.1].iter().rev().find_map(|it| match it {
             Item::User(text) => Some(text.clone()),
             _ => None,
         });
+        let line = happened(("chat.item", i), text.to_owned()).tone(Tone::Bad);
+        if last && chat.current().is_some_and(|s| s.read(cx).waits_to_retry()) {
+            let act = |id: &'static str, words, f: fn(&mut Session, &mut Context<Session>)| {
+                let session = chat.current().cloned();
+                button((id, i), words).on_click(move |_, _, cx| {
+                    if let Some(session) = &session {
+                        session.update(cx, f);
+                    }
+                })
+            };
+            return line
+                .action(act("chat.retry.now", "Try now", Session::retry_now))
+                .action(act("chat.retry.stop", "Stop trying", Session::cancel).quiet())
+                .into_any_element();
+        }
         let again = said.filter(|_| free).map(|said| {
             let me = self.me.clone();
             button(("chat.retry", i), "Try again").on_click(move |_, _, cx| {
@@ -209,11 +227,30 @@ impl ChatView {
                 .ok();
             })
         });
-        let line = happened(("chat.item", i), text.to_owned()).tone(Tone::Bad);
         match again {
             Some(again) => line.action(again),
             None => line,
         }
+        .into_any_element()
+    }
+
+    /// What the app has to say, with the way on when the agent can go on only in a terminal.
+    pub(super) fn note(&self, i: usize, at: At, text: &str, cx: &App) -> AnyElement {
+        let chat = self.session.read(cx);
+        let line = happened(("chat.item", i), text.replace('`', ""));
+        let after = &chat.sessions[at.0].read(cx).items[at.1 + 1..];
+        let last = at.0 + 1 == chat.sessions.len()
+            && after.iter().all(|it| matches!(it, Item::End { .. }));
+        let out = text == chat.provider.out_of_extra_usage();
+        if !(out && last && chat.can_continue_in_terminal(cx)) {
+            return line.into_any_element();
+        }
+        let chat = self.session.clone();
+        line.action(
+            button(("chat.note.terminal", i), "Continue in a terminal").on_click(
+                move |_, window, cx| crate::chat::session::continue_in_terminal(&chat, window, cx),
+            ),
+        )
         .into_any_element()
     }
 
@@ -224,15 +261,22 @@ impl ChatView {
         let time = turn.record.map(|r| clock(r.finished_at_ms));
         let shown = time.into_iter().chain(short).collect::<Vec<_>>().join(", ");
         let full = SharedString::from(full.join(" · "));
+        // What stands over it says already why the turn stopped.
+        let failed = matches!(s.items[..at.1].last(), Some(Item::Error(_) | Item::Note(_)));
         row()
             .id(("chat.item", i))
             .test_support()
             .aria_label(full.clone())
             .h(height::control())
             .gap(space::XS)
-            .children(
-                (!answer.is_empty()).then(|| copy(("chat.copy", i), "Copy the answer", answer)),
-            )
+            .children((!answer.is_empty()).then(|| {
+                // Its picture stands in line with the text, not its round ground.
+                div().ml((ICON - height::control()) / 2.).child(copy(
+                    ("chat.copy", i),
+                    "Copy the answer",
+                    answer,
+                ))
+            }))
             .child(
                 div()
                     .id(("chat.end.label", i))
@@ -240,7 +284,7 @@ impl ChatView {
                     .aria_label(shown.clone())
                     .aria_description(full.clone())
                     .min_w_0()
-                    .when(turn.ok, |d| {
+                    .when(turn.ok || failed, |d| {
                         d.invisible().group_hover(SAID, |s| s.visible())
                     })
                     .tooltip(tip(full))

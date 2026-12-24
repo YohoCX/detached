@@ -220,7 +220,7 @@ impl Session {
         let delay = RETRY_AFTER[self.retries];
         self.retries += 1;
         let at = cx.background_executor().now() + delay;
-        self.retry_at = Some(at);
+        self.retry_at = Some((at, wake));
         let when = council_record::now().max(0) as u64 + delay.as_millis() as u64;
         self.note(format!(
             "The provider's API failed. The turn is tried again at {}.",
@@ -229,20 +229,30 @@ impl Session {
         self.task(cx, async move |this, cx| {
             cx.background_executor().timer(delay).await;
             this.update(cx, |s, cx| {
-                if s.retry_at != Some(at) || s.state != State::Idle {
-                    return;
+                if s.retry_at.is_some_and(|(due, _)| due == at) {
+                    s.retry_now(cx);
                 }
-                s.retry_at = None;
-                if wake {
-                    s.next_turn(cx);
-                    s.arm_hibernation(cx);
-                } else {
-                    s.go_on(cx);
-                }
-                cx.notify();
             })
             .ok();
         });
+        cx.notify();
+    }
+
+    /// Whether a failed turn waits to be tried again by itself.
+    pub fn waits_to_retry(&self) -> bool {
+        self.retry_at.is_some() && self.state == State::Idle
+    }
+
+    pub fn retry_now(&mut self, cx: &mut Context<Self>) {
+        if !self.waits_to_retry() {
+            return;
+        }
+        if self.retry_at.take().is_some_and(|(_, wake)| wake) {
+            self.next_turn(cx);
+            self.arm_hibernation(cx);
+        } else {
+            self.go_on(cx);
+        }
         cx.notify();
     }
 

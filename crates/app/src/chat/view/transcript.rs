@@ -641,7 +641,13 @@ impl ChatView {
                 (i, self.answered(said(i), end))
             }
             Row::Work(i, n) => {
-                let entries: Vec<_> = (i..i + n).filter_map(|j| peek(j).map(|e| (j, e))).collect();
+                let entries: Vec<_> = (i..i + n)
+                    .filter_map(|j| peek(j).map(|e| (j, e)))
+                    .filter(|(_, (at, item))| !self.held_by_ask(*at, item, cx))
+                    .collect();
+                if entries.is_empty() {
+                    return div().into_any_element();
+                }
                 (i, self.work_row(&entries, &ctx, cx))
             }
             Row::Docs(i) => match peek(i) {

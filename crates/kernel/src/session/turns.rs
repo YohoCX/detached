@@ -509,7 +509,10 @@ impl Session {
             log_wake(self.id.as_deref(), why, "dropped", "session cancelled");
         }
         (self.restart_at, self.resume_at) = (None, None);
-        (self.retry_at, self.retries) = (None, 0);
+        self.retries = 0;
+        if self.retry_at.take().is_some() {
+            self.note("It is not tried again.".into());
+        }
         self.resume = false;
         self.assembly_resume = None;
         self.assembly = None;

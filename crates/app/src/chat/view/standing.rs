@@ -5,7 +5,7 @@ use detached_core::adapters::Provider;
 use detached_core::chat_settings::Preset;
 use detached_core::sessions::MAIN;
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::{AnyElement, App, Context, IntoElement};
+use gpui_kit::{AnyElement, App, Context, IntoElement, ParentElement, Styled, div};
 use kernel::calls::{ChatAction, CouncilAction};
 use kernel::council::live;
 use kernel::council::owner::council_mission;
@@ -13,7 +13,8 @@ use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::controls::{Button, button};
-use kit::patterns::{banner, happened};
+use kit::patterns::{Happened, banner, happened};
+use kit::tokens::width;
 
 use super::ChatView;
 use crate::council::council_paused;
@@ -30,7 +31,7 @@ impl ChatView {
             return Some(
                 banner(
                     "chat.missing",
-                    format!("{} is not installed", provider.name),
+                    format!("{} is not installed", provider.short_name),
                 )
                 .tone(Tone::Waits)
                 .button(install)
@@ -53,23 +54,20 @@ impl ChatView {
             );
         }
         if chat.can_restart(cx) {
-            return Some(
+            return Some(line(
                 happened("chat.stopped", "The agent stopped")
                     .tone(Tone::Bad)
-                    .action(restart("chat.restart", cx))
-                    .into_any_element(),
-            );
+                    .action(restart("chat.restart", cx)),
+            ));
         }
         if self.was_cut(cx) {
             let go = button("chat.goOn", "Go on").on_click(cx.listener(|this, _, window, cx| {
                 this.give("Go on from where you stopped.".into(), cx);
                 this.focus(window, cx);
             }));
-            return Some(
-                happened("chat.cut", "The app closed before the agent was done")
-                    .action(go)
-                    .into_any_element(),
-            );
+            return Some(line(
+                happened("chat.cut", "The app closed before the agent was done").action(go),
+            ));
         }
         if let Some(el) = self.paused_council(cx) {
             return Some(el);
@@ -91,16 +89,14 @@ impl ChatView {
         }
         let newer = s.newer()?;
         let name = provider.short_name;
-        Some(match s.renewing() {
+        Some(line(match s.renewing() {
             true => happened(
                 "chat.newer",
                 format!("{name} {newer} starts when this turn ends"),
-            )
-            .into_any_element(),
+            ),
             false => happened("chat.newer", format!("{name} {newer} is ready"))
-                .action(restart("chat.renew", cx))
-                .into_any_element(),
-        })
+                .action(restart("chat.renew", cx)),
+        }))
     }
 
     fn paused_council(&self, cx: &App) -> Option<AnyElement> {
@@ -167,6 +163,12 @@ impl ChatView {
                 this.focus(window, cx);
             }))
     }
+}
+
+/// In line with the text of the talk, which is narrower than the box.
+fn line(happened: Happened) -> AnyElement {
+    let side = (width::input() - width::chat()) / 2.;
+    div().px(side).child(happened).into_any_element()
 }
 
 fn restart(id: &'static str, cx: &Context<ChatView>) -> Button {

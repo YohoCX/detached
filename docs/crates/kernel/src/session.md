@@ -98,7 +98,7 @@ wakes, and `remote`, which mirrors sessions to clients. Callees: `core::backend`
   owner's mode only if the agent reports it; otherwise Ask.
 - An agent that drops to another mode gets a note; a plan step running then fails.
 - The retry wait is `busy` (not `is_waiting`, which means a question for the owner). Stop, `close` and a typed
-  prompt clear `retry_at`; the prompt runs at once. Seats and non-chat kinds do not retry.
+  prompt clear `retry_at`; the prompt runs at once, and `retry_now` (Try now) does not wait. Seats and non-chat kinds do not retry.
 - Plan steps run in Full: `set` refuses another mode, and a step does not restart itself.
 - `unattended` excludes Council seats, non-chat kinds and plan steps.
 - `close` while `Starting` after `Opened` drops replayed rows except notes and errors.

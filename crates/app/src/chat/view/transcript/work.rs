@@ -9,7 +9,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
 use kernel::doc::Doc;
-use kernel::session::{Item, State};
+use kernel::session::{Answer, Item, State};
 use kit::Tone;
 use kit::basis::{Icon, column, row, small, spinner, spinner_in};
 use kit::code::card;
@@ -115,12 +115,25 @@ fn doing(tool: &Tool) -> String {
 }
 
 impl ChatView {
+    /// Whether the step waits for the owner or was refused: its ask says so for it.
+    pub(in crate::chat::view) fn held_by_ask(&self, at: At, item: &Item, cx: &App) -> bool {
+        let Item::Tool(step) = item else { return false };
+        let items = &self.session.read(cx).sessions[at.0].read(cx).items;
+        let turn = items[at.1 + 1..].iter();
+        let mut turn = turn.take_while(|it| !matches!(it, Item::End { .. }));
+        turn.any(|it| {
+            matches!(it, Item::Ask { tool, answer: Answer::Waiting | Answer::Rejected, .. }
+                if tool.id == step.id)
+        })
+    }
+
     /// What the agent does this moment and for how long; None when it is free or waits for a word.
     pub(in crate::chat::view) fn act_now(&self, cx: &App) -> Option<(SharedString, SharedString)> {
         let chat = self.session.read(cx);
         let session = chat.sessions.len().checked_sub(1)?;
         let s = chat.sessions[session].read(cx);
-        if !s.busy() || s.is_waiting() {
+        // Between tries of a failed turn nothing goes on.
+        if !s.busy() || s.is_waiting() || s.waits_to_retry() {
             return None;
         }
         let since = |from: i64| {
@@ -132,7 +145,10 @@ impl ChatView {
         };
         let turn = s.turn_began_ms().map(since).unwrap_or_default();
         if s.state == State::Starting {
-            return Some((format!("Starting {}", chat.provider.name).into(), turn));
+            return Some((
+                format!("Starting {}", chat.provider.short_name).into(),
+                turn,
+            ));
         }
         let last = s.items.len().checked_sub(1)?;
         Some(match &s.items[last] {
@@ -387,7 +403,9 @@ impl ChatView {
             chat.sessions[at.0].entity_id(),
             at.1
         );
-        let command = tool.is_command().then_some(raw);
+        // The title is only its first line.
+        let command = tool.command().map(|c| c.command);
+        let command = command.or_else(|| tool.is_command().then_some(raw));
         self.row(i, format!("{name} {full} {}", state.label()))
             .when_some(ctx.focus.get(&focus), |d, focus| d.track_focus(focus))
             .child(head)
@@ -402,7 +420,7 @@ fn working(
     div()
         .id("chat.working")
         .test_support()
-        .max_w_full()
+        .w_full()
         .aria_label(words)
 }
 

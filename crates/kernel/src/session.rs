@@ -364,8 +364,9 @@ pub struct Session {
     resume: bool,
     /// When the limit that failed its turn resets, in ms since the epoch: the turn goes on then.
     resume_at: Option<u64>,
-    /// When a turn that failed on a passing API error is tried again, and how many tries in a row.
-    retry_at: Option<Instant>,
+    /// When a turn that failed on a passing API error is tried again and whether as a wake, and
+    /// how many tries in a row.
+    retry_at: Option<(Instant, bool)>,
     retries: usize,
     /// The woken turn running counted against its group's cap.
     wake_counted: bool,

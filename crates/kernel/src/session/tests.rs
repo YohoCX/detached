@@ -2059,7 +2059,7 @@ fn take_over_after_duplicate_open_rejection_clears_previous_without_leaving_self
             s.restart_at = Some(now);
             s.resume = true;
             s.resume_at = Some(999);
-            s.retry_at = Some(now);
+            s.retry_at = Some((now, false));
             s.wake_due = Some(Wake::Report);
             s.queue.push_back(Prompt::from("queued prompt").into());
         });

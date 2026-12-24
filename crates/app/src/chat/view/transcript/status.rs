@@ -61,14 +61,17 @@ impl ChatView {
             let provider = s.provider;
             let scope = crate::chat::route(s.scope(), cx).filter(|scope| scope.is_connected());
             let Some(scope) = scope else {
-                let away = format!("{} is off on that machine, which is away", provider.name);
+                let away = format!(
+                    "{} is off on that machine, which is away",
+                    provider.short_name
+                );
                 return empty(away).id("chat.empty").into_any_element();
             };
             let on =
                 button("chat.configureProvider", "Turn it on").on_click(move |_, window, cx| {
                     crate::settings::open_agent(scope.clone(), provider.id, window, cx)
                 });
-            return empty(format!("{} is off", provider.name))
+            return empty(format!("{} is off", provider.short_name))
                 .id("chat.empty")
                 .button(on)
                 .into_any_element();
