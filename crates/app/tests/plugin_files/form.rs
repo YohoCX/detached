@@ -85,10 +85,8 @@ fn is_said(app: &mut TestApp, words: &str) -> bool {
 fn cards_stand_for_the_text_and_say_what_each_variable_holds(cx: &mut TestAppContext) {
     let app = &mut open_form(cx, FORM);
     assert!(app.find("viewer.code").is_none());
-    assert_eq!(
-        name(app, "plugin.form.needs").as_deref(),
-        Some("Choose an environment to fill in 4 variables")
-    );
+    let needs = "Choose an environment to fill in 4 variables";
+    wait_label(app, "plugin.form.needs", needs);
     choose(app, "plugin.form.env", "dev");
     wait_label(app, "plugin.chip.2.0", "https://dev.test");
     assert!(app.find("plugin.form.needs").is_none());
