@@ -638,7 +638,7 @@ fn mrs_load_within_the_wait_or_are_null_with_their_error_never_empty(cx: &mut Te
     assert_eq!(errors[0]["path"], json!(["workspace", "repos", 1, "mrs"]));
     let said = errors[0]["message"].as_str().unwrap();
     assert!(
-        said.starts_with("b's merge requests: Choose the remote"),
+        said.starts_with("b's merge requests: This repository has no remote"),
         "{said}"
     );
 }

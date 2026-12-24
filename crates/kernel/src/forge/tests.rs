@@ -444,13 +444,18 @@ fn names_what_is_missing_to_load_mrs() {
         }],
     };
     let says = |h: ForgeHosts| setup_problem(&h).unwrap_or_default();
+    let alone = ForgeHosts {
+        mr_remote: None,
+        hosts: vec![],
+    };
+    assert_eq!(says(alone), NO_REMOTE);
     assert_eq!(setup_problem(&h(Some("a"), false, Some("origin"))), None);
     assert!(says(h(None, false, Some("origin"))).starts_with("No account for h"));
     assert!(says(h(None, true, Some("origin"))).starts_with("Several accounts fit h"));
     assert!(says(h(Some("a"), false, None)).starts_with("Choose the remote"));
     assert_eq!(
         says(h(Some("a"), false, Some("up"))),
-        "Remote up is not on a forge."
+        "Remote up is not on GitLab or GitHub."
     );
 }
 

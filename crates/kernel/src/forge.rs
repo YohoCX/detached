@@ -28,13 +28,18 @@ pub use resources::*;
 
 pub const ACT_KIND: &str = "forge";
 
+pub const NO_REMOTE: &str = "This repository has no remote yet";
+
 /// Why MRs cannot load for a repo; None when they can.
 pub fn setup_problem(h: &ForgeHosts) -> Option<String> {
+    if h.hosts.is_empty() {
+        return Some(NO_REMOTE.into());
+    }
     let Some(remote) = &h.mr_remote else {
-        return Some("Choose the remote that holds the merge requests in Settings.".into());
+        return Some("Choose the remote to use in Settings.".into());
     };
     let Some(host) = h.hosts.iter().find(|x| x.remotes.contains(remote)) else {
-        return Some(format!("Remote {remote} is not on a forge."));
+        return Some(format!("Remote {remote} is not on GitLab or GitHub."));
     };
     match (&host.account_id, host.ambiguous) {
         (Some(_), _) => None,
