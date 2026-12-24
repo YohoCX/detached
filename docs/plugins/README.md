@@ -282,8 +282,7 @@ every command/server of the plugin as `PLUGIN_OPT_<UPPER_KEY>`.
 ## Files
 
 A `[[files]]` plugin (`detached = 3`) handles files by extension or exact name over line-delimited
-JSON-RPC 2.0 on stdio. Detached draws marks, colors, problems, completions, and results; the plugin
-sends data only.
+JSON-RPC 2.0 on stdio. It sends data only; Detached draws it.
 
 ### Manifest
 
@@ -312,22 +311,14 @@ not sent. Calls run one at a time with a 30 s timeout (time spent in host calls 
 {"jsonrpc":"2.0","id":1,"method":"files/read","params":{"path":"/repo/api.http","text":"### Ping\nGET {{HOST}}/ping\n"}}
 ```
 ```json
-{"jsonrpc":"2.0","id":1,"result":{"marks":[{"line":1,"title":"Ping"}],"colors":[{"line":2,"start":0,"end":3,"kind":"keyword"}],"problems":[{"line":2,"level":"warning","message":"No timeout"}],"environments":true}}
+{"jsonrpc":"2.0","id":1,"result":{"marks":[{"line":1,"title":"Ping"}],"colors":[{"line":2,"start":0,"end":3,"kind":"keyword"}],"problems":[{"line":2,"level":"warning","message":"No timeout"}],"environments":true,"cards":[{"line":1,"title":"Ping","about":"Is it up?","kind":"GET","head":[{"variable":"HOST"},{"text":"/ping"}],"rows":[{"name":"Accept","value":[{"text":"*/*"}]}],"steps":[{"when":"After","text":"sets id"}],"code":[{"title":"Body","language":"json","text":"{}"}],"first":[]}],"variables":[{"name":"HOST","state":"value","text":"https://api.example","place":"http-client.env.json, dev"},{"name":"TOKEN","state":"secret","place":"Kept in Detached, dev"},{"name":"id","state":"made","place":"Set by Ping","from":1}]}}
 ```
 
-`environment` is there when the owner has picked one. A plugin may also give the file as a form, which
-**Read** shows in place of the text: `cards`, one for each mark, and `variables`.
+`environment` is there when one is picked. `cards` and `variables` are optional: a form that **Read** shows.
 
-```json
-{"cards":[{"line":2,"title":"Ping","about":"Is it up?","kind":"GET","head":[{"variable":"HOST"},{"text":"/ping"}],"rows":[{"name":"Accept","value":[{"text":"*/*"}]}],"steps":[{"when":"After","text":"sets id"}],"code":[{"title":"Body","language":"json","text":"{}"}],"first":[]}],"variables":[{"name":"HOST","state":"value","text":"https://api.example","place":"http-client.env.json, dev"},{"name":"TOKEN","state":"secret","place":"Kept in Detached, dev"},{"name":"id","state":"made","place":"Set by Ping","from":2}]}
-```
-
-- A card's `line` is that of its mark. `kind` is one word before `head`, `rows` are its fields, `steps`
-  say what happens around the run, and `code` is what fits no line. `first` has the lines of the marks
-  that must run before it, since they make what it uses.
-- A variable is a `value`, a `secret`, one that a run has `made` (`from`: the line of its mark; `text`
-  once it ran), or `missing`. `text` of a secret or a missing one is dropped.
-- Titles, names, values and pieces are one line of at most 500 characters; a `code` is cut at 512 KB.
+- A card has the `line` of its mark, one word of `kind`, and in `first` the lines of marks to run before it.
+- A variable is a `value`, a `secret`, `made` by the mark at line `from`, or `missing`; only the first and
+  the third keep `text`. A text is one line of at most 500 characters, a `code` is cut at 512 KB.
 
 `files/run` — request (`mark` is a mark's line; `environment` is optional) and answer:
 
@@ -369,8 +360,7 @@ the same stdio pipe. `host/send` and `host/private/write` are allowed during `fi
 {"jsonrpc":"2.0","id":"h1","result":{"environments":[{"name":"dev","values":{"HOST":"https://api.example"},"secrets":["TOKEN"],"places":{"HOST":"http-client.env.json","TOKEN":"Kept in Detached"}}]}}
 ```
 
-`places` says where each name is kept. An environment with an empty name has what the owner filled in for
-this time with no environment picked: it is used when a call has no `environment`.
+`places` says where a name is kept. A call without `environment` uses the one with an empty name.
 
 `host/send` — HTTP request with `{{SECRET}}` placeholders (`timeout_ms` and `redirects` optional):
 
@@ -399,9 +389,8 @@ this time with no environment picked: it is used when a call has no `environment
 - **Secrets stay with Detached**: every value in an env profile or `http-client.private.env.json` is
   a secret. Plugins receive secret names only, never values. Detached fills `{{NAME}}` in
   `host/send`, redacts every form (plain, URL, JSON, HTML, Base64, UTF-16, Basic) as `⟦NAME⟧` in
-  what the plugin, agents, and logs get, and restores values only on the person's screen. A person's
-  run allows that secret for that origin; an agent asks once for each new origin. Same-origin
-  redirects follow automatically; cross-origin redirects are returned as-is.
+  what the plugin, agents, and logs get, and restores them only on the person's screen. A person's run
+  allows a secret for its origin, an agent asks once for each; redirects to another origin are returned.
 - **Private files**: declared with `private = "Requests"` (no slashes), stored per repository in the
   git-dir store (local by default), and shown under **Files** with **Share** and **Make local** to
   move files to and from `.detached/private/<name>`.
@@ -414,10 +403,8 @@ detached-cli plugin check ./my-csv
 detached-cli plugin test ./my-csv
 ```
 
-`plugin test` reads every matching file in `examples/`, runs its first mark, checks both answers
-against the contract, and confirms a second `files/read` still answers (with fake environment `test`
-holding `HOST` and secret `TOKEN`, `host/send` refused, and a temporary private folder). Install in
-Detached from **Settings › Catalog › Install from a folder…** (or link live with `detached-cli plugin dev ./my-csv`).
+`plugin test` reads each matching file in `examples/`, runs its first mark and checks the answers, with an
+environment `test` (`HOST`, secret `TOKEN`), `host/send` refused and a temporary private folder. Install from **Settings › Catalog › Install from a folder…** (or link live with `detached-cli plugin dev ./my-csv`).
 
 ---
 
