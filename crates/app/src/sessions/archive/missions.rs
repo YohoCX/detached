@@ -244,11 +244,11 @@ impl Archive {
     pub(super) fn missions(&self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let all = self.entries(cx);
         let shown = self.shown(&all, cx);
-        let filters = self.filters(&all, &shown, cx);
         let loading = self.shelves.iter().any(|s| {
             let lines = s.lines.read(cx);
             lines.value.is_none() && lines.loading()
         });
+        let filters = self.filters(&all, &shown, all.is_empty() && !loading, cx);
         let away = self.shelves.iter().filter_map(|s| {
             let error = s.lines.read(cx).error.as_ref()?;
             Some(match s.machine.scope.is_connected() {
@@ -286,13 +286,20 @@ impl Archive {
             .min_h_0()
             .gap(space::MD)
             .child(filters)
+            .children((!shown.is_empty()).then(|| totals(&shown)))
             .child(list)
             .children(away)
-            .children((!shown.is_empty()).then(|| foot(&shown)))
             .into_any_element()
     }
 
-    fn filters(&self, all: &[Entry], shown: &[Entry], cx: &mut Context<Self>) -> AnyElement {
+    /// `none`: there is no mission to filter.
+    fn filters(
+        &self,
+        all: &[Entry],
+        shown: &[Entry],
+        none: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let this = cx.weak_entity();
         let pick = move |set: fn(&mut Filter, usize, &[Entry])| {
             let this = this.clone();
@@ -350,8 +357,12 @@ impl Archive {
             .cloned()
             .collect();
         let more = icon_button("history.more", Icon::More, "More");
-        row()
-            .flex_none()
+        let more = menu_button(more, move |_| bulk_menu(&this, &archived));
+        let place = row().flex_none();
+        if none {
+            return place.justify_end().child(more).into_any_element();
+        }
+        place
             .child(div().flex_1().min_w_0().child(search(
                 "history.search",
                 &self.words,
@@ -361,7 +372,7 @@ impl Archive {
             .child(state)
             .child(repo)
             .children(machine)
-            .child(menu_button(more, move |_| bulk_menu(&this, &archived)))
+            .child(more)
             .into_any_element()
     }
 
@@ -375,13 +386,13 @@ impl Archive {
             .iter()
             .map(|column| match column {
                 Column::Name => col("Mission"),
-                Column::State => col("State").letters(10).yields(3),
-                Column::Repositories => col("Repositories").letters(20).yields(1),
+                Column::State => col("State").letters(9).yields(3),
+                Column::Repositories => col("Repositories").letters(16).yields(1),
                 Column::Machine => col("Machine").letters(12).yields(4),
-                Column::Date => col("Date").letters(11).yields(2),
-                Column::Tokens => col("Tokens").letters(10).right().yields(0),
-                Column::Cost => col("Cost").letters(10).right(),
-                Column::More => col("").letters(6).right(),
+                Column::Date => col("Date").letters(9).yields(2),
+                Column::Tokens => col("Tokens").letters(8).right().yields(0),
+                Column::Cost => col("Cost").letters(8).right(),
+                Column::More => col("").letters(4).right(),
             })
             .collect();
         let sorted = columns.iter().position(|c| *c == self.filter.by);
@@ -491,7 +502,7 @@ pub(super) fn enter(entry: &Entry, window: &mut Window, cx: &mut App) {
     }
 }
 
-fn foot(shown: &[Entry]) -> impl IntoElement {
+fn totals(shown: &[Entry]) -> impl IntoElement {
     let mut sum = Totals::default();
     for Entry { line, .. } in shown {
         let t = &line.spent;

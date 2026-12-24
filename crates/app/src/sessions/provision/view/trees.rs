@@ -44,10 +44,9 @@ impl Sheet {
     pub(super) fn management(&self, m: &Management, cx: &Context<Self>) -> Div {
         let d = column().gap(space::MD);
         match &m.mode {
-            Manage::Archive => d.child(quiet(format!(
-                "Hides {}. Keeps its worktrees, changes, branches, chats and tabs.",
-                m.set.name
-            ))),
+            Manage::Archive => d.child(quiet(
+                "What works in it has to stop first. Nothing of it is lost.",
+            )),
             Manage::Resume(_) => {
                 let gone = |m: &&Member| !m.state.usable() && m.stage != Stage::Pending;
                 d.children(m.set.members.iter().filter(gone).map(|m| {
@@ -63,8 +62,8 @@ impl Sheet {
                     d.child(warning(
                         "sessions.remove.discard",
                         format!(
-                            "Discards {what} in {}. Uncommitted files cannot be recovered.",
-                            member.path
+                            "Discards {what} in {}. This cannot be undone.",
+                            crate::util::shorten_home(&member.path)
                         ),
                     ))
                 }
@@ -77,10 +76,7 @@ impl Sheet {
         let loading = self.loading.is_some();
         let goes = only.map(|repo| {
             let repo = Workspace::get(cx).name_of(repo);
-            quiet(format!(
-                "Remove {repo} from {} and keep its branch.",
-                m.set.name
-            ))
+            quiet(format!("{repo} leaves {}. Its branch stays.", m.set.name))
         });
         let looks = loading.then(|| {
             row()
@@ -107,13 +103,9 @@ impl Sheet {
             .children(looks)
             .child(rows)
             .children(keep.map(|repo| row().child(self.keep_tree(m, repo, cx))))
-            .when(
-                m.clean() == 0 && m.trees().next().is_some() && !loading,
-                |d| d.child(quiet("None is clean.")),
-            )
-            .child(quiet(
-                "A kept branch does not bring back an uncommitted file.",
-            ))
+            .when(m.clean() < m.trees().count(), |d| {
+                d.child(quiet("What is not committed is lost with its worktree."))
+            })
     }
 
     fn tree(&self, i: usize, m: &Management, (member, preview): &Tree, cx: &Context<Self>) -> Div {
@@ -148,7 +140,7 @@ impl Sheet {
     }
 
     fn force(&self, i: usize, repo: String, cx: &Context<Self>) -> Button {
-        button(("sessions.force", i), "Remove anyway…")
+        button(("sessions.force", i), "Remove…")
             .bad()
             .disabled(self.busy)
             .on_click(cx.listener(move |s, _, _, cx| {
@@ -176,12 +168,13 @@ impl Sheet {
             }))
     }
 
-    pub(super) fn manage_button(&self, m: &Management, cx: &Context<Self>) -> Button {
+    /// None while no worktree can go without a loss.
+    pub(super) fn manage_button(&self, m: &Management, cx: &Context<Self>) -> Option<Button> {
         let act = |id: &'static str, label: SharedString| {
             self.act(id, label, Self::commit_manage, cx)
                 .disabled(self.busy)
         };
-        match &m.mode {
+        Some(match &m.mode {
             Manage::Archive => act("sessions.archive.confirm", "Archive".into()).main(),
             Manage::Resume(_) => act("sessions.resume.confirm", "Bring back".into()).main(),
             Manage::Cleanup(_) if m.discarded().is_some() => act(
@@ -191,16 +184,16 @@ impl Sheet {
             .bad(),
             Manage::Cleanup(_) => {
                 let clean = m.clean();
-                let label = match clean {
-                    0 => "Remove clean worktrees".into(),
-                    1 => "Remove 1 clean worktree".into(),
-                    n => format!("Remove {n} clean worktrees"),
+                if clean == 0 {
+                    return None;
+                }
+                let label = match clean == m.trees().count() {
+                    true => "Remove".into(),
+                    false => format!("Remove {clean} without changes"),
                 };
-                act("sessions.remove.clean", label.into())
-                    .bad()
-                    .disabled(self.busy || clean == 0)
+                act("sessions.remove.clean", label.into()).bad()
             }
-        }
+        })
     }
 }
 
@@ -213,11 +206,11 @@ fn stays(line: ListRow, member: &Member, p: &Cleanup) -> ListRow {
     };
     let under = format!("{}{teardown}", cleanup_text(p));
     let tip = format!("{}\n{under}", member.path);
-    let end = match p.clean() {
-        true => "goes, its branch stays",
-        false => "stays",
-    };
-    line.under(under).tip(tip).aside(end)
+    let line = line.under(under).tip(tip);
+    match p.clean() {
+        true => line.aside("goes, its branch stays"),
+        false => line,
+    }
 }
 
 fn blocks(i: usize, p: &Cleanup) -> Option<Banner> {

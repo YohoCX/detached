@@ -160,6 +160,7 @@ pub fn draw(out: &Path) {
     click(&mut cx, window, "mission.recover");
     (0..20).for_each(|_| common::tick(&mut cx));
     save(&mut cx, window, out, "sheet-missing");
+    history(&mut cx, window, out);
 }
 
 /// The sheets that add a repository, take worktrees away and make a mission of them.
@@ -179,13 +180,31 @@ fn sheets(cx: &mut HeadlessAppContext, window: AnyWindowHandle, out: &Path) {
     act(cx, "session.adopt");
     (0..40).for_each(|_| common::tick(cx));
     save(cx, window, out, "sheet-adopt");
-    act(cx, "session.archiveCurrent");
-    (0..20).for_each(|_| common::tick(cx));
-    save(cx, window, out, "sheet-archive");
     cx.update_window(window, |_, w, cx| w.press("escape", cx))
         .unwrap();
-    click(cx, window, "mission.more");
-    click(cx, window, "worktrees");
+    for (sheet, act) in [("sheet-delete", "delete"), ("sheet-worktrees", "worktrees")] {
+        click(cx, window, "mission.more");
+        click(cx, window, act);
+        (0..40).for_each(|_| common::tick(cx));
+        save(cx, window, out, sheet);
+        cx.update_window(window, |_, w, cx| w.press("escape", cx))
+            .unwrap();
+    }
+}
+
+/// The mission in History: what is said of it, its row, and what it was.
+fn history(cx: &mut HeadlessAppContext, window: AnyWindowHandle, out: &Path) {
+    cx.update_window(window, |_, w, cx| {
+        w.press("escape", cx);
+        detached_app::actions::dispatch(w, cx, "session.archiveCurrent")
+    })
+    .unwrap();
     (0..40).for_each(|_| common::tick(cx));
-    save(cx, window, out, "sheet-worktrees");
+    save(cx, window, out, "archived");
+    click(cx, window, "page.history");
+    (0..40).for_each(|_| common::tick(cx));
+    save(cx, window, out, "history");
+    click(cx, window, ("history.mission", 0usize));
+    (0..40).for_each(|_| common::tick(cx));
+    save(cx, window, out, "history-mission");
 }

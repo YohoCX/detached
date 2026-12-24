@@ -48,6 +48,11 @@ pub enum ToastAction {
     Url(String),
     Doc(Doc),
     Session(String),
+    /// Takes the mission back out of History.
+    BringBack {
+        scope: crate::calls::ScopeId,
+        id: String,
+    },
     ShowHiddenFile {
         scope: crate::calls::ScopeId,
         name: String,

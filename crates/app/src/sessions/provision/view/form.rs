@@ -10,6 +10,7 @@ use kit::tokens::{sheet, space};
 
 use super::super::{Dialog, Form, Row, Sheet, existing, valid};
 use super::{beneath, named, quiet, warning};
+use crate::util::shorten_home;
 
 impl Sheet {
     pub(super) fn form(&self, f: &Form, cx: &Context<Self>) -> Div {
@@ -83,7 +84,7 @@ impl Sheet {
         let there = existing(f, &of.repo.path, &request.branch).map(|c| {
             let label = match of.adopt {
                 true => "A new worktree".into(),
-                false => format!("Use the worktree at {}", c.path),
+                false => format!("Use the worktree at {}", shorten_home(&c.path)),
             };
             self.row_act(("sessions.useWorktree", i), label, cx, move |s, cx| {
                 if let Some(Dialog::Form(f)) = &mut s.dialog {
@@ -99,7 +100,7 @@ impl Sheet {
     }
 
     fn customize(&self, i: usize, open: bool, cx: &Context<Self>) -> Button {
-        let label = if open { "Done" } else { "Customize…" };
+        let label = if open { "Done" } else { "Options" };
         self.row_act(("sessions.customize", i), label, cx, move |s, cx| {
             if let Some(Dialog::Form(f)) = &mut s.dialog {
                 f.rows[i].customize = !f.rows[i].customize;
@@ -135,10 +136,9 @@ impl Sheet {
                 .child(field(("sessions.base", i), &of.base, "Start from"))
         });
         let says = plan.map(|p| {
-            let place = format!("{}, as of the last fetch", p.decision);
             let lines = [
-                Some(place),
-                Some(p.path.display().to_string()),
+                Some(plain(&p.decision)),
+                Some(shorten_home(&p.path.display().to_string())),
                 recipe_text(p),
             ];
             let lines = lines.into_iter().flatten();
@@ -161,7 +161,7 @@ impl Sheet {
         let Some(Err(error)) = &of.preview else {
             return None;
         };
-        let refused = warning(("sessions.refusal", of.i), format!("Refused: {error}"));
+        let refused = warning(("sessions.refusal", of.i), error.clone());
         let repo = of.repo.path.clone();
         let trust = button(("sessions.trust", of.i), "Trust…")
             .disabled(self.busy)
@@ -175,15 +175,16 @@ impl Sheet {
     fn base_picker(&self, of: &Row, p: &Preview, request: &Request) -> MenuButton {
         let short = |b: &str| b.trim_start_matches("refs/remotes/").to_owned();
         let caption = match &request.base {
-            Some(base) => format!("{} · chosen", short(base)),
-            None => format!(
-                "{} · recipe",
-                p.decision.trim_start_matches("New branch from ")
-            ),
+            Some(base) => plain(&short(base)),
+            None => plain(p.decision.trim_start_matches("New branch from ")),
+        };
+        let caption = match caption.as_str() {
+            "the main checkout" => "The main checkout".into(),
+            _ => caption,
         };
         let own = [
-            ("Recipe base".to_owned(), String::new()),
-            ("The main checkout’s HEAD".into(), "HEAD".into()),
+            ("The usual one".to_owned(), String::new()),
+            ("The main checkout".into(), "HEAD".into()),
         ];
         let all: Vec<_> = (own.into_iter())
             .chain(p.bases.iter().map(|b| (short(b), b.clone())))
@@ -209,10 +210,20 @@ impl Sheet {
     }
 }
 
+/// What git calls HEAD is where the main checkout stands.
+fn plain(words: &str) -> String {
+    match words.strip_suffix("HEAD") {
+        Some(start) if start.is_empty() || start.ends_with(' ') => {
+            format!("{start}the main checkout")
+        }
+        _ => words.to_owned(),
+    }
+}
+
 fn recipe_text(p: &Preview) -> Option<String> {
     let copies = &p.recipe.copies;
     let copies = (!copies.is_empty()).then(|| format!("copies {}", copies.join(", ")));
     let runs = (p.recipe.install.as_ref()).map(|install| format!("runs {install}"));
     let steps: Vec<_> = copies.into_iter().chain(runs).collect();
-    (!steps.is_empty()).then(|| format!("Recipe: {}", steps.join(" · ")))
+    (!steps.is_empty()).then(|| kit::fmt::capitalize(&steps.join(", ")))
 }

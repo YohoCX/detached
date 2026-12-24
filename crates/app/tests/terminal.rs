@@ -466,7 +466,7 @@ fn closing_an_idle_terminal_tab_ends_its_session_without_prompting(cx: &mut Test
         assert_eq!(kernel::pty::Ptys::get(cx).cwd(id.as_u64()), Some(cwd));
     });
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "tab.close"));
-    assert!(!cx.has_pending_prompt());
+    assert!(cx.find("closing").is_none());
     wait_until(cx, |cx| sessions(cx) == 0);
     cx.update(|_, cx| {
         assert!(held.read(cx).pty_id().is_none());
@@ -529,14 +529,14 @@ fn closing_a_tab_ends_its_conpty_session_and_its_child(cx: &mut TestAppContext) 
         assert_eq!(kernel::pty::Ptys::get(cx).cwd(id.as_u64()), Some(cwd));
     });
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "tab.close"));
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Cancel");
+    assert!(cx.find("closing").is_some());
+    cx.click("closing.cancel");
     settle(cx);
     assert_eq!(sessions(cx), 1);
     assert!(detached_core::testutil::alive(child_pid));
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "tab.close"));
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Close");
+    assert!(cx.find("closing").is_some());
+    cx.click("closing.go");
     wait_until(cx, |cx| sessions(cx) == 0);
     wait_until(cx, |_| !detached_core::testutil::alive(child_pid));
     cx.update(|_, cx| {
@@ -1871,9 +1871,9 @@ fn terminal_strip_hides_with_running_mark_resizes_expands_and_stands_under_whole
     assert!(cx.find("terminal.strip").unwrap().bounds().size.height > strip_b.size.height);
     assert!(typed(cx));
 
-    close_terminal(cx);
-    if cx.has_pending_prompt() {
-        cx.simulate_prompt_answer("Close");
+    cx.click("terminal.close");
+    if cx.find("closing").is_some() {
+        cx.click("closing.go");
     }
     wait_until(cx, |cx| sessions(cx) == 0);
 }

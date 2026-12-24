@@ -6,8 +6,8 @@ use detached_core::git::worktree::Cleanup;
 use detached_core::sessions::{Plan, Stage, Tree, Workset};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AsyncApp, Context, Div, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Task, Window, div,
+    AnyElement, App, AsyncApp, Context, Div, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Task, Window, div,
 };
 use kernel::calls::{EditSession, HistoryEdit, InspectWorktrees, RunWorkset, Scope};
 use kernel::doc::Doc;
@@ -21,11 +21,13 @@ use kit::tokens::space;
 
 use super::missions::Entry;
 use super::{Archive, reach};
+use crate::sessions::away::close_shells;
 use crate::sessions::provision;
 
 pub(super) struct Sheet {
     title: SharedString,
     asks: Asks,
+    cancel: FocusHandle,
     _task: Option<Task<()>>,
 }
 
@@ -49,6 +51,7 @@ impl Archive {
         self.sheet = Some(Sheet {
             title: title.into(),
             asks,
+            cancel: cx.focus_handle(),
             _task: task,
         });
         cx.notify();
@@ -206,13 +209,15 @@ impl Archive {
         let act = shown.asks.act();
         let act = act.map(|(id, label)| {
             button(id, label)
-                .main()
+                .bad()
                 .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx)))
         });
         let sheet = sheet("history.sheet", shown.title.clone(), close.clone())
+            .first(&shown.cancel)
             .children(said(shown.asks.words()))
             .act(
                 button("history.sheet.cancel", "Cancel")
+                    .track(&shown.cancel)
                     .on_click(move |_, window, cx| close(window, cx)),
             );
         let sheet = match act {
@@ -236,6 +241,10 @@ impl Archive {
                     }
                 }
                 for (scope, ids) in places {
+                    let sets = Workspace::get(cx).sessions_in(scope.id()).iter();
+                    let gone = sets.filter(|set| ids.contains(&set.id));
+                    let trees: Vec<_> = gone.flat_map(|set| set.members.clone()).collect();
+                    close_shells(&scope, &trees, window, cx);
                     let done = scope.edit_session(cx, EditSession::Delete(ids));
                     self.then_reload(done, cx);
                 }
@@ -314,6 +323,10 @@ pub(in crate::sessions) fn deletion<'a>(plans: impl Iterator<Item = &'a Plan>) -
         .inspect(|plan| gone |= !plan.keeps_record())
         .map(|plan| (plan.name.clone(), plan_lines(plan)))
         .collect();
+    // The title of the sheet names the only one.
+    if let [(name, _)] = &mut words[..] {
+        name.clear();
+    }
     if gone {
         let line = "A line stays in History: name, dates, repositories, tokens and cost.";
         words.push((String::new(), vec![line.into()]));
@@ -326,7 +339,7 @@ impl Asks {
         match self {
             Asks::Delete(plans) => plans
                 .as_ref()
-                .is_some_and(|p| !p.is_empty())
+                .is_some_and(|p| p.iter().any(|(_, plan)| goes(plan)))
                 .then(|| ("history.sheet.delete", "Delete".into())),
             Asks::Trees(trees) => {
                 let clean = trees.as_deref().map_or(0, clean);
@@ -363,14 +376,25 @@ impl Asks {
     }
 }
 
+/// Whether deleting it takes anything away.
+pub(in crate::sessions) fn goes(plan: &Plan) -> bool {
+    !plan.keeps_record() || plan.rows.iter().any(|r| r.tree == Tree::Clean)
+}
+
 fn clean(trees: &[Trees]) -> usize {
     let rows = trees.iter().flat_map(|t| &t.rows);
     rows.filter(|(_, r)| r.as_ref().is_ok_and(Cleanup::clean))
         .count()
 }
 
-fn ignored(n: usize) -> String {
-    kit::fmt::count(n, "ignored path", "ignored paths")
+fn worktree(ignored: usize) -> String {
+    match ignored {
+        0 => "worktree".into(),
+        n => format!(
+            "worktree with {}",
+            kit::fmt::count(n, "ignored path", "ignored paths")
+        ),
+    }
 }
 
 fn tree_lines(rows: &InspectWorktrees) -> Vec<String> {
@@ -378,12 +402,9 @@ fn tree_lines(rows: &InspectWorktrees) -> Vec<String> {
         let result: &std::result::Result<Cleanup, String> = result;
         let repo = crate::util::folder_name(&member.repo);
         match result {
-            Ok(c) if c.clean() && c.ignored.is_empty() => format!("{repo}: worktree removed"),
-            Ok(c) if c.clean() => {
-                format!("{repo}: worktree removed ({})", ignored(c.ignored.len()))
-            }
-            Ok(c) => format!("{repo}: worktree kept ({})", provision::cleanup_text(c)),
-            Err(e) => format!("{repo}: worktree kept ({e})"),
+            Ok(c) if c.clean() => format!("{repo}: the {} goes", worktree(c.ignored.len())),
+            Ok(c) => format!("{repo}: stays, {}", provision::cleanup_text(c)),
+            Err(e) => format!("{repo}: stays, {e}"),
         }
     };
     rows.iter().map(line).collect()
@@ -392,24 +413,25 @@ fn tree_lines(rows: &InspectWorktrees) -> Vec<String> {
 fn plan_lines(plan: &Plan) -> Vec<String> {
     let line = |r: &detached_core::sessions::Row| {
         let repo = crate::util::folder_name(&r.repo);
-        let kept = matches!(r.tree, Tree::Kept(_));
-        let tree = match &r.tree {
-            Tree::Gone => "no worktree".into(),
-            Tree::Clean if r.ignored > 0 => format!("worktree removed ({})", ignored(r.ignored)),
-            Tree::Clean => "worktree removed".into(),
-            Tree::Kept(why) => format!("worktree kept ({why})"),
+        let tree = worktree(r.ignored);
+        let what = match (&r.tree, &r.branch) {
+            (Tree::Kept(why), _) => format!("stays with its branch, {why}"),
+            (Tree::Clean, Some(b)) if r.merged => {
+                format!("the {tree} and the merged branch {b} go")
+            }
+            (Tree::Clean, Some(b)) => {
+                format!("the {tree} goes, the branch {b} stays because it is not merged")
+            }
+            (Tree::Clean, None) => format!("the {tree} goes"),
+            (Tree::Gone, Some(b)) if r.merged => format!("the merged branch {b} goes"),
+            (Tree::Gone, Some(b)) => format!("the branch {b} stays because it is not merged"),
+            (Tree::Gone, None) => "nothing is left of it".into(),
         };
-        let branch = match &r.branch {
-            Some(b) if r.merged && !kept => format!(" · branch {b} deleted"),
-            Some(b) if r.merged => format!(" · branch {b} kept (worktree stays)"),
-            Some(b) => format!(" · branch {b} kept (not merged)"),
-            None => String::new(),
-        };
-        format!("{repo}: {tree}{branch}")
+        format!("{repo}: {what}")
     };
     let end = match plan.keeps_record() {
-        true => "The mission and its chats stay in History: a worktree is kept",
-        false => "The mission and its chats go",
+        true => "The mission and its chats stay in History while a worktree is there.",
+        false => "The mission and its chats go for good.",
     };
     let lines = plan.rows.iter().map(line);
     lines.chain([end.to_owned()]).collect()

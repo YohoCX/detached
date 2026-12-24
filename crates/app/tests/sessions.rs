@@ -386,6 +386,9 @@ fn adopts_one_worktree_per_repo_and_keeps_the_name_editable(cx: &mut TestAppCont
         cx.sb.path("api-other").canonicalize().unwrap()
     );
     session_menu(cx, "rename");
+    let head = cx.find("mission.head").unwrap().bounds().size.width;
+    let field = cx.find("mission.name").unwrap().bounds().size.width;
+    assert!(field > head / 2., "{field:?} of {head:?}");
     cx.press("secondary-a");
     cx.input("Next release");
     cx.press("enter");
@@ -434,7 +437,7 @@ fn the_worktree_picker_leaves_the_mission_or_opens_the_one_it_made(cx: &mut Test
     assert!(app.workspace(|w, _| w.session_id() == original));
 
     app.update(|w, cx| detached_app::actions::dispatch(w, cx, "session.adopt"));
-    wait_until(app, |cx| cx.find(("sessions.candidate", 1usize)).is_some());
+    wait_until(app, |cx| cx.find(("sessions.candidate", 0usize)).is_some());
     let api = (0usize..2)
         .map(|index| ("sessions.candidate", index))
         .find(|id| label(app, *id).is_some_and(|name| name.starts_with("api ·")))
@@ -516,7 +519,7 @@ fn the_base_picker_keeps_the_remote_ref_when_a_tag_has_the_same_name(cx: &mut Te
     let pick = bases.find(|id| label(app, *id).as_deref() == Some("origin/release"));
     app.click(pick.unwrap());
     wait_until(app, |cx| {
-        label(cx, ("sessions.basePicker", 0usize)).as_deref() == Some("origin/release · chosen")
+        label(cx, ("sessions.basePicker", 0usize)).as_deref() == Some("origin/release")
     });
     app.click("sessions.create.submit");
     wait_until(app, |cx| cx.workspace(|w, _| w.session_repos().len() == 2));
@@ -598,21 +601,21 @@ fn a_mission_takes_a_repository_and_comes_back_from_history_with_its_file(cx: &m
     wait_until(&mut app, code_open);
     std::fs::write(PathBuf::from(api).join("draft.txt"), "keep me").unwrap();
 
+    let gone = |cx: &mut VisualTestContext, id: &str| {
+        cx.find(SharedString::from(format!("sessions.row.{id}")))
+            .is_none()
+    };
     open_archive_menu(&mut app);
-    wait_until(&mut app, |cx| {
-        cx.find("sessions.archive.confirm")
-            .is_some_and(|e| e.visible())
-    });
-    app.press("escape");
-    assert!(app.find("sessions.provision").is_none());
+    wait_until(&mut app, |cx| gone(cx, &set.id));
+    assert!(app.find("sessions.provision").is_none(), "nothing is asked");
+    assert_eq!(app.find("page.today").unwrap().selected(), Some(true));
+    app.click("notice.act");
+    wait_until(&mut app, |cx| in_list(cx, &set.id) && code_open(cx));
+
     open_archive_menu(&mut app);
-    wait_until(&mut app, |cx| cx.find("sessions.archive.confirm").is_some());
-    app.click("sessions.archive.confirm");
-    wait_until(&mut app, |cx| {
-        cx.find("sessions.provision").is_none() && archive::row(cx, "Banner copy").is_some()
-    });
-    assert_eq!(app.find("page.history").unwrap().selected(), Some(true));
-    assert!(!in_list(&mut app, &set.id));
+    wait_until(&mut app, |cx| gone(cx, &set.id));
+    archive::history(&mut app);
+    wait_until(&mut app, |cx| archive::row(cx, "Banner copy").is_some());
     app.update(|w, cx| detached_app::actions::dispatch(w, cx, "session.switch"));
     app.input("Banner copy");
     wait_until(&mut app, |cx| {
@@ -637,14 +640,10 @@ fn a_mission_takes_a_repository_and_comes_back_from_history_with_its_file(cx: &m
     );
 
     open_archive_menu(&mut app);
+    wait_until(&mut app, |cx| gone(cx, &set.id));
+    archive::history(&mut app);
     wait_until(&mut app, |cx| {
-        cx.find("sessions.archive.confirm")
-            .is_some_and(|e| e.visible())
-    });
-    app.click("sessions.archive.confirm");
-    wait_until(&mut app, |cx| {
-        cx.find("sessions.provision").is_none()
-            && archive::row(cx, "Banner copy · Archived").is_some()
+        archive::row(cx, "Banner copy · Archived").is_some()
     });
     let remove = |app: &mut VisualTestContext| {
         archive::act(app, "Banner copy", "history.removeTrees");
@@ -812,12 +811,12 @@ fn a_terminal_moves_live_and_restarts_in_its_pane_and_worktree(cx: &mut TestAppC
         })
     });
     again.update(|w, cx| actions::dispatch(w, cx, "tab.close"));
-    assert!(again.cx.has_pending_prompt());
-    again.cx.simulate_prompt_answer("Cancel");
+    assert!(again.find("closing").is_some());
+    again.click("closing.cancel");
     settle(&again);
     assert_eq!(terminal(&mut again), Some(new));
     again.update(|w, cx| actions::dispatch(w, cx, "tab.close"));
-    again.cx.simulate_prompt_answer("Close");
+    again.click("closing.go");
     wait_until(&mut again, |cx| terminal(cx) == Some(id) && !exists());
     again.update(|_, cx| Terminals::global(cx).update(cx, |t, _| t.docked.clear()));
 }
@@ -1006,11 +1005,6 @@ fn archiving_refuses_a_live_chat_process_and_terminal_on_its_member(cx: &mut Tes
 
     let refused = |app: &mut VisualTestContext, reason: &str| {
         open_archive_menu(app);
-        wait_until(app, |cx| {
-            cx.find("sessions.archive.confirm")
-                .is_some_and(|e| e.visible())
-        });
-        app.click("sessions.archive.confirm");
         assert!(
             label(app, "sessions.provision.error").is_some_and(|s| s.contains(reason)),
             "{reason}"
@@ -1048,9 +1042,16 @@ fn archiving_refuses_a_live_chat_process_and_terminal_on_its_member(cx: &mut Tes
             t.open_docked(PathBuf::from(&path), window, cx).unwrap()
         })
     });
-    refused(&mut app, "a shell is open");
-    app.update(|window, cx| Terminals::global(cx).update(cx, |t, cx| t.close(&shell, window, cx)));
+    wait_until(&mut app, |cx| {
+        cx.update(|_, cx| shell.read(cx).pty_id().is_some() && !shell.read(cx).running())
+    });
+    open_archive_menu(&mut app);
+    wait_until(&mut app, |cx| {
+        cx.workspace(|w, _| w.session_id() == sessions::MAIN)
+    });
+    assert!(app.find("sessions.provision").is_none());
     assert!(PathBuf::from(&path).is_dir());
+    app.update(|window, cx| Terminals::global(cx).update(cx, |t, cx| t.close(&shell, window, cx)));
 }
 
 #[gpui_kit::test]
@@ -1293,11 +1294,12 @@ fn a_mission_on_a_host_takes_a_repository_is_renamed_and_archived_there(cx: &mut
     );
 
     open_archive_menu(app);
-    wait_until(app, |app| app.find("sessions.archive.confirm").is_some());
-    app.click("sessions.archive.confirm");
     let name = "Remote fix renamed";
+    wait_until(app, |app| {
+        app.workspace(|w, _| w.session_id() == sessions::MAIN)
+    });
+    archive::history(app);
     wait_until(app, |app| archive::row(app, name).is_some());
-    assert_eq!(app.find("page.history").unwrap().selected(), Some(true));
     assert!(app.find("history.machine").is_some());
     assert!(sessions::get(&core, &home, &id).unwrap().archived.is_some());
     assert!(tree.is_dir());

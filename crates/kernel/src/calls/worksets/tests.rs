@@ -274,7 +274,7 @@ fn remote_assembly_rechecks_the_preview_and_publishes_in_its_own_workspace(
             .block_test(archive())
             .unwrap_err()
             .to_string()
-            .contains("a shell is open")
+            .contains("is running in the terminal")
     );
     host.read(|cx| assert_eq!(Workspace::get(cx).id(), Some(other.as_str())));
 }

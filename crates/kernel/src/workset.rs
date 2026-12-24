@@ -352,6 +352,7 @@ pub(crate) fn publish(scope: &ScopeId, set: Option<&Workset>, cx: &mut App) {
     crate::invalidate::rescan(cx);
 }
 
+/// Names the command that runs in a terminal of these folders.
 struct ShellBlocker(fn(&[&str], &App) -> Option<String>);
 
 impl Global for ShellBlocker {}
@@ -443,11 +444,13 @@ pub(crate) fn blocker_except(
             }
         }
     }
-    let shell = cx
+    let command = cx
         .try_global::<ShellBlocker>()
-        .and_then(|find| (find.0)(&paths, cx))
-        .or_else(|| crate::pty::Ptys::get(cx).hosted_in(&paths));
-    if let Some(shell) = shell {
+        .and_then(|find| (find.0)(&paths, cx));
+    if let Some(command) = command {
+        return Some(format!("{command} is running in the terminal."));
+    }
+    if let Some(shell) = crate::pty::Ptys::get(cx).hosted_in(&paths) {
         return Some(format!("a shell is open in {shell}."));
     }
     Activity::global(cx)

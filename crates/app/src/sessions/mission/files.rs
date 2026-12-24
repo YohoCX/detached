@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use gpui_kit::{App, Entity, IntoElement, ParentElement, SharedString, Styled, div};
+use kit::Tone;
 use kit::basis::{row as hrow, tiny};
 use kit::controls::counts;
 use kit::patterns::{ListRow, Section, list_row, section};
@@ -48,9 +49,13 @@ pub(super) fn changed(
             for (i, f) in files.iter().enumerate() {
                 let item = file(format!("mission.file.{at}.{i}"), f);
                 rows.push(match several {
-                    true => item
-                        .folder(format!("{}/{}", repo.name, dir_prefix(&f.doc.path)))
-                        .tip(format!("{}/{}", repo.name, f.doc.path)),
+                    true => {
+                        let whole = format!("{}/{}", repo.name, f.doc.path);
+                        let folder = whole.rsplit_once('/').map_or("", |(folder, _)| folder);
+                        item.beside(folder.to_owned())
+                            .says(whole.clone())
+                            .tip(whole)
+                    }
                     false => item,
                 });
             }
@@ -95,6 +100,8 @@ pub(super) fn changed(
         }
         rows.push(
             list_row("mission.changes.all", "All changes")
+                .branch(0, None)
+                .tone(Tone::Dim)
                 .on_click(|_, w, cx| changes::show_all(w, cx)),
         );
     }
@@ -105,10 +112,6 @@ pub(super) fn changed(
             .on_fold(|to, w, cx| super::set_folded("changes", to, w, cx))
             .rows(rows),
     )
-}
-
-fn dir_prefix(path: &str) -> &str {
-    path.rfind('/').map_or("", |at| &path[..=at])
 }
 
 fn repo_counts(files: &[ChangedFile]) -> impl IntoElement + use<> {

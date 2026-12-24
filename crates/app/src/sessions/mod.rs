@@ -1,6 +1,7 @@
 mod api;
 mod archive;
 pub(crate) mod attention;
+mod away;
 mod changed;
 mod changes;
 mod checks;
@@ -15,7 +16,8 @@ mod team;
 mod tell;
 
 pub(crate) use api::*;
-pub(crate) use mission::{await_first, open as open_mission};
+pub(crate) use away::bring_back;
+pub(crate) use mission::open as open_mission;
 
 use gpui_kit::{App, Window};
 
@@ -62,7 +64,7 @@ fn register_dock(cx: &mut App) {
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
-    kernel::workset::register_shell_blocker(cx, crate::terminal::live_in);
+    kernel::workset::register_shell_blocker(cx, crate::terminal::running_in);
     crate::repos::register_workspace_activity(cx, state::workspace_activity);
     finish::watch(cx);
     register_dock(cx);

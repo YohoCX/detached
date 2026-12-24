@@ -13,8 +13,9 @@ use kit::controls::{Button, FieldState, button, dot};
 use kit::patterns::{ListRow, list_row};
 use kit::tokens::{ICON_SMALL, space};
 
-use super::super::{Manage, Sheet, archive_now, drop_members_now, manage};
+use super::super::{Manage, Sheet, drop_members_now, manage};
 use super::{named, progress, quiet, warning};
+use crate::sessions::away::archive_now;
 use crate::util::folder_name;
 
 fn whole(m: &Member) -> bool {
@@ -41,13 +42,13 @@ impl Sheet {
     /// For a mission that has no worktrees where it should.
     pub(super) fn archive_button(&self, set: &Workset, cx: &Context<Self>) -> Option<Button> {
         let whole = set.archived.is_some() || set.members.iter().all(|m| m.state.usable());
-        let id = set.id.clone();
+        let set = set.clone();
         (!whole).then(|| {
             button("sessions.result.archive", "Archive the mission")
                 .disabled(self.busy)
-                .on_click(cx.listener(move |s, _, _, cx| {
+                .on_click(cx.listener(move |s, _, window, cx| {
                     s.close(cx);
-                    archive_now(id.clone(), cx);
+                    archive_now(set.clone(), window, cx);
                 }))
         })
     }

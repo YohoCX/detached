@@ -74,7 +74,7 @@ impl Sheet {
                     .collect()
             }
         };
-        let words = button("work.finish.words", "Words for History")
+        let words = button("work.finish.words", "Add a note for History")
             .quiet()
             .icon(Icon::Edit)
             .on_click(cx.listener(|sheet, _, _, cx| {
@@ -119,7 +119,7 @@ impl Sheet {
             }
         })
         .act(
-            button("work.finish.back", "Not now")
+            button("work.finish.back", "Cancel")
                 .quiet()
                 .disabled(self.busy)
                 .on_click(|_, _, cx| close(cx)),

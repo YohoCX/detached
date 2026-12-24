@@ -194,6 +194,9 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
             sessions::select(&sid, window, cx);
             sessions::open_mission(window, cx);
         }
+        ToastAction::BringBack { scope, id } => {
+            sessions::bring_back(&scope, &id, window, cx);
+        }
         ToastAction::ShowHiddenFile { scope, name } => {
             crate::files::restore_hidden(&scope, name, cx);
         }

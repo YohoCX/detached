@@ -4,14 +4,15 @@ use std::collections::HashMap;
 
 use detached_core::sessions::Candidate;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Div, Entity, Focusable, Global, IntoElement, ParentElement,
-    Render, Styled, Task, WeakEntity, Window, div,
+    AnyView, App, AppContext, Context, Div, Entity, Focusable, Global, InteractiveElement,
+    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Task, WeakEntity,
+    Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::{EditSession, Scope};
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{column, row, small, spinner_in, tiny};
-use kit::controls::{FieldEvent, FieldState, button, checkbox, field};
+use kit::controls::{FieldEvent, FieldState, button, checkbox, field, tip};
 use kit::patterns::{banner, sheet};
 use kit::tokens::{BOX, ICON_SMALL, space};
 
@@ -59,6 +60,13 @@ struct Form {
     error: Option<String>,
     saving: bool,
     load: Option<Task<()>>,
+}
+
+impl Form {
+    /// Whether there is, or may still be, a worktree to take.
+    fn can_pick(&self) -> bool {
+        self.load.is_some() || self.rows.iter().any(|tree| tree.refusal.is_none())
+    }
 }
 
 impl Sheet {
@@ -171,21 +179,34 @@ impl Render for Sheet {
                     .disabled(form.saving)
                     .on_click(cx.listener(|s, _, _, cx| s.close(cx))),
             )
-            .act(
-                button("sessions.submit", "Make mission")
-                    .main()
-                    .busy(form.saving)
-                    .disabled(unnamed || n == 0)
-                    .on_click(cx.listener(|s, _, window, cx| s.submit(window, cx))),
-            )
+            .when(form.can_pick(), |sheet| {
+                sheet.act(
+                    button("sessions.submit", "Make mission")
+                        .main()
+                        .busy(form.saving)
+                        .disabled(unnamed || n == 0)
+                        .on_click(cx.listener(|s, _, window, cx| s.submit(window, cx))),
+                )
+            })
             .into_any_element()
     }
 }
 
 impl Sheet {
     fn found(&self, form: &Form, cx: &Context<Self>) -> Div {
-        let rows = form.rows.iter().enumerate();
-        let none = form.rows.is_empty() && form.error.is_none();
+        let (free, taken): (Vec<_>, Vec<_>) = form.rows.iter().partition(|r| r.refusal.is_none());
+        let none = free.is_empty() && form.error.is_none();
+        let why = taken.iter().filter_map(|tree| {
+            let why = tree.refusal.as_ref()?;
+            Some(format!("{}: {why}", named(tree)))
+        });
+        let why = why.collect::<Vec<_>>().join("\n");
+        let rest = (!taken.is_empty()).then(|| {
+            div()
+                .id("sessions.taken")
+                .tooltip(tip(why))
+                .child(small(format!("{} more cannot be taken", taken.len())).faint())
+        });
         let d = column().gap(space::SM);
         match form.load.is_some() {
             true => d.child(
@@ -193,8 +214,15 @@ impl Sheet {
                     .child(spinner_in(ICON_SMALL, Tone::Runs.color(cx)))
                     .child(small("Looking for worktrees…").dim()),
             ),
-            false if none => d.child(small("No linked worktrees in this workspace.").dim()),
-            false => d.children(rows.map(|(i, tree)| candidate(i, tree, form, cx))),
+            false if none => {
+                let words = "Every worktree of this workspace belongs to a mission already.";
+                d.child(small(words).dim().wraps())
+            }
+            false => {
+                let rows = free.into_iter().enumerate();
+                d.children(rows.map(|(i, tree)| candidate(i, tree, form, cx)))
+                    .children(rest)
+            }
         }
     }
 
@@ -210,36 +238,27 @@ impl Sheet {
     }
 }
 
+fn named(tree: &Candidate) -> String {
+    let branch = tree.branch.as_deref().unwrap_or("no branch");
+    format!("{} · {branch}", tree.name)
+}
+
 fn candidate(i: usize, tree: &Candidate, form: &Form, cx: &Context<Sheet>) -> Div {
-    let state = match (&tree.refusal, tree.changes) {
-        (Some(why), _) => why.clone(),
-        (None, None) => "Status unavailable".into(),
-        (None, Some(0)) => "Clean".into(),
-        (None, Some(1)) => "1 changed file".into(),
-        (None, Some(n)) => format!("{n} changed files"),
+    let state = match tree.changes {
+        None => "Its state cannot be read".into(),
+        Some(0) => "No changes".into(),
+        Some(n) => kit::fmt::count(n, "changed file", "changed files"),
     };
-    let state = match tree.outside_root {
-        true => format!("{state}, outside worktrees/"),
-        false => state,
-    };
-    let tone = match tree.refusal {
-        Some(_) => Tone::Waits,
-        None => Tone::Dim,
-    };
-    let branch = tree.branch.as_deref().unwrap_or("Detached HEAD");
     let (repo, path) = (tree.repo.clone(), tree.path.clone());
     let sheet = cx.entity();
-    let name = checkbox(
-        ("sessions.candidate", i),
-        format!("{} · {branch}", tree.name),
-    )
-    .checked(form.selected.get(&tree.repo) == Some(&tree.path))
-    .disabled(tree.refusal.is_some() || form.saving)
-    .on_change(move |on, _, cx| sheet.update(cx, |s, cx| s.pick(&repo, &path, on, cx)));
+    let name = checkbox(("sessions.candidate", i), named(tree))
+        .checked(form.selected.get(&tree.repo) == Some(&tree.path))
+        .disabled(form.saving)
+        .on_change(move |on, _, cx| sheet.update(cx, |s, cx| s.pick(&repo, &path, on, cx)));
     let about = column()
         .pl(BOX + space::SM)
         .gap_0()
-        .child(tiny(tree.path.clone()).dim().wraps())
-        .child(tiny(state).tone(tone).wraps());
+        .child(tiny(crate::util::shorten_home(&tree.path)).dim().wraps())
+        .child(tiny(state).dim());
     column().gap_0().child(name).child(about)
 }

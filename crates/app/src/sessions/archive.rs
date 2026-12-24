@@ -29,7 +29,7 @@ use kit::tokens::{space, width};
 use crate::dock::DocKind;
 use crate::pages;
 use crate::usage::{Machine, Picked, UsageView};
-pub(super) use bulk::{deletion, remove_trees, said};
+pub(super) use bulk::{deletion, goes, remove_trees, said};
 use transcript::Past;
 
 pub(super) struct PastChats;
@@ -442,12 +442,18 @@ impl Render for Archive {
         let head = column().gap(space::MD).child(title("History")).child(tabs);
         let body = match (self.tab, &self.usage) {
             (Tab::Usage, Some((usage, _))) => usage.clone().into_any_element(),
-            _ => middle(self.missions(window, cx))
+            _ => div()
                 .size_full()
+                .px(space::XL)
                 .pb(space::XL)
+                .child(self.missions(window, cx))
                 .into_any_element(),
         };
-        page.child(middle(head).flex_none())
+        let head = match self.tab {
+            Tab::Usage => middle(head),
+            Tab::Missions => div().px(space::XL).child(head),
+        };
+        page.child(head.flex_none())
             .child(div().flex_1().min_h_0().child(body))
     }
 }

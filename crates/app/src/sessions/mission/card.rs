@@ -25,6 +25,9 @@ use super::sheets::Open;
 use super::{How, Mission};
 use crate::forge;
 
+/// Letters of a branch's name that a button has room for.
+const BRANCH_MOST: usize = 24;
+
 impl Act {
     pub(in crate::sessions) fn button(self) -> Option<(&'static str, &'static str, Icon)> {
         Some(match self {
@@ -179,6 +182,8 @@ impl Mission {
             let more = icon_button("mission.else", Icon::More, "What else can be done");
             return menu_button(more, make).into_any_element();
         };
+        let into = self.goes_to(next, cx).filter(|b| b.len() <= BRANCH_MOST);
+        let name = into.map_or(name.into(), |branch| format!("{name} into {branch}"));
         let step = next.clone();
         let waits = matches!(next.act, Act::Open | Act::Join | Act::Push)
             && !self.facts.read(cx).looked(cx);
@@ -193,6 +198,21 @@ impl Mission {
         split_button(main, "What else can be done", make)
             .wide()
             .into_any_element()
+    }
+
+    /// The one branch that a merge goes to.
+    fn goes_to(&self, next: &Next, cx: &App) -> Option<String> {
+        let facts = self.facts.read(cx);
+        let mut all = next.of.iter().map(|&i| {
+            let repo = &facts.repos[i];
+            match next.act {
+                Act::Merge => Some(repo.mr(cx)?.target_branch.clone()),
+                Act::Join => facts.row(&repo.path, cx)?.target.clone().ok(),
+                _ => None,
+            }
+        });
+        let first = all.next()??;
+        all.all(|b| b.as_ref() == Some(&first)).then_some(first)
     }
 
     /// Whether work goes into a local branch, is checked or sent just now.

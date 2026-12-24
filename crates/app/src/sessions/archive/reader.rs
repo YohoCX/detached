@@ -78,7 +78,8 @@ impl Archive {
         cx: &mut Context<Self>,
     ) {
         let id = scope.id().clone();
-        let past = cx.new(|cx| transcript::Past::new(scope, chat, when, cx));
+        let said = self.says_title(&chat, cx);
+        let past = cx.new(|cx| transcript::Past::new(scope, chat, when, cx).untitled(said));
         match &mut self.open {
             Some(open) if open.chats.is_some() => open.past = Some(past),
             open => {
@@ -91,6 +92,16 @@ impl Archive {
             }
         }
         cx.notify();
+    }
+
+    /// Whether the mission's name or the choice of its chats above it says the chat's title.
+    fn says_title(&self, chat: &Earlier, cx: &App) -> bool {
+        let Some(open) = &self.open else { return false };
+        let (Some(id), Some(chats)) = (&open.mission, &open.chats) else {
+            return false;
+        };
+        let mut entries = self.entries(cx).into_iter();
+        chats.all(cx).len() > 1 || entries.any(|e| e.line.id == *id && e.line.name == chat.title)
     }
 
     /// Shows a mission's latest chat once its chats are read.
@@ -129,6 +140,7 @@ impl Archive {
         };
         let back = button("history.back", "Back")
             .quiet()
+            .icon(Icon::Back)
             .on_click(cx.listener(|this, _, _, cx| this.back(cx)));
         let place = column()
             .id("history.reader")

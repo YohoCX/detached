@@ -347,18 +347,35 @@ pub fn live(cx: &App) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn live_in(paths: &[&str], cx: &App) -> Option<String> {
-    let terminals = cx.try_global::<Global_>()?.0.read(cx);
-    terminals
-        .docked
-        .iter()
-        .map(|s| s.read(cx))
-        .find(|s| {
-            s.host_target()
-                .is_none_or(|(scope, _)| scope.id().is_local())
-                && paths.iter().any(|p| s.cwd.starts_with(p))
-        })
-        .map(|s| s.title().to_owned())
+/// The shells of this machine in the folders `paths`.
+fn docked_in(paths: &[&str], cx: &App) -> Vec<Entity<Session>> {
+    let Some(terminals) = cx.try_global::<Global_>() else {
+        return vec![];
+    };
+    let docked = terminals.0.read(cx).docked.iter();
+    let inside = docked.filter(|s| {
+        let s = s.read(cx);
+        s.host_target()
+            .is_none_or(|(scope, _)| scope.id().is_local())
+            && paths.iter().any(|p| s.cwd.starts_with(p))
+    });
+    inside.cloned().collect()
+}
+
+/// The command that runs in a terminal of `paths`; a shell at its prompt runs none.
+pub(crate) fn running_in(paths: &[&str], cx: &App) -> Option<String> {
+    docked_in(paths, cx).iter().find_map(|s| {
+        let s = s.read(cx);
+        let name = || s.running_command().unwrap_or_else(|| s.title().into());
+        s.running().then(name)
+    })
+}
+
+/// Closes the shells of folders that go away.
+pub(crate) fn close_in(paths: &[&str], window: &mut Window, cx: &mut App) {
+    for shell in docked_in(paths, cx) {
+        Terminals::global(cx).update(cx, |t, cx| t.close(&shell, window, cx));
+    }
 }
 
 pub(crate) fn docked(id: u64, cx: &App) -> bool {

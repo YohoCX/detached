@@ -184,6 +184,8 @@ impl Tasks {
             .map(|(at, task)| self.row(at, task, list, cx));
         let more = has_more.then(|| {
             list_row("mission.tasks.all", "All tasks")
+                .leading(div().size(ICON_SMALL))
+                .tone(Tone::Dim)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.tasks.expanded = true;
                     cx.notify();

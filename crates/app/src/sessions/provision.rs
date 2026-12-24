@@ -1,16 +1,19 @@
 use std::collections::HashMap;
 
 use detached_core::git::worktree::{Cleanup, Preview};
-use detached_core::sessions::{Candidate, MAIN, Request, Stage, Workset};
+use detached_core::sessions::{Candidate, Request, Stage, Workset};
 use detached_core::types::RepoInfo;
 use gpui_kit::{AnyView, App, AppContext, Context, Entity, Global, Task, WeakEntity, Window};
 use kernel::activity::Activity;
 use kernel::calls::{EditSession, InspectWorktrees, RunWorkset, Scope, ScopeId, WorksetRun};
-use kernel::workset::{self, Change};
+use kernel::workset::Change;
 use kernel::workspace::Workspace;
 use kit::controls::{FieldEvent, FieldState};
 
+use super::away::{archive_now, at_work, close_shells};
+
 mod view;
+pub(crate) use super::away::archive;
 pub(super) use view::cleanup_text;
 
 struct Controller(WeakEntity<Sheet>);
@@ -69,7 +72,7 @@ pub fn add(window: &mut Window, cx: &mut App) {
     }
 }
 
-fn selected(cx: &App) -> Option<Workset> {
+pub(super) fn selected(cx: &App) -> Option<Workset> {
     let w = Workspace::get(cx);
     w.sessions()
         .iter()
@@ -105,8 +108,11 @@ fn form(set: Workset, window: &mut Window, cx: &mut App) {
                 .into_iter()
                 .enumerate()
                 .map(|(i, repo)| {
-                    let branch = cx.new(|cx| FieldState::new(window, cx));
-                    let base = cx.new(|cx| FieldState::new(window, cx));
+                    let mut field = |hint: &'static str| {
+                        cx.new(|cx| FieldState::new(window, cx).placeholder(hint))
+                    };
+                    let branch = field("The branch above");
+                    let base = field("A branch or a commit");
                     for state in [&branch, &base] {
                         cx.subscribe(state, |s: &mut Sheet, _, e: &FieldEvent, cx| {
                             if matches!(e, FieldEvent::Change) {
@@ -181,21 +187,12 @@ fn manage(scope: Scope, set: Workset, mode: Manage, cx: &mut App) {
     }
 }
 
-pub fn archive(_: &mut Window, cx: &mut App) {
-    if let Some(set) = selected(cx) {
-        manage(Workspace::get(cx).scope().clone(), set, Manage::Archive, cx);
+/// Says why the mission cannot be put in History yet.
+pub(super) fn ask_to_stop(scope: Scope, set: Workset, why: String, cx: &mut App) {
+    manage(scope, set, Manage::Archive, cx);
+    if let Some(sheet) = sheet(cx) {
+        sheet.update(cx, |s, _| s.error = Some(why));
     }
-}
-
-pub(crate) fn archive_now(id: String, cx: &mut App) {
-    let scope = Workspace::get(cx).scope().clone();
-    let task = scope.edit_session(cx, EditSession::Archive(id));
-    kernel::spawn(cx, async move |cx| {
-        if let Err(e) = task.await {
-            cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
-        }
-    })
-    .detach();
 }
 
 pub(crate) fn drop_members_now(id: String, repos: Vec<String>, cx: &mut App) {
@@ -470,6 +467,7 @@ impl Sheet {
                 if repos.is_empty() || self.refuse(&scope, &set, Some(&repos), cx) {
                     return;
                 }
+                close_shells(&scope, &expected, window, cx);
                 let Some(Dialog::Manage(m)) = &mut self.dialog else {
                     return;
                 };
@@ -489,7 +487,8 @@ impl Sheet {
             Manage::Resume(false) => self.commit(scope, EditSession::Resume(set.id), window, cx),
             Manage::Archive => {
                 if !self.refuse(&scope, &set, None, cx) {
-                    self.commit(scope, EditSession::Archive(set.id), window, cx);
+                    self.close(cx);
+                    archive_now(set, window, cx);
                 }
             }
         }
@@ -502,15 +501,13 @@ impl Sheet {
         repos: Option<&[String]>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if scope.id().is_local()
-            && let Some(reason) = workset::blocker(scope.id(), set, repos, cx)
-        {
-            self.error = Some(format!("Refused: {reason}"));
+        let why = at_work(scope, set, repos, cx);
+        let refused = why.is_some();
+        if refused {
+            self.error = why;
             cx.notify();
-            true
-        } else {
-            false
         }
+        refused
     }
 
     fn commit(
@@ -526,7 +523,6 @@ impl Sheet {
         self.busy = true;
         self.error = None;
         let resume = matches!(edit, EditSession::Resume(_));
-        let archive = matches!(edit, EditSession::Archive(_));
         let task = scope.edit_session(cx, edit);
         crate::spawn_entity_in(window, cx, async move |this, cx| {
             let result = task.await;
@@ -544,15 +540,6 @@ impl Sheet {
                         }
                         if resume {
                             resumed(&scope, &set, cx);
-                        }
-                        if archive {
-                            Workspace::global(cx).update(cx, |w, cx| {
-                                if w.session_id() == set.id {
-                                    w.switch_session(MAIN, cx);
-                                }
-                            });
-                            // The switch opens the mission's page once this update ends.
-                            window.defer(cx, super::open_archive);
                         }
                     }
                     Ok(None) => s.close(cx),
@@ -745,7 +732,6 @@ fn valid(f: &Form) -> bool {
 }
 
 fn resumed(scope: &Scope, set: &Workset, cx: &mut App) {
-    kernel::activity::say(format!("{} is back as you left it.", set.name), false, cx);
     select(scope, &set.id, cx);
 }
 

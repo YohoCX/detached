@@ -54,14 +54,16 @@ fn dirty(c: &worktree::Cleanup) -> String {
         "has submodules".into()
     } else if !c.ignored_repos.is_empty() {
         format!("ignored repositories ({})", c.ignored_repos.join(", "))
-    } else if c.ignored.is_empty() {
-        format!("{} changed files", c.changes + c.untracked)
     } else {
-        format!(
-            "{} changed files, {} ignored paths",
-            c.changes + c.untracked,
-            c.ignored.len()
-        )
+        let files = match c.changes + c.untracked {
+            1 => "1 changed file".into(),
+            n => format!("{n} changed files"),
+        };
+        match c.ignored.len() {
+            0 => files,
+            1 => format!("{files}, 1 ignored path"),
+            n => format!("{files}, {n} ignored paths"),
+        }
     }
 }
 

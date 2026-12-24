@@ -457,7 +457,11 @@ fn a_live_mission_is_deleted_from_its_menus_once_nothing_runs_in_it(cx: &mut Tes
         cx.find(confirm).is_some_and(|e| e.disabled() != Some(true)) && !sheet(cx).is_empty()
     });
     let lines = sheet(app).join("\n");
-    for words in ["worktree removed", "chats go", "A line stays in History"] {
+    for words in [
+        "the worktree",
+        "chats go for good",
+        "A line stays in History",
+    ] {
         assert!(lines.contains(words), "{words}: {lines}");
     }
     app.click(confirm);
@@ -521,14 +525,14 @@ fn archive_previews_then_deletes_a_session_keeping_a_dirty_one(cx: &mut TestAppC
     assert!(sessions::get(&app.sb.state, &ws, &ids[0]).is_ok());
 
     act(app, "web", "history.delete");
-    wait_until(app, |cx| cx.find("history.sheet.delete").is_some());
+    wait_until(app, |cx| sheet(cx).len() > 1);
     let lines = sheet(app);
     assert!(
-        lines.iter().any(|l| l.contains("worktree kept")),
+        lines.iter().any(|l| l.contains("stays with its branch")),
         "{lines:?}"
     );
-    app.click("history.sheet.delete");
-    settle(app);
+    assert!(app.find("history.sheet.delete").is_none(), "nothing goes");
+    app.click("history.sheet.cancel");
     assert!(trees[0].join("draft").exists());
 
     // The line of a deleted mission says what it was, and goes when it is erased.
@@ -638,7 +642,7 @@ fn archive_remove_all_worktrees_removes_clean_and_ignored_trees_and_keeps_sessio
         "expected ignored count in confirmation: {lines:?}"
     );
     assert!(
-        lines.iter().any(|l| l.contains("worktree kept")),
+        lines.iter().any(|l| l.contains("stays, ")),
         "expected dirty worktree kept in confirmation: {lines:?}"
     );
     app.click("history.sheet.remove");

@@ -221,6 +221,7 @@ pub(in crate::sessions) struct Past {
     scope: Scope,
     when: Option<i64>,
     transcript: Entity<Transcript>,
+    untitled: bool,
 }
 
 impl Past {
@@ -236,7 +237,14 @@ impl Past {
             chat,
             scope,
             when,
+            untitled: false,
         }
+    }
+
+    /// Leaves the title out where it is said above.
+    pub(super) fn untitled(mut self, on: bool) -> Self {
+        self.untitled = on;
+        self
     }
 }
 
@@ -263,11 +271,12 @@ impl Render for Past {
                 column()
                     .flex_1()
                     .gap(space::XS)
-                    .child(heading(title))
+                    .children((!self.untitled).then(|| heading(title)))
                     .child(small(about.join(" · ")).dim()),
             )
             .child(
-                button("archive.goOn", "Go on")
+                button("archive.goOn", "Go on in a new mission")
+                    .quiet()
                     .tip("Starts a new mission that knows this conversation")
                     .disabled(!self.scope.is_connected())
                     .on_click(move |_, _, cx| {

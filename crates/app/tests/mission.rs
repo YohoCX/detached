@@ -122,6 +122,10 @@ fn a_mission_goes_from_changed_files_to_merged_and_ends_without_a_word(cx: &mut 
     let head = app.sb.git(&topic.trees[0], &["rev-parse", "HEAD"]);
     assert_eq!(app.sb.git(&bare, &["rev-parse", "retry"]), head);
 
+    assert_eq!(
+        label(app, "mission.merge").as_deref(),
+        Some("Merge into main")
+    );
     press(app, "mission.merge");
     stands(app, "Merged");
     assert_eq!(merges(&topic), 1);

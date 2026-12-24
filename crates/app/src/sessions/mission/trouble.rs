@@ -9,6 +9,7 @@ use kit::Tone;
 use kit::controls::button;
 use kit::patterns::banner;
 
+use super::super::away::archive_now;
 use super::super::provision;
 use super::super::tell::tell;
 use super::facts::set;
@@ -32,10 +33,10 @@ fn trees(set: &Workset, cx: &App) -> Option<impl IntoElement + use<>> {
     };
     let names: Vec<_> = broken.iter().map(|m| w.name_of(&m.repo)).collect();
     let repos: Vec<_> = broken.iter().map(|m| m.repo.clone()).collect();
-    let (archived, dropped, whole) = (set.id.clone(), set.id.clone(), set.clone());
+    let (archived, dropped, whole) = (set.clone(), set.id.clone(), set.clone());
     let out = button("mission.archive", "Archive")
         .quiet()
-        .on_click(move |_, _, cx| provision::archive_now(archived.clone(), cx));
+        .on_click(move |_, w, cx| archive_now(archived.clone(), w, cx));
     let less = button("mission.drop", "Go on without it")
         .quiet()
         .on_click(move |_, _, cx| provision::drop_members_now(dropped.clone(), repos.clone(), cx));

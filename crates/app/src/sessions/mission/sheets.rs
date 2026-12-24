@@ -6,14 +6,15 @@ use std::collections::BTreeSet;
 use detached_core::processes::gate::Status;
 use detached_core::sessions::acceptance::{Action, Merge, Outcome, Row};
 use gpui_kit::{
-    AnyElement, App, AppContext, ClipboardItem, Context, Entity, IntoElement, ParentElement,
-    Styled, Window, div,
+    AnyElement, App, AppContext, ClipboardItem, Context, Entity, InteractiveElement, IntoElement,
+    ParentElement, StatefulInteractiveElement, Styled, Window, div,
 };
 use kernel::workset::acceptance::{self, Draft};
 use kernel::workspace::Workspace;
-use kit::basis::{code, column, small};
+use kit::TestSupportExt;
+use kit::basis::{code, column, row as hrow, small, tiny};
 use kit::controls::{AreaState, Button, FieldState, button, checkbox, field};
-use kit::patterns::{Sheet, empty, list_row, section, sheet};
+use kit::patterns::{Sheet, empty, sheet};
 use kit::tokens::space;
 
 use super::super::tell::tell;
@@ -305,18 +306,29 @@ impl Mission {
                         .filter(|(s, ..)| s.checkout == row.checkout);
                     done.filter_map(|(.., outcome)| fault(outcome)).next_back()
                 });
-                list_row(("local.repo", i), repo.name.clone())
-                    .under(last.unwrap_or_else(|| stands(row)))
-                    .aside(way(row))
+                let why = last.unwrap_or_else(|| stands(row));
+                column()
+                    .id(("local.repo", i))
+                    .test_support()
+                    .aria_label(format!("{}: {why}", repo.name))
+                    .gap_0()
+                    .child(
+                        hrow()
+                            .justify_between()
+                            .child(small(repo.name.clone()).strong())
+                            .child(tiny(way(row)).faint()),
+                    )
+                    .child(small(why).dim().wraps())
             })
             .collect();
-        let sheet = self.window("mission.local", "How it stands here", cx);
+        let sheet = self.window("mission.local", "Merge on this computer", cx);
         let sheet = match rows.is_empty() {
             true => sheet.child(empty("Looking at the repositories…")),
-            false => sheet.child(section("local.repos", "Repositories").rows(rows)),
+            false => sheet.child(column().children(rows)),
         };
         let sheet = match dirty {
-            true => sheet.act(self.commit("local.commit", cx)),
+            true if can => sheet.act(self.commit("local.commit", cx)),
+            true => return sheet.act(self.commit("local.commit", cx).main()),
             false => sheet,
         };
         let merge = cx.listener(|this, _, _, cx| {
