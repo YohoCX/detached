@@ -79,21 +79,7 @@ pub(super) fn dispatch_write(
             session: workset,
             entry,
         } => {
-            let ready = crate::session::all(cx).find(|agent| {
-                let run = agent.read(cx);
-                run.workspace() == scope
-                    && run.entry_id() == entry
-                    && run
-                        .who
-                        .workset
-                        .as_ref()
-                        .map_or(workset == detached_core::sessions::MAIN, |(ws, id)| {
-                            ws == &scope.workspace && id == &workset
-                        })
-            });
-            if let Some(agent) = ready {
-                crate::inbox::stop_for_finish(cx, &agent);
-            }
+            stop_finish_agent(scope, &workset, &entry, cx);
             Task::ready(Ok(Reply::Written))
         }
         Call::EditProcess { repo, edit } => {
@@ -197,6 +183,24 @@ pub(super) fn dispatch_write(
             cx.spawn(async move |_| done.await.map(|()| Reply::Written))
         }
         _ => unreachable!("a write call was checked before dispatch"),
+    }
+}
+
+fn stop_finish_agent(scope: &ScopeId, workset: &str, entry: &str, cx: &mut App) {
+    let ready = crate::session::all(cx).find(|agent| {
+        let run = agent.read(cx);
+        run.workspace() == scope
+            && run.entry_id() == entry
+            && run
+                .who
+                .workset
+                .as_ref()
+                .map_or(workset == detached_core::sessions::MAIN, |(ws, id)| {
+                    ws == &scope.workspace && id == workset
+                })
+    });
+    if let Some(agent) = ready {
+        crate::inbox::stop_for_finish(cx, &agent);
     }
 }
 
