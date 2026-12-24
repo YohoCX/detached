@@ -1,8 +1,6 @@
-//! Keyboard actions, key dispatch and markdown caching for `JiraView`.
+//! Keyboard actions and keys of `JiraView`.
 
-use detached_core::tracker::Issue;
-use gpui_kit::{App, AppContext, Context, Focusable, KeyDownEvent, Window};
-use kit::markdown::{Markdown, Options};
+use gpui_kit::{App, Context, Focusable, KeyDownEvent, Window};
 
 use super::{JiraView, ViewMode};
 use crate::actions::{self, Group, Registration};
@@ -73,7 +71,7 @@ impl JiraView {
                 "jira.board.open",
                 "Open Selected Jira Card",
                 Group::Navigate,
-                |this, _, cx| this.board_open_selected(cx),
+                |this, w, cx| this.board_open_selected(w, cx),
                 cx,
             ),
             reg(
@@ -127,15 +125,11 @@ impl JiraView {
                     cx.stop_propagation();
                 }
                 "o" => {
-                    let url = self
-                        .selected_key
-                        .as_deref()
-                        .and_then(|key| {
-                            self.board_data(cx)
-                                .and_then(|d| d.issues.into_iter().find(|i| i.key == key))
-                                .map(|i| i.web_url)
-                        })
-                        .or_else(|| self.current_detail(cx).map(|d| d.issue.web_url));
+                    let url = self.selected_key.as_deref().and_then(|key| {
+                        self.board_data(cx)
+                            .and_then(|d| d.issues.into_iter().find(|i| i.key == key))
+                            .map(|i| i.web_url)
+                    });
                     if let Some(url) = url {
                         open_in_browser(url, cx);
                         cx.stop_propagation();
@@ -151,64 +145,12 @@ impl JiraView {
                 cx.stop_propagation();
             }
             "o" => {
-                if let Some(detail) = self.current_detail(cx) {
-                    open_in_browser(detail.issue.web_url, cx);
+                if let Some(url) = self.detail.as_ref().and_then(|d| d.read(cx).web_url(cx)) {
+                    open_in_browser(url, cx);
                     cx.stop_propagation();
                 }
             }
             _ => {}
-        }
-    }
-
-    pub(super) fn sync_markdown(&mut self, issue: &Issue, cx: &mut Context<Self>) {
-        if issue.description.trim().is_empty() {
-            self.description_md = None;
-        } else {
-            let desc_key = format!("{}\0{}", issue.key, issue.description);
-            if self
-                .description_md
-                .as_ref()
-                .is_none_or(|(k, _)| k != &desc_key)
-            {
-                let body = issue.description.clone();
-                let opts = Options {
-                    breaks: true,
-                    escape_html: true,
-                    ..Options::default()
-                };
-                let md = cx.new(|cx| Markdown::new(body, opts, cx));
-                self.description_md = Some((desc_key, md));
-            }
-        }
-        let wanted: Vec<(String, String)> = issue
-            .comments
-            .iter()
-            .map(|c| {
-                (
-                    format!("{}\0{}\0{}", issue.key, c.id, c.body),
-                    c.body.clone(),
-                )
-            })
-            .collect();
-        let same = self.comment_mds.len() == wanted.len()
-            && self
-                .comment_mds
-                .iter()
-                .zip(&wanted)
-                .all(|((a, _), (b, _))| a == b);
-        if !same {
-            self.comment_mds = wanted
-                .into_iter()
-                .map(|(k, body)| {
-                    let opts = Options {
-                        breaks: true,
-                        escape_html: true,
-                        ..Options::default()
-                    };
-                    let md = cx.new(|cx| Markdown::new(body, opts, cx));
-                    (k, md)
-                })
-                .collect();
         }
     }
 }

@@ -8,8 +8,8 @@ mod view;
 pub use api::*;
 
 use detached_core::sessions::MAIN;
-use detached_core::tracker::{Issue, TrackerSource, branch_name, issue_brief};
-use gpui_kit::{App, AppContext, ClipboardItem, Global, Window};
+use detached_core::tracker::{Issue, branch_name, issue_brief};
+use gpui_kit::{App, AppContext, ClipboardItem, Window};
 use kernel::activity::{Level, Notice};
 use kernel::calls::{BranchEdit, BranchResult};
 use kernel::invalidate;
@@ -20,13 +20,6 @@ use crate::pages;
 use crate::panel::{self, Shelf, ToolSpec};
 use crate::window::{self, Foot};
 
-#[derive(Default)]
-struct PendingIssue {
-    key: Option<String>,
-    source: Option<TrackerSource>,
-}
-impl Global for PendingIssue {}
-
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let app = ToolSpec {
         name: "jira",
@@ -36,11 +29,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         shelf: Shelf::Add(80),
         action: Some("panel.jira"),
         badge: None,
-        view: |w, cx| {
-            let pending = cx.default_global::<PendingIssue>();
-            let (key, source) = (pending.key.take(), pending.source.take());
-            cx.new(|cx| JiraView::new(key, source, w, cx)).into()
-        },
+        view: |w, cx| cx.new(|cx| JiraView::new(w, cx)).into(),
         shown: None,
         repo: None,
     };

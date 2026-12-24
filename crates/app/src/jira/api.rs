@@ -1,13 +1,15 @@
 //! What other verticals and tests call on `jira`.
 
 use detached_core::tracker::{Issue, TrackerSource, Transition, branch_name, issue_brief};
-use gpui_kit::{App, AppContext, SharedString, Window};
+use gpui_kit::{App, AppContext, Focusable, SharedString, Window};
 use kernel::activity::{Level, Notice};
 use kernel::calls::{JiraEdit, Scope};
+use kernel::workspace::Workspace;
 
 use crate::pages::{self, Work};
 
 pub(crate) use super::chip::{JiraKeyCache, issue_chip};
+use super::view::IssueView;
 pub use super::view::JiraView;
 
 /// New work on an issue: its text and a branch named after it.
@@ -19,27 +21,14 @@ pub(crate) fn new_work(issue: &Issue) -> Work {
     }
 }
 
-/// Opens the Issues view on `key` (inside the float when one is open, else as a page).
+/// Opens the issue `key` over what is in sight.
 pub fn open_issue(key: String, source: Option<TrackerSource>, window: &mut Window, cx: &mut App) {
-    if pages::is_floating(window, cx) {
-        let title: SharedString = key.clone().into();
-        let view = cx.new(|cx| JiraView::new(Some(key), source, window, cx));
-        let focus = view.read(cx).focus_handle();
-        pages::push_over(title, view.into(), Some(focus), window, cx);
-        return;
-    }
-    pages::forget(pages::ISSUES, window, cx);
-    cx.set_global(super::PendingIssue {
-        key: Some(key),
-        source,
-    });
+    let title: SharedString = key.clone().into();
+    let scope = Workspace::get(cx).scope().clone();
+    let view = cx.new(|cx| IssueView::new(scope, source, key, cx));
+    let focus = view.focus_handle(cx);
     crate::window::sink(window, cx);
-    pages::open(pages::ISSUES, window, cx);
-    if let Some(Ok(view)) = pages::view(window, cx).map(|v| v.downcast::<JiraView>()) {
-        let focus = view.read(cx).focus_handle();
-        window.focus(&focus, cx);
-    }
-    window.refresh();
+    pages::push_over(title, view.into(), Some(focus), window, cx);
 }
 
 pub(crate) fn transition_target(source: Option<&TrackerSource>, tr: &Transition) -> String {

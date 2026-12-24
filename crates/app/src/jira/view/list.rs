@@ -104,7 +104,7 @@ fn issue_tip(issue: &Issue) -> String {
     }
 }
 
-fn assignee_initials(id: ElementId, name: &str, cx: &App) -> AnyElement {
+pub(in super::super) fn assignee_initials(id: ElementId, name: &str, cx: &App) -> AnyElement {
     let label = name.to_owned();
     div()
         .id(id)
@@ -153,8 +153,8 @@ impl JiraView {
                 ),
             )
             .menu(move |_| issue_menu(&issue_for_menu, &[], None))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.watch_detail(key.clone(), cx);
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_picked(key.clone(), window, cx);
             }))
     }
 
@@ -252,9 +252,7 @@ impl JiraView {
             return div().flex_1().into_any_element();
         };
         if page.issues.is_empty() {
-            return empty("No issues match this query")
-                .id("jira.none")
-                .into_any_element();
+            return empty("No issues found").id("jira.none").into_any_element();
         }
         let selected = self.selected_key.as_deref();
         let rows: Vec<ListRow> = page

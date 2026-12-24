@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use detached_core::tracker::{
     Board, BoardColumn, BoardData, Issue, StatusCategory, Transition, extract_keys,
 };
-use gpui_kit::{App, AppContext, Context, Entity, FocusHandle, Subscription, Window};
+use gpui_kit::{App, AppContext, Context, Entity, FocusHandle, ScrollHandle, Subscription, Window};
 use kernel::calls::JiraBoards;
 use kernel::forge as kernel_forge;
 use kernel::jira as kernel_jira;
@@ -49,19 +49,15 @@ pub(in super::super) struct BoardState {
     pub only_mine: bool,
     pub assignee_filter: Option<AssigneeFilter>,
     pub type_filter: Option<String>,
-    pub detail_open: bool,
     pub(super) optimistic: HashMap<String, OptimisticStatus>,
     pub pending_choice: Option<PendingTransition>,
     pub focus: FocusHandle,
+    pub(super) columns: ScrollHandle,
     _filter_sub: Subscription,
 }
 
 impl BoardState {
-    pub(in super::super) fn new(
-        detail_open: bool,
-        window: &mut Window,
-        cx: &mut Context<JiraView>,
-    ) -> Self {
+    pub(in super::super) fn new(window: &mut Window, cx: &mut Context<JiraView>) -> Self {
         let filter_input = cx.new(|cx| {
             FieldState::new(window, cx)
                 .placeholder("Filter cards")
@@ -89,8 +85,8 @@ impl BoardState {
             only_mine: false,
             assignee_filter: None,
             type_filter: None,
-            detail_open,
             optimistic: HashMap::new(),
+            columns: ScrollHandle::new(),
             pending_choice: None,
             focus: cx.focus_handle().tab_stop(true),
             _filter_sub,
@@ -248,7 +244,6 @@ impl JiraView {
         self.board.optimistic.clear();
         self.board.pending_choice = None;
         self.selected_key = None;
-        self.board.detail_open = false;
         ui_state::set(&board_state_key(self.source.as_ref()), &board.id, cx);
         self.watch_board_data(Some(board), cx);
         cx.notify();

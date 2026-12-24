@@ -223,14 +223,8 @@ fn opening_jira_chip_before_sources_load_keeps_jira_source(cx: &mut TestAppConte
     wait_until(cx, |cx| cx.find("issue.open").is_some());
     cx.click("issue.open");
     wait_until(cx, |cx| {
-        label(cx, "jira.account").as_deref() == Some("Work Cloud")
-            && cx.find(("jira.row", 0usize)).is_some()
+        label(cx, "jira.detail.summary").as_deref() == Some("Fix login timeout on slow networks")
     });
-    assert!(
-        row_texts(cx, ("jira.row", 0usize))
-            .iter()
-            .any(|t| t == "DET-101")
-    );
 }
 
 #[gpui_kit::test]

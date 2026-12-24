@@ -1,4 +1,4 @@
-//! Kanban board view for Issues: board & filter controls, columns, detail drawer and transitions.
+//! Kanban board view for Issues: board and filter controls, columns and transitions.
 
 mod actions;
 mod cards;
@@ -13,12 +13,10 @@ use std::collections::BTreeSet;
 use detached_core::tracker::{BoardData, BoardKind};
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
-use kernel::ui_state;
-use kit::basis::{Icon, column, divider, row, scroll, small, tiny};
-use kit::controls::{button, icon_button, item, menu, menu_button, search, tag};
-use kit::frame::split;
+use kit::basis::{column, row, scroll, small};
+use kit::controls::{button, item, menu, menu_button, search, tag};
 use kit::patterns::empty;
 use kit::tokens::{space, width};
 
@@ -26,10 +24,7 @@ use crate::keymap;
 use format::format_sprint_header;
 use state::AssigneeFilter;
 
-use super::view::{JiraView, middle, tagged};
-
-/// How wide the issue beside the board is.
-const DETAIL: &str = "size.jira.detail";
+use super::view::{JiraView, framed, tagged};
 
 impl JiraView {
     fn board_picker(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -43,7 +38,7 @@ impl JiraView {
 
         if boards.is_empty() {
             let label = if self.is_jira_source() {
-                "Board (JQL)"
+                "Issues found"
             } else {
                 "Board"
             };
@@ -271,39 +266,7 @@ impl JiraView {
             .into_any_element()
     }
 
-    fn render_detail_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let detail = self.render_detail(window, cx);
-        tagged("jira.board.detail")
-            .size_full()
-            .flex()
-            .flex_col()
-            .min_h_0()
-            .child(
-                row()
-                    .flex_none()
-                    .justify_between()
-                    .px(space::MD)
-                    .py(space::XS)
-                    .child(tiny("Issue detail").strong().dim())
-                    .child(
-                        icon_button("jira.board.detail.close", Icon::Close, "Close detail")
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                this.board.detail_open = false;
-                                this.board.focus.focus(w, cx);
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(divider(cx))
-            .child(detail)
-            .into_any_element()
-    }
-
-    pub(super) fn render_board(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn render_board(&self, cx: &mut Context<Self>) -> AnyElement {
         let data = self.board_data(cx);
         let loading = self
             .board
@@ -333,7 +296,7 @@ impl JiraView {
         let main: AnyElement = if data.is_none() && loading {
             scroll(
                 "jira.board.empty",
-                middle(empty("Loading board…").id("jira.board.loading")),
+                framed(empty("Loading board…").id("jira.board.loading")),
             )
             .into_any_element()
         } else if let Some(err) = error {
@@ -341,7 +304,7 @@ impl JiraView {
                 .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
             scroll(
                 "jira.board.empty",
-                middle(empty(err).id("jira.board.error").button(retry)),
+                framed(empty(err).id("jira.board.error").button(retry)),
             )
             .into_any_element()
         } else if let Some(data) = data {
@@ -350,22 +313,6 @@ impl JiraView {
             div().flex_1().into_any_element()
         };
 
-        let detail = (self.board.detail_open).then(|| self.render_detail_drawer(window, cx));
-        let (usual, least) = (width::letters(52), width::letters(36));
-        let size = ui_state::get(DETAIL, cx).map_or(usual, px).max(least);
-        let parts = split(
-            "jira.board.split",
-            size,
-            main,
-            div().size_full().children(detail),
-            |to, _, cx| {
-                ui_state::set(DETAIL, f32::from(to), cx);
-                cx.refresh_windows();
-            },
-        )
-        .closed(!self.board.detail_open)
-        .least(width::letters(16), least)
-        .usual(usual);
         let choice_overlay = self
             .board
             .pending_choice
@@ -387,7 +334,7 @@ impl JiraView {
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .child(parts),
+                    .child(main),
             )
             .children(choice_overlay)
             .into_any_element()

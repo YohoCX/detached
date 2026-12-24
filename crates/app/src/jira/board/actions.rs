@@ -40,7 +40,7 @@ impl JiraView {
                 .map(|i| i.key.clone()),
         };
         if let Some(key) = next_key {
-            self.select_board_card(key, false, cx);
+            self.select_board_card(key, cx);
         }
     }
 
@@ -67,7 +67,7 @@ impl JiraView {
                     let col = &cols[idx as usize];
                     if !col.issues.is_empty() {
                         let card = ri.min(col.issues.len() - 1);
-                        return self.select_board_card(col.issues[card].key.clone(), false, cx);
+                        return self.select_board_card(col.issues[card].key.clone(), cx);
                     }
                     idx += delta.signum();
                 }
@@ -80,11 +80,15 @@ impl JiraView {
                 .map(|i| i.key.clone()),
         };
         if let Some(key) = next_key {
-            self.select_board_card(key, false, cx);
+            self.select_board_card(key, cx);
         }
     }
 
-    pub(in super::super) fn board_open_selected(&mut self, cx: &mut Context<Self>) {
+    pub(in super::super) fn board_open_selected(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.board.pending_choice.is_some() {
             return;
         }
@@ -92,9 +96,7 @@ impl JiraView {
             return;
         };
         if let Some(key) = self.sync_board_selection(&data, cx) {
-            self.board.detail_open = true;
-            self.watch_detail(key, cx);
-            cx.notify();
+            crate::jira::open_issue(key, self.source.clone(), window, cx);
         }
     }
 
@@ -127,19 +129,8 @@ impl JiraView {
         self.move_card_to_column(&key, target as usize, window, cx);
     }
 
-    pub(super) fn select_board_card(
-        &mut self,
-        key: String,
-        open_detail: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.selected_key = Some(key.clone());
-        if open_detail {
-            self.board.detail_open = true;
-        }
-        if self.board.detail_open {
-            self.watch_detail(key, cx);
-        }
+    pub(super) fn select_board_card(&mut self, key: String, cx: &mut Context<Self>) {
+        self.selected_key = Some(key);
         cx.notify();
     }
 
@@ -256,7 +247,6 @@ impl JiraView {
         );
         let target_status_id = tr.to_status_id.clone();
         let target_status = tr.to_status.clone();
-        let tname = tr.name.clone();
         kernel::spawn_entity(cx, async move |this, cx| {
             let result = done.await;
             this.update(cx, |this, cx| {
@@ -289,7 +279,6 @@ impl JiraView {
                         {
                             opt.applied = true;
                         }
-                        kernel::activity::say(format!("Moved {key} to {tname}"), false, cx);
                         cx.notify();
                     }
                     Err(e) => {

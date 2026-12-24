@@ -1,31 +1,61 @@
-use detached_core::tracker::{Issue, Person, Transition};
+//! One issue: its status, people, text and comments.
+
+use detached_core::capped::CapMap;
+use detached_core::tracker::{Issue, Person, TrackerSource, Transition};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    AnyElement, App, AppContext, Context, ElementId, Entity, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
-use kit::basis::{Icon, code, column, divider, heading, raised, row, scroll, small, tiny};
-use kit::colors;
-use kit::controls::{button, icon_button, item, menu, menu_button, tag};
+use kernel::calls::{JiraIssueDetail, Scope};
+use kernel::jira as kernel_jira;
+use kernel::resource::Interest;
+use kit::basis::{Icon, code, column, divider, heading, row, scroll, small, tiny};
+use kit::controls::{button, icon_button, menu, tag, tag_menu};
+use kit::markdown::{Markdown, Options};
 use kit::patterns::empty;
-use kit::tokens::{radius, space, width};
+use kit::tokens::{space, width};
 
+use super::super::chip::move_items;
 use super::super::{
-    apply_transition, ask_agent_for_issue, create_branch_for_issue, open_in_browser,
-    start_mission_for_issue, transition_target,
+    ask_agent_for_issue, create_branch_for_issue, open_in_browser, start_mission_for_issue,
 };
-use super::{JiraView, status_tone};
+use super::avatars::{AVATAR_CAP, AvatarKey, AvatarState};
+use super::status_tone;
 use crate::util::{ago, now};
 
+fn text(body: &str, cx: &mut App) -> Entity<Markdown> {
+    let opts = Options {
+        breaks: true,
+        escape_html: true,
+        ..Options::default()
+    };
+    cx.new(|cx| Markdown::new(body.to_owned(), opts, cx))
+}
+
+pub(in super::super) struct IssueView {
+    pub(super) scope: Scope,
+    pub(super) source: Option<TrackerSource>,
+    key: String,
+    detail: Interest<JiraIssueDetail>,
+    description_md: Option<(String, Entity<Markdown>)>,
+    comment_mds: Vec<(String, Entity<Markdown>)>,
+    pub(super) avatars: CapMap<AvatarKey, AvatarState, { AVATAR_CAP }>,
+    focus: FocusHandle,
+}
+
+impl Focusable for IssueView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 fn detail_meta(issue: &Issue) -> AnyElement {
-    let mut meta = vec![format!("Project: {}", issue.project)];
-    if !issue.issue_type.is_empty() {
-        meta.push(format!("Type: {}", issue.issue_type));
-    }
-    if let Some(p) = &issue.priority {
-        meta.push(format!("Priority: {p}"));
-    }
-    tiny(meta.join(" · ")).dim().wraps().into_any_element()
+    let kind = Some(issue.issue_type.clone()).filter(|t| !t.is_empty());
+    let words = [Some(issue.project.clone()), kind, issue.priority.clone()];
+    let words: Vec<String> = words.into_iter().flatten().collect();
+    tiny(words.join(" · ")).dim().wraps().into_any_element()
 }
 
 fn detail_actions(issue: &Issue) -> AnyElement {
@@ -52,36 +82,93 @@ fn detail_actions(issue: &Issue) -> AnyElement {
         .into_any_element()
 }
 
-impl JiraView {
+impl IssueView {
+    pub(in super::super) fn new(
+        scope: Scope,
+        source: Option<TrackerSource>,
+        key: String,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let res = kernel_jira::issue(cx, scope.clone(), source.clone(), key.clone());
+        Self {
+            scope,
+            source,
+            key,
+            detail: Interest::view(res, cx),
+            description_md: None,
+            comment_mds: Vec::new(),
+            avatars: CapMap::default(),
+            focus: cx.focus_handle(),
+        }
+    }
+
+    pub(in super::super) fn shows(
+        &self,
+        scope: &Scope,
+        source: Option<&TrackerSource>,
+        key: &str,
+    ) -> bool {
+        self.scope.id() == scope.id() && self.source.as_ref() == source && self.key == key
+    }
+
+    pub(in super::super) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.detail.refresh(cx);
+        self.avatars
+            .retain(|_, state| !matches!(state, AvatarState::Failed));
+    }
+
+    pub(in super::super) fn web_url(&self, cx: &App) -> Option<String> {
+        let detail = self.detail.read(cx).value.as_ref()?;
+        Some(detail.issue.web_url.clone())
+    }
+
+    fn on_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if e.keystroke.modifiers.modified() {
+            return;
+        }
+        match e.keystroke.key.as_str() {
+            "r" => self.refresh(cx),
+            "o" => {
+                if let Some(url) = self.web_url(cx) {
+                    open_in_browser(url, cx);
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn sync_markdown(&mut self, issue: &Issue, cx: &mut Context<Self>) {
+        let body = issue.description.as_str();
+        if body.trim().is_empty() {
+            self.description_md = None;
+        } else if self.description_md.as_ref().is_none_or(|(k, _)| k != body) {
+            self.description_md = Some((body.to_owned(), text(body, cx)));
+        }
+        let bodies = || issue.comments.iter().map(|c| &c.body);
+        if !self.comment_mds.iter().map(|(k, _)| k).eq(bodies()) {
+            self.comment_mds = bodies().map(|b| (b.clone(), text(b, cx))).collect();
+        }
+    }
+
     fn detail_header(&self, issue: &Issue, transitions: &[Transition]) -> AnyElement {
-        let transition_menu = (!transitions.is_empty()).then(|| {
-            let scope = self.scope.clone();
-            let source = self.source.clone();
-            let key = issue.key.clone();
-            let list = transitions.to_vec();
-            let trigger = button("jira.transition", "Transition")
-                .quiet()
-                .opens()
-                .tip("Transition issue");
-            menu_button(trigger, move |_| {
-                list.iter().enumerate().fold(menu(), |m, (i, tr)| {
-                    let (sc, src, k) = (scope.clone(), source.clone(), key.clone());
-                    let (to, tname) = (transition_target(src.as_ref(), tr), tr.name.clone());
-                    m.item(
-                        item(("menu.item", i), tr.name.clone()).on_click(move |_, cx| {
-                            apply_transition(
-                                sc.clone(),
-                                src.clone(),
-                                k.clone(),
-                                to.clone(),
-                                tname.clone(),
-                                cx,
-                            );
-                        }),
-                    )
-                })
+        let status = if transitions.is_empty() {
+            div()
+                .id("jira.detail.status")
+                .test_support()
+                .aria_label(issue.status.clone())
+                .flex_none()
+                .child(tag(issue.status.clone()).tone(status_tone(issue.status_category)))
+                .into_any_element()
+        } else {
+            let (scope, source) = (self.scope.clone(), self.source.clone());
+            let (key, list) = (issue.key.clone(), transitions.to_vec());
+            tag_menu("jira.detail.status", issue.status.clone(), move |_| {
+                move_items(menu(), &key, source.as_ref(), &scope, &list)
             })
-        });
+            .tip("Move the issue")
+            .into_any_element()
+        };
         let url = issue.web_url.clone();
         row()
             .w_full()
@@ -94,15 +181,7 @@ impl JiraView {
                     .flex_none()
                     .child(code(issue.key.clone()).dim()),
             )
-            .child(
-                div()
-                    .id("jira.detail.status")
-                    .test_support()
-                    .aria_label(issue.status.clone())
-                    .flex_none()
-                    .child(tag(issue.status.clone()).tone(status_tone(issue.status_category))),
-            )
-            .children(transition_menu)
+            .child(status)
             .when(!url.is_empty(), |d| {
                 d.child(
                     div().ml_auto().flex_none().child(
@@ -192,10 +271,10 @@ impl JiraView {
                     )
                     .child(value)
             });
-        raised(cx)
+        column()
             .id("jira.detail.people")
             .test_support()
-            .gap(space::SM)
+            .gap(space::XS)
             .children(people_els)
             .into_any_element()
     }
@@ -223,20 +302,16 @@ impl JiraView {
         if comment_views.is_empty() {
             return None;
         }
-        let bg = colors(cx).card;
         Some(
             column()
                 .id("jira.detail.comments")
                 .test_support()
-                .gap(space::MD)
+                .gap(space::LG)
                 .child(divider(cx))
                 .child(heading(format!("Comments ({})", comment_views.len())))
                 .children(comment_views.into_iter().map(|(avatar, author, when, md)| {
                     column()
                         .gap(space::XS)
-                        .p(space::MD)
-                        .rounded(radius::CARD)
-                        .bg(bg)
                         .child(
                             row()
                                 .gap(space::SM)
@@ -250,19 +325,10 @@ impl JiraView {
         )
     }
 
-    pub(in super::super) fn render_detail(
-        &mut self,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let Some(((_, _, key), detail_res)) = &self.detail else {
-            return empty("Pick an issue to read it")
-                .id("jira.detail.empty")
-                .into_any_element();
-        };
-        let key = key.clone();
+    fn body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let key = &self.key;
         let (value, error, loading) = {
-            let r = detail_res.read(cx);
+            let r = self.detail.read(cx);
             (r.value.clone(), r.error.clone(), r.loading())
         };
         if value.is_none() && loading {
@@ -295,6 +361,7 @@ impl JiraView {
             "jira.detail",
             column()
                 .w_full()
+                .max_w(width::page())
                 .p(space::XL)
                 .gap(space::LG)
                 .child(header)
@@ -321,5 +388,15 @@ impl JiraView {
                 .children(comments),
         )
         .into_any_element()
+    }
+}
+
+impl Render for IssueView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .child(self.body(cx))
     }
 }

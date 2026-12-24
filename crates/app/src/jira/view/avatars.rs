@@ -12,7 +12,7 @@ use kit::colors;
 use kit::tokens::height;
 
 use super::super::board::initials;
-use super::JiraView;
+use super::detail::IssueView;
 
 pub(super) type AvatarKey = (ScopeId, Option<TrackerSource>, String);
 
@@ -24,9 +24,9 @@ pub(super) enum AvatarState {
     Failed,
 }
 
-impl JiraView {
+impl IssueView {
     pub(super) fn sync_avatars(&mut self, issue: &Issue, cx: &mut Context<Self>) {
-        if !self.is_jira_source() {
+        if self.source.as_ref().is_some_and(|s| !s.is_jira()) {
             return;
         }
         let mut urls: Vec<String> = Vec::new();
@@ -77,7 +77,7 @@ impl JiraView {
         }
     }
 
-    pub(in super::super) fn render_avatar(
+    pub(super) fn render_avatar(
         &self,
         id: ElementId,
         name: &str,

@@ -5,13 +5,13 @@ use std::collections::{BTreeMap, HashMap};
 use detached_core::tracker::{BoardData, Issue};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, InteractiveElement, IntoElement, MouseButton,
+    AnyElement, App, AppContext, Context, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, prelude::FluentBuilder, px,
+    div, point, prelude::FluentBuilder, px,
 };
 use kernel::ui_state;
 use kit::basis::{code, column, panel, raised, row, small, tiny};
-use kit::controls::{button, context_menu, dot, tag, tip};
+use kit::controls::{button, context_menu, dot, tag};
 use kit::frame::stretch;
 use kit::tokens::{height, radius, space, width};
 use kit::{Tone, colors};
@@ -20,7 +20,7 @@ use super::format::format_column_count;
 use super::state::{LinkedInfo, PendingTransition, VisibleColumn};
 use crate::jira::chip::{branch_link_chip, mr_link_chip};
 use crate::jira::start_mission_for_issue;
-use crate::jira::view::{JiraView, issue_menu, tagged};
+use crate::jira::view::{JiraView, assignee_initials, issue_menu, tagged};
 
 /// The columns' widths by their names.
 const SIZES: &str = "size.jira.columns";
@@ -83,19 +83,47 @@ impl JiraView {
         let col_els = cols
             .into_iter()
             .enumerate()
-            .map(|(col_ix, vc)| self.render_column(col_ix, vc, &col_names, &linked, cx));
-        tagged("jira.board.columns")
+            .map(|(col_ix, vc)| self.render_column(col_ix, vc, &col_names, &linked, cx))
+            .collect::<Vec<_>>();
+        let handle = self.board.columns.clone();
+        let hidden = handle.max_offset().x + handle.offset().x;
+        let more = (hidden > px(1.)).then(|| {
+            div().absolute().right(space::SM).bottom(space::SM).child(
+                button("jira.board.more", "More columns").on_click(cx.listener(
+                    move |_, _, _, cx| {
+                        let at = handle.offset();
+                        let step = handle.bounds().size.width / 2.;
+                        handle.set_offset(point(at.x - step.min(hidden), at.y));
+                        cx.notify();
+                    },
+                )),
+            )
+        });
+        let columns = tagged("jira.board.columns")
             .flex()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
+            .size_full()
             .overflow_x_scroll()
+            .track_scroll(&self.board.columns)
             .restrict_scroll_to_axis()
             .gap(space::MD)
             .px(space::XL)
             .pb(space::XL)
-            .children(col_els)
+            .children(col_els);
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(columns)
+            .children(more)
             .into_any_element()
+    }
+
+    /// As wide as it takes for all `count` columns to be in sight, within bounds.
+    fn usual_column(&self, count: usize) -> Pixels {
+        let gaps = space::MD * count.saturating_sub(1) as f32 + space::XL * 2.;
+        let share = (self.width - gaps) / count.max(1) as f32;
+        share.clamp(width::letters(24), width::letters(34))
     }
 
     fn render_column(
@@ -145,7 +173,8 @@ impl JiraView {
         let name = vc.column.name.clone();
         let sizes: Sizes = ui_state::get(SIZES, cx).unwrap_or_default();
         let (least, most) = (width::letters(20), width::letters(100));
-        let size = sizes.get(&name).map_or(width::letters(34), |w| px(*w));
+        let usual = self.usual_column(col_names.len());
+        let size = sizes.get(&name).map_or(usual, |w| px(*w));
         let all = tagged(("jira.board.col", col_ix))
             .aria_label(vc.column.name.clone())
             .w_full()
@@ -197,26 +226,21 @@ impl JiraView {
             cx.refresh_windows();
         })
         .least(Pixels::ZERO, least)
-        .usual(width::letters(34))
+        .usual(usual)
         .into_any_element()
     }
 
-    fn card_top_row(&self, issue: &Issue, cx: &App) -> AnyElement {
+    fn card_top_row(issue: &Issue, cx: &App) -> AnyElement {
         row()
             .gap(space::XS)
             .child(div().flex_none().child(code(issue.key.clone()).dim()))
             .when_some(issue.parent_key.clone(), |d, parent| d.child(tag(parent)))
-            .when_some(issue.assignee.clone(), |d, name| {
-                let label = name.clone();
+            .when_some(issue.assignee.as_deref(), |d, name| {
+                let id = SharedString::from(format!("jira.board.assignee.{}", issue.key));
                 d.child(
-                    self.render_avatar(
-                        SharedString::from(format!("jira.board.assignee.{}", issue.key)).into(),
-                        &name,
-                        issue.assignee_avatar_url.as_deref(),
-                        cx,
-                    )
-                    .ml_auto()
-                    .tooltip(tip(label)),
+                    div()
+                        .ml_auto()
+                        .child(assignee_initials(id.into(), name, cx)),
                 )
             })
             .into_any_element()
@@ -320,11 +344,12 @@ impl JiraView {
                     summary: drag.summary.clone(),
                 })
             })
-            .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+            .on_click(cx.listener(move |this, _, w, cx| {
                 this.board.focus.focus(w, cx);
-                this.select_board_card(key_click.clone(), e.click_count() >= 2, cx);
+                this.select_board_card(key_click.clone(), cx);
+                this.board_open_selected(w, cx);
             }))
-            .child(self.card_top_row(issue, cx))
+            .child(Self::card_top_row(issue, cx))
             .child(
                 div()
                     .min_w_0()

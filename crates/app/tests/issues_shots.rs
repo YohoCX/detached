@@ -80,4 +80,8 @@ pub fn draw(out: &Path) {
     let card = "jira.board.card.DET-101";
     wait_until(cx, |cx| shows(cx, window, card.into(), ""));
     pictures(cx, window, out, "board");
+    cx.update_window(window, |_, w, cx| w.click(card, cx))
+        .unwrap();
+    wait_until(cx, |cx| shows(cx, window, "jira.detail.summary".into(), ""));
+    pictures(cx, window, out, "peek");
 }

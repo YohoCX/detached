@@ -5,7 +5,9 @@ use detached_core::jira::{self, JiraAccountInput, JiraFlavor};
 use detached_core::types::{AccountInput, Provider};
 use detached_forge_fake::{Forge, Kind, Mr, MrState, Project, Seed};
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{ElementId, Role, ScrollDelta, TestAppContext, VisualTestContext, point, px};
+use gpui_kit::{
+    ElementId, Role, ScrollDelta, SharedString, TestAppContext, VisualTestContext, point, px,
+};
 use kernel::repo::Repo;
 
 fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
@@ -81,6 +83,29 @@ fn add_jira_account_list_issues_open_create_branch_and_start_chat_with_brief(
         label(cx, "jira.detail.status").as_deref(),
         Some("In Progress")
     );
+
+    // Words are looked for in the text, and an emptied field shows my issues again.
+    cx.click("jira.jql");
+    cx.input("shortcut");
+    cx.press("enter");
+    wait_until(cx, |cx| {
+        cx.find(("jira.row", 0usize)).is_some()
+            && cx.find(("jira.row", 1usize)).is_none()
+            && row_texts(cx, ("jira.row", 0usize))
+                .iter()
+                .any(|t| t == "DET-102")
+    });
+    cx.press("secondary-a");
+    cx.press("backspace");
+    wait_until(cx, |cx| cx.find(("jira.row", 1usize)).is_some());
+
+    // The status is where the issue is moved from.
+    cx.click(("jira.row", 0usize));
+    cx.click("jira.detail.status");
+    move_issue(cx, "In Review");
+    wait_until(cx, |cx| {
+        label(cx, "jira.detail.status").as_deref() == Some("In Review")
+    });
 
     // Create branch from DET-101 in the workspace repo.
     let app_repo = cx.workspace(|w, _| w.repos()[0].path.clone());
@@ -213,6 +238,15 @@ fn jira_chip_on_branch_and_mr_row_and_apply_transition(cx: &mut TestAppContext) 
     wait_until(cx, |cx| {
         label(cx, "branch.jira").as_deref() == Some("DET-101 In Progress")
     });
+
+    // Its issue opens over the mission, and Escape goes back to it.
+    cx.click("branch.jira");
+    cx.click("issue.open");
+    wait_until(cx, |cx| {
+        label(cx, "jira.detail.key").as_deref() == Some("DET-101")
+    });
+    cx.press("escape");
+    wait_until(cx, |cx| cx.find("jira.detail.key").is_none());
 
     // The row of the request shows the tag too.
     cx.update(|w, cx| dock::open("mrs", w, cx));
@@ -540,6 +574,16 @@ fn agent_jira_transition_shows_confirmation_card_and_approve_applies_it(cx: &mut
     wait_until(cx, |cx| cx.find("chat.stop").is_none());
 }
 
+/// Picks a card with the mouse, which opens it, and goes back to the board.
+fn select(cx: &mut VisualTestContext, key: &str) {
+    cx.click(SharedString::from(format!("jira.board.card.{key}")));
+    wait_until(cx, |cx| {
+        label(cx, "jira.detail.key").as_deref() == Some(key)
+    });
+    cx.press("escape");
+    wait_until(cx, |cx| cx.find("jira.detail.key").is_none());
+}
+
 #[gpui_kit::test]
 fn jira_board_columns_keyboard_drag_context_menu_unmatched_and_filters(cx: &mut TestAppContext) {
     let forge = Forge::start().unwrap();
@@ -607,8 +651,7 @@ fn jira_board_columns_keyboard_drag_context_menu_unmatched_and_filters(cx: &mut 
     assert!(cx.find("jira.board.branch.DET-101").is_some());
 
     // Select DET-101 (In Progress) and move it right to In Review via Shift+Right.
-    cx.click("jira.board.card.DET-101");
-    settle(cx);
+    select(cx, "DET-101");
     cx.press("shift-right");
     wait_until(cx, |_| {
         forge.writes().iter().any(|w| {
@@ -621,31 +664,23 @@ fn jira_board_columns_keyboard_drag_context_menu_unmatched_and_filters(cx: &mut 
         label(cx, "jira.board.card.DET-101").is_some_and(|l| l.contains("(In Review)"))
     });
 
-    // Open the detail pane docked right of the board via Enter.
+    // Enter opens the issue over the board.
     cx.press("enter");
     wait_until(cx, |cx| {
         label(cx, "jira.detail.key").as_deref() == Some("DET-101")
     });
-    // The issue and a column are as wide as one drags them, and stay so.
+    cx.press("escape");
+    // A column is as wide as one drags it, and stays so.
     let place = |cx: &mut VisualTestContext, id: ElementId| cx.find(id).unwrap().bounds();
-    for (id, left, by) in [
-        (ElementId::from("jira.board.detail"), true, -80.),
-        (("jira.board.col", 0usize).into(), false, 60.),
-    ] {
-        let was = place(cx, id.clone());
-        let edge = if left { was.left() } else { was.right() };
-        let from = point(edge, was.center().y);
-        cx.update(|w, cx| w.drag(from, from + point(px(by), px(0.)), cx));
-        settle(cx);
-        let now = place(cx, id.clone()).size.width;
-        assert!(now > was.size.width + px(40.), "{id:?}: {was:?}, {now:?}");
-    }
-    for key in ["size.jira.detail", "size.jira.columns"] {
-        let kept = cx.read(|cx| kernel::ui_state::get::<serde_json::Value>(key, cx));
-        assert!(kept.is_some(), "{key}");
-    }
-    cx.click("jira.board.detail.close");
-    wait_until(cx, |cx| cx.find("jira.board.detail").is_none());
+    let id = ElementId::from(("jira.board.col", 0usize));
+    let was = place(cx, id.clone());
+    let from = point(was.right(), was.center().y);
+    cx.update(|w, cx| w.drag(from, from + point(px(60.), px(0.)), cx));
+    settle(cx);
+    let now = place(cx, id).size.width;
+    assert!(now > was.size.width + px(40.), "{was:?}, {now:?}");
+    let kept = cx.read(|cx| kernel::ui_state::get::<serde_json::Value>("size.jira.columns", cx));
+    assert!(kept.is_some());
 
     // Move DET-102 (To Do) to In Progress via drag-and-drop.
     let from = cx
@@ -910,8 +945,7 @@ fn jira_board_mr_chip_filters_board_switch_keys_and_rollback(cx: &mut TestAppCon
     wait_until(cx, |cx| cx.find("jira.board.card.DET-103").is_some());
 
     // Select DET-101, then filter it out via Assignee = Sam Ops; Enter opens visible DET-103.
-    cx.click("jira.board.card.DET-101");
-    settle(cx);
+    select(cx, "DET-101");
     cx.click("jira.board.assignee");
     wait_until(cx, |cx| {
         (0usize..10).any(|n| label(cx, ("menu.item", n)).as_deref() == Some("Sam Ops"))
@@ -924,8 +958,8 @@ fn jira_board_mr_chip_filters_board_switch_keys_and_rollback(cx: &mut TestAppCon
     wait_until(cx, |cx| {
         label(cx, "jira.detail.key").as_deref() == Some("DET-103")
     });
-    cx.click("jira.board.detail.close");
-    wait_until(cx, |cx| cx.find("jira.board.detail").is_none());
+    cx.press("escape");
+    wait_until(cx, |cx| cx.find("jira.detail.key").is_none());
     cx.click("jira.board.clearFilters");
     wait_until(cx, |cx| cx.find("jira.board.card.DET-101").is_some());
 
@@ -945,8 +979,7 @@ fn jira_board_mr_chip_filters_board_switch_keys_and_rollback(cx: &mut TestAppCon
     let mut failing = seed.clone();
     failing.fail_transitions = true;
     forge.seed_jira(failing);
-    cx.click("jira.board.card.DET-102");
-    settle(cx);
+    select(cx, "DET-102");
     cx.press("shift-right");
     wait_until(cx, |cx| {
         cx.read(|cx| {
@@ -961,8 +994,7 @@ fn jira_board_mr_chip_filters_board_switch_keys_and_rollback(cx: &mut TestAppCon
     forge.seed_jira(seed);
 
     // Select DET-101, switch to OPS Kanban: min WIP range renders, Enter opens OPS-8, Shift+Right moves OPS-8.
-    cx.click("jira.board.card.DET-101");
-    settle(cx);
+    select(cx, "DET-101");
     cx.click("jira.board.picker");
     wait_until(cx, |cx| {
         (0usize..10).any(|n| label(cx, ("menu.item", n)).as_deref() == Some("OPS Kanban"))
@@ -979,15 +1011,15 @@ fn jira_board_mr_chip_filters_board_switch_keys_and_rollback(cx: &mut TestAppCon
     wait_until(cx, |cx| {
         label(cx, "jira.detail.key").as_deref() == Some("OPS-8")
     });
-    cx.click("jira.board.detail.close");
-    wait_until(cx, |cx| cx.find("jira.board.detail").is_none());
+    cx.press("escape");
+    wait_until(cx, |cx| cx.find("jira.detail.key").is_none());
 
     // Shift+Right opens transition picker for OPS-8; Enter is blocked while the picker is open.
     cx.press("shift-right");
     wait_until(cx, |cx| cx.find("jira.board.transitionMenu").is_some());
     cx.press("enter");
     settle(cx);
-    assert!(cx.find("jira.board.detail").is_none());
+    assert!(cx.find("jira.detail.key").is_none());
     assert!(cx.find("jira.board.transitionMenu").is_some());
     cx.click(("jira.board.transitionChoice", 0usize));
     wait_until(cx, |cx| {
@@ -1002,7 +1034,7 @@ fn jira_board_mr_chip_filters_board_switch_keys_and_rollback(cx: &mut TestAppCon
         })
     });
 
-    // Switch back to DET Scrum and click the linked MR chip: overlay closes and MR tab opens.
+    // Switch back to DET Scrum and click the linked MR chip: the MR opens over the board.
     cx.click("jira.board.picker");
     wait_until(cx, |cx| {
         (0usize..10).any(|n| label(cx, ("menu.item", n)).as_deref() == Some("DET Scrum"))
@@ -1011,8 +1043,7 @@ fn jira_board_mr_chip_filters_board_switch_keys_and_rollback(cx: &mut TestAppCon
     wait_until(cx, |cx| cx.find("jira.board.mr.DET-101").is_some());
     cx.click("jira.board.mr.DET-101");
     wait_until(cx, |cx| {
-        cx.find("jira.board").is_none()
-            && label(cx, "mr.title").as_deref() == Some("DET-101 Fix login timeout")
+        label(cx, "mr.title").as_deref() == Some("DET-101 Fix login timeout")
     });
 }
 
@@ -1226,6 +1257,21 @@ fn jira_board_wheel_scrolls_one_axis_at_a_time(cx: &mut TestAppContext) {
         "vertical wheel must not scroll board sideways: {col_x0:?} -> {col_x1:?}"
     );
 
+    // Columns out of sight are a click away.
+    while cx.find("jira.board.more").is_some() {
+        cx.click("jira.board.more");
+        settle(cx);
+    }
+    let [last, board] = [
+        ("jira.board.col", 7usize).into(),
+        ElementId::from("jira.board.columns"),
+    ]
+    .map(|id| cx.find(id).unwrap().bounds());
+    assert!(last.right() <= board.right(), "{last:?} in {board:?}");
+    let left = ScrollDelta::Pixels(point(px(5000.), px(0.)));
+    cx.update(|w, cx| w.scroll(("jira.board.col", 7usize), left, cx));
+    settle(cx);
+
     let right = ScrollDelta::Pixels(point(px(-200.), px(0.)));
     cx.update(|w, cx| w.scroll(("jira.board.col", 0usize), right, cx));
     settle(cx);
@@ -1352,15 +1398,14 @@ fn jira_detail_ordered_actions_people_block_and_authenticated_avatars(cx: &mut T
     });
     let cx = &mut app;
 
-    // Open the Board detail drawer (420px normal width) for DET-101.
+    // Open DET-101 over the board.
     cx.update(|w, cx| actions::dispatch(w, cx, "panel.jira"));
     wait_until(cx, |cx| {
         find_in(cx, "jira.mode", ("option", 1usize)).is_some()
     });
     cx.update(|w, cx| w.within("jira.mode").click(("option", 1usize), cx));
     wait_until(cx, |cx| cx.find("jira.board.card.DET-101").is_some());
-    cx.click("jira.board.card.DET-101");
-    settle(cx);
+    select(cx, "DET-101");
     cx.press("enter");
     wait_until(cx, |cx| {
         label(cx, "jira.detail.key").as_deref() == Some("DET-101")
@@ -1381,7 +1426,7 @@ fn jira_detail_ordered_actions_people_block_and_authenticated_avatars(cx: &mut T
     let ask = cx.find("jira.askAgent").unwrap().bounds();
     let branch = cx.find("jira.createBranch").unwrap().bounds();
     let mission = cx.find("jira.startMission").unwrap().bounds();
-    let detail_b = cx.find("jira.board.detail").unwrap().bounds();
+    let detail_b = cx.find("page.over").unwrap().bounds();
     assert!(
         mission.origin.x < ask.origin.x && ask.origin.x < branch.origin.x,
         "actions must stay ordered primary-first: {mission:?}, {ask:?}, {branch:?}"
@@ -1394,7 +1439,7 @@ fn jira_detail_ordered_actions_people_block_and_authenticated_avatars(cx: &mut T
     }
     assert!(
         branch.right() <= detail_b.right(),
-        "actions must fit inside detail drawer: {branch:?} vs {detail_b:?}"
+        "actions must fit inside the peek: {branch:?} vs {detail_b:?}"
     );
 
     // People block renders Reporter, Assignee, and custom user fields (excluding non-user fields).

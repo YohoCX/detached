@@ -5,7 +5,7 @@ use std::path::Path;
 
 use detached_core::capped::CapMap;
 use detached_core::git::branches::own_commit_subjects;
-use detached_core::tracker::{Board, TrackerSource, extract_keys};
+use detached_core::tracker::{Board, TrackerSource, Transition, extract_keys};
 use detached_core::types::RepoStatus;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -189,7 +189,7 @@ pub(crate) fn issue_chip(
 fn issue_menu(key: &str, about: &str, state: &JiraChipState, scope: &Scope) -> Menu {
     let (of, source) = (key.to_owned(), state.source.clone());
     let all = menu().group(about.to_owned()).item(
-        item("issue.open", "Open in Issues")
+        item("issue.open", "Open")
             .on_click(move |w, cx| open_issue(of.clone(), source.clone(), w, cx)),
     );
     let Some(detail) = &state.detail else {
@@ -203,17 +203,27 @@ fn issue_menu(key: &str, about: &str, state: &JiraChipState, scope: &Scope) -> M
     if !detail.transitions.is_empty() {
         all = all.line().group("Move to");
     }
-    for (i, tr) in detail.transitions.iter().enumerate() {
-        let (scope, source, key) = (scope.clone(), state.source.clone(), key.to_owned());
+    move_items(all, key, state.source.as_ref(), scope, &detail.transitions)
+}
+
+/// `all` with a line for each status the issue can move to.
+pub(super) fn move_items(
+    all: Menu,
+    key: &str,
+    source: Option<&TrackerSource>,
+    scope: &Scope,
+    transitions: &[Transition],
+) -> Menu {
+    (transitions.iter().enumerate()).fold(all, |all, (i, tr)| {
+        let (scope, source, key) = (scope.clone(), source.cloned(), key.to_owned());
         let (to, name) = (transition_target(source.as_ref(), tr), tr.name.clone());
-        all = all.item(
+        all.item(
             item(("issue.move", i), tr.name.clone()).on_click(move |_, cx| {
                 let (scope, source) = (scope.clone(), source.clone());
                 apply_transition(scope, source, key.clone(), to.clone(), name.clone(), cx);
             }),
-        );
-    }
-    all
+        )
+    })
 }
 
 /// Compact chip for a local/remote git branch linked to a Jira issue on a board card.
