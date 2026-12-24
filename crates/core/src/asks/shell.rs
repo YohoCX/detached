@@ -513,7 +513,11 @@ impl Parser {
         match program.as_str() {
             "cd" | "pushd" => {
                 if let Some(to) = cmd.words.get(1).filter(|w| !w.contains('$') && *w != "-") {
-                    self.dir = path(&self.dir, to);
+                    let to = path(&self.dir, to);
+                    // A `cd` that fails leaves the script where it was.
+                    if to.is_dir() || !self.dir.is_dir() || self.makes(&to) {
+                        self.dir = to;
+                    }
                 }
             }
             "export" => _ = self.assign(&mut cmd.words.split_off(1)),
@@ -525,6 +529,19 @@ impl Parser {
             shell if SHELLS.contains(&shell) => self.shell(cmd, next),
             _ => self.push(cmd, next),
         }
+    }
+
+    /// Whether a command so far names the missing folder `to`, as `mkdir` or `git clone` does.
+    fn makes(&self, to: &Path) -> bool {
+        let missing: Vec<_> = (to.ancestors().take_while(|a| !a.exists()))
+            .filter_map(Path::file_name)
+            .collect();
+        self.out.iter().any(|cmd| {
+            cmd.words.iter().skip(1).any(|word| {
+                let made = path(&cmd.dir, word.trim_end_matches(".git"));
+                made.starts_with(to) || made.file_name().is_some_and(|n| missing.contains(&n))
+            })
+        })
     }
 
     fn push(&mut self, cmd: Cmd, next: Next) {

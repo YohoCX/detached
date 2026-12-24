@@ -741,6 +741,20 @@ fn what_a_loop_does_after_it_or_in_another_folder_is_still_read() {
     );
 }
 
+#[test]
+fn a_folder_that_is_not_there_leaves_the_script_where_it_was() {
+    let c = chat();
+    c.asks(
+        Row::Main,
+        &["cd nowhere; git push", "cd ../nowhere/web\ngit push"],
+    );
+    c.free(&[
+        "git worktree add -b feat ../new\ncd ../new\ngit push",
+        "git clone https://git.test/a/tool.git; cd tool/web; git push",
+        "mkdir -p made/web; cd made; git push",
+    ]);
+}
+
 #[cfg(unix)]
 #[test]
 fn only_what_the_script_says_is_taken_from_the_lists() {
