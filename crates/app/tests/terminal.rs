@@ -1389,12 +1389,8 @@ fn a_local_hosted_terminal_shows_memory_and_pauses_when_hidden(cx: &mut TestAppC
             let session = Session::attach_hosted(cwd.clone(), scope, pty, cx).unwrap();
             let id = session.entity_id().as_u64();
             Terminals::global(cx).update(cx, |t, _| t.docked.push(session));
-            detached_app::dock::open_doc(
-                kernel::doc::Doc::terminal(id, cwd.display().to_string()),
-                true,
-                window,
-                cx,
-            );
+            let doc = kernel::doc::Doc::terminal(id, cwd.display().to_string());
+            detached_app::panel::open_doc(doc, window, cx);
         });
         wait_until(cx, |cx| cx.find("terminal").is_some());
     }
