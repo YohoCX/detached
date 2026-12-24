@@ -1,4 +1,4 @@
-//! Settings as they are on the screen: their menu at the left, one page at the right.
+//! Settings as they are on the screen: the groups at the top, the pages of one at the left, one page.
 
 use std::collections::{HashMap, HashSet};
 
@@ -14,7 +14,7 @@ use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, column, row};
 use kit::controls::icon_button;
-use kit::frame::{frame, narrow, top_bar};
+use kit::frame::{frame, narrow};
 use kit::input::{Enter, Escape, InputEvent, InputState, MoveDown, MoveUp};
 use kit::tokens::{space, width};
 
@@ -305,7 +305,7 @@ impl Render for Screen {
                 .on_click(show)
                 .into_any_element()
         });
-        let head = top_bar("settings.head", menu, small, true, window, cx);
+        let head = self.head(menu, window, cx);
         let inner = column()
             .w_full()
             .max_w(width::page())
@@ -323,6 +323,7 @@ impl Render for Screen {
                     .items_start()
                     .justify_center()
                     .px(space::XL)
+                    .pt(space::LG)
                     .pb(space::XL)
                     .child(inner),
             );

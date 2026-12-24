@@ -1,4 +1,4 @@
-//! Settings: they take the whole window, five groups of short pages.
+//! Settings: they take the whole window, short pages in five groups.
 
 mod accounts;
 mod agents;
@@ -153,17 +153,17 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     register_page(cx, "env", "Environments", Group::Connections, env::page);
     register_page(
         cx,
-        "workspace",
-        "Workspaces",
-        Group::Connections,
-        workspace::page,
+        REPOSITORIES_PAGE,
+        "Repositories",
+        Group::Repositories,
+        project::page,
     );
     register_page(
         cx,
-        REPOSITORIES_PAGE,
-        "Repositories",
-        Group::Connections,
-        project::page,
+        "workspace",
+        "Workspaces",
+        Group::Repositories,
+        workspace::page,
     );
     register_page(cx, "sharing", "Sharing", Group::Section, sharing::page);
     register_page(cx, "skills", "Skills", Group::Section, skills::page);

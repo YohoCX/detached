@@ -246,6 +246,7 @@ pub(super) const SECTIONS: &[Section] = &[
                                 tab("tb.a", "Mission"),
                                 tab("tb.b", "Changes").count(5),
                                 tab("tb.c", "Files"),
+                                tab("tb.d", "Checks").waits(Some("A check failed")),
                             ],
                         )
                         .picked(0),

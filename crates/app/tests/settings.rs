@@ -8,8 +8,8 @@ use detached_core::os::KeepAwake;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, TestAppContext,
-    VisualTestContext, Window, div, px,
+    AppContext, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
+    TestAppContext, VisualTestContext, Window, div, px, size,
 };
 
 struct Stub;
@@ -268,26 +268,31 @@ fn the_pages_list_by_group_and_a_registered_one_shows_in_its_own(cx: &mut TestAp
         })
     });
     cx.press("secondary-,");
-    let pages = [
-        "Appearance",
-        "Alerts",
-        "Keys",
-        "Files",
-        "Updates",
-        "Installed agents",
-        "New missions",
-        "Asks you first",
-        "Limits and prices",
-        "Accounts",
-        "Workspaces",
-        "Repositories",
-        "Network",
-        "Environments",
-        "Stub",
-        "Installed",
-        "Catalog",
+    let groups: [(&str, &[&str]); 5] = [
+        (
+            "general",
+            &["Appearance", "Alerts", "Keys", "Files", "Updates"],
+        ),
+        (
+            "agents",
+            &[
+                "Installed agents",
+                "New missions",
+                "Asks you first",
+                "Limits and prices",
+            ],
+        ),
+        ("repositories", &["Repositories", "Workspaces"]),
+        ("plugins", &["Installed", "Catalog"]),
+        (
+            "connections",
+            &["Accounts", "Network", "Environments", "Stub"],
+        ),
     ];
-    assert_eq!(nav(cx), pages);
+    for (group, pages) in groups {
+        cx.click(ElementId::from(format!("settings.group.{group}")));
+        assert_eq!(nav(cx), pages);
+    }
     assert!(cx.find("stub").is_none());
     cx.click("settings.nav.stub");
     assert!(cx.find("stub").unwrap().visible());
@@ -992,7 +997,8 @@ fn settings_nav_moves_with_j_k_filters_pages_and_traps_focus(cx: &mut TestAppCon
     cx.press("secondary-a");
     cx.press("backspace");
     cx.press("backspace");
-    assert!(cx.find("settings.nav.accounts").is_some());
+    assert!(on(cx, "workspace"));
+    assert!(cx.find("settings.nav.repositories").is_some());
     for _ in 0..8 {
         cx.press("tab");
         let focused = cx.update(|w, cx| w.focused(cx));
@@ -1001,6 +1007,52 @@ fn settings_nav_moves_with_j_k_filters_pages_and_traps_focus(cx: &mut TestAppCon
     }
     cx.press("escape");
     assert!(cx.find("settings").is_none());
+}
+
+#[gpui_kit::test]
+fn the_groups_of_settings_are_at_the_top_and_open_their_pages(cx: &mut TestAppContext) {
+    let cx = &mut open_app(cx);
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    cx.press("secondary-,");
+    wait_until(cx, |cx| cx.find("settings").is_some());
+    let picked = |cx: &mut TestApp, group: &str| {
+        let tab = cx.find(format!("settings.group.{group}")).unwrap();
+        tab.selected() == Some(true)
+    };
+    assert!(picked(cx, "general"));
+    assert!(cx.find("settings.nav.accounts").is_none());
+    for (group, page) in [
+        ("agents", "settings.nav.agents"),
+        ("connections", "settings.nav.accounts"),
+        ("repositories", "settings.nav.repositories"),
+        ("plugins", "settings.nav.plugins"),
+    ] {
+        cx.click(ElementId::from(format!("settings.group.{group}")));
+        settle(cx);
+        assert!(picked(cx, group), "{group}");
+        assert_eq!(cx.find(page).unwrap().selected(), Some(true), "{group}");
+    }
+
+    // The keys go through the pages of all groups, and a search looks in all of them.
+    cx.click("settings.group.general");
+    for _ in 0..5 {
+        cx.press("j");
+    }
+    assert!(picked(cx, "agents"));
+    cx.press("/");
+    cx.input("token");
+    for page in ["settings.nav.usage", "settings.nav.accounts"] {
+        assert!(cx.find(page).is_some(), "{page}");
+    }
+    cx.click("settings.group.general");
+    assert!(cx.find("settings.nav.usage").is_none());
+
+    // In a narrow window every group can be reached.
+    cx.simulate_resize(size(px(420.), px(700.)));
+    cx.update(|_, cx| settings::open(cx, "plugins"));
+    settle(cx);
+    let tab = cx.find("settings.group.plugins").unwrap();
+    assert!(tab.visible() && tab.bounds().right() <= px(420.));
 }
 
 #[gpui_kit::test]
@@ -1027,6 +1079,7 @@ fn project_list_filters_in_settings_nav(cx: &mut TestAppContext) {
     // The menu has Repositories once; individual repositories leave the menu.
     cx.press("secondary-,");
     wait_until(cx, |cx| cx.find("settings").is_some());
+    cx.click("settings.group.repositories");
     let items = nav(cx);
     assert_eq!(
         items

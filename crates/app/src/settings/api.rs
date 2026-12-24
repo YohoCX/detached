@@ -22,6 +22,7 @@ pub enum Group {
     General,
     Agents,
     Connections,
+    Repositories,
     Plugins,
     /// A section of a repository's page, not listed itself.
     Section,
@@ -33,7 +34,7 @@ impl Group {
             Group::General => "General",
             Group::Agents => "Agents",
             Group::Connections => "Connections",
-            Group::Section => "Repositories",
+            Group::Repositories | Group::Section => "Repositories",
             Group::Plugins => "Plugins",
         }
     }

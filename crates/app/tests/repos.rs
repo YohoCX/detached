@@ -1782,6 +1782,7 @@ fn settings_load_what_they_can_with_git_broken(cx: &mut TestAppContext) {
     api::set_git_path(&core, Some(git)).unwrap();
     cx.update(|_, cx| settings::open(cx, "accounts"));
     wait_until(cx, |cx| labels(cx, "accounts.row") == ["Mine"]);
+    cx.click("settings.group.repositories");
     cx.click("settings.nav.workspace");
     wait_until(cx, |cx| label(cx, ("settings.excluded", 0usize)) == lib);
     cx.update(|w, cx| {
@@ -1843,6 +1844,7 @@ fn an_unreadable_accounts_file_is_said_in_accounts_and_in_a_notice(cx: &mut Test
     let said = said(cx).unwrap();
     assert!(said.error);
     assert_eq!(label(cx, "accounts.error"), said.text);
+    cx.click("settings.group.repositories");
     cx.click("settings.nav.workspace");
     assert!(cx.find("settings.workspace").is_some());
 }
@@ -1855,6 +1857,7 @@ fn a_repo_removed_from_the_list_is_restored_from_settings(cx: &mut TestAppContex
     pick_for_repo(cx, &api, "remove");
     wait_until(cx, |cx| !paths(cx).contains(&api));
     cx.press("secondary-,");
+    cx.click("settings.group.repositories");
     cx.click("settings.nav.workspace");
     wait_until(cx, |cx| label(cx, ("settings.excluded", 0usize)) == api);
     let restore = ElementId::from(("settings.excluded", 0usize));

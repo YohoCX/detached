@@ -10,8 +10,8 @@ use gpui_kit::{
 };
 
 use crate::basis::{ring_inside, row, small, target, tiny, walks};
-use crate::controls::{Menu, context_menu, cross, tip, wider};
-use crate::theme::colors;
+use crate::controls::{Menu, context_menu, cross, dot, tip, wider};
+use crate::theme::{Tone, colors};
 use crate::tokens::{DOT, height, space, text, width};
 
 type OnTab = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -23,6 +23,7 @@ pub struct Tab {
     count: Option<usize>,
     dirty: bool,
     passing: bool,
+    waits: Option<SharedString>,
     tip: Option<SharedString>,
 }
 
@@ -33,6 +34,7 @@ pub fn tab(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Tab {
         count: None,
         dirty: false,
         passing: false,
+        waits: None,
         tip: None,
     }
 }
@@ -52,6 +54,12 @@ impl Tab {
     /// The next thing looked at takes its place, unless it is kept.
     pub fn passing(mut self, passing: bool) -> Self {
         self.passing = passing;
+        self
+    }
+
+    /// Something in it waits for the person, and why.
+    pub fn waits(mut self, why: Option<impl Into<SharedString>>) -> Self {
+        self.waits = why.map(Into::into);
         self
     }
 
@@ -223,6 +231,7 @@ fn face(tab: Tab, picked: bool, window: &Window, cx: &App) -> Base {
         .child(target(None, Some(tab.title.clone())))
         .child(div().max_w(most).child(small(tab.title).strong()))
         .children(tab.count.map(|n| tiny(n.to_string()).faint()))
+        .children(tab.waits.map(|why| dot(Tone::Waits, why)))
 }
 
 /// Closes the tab. Until the pointer comes, the mark of what is not saved is in its place.
