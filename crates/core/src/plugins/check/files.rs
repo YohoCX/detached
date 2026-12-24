@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::super::files::{
-    self, ColorKind, PartKind, ProblemLevel, ReadResult, RunResult, RunState,
+    self, ColorKind, CompleteResult, PartKind, ProblemLevel, ReadResult, RunResult, RunState,
 };
 use super::super::mcp::Server;
 use super::super::pipe::{HostFn, RpcCall};
@@ -35,6 +35,7 @@ pub struct FileCaseReport {
     pub marks: usize,
     pub colors: usize,
     pub problems: usize,
+    pub completions: usize,
     pub ran: Option<FileRunReport>,
     pub latency: Duration,
 }
@@ -280,6 +281,26 @@ fn run_case(
     };
     let read =
         validate_read_result(&raw_read, text).map_err(|e| other(format!("{display}: {e}")))?;
+    let first = text.split('\n').next().unwrap_or_default();
+    let column = first.strip_suffix('\r').unwrap_or(first).chars().count();
+    let complete_params = json!({
+        "path": wire_path,
+        "text": text,
+        "line": 1,
+        "column": column,
+    });
+    let raw_complete = {
+        let mut serve = |method: &str, params: Value| host.handle(true, method, params);
+        target.call(
+            "files/complete",
+            complete_params,
+            timeout,
+            cancel,
+            &mut serve,
+        )?
+    };
+    let complete =
+        validate_complete_result(&raw_complete).map_err(|e| other(format!("{display}: {e}")))?;
     let ran = if let Some(first) = read.marks.first() {
         let mut run_params = json!({
             "path": wire_path,
@@ -314,6 +335,7 @@ fn run_case(
         marks: read.marks.len(),
         colors: read.colors.len(),
         problems: read.problems.len(),
+        completions: complete.items.len(),
         ran,
         latency: started.elapsed(),
     })
@@ -578,4 +600,39 @@ fn validate_part(i: usize, item: &Value) -> Result<()> {
         return Err(other(format!("parts[{i}]: part needs a string `text`")));
     }
     Ok(())
+}
+
+pub(super) fn validate_complete_result(value: &Value) -> Result<CompleteResult> {
+    let Some(obj) = value.as_object() else {
+        return Err(other("files/complete response must be a JSON object"));
+    };
+    if let Some(items) = obj.get("items") {
+        let items = items
+            .as_array()
+            .ok_or_else(|| other("files/complete: `items` must be an array"))?;
+        for (i, item) in items.iter().enumerate() {
+            let Some(entry) = item.as_object() else {
+                return Err(other(format!("items[{i}] must be a JSON object")));
+            };
+            if !entry
+                .get("label")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+            {
+                return Err(other(format!(
+                    "items[{i}].label must be a non-empty string"
+                )));
+            }
+            if !entry.get("insert").is_some_and(Value::is_string) {
+                return Err(other(format!("items[{i}].insert must be a string")));
+            }
+            if let Some(about) = entry.get("about")
+                && !about.is_string()
+                && !about.is_null()
+            {
+                return Err(other(format!("items[{i}].about must be a string")));
+            }
+        }
+    }
+    files::parse_complete_result(value)
 }

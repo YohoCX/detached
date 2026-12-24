@@ -1,6 +1,7 @@
 //! Code with highlighting and line numbers, to read or to edit.
 
 mod card;
+mod complete;
 mod find;
 mod indent;
 mod log;
@@ -17,11 +18,14 @@ use gpui_kit::{
         input::{Editor, InputAccessibility, InputEditorStyle},
     },
     div,
+    prelude::FluentBuilder,
 };
 
 pub use gpui_kit::base::input::EditorState;
 
 pub use card::{Card, Lines, card, lines};
+pub(crate) use complete::init;
+pub use complete::{Word, Words};
 pub use log::log;
 pub use plugin::{ColorSpan, Mark, Notes, ProblemNote};
 
@@ -29,6 +33,7 @@ use crate::controls::{edits, look};
 use crate::theme::{colors, theme};
 use crate::tokens::{self, height, space};
 use crate::{caret, highlight};
+use complete::WordsState;
 use find::{Finder, found_in};
 use indent::indent;
 use plugin::{PluginLayer, RunHandler, gutter};
@@ -44,6 +49,8 @@ pub struct Code {
     finding: Option<&'static str>,
     notes: Option<Rc<Notes>>,
     on_run: Option<RunHandler>,
+    words: Option<Words>,
+    demo_words: Option<Vec<Word>>,
 }
 
 /// The text of `state`, as large as its place and only to read. `name` is what a screen reader calls
@@ -57,6 +64,8 @@ pub fn code(name: impl Into<SharedString>, state: &Entity<EditorState>) -> Code 
         finding: None,
         notes: None,
         on_run: None,
+        words: None,
+        demo_words: None,
     }
 }
 
@@ -91,6 +100,18 @@ impl Code {
         self.on_run = Some(Rc::new(f));
         self
     }
+
+    /// Offers words to insert at the caret while editing.
+    pub fn words(mut self, ask: Words) -> Self {
+        self.words = Some(ask);
+        self
+    }
+
+    /// Comes up with words to insert open, for the gallery.
+    pub(crate) fn showing_words(mut self, words: Vec<Word>) -> Self {
+        self.demo_words = Some(words);
+        self
+    }
 }
 
 impl RenderOnce for Code {
@@ -110,6 +131,12 @@ impl RenderOnce for Code {
         plugin.update(cx, |layer, cx| {
             layer.sync(&self.state, self.notes.as_ref(), cx);
         });
+        let words = window.use_keyed_state(("code.words", id), cx, |_, cx| {
+            WordsState::new(&self.state, cx)
+        });
+        words.update(cx, |words, cx| {
+            words.sync(&self.state, self.editable, self.words, self.demo_words, cx);
+        });
         self.state.update(cx, |state, cx| {
             state.ensure_highlighter_factory(highlight::factory());
             state.set_accessibility(role.with_label(Some(self.name)));
@@ -128,8 +155,16 @@ impl RenderOnce for Code {
         };
         let editor = Editor::new(&self.state);
         let typed = self.state.clone();
+        let tab = words.clone();
+        let open = words.read(cx).is_open();
         let text = caret::around(&self.state, editor, style, caret::GLIDE, window, cx)
             .size_full()
+            .when(open, |d| d.key_context(complete::CONTEXT))
+            .on_action(move |_: &complete::AcceptWord, window, cx| {
+                tab.update(cx, |words, cx| {
+                    words.accept_selected(window, cx);
+                });
+            })
             .capture_key_down(move |event, window, cx| {
                 if typed.update(cx, |state, cx| wrap(state, event, window, cx)) {
                     cx.stop_propagation();
@@ -153,9 +188,11 @@ impl RenderOnce for Code {
                 .into_any_element(),
             None => editor_box.into_any_element(),
         };
+        let menu = WordsState::draw(&words, &self.state, window, cx);
         div()
             .id(("code", id))
             .test_support()
+            .relative()
             .size_full()
             .bg(c.code)
             .text_color(c.t1)
@@ -163,6 +200,7 @@ impl RenderOnce for Code {
             .text_size(tokens::text::code())
             .line_height(height::line())
             .child(content)
+            .children(menu)
     }
 }
 

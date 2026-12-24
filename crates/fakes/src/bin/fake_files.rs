@@ -67,14 +67,7 @@ fn main() {
             }
             "files/read" => Ok(handle_read(&prefix, &params)),
             "files/run" => handle_run(&prefix, &params, &mut lines, &mut stdout),
-            "files/complete" => Ok(json!({
-                "items": [{
-                    "label": "run",
-                    "insert": "run ",
-                    "about": "Run a demo line",
-                    "extra": 1
-                }]
-            })),
+            "files/complete" => Ok(handle_complete(&params)),
             other => Err(format!("Unknown method {other}")),
         };
         let reply = match result {
@@ -125,6 +118,21 @@ fn ask_host<R: BufRead>(
     );
     let line = lines.next()?.ok()?;
     serde_json::from_str(&line).ok()
+}
+
+fn handle_complete(params: &Value) -> Value {
+    let text = params["text"].as_str().unwrap_or("");
+    if text.starts_with("badcomplete") {
+        return json!({ "items": [{ "label": "", "insert": "x" }] });
+    }
+    json!({
+        "items": [{
+            "label": "run",
+            "insert": "run ",
+            "about": "Run a demo line",
+            "extra": 1
+        }]
+    })
 }
 
 fn handle_read(prefix: &str, params: &Value) -> Value {

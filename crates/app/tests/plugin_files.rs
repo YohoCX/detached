@@ -231,3 +231,53 @@ fn private_files_stand_under_their_name_in_files_with_new(cx: &mut TestAppContex
     app.click("tree.private.create");
     wait_until(app, |cx| cx.find("tree.private.error").is_some());
 }
+
+#[gpui_kit::test]
+fn typing_in_a_plugin_file_shows_words_and_a_plain_file_does_not(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        let r = repo(sb, "api");
+        write(&r, [("req.demo", ""), ("plain.txt", "")]);
+        install_fake_files(sb, "demo", "Demo", "D", None);
+    });
+    let r = app.sb.path("repos").join("api");
+    open_file(app, &r, "req.demo");
+    wait_until(app, |cx| cx.find("plugin.env").is_some());
+
+    // Typing `r` shows `run` with its `about`.
+    app.click("viewer.code");
+    app.input("r");
+    wait_until(app, |cx| cx.find("code.words").is_some());
+    let word = app.find(("code.word", 0_usize)).unwrap();
+    assert_eq!(word.label(), Some("run"));
+    assert_eq!(
+        row_texts(app, ("code.word", 0_usize)),
+        vec!["run", "Run a demo line"]
+    );
+
+    // Enter inserts `run ` once and closes the menu.
+    app.press("enter");
+    wait_until(app, |cx| cx.find("code.words").is_none());
+    let text =
+        |app: &mut TestApp| text_in(app, "viewer.code").and_then(|e| e.value().map(str::to_owned));
+    assert_eq!(text(app).as_deref(), Some("run "));
+
+    // Escape closes the menu and the next Enter makes a new line.
+    app.input("r");
+    wait_until(app, |cx| cx.find("code.words").is_some());
+    app.press("escape");
+    wait_until(app, |cx| cx.find("code.words").is_none());
+    app.press("enter");
+    assert_eq!(text(app).as_deref(), Some("run r\n"));
+
+    // A file without a plugin shows no menu.
+    open_file(app, &r, "plain.txt");
+    wait_until(app, |cx| {
+        cx.find("plugin.env").is_none()
+            && text_in(cx, "viewer.code").is_some_and(|e| e.value() == Some(""))
+    });
+    app.click("viewer.code");
+    app.input("r");
+    settle(app);
+    assert!(app.find("code.words").is_none());
+    assert_eq!(text(app).as_deref(), Some("r"));
+}

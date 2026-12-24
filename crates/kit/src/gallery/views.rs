@@ -4,7 +4,7 @@ use gpui_kit::{
 
 use super::{Cell, Section};
 use crate::basis::{column, small};
-use crate::code::{Code, EditorState, Mark, Notes, ProblemNote, card, code, lines, log};
+use crate::code::{Code, EditorState, Mark, Notes, ProblemNote, Word, card, code, lines, log};
 use crate::diff::{File, Line, Mode, Side, State, diff};
 use crate::highlight::Language;
 use crate::tokens::{height, sheet, space};
@@ -147,6 +147,42 @@ pub(super) const SECTIONS: &[Section] = &[
                     text("code.notes", TEXT, w, cx, |code| {
                         code.notes(Some(notes.into()))
                     })
+                },
+            },
+            Cell {
+                state: "Words to insert",
+                draw: |w, cx| {
+                    let state = w.use_keyed_state("code.words.gallery", cx, |window, cx| {
+                        let mut state = EditorState::new(window, cx)
+                            .language("text")
+                            .default_value("GET {{H\n");
+                        let end = "GET {{H".len();
+                        state.set_selected_range(end..end, cx);
+                        state
+                    });
+                    let words = vec![
+                        Word {
+                            label: "HOST".into(),
+                            insert: "HOST}}".into(),
+                            about: Some("environment".into()),
+                        },
+                        Word {
+                            label: "TOKEN".into(),
+                            insert: "TOKEN}}".into(),
+                            about: Some("secret".into()),
+                        },
+                        Word {
+                            label: "$uuid".into(),
+                            insert: "$uuid}}".into(),
+                            about: Some("random UUID".into()),
+                        },
+                        Word {
+                            label: "$timestamp".into(),
+                            insert: "$timestamp}}".into(),
+                            about: Some("Unix time".into()),
+                        },
+                    ];
+                    place(code("api.http", &state).editable(true).showing_words(words))
                 },
             },
             Cell {

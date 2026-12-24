@@ -5,7 +5,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use detached_core::error::{Error, Result};
-use detached_core::plugins::files::{ColorKind, ProblemLevel, ReadResult, RunResult, Taker};
+use detached_core::plugins::files::{
+    ColorKind, MAX_TEXT_BYTES, ProblemLevel, ReadResult, RunResult, Taker,
+};
+use futures::future::{self, Either};
+use futures::pin_mut;
 use gpui_kit::{
     AnyElement, App, AppContext, AsyncApp, Context, Entity, IntoElement, Pixels, SharedString,
     Subscription, Task, WeakEntity,
@@ -14,7 +18,7 @@ use kernel::calls::Scope;
 use kernel::ui_state;
 use kit::Tone;
 use kit::basis::Icon;
-use kit::code::{ColorSpan, EditorState, Mark, Notes, ProblemNote};
+use kit::code::{ColorSpan, EditorState, Mark, Notes, ProblemNote, Word, Words};
 use kit::controls::{button, icon_button, item, menu, menu_button, select};
 use kit::patterns::{Banner, banner};
 use kit::tokens;
@@ -26,6 +30,9 @@ const READ_DEBOUNCE: Duration = Duration::from_millis(300);
 const WAIT_POLL: Duration = Duration::from_millis(500);
 /// When to ask a plugin again that was busy.
 const LATE: Duration = Duration::from_secs(1);
+const COMPLETE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Typing on drops the question before it is asked.
+const COMPLETE_PAUSE: Duration = Duration::from_millis(60);
 
 #[derive(Clone)]
 struct File {
@@ -41,6 +48,7 @@ pub(super) struct PluginFile {
     file: Option<File>,
     takers: Vec<Taker>,
     chosen: Option<Taker>,
+    words: Option<Words>,
     notes: Option<Rc<Notes>>,
     /// `notes` are of the text as it is now.
     fresh: bool,
@@ -77,6 +85,7 @@ impl PluginFile {
             file: None,
             takers: Vec::new(),
             chosen: None,
+            words: None,
             notes: None,
             fresh: false,
             failure: None,
@@ -103,6 +112,10 @@ impl PluginFile {
 
     pub(super) fn notes(&self) -> Option<Rc<Notes>> {
         self.notes.clone()
+    }
+
+    pub(super) fn words(&self, editable: bool) -> Option<Words> {
+        editable.then(|| self.words.clone()).flatten()
     }
 
     pub(super) fn pane(&self) -> Option<&Entity<ResultPane>> {
@@ -175,6 +188,7 @@ impl PluginFile {
         self.file = None;
         self.takers.clear();
         self.chosen = None;
+        self.words = None;
         self.forget_read();
         self.show_result = false;
         self.takers_task = Task::ready(());
@@ -207,11 +221,12 @@ impl PluginFile {
     }
 
     fn select_taker(&mut self, taker: Taker, cx: &mut Context<Self>) {
-        let Some(file) = &self.file else {
+        let Some(file) = self.file.clone() else {
             return;
         };
         let key = (file.scope.id().clone(), file.path.clone(), taker.id.clone());
         self.cancel_run(cx);
+        self.words = Some(make_words(file.scope, taker.id.clone(), file.path));
         self.chosen = Some(taker);
         self.forget_read();
         self.show_result = self.pane.update(cx, |p, cx| p.open(key, cx));
@@ -479,6 +494,37 @@ impl Run {
         });
         run.await
     }
+}
+
+fn make_words(scope: Scope, plugin: String, path: String) -> Words {
+    Rc::new(move |text, line, column, _, cx| {
+        if text.len() > MAX_TEXT_BYTES {
+            return Task::ready(Vec::new());
+        }
+        let (scope, plugin, path) = (scope.clone(), plugin.clone(), path.clone());
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(COMPLETE_PAUSE).await;
+            let query =
+                cx.update(|cx| scope.plugin_file_complete(cx, plugin, path, text, line, column));
+            let timeout = cx.background_executor().timer(COMPLETE_TIMEOUT);
+            pin_mut!(query, timeout);
+            let Ok(result) = (match future::select(query, timeout).await {
+                Either::Left((res, _)) => res,
+                Either::Right(_) => return Vec::new(),
+            }) else {
+                return Vec::new();
+            };
+            result
+                .items
+                .into_iter()
+                .map(|item| Word {
+                    label: item.label.into(),
+                    insert: item.insert.into(),
+                    about: item.about.map(Into::into),
+                })
+                .collect()
+        })
+    })
 }
 
 fn notes_of(read: &ReadResult) -> Notes {

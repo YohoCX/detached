@@ -1,7 +1,7 @@
 use std::env::consts::EXE_SUFFIX;
 use std::process::Command;
 
-use super::files::{validate_read_result, validate_run_result};
+use super::files::{validate_complete_result, validate_read_result, validate_run_result};
 use super::*;
 use crate::plugins::files::{
     self as plugin_files, CompleteResult, ReadResult, RunResult, RunState,
@@ -578,6 +578,7 @@ fn files_test_checks_examples_host_calls_and_contract_failures() {
     assert_eq!(files.handlers, 1);
     assert_eq!(files.cases.len(), 1);
     assert_eq!(files.cases[0].path, "examples/sample.demo");
+    assert_eq!(files.cases[0].completions, 1);
     let ran = files.cases[0].ran.as_ref().expect("ran");
     assert_eq!(ran.mark, "clean");
     assert_eq!(ran.state, RunState::Good);
@@ -673,6 +674,19 @@ fn files_test_checks_examples_host_calls_and_contract_failures() {
     put(&once_dir.join("examples/once.demo"), "run once\n");
     assert!(test_plugin(&once_dir, &opts(), &cancel).is_err());
 
+    // A plugin returning a bad files/complete answer fails plugin test.
+    let bad_comp_dir = tmp.path().join("bad-complete-files");
+    put(
+        &bad_comp_dir.join("plugin.toml"),
+        "detached = 3\nid = \"bad-complete-files\"\nname = \"Bad Complete\"\n\
+         [[files]]\nextensions = [\"demo\"]\nrun = [\"fake-files\"]\n",
+    );
+    put(&bad_comp_dir.join("examples/bad.demo"), "badcomplete\n");
+    let comp_err = test_plugin(&bad_comp_dir, &opts(), &cancel)
+        .unwrap_err()
+        .to_string();
+    assert!(comp_err.contains("items[0].label"), "{comp_err}");
+
     // Strict validator rejects start >= end, past line end, unknown kinds and states.
     for bad in [
         json!({"colors": [{"line": 1, "start": 2, "end": 2, "kind": "keyword"}]}),
@@ -691,6 +705,16 @@ fn files_test_checks_examples_host_calls_and_contract_failures() {
         }),
     ] {
         assert!(validate_run_result(&bad).is_err(), "{bad}");
+    }
+    for bad in [
+        json!([]),
+        json!({"items": 1}),
+        json!({"items": [1]}),
+        json!({"items": [{"label": " ", "insert": "x"}]}),
+        json!({"items": [{"label": "x", "insert": 1}]}),
+        json!({"items": [{"label": "x", "insert": "x", "about": 1}]}),
+    ] {
+        assert!(validate_complete_result(&bad).is_err(), "{bad}");
     }
 }
 
@@ -810,9 +834,9 @@ fn readme_files_section_is_short_and_every_json_block_parses() {
                     assert!(!typed.parts.is_empty());
                 }
                 "files/complete" => {
-                    let parsed = plugin_files::parse_complete_result(&result).unwrap();
+                    let strict = validate_complete_result(&result).unwrap();
                     let typed: CompleteResult = serde_json::from_value(result).unwrap();
-                    assert_eq!(parsed, typed);
+                    assert_eq!(strict, typed);
                     assert!(!typed.items.is_empty());
                 }
                 "host/environments" => {

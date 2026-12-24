@@ -650,11 +650,12 @@ fn print_files_report(files: &plugin_check::FilesTestReport) {
     );
     for case in &files.cases {
         println!(
-            "  {}: read ok ({} mark(s), {} color(s), {} problem(s), {} ms)",
+            "  {}: read ok ({} mark(s), {} color(s), {} problem(s), {} completion(s), {} ms)",
             case.path,
             case.marks,
             case.colors,
             case.problems,
+            case.completions,
             case.latency.as_millis()
         );
         if let Some(run) = &case.ran {

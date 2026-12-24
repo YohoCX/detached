@@ -1,20 +1,21 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
-    AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render, Styled,
-    TestAppContext, VisualTestContext, Window, WindowOptions,
+    AppContext, Context, ElementId, Entity, Focusable, IntoElement, MouseButton, ParentElement,
+    Render, Styled, Task, TestAppContext, VisualTestContext, Window, WindowOptions,
     base::{
         input::{EditorState, Rope},
         test_support::texts,
     },
-    div, px,
+    div, point, px,
     test::TestWindowExt,
 };
 
-use super::{code, indent::indent};
+use super::{Word, Words, code, indent::indent};
 use crate::highlight::{Language, Syntax};
 use crate::stage::{FIND, dress};
 use crate::theme::colors;
+use crate::tokens::{HAIR, MENU, height};
 
 const UNDO: &str = match cfg!(target_os = "macos") {
     true => "cmd-z",
@@ -26,23 +27,28 @@ struct Host {
     editable: bool,
     /// How many fold marks the last frame has.
     folds: Rc<Cell<usize>>,
+    words: Option<Words>,
 }
 
 impl Render for Host {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let folds = self.folds.clone();
-        let code = code("main.rs", &self.state)
+        let mut view = code("main.rs", &self.state)
             .editable(self.editable)
             .fold_mark(move |_, _| {
                 folds.set(folds.get() + 1);
                 div()
             });
-        div().child(div().w(px(600.)).h(px(200.)).child(code))
+        if let Some(ask) = &self.words {
+            view = view.words(ask.clone());
+        }
+        div().child(div().w(px(600.)).h(px(200.)).child(view))
     }
 }
 
 struct Stand {
     cx: VisualTestContext,
+    host: Entity<Host>,
     state: Entity<EditorState>,
     folds: Rc<Cell<usize>>,
 }
@@ -56,6 +62,7 @@ impl Stand {
     fn of(tag: &'static str, text: String, editable: bool, cx: &mut TestAppContext) -> Self {
         cx.update(dress);
         let folds = Rc::default();
+        let mut host = None;
         let window = cx.update(|cx| {
             cx.open_window(WindowOptions::default(), |window, cx| {
                 let state = cx.new(|cx| {
@@ -63,21 +70,30 @@ impl Stand {
                     state.default_value(text)
                 });
                 let folds = Rc::clone(&folds);
-                cx.new(|_| Host {
+                let view = cx.new(|_| Host {
                     state,
                     editable,
                     folds,
-                })
+                    words: None,
+                });
+                host = Some(view.clone());
+                view
             })
             .unwrap()
         });
+        let host = host.unwrap();
         let state = window.read_with(cx, |host, _| host.state.clone()).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.update(|window, cx| {
             window.activate_window();
             state.update(cx, |state, cx| state.focus(window, cx));
         });
-        let mut stand = Self { cx, state, folds };
+        let mut stand = Self {
+            cx,
+            host,
+            state,
+            folds,
+        };
         stand.draw();
         stand
     }
@@ -162,14 +178,25 @@ impl Stand {
         self.draw();
     }
 
-    fn click(&mut self, id: &'static str) {
+    fn click(&mut self, id: impl Into<ElementId>) {
+        let id = id.into();
         self.cx.update(|window, cx| window.click(id, cx));
         self.cx.run_until_parked();
         self.draw();
     }
 
-    fn shows(&mut self, id: &'static str) -> bool {
+    fn shows(&mut self, id: impl Into<ElementId>) -> bool {
+        let id = id.into();
         self.cx.update(|window, _| window.try_find(id).is_some())
+    }
+
+    fn clear(&mut self) {
+        let state = self.state.clone();
+        self.cx.update(|window, cx| {
+            state.update(cx, |state, cx| state.set_value("", window, cx));
+        });
+        self.cx.run_until_parked();
+        self.draw();
     }
 
     fn says(&mut self, words: &str) -> bool {
@@ -314,4 +341,137 @@ fn the_indent_is_the_one_most_lines_go_in_by() {
     assert_eq!(of("f(a,\n  b)\nc\n    d\ne\n    f"), (4, false));
     assert_eq!(of("a\n\tb"), (4, true));
     assert_eq!(of(""), (4, false));
+}
+
+#[gpui_kit::test]
+fn words_menu_replaces_prefix_walks_scrolls_and_removes_provider(cx: &mut TestAppContext) {
+    let mut stand = Stand::of("text", String::new(), true, cx);
+    let ask: Words = Rc::new(|text, _, _, _, _| {
+        let list = match text.as_str() {
+            "Content-Ty" => vec![
+                Word {
+                    label: "Content-Type".into(),
+                    insert: "Content-Type: ".into(),
+                    about: Some("header".into()),
+                },
+                Word {
+                    label: "Cookie".into(),
+                    insert: "Cookie: ".into(),
+                    about: Some("header".into()),
+                },
+            ],
+            "{{ho" => vec![Word {
+                label: "HOST".into(),
+                insert: "HOST}}".into(),
+                about: Some("environment".into()),
+            }],
+            "po" => vec![Word {
+                label: "POST".into(),
+                insert: "POST ".into(),
+                about: Some("method".into()),
+            }],
+            "" => (0..10)
+                .map(|n| Word {
+                    label: format!("item-{n}").into(),
+                    insert: format!("item-{n}").into(),
+                    about: Some(format!("about-{n}").into()),
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        Task::ready(list)
+    });
+    let host = stand.host.clone();
+    stand.cx.update(|_, cx| {
+        host.update(cx, |h, cx| {
+            h.words = Some(ask);
+            cx.notify();
+        });
+    });
+    stand.draw();
+
+    // Case-insensitive prefix replacement and Enter insertion.
+    stand.write("Content-Ty");
+    assert!(stand.shows("code.words"));
+    assert!(stand.shows(("code.word", 0_usize)));
+    assert!(stand.says("header"));
+    press("enter", &mut stand);
+    assert!(!stand.shows("code.words"));
+    assert_eq!(stand.text(), "Content-Type: ");
+
+    // Prefix keeps `{{` and Tab inserts.
+    stand.clear();
+    stand.write("{{ho");
+    assert!(stand.shows("code.words"));
+    press("tab", &mut stand);
+    assert!(!stand.shows("code.words"));
+    assert_eq!(stand.text(), "{{HOST}}");
+
+    // Escape closes the menu only; next Enter inserts a newline.
+    stand.clear();
+    stand.write("po");
+    assert!(stand.shows("code.words"));
+    press("escape", &mut stand);
+    assert!(!stand.shows("code.words"));
+    press("enter", &mut stand);
+    assert_eq!(stand.text(), "po\n");
+
+    // Ctrl+Space opens on empty line, caps at 8 rows, Up/Down wraps, click inserts.
+    stand.clear();
+    press("ctrl-space", &mut stand);
+    assert!(stand.shows("code.words"));
+    let max_h = height::menu_row() * 8. + MENU * 2. + HAIR * 2.;
+    let menu_h = stand
+        .cx
+        .update(|w, _| w.find("code.words").bounds().size.height);
+    assert!(menu_h <= max_h + px(1.), "{menu_h:?} > {max_h:?}");
+    press("down", &mut stand);
+    assert_eq!(
+        stand
+            .cx
+            .update(|w, _| w.find(("code.word", 1_usize)).selected()),
+        Some(true)
+    );
+    press("up", &mut stand);
+    press("up", &mut stand);
+    assert_eq!(
+        stand
+            .cx
+            .update(|w, _| w.find(("code.word", 9_usize)).selected()),
+        Some(true)
+    );
+    stand.click(("code.word", 8_usize));
+    assert!(!stand.shows("code.words"));
+    assert_eq!(stand.text(), "item-8");
+
+    // Press outside closes the menu.
+    stand.clear();
+    press("ctrl-space", &mut stand);
+    assert!(stand.shows("code.words"));
+    let outside = stand
+        .cx
+        .update(|w, _| w.find("code.words").bounds().bottom_right() + point(px(20.), px(20.)));
+    stand
+        .cx
+        .simulate_mouse_down(outside, MouseButton::Left, Default::default());
+    stand.cx.run_until_parked();
+    stand.draw();
+    assert!(!stand.shows("code.words"));
+
+    // Multi-line paste does not trigger completions.
+    stand.clear();
+    stand.write("po\npo");
+    assert!(!stand.shows("code.words"));
+
+    // Taking `words` away removes the provider.
+    stand.clear();
+    stand.cx.update(|_, cx| {
+        host.update(cx, |h, cx| {
+            h.words = None;
+            cx.notify();
+        });
+    });
+    stand.draw();
+    stand.write("po");
+    assert!(!stand.shows("code.words"));
 }

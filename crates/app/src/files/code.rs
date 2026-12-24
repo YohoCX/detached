@@ -626,6 +626,15 @@ impl Render for Code {
             None => {
                 let p = self.plugin.read(cx);
                 let plugin = self.plugin.clone();
+                let mut editor = code("Text of the file", &self.editor)
+                    .editable(self.editable)
+                    .notes(p.notes())
+                    .on_run(move |line, _, cx| {
+                        plugin.update(cx, |p, cx| p.run_mark(line, cx));
+                    });
+                if let Some(ask) = p.words(self.editable) {
+                    editor = editor.words(ask);
+                }
                 let view = div()
                     .id("viewer.code")
                     .test_support()
@@ -635,14 +644,7 @@ impl Render for Code {
                     })
                     .size_full()
                     .min_h_0()
-                    .child(
-                        code("Text of the file", &self.editor)
-                            .editable(self.editable)
-                            .notes(p.notes())
-                            .on_run(move |line, _, cx| {
-                                plugin.update(cx, |p, cx| p.run_mark(line, cx));
-                            }),
-                    );
+                    .child(editor);
                 if let Some(pane) = p.pane() {
                     let plugin = self.plugin.clone();
                     let resize = move |size, _: &mut Window, cx: &mut App| {

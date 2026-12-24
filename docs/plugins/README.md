@@ -323,6 +323,8 @@ not sent. Calls run one at a time with a 30 s timeout (time spent in host calls 
 {"jsonrpc":"2.0","id":3,"result":{"items":[{"label":"HOST","insert":"HOST}}","about":"Environment variable"}]}}
 ```
 
+Accepting an item replaces the longest suffix of the line before the caret that starts `label` (case-insensitively) with `insert`.
+
 - **Color kinds** (`colors[].kind`): `keyword`, `string`, `number`, `comment`, `name`, `variable`, `type`.
 - **Problem levels** (`problems[].level`): `error`, `warning`.
 - **Run states** (`state`): `good`, `warns`, `bad`.
