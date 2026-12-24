@@ -121,7 +121,6 @@ def exclusive(path, create=False):
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
             raise ValueError(f"Lock is not a regular file: {path}")
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        fcntl.lockf(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
 
 
