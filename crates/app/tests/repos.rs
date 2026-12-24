@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::common::*;
-use detached_app::{actions, pages, settings, shell};
+use detached_app::{actions, pages, settings, shell, util::shorten_home};
 use detached_core::api;
 use detached_core::sessions;
 use detached_core::types::{AccountInput, Provider};
@@ -429,10 +429,9 @@ fn a_removed_repository_can_be_put_back_and_a_solo_one_goes_with_its_folder(
         })
     });
     wait_until(cx, |cx| !paths(cx).contains(&solo));
-    let told = cx.activity(|a, _| a.notices.last().map(|n| (n.id, n.title.clone())));
-    let (notice, title) = told.unwrap();
-    assert_eq!(title, "solo is off the list");
-    let notice = ElementId::from(("notice", notice as usize));
+    let told = |cx: &mut VisualTestContext| cx.activity(|a, _| a.notices.last().cloned()).unwrap();
+    wait_until(cx, |cx| told(cx).title == "solo is off the list");
+    let notice = ElementId::from(("notice", told(cx).id as usize));
     cx.update(|w, cx| w.within(notice).click("notice.act", cx));
     wait_until(cx, |cx| paths(cx).contains(&solo));
     assert_eq!(cx.workspace(|w, _| w.current().map(String::from)), current);
@@ -1786,7 +1785,9 @@ fn settings_load_what_they_can_with_git_broken(cx: &mut TestAppContext) {
     wait_until(cx, |cx| labels(cx, "accounts.row") == ["Mine"]);
     cx.click("settings.group.repositories");
     cx.click("settings.nav.workspace");
-    wait_until(cx, |cx| label(cx, ("settings.excluded", 0usize)) == lib);
+    wait_until(cx, |cx| {
+        label(cx, ("settings.excluded", 0usize)) == shorten_home(&lib)
+    });
     cx.update(|w, cx| {
         w.within(("settings.workspace.repo", 0usize))
             .click("open", cx)
@@ -1861,7 +1862,9 @@ fn a_repo_removed_from_the_list_is_restored_from_settings(cx: &mut TestAppContex
     cx.press("secondary-,");
     cx.click("settings.group.repositories");
     cx.click("settings.nav.workspace");
-    wait_until(cx, |cx| label(cx, ("settings.excluded", 0usize)) == api);
+    wait_until(cx, |cx| {
+        label(cx, ("settings.excluded", 0usize)) == shorten_home(&api)
+    });
     let restore = ElementId::from(("settings.excluded", 0usize));
     click_in(cx, &restore, "restore");
     wait_until(cx, |cx| cx.find(("settings.excluded", 0usize)).is_none());
@@ -1932,7 +1935,7 @@ fn the_settings_nav_shows_one_page_and_keymap_lists_each_action_with_its_chord(
     );
     assert_eq!(cx.find("keymap.vcs.fetch").unwrap().description(), Some(""));
     let file = path(cx.sb.state.config_dir.join("keymap.json"));
-    assert_eq!(label(cx, "settings.keymapFile"), file);
+    assert_eq!(label(cx, "settings.keymapFile"), shorten_home(&file));
     cx.update(|_, cx| settings::open(cx, "updates"));
     assert_eq!(on(cx, "settings.nav.updates"), Some(true));
 }

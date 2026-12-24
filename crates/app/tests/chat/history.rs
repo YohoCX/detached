@@ -45,9 +45,12 @@ fn a_failed_resume_keeps_history_visible_through_a_retry(cx: &mut TestAppContext
     wait_for_item(cx, "fixed");
     set_cli(cx, Path::new("/nowhere/claude"));
     say(cx, "session; more");
-    wait_until(cx, |cx| {
-        try_composer(cx).is_some_and(|c| c.value() == Some("session; more"))
-    });
+    let typed = |cx: &mut VisualTestContext| try_composer(cx)?.value().map(String::from);
+    wait_until_or(
+        cx,
+        |cx| typed(cx).as_deref() == Some("session; more"),
+        |cx| format!("{:?} {:?}", typed(cx), items(cx)),
+    );
     wait_for_item(cx, "is not installed");
     assert_eq!(items(cx)[..2], ["You: fix it", "fixed"]);
 
