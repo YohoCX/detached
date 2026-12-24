@@ -2090,7 +2090,6 @@ fn branches_and_workspaces_popups_stay_bounded_with_long_names_and_many_entries(
     let panel = cx.find("branches.notMerged").unwrap().bounds();
     let commit = cx.find(("branches.commit", 0usize)).unwrap().bounds();
     assert!(commit.right() <= panel.right() + px(1.));
-    // Escape leaves the branch alone and goes back to the list.
     cx.press("escape");
     wait_until(cx, |cx| cx.find("branches.picker").is_some());
     cx.press("escape");
@@ -2145,11 +2144,9 @@ fn branches_picker_open_for_top_bar_prefix_and_sidebar_menu_keep_current_repo(
     cx.click("branches.repo");
     wait_until_or(cx, |cx| cx.find(("repo", 1usize)).is_some(), picker_state);
     cx.press("escape");
-    settle(cx);
     assert!(cx.find(("repo", 1usize)).is_none());
     assert!(cx.find("branches.picker").is_some());
     cx.press("escape");
-    settle(cx);
     assert!(cx.find("branches.picker").is_none());
 
     // Keyboard navigation in `branches.repo` picks `web`.
@@ -2164,7 +2161,6 @@ fn branches_picker_open_for_top_bar_prefix_and_sidebar_menu_keep_current_repo(
     cx.press("down");
     cx.press("down");
     cx.press("enter");
-    settle(cx);
     assert_eq!(cx.find("branches.repo").unwrap().label(), Some("web"));
     wait_until_or(
         cx,

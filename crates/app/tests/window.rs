@@ -191,7 +191,7 @@ fn the_panel_of_a_new_mission_comes_once_with_its_first_change(cx: &mut TestAppC
     app.click("mission.panel.hide");
     change(app, "two.txt");
     assert!(!panel(app), "the person closed it");
-    app.click("sessions.row.main");
+    app.click("page.today");
     app.click(row(&id));
     wait_until(app, |app| app.find("mission.chat").is_some());
     settle(app);
