@@ -31,13 +31,14 @@ jobs:
       - run: rustup toolchain install --no-self-update
       # libghostty-vt: built with Zig on Linux (crates/app/build.rs), kept across runs.
       - run: echo "GHOSTTY_VT_DIR=$RUNNER_TEMP/ghostty-vt" >> "$GITHUB_ENV"
-      # main's cache alone: a branch's would only crowd main's out of the quota. build.rs in the key,
-      # since an exact hit saves nothing and ghostty-vt's version lives there.
+      # main's cache, and a release branch's on macOS, the slowest check; more would crowd main's out
+      # of the quota. build.rs in the key, since an exact hit saves nothing and ghostty-vt's version
+      # lives there.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ hashFiles('crates/app/build.rs') }}
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || (runner.os == 'macOS' && startsWith(github.ref, 'refs/heads/feat/')) }}
           cache-directories: ${{ runner.temp }}/ghostty-vt
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         if: runner.os != 'macOS'

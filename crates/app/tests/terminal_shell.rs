@@ -121,7 +121,8 @@ fn exercise_shell(
 
     app.update(|_, cx| {
         session.update(cx, |s, cx| {
-            assert!(s.write(b"sleep 30\r".to_vec(), cx));
+            let line = b"sh -c 'touch ../up; exec sleep 30'\r";
+            assert!(s.write(line.to_vec(), cx));
         });
     });
     wait_until(&mut app, |cx| cx.update(|_, cx| session.read(cx).running()));
@@ -131,6 +132,9 @@ fn exercise_shell(
             cx.update(|_, cx| session.read(cx).tab_title().contains("sleep"))
         });
     }
+
+    // The shell says that a command runs before it starts it, and drops a Ctrl+C in between.
+    wait_until(&mut app, |_| home.join("up").exists());
 
     app.update(|_, cx| {
         session.update(cx, |s, cx| {
