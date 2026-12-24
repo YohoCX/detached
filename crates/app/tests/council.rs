@@ -672,6 +672,8 @@ fn a_picked_finding_opens_under_its_row_at_the_top_of_the_list(cx: &mut TestAppC
     );
     assert!(app.find("council.finding.finding-1").is_some());
     app.click("council.finding.finding-0");
+    assert!(app.find("council.findings.detail").is_none(), "it folds");
+    app.click("council.finding.finding-0");
     for (keys, id) in [
         (["j"].as_slice(), "council.finding.finding-1"),
         (&["j", "j"], "council.finding.finding-3"),
