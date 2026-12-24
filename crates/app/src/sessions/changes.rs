@@ -4,13 +4,16 @@ mod notes;
 mod pane;
 mod turn;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
-use gpui_kit::base::{ElementExt, TestSupportExt};
+use gpui_kit::base::{
+    ElementExt, TestSupportExt,
+    actions::{SelectDown, SelectUp},
+};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, SharedString, Styled, Subscription, Window, div,
-    prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, Global, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Pixels, Render, SharedString, Styled, Subscription,
+    Window, div, prelude::FluentBuilder, px,
 };
 use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::invalidate;
@@ -149,6 +152,8 @@ struct Changes {
     /// The one of them that the next file takes the place of; a double click keeps it.
     passing: Option<DiffDoc>,
     over: bool,
+    folded: HashSet<String>,
+    list: FocusHandle,
     pane: Entity<Pane>,
     width: Pixels,
     _subscriptions: Vec<Subscription>,
@@ -191,6 +196,8 @@ impl Changes {
             opened: Vec::new(),
             passing: None,
             over: false,
+            folded: HashSet::new(),
+            list: cx.focus_handle(),
             _subscriptions: vec![
                 Workspace::observe(cx, follow),
                 chat::observe_open(cx),
@@ -445,7 +452,21 @@ impl Changes {
         }
     }
 
-    fn file(&self, id: String, file: &ChangedFile, seen: &Seen, cx: &Context<Self>) -> ListRow {
+    /// With a file open the arrows go through the files, not only through their rows.
+    fn walk(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.list, cx);
+        self.step(by, cx);
+        cx.stop_propagation();
+    }
+
+    fn file(
+        &self,
+        id: String,
+        file: &ChangedFile,
+        seen: &Seen,
+        beside: bool,
+        cx: &Context<Self>,
+    ) -> ListRow {
         let is_seen = seen.get(&place(file)).is_some_and(|at| *at == file.lines);
         let picked = self.picked.as_ref() == Some(&file.doc);
         let (one, doc, of) = (file.clone(), file.doc.clone(), file.doc.clone());
@@ -460,24 +481,43 @@ impl Changes {
             }));
         let check = div().size(ICON_SMALL).text_color(Tone::Faint.color(cx));
         let check = check.children(is_seen.then(|| Icon::Check.size(ICON_SMALL)));
-        mission::files::row(id, file)
-            .leading(check)
+        // The diff beside it shows the lines; the name needs their room.
+        let row = match beside {
+            true => files::changed_row(SharedString::from(id), &file.doc.path, &file.change),
+            false => mission::files::row(id, file),
+        };
+        row.leading(check)
             .picked(picked)
             .action(mark)
             .menu(move |cx| acts(&of, cx))
             .on_click(cx.listener(move |this, _, _, cx| this.pick(Some(doc.clone()), cx)))
     }
 
-    fn repo(&self, at: usize, seen: &Seen, cx: &Context<Self>) -> Option<Section> {
+    fn repo(&self, at: usize, seen: &Seen, beside: bool, cx: &Context<Self>) -> Option<Section> {
         let repo = Some(&self.repos[at]).filter(|repo| self.shows(repo))?;
         let files = self.files(repo, cx).filter(|files| !files.is_empty())?;
         let rows = files.iter().enumerate();
-        let rows = rows.map(|(i, f)| self.file(format!("changes.file.{at}.{i}"), f, seen, cx));
+        let rows =
+            rows.map(|(i, f)| self.file(format!("changes.file.{at}.{i}"), f, seen, beside, cx));
+        let all = section(("changes.repo", at), repo.name.clone())
+            .icon(Icon::Repo)
+            .count(files.len())
+            .rows(rows);
+        if self.repos.len() < 2 {
+            return Some(all);
+        }
+        let path = repo.path.clone();
+        let fold = cx.listener(move |this, fold: &bool, _, cx| {
+            match fold {
+                true => this.folded.insert(path.clone()),
+                false => this.folded.remove(&path),
+            };
+            cx.notify();
+        });
+        let folded = self.folded.contains(&repo.path);
         Some(
-            section(("changes.repo", at), repo.name.clone())
-                .icon(Icon::Repo)
-                .count(files.len())
-                .rows(rows),
+            all.folded(folded)
+                .on_fold(move |to, window, cx| fold(&to, window, cx)),
         )
     }
 
@@ -646,9 +686,14 @@ fn branches(repos: &[(String, String)], cx: &App) -> Menu {
 
 impl Render for Changes {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_diff = self.picked.is_some();
+        let narrow = self.narrow();
+        let hidden = ui_state::get(LIST_HIDDEN, cx).unwrap_or(false);
+        let list_shown = if narrow { self.over } else { !hidden };
+        let beside = has_diff && !narrow && list_shown;
         let seen = self.seen(cx);
         let repos: Vec<_> = (0..self.repos.len())
-            .filter_map(|at| self.repo(at, &seen, cx))
+            .filter_map(|at| self.repo(at, &seen, beside, cx))
             .collect();
         let known = self.repos.iter().all(|r| self.files(r, cx).is_some());
         let words = match (known, self.from) {
@@ -668,11 +713,6 @@ impl Render for Changes {
         let others = others.map(|all| row().flex_none().child(all));
         let trouble = self.trouble(cx);
         let bare = repos.is_empty() && trouble.is_none();
-        let has_diff = self.picked.is_some();
-        let narrow = self.narrow();
-        let hidden = ui_state::get(LIST_HIDDEN, cx).unwrap_or(false);
-        let list_shown = if narrow { self.over } else { !hidden };
-        let beside = has_diff && !narrow && list_shown;
         let list = scroll(
             "changes.files",
             column().gap_0().pb(space::MD).children(repos),
@@ -686,7 +726,20 @@ impl Render for Changes {
             .children(others)
             .children(trouble)
             .when(bare, |d| d.child(empty(words)))
-            .when(!bare, |d| d.child(div().flex_1().min_h_0().child(list)));
+            .when(!bare, |d| {
+                let list = div()
+                    .track_focus(&self.list)
+                    .when(has_diff, |d| {
+                        d.capture_action(cx.listener(|this, _: &SelectDown, window, cx| {
+                            this.walk(1, window, cx);
+                        }))
+                        .capture_action(
+                            cx.listener(|this, _: &SelectUp, window, cx| this.walk(-1, window, cx)),
+                        )
+                    })
+                    .child(list);
+                d.child(list.flex_1().min_h_0())
+            });
         let list_w = file_size::tree(ui_state::get(LIST_WIDTH, cx).unwrap_or(file_size::TREE));
         let own = if beside {
             self.width - list_w
@@ -716,11 +769,14 @@ impl Render for Changes {
                     });
                 }
             })
-            .on_key_down(cx.listener(|this, e: &gpui_kit::KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if !crate::keymap::navigating(window) || e.keystroke.modifiers.modified() {
                     return;
                 }
+                let listed = this.list.is_focused(window);
                 match e.keystroke.key.as_str() {
+                    "down" if listed => this.step(1, cx),
+                    "up" if listed => this.step(-1, cx),
                     "j" => this.step(1, cx),
                     "k" => this.step(-1, cx),
                     "escape" => this.pick(None, cx),

@@ -160,14 +160,17 @@ fn a_changed_file_shows_its_diff_and_the_keys_go_to_the_next(cx: &mut TestAppCon
         label(cx, "changes.diff").as_deref() == Some("README.md, 2 added, 2 removed")
     });
     assert_eq!(cx.find("changes.file.1.1").unwrap().selected(), Some(true));
+    let place = "app / README.md";
+    assert_eq!(label(cx, "changes.place").as_deref(), Some(place));
     cx.press("down");
-    cx.press("enter");
     assert_eq!(picked(cx).as_deref(), Some("src/new.ts"));
     for (key, file) in [
         ("j", "src/new.ts"),
         ("k", "README.md"),
         ("k", "notes.txt"),
         ("k", "notes.txt"),
+        ("down", "README.md"),
+        ("up", "notes.txt"),
     ] {
         cx.press(key);
         assert_eq!(picked(cx).as_deref(), Some(file), "after {key}");

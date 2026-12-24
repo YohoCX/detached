@@ -11,7 +11,7 @@ use gpui_kit::{
 use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, column, row, small};
-use kit::controls::{AreaState, FieldEvent, button, field, icon_button};
+use kit::controls::{AreaState, FieldEvent, button, field, icon_button, tip};
 use kit::diff::{Line, Side, diff};
 use kit::patterns::empty;
 use kit::tokens::{height, space};
@@ -52,7 +52,16 @@ impl Pane {
         }
     }
 
+    /// Two sides, unless the file is new or gone and one of them would be empty.
     pub fn split(&self, split: bool, cx: &mut App) {
+        let one_side = match &self.patch.read(cx).of {
+            Some(FilePatch::Patch(text)) => {
+                let head = text.lines().take_while(|line| !line.starts_with("@@"));
+                (head.into_iter()).any(|line| line.ends_with("/dev/null"))
+            }
+            _ => false,
+        };
+        let split = split && !one_side;
         (self.patch).update(cx, |patch, cx| patch.split(split, cx));
     }
 
@@ -115,11 +124,11 @@ impl Pane {
     }
 
     fn head(&self, doc: &DiffDoc, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let dir = doc
-            .path
-            .rsplit_once('/')
-            .map(|(d, _)| d.to_owned())
-            .unwrap_or_default();
+        let place = format!(
+            "{} / {}",
+            Workspace::get(cx).name_of(&doc.repo),
+            doc.path.replace('/', " / ")
+        );
         let at = Location {
             repo: doc.repo.clone(),
             rev: None,
@@ -135,9 +144,13 @@ impl Pane {
             .justify_between()
             .child(
                 div()
+                    .id("changes.place")
+                    .test_support()
+                    .aria_label(place.clone())
                     .flex_1()
                     .min_w_0()
-                    .children((!dir.is_empty()).then(|| small(dir).dim())),
+                    .tooltip(tip(place.clone()))
+                    .child(small(place).dim()),
             )
             .child(
                 button("changes.edit", "Edit")

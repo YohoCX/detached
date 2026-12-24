@@ -95,7 +95,7 @@ pub(super) fn patch(scope: Scope, doc: &DiffDoc, cx: &mut App) -> Entity<Resourc
 
 /// The row of a changed file: where it is, its name, and what became of it if it is not only edited.
 pub(crate) fn changed_row(id: impl Into<ElementId>, path: &str, change: &FileChange) -> ListRow {
-    let (folder, name) = path.split_at(path.rfind('/').map_or(0, |at| at + 1));
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
     let (word, tone) = match status_of(change) {
         Status::Modified => ("", Tone::Faint),
         Status::Conflict => ("conflict", Tone::Bad),
@@ -105,9 +105,10 @@ pub(crate) fn changed_row(id: impl Into<ElementId>, path: &str, change: &FileCha
     };
     let row = list_row(id, name.to_owned())
         .tip(path.to_owned())
+        .says(path.to_owned())
         .facts(tiny(word).tone(tone));
     match folder {
         "" => row,
-        folder => row.folder(folder.to_owned()),
+        folder => row.beside(folder.to_owned()),
     }
 }
