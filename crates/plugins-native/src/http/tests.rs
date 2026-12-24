@@ -477,7 +477,7 @@ fn a_body_file_stays_inside_the_repository() {
     let absolute = dir.0.join("repo/data/body.json");
     run(absolute.to_str().unwrap()).unwrap();
 
-    let mut refused = vec![
+    let refused = vec![
         (
             "../../secret.txt",
             "`../../secret.txt` is outside the repository's folder",
@@ -488,12 +488,15 @@ fn a_body_file_stays_inside_the_repository() {
         ("./missing", "`./missing` cannot be read"),
     ];
     #[cfg(unix)]
-    {
+    let refused = {
         std::os::unix::fs::symlink(dir.0.join("secret.txt"), dir.0.join("repo/api/file")).unwrap();
         std::os::unix::fs::symlink(&dir.0, dir.0.join("repo/api/up")).unwrap();
-        refused.push(("./file", "`./file` is outside"));
-        refused.push(("./up/secret.txt", "`./up/secret.txt` is outside"));
-    }
+        let links = vec![
+            ("./file", "`./file` is outside"),
+            ("./up/secret.txt", "`./up/secret.txt` is outside"),
+        ];
+        [refused, links].concat()
+    };
     for (body, why) in refused {
         let said = run(body).unwrap_err();
         assert!(said.starts_with(&format!("Line 3: {why}")), "{said}");
