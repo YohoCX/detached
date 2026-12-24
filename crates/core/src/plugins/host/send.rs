@@ -74,18 +74,11 @@ impl Host<'_> {
         let params: Params =
             serde_json::from_value(params).map_err(|e| Error::Other(format!("host/send: {e}")))?;
         let envs = env::load_all(self.state, &self.place)?;
-        let name = params
-            .environment
-            .as_deref()
-            .filter(|name| !name.is_empty());
-        let env = match name {
-            Some(name) => Some(
-                envs.iter()
-                    .find(|env| env.name == name)
-                    .ok_or_else(|| Error::Other(format!("There is no environment `{name}`")))?,
-            ),
-            None => None,
-        };
+        let name = params.environment.as_deref().unwrap_or_default();
+        let env = envs.iter().find(|env| env.name == name);
+        if env.is_none() && !name.is_empty() {
+            return Err(Error::Other(format!("There is no environment `{name}`")));
+        }
         let request = prepare(&params, env, matches!(self.caller, Caller::Agent { .. }))?;
         let origin = Origin::parse(&request.url)?;
         self.authorize(&request, &origin)?;

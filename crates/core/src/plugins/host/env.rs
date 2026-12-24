@@ -8,24 +8,62 @@ use serde_json::Value;
 
 use crate::error::{Error, Result};
 use crate::git::git_common_dir;
-use crate::plugins::files::Keep;
 use crate::secrets;
 use crate::state::AppState;
 
-const PUBLIC_FILE: &str = "http-client.env.json";
+pub(super) const PUBLIC_FILE: &str = "http-client.env.json";
 const PRIVATE_FILE: &str = "http-client.private.env.json";
+const IN_STORE: &str = "Kept in Detached";
+const IN_MEMORY: &str = "Until Detached closes";
 const SHARED_ENV: &str = "$shared";
 const MAX_ENV_FILE_BYTES: u64 = 1 << 20;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Default)]
 pub(super) struct EnvData {
+    /// Empty for what is filled in with no environment.
     pub name: String,
     pub values: BTreeMap<String, String>,
     pub secrets: BTreeMap<String, String>,
+    /// Where each name is kept, in words.
+    pub places: BTreeMap<String, &'static str>,
+}
+
+type Envs = BTreeMap<String, EnvData>;
+
+fn named<'a>(envs: &'a mut Envs, name: &str) -> &'a mut EnvData {
+    envs.entry(name.to_owned()).or_insert_with(|| EnvData {
+        name: name.to_owned(),
+        ..EnvData::default()
+    })
+}
+
+impl EnvData {
+    fn has(&self, name: &str) -> bool {
+        self.places.contains_key(name)
+    }
+
+    /// Where a secret is saved that a public file cannot replace.
+    pub fn saved_secret(&self, name: &str) -> Option<&'static str> {
+        let place = *self.places.get(name)?;
+        [IN_STORE, PRIVATE_FILE].contains(&place).then_some(place)
+    }
+
+    /// What does not come from a public file is a secret, which such a file never replaces.
+    fn put(&mut self, name: String, value: String, place: &'static str) {
+        if place != PUBLIC_FILE {
+            self.values.remove(&name);
+            self.secrets.insert(name.clone(), value);
+        } else if self.secrets.contains_key(&name) {
+            return;
+        } else {
+            self.values.insert(name.clone(), value);
+        }
+        self.places.insert(name, place);
+    }
 }
 
 /// The nearest folder of `path` that exists; a plugin may name a file that is not there.
-fn existing_dir(path: &Path) -> Option<PathBuf> {
+pub(super) fn existing_dir(path: &Path) -> Option<PathBuf> {
     let dir = path.ancestors().find(|dir| dir.is_dir())?;
     crate::os::canonical(dir).ok()
 }
@@ -54,37 +92,30 @@ pub(super) fn load_all(state: &AppState, path: &Path) -> Result<Vec<EnvData>> {
     let repo = repo_root(path);
     let dirs = env_dirs(repo.as_deref(), start.as_deref());
 
-    let mut envs: BTreeMap<String, EnvData> = BTreeMap::new();
-    let mut shared_public = BTreeMap::new();
-    let mut shared_private = BTreeMap::new();
-
-    for dir in &dirs {
-        merge_file(&dir.join(PUBLIC_FILE), false, &mut envs, &mut shared_public)?;
-    }
-    for dir in &dirs {
-        merge_file(
-            &dir.join(PRIVATE_FILE),
-            true,
-            &mut envs,
-            &mut shared_private,
-        )?;
+    let mut envs = Envs::new();
+    let mut shared = EnvData::default();
+    for place in [PUBLIC_FILE, PRIVATE_FILE] {
+        for dir in &dirs {
+            merge_file(&dir.join(place), place, &mut envs, &mut shared)?;
+        }
     }
     load_profiles(state, repo.as_deref(), &mut envs)?;
+    let kept = state.plugin_files.kept(&repo_key(state, path));
+    for (name, vars) in kept {
+        let env = named(&mut envs, &name);
+        vars.into_iter().for_each(|(k, v)| env.put(k, v, IN_MEMORY));
+    }
 
-    for env in envs.values_mut() {
-        for (k, v) in &shared_public {
-            if !env.secrets.contains_key(k) && !env.values.contains_key(k) {
-                env.values.insert(k.clone(), v.clone());
+    for env in envs.values_mut().filter(|env| !env.name.is_empty()) {
+        for (k, v) in &shared.values {
+            if !env.has(k) {
+                env.put(k.clone(), v.clone(), PUBLIC_FILE);
             }
         }
-        for (k, v) in &shared_private {
+        for (k, v) in &shared.secrets {
             if !env.secrets.contains_key(k) {
-                env.values.remove(k);
-                env.secrets.insert(k.clone(), v.clone());
+                env.put(k.clone(), v.clone(), PRIVATE_FILE);
             }
-        }
-        for key in env.secrets.keys() {
-            env.values.remove(key);
         }
     }
     Ok(envs.into_values().collect())
@@ -93,21 +124,12 @@ pub(super) fn load_all(state: &AppState, path: &Path) -> Result<Vec<EnvData>> {
 /// The names of the environments a request in `path` may use.
 pub fn names(state: &AppState, path: &Path) -> Result<Vec<String>> {
     let all = load_all(state, path)?;
-    Ok(all.into_iter().map(|env| env.name).collect())
+    let names = all.into_iter().map(|env| env.name);
+    Ok(names.filter(|name| !name.is_empty()).collect())
 }
 
-/// Gives the variable `name` a value in `environment` for the files beside `path`.
-pub fn keep(
-    _state: &AppState,
-    _path: &Path,
-    _environment: Option<&str>,
-    (_name, _value): (&str, &str),
-    _to: Keep,
-) -> Result<()> {
-    Err(Error::Other("Not built yet".into()))
-}
-
-fn env_dirs(repo: Option<&Path>, start: Option<&Path>) -> Vec<PathBuf> {
+/// The folders whose env files a file in `start` uses, the nearest last.
+pub(super) fn env_dirs(repo: Option<&Path>, start: Option<&Path>) -> Vec<PathBuf> {
     let Some(start) = start else {
         return Vec::new();
     };
@@ -129,15 +151,11 @@ fn env_dirs(repo: Option<&Path>, start: Option<&Path>) -> Vec<PathBuf> {
     chain
 }
 
-fn merge_file(
-    file: &Path,
-    private: bool,
-    envs: &mut BTreeMap<String, EnvData>,
-    shared: &mut BTreeMap<String, String>,
-) -> Result<()> {
+/// `None` when there is no such file.
+pub(super) fn read_file(file: &Path) -> Result<Option<(String, Value)>> {
     let meta = match fs::symlink_metadata(file) {
         Ok(meta) => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
     if !meta.is_file() || meta.len() > MAX_ENV_FILE_BYTES {
@@ -146,48 +164,39 @@ fn merge_file(
             file.display()
         )));
     }
-    let bytes = fs::read(file)?;
-    let parsed: Value = serde_json::from_slice(&bytes)
-        .map_err(|e| Error::Other(format!("{}: {e}", file.display())))?;
-    let Some(root) = parsed.as_object() else {
+    let wrong = |e: String| Error::Other(format!("{} is not valid JSON: {e}", file.display()));
+    let text = String::from_utf8(fs::read(file)?).map_err(|e| wrong(e.to_string()))?;
+    let parsed = serde_json::from_str(&text).map_err(|e| wrong(e.to_string()))?;
+    Ok(Some((text, parsed)))
+}
+
+fn merge_file(
+    file: &Path,
+    place: &'static str,
+    envs: &mut Envs,
+    shared: &mut EnvData,
+) -> Result<()> {
+    let Some((_, Value::Object(root))) = read_file(file)? else {
         return Ok(());
     };
     for (name, val) in root {
-        let Some(entries) = val.as_object() else {
+        let Value::Object(entries) = val else {
             continue;
         };
-        if name == SHARED_ENV {
-            for (k, v) in entries {
-                if let Some(s) = scalar(v) {
-                    shared.insert(k.clone(), s);
-                }
-            }
-            continue;
-        }
-        let env = envs.entry(name.clone()).or_insert_with(|| EnvData {
-            name: name.clone(),
-            ..EnvData::default()
-        });
+        let env = match name == SHARED_ENV {
+            true => &mut *shared,
+            false => named(envs, &name),
+        };
         for (k, v) in entries {
-            let Some(s) = scalar(v) else {
-                continue;
-            };
-            if private {
-                env.values.remove(k);
-                env.secrets.insert(k.clone(), s);
-            } else if !env.secrets.contains_key(k) {
-                env.values.insert(k.clone(), s);
+            if let Some(v) = scalar(&v) {
+                env.put(k, v, place);
             }
         }
     }
     Ok(())
 }
 
-fn load_profiles(
-    state: &AppState,
-    repo: Option<&Path>,
-    envs: &mut BTreeMap<String, EnvData>,
-) -> Result<()> {
+fn load_profiles(state: &AppState, repo: Option<&Path>, envs: &mut Envs) -> Result<()> {
     let mut names: BTreeSet<String> = secrets::profiles(state).into_keys().collect();
     if let Some(repo) = repo {
         let layers = secrets::overrides(state, repo)?;
@@ -198,14 +207,8 @@ fn load_profiles(
             Some(repo) => secrets::values_for(state, &name, repo)?,
             None => secrets::values(state, &name)?,
         };
-        let env = envs.entry(name.clone()).or_insert_with(|| EnvData {
-            name: name.clone(),
-            ..EnvData::default()
-        });
-        for (k, v) in vars {
-            env.values.remove(&k);
-            env.secrets.insert(k, v);
-        }
+        let env = named(envs, &name);
+        vars.into_iter().for_each(|(k, v)| env.put(k, v, IN_STORE));
     }
     Ok(())
 }

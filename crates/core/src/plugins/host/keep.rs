@@ -1,0 +1,167 @@
+//! Gives a variable its value: in an env file, in the env store or in memory.
+
+use std::ops::Range;
+use std::path::Path;
+
+use serde::de::{DeserializeOwned, IgnoredAny};
+use serde_json::Value;
+
+use super::env::{self, PUBLIC_FILE};
+use crate::error::{Error, Result};
+use crate::git::diff::{TextWrite, save_text_in, text_version};
+use crate::plugins::files::Keep;
+use crate::secrets;
+use crate::state::AppState;
+
+/// Gives the variable `name` a value in `environment` for the files beside `path`.
+pub fn keep(
+    state: &AppState,
+    path: &Path,
+    environment: Option<&str>,
+    (name, value): (&str, &str),
+    to: Keep,
+) -> Result<()> {
+    let odd = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '{' | '}');
+    if name.is_empty() || name.contains(odd) {
+        let why = "A variable's name has no spaces and no braces";
+        return Err(Error::Other(why.into()));
+    }
+    let environment = environment.unwrap_or_default();
+    if environment.is_empty() && to != Keep::Once {
+        return Err(Error::Other("Choose an environment first".into()));
+    }
+    match to {
+        Keep::File => save_to_file(state, path, environment, (name, value))?,
+        Keep::Secret => secrets::set(state, environment, name, value)?,
+        Keep::Once => {}
+    }
+    // A value for this time would stand before the one that is saved.
+    let once = (to == Keep::Once).then_some(value);
+    let repo = env::repo_key(state, path);
+    (state.plugin_files).keep_once(repo, environment, name, once);
+    Ok(())
+}
+
+fn save_to_file(
+    state: &AppState,
+    path: &Path,
+    environment: &str,
+    variable: (&str, &str),
+) -> Result<()> {
+    let envs = env::load_all(state, path)?;
+    let now = envs.iter().find(|env| env.name == environment);
+    if let Some(place) = now.and_then(|env| env.saved_secret(variable.0)) {
+        let why = format!("`{}` is a secret already: {place}", variable.0);
+        return Err(Error::Other(why));
+    }
+    let dirs = env::env_dirs(
+        env::repo_root(path).as_deref(),
+        env::existing_dir(path).as_deref(),
+    );
+    let nearest = dirs
+        .last()
+        .ok_or_else(|| Error::Other(format!("{} has no folder", path.display())))?;
+    let mut found = None;
+    for dir in dirs.iter().rev() {
+        let file = dir.join(PUBLIC_FILE);
+        let Some((text, json)) = env::read_file(&file)? else {
+            continue;
+        };
+        let has = json.get(environment).is_some();
+        if has || found.is_none() {
+            found = Some((file, text));
+        }
+        if has {
+            break;
+        }
+    }
+    let base = found.as_ref().map(|(_, text)| text_version(text));
+    let (file, text) = found.unwrap_or_else(|| (nearest.join(PUBLIC_FILE), "{}\n".into()));
+    let text = with_variable(&text, environment, variable).ok_or_else(|| {
+        let file = file.display();
+        Error::Other(format!("`{environment}` in {file} is not a JSON object"))
+    })?;
+    match save_text_in(state, &file, &text, Some(base))? {
+        TextWrite::Saved(_) => Ok(()),
+        TextWrite::Conflict(_) => Err(Error::Other(format!(
+            "{} has just changed, try again",
+            file.display()
+        ))),
+    }
+}
+
+/// `text` with one more value; all else in it stays as it is written.
+fn with_variable(text: &str, environment: &str, (name, value): (&str, &str)) -> Option<String> {
+    let value = Value::from(value).to_string();
+    match find(&members(text, 0)?, environment) {
+        Some(env) => with_member(text, env.value.start, (name, &value), "  "),
+        None => {
+            let env = format!("{{\n    {}: {value}\n  }}", Value::from(name));
+            with_member(text, 0, (environment, &env), "")
+        }
+    }
+}
+
+/// Sets a member of the object at `at`, whose lines begin with `indent`.
+fn with_member(text: &str, at: usize, (key, value): (&str, &str), indent: &str) -> Option<String> {
+    let members = members(text, at)?;
+    let new = format!("{}: {value}", Value::from(key));
+    let (span, new) = if let Some(old) = find(&members, key) {
+        (old.value.clone(), value.to_owned())
+    } else if let Some(last) = members.last() {
+        let before = text[..last.start].trim_end().len();
+        let gap = &text[before..last.start];
+        (last.value.end..last.value.end, format!(",{gap}{new}"))
+    } else {
+        let start = at + text[at..].find('{')? + 1;
+        let end = start + text[start..].find('}')?;
+        (start..end, format!("\n{indent}  {new}\n{indent}"))
+    };
+    Some(format!("{}{new}{}", &text[..span.start], &text[span.end..]))
+}
+
+struct Member {
+    key: String,
+    start: usize,
+    value: Range<usize>,
+}
+
+/// The last of a name counts, as for all who read JSON.
+fn find<'a>(members: &'a [Member], key: &str) -> Option<&'a Member> {
+    members.iter().rfind(|member| member.key == key)
+}
+
+/// The members of the object at `at`, by their places in `text`; `None` when it is no object.
+fn members(text: &str, at: usize) -> Option<Vec<Member>> {
+    let skip = |at: usize| text.len() - text[at..].trim_start().len();
+    let mut at = skip(at);
+    let mut members = Vec::new();
+    if !text[at..].starts_with('{') {
+        return None;
+    }
+    loop {
+        let start = skip(at + 1);
+        if text[start..].starts_with('}') {
+            return Some(members);
+        }
+        let (key, end) = json_at::<String>(text, start)?;
+        let value = skip(skip(end) + 1);
+        let (_, end) = json_at::<IgnoredAny>(text, value)?;
+        members.push(Member {
+            key,
+            start,
+            value: value..end,
+        });
+        at = skip(end);
+        if !text[at..].starts_with(',') {
+            return Some(members);
+        }
+    }
+}
+
+/// The JSON that begins at `at`, and where it ends.
+fn json_at<T: DeserializeOwned>(text: &str, at: usize) -> Option<(T, usize)> {
+    let mut stream = serde_json::Deserializer::from_str(&text[at..]).into_iter();
+    let json = stream.next()?.ok()?;
+    Some((json, at + stream.byte_offset()))
+}

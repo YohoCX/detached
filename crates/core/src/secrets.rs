@@ -70,6 +70,17 @@ pub fn save(state: &AppState, profile: &str, vars: &[(String, String)]) -> Resul
     Ok(())
 }
 
+/// Sets one variable of `profile` and makes the profile when it is not there.
+pub fn set(state: &AppState, profile: &str, name: &str, value: &str) -> Result<()> {
+    let mut vars = match profiles(state).contains_key(profile) {
+        true => values(state, profile)?,
+        false => Vec::new(),
+    };
+    vars.retain(|(known, _)| known != name);
+    vars.push((name.into(), value.into()));
+    save(state, profile, &vars)
+}
+
 pub(crate) fn check_profile(profile: &str) -> Result<()> {
     if profile.is_empty()
         || !profile

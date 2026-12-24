@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::State;
 use super::parse::{Request, parse};
-use super::run::{name_of, prepare, send};
+use super::run::{name_of, send};
 use super::server::Host;
 use crate::mcp_tool_result;
 
@@ -198,9 +198,16 @@ fn send_one(state: &mut State, host: &mut dyn Host, args: &Value) -> Result<Stri
         ));
     };
     let environment = name_of(&args["environment"]);
-    let call = prepare(state, host, &path, &doc, request, environment)?;
-    let answer = send(state, host, &path, request, call)?;
-    let mut text = answer.title();
+    let sent = send(state, host, &path, (&doc, request), environment)?;
+    let mut text = sent.title();
+    for [name, result] in sent.checks() {
+        text += &format!("\n{name}: {result}");
+    }
+    let answer = match &sent.answer {
+        Ok(answer) => answer,
+        Err(why) if sent.checks().is_empty() => return Err(why.clone()),
+        Err(why) => return Err(format!("{text}\n{why}")),
+    };
     for name in HEADERS {
         if let Some(value) = answer.header(name) {
             text += &format!("\n{name}: {value}");

@@ -652,3 +652,73 @@ fn plugin_check_test_and_git_diff_cover_files_section() {
         vec!["files [http, rest] (private: Requests): new"]
     );
 }
+
+#[test]
+fn a_read_gives_cards_and_variables_and_drops_what_is_not_in_the_text() {
+    let long = "x".repeat(600);
+    let read = parse_read_result(
+        &json!({
+            "problems": [
+                {"line": 1, "level": "error", "message": "a", "start": 0, "end": 3},
+                {"line": 1, "level": "error", "message": "b", "start": 2, "end": 4},
+                {"line": 2, "level": "error", "message": "c", "start": 0},
+            ],
+            "cards": [
+                {"line": 2, "title": "Sign\nin", "kind": "POST", "new": 1,
+                 "head": [{"text": "http://a\n"}, {"variable": "id"}, {"icon": "x"}, 7],
+                 "rows": [{"name": "A", "value": [{"text": "1"}]}],
+                 "steps": [{"when": "After", "text": "sets a"}],
+                 "code": [{"title": "Body", "language": "json", "text": "{\n\u{7}}"}],
+                 "first": [1, 2, 9]},
+                {"line": 3, "title": "outside"},
+                {"title": "nowhere"},
+            ],
+            "variables": [
+                {"name": "a", "state": "value", "text": long, "place": "In this file"},
+                {"name": "b", "state": "secret", "text": "s3cret"},
+                {"name": "c", "state": "made", "text": "1", "from": 1},
+                {"name": "d", "state": "missing", "text": "s3cret", "from": 5},
+                {"name": "e", "state": "odd"},
+                {"name": " ", "state": "value"},
+            ],
+        }),
+        "GET\nabc",
+    )
+    .unwrap();
+    let spans: Vec<_> = read.problems.iter().map(|p| (p.start, p.end)).collect();
+    assert_eq!(spans, [(Some(0), Some(3)), (None, None), (None, None)]);
+    assert_eq!(
+        read.cards,
+        [Card {
+            line: 2,
+            title: "Sign in".into(),
+            about: String::new(),
+            kind: "POST".into(),
+            head: vec![
+                Piece::Text("http://a ".into()),
+                Piece::Variable("id".into())
+            ],
+            rows: vec![Row {
+                name: "A".into(),
+                value: vec![Piece::Text("1".into())],
+            }],
+            steps: vec![Step {
+                when: "After".into(),
+                text: "sets a".into(),
+            }],
+            code: vec![Code {
+                title: "Body".into(),
+                language: "json".into(),
+                text: "{\n}".into(),
+            }],
+            first: vec![1],
+        }]
+    );
+    let variables: Vec<_> = read.variables.iter().collect();
+    let [a, b, c, d] = variables[..] else {
+        panic!("{variables:?}");
+    };
+    assert_eq!(a.text.as_ref().unwrap().len(), MAX_LABEL_CHARS);
+    assert_eq!((&b.text, &d.text, d.from), (&None, &None, None));
+    assert_eq!((c.text.as_deref(), c.from), (Some("1"), Some(1)));
+}

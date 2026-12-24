@@ -256,9 +256,11 @@ every command/server of the plugin as `PLUGIN_OPT_<UPPER_KEY>`.
   - `docs/search` `{query, limit}` → `{"hits": [{"id", "title", "collection?", "url?", "snippet?", "updated?"}]}`
   - `docs/get` `{id}` → `{"id", "title", "collection?", "url?", "markdown", "updated?"}`
 - **`[[files]]` JSON-RPC 2.0** (`line` from 1; `start`, `end` and `column` in characters; text over 2 MB is not sent; unknown kinds and fields are ignored; what lies outside the text is dropped; parts are capped with a note):
-  - `files/read` `{path, text}` → `{"marks": [{"line", "title"}], "colors": [{"line", "start", "end", "kind"}], "problems": [{"line", "level", "message"}], "environments": bool}`
+  - `files/read` `{path, text, environment?}` → `{"marks": [{"line", "title"}], "colors": [{"line", "start", "end", "kind"}], "problems": [{"line", "level", "message", "start?", "end?"}], "environments": bool, "cards?": [...], "variables?": [...]}`
     - `color.kind`: `"keyword" | "string" | "number" | "comment" | "name" | "variable" | "type"`
-    - `problem.level`: `"error" | "warning"`
+    - `problem.level`: `"error" | "warning"`; without `start` and `end` it is about the whole line
+    - `card`: `{"line", "title", "about", "kind", "head": [piece], "rows": [{"name", "value": [piece]}], "steps": [{"when", "text"}], "code": [{"title", "language", "text"}], "first": [line]}`; a `piece` is `{"text": "…"}` or `{"variable": "NAME"}`
+    - `variable`: `{"name", "state": "value|secret|made|missing", "text?", "place", "from?"}`
   - `files/run` `{path, text, mark, environment?}` (`mark`: the line of a mark) → `{"title", "state": "good|warns|bad", "parts": [{"title", "kind": "json|text|markdown|table", "text?", "columns?", "rows?"}]}`
   - `files/complete` `{path, text, line, column}` → `{"items": [{"label", "insert", "about?"}]}`
   - Calls come one at a time, with `tools/call` when `[mcp]` serves them too. During one the plugin may send its own requests (`method` and `id`) on the same pipe, at most 64; one that Detached does not serve gets `method not found` (`-32601`), and so does one sent after the answer.
@@ -313,6 +315,20 @@ not sent. Calls run one at a time with a 30 s timeout (time spent in host calls 
 {"jsonrpc":"2.0","id":1,"result":{"marks":[{"line":1,"title":"Ping"}],"colors":[{"line":2,"start":0,"end":3,"kind":"keyword"}],"problems":[{"line":2,"level":"warning","message":"No timeout"}],"environments":true}}
 ```
 
+`environment` is there when the owner has picked one. A plugin may also give the file as a form, which
+**Read** shows in place of the text: `cards`, one for each mark, and `variables`.
+
+```json
+{"cards":[{"line":2,"title":"Ping","about":"Is it up?","kind":"GET","head":[{"variable":"HOST"},{"text":"/ping"}],"rows":[{"name":"Accept","value":[{"text":"*/*"}]}],"steps":[{"when":"After","text":"sets id"}],"code":[{"title":"Body","language":"json","text":"{}"}],"first":[]}],"variables":[{"name":"HOST","state":"value","text":"https://api.example","place":"http-client.env.json, dev"},{"name":"TOKEN","state":"secret","place":"Kept in Detached, dev"},{"name":"id","state":"made","place":"Set by Ping","from":2}]}
+```
+
+- A card's `line` is that of its mark. `kind` is one word before `head`, `rows` are its fields, `steps`
+  say what happens around the run, and `code` is what fits no line. `first` has the lines of the marks
+  that must run before it, since they make what it uses.
+- A variable is a `value`, a `secret`, one that a run has `made` (`from`: the line of its mark; `text`
+  once it ran), or `missing`. `text` of a secret or a missing one is dropped.
+- Titles, names, values and pieces are one line of at most 500 characters; a `code` is cut at 512 KB.
+
 `files/run` — request (`mark` is a mark's line; `environment` is optional) and answer:
 
 ```json
@@ -350,8 +366,11 @@ the same stdio pipe. `host/send` and `host/private/write` are allowed during `fi
 {"jsonrpc":"2.0","id":"h1","method":"host/environments","params":{"path":"/repo/api.http"}}
 ```
 ```json
-{"jsonrpc":"2.0","id":"h1","result":{"environments":[{"name":"dev","values":{"HOST":"https://api.example"},"secrets":["TOKEN"]}]}}
+{"jsonrpc":"2.0","id":"h1","result":{"environments":[{"name":"dev","values":{"HOST":"https://api.example"},"secrets":["TOKEN"],"places":{"HOST":"http-client.env.json","TOKEN":"Kept in Detached"}}]}}
 ```
+
+`places` says where each name is kept. An environment with an empty name has what the owner filled in for
+this time with no environment picked: it is used when a call has no `environment`.
 
 `host/send` — HTTP request with `{{SECRET}}` placeholders (`timeout_ms` and `redirects` optional):
 

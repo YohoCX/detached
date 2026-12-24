@@ -7,9 +7,9 @@ use serde_json::{Value, json};
 
 use super::fill::{Env, Scope, plain};
 use super::parse::{Body, HttpFile, Problem, Request, parse};
-use super::script::Source;
+use super::script::{Around, Made, Response, Script};
 use super::server::Host;
-use super::{State, Values, git_dir};
+use super::{State, git_dir};
 
 /// Detached stops a plugin whose line is over 8 MB.
 const MAX_SHOWN: usize = 2 << 20;
@@ -23,36 +23,9 @@ pub fn run(state: &mut State, host: &mut dyn Host, params: &Value) -> Result<Val
         let problem = doc.problems.iter().find(|p| p.line == mark);
         return Err(problem.map_or_else(|| format!("Line {mark} has no request"), in_words));
     };
-    let call = prepare(
-        state,
-        host,
-        path,
-        &doc,
-        request,
-        name_of(&params["environment"]),
-    )?;
-    let sent = json!({"title": "Request", "kind": "text", "text": as_sent(&call)});
-    Ok(match send(state, host, path, request, call) {
-        Ok(answer) => json!({
-            "title": answer.title(),
-            "state": answer.state(),
-            "parts": [
-                answer.body_part(),
-                {
-                    "title": "Headers",
-                    "kind": "table",
-                    "columns": ["Header", "Value"],
-                    "rows": answer.got["headers"],
-                },
-                sent,
-            ],
-        }),
-        Err(why) => json!({
-            "title": "Not sent",
-            "state": "bad",
-            "parts": [{"title": "Body", "kind": "text", "text": why}, sent],
-        }),
-    })
+    let environment = name_of(&params["environment"]);
+    let sent = send(state, host, path, (&doc, request), environment)?;
+    Ok(json!({"title": sent.title(), "state": sent.state(), "parts": sent.parts()}))
 }
 
 pub fn name_of(value: &Value) -> Option<&str> {
@@ -67,15 +40,14 @@ pub fn environments(host: &mut dyn Host, path: &Path) -> Result<Vec<Env>, String
     Ok(Env::list(&host.call("host/environments", params)?))
 }
 
-/// What `host/send` takes: all names are filled but those of secrets.
-pub fn prepare(
-    state: &State,
+/// Runs a request with its scripts; an error is one that kept it from being sent.
+pub fn send(
+    state: &mut State,
     host: &mut dyn Host,
     path: &Path,
-    doc: &HttpFile,
-    request: &Request,
+    (doc, request): (&HttpFile, &Request),
     environment: Option<&str>,
-) -> Result<Value, String> {
+) -> Result<Sent, String> {
     let broken = doc
         .problems
         .iter()
@@ -85,29 +57,82 @@ pub fn prepare(
         return Err(broken.join("\n"));
     }
 
-    let mut envs = Vec::new();
-    if let Some(name) = environment {
-        envs = environments(host, path)?;
-        envs.retain(|env| env.name == name);
-        if envs.is_empty() {
-            return Err(format!("There is no environment `{name}`"));
-        }
+    let name = environment.unwrap_or_default();
+    let all = environments(host, path)?;
+    let (envs, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|env| env.name == name);
+    if environment.is_some() && envs.is_empty() {
+        return Err(format!("There is no environment `{name}`"));
     }
+    let kept = state.kept(path);
+    let mut made = Made {
+        globals: kept.clone(),
+        ..Made::default()
+    };
     let scope = Scope {
         variables: &doc.variables,
-        kept: &state.kept(path),
+        kept: &kept,
         envs: &envs,
+        ..Scope::default()
     };
-    let mut filled = scope.request(request);
-    if let (Ok(filled), Body::File(line, file)) = (&mut filled, &request.body) {
-        let text = read_body(path, file).map_err(|why| format!("Line {line}: {why}"))?;
+    let run_all = |scripts: &[Script], response: Option<&Response>, made: &mut Made| {
+        let around = Around { scope, response };
+        let mut known = scripts.iter().filter(|script| script.read.is_ok());
+        known.all(|script| script.run(around, made))
+    };
+    let goes_on = run_all(&request.before, None, &mut made);
+    state.keep(path, made.globals.clone());
+    if !goes_on {
+        return Ok(Sent {
+            call: Value::Null,
+            answer: Err("The script before the request stopped".into()),
+            made,
+        });
+    }
+
+    let filled = Scope {
+        own: &made.own,
+        kept: &made.globals,
+        ..scope
+    };
+    let mut call = prepare(filled, path, request).map_err(|problems| {
+        let mut words: Vec<_> = problems.iter().map(in_words).collect();
+        if environment.is_none() && !others.is_empty() {
+            let names: Vec<_> = others.iter().map(|env| env.name.as_str()).collect();
+            words.push(format!("Choose an environment: {}", names.join(", ")));
+        }
+        words.join("\n")
+    })?;
+    if environment.is_some() {
+        call["environment"] = json!(name);
+    }
+    let answer = host.call("host/send", call.clone()).map(Answer);
+    if let Ok(answer) = &answer
+        && !request.after.is_empty()
+    {
+        run_all(&request.after, Some(&answer.response()), &mut made);
+        state.keep(path, made.globals.clone());
+    }
+    Ok(Sent { call, answer, made })
+}
+
+/// What `host/send` takes: all names are filled but those of secrets.
+fn prepare(scope: Scope, path: &Path, request: &Request) -> Result<Value, Vec<Problem>> {
+    let mut filled = scope.request(request)?;
+    if let Body::File(line, file) = &request.body {
+        let text = read_body(path, file).map_err(|text| {
+            vec![Problem {
+                line: *line,
+                error: true,
+                text,
+                name: None,
+            }]
+        })?;
         let mut problems = Vec::new();
         filled.body = Some(scope.text(*line, &text, &mut problems));
         if !problems.is_empty() {
-            return Err(unfilled(host, path, environment, &problems));
+            return Err(problems);
         }
     }
-    let filled = filled.map_err(|problems| unfilled(host, path, environment, &problems))?;
 
     let mut call = json!({
         "method": request.method,
@@ -115,9 +140,6 @@ pub fn prepare(
         "headers": filled.headers,
         "redirects": request.redirects,
     });
-    if let Some(name) = environment {
-        call["environment"] = json!(name);
-    }
     if let Some(body) = filled.body {
         call["body"] = json!(body);
     }
@@ -129,23 +151,6 @@ pub fn prepare(
 
 fn in_words(problem: &Problem) -> String {
     format!("Line {}: {}", problem.line, problem.text)
-}
-
-fn unfilled(
-    host: &mut dyn Host,
-    path: &Path,
-    environment: Option<&str>,
-    problems: &[Problem],
-) -> String {
-    let mut words: Vec<_> = problems.iter().map(in_words).collect();
-    if environment.is_none()
-        && let Ok(envs) = environments(host, path)
-        && !envs.is_empty()
-    {
-        let names: Vec<_> = envs.into_iter().map(|env| env.name).collect();
-        words.push(format!("Choose an environment: {}", names.join(", ")));
-    }
-    words.join("\n")
 }
 
 /// `localhost:8080/x` is sent by http, as JetBrains' client does.
@@ -201,56 +206,88 @@ fn as_sent(call: &Value) -> String {
     cut(&text, MAX_SHOWN)
 }
 
-pub struct Answer {
-    pub got: Value,
-    /// Names that `client.global.set` found nothing for.
-    missed: Vec<String>,
+pub struct Sent {
+    /// Null when it was not sent.
+    call: Value,
+    pub answer: Result<Answer, String>,
+    made: Made,
 }
 
-pub fn send(
-    state: &mut State,
-    host: &mut dyn Host,
-    path: &Path,
-    request: &Request,
-    call: Value,
-) -> Result<Answer, String> {
-    let mut answer = Answer {
-        got: host.call("host/send", call)?,
-        missed: Vec::new(),
-    };
-    if request.captures.is_empty() {
-        return Ok(answer);
-    }
-    let text = answer.text();
-    let json: Value = text
-        .and_then(|text| serde_json::from_str(text).ok())
-        .unwrap_or_default();
-    let mut kept = Values::new();
-    let mut missed = Vec::new();
-    for (name, source) in &request.captures {
-        let value = match source {
-            Source::Status => Some(answer.status().to_string()),
-            Source::Header(header) => answer.header(header).map(str::to_owned),
-            Source::Body(at) if at.is_empty() => text.map(str::to_owned),
-            Source::Body(at) => json.pointer(at).filter(|v| !v.is_null()).map(plain),
+impl Sent {
+    pub fn title(&self) -> String {
+        let mut title = match &self.answer {
+            Ok(answer) => answer.title(),
+            Err(_) => "Not sent".into(),
         };
-        match value {
-            Some(value) => drop(kept.insert(name.clone(), value)),
-            None => missed.push(name.clone()),
+        for name in &self.made.missed {
+            title += &format!(", no value for `{name}`");
+        }
+        title
+    }
+
+    fn state(&self) -> &'static str {
+        match &self.answer {
+            _ if self.made.checks.iter().any(|(_, failed)| failed.is_some()) => "bad",
+            Err(_) => "bad",
+            Ok(answer) if answer.state() == "good" && !self.made.missed.is_empty() => "warns",
+            Ok(answer) => answer.state(),
         }
     }
-    state.keep(path, kept);
-    answer.missed = missed;
-    Ok(answer)
+
+    /// Each check of the scripts and how it ended.
+    pub fn checks(&self) -> Vec<[String; 2]> {
+        let checks = self.made.checks.iter().map(|(name, failed)| {
+            let result = match failed {
+                None => "Passed".into(),
+                Some(why) => format!("Failed: {why}"),
+            };
+            [name.clone(), result]
+        });
+        checks.collect()
+    }
+
+    fn parts(&self) -> Vec<Value> {
+        let text =
+            |title: &str, text: String| json!({"title": title, "kind": "text", "text": text});
+        let table = |title: &str, columns: [&str; 2], rows: Value| json!({"title": title, "kind": "table", "columns": columns, "rows": rows});
+        let mut parts = Vec::new();
+        if !self.made.checks.is_empty() {
+            parts.push(table("Tests", ["Test", "Result"], json!(self.checks())));
+        }
+        match &self.answer {
+            Ok(answer) => {
+                parts.push(answer.body_part());
+                let headers = answer.0["headers"].clone();
+                parts.push(table("Headers", ["Header", "Value"], headers));
+            }
+            Err(why) => parts.push(text("Body", why.clone())),
+        }
+        if !self.call.is_null() {
+            parts.push(text("Request", as_sent(&self.call)));
+        }
+        if !self.made.log.is_empty() {
+            parts.push(text("Log", self.made.log.join("\n")));
+        }
+        parts
+    }
 }
 
+/// What `host/send` gave.
+pub struct Answer(Value);
+
 impl Answer {
+    fn response(&self) -> Response {
+        let headers = self.0["headers"].as_array().into_iter().flatten();
+        let headers = headers.map(|header| (plain(&header[0]), plain(&header[1])));
+        Response::new(self.status(), self.text(), headers.collect())
+    }
+
     fn status(&self) -> u64 {
-        self.got["status"].as_u64().unwrap_or(0)
+        self.0["status"].as_u64().unwrap_or(0)
     }
 
     pub fn header(&self, name: &str) -> Option<&str> {
-        let mut headers = self.got["headers"].as_array()?.iter();
+        let mut headers = self.0["headers"].as_array()?.iter();
         headers
             .find(|h| h[0].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))?
             .get(1)?
@@ -259,34 +296,29 @@ impl Answer {
 
     /// `None` for bytes.
     fn text(&self) -> Option<&str> {
-        let bytes = self.got["base64"].as_bool().unwrap_or(false);
-        self.got["body"].as_str().filter(|_| !bytes)
+        let bytes = self.0["base64"].as_bool().unwrap_or(false);
+        self.0["body"].as_str().filter(|_| !bytes)
     }
 
     fn size(&self) -> String {
-        let body = self.got["body"].as_str().unwrap_or_default();
+        let body = self.0["body"].as_str().unwrap_or_default();
         size(match self.text() {
             Some(text) => text.len(),
             None => body.trim_end_matches('=').len() * 3 / 4,
         })
     }
 
-    pub fn title(&self) -> String {
-        let reason = self.got["reason"].as_str().unwrap_or_default();
+    fn title(&self) -> String {
+        let reason = self.0["reason"].as_str().unwrap_or_default();
         let status = format!("{} {reason}", self.status());
-        let ms = self.got["ms"].as_u64().unwrap_or(0);
-        let mut title = format!("{}, {ms} ms, {}", status.trim_end(), self.size());
-        for name in &self.missed {
-            title += &format!(", no value for `{name}`");
-        }
-        title
+        let ms = self.0["ms"].as_u64().unwrap_or(0);
+        format!("{}, {ms} ms, {}", status.trim_end(), self.size())
     }
 
     fn state(&self) -> &'static str {
         match self.status() {
             0 | 400.. => "bad",
             301 | 302 | 303 | 307 | 308 => "warns",
-            _ if !self.missed.is_empty() => "warns",
             _ => "good",
         }
     }
@@ -298,7 +330,7 @@ impl Answer {
             return format!("{kind}, {}", self.size());
         };
         let mut shown = cut(text, max);
-        if self.got["cut"].as_bool().unwrap_or(false) {
+        if self.0["cut"].as_bool().unwrap_or(false) {
             shown += "\n… the rest was too large to be read";
         }
         shown

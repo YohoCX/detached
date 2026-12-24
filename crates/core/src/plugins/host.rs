@@ -2,6 +2,7 @@
 
 mod allow;
 mod env;
+mod keep;
 mod redact;
 mod send;
 #[cfg(test)]
@@ -13,7 +14,8 @@ use std::sync::Mutex;
 
 use serde_json::{Value, json};
 
-pub use env::{keep as keep_variable, names as environments};
+pub use env::names as environments;
+pub use keep::keep as keep_variable;
 #[cfg(test)]
 pub(super) use send::Params as SendParams;
 
@@ -113,7 +115,7 @@ impl<'a> Host<'a> {
                 let all = env::load_all(self.state, &self.place)?;
                 let all = all.into_iter().map(|env| {
                     let secrets: Vec<_> = env.secrets.into_keys().collect();
-                    json!({"name": env.name, "values": env.values, "secrets": secrets})
+                    json!({"name": env.name, "values": env.values, "secrets": secrets, "places": env.places})
                 });
                 Ok(json!({ "environments": all.collect::<Vec<_>>() }))
             }
@@ -214,7 +216,11 @@ pub struct FilesState {
     /// Each call that waits, with its question to the owner.
     busy: Mutex<HashMap<Key, Vec<Option<String>>>>,
     reads: Mutex<HashMap<(Key, PathBuf), ReadResult>>,
+    /// Values for this time, by repository and environment.
+    once: Mutex<HashMap<PathBuf, Kept>>,
 }
+
+type Kept = BTreeMap<String, BTreeMap<String, String>>;
 
 pub struct Busy<'a> {
     files: &'a FilesState,
@@ -247,6 +253,23 @@ impl FilesState {
             key,
             question,
         }
+    }
+
+    fn kept(&self, repo: &Path) -> Kept {
+        let once = self.once.lock().unwrap_or_else(|e| e.into_inner());
+        once.get(repo).cloned().unwrap_or_default()
+    }
+
+    /// `None` forgets the value.
+    fn keep_once(&self, repo: PathBuf, environment: &str, name: &str, value: Option<&str>) {
+        let mut once = self.once.lock().unwrap_or_else(|e| e.into_inner());
+        let envs = once.entry(repo).or_default();
+        let vars = envs.entry(environment.to_owned()).or_default();
+        match value {
+            Some(value) => drop(vars.insert(name.to_owned(), value.to_owned())),
+            None => drop(vars.remove(name)),
+        }
+        envs.retain(|_, vars| !vars.is_empty());
     }
 
     pub(super) fn is_busy(&self, plugin: &Plugin) -> bool {

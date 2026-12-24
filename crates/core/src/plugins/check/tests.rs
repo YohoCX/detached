@@ -613,6 +613,7 @@ fn files_test_checks_examples_host_calls_and_contract_failures() {
                 "name": "test",
                 "values": { "HOST": "https://example.test" },
                 "secrets": ["TOKEN"],
+                "places": { "HOST": "http-client.env.json", "TOKEN": "Kept in Detached" },
             }]
         })
     );

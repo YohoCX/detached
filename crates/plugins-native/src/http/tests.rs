@@ -9,7 +9,6 @@ use super::fill::{iso_utc, placeholders};
 use super::parse::{Body, HttpFile, parse};
 use super::read::{complete, read};
 use super::run::run;
-use super::script::{Source, captures};
 use super::server::{Host, serve};
 use super::{State, tools};
 
@@ -62,7 +61,9 @@ impl Host for Fake {
         match method {
             "host/environments" => Ok(json!({"environments": [
                 {"name": "dev", "values": {"host": "dev.test", "base": "https://{{host}}/v1", "both": "plain"},
-                 "secrets": ["key", "both"]},
+                 "secrets": ["key", "both"],
+                 "places": {"host": "http-client.env.json", "base": "http-client.env.json",
+                            "key": "Kept in Detached", "both": "http-client.private.env.json"}},
                 {"name": "prod", "values": {"host": "prod.test"}, "secrets": []},
             ]})),
             "host/send" => {
@@ -198,13 +199,8 @@ fn reads_the_format() {
         assert_eq!((body.len(), body[0].0), (5, 14));
         assert_eq!(body[3].1, "  \"note\": \"# not a ### comment\"");
         assert_eq!((login.timeout_ms, login.redirects), (Some(5000), false));
-        assert_eq!(
-            login.captures,
-            [
-                ("token".into(), Source::Body("/data/access token/0".into())),
-                ("code".into(), Source::Status),
-            ]
-        );
+        let notes: Vec<_> = login.notes().collect();
+        assert_eq!(notes[0].sets, ["token", "code"]);
         assert_eq!((list.title().as_str(), &*list.method), ("Список", "GET"));
         assert_eq!(list.url(), "{{api}}/items?page=1&size=20");
         assert_eq!((list.timeout_ms, list.redirects), (None, true));
@@ -235,42 +231,14 @@ fn names_what_is_wrong_and_goes_on() {
             (12, true, "The request has no URL"),
             (14, true, "Only HTTP requests are supported"),
             (19, true, "A file is sent only as the whole body, by"),
-            (22, false, "A script before a request is not supported"),
-            (27, false, "Only"),
-            (31, false, "Only"),
+            (27, false, "A script in its own file is not run"),
+            (31, false, "A script ends with"),
         ]
     );
     let titles: Vec<_> = file.requests.iter().map(|r| r.title()).collect();
     assert_eq!(titles, ["GET /users", "POST /", "GET /", "GET /"]);
     assert_eq!(file.requests[0].headers, []);
     assert!(parse("").requests.is_empty());
-}
-
-#[test]
-fn understands_only_what_it_can_keep() {
-    let kept =
-        |script: &str| captures(script).map(|found| found.into_iter().map(|c| c.1).collect());
-    let set = |value: &str| kept(&format!("client.global.set ( 'a', {value} )"));
-    let body = |at: &str| Some(vec![Source::Body(at.into())]);
-    assert_eq!(set("response.body"), body(""));
-    assert_eq!(set("response.body.a[0]['b/c'].d"), body("/a/0/b~1c/d"));
-    assert_eq!(
-        kept(
-            "client.global.set('a', response.status) /* and */ client.global.set('b', response.headers.valueOf(\"ETag\"));"
-        ),
-        Some(vec![Source::Status, Source::Header("ETag".into())])
-    );
-    for other in [
-        "'1'",
-        "response.body[i]",
-        "response.body.a.trim()",
-        "response.statusText",
-        "response.body.a + 1",
-    ] {
-        assert_eq!(set(other), None, "{other}");
-    }
-    assert_eq!(kept("client.test('ok', function() {})"), None);
-    assert_eq!(kept(" // nothing"), None);
 }
 
 #[test]
@@ -375,7 +343,7 @@ fn keeps_values_for_the_next_requests_of_the_repository() {
     let mut host = Fake::new([
         answer(200, r#"{"t": ["abc"]}"#),
         answer(200, ""),
-        answer(200, "{}"),
+        answer(200, r#"{"t": []}"#),
         answer(200, r#"{"t": ["⟦key⟧"]}"#),
     ]);
     let mut run = |path: &Path, text: &str| run_at(&mut state, &mut host, path, text, 1);
@@ -387,7 +355,7 @@ fn keeps_values_for_the_next_requests_of_the_repository() {
 
     let missed = run(&worktree, login).unwrap();
     assert_eq!(missed["state"], "warns");
-    assert_eq!(missed["title"], "200 OK, 340 ms, 2 B, no value for `token`");
+    assert_eq!(missed["title"], "200 OK, 340 ms, 9 B, no value for `token`");
     run(&worktree, login).unwrap();
     let hidden = run(&worktree, users).unwrap_err();
     assert!(hidden.contains("a response with a secret"), "{hidden}");
@@ -559,8 +527,19 @@ fn reads_marks_colors_and_problems() {
         ]
     );
     assert_eq!(on(4)[0], (0, 5, "name"));
-    assert_eq!(on(6), [(7, 16, "variable"), (23, 32, "variable")]);
-    assert_eq!(on(7)[0].2, "comment");
+    assert_eq!(
+        on(6),
+        [
+            (1, 5, "string"),
+            (7, 16, "variable"),
+            (18, 21, "string"),
+            (23, 32, "variable")
+        ]
+    );
+    assert_eq!(
+        on(7),
+        [(0, 4, "comment"), (23, 30, "string"), (49, 51, "comment")]
+    );
     assert_eq!(on(11), [(0, 1, "keyword"), (1, 8, "string")]);
     assert_eq!(on(14), [(0, 3, "variable"), (4, 6, "string")]);
 }
@@ -822,4 +801,277 @@ fn a_broken_or_huge_line_stops_nothing() {
     assert_eq!(said[2]["id"], 9);
     let said = served(&[send.as_bytes()]);
     assert_eq!(said[1]["result"]["content"][0]["text"], "Detached is gone");
+}
+
+/// As JetBrains' client writes it.
+const JETBRAINS: &str = r#"### Token
+# The client's own account.
+# @no-log
+POST {{base}}/token
+Content-Type: application/x-www-form-urlencoded
+
+grant_type = client_credentials &
+client_id = {{client}}
+
+> {%
+    client.test("token issued", function () {
+        client.assert(response.status === 200, `HTTP ${response.status}`);
+        client.assert(response.contentType.mimeType === "application/json");
+    });
+    const token = response.body.access_token;
+    client.global.set("auth", `Bearer ${token}`);
+%}
+
+### Import
+< {%
+    const rows = JSON.stringify({b: 1, a: [2, 3]});
+    request.variables.set("rows", rows);
+    client.global.set("sum", crypto.sha256().updateWithText(rows).digest().toHex());
+%}
+POST {{base}}/import
+Authorization: {{auth}}
+Content-Type: application/json
+
+{{rows}}
+
+### Result
+GET {{base}}/import/{{sum}}
+Authorization: {{auth}}
+X-Key: {{key}}
+"#;
+
+#[test]
+fn runs_a_file_as_jetbrains_writes_it() {
+    let mut state = State::default();
+    let mut token = answer(200, r#"{"access_token": "abc"}"#).unwrap();
+    token["headers"] = json!([["Content-Type", "application/json; charset=utf-8"]]);
+    let mut refused = answer(401, "{}").unwrap();
+    refused["headers"] = token["headers"].clone();
+    let mut host = Fake::new([Ok(refused), Ok(token), answer(200, ""), answer(200, "")]);
+    let mut run = |mark: usize| {
+        let text = JETBRAINS.replace("{{client}}", "me");
+        run_at(
+            &mut state,
+            &mut host,
+            Path::new("/none/a.http"),
+            &text,
+            mark,
+        )
+        .unwrap()
+    };
+    let refused = run(4);
+    assert_eq!(refused["state"], "bad");
+    let tests = json!([["token issued", "Failed: HTTP 401"]]);
+    assert_eq!(
+        (&refused["parts"][0]["title"], &refused["parts"][0]["rows"]),
+        (&json!("Tests"), &tests)
+    );
+    assert_eq!(refused["parts"][1]["title"], "Body");
+
+    let token = run(4);
+    assert_eq!(token["state"], "good");
+    assert_eq!(
+        token["parts"][0]["rows"],
+        json!([["token issued", "Passed"]])
+    );
+    run(25);
+    run(31);
+    assert_eq!(
+        host.sent[1]["body"],
+        "grant_type=client_credentials&client_id=me"
+    );
+    assert_eq!(host.sent[2]["body"], r#"{"b":1,"a":[2,3]}"#);
+    assert_eq!(host.sent[2]["headers"][0][1], "Bearer abc");
+    let sum = "624aa3ea7042901bcef37e94b42c6d36df022b895f88a1e019222f24b4deafea";
+    let url = host.sent[3]["url"].as_str().unwrap();
+    assert!(
+        url.starts_with(&format!("https://dev.test/v1/import/{sum}")),
+        "{url}"
+    );
+    assert_eq!(host.sent[3]["headers"][1][1], "{{key}}");
+}
+
+#[test]
+fn a_script_that_stops_keeps_the_request_from_being_sent() {
+    let mut host = Fake::new([answer(200, "")]);
+    let mut run = |text: &str| {
+        let path = Path::new("/none/a.http");
+        run_at(&mut State::default(), &mut host, path, text, 1).unwrap()
+    };
+    let stopped = run(
+        "###\n< {%\nclient.log('a', 1)\nclient.test('t', () => { client.assert(false) })\n\
+         crypto.md5().updateWithText(request.environment.get('key'))\n%}\nGET a.test",
+    );
+    assert_eq!(
+        (&stopped["title"], &stopped["state"]),
+        (&json!("Not sent"), &json!("bad"))
+    );
+    let rows = &stopped["parts"][0]["rows"];
+    assert_eq!(rows[0], json!(["t", "Failed: The check"]));
+    assert_eq!(rows[1][0], "Script, line 5");
+    assert!(
+        rows[1][1]
+            .as_str()
+            .unwrap()
+            .contains("the name of a secret"),
+        "{rows}"
+    );
+    assert_eq!(
+        stopped["parts"][2],
+        json!({"title": "Log", "kind": "text", "text": "a 1"})
+    );
+    // One that is not understood is left out.
+    assert_eq!(
+        run("###\n< {% while (true) {} %}\nGET a.test")["state"],
+        "good"
+    );
+    assert_eq!(host.sent.len(), 1);
+}
+
+fn read_in(state: &State, text: &str, environment: Value) -> Value {
+    let params = json!({"path": "/none/a.http", "text": text, "environment": environment});
+    read(state, &mut Fake::new([]), &params).unwrap()
+}
+
+#[test]
+fn a_file_is_cards_with_fields() {
+    let text = format!(
+        "{JETBRAINS}\n### Odd\nPUT a.test/{{{{$uuid}}}}\n\n{{\n  \"id\": {{{{sum}}}}\n}}\n> {{%\n    // why\n    for (;;) {{\n    }}\n%}}\n\
+         ### Long\nPOST a.test\n\n[\n\"{}\"\n]\n### File\nPOST a.test\n\n< ./x.json",
+        "x".repeat(200)
+    );
+    let got = read_in(&State::default(), &text, json!("dev"));
+    let cards = got["cards"].as_array().unwrap();
+    let (variable, plain) = (
+        |name: &str| json!({"variable": name}),
+        |text: &str| json!({"text": text}),
+    );
+    assert_eq!(
+        cards[0],
+        json!({
+            "line": 4,
+            "title": "Token",
+            "about": "The client's own account.",
+            "kind": "POST",
+            "head": [variable("base"), plain("/token")],
+            "rows": [
+                {"name": "Content-Type", "value": [plain("application/x-www-form-urlencoded")]},
+                {"name": "grant_type", "value": [plain("client_credentials")]},
+                {"name": "client_id", "value": [variable("client")]},
+            ],
+            "steps": [
+                {"when": "After", "text": "checks “token issued”"},
+                {"when": "After", "text": "sets auth"},
+            ],
+            "code": [],
+            "first": [],
+        })
+    );
+    let steps =
+        json!([{"when": "Before", "text": "sets rows"}, {"when": "Before", "text": "sets sum"}]);
+    assert_eq!(cards[1]["steps"], steps);
+    let first: Vec<_> = cards.iter().map(|card| card["first"].clone()).collect();
+    assert_eq!(
+        first[..4],
+        [json!([]), json!([4]), json!([4, 25]), json!([4, 25])]
+    );
+    assert_eq!(cards[3]["head"], json!([plain("a.test/{{$uuid}}")]));
+    let id =
+        json!([{"name": "JSON", "value": [plain("{ \"id\": "), variable("sum"), plain(" }")]}]);
+    assert_eq!(cards[3]["rows"], id);
+    let script = json!([{"title": "Script after", "language": "javascript", "text": "// why\nfor (;;) {\n}"}]);
+    assert_eq!(cards[3]["code"], script);
+    assert_eq!(
+        (
+            &cards[4]["code"][0]["title"],
+            &cards[4]["code"][0]["language"]
+        ),
+        (&json!("Body"), &json!("json"))
+    );
+    assert_eq!(
+        cards[5]["rows"],
+        json!([{"name": "File", "value": [plain("./x.json")]}])
+    );
+
+    // Once they have their values, nothing runs first.
+    let mut state = State::default();
+    let kept = [("auth", "Bearer abc"), ("sum", "1")];
+    let kept = kept.map(|(name, value)| (name.to_owned(), value.to_owned()));
+    state.keep(Path::new("/none/a.http"), kept.into());
+    let got = read_in(&state, &text, json!("dev"));
+    assert_eq!(got["cards"][2]["first"], json!([]));
+}
+
+#[test]
+fn tells_where_each_variable_has_its_value() {
+    let text = "@api = {{base}}/a\n@secret_api = {{api}}/{{key}}\nGET {{secret_api}}/{{auth}}/{{gone}}/{{$uuid}}\nX: {{own}} {{late}} {{key}}\n\n\
+         ###\n< {% request.variables.set('own', 1) %}\nPOST {{later}}\n\n> {% client.global.set('auth', response.status); client.global.set('late', 1) %}\n";
+    let mut state = State::default();
+    let kept = [("auth", "7"), ("late", "⟦key⟧"), ("later", "8")];
+    let kept = kept.map(|(name, value)| (name.to_owned(), value.to_owned()));
+    state.keep(Path::new("/none/a.http"), kept.into());
+    let got = read_in(&state, text, json!("dev"));
+    let by = "Set by POST {{later}}";
+    assert_eq!(
+        got["variables"],
+        json!([
+            {"name": "base", "state": "value", "text": "https://dev.test/v1", "place": "http-client.env.json, dev"},
+            {"name": "api", "state": "value", "text": "https://dev.test/v1/a", "place": "In this file"},
+            {"name": "key", "state": "secret", "place": "Kept in Detached, dev"},
+            {"name": "secret_api", "state": "value", "text": "https://dev.test/v1/a/{{key}}", "place": "In this file"},
+            {"name": "auth", "state": "made", "text": "7", "place": by, "from": 8},
+            {"name": "gone", "state": "missing", "place": ""},
+            {"name": "own", "state": "made", "place": by, "from": 8},
+            {"name": "late", "state": "made", "text": null, "place": by, "from": 8},
+            {"name": "later", "state": "made", "text": "8", "place": "Set by another file", "from": null},
+        ])
+    );
+    let spans = |got: &Value| -> Vec<Value> {
+        let problems = got["problems"].as_array().unwrap().iter();
+        problems
+            .map(|p| json!([p["line"], p["start"], p["end"], p["message"]]))
+            .collect()
+    };
+    let gone = json!([3, 28, 36, "Unknown variable `gone`"]);
+    let own = json!([4, 3, 10, "Unknown variable `own`"]);
+    assert_eq!(spans(&got), [gone.clone(), own.clone()]);
+
+    // With none picked the app says so once; a name that no environment has is still wrong.
+    let none = read_in(
+        &State::default(),
+        "GET {{host}}/é{{host}}{{x}}",
+        Value::Null,
+    );
+    assert_eq!(spans(&none), [json!([1, 22, 27, "Unknown variable `x`"])]);
+    assert_eq!(
+        none["variables"][0],
+        json!({"name": "host", "state": "missing", "place": "In dev, prod"})
+    );
+    let twice = read_in(&State::default(), "GET {{x}}{{key}}{{x}}", json!("prod"));
+    let spans: Vec<_> = spans(&twice).iter().map(|p| p[1].clone()).collect();
+    assert_eq!(spans, [9, 4, 16]);
+}
+
+#[test]
+fn a_value_for_no_environment_is_used_without_one() {
+    struct Once(Fake);
+    impl Host for Once {
+        fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+            match method {
+                "host/environments" => Ok(json!({"environments": [
+                    {"name": "", "values": {}, "secrets": ["id"], "places": {"id": "Until Detached closes"}},
+                ]})),
+                _ => self.0.call(method, params),
+            }
+        }
+    }
+    let mut host = Once(Fake::new([answer(200, "")]));
+    let params = json!({"path": "/none/a.http", "text": "GET a.test/{{id}}", "mark": 1});
+    let mut state = State::default();
+    let read = read(&state, &mut host, &params).unwrap();
+    let id = json!([{"name": "id", "state": "secret", "place": "Until Detached closes"}]);
+    assert_eq!((&read["variables"], &read["problems"]), (&id, &json!([])));
+    run(&mut state, &mut host, &params).unwrap();
+    assert_eq!(host.0.sent[0]["url"], "http://a.test/{{id}}");
+    assert!(host.0.sent[0].get("environment").is_none());
 }

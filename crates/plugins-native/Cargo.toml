@@ -22,5 +22,9 @@ name = "detached-http"
 path = "src/bin/detached-http.rs"
 
 [dependencies]
-serde_json.workspace = true
+base64 = "0.23"
+md-5 = "0.10"
+ring = "0.17"
+# JSON that a script sends or shows keeps the order of its keys.
+serde_json = { workspace = true, features = ["preserve_order"] }
 ureq = { version = "3.5", default-features = false, features = ["rustls"] }

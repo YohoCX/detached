@@ -1,6 +1,12 @@
 //! A file as cards with fields, and the values its variables have in an environment.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::{MAX_PART_BYTES, field, items, label, printable, words};
+
+/// Of rows, pieces, steps and the like in one card.
+const MAX_FIELDS: usize = 200;
 
 /// What one mark runs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,4 +93,64 @@ pub enum Keep {
     Secret,
     /// Memory, until Detached closes.
     Once,
+}
+
+pub(super) fn card(item: &Value, inside: impl Fn(&u32) -> bool) -> Option<Card> {
+    let line = field(item, "line").filter(&inside)?;
+    let row = |row: &Value| Row {
+        name: words(row, "name"),
+        value: pieces(row, "value"),
+    };
+    let step = |step: &Value| Step {
+        when: words(step, "when"),
+        text: words(step, "text"),
+    };
+    let first = items(item, "first").filter_map(|line| u32::deserialize(line).ok());
+    Some(Card {
+        line,
+        title: words(item, "title"),
+        about: words(item, "about"),
+        kind: words(item, "kind"),
+        head: pieces(item, "head"),
+        rows: items(item, "rows").take(MAX_FIELDS).map(row).collect(),
+        steps: items(item, "steps").take(MAX_FIELDS).map(step).collect(),
+        code: items(item, "code").take(MAX_FIELDS).map(code).collect(),
+        first: first
+            .filter(|first| *first != line && inside(first))
+            .take(MAX_FIELDS)
+            .collect(),
+    })
+}
+
+fn pieces(item: &Value, key: &str) -> Vec<Piece> {
+    items(item, key)
+        .filter_map(|piece| Piece::deserialize(piece).ok())
+        .map(|piece| match piece {
+            Piece::Text(text) => Piece::Text(label(&text)),
+            Piece::Variable(name) => Piece::Variable(label(&name)),
+        })
+        .take(MAX_FIELDS)
+        .collect()
+}
+
+fn code(item: &Value) -> Code {
+    let text = item.get("text").and_then(Value::as_str).unwrap_or_default();
+    Code {
+        title: words(item, "title"),
+        language: words(item, "language"),
+        text: printable(&text[..text.floor_char_boundary(MAX_PART_BYTES)]),
+    }
+}
+
+pub(super) fn variable(item: &Value, inside: impl Fn(&u32) -> bool) -> Option<Variable> {
+    let state = field(item, "state")?;
+    let shown = matches!(state, VariableState::Value | VariableState::Made);
+    let text = item.get("text").and_then(Value::as_str);
+    Some(Variable {
+        name: Some(words(item, "name")).filter(|name| !name.trim().is_empty())?,
+        state,
+        text: text.filter(|_| shown).map(label),
+        place: words(item, "place"),
+        from: field(item, "from").filter(inside),
+    })
 }

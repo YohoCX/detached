@@ -66,6 +66,7 @@ impl TestHost {
                     "name": "test",
                     "values": { "HOST": "https://example.test" },
                     "secrets": ["TOKEN"],
+                    "places": { "HOST": "http-client.env.json", "TOKEN": "Kept in Detached" },
                 }]
             })),
             "host/send" => Err(other("A test sends nothing")),

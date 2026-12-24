@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::base64;
 use crate::git::testutil::Sandbox;
+use crate::plugins::files::Keep;
 use crate::plugins::{self, Scope, accept, files, install, list, mcp, set_on};
 use crate::secrets;
 
@@ -177,6 +178,13 @@ fn environments_merge_profiles_and_env_files_and_give_only_names_of_secrets() {
                 "name": "dev",
                 "values": {"host": "https://sub.test", "common": "yes"},
                 "secrets": ["PRIV_KEY", "PROF_TOKEN", "shared"],
+                "places": {
+                    "host": "http-client.env.json",
+                    "common": "http-client.env.json",
+                    "PRIV_KEY": "http-client.private.env.json",
+                    "shared": "http-client.private.env.json",
+                    "PROF_TOKEN": "Kept in Detached",
+                },
             }]})
         );
     }
@@ -190,6 +198,109 @@ fn environments_merge_profiles_and_env_files_and_give_only_names_of_secrets() {
     fs::write(sub.join("http-client.env.json"), r#"{"dev":"#).unwrap();
     let error = environments(&sb.state, &sub).unwrap_err().to_string();
     assert!(error.contains("http-client.env.json"), "{error}");
+}
+
+#[test]
+fn a_variable_is_kept_in_the_nearest_env_file_and_the_rest_of_it_stays() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    let sub = repo.join("a/b");
+    fs::create_dir_all(&sub).unwrap();
+    let file = sub.join("x.http");
+    let save = |env: &str, name: &str, value: &str| {
+        keep_variable(&sb.state, &file, Some(env), (name, value), Keep::File)
+    };
+    let text = |dir: &Path| fs::read_to_string(dir.join("http-client.env.json")).unwrap();
+
+    save("dev", "user", "a \"b\"").unwrap();
+    let new = "{\n  \"dev\": {\n    \"user\": \"a \\\"b\\\"\"\n  }\n}\n";
+    assert_eq!(text(&sub), new);
+
+    let root = "{\n  \"stage\": {\n    \"z\": 1.10,\n    \"Security\": {\"y\": {}, \"a\": [1, 2]}\n  },\n  \"empty\": {},\n  \"odd\": 1\n}\n";
+    fs::write(repo.join("http-client.env.json"), root).unwrap();
+    // The nearest file with the environment, then the nearest one.
+    save("stage", "a", "1").unwrap();
+    save("stage", "z", "2").unwrap();
+    save("empty", "e", "3").unwrap();
+    save("prod", "p", "4").unwrap();
+    let kept = root
+        .replace("1.10", "\"2\"")
+        .replace("[1, 2]}", "[1, 2]},\n    \"a\": \"1\"")
+        .replace("\"empty\": {}", "\"empty\": {\n    \"e\": \"3\"\n  }");
+    assert_eq!(text(&repo), kept);
+    let near = new.replace("  }\n}", "  },\n  \"prod\": {\n    \"p\": \"4\"\n  }\n}");
+    assert_eq!(text(&sub), near);
+
+    let why = |done: Result<()>| {
+        let why = done.unwrap_err().to_string();
+        assert!(!why.contains("s3cret"), "{why}");
+        why
+    };
+    assert!(why(save("odd", "a", "s3cret")).contains("`odd` in"));
+    for name in ["", "a b", "a}", "{a", "a\n"] {
+        assert!(why(save("dev", name, "s3cret")).starts_with("A variable's name"));
+    }
+    fs::write(sub.join("http-client.env.json"), "{\"dev\": ").unwrap();
+    assert!(why(save("dev", "a", "s3cret")).contains("is not valid JSON"));
+
+    let private = repo.join(".git/detached/local/private/Requests/p.http");
+    fs::create_dir_all(private.parent().unwrap()).unwrap();
+    keep_variable(&sb.state, &private, Some("own"), ("a", "1"), Keep::File).unwrap();
+    assert!(text(&repo).contains("\"own\""));
+}
+
+#[test]
+fn a_variable_is_kept_as_a_secret_or_for_this_time() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    let file = repo.join("x.http");
+    let keep = |env: Option<&str>, name: &str, value: &str, to: Keep| {
+        keep_variable(&sb.state, &file, env, (name, value), to)
+    };
+    save(&sb, "dev", &[("OLD", "old-value")]);
+    keep(Some("dev"), "NEW", "first", Keep::Secret).unwrap();
+    keep(Some("dev"), "NEW", "second", Keep::Secret).unwrap();
+    keep(Some("fresh"), "A", "1", Keep::Secret).unwrap();
+    let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    assert_eq!(
+        secrets::values(&sb.state, "dev").unwrap(),
+        [pair("NEW", "second"), pair("OLD", "old-value")]
+    );
+    assert_eq!(environments(&sb.state, &file).unwrap(), ["dev", "fresh"]);
+    let taken = keep(Some("dev"), "NEW", "plain", Keep::File).unwrap_err();
+    assert_eq!(
+        taken.to_string(),
+        "`NEW` is a secret already: Kept in Detached"
+    );
+    for to in [Keep::File, Keep::Secret] {
+        let why = keep(None, "a", "1", to).unwrap_err().to_string();
+        assert_eq!(why, "Choose an environment first");
+    }
+
+    keep(None, "a", "for-now", Keep::Once).unwrap();
+    keep(Some("dev"), "OLD", "for-now", Keep::Once).unwrap();
+    let plugin = dummy_plugin(&sb);
+    let cancel = Cancel::default();
+    let mut host = Host::person(&sb.state, &plugin, &file, &cancel);
+    let mut all = || host.handle("host/environments", json!({})).unwrap()["environments"].take();
+    let now = all();
+    assert_eq!(
+        (&now[0]["name"], &now[0]["secrets"]),
+        (&json!(""), &json!(["a"]))
+    );
+    assert_eq!(now[1]["places"]["OLD"], "Until Detached closes");
+    assert!(!now.to_string().contains("for-now"));
+    assert_eq!(environments(&sb.state, &file).unwrap(), ["dev", "fresh"]);
+
+    // A value that is saved takes the place of the one for this time.
+    keep(Some("dev"), "OLD", "saved", Keep::Secret).unwrap();
+    assert_eq!(all()[1]["places"]["OLD"], "Kept in Detached");
+
+    let server = Server::start(|_| reply("200 OK", "", "ok"));
+    let url = format!("{}/{{{{a}}}}", server.url);
+    host.handle("host/send", json!({"method": "GET", "url": url}))
+        .unwrap();
+    assert_eq!(server.seen.lock().unwrap()[0].path(), "/for-now");
 }
 
 #[test]

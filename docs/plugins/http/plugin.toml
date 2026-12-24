@@ -2,7 +2,7 @@ detached    = 3
 id          = "http"
 name        = "HTTP"
 description = "Run .http and .rest request files and send requests from agents without exposing secrets."
-version     = "0.1.0"
+version     = "0.2.0"
 
 [[files]]
 extensions = ["http", "rest"]

@@ -351,6 +351,7 @@ pub(super) fn parse_read_result(value: &Value, text: &str) -> Result<ReadResult>
         let length = lengths.get(usize::try_from(line).ok()?.checked_sub(1)?)?;
         Some((line, *length))
     };
+    let inside = |line: &u32| *line > 0 && (*line as usize) <= lengths.len();
     let mark = |item: &Value| {
         Some(Mark {
             line: line(item)?.0,
@@ -369,12 +370,15 @@ pub(super) fn parse_read_result(value: &Value, text: &str) -> Result<ReadResult>
         })
     };
     let problem = |item: &Value| {
+        let (line, length) = line(item)?;
+        let span = field(item, "start").zip(field(item, "end"));
+        let span = span.filter(|(start, end)| start < end && *end <= length);
         Some(Problem {
-            line: line(item)?.0,
+            line,
             level: field(item, "level")?,
             message: label(item.get("message")?.as_str()?),
-            start: None,
-            end: None,
+            start: span.map(|span| span.0),
+            end: span.map(|span| span.1),
         })
     };
     Ok(ReadResult {
@@ -391,8 +395,14 @@ pub(super) fn parse_read_result(value: &Value, text: &str) -> Result<ReadResult>
             .take(MAX_LINE_NOTES)
             .collect(),
         environments: field(value, "environments").unwrap_or(false),
-        cards: Vec::new(),
-        variables: Vec::new(),
+        cards: items(value, "cards")
+            .filter_map(|item| form::card(item, inside))
+            .take(MAX_LINE_NOTES)
+            .collect(),
+        variables: items(value, "variables")
+            .filter_map(|item| form::variable(item, inside))
+            .take(MAX_LINE_NOTES)
+            .collect(),
         late: false,
     })
 }
@@ -419,7 +429,7 @@ pub(super) fn parse_run_result(value: &Value) -> Result<RunResult> {
         parts.push(part);
     }
     Ok(RunResult {
-        title: title(value),
+        title: words(value, "title"),
         // A state this build does not know is not shown as good.
         state: value.get("state").map_or(RunState::Good, |state| {
             RunState::deserialize(state).unwrap_or(RunState::Warns)
@@ -436,7 +446,7 @@ fn parse_part(item: &Value, kind: PartKind, limit: usize) -> (Part, usize) {
     let raw = item.get("text").and_then(Value::as_str).unwrap_or_default();
     let cut = raw.floor_char_boundary(limit);
     let part = Part {
-        title: title(item),
+        title: words(item, "title"),
         kind,
         text: Some(printable(&raw[..cut])),
         columns: Vec::new(),
@@ -466,7 +476,7 @@ fn parse_table_part(item: &Value, limit: usize) -> (Part, usize) {
         rows.push(row);
     }
     let part = Part {
-        title: title(item),
+        title: words(item, "title"),
         kind: PartKind::Table,
         text: None,
         columns,
@@ -512,12 +522,8 @@ fn field<'a, T: Deserialize<'a>>(item: &'a Value, key: &str) -> Option<T> {
     T::deserialize(item.get(key)?).ok()
 }
 
-fn title(item: &Value) -> String {
-    label(
-        item.get("title")
-            .and_then(Value::as_str)
-            .unwrap_or_default(),
-    )
+fn words(item: &Value, key: &str) -> String {
+    label(item.get(key).and_then(Value::as_str).unwrap_or_default())
 }
 
 /// One line for the screen.

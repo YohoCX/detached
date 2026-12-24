@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use super::script::{self, Source};
+use super::script::{Notes, Script};
 
 pub const SEPARATOR: &str = "###";
 
@@ -35,11 +35,15 @@ pub struct Problem {
     pub line: usize,
     pub error: bool,
     pub text: String,
+    /// The `{{name}}` it is about.
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Default)]
 pub struct Request {
     pub name: Option<String>,
+    /// The comments under its `###`.
+    pub about: Vec<String>,
     /// From its `###` to the next one.
     pub lines: Range<usize>,
     pub line: usize,
@@ -49,7 +53,8 @@ pub struct Request {
     pub body: Body,
     pub timeout_ms: Option<u64>,
     pub redirects: bool,
-    pub captures: Vec<(String, Source)>,
+    pub before: Vec<Script>,
+    pub after: Vec<Script>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -61,6 +66,19 @@ pub enum Body {
 }
 
 impl Request {
+    /// The scripts that are understood, those before the request first.
+    pub fn notes(&self) -> impl Iterator<Item = &Notes> {
+        let scripts = self.before.iter().chain(&self.after);
+        scripts.filter_map(|script| script.read.as_ref().ok())
+    }
+
+    pub fn has_type(&self, kind: &str) -> bool {
+        self.headers.iter().any(|(_, name, value)| {
+            name.eq_ignore_ascii_case("content-type")
+                && value.to_ascii_lowercase().starts_with(kind)
+        })
+    }
+
     pub fn url(&self) -> String {
         self.url.iter().map(|(_, part)| part.as_str()).collect()
     }
@@ -136,6 +154,7 @@ impl<'a> Parser<'a> {
             line,
             error,
             text: text.to_owned(),
+            name: None,
         });
     }
 
@@ -181,12 +200,7 @@ impl<'a> Parser<'a> {
                 }
             } else if line.starts_with('<') {
                 self.take(Kind::Script);
-                self.problem(
-                    self.at,
-                    false,
-                    "A script before a request is not supported; the request is still sent",
-                );
-                self.script(line);
+                request.before.extend(self.script(false));
             } else if line.is_empty() {
                 self.take(Kind::Target);
             } else {
@@ -197,6 +211,7 @@ impl<'a> Parser<'a> {
 
     fn setting(&mut self, text: &str, request: &mut Request) {
         let Some(setting) = text.strip_prefix('@') else {
+            request.about.push(text.trim_matches(['#', ' ']).to_owned());
             return;
         };
         let (key, value) = setting
@@ -282,15 +297,7 @@ impl<'a> Parser<'a> {
             if line.starts_with(">>") {
                 self.problem(at, false, "Saving a response to a file is not supported");
             } else if line.starts_with('>') {
-                match self.script(line).as_deref().and_then(script::captures) {
-                    Some(found) => request.captures.extend(found),
-                    None => self.problem(
-                        at,
-                        false,
-                        "Only `client.global.set` with a part of the response is supported; \
-                         the request is still sent",
-                    ),
-                }
+                request.after.extend(self.script(true));
             }
         }
         let said = |(_, line): &&(usize, &str)| !line.trim().is_empty() && comment(line).is_none();
@@ -325,17 +332,33 @@ impl<'a> Parser<'a> {
     }
 
     /// Reads a script that starts on the last read line up to its `%}`.
-    fn script(&mut self, line: &'a str) -> Option<String> {
-        let mut line = line.split_once("{%")?.1;
-        let mut script = String::new();
-        loop {
-            if let Some((end, _)) = line.split_once("%}") {
-                return Some(script + end);
-            }
-            script.push_str(line);
-            script.push('\n');
-            line = self.take(Kind::Script)?;
+    fn script(&mut self, is_after: bool) -> Option<Script> {
+        let at = self.at;
+        let mut line = self.lines[at - 1];
+        let Some(column) = line.find("{%").map(|start| start + 2) else {
+            let text = "A script in its own file is not run; the request is still sent";
+            self.problem(at, false, text);
+            return None;
+        };
+        line = &line[column..];
+        let mut text = String::new();
+        while !line.contains("%}") {
+            text = text + line + "\n";
+            let Some(next) = self.take(Kind::Script) else {
+                self.problem(at, false, "A script ends with `%}`; this one is not run");
+                return None;
+            };
+            line = next;
         }
+        text += line.split("%}").next().unwrap_or_default();
+        let script = Script::new(text, (at, column), is_after);
+        if let Err((line, what)) = &script.read {
+            let text = format!(
+                "The script is not run, it has {what}, which is not understood; the request is still sent"
+            );
+            self.problem(*line, false, &text);
+        }
+        Some(script)
     }
 }
 

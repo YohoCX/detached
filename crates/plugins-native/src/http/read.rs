@@ -1,14 +1,18 @@
 //! `files/read` and `files/complete`.
 
+use std::collections::BTreeMap;
+use std::ops::Range;
 use std::path::Path;
 
 use serde_json::{Value, json};
 
 use super::State;
 use super::fill::{BUILTINS, Env, Scope, placeholders};
-use super::parse::{Body, HttpFile, Kind, Problem};
+use super::form::{Form, is_json};
+use super::parse::{Body, HttpFile, Kind, Problem, Request};
 use super::parse::{SEPARATOR, comment, is_method, lines, parse, without_version};
-use super::run::{body_path, environments};
+use super::run::{body_path, environments, name_of};
+use super::script::{Kind as Word, lex};
 use super::server::Host;
 
 const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
@@ -34,55 +38,103 @@ pub fn read(state: &State, host: &mut dyn Host, params: &Value) -> Result<Value,
     let path = Path::new(params["path"].as_str().unwrap_or_default());
     let text = params["text"].as_str().ok_or("No text was given")?;
     let mut doc = parse(text);
+    let lines = lines(text);
     let mut problems = std::mem::take(&mut doc.problems);
     let envs = if text.contains("{{") {
         environments(host, path)
     } else {
         Ok(Vec::new())
     };
-    match envs {
-        Ok(envs) => problems.extend(unfilled(state, &envs, path, &doc)),
+    let asked = name_of(&params["environment"]).unwrap_or_default();
+    let known = envs.as_deref().unwrap_or_default();
+    let at = known.iter().position(|env| env.name == asked);
+    let picked = at.map_or(&[][..], |at| &known[at..=at]);
+    let kept = state.kept(path);
+    let scope = Scope {
+        variables: &doc.variables,
+        kept: &kept,
+        envs: picked,
+        ..Scope::default()
+    };
+    match &envs {
+        Ok(all) => {
+            // With none picked, a name is fine that any of them has.
+            let envs = if asked.is_empty() { all } else { picked };
+            problems.extend(unfilled(Scope { envs, ..scope }, path, &doc));
+        }
         Err(why) => problems.push(Problem {
             line: 1,
             error: false,
             text: format!("The environments cannot be read: {why}"),
+            name: None,
         }),
     }
-    problems.sort_by_key(|p| p.line);
+    problems.sort_by(|a, b| (a.line, &a.text).cmp(&(b.line, &b.text)));
     problems.dedup();
+    let form = Form {
+        doc: &doc,
+        lines: &lines,
+        scope,
+    };
+    let having = |name: &str| {
+        let has = |env: &&Env| !env.name.is_empty() && env.has(name);
+        known
+            .iter()
+            .filter(has)
+            .map(|env| env.name.clone())
+            .collect()
+    };
     let marks: Vec<Value> = doc
         .requests
         .iter()
         .map(|r| json!({"line": r.line, "title": r.title()}))
         .collect();
-    let problems: Vec<Value> = problems
-        .iter()
-        .map(|p| {
-            let level = if p.error { "error" } else { "warning" };
-            json!({"line": p.line, "level": level, "message": p.text})
-        })
-        .collect();
     Ok(json!({
         "marks": marks,
-        "colors": colors(text, &doc.kinds),
-        "problems": problems,
+        "colors": colors(&lines, &doc),
+        "problems": problems.iter().flat_map(|p| shown(p, &lines)).collect::<Vec<_>>(),
         "environments": true,
+        "cards": form.cards(),
+        "variables": form.variables(having),
     }))
 }
 
-/// What would stop a request in every environment.
-fn unfilled(state: &State, envs: &[Env], path: &Path, doc: &HttpFile) -> Vec<Problem> {
-    let mut problems = Vec::new();
-    let mut kept = state.kept(path);
-    for (name, _) in doc.requests.iter().flat_map(|r| &r.captures) {
-        kept.entry(name.clone()).or_default();
+/// One about a name is said at each place in its line where the name stands.
+fn shown(problem: &Problem, lines: &[&str]) -> Vec<Value> {
+    let level = if problem.error { "error" } else { "warning" };
+    let whole = json!({"line": problem.line, "level": level, "message": problem.text});
+    let line = lines.get(problem.line - 1).copied().unwrap_or_default();
+    let count = |at: usize| line[..at].chars().count();
+    let places = placeholders(line).into_iter();
+    let places = places.filter(|(_, name)| Some(*name) == problem.name.as_deref());
+    let mut all: Vec<_> = places
+        .map(|(span, _)| {
+            let mut one = whole.clone();
+            one["start"] = json!(count(span.start));
+            one["end"] = json!(count(span.end));
+            one
+        })
+        .collect();
+    if all.is_empty() {
+        all.push(whole);
     }
-    let scope = Scope {
-        variables: &doc.variables,
-        kept: &kept,
-        envs,
-    };
+    all
+}
+
+/// What would stop a request.
+fn unfilled(scope: Scope, path: &Path, doc: &HttpFile) -> Vec<Problem> {
+    let blank = |name: &String| (name.clone(), String::new());
+    let mut kept = scope.kept.clone();
+    let notes = doc.requests.iter().flat_map(Request::notes);
+    kept.extend(notes.flat_map(|notes| &notes.sets).map(blank));
+    let mut problems = Vec::new();
     for request in &doc.requests {
+        let own = request.notes().flat_map(|notes| &notes.own);
+        let scope = Scope {
+            own: &own.map(blank).collect(),
+            kept: &kept,
+            ..scope
+        };
         if let Err(found) = scope.request(request) {
             problems.extend(found);
         }
@@ -93,6 +145,7 @@ fn unfilled(state: &State, envs: &[Env], path: &Path, doc: &HttpFile) -> Vec<Pro
                 line: *line,
                 error: true,
                 text,
+                name: None,
             });
         }
     }
@@ -139,10 +192,11 @@ fn names(
     doc.variables
         .keys()
         .for_each(|name| add(name, "in this file"));
-    let captures = doc.requests.iter().flat_map(|r| &r.captures);
-    captures.for_each(|(name, _)| add(name, "from a response"));
+    let notes = doc.requests.iter().flat_map(Request::notes);
+    let made = notes.flat_map(|notes| notes.sets.iter().chain(&notes.own));
+    made.for_each(|name| add(name, "from a script"));
     let kept = state.kept(path);
-    kept.keys().for_each(|name| add(name, "from a response"));
+    kept.keys().for_each(|name| add(name, "from a script"));
     for env in environments(host, path).unwrap_or_default() {
         env.secrets.iter().for_each(|name| add(name, "secret"));
         env.values.keys().for_each(|name| add(name, "environment"));
@@ -196,9 +250,68 @@ impl Painter<'_> {
     }
 }
 
-fn colors(text: &str, kinds: &[Kind]) -> Vec<Value> {
+/// By line, the parts of it that have a color, in bytes.
+type Spans = BTreeMap<usize, Vec<(Range<usize>, &'static str)>>;
+
+const KEYWORDS: &str = "const let var if else return function true false null undefined for while \
+    new typeof throw try catch async await";
+
+/// The colors of JavaScript and of JSON, in a text that begins at `line` and `column`.
+fn code_colors(text: &str, (line, column): (usize, usize), spans: &mut Spans) {
+    for token in lex(text) {
+        let word = &text[token.span];
+        let kind = match token.kind {
+            Word::Comment => "comment",
+            Word::Number(_) => "number",
+            Word::Text(_) => "string",
+            Word::Name if KEYWORDS.split(' ').any(|own| own == word) => "keyword",
+            _ => continue,
+        };
+        let shift = if token.line == 0 { column } else { 0 };
+        let mut start = shift + token.column;
+        for (at, part) in word.split('\n').enumerate() {
+            let line = spans.entry(line + token.line + at).or_default();
+            line.push((start..start + part.len(), kind));
+            start = 0;
+        }
+    }
+}
+
+fn code_spans(doc: &HttpFile, lines: &[&str]) -> Spans {
+    let mut spans = Spans::new();
+    for request in &doc.requests {
+        for script in request.before.iter().chain(&request.after) {
+            let start = (script.line, script.column);
+            let count = script.text.matches('\n').count();
+            spans
+                .entry(script.line)
+                .or_default()
+                .push((0..script.column, "comment"));
+            code_colors(&script.text, start, &mut spans);
+            let last = script.line + count;
+            let end = lines[last - 1].rfind("%}").unwrap_or_default();
+            spans
+                .entry(last)
+                .or_default()
+                .push((end..end + 2, "comment"));
+            for line in script.line..last {
+                spans.entry(line).or_default();
+            }
+        }
+        if let Body::Text(body) = &request.body
+            && let Some((line, _)) = body.first().filter(|(_, line)| is_json(line))
+        {
+            let body: Vec<_> = body.iter().map(|(_, line)| line.as_str()).collect();
+            code_colors(&body.join("\n"), (*line, 0), &mut spans);
+        }
+    }
+    spans
+}
+
+fn colors(lines: &[&str], doc: &HttpFile) -> Vec<Value> {
+    let spans = code_spans(doc, lines);
     let mut colors = Vec::new();
-    for (at, (text, kind)) in lines(text).into_iter().zip(kinds).enumerate() {
+    for (at, (text, kind)) in lines.iter().zip(&doc.kinds).enumerate() {
         let end = text.len();
         let mut line = Painter {
             line: at + 1,
@@ -207,6 +320,14 @@ fn colors(text: &str, kinds: &[Kind]) -> Vec<Value> {
             column: 0,
             colors: &mut colors,
         };
+        if let Some(spans) = spans.get(&(at + 1)) {
+            for (span, kind) in spans {
+                line.filled(span.start, None);
+                line.filled(span.end, Some(kind));
+            }
+            line.filled(end, None);
+            continue;
+        }
         match kind {
             Kind::Separator => {
                 line.to(SEPARATOR.len(), Some("keyword"));

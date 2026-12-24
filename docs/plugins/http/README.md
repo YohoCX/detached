@@ -12,11 +12,38 @@ Opens `.http` and `.rest` files in the JetBrains HTTP client format:
   inline bodies or `< ./file` bodies inside the repository.
 - Placeholders `{{var}}`, built-ins `$uuid`, `$timestamp`, `$isoTimestamp`, `$randomInt`,
   per-request `# @timeout` and `# @no-redirect`.
-- Response capture `> {% client.global.set("token", response.body.access_token) %}` kept across
-  subsequent runs.
+- Scripts before a request (`< {% … %}`) and after it (`> {% … %}`), see below.
+- Each request is also given as a card with its address, headers, body and what its scripts do, and
+  each variable with its value and where it is kept. A secret has its name and place alone.
 - In the editor, each request gets a run button in the gutter, `Mod+Enter` runs the request at or
   above the caret, and responses appear beside the file (or below it when narrow) with JSON,
   headers and request tabs.
+
+## Scripts
+
+The plugin runs the JavaScript that files of JetBrains' client use, in bounds (100,000 steps, 1 MB of
+new text), without a JavaScript engine:
+
+- `const`, `let`, `var` (a value is never assigned anew), `if`/`else`, `return`, arrow functions and
+  `function (…) {…}`, texts and templates with `${…}`, lists, objects, `?:`, `?.`, `??`, `&&`, `||`,
+  comparisons and arithmetic.
+- `client.global.set/get/clear/isEmpty` (kept for the next requests of the repository until the plugin
+  stops), `client.test`, `client.assert`, `client.log`.
+- `response.status`, `response.body`, `response.headers.valueOf`, `response.contentType.mimeType`,
+  `request.variables.get/set` (for this request alone), `request.environment.get`.
+- `JSON.parse/stringify`, `parseInt`, `String`, `Number`; of a text `split`, `includes`, `startsWith`,
+  `endsWith`, `slice`, `substring`, `trim`, `replace`, `toLowerCase`, `toUpperCase`, `length`; of a list
+  `length`, `map`, `filter`, `join`, `includes`.
+- `crypto.sha256()`, `sha1()`, `md5()` and `crypto.hmac.sha256().withTextSecret(…)` with
+  `.updateWithText(…).digest().toHex()` or `.toBase64()`.
+
+A script with anything else (a loop, a regular expression, a script in its own file) is not run: the
+request is still sent, and a warning names the first thing that was not understood. Results of
+`client.test` and `client.assert` are the first part of a run, `Tests`; one that failed makes the run
+bad. A script that stops before a request keeps it from being sent.
+
+A secret reaches a script only as `⟦name⟧`: comparing, cutting or hashing it is refused, and a variable
+made of it is not sent.
 
 ## Environments and secrets
 
@@ -27,6 +54,7 @@ Environments come from:
   overrides.
 - `http-client.env.json` and `http-client.private.env.json` beside the file or in folders above it
   up to the repository root.
+- Values filled in for this time, which Detached holds in memory until it closes, as secrets.
 
 Every value in an env store profile or `http-client.private.env.json` is a secret. Secrets stay
 with Detached: the plugin receives names only, Detached fills `{{name}}` when sending, and hides

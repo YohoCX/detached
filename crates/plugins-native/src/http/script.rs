@@ -1,109 +1,142 @@
-//! The one script that is understood: `client.global.set("name", <a part of the response>)`.
+//! The scripts around a request: `< {% … %}` before it and `> {% … %}` after it.
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum Source {
-    /// A JSON pointer; empty means the whole body.
-    Body(String),
-    Header(String),
-    Status,
+mod lex;
+mod run;
+mod value;
+
+#[cfg(test)]
+mod tests;
+
+use super::Values;
+use super::fill::Scope;
+use run::{HOLE, Stop, run};
+use value::{Js, data};
+
+pub use lex::{Kind, lex};
+
+/// A script of the file.
+#[derive(Debug)]
+pub struct Script {
+    /// Where its text begins: the line, and the place in it in bytes.
+    pub line: usize,
+    pub column: usize,
+    pub text: String,
+    /// What it does, or the line and the words of the first thing that is not understood.
+    pub read: Result<Notes, (usize, String)>,
 }
 
-/// `None` when the script does anything else.
-pub fn captures(script: &str) -> Option<Vec<(String, Source)>> {
-    let mut script = Script(script);
-    let mut found = Vec::new();
-    loop {
-        script.skip()?;
-        if script.0.is_empty() {
-            return (!found.is_empty()).then_some(found);
-        }
-        found.push(script.set()?);
-    }
+/// What a script does, without a run.
+#[derive(Debug, Default)]
+pub struct Notes {
+    /// The names of `client.global.set` and of `request.variables.set`.
+    pub sets: Vec<String>,
+    pub own: Vec<String>,
+    /// The names of `client.global.get`.
+    pub gets: Vec<String>,
+    /// In words.
+    pub steps: Vec<String>,
 }
 
-struct Script<'a>(&'a str);
-
-impl<'a> Script<'a> {
-    /// Skips spaces and comments; `None` for a comment without an end.
-    fn skip(&mut self) -> Option<()> {
-        loop {
-            self.0 = self.0.trim_start();
-            if self.0.starts_with("//") {
-                self.0 = self.0.split_once('\n').map_or("", |(_, rest)| rest);
-            } else if let Some(rest) = self.0.strip_prefix("/*") {
-                self.0 = rest.split_once("*/")?.1;
-            } else {
-                return Some(());
+impl Notes {
+    fn add(&mut self, path: &str, args: &[Js], in_test: bool) {
+        let text = args.first().map(Js::text).unwrap_or_default();
+        let is_known = args.first().is_some_and(|name| name.value().is_string());
+        let name = Some(text.clone()).filter(|name| is_known && !name.contains(HOLE));
+        let called = name.clone().unwrap_or_else(|| "a variable".into());
+        let step = match path {
+            "client.global.set" => {
+                self.sets.extend(name);
+                format!("sets {called}")
             }
-        }
-    }
-
-    fn eat(&mut self, token: &str) -> Option<()> {
-        self.skip()?;
-        self.0 = self.0.strip_prefix(token)?;
-        Some(())
-    }
-
-    fn string(&mut self) -> Option<&'a str> {
-        self.skip()?;
-        let quote = self.0.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-        let (text, rest) = self.0[1..].split_once(quote)?;
-        self.0 = rest;
-        (!text.is_empty() && !text.contains(['\\', '\n'])).then_some(text)
-    }
-
-    fn word(&mut self) -> Option<&'a str> {
-        let end = self
-            .0
-            .find(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '$'))
-            .unwrap_or(self.0.len());
-        let (word, rest) = self.0.split_at(end);
-        self.0 = rest;
-        (!word.is_empty()).then_some(word)
-    }
-
-    fn set(&mut self) -> Option<(String, Source)> {
-        self.eat("client.global.set")?;
-        self.eat("(")?;
-        let name = self.string()?.to_owned();
-        self.eat(",")?;
-        self.eat("response.")?;
-        let source = match self.word()? {
-            "status" => Source::Status,
-            "headers" => {
-                self.eat(".valueOf")?;
-                self.eat("(")?;
-                let header = self.string()?.to_owned();
-                self.eat(")")?;
-                Source::Header(header)
+            "request.variables.set" => {
+                self.own.extend(name);
+                format!("sets {called}")
             }
-            "body" => Source::Body(self.pointer()?),
-            _ => return None,
+            "client.global.get" => return self.gets.extend(name),
+            "client.global.clear" => format!("clears {called}"),
+            "client.test" => format!("checks “{text}”"),
+            "client.assert" if in_test => return,
+            "client.assert" => match args.get(1).map(Js::value) {
+                Some(message) if message.is_string() => format!("checks “{}”", args[1].text()),
+                _ => "checks the answer".into(),
+            },
+            _ => return,
         };
-        self.eat(")")?;
-        let _ = self.eat(";");
-        Some((name, source))
+        if !self.steps.contains(&step) {
+            self.steps.push(step);
+        }
+    }
+}
+
+/// The answer, as a script has it.
+pub struct Response {
+    status: u64,
+    body: Js,
+    headers: Vec<(String, String)>,
+}
+
+impl Response {
+    pub fn new(status: u64, body: Option<&str>, headers: Vec<(String, String)>) -> Self {
+        let body = body.unwrap_or_default();
+        let json = serde_json::from_str::<serde_json::Value>(body);
+        Self {
+            status,
+            body: json.map_or_else(|_| data(body), data),
+            headers,
+        }
     }
 
-    fn pointer(&mut self) -> Option<String> {
-        let mut pointer = String::new();
-        loop {
-            let step = if self.eat(".").is_some() {
-                self.word()?
-            } else if self.eat("[").is_some() {
-                let step = match self.string() {
-                    Some(key) => key,
-                    None => self
-                        .word()
-                        .filter(|w| w.bytes().all(|b| b.is_ascii_digit()))?,
-                };
-                self.eat("]")?;
-                step
-            } else {
-                return Some(pointer);
-            };
-            pointer.push('/');
-            pointer.push_str(&step.replace('~', "~0").replace('/', "~1"));
+    fn header(&self, name: &str) -> Option<String> {
+        let mut headers = self.headers.iter();
+        let found = headers.find(|(own, _)| own.eq_ignore_ascii_case(name));
+        found.map(|(_, value)| value.clone())
+    }
+}
+
+/// What a script may ask for.
+#[derive(Clone, Copy)]
+pub struct Around<'a> {
+    pub scope: Scope<'a>,
+    /// None before the request.
+    pub response: Option<&'a Response>,
+}
+
+/// What the scripts around one request made.
+#[derive(Default)]
+pub struct Made {
+    pub globals: Values,
+    /// For this request alone.
+    pub own: Values,
+    /// Each check, and why it failed.
+    pub checks: Vec<(String, Option<String>)>,
+    pub log: Vec<String>,
+    /// Names that were set to nothing.
+    pub missed: Vec<String>,
+}
+
+impl Script {
+    pub fn new(text: String, (line, column): (usize, usize), is_after: bool) -> Self {
+        let empty = Response::new(0, None, Vec::new());
+        let around = Around {
+            scope: Scope::default(),
+            response: is_after.then_some(&empty),
+        };
+        let read = run(&text, around, &mut Made::default(), false);
+        Self {
+            read: read.map_err(|stop| (line + stop.line, stop.why)),
+            line,
+            column,
+            text,
         }
+    }
+
+    /// Whether it came to its end; if not, a failed check says why.
+    pub fn run(&self, around: Around, made: &mut Made) -> bool {
+        let Err(Stop { line, why }) = run(&self.text, around, made, true) else {
+            return true;
+        };
+        let place = format!("Script, line {}", self.line + line);
+        made.checks.push((place, Some(why)));
+        false
     }
 }

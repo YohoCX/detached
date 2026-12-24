@@ -1,6 +1,7 @@
 //! Runs `.http` and `.rest` files (`detached-http`). Requests are sent by Detached, which alone knows the secrets.
 
 mod fill;
+mod form;
 mod parse;
 mod read;
 mod run;
@@ -18,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 type Values = BTreeMap<String, String>;
 
-/// What `client.global.set` kept, by repository.
+/// What scripts kept by `client.global.set`, by repository.
 #[derive(Default)]
 struct State(BTreeMap<PathBuf, Values>);
 
@@ -32,7 +33,7 @@ impl State {
     }
 
     fn keep(&mut self, file: &Path, values: Values) {
-        self.0.entry(repository(file)).or_default().extend(values);
+        self.0.insert(repository(file), values);
     }
 }
 

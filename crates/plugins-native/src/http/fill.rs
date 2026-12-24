@@ -22,19 +22,26 @@ pub struct Env {
     pub name: String,
     pub values: Values,
     pub secrets: Vec<String>,
+    /// Where each name is kept, in words.
+    pub places: Values,
 }
 
 impl Env {
+    pub fn has(&self, name: &str) -> bool {
+        self.values.contains_key(name) || self.secrets.iter().any(|own| own == name)
+    }
+
     pub fn list(answer: &Value) -> Vec<Self> {
         let list = answer["environments"].as_array().into_iter().flatten();
+        let pairs = |all: &Value| {
+            let all = all.as_object().into_iter().flatten();
+            all.map(|(name, value)| (name.clone(), plain(value)))
+                .collect()
+        };
         list.map(|env| Self {
             name: plain(&env["name"]),
-            values: env["values"]
-                .as_object()
-                .into_iter()
-                .flatten()
-                .map(|(name, value)| (name.clone(), plain(value)))
-                .collect(),
+            values: pairs(&env["values"]),
+            places: pairs(&env["places"]),
             secrets: env["secrets"]
                 .as_array()
                 .into_iter()
@@ -53,10 +60,33 @@ pub fn plain(value: &Value) -> String {
         .map_or_else(|| value.to_string(), str::to_owned)
 }
 
+#[derive(Clone, Copy)]
 pub struct Scope<'a> {
+    /// What scripts set for this request alone.
+    pub own: &'a Values,
     pub variables: &'a BTreeMap<String, (usize, String)>,
     pub kept: &'a Values,
     pub envs: &'a [Env],
+}
+
+impl Default for Scope<'_> {
+    fn default() -> Self {
+        Self {
+            own: const { &BTreeMap::new() },
+            variables: const { &BTreeMap::new() },
+            kept: const { &BTreeMap::new() },
+            envs: &[],
+        }
+    }
+}
+
+/// Where a name has its value.
+pub enum Found<'a> {
+    /// With its line.
+    File(usize, &'a str),
+    Script(&'a str),
+    Secret(&'a Env),
+    Value(&'a Env, &'a str),
 }
 
 pub struct Filled {
@@ -81,7 +111,48 @@ pub fn placeholders(text: &str) -> Vec<(Range<usize>, &str)> {
     found
 }
 
-impl Scope<'_> {
+pub fn is_builtin(name: &str) -> bool {
+    BUILTINS.iter().any(|(own, _)| *own == name)
+}
+
+impl<'a> Scope<'a> {
+    pub fn find(&self, name: &str) -> Option<Found<'a>> {
+        if let Some(text) = self.own.get(name) {
+            return Some(Found::Script(text));
+        }
+        if let Some((line, text)) = self.variables.get(name) {
+            return Some(Found::File(*line, text));
+        }
+        if let Some(text) = self.kept.get(name) {
+            return Some(Found::Script(text));
+        }
+        let mut envs = self.envs.iter();
+        if let Some(env) = envs.find(|env| env.secrets.iter().any(|own| own == name)) {
+            return Some(Found::Secret(env));
+        }
+        let mut values = self.envs.iter();
+        values.find_map(|env| Some(Found::Value(env, env.values.get(name)?)))
+    }
+
+    /// The value of `name` with all names in it filled but those of secrets.
+    pub fn filled(&self, name: &str) -> Option<String> {
+        let mut problems = Vec::new();
+        let text = self.text(0, &format!("{{{{{name}}}}}"), &mut problems);
+        problems.is_empty().then_some(text)
+    }
+
+    /// As `filled`, with secrets as Detached writes them in an answer.
+    pub fn for_script(&self, name: &str) -> Option<String> {
+        let value = self.filled(name)?;
+        let mut text = String::new();
+        let mut at = 0;
+        for (span, name) in placeholders(&value) {
+            text += &format!("{}⟦{name}⟧", &value[at..span.start]);
+            at = span.end;
+        }
+        Some(text + &value[at..])
+    }
+
     /// All of a request but a body that lies in a file.
     pub fn request(&self, request: &Request) -> Result<Filled, Vec<Problem>> {
         let mut problems = Vec::new();
@@ -144,6 +215,7 @@ impl Scope<'_> {
                     line,
                     error: true,
                     text,
+                    name: Some(name.to_owned()),
                 }),
             }
         }
@@ -160,26 +232,18 @@ impl Scope<'_> {
         if let Some(value) = builtin(name) {
             return Ok(value);
         }
-        let (line, text) = if let Some((line, text)) = self.variables.get(name) {
-            (*line, text)
-        } else if let Some(text) = self.kept.get(name) {
+        let (line, text) = match self.find(name) {
+            Some(Found::File(line, text)) => (line, text),
+            Some(Found::Value(_, text)) => (line, text),
+            Some(Found::Secret(_)) => return Ok(format!("{{{{{name}}}}}")),
             // A server must not name a secret that Detached would then fill in.
-            if text.contains("{{") || text.contains('⟦') {
+            Some(Found::Script(text)) if has_secret(text) => {
                 return Err(format!(
                     "`{name}` was kept from a response with a secret in it, so it is not sent"
                 ));
             }
-            return Ok(text.clone());
-        } else if self
-            .envs
-            .iter()
-            .any(|e| e.secrets.iter().any(|s| s == name))
-        {
-            return Ok(format!("{{{{{name}}}}}"));
-        } else if let Some(text) = self.envs.iter().find_map(|e| e.values.get(name)) {
-            (line, text)
-        } else {
-            return Err(format!("Unknown variable `{name}`"));
+            Some(Found::Script(text)) => return Ok(text.to_owned()),
+            None => return Err(format!("Unknown variable `{name}`")),
         };
         if within.contains(&name) {
             return Err(format!("Variable `{name}` refers to itself"));
@@ -191,8 +255,13 @@ impl Scope<'_> {
     }
 }
 
+/// Whether a value that a script made has a secret's name in it.
+pub fn has_secret(text: &str) -> bool {
+    text.contains("{{") || text.contains('⟦')
+}
+
 /// `a = 1 & b = 2 &` without the spaces that only set it out.
-fn form_line(line: &str) -> String {
+pub fn form_line(line: &str) -> String {
     let pair = |pair: &str| match pair.split_once('=') {
         Some((name, value)) => format!("{}={}", name.trim(), value.trim()),
         None => pair.trim().to_owned(),
