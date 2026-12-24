@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use tempfile::TempDir;
 
@@ -11,6 +11,30 @@ use crate::testutil::eventually;
 
 static GIT: LazyLock<PathBuf> =
     LazyLock::new(|| env::find_git(&std::env::var("PATH").unwrap()).unwrap());
+
+/// Removes `dir` when the process ends: a thread or a program that a test left at work may write
+/// into its folder again after the folder is gone.
+fn swept(dir: &Path) {
+    static DIRS: Mutex<Vec<PathBuf>> = Mutex::new(vec![]);
+    extern "C" fn sweep() {
+        for dir in DIRS.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+            _ = std::fs::remove_dir_all(dir);
+        }
+    }
+    let mut dirs = DIRS.lock().unwrap_or_else(PoisonError::into_inner);
+    if dirs.is_empty() {
+        // SAFETY: `sweep` touches statics alone, which outlive every exit handler.
+        unsafe { libc::atexit(sweep) };
+    }
+    dirs.push(dir.into());
+}
+
+/// A folder that stays until the tests end.
+pub fn folder() -> PathBuf {
+    let dir = tempfile::tempdir().unwrap().keep();
+    swept(&dir);
+    dir
+}
 
 /// A cached template directory held under a shared file lock so runs share and prune it safely.
 pub struct Template {
@@ -34,7 +58,9 @@ impl Sandbox {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Sandbox {
         let temp = crate::os::canonical(&std::env::temp_dir()).unwrap();
-        Self::in_dir(&temp)
+        let sandbox = Self::in_dir(&temp);
+        swept(sandbox.dir.path());
+        sandbox
     }
 
     fn in_dir(parent: &Path) -> Sandbox {

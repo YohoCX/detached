@@ -212,7 +212,7 @@ fn changed(cx: &mut VisualTestContext, file: &Path) -> bool {
 
 /// A loose file with `text`, opened and loaded.
 fn opened(cx: &mut VisualTestContext, name: &str, text: &str) -> PathBuf {
-    let file = tempfile::tempdir().unwrap().keep().join(name);
+    let file = detached_core::git::testutil::folder().join(name);
     std::fs::write(&file, text).unwrap();
     open(cx, &file);
     wait_until(cx, |cx| editor_text(cx).as_deref() == Some(text));
