@@ -93,6 +93,8 @@ pub struct UsageView {
     /// The numbers of Council in a repository of the open workspace.
     reviews: Option<(String, Entity<Reviews>, Subscription)>,
     asked: bool,
+    /// Council is to be scrolled to when it can be.
+    bring: bool,
     _subs: [Subscription; 6],
 }
 
@@ -135,6 +137,7 @@ impl UsageView {
             repo: RepoScope::default(),
             reviews: None,
             asked: false,
+            bring: false,
             _subs: [
                 Workspace::observe(cx, |this: &mut Self, cx| this.follow(cx)),
                 cx.observe_global::<Asked>(Self::answer),
@@ -160,6 +163,16 @@ impl UsageView {
             self.asked = true;
             self.repo = RepoScope::Pinned(repo);
             self.follow(cx);
+            self.bring = true;
+        }
+    }
+
+    /// Goes to Council once what stands above it and its own numbers have their height.
+    fn bring_council(&mut self, cx: &App) {
+        let counted = self.report.is_some() || self.error.is_some();
+        let read = (self.reviews.as_ref()).is_some_and(|(_, reviews, _)| reviews.read(cx).read(cx));
+        if self.bring && counted && read {
+            self.bring = false;
             self.body.scroll_to_top_of_item(1);
         }
     }
@@ -426,7 +439,7 @@ impl UsageView {
         });
         let export = button("usage.export", "Save as CSV")
             .quiet()
-            .disabled(self.report.is_none())
+            .disabled(self.report.as_ref().is_none_or(|r| r.totals.turns == 0))
             .on_click(cx.listener(|this, _, _, cx| this.export(cx)));
         row()
             .flex_none()
@@ -512,6 +525,13 @@ impl UsageView {
         let Some(report) = &self.report else {
             return empty("Counting…").into_any_element();
         };
+        if report.totals.turns == 0 {
+            let none = empty("No agent worked in this period.").id("usage.none");
+            return column()
+                .child(none)
+                .children(chart::machines(&self.notes))
+                .into_any_element();
+        }
         column()
             .gap(space::XL)
             .child(
@@ -526,7 +546,7 @@ impl UsageView {
                     )
                     .child(chart::sums(&report.totals, &self.notes, cx)),
             )
-            .child(chart::days(report, cx))
+            .children(chart::days(report, cx))
             .children(chart::limits(report, cx))
             .child(self.table(report, cx))
             .into_any_element()
@@ -541,6 +561,7 @@ impl Focusable for UsageView {
 
 impl Render for UsageView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.bring_council(cx);
         let bar = self.bar(cx);
         let dates = (self.picked == CUSTOM).then(|| self.dates(cx));
         let body = self.body(cx);

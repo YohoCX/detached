@@ -581,8 +581,8 @@ fn usage_screen_shows_whole_prompt_cache_notes_and_per_period_limit_shares(
     // Table footnote calls out both unrecorded cache (without "older") and old Codex input.
     let note = label(&mut app, "usage.cache.note").unwrap();
     assert!(
-        note.contains("Cache not recorded for 2 turn(s).")
-            && note.contains("Input includes cache for 1 older turn(s)"),
+        note.contains("Cache not recorded for 2 turns.")
+            && note.contains("Input includes cache for 1 older turn"),
         "{note}"
     );
 }
@@ -680,7 +680,7 @@ fn all_machines_is_default_merges_deduplicates_and_uses_cached_report_when_offli
     assert!(client.find("usage.chart.legend").is_some());
     assert_eq!(
         label(&mut client, "usage.machines.note").as_deref(),
-        Some("Never: missing")
+        Some("Never could not be reached")
     );
 
     // Take Studio offline and refresh: cached report counts with its date, Never stays missing.
@@ -691,8 +691,9 @@ fn all_machines_is_default_merges_deduplicates_and_uses_cached_report_when_offli
     });
     client.click("usage.refresh");
     wait_until(&mut client, |app| {
-        label(app, "usage.machines.note")
-            .is_some_and(|s| s.contains("Studio: as of ") && s.contains("Never: missing"))
+        label(app, "usage.machines.note").is_some_and(|s| {
+            s.contains("Studio: as of ") && s.contains("Never could not be reached")
+        })
     });
     assert_eq!(
         label(&mut client, "usage.total.turns").as_deref(),
@@ -711,7 +712,7 @@ fn all_machines_is_default_merges_deduplicates_and_uses_cached_report_when_offli
     });
     assert_eq!(
         label(&mut client, "usage.machines.note").as_deref(),
-        Some("Never: missing")
+        Some("Never could not be reached")
     );
 }
 
@@ -928,4 +929,16 @@ fn menu_foot_shows_the_limit_of_an_open_missions_model_else_the_default(cx: &mut
         .unwrap();
     });
     wait_until(&mut app, |app| label(app, "rail.limit.claude").is_none());
+}
+
+#[gpui_kit::test]
+fn a_period_without_work_says_so_once(cx: &mut TestAppContext) {
+    let mut app = open_app_with(cx, |sb| {
+        repo(sb, "alpha");
+    });
+    open_usage(&mut app);
+    wait_until(&mut app, |app| app.find("usage.none").is_some());
+    for id in ["usage.header", "usage.chart", "usage.table"] {
+        assert!(app.find(id).is_none(), "{id}");
+    }
 }

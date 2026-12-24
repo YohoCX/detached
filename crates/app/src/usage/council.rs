@@ -93,6 +93,12 @@ impl Reviews {
     pub fn any(&self, cx: &App) -> bool {
         (self.rounds.read(cx).value.as_ref()).is_some_and(|r| !r.records.is_empty())
     }
+
+    /// Whether the rounds were read, or could not be.
+    pub fn read(&self, cx: &App) -> bool {
+        let rounds = self.rounds.read(cx);
+        rounds.value.is_some() || rounds.error.is_some()
+    }
 }
 
 fn pct(a: usize, n: usize) -> String {
@@ -243,7 +249,7 @@ impl Reviews {
     ) -> impl IntoElement + use<> {
         let failed = banner(
             "council.stats.error",
-            format!("Couldn't load Stats: {error}"),
+            format!("Could not read the rounds of Council: {error}"),
         );
         let failed = failed.tone(Tone::Bad);
         let retry = button("council.stats.retry", "Retry")
@@ -272,7 +278,7 @@ impl Reviews {
 
     fn numbers(&self, stats: &Stats, cx: &Context<Self>) -> AnyElement {
         if stats.is_empty() && self.comparisons.is_empty() {
-            const NONE: &str = "No dispositions yet";
+            const NONE: &str = "No finding was fixed or dismissed yet.";
             return div()
                 .id("council.stats.empty")
                 .test_support()
@@ -308,8 +314,8 @@ impl Render for Reviews {
         let trouble = error.map(|error| self.trouble(error, loading, cx));
         let loading = loading.then(|| {
             let words = match self.stats {
-                Some(_) => "Refreshing Stats…",
-                None => "Loading Stats…",
+                Some(_) => "Reading the rounds again…",
+                None => "Reading the rounds…",
             };
             div()
                 .id("council.stats.loading")

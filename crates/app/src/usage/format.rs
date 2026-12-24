@@ -168,17 +168,12 @@ fn lines(first: Option<String>, t: &Totals) -> Option<String> {
 }
 
 fn gaps(t: &Totals) -> impl Iterator<Item = String> {
-    let gap = |n: u64, text: String| (n > 0).then_some(text);
-    let (unrecorded, included) = (t.cache_unrecorded_turns, t.input_includes_cache_turns);
+    let turns = |n: u64, one, many| (n > 0).then(|| kit::fmt::count(n as usize, one, many));
+    let unrecorded = turns(t.cache_unrecorded_turns, "turn", "turns");
+    let included = turns(t.input_includes_cache_turns, "older turn", "older turns");
     [
-        gap(
-            unrecorded,
-            format!("Cache not recorded for {unrecorded} turn(s)."),
-        ),
-        gap(
-            included,
-            format!("Input includes cache for {included} older turn(s), not recorded separately."),
-        ),
+        unrecorded.map(|n| format!("Cache not recorded for {n}.")),
+        included.map(|n| format!("Input includes cache for {n}, not recorded separately.")),
     ]
     .into_iter()
     .flatten()

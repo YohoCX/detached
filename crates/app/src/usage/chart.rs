@@ -10,14 +10,16 @@ use gpui_kit::{
 use kit::basis::{column, row, small, tiny, title};
 use kit::controls::tip;
 use kit::fmt::{count, tokens};
-use kit::patterns::empty;
 use kit::theme::Tone;
-use kit::tokens::{DOT, HAIR, bars, radius, space};
+use kit::tokens::{DOT, HAIR, bars, radius, space, width};
 
 use super::format::{
     as_of_date, cost, cost_missing, cost_source, share, share_tip, time, tokens_split,
 };
 use super::view::MachineNote;
+
+/// How wide a day may be, in letters.
+const BAR_MOST: usize = 6;
 
 fn ink(provider: &str, cx: &App) -> Hsla {
     let n = PROVIDERS
@@ -65,40 +67,43 @@ pub(super) fn sums(t: &Totals, notes: &[MachineNote], cx: &App) -> AnyElement {
             time(t.duration_ms),
             "while a turn ran".into(),
         ));
-    let machine_note = (!notes.is_empty()).then(|| {
-        let line = notes
-            .iter()
-            .map(|note| match note {
-                MachineNote::AsOf { name, saved_at_ms } => {
-                    format!("{name}: as of {}", as_of_date(*saved_at_ms))
-                }
-                MachineNote::Missing { name } => format!("{name}: missing"),
-            })
-            .collect::<Vec<_>>()
-            .join(" · ");
-        div()
-            .id("usage.machines.note")
-            .test_support()
-            .aria_label(line.clone())
-            .tooltip(tip(line.clone()))
-            .min_w_0()
-            .child(tiny(line).dim())
-    });
     column()
         .gap(space::SM)
         .pb(space::LG)
         .border_b(HAIR)
         .border_color(line(cx))
         .child(cards)
-        .children(machine_note)
+        .children(machines(notes))
         .into_any_element()
+}
+
+/// The machines whose numbers are old or not there.
+pub(super) fn machines(notes: &[MachineNote]) -> Option<impl IntoElement + use<>> {
+    let words = |note: &MachineNote| match note {
+        MachineNote::AsOf { name, saved_at_ms } => {
+            format!("{name}: as of {}", as_of_date(*saved_at_ms))
+        }
+        MachineNote::Missing { name } => format!("{name} could not be reached"),
+    };
+    let line = notes.iter().map(words).collect::<Vec<_>>().join(" · ");
+    (!line.is_empty()).then(|| {
+        div()
+            .id("usage.machines.note")
+            .test_support()
+            .aria_label(line.clone())
+            .tooltip(tip(line.clone()))
+            .min_w_0()
+            .child(tiny(line).tone(Tone::Waits))
+    })
 }
 
 fn line(cx: &App) -> Hsla {
     Tone::Ink.color(cx).opacity(0.1)
 }
 
-pub(super) fn days(report: &Report, cx: &App) -> AnyElement {
+/// None when no day has a turn.
+pub(super) fn days(report: &Report, cx: &App) -> Option<AnyElement> {
+    let (first, last) = (report.by_day.first()?, report.by_day.last()?);
     let most = report.by_day.iter().map(|d| d.totals.total_tokens()).max();
     let agents = report.by_provider.iter().map(|agent| {
         row()
@@ -116,14 +121,6 @@ pub(super) fn days(report: &Report, cx: &App) -> AnyElement {
                 .gap(space::MD)
                 .children(agents),
         );
-    let (Some(first), Some(last)) = (report.by_day.first(), report.by_day.last()) else {
-        return column()
-            .id("usage.chart")
-            .test_support()
-            .child(head)
-            .child(empty("No turns in this period."))
-            .into_any_element();
-    };
     let span = match first.day == last.day {
         true => first.day.clone(),
         false => format!("{} to {}", first.day, last.day),
@@ -131,7 +128,7 @@ pub(super) fn days(report: &Report, cx: &App) -> AnyElement {
     let days = report.each_day();
     let bars = days.iter().enumerate();
     let bars = bars.map(|(n, day)| bar(n, day, report, most.unwrap_or(1).max(1), cx));
-    column()
+    let chart = column()
         .id("usage.chart")
         .test_support()
         .child(head)
@@ -148,8 +145,8 @@ pub(super) fn days(report: &Report, cx: &App) -> AnyElement {
                 .border_color(line(cx))
                 .children(bars),
         )
-        .child(tiny(span).faint())
-        .into_any_element()
+        .child(tiny(span).faint());
+    Some(chart.into_any_element())
 }
 
 fn bar(n: usize, day: &DayRow, report: &Report, most: u64, cx: &App) -> AnyElement {
@@ -192,6 +189,7 @@ fn bar(n: usize, day: &DayRow, report: &Report, most: u64, cx: &App) -> AnyEleme
         .tooltip(tip(words))
         .flex_1()
         .min_w(bars::LEAST)
+        .max_w(width::letters(BAR_MOST))
         .h_full()
         .flex()
         .flex_col()
