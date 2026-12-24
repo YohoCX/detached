@@ -58,6 +58,11 @@ fn menu_covered(window: &Window, cx: &App) -> bool {
     pages::is_open(pages::MISSION, window, cx) && place.fill == Fill::Window && !place.hidden
 }
 
+/// Until the person says otherwise, it leaves the first start alone in the window.
+fn menu_hidden(window: &Window, cx: &App) -> bool {
+    ui_state::get(MENU_HIDDEN, cx).unwrap_or_else(|| pages::is_open(pages::FIRST, window, cx))
+}
+
 /// Whether the menu is on screen: beside the page, or over it in a narrow window.
 pub(crate) fn menu_shown(window: &Window, cx: &App) -> bool {
     if menu_covered(window, cx) {
@@ -67,13 +72,12 @@ pub(crate) fn menu_shown(window: &Window, cx: &App) -> bool {
         let page = pages::current(window, cx);
         return shell(window, cx).is_some_and(|s| s.read(cx).menu_over == Some(page));
     }
-    !ui_state::get(MENU_HIDDEN, cx).unwrap_or(false)
+    !menu_hidden(window, cx)
 }
 
 /// Whether the menu takes a place of its own beside the page.
 pub(super) fn menu_beside(window: &Window, cx: &App) -> bool {
-    let hidden = ui_state::get(MENU_HIDDEN, cx).unwrap_or(false);
-    !menu_covered(window, cx) && !hidden && !kit::frame::narrow(window)
+    !menu_covered(window, cx) && !menu_hidden(window, cx) && !kit::frame::narrow(window)
 }
 
 pub(crate) fn set_menu(shown: bool, window: &mut Window, cx: &mut App) {

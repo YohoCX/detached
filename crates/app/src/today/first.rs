@@ -2,17 +2,18 @@
 
 use detached_core::adapters::{self, Config, LoginStatus};
 use gpui_kit::{
-    App, AppContext, Context, Entity, Global, IntoElement, ParentElement, Render, Subscription,
-    Task, Window, prelude::FluentBuilder,
+    App, AppContext, Context, Entity, Global, IntoElement, ParentElement, Render, Styled,
+    Subscription, Task, Window, div,
 };
 use kernel::agents::{Agents, Edit};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::Icon;
-use kit::controls::{Button, button, tag};
+use kit::basis::{Icon, row};
+use kit::controls::{Button, button};
 use kit::fmt::count;
 use kit::patterns::{page, said, setting, settings};
+use kit::tokens::ICON;
 
 use crate::pages::{self, Page, PageSpec, Place};
 use crate::{remote, repos, settings, tour};
@@ -79,6 +80,8 @@ fn ready(cx: &App) -> bool {
     repositories(cx) > 0 || !remote::hosts(cx).is_empty()
 }
 
+const ADVISED: &str = "Advised: without one Detached is a git client";
+
 struct First {
     agents: Entity<Agents>,
     accounts: usize,
@@ -144,11 +147,11 @@ impl First {
         match (agents.loaded(), ready.is_empty(), out.is_empty()) {
             (false, ..) => ("Looking for agents here".into(), true),
             (_, false, _) => (format!("{} can work here", ready.join(", ")), true),
-            (_, _, false) => (format!("{}: not logged in", out.join(", ")), false),
-            _ => (
-                "None here yet. Without one Detached is a git client".into(),
+            (_, _, false) => (
+                format!("{} not logged in. {ADVISED}", out.join(", ")),
                 false,
             ),
+            _ => (format!("None here yet. {ADVISED}"), false),
         }
     }
 }
@@ -156,14 +159,23 @@ impl First {
 impl Render for First {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (repositories, machines) = (repositories(cx), remote::hosts(cx));
-        let row = |id: &'static str, name: &'static str, line: String, act: Button| {
+        let (good, dim) = (Tone::Good.color(cx), Tone::Dim.color(cx));
+        let part = |id: &str, name, icon: Icon, done: bool, line: String, act: Button| {
+            let (mark, ink) = if done {
+                (Icon::Check, good)
+            } else {
+                (icon, dim)
+            };
             setting(format!("first.{id}.row"), name)
+                .lead(div().text_color(ink).child(mark.size(ICON)))
                 .says(format!("first.{id}.state"), line)
                 .control(act)
         };
-        let own = row(
+        let own = part(
             "repositories",
             "Repositories",
+            Icon::Repo,
+            repositories > 0,
             match repositories {
                 0 => "A folder on the disk, or an address to clone".into(),
                 n => format!("{} here", count(n, "repository", "repositories")),
@@ -174,17 +186,20 @@ impl Render for First {
             }),
         );
         let (line, can) = self.agents(cx);
-        let agent = row(
+        let agent = part(
             "agents",
             "An agent",
+            Icon::Agent,
+            can && self.agents.read(cx).loaded(),
             line,
             button("first.agents", "Set up").on_click(|_, _, cx| settings::open(cx, "agents")),
-        )
-        .when(!can, |row| row.control(tag("Advised")));
+        );
         let names: Vec<_> = machines.iter().map(|m| m.name.as_str()).collect();
-        let machine = row(
+        let machine = part(
             "machines",
             "Another machine",
+            Icon::Machine,
+            !names.is_empty(),
             match names.is_empty() {
                 true => "Work in the repositories of another computer or a server".into(),
                 false => names.join(", "),
@@ -193,9 +208,11 @@ impl Render for First {
                 remote::open_connect(window, cx);
             }),
         );
-        let account = row(
+        let account = part(
             "accounts",
             "Accounts",
+            Icon::Key,
+            self.accounts > 0,
             match self.accounts {
                 0 => "GitHub, GitLab or Jira, for merge requests and issues".into(),
                 n => format!("{} here", count(n, "account", "accounts")),
@@ -214,8 +231,11 @@ impl Render for First {
             said("first.need", line, Tone::Dim)
         });
         page(pages::FIRST, "What Detached works with")
-            .action(start)
             .child(settings().children([own, agent, machine, account]))
-            .children(need)
+            .child(
+                row()
+                    .child(div().flex_1().min_w_0().children(need))
+                    .child(start),
+            )
     }
 }

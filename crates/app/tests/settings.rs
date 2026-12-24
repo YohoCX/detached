@@ -144,6 +144,8 @@ fn first_start_opens_with_nothing_here_and_starts_with_a_repository(cx: &mut Tes
     wait_until(app, |cx| cx.find("first.agents.state").is_some());
     let disabled = |app: &mut TestApp| app.find("first.start").unwrap().disabled();
     assert_eq!(disabled(app), Some(true));
+    let menu = |app: &mut TestApp| app.find("menu.hide").is_some();
+    assert!(!menu(app), "the first start has the window to itself");
     app.click("first.accounts");
     wait_until(app, |cx| cx.find("settings.accounts").is_some());
     app.update(|_, cx| settings::close(cx));
@@ -164,6 +166,7 @@ fn first_start_opens_with_nothing_here_and_starts_with_a_repository(cx: &mut Tes
     wait_until(app, |cx| {
         cx.update(|w, cx| pages::is_open(pages::TODAY, w, cx)) && cx.find("tour.card").is_some()
     });
+    assert!(menu(app));
 }
 
 #[gpui_kit::test]

@@ -358,10 +358,10 @@ impl Field {
                 let short = folder_name(&r.path).to_owned();
                 let folder = folders.get(&r.path).cloned();
                 let id = chip_id("today.repo", r, folder.as_deref());
+                let picked = self.picked.contains(&path);
                 button(id, short)
-                    .quiet()
-                    .icon(Icon::Repo)
-                    .toggles(self.picked.contains(&path))
+                    .icon(if picked { Icon::Check } else { Icon::Repo })
+                    .toggles(picked)
                     .when_some(folder, |b, f| b.aside(f))
                     .tip(r.path.clone())
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(&path, cx)))
@@ -515,7 +515,8 @@ impl Render for Field {
                 text.set_disabled(off, cx);
             }
         });
-        let place = row().gap(space::XS).flex_wrap();
+        // Out to the field's own edges, past the room the composer leaves over it.
+        let place = row().gap(space::XS).flex_wrap().mx(-space::SM);
         let place = match none {
             true => place.child(
                 button("today.addRepo", "Add a repository")
