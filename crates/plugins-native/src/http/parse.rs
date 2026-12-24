@@ -41,6 +41,9 @@ pub struct Problem {
 
 #[derive(Debug, Default)]
 pub struct Request {
+    /// After its `###`.
+    pub heading: Option<String>,
+    /// By `# @name`.
     pub name: Option<String>,
     /// The comments under its `###`.
     pub about: Vec<String>,
@@ -84,8 +87,8 @@ impl Request {
     }
 
     pub fn title(&self) -> String {
-        self.name
-            .clone()
+        (self.heading.clone())
+            .or_else(|| self.name.clone())
             .unwrap_or_else(|| format!("{} {}", self.method, path_of(&self.url())))
     }
 }
@@ -167,7 +170,7 @@ impl<'a> Parser<'a> {
         if let Some(title) = self.peek().and_then(|line| line.strip_prefix(SEPARATOR)) {
             self.take(Kind::Separator);
             let title = title.trim_start_matches('#').trim();
-            request.name = (!title.is_empty()).then(|| title.to_owned());
+            request.heading = (!title.is_empty()).then(|| title.to_owned());
         }
         self.preamble(&mut request);
         let Some(target) = self.take(Kind::Target) else {

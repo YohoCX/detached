@@ -184,7 +184,7 @@ fn send_one(state: &mut State, host: &mut dyn Host, args: &Value) -> Result<Stri
     let found: Vec<_> = doc
         .requests
         .iter()
-        .filter(|r| name.is_none_or(|name| r.title() == name))
+        .filter(|r| name.is_none_or(|name| r.title() == name || r.name.as_deref() == Some(name)))
         .collect();
     let [request] = found[..] else {
         if let (true, Some(problem)) = (doc.requests.is_empty(), doc.problems.first()) {

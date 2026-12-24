@@ -9,7 +9,7 @@ use super::parse::{Body, HttpFile, Kind, Request};
 use super::script::Script;
 
 /// What fits one line of a card, in characters.
-const ONE_LINE: usize = 100;
+const ONE_LINE: usize = 60;
 
 pub struct Form<'a> {
     pub doc: &'a HttpFile,

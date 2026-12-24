@@ -183,7 +183,8 @@ fn reads_the_format() {
         let [login, list, put, last] = &file.requests[..] else {
             panic!("{:?}", file.requests);
         };
-        assert_eq!((login.title().as_str(), login.line), ("login", 9));
+        assert_eq!((login.title().as_str(), login.line), ("Sign in", 9));
+        assert_eq!(login.name.as_deref(), Some("login"));
         assert_eq!((&*login.method, &*login.url()), ("POST", "{{api}}/token"));
         let header = |line, name: &str, value: &str| (line, name.to_owned(), value.to_owned());
         assert_eq!(

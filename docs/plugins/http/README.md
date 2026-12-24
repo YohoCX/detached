@@ -8,7 +8,7 @@ Rust binary `detached-http`.
 
 Opens `.http` and `.rest` files in the JetBrains HTTP client format:
 
-- Request separators `###`, named requests `# @name`, file variables `@var = value`, headers,
+- Request separators `###` with a title, names for agents `# @name`, file variables `@var = value`, headers,
   inline bodies or `< ./file` bodies inside the repository.
 - Placeholders `{{var}}`, built-ins `$uuid`, `$timestamp`, `$isoTimestamp`, `$randomInt`,
   per-request `# @timeout` and `# @no-redirect`.
