@@ -330,10 +330,13 @@ fn question_card<V: 'static>(
     }
     let ready = picks.answers(ask_id, questions, cx).is_some();
     let answered = entry.clone();
-    let send = button(SharedString::from(format!("{prefix}.answer.{i}")), "Answer")
-        .main()
-        .disabled(!ready)
-        .on_click(cx.listener(move |this, _, _, cx| get(this).send(&answered, cx)));
+    let send = button(
+        SharedString::from(format!("{prefix}.answer.{i}")),
+        "Send answer",
+    )
+    .main()
+    .disabled(!ready)
+    .on_click(cx.listener(move |this, _, _, cx| get(this).send(&answered, cx)));
     let skip = button(SharedString::from(format!("{prefix}.deny.{i}")), "Skip").quiet();
     card.answer(send)
         .answer(answers(skip, entry, Answer::Rejected))

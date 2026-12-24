@@ -98,11 +98,16 @@ impl ChatView {
                     .ok();
             }),
         };
-        let (session, ask) = (self.session.clone(), id.to_owned());
+        let (me, ask) = (self.me.clone(), id.to_owned());
         let skip = button(("chat.deny", i), if several { "Skip all" } else { "Skip" })
             .quiet()
-            .on_click(move |_, _, cx| {
-                Self::reply(&session, &ask, AskAnswer::Permission(Answer::Rejected), cx);
+            .on_click(move |_, window, cx| {
+                me.update(cx, |this, cx| {
+                    let no = AskAnswer::Permission(Answer::Rejected);
+                    Self::reply(&this.session, &ask, no, cx);
+                    this.focus(window, cx);
+                })
+                .ok();
             });
         card.answer(
             go.main()
@@ -236,7 +241,7 @@ impl ChatView {
         }
         let ask = key.to_owned();
         let (input, _) = choice.other.get_or_insert_with(|| {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Type your answer…"));
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Your answer"));
             let changed = cx.subscribe_in(
                 &input,
                 window,

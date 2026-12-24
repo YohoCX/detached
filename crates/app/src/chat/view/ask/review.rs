@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use detached_core::adapters::RepoTrust;
 use detached_core::backend::Question;
+use detached_core::sessions::MAIN;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
@@ -11,9 +12,7 @@ use kernel::calls::{AskAnswer, ChatAction};
 use kernel::chat::Chat;
 use kernel::repo::Repo;
 use kernel::session::{Answer, Item};
-use kernel::settings::Settings;
 use kernel::waiting::{Kind as WaitingKind, Waiting};
-use kernel::workspace::Workspace;
 use kit::basis::{code, small};
 use kit::controls::button;
 use kit::input::InputState;
@@ -32,19 +31,14 @@ pub(in crate::chat::view) struct Choice {
 }
 
 impl ChatView {
-    pub(super) fn ask_place(&self, cx: &App) -> (String, String) {
+    /// None in a mission's own folder, which the head over the chat names.
+    pub(super) fn ask_place(&self, cx: &App) -> Option<(String, String)> {
         let chat = self.session.read(cx);
-        let workspace = chat
-            .owner
-            .as_ref()
-            .and_then(|(id, _)| {
-                Settings::in_scope(cx, chat.scope())?
-                    .workspaces
-                    .iter()
-                    .find(|w| w.id == *id)
-            })
-            .map(|w| w.name.as_str())
-            .or_else(|| Workspace::get(cx).name(cx));
+        let own = chat.owner().is_some_and(|(_, id)| id != MAIN)
+            && !chat.checkouts.iter().any(|r| r.path == chat.repo);
+        if own {
+            return None;
+        }
         let checkout = crate::chat::chat_place(chat, cx);
         let branch = Repo::get_in(cx, chat.scope(), &chat.repo)
             .and_then(Repo::status)
@@ -55,15 +49,11 @@ impl ChatView {
                         .map(|h| kit::fmt::short_sha(h, 7).to_string())
                 })
             });
-        let checkout = match branch {
+        let label = match branch {
             Some(branch) => format!("{checkout} ({branch})"),
             None => checkout,
         };
-        let label = match workspace {
-            Some(ws) if !ws.is_empty() => format!("{ws} · {checkout}"),
-            _ => checkout,
-        };
-        (label, chat.repo.clone())
+        Some((label, chat.repo.clone()))
     }
 
     pub(super) fn choice(&mut self, key: &str, q: usize) -> &mut Choice {
@@ -156,7 +146,7 @@ impl ChatView {
         let p = chat.review.as_ref()?;
         let why = match chat.provider.repo_trust {
             RepoTrust::IsolateUntrusted => "They are skipped until then.".to_owned(),
-            RepoTrust::RequireTrust => format!("{} waits until then.", chat.provider.name),
+            RepoTrust::RequireTrust => format!("{} waits until then.", chat.provider.short_name),
         };
         let files = div()
             .id("chat.trust.items")

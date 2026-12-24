@@ -11,7 +11,7 @@ use detached_core::backend::{Choice, Question, StopReason, Tool};
 use detached_core::git::testutil::Sandbox;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AnyWindowHandle, HeadlessAppContext};
-use kernel::session::{Answer, Item, State};
+use kernel::session::{Answer, Back, Item, State};
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 use serde_json::{Value, json};
@@ -206,4 +206,124 @@ pub fn draw(out: &Path) {
     save(&mut s.cx, window, out, "chat-question");
     s.click("chat.agent");
     save(&mut s.cx, window, out, "chat-agent");
+    s.type_in("", Some("escape"));
+    s.said(answers(), State::Idle);
+    save(&mut s.cx, window, out, "chat-answer");
+    for (name, kind, title, input) in proposals() {
+        let asked = Tool {
+            status: None,
+            output: None,
+            ..tool(20, kind, title, input)
+        };
+        s.said(vec![asks(asked, vec![])], State::Running);
+        save(&mut s.cx, window, out, &format!("chat-ask-{name}"));
+    }
+}
+
+/// Each kind of block an answer may have, and what a turn leaves after it.
+fn answers() -> Vec<Item> {
+    let said = "## What I found\n\nThree places read the same file, see `crates/search/src/index.rs`.\n\n\
+        | Place | Before | Now |\n| --- | ---: | ---: |\n| Search field | 812 ms | 46 ms |\n\
+        | Go to file in a very long list of names | 640 ms | 38 ms |\n\n\
+        > The index changes only with the files.\n\n\
+        1. Read the files once.\n2. Keep what was read.\n   - and drop it on a change\n\n\
+        ```sh\ncargo bench --bench index -- --save-baseline main --measurement-time 30 --warm-up-time 5\n```\n\n\
+        - [x] Built\n- [ ] Released\n\n[The benchmark](https://example.com/bench) has the rest.";
+    let file = |path: &str, status: &str| {
+        serde_json::from_value(json!({
+            "path": path, "origPath": null, "index": ".", "worktree": status, "conflicted": false
+        }))
+        .unwrap()
+    };
+    vec![
+        Item::User("Show me the numbers.".into()),
+        Item::Text(said.into()),
+        Item::Changes {
+            id: "changed".into(),
+            repo: "/src/api".into(),
+            start: "a".into(),
+            end: "b".into(),
+            files: vec![file("src/index.rs", "M"), file("src/query.rs", "A")],
+            lines: Some((42, 7)),
+            back: Back::Idle,
+        },
+        Item::End {
+            stop: Some(StopReason::EndTurn),
+            ms: 134_000,
+            config: Default::default(),
+            record: None,
+        },
+        Item::User("And now?".into()),
+        Item::Error("The turn failed: the connection was lost".into()),
+    ]
+}
+
+/// What an agent proposes, by the name of its picture.
+fn proposals() -> Vec<(&'static str, &'static str, &'static str, Value)> {
+    let scope =
+        json!({"items": 2, "files": 4, "repos": 1, "owner_decisions": 1, "fits_context": true});
+    let estimate = json!({"duration_ms": 1_260_000, "samples": 5, "limit_share": {}});
+    let step = |item: &str| json!({"item": item, "check": "cargo test -p search", "paths": ["crates/search"]});
+    vec![
+        (
+            "mission",
+            "mission",
+            "",
+            json!({"brief": {
+                "goal": "Make the search quick in big projects", "limits": "No new dependency",
+                "acceptance": "Under 50 ms on 40,000 files", "verification": "cargo bench",
+                "decisions": ["Keep the index in memory"],
+                "workers": [{"repo": "/src/api", "brief": "Build the index once", "agent": {"model": "opus"}}],
+                "loops": [{"repo": "/src/web", "branch": "search", "steps": [], "budget": 900_000}],
+            }}),
+        ),
+        (
+            "worktrees",
+            kernel::workset::assembly::KIND,
+            "",
+            json!({"scope": scope, "estimate": estimate, "worktrees": ["api: feature/search from main", "web: feature/search from main"]}),
+        ),
+        (
+            "worker",
+            kernel::session::work::KIND,
+            "Build the index once",
+            json!({"scope": scope, "estimate": estimate, "checkout": "/src/api", "brief": "Build the index once and keep it.\nChange it only with the files."}),
+        ),
+        (
+            "plan",
+            kernel::session::plan_loop::KIND,
+            "",
+            json!({"checkout": "/src/api", "stage_branch": "search", "head": "3f2a9c1", "budget": 900_000, "steps": [step("Read the files once"), step("Drop what changed")]}),
+        ),
+        (
+            "council",
+            kernel::council::launch::KIND,
+            "",
+            json!({"repo": "api", "subject": "Review of feature/search", "budget": 900_000, "estimate": 640_000, "trusted": false, "why": "someone else wrote it"}),
+        ),
+        (
+            "issue",
+            kernel::jira::ACT_KIND,
+            "",
+            json!({"tracker": "Jira", "op": "transition", "key": "APP-12", "from": "To do", "to": "In progress", "summary": "Search is slow"}),
+        ),
+        (
+            "forge",
+            kernel::forge::ACT_KIND,
+            "comment on !142",
+            json!({"repo": "/src/api", "body": "The index is built once now."}),
+        ),
+        (
+            "process",
+            kernel::proc::DEFINE,
+            "dev server",
+            json!({"repo": "/src/web", "name": "dev", "command": "npm run dev"}),
+        ),
+        (
+            "finish",
+            kernel::finish::KIND,
+            "",
+            json!({"actions": ["Merge api into main", "Remove 2 worktrees", "Archive the mission"]}),
+        ),
+    ]
 }

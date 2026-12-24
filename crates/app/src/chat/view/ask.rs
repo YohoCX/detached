@@ -17,10 +17,9 @@ use gpui_kit::{
 };
 use kernel::calls::AskAnswer;
 use kernel::session::{Answer, Item};
-use kit::Tone;
 use kit::basis::{column, small, tiny};
 use kit::controls::{Button, button, context_menu, field};
-use kit::input::{InputEvent, InputState};
+use kit::input::{Escape, InputEvent, InputState};
 use kit::patterns::{Ask, ask, work};
 use kit::tokens::{CHEVRON, height, space};
 
@@ -31,11 +30,11 @@ use super::format::tool_title_in;
 use super::layout::file_menu;
 use super::transcript::RowCtx;
 use super::{At, ChatView};
-use crate::util::{clip, folder_name};
+use crate::util::folder_name;
 use kinds::Kind;
 
-/// The letters of a rule its button says; the rest is in its tip.
-const RULE: usize = 40;
+/// The letters of a rule its button says; a longer one is in its tip.
+const RULE: usize = 24;
 
 /// An ask as it stands in the talk.
 #[derive(Clone, Copy)]
@@ -128,13 +127,13 @@ impl ChatView {
     }
 
     /// Where it would be done, and the folder of that place.
-    fn place(&self, asked: Asked<'_>, kind: &Kind, cx: &App) -> (String, String) {
+    fn place(&self, asked: Asked<'_>, kind: &Kind, cx: &App) -> Option<(String, String)> {
         let input = asked.tool.input.as_ref();
         let repo = input
             .filter(|_| matches!(kind, Kind::Process | Kind::Forge))
             .and_then(|i| i["repo"].as_str());
         match repo {
-            Some(path) => (folder_name(path).to_owned(), path.to_owned()),
+            Some(path) => Some((folder_name(path).to_owned(), path.to_owned())),
             None => self.ask_place(cx),
         }
     }
@@ -149,16 +148,17 @@ impl ChatView {
         cx: &App,
     ) -> AnyElement {
         let chat = self.session.read(cx);
-        let (place, folder) = self.place(asked, kind, cx);
-        let who = &chat.provider.name;
-        let why = div()
-            .id(("chat.ask.place", i))
-            .test_support()
-            .aria_label(place.clone())
-            .aria_description(folder.clone())
-            .min_w_0()
-            .tooltip(kit::controls::tip(folder))
-            .child(small(format!("{who} asks, in {place}")).dim().wraps());
+        let who = chat.provider.short_name;
+        let why = self.place(asked, kind, cx).map(|(place, folder)| {
+            div()
+                .id(("chat.ask.place", i))
+                .test_support()
+                .aria_label(place.clone())
+                .aria_description(folder.clone())
+                .min_w_0()
+                .tooltip(kit::controls::tip(folder))
+                .child(small(format!("{who} asks, in {place}")).dim().wraps())
+        });
         let online = crate::chat::connected(chat, cx);
         let most = match ctx.pane_h > Pixels::ZERO {
             true => ctx.pane_h,
@@ -170,7 +170,7 @@ impl ChatView {
             .most(most)
             .when(count > 1, |a| a.aside(format!("1 of {count}")))
             .when_some(asked.danger, |a, d| a.part(danger(i, d)))
-            .part(why);
+            .when_some(why, Ask::part);
         let card = match kind {
             Kind::Questions => self.questions(card, i, asked, online, cx),
             _ => {
@@ -202,14 +202,25 @@ impl ChatView {
     fn permission(&self, card: Ask, i: usize, asked: Asked<'_>, kind: &Kind) -> Ask {
         let answers = kind.answers(asked.tool);
         let act = |id: &'static str, label: String, answer| {
-            let (session, ask) = (self.session.clone(), asked.id.to_owned());
-            button((id, i), label).on_click(move |_, _, cx| {
-                Self::reply(&session, &ask, AskAnswer::Permission(answer), cx);
+            let (me, ask) = (self.me.clone(), asked.id.to_owned());
+            button((id, i), label).on_click(move |_, window, cx| {
+                me.update(cx, |this, cx| {
+                    Self::reply(&this.session, &ask, AskAnswer::Permission(answer), cx);
+                    this.focus(window, cx);
+                })
+                .ok();
             })
         };
         let telling = self.telling.as_ref().filter(|t| t.ask == asked.id);
         if let Some(telling) = telling {
+            let me = self.me.clone();
             let input = field("chat.ask.telling", &telling.input, "What to do instead");
+            let input = div()
+                .capture_action(move |_: &Escape, window, cx| {
+                    cx.stop_propagation();
+                    me.update(cx, |this, cx| this.untell(window, cx)).ok();
+                })
+                .child(input);
             return card
                 .part(input)
                 .answer(self.tell_button(i, asked.id, "Send").main())
@@ -225,8 +236,12 @@ impl ChatView {
                 Some(_) => ("Always let it", "From now on it may"),
                 None => ("Always allow", "From now on allows"),
             };
-            act(id, format!("{word} {}", clip(rule, RULE)), Answer::Always)
-                .tip(format!("{tip} {rule}, with no question"))
+            let label = match rule.chars().count() > RULE {
+                true if rule.starts_with("this exact") => format!("{word} exactly this"),
+                true => word.to_owned(),
+                false => format!("{word} {rule}"),
+            };
+            act(id, label, Answer::Always).tip(format!("{tip} {rule}, with no question"))
         });
         let (id, label) = answers.no;
         let no = act(id, label.into(), Answer::Rejected).quiet();
@@ -251,13 +266,15 @@ impl ChatView {
         let me = self.me.clone();
         button(("chat.ask.untell", i), "Back")
             .quiet()
-            .on_click(move |_, _, cx| {
-                me.update(cx, |this, cx| {
-                    this.telling = None;
-                    cx.notify();
-                })
-                .ok();
+            .on_click(move |_, window, cx| {
+                me.update(cx, |this, cx| this.untell(window, cx)).ok();
             })
+    }
+
+    fn untell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.telling = None;
+        self.focus(window, cx);
+        cx.notify();
     }
 
     fn start_telling(&mut self, ask: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -286,10 +303,8 @@ impl ChatView {
         }
         let answer = AskAnswer::Permission(Answer::Rejected);
         Self::reply(&self.session, &telling.ask, answer, cx);
-        self.telling = None;
         self.give(text, cx);
-        self.focus(window, cx);
-        cx.notify();
+        self.untell(window, cx);
     }
 
     /// One line, which opens to what was asked.
@@ -317,12 +332,18 @@ impl ChatView {
                 .ok();
             });
         let details = open.then(|| {
-            let (place, _) = self.place(asked, kind, cx);
-            let place = div()
-                .id(("chat.ask.place", i))
-                .test_support()
-                .aria_label(place.clone())
-                .child(tiny(format!("{place}, {state}")).tone(Tone::Faint).wraps());
+            let place = self.place(asked, kind, cx).map(|(place, _)| {
+                let words = match kind {
+                    // Who allowed it, when and what came of it.
+                    Kind::Process => format!("{place}, {state}"),
+                    _ => format!("In {place}"),
+                };
+                div()
+                    .id(("chat.ask.place", i))
+                    .test_support()
+                    .aria_label(place)
+                    .child(tiny(words).faint().wraps())
+            });
             let parts = match kind {
                 Kind::Questions => self.answered_questions(asked, cx),
                 _ => self.ask_parts(i, asked, kind, title, cx),
@@ -330,7 +351,7 @@ impl ChatView {
             column()
                 .pl(CHEVRON + space::XS)
                 .pb(space::SM)
-                .child(place)
+                .children(place)
                 .children(parts)
         });
         self.row(i, self.ask_words(asked, kind, title, cx))

@@ -113,7 +113,7 @@ fn estimate_and_council_lines_omit_zero_and_unavailable_fields() {
     });
     assert_eq!(
         super::estimate_lines(&input),
-        ["Scope · 2 items · ~4 files · 1 repo · fits one context"]
+        ["2 items, about 4 files in 1 repository"]
     );
 
     let no_limit = json!({
@@ -123,8 +123,8 @@ fn estimate_and_council_lines_omit_zero_and_unavailable_fields() {
     assert_eq!(
         super::estimate_lines(&no_limit),
         [
-            "Scope · 1 item · ~1 file · 1 repo · fits one context",
-            "Estimated agent time · 1 min · 5 comparable runs"
+            "1 item, about 1 file in 1 repository",
+            "About 1 min, as 5 similar runs took"
         ]
     );
 

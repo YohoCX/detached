@@ -6,7 +6,7 @@ use std::path::Path;
 
 pub(super) use detached_core::backend::model_label;
 use detached_core::backend::{AgentChoice, Model, Tool, TurnConfig, effort_label};
-use detached_core::run_record::{Estimate, MIN_ESTIMATE_RUNS, Scope};
+use detached_core::run_record::{Estimate, Scope};
 use detached_core::sessions::mission::Brief;
 use kernel::doc::Location;
 use serde_json::Value;
@@ -99,11 +99,15 @@ pub(crate) fn ask_input(tool: &Tool) -> Option<(String, bool)> {
             let plan = format_field("Plan", &input["plan"]);
             return Some((format!("{plan}\n{reason}"), true));
         }
-        let mut lines = ["checkout", "stage_branch", "head"]
-            .map(|key| format_field(key, &input[key]))
-            .to_vec();
+        let mut lines = [
+            ("Folder", "checkout"),
+            ("Branch", "stage_branch"),
+            ("From", "head"),
+        ]
+        .map(|(name, key)| format_field(name, &input[key]))
+        .to_vec();
         if let Some(budget) = input["budget"].as_u64() {
-            lines.push(format!("Token budget {budget}"));
+            lines.push(format!("Budget: {} tokens", kit::fmt::tokens(budget)));
         }
         for (i, step) in input["steps"].as_array().into_iter().flatten().enumerate() {
             lines.push(format!(
@@ -118,7 +122,7 @@ pub(crate) fn ask_input(tool: &Tool) -> Option<(String, bool)> {
                     .filter_map(Value::as_str)
                     .collect::<Vec<_>>()
                     .join(", ");
-                lines.push(format!("Paths {paths}"));
+                lines.push(format!("Files: {paths}"));
             }
         }
         return Some((lines.join("\n"), true));
@@ -137,11 +141,8 @@ pub(crate) fn ask_input(tool: &Tool) -> Option<(String, bool)> {
     }
     if work && input.get("scope").is_some() {
         let mut lines = estimate_lines(input);
-        lines.extend(
-            ["checkout", "brief"]
-                .into_iter()
-                .map(|key| format_field(key, &input[key])),
-        );
+        lines.push(format_field("Folder", &input["checkout"]));
+        lines.push(format!("\n{}", input["brief"].as_str().unwrap_or_default()));
         return Some((lines.join("\n"), true));
     }
     let is_cmd = tool.is_command();
@@ -176,7 +177,7 @@ fn jira_ask_input(input: &Value) -> Option<String> {
             let key = input["key"].as_str().unwrap_or_default();
             let from = input["from"].as_str().unwrap_or_default();
             let to = input["to"].as_str().unwrap_or_default();
-            lines.push(format!("Transition {key}: {from} -> {to}"));
+            lines.push(format!("Move {key} from {from} to {to}"));
             if let Some(summary) = input["summary"].as_str().filter(|s| !s.is_empty()) {
                 lines.push(format!("Summary: {summary}"));
             }
@@ -275,51 +276,33 @@ fn estimate_lines(input: &Value) -> Vec<String> {
     let Ok(scope) = serde_json::from_value::<Scope>(input["scope"].clone()) else {
         return vec![];
     };
-    let count = |n, unit| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
-    let context = if scope.fits_context {
-        "fits one context"
-    } else {
-        "needs multiple contexts"
-    };
-    let mut scope_parts = vec![
-        "Scope".to_string(),
-        count(scope.items, "item"),
-        format!("~{}", count(scope.files, "file")),
-        count(scope.repos, "repo"),
-    ];
+    let count = |n, one, many| format!("{n} {}", if n == 1 { one } else { many });
+    let mut size = format!(
+        "{}, about {} in {}",
+        count(scope.items, "item", "items"),
+        count(scope.files, "file", "files"),
+        count(scope.repos, "repository", "repositories"),
+    );
     if scope.owner_decisions > 0 {
-        scope_parts.push(count(scope.owner_decisions, "owner decision"));
+        let yours = count(scope.owner_decisions, "decision", "decisions");
+        size += &format!(", {yours} of yours");
     }
-    scope_parts.push(context.into());
-    let mut lines = vec![scope_parts.join(" · ")];
-    if let Some(Ok(estimate)) = input
-        .get("estimate")
-        .map(|e| serde_json::from_value::<Estimate>(e.clone()))
-    {
-        match estimate {
-            Estimate {
-                duration_ms: Some(ms),
-                samples,
-                limit_share,
-            } => {
-                let duration = span((ms / 1000) as i64);
-                let mut parts = vec![format!(
-                    "Estimated agent time · {duration} · {samples} comparable runs"
-                )];
-                parts.extend(
-                    limit_share.into_iter().map(|(window, percent)| {
-                        format!("About {percent:.2}% of the {window} limit")
-                    }),
-                );
-                lines.push(parts.join(" · "));
-            }
-            Estimate { samples, .. } if samples > 0 => {
-                lines.push(format!(
-                    "{samples} of {MIN_ESTIMATE_RUNS} comparable runs for an estimate"
-                ));
-            }
-            _ => {}
-        }
+    if !scope.fits_context {
+        size += ", too large for one go";
+    }
+    let mut lines = vec![size];
+    let estimate = serde_json::from_value::<Estimate>(input["estimate"].clone()).ok();
+    if let Some((ms, estimate)) = estimate.and_then(|e| Some((e.duration_ms?, e))) {
+        let took = span((ms / 1000) as i64);
+        let mut parts = vec![format!(
+            "About {took}, as {} similar runs took",
+            estimate.samples
+        )];
+        parts.extend(
+            (estimate.limit_share.into_iter())
+                .map(|(window, percent)| format!("about {percent:.2}% of the {window} limit")),
+        );
+        lines.push(parts.join(", "));
     }
     lines
 }
@@ -398,7 +381,7 @@ pub(super) fn mission_layout(b: &Brief) -> MissionLayout {
             );
             let mut details = vec![label.clone()];
             if let Some(budget) = p.budget {
-                details.push(format!("Budget: {budget} tokens"));
+                details.push(format!("Budget: {} tokens", kit::fmt::tokens(budget)));
             }
             let a = agent(&p.agent);
             if !a.is_empty() {

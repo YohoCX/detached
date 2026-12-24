@@ -512,7 +512,7 @@ fn agent_jira_transition_shows_confirmation_card_and_approve_applies_it(cx: &mut
         .position(|item| item.contains("Update Jira"))
         .unwrap();
     let card_input = label(cx, ("chat.ask.input", idx)).unwrap_or_default();
-    assert!(card_input.contains("Transition DET-101"), "{card_input}");
+    assert!(card_input.contains("Move DET-101 from "), "{card_input}");
     assert!(card_input.contains("In Review"), "{card_input}");
     assert!(
         card_input.contains("Fix login timeout on slow networks"),

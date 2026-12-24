@@ -63,8 +63,11 @@ impl ChatView {
             return head.into_iter().chain(diff).collect();
         }
         let input = ask_input(asked.tool);
-        let same = input.as_ref().is_some_and(|(text, _)| text == title);
-        let head = !same && *kind != Kind::Forge && !title.is_empty();
+        // The title of a long command is its beginning.
+        let said = input
+            .as_ref()
+            .is_some_and(|(text, _)| text.starts_with(title));
+        let head = !said && !kind.is_prose() && *kind != Kind::Forge && !title.is_empty();
         let head = head.then(|| detail(i, title));
         let input = input.into_iter().flat_map(|(text, whole)| {
             let folded = (!whole).then(|| fold_input(&text)).flatten();
@@ -74,7 +77,11 @@ impl ChatView {
                 Some((short, _)) if !open => short,
                 _ => text,
             };
-            let said = code(text.clone()).dim().wraps().into_any_element();
+            let said = match kind.is_prose() {
+                true => small(text.clone()),
+                false => code(text.clone()),
+            };
+            let said = said.dim().wraps().into_any_element();
             [Some(exactly(i, text, said)), more].into_iter().flatten()
         });
         head.into_iter().chain(input).collect()

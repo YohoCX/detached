@@ -64,6 +64,12 @@ impl Kind {
         }
     }
 
+    /// Whether its terms are words, whose question says the title too, and not code.
+    pub(super) fn is_prose(self) -> bool {
+        use Kind::*;
+        matches!(self, Worker | Plan | Resume | Finish | Tracker)
+    }
+
     /// The question on the card.
     pub(super) fn title(self, tool: &Tool, questions: &[Question]) -> String {
         match self {

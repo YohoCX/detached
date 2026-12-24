@@ -135,7 +135,7 @@ fn a_host_chat_shows_the_full_permission_card_and_opens_host_files(cx: &mut Test
     assert!(label(app, ("chat.ask.place", i)).unwrap().contains("api"));
     assert_eq!(
         label(app, ("chat.always", i)).as_deref(),
-        Some("Always allow this exact command in this session")
+        Some("Always allow exactly this")
     );
     assert_eq!(label(app, ("chat.deny", i)).as_deref(), Some("Not now"));
     assert_eq!(label(app, ("chat.allow", i)).as_deref(), Some("Allow once"));
@@ -744,7 +744,7 @@ fn without_an_agent_the_message_waits_in_the_box_until_it_is_installed(cx: &mut 
     wait_until(cx, |cx| cx.find("chat.missing").is_some());
     assert_eq!(
         label(cx, "chat.missing").as_deref(),
-        Some("Claude Agent is not installed")
+        Some("Claude is not installed")
     );
     say(cx, "hello");
     settle(cx);
@@ -998,6 +998,12 @@ fn restart_reopens_an_exited_agent_without_sending_a_prompt(cx: &mut TestAppCont
     });
     assert!(cx.find("chat.restart").is_none());
     assert_eq!(prompts(), before);
+    let failed = index_of(cx, "exited with code 3");
+    assert_eq!(
+        label(cx, ("chat.retry", failed)).as_deref(),
+        Some("Try again"),
+        "what was asked last can be asked once more"
+    );
     say(cx, "session; after");
     wait_for_item(cx, &format!("resumed {conversation}"));
     wait_for_item(cx, "said after");
@@ -1219,7 +1225,7 @@ fn the_chat_names_what_runs_by_the_provider_s_label(cx: &mut TestAppContext) {
     let i = index_of(cx, "Allow Run");
     cx.update(|w, cx| {
         w.render_frame(cx);
-        let asks = format!("{} asks, in ", CLAUDE.name);
+        let asks = format!("{} asks, in ", CLAUDE.short_name);
         assert!(texts(w).iter().any(|t| {
             t.path().contains(&("chat.ask.place", i).into()) && t.text().starts_with(&asks)
         }));

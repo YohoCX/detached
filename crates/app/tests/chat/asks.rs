@@ -114,13 +114,12 @@ fn always_allow_hands_the_agent_no_rule_and_writes_no_settings(cx: &mut TestAppC
 #[gpui_kit::test]
 fn an_ask_card_shows_the_full_input_place_and_what_always_allows(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
-    let ws = cx.settings(|s| s.workspaces[0].name.clone());
-    let place = format!("{ws} · solo (main)");
+    let place = "solo (main)";
     let cmd = format!("{}\nrm -rf /tmp/hidden", "x".repeat(250));
     say(cx, &format!("ask Bash {}", json!({"command": cmd})));
     let i = index_of(cx, "Allow Run:");
     wait_until(cx, |cx| {
-        label(cx, ("chat.ask.place", i)).as_deref() == Some(&place)
+        label(cx, ("chat.ask.place", i)).as_deref() == Some(place)
     });
     assert_eq!(
         label(cx, ("chat.ask.input", i)).as_deref(),
@@ -130,10 +129,19 @@ fn an_ask_card_shows_the_full_input_place_and_what_always_allows(cx: &mut TestAp
         cx.find(("chat.ask.more", i)).is_none(),
         "Bash is never folded"
     );
+    assert!(
+        cx.find(("chat.ask.detail", i)).is_none(),
+        "its beginning is not said twice"
+    );
+    assert!(
+        cx.find(("chat.group", i - 1)).is_none(),
+        "a step that waits for a yes is not work yet"
+    );
     assert_eq!(
         label(cx, ("chat.always", i)).as_deref(),
-        Some("Always allow this exact command in this session")
+        Some("Always allow exactly this")
     );
+    assert!(description(cx, ("chat.always", i)).is_some_and(|d| d.contains("this exact command")));
     cx.click(("chat.deny", i));
     idle(cx);
 
@@ -149,14 +157,12 @@ fn an_ask_card_shows_the_full_input_place_and_what_always_allows(cx: &mut TestAp
         ),
     );
     let i = index_of(cx, "Allow Write: notes.txt waiting");
-    assert_eq!(
-        label(cx, ("chat.ask.place", i)).as_deref(),
-        Some(place.as_str())
-    );
+    assert_eq!(label(cx, ("chat.ask.place", i)).as_deref(), Some(place));
     let folded = label(cx, ("chat.ask.input", i)).unwrap();
     assert!(!folded.contains("line 8"), "folded at first: {folded}");
-    assert!(
-        label(cx, ("chat.always", i)).is_some_and(|l| l.starts_with("Always allow this exact"))
+    assert_eq!(
+        label(cx, ("chat.always", i)).as_deref(),
+        Some("Always allow exactly this")
     );
     assert!(cx.find(("chat.ask.more", i)).is_some());
     cx.click(("chat.ask.more", i));
@@ -619,9 +625,9 @@ fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut
     let i = index_of(cx, "Add worktrees");
     let card = &items(cx)[i];
     assert!(card.contains(&repo) && card.contains("mission-api") && card.contains("HEAD"));
-    assert!(
-        card.contains("3 items · ~11 files · 1 repo · 1 owner decision · needs multiple contexts")
-    );
+    assert!(card.contains(
+        "3 items, about 11 files in 1 repository, 1 decision of yours, too large for one go"
+    ));
     assert!(cx.find(("chat.always", i)).is_none());
     assert!(uncreated(cx));
     cx.click(("chat.assemble.decline", i));
@@ -825,9 +831,9 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
     let input = cx.find(("chat.ask.input", i)).unwrap();
     let shown = input.label().unwrap();
     assert!(shown.contains(&checkout) && shown.contains(brief));
-    assert!(shown.contains("1 item · ~2 files · 1 repo · 1 owner decision · fits one context"));
+    assert!(shown.contains("1 item, about 2 files in 1 repository, 1 decision of yours"));
     assert!(
-        shown.contains("4 of 5 comparable runs for an estimate"),
+        !shown.contains("similar runs"),
         "{shown}; {model:?} {effort:?}"
     );
     cx.click(("chat.work.decline", i));
@@ -839,8 +845,8 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
     let i = index_of(cx, "waiting");
     let input = cx.find(("chat.ask.input", i)).unwrap();
     let shown = input.label().unwrap();
-    assert!(shown.contains("Estimated agent time · 2 min · 5 comparable runs"));
-    assert!(shown.contains("About 2.50% of the 5h limit"));
+    assert!(shown.contains("About 2 min, as 5 similar runs took"));
+    assert!(shown.contains("about 2.50% of the 5h limit"));
     cx.click(("chat.work.start", i));
     wait_for_item(cx, "Started a worker in");
     conductor_idle(cx);
@@ -953,7 +959,7 @@ fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
         "plan-stage",
         "Add a result file",
         "Read the new file",
-        "Token budget 500",
+        "Budget: 500 tokens",
     ] {
         assert!(shown.contains(detail), "{shown}");
     }
@@ -1959,6 +1965,10 @@ fn asks_come_one_at_a_time_and_a_no_can_say_what_to_do_instead(cx: &mut TestAppC
         "an ask leaves the keyboard"
     );
 
+    cx.click(("chat.ask.tell", i));
+    cx.press("escape");
+    assert!(cx.find("chat.ask.telling").is_none());
+    assert_eq!(composer(cx).focused(), Some(true));
     cx.click(("chat.ask.tell", i));
     cx.input("say use trash instead");
     cx.press("enter");
