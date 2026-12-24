@@ -507,21 +507,21 @@ fn env_run_asks_the_owner_once_per_profile_in_each_tab(cx: &mut TestAppContext) 
     let (mut app, _) = open(cx);
     let run = format!("env run dev -- {GREET}");
     cli_in_tab(&mut app, &run);
-    wait_until(&mut app, |cx| cx.has_pending_prompt());
-    app.simulate_prompt_answer("Allow this profile");
+    wait_until(&mut app, |cx| cx.find("env.allow.go").is_some());
+    app.click("env.allow.go");
     wait_until(&mut app, |cx| greeted(cx) == 1);
     cli_in_tab(&mut app, &run);
     wait_until(&mut app, |cx| greeted(cx) == 2);
-    assert!(!app.has_pending_prompt());
+    assert!(app.find("env.allow.go").is_none());
     cli_in_tab(&mut app, "env run nope -- true");
-    wait_until(&mut app, |cx| cx.has_pending_prompt());
-    app.simulate_prompt_answer("Allow this profile");
+    wait_until(&mut app, |cx| cx.find("env.allow.go").is_some());
+    app.click("env.allow.go");
     wait_for_row(&mut app, |r| r.contains("No env profile \"nope\""));
     app.update(|w, cx| detached_app::dock::open("terminal", w, cx));
     settle(&app);
     cli_in_tab(&mut app, &run);
-    wait_until(&mut app, |cx| cx.has_pending_prompt());
-    app.simulate_prompt_answer("Deny");
+    wait_until(&mut app, |cx| cx.find("env.allow.go").is_some());
+    app.click("env.allow.cancel");
     wait_for_row(&mut app, |r| r.contains("did not allow"));
 }
 
@@ -553,7 +553,7 @@ fn env_run_is_refused_outside_a_tab_with_no_prompt(cx: &mut TestAppContext) {
         let said = outside(&mut app, nested);
         assert!(said.contains(REFUSED), "{said}");
     }
-    assert!(!app.has_pending_prompt());
+    assert!(app.find("env.allow.go").is_none());
 }
 
 #[gpui_kit::test]
@@ -580,11 +580,11 @@ fn env_run_twice_at_once_asks_once(cx: &mut TestAppContext) {
             ),
         );
     }
-    wait_until(&mut app, |cx| cx.has_pending_prompt());
-    app.simulate_prompt_answer("Allow this profile");
+    wait_until(&mut app, |cx| cx.find("env.allow.go").is_some());
+    app.click("env.allow.go");
     let greeted = |p| std::fs::read_to_string(p).is_ok_and(|s| s.trim() == "got-hello");
     wait_until(&mut app, |_| said.iter().all(greeted));
-    assert!(!app.has_pending_prompt());
+    assert!(app.find("env.allow.go").is_none());
 }
 
 #[gpui_kit::test]

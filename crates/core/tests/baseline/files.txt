@@ -1,5 +1,5 @@
 crates/app/src/files/markdown.rs src 1195
-crates/app/src/owner.rs src 847
+crates/app/src/owner.rs src 845
 crates/app/src/remote.rs src 868
 crates/core/src/adapters.rs src 1252
 crates/core/src/backend.rs src 840

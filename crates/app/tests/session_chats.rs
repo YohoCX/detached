@@ -128,7 +128,9 @@ fn a_working_chat_is_ended_from_the_switcher_but_neither_archived_nor_deleted(
     wait_until(app, |app| app.update(|_, cx| !chat.read(cx).busy(cx)));
     let id = app.update(|_, cx| chat.read(cx).conversation(cx).unwrap().to_owned());
     assert!(pick(app, "chat.delete"));
-    app.simulate_prompt_answer("Cancel");
+    let cancel = app.find("chat.delete.confirm.cancel").unwrap();
+    assert_eq!(cancel.focused(), Some(true), "Enter deletes nothing");
+    app.press("enter");
     settle(app);
     assert!(detached_core::chat_index::index(&app.sb.state).contains_key(&id));
     assert!(pick(app, "chat.end"));
@@ -176,7 +178,7 @@ fn a_chat_is_archived_and_another_deleted_from_the_switcher(cx: &mut TestAppCont
     assert!(under >= px(0.) && under <= row.size.height, "{under:?}");
     app.click("chat.delete");
     assert!(transcript.exists());
-    app.simulate_prompt_answer("Delete");
+    app.click("chat.delete.confirm.go");
     wait_until(app, |_| !transcript.exists());
     ended(app);
     switcher(app);

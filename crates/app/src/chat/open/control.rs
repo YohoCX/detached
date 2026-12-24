@@ -1,4 +1,4 @@
-use gpui_kit::{App, Entity, PromptLevel, Window};
+use gpui_kit::{App, Entity, Window};
 use kernel::calls::{AskAnswer, ChatAction, Scope, ScopeId, WriteOutcome};
 use kernel::chat::Chat;
 use kernel::doc::Doc;
@@ -84,15 +84,15 @@ fn confirm_stop(
         stop(cx);
         return;
     }
-    let answer = window.prompt(
-        PromptLevel::Warning,
+    let answer = crate::window::confirm(
+        "chat.stopGroup",
         "Stop this group?",
-        Some(&affected.join("\n")),
-        &["Cancel", "Stop group"],
-        cx,
-    );
+        affected.join("\n"),
+        ("Stop group", |_, _| ()),
+    )
+    .answer(window, cx);
     crate::spawn_window(window, cx, async move |cx| {
-        if matches!(answer.await, Ok(1)) {
+        if answer.await.is_ok() {
             let _ = cx.update(|_, cx| {
                 if kernel::inbox::stop_preview(cx, session.read(cx)) == affected {
                     stop(cx);

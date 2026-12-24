@@ -17,8 +17,9 @@ use detached_core::owner::{self, Ask, Bound, DisplayEnv, Server, Tabs};
 use detached_core::secrets;
 use futures::channel::mpsc;
 use futures::future::Shared;
+use futures::lock::Mutex;
 use futures::{FutureExt, StreamExt};
-use gpui_kit::{App, Global, GraphicalEnvironment, PromptLevel, Task, Window, WindowingRequest};
+use gpui_kit::{App, Global, GraphicalEnvironment, Task, Window, WindowingRequest};
 use kernel::blocking;
 #[cfg(unix)]
 use kernel::{activity::Activity, remote::devices};
@@ -52,6 +53,8 @@ type EnvApproval = Shared<Task<std::result::Result<(), &'static str>>>;
 struct Owner {
     /// Each tab's answer to `env run`, asked once and shared while it waits.
     allowed: HashMap<(u64, String), EnvApproval>,
+    /// One question at a time, as the next would take its place.
+    asking: Arc<Mutex<()>>,
     /// Serializes windowing transitions (`Show` and returning to headless).
     transition: Option<Transition>,
     /// Coalesces concurrent `Show` asks into one window open.
@@ -80,6 +83,7 @@ fn setup(
     kernel::pty::Ptys::get(cx).set_socket(socket, tabs.clone());
     cx.set_global(Owner {
         allowed: HashMap::new(),
+        asking: Arc::default(),
         transition: None,
         showing: None,
         windowing: Windowing::default(),
@@ -528,33 +532,27 @@ fn ask(
     cwd: &std::path::Path,
     cx: &mut App,
 ) -> Task<std::result::Result<(), &'static str>> {
-    let window = crate::shell::main_window(cx);
-    let msg = format!("Allow env profile {:?} in this terminal?", key.1);
-    let detail = format!(
-        "This permission applies to this profile until the terminal closes.
-Working directory: {}",
+    let turn = cx.global::<Owner>().asking.clone();
+    let title = format!("Allow env profile {:?} in this terminal?", key.1);
+    let says = format!(
+        "This permission applies to this profile until the terminal closes.\nWorking directory: {}",
         cwd.display()
     );
-    let prompt = |_, w: &mut Window, cx: &mut App| {
-        w.prompt(
-            PromptLevel::Warning,
-            &msg,
-            Some(&detail),
-            &["Allow this profile", "Deny"],
-            cx,
-        )
-    };
-    let prompt = window.and_then(|w| w.update(cx, prompt).ok());
     kernel::spawn_or(
         cx,
         || Err("The owner did not allow it."),
         async move |cx| {
-            let answer = match prompt {
+            let _turn = turn.lock().await;
+            let asked = cx.update(|cx| {
+                let go = ("Allow this profile", |_: &mut Window, _: &mut App| ());
+                let ask = |_, w: &mut Window, cx: &mut App| {
+                    crate::window::confirm("env.allow", title, says, go).answer(w, cx)
+                };
+                crate::shell::main_window(cx).and_then(|w| w.update(cx, ask).ok())
+            });
+            let answer = match asked {
                 None => Err("No window to ask in."),
-                Some(p) => match p.await {
-                    Ok(0) => Ok(()),
-                    _ => Err("The owner did not allow it."),
-                },
+                Some(answer) => answer.await.map_err(|_| "The owner did not allow it."),
             };
             if answer.is_err() {
                 cx.update_global::<Owner, _>(|o, _| o.allowed.remove(&key));

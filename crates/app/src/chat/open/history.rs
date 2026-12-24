@@ -346,19 +346,14 @@ impl ConversationHistory {
             .disabled(off)
             .on_click(move |window, cx| {
                 let target = self.clone();
-                let prompt = window.prompt(
-                    gpui_kit::PromptLevel::Warning,
+                let go = move |w: &mut Window, cx: &mut App| target.clone().apply(None, w, cx);
+                crate::window::confirm(
+                    "chat.delete.confirm",
                     "Delete this conversation?",
-                    target.delete_note().as_deref(),
-                    &["Delete", "Cancel"],
-                    cx,
-                );
-                crate::spawn_window(window, cx, async move |cx| {
-                    if matches!(prompt.await, Ok(0)) {
-                        _ = cx.update(|window, cx| target.apply(None, window, cx));
-                    }
-                })
-                .detach();
+                    self.delete_note().unwrap_or_default(),
+                    ("Delete", go),
+                )
+                .show(window, cx);
             });
         menu().item(archive).item(delete)
     }
