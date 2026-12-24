@@ -177,7 +177,7 @@ fn ports_screen_forwards_bytes_shows_pill_and_survives_workspace_switch(cx: &mut
     // A process says its port, and its menu forwards it.
     client.update(|w, cx| actions::dispatch(w, cx, "room.processes"));
     wait_until(&mut client, |cx| cx.find("processes.row.web").is_some());
-    let forward = format!("Forward port :{web_port}…");
+    let forward = format!("Forward port {web_port}");
     wait_until(&mut client, |cx| {
         cx.update(|w, cx| w.right_click("processes.row.web", cx));
         settle(cx);

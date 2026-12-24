@@ -50,6 +50,11 @@ fn open_form(cx: &mut VisualTestContext) {
     cx.click("processes.new");
 }
 
+fn more(cx: &mut VisualTestContext) {
+    cx.click("processes.more");
+    wait_until(cx, |cx| cx.find("processes.ready").is_some());
+}
+
 fn type_in(cx: &mut VisualTestContext, id: &str, text: &str) {
     cx.click(id.to_string());
     cx.input(text);
@@ -82,6 +87,12 @@ fn previewing_and_cancelling_a_check_leaves_its_definition_for_explicit_save_and
         cx.find(("processes.check.preview", 1usize)).is_some()
     });
     assert!(cx.find("processes.empty").is_some());
+    cx.click("processes.check.add");
+    assert_eq!(field_value(cx, "processes.name").as_deref(), Some("check"));
+    cx.click("processes.cancel");
+    wait_until(cx, |cx| {
+        cx.find(("processes.check.preview", 1usize)).is_some()
+    });
     cx.click(("processes.check.preview", 0usize));
     wait_label(cx, "processes.check.command", "pnpm run lint");
     assert_eq!(
@@ -260,6 +271,7 @@ fn a_duplicate_process_keeps_the_draft_for_a_different_name(cx: &mut TestAppCont
     type_in(cx, "processes.name", "dev");
     type_in(cx, "processes.command", "make watch");
     type_in(cx, "processes.folder", "client");
+    more(cx);
     type_in(cx, "processes.ready", "watching");
     cx.click("processes.profile");
     settle(cx);
@@ -353,6 +365,7 @@ fn a_defined_process_runs_to_ready_stops_and_another_shows_its_exit_and_error(
     open_form(cx);
     type_in(cx, "processes.name", "web");
     type_in(cx, "processes.command", serve);
+    more(cx);
     type_in(cx, "processes.ready", "listening on \\d+");
     cx.click("processes.save");
     wait_row(cx, "web", "Stopped");
@@ -374,7 +387,7 @@ fn a_defined_process_runs_to_ready_stops_and_another_shows_its_exit_and_error(
     cx.click("processes.save");
     wait_row(cx, "fail", "Stopped");
     cx.click("processes.start.fail");
-    wait_label(cx, "processes.state.fail", "Exited with 3");
+    wait_label(cx, "processes.state.fail", "Failed with code 3");
     assert_eq!(label(cx, "processes.dot.fail"), "Failed");
     assert_eq!(label(cx, "processes.log").trim(), "Error: port 3000 in use");
     let def = processes::get(&core(cx), &cx.sb.path("repos/main"), "fail").unwrap();
@@ -420,6 +433,7 @@ fn the_process_panel_uses_the_selected_host_for_edits_controls_and_logs(cx: &mut
     open_form(cx);
     type_in(cx, "processes.name", "web");
     type_in(cx, "processes.command", "echo from-host; exec sleep 60");
+    more(cx);
     type_in(cx, "processes.ready", "from-host");
     cx.click("processes.save");
     wait_row(cx, "web", "Stopped");
@@ -466,7 +480,7 @@ fn letting_agents_start_a_process_says_it_runs_code_as_the_owner_with_the_profil
     cx.click("processes.row.web");
     let before = label(cx, "processes.warning");
     assert!(
-        before.contains("Start access") && before.contains("outside its sandbox"),
+        before.contains("Start access") && before.contains("outside their sandbox"),
         "{before}"
     );
     let main = cx.sb.path("repos/main");
@@ -482,12 +496,49 @@ fn letting_agents_start_a_process_says_it_runs_code_as_the_owner_with_the_profil
     });
     let said = label(cx, "processes.warning");
     assert!(
-        said.contains("`npm run dev`")
-            && said.contains("outside its sandbox")
+        said.contains("outside their sandbox")
             && said.contains("dev: API_TOKEN")
             && !said.contains("not-a-real-secret"),
         "{said}"
     );
+}
+
+#[gpui_kit::test]
+fn a_process_form_saves_with_enter_and_keeps_its_words_through_escape(cx: &mut TestAppContext) {
+    let cx = &mut open(cx, |_, _| {});
+    open_form(cx);
+    cx.input("web");
+    type_in(cx, "processes.command", "npm run dev");
+    cx.press("escape");
+    wait_until(cx, |cx| cx.find("processes.form").is_none());
+    open_form(cx);
+    assert_eq!(field_value(cx, "processes.name").as_deref(), Some("web"));
+    assert_eq!(
+        field_value(cx, "processes.command").as_deref(),
+        Some("npm run dev")
+    );
+    cx.press("enter");
+    wait_row(cx, "web", "Stopped");
+    open_form(cx);
+    assert_eq!(field_value(cx, "processes.name").as_deref(), Some(""));
+}
+
+#[gpui_kit::test]
+fn deleting_a_process_asks_in_the_window(cx: &mut TestAppContext) {
+    let cx = &mut open(cx, |sb, main| {
+        processes::save(&sb.state, main, &dev_process()).unwrap();
+    });
+    wait_row(cx, "dev", "Stopped");
+    cx.click("processes.row.dev");
+    cx.click("processes.delete");
+    wait_until(cx, |cx| cx.find("processes.confirm").is_some());
+    cx.click("processes.confirm.cancel");
+    wait_until(cx, |cx| cx.find("processes.confirm").is_none());
+    assert!(cx.find("processes.row.dev").is_some());
+    cx.click("processes.delete");
+    cx.click("processes.confirm.go");
+    wait_until(cx, |cx| cx.find("processes.row.dev").is_none());
+    assert!(processes::get(&core(cx), &cx.sb.path("repos/main"), "dev").is_err());
 }
 
 #[gpui_kit::test]
@@ -600,7 +651,7 @@ fn long_process_names_and_errors_stay_bounded_at_narrow_130_percent(cx: &mut Tes
         .unwrap()
         .bounds();
     let del_b = cx.find("processes.delete").unwrap().bounds();
-    assert_eq!(cx.find("processes.restart").unwrap().disabled(), Some(true));
+    assert!(cx.find("processes.restart").is_none(), "nothing runs");
 
     assert!(
         new_btn.right() <= bar_before.right() + px(0.5),

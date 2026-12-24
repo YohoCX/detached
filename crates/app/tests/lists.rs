@@ -70,7 +70,7 @@ fn processes_log_virtualizes_off_screen_lines(cx: &mut TestAppContext) {
     wait_until(cx, |cx| cx.find("processes.row.burst").is_some());
     cx.click("processes.start.burst");
     wait_until(cx, |cx| {
-        label(cx, "processes.state.burst").as_deref() == Some("Exited with 0")
+        label(cx, "processes.state.burst").as_deref() == Some("Finished")
             && cx.find(("processes.log.line", 0usize)).is_some()
     });
     assert!(

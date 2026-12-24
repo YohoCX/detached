@@ -11,8 +11,8 @@ use detached_core::secrets::{self, Profiles};
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, ClickEvent, Context, Div, ElementId, EntityId,
-    FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, PromptLevel, Render,
-    Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render, Role,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription,
     UniformListScrollHandle, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::{Scope, ScopeId};
@@ -32,6 +32,7 @@ use crate::actions::{self, Group, Registration};
 use crate::dock::{self, DocKind};
 use crate::pages;
 use crate::panel::{self, Shelf, ToolSpec};
+use crate::window::confirm;
 
 mod api;
 mod form;
@@ -174,6 +175,8 @@ struct Processes {
     log_scroll: UniformListScrollHandle,
     log_target: Option<(ScopeId, String, String)>,
     form: Option<form::Form>,
+    /// A form closed with Escape, for the next opening.
+    draft: Option<form::Form>,
     error: Option<String>,
     busy: bool,
     job: u64,
@@ -202,6 +205,7 @@ impl Processes {
             log_scroll: UniformListScrollHandle::new(),
             log_target: None,
             form: None,
+            draft: None,
             error: None,
             busy: false,
             job: 0,
@@ -246,7 +250,7 @@ impl Processes {
             });
             (self.repo, self.selected, self.form, self.error) = (repo, None, None, None);
             (self.scripts, self.preview, self.ports) = (None, None, None);
-            self.log = None;
+            (self.log, self.draft) = (None, None);
             self.busy = false;
             self.job += 1;
         }
@@ -420,46 +424,44 @@ impl Processes {
         let scope = self.scope.id().clone();
         let running =
             procs::get_in(cx, &scope, &repo, &name).is_some_and(|proc| proc.read(cx).running());
-        let action = if running { "Stop and delete" } else { "Delete" };
-        let label = format!("{action} {name}");
-        let repository = format!("Repository: {repo}");
-        let prompt = window.prompt(
-            PromptLevel::Warning,
-            &format!("{label}?"),
-            Some(&repository),
-            &[action, "Cancel"],
-            cx,
-        );
+        let of = Workspace::get(cx).name_of(&repo).to_owned();
+        let (action, says) = match running {
+            true => (
+                "Stop and delete",
+                format!("It is running. It stops and leaves the processes of {of}."),
+            ),
+            false => ("Delete", format!("It leaves the processes of {of}.")),
+        };
+        let title = format!("Delete {name}?");
         let this = cx.weak_entity();
-        crate::spawn_window(window, cx, async move |cx| {
-            if matches!(prompt.await, Ok(0)) {
-                let _ = cx.update(|_, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        if this.scope.id() == &scope && this.repo.as_ref() == Some(&repo) {
-                            this.edit_process(Edit::Delete(name), true, cx);
-                        }
-                    });
-                });
-            }
-        })
-        .detach();
+        let go = move |_: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| {
+                if this.scope.id() == &scope && this.repo.as_ref() == Some(&repo) {
+                    this.edit_process(Edit::Delete(name.clone()), true, cx);
+                }
+            })
+            .ok();
+        };
+        confirm("processes.confirm", title, says, (action, go)).show(window, cx);
     }
 
     /// The page's name, or how many processes there are on a tab that has the name already.
     fn header(&self, count: usize, no_check: bool, cx: &mut Context<Self>) -> Div {
         let listed = self.form.is_none() && count > 0;
-        if self.fixed.is_some() && !listed {
+        if self.fixed.is_some() && self.form.is_none() && count == 0 {
             return div().flex_none().h(space::LG);
         }
-        let name = match (&self.fixed, count) {
-            (None, _) => title("Processes"),
-            (Some(_), 1) => small("1 process").dim(),
-            (Some(_), n) => small(format!("{n} processes")).dim(),
+        let name = match (&self.form, &self.fixed) {
+            (Some(form), _) => form.title().into_any_element(),
+            (None, None) => title("Processes").into_any_element(),
+            (None, Some(_)) => small(kit::fmt::count(count, "process", "processes"))
+                .dim()
+                .into_any_element(),
         };
         let right = row()
             .flex_none()
             .gap(space::XS)
-            .children(self.repo_picker(cx))
+            .children(self.repo_picker(cx).filter(|_| self.form.is_none()))
             .when(listed && no_check, |d| {
                 d.child(
                     button("processes.check.show", "Set up a check")
@@ -673,7 +675,9 @@ impl Render for Processes {
                 let this = cx.weak_entity();
                 move |window, cx| {
                     this.update(cx, |this, cx| {
-                        if this.form.take().is_some() {
+                        if let Some(form) = this.form.take() {
+                            this.draft = Some(form);
+                            this.error = None;
                             window.focus(&this.focus, cx);
                             cx.notify();
                             return true;

@@ -3,6 +3,7 @@
 use detached_core::host::Op;
 use detached_core::processes::{Agents, Definition, gate};
 use detached_core::secrets::Profiles;
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
@@ -11,8 +12,8 @@ use gpui_kit::{
 use kernel::proc::{self as procs, Proc, State};
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::{Icon, code, column, raised, row, small, tiny};
-use kit::controls::{Menu, MenuButton, button, dot, item, menu, segmented};
+use kit::basis::{Icon, column, raised, row, small, tiny};
+use kit::controls::{Button, Menu, MenuButton, button, dot, item, menu, segmented};
 use kit::patterns::list_row;
 use kit::tokens::{ICON_SMALL, space};
 
@@ -40,8 +41,8 @@ fn row_state(p: &Proc) -> String {
         State::Starting => "Starting".into(),
         State::Running if p.ready => "Running · ready".into(),
         State::Running => "Running".into(),
-        State::Exited(Some(0)) => "Exited with 0".into(),
-        State::Exited(Some(c)) => format!("Exited with {c}"),
+        State::Exited(Some(0)) => "Finished".into(),
+        State::Exited(Some(c)) => format!("Failed with code {c}"),
         State::Failed(_) => "Failed".into(),
     }
 }
@@ -60,20 +61,37 @@ fn warning(e: &Row, profiles: &Profiles) -> String {
     let Ok(def) = &e.def else {
         return String::new();
     };
-    let with = match &def.profile {
-        Some(p) => format!(
-            "with the env profile {p}: {}",
-            profiles
-                .get(p)
-                .map_or("no variables".into(), |v| v.join(", "))
-        ),
-        None => "with no env profile".into(),
-    };
+    let with = def.profile.as_ref().map(|p| {
+        let names = profiles.get(p).map(|v| v.join(", ")).unwrap_or_default();
+        format!(", with {p}: {names}")
+    });
     format!(
-        "Start access lets agents run code as you: `{}` runs repo files an agent can edit, \
-            outside its sandbox, {with}. Each start by an agent shows in its chat and in Events.",
-        def.command
+        "Start access lets agents run code as you, outside their sandbox: it runs files they \
+            can change{}.",
+        with.unwrap_or_default()
     )
+}
+
+/// Opens what listens on `port`: in the browser here, through a forward from a host.
+fn reach(port: u16, local: bool, window: &mut Window, cx: &mut App) {
+    match local {
+        true => crate::util::open_link(&format!("http://localhost:{port}"), cx),
+        false => crate::actions::dispatch(window, cx, "ports.open"),
+    }
+}
+
+/// A button on a row: a press on it is not one on the row.
+fn on_row(button: Button) -> impl IntoElement {
+    div()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(button)
+}
+
+fn reach_label(port: u16, local: bool) -> String {
+    match local {
+        true => format!("Open localhost:{port}"),
+        false => format!("Forward port {port}"),
+    }
 }
 
 impl Processes {
@@ -135,15 +153,22 @@ impl Processes {
             Ok(def) => def.command.clone(),
             Err(why) => why.clone(),
         };
-        let state = match (port, run, &e.def) {
-            (Some(port), ..) => format!("Running · port {port}"),
-            (None, Some(p), _) => row_state(p),
-            (None, None, Ok(_)) => "Stopped".into(),
-            (None, None, Err(_)) => "Unavailable".into(),
+        let state = match (run, &e.def) {
+            (Some(p), _) => row_state(p),
+            (None, Ok(_)) => "Stopped".into(),
+            (None, Err(_)) => "Unavailable".into(),
         };
+        let local = self.scope.id().is_local();
+        let port_id = SharedString::from(format!("processes.port.{}", e.name));
+        let listens = port.map(|port| {
+            let open = button(port_id, format!(":{port}")).quiet();
+            let open = open.tip(reach_label(port, local));
+            on_row(open.on_click(move |_, w, cx| reach(port, local, w, cx)))
+        });
         let facts = row()
             .flex_none()
             .gap(space::MD)
+            .children(listens)
             .child(
                 tracked(SharedString::from(format!("processes.state.{}", e.name)))
                     .aria_label(state.clone())
@@ -156,6 +181,7 @@ impl Processes {
             name.clone(),
         )
         .leading(lead)
+        .tip(under.clone())
         .under(under)
         .facts(facts)
         .picked(picked)
@@ -191,9 +217,7 @@ impl Processes {
                 this.selected = Some(name.clone());
                 this.control_op(name.clone(), op, cx);
             }));
-        // A press on it is not one on the row.
-        let place = div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        Some(place.child(act))
+        Some(on_row(act))
     }
 
     fn row_menu(
@@ -234,28 +258,16 @@ impl Processes {
                 m = m.item(op_item("start", "Start", Icon::Chevron, Op::Start, busy));
             }
             if let Some(port) = port {
-                let open = if local {
-                    item("open-browser", format!("Open in browser (:{port})"))
+                m = m.item(
+                    item("open-browser", reach_label(port, local))
                         .icon(Icon::External)
-                        .on_click(move |_, cx| {
-                            crate::util::open_link(&format!("http://localhost:{port}"), cx);
-                        })
-                } else {
-                    item("open-browser", format!("Forward port :{port}…"))
-                        .icon(Icon::External)
-                        .on_click(|w, cx| crate::actions::dispatch(w, cx, "ports.open"))
-                };
-                m = m.item(open);
+                        .on_click(move |w, cx| reach(port, local, w, cx)),
+                );
             }
             if let Some(def) = def.clone() {
                 let edit_entity = entity.clone();
                 let del_entity = entity.clone();
                 let del_name = name.clone();
-                let del_label = if running {
-                    "Stop & delete…"
-                } else {
-                    "Delete…"
-                };
                 m = m
                     .line()
                     .item(
@@ -267,7 +279,7 @@ impl Processes {
                             }),
                     )
                     .item(
-                        item("delete", del_label)
+                        item("delete", "Delete…")
                             .icon(Icon::Trash)
                             .danger()
                             .disabled(busy)
@@ -338,20 +350,17 @@ impl Processes {
     ) -> AnyElement {
         let running = run.is_some_and(Proc::running);
         let (restart, delete, edit) = (def.name.clone(), def.name.clone(), def.clone());
-        let delete_label = match running {
-            true => "Stop & delete…",
-            false => "Delete…",
-        };
         let buttons = row()
+            .flex_wrap()
             .gap(space::XS)
-            .child(
+            .children(running.then(|| {
                 button("processes.restart", "Restart")
                     .icon(Icon::Refresh)
-                    .disabled(!running || self.busy)
+                    .disabled(self.busy)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.control_op(restart.clone(), Op::Restart, cx);
-                    })),
-            )
+                    }))
+            }))
             .child(
                 button("processes.edit", "Edit")
                     .icon(Icon::Edit)
@@ -360,28 +369,27 @@ impl Processes {
                     })),
             )
             .child(
-                button("processes.delete", delete_label)
+                button("processes.delete", "Delete…")
                     .quiet()
                     .disabled(self.busy)
                     .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
                         this.confirm_delete(delete.clone(), w, cx);
                     })),
             );
-        let command = tracked("processes.detail")
-            .aria_label(e.name.clone())
-            .child(code(def.command.clone()).wraps());
         raised(cx)
+            .id("processes.detail")
+            .test_support()
+            .aria_label(e.name.clone())
             .w_full()
             .gap(space::MD)
             .my(space::XS)
-            .child(command)
             .children(
                 run.and_then(why)
                     .map(|why| small(why).tone(Tone::Bad).wraps()),
             )
             .child(buttons)
-            .child(self.agent_rights(e, def, cx))
             .child(self.process_log(run, window, cx))
+            .child(self.agent_rights(e, def, cx))
             .into_any_element()
     }
 
@@ -397,7 +405,7 @@ impl Processes {
         let agents = segmented(
             "processes.agents",
             "Agent access",
-            ["Agents: off", "Read its log", "Start, stop and restart"],
+            ["Nothing", "Read the log", "Start and stop"],
         )
         .picked(picked)
         .on_pick(move |ix, _, cx| {
@@ -421,6 +429,7 @@ impl Processes {
         column()
             .w_full()
             .gap(space::SM)
+            .child(small("Agents may").dim())
             .child(
                 div()
                     .id("processes.agents.scroll")
@@ -431,7 +440,7 @@ impl Processes {
             )
             .when(e.name == gate::NAME && level != Agents::Start, |d| {
                 d.child(
-                    small("Agents cannot run the check: it needs Start access.")
+                    small("Agents cannot run the check until they may start it.")
                         .dim()
                         .wraps(),
                 )

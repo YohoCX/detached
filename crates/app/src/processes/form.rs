@@ -2,12 +2,13 @@
 
 use detached_core::processes::{Agents, Definition, gate, scripts::Candidate};
 use gpui_kit::{
-    AnyElement, AppContext, ClickEvent, Context, Entity, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, prelude::FluentBuilder,
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, Focusable, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    prelude::FluentBuilder,
 };
 use kernel::proc::Edit;
 use kit::Tone;
-use kit::basis::{code, column, heading, raised, row, small, tiny};
+use kit::basis::{code, column, raised, row, small, tiny, title};
 use kit::controls::{FieldEvent, FieldState, button, field, select, tip};
 use kit::tokens::space;
 
@@ -24,9 +25,32 @@ pub(super) struct Form {
     ready: Entity<FieldState>,
     /// "" is no profile.
     pub profile: String,
+    /// Shows the fields few processes need.
+    more: bool,
+}
+
+impl Form {
+    pub(super) fn title(&self) -> impl IntoElement + use<> {
+        let name = self.editing.as_ref().map(|d| d.name.clone());
+        let words = match &name {
+            Some(name) => format!("Edit {name}"),
+            None => "New process".into(),
+        };
+        tracked("processes.editing")
+            .aria_label(name.unwrap_or_default())
+            .min_w_0()
+            .tooltip(tip(words.clone()))
+            .child(title(words))
+    }
+
+    fn valid(&self, cx: &App) -> bool {
+        let given = |field: &Entity<FieldState>| !field.read(cx).value().trim().is_empty();
+        given(&self.command) && (self.editing.is_some() || given(&self.name))
+    }
 }
 
 impl Processes {
+    /// Opens the form on `def`, or on a new process; one closed with Escape comes back as it was.
     pub(super) fn edit(
         &mut self,
         def: Option<Definition>,
@@ -37,6 +61,28 @@ impl Processes {
         if let Some(d) = &def {
             self.selected = Some(d.name.clone());
         }
+        let form = self.draft.take().filter(|f| f.editing == def);
+        let form = form.unwrap_or_else(|| Self::blank(def, window, cx));
+        let first = match form.editing {
+            Some(_) => &form.command,
+            None => &form.name,
+        };
+        window.focus(&first.read(cx).focus_handle(cx), cx);
+        self.form = Some(form);
+        self.error = None;
+        cx.notify();
+    }
+
+    fn add_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.draft = None;
+        self.edit(None, window, cx);
+        if let Some(form) = &self.form {
+            (form.name).update(cx, |name, cx| name.set_value(gate::NAME, window, cx));
+            window.focus(&form.command.read(cx).focus_handle(cx), cx);
+        }
+    }
+
+    fn blank(def: Option<Definition>, window: &mut Window, cx: &mut Context<Self>) -> Form {
         let d = def.clone().unwrap_or_default();
         let mut make = |value: &str, hint: &'static str, cx: &mut Context<Self>| {
             let value = value.to_string();
@@ -54,35 +100,38 @@ impl Processes {
             "Example: Local:.*http",
             cx,
         );
-        let conflict = cx.subscribe(&name, |this, _, event: &FieldEvent, cx| {
-            if matches!(event, FieldEvent::Change) {
-                if let Some(f) = &mut this.form {
-                    f.conflict = None;
+        let fields = [&name, &command, &folder, &ready];
+        let input_changes = fields.map(|field| {
+            cx.subscribe(field, |this, field, event: &FieldEvent, cx| {
+                match event {
+                    FieldEvent::Change => {
+                        if let Some(f) = this.form.as_mut().filter(|f| f.name == field) {
+                            f.conflict = None;
+                        }
+                    }
+                    FieldEvent::PressEnter { .. } => this.submit(cx),
+                    _ => return,
                 }
                 cx.notify();
-            }
+            })
         });
-        let command_changes = cx.subscribe(&command, |_, _, event: &FieldEvent, cx| {
-            if matches!(event, FieldEvent::Change) {
-                cx.notify();
-            }
-        });
-        self.form = Some(Form {
+        Form {
+            more: d.ready.is_some() || d.profile.is_some(),
             editing: def,
             name,
             conflict: None,
-            _input_changes: vec![conflict, command_changes],
+            _input_changes: input_changes.into(),
             command,
             folder,
             ready,
             profile: d.profile.unwrap_or_default(),
-        });
-        self.error = None;
-        cx.notify();
+        }
     }
 
     pub(super) fn submit(&mut self, cx: &mut Context<Self>) {
-        let Some(f) = &self.form else { return };
+        let Some(f) = self.form.as_ref().filter(|f| f.valid(cx)) else {
+            return;
+        };
         let text = |i: &Entity<FieldState>| i.read(cx).value().trim().to_string();
         let some = |s: String| Some(s).filter(|s| !s.is_empty());
         let old = f.editing.as_ref();
@@ -181,45 +230,33 @@ impl Processes {
                 .child(small(label).dim())
                 .child(field(id, state, label))
         };
-        let valid = !f.command.read(cx).value().trim().is_empty()
-            && (f.editing.is_some() || !f.name.read(cx).value().trim().is_empty());
-        let name_block = match &f.editing {
-            Some(d) => tracked("processes.editing")
-                .aria_label(d.name.clone())
-                .child(heading(d.name.clone()))
-                .into_any_element(),
-            None => labeled_field(&f.name, "processes.name", "Name").into_any_element(),
+        let name = (f.editing.is_none()).then(|| labeled_field(&f.name, "processes.name", "Name"));
+        let rare = match f.more {
+            true => self.rare(f, cx),
+            false => {
+                let more = button("processes.more", "More").quiet();
+                let more = more.tip("Its environment, and when it is ready");
+                let more = more.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if let Some(form) = &mut this.form {
+                        form.more = true;
+                        cx.notify();
+                    }
+                }));
+                row().child(more).into_any_element()
+            }
         };
         let body = tracked("processes.form")
             .flex()
             .flex_col()
             .w_full()
             .gap(space::MD)
-            .child(name_block)
+            .children(name)
             .when_some(f.conflict.as_deref(), |d, name| {
                 d.child(self.conflict_row(name, cx))
             })
             .child(labeled_field(&f.command, "processes.command", "Command"))
             .child(labeled_field(&f.folder, "processes.folder", "Folder"))
-            .child(
-                column()
-                    .w_full()
-                    .gap(space::XS)
-                    .child(small("Environment profile").dim())
-                    .child(self.profile_select(&f.profile, cx)),
-            )
-            .child(labeled_field(
-                &f.ready,
-                "processes.ready",
-                "Readiness pattern",
-            ))
-            .child(
-                tiny(
-                    "Optional regular expression. The process is ready when an output line matches it.",
-                )
-                .dim()
-                .wraps(),
-            )
+            .child(rare)
             .into_any_element();
         let footer = row()
             .flex_wrap()
@@ -236,11 +273,33 @@ impl Processes {
             .child(
                 button("processes.save", "Save")
                     .main()
-                    .disabled(!valid || self.busy)
+                    .disabled(!f.valid(cx) || self.busy)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.submit(cx))),
             )
             .into_any_element();
         (body, Some(footer))
+    }
+
+    fn rare(&self, f: &Form, cx: &Context<Self>) -> AnyElement {
+        column()
+            .w_full()
+            .gap(space::MD)
+            .child(
+                column()
+                    .w_full()
+                    .gap(space::XS)
+                    .child(small("Environment profile").dim())
+                    .child(self.profile_select(&f.profile, cx)),
+            )
+            .child(
+                column()
+                    .w_full()
+                    .gap(space::XS)
+                    .child(small("Ready when it prints").dim())
+                    .child(field("processes.ready", &f.ready, "Ready when it prints"))
+                    .child(tiny("A regular expression, tried on each line.").dim()),
+            )
+            .into_any_element()
     }
 
     fn check_preview(
@@ -272,7 +331,7 @@ impl Processes {
                     .child(small(script_text).dim().wraps()),
             )
             .child(
-                tiny("Saving grants agents Start access to this command on a trusted checkout.")
+                tiny("Agents may then start it in a checkout you trust.")
                     .dim()
                     .wraps(),
             )
@@ -292,7 +351,7 @@ impl Processes {
                     })),
             )
             .child(
-                button("processes.check.save", "Define check")
+                button("processes.check.save", "Use as the check")
                     .main()
                     .disabled(self.busy)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -334,16 +393,19 @@ impl Processes {
                 None,
             );
         };
-        if scripts.is_empty() {
-            let how = format!(
-                "Add a process named {} with the command that says whether the work is good, such as the tests.",
-                gate::NAME
-            );
-            let body = body.child(small(how).dim().wraps());
-            return (body.into_any_element(), None);
-        }
-        let pick = "Pick the command that says whether the work is good.";
-        let body = body.child(small(pick).dim().wraps());
+        let (how, add) = match scripts.is_empty() {
+            true => (
+                "A check is a command that says whether the work is good, such as the tests.",
+                "Add a check",
+            ),
+            false => (
+                "Pick the command that says whether the work is good.",
+                "Another command",
+            ),
+        };
+        let add = button("processes.check.add", add)
+            .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.add_check(w, cx)));
+        let body = body.child(small(how).dim().wraps());
         let body = body.children(scripts.iter().enumerate().map(|(i, candidate)| {
             let folder = if candidate.folder.is_empty() {
                 "."
@@ -371,6 +433,6 @@ impl Processes {
                         })),
                 )
         }));
-        (body.into_any_element(), None)
+        (body.child(row().child(add)).into_any_element(), None)
     }
 }
