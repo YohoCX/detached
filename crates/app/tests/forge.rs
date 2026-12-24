@@ -192,9 +192,16 @@ fn the_gitlab_list_row_opens_the_mr(cx: &mut TestAppContext) {
     );
     assert_eq!(cx.find(row).unwrap().selected(), Some(false));
     cx.click(row);
-    assert_eq!(shown_mr(cx), Some(1));
-    act(cx, "panel.mergeRequests");
-    assert_eq!(cx.find(row).unwrap().selected(), Some(true));
+    wait_until(cx, |cx| {
+        label(cx, "mr.title").as_deref() == Some("Add feature")
+    });
+    assert_eq!(
+        shown_mr(cx),
+        None,
+        "a page of its own, not a tab of a mission"
+    );
+    act(cx, "nav.back");
+    wait_until(cx, |cx| label(cx, row).is_some());
 
     let (core, repo) =
         cx.workspace(|w, cx| (kernel::core(cx).clone(), w.current().unwrap().to_string()));
@@ -245,10 +252,18 @@ fn creates_an_mr_from_the_current_branch(cx: &mut TestAppContext) {
     act(cx, "panel.mergeRequests");
     act(cx, "mr.create");
     wait_until(cx, |cx| cx.find("mr.form").is_some());
+    type_into(cx, "mr.description", "Half a thought");
     cx.press("escape");
     assert!(cx.find("mr.form").is_none(), "Escape closes the form");
     act(cx, "mr.create");
     wait_until(cx, |cx| cx.find("mr.form").is_some());
+    let typed = value(cx, "mr.description");
+    assert_eq!(typed.as_deref(), Some("Half a thought"), "kept by Escape");
+    cx.click("mr.cancel");
+    act(cx, "mr.create");
+    wait_until(cx, |cx| cx.find("mr.form").is_some());
+    let typed = value(cx, "mr.description");
+    assert_eq!(typed.as_deref(), Some(""), "dropped by Cancel");
     let from = label(cx, "mr.from");
     assert_eq!(from.as_deref(), Some("group/app:topic into group/app"));
     assert_eq!(value(cx, "mr.title").as_deref(), Some("topic work"));
@@ -261,14 +276,12 @@ fn creates_an_mr_from_the_current_branch(cx: &mut TestAppContext) {
     cx.click("mr.draft");
     type_into(cx, "mr.description", "Why");
     cx.click("mr.submit");
-    wait_until(cx, |cx| shown_mr(cx) == Some(2));
+    wait_until(cx, |cx| label(cx, "mr.number").as_deref() == Some("!2"));
     let body = json!({ "source_branch": "topic", "target_branch": "main", "title": "topic work", "description": "Why" });
     let api = "/gitlab/api/v4/projects/group/app/merge_requests";
     assert!(wrote(&forge, api, Some(body)), "{:?}", forge.writes());
     assert!(cx.find("mr.form").is_none());
-    wait_until(cx, |cx| {
-        label(cx, mr_tab_id(&path, 2)).as_deref() == Some("gitlab · !2 topic work")
-    });
+    assert_eq!(label(cx, "mr.title").as_deref(), Some("topic work"));
 }
 
 #[gpui_kit::test]
@@ -309,7 +322,6 @@ fn an_ambiguous_host_says_so_and_settings_picks_the_account(cx: &mut TestAppCont
         api::get_settings(&core).forge_accounts.contains_key(&repo)
     });
     open_tab(cx, "tool.MRs");
-    cx.click("mrs.refresh");
     wait_until(cx, |cx| label(cx, ("mr", 1u64)).is_some());
     assert!(cx.find("mrs.setup").is_none());
 }
@@ -354,7 +366,7 @@ fn mr_create_without_an_upstream_says_so(cx: &mut TestAppContext) {
     let mut app = open_app_with(cx, |sb| drop(repo(sb, "solo")));
     let cx = &mut app;
     assert!(cx.update(|w, cx| actions::run(w, cx, "mr.create")));
-    let text = "Create Merge Request needs a branch with an upstream";
+    let text = "Push this branch first, then create its merge request";
     assert_eq!(said(cx).as_deref(), Some(text));
     assert!(cx.find("mr.new").is_none() && cx.find("mr.chip").is_none());
 }
@@ -629,7 +641,6 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
     click_in(cx, "mr.tabs", ("option", 3usize));
     let pipeline = ("pipeline", 100u64);
     wait_until(cx, |cx| cx.find(pipeline).is_some());
-    cx.click(pipeline);
     let job = ("job", 101u64);
     wait_until(cx, |cx| cx.find(job).is_some());
     cx.click(job);
@@ -676,7 +687,6 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
     cx.click("mr.approve");
     wait_until(cx, |cx| {
         label(cx, "mr.approve").as_deref() == Some("Unapprove")
-            && said(cx).as_deref() == Some("Merge request updated")
     });
     assert!(wrote(&forge, &format!("{GL_MR}/approve"), None));
 
@@ -708,7 +718,6 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
     wait_until(cx, |_| {
         wrote(&forge, &format!("{project}/jobs/101/retry"), None)
     });
-    wait_until(cx, |cx| said(cx).as_deref() == Some("Job updated"));
 
     act(cx, "mr.create");
     wait_until(cx, |cx| {
@@ -733,15 +742,7 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
     cx.click("merge.open");
     cx.click("merge.submit");
     wait_until(cx, |cx| {
-        cx.activity(|a, _| {
-            a.notices
-                .iter()
-                .any(|n| n.title == "Could not update merge request")
-                && a.log.iter().any(|event| {
-                    event.text.contains("Could not update merge request")
-                        && event.text.contains("405")
-                })
-        })
+        label(cx, "mr.failure").is_some_and(|why| why.contains("405"))
     });
 }
 
@@ -1401,7 +1402,7 @@ fn create_mr_sheet_pins_footer_and_submits_on_mod_enter_at_720x480_with_large_te
 
     // Mod+Enter submits from any field.
     cx.press("secondary-enter");
-    wait_until(cx, |cx| shown_mr(cx) == Some(2));
+    wait_until(cx, |cx| label(cx, "mr.number").as_deref() == Some("!2"));
     assert!(cx.find("mr.form").is_none());
     let api = "/gitlab/api/v4/projects/group/app/merge_requests";
     assert!(wrote(&forge, api, None), "{:?}", forge.writes());
@@ -1477,13 +1478,14 @@ fn mrs_and_pipelines_open_their_pages_on_the_leader(cx: &mut TestAppContext) {
         settle(cx);
     };
 
-    // Without a mission open, leader opens the page; entering an MR opens the mission.
+    // Without a mission open, leader opens the page, and an MR of it is a page too.
     leader(cx, "m");
     assert!(cx.update(|w, cx| pages::is_open(pages::MERGE_REQUESTS, w, cx)));
     wait_until(cx, |cx| cx.find(("mr", 1u64)).is_some());
     cx.press("enter");
     wait_until(cx, |cx| cx.find("mr.approve").is_some());
-    assert!(cx.update(|w, cx| pages::is_open(pages::MISSION, w, cx)));
+    assert!(cx.update(|w, cx| pages::is_open("merge-request", w, cx)));
+    enter_room(cx, "main");
 
     // With a mission open, leader floats Pipelines over it and drills into the job log inside.
     leader(cx, "g");
@@ -1545,7 +1547,7 @@ fn mr_list_merges_toolbar_and_renders_one_line_rows_with_hover_tooltip(cx: &mut 
     );
     assert_eq!(
         label_in(cx, ("mr", 18u64), "pipeline").as_deref(),
-        Some("CI success")
+        Some("CI passed")
     );
     cx.update(|w, cx| w.hover(("mr", 18u64), cx));
     settle(cx);
@@ -1554,7 +1556,7 @@ fn mr_list_merges_toolbar_and_renders_one_line_rows_with_hover_tooltip(cx: &mut 
     cx.update(|w, cx| {
         w.render_frame(cx);
         assert!(texts(w).iter().any(|t| {
-            t.visible() && t.text().contains("feature → main") && t.text().contains("CI success")
+            t.visible() && t.text().contains("feature → main") && t.text().contains("CI passed")
         }));
     });
 
@@ -1672,5 +1674,7 @@ fn mr_list_page_fits_wide_and_narrow_clears_search_and_retries_errors(cx: &mut T
         label(cx, ("mr", 1u64)).as_deref() == Some("Add feature")
     });
     cx.click(("mr", 1u64));
-    assert_eq!(shown_mr(cx), Some(1));
+    wait_until(cx, |cx| {
+        label(cx, "mr.title").as_deref() == Some("Add feature")
+    });
 }

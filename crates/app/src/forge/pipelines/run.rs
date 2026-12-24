@@ -8,9 +8,10 @@ use kernel::calls::{ForgeEdit, ForgeRead, ForgeView, PipelineRunOptions};
 use kernel::repo::Repo;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
+use kit::Tone;
 use kit::basis::{Icon, column, row, small};
 use kit::controls::{FieldEvent, FieldState, button, field, icon_button, select};
-use kit::patterns::{Chooser, group, level, line, sheet};
+use kit::patterns::{Chooser, group, level, line, said, sheet};
 use kit::tokens::{space, width};
 
 use super::super::named;
@@ -212,6 +213,10 @@ impl Pipelines {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(left) = self.left.take().filter(|left| left.repo == repo) {
+            self.run = Some(left);
+            return;
+        }
         let saved_keys: Vec<String> =
             ui_state::get(&var_keys_key(&form.project), cx).unwrap_or_default();
         let vars = saved_keys
@@ -287,7 +292,8 @@ impl Pipelines {
         let close = move |_: &mut Window, cx: &mut App| {
             close_this
                 .update(cx, |this, cx| {
-                    this.run = None;
+                    this.left = this.run.take();
+                    this.note = None;
                     cx.notify();
                 })
                 .ok();
@@ -296,7 +302,7 @@ impl Pipelines {
             button("run.cancel", "Cancel")
                 .quiet()
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.run = None;
+                    (this.run, this.note) = (None, None);
                     cx.notify();
                 }));
         let start = button("run.start", "Run")
@@ -304,11 +310,13 @@ impl Pipelines {
             .busy(self.busy)
             .disabled(!can_submit)
             .on_click(cx.listener(|this, _, window, cx| this.start(window, cx)));
+        let error = self.note.clone().map(|e| said("run.error", e, Tone::Bad));
         sheet("run.form", "Run pipeline", close)
             .children(self.run_project_field(f, cx))
             .child(self.run_branch_field(f, cx))
             .children(self.run_workflow_field(f, cx))
             .child(self.run_vars_section(f, cx))
+            .children(error)
             .act(cancel)
             .act(start)
             .into_any_element()

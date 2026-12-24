@@ -16,6 +16,20 @@ use kernel::doc::Doc;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 
+const MANY: [&str; 12] = [
+    "Say which of the bank's answers are final",
+    "Reconciliation of the failed attempts with the settlement reports of international providers",
+    "Fix a typo",
+    "Move the providers to one interface",
+    "Drop the old queue",
+    "Show the customer what happened to the payment and when it is tried again, in every language we have",
+    "Bump the client",
+    "Count the attempts",
+    "Log the answers without card numbers",
+    "Refunds take the same path",
+    "Tests for the limits",
+    "Tell support when an attempt is the last",
+];
 const TABS: [&str; 4] = ["overview", "commits", "changes", "pipelines"];
 
 fn settle(cx: &mut HeadlessAppContext) {
@@ -45,7 +59,8 @@ fn pictures(cx: &mut HeadlessAppContext, window: AnyWindowHandle, out: &Path, na
 pub fn draw(out: &Path) {
     let sb = Sandbox::new();
     fs::create_dir_all(sb.path("repos")).unwrap();
-    let topic = mission_shots::seed(&sb);
+    let mut topic = mission_shots::seed(&sb);
+    topic.more_mrs(0, &MANY);
     let repo = topic.trees[0].display().to_string();
     let say = |body: &str| MrAction::Comment { body: body.into() };
     let words = "Should the delay have an upper bound?\n\nTen failures wait `1024 s` now.";
@@ -79,7 +94,6 @@ pub fn draw(out: &Path) {
         }
         pictures(cx, window, out, tab);
     }
-    click(cx, window, ("pipeline", 1420u64));
     click(cx, window, ("job", 14201u64));
     pictures(cx, window, out, "job");
     cx.update_window(window, |_, w, cx| {
@@ -113,4 +127,22 @@ pub fn draw(out: &Path) {
     cx.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.show(doc, cx)));
     settle(cx);
     pictures(cx, window, out, "panel");
+
+    cx.update_window(window, |_, w, cx| {
+        detached_app::pages::open(detached_app::pages::MERGE_REQUESTS, w, cx)
+    })
+    .unwrap();
+    click(cx, window, ("mr", 142u64));
+    wait_until(cx, |cx| {
+        shows(cx, window, "mr.title".into(), "Retry payments")
+    });
+    pictures(cx, window, out, "page");
+    cx.update_window(window, |_, w, cx| {
+        detached_app::actions::dispatch(w, cx, "nav.back")
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        shows(cx, window, ("mr", 142u64).into(), "Retry payments")
+    });
+    pictures(cx, window, out, "list");
 }

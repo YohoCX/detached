@@ -1,11 +1,14 @@
 //! What the MR list, chip and page share.
 
 use detached_core::types::{MergeRequest, Provider};
-use gpui_kit::{App, Window};
-
-use crate::files::Links;
+use gpui_kit::{AnyView, App, AppContext, Window};
 use kernel::doc::{DocRef, Location};
 use kernel::nav;
+use kernel::workspace::Workspace;
+
+use super::mr_page::MrPage;
+use crate::files::Links;
+use crate::pages::{self, Page};
 
 pub fn is_gitlab(mr: &MergeRequest) -> bool {
     matches!(mr.provider, Provider::Gitlab | Provider::GitlabSelfHosted)
@@ -43,11 +46,54 @@ pub fn bare_title(mr: &MergeRequest) -> &str {
     prefix.map_or(&mr.title, |d| mr.title[d.len()..].trim_start())
 }
 
-/// Records and shows the MR page.
+/// The page of one MR.
+pub(super) const PAGE: &str = "merge-request";
+
+pub(super) fn page(repo: &str, number: u64) -> Page {
+    Page::of(PAGE, format!("{number} {repo}"))
+}
+
+/// The view behind [`page`].
+pub(super) fn page_view(page: &Page, window: &mut Window, cx: &mut App) -> AnyView {
+    let (number, repo) = (page.of.as_deref())
+        .and_then(|of| of.split_once(' '))
+        .unwrap_or_default();
+    let (repo, number) = (repo.to_owned(), number.parse().unwrap_or_default());
+    cx.new(|cx| MrPage::new(repo, number, false, window, cx))
+        .into()
+}
+
+/// Whether the mission is in sight with nothing over it, so that a new thing gets a tab beside its chat.
+pub(super) fn beside_chat(window: &Window, cx: &App) -> bool {
+    pages::is_open(pages::MISSION, window, cx) && !pages::is_floating(window, cx)
+}
+
+/// Shows an MR of the mission in its panel, and any other over what is in sight.
 pub fn show_mr(cx: &mut App, window: &mut Window, repo: String, number: u64) {
+    let own = Workspace::get(cx)
+        .session_repos()
+        .iter()
+        .any(|r| r.path == repo);
+    if !(own && beside_chat(window, cx)) {
+        return look_at(repo, number, window, cx);
+    }
     let loc = location(repo, number);
     nav::visit(cx, &loc);
     crate::dock::show(loc.into(), window, cx);
+}
+
+/// Puts an MR over what is in sight.
+pub(super) fn look_at(repo: String, number: u64, window: &mut Window, cx: &mut App) {
+    let page = page(&repo, number);
+    let view = page_view(&page, window, cx);
+    pages::peek(
+        Some(page),
+        format!("!{number}").into(),
+        view,
+        None,
+        window,
+        cx,
+    );
 }
 
 pub(super) fn location(repo: String, number: u64) -> Location {

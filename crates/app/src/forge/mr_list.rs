@@ -24,8 +24,8 @@ use kit::controls::{
 use kit::patterns::{Empty, ListRow, banner, empty, list_row};
 use kit::tokens::{height, space, width};
 
-use super::mr::{bare_title, location, number};
-use super::{middle, name, now, pipeline_tone, setup_empty};
+use super::mr::{bare_title, beside_chat, location, look_at, number, page};
+use super::{framed, name, now, pipeline_tone, setup_empty};
 use crate::actions;
 use crate::pages;
 use crate::repos::{self, RepoScope};
@@ -41,11 +41,10 @@ const FILTERS: [(MrFilter, &str); 5] = [
 
 fn open_mr(repo: String, number: u64, window: &mut Window, cx: &mut App) {
     if pages::is_floating(window, cx) {
-        let view = cx
-            .new(|cx| super::mr_page::MrPage::new(repo, number, false, window, cx))
-            .into();
-        pages::push_over(format!("!{number}").into(), view, None, window, cx);
-        return;
+        return look_at(repo, number, window, cx);
+    }
+    if !beside_chat(window, cx) {
+        return pages::open_page(page(&repo, number), window, cx);
     }
     let loc = location(repo, number);
     nav::visit(cx, &loc);
@@ -74,7 +73,7 @@ fn joined(parts: [Option<String>; 4]) -> String {
 }
 
 fn nothing(why: Empty) -> AnyElement {
-    scroll("mrs.empty", middle(why).pb(space::XL)).into_any_element()
+    scroll("mrs.empty", framed(why).pb(space::XL)).into_any_element()
 }
 
 fn mr_footer(text: &'static str, cx: &App) -> impl IntoElement + use<> {
@@ -258,7 +257,7 @@ impl MrList {
         }
     }
 
-    fn head(&self, cx: &mut Context<Self>) -> Div {
+    fn head(&self, is_ready: bool, cx: &mut Context<Self>) -> Div {
         let entity = cx.entity();
         let picker = repos::repo_controls(
             "mrs.repo",
@@ -278,9 +277,13 @@ impl MrList {
             },
             cx,
         );
-        let refresh = icon_button("mrs.refresh", Icon::Refresh, "Refresh")
-            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
-        let create = button("mrs.create", "Create").on_click(|_, w, cx| create(w, cx));
+        let picker = picker.filter(|_| is_ready || Workspace::get(cx).repos().len() > 1);
+        let refresh = is_ready.then(|| {
+            icon_button("mrs.refresh", Icon::Refresh, "Refresh")
+                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
+        });
+        let create =
+            is_ready.then(|| button("mrs.create", "Create").on_click(|_, w, cx| create(w, cx)));
         row()
             .gap(space::LG)
             .child(div().flex_1().min_w_0().child(title("Merge requests")))
@@ -289,8 +292,8 @@ impl MrList {
                     .flex_none()
                     .gap(space::XS)
                     .children(picker)
-                    .child(refresh)
-                    .child(create),
+                    .children(refresh)
+                    .children(create),
             )
     }
 
@@ -585,7 +588,7 @@ impl MrList {
                 })
                 .ok()
                 .flatten();
-            middle(div().w_full().min_w_0().children(item_row))
+            framed(div().w_full().min_w_0().children(item_row))
         })
         .track(&self.scroll);
         column()
@@ -660,7 +663,7 @@ impl Render for MrList {
         };
         let stale = stale_error.map(|error| {
             let stale = banner("mrs.stale", error).tone(Tone::Bad);
-            middle(stale.button(Self::retry(cx)))
+            framed(stale.button(Self::retry(cx)))
                 .flex_none()
                 .pb(space::MD)
         });
@@ -675,13 +678,13 @@ impl Render for MrList {
                 .gap_0()
                 .overflow_hidden()
                 .child(
-                    middle(self.head(cx))
+                    framed(self.head(show_controls, cx))
                         .flex_none()
                         .pt(space::XL)
                         .pb(space::LG),
                 )
                 .when(show_controls, |d| {
-                    d.child(middle(self.controls(cx)).flex_none().pb(space::MD))
+                    d.child(framed(self.controls(cx)).flex_none().pb(space::MD))
                 })
                 .children(stale)
                 .child(place.child(body)),

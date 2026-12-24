@@ -9,12 +9,13 @@ use gpui_kit::{
 };
 
 use self::form::{FORM, Form, MrSheet};
-use super::action_notice;
+use super::failed;
 use super::mr::show_mr;
 use crate::actions::{self, Group, Registration};
 use crate::{dock, window};
 use kernel::activity::{Notice, ToastAction, ToastSignal};
 use kernel::calls::{ForgeRead, ForgeView, JiraEdit, Scope};
+use kernel::doc::Doc;
 use kernel::forge;
 use kernel::repo::Repo;
 use kernel::resource::Interest;
@@ -22,6 +23,8 @@ use kernel::workspace::Workspace;
 use kit::basis::Icon;
 use kit::controls::button;
 use kit::tokens::width;
+
+const NOT_PUSHED: &str = "Push this branch first, then create its merge request";
 
 #[derive(Default)]
 struct ActiveChips(HashMap<WindowId, WeakEntity<MrChip>>);
@@ -152,7 +155,8 @@ impl MrChip {
     ) {
         let repo = target.or_else(|| self.repo.clone());
         if let Some(form) = &mut self.form
-            && (form.pending.is_some() || repo.as_deref() == Some(form.repo.as_str()))
+            && (form.pending.is_some()
+                || repo.as_deref() == Some(form.repo.as_str()) && form.is_current(cx))
         {
             form.hidden = false;
             self.open_sheet(window, cx);
@@ -160,8 +164,7 @@ impl MrChip {
             return;
         }
         let Some(repo) = repo else {
-            let text = "Create Merge Request needs a branch with an upstream";
-            return kernel::activity::say(text, false, cx);
+            return kernel::activity::say(NOT_PUSHED, false, cx);
         };
         if self.form.is_none()
             && self.repo.as_deref() == Some(repo.as_str())
@@ -194,12 +197,11 @@ impl MrChip {
             return self.load_form_once_read(repo, switching, window, cx);
         }
         if branch_key(&repo, cx).is_none() {
-            let text = "Create Merge Request needs a branch with an upstream";
             if switching && let Some(f) = &mut self.form {
-                f.error = Some(text.into());
+                f.error = Some(NOT_PUSHED.into());
                 cx.notify();
             } else {
-                kernel::activity::say(text, false, cx);
+                kernel::activity::say(NOT_PUSHED, false, cx);
             }
             return;
         }
@@ -293,7 +295,7 @@ impl MrChip {
             return;
         };
         self.form_seq += 1;
-        if form.pending.is_some() {
+        if form.pending.is_some() || form.is_touched(cx) {
             form.hidden = true;
         } else {
             self.form = None;
@@ -335,6 +337,9 @@ impl MrChip {
         cx.notify();
         crate::spawn_entity_in(window, cx, async move |this, cx| {
             let done = done.await;
+            let unseen = this
+                .read_with(cx, |this, _| this.form.as_ref().is_none_or(|f| f.hidden))
+                .unwrap_or(true);
             cx.update(|_, cx| match &done {
                 Ok(mr) => {
                     if let Some((project, source, key, to, tname)) = jira_transition.clone() {
@@ -356,6 +361,9 @@ impl MrChip {
                             cx,
                         );
                     }
+                    if !unseen {
+                        return;
+                    }
                     let number = super::mr::number(mr);
                     kernel::activity::notify(
                         Notice {
@@ -364,19 +372,18 @@ impl MrChip {
                             signal: Some(ToastSignal::Ready),
                             action: Some((
                                 format!("Open {number}"),
-                                ToastAction::Url(mr.web_url.clone()),
+                                ToastAction::Doc(Doc::Mr {
+                                    repo: repo.clone(),
+                                    number: mr.number,
+                                }),
                             )),
                             ..Notice::default()
                         },
                         cx,
                     );
                 }
-                Err(_) => action_notice(
-                    &done,
-                    "Merge request created",
-                    "Could not create merge request",
-                    cx,
-                ),
+                Err(e) if unseen => failed("Could not create merge request", e, cx),
+                Err(_) => {}
             })
             .ok();
             this.update_in(cx, |this, window, cx| {

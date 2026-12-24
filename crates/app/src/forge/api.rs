@@ -19,5 +19,8 @@ pub(crate) fn show_runs(repo: String, window: &mut Window, cx: &mut App) {
 }
 
 pub(crate) fn name(s: &PipelineStatus) -> String {
-    format!("{s:?}").to_lowercase()
+    match s {
+        PipelineStatus::Success => "passed".into(),
+        _ => format!("{s:?}").to_lowercase(),
+    }
 }

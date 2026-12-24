@@ -1190,7 +1190,7 @@ fn a_sheet_stands_in_the_place_of_a_peek_and_another_mission_closes_it(cx: &mut 
     wait_until(&mut app, |cx| cx.find(("mr", 142u64)).is_some());
     app.click(("mr", 142u64));
     wait_until(&mut app, |cx| cx.find("page.over.back").is_some());
-    assert!(app.find("page.over.asPage").is_none(), "it has no page");
+    assert!(app.find("page.over.asPage").is_some(), "it has a page");
 
     app.press("secondary-/");
     wait_until(&mut app, |cx| cx.find("keymap.sheet").is_some());

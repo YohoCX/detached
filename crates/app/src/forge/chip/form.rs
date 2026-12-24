@@ -9,6 +9,7 @@ use gpui_kit::{
     KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window,
     div,
 };
+use kernel::repo::Repo;
 use kernel::settings::Settings;
 use kit::Tone;
 use kit::basis::{code, row, small};
@@ -70,6 +71,20 @@ impl Form {
             hidden: false,
             error: None,
         }
+    }
+
+    /// Whether the branch it was made for is still the one checked out.
+    pub fn is_current(&self, cx: &App) -> bool {
+        let status = Repo::get(cx, &self.repo).and_then(Repo::status);
+        status.is_some_and(|s| s.branch.as_ref() == Some(&self.new.source_branch))
+    }
+
+    /// Whether something was typed or chosen that would be missed.
+    pub fn is_touched(&self, cx: &App) -> bool {
+        self.draft
+            || self.title.read(cx).value() != self.new.title
+            || self.target.read(cx).value() != self.new.target_branch
+            || !self.description.read(cx).value().is_empty()
     }
 
     /// What it asks for; None until it has a title and a branch.
@@ -191,8 +206,13 @@ impl MrChip {
                 .aria_label(e)
                 .child(words)
         });
-        let cancel = button("mr.cancel", if busy { "Hide" } else { "Cancel" })
-            .on_click(|_, window, cx| window::sink(window, cx));
+        let cancel = button("mr.cancel", if busy { "Hide" } else { "Cancel" }).on_click(
+            cx.listener(|this, _, window, cx| {
+                this.form.take_if(|form| form.pending.is_none());
+                window::sink(window, cx);
+                cx.notify();
+            }),
+        );
         let create = button("mr.submit", "Create")
             .main()
             .busy(busy)

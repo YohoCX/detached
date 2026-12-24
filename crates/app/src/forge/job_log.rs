@@ -297,7 +297,7 @@ impl JobLog {
             let url = job.web_url.clone();
             let label = match self.cut && live && active(&job.status) {
                 true => "Open live log",
-                false => "Open in Browser",
+                false => "Open in browser",
             };
             button("job.open", label).on_click(move |_, _, cx| crate::util::open_link(&url, cx))
         });

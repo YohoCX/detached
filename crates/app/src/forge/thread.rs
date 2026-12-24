@@ -7,16 +7,17 @@ use gpui_kit::{
 };
 use kit::Tone;
 use kit::basis::{column, row, small, tiny};
-use kit::controls::{AreaState, FieldEvent, button, field, tip};
+use kit::controls::{AreaState, FieldEvent, button, dot, field, tip};
 use kit::input::Enter;
 use kit::markdown::Markdown;
+use kit::patterns::{ListRow, list_row};
 use kit::theme::colors;
 use kit::tokens::{radius, space};
 
 use super::mr_page::MrPage;
 use super::now;
 use crate::files::{Links, markdown_options};
-use crate::util::ago;
+use crate::util::{ago, first_line};
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum DraftKey {
@@ -37,6 +38,8 @@ pub struct Thread {
     /// The open reply or comment box.
     text: Option<(Entity<AreaState>, Subscription)>,
     busy: bool,
+    /// Resolved, and shown whole again.
+    unfolded: bool,
     /// Under a diff line, where the line needs no `path:line` header.
     zone: bool,
     /// A line comment's draft: what its text becomes.
@@ -90,6 +93,7 @@ impl Thread {
             notes: vec![],
             text: None,
             busy: false,
+            unfolded: false,
             zone,
             start: None,
             queueable: false,
@@ -189,7 +193,6 @@ impl Thread {
                     cx.notify();
                 })
                 .ok();
-            kernel::activity::say("Discussion draft saved", false, cx);
             cx.notify();
         } else {
             self.cancel(window, cx);
@@ -348,18 +351,37 @@ impl Thread {
                 this.act(resolve.clone(), false, window, cx);
             }))
         });
-        let resolved = th.resolved.then(|| {
-            div()
-                .id("thread.resolved")
-                .test_support()
-                .aria_label("Resolved")
-                .child(tiny("Resolved").tone(Tone::Good))
+        let hide = th.resolved.then(|| {
+            button("thread.hide", "Hide")
+                .quiet()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.unfolded = false;
+                    cx.notify();
+                }))
         });
         row()
             .gap(space::XS)
+            .ml(-space::MD)
             .children(reply)
             .children(resolve)
-            .children(resolved)
+            .children(hide)
+    }
+
+    /// The one line a resolved thread takes until it is asked for.
+    fn folded(&self, th: &types::Thread, cx: &Context<Self>) -> Option<ListRow> {
+        if !th.resolved || self.unfolded || self.text.is_some() {
+            return None;
+        }
+        let first = th.notes.first()?;
+        let row = list_row("thread.resolved", first_line(&first.body))
+            .leading(dot(Tone::Good, "Resolved"))
+            .aside(first.author.clone())
+            .trailing(tiny("Resolved").faint())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.unfolded = true;
+                cx.notify();
+            }));
+        Some(row)
     }
 }
 
@@ -386,6 +408,9 @@ fn place(p: &types::Position) -> impl IntoElement + use<> {
 impl Render for Thread {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let th = self.thread.as_ref();
+        if let Some(folded) = th.and_then(|th| self.folded(th, cx)) {
+            return folded.into_any_element();
+        }
         let at = th.and_then(|x| x.position.as_ref()).filter(|_| !self.zone);
         let notes = th.into_iter().flat_map(|x| &x.notes).enumerate();
         let notes: Vec<_> = notes.map(|(k, n)| self.note(k, n)).collect();
@@ -421,5 +446,6 @@ impl Render for Thread {
             .children(at.map(place))
             .children(notes)
             .children(foot)
+            .into_any_element()
     }
 }

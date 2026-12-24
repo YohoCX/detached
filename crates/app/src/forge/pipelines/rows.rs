@@ -14,7 +14,7 @@ use kit::controls::button;
 use kit::patterns::{Empty, empty};
 use kit::tokens::space;
 
-use super::super::{middle, setup_empty};
+use super::super::setup_empty;
 use super::{BranchFilter, Pipelines, StatusFilter};
 use crate::settings;
 
@@ -31,7 +31,7 @@ pub(super) struct PipelineListKey {
     repo: String,
     id: u64,
     expanded: bool,
-    has_subject: bool,
+    has_line: bool,
     jobs_at: Option<Instant>,
     jobs_err: bool,
 }
@@ -181,7 +181,7 @@ impl Pipelines {
         } else {
             (self.none_empty(cx), false)
         };
-        let body = scroll("pipelines.empty", middle(state).pb(space::XL)).into_any_element();
+        let body = scroll("pipelines.empty", self.placed(state).pb(space::XL)).into_any_element();
         let bar = self.note.clone().or(stale_error).or(first_error);
         (body, bar, setup_off)
     }
@@ -230,7 +230,7 @@ impl Pipelines {
             .note
             .clone()
             .or_else(|| has_list.then_some(error).flatten());
-        let body = scroll("pipelines.empty", middle(state).pb(space::XL)).into_any_element();
+        let body = scroll("pipelines.empty", self.placed(state).pb(space::XL)).into_any_element();
         (body, bar_note, setup_off)
     }
 
@@ -313,10 +313,10 @@ impl Pipelines {
                     (None, false)
                 };
                 PipelineListKey {
+                    has_line: has_subject || self.failed_job(&key, cx).is_some(),
                     repo: key.0,
                     id: key.1,
                     expanded,
-                    has_subject,
                     jobs_at,
                     jobs_err,
                 }
@@ -357,7 +357,7 @@ impl Pipelines {
                                 )
                                 .into_any_element()
                             });
-                        middle(column().w_full().gap_0().child(row).children(jobs))
+                        this.placed(column().w_full().gap_0().child(row).children(jobs))
                             .into_any_element()
                     })
                 })

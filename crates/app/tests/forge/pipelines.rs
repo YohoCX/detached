@@ -33,10 +33,8 @@ fn gitlab_pipelines_jobs_retry_and_run_with_variables(cx: &mut TestAppContext) {
     }
 
     cx.click(job);
-    let shown = cx.workspace(|w, _| w.shown().cloned());
-    assert!(matches!(shown, Some(Doc::Job { id: 101, .. })), "{shown:?}");
-
-    act(cx, "panel.pipelines");
+    wait_until(cx, |cx| label(cx, "job.name").as_deref() == Some("build"));
+    cx.press("escape");
     click_action(cx, job, "retry");
     wait_until(cx, |_| {
         wrote(&forge, &format!("{api}/jobs/101/retry"), None)
@@ -151,7 +149,7 @@ fn without_an_account_pipelines_say_so_open_settings_and_hide_the_badge(cx: &mut
 }
 
 #[gpui_kit::test]
-fn a_repo_off_any_forge_says_so_as_mrs_do_and_its_actions_only_hint(cx: &mut TestAppContext) {
+fn a_repo_off_any_forge_says_so_as_mrs_do_and_creating_one_hints_at_it(cx: &mut TestAppContext) {
     let mut app = open_app_with(cx, layout);
     let cx = &mut app;
     open_tab(cx, "bottom.Pipelines");
@@ -162,9 +160,10 @@ fn a_repo_off_any_forge_says_so_as_mrs_do_and_its_actions_only_hint(cx: &mut Tes
     });
     let off = note.as_deref().unwrap();
     assert!(cx.find("pipelines.error").is_none());
-    assert_eq!(cx.find("pipelines.run").unwrap().disabled(), Some(true));
-    cx.click("pipelines.run");
-    assert!(cx.find("run.branch").is_none());
+    assert!(
+        cx.find("pipelines.run").is_none(),
+        "there is nothing to run"
+    );
     assert!(cx.find("pipelines.note").is_none());
 
     let upstream = |cx: &mut VisualTestContext| {
@@ -180,6 +179,7 @@ fn a_repo_off_any_forge_says_so_as_mrs_do_and_its_actions_only_hint(cx: &mut Tes
     assert!(!cx.activity(|s, _| s.message().as_ref().unwrap().error));
     open_tab(cx, "tool.MRs");
     wait_until(cx, |cx| label(cx, "mrs.setup").as_deref() == Some(off));
+    assert!(cx.find("mrs.create").is_none());
 }
 
 #[gpui_kit::test]
@@ -281,12 +281,10 @@ fn the_keyboard_walks_the_runs_and_the_jobs_of_an_open_one(cx: &mut TestAppConte
     assert!(!in_view(cx, ("pipeline", 50u64)));
     cx.press("up");
     cx.press("enter");
-    wait_until(cx, |cx| {
-        cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Job { id: 98, .. })))
-    });
+    wait_until(cx, |cx| find_in(cx, "page.over", "job.header").is_some());
 
     // Back at the first run, which Enter folds again.
-    act(cx, "panel.pipelines");
+    cx.press("escape");
     cx.press("home");
     settle(cx);
     assert!(in_view(cx, ("pipeline", 100u64)));
@@ -756,7 +754,10 @@ fn pipelines_branch_filter_reset_run_dropdown_nav_and_manual_job_unlock(cx: &mut
     cx.click("pipelines.repo");
     pick_menu_item(cx, "github");
     wait_until(cx, |cx| cx.find(("pipeline", 200u64)).is_some());
-    assert_eq!(label(cx, "pipelines.branch").as_deref(), Some("Current"));
+    assert_eq!(
+        label(cx, "pipelines.branch").as_deref(),
+        Some("Current branch")
+    );
 
     // Switch back to gitlab and test RunForm branch dropdown toggle, outside click, and keyboard nav.
     cx.click("pipelines.repo");
@@ -833,6 +834,7 @@ fn the_checks_tab_says_the_worst_across_repositories_and_opens_its_runs(cx: &mut
         // Current repo (gitlab) passes; other repo (github) failed.
         seed.projects[0].pipelines[0].status = Status::Success;
         seed.projects[1].pipelines[0].status = Status::Failed;
+        seed.projects[1].pipelines[0].jobs[0].status = Status::Failed;
     });
     let cx = &mut app;
     enter_room(cx, "main");
@@ -841,7 +843,7 @@ fn the_checks_tab_says_the_worst_across_repositories_and_opens_its_runs(cx: &mut
     open_tab(cx, "tab.checks");
 
     // Each repo's pipelines land on their own; the words list both once both have.
-    let both = "github: Pipeline #200: failed\ngitlab: Pipeline #100: success";
+    let both = "github: Pipeline #200: failed\ngitlab: Pipeline #100: passed";
     wait_until(cx, |cx| {
         tab_state(cx, "tab.checks").as_deref() == Some(both)
     });
@@ -852,6 +854,14 @@ fn the_checks_tab_says_the_worst_across_repositories_and_opens_its_runs(cx: &mut
     wait_until(cx, |cx| {
         cx.find(("pipeline", 200u64)).is_some() && cx.find(("pipeline", 100u64)).is_none()
     });
+
+    // A failed run names its failed job and opens its log.
+    wait_until(cx, |cx| {
+        let texts = row_texts(cx, ("pipeline", 200u64));
+        texts.iter().any(|t| t.starts_with("build failed"))
+    });
+    click_action(cx, ("pipeline", 200u64), "pipeline.log");
+    wait_until(cx, |cx| cx.find("job.header").is_some());
     assert_eq!(
         cx.workspace(|w, _| w.current().map(String::from)),
         Some(gitlab)
@@ -967,7 +977,7 @@ fn pipelines_projects_collapse_fold_empty_and_rows_inline_single_job_stages(
         assert!(
             texts(w)
                 .iter()
-                .any(|t| { t.visible() && t.text() == "verify / lint · success · 1m 00s" })
+                .any(|t| { t.visible() && t.text() == "verify / lint · passed · 1m 00s" })
         );
     });
     cx.update(|w, cx| w.hover(("job", 104u64), cx));

@@ -14,6 +14,7 @@ use kit::tokens::{space, width};
 use super::super::mr::is_gitlab;
 use super::review::PendingReview;
 use super::{MrPage, Tab};
+use crate::window::confirm;
 
 type Press = Box<dyn Fn(&ClickEvent, &mut Window, &mut gpui_kit::App)>;
 
@@ -99,7 +100,6 @@ impl MrPage {
         m: &MergeRequest,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let open = m.state == MrState::Open;
         let threads = self.threads.iter().enumerate();
         let threads: Vec<_> = threads
             .map(|(i, v)| div().id(("thread", i)).child(v.clone()))
@@ -130,7 +130,6 @@ impl MrPage {
             .pb(space::XL)
             .children(Self::facts(m))
             .children(description)
-            .when(open && !self.read_only, |d| d.child(self.merge.status(m)))
             .when(self.has_review(m), |d| d.child(self.review(m)))
             .children(activity)
             .when(!self.read_only, |d| {
@@ -162,31 +161,25 @@ impl MrPage {
         if self.read_only || !(open || m.state == MrState::Closed || has_review) {
             return None;
         }
-        let acts = match self.closing && open {
-            true => self.sure(cx),
-            false => {
-                let merge = open.then(|| self.merge.button(m, self.busy, cx)).flatten();
-                let verdict = open.then(|| self.verdict(m, cx));
-                let review = has_review.then(|| self.review_acts(m, cx));
-                let reopen = (m.state == MrState::Closed).then(|| {
-                    button("mr.reopen", "Reopen")
-                        .disabled(self.busy)
-                        .on_click(self.run(MrAction::Reopen, cx))
-                });
-                let all = merge.into_iter().chain(verdict.into_iter().flatten());
-                let all = all.chain(review.into_iter().flatten()).chain(reopen);
-                all.collect()
-            }
-        };
+        let merge = open.then(|| self.merge.button(m, self.busy, cx)).flatten();
+        let verdict = open.then(|| self.verdict(m, cx));
+        let review = has_review.then(|| self.review_acts(m, cx));
+        let reopen = (m.state == MrState::Closed).then(|| {
+            button("mr.reopen", "Reopen")
+                .disabled(self.busy)
+                .on_click(self.run(MrAction::Reopen, cx))
+        });
+        let acts = merge.into_iter().chain(verdict.into_iter().flatten());
+        let acts = acts.chain(review.into_iter().flatten()).chain(reopen);
         Some(
-            row()
+            column()
                 .id("mr.bar")
                 .test_support()
                 .flex_none()
-                .flex_wrap()
-                .gap(space::XS)
+                .gap(space::SM)
                 .p(space::SM)
-                .children(acts),
+                .when(open, |d| d.child(self.merge.status(m)))
+                .child(row().flex_wrap().gap(space::XS).children(acts)),
         )
     }
 
@@ -234,7 +227,21 @@ impl MrPage {
         let discard = button("mr.review.discard", "Discard review")
             .quiet()
             .disabled(self.busy)
-            .on_click(cx.listener(|this, _, window, cx| this.discard_review(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| {
+                let page = cx.weak_entity();
+                let count = this.pending_review.as_ref().map_or(0, |r| r.comments.len());
+                let lost = kit::fmt::count(count, "inline comment", "inline comments");
+                confirm(
+                    "mr.review.sure",
+                    "Discard your review?",
+                    format!("{lost} not sent yet will be deleted."),
+                    ("Discard review", move |window, cx| {
+                        page.update(cx, |page, cx| page.discard_review(window, cx))
+                            .ok();
+                    }),
+                )
+                .show(window, cx);
+            }));
         vec![submit, discard]
     }
 
@@ -247,32 +254,13 @@ impl MrPage {
         cx.notify();
     }
 
-    /// Close waits for its confirm.
-    fn sure(&self, cx: &Context<Self>) -> Vec<Button> {
-        let close = |on: bool| {
-            cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.closing = false;
-                if on {
-                    this.act(MrAction::Close, cx).detach();
-                }
-                cx.notify();
-            })
-        };
-        vec![
-            button("mr.close.confirm", "Close the merge request")
-                .bad()
-                .on_click(close(true)),
-            button("mr.close.cancel", "Cancel").on_click(close(false)),
-        ]
-    }
-
     /// Its other acts, while it is open.
     pub(super) fn more(
         &self,
         m: &MergeRequest,
         cx: &Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        if self.read_only || self.closing || m.state != MrState::Open {
+        if self.read_only || m.state != MrState::Open {
             return None;
         }
         let (page, draft, busy) = (cx.entity(), m.draft, self.busy);
@@ -295,15 +283,16 @@ impl MrPage {
                             }),
                     )
                     .line()
-                    .item(item("mr.close", "Close…").danger().disabled(busy).on_click(
-                        move |window, cx| {
-                            close.update(cx, |p, cx| {
-                                p.set_tab(Tab::Overview, window, cx);
-                                p.closing = true;
-                                cx.notify();
-                            });
-                        },
-                    ))
+                    .item(
+                        item("mr.close", "Close")
+                            .disabled(busy)
+                            .on_click(move |window, cx| {
+                                close.update(cx, |p, cx| {
+                                    p.set_tab(Tab::Overview, window, cx);
+                                    p.act(MrAction::Close, cx).detach();
+                                });
+                            }),
+                    )
             },
         ))
     }

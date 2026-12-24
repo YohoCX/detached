@@ -4,6 +4,7 @@ use gpui_kit::{
     Window, div,
 };
 use kernel::repo::Repo;
+use kernel::workspace::Workspace;
 use kit::basis::{Icon, row, title};
 use kit::controls::{button, icon_button, item, menu, menu_button, segmented};
 use kit::tokens::{space, width};
@@ -32,12 +33,15 @@ impl Pipelines {
                 cx,
             )
         });
-        let refresh = icon_button("pipelines.refresh", Icon::Refresh, "Refresh")
-            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
-        let run = (self.mr.is_none() && !self.read_only).then(|| {
+        let picker = (picker.flatten()).filter(|_| !off || Workspace::get(cx).repos().len() > 1);
+        let refresh = (!off).then(|| {
+            icon_button("pipelines.refresh", Icon::Refresh, "Refresh")
+                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
+        });
+        let run = (!off && !self.read_only).then(|| {
             button("pipelines.run", "Run…")
                 .main()
-                .disabled(off || self.busy)
+                .disabled(self.busy)
                 .on_click(cx.listener(|this, _, window, cx| this.open_run_for(None, window, cx)))
         });
         row()
@@ -47,8 +51,8 @@ impl Pipelines {
                 row()
                     .flex_none()
                     .gap(space::XS)
-                    .children(picker.flatten())
-                    .child(refresh)
+                    .children(picker)
+                    .children(refresh)
                     .children(run),
             )
     }
@@ -111,7 +115,7 @@ impl Pipelines {
         });
         let (label, tip): (SharedString, SharedString) = match &self.branch_filter {
             BranchFilter::Current => (
-                "Current".into(),
+                "Current branch".into(),
                 match current_branch {
                     Some(b) => format!("Current branch: {b}").into(),
                     None => "Current branch".into(),
@@ -143,6 +147,7 @@ impl Pipelines {
                 }
             };
             let mut m = menu()
+                .search_over(8)
                 .item(
                     item(("option", 0usize), "Current branch")
                         .checked(matches!(filter, BranchFilter::Current))

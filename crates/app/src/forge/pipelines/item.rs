@@ -15,6 +15,8 @@ use kit::controls::{dot, icon_button, tag, tip};
 use kit::patterns::{ListRow, list_row};
 use kit::tokens::{ICON_SMALL, height, space};
 
+use super::super::job_log::JobLog;
+use super::super::mr::beside_chat;
 use super::super::{name, now, pipeline_tone};
 use super::keys::Held;
 use super::{Pipelines, status_word};
@@ -96,6 +98,13 @@ impl Pipelines {
             .and_then(|s| s.lines().next())
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
+        let key = (repo.to_string(), p.id);
+        let broken = self.failed_job(&key, cx);
+        let line = match (&broken, &subject) {
+            (Some(j), Some(s)) => Some(format!("{} failed · {s}", j.name)),
+            (Some(j), None) => Some(format!("{} failed", j.name)),
+            (None, subject) => subject.clone(),
+        };
         let row_tip = match &subject {
             Some(s) => format!(
                 "#{} {} · {status_text} · {sha} · {meta} · {s}",
@@ -103,7 +112,6 @@ impl Pipelines {
             ),
             None => format!("#{} {} · {status_text} · {sha} · {meta}", p.id, p.ref_),
         };
-        let key = (repo.to_string(), p.id);
         let is_expanded = self.expanded.contains(&key);
         let age_tone = if is_expanded { Tone::Dim } else { Tone::Faint };
         let trailing = row()
@@ -127,13 +135,29 @@ impl Pipelines {
         if let Some(name) = repo_name {
             item_row = item_row.folder(format!("{name} · "));
         }
-        if let Some(line) = subject {
+        if let Some(line) = line {
             item_row = item_row.under(line);
+        }
+        if let Some(j) = &broken {
+            let open = self.opens(repo, p, j);
+            let tip = format!("Open the log of {}", j.name);
+            item_row = item_row.action(
+                icon_button("pipeline.log", Icon::Terminal, tip)
+                    .on_click(move |_, window, cx| open(window, cx)),
+            );
         }
         if !self.read_only {
             item_row = self.pipeline_actions(item_row, repo, p, &key, cx);
         }
         item_row
+    }
+
+    /// The first job that made the run fail, once its jobs are read.
+    pub(super) fn failed_job(&self, key: &(String, u64), cx: &App) -> Option<Job> {
+        let stages = self.jobs.get(key)?.2.read(cx).value.as_ref()?;
+        let mut jobs = stages.iter().flat_map(|stage| &stage.jobs);
+        jobs.find(|j| j.status == PipelineStatus::Failed && !j.allow_failure)
+            .cloned()
     }
 
     fn pipeline_actions(
@@ -159,8 +183,8 @@ impl Pipelines {
             item_row = item_row.action(
                 icon_button(
                     ("pipeline.play", j.id),
-                    Icon::Chevron,
-                    format!("Play {}", j.name),
+                    Icon::Play,
+                    format!("Start {}", j.name),
                 )
                 .disabled(self.busy)
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -222,15 +246,13 @@ impl Pipelines {
         let scope = self.scope.id().clone();
         move |window, cx| {
             if Workspace::get(cx).scope().id() == &scope {
-                if crate::pages::is_floating(window, cx) {
-                    let doc: Doc = loc.clone().into();
-                    let view = cx
-                        .new(|cx| super::super::job_log::JobLog::new(doc, cx))
-                        .into();
-                    crate::pages::push_over(title.clone(), view, None, window, cx);
-                } else {
+                if beside_chat(window, cx) {
                     nav::visit(cx, &loc);
                     crate::dock::open_beside(loc.clone().into(), true, window, cx);
+                } else {
+                    let doc: Doc = loc.clone().into();
+                    let view = cx.new(|cx| JobLog::new(doc, cx)).into();
+                    crate::pages::push_over(title.clone(), view, None, window, cx);
                 }
             }
         }
@@ -293,7 +315,7 @@ impl Pipelines {
                     }))
             };
             if j.playable {
-                item_row = item_row.action(act("play", Icon::Chevron, "Play", JobAction::Play));
+                item_row = item_row.action(act("play", Icon::Play, "Start", JobAction::Play));
             }
             if j.retryable {
                 item_row = item_row.action(act("retry", Icon::Refresh, "Retry", JobAction::Retry));

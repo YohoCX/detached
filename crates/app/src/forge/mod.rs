@@ -15,7 +15,7 @@ mod thread;
 
 pub use api::*;
 
-use detached_core::error::Result;
+use detached_core::error::Error;
 use detached_core::types::PipelineStatus;
 use gpui_kit::{
     AnyView, App, AppContext, Div, IntoElement, ParentElement, SharedString, Styled, Window, div,
@@ -28,7 +28,7 @@ use kit::tokens::{space, width};
 
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, DocKind};
-use crate::pages;
+use crate::pages::{self, PageSpec, Place};
 use crate::panel::{self, Shelf, ToolSpec};
 use crate::settings;
 use crate::util::now;
@@ -64,6 +64,19 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     };
     panel::register_tool(cx, mrs);
     panel::register_tool(cx, pipelines);
+    pages::register(
+        cx,
+        PageSpec {
+            id: mr::PAGE.into(),
+            title: "Merge request".into(),
+            icon: kit::basis::Icon::Mr,
+            place: Place::Hidden,
+            badge: None,
+            view: mr::page_view,
+            whole: false,
+            floats: false,
+        },
+    );
     pages::picks_repo(cx, pages::MERGE_REQUESTS, mrs_repo);
     pages::picks_repo(cx, pages::PIPELINES, pipelines_repo);
     pages::focuses(cx, pages::MERGE_REQUESTS, pages::focus_for::<MrList>);
@@ -224,21 +237,15 @@ impl DocKind for JobDocs {
     }
 }
 
-fn action_notice<T>(result: &Result<T>, success: &str, failure: &str, cx: &mut App) {
-    match result {
-        Ok(_) => kernel::activity::say(success, false, cx),
-        Err(error) => {
-            kernel::activity::notify(
-                Notice {
-                    level: Level::Error,
-                    title: failure.into(),
-                    body: Some(error.to_string()),
-                    ..Notice::default()
-                },
-                cx,
-            );
-        }
-    }
+/// Says a failure whose place has closed.
+fn failed(title: &str, error: &Error, cx: &mut App) {
+    let notice = Notice {
+        level: Level::Error,
+        title: title.into(),
+        body: Some(error.to_string()),
+        ..Notice::default()
+    };
+    kernel::activity::notify(notice, cx);
 }
 
 fn pipeline_tone(s: &PipelineStatus) -> Tone {
@@ -259,23 +266,25 @@ fn named(name: &'static str, field: impl IntoElement) -> impl IntoElement {
         .child(field)
 }
 
-fn middle(inner: impl IntoElement) -> Div {
+fn framed(inner: impl IntoElement) -> Div {
     let inner = div().w_full().min_w_0().max_w(width::page()).child(inner);
-    row().w_full().justify_center().px(space::XL).child(inner)
+    row().w_full().px(space::XL).child(inner)
 }
 
 /// Why a repo's forge view is empty, and the way to Settings.
 fn setup_empty(repo: String, problem: String, what: &str, can_setup: bool) -> Empty {
     let none = problem.starts_with("No account for ");
+    let alone = problem == kernel::forge::NO_REMOTE;
     let text = match none {
         true => format!("Connect GitLab or GitHub to see {what}"),
         false => problem,
     };
-    let connect = button("forge.connect", "Connect…").on_click(move |_, _, cx| match none {
+    let words = if none { "Connect…" } else { "Settings…" };
+    let connect = button("forge.connect", words).on_click(move |_, _, cx| match none {
         true => settings::open(cx, "accounts"),
         false => settings::open_project(cx, repo.clone()),
     });
-    match can_setup {
+    match can_setup && !alone {
         true => empty(text).button(connect),
         false => empty(text),
     }

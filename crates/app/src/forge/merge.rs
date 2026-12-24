@@ -1,14 +1,14 @@
 //! How an open merge request is merged: whether it can be, and the sheet with the choices.
 
-use detached_core::types::{MergeMethod, MergeRequest, MrAction};
+use detached_core::types::{MergeMethod, MergeRequest, MrAction, PipelineStatus};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div,
+    StatefulInteractiveElement, Styled, prelude::FluentBuilder,
 };
 use kernel::forge::active;
 use kit::Tone;
-use kit::basis::{row, small, tiny};
+use kit::basis::{row, small};
 use kit::controls::{Button, button, checkbox, dot, segmented};
 use kit::patterns::{Sheet, sheet};
 
@@ -33,6 +33,24 @@ fn label(m: &MergeMethod) -> &'static str {
         MergeMethod::Merge => "Merge commit",
         MergeMethod::Squash => "Squash",
         MergeMethod::Rebase => "Rebase",
+    }
+}
+
+/// What the server names in its own words, said plainly.
+fn held(why: &str) -> &str {
+    match why {
+        "ci must pass" => "the pipeline must pass",
+        "ci still running" => "the pipeline is still running",
+        "conflict" | "conflicts" => "it has conflicts",
+        "discussions not resolved" => "some threads are not resolved",
+        "draft" | "draft status" => "it is a draft",
+        "need rebase" => "it needs a rebase",
+        "not approved" => "it needs an approval",
+        "requested changes" => "changes are requested",
+        "checking" | "unchecked" | "preparing" | "checking mergeability" => {
+            "the server is still checking it"
+        }
+        why => why,
     }
 }
 
@@ -70,9 +88,10 @@ impl MergeWidget {
     /// Opens the sheet; none once the merge is set to follow the pipeline.
     pub fn button(&self, mr: &MergeRequest, busy: bool, cx: &Context<MrPage>) -> Option<Button> {
         let held = mr.blocking.is_some() && !running(mr);
+        let ready = !held && mr.pipeline != Some(PipelineStatus::Failed);
         (!mr.auto_merge).then(|| {
             button("merge.open", "Merge…")
-                .main()
+                .when(ready, Button::main)
                 .disabled(busy || held)
                 .on_click(cx.listener(|p, _, _, cx| {
                     p.merge.open = true;
@@ -84,8 +103,11 @@ impl MergeWidget {
     /// Whether it can be merged now, and why not.
     pub fn status(&self, mr: &MergeRequest) -> AnyElement {
         let (tone, status) = match (mr.auto_merge, &mr.blocking) {
-            (true, _) => (Tone::Runs, "Set to merge when the pipeline succeeds".into()),
-            (_, Some(why)) => (Tone::Waits, format!("Cannot merge: {why}")),
+            (true, _) => (Tone::Runs, "Merges when the pipeline passes".into()),
+            (_, Some(why)) => (Tone::Waits, format!("Cannot merge: {}", held(why))),
+            _ if mr.pipeline == Some(PipelineStatus::Failed) => {
+                (Tone::Waits, "Can be merged, but its pipeline failed".into())
+            }
             _ => (Tone::Good, "Ready to merge".to_string()),
         };
         row()
@@ -110,35 +132,18 @@ impl MergeWidget {
             .ok();
         };
         let cancel = close.clone();
-        let (auto, delete) = (self.auto(mr), self.deletes(mr));
-        let submit = match (auto, delete) {
-            (true, true) => "Schedule merge and delete",
-            (true, false) => "Schedule merge",
-            (false, true) => "Merge and delete",
-            (false, false) => "Merge",
+        let auto = self.auto(mr);
+        let submit = if auto {
+            "Merge when it passes"
+        } else {
+            "Merge"
         };
         let action = self.action(mr);
         let title = format!("Merge {}", number(mr));
-        let plan = match auto {
-            true => "When CI succeeds",
-            false => "Merge now",
-        };
-        let fate = match delete {
-            true => "Delete source branch",
-            false => "Keep source branch",
-        };
-        let target = format!("{plan} · {fate}");
         let branches = format!("{} → {}", mr.source_branch, mr.target_branch);
         let sheet = sheet("merge.sheet", title, move |_, cx| close(cx))
             .child(small(branches).wraps())
-            .children(self.choices(mr, busy, cx))
-            .child(
-                div()
-                    .id("merge.target")
-                    .test_support()
-                    .aria_label(target.clone())
-                    .child(tiny(target).dim()),
-            );
+            .children(self.choices(mr, busy, cx));
         Some(
             sheet
                 .act(button("merge.cancel", "Cancel").on_click(move |_, _, cx| cancel(cx)))
@@ -196,7 +201,7 @@ impl MergeWidget {
         let auto = running(mr).then(|| {
             check(
                 "merge.auto",
-                "When the pipeline succeeds",
+                "Wait for the pipeline to pass",
                 self.auto,
                 |m, on| m.auto = on,
             )

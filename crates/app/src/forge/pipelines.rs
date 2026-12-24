@@ -7,17 +7,17 @@ use detached_core::types::{
 };
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ListState, ParentElement,
-    Render, Role, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    App, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement, ListState,
+    ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder,
 };
 use kit::Tone;
 use kit::basis::{column, scroll};
 use kit::controls::button;
 use kit::patterns::{banner, empty};
-use kit::tokens::space;
+use kit::tokens::{space, width};
 
-use super::{action_notice, middle};
+use super::{failed, framed};
 use crate::repos::{self, RepoScope};
 use kernel::calls::{ForgeEdit, PipelineHosts, Scope};
 use kernel::forge;
@@ -121,6 +121,9 @@ pub struct Pipelines {
     note: Option<String>,
     busy: bool,
     run: Option<run::RunForm>,
+    /// What a form closed without Cancel had, for its next opening.
+    left: Option<run::RunForm>,
+    first_shown: bool,
     run_seq: u64,
     _subscriptions: Vec<Subscription>,
 }
@@ -165,6 +168,8 @@ impl Pipelines {
             note: None,
             busy: false,
             run: None,
+            left: None,
+            first_shown: false,
             run_seq: 0,
             _subscriptions: subscriptions,
         };
@@ -352,6 +357,14 @@ impl Pipelines {
                     .iter()
                     .any(|p| p.id == *id && &p.project == project)
         });
+        // The runs of one request are few: the newest shows its jobs at once.
+        if self.mr.is_some()
+            && !self.first_shown
+            && let Some(newest) = pipelines.first()
+        {
+            self.first_shown = true;
+            self.toggle(repo, newest, cx);
+        }
         for p in &pipelines {
             let key = (repo.to_string(), p.id);
             if let Some((_, prev_status, jobs)) = self.jobs.get_mut(&key) {
@@ -441,7 +454,7 @@ impl Pipelines {
         .detach();
     }
 
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
         self.note = None;
         for (list, _) in self.lists.values() {
             list.refresh(cx);
@@ -485,23 +498,23 @@ impl Pipelines {
         cx.notify();
         let scope = self.scope.id().clone();
         let start = matches!(edit, ForgeEdit::Run(_));
-        let (success, failure) = match &edit {
-            ForgeEdit::Run(_) => ("Pipeline started", "Could not start pipeline"),
-            ForgeEdit::Pipeline { .. } => ("Pipeline updated", "Could not update pipeline"),
-            ForgeEdit::Job { .. } => ("Job updated", "Could not update job"),
+        let failure = match &edit {
+            ForgeEdit::Run(_) => "Could not start pipeline",
+            ForgeEdit::Pipeline { .. } => "Could not update pipeline",
+            ForgeEdit::Job { .. } => "Could not update job",
             ForgeEdit::Review { .. } => unreachable!(),
         };
         let done = self.scope.edit_forge(cx, repo.clone(), edit);
         kernel::spawn_entity(cx, async move |this, cx| {
             let r = done.await;
-            cx.update(|cx| action_notice(&r, success, failure, cx));
-            this.update(cx, |this, cx| {
+            let error = r.as_ref().err().map(|e| e.to_string());
+            let shown = this.update(cx, |this, cx| {
                 if this.scope.id() != &scope {
                     return;
                 }
                 this.busy = false;
-                match r {
-                    Ok(()) => {
+                match error {
+                    None => {
                         if start {
                             this.run = None;
                         }
@@ -511,13 +524,23 @@ impl Pipelines {
                             jobs.refresh(cx);
                         }
                     }
-                    Err(e) => this.note = Some(e.to_string()),
+                    error => this.note = error,
                 }
                 cx.notify();
-            })
-            .ok();
+            });
+            if let (Err(_), Err(e)) = (shown, r) {
+                cx.update(|cx| failed(failure, &e, cx));
+            }
         })
         .detach();
+    }
+
+    /// The runs of a request stand under its tabs, any others in the frame of their page.
+    fn placed(&self, inner: impl IntoElement) -> Div {
+        match self.mr {
+            Some(_) => div().w_full().max_w(width::page()).child(inner),
+            None => framed(inner),
+        }
     }
 
     fn has_setup_problem(&self, repo: &str, cx: &App) -> bool {
@@ -531,12 +554,7 @@ impl Pipelines {
         self.hosts
             .get(repo)
             .and_then(|h| h.read(cx).value.as_ref()?.setup.clone())
-            .unwrap_or_else(|| {
-                format!(
-                    "No forge configured for {}",
-                    Workspace::get(cx).name_of(repo)
-                )
-            })
+            .unwrap_or_default()
     }
 
     fn pipeline_action(
@@ -589,7 +607,7 @@ impl Render for Pipelines {
                 .on_click(|_, window, cx| repos::open_add(window, cx));
             let state = empty("No repository").id("pipelines.note").button(add);
             (
-                scroll("pipelines.empty", middle(state).pb(space::XL)).into_any_element(),
+                scroll("pipelines.empty", self.placed(state).pb(space::XL)).into_any_element(),
                 None,
                 true,
             )
@@ -600,10 +618,10 @@ impl Render for Pipelines {
         };
 
         let show_controls = self.mr.is_none() && !self.active_repos.is_empty() && !setup_off;
-        let stale = bar_note.map(|e| {
+        let stale = bar_note.filter(|_| self.run.is_none()).map(|e| {
             let retry = button("pipelines.retry", "Try again")
                 .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
-            middle(banner("pipelines.note", e).tone(Tone::Bad).button(retry))
+            self.placed(banner("pipelines.note", e).tone(Tone::Bad).button(retry))
                 .flex_none()
                 .pb(space::MD)
         });
@@ -617,14 +635,12 @@ impl Render for Pipelines {
             .min_h_0()
             .gap_0()
             .overflow_hidden()
-            .child(
-                middle(self.head(setup_off, cx))
-                    .flex_none()
-                    .pt(space::XL)
-                    .pb(space::LG),
-            )
+            .when(self.mr.is_none(), |d| {
+                let head = framed(self.head(setup_off, cx)).flex_none();
+                d.child(head.pt(space::XL).pb(space::LG))
+            })
             .when(show_controls, |d| {
-                d.child(middle(self.controls(cx)).flex_none().pb(space::MD))
+                d.child(framed(self.controls(cx)).flex_none().pb(space::MD))
             })
             .children(stale)
             .child(self.walked(cx).child(body))

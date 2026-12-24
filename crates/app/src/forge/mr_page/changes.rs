@@ -6,11 +6,11 @@ use std::rc::Rc;
 use detached_core::types::{self, FileChange, Hunk, MrAction, MrState, Side};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, ParentElement,
     StatefulInteractiveElement, Styled, Task, Window, div,
 };
 use kernel::calls::{ForgeRead, ForgeView, MrComparison};
-use kit::basis::{Icon, column, row as line, small, tiny};
+use kit::basis::{Icon, row as line, small, tiny};
 use kit::controls::{button, tip};
 use kit::diff::{Line, Side as Half};
 use kit::tokens::{ICON_SMALL, height, space};
@@ -176,6 +176,9 @@ impl MrPage {
     }
 
     pub(super) fn changes(&self, r: &MrComparison, cx: &mut Context<Self>) -> AnyElement {
+        if r.files.is_empty() {
+            return words("mr.no_files", "It changes no files.");
+        }
         let count = |f: &FileChange| {
             let on = |v: &&Entity<Thread>| v.read(cx).thread().is_some_and(|t| on_file(t, f));
             let threads = self.threads.iter().filter(|_| !r.moved);
@@ -185,7 +188,10 @@ impl MrPage {
             let (n, picked) = (count(f), f.clone());
             let row = files::changed_row(("file", i), &f.path, f)
                 .picked(self.file.as_ref().is_some_and(|x| x.path == f.path))
-                .on_click(cx.listener(move |this, _, _, cx| this.pick(picked.clone(), cx)));
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    window.focus(&this.list, cx);
+                    this.pick(picked.clone(), cx);
+                }));
             let row = match &f.orig_path {
                 Some(from) => row.tip(format!("{from} → {}", f.path)),
                 None => row,
@@ -215,26 +221,28 @@ impl MrPage {
                 this.set_tab(Tab::Overview, window, cx);
             }))
         });
-        let list = column()
-            .gap_0()
-            .child(
-                line()
-                    .id("mr.files_head")
-                    .test_support()
-                    .aria_label(head.clone())
-                    .min_h(height::control())
-                    .px(space::SM)
-                    .justify_between()
-                    .child(small(head).dim())
-                    .children(review),
-            )
-            .children(rows);
-        let diff = match &self.diff {
-            Some(d) => d.clone().into_any_element(),
-            None => words("mr.no_file", "Pick a file to see what changed in it."),
+        let head = line()
+            .id("mr.files_head")
+            .test_support()
+            .aria_label(head.clone())
+            .min_h(height::control())
+            .px(space::SM)
+            .justify_between()
+            .child(small(head).dim())
+            .children(review);
+        let at = (self.file.as_ref())
+            .and_then(|f| r.files.iter().position(|x| x.path == f.path))
+            .unwrap_or(0);
+        let go = |this: &mut Self, to: usize, cx: &mut Context<Self>| {
+            if let Refs::Ready(r) = &this.refs
+                && let Some(file) = r.files.get(to).cloned()
+            {
+                this.pick(file, cx);
+            }
         };
-        let diff = div().id("mr.diff").size_full().min_w_0().child(diff);
-        self.beside("mr.files", (list, r.files.len() + 1), diff, cx)
+        let diff = div().id("mr.diff").size_full().min_w_0();
+        let diff = diff.children(self.diff.clone());
+        self.beside("mr.files", (head, rows.collect()), (at, go), diff, cx)
     }
 }
 

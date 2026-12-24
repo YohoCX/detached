@@ -119,6 +119,21 @@ impl Topic {
         self.forge.reset(self.seed.clone());
     }
 
+    /// Opens one more request for each of `titles`, from other people.
+    pub fn more_mrs(&mut self, at: usize, titles: &[&str]) {
+        let mrs = &mut self.seed.projects[at].mrs;
+        let first = mrs[0].clone();
+        mrs.extend(titles.iter().zip(1..).map(|(title, n)| Mr {
+            number: first.number + n,
+            title: (*title).into(),
+            author: "maria".into(),
+            draft: n % 5 == 0,
+            source_branch: format!("work-{n}"),
+            ..first.clone()
+        }));
+        self.forge.reset(self.seed.clone());
+    }
+
     pub fn add_task(&self, sb: &Sandbox, title: &str, state: State) {
         let add = Edit::add(title.into(), state);
         tasks::edit(&sb.state, &self.ws, &self.set.id, &add).unwrap();

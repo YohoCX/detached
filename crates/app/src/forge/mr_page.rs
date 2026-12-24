@@ -15,9 +15,9 @@ use detached_core::error::Result;
 use detached_core::types::{self, FileChange, Hunk, MergeRequest, MrAction, MrState};
 use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
-    div, px, relative,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, div, px, relative,
 };
 use kernel::activity::{Activity, Level};
 use kernel::calls::{ForgeEdit, MrComparison, MrDetail, Scope};
@@ -27,18 +27,18 @@ use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::{Icon, column, scroll};
+use kit::basis::{Icon, column, list_keys, scroll};
 use kit::controls::{AreaState, FieldEvent, button};
 use kit::diff::Line;
 use kit::frame::split;
 use kit::markdown::Markdown;
-use kit::patterns::{banner, empty};
+use kit::patterns::{ListRow, banner, empty};
 use kit::tokens::{height, space, width};
 
 use super::merge::MergeWidget;
 use super::mr::{bare_title, links, number};
 use super::thread::{DraftKey, Thread};
-use super::{Pipelines, action_notice};
+use super::{Pipelines, failed};
 use crate::files::{DiffView, Links, markdown_options};
 use crate::history::CommitDetails;
 use crate::util::first_line;
@@ -86,8 +86,6 @@ pub struct MrPage {
     /// The last action's error.
     failure: Option<String>,
     busy: bool,
-    /// Close waits for its confirm.
-    closing: bool,
     description: Option<Entity<Markdown>>,
     threads: Vec<Entity<Thread>>,
     comment: Entity<Thread>,
@@ -108,11 +106,17 @@ pub struct MrPage {
     draft: Option<(Line, Entity<Thread>)>,
     pub(super) discussion_drafts: HashMap<DraftKey, String>,
     jira: crate::jira::JiraKeyCache,
+    /// Of the list of commits or files, whose arrows pick the next one.
+    list: FocusHandle,
+    list_scroll: ScrollHandle,
     /// Of the page: a narrow one has the list over what is picked.
     width: Pixels,
     _hunks: Task<()>,
     _review: Subscription,
 }
+
+/// Picks a row by its place.
+type Go = fn(&mut MrPage, usize, &mut Context<MrPage>);
 
 impl MrPage {
     pub(super) fn matches_remote(&self, cx: &App) -> bool {
@@ -200,7 +204,6 @@ impl MrPage {
             error: None,
             failure: None,
             busy: false,
-            closing: false,
             description: None,
             threads: vec![],
             comment,
@@ -218,6 +221,8 @@ impl MrPage {
             draft: None,
             discussion_drafts: HashMap::new(),
             jira: crate::jira::JiraKeyCache::default(),
+            list: cx.focus_handle().tab_stop(true),
+            list_scroll: ScrollHandle::new(),
             width: Pixels::ZERO,
             _hunks: Task::ready(()),
             _review: typed,
@@ -256,6 +261,9 @@ impl MrPage {
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.refs = Refs::Unresolved;
+        if let Some(runs) = &self.pipelines {
+            runs.update(cx, |runs, cx| runs.refresh(cx));
+        }
         self.detail.refresh(cx);
     }
 
@@ -305,6 +313,7 @@ impl MrPage {
         };
         let file = self.file.take();
         let file = file.and_then(|f| ready.files.iter().find(|x| x.path == f.path).cloned());
+        (self.commit).take_if(|(sha, _)| ready.commits.iter().all(|c| c.sha != *sha));
         self.refs = Refs::Ready(ready);
         match file {
             Some(f) => self.pick(f, cx),
@@ -312,6 +321,27 @@ impl MrPage {
                 self.draft = None;
                 self.mount_diff(cx);
             }
+        }
+        self.pick_first(cx);
+    }
+
+    /// Shows the first commit or file until another is picked.
+    fn pick_first(&mut self, cx: &mut Context<Self>) {
+        let Refs::Ready(ready) = &self.refs else {
+            return;
+        };
+        match self.tab {
+            Tab::Commits if self.commit.is_none() => {
+                if let Some(first) = ready.commits.first() {
+                    self.select(first.sha.clone(), cx);
+                }
+            }
+            Tab::Changes if self.file.is_none() => {
+                if let Some(first) = ready.files.first().cloned() {
+                    self.pick(first, cx);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -336,19 +366,14 @@ impl MrPage {
             async move |this, cx| {
                 let r = done.await;
                 let ok = r.is_ok();
-                cx.update(|cx| {
-                    action_notice(
-                        &r,
-                        "Merge request updated",
-                        "Could not update merge request",
-                        cx,
-                    )
-                });
-                this.update(cx, |this, cx| {
-                    (this.busy, this.failure) = (false, r.err().map(|e| e.to_string()));
+                let failure = r.as_ref().err().map(|e| e.to_string());
+                let shown = this.update(cx, |this, cx| {
+                    (this.busy, this.failure) = (false, failure);
                     cx.notify();
-                })
-                .ok();
+                });
+                if let (Err(_), Err(e)) = (shown, r) {
+                    cx.update(|cx| failed("Could not update merge request", &e, cx));
+                }
                 ok
             },
         )
@@ -368,22 +393,33 @@ impl MrPage {
         self.tab = tab;
         self.pipelines = (tab == Tab::Pipelines)
             .then(|| cx.new(|cx| Pipelines::new(repo, n, self.read_only, window, cx)));
+        self.list_scroll = ScrollHandle::new();
         self.mount_diff(cx);
+        self.pick_first(cx);
         self.resolve(cx);
     }
 }
 
 impl MrPage {
-    /// A list and how many rows it has, with what is picked in it: at its right when there is room, else under it.
+    /// A list with what is picked in it: at its right when there is room, else under it.
+    /// The arrows go from the row `at` to the next one.
     fn beside(
         &self,
         id: &'static str,
-        (list, rows): (impl IntoElement, usize),
+        (head, rows): (impl IntoElement, Vec<ListRow>),
+        (at, go): (usize, Go),
         picked: impl IntoElement,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let wide = self.width >= width::letters(90);
-        let list = scroll(id, list);
+        let (wide, count) = (self.width >= width::letters(90), rows.len());
+        let step = cx.processor(move |this: &mut Self, to: usize, window, cx| {
+            window.focus(&this.list, cx);
+            this.list_scroll.scroll_to_item(to + 1);
+            go(this, to, cx);
+        });
+        let list = scroll(id, head).children(rows).track(&self.list_scroll);
+        let list = div().size_full().track_focus(&self.list).child(list);
+        let list = list_keys(at, count, &self.list, step).on(list);
         if !wide {
             return column()
                 .size_full()
@@ -391,7 +427,7 @@ impl MrPage {
                 .child(
                     div()
                         .flex_none()
-                        .h(height::control() * rows as f32)
+                        .h(height::control() * (count + 1) as f32)
                         .max_h(relative(0.35))
                         .child(list),
                 )
