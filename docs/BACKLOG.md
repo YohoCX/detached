@@ -4,6 +4,9 @@ Features after milestone 1, newest first.
 
 | Item | Notes |
 | --- | --- |
+| Failed pipelines reach the agent by themselves | Now only an agent that called `watch` for the merge request hears of it ([plan](plans/0.11.1.md), N14). |
+| A plugin's private files in Settings › Sharing | Share and Make local stand in the menu of the Files tree alone. |
+| Usage of a machine that is off for every period | It keeps what the last period in sight had. |
 | Needs you on a phone from a Mac host | A Mac host cannot send Needs you notifications to a phone; revisit when Detached has a mobile app. |
 | Build profile knobs | `codegen-units`, `opt-level`, `lld-link` and `ruzstd` were proposed during the 0.10.0 maintenance; the owner has not chosen ([decision](decisions/2026-12-20-release-0.10.0.md)). |
 | Split `crates/app` into crates | Proposed during the 0.10.0 maintenance for build times; open for the owner. |

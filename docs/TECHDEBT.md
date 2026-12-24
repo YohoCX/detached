@@ -4,6 +4,10 @@ Bugs and shortcuts found after milestone 1, newest first. Features go to [BACKLO
 
 | Issue | Where | Notes |
 | --- | --- | --- |
+| A shell without command marks names its tab by the folder | `terminal/session.rs` | bash on macOS says no command that runs; zsh and fish do. |
+| A hidden terminal of the last start shows no running mark | `dock/terminals.rs` | Its shell starts when the strip is opened. |
+| Menus over an enlarged picture keep to the window as it was | `kit::frame::closer`, menus | Near an edge a menu can stand partly out of sight; a pinch back brings it in. |
+| `make check-linux-docker` needs more than 4 GB for Docker | `scripts/check-linux-docker.sh` | The linker of the app's tests is killed on Docker's default. One job, lld and no debug info pass in 4 GB. |
 | `gpui-component` is still linked | `crates/app/Cargo.toml`, `appearance.rs` | The window's edge, shadow and resize on Linux are its `window_border`, put there by its part of `Root`, and it sets the rem size. The kit needs its own before the `component` feature can go. |
 | 0.11.0 never ran on a real login | the whole client | The real `claude` ran on a fake Messages API (`make agent-test`); a mission, its tasks and asks on the owner's own login, and `codex`, wait for a run. |
 | A task list changed in 0.11 does not open in 0.10.1 | `core::sessions::tasks` | 0.10.1 shows no tasks and refuses to edit them; the file stays as it is. Writing the old field too would let it drop what it does not know. |
