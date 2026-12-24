@@ -91,11 +91,11 @@ pub(super) fn open_bare(id: &str, window: &mut Window, cx: &mut App) {
             if !is_open(at, &scope, &id, cx) {
                 return;
             }
+            let chats = crate::chat::chats_of(&scope, &id, cx);
             if crate::waiting::asks_in(&scope.workspace, &id, cx)
                 .next()
                 .is_some()
             {
-                let chats = crate::chat::chats_of(&scope, &id, cx);
                 let lead = chats
                     .iter()
                     .find(|c| c.conductor)
@@ -105,7 +105,8 @@ pub(super) fn open_bare(id: &str, window: &mut Window, cx: &mut App) {
                     return;
                 }
             }
-            if chatless(cx) {
+            // `restore` has asked for the chat it found, which may not stand in its place yet.
+            if chatless(cx) && !chats.iter().any(|c| c.conductor) {
                 crate::chat::new_session_chat(cx);
             }
         });

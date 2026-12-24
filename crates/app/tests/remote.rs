@@ -270,6 +270,12 @@ fn a_mission_of_the_host_shows_its_docs_and_changes_on_both_machines(cx: &mut Te
         act(app, "panel.changes");
         wait_until(app, |cx| shows(cx, "main.rs"));
     }
+    settle(&client);
+    let chats = client.update(|_, cx| {
+        let scope = Workspace::get(cx).scope().id().clone();
+        kernel::chat::all(&scope, cx).count()
+    });
+    assert_eq!(chats, 1, "the mission's own chat alone");
 }
 
 #[gpui_kit::test]
