@@ -8,7 +8,6 @@ use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 
 use super::Intent;
-use super::edits::notify_error;
 use super::own_commits::BranchCommits;
 use crate::jira::JiraKeyCache;
 use crate::repos::{RepoScope, State};
@@ -167,13 +166,9 @@ impl BranchState {
         let (Some(source), Some(repo)) = (source, self.repo.clone()) else {
             return;
         };
-        let (read, error) = (source.value.clone(), source.error.clone());
-        if self.error != error {
-            self.error = error;
-            if let Some(e) = self.error.clone() {
-                notify_error("Couldn't load branches", e, cx);
-            }
-        }
+        let error = source.error.as_deref();
+        let read = source.value.clone();
+        self.error = error.map(detached_core::git::error_summary);
         if self.branches.is_some() && self.read == read {
             return;
         }
@@ -190,7 +185,9 @@ impl BranchState {
             Branch::Remote(r, full)
         });
         let remote = remote.collect();
-        self.branches = Some((b.local.into_iter().map(Branch::Local).collect(), remote));
+        let mut local: Vec<_> = b.local.into_iter().map(Branch::Local).collect();
+        local.sort_by_key(|b| !b.current());
+        self.branches = Some((local, remote));
     }
 
     pub(super) fn recent(&self, cx: &App) -> Vec<Branch> {

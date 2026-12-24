@@ -1,11 +1,13 @@
 //! The branches of a repository on its page.
 
+use std::collections::HashSet;
+
 use detached_core::os::now;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder,
+    AnyElement, App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, prelude::FluentBuilder,
 };
 use kernel::workspace::Workspace;
 use kit::Tone;
@@ -13,7 +15,7 @@ use kit::basis::{Icon, column, row, tiny};
 use kit::controls::{FieldEvent, FieldState, Menu, button, dot, item, menu, search};
 use kit::fuzzy;
 use kit::patterns::{ListRow, empty, list_row, section};
-use kit::tokens::{ICON_SMALL, space};
+use kit::tokens::{ICON_SMALL, space, width};
 
 use super::Intent;
 use super::acts::{Act, acts};
@@ -28,6 +30,7 @@ const MOST: usize = 200;
 pub(in crate::repos) struct BranchesTab {
     state: Entity<BranchState>,
     find: Entity<FieldState>,
+    folded: HashSet<&'static str>,
     _seen: [Subscription; 2],
 }
 
@@ -46,6 +49,7 @@ impl BranchesTab {
             ],
             state,
             find,
+            folded: HashSet::new(),
         }
     }
 
@@ -54,8 +58,9 @@ impl BranchesTab {
         let find = search("branches.find", &self.find, "Find a branch", cx);
         let new = button("branches.add", "New branch").icon(Icon::Plus);
         row()
-            .flex_none()
-            .p(space::LG)
+            .w_full()
+            .max_w(width::page())
+            .py(space::LG)
             .gap(space::LG)
             .child(div().flex_1().min_w_0().child(find))
             .when(!read_only, |d| {
@@ -83,15 +88,26 @@ impl BranchesTab {
         (count, shown): (usize, Vec<Branch>),
         read_only: bool,
         window: &mut Window,
-        cx: &mut App,
+        cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        // What is looked for is not left in a folded group.
+        let folded = self.folded.contains(name) && self.find.read(cx).value().trim().is_empty();
+        let shown = if folded { vec![] } else { shown };
         let more = count - shown.len();
         let rows: Vec<_> = (shown.iter())
             .map(|b| self.row(b, read_only, window, cx))
             .collect();
         let id = SharedString::from(format!("branches.{}", name.to_lowercase()));
+        let fold = cx.processor(move |this, on, _, cx| {
+            match on {
+                true => this.folded.insert(name),
+                false => this.folded.remove(name),
+            };
+            cx.notify();
+        });
         let list = section(id, name).count(count).rows(rows);
-        let more = (more > 0).then(|| {
+        let list = list.folded(folded).on_fold(fold);
+        let more = (more > 0 && !folded).then(|| {
             let words = tiny(format!("{more} more, type to find one")).faint();
             div().px(space::SM).child(words)
         });
@@ -140,6 +156,11 @@ impl BranchesTab {
     }
 }
 
+fn middle(inner: impl IntoElement) -> Div {
+    let place = row().w_full().justify_center();
+    place.px(space::XL).child(inner)
+}
+
 fn menu_of(b: &Branch, state: &Entity<BranchState>) -> Menu {
     acts(b).into_iter().fold(menu(), |menu, act| {
         let (b, state) = (b.clone(), state.clone());
@@ -156,7 +177,7 @@ impl Render for BranchesTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.state.read(cx);
         let read_only = (s.repo.as_deref()).is_some_and(|r| Workspace::get(cx).is_read_only(r));
-        let failed = s.error.is_some();
+        let failed = s.error.clone();
         let groups = (s.branches.as_ref())
             .map(|(local, remote)| (self.found(local, cx), self.found(remote, cx)));
         let typed = !self.find.read(cx).value().trim().is_empty();
@@ -167,23 +188,30 @@ impl Render for BranchesTab {
                 let again = button("branches.again", "Try again")
                     .on_click(move |_, _, cx| state.update(cx, |s, cx| s.refresh(cx)));
                 let said = match (failed, typed) {
-                    (true, _) => empty("The branches could not be read.").button(again),
+                    (Some(why), _) => {
+                        empty(format!("The branches could not be read: {why}.")).button(again)
+                    }
                     (_, true) => empty("No branches match."),
                     _ => empty("No branches before the first commit."),
                 };
                 said.id("branches.empty").into_any_element()
             }
-            Some((local, remote)) => column()
-                .id("branches.groups")
-                .test_support()
-                .size_full()
-                .overflow_y_scroll()
-                .px(space::LG)
-                .pb(space::LG)
-                .gap(space::LG)
-                .children(self.group("Local", local, read_only, window, cx))
-                .children(self.group("Remote", remote, read_only, window, cx))
-                .into_any_element(),
+            Some((local, remote)) => {
+                let groups = column()
+                    .w_full()
+                    .max_w(width::page())
+                    .gap(space::LG)
+                    .children(self.group("Local", local, read_only, window, cx))
+                    .children(self.group("Remote", remote, read_only, window, cx));
+                div()
+                    .id("branches.groups")
+                    .test_support()
+                    .size_full()
+                    .overflow_y_scroll()
+                    .pb(space::LG)
+                    .child(middle(groups))
+                    .into_any_element()
+            }
         };
         column()
             .id("branches.tab")
@@ -191,7 +219,7 @@ impl Render for BranchesTab {
             .size_full()
             .min_h_0()
             .gap_0()
-            .child(self.head(read_only, cx))
+            .child(middle(self.head(read_only, cx)).flex_none())
             .child(div().flex_1().min_h_0().child(body))
     }
 }

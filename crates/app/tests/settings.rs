@@ -1164,7 +1164,6 @@ fn project_page_shows_its_sections_for_the_selected_repo(cx: &mut TestAppContext
         "repository.settings.shared",
         "project.overview.place",
         "settings.repo.none",
-        "project.section.processes",
         "repository.settings.worktrees",
         "repository.settings.sharing",
         "project.remove.row",
@@ -1175,7 +1174,7 @@ fn project_page_shows_its_sections_for_the_selected_repo(cx: &mut TestAppContext
         cx.find("repository.settings.shared.state")
             .and_then(|e| e.label().map(String::from))
             .as_deref(),
-        Some("Uses the shared settings")
+        Some("As in every repository")
     );
     // The link opens Settings › Repositories.
     cx.click("repository.settings.shared.open");

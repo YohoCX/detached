@@ -450,3 +450,24 @@ fn repositories_page_groups_read_only_repos_and_shows_orphan_worktrees(cx: &mut 
         "orphan worktree stands open under its repository's name: {listed:?}"
     );
 }
+
+#[gpui_kit::test]
+fn a_folder_that_is_no_repository_any_more_says_what_can_be_done(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        repo(sb, "web");
+    });
+    let folder = cx.sb.path("repos").join("web");
+    let web = folder.display().to_string();
+    std::fs::write(folder.join(".git/HEAD"), "garbage").unwrap();
+    cx.update(|w, cx| detached_app::repos::open(&web, w, cx));
+    cx.update(|_, cx| kernel::invalidate::status(cx, &web))
+        .detach();
+    wait_until(cx, |cx| cx.find("repository.broken").is_some());
+    assert!(cx.find("repository.tabs").is_none() && cx.find("repository.mission").is_none());
+    cx.click("repository.remove");
+    wait_until(cx, |cx| {
+        cx.workspace(|w, _| w.repos().iter().all(|r| r.path != web))
+    });
+    assert!(cx.find("repositories.page").is_some());
+}

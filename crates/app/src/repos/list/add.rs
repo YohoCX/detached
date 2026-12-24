@@ -24,8 +24,6 @@ use crate::pages;
 use crate::repos::{repository, select_workspace};
 use crate::util::folder_name;
 
-const READ_ONLY: &str = "Agents read them and never write there";
-
 /// The folders inside the one that is written, to walk through a host's disk.
 #[derive(Default)]
 struct Walk {
@@ -103,6 +101,10 @@ impl Add {
             this.walk_to(None, cx);
         }
         this
+    }
+
+    pub(super) fn is_of(&self, scope: &Scope) -> bool {
+        self.scope.id() == scope.id()
     }
 
     fn written(state: &Entity<FieldState>, cx: &Context<Self>) -> String {
@@ -261,7 +263,7 @@ impl Add {
     fn finish(&mut self, done: detached_core::error::Result<()>, cx: &mut Context<Self>) {
         self.busy = false;
         match done {
-            Ok(()) => _ = self.page.update(cx, |page, cx| page.close_add(cx)),
+            Ok(()) => _ = self.page.update(cx, |page, cx| page.close_add(true, cx)),
             Err(e) => self.fault = Some(e.to_string()),
         }
         cx.notify();
@@ -317,7 +319,7 @@ impl Add {
                     cx.notify();
                 }))
         });
-        let found = column().gap(space::SM).children(found);
+        let found = (!self.found.is_empty()).then(|| column().gap(space::SM).children(found));
         let said = match (self.looking.is_some(), self.looked.is_empty()) {
             (true, _) => Some("Looking for repositories…"),
             (_, true) => None,
@@ -329,16 +331,18 @@ impl Add {
             .child(written)
             .when(!local, |d| d.children(self.places(cx)))
             .children(said.map(|s| small(s).dim()))
-            .child(found)
+            .children(found)
             .child(
-                setting("add.read-only.row", READ_ONLY).control(
-                    toggle("add.read-only", READ_ONLY)
-                        .on(self.read_only)
-                        .on_change(cx.processor(|this, on, _, cx| {
-                            this.read_only = on;
-                            cx.notify();
-                        })),
-                ),
+                setting("add.read-only.row", "Read only")
+                    .about("Agents read them and never write there")
+                    .control(
+                        toggle("add.read-only", "Read only")
+                            .on(self.read_only)
+                            .on_change(cx.processor(|this, on, _, cx| {
+                                this.read_only = on;
+                                cx.notify();
+                            })),
+                    ),
             )
     }
 
@@ -433,10 +437,14 @@ impl Render for Add {
             true => self.link_part(cx),
             false => self.folder_part(cx),
         };
+        let first = match self.by_link {
+            true => &self.link,
+            false => &self.folder,
+        };
         sheet("add.sheet", "Add repositories", move |_, cx| {
-            _ = page.update(cx, |page, cx| page.close_add(cx));
+            _ = page.update(cx, |page, cx| page.close_add(false, cx));
         })
-        .first(&self.folder.focus_handle(cx))
+        .first(&first.focus_handle(cx))
         .child(
             segmented("add.from", "From", ["A folder", "A link"])
                 .picked(self.by_link as usize)

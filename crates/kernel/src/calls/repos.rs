@@ -11,7 +11,7 @@ use gpui::{App, Task};
 use serde::{Deserialize, Serialize};
 
 use super::{Call, Reply, Scope, ScopeId, invalid};
-use crate::activity::Activity;
+use crate::activity::{self, Activity};
 use crate::blocking;
 use crate::invalidate::{self, RepoList};
 use crate::workspace::Workspace;
@@ -25,7 +25,7 @@ pub fn clone_path(url: &str, parent: &str) -> String {
     Path::new(parent).join(name).to_string_lossy().into_owned()
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum WorkspaceEdit {
     AddFolder(String),
     AddKnowledgeFolder(String),
@@ -123,6 +123,22 @@ impl Scope {
             _ => Err(invalid()),
         })
     }
+}
+
+/// Runs `edits` one after another in the workspace of `scope`, which may be out of sight by now.
+pub fn edit_workspaces(scope: &ScopeId, edits: Vec<WorkspaceEdit>, cx: &mut App) {
+    let Some(scope) = Workspace::get(cx).scope_in(scope).cloned() else {
+        return activity::say("Host workspace is unavailable", true, cx);
+    };
+    crate::spawn(cx, async move |cx| {
+        for edit in edits {
+            let done = cx.update(|cx| scope.edit_workspace(cx, edit));
+            if let Err(error) = done.await {
+                return cx.update(|cx| activity::say(error.to_string(), true, cx));
+            }
+        }
+    })
+    .detach();
 }
 
 pub(super) fn edit_workspace(

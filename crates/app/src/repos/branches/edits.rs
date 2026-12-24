@@ -1,5 +1,6 @@
 //! What is done to a branch from the list of them.
 
+use detached_core::error::Result;
 use detached_core::types::{DeleteResult, RemoteBranch};
 use gpui_kit::{App, Entity, Window};
 use kernel::activity::{Activity, Level, Notice};
@@ -35,7 +36,7 @@ pub(super) fn checkout_branch(state: &Entity<BranchState>, b: &Branch, cx: &mut 
 pub(super) fn run_edit(
     state: &Entity<BranchState>,
     edit: BranchEdit,
-    then: impl FnOnce(BranchResult, &mut Window, &mut App) + 'static,
+    then: impl FnOnce(Result<BranchResult>, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -66,10 +67,7 @@ pub(super) fn run_edit(
             if !scope_id.is_local() {
                 invalidate::status_in(cx, &scope_id, &repo).detach();
             }
-            match done {
-                Ok(v) => then(v, window, cx),
-                Err(e) => notify_error("Branch operation failed", e.to_string(), cx),
-            }
+            then(done, window, cx);
         })
         .ok();
     })
@@ -102,21 +100,22 @@ pub(super) fn delete_local(
             force,
         },
         move |r, window, cx| match r {
-            BranchResult::Deleted(DeleteResult::NotMerged { commits }) => {
+            Ok(BranchResult::Deleted(DeleteResult::NotMerged { commits })) => {
                 sheets::not_merged(st, name, commits, window, cx);
             }
-            BranchResult::Deleted(DeleteResult::Deleted) => {
+            Ok(BranchResult::Deleted(DeleteResult::Deleted)) => {
                 kernel::activity::say(format!("Deleted branch {name}"), false, cx);
                 back(&st, window, cx);
             }
-            _ => back(&st, window, cx),
+            Ok(_) => back(&st, window, cx),
+            Err(e) => notify_error(format!("{name} was not deleted"), e.to_string(), cx),
         },
         window,
         cx,
     );
 }
 
-pub(super) fn notify_error(title: impl Into<String>, details: String, cx: &mut App) {
+fn notify_error(title: impl Into<String>, details: String, cx: &mut App) {
     let n = Notice {
         level: Level::Error,
         title: title.into(),
@@ -137,7 +136,10 @@ pub(super) fn set_upstream(
     run_edit(
         state,
         BranchEdit::SetUpstream { branch, upstream },
-        move |_, window, cx| back(&st, window, cx),
+        move |done, window, cx| match done {
+            Ok(_) => back(&st, window, cx),
+            Err(e) => notify_error("The tracking branch did not change", e.to_string(), cx),
+        },
         window,
         cx,
     );

@@ -17,6 +17,7 @@ use kit::tokens::space;
 use super::edits::{self, delete_local, run_edit};
 use super::list;
 use super::state::BranchState;
+use crate::repos::State;
 use crate::repos::api::{branch_before, finish_checkout};
 use crate::window::{self, confirm};
 
@@ -36,6 +37,7 @@ struct NewBranch {
     from: (String, String),
     name: Entity<FieldState>,
     checkout: bool,
+    fault: Option<String>,
     _seen: [Subscription; 2],
 }
 
@@ -46,21 +48,32 @@ pub(super) fn new_branch(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let typed = match name {
+        "" => State::global(cx).read(cx).new_branch.clone(),
+        name => name.to_owned(),
+    };
     let form = cx.new(|cx| {
         let name = cx.new(|cx| {
             FieldState::new(window, cx)
                 .placeholder("Branch name")
-                .default_value(name.to_owned())
+                .default_value(typed)
         });
+        name.update(cx, |name, cx| name.select_all(window, cx));
         NewBranch {
             _seen: [
-                cx.observe(&name, |_, _, cx| cx.notify()),
+                cx.observe(&name, |this: &mut NewBranch, name, cx| {
+                    let typed = name.read(cx).value().to_string();
+                    State::global(cx).update(cx, |s, _| s.new_branch = typed);
+                    this.fault = None;
+                    cx.notify();
+                }),
                 cx.observe(&state, |_, _, cx| cx.notify()),
             ],
             state,
             from,
             name,
             checkout: true,
+            fault: None,
         }
     });
     window::float(NEW, form, window, cx);
@@ -75,20 +88,33 @@ impl NewBranch {
         };
         let scope = s.scope.id().clone();
         let before = branch_before(cx, &scope, &repo);
-        if self.checkout {
-            kernel::activity::say(format!("Creating and checking out {name}…"), false, cx);
-        }
         let edit = BranchEdit::Create {
             name: name.clone(),
             start: self.from.0.clone(),
             checkout: self.checkout,
         };
+        let this = cx.weak_entity();
         let done = move |result, window: &mut Window, cx: &mut App| {
-            kernel::activity::say(format!("Created branch {name}"), false, cx);
-            if let BranchResult::Created(Some(result)) = result {
-                let result = result.map_err(Error::Other);
-                finish_checkout(cx, &scope, &repo, &name, before, false, result);
+            match result {
+                Err(e) => {
+                    let e: Error = e;
+                    let fault = detached_core::git::error_summary(&e.to_string());
+                    let told = this.update(cx, |this, cx| {
+                        this.fault = Some(fault.clone());
+                        cx.notify();
+                    });
+                    if told.is_err() {
+                        kernel::activity::say(fault, true, cx);
+                    }
+                    return;
+                }
+                Ok(BranchResult::Created(Some(result))) => {
+                    let result = result.map_err(Error::Other);
+                    finish_checkout(cx, &scope, &repo, &name, before, false, result);
+                }
+                Ok(_) => kernel::activity::say(format!("Created branch {name}"), false, cx),
             }
+            State::global(cx).update(cx, |s, _| s.new_branch.clear());
             if window::afloat(window, cx) == Some(NEW) {
                 window::sink(window, cx);
             }
@@ -105,9 +131,13 @@ impl Render for NewBranch {
             window::sink(w, cx)
         })
         .first(&self.name.focus_handle(cx))
-        .child(field("branches.name", &self.name, "Branch name").disabled(busy))
         .child(
-            checkbox("branches.checkout", "Checkout branch")
+            field("branches.name", &self.name, "Branch name")
+                .disabled(busy)
+                .fault(self.fault.clone()),
+        )
+        .child(
+            checkbox("branches.checkout", "Check it out")
                 .checked(self.checkout)
                 .on_change(cx.processor(|this, on, _, cx| {
                     this.checkout = on;

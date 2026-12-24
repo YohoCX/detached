@@ -2,23 +2,27 @@
 
 use std::collections::HashMap;
 
+use detached_core::git::error_summary;
 use detached_core::sessions::MAIN;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    div, prelude::FluentBuilder,
+    ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, prelude::FluentBuilder,
 };
+use kernel::activity::Activity;
+use kernel::calls::Scope;
 use kernel::repo::Repo;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
-use kit::basis::{Icon, column, divider, row, title};
-use kit::controls::{button, icon_button, menu_button, tip};
+use kit::basis::{Icon, column, divider, row, tiny, title};
+use kit::controls::{Button, button, icon_button, menu_button, tip};
 use kit::patterns::{empty, tab, tabs};
 use kit::tokens::{space, width};
 
 use super::branches::{self, Intent};
-use super::{list, start_mission};
+use super::sync::{self, Kind};
+use super::{list, relocate, start_mission, take_off};
 use crate::pages::{self, Page, PageSpec, Place};
 use crate::util::folder_name;
 
@@ -74,13 +78,19 @@ pub fn open(path: &str, window: &mut Window, cx: &mut App) {
     pages::open_page(Page::of(pages::REPOSITORY, path.to_owned()), window, cx);
 }
 
-/// Opens the page with the tab `name` in sight.
-pub fn open_tab(path: &str, name: &'static str, window: &mut Window, cx: &mut App) {
+/// Opens the page with the tab `name` in sight, and gives what the tab shows.
+pub fn open_tab(
+    path: &str,
+    name: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyView> {
     open(path, window, cx);
-    let page = pages::view(window, cx).and_then(|v| v.downcast::<Repository>().ok());
-    if let Some(page) = page {
-        page.update(cx, |page, cx| page.pick(name, cx));
-    }
+    let page = pages::view(window, cx)?.downcast::<Repository>().ok()?;
+    page.update(cx, |page, cx| {
+        page.pick(name, cx);
+        page.view(window, cx)
+    })
 }
 
 /// The repository whose page is in sight, with the name of its tab.
@@ -114,7 +124,10 @@ impl Repository {
             at: at.or(tabs.first()).map_or("", |t| t.name),
             path,
             views: HashMap::new(),
-            _subs: vec![Workspace::observe(cx, |_: &mut Self, cx| cx.notify())],
+            _subs: vec![
+                Workspace::observe(cx, |_: &mut Self, cx| cx.notify()),
+                cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
+            ],
         }
     }
 
@@ -135,7 +148,57 @@ impl Repository {
         Some(view)
     }
 
-    fn head(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn pull(&self, cx: &App) -> Option<Button> {
+        let scope = Workspace::get(cx).scope().id();
+        let activity = Activity::global(cx).read(cx);
+        let mut ops = activity.ops_in(scope);
+        let busy = ops.any(|op| op.label == "Pull" && op.repo == *self.path);
+        let repo = self.path.to_string();
+        (busy || list::can_pull(&self.path, cx)).then(|| {
+            button("repository.pull", "Pull")
+                .icon(Icon::Pull)
+                .busy(busy)
+                .on_click(move |_, _, cx| sync::sync_one(Kind::Pull, repo.clone(), cx))
+        })
+    }
+
+    /// Why nothing of it can be read.
+    fn broken(&self, cx: &App) -> Option<String> {
+        let status = Repo::get(cx, &self.path)?.status.as_ref()?;
+        let reachable = Workspace::get(cx).scope().is_connected();
+        let error = status.as_ref().err().filter(|_| reachable)?;
+        Some(error_summary(error))
+    }
+
+    /// What can be done with a folder that is no repository any more.
+    fn repair(&self, why: String, cx: &App) -> impl IntoElement + use<> {
+        let scope = Workspace::get(cx).scope().clone();
+        let again = button("repository.again", "Try again").on_click({
+            let path = self.path.clone();
+            move |_, _, cx| kernel::invalidate::status(cx, &path).detach()
+        });
+        let locate = scope.id().is_local().then(|| {
+            let (scope, path) = (scope.clone(), self.path.to_string());
+            button("repository.locate", "Locate…")
+                .on_click(move |_, window, cx| locate(scope.clone(), path.clone(), window, cx))
+        });
+        let path = self.path.to_string();
+        let remove = button("repository.remove", "Remove from the list");
+        let remove = remove.on_click(move |_, window, cx| {
+            take_off(&scope, path.clone(), cx);
+            pages::open(pages::REPOSITORIES, window, cx);
+        });
+        let name = folder_name(&self.path);
+        let words = empty(format!("{name} cannot be read: {why}."));
+        let acts = row().justify_center().gap(space::SM);
+        column()
+            .id("repository.broken")
+            .test_support()
+            .child(words)
+            .child(acts.child(again).children(locate).child(remove))
+    }
+
+    fn head(&self, broken: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let w = Workspace::get(cx);
         let info = w.repos().iter().find(|r| *r.path == *self.path);
         let read_only = info.is_some_and(|r| r.read_only);
@@ -159,7 +222,7 @@ impl Repository {
                     .tooltip(tip(self.path.clone()))
                     .child(title(folder_name(&self.path).to_owned())),
             )
-            .child(
+            .children((!broken).then(|| {
                 div().min_w_0().max_w(width::letters(32)).child(
                     button("repository.branch", branch)
                         .icon(Icon::Branch)
@@ -168,11 +231,21 @@ impl Repository {
                         .on_click(move |_, w, cx| {
                             branches::open_for(Intent::Checkout, Some(path.to_string()), w, cx);
                         }),
-                ),
-            )
+                )
+            }))
+            .children(list::state_of(&self.path, cx).map(|state| {
+                div()
+                    .id("repository.state")
+                    .test_support()
+                    .aria_label(state.text.clone())
+                    .min_w_0()
+                    .when_some(state.tip, |d, words| d.tooltip(tip(words)))
+                    .child(tiny(state.text).tone(state.tone))
+            }))
             .child(div().flex_1())
+            .children(self.pull(cx))
             .child(menu_button(more, move |cx| list::menu_of(&of, cx)))
-            .when(!read_only, |d| {
+            .when(!read_only && !broken, |d| {
                 d.child(
                     button("repository.mission", "New mission here")
                         .main()
@@ -180,6 +253,30 @@ impl Repository {
                 )
             })
     }
+}
+
+/// Asks where the repository is now.
+fn locate(scope: Scope, path: String, window: &mut Window, cx: &mut App) {
+    let picked = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: None,
+    });
+    crate::spawn_window(window, cx, async move |cx| {
+        let Ok(Ok(Some(paths))) = picked.await else {
+            return;
+        };
+        let now = paths.first().map(|p| p.to_string_lossy().into_owned());
+        let Some(now) = now.filter(|now| *now != path) else {
+            return;
+        };
+        _ = cx.update(|window, cx| {
+            relocate(&scope, path, now, cx);
+            pages::open(pages::REPOSITORIES, window, cx);
+        });
+    })
+    .detach();
 }
 
 impl Render for Repository {
@@ -202,6 +299,9 @@ impl Render for Repository {
             let path = self.path.clone();
             window.defer(cx, move |window, cx| open(&path, window, cx));
         }
+        if let Some(why) = self.broken(cx) {
+            return page.child(self.head(true, cx)).child(self.repair(why, cx));
+        }
         let view = self.view(window, cx);
         let all = cx.default_global::<Tabs>().0.clone();
         let at = all.iter().position(|t| t.name == self.at);
@@ -216,7 +316,7 @@ impl Render for Repository {
         let strip = strip.picked(at.unwrap_or(0)).on_pick(move |n, _, cx| {
             this.update(cx, |this, cx| this.pick(all[n].name, cx));
         });
-        page.child(self.head(cx))
+        page.child(self.head(false, cx))
             .child(div().flex_none().px(space::SM).py(space::SM).child(strip))
             .child(divider(cx))
             .child(div().flex_1().min_h_0().min_w_0().children(view))

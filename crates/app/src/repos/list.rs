@@ -33,10 +33,11 @@ use super::sync::{Kind as Sync, pull_button, sync_repos_in};
 use crate::pages::{self, PageSpec, Place};
 use add::Add;
 use cleanup::{CleanWorktree, Cleanup};
+pub(crate) use rows::behind;
 use rows::{
-    Badge, Group, Kind, Row, WorktreeRow, can_fast_forward, groups, is_merged_into, matches_find,
-    repo_state,
+    Badge, Group, Kind, Row, WorktreeRow, groups, is_merged_into, matches_find, repo_state,
 };
+pub(super) use rows::{can_pull, state_of};
 
 const FOLDED: &str = "repos.folded";
 const OLD_FOLDED: &str = "repositories.folded";
@@ -94,8 +95,11 @@ struct Repositories {
     opened: BTreeSet<String>,
     closed: BTreeSet<String>,
     needs_hand: bool,
+    /// Whether there is room for whole names of branches.
+    wide: bool,
     find: Entity<FieldState>,
-    add: Option<Entity<Add>>,
+    /// The sheet that adds, and whether it shows: closed, it keeps what was typed.
+    add: Option<(Entity<Add>, bool)>,
     cleanup: Option<Entity<Cleanup>>,
     merged: HashMap<String, (MergedKey, bool)>,
     checking: HashMap<String, MergedKey>,
@@ -116,6 +120,7 @@ impl Repositories {
             opened: ui_state::get(&open_key(&scope), cx).unwrap_or_default(),
             closed: BTreeSet::new(),
             needs_hand: false,
+            wide: false,
             add: None,
             cleanup: None,
             merged: HashMap::new(),
@@ -139,12 +144,19 @@ impl Repositories {
 
     fn open_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
-        self.add = Some(cx.new(|cx| Add::new(this, window, cx)));
+        let kept = self.add.take().map(|(add, _)| add);
+        let add = kept.filter(|add| add.read(cx).is_of(Workspace::get(cx).scope()));
+        let add = add.unwrap_or_else(|| cx.new(|cx| Add::new(this, window, cx)));
+        self.add = Some((add, true));
         cx.notify();
     }
 
-    fn close_add(&mut self, cx: &mut Context<Self>) {
-        self.add = None;
+    fn close_add(&mut self, done: bool, cx: &mut Context<Self>) {
+        self.add = self
+            .add
+            .take()
+            .filter(|_| !done)
+            .map(|(add, _)| (add, false));
         cx.notify();
     }
 
@@ -353,7 +365,7 @@ impl Repositories {
                 let p = toggle_path.clone();
                 let _ = this.update(cx, |s, cx| s.toggle_repo(p, to, cx));
             });
-            rows.push(repository_row(id, r, &st, open, on_toggle, cx));
+            rows.push(repository_row(id, r, &st, open, self.wide, on_toggle, cx));
             if open {
                 for (wt, ws) in wt_states {
                     if self.needs_hand && !ws.needs_hand {
@@ -419,10 +431,8 @@ impl Repositories {
         if clean.is_empty() {
             return None;
         }
-        let text = match clean.len() {
-            1 => "1 worktree is merged and clean".to_owned(),
-            n => format!("{n} worktrees are merged and clean"),
-        };
+        let trees = kit::fmt::count(clean.len(), "worktree is", "worktrees are");
+        let text = format!("{trees} merged and clean");
         let review = button("repositories.cleanup.review", "Review…")
             .on_click(cx.listener(move |this, _, _, cx| this.open_cleanup(clean.clone(), cx)));
         Some(
@@ -452,20 +462,6 @@ fn folded_key(scope: &ScopeId) -> String {
 
 fn open_key(scope: &ScopeId) -> String {
     scope.ui_key(OPEN, &[])
-}
-
-/// The repositories whose branches can move forward to what their servers have.
-pub(crate) fn behind(cx: &App) -> Vec<String> {
-    let w = Workspace::get(cx);
-    w.repos()
-        .iter()
-        .filter(|r| {
-            Repo::get(cx, &r.path)
-                .and_then(Repo::status)
-                .is_some_and(can_fast_forward)
-        })
-        .map(|r| r.path.clone())
-        .collect()
 }
 
 fn badge_cell(
@@ -506,6 +502,7 @@ fn repository_row(
     r: &Row,
     st: &rows::CheckoutState,
     open: bool,
+    wide: bool,
     on_toggle: Toggle,
     cx: &App,
 ) -> ListRow {
@@ -540,7 +537,7 @@ fn repository_row(
         .child(badge_cell(
             "branch",
             ix,
-            width::letters(14),
+            width::letters(if wide { 30 } else { 14 }),
             st.branch.as_ref(),
         ))
         .child(badge_cell(
@@ -700,7 +697,8 @@ impl Repositories {
 }
 
 impl Render for Repositories {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.wide = window.viewport_size().width > width::table();
         let find = self.find.read(cx).value().trim().to_lowercase();
         let w = Workspace::get(cx);
         let scope = w.scope().clone();
@@ -757,6 +755,7 @@ impl Render for Repositories {
             .size_full()
             .child(
                 page("repositories", "Repositories")
+                    .wide()
                     .action(fetch)
                     .action(pull)
                     .action(menu_button(more, menus::all))
@@ -766,7 +765,12 @@ impl Render for Repositories {
                     .children(sections)
                     .children(cleanup_row),
             )
-            .children(self.add.clone())
+            .children(
+                self.add
+                    .as_ref()
+                    .filter(|(_, on)| *on)
+                    .map(|(add, _)| add.clone()),
+            )
             .children(self.cleanup.clone())
     }
 }

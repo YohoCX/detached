@@ -42,7 +42,7 @@ fn repositories(state: &Entity<BranchState>, cx: &App) -> Option<AnyElement> {
 fn branches(state: Entity<BranchState>, cx: &App) -> Level {
     let intent = state.read(cx).intent;
     let (name, find) = match intent {
-        Intent::Delete => ("Delete Branch", "Find a branch to delete"),
+        Intent::Delete => ("Delete a branch", "Find a branch to delete"),
         _ => ("Branches", "Find or create a branch"),
     };
     let lines = move |typed: &str, cx: &App| {
@@ -51,6 +51,9 @@ fn branches(state: Entity<BranchState>, cx: &App) -> Level {
         let Some((local, remote)) = &s.branches else {
             return vec![group("Loading…")];
         };
+        if let Some(error) = &s.error {
+            return vec![group(error.clone())];
+        }
         if typed.is_empty() {
             let recent = s.recent(cx);
             let mut lines = Vec::new();
@@ -112,12 +115,14 @@ fn branch(b: &Branch, typed: Vec<usize>, state: &Entity<BranchState>, cx: &App) 
     }
 }
 
+/// The remote branch it tracks, unless that is only its own name again.
 pub(super) fn tracked(b: &LocalBranch) -> Option<String> {
     let upstream = b.upstream.as_ref()?;
-    Some(match b.upstream_gone {
-        true => format!("{upstream} (gone)"),
-        false => upstream.clone(),
-    })
+    let same = (upstream.split_once('/')).is_some_and(|(_, name)| name == b.name);
+    match b.upstream_gone {
+        true => Some(format!("{upstream} (gone)")),
+        false => (!same).then(|| upstream.clone()),
+    }
 }
 
 pub(super) fn ahead_behind(b: &LocalBranch) -> Option<String> {
@@ -174,7 +179,7 @@ fn more(state: &Entity<BranchState>) -> [Line; 3] {
     [
         group("More"),
         new_branch("New branch…".into(), "", state),
-        line("Prune Remote Branches")
+        line("Prune remote branches")
             .icon(Icon::Trash)
             .on_pick(move |_, cx| {
                 let s = prune.read(cx);

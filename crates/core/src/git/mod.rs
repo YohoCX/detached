@@ -155,6 +155,9 @@ pub fn error_summary(stderr: &str) -> String {
         if lower.contains("authentication failed") {
             return "authentication failed".into();
         }
+        if lower.starts_with("not a git repository") {
+            return "not a git repository".into();
+        }
         if lower.contains("does not appear to be a git repository")
             || lower.contains("could not read from remote repository")
             || lower.starts_with("unable to access ")
@@ -196,6 +199,10 @@ mod tests {
         assert_eq!(
             error_summary("error: hook at /tmp/checkout hook failed\nfatal: permission denied"),
             "permission denied"
+        );
+        assert_eq!(
+            error_summary("fatal: not a git repository (or any of the parent directories): .git"),
+            "not a git repository"
         );
     }
 

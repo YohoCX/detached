@@ -1,10 +1,10 @@
 //! Fetch, pull and prune, with per-repository outcomes.
 
-use std::{collections::HashMap, fmt::Display};
+use std::fmt::Display;
 
-use detached_core::error::{Error, Result as CoreResult};
+use detached_core::error::Result as CoreResult;
 use detached_core::git::error_summary;
-use detached_core::types::{PullResult, RepoStatus};
+use detached_core::types::PullResult;
 use futures::{FutureExt, StreamExt, stream};
 use gpui_kit::{
     AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Subscription,
@@ -95,13 +95,11 @@ fn run(
     scope: &Scope,
     kind: Kind,
     repo: String,
-    expected: Option<RepoStatus>,
     cx: &mut App,
 ) -> Task<CoreResult<Option<PullResult>>> {
-    let op = match (kind, expected) {
-        (Kind::Fetch, _) => SyncOp::Fetch,
-        (Kind::Pull, None) => SyncOp::Pull,
-        (Kind::Pull, Some(status)) => SyncOp::PullConfirmed(Box::new(status)),
+    let op = match kind {
+        Kind::Fetch => SyncOp::Fetch,
+        Kind::Pull => SyncOp::Pull,
     };
     scope.sync(cx, repo, op)
 }
@@ -136,7 +134,7 @@ pub(super) fn sync_one_in(scope: Scope, kind: Kind, repo: String, cx: &mut App) 
 
 fn sync(scope: Scope, kind: Kind, repo: String, cx: &mut App) {
     let name = super::feedback_name(Workspace::get(cx), scope.id(), &repo).to_owned();
-    let done = run(&scope, kind, repo.clone(), None, cx);
+    let done = run(&scope, kind, repo.clone(), cx);
     kernel::spawn(cx, async move |cx| {
         let o = outcome(done.await);
         cx.update(|cx| {
@@ -155,26 +153,15 @@ fn sync(scope: Scope, kind: Kind, repo: String, cx: &mut App) {
     .detach();
 }
 
-pub fn sync_repos(kind: Kind, window: &mut Window, cx: &mut App) {
+pub fn sync_repos(kind: Kind, cx: &mut App) {
     let w = Workspace::get(cx);
     let repos = w.session_repos().iter().map(|r| r.path.clone()).collect();
-    let target = w.session_name().to_string();
-    preview_batch(w.scope().clone(), kind, repos, target, window, cx);
+    sync_repos_in(w.scope().clone(), kind, repos, cx);
 }
 
 pub(super) fn sync_repos_in(scope: Scope, kind: Kind, repos: Vec<String>, cx: &mut App) {
-    sync_batch(scope, kind, repos, None, cx);
-}
-
-fn sync_batch(
-    scope: Scope,
-    kind: Kind,
-    repos: Vec<String>,
-    expected: Option<HashMap<String, RepoStatus>>,
-    cx: &mut App,
-) {
     let state = State::global(cx);
-    if state.read(cx).sync.contains_key(scope.id()) {
+    if repos.is_empty() || state.read(cx).sync.contains_key(scope.id()) {
         return;
     }
     let total = repos.len();
@@ -205,18 +192,7 @@ fn sync_batch(
                 });
             })
         };
-        let run_repo = |repo: String| {
-            let status = expected
-                .as_ref()
-                .and_then(|statuses| statuses.get(&repo))
-                .cloned();
-            if expected.is_some() && status.is_none() {
-                return Task::ready(Err(Error::Other(
-                    "Status unavailable. Review the checkout before pulling again.".into(),
-                )));
-            }
-            cx.update(|cx| run(&scope, kind, repo, status, cx))
-        };
+        let run_repo = |repo: String| cx.update(|cx| run(&scope, kind, repo, cx));
         let results = sync_all(repos, run_repo, on_done).await;
         cx.update(|cx| {
             let local_running = state.update(cx, |s, cx| {
@@ -346,66 +322,6 @@ pub(super) fn prune_repos_in(scope: Scope, repos: Vec<String>, cx: &mut App) {
     .detach();
 }
 
-pub(super) fn preview_batch(
-    scope: Scope,
-    kind: Kind,
-    repos: Vec<String>,
-    target: String,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    if repos.is_empty() || State::global(cx).read(cx).sync.contains_key(scope.id()) {
-        return;
-    }
-    if kind == Kind::Fetch {
-        sync_repos_in(scope, kind, repos, cx);
-        return;
-    }
-    let mut expected = HashMap::new();
-    let w = Workspace::get(cx);
-    let preview = repos
-        .iter()
-        .map(|repo| {
-            let status = Repo::get_in(cx, scope.id(), repo).and_then(Repo::status);
-            if let Some(status) = status {
-                expected.insert(repo.clone(), status.clone());
-            }
-            let detail = match status {
-                None => "Status unavailable".into(),
-                Some(s) if s.in_progress.is_some() => "Operation in progress".into(),
-                Some(s) if s.upstream.is_none() => "No upstream".into(),
-                Some(s) if s.upstream_gone => "Upstream is gone".into(),
-                Some(s) if s.ahead > 0 && s.behind > 0 => "Diverged".into(),
-                Some(s) if s.behind == 1 => "1 commit behind".into(),
-                Some(s) if s.behind > 1 => format!("{} commits behind", s.behind),
-                _ => "Up to date".into(),
-            };
-            format!("{} · {detail}", w.name_of_in(scope.id(), repo))
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let count = repos.len();
-    let noun = if count == 1 {
-        "repository"
-    } else {
-        "repositories"
-    };
-    let title = format!("Pull {count} {noun} in {target}?");
-    let prompt = window.prompt(
-        gpui_kit::PromptLevel::Info,
-        &title,
-        Some(&preview),
-        &["Pull", "Cancel"],
-        cx,
-    );
-    crate::spawn_window(window, cx, async move |cx| {
-        if matches!(prompt.await, Ok(0)) {
-            let _ = cx.update(|_, cx| sync_batch(scope, kind, repos, Some(expected), cx));
-        }
-    })
-    .detach();
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bulk {
     pub kind: Kind,
@@ -479,14 +395,13 @@ impl Render for SyncButtons {
             };
             let label = match progress {
                 Some(b) => format!("{}/{}", b.done, b.total),
-                None if kind == Kind::Pull => "Pull…".into(),
                 None => verb.into(),
             };
             icon_button(id, icon, label)
                 .tip(title)
                 .busy(progress.is_some())
                 .disabled(bulk.is_some() && progress.is_none())
-                .on_click(move |_, w, cx| sync_repos(kind, w, cx))
+                .on_click(move |_, _, cx| sync_repos(kind, cx))
         };
         row()
             .flex_none()

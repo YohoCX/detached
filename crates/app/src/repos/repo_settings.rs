@@ -3,29 +3,25 @@
 use detached_core::settings::repo_defaults;
 use detached_core::store::Kind;
 use detached_core::types::Account;
-use gpui_kit::{
-    Context, IntoElement, ParentElement, Render, Styled, Task, Window, prelude::FluentBuilder,
-};
+use gpui_kit::{Context, IntoElement, ParentElement, Render, Styled, Task, Window};
 use kernel::calls::{Scope, SettingsEdit, SettingsPage, WorkspaceEdit};
-use kernel::repo::Repo;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::sharing::Sharing;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{column, row, scroll};
-use kit::controls::{button, select, tag, toggle};
+use kit::controls::{button, select, toggle};
 use kit::patterns::{Setting, said, setting, settings};
 use kit::tokens::{space, width};
 
-use super::workspace_then;
+use super::{take_off, workspace_then};
 use crate::pages;
 use crate::settings;
 
 pub(super) struct SettingsTab {
     scope: Scope,
     repo: String,
-    removing: bool,
     data: Option<SettingsPage>,
     _load: Task<()>,
     sharing: Interest<Sharing>,
@@ -60,7 +56,6 @@ impl SettingsTab {
         let mut tab = Self {
             scope,
             repo,
-            removing: false,
             data: None,
             _load: Task::ready(()),
             sharing: Interest::view(sharing, cx),
@@ -100,42 +95,34 @@ impl SettingsTab {
         });
         let line = eff
             .and_then(|e| e.summary())
-            .unwrap_or_else(|| "Uses the shared settings".into());
+            .unwrap_or_else(|| "As in every repository".into());
         let line = match stored {
             true => format!("{line}, the check from its own file"),
             false => line,
         };
         let repo = self.repo.clone();
-        setting("repository.settings.shared", "Shared settings")
-            .says("repository.settings.shared.state", line)
-            .control(
-                button("repository.settings.shared.open", "Shared settings")
-                    .quiet()
-                    .on_click(move |_, _, cx| {
-                        settings::open_repositories(cx, has_own.then_some(repo.clone()));
-                    }),
-            )
+        setting(
+            "repository.settings.shared",
+            "Check, fetching, finished work",
+        )
+        .says("repository.settings.shared.state", line)
+        .control(
+            button("repository.settings.shared.open", "Change")
+                .quiet()
+                .on_click(move |_, _, cx| {
+                    settings::open_repositories(cx, has_own.then_some(repo.clone()));
+                }),
+        )
     }
 
     fn overview(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let repo = &self.repo;
         let read_only = Workspace::get(cx).is_read_only_in(self.scope.id(), repo);
-        let remotes = self
-            .sharing
-            .read(cx)
-            .value
-            .as_ref()
-            .map(|s| s.remotes.join(", "))
-            .filter(|r| !r.is_empty());
-        let branch = Repo::get(cx, repo)
-            .and_then(|r| r.status())
-            .and_then(|s| s.branch.clone());
         let place = setting("project.overview.place", "On the disk")
             .says("project.overview.path", repo.to_owned());
-        let place = (branch.into_iter().chain(remotes)).fold(place, |r, w| r.control(tag(w)));
 
         let of = (self.scope.clone(), repo.to_owned());
-        let base = toggle("settings.repo.knowledge", "Knowledge base")
+        let base = toggle("settings.repo.knowledge", "Read only")
             .on(read_only)
             .on_change(move |read_only, _, cx| {
                 let edit = WorkspaceEdit::SetReadOnly {
@@ -144,15 +131,6 @@ impl SettingsTab {
                 };
                 workspace_then(&of.0, edit, cx, |_, _| {}).detach();
             });
-
-        let proc_repo = repo.to_owned();
-        let processes = setting("project.section.processes", "Processes")
-            .about("Servers and watchers that run beside its missions")
-            .control(
-                button("project.processes.open", "Open").on_click(move |_, window, cx| {
-                    super::repository::open_tab(&proc_repo, "processes", window, cx);
-                }),
-            );
 
         let wt_repo = repo.to_owned();
         let worktrees = setting("repository.settings.worktrees", "New worktrees")
@@ -180,11 +158,10 @@ impl SettingsTab {
             .child(self.shared_row(cx))
             .child(place)
             .child(
-                setting("settings.knowledge.current", "Knowledge base")
-                    .about("Agents read it, nothing writes to it")
+                setting("settings.knowledge.current", "Read only")
+                    .about("Agents read it and never write there")
                     .control(base),
             )
-            .child(processes)
             .child(worktrees)
             .child(sharing)
     }
@@ -294,38 +271,18 @@ impl SettingsTab {
             .children(mrs)
     }
 
-    fn remove_row(&self, cx: &Context<Self>) -> Setting {
-        let ask = |id: &'static str, label: &'static str, on: bool| {
-            button(id, label).on_click(cx.listener(move |tab, _, _, cx| {
-                tab.removing = on;
-                cx.notify();
-            }))
-        };
-        let solo = Settings::in_scope(cx, self.scope.id()).is_some_and(|s| {
-            s.workspaces
-                .iter()
-                .find(|w| w.id == self.scope.id().workspace)
-                .is_some_and(|w| w.folders.contains(&self.repo))
-        });
+    fn remove_row(&self) -> Setting {
         let (of, out) = (self.scope.clone(), self.repo.clone());
         setting("project.remove.row", "Take it off the list")
             .about("Its folder stays on the disk")
-            .map(|r| match self.removing {
-                false => r.control(ask("project.remove", "Remove", true).quiet()),
-                true => r
-                    .control(ask("project.remove.cancel", "Keep it", false))
-                    .control(button("project.remove.confirm", "Remove").bad().on_click(
-                        move |_, window, cx| {
-                            let edit = if solo {
-                                WorkspaceEdit::RemoveFolder(out.clone())
-                            } else {
-                                WorkspaceEdit::ExcludeRepo(out.clone())
-                            };
-                            workspace_then(&of, edit, cx, |_, _| {}).detach();
-                            pages::open(pages::REPOSITORIES, window, cx);
-                        },
-                    )),
-            })
+            .control(
+                button("project.remove", "Remove")
+                    .quiet()
+                    .on_click(move |_, window, cx| {
+                        take_off(&of, out.clone(), cx);
+                        pages::open(pages::REPOSITORIES, window, cx);
+                    }),
+            )
     }
 }
 
@@ -337,7 +294,7 @@ impl Render for SettingsTab {
             .gap(space::XL)
             .child(self.overview(cx))
             .child(self.accounts())
-            .child(settings().child(self.remove_row(cx)));
+            .child(settings().child(self.remove_row()));
         scroll(
             "repository.settings",
             row()

@@ -12,6 +12,7 @@ use detached_core::types::{InProgress, RepoInfo, RepoStatus};
 use gpui_kit::App;
 use kernel::repo::{Outcome, Repo};
 use kernel::workset::tasks::Tasks;
+use kernel::workspace::Workspace;
 use kit::Tone;
 
 use crate::repos::status::CheckoutStatus;
@@ -90,7 +91,7 @@ impl Row {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Badge {
+pub(in crate::repos) struct Badge {
     pub tone: Tone,
     pub text: String,
     pub tip: Option<String>,
@@ -104,7 +105,7 @@ pub(super) struct CheckoutState {
 }
 
 /// Behind its upstream and ready to fast-forward without conflicts or an in-progress op.
-pub(super) fn can_fast_forward(s: &RepoStatus) -> bool {
+fn can_fast_forward(s: &RepoStatus) -> bool {
     s.behind > 0
         && s.ahead == 0
         && s.in_progress.is_none()
@@ -112,6 +113,17 @@ pub(super) fn can_fast_forward(s: &RepoStatus) -> bool {
         && s.upstream.is_some()
         && !s.upstream_gone
         && !s.changes.iter().any(|c| c.conflicted)
+}
+
+pub(in crate::repos) fn can_pull(path: &str, cx: &App) -> bool {
+    let status = Repo::get(cx, path).and_then(Repo::status);
+    status.is_some_and(can_fast_forward)
+}
+
+/// What a repository waits for or what is wrong with it; None before it is read.
+pub(in crate::repos) fn state_of(path: &str, cx: &App) -> Option<Badge> {
+    Repo::get(cx, path)?.status.as_ref()?;
+    repo_state(path, false, "", false, cx).state
 }
 
 pub(super) fn worktree_owner(
@@ -529,6 +541,9 @@ fn status_badge(
     if parts.is_empty() && worktree && merged_clean {
         parts.push("merged and clean".into());
     }
+    if s.head.is_none() {
+        parts.push("no commits yet".into());
+    }
     (!parts.is_empty()).then(|| {
         let text = parts.join(", ");
         Badge {
@@ -557,6 +572,15 @@ pub(super) fn is_merged_into(
     containing
         .iter()
         .any(|b| b != wt_branch && targets.into_iter().flatten().any(|t| b == t))
+}
+
+pub(crate) fn behind(cx: &App) -> Vec<String> {
+    let w = Workspace::get(cx);
+    w.repos()
+        .iter()
+        .filter(|r| can_pull(&r.path, cx))
+        .map(|r| r.path.clone())
+        .collect()
 }
 
 #[cfg(test)]

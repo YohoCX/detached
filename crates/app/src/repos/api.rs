@@ -2,7 +2,7 @@
 
 use detached_core::error::{Error, Result};
 use detached_core::git::error_summary;
-use detached_core::types::CheckoutResult;
+use detached_core::types::{CheckoutResult, RepoInfo};
 use gpui_kit::{App, Context, Global, Subscription, Task, Window};
 
 pub use detached_core::types::CheckoutTarget;
@@ -14,14 +14,16 @@ pub use super::repository::{RepoTab, open, open_tab, register_tab, shown};
 
 use super::sync::{Kind, pull_button, sync_one};
 use super::{GlobalState, State, places};
-use kernel::activity::{Activity, Level, Notice};
+use kernel::activity::{Activity, Level, Notice, ToastAction};
 use kernel::calls::{BranchEdit, BranchResult, Scope, ScopeId, WorkspaceEdit};
 use kernel::invalidate;
 use kernel::repo::Repo;
+use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::controls::Button;
 
 use crate::pages::{self, Work};
+use crate::util::{folder_name, in_folder};
 
 /// Moves the branch of `repo` forward to what its server has, and says how it went.
 pub(crate) fn pull(repo: String, cx: &mut App) {
@@ -70,7 +72,6 @@ pub(crate) fn checkout_in(
             (name.clone(), false)
         }
     };
-    kernel::activity::say(format!("Checking out {name}…"), false, cx);
     let repo = repo.to_string();
     let done = scope.edit_branch(cx, repo.clone(), BranchEdit::Checkout(target));
     let scope = scope.id().clone();
@@ -128,7 +129,10 @@ pub(crate) fn finish_checkout(
     });
 }
 
-/// `name` first, then the branch left, then the rest; at most 6.
+/// The branch that is checked out, and three before it.
+const RECENT: usize = 4;
+
+/// `name` first, then the branch left, then the rest.
 fn recent(list: &[String], name: &str, from: Option<&str>) -> Vec<String> {
     let from = from.filter(|f| *f != name);
     let rest = list
@@ -136,7 +140,7 @@ fn recent(list: &[String], name: &str, from: Option<&str>) -> Vec<String> {
         .map(String::as_str)
         .filter(|b| *b != name && Some(*b) != from);
     let all = [name].into_iter().chain(from).chain(rest);
-    all.take(6).map(String::from).collect()
+    all.take(RECENT).map(String::from).collect()
 }
 
 fn checkout_notice(repo: &str, name: &str, r: CheckoutResult) -> (Notice, Option<String>) {
@@ -212,6 +216,67 @@ pub(crate) fn workspace_then(
             Err(error) => kernel::activity::say(error.to_string(), true, cx),
         });
     })
+}
+
+/// Takes a repository off the list, or a whole added folder, with `Undo` in the notice.
+pub(super) fn take_off(scope: &Scope, path: String, cx: &mut App) {
+    let folder = is_added(scope, &path, cx);
+    let w = Workspace::get(cx);
+    let inside = |r: &&RepoInfo| in_folder(&r.path, &path);
+    let inside: Vec<_> = w.repos().iter().filter(inside).collect();
+    let locked: Vec<_> = inside.iter().filter(|r| r.read_only).collect();
+    let undo = match folder {
+        true if !locked.is_empty() && locked.len() == inside.len() => {
+            vec![WorkspaceEdit::AddKnowledgeFolder(path.clone())]
+        }
+        _ => {
+            let workspace = scope.id().workspace.clone();
+            let back = match (folder, path.clone()) {
+                (true, path) => WorkspaceEdit::AddFolder(path),
+                (false, path) => WorkspaceEdit::IncludeRepo { workspace, path },
+            };
+            let lock = locked.iter().map(|r| WorkspaceEdit::SetReadOnly {
+                path: r.path.clone(),
+                read_only: true,
+            });
+            [back].into_iter().chain(lock).collect()
+        }
+    };
+    let undo = ToastAction::EditWorkspace {
+        scope: scope.id().clone(),
+        edits: undo,
+    };
+    let said = Notice {
+        title: format!("{} is off the list", folder_name(&path)),
+        action: Some(("Undo".into(), undo)),
+        duration_ms: Some(10_000),
+        ..Notice::default()
+    };
+    workspace_then(scope, off(path, folder), cx, |_, cx| {
+        kernel::activity::notify(said, cx);
+    })
+    .detach();
+}
+
+/// Puts the repository in the folder `now` in the place of the one at `path`.
+pub(super) fn relocate(scope: &Scope, path: String, now: String, cx: &mut App) {
+    let folder = is_added(scope, &path, cx);
+    let edits = [WorkspaceEdit::AddFolder(now), off(path, folder)];
+    kernel::calls::edit_workspaces(scope.id(), edits.into(), cx);
+}
+
+/// Whether the folder at `path` was added itself, not found in an added one.
+fn is_added(scope: &Scope, path: &str, cx: &App) -> bool {
+    let all = Settings::in_scope(cx, scope.id()).map_or(&[][..], |s| &s.workspaces);
+    let of = all.iter().find(|w| w.id == scope.id().workspace);
+    of.is_some_and(|w| w.folders.iter().any(|f| f == path))
+}
+
+fn off(path: String, folder: bool) -> WorkspaceEdit {
+    match folder {
+        true => WorkspaceEdit::RemoveFolder(path),
+        false => WorkspaceEdit::ExcludeRepo(path),
+    }
 }
 
 pub(crate) fn cancel_selection(cx: &mut App) {
@@ -326,7 +391,7 @@ mod tests {
     }
 
     #[test]
-    fn recent_puts_the_branch_first_and_the_one_left_second_without_repeats_up_to_6() {
+    fn recent_puts_the_branch_first_and_the_one_left_second_without_repeats_up_to_4() {
         let list = |l: &[&str]| l.iter().map(|b| b.to_string()).collect::<Vec<_>>();
         assert_eq!(recent(&[], "a", None), ["a"]);
         assert_eq!(
@@ -334,10 +399,9 @@ mod tests {
             ["a", "main", "x"]
         );
         assert_eq!(recent(&list(&["main"]), "main", Some("main")), ["main"]);
-        let full = list(&["1", "2", "3", "4", "5", "6"]);
         assert_eq!(
-            recent(&full, "a", Some("b")),
-            ["a", "b", "1", "2", "3", "4"]
+            recent(&list(&["1", "2", "3"]), "a", Some("b")),
+            ["a", "b", "1", "2"]
         );
     }
 }

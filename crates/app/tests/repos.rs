@@ -429,6 +429,12 @@ fn a_removed_repository_can_be_put_back_and_a_solo_one_goes_with_its_folder(
         })
     });
     wait_until(cx, |cx| !paths(cx).contains(&solo));
+    let told = cx.activity(|a, _| a.notices.last().map(|n| (n.id, n.title.clone())));
+    let (notice, title) = told.unwrap();
+    assert_eq!(title, "solo is off the list");
+    let notice = ElementId::from(("notice", notice as usize));
+    cx.update(|w, cx| w.within(notice).click("notice.act", cx));
+    wait_until(cx, |cx| paths(cx).contains(&solo));
     assert_eq!(cx.workspace(|w, _| w.current().map(String::from)), current);
 
     cx.update(|w, cx| w.within("removed").click("fold", cx));
@@ -461,6 +467,11 @@ fn pull_all_pulls_only_the_ones_behind_and_goes_when_none_is(cx: &mut TestAppCon
     let api = path(cx.sb.repo("group/api"));
     assert_eq!(facts(cx, &api), ["main", "1 to pull"]);
     assert_eq!(label(cx, "pull-all"), "Pull 1");
+
+    cx.update(|w, cx| detached_app::repos::open(&api, w, cx));
+    wait_until(cx, |cx| cx.find("repository.pull").is_some());
+    assert_eq!(label(cx, "repository.state"), "1 to pull");
+    open_repositories(cx);
     cx.click("pull-all");
     says(cx, "Pulled 1 of 1 repositories", false);
     wait_until(cx, |cx| facts(cx, &api) == ["main"]);
@@ -515,8 +526,6 @@ fn fetch_all_and_pull_all_report_per_repo_and_the_diverged_repo_is_left_as_it_wa
     }
 
     cx.click("sync.pull");
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Pull");
     says(cx, "Pulled 4 of 5 repositories", true);
     let ff = outcome(cx, &api).unwrap();
     let (from, to) = ff
@@ -651,7 +660,7 @@ fn sync_labels_stay_short_in_a_mission(cx: &mut TestAppContext) {
     };
     cx.workspace(|w, cx| w.switch_session(&session, cx));
     assert!(cx.workspace(|w, _| w.session_name() == "Work"));
-    assert_labels(cx, "Fetch", "Pull…");
+    assert_labels(cx, "Fetch", "Pull");
 }
 
 #[gpui_kit::test]
@@ -672,7 +681,7 @@ fn the_bulk_buttons_count_while_a_sync_runs_and_start_no_second_one(cx: &mut Tes
     assert_eq!(label(cx, "sync.fetch"), "Fetch");
     cx.click("sync.fetch");
     wait_until(cx, |cx| label(cx, "sync.fetch") == "1/2");
-    assert_eq!(label(cx, "sync.pull"), "Pull…");
+    assert_eq!(label(cx, "sync.pull"), "Pull");
     cx.click("sync.pull");
     cx.click("sync.fetch");
     let ops = cx.activity(|s, _| s.ops.iter().map(|o| o.id).collect::<Vec<_>>());
@@ -1041,7 +1050,7 @@ fn a_host_folder_and_checkout_change_only_the_host_and_show_a_notice(cx: &mut Te
 }
 
 #[gpui_kit::test]
-fn a_host_session_pull_checks_each_checkout_again_after_the_prompt(cx: &mut TestAppContext) {
+fn a_sessions_pull_on_a_host_goes_at_once(cx: &mut TestAppContext) {
     let host = cx.new_app();
     let sandbox = Sandbox::new();
     let project = sandbox.clone_pair("project");
@@ -1077,21 +1086,9 @@ fn a_host_session_pull_checks_each_checkout_again_after_the_prompt(cx: &mut Test
         })
     });
     cx.click("sync.pull");
-    assert!(cx.has_pending_prompt());
-    let (_, preview) = cx.pending_prompt().unwrap();
-    assert!(preview.contains("1 commit behind"));
-    std::fs::write(project.join("local"), "new since preview\n").unwrap();
-    cx.simulate_prompt_answer("Pull");
-    says(cx, "Pulled 0 of 1 repositories", true);
-    assert!(
-        outcome(cx, &repo_path)
-            .unwrap()
-            .contains("checkout changed")
-    );
-    assert_eq!(
-        api::repo_status(&core, &repo_path).unwrap().head,
-        Some(before)
-    );
+    says(cx, "Pulled 1 of 1 repositories", false);
+    let head = api::repo_status(&core, &repo_path).unwrap().head;
+    assert_ne!(head, Some(before));
 }
 
 /// Labels of the rows with ids `(id, 0..)`, and whether each is selected.
@@ -1193,10 +1190,10 @@ fn deleting_an_unmerged_branch_lists_its_commits_and_asks_first(cx: &mut TestApp
     let cx = &mut open_app_with(cx, layout);
     open_repositories(cx);
     select(cx, "app");
-    // The VCS palette is V3's: its Delete Branch runs this action.
+    // The VCS palette is V3's: its Delete runs this action.
     assert!(cx.update(|w, cx| actions::run(w, cx, "vcs.deleteBranch")));
     settle(cx);
-    assert_eq!(label(cx, "branches.picker"), "Delete Branch");
+    assert_eq!(label(cx, "branches.picker"), "Delete a branch");
     search(cx, "spike", "spike");
     cx.press("enter");
     wait_until(cx, |cx| {
@@ -1256,11 +1253,14 @@ fn a_new_branch_named_dash_d_is_refused_and_its_start_branch_survives(cx: &mut T
     cx.input("-D");
     cx.click("branches.create");
 
-    wait_until(cx, |cx| last_error(cx).is_some());
-    let n = last_error(cx).unwrap();
-    assert_eq!(n.title, "Branch operation failed");
-    let body = n.body.unwrap_or_default();
-    assert!(body.contains(r#"invalid name: "-D""#), "{body}");
+    let refused = r#"invalid name: "-D""#;
+    wait_until(cx, |cx| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            texts(w).iter().any(|t| t.text().contains(refused))
+        })
+    });
+    assert!(last_error(cx).is_none(), "said in the sheet alone");
     assert!(has_branch(cx, "app", "other"));
 }
 
@@ -1335,7 +1335,7 @@ fn the_current_branch_opens_its_menu_whose_keys_clamp_run_and_go_back(cx: &mut T
     search(cx, "feature", "feature");
     cx.press("enter");
     assert_eq!(label(cx, "branches.picker"), "feature");
-    let items = ["New branch from here…", "Set Tracking Branch…"];
+    let items = ["New branch from here…", "Set tracking branch…"];
     assert_eq!(labels(cx, "branches.picker.row"), items);
     cx.press("left");
     assert_eq!(
@@ -1376,7 +1376,7 @@ fn the_current_branch_opens_its_menu_whose_keys_clamp_run_and_go_back(cx: &mut T
     // The menu keeps what it opened with, which the list may read a moment later.
     let unset = |cx: &mut VisualTestContext| {
         let items = labels(cx, "branches.picker.row");
-        items.iter().position(|l| l == "Unset Tracking Branch")
+        items.iter().position(|l| l == "Unset tracking branch")
     };
     wait_until(cx, |cx| {
         cx.press("right");
@@ -1446,10 +1446,10 @@ fn recent_lists_the_branch_left_and_a_remote_branch_checks_out_tracking_it(
         ["Recent", "Local", "Remote", "More"]
     );
     let rows = labels(cx, "branches.picker.row");
-    let named = ["feature", "feature", "main", "origin/main", "origin/topic"];
+    let named = ["feature", "main", "feature", "origin/main", "origin/topic"];
     assert_eq!(rows[..5], named);
-    assert_eq!(rows[5..], ["New branch…", "Prune Remote Branches"]);
-    for first in ["feature", "origin/main", "New branch…"] {
+    assert_eq!(rows[5..], ["New branch…", "Prune remote branches"]);
+    for first in ["main", "origin/main", "New branch…"] {
         cx.press("tab");
         assert_eq!(picked(cx).as_deref(), Some(first));
     }
@@ -1484,7 +1484,7 @@ fn deleting_a_remote_branch_asks_first_then_runs_as_an_op(cx: &mut TestAppContex
     switch_branch(cx);
     search(cx, "topic", "origin/topic");
     cx.press("right");
-    let items = ["Checkout", "New branch from here…", "Delete on Remote…"];
+    let items = ["Checkout", "New branch from here…", "Delete on the remote…"];
     assert_eq!(labels(cx, "branches.picker.row"), items);
     cx.click(("branches.picker.row", 2usize));
     assert_eq!(
@@ -2321,7 +2321,7 @@ fn branches_picker_opens_on_mod_b_and_leader_b_with_sections_keys_and_mod_digits
     assert_eq!(labels(cx, "branches.picker.group"), ["Local", "More"]);
     assert_eq!(
         labels(cx, "branches.picker.row")[..3],
-        ["alpha", "beta", "main"]
+        ["main", "alpha", "beta"]
     );
     cx.press("secondary-b");
     assert!(cx.find("branches.picker").is_none());
@@ -2331,15 +2331,15 @@ fn branches_picker_opens_on_mod_b_and_leader_b_with_sections_keys_and_mod_digits
     wait_until_or(cx, |cx| picked(cx).is_some(), picker_state);
 
     // The arrows and Ctrl+N/P move selection; → drills into actions and ← returns.
-    assert_eq!(picked(cx).as_deref(), Some("alpha"));
+    assert_eq!(picked(cx).as_deref(), Some("main"));
     cx.press("down");
-    assert_eq!(picked(cx).as_deref(), Some("beta"));
-    cx.press("ctrl-p");
     assert_eq!(picked(cx).as_deref(), Some("alpha"));
+    cx.press("ctrl-p");
+    assert_eq!(picked(cx).as_deref(), Some("main"));
     cx.press("ctrl-n");
-    assert_eq!(picked(cx).as_deref(), Some("beta"));
+    assert_eq!(picked(cx).as_deref(), Some("alpha"));
     cx.press("right");
-    assert_eq!(label(cx, "branches.picker"), "beta");
+    assert_eq!(label(cx, "branches.picker"), "alpha");
     cx.press("left");
     assert_eq!(label(cx, "branches.picker"), "Branches");
 
@@ -2361,14 +2361,15 @@ fn branches_picker_opens_on_mod_b_and_leader_b_with_sections_keys_and_mod_digits
 
     cx.press("secondary-b");
     wait_until_or(cx, |cx| picked(cx).is_some(), picker_state);
-    // Recent has `main`; Tab switches to Local: ["alpha", "beta", "gamma", "main"].
+    // Recent has `main`; Tab switches to Local: ["gamma", "alpha", "beta", "main"].
     assert_eq!(
         labels(cx, "branches.picker.group"),
         ["Recent", "Local", "More"]
     );
     assert_eq!(picked(cx).as_deref(), Some("main"));
     cx.press("tab");
-    assert_eq!(picked(cx).as_deref(), Some("alpha"));
+    assert_eq!(picked(cx).as_deref(), Some("gamma"));
+    cx.press("down");
     cx.press("right");
     let acts = labels(cx, "branches.picker.row");
     let delete = acts.iter().position(|l| l == "Delete").unwrap();
@@ -2376,7 +2377,7 @@ fn branches_picker_opens_on_mod_b_and_leader_b_with_sections_keys_and_mod_digits
     says(cx, "Deleted branch alpha", false);
     wait_until_or(
         cx,
-        |cx| labels(cx, "branches.picker.row")[..4] == ["main", "beta", "gamma", "main"],
+        |cx| labels(cx, "branches.picker.row")[..4] == ["main", "gamma", "beta", "main"],
         picker_state,
     );
     assert!(

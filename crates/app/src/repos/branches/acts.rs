@@ -44,10 +44,10 @@ impl Act {
         match self {
             Act::Checkout => "Checkout",
             Act::New => "New branch from here…",
-            Act::Track => "Set Tracking Branch…",
-            Act::Untrack => "Unset Tracking Branch",
+            Act::Track => "Set tracking branch…",
+            Act::Untrack => "Unset tracking branch",
             Act::Delete => "Delete",
-            Act::DeleteRemote => "Delete on Remote…",
+            Act::DeleteRemote => "Delete on the remote…",
         }
     }
 

@@ -35,6 +35,8 @@ struct State {
     recent: HashMap<(ScopeId, String), Vec<String>>,
     hosts: HashMap<ScopeId, Entity<Remote>>,
     selection: Vec<Subscription>,
+    /// The name typed for a new branch that was not made.
+    new_branch: String,
     _actions: Vec<Registration>,
 }
 
@@ -53,6 +55,7 @@ impl State {
             recent: HashMap::new(),
             hosts: HashMap::new(),
             selection: Vec::new(),
+            new_branch: String::new(),
             _actions: register_actions(cx),
         });
         cx.set_global(GlobalState(state.clone()));
@@ -154,7 +157,7 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
             "Fetch All Repositories",
             Vcs,
             has_session_repos,
-            |window, cx| sync::sync_repos(Kind::Fetch, window, cx),
+            |_, cx| sync::sync_repos(Kind::Fetch, cx),
         ),
         actions::register_when(
             cx,
@@ -162,7 +165,7 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
             "Pull All Repositories",
             Vcs,
             has_session_repos,
-            |window, cx| sync::sync_repos(Kind::Pull, window, cx),
+            |_, cx| sync::sync_repos(Kind::Pull, cx),
         ),
         actions::register_when(
             cx,

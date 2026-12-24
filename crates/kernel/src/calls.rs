@@ -53,7 +53,7 @@ pub use history::{CommitComparison, CommitView, EMPTY_TREE, FindMatch};
 pub use host::HostUpdateTarget;
 pub use jira::{JiraBoards, JiraEdit, JiraIssueDetail, JiraRead, JiraView};
 pub use pty::{AttachError, HostedPty, PtyInput, PtyLink};
-pub use repos::{BranchEdit, BranchResult, CLONE, WorkspaceEdit, clone_path};
+pub use repos::{BranchEdit, BranchResult, CLONE, WorkspaceEdit, clone_path, edit_workspaces};
 pub use review::{FindingRef, FixAction};
 pub use serve::{serve, serve_local};
 pub use settings::{SettingsEdit, SettingsPage};

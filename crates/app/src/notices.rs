@@ -197,6 +197,9 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
         ToastAction::ShowHiddenFile { scope, name } => {
             crate::files::restore_hidden(&scope, name, cx);
         }
+        ToastAction::EditWorkspace { scope, edits } => {
+            kernel::calls::edit_workspaces(&scope, edits, cx);
+        }
         ToastAction::ForwardPort { host, port, open } => {
             crate::remote::ports::start(host, port, port, open, cx);
         }

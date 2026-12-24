@@ -8,10 +8,11 @@ use kernel::repo::Repo;
 use kernel::workspace::Workspace;
 use kit::controls::{Item, Menu, item, menu};
 
-use super::rows::{Row, can_fast_forward};
+use super::can_pull;
+use super::rows::Row;
 use crate::repos::branches::{self, Intent};
 use crate::repos::sync::{Kind, prune_in, prune_repos_in, sync_one_in, sync_repos_in};
-use crate::repos::{State, repository, start_mission, workspace_then};
+use crate::repos::{State, repository, start_mission, take_off, workspace_then};
 use crate::util::in_folder;
 use crate::{dock, settings};
 
@@ -40,8 +41,8 @@ fn read_only(scope: Scope, path: String, now: bool) -> impl Fn(&mut Window, &mut
     }
 }
 
-/// Where a folder can be opened, and its path.
-fn places(path: &str, local: bool) -> Item {
+/// Adds where a folder can be opened, and its path.
+fn places(all: Menu, path: &str, local: bool) -> Menu {
     let (open, shell, copy) = (path.to_owned(), path.to_owned(), path.to_owned());
     let finder = item("open", FILE_MANAGER).on_click(move |_, cx| open_folder(open.clone(), cx));
     let terminal = item("terminal", "Terminal").on_click(move |w, cx| {
@@ -50,10 +51,11 @@ fn places(path: &str, local: bool) -> Item {
     let copy = item("copy-path", "Copy path").on_click(move |_, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
     });
-    match local {
-        true => item("open-in", "Open in").inside(menu().item(finder).item(terminal).item(copy)),
-        false => copy,
-    }
+    let all = match local {
+        true => all.item(item("open-in", "Open in").inside(menu().item(finder).item(terminal))),
+        false => all,
+    };
+    all.item(copy)
 }
 
 fn open_folder(path: String, cx: &mut App) {
@@ -88,18 +90,13 @@ pub(in crate::repos) fn repository(row: &Row, cx: &mut App) -> Menu {
         .item(match row.read_only {
             true => compare(repo()),
             false => item("branch", "Branches").inside(branches(&scope, &row.path)),
-        })
-        .item(places(&row.path, scope.id().is_local()))
-        .line();
+        });
+    menu = places(menu, &row.path, scope.id().is_local()).line();
     let project = repo();
     let remove = {
-        let (scope, repo, solo) = (scope.clone(), repo(), row.solo);
+        let (scope, repo) = (scope.clone(), repo());
         move |_: &mut Window, cx: &mut App| {
-            let gone = match solo {
-                true => WorkspaceEdit::RemoveFolder(repo.clone()),
-                false => WorkspaceEdit::ExcludeRepo(repo.clone()),
-            };
-            edit(&scope, gone, cx);
+            take_off(&scope, repo.clone(), cx);
         }
     };
     menu.item(
@@ -160,15 +157,7 @@ pub(super) fn folder(path: &str, added: bool, cx: &mut App) -> Menu {
         .filter(|r| in_folder(&r.path, path))
         .map(|r| r.path.clone())
         .collect();
-    let pullable: Vec<_> = repos
-        .iter()
-        .filter(|p| {
-            Repo::get(cx, p)
-                .and_then(Repo::status)
-                .is_some_and(can_fast_forward)
-        })
-        .cloned()
-        .collect();
+    let pullable: Vec<_> = repos.iter().filter(|p| can_pull(p, cx)).cloned().collect();
     let all_read_only = !repos.is_empty() && repos.iter().all(|r| w.is_read_only(r));
     let busy = State::global(cx).read(cx).sync.contains_key(scope.id());
     let (fetch_scope, fetch_repos) = (scope.clone(), repos.clone());
@@ -193,8 +182,8 @@ pub(super) fn folder(path: &str, added: bool, cx: &mut App) -> Menu {
                 .on_click(move |_, cx| {
                     sync_repos_in(pull_scope.clone(), Kind::Pull, pullable.clone(), cx);
                 }),
-        )
-        .item(places(path, scope.id().is_local()));
+        );
+    menu = places(menu, path, scope.id().is_local());
     if added {
         menu = menu
             .item(
@@ -206,9 +195,7 @@ pub(super) fn folder(path: &str, added: bool, cx: &mut App) -> Menu {
             .item(
                 item("remove-folder", "Remove the folder from the list")
                     .danger()
-                    .on_click(move |_, cx| {
-                        edit(&gone.0, WorkspaceEdit::RemoveFolder(gone.1.clone()), cx)
-                    }),
+                    .on_click(move |_, cx| take_off(&gone.0, gone.1.clone(), cx)),
             );
     }
     menu
@@ -218,27 +205,15 @@ pub(super) fn folder(path: &str, added: bool, cx: &mut App) -> Menu {
 pub(super) fn all(cx: &mut App) -> Menu {
     let w = Workspace::get(cx);
     let scope = w.scope().clone();
-    let paths = |writable: bool| -> Vec<String> {
-        let some = w.repos().iter().filter(|r| !writable || !r.read_only);
-        some.map(|r| r.path.clone()).collect()
-    };
-    let (every, mine) = (paths(false), paths(true));
-    let idle = !every.is_empty() && !State::global(cx).read(cx).sync.contains_key(scope.id());
-    let (fetch, prune, again) = (scope.clone(), scope.clone(), scope);
+    let mine = w.repos().iter().filter(|r| !r.read_only);
+    let mine: Vec<_> = mine.map(|r| r.path.clone()).collect();
+    let (prune, again) = (scope.clone(), scope);
     menu()
-        .item(
-            item("fetch-all", "Fetch all")
-                .disabled(!idle)
-                .on_click(move |_, cx| {
-                    sync_repos_in(fetch.clone(), Kind::Fetch, every.clone(), cx);
-                }),
-        )
         .item(
             item("prune-all", "Forget branches gone from the servers")
                 .disabled(mine.is_empty())
                 .on_click(move |_, cx| prune_repos_in(prune.clone(), mine.clone(), cx)),
         )
-        .line()
         .item(
             item("look-again", "Look for repositories again")
                 .on_click(move |_, cx| edit(&again, WorkspaceEdit::Refresh, cx)),

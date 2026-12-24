@@ -52,6 +52,10 @@ pub enum ToastAction {
         scope: crate::calls::ScopeId,
         name: String,
     },
+    EditWorkspace {
+        scope: crate::calls::ScopeId,
+        edits: Vec<crate::calls::WorkspaceEdit>,
+    },
     RevokeDevice {
         host: Option<String>,
         endpoint: String,

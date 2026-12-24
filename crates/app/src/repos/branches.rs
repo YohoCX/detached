@@ -46,11 +46,7 @@ pub fn open_for(intent: Intent, repo: Option<String>, window: &mut Window, cx: &
     let target = repo.as_deref().or_else(|| w.session_current());
     if let Some(path) = target.filter(|p| w.is_read_only(p)) {
         let name = w.name_of(path).to_owned();
-        kernel::activity::say(
-            format!("{name} is a read-only knowledge base repository."),
-            true,
-            cx,
-        );
+        kernel::activity::say(format!("{name} is read only"), true, cx);
         return;
     }
     let state = cx.new(|cx| BranchState::new(intent, repo, cx));
@@ -60,6 +56,13 @@ pub fn open_for(intent: Intent, repo: Option<String>, window: &mut Window, cx: &
     } else {
         list::open(state, window, cx);
     }
+}
+
+/// The sheet for a branch of `repo` that starts at the commit `sha`.
+pub fn new_branch_at(repo: &str, sha: &str, window: &mut Window, cx: &mut App) {
+    let state = cx.new(|cx| BranchState::new(Intent::New, Some(repo.to_owned()), cx));
+    let from = (sha.to_owned(), kit::fmt::short_sha(sha, 8).to_owned());
+    sheets::new_branch(state, from, "", window, cx);
 }
 
 /// The branch at the foot of the panel; nothing with no current repo.
