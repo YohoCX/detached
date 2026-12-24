@@ -1001,7 +1001,7 @@ fn settings_nav_moves_with_j_k_filters_pages_and_traps_focus(cx: &mut TestAppCon
         assert!(on(cx, "appearance"), "{setting}");
     }
     cx.press("secondary-a");
-    cx.input("knowledge");
+    cx.input("read-only");
 
     // Clearing the filter and pressing Backspace returns to nav; Tab stays trapped in Settings.
     cx.press("secondary-a");
