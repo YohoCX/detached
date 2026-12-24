@@ -445,7 +445,21 @@ pub(crate) fn show(doc: Doc, window: &mut Window, cx: &mut App) {
     open_doc(doc, false, window, cx);
 }
 
+/// Whether `doc` is the first chat of a mission, come while a list already stands over it.
+fn comes_under(doc: &Doc, window: &Window, cx: &App) -> bool {
+    matches!(doc, Doc::Chat { .. })
+        && crate::pages::is_floating(window, cx)
+        && Workspace::get(cx).session_id() != detached_core::sessions::MAIN
+        && chat(cx).is_none()
+}
+
 pub(crate) fn open_doc(doc: Doc, keep: bool, window: &mut Window, cx: &mut App) {
+    if comes_under(&doc, window, cx) {
+        chats::add(doc, cx);
+        sync_chat_visibility(cx);
+        window.refresh();
+        return;
+    }
     crate::pages::close_over(window, cx);
     if file_tabs::is_file(&doc) {
         file_tabs::open(doc, keep, window, cx);

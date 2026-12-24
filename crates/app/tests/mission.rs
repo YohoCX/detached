@@ -431,6 +431,37 @@ fn tasks_are_dragged_to_their_place_or_moved_from_the_menu(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn the_first_chat_of_a_mission_comes_under_the_list_over_it(cx: &mut TestAppContext) {
+    let mut of = None;
+    // Without an agent a mission starts no chat by itself.
+    let app = &mut open_app_with(cx, |sb| of = Some(topic(sb, &["api"])));
+    let topic = of.unwrap();
+    open(app, &topic.set.id, "mission");
+    assert!(app.find("chat.composer").is_none());
+    let repo = topic.set.members[0].path.clone();
+    let show = |app: &mut VisualTestContext, n| {
+        let repo = repo.clone();
+        app.workspace(|w, cx| w.show(Doc::Chat { repo, n }, cx));
+        settle(app);
+    };
+    act(app, "panel.docs");
+    wait_until(app, |app| app.find("page.over").is_some());
+    show(app, 0);
+    assert!(app.find("page.over").is_some());
+    app.press("escape");
+    wait_until(app, |app| app.find("page.over").is_none());
+    assert!(app.find("chat.composer").is_some());
+
+    act(app, "panel.docs");
+    wait_until(app, |app| app.find("page.over").is_some());
+    show(app, 1);
+    assert!(
+        app.find("page.over").is_none(),
+        "a chat asked for is in sight"
+    );
+}
+
+#[gpui_kit::test]
 fn a_finished_mission_brought_back_has_its_worktree_and_its_chat(cx: &mut TestAppContext) {
     let mut of = None;
     let app = &mut open_app_with(cx, |sb| {

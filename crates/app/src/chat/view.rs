@@ -149,7 +149,10 @@ impl ChatView {
         });
         input.update(cx, |s, cx| {
             s.set_value(draft.text, window, cx);
-            s.focus(window, cx);
+            // The keys stay with a list that stands over the mission.
+            if !crate::pages::is_floating(window, cx) {
+                s.focus(window, cx);
+            }
         });
         let scope = session.read(cx).scope().clone();
         let agents = Agents::in_scope(cx, &scope);
