@@ -292,7 +292,7 @@ impl Render for Page {
             return page.child(said("worktrees.empty", line, Tone::Dim));
         };
         if Workspace::get(cx).is_read_only_in(scope, repo) {
-            let line = "A knowledge base has no worktrees: nothing writes to it";
+            let line = "A read-only repository has no worktrees";
             return page.child(said("worktrees.readOnly", line, Tone::Dim));
         }
         let repos = Workspace::get(cx).repos();

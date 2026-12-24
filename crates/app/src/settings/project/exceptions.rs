@@ -339,7 +339,7 @@ impl Page {
                 .opens()
                 .disabled(empty),
             move |_| {
-                let mut m = menu();
+                let mut m = menu().search_over(8);
                 let mut i = 0usize;
                 for group in &avail_groups {
                     if show_headers {

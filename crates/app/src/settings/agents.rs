@@ -23,6 +23,7 @@ use kit::tokens::space;
 
 use super::{notice_failure, on_host};
 use crate::terminal::{self, Closed, Console, console};
+use crate::util::shorten_home;
 
 /// How often a login on the page is checked for having worked.
 const LOGIN_EVERY: Duration = Duration::from_secs(4);
@@ -311,8 +312,8 @@ impl Page {
         let found = r.cli.as_ref().map(|c| c.path.as_path());
         let own = config.cli.contains_key(id);
         let about = match found.map(Path::display) {
-            Some(path) if own => format!("Your own path: {path}"),
-            Some(path) => format!("Found at {path}"),
+            Some(_) if own => "Your own path".into(),
+            Some(path) => format!("Found at {}", shorten_home(&path.to_string())),
             None => format!("{} is not on this machine's path", p.cli),
         };
         let program = setting(at(id, "program"), "Program")

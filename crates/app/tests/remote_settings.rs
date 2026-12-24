@@ -253,14 +253,14 @@ fn letting_others_in_starting_at_login_and_relays_change_at_once(cx: &mut TestAp
     app.click("network.access");
     wait_until(app, |cx| says(cx, "network.access.state", "On."));
     assert!(app.update(|_, cx| devices::snapshot(cx).unwrap().enabled));
+    wait_until(app, |cx| ready(cx, "network.login"));
+    app.click("network.login");
+    wait_until(app, |_| *logins.lock().unwrap() == [true]);
+
     // Nobody is connected, so nothing asks.
     wait_until(app, |cx| ready(cx, "network.access"));
     app.click("network.access");
     wait_until(app, |cx| says(cx, "network.access.state", "Off."));
-
-    wait_until(app, |cx| ready(cx, "network.login"));
-    app.click("network.login");
-    wait_until(app, |_| *logins.lock().unwrap() == [true]);
 
     reveal_setting(app, "network.public");
     wait_until(app, |cx| ready(cx, "network.public"));

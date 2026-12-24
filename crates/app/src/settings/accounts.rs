@@ -7,7 +7,7 @@ use detached_core::accounts::valid_base_url;
 use detached_core::jira::{self, JiraAccountInput, JiraFlavor};
 use detached_core::types::{AccountInput, Provider, VerifyResult};
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, FocusHandle, Global, InteractiveElement,
+    AnyView, App, AppContext, Context, Entity, FocusHandle, Focusable, Global, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, Styled, Task, Window, div,
     prelude::FluentBuilder,
 };
@@ -15,10 +15,10 @@ use kernel::calls::{JiraEdit, Scope, ScopeId, SettingsEdit, SettingsPage};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::row;
+use kit::basis::Icon;
 use kit::controls::{Button, Field, FieldEvent, FieldState, button, field, select};
-use kit::patterns::{Setting, empty, said, setting, settings, settings_page};
-use kit::tokens::{space, width};
+use kit::patterns::{Setting, empty, said, setting, settings, settings_page, sheet};
+use kit::tokens::width;
 
 const WAITS: &str = "A token no longer works";
 const HTTPS: &str = "The address starts with https://";
@@ -173,6 +173,7 @@ fn page(window: &mut Window, cx: &mut App) -> AnyView {
             fault: None,
             checks: HashMap::new(),
             form: None,
+            draft: None,
             removing: None,
             _load: Task::ready(()),
         };
@@ -203,6 +204,8 @@ struct Page {
     /// Per account; none while it is checked.
     checks: HashMap<String, Option<VerifyResult>>,
     form: Option<Form>,
+    /// A new account whose sheet was closed before it was connected.
+    draft: Option<Form>,
     removing: Option<String>,
     _load: Task<()>,
 }
@@ -283,6 +286,11 @@ impl Page {
     }
 
     fn open(&mut self, entry: Option<&Entry>, window: &mut Window, cx: &mut Context<Self>) {
+        self.removing = None;
+        if entry.is_none() && self.draft.is_some() {
+            self.form = self.draft.take();
+            return cx.notify();
+        }
         let service = entry.map_or(GitHub, |e| e.service);
         let mut typed = |placeholder: &str, value: &str, masked: bool| {
             let state = cx.new(|cx| {
@@ -323,16 +331,19 @@ impl Page {
             fault: None,
             busy: false,
         };
-        if entry.is_some() {
-            form.token.update(cx, |f, cx| f.focus(window, cx));
-        }
-        self.removing = None;
         self.form = Some(form);
         cx.notify();
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.form = None;
+        (self.form, self.draft) = (None, None);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Closes the sheet and keeps what was typed for a new account.
+    fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.draft = self.form.take().filter(|f| f.id.is_none() && !f.busy);
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -491,7 +502,7 @@ impl Page {
         let base = form.service.address().unwrap_or(&typed);
         let (service, page) = (form.service, form.service.token_page(base));
         let get = button("accounts.getToken", "Get a token")
-            .opens()
+            .icon(Icon::External)
             .disabled(!valid_base_url(base))
             .on_click(move |_, _, cx| crate::util::open_link(&page, cx));
         let token = setting("accounts.token.row", "Token")
@@ -501,30 +512,20 @@ impl Page {
             })
             .control(get)
             .control(wide(field("accounts.token", &form.token, "Token")));
-        let buttons = row()
-            .py(space::SM)
-            .justify_end()
-            .child(
-                button("accounts.cancel", "Cancel")
-                    .quiet()
-                    .on_click(cx.listener(|page, _, window, cx| page.close(window, cx))),
-            )
-            .child(
-                button(
-                    "accounts.save",
-                    if form.busy { "Checking…" } else { "Connect" },
-                )
-                .main()
-                .busy(form.busy)
-                .on_click(cx.listener(|page, _, window, cx| page.save(window, cx))),
-            );
+        let (title, act) = match form.id {
+            Some(_) => ("Edit the account", "Save"),
+            None => ("New account", "Connect"),
+        };
+        let cancel = button("accounts.cancel", "Cancel")
+            .quiet()
+            .on_click(cx.listener(|page, _, window, cx| page.close(window, cx)));
+        let save = button("accounts.save", act)
+            .main()
+            .busy(form.busy)
+            .disabled(form.id.is_none() && form.token.read(cx).value().trim().is_empty())
+            .on_click(cx.listener(|page, _, window, cx| page.save(window, cx)));
         let fault = form.fault.clone();
         let group = settings()
-            .title(if form.id.is_some() {
-                "Edit the account"
-            } else {
-                "New account"
-            })
             .child(setting("accounts.service.row", "Service").control(services))
             .when(own, |g| {
                 g.child(line("accounts.address", "Address", &form.address))
@@ -535,9 +536,16 @@ impl Page {
             })
             .child(token)
             .child(line("accounts.label", "Name", &form.label).about("How it is shown here"))
-            .children(fault.map(|f| said("accounts.fault", f, Tone::Bad)))
-            .child(buttons);
-        div().id("accounts.form").child(group)
+            .children(fault.map(|f| said("accounts.fault", f, Tone::Bad)));
+        let this = cx.weak_entity();
+        sheet("accounts.form", title, move |window, cx| {
+            _ = this.update(cx, |page, cx| page.put_away(window, cx));
+        })
+        .wide()
+        .first(&form.token.read(cx).focus_handle(cx))
+        .child(group)
+        .act(cancel)
+        .act(save)
     }
 }
 
@@ -545,23 +553,24 @@ impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entries = self.entries.as_deref().unwrap_or_default();
         let add: Button = button("accounts.add", "Add account")
-            .disabled(self.form.is_some())
             .on_click(cx.listener(|page, _, window, cx| page.open(None, window, cx)));
         let host = super::on_host("accounts.host", self.scope.id(), cx);
         let rows = entries.iter().enumerate();
         let rows: Vec<_> = rows.map(|(n, e)| self.row(n, e, cx)).collect();
-        let none = self.entries.is_some() && rows.is_empty() && self.form.is_none();
-        settings_page("settings.accounts", "Accounts", [add])
+        let (none, add) = match self.entries.is_some() && rows.is_empty() {
+            true => {
+                let says =
+                    "Merge requests and issues of GitHub, GitLab and Jira come from an account";
+                (Some(empty(says).button(add)), None)
+            }
+            false => (None, Some(add)),
+        };
+        settings_page("settings.accounts", "Accounts", add)
             .track_focus(&self.focus)
             .children(host)
             .children((self.fault.clone()).map(|e| said("accounts.error", e, Tone::Bad)))
-            .children(self.form.as_ref().map(|f| self.form(f, cx)))
-            .when(none, |page| {
-                page.child(empty(
-                    "GitHub, GitLab or Jira: Detached reads merge requests and issues with it, and \
-                     git takes its token over https",
-                ))
-            })
+            .children(none)
             .child(settings().children(rows))
+            .children(self.form.as_ref().map(|f| self.form(f, cx)))
     }
 }

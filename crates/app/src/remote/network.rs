@@ -216,7 +216,10 @@ impl Network {
                         ),
                 )
             })
-            .when(!mine, |s| s.children(self.login(cx)))
+            // Only one who lets others in needs it, or one who turned it on before.
+            .when(!mine && (on || self.start_at_login == Some(true)), |s| {
+                s.children(self.login(cx))
+            })
             .when(on, |s| {
                 s.child(
                     setting("network.machines", "Who may connect")

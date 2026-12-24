@@ -1,6 +1,7 @@
-//! Workspaces: each with its repositories and knowledge base switches.
+//! Workspaces: each with its repositories and those that are only read.
 
 use detached_core::settings::Workspace as Saved;
+use detached_core::types::RepoInfo;
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window,
     div, prelude::FluentBuilder,
@@ -9,12 +10,13 @@ use kernel::calls::{Scope, ScopeId, WorkspaceEdit};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::controls::{FieldEvent, FieldState, button, field, toggle};
+use kit::controls::{FieldEvent, FieldState, Menu, button, field, item, menu, menu_button};
 use kit::patterns::{said, setting, settings, settings_page};
 use kit::tokens::width;
 
 use super::on_host;
 use crate::repos::{self, workspace_then};
+use crate::util::{repo_folders, shorten_home};
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
@@ -156,6 +158,44 @@ impl Page {
     }
 }
 
+/// The repositories that are only read, and a menu that adds one of the others.
+fn bases(mains: &[&RepoInfo], scope: &Scope) -> impl IntoElement + use<> {
+    let set = |scope: &Scope, path: &str, read_only: bool, cx: &App| {
+        let path = path.to_owned();
+        edit(scope, WorkspaceEdit::SetReadOnly { path, read_only }, cx);
+    };
+    let (read, others): (Vec<&RepoInfo>, Vec<&RepoInfo>) = mains.iter().partition(|r| r.read_only);
+    let rows = read.into_iter().enumerate().map(|(n, r)| {
+        let (scope, path) = (scope.clone(), r.path.clone());
+        let remove = button("remove", "Remove").quiet();
+        setting(("settings.workspace.base", n), r.name.clone())
+            .about(shorten_home(&r.path))
+            .control(remove.on_click(move |_, _, cx| set(&scope, &path, false, cx)))
+    });
+    let others: Vec<_> = others.into_iter().cloned().collect();
+    let scope = scope.clone();
+    let add = button("settings.workspace.base.add", "Add")
+        .opens()
+        .disabled(others.is_empty());
+    let add = menu_button(add, move |_| {
+        let folders = repo_folders(&others);
+        let items = others.iter().enumerate().map(|(n, r)| {
+            let (scope, path) = (scope.clone(), r.path.clone());
+            let row = item(("settings.workspace.base.pick", n), r.name.clone())
+                .on_click(move |_, cx| set(&scope, &path, true, cx));
+            match folders.get(&r.path) {
+                Some(folder) => row.place(folder.clone()),
+                None => row,
+            }
+        });
+        items.fold(menu().search_over(8), Menu::item)
+    });
+    let head = setting("settings.workspace.bases", "Read-only repositories")
+        .about("Agents read them, nothing writes to them")
+        .control(add);
+    settings().child(head).children(rows.collect::<Vec<_>>())
+}
+
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let w = Workspace::get(cx);
@@ -165,30 +205,18 @@ impl Render for Page {
         let all = saved.map_or_else(Vec::new, |s| s.workspaces.clone());
         let host = on_host("settings.workspace.host", scope.id(), cx);
 
-        let mains = w.repos().iter().filter(|r| r.worktree_of.is_none());
-        let repos: Vec<_> = (mains.enumerate())
+        let mains: Vec<_> = (w.repos().iter())
+            .filter(|r| r.worktree_of.is_none())
+            .collect();
+        let repos: Vec<_> = (mains.iter().enumerate())
             .map(|(n, r)| {
-                let (path, read) = (r.path.clone(), r.path.clone());
-                let read_only = r.read_only;
-                let of = scope.clone();
-                let base = toggle("knowledge", "Knowledge base")
-                    .on(read_only)
-                    .tip("Knowledge base: agents read it, nothing writes to it")
-                    .on_change(move |read_only, _, cx| {
-                        let path = read.clone();
-                        edit(&of, WorkspaceEdit::SetReadOnly { path, read_only }, cx);
-                    });
+                let path = r.path.clone();
+                let open = button("open", "Settings")
+                    .quiet()
+                    .on_click(move |_, _, cx| super::open_project(cx, path.clone()));
                 setting(("settings.workspace.repo", n), r.name.clone())
-                    .about(match read_only {
-                        true => format!("{} · Knowledge base, only read", r.path),
-                        false => r.path.clone(),
-                    })
-                    .control(
-                        button("open", "Settings")
-                            .quiet()
-                            .on_click(move |_, _, cx| super::open_project(cx, path.clone())),
-                    )
-                    .control(base)
+                    .about(shorten_home(&r.path))
+                    .control(open)
             })
             .collect();
         let none = (repos.is_empty())
@@ -199,7 +227,6 @@ impl Render for Page {
         });
         let repositories = settings()
             .title(format!("Repositories of {name}"))
-            .about("The switch makes one a knowledge base: agents read it, nothing writes to it")
             .action(add)
             .children(none)
             .children(repos);
@@ -214,24 +241,11 @@ impl Render for Page {
                     let (workspace, path) = (of.clone(), to.clone());
                     edit(&scope, WorkspaceEdit::IncludeRepo { workspace, path }, cx);
                 });
-                setting(("settings.excluded", n), path.clone())
+                setting(("settings.excluded", n), shorten_home(path))
                     .when(all.len() > 1, |row| row.about(ws.name.clone()))
                     .control(back)
             })
             .collect();
-
-        let shared = settings().child(
-            setting(
-                "settings.workspace.repositories",
-                "Shared repository settings",
-            )
-            .about("Fetch, finished work, checks, Council trust, skills and environments")
-            .control(
-                button("settings.workspace.repositories.open", "Repositories")
-                    .quiet()
-                    .on_click(|_, _, cx| super::switch_page(cx, super::REPOSITORIES_PAGE)),
-            ),
-        );
 
         let new = button("settings.workspace.new", "New workspace")
             .disabled(self.naming.is_some())
@@ -240,9 +254,9 @@ impl Render for Page {
             .children(host)
             .child(self.all(&all, &scope, cx))
             .child(repositories)
+            .children((!mains.is_empty()).then(|| bases(&mains, &scope)))
             .when(!removed.is_empty(), |page| {
                 page.child(settings().title("Taken off the list").children(removed))
             })
-            .child(shared)
     }
 }

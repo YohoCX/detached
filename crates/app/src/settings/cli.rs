@@ -64,7 +64,7 @@ impl Render for Cli {
             (Some(Err(e)), _) => row.says("settings.cli.said", e.to_string()).tone(Tone::Bad),
             (None, Ok(path)) => row.about(format!(
                 "detached-cli, for scripts and agents, goes to {}",
-                path.display()
+                crate::util::shorten_home(&path.to_string_lossy())
             )),
             (None, Err(e)) => row.about(e.to_string()).tone(Tone::Bad),
         };

@@ -7,6 +7,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
 };
 use kernel::settings::Settings;
+use kit::basis::small;
 use kit::controls::{button, segmented, tag};
 use kit::patterns::{Setting, setting, settings, settings_page};
 
@@ -51,7 +52,7 @@ impl Render for Page {
         settings_page("settings.asks", "Asks you first", [])
             .child(
                 settings()
-                    .about("All else an agent does by itself, in every way of working")
+                    .child(small("All else an agent does by itself, in every way of working").dim())
                     .children(Row::ALL.map(|r| row(r, &rules))),
             )
             .when(!allowed.is_empty(), |page| {

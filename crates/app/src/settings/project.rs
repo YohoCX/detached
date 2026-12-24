@@ -371,8 +371,7 @@ impl Page {
             }
             cx.notify();
         }));
-        let same = eff
-            .has_own()
+        let same = (eff.has_own() && !open)
             .then(|| self.reset_button(index, "all", &path, ExceptionEdit::ResetAll, cx));
         let body = open.then(|| {
             div()

@@ -5,7 +5,7 @@ use detached_core::secrets::{self, Profiles, Scope};
 use detached_core::settings::repo_defaults::{self, ExceptionEdit};
 use gpui_kit::{
     AnyView, App, AppContext, ClickEvent, Context, Div, ElementId, Entity, IntoElement,
-    ParentElement, Render, SharedString, Styled, Subscription, Window, div,
+    ParentElement, Render, SharedString, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::{Scope as Route, ScopeId, SettingsEdit};
 use kernel::resource::Interest;
@@ -15,7 +15,7 @@ use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{column, row, small};
 use kit::controls::{Button, FieldState, button, field, segmented};
-use kit::patterns::{Setting, banner, said, setting, settings, settings_page};
+use kit::patterns::{Empty, Setting, banner, empty, said, setting, settings, settings_page};
 use kit::tokens::{space, width};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -469,7 +469,9 @@ impl Page {
         };
         settings()
             .title(title)
-            .about("An empty value keeps the one it has")
+            .when(f.profile.is_some(), |s| {
+                s.about("An empty value keeps the one it has")
+            })
             .children(name)
             .children(vars)
             .children((self.error.clone()).map(|e| said(self.id("env.error"), e, Tone::Bad)))
@@ -596,18 +598,22 @@ impl Page {
             return None;
         }
         const SCOPES: [Option<Scope>; 3] = [None, Some(Scope::Repository), Some(Scope::Worktree)];
-        let path = self.target.1.clone()?;
+        let path = self.target.1.as_deref()?;
+        let about = match self.scope {
+            None => "Every repository has them".into(),
+            Some(_) => crate::util::shorten_home(path),
+        };
         let pick = segmented(
             "env.scope",
-            "Where they hold",
+            "Applies to",
             ["Everywhere", "This repository", "This checkout"],
         )
         .picked(SCOPES.iter().position(|s| *s == self.scope).unwrap_or(0))
         .disabled(self.busy || self.pending.is_some())
         .on_pick(cx.processor(|p, n: usize, _, cx| p.switch(SCOPES[n], cx)));
         Some(
-            setting("env.scope.row", "Where they hold")
-                .about(path)
+            setting("env.scope.row", "Applies to")
+                .about(about)
                 .control(pick),
         )
     }
@@ -615,13 +621,19 @@ impl Page {
 
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let new = (self.form.is_none()).then(|| {
+        let profiles = self.profiles(cx);
+        let mut new = (self.form.is_none()).then(|| {
             self.button(
                 self.id("env.new"),
                 "New",
                 |p, w, cx| p.edit(None, w, cx),
                 cx,
             )
+        });
+        let none = (profiles.is_empty() && self.form.is_none()).then(|| {
+            let says = "An environment is a set of variables a mission or a terminal gets";
+            let none = empty(says).id(self.id("env.none"));
+            new.take().into_iter().fold(none, Empty::button)
         });
         let (head, new) = match self.mode {
             Mode::Global => (
@@ -669,22 +681,20 @@ impl Render for Page {
         let fault = (self.scope.and(self.layers.as_ref()))
             .and_then(|layers| layers.read(cx).error.clone())
             .map(|e| said(self.id("env.overrides.error"), e, Tone::Bad));
-        let profiles = self.profiles(cx);
-        let none = profiles.is_empty().then(|| {
-            said(
-                self.id("env.none"),
-                "None yet. An environment is a set of variables a mission or a terminal gets",
-                Tone::Dim,
-            )
-        });
+        let editing =
+            |name: &str| (self.form.as_ref()).filter(|f| f.profile.as_deref() == Some(name));
         let rows: Vec<_> = (profiles.iter())
-            .map(|(name, vars)| self.profile(name, vars, cx))
+            .map(|(name, vars)| match editing(name) {
+                Some(form) => self.editor(form, cx).into_any_element(),
+                None => self.profile(name, vars, cx).into_any_element(),
+            })
             .collect();
+        let created = (self.form.as_ref())
+            .filter(|f| (f.profile.as_ref()).is_none_or(|p| !profiles.contains_key(p)));
         let error = (self.error.clone().filter(|_| self.form.is_none()))
             .map(|e| said(self.id("env.error"), e, Tone::Bad));
         let list = settings().children(none).children(rows).children(error);
-        let note = "Values are kept encrypted. A log shows one of 4 characters or more as \
-                    [redacted]; a shorter one is seen by agents that read the log";
+        let note = "Values are kept encrypted, and logs hide those of 4 characters or more";
         let actions = (new.is_some() || off.is_some()).then(|| {
             row()
                 .justify_end()
@@ -699,8 +709,8 @@ impl Render for Page {
             .children(self.scopes(cx))
             .children(fault)
             .children(actions)
+            .children(created.map(|f| self.editor(f, cx)))
             .child(list)
-            .children(self.form.as_ref().map(|f| self.editor(f, cx)))
             .child(small(note).faint().wraps());
         match head {
             Some(page) => page.child(body).into_any_element(),

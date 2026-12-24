@@ -90,7 +90,7 @@ impl Page {
     pub(super) fn kept(&self, value: &Sharing, cx: &Context<Self>) -> impl IntoElement + use<> {
         let read_only = self.read_only(cx);
         let about = match read_only {
-            true => "A knowledge base: nothing here is moved",
+            true => "Read only: nothing here is moved",
             false => "What is shared goes to git with your next commit, the rest stays here",
         };
         let rows: Vec<_> = (value.items.iter())

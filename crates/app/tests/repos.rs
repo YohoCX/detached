@@ -1721,8 +1721,15 @@ fn an_edit_without_a_token_keeps_it_remove_asks_first_and_the_service_fixes_the_
         label(cx, "accounts.fault"),
         "The address starts with https://"
     );
+    // Escape keeps the words for the next time, Cancel does not.
+    cx.press("escape");
+    cx.click("accounts.add");
+    let address = text_in(cx, "accounts.address").unwrap();
+    assert_eq!(address.value(), Some("http://ghe.example.com"));
     cx.click("accounts.cancel");
-    assert!(cx.find("accounts.save").is_none());
+    cx.click("accounts.add");
+    assert!(cx.find("accounts.address").is_none());
+    assert_eq!(cx.find("accounts.save").unwrap().disabled(), Some(true));
 }
 
 #[gpui_kit::test]

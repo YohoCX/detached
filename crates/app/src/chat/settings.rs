@@ -160,7 +160,7 @@ impl Render for Page {
         let how = segmented("chat.defaults.works", "Works", WORKS.map(|w| w.1))
             .picked(works_at)
             .on_pick(|n, _, cx| save(cx, move |preset| preset.set_works(WORKS[n].0)));
-        let about = WORKS[works_at].2;
+        let about = kit::fmt::capitalize(WORKS[works_at].2);
         page.child(
             settings()
                 .child(
