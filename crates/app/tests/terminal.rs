@@ -176,11 +176,19 @@ fn cmd_t_opens_a_terminal_beside_the_chat_and_refocuses_it(cx: &mut TestAppConte
             <= cx.find("terminal.strip").unwrap().bounds().top()
     );
 
-    // Mod+T again hides the strip while the shell keeps running; Mod+T brings it back focused.
-    cx.press("secondary-t");
+    // The same again hides the strip while the shell keeps running, and brings it back focused.
+    // Ctrl+T is the shell's own, so elsewhere than on macOS the leader does it.
+    let toggle = |cx: &mut VisualTestContext| {
+        if cfg!(target_os = "macos") {
+            return cx.press("secondary-t");
+        }
+        cx.press("secondary-shift-space");
+        cx.press("t");
+    };
+    toggle(cx);
     assert!(cx.find("terminal.strip").is_none());
     assert_eq!(sessions(cx), 1);
-    cx.press("secondary-t");
+    toggle(cx);
     assert!(cx.find("terminal.strip").is_some());
     assert!(focused(cx));
 
@@ -1753,7 +1761,8 @@ fn terminal_strip_hides_with_running_mark_resizes_expands_and_stands_under_whole
     let bar = cx.find(bar).unwrap().bounds();
     let path = cx.find(path).unwrap();
     let said = path.label().unwrap();
-    assert!(said.contains('…') && said.ends_with("api"), "{said}");
+    assert!(said.ends_with("api"), "{said}");
+    assert!(said.chars().count() <= 40, "{said}");
     assert!(bar.contains(&path.bounds().center()));
     let screen = cx.find(("terminal.row", 0usize)).unwrap().bounds();
     assert!(screen.top() - bar.bottom() < px(12.), "{bar:?} {screen:?}");

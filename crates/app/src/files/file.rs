@@ -6,8 +6,8 @@ use std::sync::Arc;
 use detached_core::drafts::Draft;
 use detached_core::types::Content;
 use gpui_kit::{
-    App, AppContext, Context, Entity, EntityId, IntoElement, ParentElement, Render, RenderImage,
-    SharedString, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
+    App, AppContext, Context, Entity, EntityId, FocusHandle, IntoElement, ParentElement, Render,
+    RenderImage, SharedString, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
 };
 
 use super::api::{Links, markdown_options_in};
@@ -47,6 +47,8 @@ pub(super) struct FileView {
     preview: Option<Entity<Markdown>>,
     /// Put the cursor on the location's line once loaded.
     reveal: bool,
+    /// Where the show left the keyboard.
+    keys: Option<Option<FocusHandle>>,
     restored: Option<crate::dock::ViewPosition>,
     goto: Option<(Entity<GotoLine>, Subscription)>,
     _load: Option<(Interest<TabContent>, Subscription)>,
@@ -161,6 +163,7 @@ impl FileView {
             load_error: None,
             preview: None,
             reveal: true,
+            keys: None,
             restored: None,
             goto: None,
             _load: None,
@@ -280,6 +283,10 @@ impl FileView {
             }
         });
         self._load = Some((Interest::new(resource, cx), sub));
+        self.keys = None;
+        cx.defer_in(window, |this, window, cx| {
+            this.keys = Some(window.focused(cx))
+        });
     }
 
     fn loaded(
@@ -311,7 +318,9 @@ impl FileView {
             Err(_) => return self.placeholder(format!("Could not read {}", self.loc.path), cx),
         };
         let (path, line) = (&self.loc.path, self.loc.line.unwrap_or(1));
-        let shown = reveal && crate::dock::can_focus_doc_view(self.viewer, cx);
+        // The person may have gone elsewhere while it was read.
+        let left = self.keys.take().is_some_and(|at| at != window.focused(cx));
+        let shown = reveal && !left && crate::dock::can_focus_doc_view(self.viewer, cx);
         let restored = self.restored.take();
         let file = editable.then(|| (self.scope.clone(), self.source()));
         let observed = observed.as_ref().map(|text| text.as_deref());

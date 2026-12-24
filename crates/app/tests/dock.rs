@@ -1067,7 +1067,7 @@ fn a_file_takes_the_whole_page_in_a_narrow_window_and_back_or_esc_returns_to_cha
     show(cx, file(&root, "a.rs"));
     assert!(cx.find("mission.chat").is_none());
     // A file takes the keyboard once it is read.
-    wait_until(cx, |cx| cx.find("file.loading").is_none());
+    wait_until(cx, |cx| cx.find("viewer.code").is_some());
     run(cx, "panel.project");
     wait_until(cx, |cx| cx.find("tree.files").is_some());
     cx.press("escape");
@@ -1087,7 +1087,7 @@ fn the_keys_widen_the_panel_from_the_width_it_has(cx: &mut TestAppContext) {
     cx.update(|_, cx| chat::new_chat(root.display().to_string(), cx));
     settle(cx);
     show(cx, file(&root, "a.rs"));
-    wait_until(cx, |cx| cx.find("file.loading").is_none());
+    wait_until(cx, |cx| cx.find("viewer.code").is_some());
     let width =
         |cx: &mut VisualTestContext| cx.find("mission.panel.sheet").unwrap().bounds().size.width;
     let before = width(cx);
