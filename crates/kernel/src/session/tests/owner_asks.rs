@@ -335,3 +335,33 @@ fn a_mission_drops_what_it_made_without_asking(cx: &mut TestAppContext) {
     wait_until(cx, |_| made.has(asks::Kind::Database, "shop"));
     assert!(turn(&lead, drop, cx).contains("ran dropdb shop"));
 }
+
+#[gpui::test]
+fn asks_reach_the_chat_in_the_order_they_came(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    served(&f);
+    let mut spec = f.spec(Kind::Chat);
+    spec.guard = cx.update(|cx| guard::guard(&spec, &crate::host::Identity::owner(), cx));
+    let (tx, asked) = std::sync::mpsc::channel();
+    let mut events = guard::guarded(
+        &spec,
+        Box::new(move |e| {
+            if let Event::Ask(ask, _) = e {
+                _ = tx.send((ask.tool.id, ask.danger.is_some()));
+            }
+        }),
+    );
+    // Only the first has a repository to read before it goes on.
+    for (id, command) in [("a", "git push origin main"), ("b", "ls"), ("c", "make")] {
+        let tool = backend::Tool {
+            id: id.into(),
+            input: Some(json!({"command": command})),
+            ..Default::default()
+        };
+        let ask = Box::new(backend::Ask::action(tool, None));
+        events(Event::Ask(ask, backend::Reply::new(|_| {})));
+    }
+    let asked: Vec<_> = (0..3).map(|_| asked.recv().unwrap()).collect();
+    let came = [("a", true), ("b", false), ("c", false)];
+    assert_eq!(asked, came.map(|(id, danger)| (id.to_string(), danger)));
+}

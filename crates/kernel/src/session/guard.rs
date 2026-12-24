@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::thread;
+use std::thread::{self, JoinHandle};
 
 use detached_core::asks::{Act, Allowed, Danger, Guard, Record, Row};
 use detached_core::backend::{self, Event, Events, Kind, Reply, Spec, Update};
@@ -31,7 +31,8 @@ pub(super) fn guard(spec: &Spec, who: &Identity, cx: &App) -> Option<Arc<Guard>>
     Some(Arc::new(Guard::new(core, made, mark)))
 }
 
-/// Passes a session's stream through its guard, on threads that may block.
+/// Passes a session's stream through its guard; asks are read on threads that may block, and go on
+/// in the order they came.
 pub(super) fn guarded(spec: &Spec, events: Events) -> Events {
     let Some(guard) = spec.guard.clone() else {
         return events;
@@ -41,18 +42,21 @@ pub(super) fn guarded(spec: &Spec, events: Events) -> Events {
     let send = |events: &Mutex<Events>, e| {
         events.lock().unwrap_or_else(PoisonError::into_inner)(e);
     };
+    let mut last: Option<JoinHandle<()>> = None;
     Box::new(move |e| match e {
-        Event::Ask(ask, reply) if ask.danger.is_none() && ask.questions.is_empty() => {
+        Event::Ask(mut ask, reply) => {
             let (guard, dir, events) = (guard.clone(), dir.clone(), events.clone());
-            thread::spawn(move || {
-                let input = ask.tool.input.as_ref();
+            let before = last.take();
+            last = Some(thread::spawn(move || {
+                let input = (ask.tool.input.as_ref())
+                    .filter(|_| ask.danger.is_none() && ask.questions.is_empty());
                 let danger = input.and_then(|i| guard.check(&ask.tool.id, &Act::read(i, &dir)));
-                let ask = match danger {
-                    Some(danger) => Box::new(backend::Ask::of(ask.tool, danger)),
-                    None => ask,
-                };
+                if let Some(danger) = danger {
+                    *ask = backend::Ask::of(ask.tool, danger);
+                }
+                _ = before.map(JoinHandle::join);
                 send(&events, Event::Ask(ask, reply));
-            });
+            }));
         }
         e => {
             if let Event::Update(Update::Tool(tool)) = &e {
