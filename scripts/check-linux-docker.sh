@@ -30,7 +30,7 @@ git -C "$root" ls-files -z --cached --others --exclude-standard -- . ':!target' 
     done |
     COPYFILE_DISABLE=1 tar -C "$root" --no-xattrs --null -T - -cf "$archive"
 
-image=docker.io/library/ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
+image=docker.io/library/ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
 set -- --rm --init -i -e "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3}" \
     -e "RUST_TEST_THREADS=${RUST_TEST_THREADS:-3}"
 if [[ -n "${DOCKER_PLATFORM:-}" ]]; then
@@ -53,7 +53,7 @@ docker run "$@" "$image" bash -euc '
     apt-get update
     apt-get install -y --no-install-recommends build-essential ca-certificates curl git jq \
         libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libzstd-dev \
-        libvulkan1 mesa-utils mesa-vulkan-drivers pciutils pkg-config vulkan-tools \
+        libvulkan1 mesa-utils mesa-vulkan-drivers pciutils pkg-config procps python3 vulkan-tools \
         x11-utils x11-xserver-utils xauth xvfb xz-utils zsh
 
     runuser -u detached-check -- bash scripts/check-linux.sh
