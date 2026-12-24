@@ -62,6 +62,11 @@ enum Item {
         icon: kit::basis::Icon,
         action: Option<&'static str>,
     },
+    Page {
+        id: gpui_kit::SharedString,
+        title: gpui_kit::SharedString,
+        icon: kit::basis::Icon,
+    },
     Session(String, String),
     Archived(String, String),
     Tab(String, gpui_kit::base::dock::PanelId),
@@ -97,6 +102,7 @@ impl Item {
             Item::Mr { title, .. } => title,
             Item::Action(a, _) => a.title,
             Item::DockApp { title, .. } => title,
+            Item::Page { title, .. } => title,
             Item::Recent(tab) => &tab.title,
             Item::NewSession { title, .. } => title,
             Item::Session(_, title)

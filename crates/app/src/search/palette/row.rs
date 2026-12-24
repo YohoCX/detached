@@ -32,7 +32,7 @@ fn icon(item: &Item) -> Option<Icon> {
             Doc::Terminal { .. } => Icon::Terminal,
             _ => Icon::File,
         },
-        Item::DockApp { icon, .. } => *icon,
+        Item::DockApp { icon, .. } | Item::Page { icon, .. } => *icon,
         Item::Action(a, _) => action_icon(a),
         Item::Waiting(..) | Item::Group(_) => return None,
     })

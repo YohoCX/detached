@@ -30,8 +30,8 @@ const TRUNCATED: &str = "Results truncated at 10,000 matches. Narrow the search.
 /// Match case, Words and Regex: id, label, title.
 const TOGGLES: [(&str, &str, &str); 3] = [
     ("find.case", "Cc", "Match case"),
-    ("find.word", "W", "Words"),
-    ("find.regex", ".*", "Regex"),
+    ("find.word", "W", "Whole words"),
+    ("find.regex", ".*", "Regular expression"),
 ];
 
 struct Hit {
@@ -77,6 +77,8 @@ pub struct Find {
     index: HashMap<String, usize>,
     rows: Vec<Row>,
     count: usize,
+    /// Holds its height from one search to the next, unless nothing was found.
+    tall: bool,
     sel: Option<usize>,
     scroll: UniformListScrollHandle,
     /// A move to the same place (content scrolled under a resting pointer) does not select.
@@ -130,6 +132,7 @@ impl Find {
             index: HashMap::new(),
             rows: vec![],
             count: 0,
+            tall: false,
             sel: None,
             scroll: UniformListScrollHandle::new(),
             mouse: None,
@@ -353,11 +356,11 @@ impl Find {
             .into_any_element()
     }
 
-    fn status(&self, cx: &App) -> String {
+    fn status(&self) -> String {
         let n = |k: usize, one, many| format!("{k} {}", if k == 1 { one } else { many });
         match self.running {
             true => format!("Searching… {}", self.count),
-            false if self.input.read(cx).value().is_empty() => String::new(),
+            false if self.count == 0 => String::new(),
             false => format!(
                 "{} in {}",
                 n(self.count, "match", "matches"),
@@ -419,7 +422,7 @@ impl Render for Find {
             });
         };
         let picker = crate::repos::repo_menu("find.repo", &repo_scope, true, pick, cx);
-        let told = picker.is_some() && revision.is_none() && repos.len() == 1;
+        let told = picker.is_some() && revision.is_none();
         let place = (!told).then(|| super::source_label(&repos, revision.as_deref(), cx));
         let toggles = TOGGLES.iter().enumerate().map(|(k, &(id, label, title))| {
             button(id, label)
@@ -436,12 +439,17 @@ impl Render for Find {
             true => Some(TRUNCATED.to_string()),
             false => None,
         };
+        let typed = !self.input.read(cx).value().is_empty();
         let query = field("find.text", &self.input, "Text to find");
-        let glob = field("find.glob", &self.glob, "File mask").bare();
+        let glob = field("find.glob", &self.glob, "File mask");
+        if self.count > 0 || !self.running {
+            self.tall = self.count > 0;
+        }
         let mut face = palette("find", "Find in Files", query, |_, cx| show(false, cx))
             .wide()
+            .tall(self.tall)
             .under(div().flex_1().min_w_0().child(glob))
-            .under(said("find.status", self.status(cx)))
+            .under(said("find.status", self.status()))
             .hint(self.error.clone().or(note));
         for toggle in toggles {
             face = face.end(toggle);
@@ -452,7 +460,7 @@ impl Render for Find {
         if let Some(picker) = picker {
             face = face.end(picker);
         }
-        let none = self.count == 0 && !self.running && !self.input.read(cx).value().is_empty();
+        let none = self.count == 0 && !self.running && typed;
         let this = cx.weak_entity();
         let face = face.rows(
             "find.list",

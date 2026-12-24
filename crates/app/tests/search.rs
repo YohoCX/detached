@@ -381,6 +381,34 @@ fn go_to_file_searches_the_tree_ref_and_lists_recent_files(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn search_everywhere_offers_pages_before_anything_is_typed(cx: &mut TestAppContext) {
+    let (mut app, _) = open(cx);
+    let cx = &mut app;
+    double_shift(cx);
+    assert!(groups(cx).iter().any(|g| g == "Go to"));
+    let names: Vec<_> = rows(cx).into_iter().map(|r| r.0).collect();
+    let at = names.iter().position(|n| n == "Repositories").unwrap();
+    for _ in 0..at {
+        cx.press("down");
+    }
+    cx.press("enter");
+    assert_eq!(title(cx), None);
+    wait_until(cx, |cx| cx.find("repos").is_some());
+}
+
+#[gpui_kit::test]
+fn find_action_lists_only_what_can_be_done_until_its_name_is_typed(cx: &mut TestAppContext) {
+    let (mut app, _) = open(cx);
+    let cx = &mut app;
+    let named = |cx: &mut TestApp, name: &str| rows(cx).iter().any(|(label, _)| label == name);
+    cx.press("secondary-shift-p");
+    assert!(!rows(cx).is_empty());
+    assert!(!named(cx, STOP));
+    cx.input(STOP);
+    assert!(named(cx, STOP));
+}
+
+#[gpui_kit::test]
 fn keymap_opens_each_palette_and_settings(cx: &mut TestAppContext) {
     let (mut app, _) = open(cx);
     let cx = &mut app;
@@ -1043,10 +1071,7 @@ fn find_options_mask_all_repositories_errors_and_the_cap(cx: &mut TestAppContext
     pick_repo(cx, "find.repo", "All repos");
     assert_eq!(scope_label(cx, "find.repo").as_deref(), Some("All repos"));
     assert!(focused(cx, "find.text"));
-    let scope = cx.find("find.scope").unwrap();
-    let repository_count = cx.workspace(|w, _| w.session_repos().len());
-    let all_scope = format!("Working trees · {repository_count} repositories");
-    assert_eq!(scope.label(), Some(all_scope.as_str()));
+    assert!(cx.find("find.scope").is_none());
     retype(cx, "upstream");
     let mut want: Vec<String> = cx.workspace(|w, _| {
         let has = |r: &&RepoInfo| Path::new(&r.path).join("CHANGELOG.md").exists();

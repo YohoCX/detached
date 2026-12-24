@@ -42,6 +42,16 @@ pub(in crate::search) fn action_group(a: &Action) -> &'static str {
 }
 
 pub(in crate::search) fn action_icon(a: &Action) -> Icon {
+    match a.id.split('.').next().unwrap_or_default() {
+        "file" | "editor" => return Icon::File,
+        "nav" if a.id == "nav.forward" => return Icon::Next,
+        "nav" => return Icon::Back,
+        "jira" => return Icon::Issue,
+        "chat" | "agent" => return Icon::Chat,
+        "terminal" => return Icon::Terminal,
+        "app" | "keymap" => return Icon::Gear,
+        _ => {}
+    }
     match a.group {
         actions::Group::Navigate | actions::Group::Search => Icon::Search,
         actions::Group::View => Icon::Overview,
@@ -56,6 +66,16 @@ fn git_group(a: &Action) -> &'static str {
         id if BRANCHES.contains(&id) => "Branches",
         _ => "History and merge requests",
     }
+}
+
+fn can_run(item: &Item) -> bool {
+    !matches!(item, Item::Action(_, Some(_)))
+}
+
+/// What cannot be done here comes after what can.
+fn runnable_first(mut rows: Vec<Row>) -> Vec<Row> {
+    rows.sort_by_key(|row| !can_run(&row.item));
+    rows
 }
 
 /// `items` under their names, in the order of `names`.
@@ -87,13 +107,14 @@ impl Palette {
             Some(Mode::File | Mode::Recent) => hits(&self.recent, &query),
             Some(Mode::Action) => self.action_rows(&query, window, cx),
             Some(Mode::Vcs) => {
-                let git: Vec<_> = all_actions(window, cx)
+                let mut git: Vec<_> = all_actions(window, cx)
                     .filter(|a| a.0.group == actions::Group::Vcs && a.0.id != "vcs.popup")
                     .map(|(a, off)| Item::Action(a, off))
                     .collect();
                 if !query.trim().is_empty() {
-                    return hits(&git, &query);
+                    return runnable_first(hits(&git, &query));
                 }
+                git.retain(can_run);
                 let names = ["Sync", "Branches", "History and merge requests"];
                 listed(grouped(git, &names, |i| match i {
                     Item::Action(a, _) => git_group(a),
@@ -164,7 +185,7 @@ impl Palette {
         }
     }
 
-    /// Grouped until something is typed, then the best first.
+    /// Those that can be done here, grouped, until something is typed; then the best first.
     fn action_rows(&self, query: &str, window: &Window, cx: &App) -> Vec<Row> {
         let mut items: Vec<_> = crate::panel::tools(cx)
             .into_iter()
@@ -187,10 +208,11 @@ impl Palette {
                 .map(|(a, off)| Item::Action(a, off)),
         );
         if !query.trim().is_empty() {
-            let mut rows = hits(&items, query);
+            let mut rows = runnable_first(hits(&items, query));
             self.append_ext_docs(&mut rows);
             return rows;
         }
+        items.retain(can_run);
         listed(grouped(items, &GROUPS, |i| match i {
             Item::Action(a, _) => action_group(a),
             _ => "Tools",
@@ -203,9 +225,15 @@ impl Palette {
         let missions: Vec<_> = sessions.filter(|s| s.visible()).map(session_item).collect();
         let missions = few(hits(&missions, query));
         if query.is_empty() {
+            let pages = crate::pages::listed(cx).into_iter().map(|page| Item::Page {
+                id: page.id,
+                title: page.title,
+                icon: page.icon,
+            });
             return listed(vec![
                 ("Missions", missions),
                 ("Recent files", few(hits(&self.recent, ""))),
+                ("Go to", hits(&pages.collect::<Vec<_>>(), "")),
             ]);
         }
         let (plugins, actions): (Vec<_>, Vec<_>) = all_actions(window, cx)
@@ -213,7 +241,7 @@ impl Palette {
             .partition(|i| matches!(i, Item::Action(a, _) if a.group == actions::Group::Plugins));
         let mut rows = listed(vec![
             ("Missions", missions),
-            ("Actions", few(hits(&actions, query))),
+            ("Actions", few(runnable_first(hits(&actions, query)))),
             ("Files", self.files.clone()),
             ("Branches", few(hits(&self.branches, query))),
             ("Merge requests", few(hits(&merge_requests(cx), query))),
@@ -383,6 +411,7 @@ impl Palette {
                 action: Some(id), ..
             } => actions::dispatch(window, cx, id),
             Item::DockApp { name, .. } => dock::open(name, window, cx),
+            Item::Page { id, .. } => crate::pages::open(&id, window, cx),
             Item::Session(id, _) => crate::sessions::resume(&id, window, cx),
             Item::Archived(id, _) => {
                 let w = Workspace::get(cx);

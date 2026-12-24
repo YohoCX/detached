@@ -31,7 +31,6 @@ fn hint(rows: &[Row], sel: usize) -> Option<&'static str> {
 impl Palette {
     fn nothing(&self, mode: Mode, typed: bool) -> &'static str {
         match mode {
-            Mode::Everywhere if !typed => "Type to find missions, actions, files and branches",
             Mode::File | Mode::Recent if !typed => "No recent files",
             Mode::Session if self.mr.as_ref().is_some_and(|mr| mr.matches.is_none()) => {
                 "Looking up the merge request…"
