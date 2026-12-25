@@ -16,10 +16,9 @@ use kernel::ui_state;
 use kernel::workspace::Workspace;
 use serde_json::{Value, json};
 
-const FOUND: &str = "The index was built again on every key. Now each repository has **an index of \
-its own**, and it changes only with the files. A project of 40,000 files answers in 46 ms instead \
-of 812.\n\n- The search field keeps no copy of the file list.\n- Deleted files leave the results at \
-once.\n\n```rust\npub fn query(&self, text: &str) -> Vec<Hit> {\n    self.index.read().search(text)\n}\n```";
+const FOUND: &str = "The delay now **doubles after each failure** and stops growing at 6.4 seconds. \
+Both services do the same.\n\n- There are still three attempts.\n- Each service has a test for its \
+delays.\n\n```rust\npub fn delay(attempt: u32) -> u64 {\n    100 << attempt.min(6)\n}\n```";
 
 struct Stand {
     cx: HeadlessAppContext,
@@ -78,19 +77,19 @@ fn tool(id: usize, kind: &str, title: &str, input: Value) -> Tool {
 
 fn talk() -> Vec<Item> {
     let steps = [
-        ("Read", "crates/search/src/index.rs"),
-        ("Edit", "crates/search/src/query.rs"),
-        ("Bash", "cargo test -p search"),
+        ("Edit", "api/src/retry.rs"),
+        ("Edit", "web/src/retry.rs"),
+        ("Bash", "cargo test retry"),
     ];
     let steps = steps
         .iter()
         .enumerate()
         .map(|(i, (kind, title))| Item::Tool(tool(i, kind, title, json!({"file_path": title}))));
     let mut items = vec![Item::User(
-        "Search is slow in big projects. Find why and fix it in both repositories.".into(),
+        "Failed payments are tried again too fast. Make the delay double after each failure, in both services.".into(),
     )];
     items.push(Item::Thought(
-        "The index is built again on every key.".into(),
+        "The delay grows by the same step every time.".into(),
     ));
     items.extend(steps);
     items.push(Item::Text(FOUND.into()));
@@ -152,7 +151,7 @@ pub fn draw(out: &Path) {
         (0usize..4).any(|i| shows(cx, window, ("chat.item", i).into(), "Ready"))
     });
 
-    let more = Item::User("Try it on the home server too.".into());
+    let more = Item::User("Fix the lint in api, then merge both.".into());
     let mut told = talk();
     told.push(more);
     s.said(told.clone(), State::Idle);

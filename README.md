@@ -1,7 +1,33 @@
 # Detached
 
-Detached is a native Git client for macOS, Linux and Windows. Browse several repositories at once, work
-in separate checkouts and run Claude Code, Codex or Antigravity beside your code.
+**Give a task to a team of coding agents, across all the repositories it touches.**
+
+Detached is a native desktop app for macOS, Linux and Windows. It runs the Claude Code, Codex and Antigravity
+you already have, puts each task in a Git worktree of its own, runs your checks and merges what passes. It is
+also a full Git client: diffs, history, branches, merge requests and pipelines of GitHub and GitLab, Jira
+issues and a terminal.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/mission-dark.jpg">
+  <img alt="A mission: the chat with the lead agent, and beside it the tasks, changes and checks of two repositories" src="docs/images/mission-light.jpg">
+</picture>
+
+- **Many repositories, one mission.** One chat leads work in several repositories at once, with a branch and a
+  worktree in each.
+- **Tasks run side by side.** What does not depend on each other runs at once. A task is merged when your
+  repository's check passes, and is sent back to be fixed when it does not.
+- **Few questions.** Routine work goes on by itself. An agent asks before a push to main, a deploy or what
+  cannot be undone.
+- **On your machines.** Leave the agents on a Mac or Linux host and connect from another desktop over an
+  encrypted link. There is no Detached account to create.
+- **Native.** Rust on [GPUI](https://gpui.rs), no browser inside. Free software under the GPL.
+
+**Council** has several agents review a change and checks what they found before you read it:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/council-dark.jpg">
+  <img alt="A Council: the findings of a review, and the first of them in full" src="docs/images/council-light.jpg">
+</picture>
 
 ## Install
 
@@ -37,8 +63,9 @@ needs WSL, which is not built yet, so it refuses to start there.
   tree at the left and the open file at the right, with its log, changes, processes and settings in tabs.
 - **Changes, Terminal and New chat** on Home work on all repositories in their own folders. A mission works in
   worktrees of its own; `Adopt worktrees…` takes over existing ones.
-- **Files** open from the tree, the file manager or `detached <file>`. Save edits with Cmd+S, preview
-  Markdown and open images in tabs. Auto-fetch refreshes the Git refs of the selected workspace every five
+- **Files** open for reading from the tree, the file manager or `detached <file>`; `Edit` begins editing and
+  Cmd+S saves. With the HTTP plugin a `.http` file is a form: fill in what is missing and press `Send`.
+  Auto-fetch refreshes the Git refs of the selected workspace every five
   minutes; turn it off on a repository's page in Settings.
 - **Merge requests, Pipelines and Issues** stand behind More, for GitHub, GitLab and Jira, self-hosted
   instances included.
@@ -116,7 +143,7 @@ Paired devices can manage access on the **Machines** page. If you lose all paire
 as the service user. The host can also check for signed Debian updates and restart after
 confirmation. [Host setup, updates and recovery](docs/crates/kernel/src/remote.md#flow)
 
-[What’s new in 0.11.0](docs/releases/0.11.0.md)
+[What’s new in 0.11.2](docs/releases/0.11.2.md)
 
 In a Detached terminal on macOS or Linux, `detached-cli events --follow` writes JSON pages from
 the Events log. Resume with `--after <epoch>:<seq>` using the last page’s cursor. A page marked
