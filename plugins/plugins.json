@@ -1,5 +1,5 @@
 {
-  "serial": 4,
+  "serial": 5,
   "plugins": [
     {
       "id": "linear",
@@ -42,6 +42,16 @@
       "size": 2213
     },
     {
+      "id": "http",
+      "name": "HTTP",
+      "description": "Run .http and .rest request files and send requests from agents without exposing secrets.",
+      "version": "0.2.0",
+      "min_app": "0.11.2",
+      "url": "https://github.com/YohoCX/detached/releases/download/plugins/http-0.2.0.tar.gz",
+      "sha256": "4f98158183e34441767f4ae6d79e75ccef26b666072ebc12a2ccf3f4cacc468e",
+      "size": 3061
+    },
+    {
       "id": "linear",
       "name": "Linear",
       "description": "Linear issues, Kanban board, branch/MR chips, and agent transitions.",
@@ -58,7 +68,7 @@
       "version": "0.2.0",
       "min_app": "0.10.1",
       "url": "https://github.com/YohoCX/detached/releases/download/plugins/outline-0.2.0.tar.gz",
-      "sha256": "bd01f2f32bd49394c08652c704bf627eb06ae0f4c69f18b5dc29a9d39638dd61",
+      "sha256": "bb59ecf0485f11a066de4b3d586da848bb3a5b99e37ffdd37ef14705cd59ece3",
       "size": 1864
     },
     {
