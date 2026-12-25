@@ -1034,7 +1034,7 @@ impl Client {
         rx.recv_timeout(timeout).map_err(|_| {
             self.pending.lock().unwrap().remove(&id);
             let error = self.state.lock().unwrap().exit_error.clone();
-            let why = error.unwrap_or_else(|| last(&self.proc.stderr()));
+            let why = error.unwrap_or_else(|| last(&self.proc.stderr_after_exit()));
             Error::Other(format!("claude did not start: {why}"))
         })
     }
