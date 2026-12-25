@@ -110,12 +110,17 @@ impl Fill {
         cx.notify();
     }
 
-    /// Leaves out what a newly picked environment has; false when a run waits for nothing more.
+    /// Takes a new reading: the value a run made, and without what a newly picked environment has;
+    /// false when a run waits for nothing more.
     pub(in crate::files) fn still_lacks(
         &mut self,
         read: &ReadResult,
         cx: &mut Context<Self>,
     ) -> bool {
+        if let Some(made) = &mut self.made {
+            made.value = find(read, &made.name).and_then(|v| v.text.clone());
+            cx.notify();
+        }
         if self.then.is_some() && !self.saving {
             self.entries.retain(|entry| is_missing(read, &entry.name));
             cx.notify();
