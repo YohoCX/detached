@@ -67,7 +67,7 @@ fn ran(app: &mut TestApp) -> Option<String> {
     text_in(app, "plugin.result.part.0").and_then(|e| e.value().map(str::to_owned))
 }
 
-fn is_said(app: &mut TestApp, words: &str) -> bool {
+fn is_said(app: &mut VisualTestContext, words: &str) -> bool {
     app.update(|w, cx| {
         w.render_frame(cx);
         let drawn = texts(w).iter().any(|t| t.text().contains(words));
@@ -199,8 +199,7 @@ fn what_a_run_makes_offers_that_run(cx: &mut TestAppContext) {
     app.click("plugin.fill.run");
     wait_until(app, |cx| cx.find("plugin.last.2").is_some());
     app.click("plugin.chip.4.0");
-    wait_until(app, |_| true);
-    assert!(is_said(app, "auth-1"));
+    wait_until(app, |cx| is_said(cx, "auth-1"));
 }
 
 #[gpui_kit::test]

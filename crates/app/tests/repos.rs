@@ -749,13 +749,10 @@ fn the_switcher_swaps_the_sidebar_a_rename_keeps_the_id_and_a_delete_leaves_the_
     cx.click("add.go");
     wait_until(cx, |cx| paths(cx) == [lib.as_str()]);
     let home = id_of(cx, "Home");
-    let folders = cx.settings(|s| {
-        s.workspaces
-            .iter()
-            .map(|w| w.folders.len())
-            .collect::<Vec<_>>()
+    // The folder went to the current workspace.
+    wait_until(cx, |cx| {
+        cx.settings(|s| s.workspaces.iter().map(|w| w.folders.len()).eq([2, 1]))
     });
-    assert_eq!(folders, [2, 1], "the folder went to the current workspace");
 
     cx.click("workspaces");
     pick_place(cx, "Default");

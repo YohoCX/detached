@@ -439,7 +439,7 @@ fn bare_override_stays_out_of_composer_and_leader_opens_find_action(cx: &mut Tes
     // Leader + Space opens Find Action; removed legacy aliases do not.
     app.press("secondary-shift-space");
     app.press("space");
-    assert!(app.find("palette.query").is_some());
+    wait_until(app, |cx| cx.find("palette.query").is_some());
     app.press("escape");
     assert!(app.find("palette.query").is_none());
     app.press("secondary-shift-space");
