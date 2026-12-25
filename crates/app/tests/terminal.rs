@@ -182,8 +182,7 @@ fn cmd_t_opens_a_terminal_beside_the_chat_and_refocuses_it(cx: &mut TestAppConte
         if cfg!(target_os = "macos") {
             return cx.press("secondary-t");
         }
-        cx.press("secondary-shift-space");
-        cx.press("t");
+        cx.leader("t");
     };
     toggle(cx);
     assert!(cx.find("terminal.strip").is_none());
@@ -300,14 +299,12 @@ fn leader_works_from_a_focused_terminal(cx: &mut TestAppContext) {
     let term_focus = session(cx, |s| s.focus.clone());
     assert!(cx.update(|w, _| term_focus.is_focused(w)));
 
-    cx.press("secondary-shift-space");
-    cx.press("space");
+    cx.leader("space");
     assert!(cx.find("palette.query").is_some());
     cx.press("escape");
     assert!(cx.update(|w, _| term_focus.is_focused(w)));
 
-    cx.press("secondary-shift-space");
-    cx.press("o");
+    cx.leader("o");
     wait_until(cx, |cx| cx.find("today").is_some());
 }
 
@@ -337,8 +334,7 @@ fn terminal_shell_block_returns_a_chord_to_the_shell(cx: &mut TestAppContext) {
     assert!(app.find("palette").is_none());
 
     // The leader still reaches the app.
-    app.press("secondary-shift-space");
-    app.press("s");
+    app.leader("s");
     assert!(app.find("palette").is_some());
 }
 
@@ -1351,8 +1347,7 @@ fn hiding_terminal_pauses_memory_poll(cx: &mut TestAppContext) {
         })
     });
 
-    cx.press("secondary-shift-space");
-    cx.press("o");
+    cx.leader("o");
     wait_until(cx, |cx| cx.find("today").is_some());
     wait_until(cx, |cx| cx.update(|_, cx| !term.read(cx).polling_memory()));
 
@@ -1467,8 +1462,7 @@ fn a_local_hosted_terminal_shows_memory_and_pauses_when_hidden(cx: &mut TestAppC
         "live RSS must stay in tab tooltip, not title: {label}"
     );
 
-    cx.press("secondary-shift-space");
-    cx.press("o");
+    cx.leader("o");
     wait_until(cx, |cx| cx.find("today").is_some());
     wait_until(cx, |cx| cx.update(|_, cx| !term.read(cx).polling_memory()));
 

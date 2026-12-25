@@ -985,11 +985,6 @@ fn places_lists_each_machine_once_folds_offline_and_keeps_head_on_filter(cx: &mu
     assert_eq!(row_of(&mut client, "places.row", "OldBox"), None);
 }
 
-fn leader(app: &mut VisualTestContext, key: &str) {
-    app.press("secondary-shift-space");
-    app.press(key);
-}
-
 fn focus_composer(app: &mut VisualTestContext) -> Option<gpui_kit::FocusHandle> {
     wait_until(app, |cx| cx.find("chat.composer").is_some());
     app.update(|w, cx| {
@@ -1041,7 +1036,7 @@ fn floating_lists_open_and_close_over_a_mission_and_return_focus_to_the_message_
     for (key, direct, body) in cases {
         match direct {
             Some(chord) => app.press(chord),
-            None => leader(&mut app, key),
+            None => app.leader(key),
         }
         wait_until(&mut app, |cx| {
             cx.find("page.over").is_some_and(|e| e.visible()) && cx.find(body).is_some()
@@ -1064,7 +1059,7 @@ fn floating_lists_open_and_close_over_a_mission_and_return_focus_to_the_message_
     assert_eq!(app.update(|w, cx| w.focused(cx)), box_focus);
 
     // Clicking beside the float closes it and restores focus.
-    leader(&mut app, "g");
+    app.leader("g");
     wait_until(&mut app, |cx| cx.find("page.over").is_some());
     app.simulate_mouse_down(point(px(4.), px(4.)), MouseButton::Left, Default::default());
     settle(&app);
@@ -1082,7 +1077,7 @@ fn floating_list_keeps_its_filter_clears_on_first_escape_and_opens_as_a_page(
     let box_focus = focus_composer(&mut app);
     assert!(box_focus.is_some());
 
-    leader(&mut app, "m");
+    app.leader("m");
     wait_until(&mut app, |cx| {
         cx.find("page.over").is_some() && cx.find(("mr", 142u64)).is_some()
     });
@@ -1105,11 +1100,11 @@ fn floating_list_keeps_its_filter_clears_on_first_escape_and_opens_as_a_page(
     // Closing and reopening keeps the filter; Open as a page reuses the same view.
     app.press("p");
     app.input("ay");
-    leader(&mut app, "m");
+    app.leader("m");
     wait_until(&mut app, |cx| cx.find("page.over").is_none());
     assert_eq!(app.update(|w, cx| w.focused(cx)), box_focus);
 
-    leader(&mut app, "m");
+    app.leader("m");
     wait_until(&mut app, |cx| cx.find("page.over").is_some());
     assert_eq!(
         text_in(&mut app, "mrs.search").and_then(|e| e.value().map(str::to_owned)),
@@ -1132,7 +1127,7 @@ fn floating_pipeline_opens_job_log_inside_with_back_by_left_mod_bracket_and_butt
     let (mut app, _topic) = mission_with_mr(cx);
     let _box_focus = focus_composer(&mut app);
 
-    leader(&mut app, "g");
+    app.leader("g");
     wait_until(&mut app, |cx| {
         cx.find("page.over").is_some() && cx.find(("pipeline", 1420u64)).is_some()
     });
@@ -1186,7 +1181,7 @@ fn a_sheet_stands_in_the_place_of_a_peek_and_another_mission_closes_it(cx: &mut 
     let box_focus = focus_composer(&mut app);
     let over = |cx: &mut VisualTestContext| cx.find("page.over").is_some();
 
-    leader(&mut app, "m");
+    app.leader("m");
     wait_until(&mut app, |cx| cx.find(("mr", 142u64)).is_some());
     app.click(("mr", 142u64));
     wait_until(&mut app, |cx| cx.find("page.over.back").is_some());
@@ -1202,7 +1197,7 @@ fn a_sheet_stands_in_the_place_of_a_peek_and_another_mission_closes_it(cx: &mut 
     wait_until(&mut app, |cx| cx.find("page.over").is_none());
     assert_eq!(app.update(|w, cx| w.focused(cx)), box_focus);
 
-    leader(&mut app, "m");
+    app.leader("m");
     wait_until(&mut app, over);
     enter_room(&mut app, detached_core::sessions::MAIN);
     wait_until(&mut app, |cx| cx.find("page.over").is_none());
@@ -1226,10 +1221,10 @@ fn left_menu_opens_a_page_and_small_window_fills_with_the_float(cx: &mut TestApp
 
     enter_room(&mut app, &topic.set.id);
     let peek = |app: &mut VisualTestContext| app.find("page.over").unwrap().bounds();
-    leader(&mut app, "x");
+    app.leader("x");
     wait_until(&mut app, |cx| cx.find("processes").is_some());
     let short = peek(&mut app);
-    leader(&mut app, "g");
+    app.leader("g");
     wait_until(&mut app, |cx| cx.find("pipelines.app").is_some());
     let whole = peek(&mut app);
     assert_eq!(whole.size, size(px(1092.), px(738.)));

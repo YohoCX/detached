@@ -523,8 +523,7 @@ fn the_leader_opens_docs_and_history(cx: &mut TestAppContext) {
     });
 
     // Leader D opens Docs with the keyboard in its filter; Enter opens what is found first.
-    app.press("secondary-shift-space");
-    app.press("d");
+    app.leader("d");
     wait_until(app, |cx| cx.find("docs.doc.docs/arch.md").is_some());
     app.input("choice");
     wait_until(app, |cx| cx.find("docs.doc.docs/arch.md").is_none());
@@ -536,8 +535,7 @@ fn the_leader_opens_docs_and_history(cx: &mut TestAppContext) {
     });
 
     // Leader A opens History with the keyboard in its search; Enter reads what is found first.
-    app.press("secondary-shift-space");
-    app.press("a");
+    app.leader("a");
     wait_until(app, |cx| cx.find(("history.mission", 1usize)).is_some());
     app.input("beta");
     wait_until(app, |cx| cx.find(("history.mission", 1usize)).is_none());

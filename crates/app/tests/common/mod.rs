@@ -1332,6 +1332,8 @@ pub trait Drive {
     fn click(&mut self, id: impl Into<ElementId>);
     /// A GPUI keystroke such as `secondary-9`: Cmd+9 on macOS, Ctrl+9 elsewhere.
     fn press(&mut self, key: &str);
+    /// The leader and `key` at once: the leader waits for one second only.
+    fn leader(&mut self, key: &str);
     /// Types into the focused element.
     fn input(&mut self, text: &str);
     /// The element in a fresh frame; None when it is not drawn.
@@ -1351,6 +1353,14 @@ impl Drive for VisualTestContext {
 
     fn press(&mut self, key: &str) {
         self.update(|w, cx| w.press(key, cx));
+        settle(self);
+    }
+
+    fn leader(&mut self, key: &str) {
+        self.update(|w, cx| {
+            w.press("secondary-shift-space", cx);
+            w.press(key, cx);
+        });
         settle(self);
     }
 

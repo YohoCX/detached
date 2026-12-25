@@ -101,6 +101,7 @@ fn add_jira_account_list_issues_open_create_branch_and_start_chat_with_brief(
 
     // The status is where the issue is moved from.
     cx.click(("jira.row", 0usize));
+    wait_until(cx, |cx| cx.find("jira.detail.status").is_some());
     cx.click("jira.detail.status");
     move_issue(cx, "In Review");
     wait_until(cx, |cx| {

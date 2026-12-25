@@ -1472,14 +1472,8 @@ fn mrs_and_pipelines_open_their_pages_on_the_leader(cx: &mut TestAppContext) {
     let (mut app, _forge, _) = open_forge(cx);
     let cx = &mut app;
     show(cx, "gitlab");
-    let leader = |cx: &mut VisualTestContext, key: &str| {
-        cx.press("secondary-shift-space");
-        cx.press(key);
-        settle(cx);
-    };
-
     // Without a mission open, leader opens the page, and an MR of it is a page too.
-    leader(cx, "m");
+    cx.leader("m");
     assert!(cx.update(|w, cx| pages::is_open(pages::MERGE_REQUESTS, w, cx)));
     wait_until(cx, |cx| cx.find(("mr", 1u64)).is_some());
     cx.press("enter");
@@ -1488,7 +1482,7 @@ fn mrs_and_pipelines_open_their_pages_on_the_leader(cx: &mut TestAppContext) {
     open_all(cx);
 
     // With a mission open, leader floats Pipelines over it and drills into the job log inside.
-    leader(cx, "g");
+    cx.leader("g");
     assert!(cx.update(|w, cx| pages::is_open(pages::MISSION, w, cx)));
     assert!(cx.update(|w, cx| pages::is_floating(w, cx)));
     wait_until(cx, |cx| cx.find(("pipeline", 100u64)).is_some());

@@ -839,8 +839,7 @@ fn places_opens_on_current_workspace_filters_across_levels_and_takes_tab_from_se
     wait_until(cx, |cx| label(cx, "workspaces") == "Home");
 
     // Leader H opens Places on the current workspace (Home).
-    cx.press("secondary-shift-space");
-    cx.press("h");
+    cx.leader("h");
     assert!(cx.find("places").is_some());
     assert_eq!(place_lit(cx).as_deref(), Some("Home"));
     // Cancel goes back to the list; the chord closes the sheet too.
@@ -2324,8 +2323,7 @@ fn branches_picker_opens_on_mod_b_and_leader_b_with_sections_keys_and_mod_digits
     cx.press("secondary-b");
     assert!(cx.find("branches.picker").is_none());
 
-    cx.press("secondary-shift-space");
-    cx.press("b");
+    cx.leader("b");
     wait_until_or(cx, |cx| picked(cx).is_some(), picker_state);
 
     // The arrows and Ctrl+N/P move selection; → drills into actions and ← returns.
