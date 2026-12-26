@@ -191,7 +191,7 @@ pub(super) fn describe(c: &Content) -> String {
     match c {
         Content::Binary => "Binary file".into(),
         Content::TooLarge { size } => {
-            format!("File too large to show ({:.1} MB)", *size as f64 / 1048576.)
+            format!("File too large to show ({})", kit::fmt::human_bytes(*size))
         }
         Content::Missing => "No file here".into(),
         Content::Submodule { commit } => {

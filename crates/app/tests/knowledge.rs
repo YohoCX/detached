@@ -43,9 +43,11 @@ fn ui_marks_repo_read_only_hides_write_actions_excludes_from_sessions_and_passes
     let docs = path(cx.sb.path("ws/docs"));
 
     open_repositories(cx);
-    wait_until(cx, |cx| cx.workspace(|w, _| w.repos().len() == 2));
+    wait_until(cx, |cx| cx.workspace(|w, cx| w.view(cx).repos().len() == 2));
     pick_for_repo(cx, &docs, "read-only");
-    wait_until(cx, |cx| cx.workspace(|w, _| w.is_read_only(&docs)));
+    wait_until(cx, |cx| {
+        cx.workspace(|w, cx| w.view(cx).is_read_only(&docs))
+    });
 
     // The menu of a read-only repository offers nothing that writes to it.
     repo_menu(cx, &docs);
@@ -93,7 +95,7 @@ fn ui_marks_repo_read_only_hides_write_actions_excludes_from_sessions_and_passes
         Some(true)
     );
     // Worktrees page disables worktrees on read-only repo.
-    cx.update(|_, cx| settings::open_repo(cx, "worktrees", docs.clone()));
+    open_repo_tab(cx, &docs, "worktrees");
     wait_until(cx, |cx| cx.find("worktrees.readOnly").is_some());
     assert!(cx.find("worktrees.create").is_none());
 
@@ -160,5 +162,7 @@ fn ui_marks_repo_read_only_hides_write_actions_excludes_from_sessions_and_passes
     cx.update(|_, cx| settings::open_repo(cx, "repository", docs.clone()));
     wait_until(cx, |cx| cx.find("settings.repo.knowledge").is_some());
     cx.click("settings.repo.knowledge");
-    wait_until(cx, |cx| cx.workspace(|w, _| !w.is_read_only(&docs)));
+    wait_until(cx, |cx| {
+        cx.workspace(|w, cx| !w.view(cx).is_read_only(&docs))
+    });
 }

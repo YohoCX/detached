@@ -1,9 +1,12 @@
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use detached_core::api;
 use detached_core::error::Result;
+use detached_core::git::branches::{own_commit_subjects, own_commit_subjects_for_branches};
 use detached_core::git::clone;
 use detached_core::state::AppState;
+use detached_core::tracker::extract_keys;
 use detached_core::types::{
     Branches, CheckoutResult, CheckoutTarget, DeleteResult, Folders, RepoInfo,
 };
@@ -23,6 +26,20 @@ pub const CLONE: &str = "Clone";
 pub fn clone_path(url: &str, parent: &str) -> String {
     let name = clone::folder_of(url).unwrap_or(url);
     Path::new(parent).join(name).to_string_lossy().into_owned()
+}
+
+/// What the commits beyond the default branch are asked of.
+#[derive(Serialize, Deserialize)]
+pub enum OwnCommits {
+    Rev {
+        rev: String,
+        upstream: Option<String>,
+    },
+    /// Each branch whose name has no key of `projects`.
+    Branches {
+        branches: Branches,
+        projects: HashSet<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -105,6 +122,20 @@ impl Scope {
         })
     }
 
+    /// The subjects of a repository's own commits: by branch, as `local:<name>` and
+    /// `remote:<remote>/<name>`, or by the asked commit.
+    pub fn own_commits(
+        &self,
+        cx: &App,
+        repo: String,
+        of: OwnCommits,
+    ) -> Task<Result<HashMap<String, Vec<String>>>> {
+        self.query(cx, Call::OwnCommits { repo, of }, |reply| match reply {
+            Reply::OwnCommits(subjects) => Ok(subjects),
+            _ => Err(invalid()),
+        })
+    }
+
     pub fn edit_workspace(&self, cx: &App, edit: WorkspaceEdit) -> Task<Result<Option<String>>> {
         self.edit(cx, Call::EditWorkspace(edit), |reply| match reply {
             Reply::WorkspaceEdited(id) => Ok(id),
@@ -139,6 +170,21 @@ pub fn edit_workspaces(scope: &ScopeId, edits: Vec<WorkspaceEdit>, cx: &mut App)
         }
     })
     .detach();
+}
+
+pub(super) fn own_commits(core: &AppState, id: u64, repo: &str, of: OwnCommits) -> Result<Reply> {
+    let (env, repo) = (core.env(), Path::new(repo));
+    let subjects = match of {
+        OwnCommits::Rev { rev, upstream } => {
+            let own = own_commit_subjects(&env, repo, &rev, upstream.as_deref())?;
+            HashMap::from([(rev, own)])
+        }
+        OwnCommits::Branches { branches, projects } => core.op(id, |cancel| {
+            let named = |name: &str| !extract_keys(name, &projects).is_empty();
+            own_commit_subjects_for_branches(&env, repo, &branches, named, cancel)
+        })?,
+    };
+    Ok(Reply::OwnCommits(subjects))
 }
 
 pub(super) fn edit_workspace(

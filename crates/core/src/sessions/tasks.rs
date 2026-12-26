@@ -5,6 +5,7 @@ mod claim;
 mod edit;
 mod goes;
 pub mod memory;
+mod stopped;
 pub mod tree;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,16 +15,17 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-pub use claim::{LIMIT, claim, idle_news, short, waits_for_limit};
-pub use edit::{Edit, Item, edit, edit_as_lead, log};
+pub use claim::{claim, idle_news, limit, short, waits_for_limit};
+pub use edit::{Edit, Item, edit, edit_as_lead};
 pub use goes::Goes;
+pub use stopped::{Stopped, stop_old_plans};
 
-use super::plan_loop::StepReport;
 use super::{beside, require_workspace, root, segment};
 use crate::backend::AgentChoice;
 use crate::error::{Error, Result};
 use crate::paths::directories;
 use crate::plugins::PluginFilter;
+use crate::said::Why;
 use crate::state::AppState;
 
 const FILE: &str = "tasks.json";
@@ -84,7 +86,7 @@ pub struct Task {
     pub state: State,
     /// What it waits for or why it is stuck, in words for a person.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub why: Option<String>,
+    pub why: Option<Why>,
     /// What its worker said it did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub report: Option<String>,
@@ -116,6 +118,26 @@ fn state_or_done<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<State, 
         Saved::Done(false) => State::Later,
         Saved::State(state) => state,
     })
+}
+
+/// What a worker says of its commit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepReport {
+    pub sha: String,
+    pub summary: String,
+}
+
+impl StepReport {
+    pub fn check(&self) -> std::result::Result<(), String> {
+        if !matches!(self.sha.len(), 40 | 64)
+            || !self.sha.bytes().all(|b| b.is_ascii_hexdigit())
+            || self.summary.trim().is_empty()
+        {
+            return Err("Give report_step a full commit SHA and a summary.".into());
+        }
+        Ok(())
+    }
 }
 
 /// A started task's own worktree and how far its worker got.
@@ -308,6 +330,7 @@ pub fn change<T>(
 }
 
 /// Changes one task; None when it is gone.
+#[cfg(any(test, feature = "testutil"))]
 pub fn change_task(
     core: &AppState,
     (workspace, session): (&str, &str),

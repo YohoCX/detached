@@ -23,8 +23,8 @@ and the session switcher, each a `Mode` of the `Search` global.
 
 ## Flow
 
-1. Go to file ranks paths on the selected workspace's kernel; Search everywhere adds branch names
-   from that kernel, then actions. A chosen file opens in the current workspace.
+1. Go to file ranks paths on the selected workspace's kernel; Search everywhere adds missions,
+   repositories, pages and pages of Settings by name, branch names from that kernel, then actions. A chosen file opens in the current workspace.
 2. Selecting a tab or focusing a pane records a visit (`dock::visit`, called from `panes.rs`).
 3. With an empty query the session switcher lists the global waiting queue, then recent chat and
    terminal tabs, each with its session's name. The first six rows jump on `secondary-1`..`6`.

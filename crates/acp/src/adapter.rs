@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::*;
 use agent_client_protocol::v1::{ConnectionTo, Responder};
-use agent_client_protocol::{Agent, Client, Lines, on_receive_notification, on_receive_request};
+use agent_client_protocol::{
+    Agent, Client, Lines, UntypedMessage, on_receive_notification, on_receive_request,
+};
 use detached_core::adapters::{self, ANTIGRAVITY, Provider};
 use detached_core::backend::{
     self, Answer, Ask, Cause, Config, Exit, Failure, Limit, Opened, Part, Piece, Prompt, Reply,
@@ -21,6 +23,7 @@ use detached_core::proc::{self, GRACE, Proc};
 use futures::channel::oneshot;
 use futures::executor::block_on;
 use futures::{FutureExt, SinkExt};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::elicitation;
@@ -30,6 +33,17 @@ use crate::{LIMITS_WAIT, SHORT, START};
 
 type EventSink = Arc<dyn Fn(Event) + Send + Sync>;
 type LineError = Arc<Mutex<Option<String>>>;
+
+/// The tokens of a turn, which agents send with its end; the protocol's own types leave them out.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Usage {
+    input_tokens: u64,
+    output_tokens: u64,
+    thought_tokens: Option<u64>,
+    cached_read_tokens: Option<u64>,
+    cached_write_tokens: Option<u64>,
+}
 
 /// What `session/new` and `session/load` send besides the session's id.
 #[derive(Clone, Debug, Default)]
@@ -115,9 +129,7 @@ pub(super) struct Adapter {
     system_prompt: bool,
     antigravity_system_prompt: bool,
     pub(super) usage: Option<Arc<UsageProbe>>,
-    #[cfg(test)]
-    pub(super) pid: u32,
-    pub(super) tree: Option<detached_core::os::ProcessTree>,
+    pub(super) proc: Arc<Proc>,
     on_event: EventSink,
     /// Its stdout ended: it answers nothing more.
     eof: Arc<AtomicBool>,
@@ -137,9 +149,9 @@ impl Adapter {
         on_event: impl Fn(Event) + Send + Sync + 'static,
     ) -> Result<Adapter> {
         let mut proc = Proc::spawn_agent(spec, exit_guard.clone(), temp)?;
-        let pid = proc.pid();
-        let tree = proc.process_tree();
         let pipes = spawn_pipes(&mut proc)?;
+        let proc = Arc::new(proc);
+        let ending = proc.clone();
         let eof = pipes.eof;
         let line_error = pipes.line_error;
         let outgoing = futures::sink::unfold(pipes.outgoing, async |out, line: String| {
@@ -160,7 +172,7 @@ impl Adapter {
         let asked = Arc::new(AtomicBool::new(false));
         let closing = asked.clone();
         thread::Builder::new()
-            .name(format!("acp-{pid}"))
+            .name(format!("acp-{}", proc.pid()))
             .spawn(move || {
                 let connection = Client
                     .v1()
@@ -193,7 +205,7 @@ impl Adapter {
                         Ok(())
                     });
                 let _ = block_on(connection);
-                let exit = finish_proc(proc, &line_error);
+                let exit = finish_proc(&ending, &line_error);
                 on_exit(Event::Exited(exit, closing.load(Ordering::SeqCst)));
                 drop(exit_guard);
             })?;
@@ -218,9 +230,7 @@ impl Adapter {
             system_prompt: false,
             antigravity_system_prompt: false,
             usage,
-            #[cfg(test)]
-            pid,
-            tree,
+            proc,
             on_event,
             eof,
             asked,
@@ -478,25 +488,24 @@ impl Adapter {
         let blocks = self.blocks(prompt)?;
         let ended = self.on_event.clone();
         let usage = self.usage.clone();
+        let request = PromptRequest::new(session.to_string(), blocks);
+        let request = UntypedMessage::new(AGENT_METHOD_NAMES.session_prompt, request)
+            .map_err(|e| Error::Other(e.to_string()))?;
         self.cx
-            .send_request(PromptRequest::new(session.to_string(), blocks))
+            .send_request(request)
             .on_receiving_result(async move |r| {
-                let turn = r.map(|r| {
-                    let tokens = r.usage.as_ref().map(|u| {
-                        (
-                            u.input_tokens,
-                            u.output_tokens
-                                .saturating_add(u.thought_tokens.unwrap_or(0)),
-                        )
-                    });
-                    let cache_read = r.usage.as_ref().and_then(|u| u.cached_read_tokens);
-                    let cache_write = r.usage.as_ref().and_then(|u| u.cached_write_tokens);
-                    Turn {
+                let turn = r.and_then(|r| {
+                    let used = Usage::deserialize(&r["usage"]).ok();
+                    let r = PromptResponse::deserialize(r)?;
+                    Ok(Turn {
                         stop: stop(r.stop_reason),
-                        tokens,
-                        cache_read,
-                        cache_write,
-                    }
+                        tokens: used.as_ref().map(|u| {
+                            let thought = u.thought_tokens.unwrap_or(0);
+                            (u.input_tokens, u.output_tokens.saturating_add(thought))
+                        }),
+                        cache_read: used.as_ref().and_then(|u| u.cached_read_tokens),
+                        cache_write: used.as_ref().and_then(|u| u.cached_write_tokens),
+                    })
                 });
                 let turn = turn.map_err(|e| {
                     let text = e.to_string();
@@ -549,6 +558,12 @@ impl Adapter {
         let _ = self
             .cx
             .send_notification(CancelNotification::new(session.to_string()));
+    }
+
+    pub(super) fn kill(&self) {
+        self.asked.store(true, Ordering::SeqCst);
+        self.eof.store(true, Ordering::SeqCst);
+        self.proc.kill();
     }
 
     /// Ends the session's CLI, which frees its memory; `Event::Closed` follows.
@@ -634,7 +649,7 @@ fn spawn_pipes(proc: &mut Proc) -> Result<Pipes> {
     })
 }
 
-fn finish_proc(proc: Proc, line_error: &LineError) -> Exit {
+fn finish_proc(proc: &Proc, line_error: &LineError) -> Exit {
     let line_error = line_error.lock().unwrap().take();
     if line_error.is_some() {
         proc.kill();

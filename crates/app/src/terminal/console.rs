@@ -5,6 +5,7 @@ use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
+use kernel::calls::Machine;
 use kit::basis::{body, column, row, small};
 use kit::controls::{button, copy};
 use kit::theme::colors;
@@ -65,10 +66,13 @@ impl Render for Console {
                     text,
                 ))
         };
+        let away = self.session.read(cx).away();
+        let machine = away.map_or(Machine::Local, |scope| scope.id().machine.clone());
         let link = self.said.link.clone().map(|link| {
             let to = link.clone();
             shown("console.link", "Link", link.into()).child(
-                button("open", "Open").on_click(move |_, _, cx| crate::util::open_link(&to, cx)),
+                button("open", "Open")
+                    .on_click(move |_, _, cx| crate::util::open_link_of(&machine, &to, cx)),
             )
         });
         let code = (self.said.code.clone()).map(|c| shown("console.code", "Code", c.into()));

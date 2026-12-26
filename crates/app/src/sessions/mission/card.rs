@@ -1,7 +1,6 @@
 //! The next step: how the mission stands, one button and what else could be done.
 
-use detached_core::sessions::acceptance::{Action, Row};
-use detached_core::types::MergeMethod;
+use detached_core::sessions::acceptance::{Action, Merge, Row};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     App, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -18,15 +17,12 @@ use kit::tokens::{radius, space};
 use super::super::finish;
 use super::super::state::{MissionState, mission_state};
 use super::super::tell::tell;
-use super::acts::{accept, fix, resolve_prompt, run_again};
-use super::facts::{Facts, RepoFacts, set};
+use super::Mission;
+use super::acts::{accept, can_run_check, fix, resolve_prompt, run_again};
+use super::facts::{Facts, set};
 use super::next::{Act, Next};
-use super::sheets::Open;
-use super::{How, Mission};
-use crate::forge;
-
-/// Letters of a branch's name that a button has room for.
-const BRANCH_MOST: usize = 24;
+use crate::forge::{self, COMMIT, uncommitted};
+use crate::repos::branches::readiness::held;
 
 impl Act {
     pub(in crate::sessions) fn button(self) -> Option<(&'static str, &'static str, Icon)> {
@@ -34,20 +30,10 @@ impl Act {
             Act::Resolve => ("mission.resolve", "Resolve", Icon::Agent),
             Act::Fix => ("mission.fix", "Fix it", Icon::Agent),
             Act::Open => ("mission.open", "Open merge request", Icon::Mr),
-            Act::Join | Act::Merge => ("mission.merge", "Merge", Icon::Merge),
             Act::Push => ("mission.push", "Push", Icon::Up),
             Act::Finish => ("mission.finish", "Finish", Icon::Check),
-            Act::Run | Act::Review | Act::Blocked => return None,
+            Act::Run | Act::Review | Act::Blocked | Act::Ready => return None,
         })
-    }
-
-    fn headline(self, at: &MissionState) -> Option<&'static str> {
-        match (self, at) {
-            (Act::Open | Act::Join, MissionState::Working(_)) => Some("Still at work"),
-            (Act::Open, MissionState::Ready) => Some("Ready for a merge request"),
-            (Act::Join, MissionState::Ready) => Some("Ready to merge"),
-            _ => None,
-        }
     }
 
     fn tone(self) -> Tone {
@@ -55,32 +41,14 @@ impl Act {
             Act::Resolve | Act::Fix => Tone::Bad,
             Act::Run => Tone::Runs,
             Act::Review | Act::Blocked => Tone::Waits,
-            Act::Merge | Act::Push | Act::Finish => Tone::Good,
-            Act::Open | Act::Join => Tone::Dim,
+            Act::Ready | Act::Push | Act::Finish => Tone::Good,
+            Act::Open => Tone::Dim,
         }
-    }
-}
-
-fn method(m: &MergeMethod) -> &'static str {
-    match m {
-        MergeMethod::Merge => "With a merge commit",
-        MergeMethod::Squash => "Squashed into one commit",
-        MergeMethod::Rebase => "Rebased on the target",
     }
 }
 
 fn state(cx: &App) -> MissionState {
     mission_state(set(cx), Workspace::get(cx).session_id(), cx)
-}
-
-fn can_join(row: &Row) -> bool {
-    row.can_merge() || row.can_rebase()
-}
-
-/// Into the local target branch: forward, or rebased first where it has moved.
-pub(super) fn join(facts: &Facts, cx: &App) {
-    accept(facts, Action::Merge, Row::can_merge, cx);
-    accept(facts, Action::Rebase, Row::can_rebase, cx);
 }
 
 impl Mission {
@@ -108,70 +76,63 @@ impl Mission {
             .text_color(next.act.tone().color(cx))
             .child(Icon::Mr.into_element());
         let bg = if c.grounded { c.hov } else { c.code };
-        if next.act.button().is_none() {
-            return row()
-                .id("mission.next")
-                .test_support()
-                .aria_label(next.words.clone())
-                .flex_none()
-                .w_full()
-                .p(space::MD)
-                .mb(space::SM)
-                .rounded(radius::CARD)
-                .bg(bg)
-                .child(icon)
-                .children(number)
-                .child(
-                    div()
-                        .id("mission.next.words")
-                        .flex_1()
-                        .min_w_0()
-                        .child(small(next.words.clone()).dim().wraps()),
-                )
-                .child(self.act(next, cx))
-                .into_any_element();
-        }
-        let text = match next.act.headline(&state(cx)) {
-            Some(head) => column()
-                .gap_0()
-                .w_full()
-                .child(
-                    row()
-                        .gap(space::XS)
-                        .child(icon)
-                        .child(div().flex_1().min_w_0().child(small(head).strong().wraps())),
-                )
-                .child(
-                    div()
-                        .id("mission.next.words")
-                        .w_full()
-                        .min_w_0()
-                        .child(small(next.words.clone()).dim().wraps()),
-                ),
-            None => column().gap_0().w_full().child(
-                row().gap(space::XS).child(icon).children(number).child(
-                    div()
-                        .id("mission.next.words")
-                        .flex_1()
-                        .min_w_0()
-                        .child(small(next.words.clone()).strong().wraps()),
-                ),
-            ),
+        let head = self.headline(next, cx);
+        let held = head.as_ref().and_then(|_| self.held(next, cx));
+        let told = match held {
+            Some(why) => format!("{}. {why}", next.words).into(),
+            None => next.words.clone(),
         };
-        column()
-            .id("mission.next")
+        let words = small(told.clone());
+        let quiet = head.is_some() || matches!(next.act, Act::Run | Act::Review | Act::Blocked);
+        let words = match quiet {
+            true => words.dim(),
+            false => words.strong(),
+        };
+        let words = div()
+            .id("mission.next.words")
+            .min_w_0()
+            .child(words.wraps());
+        let line = row().gap(space::XS).child(icon).children(number);
+        let text = column().gap_0().flex_1().min_w_0();
+        let text = match head {
+            Some(head) => {
+                let head = div().flex_1().min_w_0().child(small(head).strong().wraps());
+                text.child(line.child(head)).child(words)
+            }
+            None => text.child(line.child(words.flex_1())),
+        };
+        let card = match next.act.button() {
+            Some(_) => column().gap(space::SM).child(text.w_full().flex_none()),
+            None => row().child(text),
+        };
+        card.id("mission.next")
             .test_support()
-            .aria_label(next.words.clone())
+            .aria_label(told)
             .flex_none()
             .w_full()
-            .gap(space::SM)
             .p(space::MD)
             .mb(space::SM)
             .rounded(radius::CARD)
             .bg(bg)
-            .child(text)
             .child(self.act(next, cx))
-            .into_any_element()
+    }
+
+    /// What finished work waits for, over the words about its files.
+    fn headline(&self, next: &Next, cx: &App) -> Option<String> {
+        let facts = self.facts.read(cx);
+        let mut of = next.of.iter().map(|&i| &facts.repos[i]);
+        if state(cx) != MissionState::Ready || of.any(|repo| repo.mr(cx).is_some()) {
+            return None;
+        }
+        Some(match next.act {
+            Act::Open => "Ready for a merge request".into(),
+            Act::Ready => match (self.goes_to(next, cx), self.held(next, cx)) {
+                (Some(branch), Some(_)) => format!("Waits for {branch}"),
+                (Some(branch), None) => format!("Ready to merge into {branch}"),
+                (None, _) => "Ready to merge".into(),
+            },
+            _ => return None,
+        })
     }
 
     fn act(&self, next: &Next, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -182,41 +143,41 @@ impl Mission {
             let more = icon_button("mission.else", Icon::More, "What else can be done");
             return menu_button(more, make).into_any_element();
         };
-        let into = self.goes_to(next, cx).filter(|b| b.len() <= BRANCH_MOST);
-        let name = into.map_or(name.into(), |branch| format!("{name} into {branch}"));
         let step = next.clone();
-        let waits = matches!(next.act, Act::Open | Act::Join | Act::Push)
-            && !self.facts.read(cx).looked(cx);
+        let waits = matches!(next.act, Act::Open | Act::Push) && !self.facts.read(cx).looked(cx);
         let main = match state(cx) {
             MissionState::Working(_) => button(id, name),
             _ => button(id, name).main(),
         };
         let main = main
             .icon(icon)
-            .disabled(waits || self.busy || self.joins(cx))
+            .disabled(waits || self.runs(cx))
             .on_click(cx.listener(move |this, _, w, cx| this.go(&step, w, cx)));
         split_button(main, "What else can be done", make)
             .wide()
             .into_any_element()
     }
 
-    /// The one branch that a merge goes to.
+    /// Why the work cannot go into its local branch now.
+    fn held(&self, next: &Next, cx: &App) -> Option<String> {
+        let facts = self.facts.read(cx);
+        let mut rows = (next.of.iter()).filter_map(|&i| facts.row(&facts.repos[i].path, cx));
+        (next.act == Act::Ready)
+            .then(|| rows.find_map(held))
+            .flatten()
+    }
+
+    /// The one local branch that the work is for.
     fn goes_to(&self, next: &Next, cx: &App) -> Option<String> {
         let facts = self.facts.read(cx);
-        let mut all = next.of.iter().map(|&i| {
-            let repo = &facts.repos[i];
-            match next.act {
-                Act::Merge => Some(repo.mr(cx)?.target_branch.clone()),
-                Act::Join => facts.row(&repo.path, cx)?.target.clone().ok(),
-                _ => None,
-            }
-        });
+        let target = |&i: &usize| facts.row(&facts.repos[i].path, cx)?.target.clone().ok();
+        let mut all = next.of.iter().map(target);
         let first = all.next()??;
         all.all(|b| b.as_ref() == Some(&first)).then_some(first)
     }
 
-    /// Whether work goes into a local branch, is checked or sent just now.
-    fn joins(&self, cx: &App) -> bool {
+    /// Whether work is merged, checked or sent just now.
+    fn runs(&self, cx: &App) -> bool {
         let w = Workspace::get(cx);
         acceptance::peek(cx, w.scope().id(), w.session_id()).is_some_and(|run| run.running)
     }
@@ -224,7 +185,6 @@ impl Mission {
     fn go(&mut self, next: &Next, window: &mut Window, cx: &mut Context<Self>) {
         let facts = self.facts.read(cx);
         let of: Vec<_> = next.of.iter().map(|&i| &facts.repos[i]).collect();
-        let paths: Vec<_> = of.iter().map(|r| r.path.clone()).collect();
         match next.act {
             Act::Resolve => {
                 let ask = resolve_prompt(&of, cx);
@@ -232,25 +192,44 @@ impl Mission {
             }
             Act::Fix => fix(of[0], cx),
             Act::Open => self.request(false, window, cx),
-            Act::Join if rows(facts, cx).any(can_join) => join(facts, cx),
-            Act::Join => self.show(Open::Local, cx),
             Act::Push => accept(facts, Action::Push, |_| true, cx),
-            Act::Merge if paths.len() == 1 => {
-                let how = self.how.clone();
-                self.merge(&paths, &how, cx);
-            }
-            Act::Merge => self.show(Open::Merge(paths.into_iter().collect()), cx),
             Act::Finish => {
                 let id = set(cx).map(|set| set.id.clone());
                 finish::open(id, window, cx);
             }
-            Act::Run | Act::Review | Act::Blocked => {}
+            Act::Run | Act::Review | Act::Blocked | Act::Ready => {}
         }
     }
 
-    pub(super) fn show(&mut self, sheet: Open, cx: &mut Context<Self>) {
-        self.sheet = Some(sheet);
-        cx.notify();
+    /// Opens the merge requests, or first asks for their words, repositories and branches.
+    fn request(&self, ask: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let facts = self.facts.read(cx);
+        let mut changed: Vec<_> = (facts.repos.iter())
+            .filter(|r| !r.asked(cx))
+            .filter_map(|r| facts.row(&r.path, cx))
+            .filter(|row| !matches!(row.merge, Ok(Merge::AlreadyMerged)))
+            .collect();
+        changed.sort_by_key(|row| !row.can_publish());
+        let repos: Vec<_> = changed.iter().map(|row| row.checkout.clone()).collect();
+        if let [one] = &changed[..]
+            && !ask
+            && one.can_publish()
+            && uncommitted(&one.checkout, cx) == 0
+            && !forge::has_words(&self.mission_id, &repos, cx)
+        {
+            let new = Action::Publish {
+                title: set(cx).map_or_else(String::new, |set| set.name.clone()),
+                text: String::new(),
+                draft: false,
+            };
+            return accept(facts, new, Row::can_publish, cx);
+        }
+        if !repos.is_empty() {
+            // The form belongs to another view, which may be reading this one.
+            window.defer(cx, move |window, cx| {
+                forge::create_mrs_for(repos, window, cx);
+            });
+        }
     }
 }
 
@@ -274,7 +253,18 @@ fn more(view: &Entity<Mission>, next: &Next, cx: &App) -> Menu {
     let this = view.read(cx);
     let facts = this.facts.read(cx);
     let of: Vec<_> = next.of.iter().map(|&i| &facts.repos[i]).collect();
-    let menu = on_server(view, next, &of, cx);
+    let mrs = of.iter().enumerate();
+    let mrs = mrs.filter_map(|(n, r)| Some((n, r, r.mr(cx)?)));
+    let menu = mrs.fold(menu(), |menu, (n, r, mr)| {
+        let (repo, number) = (r.path.clone(), mr.number);
+        let id = SharedString::from(format!("mr-{n}"));
+        let open = format!("Open {}", forge::number(mr));
+        let show = match of.len() {
+            1 => item(id, open),
+            _ => item(id, format!("{open} in {}", r.name)),
+        };
+        menu.item(show.on_click(move |w, cx| forge::show_mr(cx, w, repo.clone(), number)))
+    });
     let menu = match next.act {
         Act::Fix => of[0].last_runs(cx).iter().any(|r| r.retryable).then(|| {
             let at = next.of[0];
@@ -299,79 +289,18 @@ fn more(view: &Entity<Mission>, next: &Next, cx: &App) -> Menu {
     }))
 }
 
-/// How the server merges.
-fn on_server(view: &Entity<Mission>, next: &Next, of: &[&RepoFacts], cx: &App) -> Menu {
-    let how = &view.read(cx).how;
-    let mrs: Vec<_> = of
-        .iter()
-        .filter_map(|r| Some((&r.path, r.mr(cx)?)))
-        .collect();
-    let menu = mrs.iter().fold(menu(), |menu, (repo, mr)| {
-        let (repo, number) = ((*repo).clone(), mr.number);
-        let id = SharedString::from(format!("mr-{repo}"));
-        let show = item(id, format!("Open {}", forge::number(mr)));
-        menu.item(show.on_click(move |w, cx| forge::show_mr(cx, w, repo.clone(), number)))
-    });
-    let Some((_, first)) = mrs.first() else {
-        return menu;
-    };
-    if matches!(next.act, Act::Run | Act::Blocked) {
-        let paths: Vec<_> = mrs.iter().map(|(repo, _)| (*repo).clone()).collect();
-        return menu.line().item(act(
-            "later",
-            "Merge when the checks pass",
-            view,
-            move |this, _, cx| {
-                let how = How {
-                    later: true,
-                    ..this.how.clone()
-                };
-                this.merge(&paths, &how, cx);
-            },
-        ));
-    }
-    if next.act != Act::Merge {
-        return menu;
-    }
-    let picked = how.method.as_ref().or(first.merge_methods.first());
-    let menu = first.merge_methods.iter().fold(menu.line(), |menu, m| {
-        let chosen = m.clone();
-        let one = act(method(m), method(m), view, move |this, _, cx| {
-            this.how.method = Some(chosen.clone());
-            cx.notify();
-        });
-        menu.item(one.checked(picked == Some(m)))
-    });
-    let delete = act("delete", "Delete the branch after", view, |this, _, cx| {
-        this.how.delete = !this.how.delete;
-        cx.notify();
-    });
-    menu.line().item(delete.checked(how.delete))
-}
-
 /// What can be done without a server.
 fn here(view: &Entity<Mission>, facts: &Facts, cx: &App, menu: Menu) -> Menu {
     let rows: Vec<_> = rows(facts, cx).collect();
-    let into = rows.iter().find_map(|r| r.target.as_ref().ok());
-    let into = into.map_or("the target", String::as_str);
     let mut menu = menu.line();
-    if rows.iter().any(|r| can_join(r)) {
-        menu = menu.item(act(
-            "here",
-            format!("Merge into {into} on this disk"),
-            view,
-            |this, _, cx| {
-                join(this.facts.read(cx), cx);
-            },
-        ));
-    }
-    if rows.iter().any(|r| r.can_check()) {
+    if rows.iter().any(|r| can_run_check(r, cx)) {
         menu = menu.item(act(
             "check",
             "Run the repository's check",
             view,
             |this, _, cx| {
-                accept(this.facts.read(cx), Action::Check, Row::can_check, cx);
+                let may = |row: &Row| can_run_check(row, cx);
+                accept(this.facts.read(cx), Action::Check, may, cx);
             },
         ));
     }
@@ -385,12 +314,11 @@ fn here(view: &Entity<Mission>, facts: &Facts, cx: &App, menu: Menu) -> Menu {
             },
         ));
     }
-    menu.item(act(
-        "local",
-        "How it stands here…",
-        view,
-        |this, _, cx| {
-            this.show(Open::Local, cx);
-        },
-    ))
+    if facts.repos.iter().any(|r| uncommitted(&r.path, cx) > 0) {
+        let ask = item("commit", "Ask the agent to commit");
+        menu = menu.item(ask.on_click(|_, cx| {
+            tell(COMMIT.into(), cx);
+        }));
+    }
+    menu
 }

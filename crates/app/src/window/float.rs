@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, FocusHandle, Global, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled, Subscription, Window,
-    WindowId, div,
+    IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled, Subscription,
+    WeakEntity, Window, WindowId, deferred, div,
 };
 
 use kernel::calls::ScopeId;
@@ -112,12 +112,14 @@ impl Render for Peek {
 struct Float {
     peek: Option<Entity<Peek>>,
     shown: Option<(&'static str, AnyView)>,
+    /// What is chosen for the sheet under it.
+    over: Option<AnyView>,
     _missions: Subscription,
 }
 
 #[derive(Default)]
 struct Floats {
-    windows: HashMap<WindowId, Entity<Float>>,
+    windows: HashMap<WindowId, WeakEntity<Float>>,
     others: Vec<fn(&mut App)>,
 }
 
@@ -141,18 +143,19 @@ pub(crate) fn register(cx: &mut App) {
         let float = cx.new(|cx| Float {
             peek: None,
             shown: None,
+            over: None,
             _missions: Workspace::observe(cx, |float: &mut Float, cx| {
                 if let Some(peek) = &float.peek
                     && peek.read(cx).of != mission(cx)
                 {
-                    float.peek = None;
+                    (float.peek, float.over) = (None, None);
                     cx.notify();
                 }
             }),
         });
         let id = window.window_handle().window_id();
         let floats = cx.default_global::<Floats>();
-        floats.windows.insert(id, float.clone());
+        floats.windows.insert(id, float.downgrade());
         float.into()
     });
 }
@@ -165,6 +168,8 @@ impl Render for Float {
         div()
             .children(peek)
             .children(self.shown.as_ref().map(|(_, view)| view.clone()))
+            // A sheet inside the peek is a layer deeper than the peek, and this goes over both.
+            .children(self.over.clone().map(|over| deferred(deferred(over))))
     }
 }
 
@@ -173,13 +178,13 @@ fn of(window: &Window, cx: &App) -> Option<Entity<Float>> {
 }
 
 fn of_id(id: WindowId, cx: &App) -> Option<Entity<Float>> {
-    cx.try_global::<Floats>()?.windows.get(&id).cloned()
+    cx.try_global::<Floats>()?.windows.get(&id)?.upgrade()
 }
 
 fn set(view: Option<(&'static str, AnyView)>, window: &Window, cx: &mut App) {
     if let Some(float) = of(window, cx) {
         float.update(cx, |float, cx| {
-            float.shown = view;
+            (float.shown, float.over) = (view, None);
             cx.notify();
         });
     }
@@ -209,7 +214,7 @@ fn show_over(
         view,
         focus,
     };
-    float.update(cx, |float, _| float.shown = None);
+    float.update(cx, |float, _| (float.shown, float.over) = (None, None));
     put(float, shown, false, window, cx);
 }
 
@@ -273,7 +278,7 @@ fn close_over(window: &mut Window, cx: &mut App) {
         && float.read(cx).peek.is_some()
     {
         float.update(cx, |float, cx| {
-            float.peek = None;
+            (float.peek, float.over) = (None, None);
             cx.notify();
         });
     }
@@ -303,6 +308,25 @@ pub(crate) fn sink(window: &Window, cx: &mut App) {
     set(None, window, cx);
 }
 
+/// Shows `view` over the sheet that asks for it, which stays as it is.
+pub(crate) fn float_over(view: impl Into<AnyView>, window: &mut Window, cx: &mut App) {
+    close_others(cx);
+    set_over(Some(view.into()), window, cx);
+}
+
+pub(crate) fn sink_over(window: &mut Window, cx: &mut App) {
+    set_over(None, window, cx);
+}
+
+fn set_over(view: Option<AnyView>, window: &Window, cx: &mut App) {
+    if let Some(float) = of(window, cx) {
+        float.update(cx, |float, cx| {
+            float.over = view;
+            cx.notify();
+        });
+    }
+}
+
 /// Takes away the palette and what floats.
 pub(crate) fn clear(window: &Window, cx: &mut App) {
     close_others(cx);
@@ -316,9 +340,12 @@ pub(crate) fn afloat(window: &Window, cx: &App) -> Option<&'static str> {
 fn any_afloat(cx: &App) -> bool {
     let floats = cx.try_global::<Floats>();
     floats.is_some_and(|f| {
-        f.windows.values().any(|float| {
-            let float = float.read(cx);
-            float.shown.is_some() || float.peek.is_some()
-        })
+        f.windows
+            .values()
+            .filter_map(WeakEntity::upgrade)
+            .any(|float| {
+                let float = float.read(cx);
+                float.shown.is_some() || float.over.is_some() || float.peek.is_some()
+            })
     })
 }

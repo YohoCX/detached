@@ -2,19 +2,24 @@
 
 use std::rc::Rc;
 
-use detached_core::state::AppState;
+use detached_core::adapters::Provider;
+use detached_core::store::Scope as StoreScope;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, EntityId, Global, IntoElement, Render, SharedString,
-    Subscription, Task, Window,
+    AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, Global, IntoElement, Render,
+    SharedString, Subscription, Task, Window,
 };
-use kernel::calls::{Machine, Scope, ScopeId, SettingsPage};
+use kernel::agents::Edit;
+use kernel::calls::{Machine, Scope, ScopeId, SettingsEdit, SettingsPage};
+use kernel::own::owned;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::patterns::said;
 
 pub(crate) use super::ground::{background, on_ground, tiles};
-use super::{Close, GlobalOpener, GlobalPinnedRepo, Open, OpenTarget, Page, Pages, RepoTarget};
+use super::sharing::{self, LookAt};
+use super::{Close, GlobalOpener, Open, OpenTarget, Page, Pages, PinnedRepo, RepoTarget};
+use crate::pages;
 
 /// Where a page is listed, in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -24,8 +29,6 @@ pub enum Group {
     Connections,
     Repositories,
     Plugins,
-    /// A section of a repository's page, not listed itself.
-    Section,
 }
 
 impl Group {
@@ -34,7 +37,7 @@ impl Group {
             Group::General => "General",
             Group::Agents => "Agents",
             Group::Connections => "Connections",
-            Group::Repositories | Group::Section => "Repositories",
+            Group::Repositories => "Repositories",
             Group::Plugins => "Plugins",
         }
     }
@@ -84,14 +87,15 @@ pub fn register_page_after(
     );
 }
 
-/// Writes through core; a failure is a notice.
-pub(crate) fn save(
-    cx: &mut App,
-    write: impl FnOnce(&AppState) -> detached_core::error::Result<()> + Send + 'static,
-) {
-    let core = kernel::core(cx).clone();
-    let saved = kernel::blocking::run(cx, move || write(&core));
-    notice_failure(saved, cx);
+/// The id, the title and the group of each page, for a search from outside.
+pub(crate) fn pages(cx: &App) -> Vec<(&'static str, &'static str, &'static str)> {
+    let pages = cx.try_global::<Pages>().into_iter().flat_map(|p| &p.0);
+    pages.map(|p| (p.id, p.title, p.group.title())).collect()
+}
+
+/// Changes a setting on the machine of `scope`; a failure is a notice.
+pub(crate) fn save(scope: &Scope, edit: SettingsEdit, cx: &mut App) {
+    notice_failure(scope.edit_settings(cx, edit), cx);
 }
 
 pub(super) fn prefixed(prefix: &str, name: &str) -> SharedString {
@@ -114,6 +118,16 @@ pub(crate) fn notice_failure<T: 'static>(
     .detach();
 }
 
+/// Turns on an agent that is installed on the machine of `scope`.
+pub(crate) fn turn_on(scope: &ScopeId, agent: &'static Provider, cx: &mut App) {
+    if let Some(scope) = Workspace::get(cx).scope_in(scope) {
+        notice_failure(
+            scope.edit_agents(cx, Edit::Enabled(agent.id.into(), true)),
+            cx,
+        );
+    }
+}
+
 /// Says whose settings a page changes when that is another machine.
 pub(crate) fn on_host(id: &'static str, scope: &ScopeId, cx: &App) -> Option<impl IntoElement> {
     let Machine::Host(host) = &scope.machine else {
@@ -123,18 +137,42 @@ pub(crate) fn on_host(id: &'static str, scope: &ScopeId, cx: &App) -> Option<imp
     Some(said(id, line, Tone::Dim))
 }
 
+/// Why the settings of its machine do not change from here now.
+pub(crate) fn locked(scope: &Scope) -> Option<&'static str> {
+    if !scope.is_connected() {
+        return Some("It is not connected, so nothing changes here until it is back");
+    }
+    let older = "Detached there is older, so this does not change from here. Update it there";
+    scope.is_older().then_some(older)
+}
+
 pub(crate) fn accounts_in(data: &SettingsPage) -> usize {
     super::accounts::entries(data).len()
 }
 
-/// A page that shows the settings and nothing of its own.
-pub(crate) fn shows_settings<P: Render>(page: P, cx: &mut App) -> AnyView {
+/// A page that shows the settings of the open workspace's machine and nothing of its own.
+pub(crate) fn shows_settings<P: Render>(page: fn(Scope) -> P, cx: &mut App) -> AnyView {
+    let scope = Workspace::get(cx).scope().clone();
     cx.new(|cx| {
-        cx.observe(&Settings::global(cx), |_, _, cx| cx.notify())
+        cx.observe(&Workspace::global(cx), |_, _, cx| cx.notify())
             .detach();
-        page
+        if let Some(settings) = Settings::entity_in(cx, scope.id()) {
+            cx.observe(&settings, |_, _, cx| cx.notify()).detach();
+        }
+        page(scope)
     })
     .into()
+}
+
+/// The machine a page is of, when it is another one, and why nothing changes there now.
+pub(crate) fn whose(id: &'static str, scope: &Scope, cx: &App) -> Vec<AnyElement> {
+    let host = on_host(id, scope.id(), cx).map(IntoElement::into_any_element);
+    host.into_iter().chain(why_locked(scope)).collect()
+}
+
+pub(crate) fn why_locked(scope: &Scope) -> Option<AnyElement> {
+    let why = said("settings.locked", locked(scope)?, Tone::Waits);
+    Some(why.into_any_element())
 }
 
 type Why = fn(&App) -> Option<&'static str>;
@@ -165,23 +203,21 @@ fn moved(id: &'static str) -> &'static str {
 
 pub(crate) use crate::window::covered as shown;
 
-/// Opens Settings at page `id`, or shows that page when it is open.
-pub fn open(cx: &mut App, id: &'static str) {
+fn ask(cx: &mut App, id: &'static str, target: Option<OpenTarget>) {
     let window = crate::window::main_window(cx).map(|w| w.window_id());
     if let Some(o) = cx.try_global::<GlobalOpener>() {
-        o.0.clone()
-            .update(cx, |_, cx| cx.emit(Open(moved(id), window, None)));
+        (o.0.clone()).update(cx, |_, cx| cx.emit(Open(id, window, target)));
     }
+}
+
+/// Opens Settings at page `id`, or shows that page when it is open.
+pub fn open(cx: &mut App, id: &'static str) {
+    ask(cx, moved(id), None);
 }
 
 /// Opens Settings at page `id` targeting `repo` without changing `Workspace::current()`.
 pub fn open_repo(cx: &mut App, id: &'static str, repo: String) {
-    let window = crate::window::main_window(cx).map(|w| w.window_id());
-    if let Some(o) = cx.try_global::<GlobalOpener>() {
-        o.0.clone().update(cx, |_, cx| {
-            cx.emit(Open(id, window, Some(OpenTarget::Repo(repo))));
-        });
-    }
+    ask(cx, id, Some(OpenTarget::Repo(repo)));
 }
 
 /// Maps a worktree checkout path to its main repository; passes other paths through.
@@ -194,8 +230,8 @@ pub(super) fn project_of(repo: String, cx: &App) -> String {
         .unwrap_or(repo)
 }
 
-/// Opens the repository's own Settings tab.
-type OpenRepository = fn(&str, &mut Window, &mut App);
+/// Opens the page of a repository with a tab of it in sight, and gives what the tab shows.
+type OpenRepository = fn(&str, &'static str, &mut Window, &mut App) -> Option<AnyView>;
 
 struct GlobalOpenRepository(OpenRepository);
 
@@ -205,10 +241,16 @@ pub fn register_open_repository(cx: &mut App, open: OpenRepository) {
     cx.set_global(GlobalOpenRepository(open));
 }
 
-pub(super) fn open_repository_page(repo: &str, window: &mut Window, cx: &mut App) {
-    if let Some(open) = cx.try_global::<GlobalOpenRepository>().map(|g| g.0) {
-        open(repo, window, cx);
-    }
+/// Leaves Settings for a tab of the repository's own page.
+pub(super) fn open_repository_tab(
+    repo: &str,
+    tab: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyView> {
+    close(cx);
+    let open = cx.try_global::<GlobalOpenRepository>()?.0;
+    open(repo, tab, window, cx)
 }
 
 /// Opens Settings on the repository's own Settings tab without changing Settings' page.
@@ -224,19 +266,14 @@ pub fn open_repositories(cx: &mut App, repo: Option<String>) {
     }
 }
 
-/// Switches pages inside an open Settings dialog without changing its pinned repo.
-pub(super) fn switch_page(cx: &mut App, id: &'static str) {
-    let window = crate::window::main_window(cx).map(|w| w.window_id());
-    if let Some(o) = cx.try_global::<GlobalOpener>() {
-        o.0.clone().update(cx, |_, cx| {
-            cx.emit(Open(id, window, Some(OpenTarget::KeepRepo)))
-        });
-    }
+/// The same with the skills of `repo` unfolded.
+pub(super) fn open_skills(cx: &mut App, repo: String) {
+    ask(cx, super::REPOSITORIES_PAGE, Some(OpenTarget::Skills(repo)));
 }
 
-/// The explicit repo target when opened via `open_repo` / `open_sharing_check`.
+/// The explicit repo target when opened via `open_repo`.
 pub(crate) fn pinned_repo(cx: &App) -> Option<String> {
-    match &cx.try_global::<GlobalPinnedRepo>()?.0.read(cx).target {
+    match &owned::<Entity<PinnedRepo>>(cx)?.read(cx).target {
         RepoTarget::Pinned(repo) => Some(repo.clone()),
         RepoTarget::Closed | RepoTarget::Unpinned => None,
     }
@@ -248,8 +285,8 @@ pub(crate) fn target_repo(cx: &App) -> Option<String> {
 }
 
 fn is_active_page(id: EntityId, cx: &App) -> bool {
-    cx.try_global::<GlobalPinnedRepo>().is_some_and(|p| {
-        let state = p.0.read(cx);
+    owned::<Entity<PinnedRepo>>(cx).is_some_and(|p| {
+        let state = p.read(cx);
         state.target != RepoTarget::Closed && state.active_pages.contains(&id)
     })
 }
@@ -265,7 +302,7 @@ pub(crate) fn observe_repo<V: 'static>(
             f(v, cx);
         }
     });
-    match cx.try_global::<GlobalPinnedRepo>().map(|p| p.0.clone()) {
+    match owned::<Entity<PinnedRepo>>(cx).cloned() {
         Some(pinned) => Subscription::join(
             workspace,
             cx.observe(&pinned, move |v, _, cx| {
@@ -304,20 +341,18 @@ fn show_agent(scope: Scope, provider: &'static str, log_in: bool, window: &Windo
     }
 }
 
+/// Leaves Settings for the skill `name` among what `repo` shares.
 pub(super) fn open_shared_skill(
-    repo: Option<String>,
+    repo: &str,
     name: String,
-    scope: detached_core::store::Scope,
+    scope: StoreScope,
+    window: &mut Window,
     cx: &mut App,
 ) {
-    let window = crate::window::main_window(cx).map(|w| w.window_id());
-    if let Some(repo) = repo {
-        super::set_repo_target(RepoTarget::Pinned(repo), cx);
-    }
-    if let Some(o) = cx.try_global::<GlobalOpener>() {
-        let item = super::sharing::ItemFocus { name, scope };
-        o.0.clone().update(cx, |_, cx| {
-            cx.emit(Open("sharing", window, Some(OpenTarget::SharedSkill(item))));
+    let shown = open_repository_tab(repo, "sharing", window, cx);
+    if let Some(Ok(page)) = shown.map(|view| view.downcast::<sharing::Page>()) {
+        page.update(cx, |page, cx| {
+            page.look_at(LookAt::Skill { name, scope }, cx)
         });
     }
 }
@@ -330,12 +365,18 @@ pub fn close(cx: &mut App) {
     }
 }
 
-pub(crate) fn open_sharing_check(repo: String, cx: &mut App) {
-    let window = crate::window::main_window(cx).map(|w| w.window_id());
-    let scope = Workspace::get(cx).scope().id().clone();
-    if let Some(o) = cx.try_global::<GlobalOpener>() {
-        let target = OpenTarget::SharingCheck(super::sharing::CheckLink { scope, repo });
-        o.0.clone()
-            .update(cx, |_, cx| cx.emit(Open("sharing", window, Some(target))));
-    }
+/// Shows what `repo` shares over what is in sight.
+pub(crate) fn show_sharing(repo: &str, window: &mut Window, cx: &mut App) {
+    over(repo, None, window, cx);
+}
+
+/// [`show_sharing`] at the check, which waits for a yes.
+pub(crate) fn show_check(repo: &str, window: &mut Window, cx: &mut App) {
+    over(repo, Some(LookAt::Check), window, cx);
+}
+
+fn over(repo: &str, look_at: Option<LookAt>, window: &mut Window, cx: &mut App) {
+    let title = SharedString::from(format!("Sharing of {}", Workspace::get(cx).name_of(repo)));
+    let view = sharing::page(repo, Some(title.clone()), look_at, cx);
+    pages::push_over(title, view, None, window, cx);
 }

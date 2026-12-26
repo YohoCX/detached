@@ -30,6 +30,9 @@ pub struct Entry {
     /// The owner's or the agent's title, over the one its first message gives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The tokens in its context after its last answer, and how many there can be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<(u64, u64)>,
     #[serde(flatten)]
     other: BTreeMap<String, serde_json::Value>,
 }
@@ -219,6 +222,18 @@ pub fn retitle(core: &AppState, id: &str, title: &str) -> Result<String> {
         all.entry(id.into()).or_default().title = Some(title.clone())
     })?;
     Ok(title)
+}
+
+pub fn set_context(
+    core: &AppState,
+    id: &str,
+    context: (u64, u64),
+) -> Result<BTreeMap<String, Entry>> {
+    edit(core, |all| {
+        if let Some(entry) = all.get_mut(id) {
+            entry.context = Some(context);
+        }
+    })
 }
 
 pub fn created(core: &AppState, id: &str, provider: &str) -> Result<()> {

@@ -16,6 +16,7 @@ use gpui_kit::{
 };
 use kernel::blocking;
 use kernel::calls::{Machine as CallMachine, Scope, ScopeId};
+use kernel::own::{Own, take_own};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, column, heading, row, scroll, section_keys, small, tiny, title};
@@ -87,6 +88,9 @@ pub struct UsageView {
     mission_scopes: HashMap<String, Scope>,
     error: Option<String>,
     generation: u64,
+    loading: bool,
+    /// Turns ended since the report was asked for.
+    stale: bool,
     body: ScrollHandle,
     focus: FocusHandle,
     repo: RepoScope,
@@ -132,6 +136,8 @@ impl UsageView {
             mission_scopes: HashMap::new(),
             error: None,
             generation: 0,
+            loading: false,
+            stale: false,
             body: ScrollHandle::new(),
             focus: cx.focus_handle().tab_stop(true),
             repo: RepoScope::default(),
@@ -140,8 +146,11 @@ impl UsageView {
             bring: false,
             _subs: [
                 Workspace::observe(cx, |this: &mut Self, cx| this.follow(cx)),
-                cx.observe_global::<Asked>(Self::answer),
-                cx.observe_global::<kernel::usage::Backfilled>(|this, cx| this.reload(cx)),
+                cx.observe_global::<Own<Asked>>(Self::answer),
+                cx.observe_global::<kernel::usage::Recorded>(|this, cx| {
+                    this.stale = true;
+                    cx.notify();
+                }),
                 cx.observe(&Settings::global(cx), |this, _, cx| this.reload(cx)),
                 cx.subscribe(&from, apply),
                 cx.subscribe(&to, apply),
@@ -157,9 +166,7 @@ impl UsageView {
 
     /// Goes to the numbers of the repository that was asked for.
     fn answer(&mut self, cx: &mut Context<Self>) {
-        let asked = cx.try_global::<Asked>().and_then(|asked| asked.0.clone());
-        if let Some(repo) = asked {
-            cx.global_mut::<Asked>().0 = None;
+        if let Some(Asked(repo)) = take_own(cx) {
             self.asked = true;
             self.repo = RepoScope::Pinned(repo);
             self.follow(cx);
@@ -276,6 +283,8 @@ impl UsageView {
         if targets.is_empty() {
             return;
         }
+        self.loading = true;
+        self.stale = false;
         let period = self.period;
         let requests: Vec<_> = targets
             .iter()
@@ -311,6 +320,7 @@ impl UsageView {
                 if this.generation != generation {
                     return;
                 }
+                this.loading = false;
                 match merged {
                     Ok((report, notes, session_idx, mission_idx)) => {
                         this.report = Some(Rc::new(report));
@@ -423,6 +433,7 @@ impl UsageView {
             };
             select("usage.machine", "Machine", options)
                 .picked(picked)
+                .shrinks()
                 .on_pick(move |n, _, cx| {
                     _ = this.update(cx, |v, cx| {
                         v.target = match n {
@@ -443,6 +454,7 @@ impl UsageView {
             .on_click(cx.listener(|this, _, _, cx| this.export(cx)));
         row()
             .flex_none()
+            .flex_wrap()
             .justify_between()
             .child(row().child(periods).children(machines))
             .child(
@@ -561,6 +573,9 @@ impl Focusable for UsageView {
 
 impl Render for UsageView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.stale && !self.loading {
+            self.reload(cx);
+        }
         self.bring_council(cx);
         let bar = self.bar(cx);
         let dates = (self.picked == CUSTOM).then(|| self.dates(cx));

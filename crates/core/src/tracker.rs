@@ -78,15 +78,6 @@ pub struct TrackerInfo {
     pub label: String,
 }
 
-impl TrackerInfo {
-    pub fn selector_id(&self) -> &str {
-        match &self.source {
-            TrackerSource::Jira { account_id } => account_id,
-            TrackerSource::Plugin { id, .. } => id,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackerProject {
@@ -428,10 +419,7 @@ impl TrackerProvider for PluginTracker<'_> {
         } else {
             Ok(VerifyResult::Failed {
                 status: None,
-                error: v["error"]
-                    .as_str()
-                    .unwrap_or("verification failed")
-                    .to_string(),
+                error: v["error"].as_str().unwrap_or("verification failed").into(),
             })
         }
     }

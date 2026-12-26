@@ -14,12 +14,14 @@
   Only the Repositories sidebar and the title bar change `Workspace::current()`; Explorer clicks do
   not.
 - **Global actions and title bar:** global single-repo actions (`vcs.*`, `mr.create`,
-  `pipeline.run`, `Cmd+T`, `Cmd+9`, `agent.chat`) act on the focused view's repo, or prompt via
+  `pipeline.run`, `Cmd+9`, `agent.chat`) act on the focused view's repo, or prompt via
   `search::choose_checkout` (`crates/app/src/search/mod.rs`) when focus is on Overview or an "All
   repos" view in a 2+ repo session. Bulk `vcs.fetchAll`, `vcs.pullAll` and `vcs.pruneAll` act on
   `session_repos()`. Title-bar Branch and MR chips follow `session_current()` (prefixed with the
   repo name when 2+ repos exist, `crates/app/src/forge/chip.rs`), while the CI badge aggregates
   `session_repos()` (`crates/app/src/forge/badge.rs`).
+- **Terminals (2026-12-25):** a terminal asks nothing. It opens in the nearest folder that holds the
+  mission's checkouts, or the workspace's main ones on Home; the strip's `+` names each of them.
 - **Agent scope:** GraphQL `workspace.current` (`crates/kernel/src/host/exec.rs`) is the agent's
   own repo (`spec.repo` in single-repo chats, `null` in multi-repo session chats); UI clicks never
   change it.

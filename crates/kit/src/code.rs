@@ -30,7 +30,7 @@ pub use complete::{Word, Words};
 pub use log::log;
 pub use plugin::{ColorSpan, Mark, Notes, ProblemNote};
 
-use crate::controls::{edits, look};
+use crate::controls::{Menu, More, edits, look};
 use crate::theme::{colors, theme};
 use crate::tokens::{self, height, space};
 use crate::{caret, highlight};
@@ -51,6 +51,7 @@ pub struct Code {
     notes: Option<Rc<Notes>>,
     on_run: Option<RunHandler>,
     words: Option<Words>,
+    menu: Option<More>,
     demo_words: Option<Vec<Word>>,
 }
 
@@ -66,6 +67,7 @@ pub fn code(name: impl Into<SharedString>, state: &Entity<EditorState>) -> Code 
         notes: None,
         on_run: None,
         words: None,
+        menu: None,
         demo_words: None,
     }
 }
@@ -105,6 +107,12 @@ impl Code {
     /// Offers words to insert at the caret while editing.
     pub fn words(mut self, ask: Words) -> Self {
         self.words = Some(ask);
+        self
+    }
+
+    /// Adds to the menu of the text.
+    pub fn menu(mut self, more: impl Fn(Menu, &mut App) -> Menu + 'static) -> Self {
+        self.menu = Some(Rc::new(more));
         self
     }
 
@@ -174,7 +182,7 @@ impl RenderOnce for Code {
                     cx.stop_propagation();
                 }
             });
-        let text = edits(&self.state, text, window, cx).size_full();
+        let text = edits(&self.state, text, self.menu, window, cx).size_full();
         let finder = window.use_keyed_state(("finder", id), cx, |window, cx| {
             Finder::new(&self.state, self.finding.map(Into::into), window, cx)
         });

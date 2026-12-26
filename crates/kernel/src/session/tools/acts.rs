@@ -10,9 +10,7 @@ use detached_core::sessions;
 use gpui::{App, Entity, Task, WeakEntity};
 use serde_json::{Value, json};
 
-use super::super::{
-    Job, Session, State, guard, mission, plan, plan_loop, retitle, work, worker_asks,
-};
+use super::super::{Job, Session, State, guard, plan, retitle, work, worker_asks};
 use crate::activity::{Notice, ToastSignal};
 use crate::blocking;
 use crate::calls::ScopeId;
@@ -22,6 +20,8 @@ use crate::workspace::Workspace;
 
 const GONE: &str = "The session is gone.";
 const MISSION_ONLY: &str = "Only a mission can do that.";
+const GONE_ACT: &str = "Detached runs work from the task list alone and asks for no approval of a \
+    brief: put it on the list with `track`, or start a worker with `work`.";
 
 pub(super) type Said = Sender<Result<Value, String>>;
 
@@ -44,13 +44,14 @@ pub(super) fn job(
                 crate::workset::assembly::start(cx, me, ws, id, act)
             }));
         }
+        Call::Act(Act::Gone(_)) => return Err(GONE_ACT.into()),
         Call::Act(act) => act,
     };
     who.may(&act)?;
     Ok(match act {
         Act::Proc(p) => run(me, said, move |cx, me| {
             if super::role(&who) == super::tools::Role::Step && !me.read(cx).step_active() {
-                return Task::ready(Err("The plan step is no longer running.".into()));
+                return Task::ready(Err("The task is no longer running.".into()));
             }
             let done = guard::process_act(cx, me, who, p);
             cx.spawn(async move |_| done.await.map(Into::into))
@@ -70,16 +71,12 @@ pub(super) fn job(
         Act::Answer(act) => run(me, said, move |cx, me| {
             Task::ready(worker_asks::answer(cx, &me, act))
         }),
-        Act::Loop(plan) => run(me, said, move |cx, me| plan_loop::start(cx, me, plan)),
-        Act::ResumeLoop(act) => run(me, said, move |cx, me| plan_loop::resume(cx, me, act)),
-        Act::StopLoop(act) => run(me, said, move |cx, me| plan_loop::stop_plan(cx, me, act)),
         Act::ReportStep(report) => run(me, said, move |cx, me| {
-            Task::ready(me.update(cx, |s, cx| plan_loop::report(s, cx, report)))
+            Task::ready(me.update(cx, |s, cx| plan::report(s, cx, report)))
         }),
         Act::AskLead(ask) => run(me, said, move |cx, me| {
             Task::ready(me.update(cx, |s, cx| plan::ask_lead(s, cx, ask)))
         }),
-        Act::Mission(proposal) => run(me, said, move |cx, me| mission::propose(cx, me, proposal)),
         Act::Finish(act) => {
             let set = who.workset.ok_or(MISSION_ONLY)?;
             finish(set, me, act, said)
@@ -203,7 +200,8 @@ fn run_gate(
 
 fn finish((ws, id): (String, String), me: WeakEntity<Session>, act: FinishAct, said: Said) -> Job {
     Box::new(move |cx| {
-        if Workspace::get(cx).id() != Some(ws.as_str()) {
+        let scope = ScopeId::local(ws.clone());
+        if Workspace::all(cx).all(|w| w.scope_id() != &scope) {
             let text = "Waiting for the owner to finish this session when its workspace is open.";
             me.update(cx, |s, _| s.note(text.into())).ok();
             let notice = Notice {

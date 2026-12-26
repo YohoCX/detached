@@ -4,10 +4,14 @@ use std::sync::Arc;
 
 use crate::common::*;
 use crate::sessions::{checkout, label, session_menu, workspace};
+use detached_app::panel;
+use detached_core::drafts::Draft;
 use detached_core::processes::{self, Definition};
 use detached_core::{chat_index, sessions};
+use gpui_kit::base::dock::{DockAreaState, PanelInfo, PanelState};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext, px, size};
+use kernel::calls::ScopeId;
 use kernel::doc::{Doc, Location};
 use kernel::remote::{LinkState, Remote};
 use kernel::ui_state;
@@ -43,7 +47,7 @@ pub fn bulk(cx: &mut VisualTestContext, inside: Option<&'static str>, act: &'sta
 
 fn sheet(cx: &mut VisualTestContext) -> Vec<String> {
     (0usize..)
-        .map_while(|n| label(cx, ("history.sheet.line", n)))
+        .map_while(|n| label(cx, ("sessions.delete.line", n)))
         .collect()
 }
 
@@ -188,7 +192,7 @@ fn archive_reads_session_history_and_clears_only_legacy_chats(cx: &mut TestAppCo
     });
     assert!(chat(app, 2).is_none());
     app.click("archive.clear");
-    app.click("history.sheet.clear");
+    app.click("history.sure.go");
     wait_until(app, |cx| cx.find("archive.clear").is_none());
     wait_until(app, |cx| chat(cx, 1).is_none());
     let index = chat_index::index(&app.sb.state);
@@ -330,7 +334,7 @@ fn archive_keeps_legacy_tabs_and_opens_the_transcript_read_only(cx: &mut TestApp
         Some("Read notes.txt")
     );
     let loc = Location {
-        repo: cx.workspace(|w, _| w.repos()[0].path.clone()),
+        repo: cx.workspace(|w, cx| w.view(cx).repos()[0].path.clone()),
         rev: None,
         path: "notes.txt".into(),
         line: None,
@@ -439,7 +443,7 @@ fn a_live_mission_is_deleted_from_its_menus_once_nothing_runs_in_it(cx: &mut Tes
     let confirm = "sessions.delete.confirm";
     open_all(app);
     app.click("mission.more");
-    wait_until(app, |cx| cx.find("adopt").is_some());
+    wait_until(app, |cx| cx.find("session.adopt").is_some());
     assert!(app.find("delete").is_none(), "all repositories stay");
     app.press("escape");
 
@@ -473,7 +477,7 @@ fn a_live_mission_is_deleted_from_its_menus_once_nothing_runs_in_it(cx: &mut Tes
     wait_until(app, |cx| cx.find("sessions.delete").is_none());
     assert!(!trees[0].exists() && sessions::get(&app.sb.state, &ws, &ids[0]).is_err());
     wait_until(app, |cx| cx.find(row_of(&ids[0])).is_none());
-    assert!(app.workspace(|w, _| w.session_id() == sessions::MAIN));
+    assert!(app.workspace(|w, cx| w.view(cx).session_id() == sessions::MAIN));
 
     app.update(|w, cx| w.right_click(row_of(&ids[1]), cx));
     wait_until(app, |cx| cx.find("delete").is_some());
@@ -488,6 +492,101 @@ fn a_live_mission_is_deleted_from_its_menus_once_nothing_runs_in_it(cx: &mut Tes
             label(cx, ("history.mission", n)).is_some_and(|l| l.contains("Deleted"))
         })
     });
+}
+
+#[gpui_kit::test]
+fn deleting_a_mission_names_unsaved_files_and_keeps_them_as_drafts(cx: &mut TestAppContext) {
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| {
+        let tree = checkout(sb, "web");
+        let paths = [tree.display().to_string()];
+        let set = sessions::adopt(&sb.state, &workspace(sb), "web", &paths).unwrap();
+        of = Some((set.id, tree));
+    });
+    let (id, tree) = of.unwrap();
+    let written = |cx: &mut VisualTestContext| {
+        find_in(cx, "viewer.code", "input-state").and_then(|e| e.value().map(String::from))
+    };
+    app.click(SharedString::from(format!("sessions.row.{id}")));
+    let file = Doc::File(Location {
+        repo: tree.display().to_string(),
+        rev: None,
+        path: "web-topic.txt".into(),
+        line: None,
+        doc: None,
+    });
+    app.update(|w, cx| panel::open_doc(file, w, cx));
+    wait_until(app, |cx| {
+        written(cx).as_deref() == Some("Session scope marker")
+    });
+    crate::common::act(app, "file.edit");
+    app.press("secondary-a");
+    app.input("Unsaved words");
+    wait_until(app, |cx| written(cx).as_deref() == Some("Unsaved words"));
+
+    session_menu(app, "delete");
+    wait_until(app, |cx| {
+        let lines = sheet(cx);
+        lines
+            .iter()
+            .any(|l| l.starts_with("web-topic.txt is not saved"))
+    });
+    app.click("sessions.delete.confirm");
+    wait_until(app, |_| !tree.exists());
+    wait_until(app, |cx| {
+        notice(cx, "web-topic.txt is kept as a draft").is_some()
+    });
+    let kept = notice(app, "web-topic.txt is kept as a draft").unwrap();
+    app.update(|w, cx| w.within(kept).click("notice.act", cx));
+    wait_until(app, |cx| written(cx).as_deref() == Some("Unsaved words"));
+}
+
+#[gpui_kit::test]
+fn deleting_a_mission_not_opened_since_a_restart_names_its_drafts(cx: &mut TestAppContext) {
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| {
+        let tree = checkout(sb, "web");
+        let ws = workspace(sb);
+        let set = sessions::adopt(&sb.state, &ws, "web", &[tree.display().to_string()]).unwrap();
+        let tab = |name: &str| {
+            let doc = Doc::Loose(tree.join(name).display().to_string());
+            let tab = json!({"doc": doc, "keep": true, "workspace": ws, "session": set.id});
+            PanelState {
+                info: PanelInfo::panel(tab),
+                ..PanelState::new("doc")
+            }
+        };
+        let dock = DockAreaState {
+            version: Some(2),
+            ..DockAreaState::default()
+        };
+        let files = json!({"tabs": [tab("web-topic.txt"), tab("saved.txt")], "shown": 0});
+        let layout = json!({"dock": dock, "focus": 0, "files": files});
+        let ui = json!({format!("session.{ws}.{}.layout", set.id): layout});
+        write(&sb.state.config_dir, [("ui.json", ui.to_string())]);
+        let draft = Draft {
+            text: "Unsaved words".into(),
+            base: Some("Session scope marker".into()),
+        };
+        let key = ScopeId::local(ws).draft_key(tree.join("web-topic.txt"));
+        key.save(&sb.state.data_dir, &draft).unwrap();
+        of = Some((set.id, tree));
+    });
+    let (id, tree) = of.unwrap();
+    let row = SharedString::from(format!("sessions.row.{id}"));
+    wait_until(app, |cx| cx.find(row.clone()).is_some());
+    app.update(|w, cx| w.right_click(row, cx));
+    wait_until(app, |cx| cx.find("delete").is_some());
+    app.click("delete");
+    wait_until(app, |cx| !sheet(cx).is_empty());
+    let lines = sheet(app).join("\n");
+    assert!(lines.contains("web-topic.txt is not saved"), "{lines}");
+    assert!(!lines.contains("saved.txt"), "{lines}");
+    app.click("sessions.delete.confirm");
+    wait_until(app, |cx| {
+        notice(cx, "web-topic.txt is kept as a draft").is_some()
+    });
+    assert!(!tree.exists());
 }
 
 #[gpui_kit::test]
@@ -509,12 +608,12 @@ fn archive_previews_then_deletes_a_session_keeping_a_dirty_one(cx: &mut TestAppC
     let ws = workspace(&app.sb);
     history(app);
     act(app, "api", "history.delete");
-    wait_until(app, |cx| cx.find("history.sheet.delete").is_some());
+    wait_until(app, |cx| ready(cx, "sessions.delete.confirm"));
     assert!(
         trees[0].exists() && trees[1].exists(),
         "the preview removes nothing"
     );
-    app.click("history.sheet.delete");
+    app.click("sessions.delete.confirm");
     wait_until(app, |cx| {
         row(cx, "api").is_some_and(|n| {
             label(cx, ("history.mission", n)).is_some_and(|l| l.contains("Deleted"))
@@ -531,8 +630,11 @@ fn archive_previews_then_deletes_a_session_keeping_a_dirty_one(cx: &mut TestAppC
         lines.iter().any(|l| l.contains("stays with its branch")),
         "{lines:?}"
     );
-    assert!(app.find("history.sheet.delete").is_none(), "nothing goes");
-    app.click("history.sheet.cancel");
+    assert!(
+        app.find("sessions.delete.confirm").is_none(),
+        "nothing goes"
+    );
+    app.click("sessions.delete.cancel");
     assert!(trees[0].join("draft").exists());
 
     // The line of a deleted mission says what it was, and goes when it is erased.
@@ -542,7 +644,7 @@ fn archive_previews_then_deletes_a_session_keeping_a_dirty_one(cx: &mut TestAppC
     assert!(label(app, "history.where").is_some_and(|l| l.contains("api")));
     assert!(app.find("history.bringBack").is_none());
     app.click("history.erase");
-    app.click("history.sheet.erase");
+    app.click("history.sure.go");
     wait_until(app, |cx| {
         row(cx, "web").is_some() && row(cx, "api").is_none()
     });
@@ -576,16 +678,16 @@ fn archive_delete_all_removes_shown_sessions_including_ignored_only_worktrees(
     wait_until(app, |cx| row(cx, "gamma").is_some());
 
     // Only what the filters leave in the list is deleted.
-    filter(app, "alpha");
+    filter(app, "apa");
     wait_until(app, |cx| row(cx, "beta").is_none());
     bulk(app, Some("history.deleteOld"), "history.deleteAll");
-    wait_until(app, |cx| cx.find("history.sheet.delete").is_some());
+    wait_until(app, |cx| ready(cx, "sessions.delete.confirm"));
     let lines = sheet(app);
     assert!(
         lines.iter().any(|l| l.contains("2 ignored paths")),
         "expected ignored count in confirmation: {lines:?}"
     );
-    app.click("history.sheet.delete");
+    app.click("sessions.delete.confirm");
     let gone = |app: &mut TestApp, n: usize| {
         let TestApp { cx, sb } = app;
         wait_until(cx, |_| sessions::get(&sb.state, &ws, &ids[n]).is_err());
@@ -601,11 +703,36 @@ fn archive_delete_all_removes_shown_sessions_including_ignored_only_worktrees(
     filter(app, "");
     wait_until(app, |cx| row(cx, "beta").is_some());
     bulk(app, Some("history.deleteOld"), "history.deleteAll");
-    wait_until(app, |cx| cx.find("history.sheet.delete").is_some());
-    app.click("history.sheet.delete");
+    wait_until(app, |cx| ready(cx, "sessions.delete.confirm"));
+    app.click("sessions.delete.confirm");
     gone(app, 1);
     gone(app, 2);
     assert!(!trees[1].exists() && !trees[2].exists());
+}
+
+#[gpui_kit::test]
+fn of_several_deleted_the_one_that_fails_is_said_and_the_rest_goes(cx: &mut TestAppContext) {
+    let mut ids = vec![];
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = workspace(sb);
+        for name in ["alpha", "beta"] {
+            let tree = checkout(sb, name).display().to_string();
+            let set = sessions::adopt(&sb.state, &ws, name, &[tree]).unwrap();
+            sessions::archive(&sb.state, &ws, &set.id).unwrap();
+            ids.push(set.id);
+        }
+    });
+    let ws = workspace(&app.sb);
+    history(app);
+    wait_until(app, |cx| row(cx, "beta").is_some());
+    bulk(app, Some("history.deleteOld"), "history.deleteAll");
+    wait_until(app, |cx| ready(cx, "sessions.delete.confirm"));
+    let missions = app.sb.state.data_dir.join("workspaces").join(&ws);
+    std::fs::remove_dir_all(missions.join("sessions").join(&ids[0])).unwrap();
+    app.click("sessions.delete.confirm");
+    wait_until(app, |cx| cx.find("sessions.delete").is_none());
+    assert!(notice(app, "no longer exists").is_some());
+    assert!(sessions::get(&app.sb.state, &ws, &ids[1]).is_err());
 }
 
 #[gpui_kit::test]
@@ -635,37 +762,36 @@ fn archive_remove_all_worktrees_removes_clean_and_ignored_trees_and_keeps_sessio
     history(app);
     wait_until(app, |cx| row(cx, "web").is_some());
     bulk(app, None, "history.removeAll");
-    wait_until(app, |cx| cx.find("history.sheet.remove").is_some());
-    let lines = sheet(app);
-    assert!(
-        lines.iter().any(|l| l.contains("1 ignored path")),
-        "expected ignored count in confirmation: {lines:?}"
-    );
-    assert!(
-        lines.iter().any(|l| l.contains("stays, ")),
-        "expected dirty worktree kept in confirmation: {lines:?}"
-    );
-    app.click("history.sheet.remove");
+    wait_until(app, |cx| ready(cx, "trees.go"));
+    let says = [0usize, 1].map(|at| label(app, ("trees.row", at)).unwrap());
+    let of = |name: &str| says.iter().find(|s| s.contains(name)).unwrap();
+    let web = of("the mission web");
+    assert!(web.contains("clean · 1 ignored path"), "{web}");
+    assert!(of("the mission api").contains("untracked file"), "{says:?}");
+    assert_eq!(label(app, "trees.go").as_deref(), Some("Remove 1"));
+    app.click("trees.go");
     wait_until(app, |_| !trees[0].exists());
     assert!(trees[1].join("draft.txt").exists());
     assert!(sessions::get(&app.sb.state, &ws, &ids[0]).is_ok());
     assert!(sessions::get(&app.sb.state, &ws, &ids[1]).is_ok());
+    wait_until(app, |cx| {
+        label(cx, "trees.cancel").as_deref() == Some("Cancel")
+    });
+    app.click("trees.cancel");
 
-    // A per-member removal failure after preview still surfaces through Activity.
+    // What changed after it was looked at stays, with the reason and its changes told anew.
     std::fs::remove_file(trees[1].join("draft.txt")).unwrap();
     bulk(app, None, "history.removeAll");
-    wait_until(app, |cx| cx.find("history.sheet.remove").is_some());
+    wait_until(app, |cx| ready(cx, "trees.go"));
     std::fs::write(trees[1].join("draft.txt"), "dirty again").unwrap();
-    app.click("history.sheet.remove");
-    wait_until(app, |cx| {
-        cx.read(|cx| {
-            kernel::activity::Activity::global(cx)
-                .read(cx)
-                .message()
-                .as_ref()
-                .is_some_and(|m| m.error && m.text.contains("has changes"))
-        })
-    });
+    app.click("trees.go");
+    let error = |cx: &mut VisualTestContext| {
+        let rows = 0usize..2;
+        rows.into_iter()
+            .find_map(|at| label(cx, ("trees.error", at)))
+    };
+    wait_until(app, |cx| error(cx).is_some());
+    assert!(error(app).unwrap().contains("has changes"));
     assert!(trees[1].exists());
 }
 
@@ -726,7 +852,9 @@ fn missions_of_the_past_are_filtered_read_and_brought_back(cx: &mut TestAppConte
     wait_until(app, |cx| cx.find("history.reader").is_some());
     assert!(label(app, "history.when").is_some_and(|l| l.contains("archived")));
     app.click("history.bringBack");
-    wait_until(app, |cx| cx.workspace(|w, _| w.session_id() == set.id));
+    wait_until(app, |cx| {
+        cx.workspace(|w, cx| w.view(cx).session_id() == set.id)
+    });
     assert!(app.find("history.page").is_none());
 
     history(app);
@@ -734,7 +862,7 @@ fn missions_of_the_past_are_filtered_read_and_brought_back(cx: &mut TestAppConte
     let n = row(app, "api work").unwrap();
     app.click(("history.mission", n));
     wait_until(app, |cx| {
-        cx.workspace(|w, _| w.session_name() == "api work")
+        cx.workspace(|w, cx| w.view(cx).session_name() == "api work")
     });
     assert!(app.find("history.page").is_none());
 }
@@ -759,9 +887,9 @@ fn a_past_chat_goes_on_as_a_new_mission(cx: &mut TestAppContext) {
     wait_until(app, |cx| cx.find(("archive.message", 0usize)).is_some());
     app.click("archive.goOn");
     wait_until(app, |cx| {
-        cx.workspace(|w, _| w.session_name() == "How do we ship it?")
+        cx.workspace(|w, cx| w.view(cx).session_name() == "How do we ship it?")
     });
-    let set = app.workspace(|w, _| w.session_id().to_owned());
+    let set = app.workspace(|w, cx| w.view(cx).session_id().to_owned());
     let chats = sessions::chat_root(&app.sb.state, &workspace(&app.sb), &set).unwrap();
     let chat = std::fs::read_dir(chats).unwrap().next().unwrap().unwrap();
     let text = std::fs::read_to_string(chat.path().join(kernel::calls::EARLIER)).unwrap();

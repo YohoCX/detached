@@ -5,21 +5,32 @@ use detached_core::error::{Error, Result};
 use detached_core::git::worktree::RECIPE;
 use detached_core::state::AppState;
 use detached_core::store::{Kind, RepoStore};
-use detached_core::types::{PullResult, RepoStatus};
+use detached_core::types::PullResult;
 use gpui::{App, Task};
 use serde::{Deserialize, Serialize};
 
 use super::{Call, Reply, Scope, ScopeId, WriteOutcome, invalid};
 use crate::activity::Activity;
 use crate::invalidate;
+use crate::workset;
 use crate::workspace::Workspace;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub enum SyncOp {
     Fetch,
     Pull,
-    PullConfirmed(Box<RepoStatus>),
     Prune,
+}
+
+impl SyncOp {
+    /// What it is called among the running operations.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fetch => "Fetch",
+            Self::Pull => "Pull",
+            Self::Prune => "Prune",
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -68,24 +79,16 @@ impl Scope {
 }
 
 pub(super) fn sync(repo: String, op: SyncOp, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>> {
-    let label = match op {
-        SyncOp::Fetch => "Fetch",
-        SyncOp::Pull | SyncOp::PullConfirmed(_) => "Pull",
-        SyncOp::Prune => "Prune",
-    };
     let path = repo.clone();
     let scope = scope.clone();
     let done = Activity::global(cx).update(cx, |a, cx| {
         a.run_op_in(
             scope.clone(),
             &repo,
-            label,
+            op.label(),
             move |core, id, p| match op {
                 SyncOp::Fetch => api::fetch(core, &path, id, p).map(|()| None),
                 SyncOp::Pull => api::pull(core, &path, id, p).map(Some),
-                SyncOp::PullConfirmed(expected) => {
-                    api::pull_confirmed(core, &path, &expected, id, p).map(Some)
-                }
                 SyncOp::Prune => api::prune(core, &path, id, p).map(|()| None),
             },
             cx,
@@ -124,9 +127,14 @@ pub(super) fn edit_worktree(
     scope: &ScopeId,
     cx: &mut App,
 ) -> Task<Result<Reply>> {
-    let label = match edit {
+    let label = match &edit {
         WorktreeEdit::Create { .. } => "New worktree",
-        WorktreeEdit::Remove { .. } => "Remove worktree",
+        WorktreeEdit::Remove { path, .. } => {
+            if let Some(why) = workset::blocker_in(scope, path, cx) {
+                return Task::ready(Err(Error::Other(format!("Refused: {why}"))));
+            }
+            "Remove worktree"
+        }
     };
     let repos = Workspace::get(cx).repos_in(scope);
     let Some(info) = repos.iter().find(|r| r.path == repo) else {
@@ -193,6 +201,41 @@ mod tests {
     use crate::wait_until;
 
     #[gpui::test]
+    fn a_worktree_tells_what_is_lost_and_stays_while_something_works_in_it(
+        cx: &mut TestAppContext,
+    ) {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("project");
+        let tree = sb.path("topic");
+        let path = tree.display().to_string();
+        sb.git(&repo, &["worktree", "add", "-qb", "topic", &path]);
+        std::fs::write(tree.join("draft"), "wip").unwrap();
+        let repo = repo.display().to_string();
+        sb.state.add_folder(None, repo.clone()).unwrap();
+        let Sandbox { dir: _dir, state } = sb;
+        cx.update(|cx| crate::init(Arc::new(state), cx));
+        wait_until(cx, |cx| !invalidate::rescanning(cx));
+        let foreground = cx.foreground_executor().clone();
+        let scope = cx.read(|cx| Workspace::get(cx).scope().clone());
+        let lost = cx.read(|cx| scope.inspect_worktree(cx, repo.clone(), path.clone()));
+        let lost = foreground.block_test(lost).unwrap().unwrap();
+        assert_eq!((lost.untracked, lost.changes), (1, 0));
+
+        let remove = |cx: &TestAppContext| {
+            let (path, force) = (path.clone(), true);
+            let edit = WorktreeEdit::Remove { path, force };
+            foreground.block_test(cx.read(|cx| scope.edit_worktree(cx, repo.clone(), edit)))
+        };
+        cx.update(|cx| workset::register_shell_blocker(cx, |_, _| Some("make".into())));
+        let refused = remove(cx);
+        assert!(matches!(refused, WriteOutcome::Refused(e) if e.to_string().contains("make")));
+        assert!(tree.join("draft").exists());
+        cx.update(|cx| workset::register_shell_blocker(cx, |_, _| None));
+        assert!(matches!(remove(cx), WriteOutcome::Confirmed(_)));
+        assert!(!tree.exists());
+    }
+
+    #[gpui::test]
     fn a_host_sync_checks_confirmation_and_refreshes_the_subscribed_workspace(
         cx: &mut TestAppContext,
     ) {
@@ -207,7 +250,6 @@ mod tests {
         sb.git(&editor, &["push", "-q", "origin", "main:obsolete"]);
         sb.git(&checkout, &["fetch", "-q"]);
         sb.git(&editor, &["push", "-q", "origin", "--delete", "obsolete"]);
-        let before = api::repo_status(&sb.state, &path).unwrap();
         sb.git(
             &checkout,
             &["switch", "-qc", "topic", "--track", "origin/main"],
@@ -232,18 +274,11 @@ mod tests {
         let sync = |cx: &TestAppContext, op| {
             foreground.block_test(cx.read(|cx| scope.sync(cx, path.clone(), op)))
         };
-        let stale = sync(cx, SyncOp::PullConfirmed(Box::new(before.clone())));
-        assert!(matches!(stale, Err(Error::Other(e)) if e.contains("checkout changed")));
-        let actual = api::repo_status(&core, &path).unwrap();
-        assert_eq!(actual.head, before.head);
-        assert_eq!(actual.behind, 0);
-
         assert_eq!(sync(cx, SyncOp::Fetch).unwrap(), None);
         let status = |cx: &App| Repo::get_in(cx, scope.id(), &path)?.status().cloned();
         wait_until(cx, |cx| status(cx).is_some_and(|s| s.behind == 1));
-        let confirmed = cx.read(status).unwrap();
         assert!(matches!(
-            sync(cx, SyncOp::PullConfirmed(Box::new(confirmed))).unwrap(),
+            sync(cx, SyncOp::Pull).unwrap(),
             Some(PullResult::FastForwarded { to, .. }) if to == next
         ));
         wait_until(cx, |cx| {

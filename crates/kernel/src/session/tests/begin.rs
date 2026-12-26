@@ -13,6 +13,7 @@ fn begin(repos: Vec<String>, cx: &mut TestAppContext) -> (Entity<Chat>, ChatRef)
             repos,
             branch: None,
             name: "say hello".into(),
+            bases: Default::default(),
         },
         provider: CLAUDE.id.into(),
         model: None,

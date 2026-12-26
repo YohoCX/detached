@@ -4,15 +4,16 @@ use detached_core::error::{Error, Result};
 use futures::channel::mpsc;
 use futures::{FutureExt, SinkExt, StreamExt};
 use gpui::{App, AsyncApp, Task};
+use serde::{Deserialize, Serialize};
 
 use super::{
     Call, OPEN_TIMEOUT, Pipe, Reply, Request, Scope, WriteOutcome, closed, encode, invalid,
-    offline, until_disconnect, written,
+    until_disconnect, written,
 };
 use crate::pty;
 use crate::remote::{Connection, Version, within};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostedPty {
     pub id: pty::Id,
     pub(super) boot: String,
@@ -182,7 +183,7 @@ impl Scope {
             });
         }
         let Some(Some(ticket)) = self.stamp() else {
-            return Task::ready(WriteOutcome::Refused(offline()));
+            return Task::ready(WriteOutcome::Refused(self.away()));
         };
         let boot = ticket.boot.clone();
         self.write_call(cx, Some(&ticket.boot), call, move |reply| match reply {
@@ -243,7 +244,7 @@ impl Scope {
         };
         if connection.ticket.boot != pty.boot && !pty.id.durable() {
             return Task::ready(Err(AttachError::Unavailable(
-                "The host restarted and this terminal ended".into(),
+                "Detached on that machine restarted, and the shell of this tab ended.".into(),
             )));
         }
         let scope = self.clone();

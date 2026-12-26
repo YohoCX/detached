@@ -173,7 +173,6 @@ fn a_worker_s_force_push_waits_for_the_owner_and_not_for_its_lead(cx: &mut TestA
     git(&checkout, &["push", "-qu", "origin", "worker-tree"]);
     theirs(&checkout, "worker-tree");
     let act = work(&checkout, "fake: bash git push --force");
-    approve_chat_assignments(&lead, std::slice::from_ref(&act), cx);
     let result = turn_json(&lead, &act_prompt(&act), cx);
     let id = result["worker"].as_str().unwrap().to_owned();
     let find = |cx: &App| {

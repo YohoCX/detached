@@ -524,6 +524,7 @@ mod tests {
                 Ok(())
             }
             fn cancel(&self) {}
+            fn kill(&self) {}
             fn set_with_ack(&self, _: Setting, _: Option<SettingAck>) -> Result<()> {
                 Ok(())
             }

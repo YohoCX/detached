@@ -123,7 +123,7 @@ fn read_sources_match_git_and_the_checkout_without_attaching_it(cx: &mut TestApp
     let who = Identity {
         workset: Some((ws.clone(), set.id.clone())),
         repos: Some(vec![]),
-        can: &["assemble", "mission"],
+        can: &["assemble", "track"],
         ..Identity::owner()
     };
     let tree_list = sb.git(&repo, &["worktree", "list", "--porcelain"]);
@@ -280,7 +280,7 @@ fn first_read_distinguishes_available_attached_and_missing_checkouts(cx: &mut Te
     let identity = |workspace: &str, session: &str| Identity {
         workset: Some((workspace.into(), session.into())),
         repos: Some(sessions::chat_repos(&sb.state, workspace, session).unwrap()),
-        can: &["assemble", "mission"],
+        can: &["assemble", "track"],
         ..Identity::owner()
     };
     let fresh = detached_core::state::AppState::new(
@@ -368,97 +368,6 @@ fn first_read_distinguishes_available_attached_and_missing_checkouts(cx: &mut Te
             .len(),
         2
     );
-}
-
-#[gpui::test]
-fn reading_schema_reports_the_mission_stage_without_advancing_or_launching(
-    cx: &mut TestAppContext,
-) {
-    use detached_core::sessions::{self, mission};
-    let Sandbox {
-        dir: _profile,
-        state,
-    } = Sandbox::new();
-    let (ws, set) = sessions::new_mission(&state, None).unwrap();
-    let owner = (ws, set.id);
-    let core = Arc::new(state);
-    let who = Identity {
-        workset: Some(owner.clone()),
-        can: &["mission", "assemble"],
-        repos: Some(vec![]),
-        ..Identity::owner()
-    };
-    cx.update(|cx| crate::init(core.clone(), cx));
-    let read = |cx: &mut TestAppContext| {
-        let response = ask(cx, &who, "{ schema }");
-        assert!(response.get("errors").is_none());
-        assert!(
-            response["data"]["schema"]
-                .as_str()
-                .unwrap()
-                .contains("type Mission")
-        );
-        response["extensions"]["mission"].clone()
-    };
-    let new = read(cx);
-    assert_eq!(new["stage"], "NEW");
-    assert!(new["nextStep"].as_str().unwrap().contains("goal"));
-    assert_eq!(read(cx), new);
-
-    let mut brief = mission::Brief {
-        goal: "Inspect the workspace".into(),
-        ..Default::default()
-    };
-    mission::propose(&core, &owner, brief.clone()).unwrap();
-    let draft = read(cx);
-    assert_eq!(draft["stage"], "DRAFT");
-    assert!(
-        draft["missing"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("verification"))
-    );
-    assert!(draft["nextStep"].as_str().unwrap().contains("verification"));
-    assert_ne!(new["nextStep"], draft["nextStep"]);
-    assert_eq!(read(cx), draft);
-
-    brief.limits = "Read only".into();
-    brief.acceptance = "Report both repository names".into();
-    brief.verification = "Compare against workspace.available".into();
-    let proposal = mission::propose(&core, &owner, brief).unwrap();
-    mission::approve(&core, &owner, proposal.revision, "owner-click".into(), 123).unwrap();
-    let agreed = read(cx);
-    assert_eq!(agreed["stage"], "AGREED");
-    assert_eq!(agreed["missing"], json!([]));
-    assert_eq!(agreed["approvedBy"], "owner");
-    assert_ne!(draft["nextStep"], agreed["nextStep"]);
-
-    let mut reopened = cx.new_app();
-    let fresh = detached_core::state::AppState::new(
-        core.config_dir.clone(),
-        core.get_settings(),
-        core.env(),
-        core.tokens.clone(),
-    );
-    reopened.update(|cx| crate::init(Arc::new(fresh), cx));
-    assert_eq!(read(&mut reopened), agreed);
-    let question = ask(
-        &mut reopened,
-        &who,
-        "{ mission { goal verification stage } sessions { id } }",
-    );
-    assert_eq!(
-        question["data"]["mission"]["verification"],
-        agreed["verification"]
-    );
-    assert_eq!(question["data"]["sessions"], json!([]));
-    assert_eq!(read(&mut reopened), agreed);
-    let worker = ask(&mut reopened, &Identity::of(Kind::Chat, ""), "{ schema }");
-    assert_eq!(
-        worker["data"]["schema"],
-        ask(cx, &who, "{ schema }")["data"]["schema"]
-    );
-    assert!(worker.pointer("/extensions/mission").is_none());
 }
 
 #[gpui::test]
@@ -849,6 +758,7 @@ fn only_a_chat_may_start_a_council() {
         paths: vec![],
         depth: None,
         lenses: vec![],
+        who: Default::default(),
     }));
     assert_eq!(Identity::of(Session::Chat, "/r").may(&act), Ok(()));
     let scope = Scope {
@@ -1065,6 +975,7 @@ fn councils_exposes_repo_and_filters_by_repo(cx: &mut TestAppContext) {
             roles: vec![],
             codex: false,
             session: None,
+            who: Default::default(),
         };
         cx.update(|cx| crate::council::live::start(s, cx))
     };
@@ -1340,6 +1251,7 @@ fn detached_act_defaults_in_single_repo_accepts_other_and_rejects_ambiguous(
                     paths: vec![],
                     depth: None,
                     lenses: vec![],
+                    who: Default::default(),
                 },
             )
         });
@@ -2213,7 +2125,7 @@ fn plugin_skills_reach_chat_mission_and_worker_only_not_restricted_roles_or_coun
     };
 
     let mission = Identity {
-        can: &["mission", "assemble"],
+        can: &["track", "assemble"],
         repos: Some(vec![]),
         ..Identity::owner()
     };
@@ -2410,7 +2322,7 @@ fn plugin_playbooks_list_and_resolve_for_trusted_sessions_only_and_lose_to_repo(
     plugins::accept(&core, &p).unwrap();
 
     let mission = Identity {
-        can: &["mission", "assemble"],
+        can: &["track", "assemble"],
         repos: Some(vec![]),
         ..Identity::owner()
     };

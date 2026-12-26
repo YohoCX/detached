@@ -6,6 +6,7 @@ use super::super::{
 use super::{Job, active, checkout, load, other_owner, path, position, repository, save};
 use crate::error::{Error, Result};
 use crate::git::worktree;
+use crate::said::{RECREATE, Refusal};
 use crate::state::{AppState, Cancel};
 
 pub fn archive(core: &AppState, ws: &str, id: &str) -> Result<Workset> {
@@ -390,14 +391,13 @@ pub fn resume(core: &AppState, ws: &str, id: &str, recreate: bool) -> Result<Wor
             }
         }
         if missing && !recreate {
-            return Err(Error::Other(
-                "Confirm recreating the missing worktrees".into(),
-            ));
+            return Err(Error::Refused(Refusal::Recreate(RECREATE.into())));
         }
         if !missing {
             set.archived = None;
         }
         save(&path, &set)?;
+        let _ = crate::sessions::finish::forget(core, ws, id);
         (set, !missing)
     };
     if reopened {

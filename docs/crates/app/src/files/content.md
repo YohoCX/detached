@@ -40,8 +40,8 @@ and loose tabs and Markdown preview, all read in the workspace scope the tab cap
 6. A disconnected tab keeps its buffer; after a lost acknowledgment a fresh read can confirm the
    save. Quit or an unprompted window close keeps dirty buffers in the client's draft store, and
    opening the tab recovers the draft even with the host offline.
-7. The Files settings page and the tree's Hide edit the selected machine's hidden and nesting
-   rules; the tree reads them from that machine's settings snapshot.
+7. The Files settings page and the tree's Hide edit the selected machine's hidden
+   names; the tree reads them from that machine's settings snapshot.
 8. The session room's base-to-worktree diff and Preview lens read in the captured scope; Preview
    loads indexed document paths and README availability through a named resource.
 

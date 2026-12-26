@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-23
+checked: 2026-12-25
 covers:
   - crates/kernel/src/session/plan.rs
   - crates/kernel/src/session/plan
@@ -24,14 +24,21 @@ are in `core::sessions::tasks`; the screens use `kernel::workset::tasks`.
   `at_work`, `any`, `titles`.
 
 ## Flow
+0. `recover` first ends what 0.11.2 ran as a plan of its own (`tasks::stop_old_plans`): its next step is `Stuck` in
+   the list, its lead gets a message, and its commits stay on the branch. A list that cannot be written
+   keeps the old plan for the next start.
 1. The lead's `track` or the owner's edit is written under the list's lock; `look` runs one `pass` per mission.
 2. `claim` moves ready tasks to `Now` in the list's order. A held one says why in `why`; memory, limits
-   and the owner's uncommitted edits are looked at again every 20 s.
+   and the owner's uncommitted edits are looked at again every 20 s. It takes a place of `session::room`,
+   and gives it back while it waits for the lead or for a limit.
 3. `run.rs` opens the worktree, runs the worker (`worker.rs`, in Full, tools `proc`, `report_step`, `ask_lead`)
    and gives its report to `tree::deliver`: merge the mission's branch in, check, move the branch.
 4. A conflict or a failed check is the worker's next prompt. After five attempts the task is `Stuck`.
-5. Questions, stuck tasks and an empty `Next` wake the lead through its inbox; finished tasks and the owner's
-   edits are added to its next prompt (`news`).
+   A limit is waited out on the wall clock (`clock::until`) once, over a restart too: only the reset, a note,
+   another agent or a stop ends the wait. A worker that changed the repository's agent settings leaves its
+   task `Stuck`.
+5. Questions, stuck tasks and an empty `Next` wake the lead through its inbox, which opens its closed chat;
+   finished tasks and the owner's edits are added to its next prompt (`news`).
 6. `fresh.rs`: with `freshStart` on, a lead whose context is 80 % full closes before its next turn, its chat
    opens a new conversation, which takes over the inbox and the list and gets `memory.md` and the last messages.
 

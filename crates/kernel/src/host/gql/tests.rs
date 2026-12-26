@@ -103,12 +103,8 @@ fn parses_the_host_sdl_and_formats_types() {
     assert_eq!(avail.arguments[0].value_type.to_string(), "String!");
     let playbooks = query.fields.iter().find(|f| f.name == "playbooks").unwrap();
     assert_eq!(playbooks.field_type.to_string(), "[PlaybookInfo!]!");
-    let stage = schema
-        .enums
-        .iter()
-        .find(|e| e.name == "MissionStage")
-        .unwrap();
-    assert_eq!(stage.values, vec!["NEW", "DRAFT", "AGREED"]);
+    let state = schema.enums.iter().find(|e| e.name == "MrState").unwrap();
+    assert_eq!(state.values, vec!["OPENED", "MERGED", "CLOSED"]);
 }
 
 #[test]

@@ -351,18 +351,11 @@ fn labels(group: &TabGroupContext, cx: &App) -> Vec<Label> {
 }
 
 /// The empty end of a strip of tabs: takes a dropped tab, and moves the window when it is its top.
-fn strip_end(
-    node: NodeId,
-    count: usize,
-    grabs: bool,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let end = match grabs {
-        true => kit::frame::grab(("tabs.grab", node.as_u64() as usize), window, cx).h_full(),
-        false => div().id("tabs.end").h(height::control()),
-    };
-    end.test_support()
+fn strip_end(node: NodeId, count: usize) -> AnyElement {
+    div()
+        .id("tabs.end")
+        .test_support()
+        .h(height::control())
         .flex_1()
         .min_w_0()
         .on_drop(move |drag: &panes::Drag, w, cx| {
@@ -454,17 +447,9 @@ impl TabGroupRenderer for Group {
             (panes::count(area) <= 1, panes::is_first(area, node))
         });
         let ends = hooks::strip_ends(cx).filter(|_| first_pane);
-        let (top_left, top_right) = ends.map_or((false, false), |ends| (ends.corners)(window, cx));
         let lead = ends.and_then(|ends| (ends.lead)(window, cx));
         let trail = ends.and_then(|ends| (ends.trail)(cx));
-        let lights = top_left
-            .then(|| kit::frame::lights(("tabs.lights", node.as_u64() as usize), window, cx))
-            .flatten();
-        let has_lights = lights.is_some();
-        let controls = top_right
-            .then(|| kit::frame::window_buttons(window, cx))
-            .flatten();
-        let end = strip_end(node, count, top_left || top_right, window, cx);
+        let end = strip_end(node, count);
         let strip = self.tab_strip(node, tabs, end, more);
         div()
             .id(("tabs", node.as_u64() as usize))
@@ -474,8 +459,7 @@ impl TabGroupRenderer for Group {
             .gap(space::XS)
             .overflow_hidden()
             .h(height::head())
-            .when(!has_lights, |d| d.pl(space::MD))
-            .pr(space::MD)
+            .px(space::MD)
             .drag_over::<DragDoc>({
                 let hover = c.hov;
                 move |d, _, _, _| d.bg(hover)
@@ -483,7 +467,6 @@ impl TabGroupRenderer for Group {
             .on_drop(move |d: &DragDoc, window, cx| {
                 super::drop_doc(d.doc.clone(), Some(node), window, cx)
             })
-            .children(lights)
             .children(lead)
             .child(strip)
             .when(group.is_zoomed(), |d| {
@@ -491,13 +474,12 @@ impl TabGroupRenderer for Group {
                     .0
                     .upgrade()
                     .map_or(0, |a| panes::count(a.read(cx)).saturating_sub(1));
-                let words = small(format!("{hidden} panes hidden")).dim();
+                let words = small(kit::fmt::count(hidden, "pane hidden", "panes hidden")).dim();
                 d.child(div().flex_none().child(words))
             })
             .child(panes::new_menu(node))
             .children(trail)
             .when(!sole_pane, |d| d.child(panes::pane_menu(node)))
-            .children(controls)
             .into_any_element()
     }
 

@@ -1,16 +1,37 @@
 use std::fmt;
 
+use crate::said::Refusal;
+
 #[derive(Debug)]
 pub enum Error {
     Io(std::io::Error),
     Json(serde_json::Error),
-    Git { code: i32, stderr: String },
-    OutputLimit { limit: usize },
+    Git {
+        code: i32,
+        stderr: String,
+    },
+    OutputLimit {
+        limit: usize,
+    },
     ProcessExists(String),
     DirtyWorktree(String),
     PartialWorktreeRemoval(String),
     Cancelled,
+    /// What a person can mend on the spot.
+    Refused(Refusal),
+    /// The talk with another machine broke off.
+    Link(&'static str),
     Other(String),
+}
+
+impl Error {
+    /// An error of another machine, which comes as its words.
+    pub fn said(words: String) -> Self {
+        match words.into() {
+            Refusal::Other(words) => Self::Other(words),
+            refusal => Self::Refused(refusal),
+        }
+    }
 }
 
 impl fmt::Display for Error {
@@ -25,6 +46,8 @@ impl fmt::Display for Error {
                 f.write_str(msg)
             }
             Self::Cancelled => f.write_str("cancelled"),
+            Self::Refused(why) => why.fmt(f),
+            Self::Link(why) => f.write_str(why),
         }
     }
 }
@@ -53,6 +76,27 @@ impl From<serde_json::Error> for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Why `url` could not be read; in plain words where the server is away.
+pub(crate) fn unread(url: &str, e: &ureq::Error) -> Error {
+    use std::io::ErrorKind::ConnectionRefused;
+    /// Windows' code for a name that is not known; others say it in words alone.
+    const NO_HOST: i32 = 11001;
+    let host = url.split('/').nth(2).unwrap_or(url);
+    let not_found = |e: &std::io::Error| {
+        e.raw_os_error() == Some(NO_HOST) || e.to_string().starts_with("failed to lookup address")
+    };
+    Error::Other(match e {
+        ureq::Error::HostNotFound => format!("{host} is not found"),
+        ureq::Error::Io(e) if not_found(e) => format!("{host} is not found"),
+        ureq::Error::ConnectionFailed => format!("{host} cannot be reached"),
+        ureq::Error::Io(e) if e.kind() == ConnectionRefused => {
+            format!("{host} cannot be reached")
+        }
+        ureq::Error::Timeout(_) => format!("{host} did not answer in time"),
+        e => format!("{url}: {e}"),
+    })
+}
+
 pub(crate) mod result_message {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -72,7 +116,7 @@ pub(crate) mod result_message {
         deserializer: D,
     ) -> std::result::Result<Result<T>, D::Error> {
         std::result::Result::<T, String>::deserialize(deserializer)
-            .map(|result| result.map_err(Error::Other))
+            .map(|result| result.map_err(Error::said))
     }
 }
 
@@ -116,5 +160,20 @@ mod tests {
         let other = Error::Other("boom".into());
         assert_eq!(other.to_string(), "boom");
         assert!(other.source().is_none());
+    }
+
+    #[test]
+    fn a_server_that_is_away_is_said_in_plain_words() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let shut = format!("http://{}/api", port.local_addr().unwrap());
+        drop(port);
+        for (url, says) in [
+            (shut.as_str(), "cannot be reached"),
+            ("https://forge.invalid/api", "is not found"),
+        ] {
+            let said = super::unread(url, &ureq::get(url).call().unwrap_err()).to_string();
+            let host = url.split('/').nth(2).unwrap();
+            assert_eq!(said, format!("{host} {says}"));
+        }
     }
 }

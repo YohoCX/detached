@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use detached_core::adapters::{self, Config, PROVIDERS, Provider, default_provider};
-use detached_core::backend::{Model, Setting, SlashCommand};
+use detached_core::backend::{Setting, SlashCommand};
 use detached_core::chat_settings::{Choices, Preset};
 use detached_core::error::{Error, Result};
 use detached_core::plugins::PluginFilter;
@@ -108,10 +108,23 @@ impl Chat {
                 result
             })?;
         }
+        if let Some(s) = self.current().cloned() {
+            s.update(cx, |s, cx| match &setting {
+                Setting::Mode(_) => s.way_changed(cx),
+                Setting::Model(m) => s.model_picked(m, cx),
+                Setting::Effort(_) => {}
+            });
+        }
         self.configured = true;
         match setting {
             Setting::Mode(m) => self.mode = Some(m),
-            Setting::Model(m) => self.model = Some(m),
+            Setting::Model(m) => {
+                if self.live(cx).is_none() {
+                    let preset = Preset::read(Settings::get(cx));
+                    self.effort = preset.usual_effort(self.provider.id, Some(&m));
+                }
+                self.model = Some(m);
+            }
             Setting::Effort(e) => self.effort = Some(e),
         }
         self.place(cx);
@@ -165,10 +178,8 @@ impl Chat {
         let core = crate::core(cx).clone();
         blocking::run(cx, move || {
             Preset::save(&core, move |preset| {
-                let effort = effort.filter(|e| {
-                    opened
-                        || cached_efforts(preset, p, model.as_deref()).is_none_or(|v| v.contains(e))
-                });
+                let effort =
+                    effort.filter(|e| opened || preset.takes_effort(p, model.as_deref(), e));
                 preset.provider = p.into();
                 let choices = preset.choices(p);
                 (choices.model, choices.effort, choices.mode) = (model, effort, Some(mode));
@@ -346,7 +357,11 @@ pub fn provider_config_in(scope: &ScopeId, cx: &App) -> Config {
 }
 
 pub fn providers(cx: &App) -> Vec<&'static Provider> {
-    let config = provider_config(cx);
+    providers_in(Workspace::get(cx).local_id(), cx)
+}
+
+pub fn providers_in(scope: &ScopeId, cx: &App) -> Vec<&'static Provider> {
+    let config = provider_config_in(scope, cx);
     PROVIDERS.into_iter().filter(|p| config.shows(p)).collect()
 }
 
@@ -377,20 +392,6 @@ pub(super) fn defaults(cx: &App) -> Option<(&'static Provider, Choices)> {
     let preset = Preset::read(Settings::get(cx));
     let p = preferred_provider(&preset, &provider_config(cx))?;
     Some((p, choices(&preset, p)))
-}
-
-pub fn cached_efforts<'a>(
-    preset: &'a Preset,
-    provider: &str,
-    model: Option<&str>,
-) -> Option<&'a [String]> {
-    let models = preset.models(provider);
-    let efforts = preset.efforts(provider);
-    if !efforts.is_empty() && models.iter().all(|m| m.efforts.is_empty()) {
-        Some(efforts)
-    } else {
-        Model::find(models, model.unwrap_or("default")).map(|m| m.efforts.as_slice())
-    }
 }
 
 pub(super) fn choices(preset: &Preset, p: &Provider) -> Choices {

@@ -2,10 +2,12 @@
 
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, IntoElement, ParentElement, Render, Styled,
-    TestAppContext, VisualTestContext, Window, WindowOptions, div,
+    AnyElement, App, AppContext, Context, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Render, Styled, Subscription, TestAppContext, VisualTestContext, Window,
+    WindowOptions, div,
 };
 
+use crate::TestSupportExt;
 use crate::theme::Theme;
 
 pub const FIND: &str = match cfg!(target_os = "macos") {
@@ -48,6 +50,23 @@ pub fn stage<E: IntoElement>(
         w.render_frame(cx);
     });
     cx
+}
+
+struct Shell {
+    focus: FocusHandle,
+    _lost: Subscription,
+}
+
+/// The ground of a window that takes a lost keyboard to itself, as the app's does.
+pub fn shell(window: &mut Window, cx: &mut App) -> impl ParentElement + IntoElement + use<> {
+    let shell = window.use_keyed_state("shell", cx, |window, cx: &mut Context<Shell>| {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        let lost = cx.on_focus_lost(window, |s, window, cx| s.focus.focus(window, cx));
+        Shell { focus, _lost: lost }
+    });
+    let ground = div().id("shell").test_support().size_full();
+    ground.track_focus(&shell.read(cx).focus)
 }
 
 /// Lets what has changed show.

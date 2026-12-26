@@ -9,6 +9,7 @@ use gpui_kit::{
 };
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, On, panel, small};
+use kit::fuzzy;
 use kit::input::InlineToken;
 use kit::patterns::list_row;
 use kit::tokens::space;
@@ -52,7 +53,11 @@ pub(super) fn sign(id: &str) -> AnyElement {
 }
 
 fn mention(kind: &str, icon: Icon, text: &str, about: impl Into<SharedString>) -> Offer {
-    let name = SharedString::from(text.rsplit('/').next().unwrap_or(text).to_owned());
+    let name = match kind {
+        "repo" => text,
+        _ => text.rsplit('/').next().unwrap_or(text),
+    };
+    let name = SharedString::from(name.to_owned());
     let token = InlineToken::new(format!("{kind}:{text}"), format!("@{text}"));
     Offer {
         icon,
@@ -108,7 +113,7 @@ impl ChatView {
         } else {
             HashMap::new()
         };
-        let mut known = self.known_mentions(&names, &q.to_lowercase(), cx);
+        let mut known = self.known_mentions(&names, &q, cx);
         let found = scope.quick_open(cx, repos, None, q, SUGGESTIONS as u32);
         self._files = Some(cx.spawn(async move |this, cx| {
             let found = found.await.unwrap_or_default();
@@ -146,13 +151,12 @@ impl ChatView {
                 .filter(|c| matches!(c.kind, crate::chat::board::CardKind::Worker));
             names.extend(workers.map(|c| (Icon::Conductor, c.title)));
         }
-        names
+        fuzzy::filter(&names, q, |(_, name)| name)
             .into_iter()
-            .filter(|(_, name)| name.to_lowercase().contains(q))
             .take(SUGGESTIONS / 2)
-            .map(|(icon, name)| match icon {
-                Icon::Repo => mention("repo", icon, &name, "Repository"),
-                _ => mention("worker", icon, &name, "Worker"),
+            .map(|hit| match hit.item {
+                (Icon::Repo, name) => mention("repo", Icon::Repo, name, "Repository"),
+                (icon, name) => mention("worker", *icon, name, "Worker"),
             })
             .collect()
     }
@@ -175,26 +179,24 @@ impl ChatView {
             self.unlisted = false;
             return false;
         };
-        let q = q.to_lowercase();
         let commands = self.session.read(cx).commands(cx);
         self.unlisted = commands.is_none();
-        let mut found: Vec<_> = commands
+        let commands: Vec<_> = commands.into_iter().flatten().collect();
+        let items: Vec<_> = fuzzy::filter(&commands, q, |c| &c.name)
             .into_iter()
-            .flatten()
-            .filter(|c| c.name.to_lowercase().contains(&q))
-            .collect();
-        found.sort_by_key(|c| !c.name.to_lowercase().starts_with(&q));
-        found.truncate(SUGGESTIONS);
-        let items: Vec<_> = found
-            .into_iter()
-            .map(|c| Offer {
-                icon: Icon::Terminal,
-                name: format!("/{}", c.name).into(),
-                about: format!("{} {}", c.hint, c.description)
-                    .trim()
-                    .to_owned()
-                    .into(),
-                with: With::Text(format!("/{} ", c.name)),
+            .take(SUGGESTIONS)
+            .map(|hit| {
+                let c = hit.item;
+                let about = c
+                    .hint
+                    .split_whitespace()
+                    .chain(c.description.split_whitespace());
+                Offer {
+                    icon: Icon::Terminal,
+                    name: format!("/{}", c.name).into(),
+                    about: about.collect::<Vec<_>>().join(" ").into(),
+                    with: With::Text(format!("/{} ", c.name)),
+                }
             })
             .collect();
         if self
@@ -269,7 +271,7 @@ impl ChatView {
                 list_row(("chat.suggest", i), offer.name.clone())
                     .on(On::Raised)
                     .leading(offer.icon)
-                    .aside(offer.about.clone())
+                    .beside(offer.about.clone())
                     .picked(i == s.hi)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.accept(i, window, cx);

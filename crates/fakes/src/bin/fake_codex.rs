@@ -1,5 +1,6 @@
 //! Scripted Codex app-server for Detached's tests. The files `no-limits` and `refuse-clean` in its
 //! home make it ignore `account/rateLimits/read` and refuse `thread/backgroundTerminals/clean`;
+//! `ignore-interrupt` makes it deaf to `turn/interrupt`;
 //! `fake-version` there is the version it reports.
 
 use std::fs::{self, OpenOptions};
@@ -124,6 +125,7 @@ impl Fake {
                 self.steer(id, p);
                 return;
             }
+            Some("turn/interrupt") if self.home.join("ignore-interrupt").exists() => return,
             Some("turn/interrupt") => {
                 assert_eq!(p["turnId"], self.turn);
                 reply(id, json!({}));

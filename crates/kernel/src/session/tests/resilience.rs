@@ -192,7 +192,6 @@ fn an_auto_worker_restarts_after_a_crash_and_reports(cx: &mut TestAppContext) {
     let (conductor, checkout) = conductor(&f, cx);
     let brief = "fake: first crashed die\nfake-resume: say Worker done.";
     let act = work(&checkout, brief);
-    approve_chat_assignments(&conductor, std::slice::from_ref(&act), cx);
     let result: Value = serde_json::from_str(&turn(&conductor, &act_prompt(&act), cx)).unwrap();
     let id = result["worker"].as_str().unwrap().to_owned();
     let crashed = |cx: &App| {
@@ -278,20 +277,6 @@ fn an_auto_chat_waits_for_a_saved_limit_reset_then_goes_on(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn a_manual_chat_s_limited_turn_fails_without_waiting(cx: &mut TestAppContext) {
-    let f = boot_fake(cx, Fake::Claude);
-    let chat = chat_in(&f, Mode::Ask, cx);
-    let resets = council_record::now() / 1000 + 600;
-    send(
-        &chat,
-        &format!("limited-until {resets}; fail rate limit exceeded"),
-        cx,
-    );
-    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Failed);
-    assert!(current(&chat, cx).read_with(cx, |s, _| s.resume_at.is_none()));
-}
-
-#[gpui::test]
 fn a_worker_keeps_its_report_and_tells_the_conductor_while_storage_is_unavailable(
     cx: &mut TestAppContext,
 ) {
@@ -299,7 +284,6 @@ fn a_worker_keeps_its_report_and_tells_the_conductor_while_storage_is_unavailabl
     let (conductor, checkout) = conductor(&f, cx);
     let brief = "fake: wait finish; say Worker done.";
     let act = work(&checkout, brief);
-    approve_chat_assignments(&conductor, std::slice::from_ref(&act), cx);
     let result: Value = serde_json::from_str(&turn(&conductor, &act_prompt(&act), cx)).unwrap();
     let id = result["worker"].as_str().unwrap();
     let store = detached_core::inbox::Store::open(&f.core).unwrap();
@@ -336,15 +320,20 @@ fn a_worker_keeps_its_report_and_tells_the_conductor_while_storage_is_unavailabl
 
 #[gpui::test]
 fn startup_wakes_a_conductor_without_a_tab(cx: &mut TestAppContext) {
-    startup_wake(false, cx);
+    startup_wake(false, false, cx);
+}
+
+#[gpui::test]
+fn startup_wakes_an_agent_whose_watch_the_restart_ended(cx: &mut TestAppContext) {
+    startup_wake(true, true, cx);
 }
 
 #[gpui::test]
 fn startup_wakes_the_saved_conversation_in_its_main_tab(cx: &mut TestAppContext) {
-    startup_wake(true, cx);
+    startup_wake(true, false, cx);
 }
 
-fn startup_wake(saved_home: bool, cx: &mut TestAppContext) {
+fn startup_wake(saved_home: bool, watched: bool, cx: &mut TestAppContext) {
     let f = boot_fake(cx, Fake::Claude);
     let (s, _) = conductor(&f, cx);
     turn(
@@ -369,8 +358,25 @@ fn startup_wake(saved_home: bool, cx: &mut TestAppContext) {
     }
     let on = cx.update(|cx| inbox::action(cx, &id, inbox::MessageAction::Wake(true)));
     cx.foreground_executor().block_test(on).unwrap();
-    let saved = cx.update(|cx| inbox::report(cx, "worker", &id, "ready for review".into()));
-    cx.foreground_executor().block_test(saved).unwrap();
+    if watched {
+        let store = detached_core::inbox::Store::open(&f.core).unwrap();
+        let mut saved = store.load().unwrap();
+        let watch = detached_core::inbox::Watched {
+            watcher: id.clone(),
+            workspace: ws.clone(),
+            repo: f.repo.clone(),
+            name: "repo".into(),
+            process: Some("dev".into()),
+            pipeline: None,
+            since: 1,
+            from: None,
+        };
+        saved.watches.insert(1, watch);
+        store.save(&saved).unwrap();
+    } else {
+        let saved = cx.update(|cx| inbox::report(cx, "worker", &id, "ready for review".into()));
+        cx.foreground_executor().block_test(saved).unwrap();
+    }
     assert!(cx.read(|cx| chat::locals(cx).next().is_none()));
     cx.update(inbox::init);
     wait_until(cx, |cx| {
@@ -571,7 +577,6 @@ fn a_restart_preserves_a_quota_wait_and_group_stop_cancels_a_worker_backoff(
     let (conductor, checkout) = conductor(&f, cx);
     let brief = "fake: first crashed die\nfake-resume: say Should not restart.";
     let act = work(&checkout, brief);
-    approve_chat_assignments(&conductor, std::slice::from_ref(&act), cx);
     let result: Value = serde_json::from_str(&turn(&conductor, &act_prompt(&act), cx)).unwrap();
     let id = result["worker"].as_str().unwrap();
     let in_backoff = |s: &Entity<Session>, cx: &App| {
@@ -636,15 +641,15 @@ fn a_turn_failed_by_an_overloaded_api_goes_on_by_itself_after_the_delay(cx: &mut
     wait_until(cx, |cx| s.read(cx).retry_at.is_some());
     assert_eq!(chat_state(&chat, cx), ChatState::Working);
     assert_eq!(continued(&s, cx), 0);
-    cx.executor().advance_clock(Duration::from_secs(29));
+    crate::clock::pass(cx, Duration::from_secs(20));
     cx.run_until_parked();
     assert_eq!(continued(&s, cx), 0);
-    cx.executor().advance_clock(Duration::from_secs(1));
+    crate::clock::pass(cx, Duration::from_secs(10));
     wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
     assert_eq!((continued(&s, cx), retries(&s, cx)), (1, 1));
     send(&chat, "api-error 529 API Error: Overloaded", cx);
     wait_until(cx, |cx| retries(&s, cx) == 2);
-    cx.executor().advance_clock(Duration::from_secs(30));
+    crate::clock::pass(cx, Duration::from_secs(30));
     wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
     assert_eq!(
         s.read_with(cx, |s, _| s.retries),
@@ -666,7 +671,7 @@ fn a_fourth_failure_in_a_row_stops_the_retries_and_says_so(cx: &mut TestAppConte
     let s = current(&chat, cx);
     for (n, secs) in [(1, 30), (2, 120), (3, 600)] {
         wait_until(cx, |cx| retries(&s, cx) == n);
-        cx.executor().advance_clock(Duration::from_secs(secs));
+        crate::clock::pass(cx, Duration::from_secs(secs));
     }
     wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Failed);
     let said = s.read_with(cx, |s, _| lines(&s.items));
@@ -694,7 +699,7 @@ fn stop_cancels_the_wait_and_a_typed_prompt_replaces_the_retry(cx: &mut TestAppC
     chat.update(cx, |c, cx| c.stop(cx));
     wait_until(cx, |cx| chat.read(cx).state(cx) != ChatState::Working);
     assert!(s.read_with(cx, |s, _| s.retry_at.is_none() && !s.busy()));
-    cx.executor().advance_clock(Duration::from_secs(60));
+    crate::clock::pass(cx, Duration::from_secs(60));
     cx.run_until_parked();
     assert_eq!(continued(&s, cx), 0);
 
@@ -702,7 +707,7 @@ fn stop_cancels_the_wait_and_a_typed_prompt_replaces_the_retry(cx: &mut TestAppC
     wait_until(cx, |cx| s.read(cx).retry_at.is_some());
     send(&chat, "say mine", cx);
     wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
-    cx.executor().advance_clock(Duration::from_secs(60));
+    crate::clock::pass(cx, Duration::from_secs(60));
     cx.run_until_parked();
     assert_eq!(continued(&s, cx), 0);
     assert!(s.read_with(cx, |s, _| s.retry_at.is_none()));
@@ -716,7 +721,7 @@ fn an_authentication_or_invalid_request_failure_is_not_retried(cx: &mut TestAppC
         send(&chat, step, cx);
         wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Failed);
         let s = current(&chat, cx);
-        cx.executor().advance_clock(Duration::from_secs(60));
+        crate::clock::pass(cx, Duration::from_secs(60));
         cx.run_until_parked();
         assert!(s.read_with(cx, |s, _| s.retry_at.is_none() && s.retries == 0));
         assert_eq!(continued(&s, cx), 0);
@@ -731,7 +736,6 @@ fn asking_worker(
     cx: &mut TestAppContext,
 ) -> (Entity<Session>, String) {
     let act = work(checkout, brief);
-    approve_chat_assignments(conductor, std::slice::from_ref(&act), cx);
     let result = turn_json(conductor, &act_prompt(&act), cx);
     let id = result["worker"].as_str().unwrap().to_owned();
     let find = |cx: &App| {
@@ -813,13 +817,66 @@ fn a_worker_s_ask_goes_to_the_owner_when_the_conductor_is_silent_or_not_in_auto(
 }
 
 #[gpui::test]
+fn a_worker_s_words_reach_other_machines_and_leave_the_lists_alone(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let f = boot_fake(cx, Fake::Claude);
+    let (conductor, checkout) = conductor(&f, cx);
+    let (worker, _) = asking_worker(&conductor, &checkout, "fake: ask", cx);
+    cx.run_until_parked();
+    let (lists, host) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let (list, machine) = (lists.clone(), host.clone());
+    let _subs = cx.update(|cx| {
+        let messages = inbox::Messages::global(cx);
+        (
+            cx.observe(&messages, move |_, _| list.set(list.get() + 1)),
+            crate::chat::observe_host(cx, move || machine.set(machine.get() + 1)),
+        )
+    });
+    let (mut sent, mut known) = (Transcripts::default(), inbox::View::default());
+    let mut mirrored = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let here = Workspace::get(cx).local_id().clone();
+            let there = crate::calls::ScopeId {
+                machine: crate::calls::Machine::Host("host".into()),
+                ..here.clone()
+            };
+            let view = inbox::capture(&here, &mut sent, cx);
+            inbox::apply(&there, view.patch(&known), cx).unwrap();
+            known = view;
+            let id = worker.entity_id();
+            inbox::workers(&there, cx).any(|s| s.entity_id() != id)
+        })
+    };
+    assert!(mirrored(cx));
+    let mut say = |text: &str| {
+        lists.set(0);
+        host.set(0);
+        worker.update(cx, |s, cx| {
+            match s.items.last_mut() {
+                Some(Item::Text(was)) => was.push_str(text),
+                _ => s.push_item(Item::Text(text.into())),
+            }
+            cx.notify();
+        });
+        let here = lists.replace(0);
+        assert!(mirrored(cx));
+        (here, lists.get(), host.get() > 0)
+    };
+    assert_eq!(say("It"), (1, 1, true), "it started to write");
+    for word in [" reads", " the", " files"] {
+        assert_eq!(say(word), (0, 0, true));
+    }
+}
+
+#[gpui::test]
 fn workers_run_at_once_without_a_limit(cx: &mut TestAppContext) {
     let f = boot_fake(cx, Fake::Claude);
     let (conductor, checkout) = conductor(&f, cx);
     let acts: Vec<Value> = (1..=7)
         .map(|i| work(&checkout, &format!("fake: wait release; say done {i}")))
         .collect();
-    approve_chat_assignments(&conductor, &acts, cx);
     for act in &acts {
         let out = turn(&conductor, &act_prompt(act), cx);
         let result: Value = serde_json::from_str(&out).unwrap();
@@ -848,7 +905,6 @@ fn a_worker_retries_a_transient_api_error_and_reports(cx: &mut TestAppContext) {
     let brief = "fake: first once api-error 529 API Error: Overloaded\n\
                  fake-resume: say Worker recovered.";
     let act = work(&checkout, brief);
-    approve_chat_assignments(&conductor, std::slice::from_ref(&act), cx);
     let result: Value = serde_json::from_str(&turn(&conductor, &act_prompt(&act), cx)).unwrap();
     let id = result["worker"].as_str().unwrap().to_owned();
     wait_until(cx, |cx| {
@@ -858,7 +914,7 @@ fn a_worker_retries_a_transient_api_error_and_reports(cx: &mut TestAppContext) {
         })
     });
     assert!(cx.read(|cx| report(&conductor, cx)).is_none());
-    cx.executor().advance_clock(Duration::from_secs(30));
+    crate::clock::pass(cx, Duration::from_secs(30));
     wait_until(cx, |cx| report(&conductor, cx).is_some());
     cx.read(|cx| {
         let owner = conductor.read(cx).id.as_ref().unwrap();
@@ -886,7 +942,6 @@ fn a_worker_that_crashes_during_transient_retry_reports_on_stop(cx: &mut TestApp
     let brief = "fake: first once api-error 529 API Error: Overloaded\n\
                  fake-resume: say Should not restart.";
     let act = work(&checkout, brief);
-    approve_chat_assignments(&conductor, std::slice::from_ref(&act), cx);
     let result: Value = serde_json::from_str(&turn(&conductor, &act_prompt(&act), cx)).unwrap();
     let id = result["worker"].as_str().unwrap().to_owned();
     let find_worker = |cx: &App| {
@@ -934,7 +989,6 @@ fn a_worker_that_crashes_during_transient_retry_restarts_and_wakes_the_conductor
     let brief = "fake: first once api-error 529 API Error: Overloaded\n\
                  fake-resume: say Worker recovered after crash.";
     let act = work(&checkout, brief);
-    approve_chat_assignments(&conductor, std::slice::from_ref(&act), cx);
     let prompt = format!(
         "fake: {}\nfake-wake: query {{ inbox {{ text }} }}",
         act_prompt(&act)
@@ -1011,7 +1065,6 @@ fn a_worker_transient_api_error_retries_instead_of_waiting_for_a_full_quota_wind
     let brief = "fake: first once api-error 529 API Error: Overloaded\n\
                  fake-resume: say Retried quickly.";
     let act = work(&checkout, brief);
-    approve_chat_assignments(&conductor, std::slice::from_ref(&act), cx);
     let prompt = format!(
         "fake: {}\nfake-wake: query {{ inbox {{ text }} }}",
         act_prompt(&act)
@@ -1030,7 +1083,7 @@ fn a_worker_transient_api_error_retries_instead_of_waiting_for_a_full_quota_wind
             .unwrap();
         assert!(worker.read(cx).resume_at.is_none());
     });
-    cx.executor().advance_clock(Duration::from_secs(30));
+    crate::clock::pass(cx, Duration::from_secs(30));
     wait_until(cx, |cx| {
         let owner = conductor.read(cx).id.as_ref().unwrap();
         inbox::Messages::get(cx)

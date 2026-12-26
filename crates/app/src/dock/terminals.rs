@@ -1,7 +1,10 @@
 //! The terminal strip under the chat: one or more shells, up to two side by side.
 
-use gpui_kit::{App, Entity, Focusable, Window};
+use std::collections::HashMap;
+
+use gpui_kit::{App, Entity, Focusable, Global, Window};
 use kernel::doc::Doc;
+use kernel::own::{own, owned};
 use kernel::workspace::Workspace;
 use serde::{Deserialize, Serialize};
 
@@ -35,8 +38,25 @@ pub(super) struct SavedStrip {
     pub(super) expanded: bool,
 }
 
+/// The documents of the strips that windows let go. A shell without the broker is saved without its
+/// id, which ends with the app.
+#[derive(Default)]
+struct LetGo(HashMap<String, Vec<Doc>>);
+
+impl Global for LetGo {}
+
+pub(super) fn let_go(key: &str, cx: &mut App) {
+    let strip = own::<Layouts>(cx).terminals.remove(key);
+    // After the last window the tabs begin anew, as after a restart.
+    let others = kernel::workspace::windows(cx).len() > 1;
+    if let Some(strip) = strip.filter(|_| others) {
+        let docs = strip.tabs.iter().map(|t| t.read(cx).doc.clone()).collect();
+        cx.default_global::<LetGo>().0.insert(key.to_owned(), docs);
+    }
+}
+
 impl Strip {
-    pub(super) fn load(saved: SavedStrip, cx: &mut App) -> Self {
+    pub(super) fn load(key: &str, saved: SavedStrip, cx: &mut App) -> Self {
         let mut tabs: Vec<Entity<DocTab>> = vec![];
         for state in &saved.tabs {
             let tab = doc::load(state, cx).and_then(|tab| tab.view().downcast::<DocTab>().ok());
@@ -49,6 +69,10 @@ impl Strip {
             {
                 tabs.push(tab);
             }
+        }
+        let docs = cx.default_global::<LetGo>().0.remove(key);
+        for (tab, doc) in tabs.iter().zip(docs.into_iter().flatten()) {
+            tab.update(cx, |tab, _| tab.doc = doc);
         }
         let shown = saved.shown.min(tabs.len().saturating_sub(1));
         let beside = saved.beside.filter(|&b| b < tabs.len() && b != shown);
@@ -109,7 +133,7 @@ impl Strip {
 }
 
 fn current(cx: &App) -> Option<&Strip> {
-    cx.try_global::<Layouts>()?.terminals.get(&layout_key(cx))
+    owned::<Layouts>(cx)?.terminals.get(&layout_key(cx))
 }
 
 pub(crate) fn tabs(cx: &App) -> (Vec<Entity<DocTab>>, usize, Option<usize>) {
@@ -170,7 +194,7 @@ pub(crate) fn running_hidden(cx: &App) -> bool {
 
 pub(super) fn leave(cx: &mut App) {
     let key = layout_key(cx);
-    if let Some(strip) = cx.default_global::<Layouts>().terminals.get_mut(&key) {
+    if let Some(strip) = own::<Layouts>(cx).terminals.get_mut(&key) {
         strip.focused = false;
     }
 }
@@ -185,7 +209,7 @@ pub(super) fn open(doc: Doc, window: &mut Window, cx: &mut App) -> Option<Entity
     let new_tab = found
         .is_none()
         .then(|| DocTab::new(doc.clone(), kind.clone(), panes::Open::Keep, cx));
-    let strip = cx.global_mut::<Layouts>().terminals.entry(key).or_default();
+    let strip = own::<Layouts>(cx).terminals.entry(key).or_default();
     let prev = (!strip.tabs.is_empty()).then_some(strip.shown);
     let pair = std::mem::take(&mut strip.pair_next);
     if let Some(tab) = new_tab {
@@ -214,7 +238,7 @@ pub(crate) fn show(window: &mut Window, cx: &mut App) {
         return;
     }
     let key = layout_key(cx);
-    if let Some(strip) = cx.default_global::<Layouts>().terminals.get_mut(&key) {
+    if let Some(strip) = own::<Layouts>(cx).terminals.get_mut(&key) {
         strip.open = true;
     }
     focus(window, cx);
@@ -222,7 +246,7 @@ pub(crate) fn show(window: &mut Window, cx: &mut App) {
 
 pub(crate) fn show_at(ix: usize, window: &mut Window, cx: &mut App) {
     let key = layout_key(cx);
-    if let Some(strip) = cx.default_global::<Layouts>().terminals.get_mut(&key)
+    if let Some(strip) = own::<Layouts>(cx).terminals.get_mut(&key)
         && ix < strip.tabs.len()
     {
         if strip.beside == Some(ix) {
@@ -236,7 +260,7 @@ pub(crate) fn show_at(ix: usize, window: &mut Window, cx: &mut App) {
 
 pub(crate) fn hide(window: &mut Window, cx: &mut App) {
     let key = layout_key(cx);
-    if let Some(strip) = cx.default_global::<Layouts>().terminals.get_mut(&key) {
+    if let Some(strip) = own::<Layouts>(cx).terminals.get_mut(&key) {
         strip.open = false;
         strip.focused = false;
     }
@@ -253,7 +277,7 @@ pub(crate) fn toggle_expanded(window: &mut Window, cx: &mut App) {
         super::place::return_to_chat(window, cx);
     }
     let key = layout_key(cx);
-    if let Some(strip) = cx.default_global::<Layouts>().terminals.get_mut(&key) {
+    if let Some(strip) = own::<Layouts>(cx).terminals.get_mut(&key) {
         strip.expanded = !strip.expanded;
     }
     if !focus(window, cx) {
@@ -265,14 +289,14 @@ pub(crate) fn toggle_expanded(window: &mut Window, cx: &mut App) {
 /// Gives the center back to what was opened in the panel under the strip.
 pub(crate) fn shrink(cx: &mut App) {
     let key = layout_key(cx);
-    if let Some(strip) = cx.default_global::<Layouts>().terminals.get_mut(&key) {
+    if let Some(strip) = own::<Layouts>(cx).terminals.get_mut(&key) {
         strip.expanded = false;
     }
 }
 
 pub(crate) fn split_existing(window: &mut Window, cx: &mut App) {
     let key = layout_key(cx);
-    if let Some(strip) = cx.default_global::<Layouts>().terminals.get_mut(&key)
+    if let Some(strip) = own::<Layouts>(cx).terminals.get_mut(&key)
         && strip.tabs.len() >= 2
     {
         strip.beside = Some((strip.shown + 1) % strip.tabs.len());
@@ -286,7 +310,7 @@ pub(crate) fn split_existing(window: &mut Window, cx: &mut App) {
 
 pub(crate) fn unsplit(window: &mut Window, cx: &mut App) {
     let key = layout_key(cx);
-    if let Some(strip) = cx.default_global::<Layouts>().terminals.get_mut(&key) {
+    if let Some(strip) = own::<Layouts>(cx).terminals.get_mut(&key) {
         strip.beside = None;
         strip.pair_next = false;
     }
@@ -300,7 +324,7 @@ pub(crate) fn unsplit(window: &mut Window, cx: &mut App) {
 /// Whether the next terminal comes beside the one in sight.
 pub(crate) fn pair_next(pair: bool, cx: &mut App) {
     let key = layout_key(cx);
-    cx.default_global::<Layouts>()
+    own::<Layouts>(cx)
         .terminals
         .entry(key)
         .or_default()
@@ -309,7 +333,7 @@ pub(crate) fn pair_next(pair: bool, cx: &mut App) {
 
 pub(crate) fn click(ix: usize, cx: &mut App) {
     let key = layout_key(cx);
-    let Some(strip) = cx.default_global::<Layouts>().terminals.get_mut(&key) else {
+    let Some(strip) = own::<Layouts>(cx).terminals.get_mut(&key) else {
         return;
     };
     if ix >= strip.tabs.len() {
@@ -331,7 +355,7 @@ pub(crate) fn focus(window: &mut Window, cx: &mut App) -> bool {
         return false;
     };
     let key = layout_key(cx);
-    if let Some(strip) = cx.default_global::<Layouts>().terminals.get_mut(&key) {
+    if let Some(strip) = own::<Layouts>(cx).terminals.get_mut(&key) {
         strip.focused = true;
     }
     tab.update(cx, super::visit);
@@ -374,6 +398,37 @@ pub(super) fn step(by: isize, window: &mut Window, cx: &mut App) -> bool {
     true
 }
 
+/// Moves the shell in sight one place along the strip; false when the strip has no keyboard.
+pub(super) fn shift(by: isize, window: &mut Window, cx: &mut App) -> bool {
+    if !focused(cx) {
+        return false;
+    }
+    let (tabs, at, _) = tabs(cx);
+    let to = at.checked_add_signed(by).filter(|to| *to < tabs.len());
+    if let Some(to) = to {
+        move_to(&tabs[at], to, window, cx);
+    }
+    true
+}
+
+/// Puts a shell in the place `to` of the strip and shows it.
+pub(crate) fn move_to(tab: &Entity<DocTab>, to: usize, window: &mut Window, cx: &mut App) {
+    let Some(from) = tabs(cx).0.iter().position(|t| t == tab) else {
+        return;
+    };
+    show_at(from, window, cx);
+    let key = layout_key(cx);
+    if let Some(strip) = own::<Layouts>(cx).terminals.get_mut(&key) {
+        let beside = strip.valid_beside().map(|b| strip.tabs[b].clone());
+        let tab = strip.tabs.remove(from);
+        strip.tabs.insert(to, tab);
+        strip.shown = to;
+        strip.beside = beside.and_then(|b| strip.tabs.iter().position(|t| *t == b));
+    }
+    super::save_current(cx);
+    window.refresh();
+}
+
 pub(crate) fn close_others(keep: &Entity<DocTab>, window: &mut Window, cx: &mut App) {
     let others = tabs(cx)
         .0
@@ -386,7 +441,7 @@ pub(crate) fn close_others(keep: &Entity<DocTab>, window: &mut Window, cx: &mut 
 
 pub(super) fn remove(tab: &Entity<DocTab>, window: &mut Window, cx: &mut App) -> bool {
     let mut found = None;
-    for (key, strip) in cx.default_global::<Layouts>().terminals.iter_mut() {
+    for (key, strip) in own::<Layouts>(cx).terminals.iter_mut() {
         if let Some(at) = strip.tabs.iter().position(|t| t == tab) {
             strip.drop_at(at);
             found = Some(key.clone());
@@ -429,8 +484,4 @@ pub(crate) fn terminal_below_in(cwd: Option<String>, w: &mut Window, cx: &mut Ap
     } else {
         super::open_doc(Doc::terminal(0, cwd), true, w, cx);
     }
-}
-
-pub(crate) fn terminal_below(w: &mut Window, cx: &mut App) {
-    terminal_below_in(super::active_repo(cx), w, cx);
 }

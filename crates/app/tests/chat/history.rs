@@ -6,7 +6,7 @@ use super::*;
 fn the_new_chat_command_requires_a_selected_checkout(cx: &mut TestAppContext) {
     let mut app = open_app(cx);
     app.update(|w, cx| detached_app::actions::dispatch(w, cx, "agent.chat"));
-    assert!(!app.workspace(|w, _| matches!(w.shown(), Some(Doc::Chat { .. }))));
+    assert!(!app.workspace(|w, cx| matches!(w.view(cx).shown(), Some(Doc::Chat { .. }))));
     assert!(app.activity(|s, _| s.message().is_some()));
 }
 
@@ -251,7 +251,7 @@ fn an_empty_chat_brings_forward_the_chat_that_already_shows_a_past_conversation(
     cx.click(("chat.past", 0usize));
     let repo = cx.sb.solo().display().to_string();
     assert_eq!(
-        cx.workspace(|w, _| w.shown().cloned()),
+        cx.workspace(|w, cx| w.view(cx).shown().cloned()),
         Some(Doc::Chat { repo, n: 0 })
     );
     assert_eq!(items(cx), ["You: fix it", "fixed"]);
@@ -262,10 +262,8 @@ fn a_chat_that_needs_you_while_the_window_is_away_notifies_and_the_notice_shows_
     cx: &mut TestAppContext,
 ) {
     let cx = &mut open_seeded(cx, step_by_step);
-    cx.update(|w, cx| {
-        detached_app::shell::start_waiting_alerts(cx);
-        w.activate_window();
-    });
+    start_alerts(cx, false);
+    cx.update(|w, _| w.activate_window());
     settle(cx);
     say(cx, "hello");
     wait_for_item(cx, "said hello");

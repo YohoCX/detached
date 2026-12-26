@@ -1,7 +1,7 @@
 //! What other verticals call on `waiting`.
 
 use gpui_kit::{App, Entity};
-use kernel::calls::{CommitComparison, Machine, Scope, ScopeId};
+use kernel::calls::{CommitComparison, Scope, ScopeId};
 use kernel::council::owner::run_mission;
 use kernel::doc::{DiffDoc, Doc};
 pub(crate) use kernel::waiting::asks_in;
@@ -9,53 +9,13 @@ use kernel::waiting::{Entry, Kind, Waiting, council_doc, owning_chat};
 use kernel::workspace::Workspace;
 use kit::Tone;
 
+use crate::remote::machine_name;
 use crate::{chat, council};
 
-pub(crate) const LOCAL_MACHINE: &str = if cfg!(target_os = "macos") {
-    "Mac · local"
-} else {
-    "Local"
-};
-
-pub(crate) const LOCAL_FILTER: &str = if cfg!(target_os = "macos") {
-    "This Mac"
-} else {
-    "This machine"
-};
-
-pub(crate) fn machine_name(scope: Option<&ScopeId>, cx: &App) -> String {
-    match scope {
-        Some(scope) => match &scope.machine {
-            Machine::Host(id) => crate::remote::host_for(scope, cx)
-                .map(|h| h.name)
-                .unwrap_or_else(|| id.clone()),
-            Machine::Local => LOCAL_MACHINE.into(),
-        },
-        None => LOCAL_MACHINE.into(),
-    }
-}
-
-pub(crate) fn machine_label(machine: &Machine, cx: &App) -> String {
-    match machine {
-        Machine::Local => LOCAL_FILTER.into(),
-        Machine::Host(id) => crate::remote::hosts(cx)
-            .into_iter()
-            .find(|h| h.id == *id)
-            .map(|h| h.name)
-            .unwrap_or_else(|| id.clone()),
-    }
-}
-
 pub(crate) fn checkout_name(entry: &Entry, cx: &App) -> String {
-    if let Some(scope) = &entry.scope {
-        let name = Workspace::get(cx).name_of_in(scope, &entry.repo);
-        if name == entry.repo {
-            crate::util::folder_name(name).into()
-        } else {
-            name.into()
-        }
-    } else {
-        chat::label(&entry.repo, cx)
+    match &entry.scope {
+        Some(scope) => (Workspace::get(cx).name_of_in(scope, &entry.repo)).to_owned(),
+        None => chat::label(&entry.repo, cx),
     }
 }
 
@@ -94,7 +54,7 @@ pub(crate) fn label(entry: &Entry, cx: &App) -> (&'static str, String, Tone) {
     let detail = detail(entry, cx);
     let detail = match entry.scope.as_ref() {
         Some(scope) if !scope.is_local() => {
-            format!("{} · {detail}", machine_name(Some(scope), cx))
+            format!("{} · {detail}", machine_name(&scope.machine, cx))
         }
         _ => detail,
     };
@@ -182,15 +142,30 @@ pub(crate) fn owner(entry: &Entry, cx: &App) -> Option<(String, String)> {
         .cloned()
 }
 
+/// Where to act on it, when its machine can be reached.
+pub(crate) fn route(entry: &Entry, cx: &App) -> Option<Scope> {
+    let scope = match &entry.scope {
+        Some(scope) => chat::route(scope, cx),
+        None => {
+            let here = || Workspace::get(cx).local_id().workspace.clone();
+            Some(Scope::local(
+                owner(entry, cx).map_or_else(here, |(ws, _)| ws),
+            ))
+        }
+    };
+    scope.filter(Scope::is_connected)
+}
+
 fn show_doc(entry: &Entry, doc: Doc, cx: &mut App) {
     let owner = owner(entry, cx);
-    if let (Some(scope), Some((_, workset))) = (&entry.scope, &owner) {
-        chat::show_scoped(scope.clone(), workset.clone(), doc, cx);
-    } else if let Some((workspace, workset)) = owner {
-        chat::show_scoped(ScopeId::local(workspace), workset, doc, cx);
-    } else if Workspace::get(cx).scope().id().is_local() {
-        chat::show_owned(None, doc, cx);
-    }
+    let w = Workspace::get(cx);
+    let scope = match (&entry.scope, &owner) {
+        (Some(scope), _) => scope.clone(),
+        (None, Some((ws, _))) => ScopeId::local(ws.clone()),
+        (None, None) => w.local_id().clone(),
+    };
+    let set = owner.map_or_else(|| w.session_id_in(&scope).to_owned(), |(_, id)| id);
+    chat::show_scoped(scope, set, doc, cx);
 }
 
 pub(crate) fn open(entry: &Entry, cx: &mut App) {
@@ -225,20 +200,13 @@ pub(crate) fn open(entry: &Entry, cx: &mut App) {
                 .scope
                 .clone()
                 .unwrap_or_else(|| Workspace::get(cx).local_id().clone());
-            let scope = if let Some(scope) = &entry.scope {
-                chat::route(scope, cx)
-            } else {
-                let ws = owner(entry, cx)
-                    .map(|(ws, _)| ws)
-                    .unwrap_or_else(|| scope_id.workspace.clone());
-                Some(Scope::local(ws))
-            };
+            let scope = route(entry, cx);
             let mut shas = vec![review.head.clone()];
             if let Some(oldest) = &review.oldest {
                 shas.push(oldest.clone());
             }
             let preferred = review.file.clone();
-            if let Some(scope) = scope.filter(Scope::is_connected) {
+            if let Some(scope) = scope {
                 let (entry, repo, task, round, finding) = (
                     entry.clone(),
                     repo.to_owned(),
@@ -292,8 +260,8 @@ pub(crate) fn open(entry: &Entry, cx: &mut App) {
                 .scope
                 .clone()
                 .unwrap_or_else(|| Workspace::get(cx).local_id().clone());
-            if entry.scope.is_none() {
-                kernel::waiting::mark_council_seen(repo, task, round, cx);
+            if let Some(scope) = chat::route(&scope_id, cx) {
+                council::read(&scope, [repo, task, round], cx);
             }
             council::round_doc(&scope_id, repo, task, round, Some(finding), cx)
         }

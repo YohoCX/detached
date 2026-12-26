@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use detached_core::processes::gate::failed_lines;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Color {
     /// One of the theme's 16.
@@ -141,17 +143,23 @@ fn section(s: &str) -> Option<(usize, bool, bool)> {
     Some((s.len() - r.len(), start, collapsed))
 }
 
+/// The length of the time GitHub puts before a line.
+fn stamp(s: &str) -> usize {
+    match s.find(' ') {
+        Some(at) if at > 1 && s[..at].ends_with('Z') => at + 1,
+        _ => 0,
+    }
+}
+
 /// GitHub's `[<ts>Z ]##[group]` or `##[endgroup]` at the start of `s`: its length and whether it
 /// opens a group.
 fn group(s: &str) -> Option<(usize, bool)> {
-    let ws = s.find(char::is_whitespace).unwrap_or(s.len());
-    let ts = ws >= 2 && s[..ws].ends_with('Z') && s[ws..].starts_with(' ');
     let marker = |at: usize| {
         let r = &s[at..];
         let open = r.starts_with("##[group]");
         (open || r.starts_with("##[endgroup]")).then_some((at + if open { 9 } else { 12 }, open))
     };
-    ts.then(|| marker(ws + 1)).flatten().or_else(|| marker(0))
+    marker(stamp(s)).or_else(|| marker(0))
 }
 
 /// Pads tabs to the next multiple of 8 columns, as `white-space: pre` shows them.
@@ -357,6 +365,26 @@ pub fn visible(lines: &[Line]) -> Vec<usize> {
     out
 }
 
+/// The indexes of the lines that say what failed; the last lines when none does.
+pub fn failing(lines: &[Line]) -> Vec<usize> {
+    let texts = lines
+        .iter()
+        .map(|line| line.spans.iter().map(|s| s.text.as_str()).collect());
+    let texts: Vec<String> = texts.collect();
+    // GitHub marks an error as `##[error]`.
+    let plain = texts
+        .iter()
+        .map(|text| text[stamp(text)..].trim_start_matches("##["));
+    let said = failed_lines(plain);
+    if !said.is_empty() {
+        return said;
+    }
+    let mut last: Vec<_> = (0..lines.len())
+        .filter(|&i| !texts[i].trim().is_empty())
+        .collect();
+    last.split_off(last.len().saturating_sub(12))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -549,5 +577,17 @@ mod tests {
         assert_eq!((lines[0].head, lines[2].head), (head(Some(1)), head(None)));
         let shown = visible(&lines).into_iter().map(|i| &lines[i]);
         assert_eq!(texts(shown), ["Run tests", "Post"]);
+    }
+
+    #[test]
+    fn what_failed_is_told_with_its_place_or_by_the_last_lines() {
+        let told = |log: &str| failing(&parse(&[log]));
+        let log = "building\ntest result: ok. 3 passed; 0 failed\n\x1b[31merror[E0308]\x1b[0m: no\n  --> src/a.rs:3\nbye\n";
+        assert_eq!(told(log), [2, 3]);
+        let stamped = "2026-01-02T03:04:05.6Z ok\n2026-01-02T03:04:05.7Z ##[error]Exit code 1\n";
+        assert_eq!(told(stamped), [1]);
+        let silent: String = (0..20).map(|n| format!("line {n}\n\n")).collect();
+        assert_eq!(told(&silent), (8..20).map(|n| n * 2).collect::<Vec<_>>());
+        assert_eq!(told(""), [0; 0]);
     }
 }

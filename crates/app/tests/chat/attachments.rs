@@ -383,7 +383,7 @@ fn multi_repo_session_chat_attachments_mentions_and_relative_links_cover_sibling
     });
     app.foreground_executor().block_test(add).unwrap();
     wait_until(app, |cx| {
-        cx.workspace(|w, _| w.session_repos().iter().any(|r| r.path == web_str))
+        cx.workspace(|w, cx| w.view(cx).session_repos().iter().any(|r| r.path == web_str))
     });
 
     // Item 8: attaching a sibling `web` file before turn 1 is not marked outside the repo.
@@ -419,8 +419,8 @@ fn multi_repo_session_chat_attachments_mentions_and_relative_links_cover_sibling
 
     click_agent_link(app, "Bare web");
     wait_until(app, |cx| cx.find("doc.file.web-only.txt").is_some());
-    assert!(app.workspace(|w, _| matches!(
-        w.shown(),
+    assert!(app.workspace(|w, cx| matches!(
+        w.view(cx).shown(),
         Some(Doc::File(loc)) if loc.repo == web_str && loc.path == "web-only.txt" && loc.line == Some(2)
     )));
 
@@ -445,8 +445,8 @@ fn multi_repo_session_chat_attachments_mentions_and_relative_links_cover_sibling
         w.click_at("chat.items", at, cx);
     });
     wait_until(app, |cx| cx.find("doc.file.shared.txt").is_some());
-    assert!(app.workspace(|w, _| matches!(
-        w.shown(),
+    assert!(app.workspace(|w, cx| matches!(
+        w.view(cx).shown(),
         Some(Doc::File(loc)) if loc.repo == web_str && loc.path == "shared.txt"
     )));
 }
@@ -538,8 +538,9 @@ fn single_repo_chat_and_removed_session_repo_mark_sibling_attachments_outside(
     app.click(SharedString::from(format!("sessions.row.{session_id}")));
     app.update(|w, cx| detached_app::actions::dispatch(w, cx, "agent.chat"));
     wait_until(app, |cx| cx.find("chat.composer").is_some());
-    let web_wt = app.workspace(|w, _| {
-        w.session_repos()
+    let web_wt = app.workspace(|w, cx| {
+        w.view(cx)
+            .session_repos()
             .iter()
             .find(|r| r.name == "web")
             .unwrap()
@@ -558,7 +559,7 @@ fn single_repo_chat_and_removed_session_repo_mark_sibling_attachments_outside(
     });
     app.foreground_executor().block_test(drop_job).unwrap();
     wait_until(app, |cx| {
-        cx.workspace(|w, _| w.session_repos().iter().all(|r| r.path != web_wt))
+        cx.workspace(|w, cx| w.view(cx).session_repos().iter().all(|r| r.path != web_wt))
     });
     let dropped_file = PathBuf::from(&web_wt).join("drop-me.txt");
     paste_files(app, &[&dropped_file]);

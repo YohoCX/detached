@@ -972,6 +972,8 @@ pub struct App {
     pub(crate) text_rendering_mode: Rc<Cell<TextRenderingMode>>,
 
     pub(crate) window_update_stack: Vec<WindowId>,
+    /// The window whose work runs now.
+    at_hand: Cell<Option<WindowId>>,
     pub(crate) mode: GpuiMode,
     pub(crate) cursor_hide_mode: CursorHideMode,
     pub(crate) reduce_motion: bool,
@@ -1044,6 +1046,7 @@ impl App {
                 new_entity_observers: SubscriberSet::new(),
                 windows: SlotMap::with_key(),
                 window_update_stack: Vec::new(),
+                at_hand: Cell::new(None),
                 window_handles: FxHashMap::default(),
                 focus_handles: Arc::new(RwLock::new(FocusMap::default())),
                 keymap: Rc::new(RefCell::new(Keymap::default())),
@@ -1501,7 +1504,9 @@ impl App {
             .insert(window_handle.id, tracked_entities);
     }
 
-    pub(crate) fn new_observer(&mut self, key: EntityId, value: Handler) -> Subscription {
+    pub(crate) fn new_observer(&mut self, key: EntityId, mut value: Handler) -> Subscription {
+        let window = self.window_at_hand();
+        let value: Handler = Box::new(move |cx| cx.at_window(window, |cx| value(cx)));
         let (subscription, activate) = self.observers.insert_pending(key, value);
         self.defer(move |_| activate());
         subscription
@@ -1549,8 +1554,12 @@ impl App {
     pub(crate) fn new_subscription(
         &mut self,
         key: EntityId,
-        value: (TypeId, Listener),
+        (event, mut listener): (TypeId, Listener),
     ) -> Subscription {
+        let window = self.window_at_hand();
+        let listener: Listener =
+            Box::new(move |event, cx| cx.at_window(window, |cx| listener(event, cx)));
+        let value = (event, listener);
         let (subscription, activate) = self.event_listeners.insert_pending(key, value);
         self.defer(move |_| activate());
         subscription
@@ -1620,7 +1629,7 @@ impl App {
             match Window::new(handle.into(), options, cx) {
                 Ok(mut window) => {
                     cx.window_update_stack.push(id);
-                    let root_view = build_root_view(&mut window, cx);
+                    let root_view = cx.at_window(Some(id), |cx| build_root_view(&mut window, cx));
                     cx.window_update_stack.pop();
                     window.root.replace(root_view.into());
                     window.defer(cx, |window: &mut Window, cx| window.appearance_changed(cx));
@@ -1629,7 +1638,7 @@ impl App {
                     // this didn't cause any issues on non windows platforms as it seems we always won the race to on_request_frame
                     // on windows we quite frequently lose the race and return a window that has never rendered, which leads to a crash
                     // where DispatchTree::root_node_id asserts on empty nodes
-                    let clear = window.draw(cx);
+                    let clear = cx.at_window(Some(id), |cx| window.draw(cx));
                     clear.clear(cx);
 
                     cx.window_handles.insert(id, window.handle);
@@ -2381,6 +2390,7 @@ impl App {
             app: self.this.clone(),
             background_executor: self.background_executor.clone(),
             foreground_executor: self.foreground_executor.clone(),
+            window: self.window_at_hand(),
         }
     }
 
@@ -2485,9 +2495,36 @@ impl App {
     /// Schedules the given function to be run at the end of the current effect cycle, allowing entities
     /// that are currently on the stack to be returned to the app.
     pub fn defer(&mut self, f: impl FnOnce(&mut App) + 'static) {
+        let window = self.window_at_hand();
         self.push_effect(Effect::Defer {
-            callback: Box::new(f),
+            callback: Box::new(move |cx| cx.at_window(window, f)),
         });
+    }
+
+    /// The window whose work runs now: the one being updated, or the one in which this callback or
+    /// task was begun.
+    pub fn window_at_hand(&self) -> Option<WindowId> {
+        self.at_hand.get()
+    }
+
+    /// Runs `f` as work of `window`.
+    pub fn at_window<R>(&mut self, window: Option<WindowId>, f: impl FnOnce(&mut Self) -> R) -> R {
+        let outer = self.at_hand.replace(window);
+        let result = f(self);
+        self.at_hand.set(outer);
+        result
+    }
+
+    /// [`App::at_window`] for what only reads.
+    pub fn read_at_window<R>(
+        &self,
+        window: Option<WindowId>,
+        f: impl FnOnce(&Self) -> R,
+    ) -> R {
+        let outer = self.at_hand.replace(window);
+        let result = f(self);
+        self.at_hand.set(outer);
+        result
     }
 
     /// Accessor for the application's asset source, which is provided when constructing the `App`.
@@ -2610,10 +2647,11 @@ impl App {
         &mut self,
         mut f: impl FnMut(&mut Self) + 'static,
     ) -> Subscription {
+        let window = self.window_at_hand();
         let (subscription, activate) = self.global_observers.insert_pending(
             TypeId::of::<G>(),
             Box::new(move |cx| {
-                f(cx);
+                cx.at_window(window, |cx| f(cx));
                 true
             }),
         );
@@ -2679,11 +2717,12 @@ impl App {
     where
         T: 'static,
     {
+        let window = self.window_at_hand();
         self.release_listeners.insert(
             handle.entity_id(),
             Box::new(move |entity, cx| {
                 let entity = entity.downcast_mut().expect("invalid entity type");
-                on_release(entity, cx)
+                cx.at_window(window, |cx| on_release(entity, cx))
             }),
         )
     }
@@ -3272,7 +3311,9 @@ impl App {
             let root_view = window.root.clone().unwrap();
 
             cx.window_update_stack.push(window.handle.id);
-            update(Some((root_view, &mut window, cx)));
+            cx.at_window(Some(window.handle.id), |cx| {
+                update(Some((root_view, &mut window, cx)))
+            });
             fn trail(window_id: WindowId, window: Box<Window>, cx: &mut App) -> Option<()> {
                 cx.window_update_stack.pop();
 

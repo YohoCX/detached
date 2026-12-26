@@ -12,7 +12,7 @@ use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EntityId, FocusHandle, IntoElement,
     ParentElement, Pixels, SharedString, Styled, Window, div,
 };
-use kernel::session::{Item, State};
+use kernel::session::{Item, Session, State};
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::appear;
@@ -21,6 +21,8 @@ use kit::tokens::{radius, space};
 
 pub(super) use item::chat_scoped_repos;
 use said::Ended;
+pub(crate) use said::last_words;
+pub(crate) use work::doing_now;
 
 use super::outgoing::{Outgoing, Status};
 use super::{At, ChatView};
@@ -170,16 +172,20 @@ pub(super) enum Row {
     Docs(usize),
     /// What a turn changed.
     Changes(usize),
-    Queued(usize, String, Vec<detached_core::backend::Chip>),
     Outgoing(usize, Entity<Outgoing>),
 }
 
 impl Row {
+    /// Whether it is work up to the end of a feed `len` long, which says what the agent does.
+    fn goes_on(&self, len: usize) -> bool {
+        matches!(self, Self::Work(i, n) if i + n == len)
+    }
+
     pub(super) fn first(&self) -> usize {
         match self {
             Self::Divider(i) | Self::Item(i) | Self::Docs(i) | Self::Changes(i) => *i,
             Self::Answer(i, _) | Self::Work(i, _) => *i,
-            Self::Queued(i, ..) | Self::Outgoing(i, _) => *i,
+            Self::Outgoing(i, _) => *i,
         }
     }
 }
@@ -426,21 +432,12 @@ impl ChatView {
             }
         }
         if chat.is_mirror() {
-            let mut index = feed.len();
-            if let Some(session) = chat.current() {
-                for (text, chips) in session.read(cx).queued() {
-                    out.push(Row::Queued(index, text, chips));
-                    index += 1;
-                }
-            }
             self.outgoing
                 .retain(|entry| !entry.read(cx).in_transcript(chat, cx));
-            for entry in &self.outgoing {
-                if entry.read(cx).status(chat, cx) != Status::Queued {
-                    out.push(Row::Outgoing(index, entry.clone()));
-                    index += 1;
-                }
-            }
+            let on_way =
+                |entry: &&Entity<Outgoing>| entry.read(cx).status(chat, cx) != Status::Queued;
+            let on_way = self.outgoing.iter().filter(on_way).cloned().enumerate();
+            out.extend(on_way.map(|(i, entry)| Row::Outgoing(feed.len() + i, entry)));
         }
         let transcript = Rc::new(Transcript {
             stamp,
@@ -560,7 +557,7 @@ impl ChatView {
 
     pub(super) fn transcript_row(
         &mut self,
-        row: Row,
+        (row, last): (Row, bool),
         feed: &[At],
         pane_h: Pixels,
         window: &mut Window,
@@ -568,10 +565,6 @@ impl ChatView {
     ) -> AnyElement {
         let row = match row {
             Row::Outgoing(i, entry) => return self.outgoing_row(i, &entry, cx),
-            Row::Queued(i, text, chips) => {
-                let names = chips.into_iter().map(|c| c.name).collect();
-                return self.delivery_row(i, text, names, (Status::Queued, None), Vec::new());
-            }
             Row::Divider(cut) => return self.divider(cut),
             other => other,
         };
@@ -588,12 +581,10 @@ impl ChatView {
             Row::Changes(from) => self.prepare_changes_focus(*from, feed, window, cx),
             _ => HashMap::new(),
         };
-        // The act in it is what the last row does.
-        let live = matches!(row, Row::Work(i, n) if i + n == feed.len());
         let ctx = RowCtx {
             pane_h,
             focus,
-            live,
+            live: last && row.goes_on(feed.len()),
         };
         let cx: &App = cx;
         let chat = self.session.read(cx);
@@ -617,17 +608,12 @@ impl ChatView {
                     .is_mirror()
                     .then(|| chat.sessions[session].read(cx).prompt_state_at(index))
                     .flatten();
-                let el = match state {
-                    Some(state) => div()
+                let el = match state.and_then(|state| Status::from(state).label(i)) {
+                    Some(label) => div()
                         .flex()
                         .flex_col()
                         .child(el)
-                        .child(
-                            div()
-                                .flex()
-                                .justify_end()
-                                .child(Status::from(state).label(i)),
-                        )
+                        .child(div().flex().justify_end().child(label))
                         .into_any_element(),
                     None => el,
                 };
@@ -658,7 +644,7 @@ impl ChatView {
                 Some(el) => (from, el),
                 None => return div().into_any_element(),
             },
-            Row::Outgoing(..) | Row::Queued(..) | Row::Divider(..) => unreachable!(),
+            Row::Outgoing(..) | Row::Divider(..) => unreachable!(),
         };
         let gap = row_gap(
             i.checked_sub(1).and_then(peek).map(|(_, it)| it),
@@ -686,20 +672,21 @@ impl ChatView {
 
     /// Under the last row: what the agent does, unless that row is its work and says so itself.
     pub(super) fn last_line(&self, cx: &App) -> Option<AnyElement> {
-        let rows = &self.transcript.as_ref()?.rows;
-        match rows.last() {
-            Some(Row::Work(..)) => None,
-            _ => self.working_line(cx),
-        }
+        let transcript = self.transcript.as_ref()?;
+        let said = (transcript.rows.last()).is_some_and(|row| row.goes_on(transcript.items.len()));
+        (!said).then(|| self.working_line(cx)).flatten()
     }
 
     fn tool_state(&self, (k, i): At, tool: &Tool, cx: &App) -> ToolState {
-        let s = self.session.read(cx).sessions[k].read(cx);
-        match tool.status.as_deref() {
-            Some("completed") => ToolState::Done,
-            Some("failed") => ToolState::Failed,
-            _ if i >= s.history && s.state == State::Running => ToolState::Running,
-            _ => ToolState::Unknown,
-        }
+        step_state(self.session.read(cx).sessions[k].read(cx), i, tool)
+    }
+}
+
+fn step_state(s: &Session, i: usize, tool: &Tool) -> ToolState {
+    match tool.status.as_deref() {
+        Some("completed") => ToolState::Done,
+        Some("failed") => ToolState::Failed,
+        _ if i >= s.history && s.state == State::Running => ToolState::Running,
+        _ => ToolState::Unknown,
     }
 }

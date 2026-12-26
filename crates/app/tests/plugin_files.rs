@@ -219,7 +219,7 @@ fn private_files_stand_under_their_name_in_files_with_new(cx: &mut TestAppContex
     app.input("users");
     app.click("tree.private.create");
     wait_until(app, |cx| {
-        let Some(Doc::Loose(path)) = cx.workspace(|w, _| w.shown().cloned()) else {
+        let Some(Doc::Loose(path)) = cx.workspace(|w, cx| w.view(cx).shown().cloned()) else {
             return false;
         };
         let tab = gpui_kit::SharedString::from(format!("doc.loose.{path}"));

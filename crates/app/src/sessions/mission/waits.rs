@@ -3,38 +3,47 @@
 use std::rc::Rc;
 
 use detached_core::sessions::tasks::State as TaskState;
-use gpui_kit::{App, Context, InteractiveElement, MouseButton, ParentElement, Window, div};
+use gpui_kit::{
+    AnyElement, App, Context, InteractiveElement, MouseButton, ParentElement, Window, div,
+};
 use kernel::council::live;
 use kernel::council::owner::council_mission;
 use kernel::doc::Doc;
-use kernel::session::plan_loop::{self, StepState};
 use kernel::waiting::{Entry, Kind, waits_in};
 use kernel::workspace::Workspace;
-use kit::controls::{State as MarkState, button, mark};
+use kit::controls::{Button, State as MarkState, button, mark};
 use kit::patterns::{ListRow, Section, list_row, section};
 
-use super::super::api;
 use super::Mission;
 use super::tasks::task_title;
 use crate::council::council_paused;
-use crate::{chat, panel, waiting};
+use crate::{chat, council, panel, waiting};
+
+/// What the button of a row does: what a click on the row does, or its own.
+enum Act {
+    Open(&'static str),
+    Own(Button),
+}
 
 fn wait_row(
     at: usize,
     title: String,
     under: Option<String>,
     tip: String,
-    action: &'static str,
+    act: Act,
     open: impl Fn(&mut Window, &mut App) + 'static,
 ) -> ListRow {
     let open = Rc::new(open);
-    let open_btn = open.clone();
-    let btn = button(("mission.wait.open", at), action)
-        .quiet()
-        .on_click(move |_, w, cx| open_btn(w, cx));
+    let btn = match act {
+        Act::Open(label) => {
+            let open = open.clone();
+            button(("mission.wait.open", at), label).on_click(move |_, w, cx| open(w, cx))
+        }
+        Act::Own(btn) => btn,
+    };
     let btn = div()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(btn);
+        .child(btn.quiet());
     let row = list_row(("mission.wait", at), title)
         .tip(tip)
         .leading(mark(MarkState::Waiting))
@@ -93,17 +102,23 @@ fn entry_row(at: usize, entry: &Entry, cx: &App) -> ListRow {
     };
     let tip = tip_with(&title, under.as_deref());
     let entry = entry.clone();
-    wait_row(at, title, under, tip, action, move |_, cx| {
+    wait_row(at, title, under, tip, Act::Open(action), move |_, cx| {
         waiting::open(&entry, cx)
     })
 }
 
-/// Without those of the chat `beside` the panel, which shows them itself.
-pub(super) fn group(beside: Option<Doc>, cx: &Context<Mission>) -> Option<Section> {
+/// Without those of the chat `beside` the panel, which shows them itself. The task that is being
+/// `answered` has its question whole and the field under it.
+pub(super) fn group(
+    beside: Option<Doc>,
+    mut answered: Option<(u32, AnyElement)>,
+    cx: &Context<Mission>,
+) -> Option<Section> {
     let w = Workspace::get(cx);
     let scope = w.scope().id();
     let session_id = w.session_id();
     let mut rows = Vec::new();
+    let mut below = None;
 
     let beside = match beside {
         Some(Doc::Chat { repo, n }) => chat::find(&repo, n, cx),
@@ -132,38 +147,8 @@ pub(super) fn group(beside: Option<Doc>, cx: &Context<Mission>) -> Option<Sectio
             title,
             under,
             tip,
-            "Open",
+            Act::Own(council::go_on(("mission.wait.open", rows.len()), &run, cx)),
             move |w, cx| panel::open_doc(doc.clone(), w, cx),
-        ));
-    }
-
-    for plan in plan_loop::plans(scope, cx) {
-        let StepState::Paused(why) = &plan.state else {
-            continue;
-        };
-        if plan.workset != session_id {
-            continue;
-        }
-        let title = format!("Step {} of {} is paused", plan.step.index, plan.total);
-        let under = (!why.is_empty()).then(|| why.clone());
-        let tip = tip_with(&title, under.as_deref());
-        let (plan_scope, conductor) = (scope.clone(), plan.conductor.clone());
-        let id = session_id.to_owned();
-        rows.push(wait_row(
-            rows.len(),
-            title,
-            under,
-            tip,
-            "Open",
-            move |w, cx| {
-                let found = kernel::chat::all(&plan_scope, cx)
-                    .find(|c| c.read(cx).shows(&conductor, cx))
-                    .cloned();
-                match found {
-                    Some(chat) => chat::show_chat(&chat, cx),
-                    None => api::resume(&id, w, cx),
-                }
-            },
         ));
     }
 
@@ -171,26 +156,40 @@ pub(super) fn group(beside: Option<Doc>, cx: &Context<Mission>) -> Option<Sectio
         let view = cx.entity();
         for task in list.tasks.iter().filter(|t| t.state == TaskState::Waiting) {
             let title = task_title(&task.title);
-            let under = task.why.clone().filter(|w| !w.is_empty());
+            let under = task
+                .why
+                .as_deref()
+                .filter(|w| !w.is_empty())
+                .map(str::to_owned);
             let tip = tip_with(&title, under.as_deref());
             let id = task.id;
             let view = view.clone();
-            rows.push(wait_row(
+            let row = wait_row(
                 rows.len(),
                 title,
                 under,
                 tip,
-                "Answer",
+                Act::Open("Answer"),
                 move |w, cx| {
                     view.update(cx, |this, cx| this.tasks.tell(id, w, cx));
                 },
-            ));
+            );
+            rows.push(match answered.take_if(|(of, _)| *of == id) {
+                Some((_, field)) => {
+                    below = Some((rows.len(), field));
+                    row.whole()
+                }
+                None => row,
+            });
         }
     }
 
     (!rows.is_empty()).then(|| {
-        section("mission.waits", "Waits for you")
-            .count(rows.len())
-            .rows(rows)
+        let waits = section("mission.waits", "Waits for you").count(rows.len());
+        let waits = waits.rows(rows);
+        match below {
+            Some((at, answer)) => waits.below(at, answer),
+            None => waits,
+        }
     })
 }

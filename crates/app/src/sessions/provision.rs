@@ -1,23 +1,21 @@
 use std::collections::HashMap;
 
-use detached_core::git::worktree::{Cleanup, Preview};
+use detached_core::error::Error;
+use detached_core::git::worktree::Preview;
+use detached_core::said::Refusal;
 use detached_core::sessions::{Candidate, Request, Stage, Workset};
 use detached_core::types::RepoInfo;
-use gpui_kit::{AnyView, App, AppContext, Context, Entity, Global, Task, WeakEntity, Window};
+use gpui_kit::{AnyView, App, AppContext, Context, Entity, Task, WeakEntity, Window};
 use kernel::activity::Activity;
-use kernel::calls::{EditSession, InspectWorktrees, RunWorkset, Scope, ScopeId, WorksetRun};
-use kernel::workset::Change;
+use kernel::calls::{EditSession, RunWorkset, Scope, ScopeId, WorksetRun};
+use kernel::own::{owned, set_own};
 use kernel::workspace::Workspace;
 use kit::controls::{FieldEvent, FieldState};
 
-use super::away::{archive_now, at_work, close_shells};
+use super::away::{archive_now, at_work};
 
 mod view;
 pub(crate) use super::away::archive;
-pub(super) use view::cleanup_text;
-
-struct Controller(WeakEntity<Sheet>);
-impl Global for Controller {}
 
 pub fn overlay(window: &mut Window, cx: &mut App) -> AnyView {
     let sheet = cx.new(|cx| {
@@ -43,15 +41,16 @@ pub fn overlay(window: &mut Window, cx: &mut App) -> AnyView {
             busy: false,
             stop: false,
             error: None,
+            looks_away: false,
             retries: HashMap::new(),
         }
     });
-    cx.set_global(Controller(sheet.downgrade()));
+    set_own(sheet.downgrade(), cx);
     sheet.into()
 }
 
 fn sheet(cx: &App) -> Option<Entity<Sheet>> {
-    cx.try_global::<Controller>().and_then(|c| c.0.upgrade())
+    owned::<WeakEntity<Sheet>>(cx).and_then(WeakEntity::upgrade)
 }
 
 pub(crate) fn recipe_accepted(scope: &ScopeId, repo: &str, cx: &mut App) {
@@ -108,24 +107,19 @@ fn form(set: Workset, window: &mut Window, cx: &mut App) {
                 .into_iter()
                 .enumerate()
                 .map(|(i, repo)| {
-                    let mut field = |hint: &'static str| {
-                        cx.new(|cx| FieldState::new(window, cx).placeholder(hint))
-                    };
-                    let branch = field("The branch above");
-                    let base = field("A branch or a commit");
-                    for state in [&branch, &base] {
-                        cx.subscribe(state, |s: &mut Sheet, _, e: &FieldEvent, cx| {
-                            if matches!(e, FieldEvent::Change) {
-                                s.preview(cx);
-                            }
-                        })
-                        .detach();
-                    }
+                    let branch =
+                        cx.new(|cx| FieldState::new(window, cx).placeholder("The branch above"));
+                    cx.subscribe(&branch, |s: &mut Sheet, _, e: &FieldEvent, cx| {
+                        if matches!(e, FieldEvent::Change) {
+                            s.preview(cx);
+                        }
+                    })
+                    .detach();
                     Row {
                         repo,
                         i,
                         branch,
-                        base,
+                        base: String::new(),
                         checked: false,
                         customize: false,
                         preview: None,
@@ -174,14 +168,7 @@ fn manage(scope: Scope, set: Workset, mode: Manage, cx: &mut App) {
             s.loading = None;
             s.candidates = None;
             s.error = None;
-            s.dialog = Some(Dialog::Manage(Management {
-                scope,
-                set,
-                mode,
-                rows: vec![],
-                confirm: None,
-            }));
-            s.load_cleanup(cx);
+            s.dialog = Some(Dialog::Manage(Management { scope, set, mode }));
             cx.refresh_windows();
         });
     }
@@ -218,21 +205,6 @@ pub(crate) fn drop_members_now(id: String, repos: Vec<String>, cx: &mut App) {
         }
     })
     .detach();
-}
-
-pub fn cleanup(scope: Scope, set: Workset, cx: &mut App) {
-    manage(scope, set, Manage::Cleanup(None), cx);
-}
-
-pub fn remove_member(repo: String, cx: &mut App) {
-    if let Some(set) = selected(cx) {
-        manage(
-            Workspace::get(cx).scope().clone(),
-            set,
-            Manage::Cleanup(Some(repo)),
-            cx,
-        );
-    }
 }
 
 pub fn resume(scope: Scope, set: Workset, window: &mut Window, cx: &mut App) {
@@ -279,17 +251,17 @@ struct Row {
     repo: RepoInfo,
     i: usize,
     branch: Entity<FieldState>,
-    base: Entity<FieldState>,
+    /// What Git starts it from; empty for the usual one.
+    base: String,
     checked: bool,
     customize: bool,
-    preview: Option<Result<Preview, String>>,
+    preview: Option<Result<Preview, Refusal>>,
     adopt: bool,
 }
 
 impl Row {
     fn request(&self, branch: &str, cx: &App) -> Request {
         let value = self.branch.read(cx).value();
-        let base = self.base.read(cx).value().trim().to_owned();
         Request {
             repo: self.repo.path.clone(),
             branch: if value.is_empty() {
@@ -297,7 +269,7 @@ impl Row {
             } else {
                 value.to_string()
             },
-            base: (!base.is_empty()).then_some(base),
+            base: (!self.base.is_empty()).then(|| self.base.clone()),
         }
     }
 }
@@ -305,7 +277,6 @@ impl Row {
 #[derive(Clone)]
 enum Manage {
     Archive,
-    Cleanup(Option<String>),
     Resume(bool),
 }
 
@@ -313,8 +284,6 @@ struct Management {
     scope: Scope,
     set: Workset,
     mode: Manage,
-    rows: InspectWorktrees,
-    confirm: Option<String>,
 }
 
 struct Sheet {
@@ -326,6 +295,8 @@ struct Sheet {
     busy: bool,
     stop: bool,
     error: Option<String>,
+    /// It makes room for what it has shown over the page.
+    looks_away: bool,
     retries: HashMap<String, Entity<FieldState>>,
 }
 
@@ -413,31 +384,6 @@ impl Sheet {
         }
     }
 
-    fn load_cleanup(&mut self, cx: &mut Context<Self>) {
-        let Some(Dialog::Manage(m)) = &self.dialog else {
-            return;
-        };
-        if !matches!(m.mode, Manage::Cleanup(_)) {
-            return;
-        }
-        let task = m.scope.inspect_worktrees(cx, m.set.id.clone());
-        self.loading = Some(cx.spawn(async move |this, cx| {
-            let result = task.await;
-            _ = this.update(cx, |s, cx| {
-                s.loading = None;
-                match result {
-                    Ok(rows) => {
-                        if let Some(Dialog::Manage(m)) = &mut s.dialog {
-                            m.rows = rows;
-                        }
-                    }
-                    Err(e) => s.error = Some(e.to_string()),
-                }
-                cx.notify();
-            });
-        }));
-    }
-
     fn commit_manage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Dialog::Manage(m)) = &self.dialog else {
             return;
@@ -448,66 +394,19 @@ impl Sheet {
         self.stop = false;
         let (scope, set, mode) = (m.scope.clone(), m.set.clone(), m.mode.clone());
         match mode {
-            Manage::Cleanup(filter) => {
-                let force = m.confirm.is_some();
-                let expected: Vec<_> = m
-                    .rows
-                    .iter()
-                    .filter(|(member, p)| match &m.confirm {
-                        Some(repo) => &member.repo == repo,
-                        None => {
-                            filter.as_ref().is_none_or(|r| r == &member.repo)
-                                && p.as_ref().is_ok_and(Cleanup::clean)
-                        }
-                    })
-                    .map(|(m, _)| m.clone())
-                    .collect();
-                let repos: Vec<_> = expected.iter().map(|m| m.repo.clone()).collect();
-                let drop_member = filter.is_some() && set.archived.is_none();
-                if repos.is_empty() || self.refuse(&scope, &set, Some(&repos), cx) {
-                    return;
-                }
-                close_shells(&scope, &expected, window, cx);
-                let Some(Dialog::Manage(m)) = &mut self.dialog else {
-                    return;
-                };
-                m.confirm = None;
-                let run = RunWorkset::Change {
-                    id: set.id,
-                    repos,
-                    action: Change::Remove {
-                        force,
-                        drop_member,
-                        expected,
-                    },
-                };
-                self.run(scope, run, window, cx);
-            }
             Manage::Resume(true) => self.run(scope, RunWorkset::Resume(set.id), window, cx),
             Manage::Resume(false) => self.commit(scope, EditSession::Resume(set.id), window, cx),
-            Manage::Archive => {
-                if !self.refuse(&scope, &set, None, cx) {
+            Manage::Archive => match at_work(&scope, &set, cx) {
+                Some(why) => {
+                    self.error = Some(why);
+                    cx.notify();
+                }
+                None => {
                     self.close(cx);
                     archive_now(set, window, cx);
                 }
-            }
+            },
         }
-    }
-
-    fn refuse(
-        &mut self,
-        scope: &Scope,
-        set: &Workset,
-        repos: Option<&[String]>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let why = at_work(scope, set, repos, cx);
-        let refused = why.is_some();
-        if refused {
-            self.error = why;
-            cx.notify();
-        }
-        refused
     }
 
     fn commit(
@@ -544,8 +443,7 @@ impl Sheet {
                     }
                     Ok(None) => s.close(cx),
                     Err(e) => {
-                        if e.to_string()
-                            .contains("Confirm recreating the missing worktrees")
+                        if matches!(e, Error::Refused(Refusal::Recreate(_)))
                             && let Some(Dialog::Manage(m)) = &mut s.dialog
                             && matches!(m.mode, Manage::Resume(false))
                         {
@@ -629,15 +527,6 @@ impl Sheet {
                     return;
                 }
                 match &s.dialog {
-                    Some(Dialog::Manage(m)) => {
-                        if matches!(m.mode, Manage::Cleanup(Some(_)))
-                            && !set.members.iter().any(|m| m.error.is_some())
-                        {
-                            s.close(cx);
-                        } else {
-                            s.load_cleanup(cx);
-                        }
-                    }
                     Some(Dialog::Result(..))
                         if !reopening
                             && !stopped
@@ -701,11 +590,7 @@ impl Sheet {
         let (Some((scope, _)), Some(op)) = (&self.op, self.current_op(cx)) else {
             return;
         };
-        if scope.id().is_local() {
-            Activity::cancel_op(op.id, cx);
-        } else if let Some((boot, _)) = Activity::global(cx).read(cx).host_ops(scope.id()) {
-            Activity::cancel_host_op(scope, boot, op.id, cx).detach();
-        }
+        Activity::cancel_in(scope, op.id, cx);
         self.op = None;
     }
 

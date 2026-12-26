@@ -7,7 +7,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::mode::Stage;
-use super::record::{self, Disposition, End, Event, Found, State, Status};
+use super::record::{self, Disposition, End, Event, Found, State, Status, Subject};
 use super::{Finding as Card, Run, brief, run};
 use crate::env::Env;
 use crate::error::{Error, Result};
@@ -19,6 +19,8 @@ use crate::state::AppState;
 const NEAR: u32 = 3;
 /// How many earlier findings a verifier sees beside one.
 const BESIDE: usize = 3;
+/// In how many rounds a change must have grown to say so.
+const GROWS: usize = 3;
 
 /// An earlier finding a round tracks, its lines mapped to the round's head.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -230,6 +232,11 @@ fn standing(s: &State) -> impl Iterator<Item = &Found> {
     };
     s.heads()
         .filter(move |f| f.unverified.is_none() && !aside(f))
+}
+
+/// Whether the round left something to mend.
+pub fn wants_fixes(s: &State) -> bool {
+    standing(s).next().is_some()
 }
 
 /// Whether `s` raised a standing finding within a few lines of `f`'s.
@@ -460,6 +467,48 @@ pub fn rounds(core: &AppState, repo: &Path, task: &str) -> Result<Vec<(String, S
     }
     all.sort_by(|a, b| (a.1.at, &a.0).cmp(&(b.1.at, &b.0)));
     Ok(all)
+}
+
+/// Lines of the change `now` and at the rounds before it, oldest first, when each round of fixes
+/// made it bigger; empty under `GROWS` rounds.
+pub fn growth(core: &AppState, repo: &Path, task: &str, now: &Subject) -> Result<Vec<u32>> {
+    let env = core.env();
+    let size = |s: &Subject| -> Result<u32> {
+        let range = format!(
+            "{}...{}",
+            brief::sha(&s.base_sha)?,
+            brief::sha(&s.head_sha)?
+        );
+        let stat = runner::out(
+            &env,
+            repo,
+            &["diff", "--shortstat", &range, "--"],
+            Kind::Read,
+        )?;
+        let lines = stat.split(',').skip(1);
+        Ok(lines
+            .filter_map(|l| l.split_whitespace().next()?.parse::<u32>().ok())
+            .sum())
+    };
+    let (mut sizes, mut head) = (vec![size(now)?], now.head_sha.clone());
+    for (_, round) in rounds(core, repo, task)?.iter().rev() {
+        let Some(started) = &round.started else {
+            continue;
+        };
+        if started.subject.head_sha == head {
+            continue;
+        }
+        let was = size(&started.subject)?;
+        if !wants_fixes(round) || was >= sizes[0] {
+            break;
+        }
+        sizes.insert(0, was);
+        head.clone_from(&started.subject.head_sha);
+    }
+    Ok(match sizes.len() < GROWS {
+        true => vec![],
+        false => sizes,
+    })
 }
 
 /// The task's threads that are not fixed, each at its latest finding, mapped to `head`.

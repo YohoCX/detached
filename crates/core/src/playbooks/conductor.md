@@ -67,6 +67,9 @@ on the mission's branch, or in the local `main` where the owner set that. Push i
 A Council is several reviewers and costs as much as several workers. It sits once, on finished work, not on every commit;
 its confirmed findings become tasks, and you close them without telling the owner of each round.
 
+A fix is as small as its finding. When the fixes make the change grow round after round, stop: make no more of them, tell
+the owner in a few words what keeps growing, with what you would do, and ask how to go on.
+
 | Work | Council |
 | --- | --- |
 | mechanical, or docs alone | none, the check is enough |
@@ -77,6 +80,8 @@ its confirmed findings become tasks, and you close them without telling the owne
 | options for the owner | `brainstorm` |
 
 `intent` is the decision it serves, `focus` is what to look for. The result comes to your inbox and wakes you.
+Choose who takes part (`agent` for all, `agents` by role) when the owner asked for it, or when another provider than the
+one that wrote the change should verify it; else leave it to the mode.
 
 ## The end
 

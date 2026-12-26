@@ -69,7 +69,7 @@ pub(super) struct Transport {
     pub send: mpsc::Sender<Input>,
     pub recv: mpsc::Receiver<Input>,
     out: Option<mpsc::Sender<Value>>,
-    proc: Arc<Proc>,
+    pub proc: Arc<Proc>,
     next: u64,
 }
 
@@ -134,10 +134,6 @@ impl Transport {
             proc,
             next: 0,
         })
-    }
-
-    pub fn process_tree(&self) -> Option<crate::os::ProcessTree> {
-        self.proc.process_tree()
     }
 
     pub fn write(&self, frame: Value) -> Result<()> {

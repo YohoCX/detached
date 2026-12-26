@@ -208,12 +208,12 @@ pub mod height {
         grown(36.)
     }
 
-    /// The top of the menu, beside the window's buttons.
+    /// The top of a sheet, a setting.
     pub fn bar() -> Pixels {
         grown(44.)
     }
 
-    /// The top of a chat and the strip of the panel.
+    /// The line over the window, the strip of the panel.
     pub fn head() -> Pixels {
         grown(48.)
     }
@@ -341,7 +341,17 @@ pub mod window {
         grown(400.)
     }
 
-    /// What the system's buttons take of the strip on macOS.
+    /// The button in the middle of the line over the window that opens the search.
+    pub fn search(all: Pixels) -> Pixels {
+        (all * 0.25).clamp(grown(220.), grown(340.))
+    }
+
+    /// Under this the line over the window has no middle.
+    pub fn no_middle() -> Pixels {
+        grown(1200.)
+    }
+
+    /// What the system's buttons take of the line on macOS.
     pub const LIGHTS: Pixels = gpui_kit::px(76.);
     /// Distance from AppKit's `traffic_light_position.y` to the lights' center line.
     pub const LIGHTS_CENTER: Pixels = gpui_kit::px(13.);

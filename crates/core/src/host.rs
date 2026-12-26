@@ -29,13 +29,13 @@ const SEARCH_LIMIT: usize = 8;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Role {
     Chat,
-    /// A chat of a named session: it also starts workers and plan loops.
+    /// A chat of a named session: it also starts workers.
     Session,
     /// The session's own chat, which conducts its mission.
     Mission,
     /// A worker or draft chat: no `define`, `council`, `tracker`, `jira` or `forge`.
     Worker,
-    /// A task's or a plan step's worker: `proc`, `report_step` and `ask_lead` alone.
+    /// A task's worker: `proc`, `report_step` and `ask_lead` alone.
     Step,
     /// A Council participant or untrusted role: reports alone.
     Participant,

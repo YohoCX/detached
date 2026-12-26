@@ -23,7 +23,7 @@ fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String>
     cx.find(id)?.label().map(String::from)
 }
 
-fn open_usage(app: &mut VisualTestContext) {
+pub fn open_usage(app: &mut VisualTestContext) {
     app.update(|w, cx| detached_app::actions::dispatch(w, cx, "panel.usage"));
 }
 
@@ -31,7 +31,7 @@ fn pick_period(app: &mut VisualTestContext, index: usize) {
     app.update(|w, cx| w.within("usage.period").click(("option", index), cx));
 }
 
-fn seed_turn(
+pub fn seed_turn(
     id: &str,
     provider: &str,
     finished_at_ms: i64,
@@ -602,7 +602,7 @@ fn all_machines_is_default_merges_deduplicates_and_uses_cached_report_when_offli
             .save_turn(&seed_turn("studio-only", "codex", now, 2_000, 400, None))
             .unwrap();
     });
-    let studio_ws = studio.workspace(|w, _| w.local_id().workspace.clone());
+    let studio_ws = studio.workspace(|w, cx| w.view(cx).local_id().workspace.clone());
 
     let mut client = open_app_with(cx, |sb| {
         let store = Store::open_global(&sb.state).unwrap();
@@ -883,7 +883,7 @@ fn menu_foot_shows_the_limit_of_an_open_missions_model_else_the_default(cx: &mut
     });
     app.simulate_resize(size(px(1400.), px(900.)));
 
-    let scope = app.workspace(|w, _| w.scope().clone());
+    let scope = app.workspace(|w, cx| w.view(cx).scope().clone());
     wait_until(&mut app, |app| {
         app.update(|_, cx| {
             kernel::session::limits::get(cx, scope.clone())
@@ -892,9 +892,12 @@ fn menu_foot_shows_the_limit_of_an_open_missions_model_else_the_default(cx: &mut
                 .is_some()
         })
     });
-    assert!(label(&mut app, "rail.limit.claude").is_none());
+    let claude = |app: &mut VisualTestContext| label(app, "rail.limit.claude");
+    wait_until(&mut app, |app| {
+        claude(app).as_deref() == Some("Claude 80% left")
+    });
 
-    let ws_id = app.workspace(|w, _| w.id().unwrap().to_owned());
+    let ws_id = app.workspace(|w, cx| w.view(cx).id().unwrap().to_owned());
     let repo_path = app.sb.path("repos/alpha").display().to_string();
     let chat = app.update(|_, cx| {
         kernel::chat::local(
@@ -928,7 +931,9 @@ fn menu_foot_shows_the_limit_of_an_open_missions_model_else_the_default(cx: &mut
         })
         .unwrap();
     });
-    wait_until(&mut app, |app| label(app, "rail.limit.claude").is_none());
+    wait_until(&mut app, |app| {
+        claude(app).as_deref() == Some("Claude 80% left")
+    });
 }
 
 #[gpui_kit::test]

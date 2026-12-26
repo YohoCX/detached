@@ -1,41 +1,26 @@
 //! Who answers and how it works: the model, its effort and the way to work under the text.
 
-use detached_core::adapters::{LoginStatus, ModeSpec, PROVIDERS, Provider};
-use detached_core::backend::{Mode, Model, Setting, effort_label};
+use std::rc::Rc;
+
+use detached_core::adapters::ModeSpec;
+use detached_core::backend::{Mode, Setting};
 use detached_core::chat_settings::Preset;
-use gpui_kit::{App, IntoElement, SharedString, Window};
-use kernel::agents::Agents;
+use gpui_kit::{App, IntoElement, SharedString, WeakEntity, Window};
 use kernel::calls::ChatAction;
-use kernel::chat::cached_efforts;
 use kernel::session::State;
 use kernel::settings::Settings;
-use kernel::ui_state;
 use kit::Tone;
-use kit::basis::small;
-use kit::controls::{Item, Menu, icon_button, item, menu};
-use kit::patterns::{agent, pick};
+use kit::controls::{Menu, icon_button, item, menu};
+use kit::fmt::tokens;
+use kit::patterns::{gauge, pick};
 
 use super::super::ChatView;
-use super::super::format::model_name;
-use crate::chat::menu::context_percent;
 use crate::chat::settings::WORKS;
+use crate::who::{Picked, Who};
 
-/// Under this the context is not worth a word.
-const CONTEXT_SHOWN: u64 = 70;
+/// Percents of the context from which it is nearly full, and full soon.
+const CONTEXT_HIGH: u64 = 70;
 const CONTEXT_FULL: u64 = 85;
-/// Models shown directly without an Older models submenu.
-const SHORT_MODELS: usize = 6;
-/// Recently picked models kept in the model menu per provider.
-const RECENT_MODELS: usize = 3;
-
-struct Chosen {
-    provider: &'static Provider,
-    mode: &'static ModeSpec,
-    models: Vec<Model>,
-    model: Option<String>,
-    efforts: Vec<String>,
-    effort: Option<String>,
-}
 
 /// Whether it is one of the two ways to work every agent has.
 fn plain(mode: Mode) -> bool {
@@ -55,41 +40,23 @@ fn how(mode: Mode) -> (&'static str, &'static str) {
     }
 }
 
-fn id(kind: &str, value: &str) -> SharedString {
-    format!("chat.{kind}.{value}").into()
-}
-
-fn recent_key(provider: &str) -> String {
-    format!("chat.models.{provider}")
-}
-
-fn remember_model(provider: &str, value: &str, cx: &mut App) {
-    let key = recent_key(provider);
-    let mut recent: Vec<String> = ui_state::get(&key, cx).unwrap_or_default();
-    recent.retain(|m| m != value);
-    recent.insert(0, value.to_owned());
-    recent.truncate(RECENT_MODELS);
-    ui_state::set(&key, recent, cx);
+/// `action` on the chat, then back to the text.
+fn act(me: &WeakEntity<ChatView>, action: ChatAction, window: &mut Window, cx: &mut App) {
+    me.update(cx, |this, cx| {
+        crate::chat::command(&this.session, action, cx);
+        this.focus(window, cx);
+    })
+    .ok();
 }
 
 impl ChatView {
-    fn preset(&self, cx: &App) -> Preset {
-        Settings::in_scope(cx, self.session.read(cx).scope())
-            .map(Preset::read)
-            .unwrap_or_default()
-    }
-
-    fn chosen(&self, cx: &App) -> Chosen {
-        let preset = self.preset(cx);
+    pub(super) fn who(&self, cx: &App) -> Rc<Who> {
         let chat = self.session.read(cx);
+        let preset = Settings::in_scope(cx, chat.scope())
+            .map(Preset::read)
+            .unwrap_or_default();
         let s = chat.current().map(|s| s.read(cx));
         let provider = chat.provider;
-        // The session's own mode once it says one: a refused switch leaves it as it was.
-        let mode = s
-            .and_then(|s| s.option("mode"))
-            .and_then(|m| provider.mode(m))
-            .or_else(|| provider.mode(chat.mode()))
-            .unwrap_or(&provider.modes[0]);
         // Before the session lists its models, the ones it listed last time.
         let models = match s.map(|s| &s.models[..]) {
             Some(m) if !m.is_empty() => m,
@@ -103,41 +70,47 @@ impl ChatView {
                 .iter()
                 .find(|c| c.id == "effort")
                 .map_or(&[][..], |c| c.values.as_slice()),
-            None => cached_efforts(&preset, provider.id, model).unwrap_or_default(),
+            None => preset.efforts_of(provider.id, model).unwrap_or_default(),
         };
         let effort = opened.map_or(chat.effort.as_deref(), |s| {
             s.option("effort").filter(|e| !e.is_empty())
         });
-        Chosen {
+        let account = s
+            .filter(|s| !matches!(s.state, State::Ended(_)))
+            .and_then(|s| s.account.as_ref())
+            .or_else(|| preset.providers.get(provider.id)?.account.as_ref());
+        let limits = (self.quota.as_ref()).and_then(|q| q.read(cx).value.as_ref());
+        let me = self.me.clone();
+        Rc::new(Who {
+            at: "chat".into(),
+            scope: chat.scope().clone(),
             provider,
-            mode,
             model: model.map(Into::into),
             efforts: efforts.to_vec(),
             effort: effort.map(Into::into),
             models: models.to_vec(),
-        }
+            account: account.cloned(),
+            limits: limits.map_or_else(Vec::new, |all| all.current(provider.id).to_vec()),
+            open: chat.is_new(cx),
+            on_pick: Rc::new(move |picked, window, cx| {
+                let action = match picked {
+                    Picked::Agent(p) => ChatAction::Provider(p.id.into()),
+                    Picked::Model(m) => ChatAction::Setting(Setting::Model(m)),
+                    Picked::Effort(e) => ChatAction::Setting(Setting::Effort(e)),
+                };
+                act(&me, action, window, cx);
+            }),
+        })
     }
 
-    /// `act` on the chat, then back to the text.
-    fn picks(
-        &self,
-        act: impl Fn(&ChatView, &mut Window, &mut App) + 'static,
-    ) -> impl Fn(&mut Window, &mut App) + 'static {
-        let me = self.me.clone();
-        move |window, cx| {
-            let Some(view) = me.upgrade() else { return };
-            view.update(cx, |this, cx| {
-                act(this, window, cx);
-                this.focus(window, cx);
-            });
-        }
-    }
-
-    fn commands(
-        &self,
-        action: impl Fn() -> ChatAction + 'static,
-    ) -> impl Fn(&mut Window, &mut App) + 'static {
-        self.picks(move |this, _, cx| crate::chat::command(&this.session, action(), cx))
+    /// The session's own mode once it says one: a refused switch leaves it as it was.
+    fn mode(&self, cx: &App) -> &'static ModeSpec {
+        let chat = self.session.read(cx);
+        let s = chat.current().map(|s| s.read(cx));
+        s.and_then(|s| s.option("mode"))
+            .and_then(|m| chat.provider.mode(m))
+            .or_else(|| chat.provider.mode(chat.mode()))
+            .unwrap_or(&chat.provider.modes[0])
     }
 
     pub(super) fn attach_button(&self, cx: &gpui_kit::Context<Self>) -> impl IntoElement + use<> {
@@ -163,39 +136,8 @@ impl ChatView {
         ))
     }
 
-    pub(super) fn model_button(&self, cx: &App) -> impl IntoElement + use<> {
-        let chosen = self.chosen(cx);
-        let model = model_name(chosen.model.as_deref(), &chosen.models);
-        let tip = format!("{model}\n{}", self.account(chosen.provider, cx));
-        let me = self.me.clone();
-        agent("chat.agent", model, "").tip(tip).menu(move |cx| {
-            me.upgrade()
-                .map_or_else(Menu::default, |view| view.read(cx).model_menu(cx))
-        })
-    }
-
-    pub(super) fn effort_button(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let chosen = self.chosen(cx);
-        if chosen.efforts.is_empty() {
-            return None;
-        }
-        let label = chosen
-            .effort
-            .as_deref()
-            .map_or_else(|| "Effort".into(), effort_label);
-        let tip = chosen.effort.as_deref().map_or_else(
-            || "Effort".into(),
-            |e| format!("Effort: {}", effort_label(e)),
-        );
-        let me = self.me.clone();
-        Some(pick("chat.effort", label).tip(tip).menu(move |cx| {
-            me.upgrade()
-                .map_or_else(Menu::default, |view| view.read(cx).effort_menu(cx))
-        }))
-    }
-
     pub(super) fn how_button(&self, cx: &App) -> impl IntoElement + use<> {
-        let mode = self.chosen(cx).mode;
+        let mode = self.mode(cx);
         let (name, about) = how(mode.mode);
         let me = self.me.clone();
         pick("chat.mode", name)
@@ -207,15 +149,18 @@ impl ChatView {
     }
 
     fn how_menu(&self, cx: &App) -> Menu {
-        let Chosen { provider, mode, .. } = self.chosen(cx);
+        let (provider, mode) = (self.session.read(cx).provider, self.mode(cx));
         let row = |m: &ModeSpec| {
             let value = m.mode.as_str();
             let (name, about) = how(m.mode);
-            let act = self.commands(move || ChatAction::Setting(Setting::Mode(value.into())));
-            item(id("mode", value), name)
+            let me = self.me.clone();
+            item(SharedString::from(format!("chat.mode.{value}")), name)
                 .about(about)
                 .checked(m.mode == mode.mode)
-                .on_click(act)
+                .on_click(move |window, cx| {
+                    let mode = ChatAction::Setting(Setting::Mode(value.into()));
+                    act(&me, mode, window, cx);
+                })
         };
         let (two, finer): (Vec<_>, Vec<_>) = provider.modes.iter().partition(|m| plain(m.mode));
         let menu = two.into_iter().map(row).fold(menu(), Menu::item);
@@ -225,158 +170,33 @@ impl ChatView {
         }
     }
 
-    fn effort_menu(&self, cx: &App) -> Menu {
-        let chosen = self.chosen(cx);
-        chosen.efforts.iter().fold(menu(), |menu, e| {
-            let value = e.clone();
-            let act = self.commands(move || ChatAction::Setting(Setting::Effort(value.clone())));
-            menu.item(
-                item(id("effort", e), effort_label(e))
-                    .checked(chosen.effort.as_ref() == Some(e))
-                    .on_click(act),
-            )
-        })
-    }
-
-    /// The agent, its plan and whose it is.
-    fn account(&self, provider: &'static Provider, cx: &App) -> String {
-        let preset = self.preset(cx);
-        let chat = self.session.read(cx);
-        let account = chat
-            .current()
-            .map(|s| s.read(cx))
-            .filter(|s| !matches!(s.state, State::Ended(_)))
-            .and_then(|s| s.account.as_ref())
-            .or_else(|| preset.providers.get(provider.id)?.account.as_ref());
-        let mut parts = vec![provider.name.to_owned()];
-        parts.extend(account.map(|a| a.plan.clone()));
-        parts.extend(account.and_then(|a| a.email.clone()));
-        parts.join(", ")
-    }
-
-    fn model_item(
-        &self,
-        prefix: &str,
-        m: &Model,
-        current: Option<&Model>,
-        tracks_auto: bool,
-        provider: &'static str,
-    ) -> Item {
-        let value = m.value.clone();
-        let act = self.picks(move |this, _, cx| {
-            remember_model(provider, &value, cx);
-            crate::chat::command(
-                &this.session,
-                ChatAction::Setting(Setting::Model(value.clone())),
-                cx,
-            );
-        });
-        let row = item(id(prefix, &m.value), m.label.clone())
-            .checked(current == Some(m))
-            .on_click(act);
-        match tracks_auto && !m.auto {
-            true => row.about("not on its own"),
-            false => row,
-        }
-    }
-
-    fn model_menu(&self, cx: &App) -> Menu {
-        let chosen = self.chosen(cx);
-        let chat = self.session.read(cx);
-        // Only a provider that reports auto for some models is told apart by it.
-        let tracks_auto = chosen.models.iter().any(|m| m.auto);
-        let current = Model::find(&chosen.models, chosen.model.as_deref().unwrap_or("default"));
-        let provider = chosen.provider.id;
-        let mut out = menu();
-        if chosen.models.len() <= SHORT_MODELS {
-            for m in &chosen.models {
-                out = out.item(self.model_item("model", m, current, tracks_auto, provider));
-            }
-        } else {
-            let newest = Model::newest(&chosen.models);
-            let recent: Vec<String> = ui_state::get(&recent_key(provider), cx).unwrap_or_default();
-            for m in &chosen.models {
-                let picked = recent.iter().take(RECENT_MODELS).any(|r| m.matches(r));
-                if newest.contains(&m) || picked {
-                    out = out.item(self.model_item("model", m, current, tracks_auto, provider));
-                }
-            }
-            let older = chosen
-                .models
-                .iter()
-                .fold(menu().search_over(SHORT_MODELS), |all, m| {
-                    all.item(self.model_item("older", m, current, tracks_auto, provider))
-                });
-            out = out
-                .line()
-                .item(item("chat.models.older", "Older models").inside(older));
-        }
-        if chat.is_new(cx) {
-            if !chosen.models.is_empty() {
-                out = out.line();
-            }
-            out = out.item(
-                item("chat.provider", "Agent")
-                    .place(chosen.provider.name)
-                    .inside(self.providers(cx)),
-            );
-        }
-        out
-    }
-
-    fn providers(&self, cx: &App) -> Menu {
-        let chat = self.session.read(cx);
-        let current = chat.provider;
-        let row = |p: &'static Provider| {
-            item(id("provider", p.id), p.name)
-                .checked(p.id == current.id)
-                .on_click(self.commands(move || ChatAction::Provider(p.id.into())))
+    /// How full the context is, with what takes the room in its menu.
+    pub(super) fn context_button(&self, cx: &App) -> impl IntoElement + use<> {
+        let s = self.session.read(cx).current().map(|s| s.read(cx));
+        let usage = s.and_then(|s| s.usage).filter(|(_, max)| *max > 0);
+        let Some((used, max)) = usage else {
+            return gauge("chat.context", None, Tone::Dim)
+                .says("Context")
+                .tip("How full the context is shows after the first answer");
         };
-        if chat.is_mirror() {
-            let config = kernel::chat::provider_config_in(chat.scope(), cx);
-            return PROVIDERS
-                .into_iter()
-                .filter(|p| config.shows(p))
-                .fold(menu(), |menu, p| menu.item(row(p)));
-        }
-        let agents = Agents::global(cx).read(cx);
-        let config = crate::chat::provider_config(cx);
-        agents
-            .rows
-            .iter()
-            .fold(menu(), |menu, r| {
-                let p = r.provider;
-                let off = match r.cli.as_ref().map(|c| c.login) {
-                    _ if !config.shows(p) => Some("off"),
-                    _ if !agents.loaded() => Some("checking"),
-                    None => Some("not installed"),
-                    _ if config.adapter(p).is_some() && r.installed.current.is_none() => {
-                        Some("no adapter")
-                    }
-                    Some(LoginStatus::LoggedOut) => Some("not logged in"),
-                    _ => None,
-                };
-                menu.item(match off {
-                    Some(why) => row(p).place(why).disabled(true),
-                    None => row(p),
-                })
+        let part = used * 100 / max;
+        let tone = match part {
+            CONTEXT_FULL.. => Tone::Bad,
+            CONTEXT_HIGH.. => Tone::Waits,
+            _ => Tone::Dim,
+        };
+        let all = format!("{} of {}", tokens(used), tokens(max));
+        let parts = s.map_or_else(Vec::new, |s| s.parts.clone());
+        gauge("chat.context", Some(part), tone)
+            .says(format!("Context {part}%"))
+            .tip(format!("{part}% of the context is full: {all} tokens"))
+            .menu(move |_| {
+                let whole = item("chat.context.all", "Context").place(all.clone());
+                let rows = parts.iter().enumerate().map(|(i, p)| {
+                    let id = SharedString::from(format!("chat.context.{i}"));
+                    item(id, p.name.clone()).place(tokens(p.tokens))
+                });
+                rows.fold(menu().item(whole).line(), Menu::item)
             })
-            .line()
-            .item(
-                item("chat.agents", "Manage agents")
-                    .on_click(|_, cx| crate::settings::open(cx, "agents")),
-            )
-    }
-
-    /// How full the context is, once that matters.
-    pub(super) fn context_left(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let s = self.session.read(cx).current()?.read(cx);
-        let part = context_percent(s).filter(|p| *p >= CONTEXT_SHOWN)?;
-        Some(
-            small(format!("Context {part}%")).tone(match part >= CONTEXT_FULL {
-                true => Tone::Waits,
-                false => Tone::Dim,
-            }),
-        )
     }
 }

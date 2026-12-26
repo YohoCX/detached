@@ -122,7 +122,7 @@ impl BranchesTab {
             false => Icon::Branch.size(ICON_SMALL).into_any_element(),
         };
         let (place, counts) = match b {
-            Branch::Local(l) => (tracked(l), ahead_behind(l)),
+            Branch::Local(l) => (tracked(l), ahead_behind(l.ahead, l.behind)),
             Branch::Remote(..) => (None, None),
         };
         let facts = row()
@@ -143,7 +143,7 @@ impl BranchesTab {
             return row;
         }
         let (state, own) = (self.state.clone(), b.clone());
-        let row = row.menu(move |_| menu_of(&own, &state));
+        let row = row.menu(move |cx| menu_of(&own, &state, cx));
         if b.current() {
             return row;
         }
@@ -161,16 +161,18 @@ fn middle(inner: impl IntoElement) -> Div {
     place.px(space::XL).child(inner)
 }
 
-fn menu_of(b: &Branch, state: &Entity<BranchState>) -> Menu {
-    acts(b).into_iter().fold(menu(), |menu, act| {
-        let (b, state) = (b.clone(), state.clone());
-        let item = item(act.id(), act.label());
-        let (item, menu) = match act {
-            Act::Delete | Act::DeleteRemote => (item.danger(), menu.line()),
-            _ => (item, menu),
-        };
-        menu.item(item.on_click(move |window, cx| act.run(&b, &state, window, cx)))
-    })
+fn menu_of(b: &Branch, state: &Entity<BranchState>, cx: &App) -> Menu {
+    acts(b, state.read(cx), cx)
+        .into_iter()
+        .fold(menu(), |menu, act| {
+            let (b, state) = (b.clone(), state.clone());
+            let item = item(act.id(), act.label()).off(act.off());
+            let (item, menu) = match act {
+                Act::Delete | Act::DeleteRemote => (item.danger(), menu.line()),
+                _ => (item, menu),
+            };
+            menu.item(item.on_click(move |window, cx| act.run(&b, &state, window, cx)))
+        })
 }
 
 impl Render for BranchesTab {

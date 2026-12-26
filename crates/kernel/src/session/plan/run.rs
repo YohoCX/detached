@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use detached_core::error::{Error, Result};
-use detached_core::sessions::plan_loop::StepReport;
+use detached_core::said::Why;
+use detached_core::sessions::tasks::StepReport;
 use detached_core::sessions::tasks::tree::{self, Delivery};
 use detached_core::sessions::tasks::{self, Lead, List, Run as Saved, State, Task as Entry};
 use futures::channel::{mpsc, oneshot};
@@ -9,14 +10,14 @@ use futures::future::{Either, Shared, pending, select};
 use futures::{FutureExt, StreamExt};
 use gpui::{App, AsyncApp};
 
-use super::worker::Turn;
-use super::{Control, Key, LOOK, Owner, change, look, plans_mut, wake};
+use super::worker::{Turn, runs_on};
+use super::{Control, Key, LOOK, Owner, change, look, plans_mut, wake, work};
 use crate::calls::ScopeId;
-use crate::{blocking, inbox, invalidate, keep_awake};
+use crate::{blocking, clock, inbox, invalidate, keep_awake};
 
 const ATTEMPTS: u32 = 5;
-/// Without a time from the provider.
-const LIMIT: Duration = Duration::from_secs(600);
+/// How long to wait for a limit whose reset the provider does not tell, in ms.
+const LIMIT: u64 = 600_000;
 
 pub(super) struct Run {
     pub(super) owner: Owner,
@@ -33,7 +34,8 @@ pub(super) struct Open {
     pub(super) run: Saved,
 }
 
-pub(super) fn start(cx: &mut App, owner: Owner, task: &Entry, lead: Option<&Lead>) {
+/// `placed` when `claim` gave the task its place under the owner's limit.
+pub(super) fn start(cx: &mut App, owner: Owner, task: &Entry, lead: Option<&Lead>, placed: bool) {
     let (stop, stopped) = oneshot::channel();
     let (poke, pokes) = mpsc::unbounded();
     let mut run = Run {
@@ -67,6 +69,7 @@ pub(super) fn start(cx: &mut App, owner: Owner, task: &Entry, lead: Option<&Lead
             tree: None,
             stop: Some(stop),
             halted: false,
+            rests: !placed,
             poke,
             worker: None,
             op: None,
@@ -107,12 +110,16 @@ impl Run {
             };
             let told = !open.run.notes.is_empty();
             if open.run.question.is_some() && !told {
+                cx.update(|cx| self.control(cx).rests = true);
                 self.wait(cx, None).await;
             } else if let Some(report) = open.run.reported.clone().filter(|_| !told) {
                 if self.deliver(cx, open, report).await? {
                     return Ok(());
                 }
-            } else if self.turn(cx, open).await? {
+            } else if let Some(at) = self.still_limited(cx, &open).await {
+                self.told_limit = true;
+                self.limited(cx, &open, Some(at)).await?;
+            } else if self.place(cx, &open).await? && self.turn(cx, open).await? {
                 return Ok(());
             }
         }
@@ -127,6 +134,91 @@ impl Run {
         let news = select(self.pokes.next(), self.stopped.clone());
         _ = select(timer, news).await;
         while self.pokes.try_recv().is_ok() {}
+    }
+
+    /// Takes a place under the owner's limit unless the task has one; false when there was none.
+    async fn place(&mut self, cx: &mut AsyncApp, open: &Open) -> Result<bool> {
+        let full = cx.update(|cx| {
+            if !self.control(cx).rests {
+                return None;
+            }
+            let full = work::room(cx) == 0;
+            self.control(cx).rests = full;
+            full.then(|| work::waits(cx))
+        });
+        let Some(full) = full else {
+            return Ok(true);
+        };
+        if open.task.why.as_ref() != Some(&full) {
+            self.save(cx, |task, _| task.why = Some(full)).await?;
+        }
+        self.wait(cx, Some(LOOK)).await;
+        Ok(false)
+    }
+
+    /// When the limit resets that the task waited for as the app quit.
+    async fn still_limited(&self, cx: &AsyncApp, open: &Open) -> Option<u64> {
+        if !matches!(open.task.why, Some(Why::Limit(_))) || !open.run.notes.is_empty() {
+            return None;
+        }
+        let (list, task) = (open.list.clone(), open.task.clone());
+        let limit = cx.update(|cx| {
+            let (core, now) = (crate::core(cx).clone(), clock::now(cx));
+            blocking::run(cx, move || {
+                let (provider, model) = runs_on(&core, &list, &task);
+                tasks::limit(&core, &provider, model.as_deref(), now)
+            })
+        });
+        limit.await
+    }
+
+    /// Says that the task waits for a limit, to the lead once, and waits for it.
+    async fn limited(&mut self, cx: &mut AsyncApp, open: &Open, resets: Option<u64>) -> Result<()> {
+        let why = tasks::waits_for_limit(resets);
+        let text = format!(
+            "Task {}, {}: {why}.\n\nWait, or put it in `later` with `track` and then give it another \
+             agent or model.",
+            self.id, open.task.title,
+        );
+        let saved = self.save(cx, |task, _| task.why = Some(why)).await?;
+        if saved && !self.told_limit {
+            self.wake(cx, &open.list, text);
+        }
+        self.told_limit = true;
+        let at = resets.unwrap_or_else(|| cx.update(|cx| clock::now(cx)) + LIMIT);
+        self.wait_for_limit(cx, at, open).await?;
+        self.save(cx, |task, _| task.why = None).await.map(|_| ())
+    }
+
+    /// Until the limit resets at `at`, or the task is told something or goes to another agent or model.
+    async fn wait_for_limit(&mut self, cx: &AsyncApp, at: u64, open: &Open) -> Result<()> {
+        cx.update(|cx| self.control(cx).rests = true);
+        let mut reset = clock::until(at, cx).boxed_local();
+        loop {
+            let news = select(self.pokes.next(), self.stopped.clone());
+            if let Either::Left(_) = select(&mut reset, news).await {
+                return Ok(());
+            }
+            if self.stopping() || cx.update(|cx| self.control(cx).halted) {
+                return Ok(());
+            }
+            let (was, id) = ((open.list.clone(), open.task.clone()), self.id);
+            let (ws, session) = self.owner.clone();
+            let changed = cx.update(|cx| {
+                let core = crate::core(cx).clone();
+                blocking::run(cx, move || {
+                    let list = tasks::list(&core, &ws, &session)?;
+                    let task = list.task(id).filter(|t| t.state == State::Now);
+                    Ok::<_, Error>(task.is_none_or(|task| {
+                        task.run.as_ref().is_some_and(|run| !run.notes.is_empty())
+                            || runs_on(&core, &list, task) != runs_on(&core, &was.0, &was.1)
+                    }))
+                })
+            });
+            if changed.await? {
+                return Ok(());
+            }
+        }
     }
 
     /// The task with its worktree; None once it should no longer run.
@@ -204,7 +296,7 @@ impl Run {
         if self.stopping() {
             return Ok(true);
         }
-        let told = std::mem::take(&mut self.told_limit);
+        self.told_limit &= matches!(turn, Turn::Limited(_));
         match turn {
             Turn::Reported(report) => {
                 self.save(cx, |_, run| run.reported = Some(report)).await?;
@@ -213,7 +305,7 @@ impl Run {
                 let why = format!("Asked the lead: {question}");
                 let asked = question.clone();
                 let saved = self.save(cx, |task, run| {
-                    task.why = Some(why);
+                    task.why = Some(why.into());
                     run.question = Some(asked);
                 });
                 if saved.await? {
@@ -226,26 +318,7 @@ impl Run {
                     self.wake(cx, &open.list, text);
                 }
             }
-            Turn::Limited(resets) => {
-                let why = match resets {
-                    Some(at) => tasks::waits_for_limit(at),
-                    None => tasks::LIMIT.into(),
-                };
-                let text = format!(
-                    "Task {}, {}: {why}.\n\nWait, or put it in `later` with `track` and then give \
-                     it another agent or model.",
-                    self.id, open.task.title,
-                );
-                let saved = self.save(cx, |task, _| task.why = Some(why)).await?;
-                if saved && !told {
-                    self.wake(cx, &open.list, text);
-                }
-                self.told_limit = true;
-                let now = detached_core::council::record::now().max(0) as u64;
-                let after = resets.map(|at| Duration::from_millis(at.saturating_sub(now)));
-                self.wait(cx, Some(after.unwrap_or(LIMIT))).await;
-                self.save(cx, |task, _| task.why = None).await?;
-            }
+            Turn::Limited(resets) => self.limited(cx, &open, resets).await?,
             Turn::Halted => {
                 self.pause(cx).await?;
                 return Ok(true);
@@ -297,7 +370,7 @@ impl Run {
             Ok(Delivery::Done(said)) => self.done(cx, said).await.map(|()| true),
             Ok(Delivery::Again(why)) => self.failed(cx, why).await,
             Ok(Delivery::Blocked(why)) => {
-                self.save(cx, |task, _| task.why = Some(why)).await?;
+                self.save(cx, |task, _| task.why = Some(why.into())).await?;
                 self.wait(cx, Some(LOOK)).await;
                 Ok(false)
             }
@@ -355,7 +428,7 @@ impl Run {
             change(cx, &self.owner, move |list| {
                 let task = list.tasks.iter_mut().find(|t| t.id == id);
                 let task = task.filter(|t| t.state == State::Now)?;
-                (task.state, task.why) = (State::Stuck, Some(words));
+                (task.state, task.why) = (State::Stuck, Some(words.into()));
                 let task = task.clone();
                 list.told();
                 Some((task, list.clone()))

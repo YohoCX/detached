@@ -130,14 +130,16 @@ impl Waiting {
         })
     }
 
-    pub fn has_council(&self, repo: &str, task: &str, round: &str) -> bool {
-        self.repos.get(repo).is_some_and(|c| {
-            c.entries.iter().any(|entry| {
-                matches!(
+    pub fn has_council(&self, scope: &ScopeId, repo: &str, task: &str, round: &str) -> bool {
+        let here = scope.is_local().then(|| self.repos.get(repo)).flatten();
+        let there = self.mirrors.get(scope).into_iter().flat_map(|m| m.values());
+        let mut entries = here.into_iter().flat_map(|c| &c.entries).chain(there);
+        entries.any(|entry| {
+            entry.repo == repo
+                && matches!(
                     &entry.kind,
                     Kind::Council { task: t, round: r, .. } if t == task && r == round
                 )
-            })
         })
     }
 
@@ -266,9 +268,10 @@ fn in_session(entry: &Entry, workspace: &str, session_id: &str, cx: &App) -> boo
         }
     }
     if let Kind::Council { task, round, .. } = &entry.kind
-        && let Some((id, _)) = round_mission(w.scope().id(), &entry.repo, task, round, cx)
+        && let scope = ScopeId::local(workspace.into())
+        && let Some((id, _)) = round_mission(&scope, &entry.repo, task, round, cx)
     {
-        return w.id() == Some(workspace) && id == session_id;
+        return id == session_id;
     }
     contains(&entry.repo)
 }
@@ -285,7 +288,7 @@ pub fn owning_chat(entry: &Entry, id: EntityId, cx: &App) -> Option<Entity<chat:
 
 /// The page of the Council round or fix that `id` works for.
 pub fn council_doc(id: EntityId, cx: &App) -> Option<Doc> {
-    for council in live::all(cx) {
+    for council in live::everywhere(cx) {
         let council = council.read(cx);
         if council
             .live
@@ -299,7 +302,7 @@ pub fn council_doc(id: EntityId, cx: &App) -> Option<Doc> {
             });
         }
     }
-    fixes::all(cx).find_map(|fix| {
+    fixes::everywhere(cx).find_map(|fix| {
         let fix = fix.read(cx);
         let session = fix.session.as_ref()?;
         (session.entity_id() == id).then(|| Doc::Council {
@@ -351,7 +354,7 @@ pub(crate) fn fix_changed(cx: &mut App, repo: &str) {
     Waiting::global(cx).update(cx, |index, cx| index.rebuild(repo, cx));
 }
 
-pub fn mark_council_seen(repo: &str, task: &str, round: &str, cx: &mut App) {
+pub(crate) fn mark_council_seen(repo: &str, task: &str, round: &str, cx: &mut App) {
     let key = council_seen_key(repo, task, round);
     if !ui_state::has(SEEN_COUNCILS, &key, cx) {
         let mut seen: Vec<String> = ui_state::get(SEEN_COUNCILS, cx).unwrap_or_default();

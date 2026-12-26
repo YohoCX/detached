@@ -10,22 +10,24 @@ use gpui_kit::{
     ParentElement, Pixels, Render, Role, StatefulInteractiveElement, Styled, Window, canvas, div,
     prelude::FluentBuilder, px,
 };
-use kernel::ui_state;
-use kernel::workspace::Workspace;
+use kernel::workspace::{self, Workspace};
 use kit::basis::{Icon, column, list, row, tiny};
-use kit::controls::{button, field, icon_button, line_menu, menu, select, tip};
+use kit::controls::{button, field, icon_button, line_menu, menu, tip};
 use kit::frame::split;
 use kit::tokens::{space, width};
 use kit::{Tone, colors};
 
 use super::Log;
-use super::filters::{FIELDS, choices};
+use super::filters::FIELDS;
 use crate::files::DiffView;
 use crate::history::{Pick, message};
-use crate::repos;
+use crate::repos::{self, Chosen, all_names, branch_button, branch_pick};
 use crate::shell::popups::{QuickLookItem, open_quick_look};
 
 const TRUNCATED: &str = "History truncated at 100,000 commits";
+
+const ALL: &str = "All branches";
+const HEAD: &str = "HEAD";
 
 /// The most a commit's details take, and the least they leave to the list.
 const MOST: f32 = 1000.;
@@ -104,18 +106,44 @@ impl Log {
     }
 
     fn revisions(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let refs = &self.filters.refs;
-        let lines = Some(refs).filter(|r| matches!(r, LogRefs::Lines { .. }));
-        let (titles, all): (Vec<_>, Vec<_>) = choices(&self.names, lines).into_iter().unzip();
+        let label = match &self.filters.refs {
+            LogRefs::All => ALL,
+            LogRefs::Head => HEAD,
+            LogRefs::Branch { name } => name,
+            LogRefs::Lines { .. } => "Selected lines",
+        };
+        branch_button("log.refs", label)
+            .on_click(cx.listener(|this, _, window, cx| this.choose_revisions(window, cx)))
+    }
+
+    fn choose_revisions(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let here = match &self.filters.refs {
+            LogRefs::All => Some(Chosen::Own(0)),
+            LogRefs::Head => Some(Chosen::Own(1)),
+            LogRefs::Branch { name } => Some(Chosen::Branch(name.clone())),
+            LogRefs::Lines { .. } => None,
+        };
         let this = cx.weak_entity();
-        select("log.refs", "Revisions", titles)
-            .picked(all.iter().position(|r| r == refs))
-            .on_pick(move |n, window, cx| {
-                _ = this.update(cx, |this, cx| {
-                    this.edit_filters(cx).refs = all[n].clone();
-                    this.sync(window, cx);
-                });
-            })
+        let on_pick = move |to: Chosen, window: &mut Window, cx: &mut App| {
+            let refs = match to {
+                Chosen::Own(0) => LogRefs::All,
+                Chosen::Own(_) => LogRefs::Head,
+                to => LogRefs::Branch { name: to.name() },
+            };
+            _ = this.update(cx, |this, cx| {
+                this.edit_filters(cx).refs = refs;
+                this.sync(window, cx);
+            });
+        };
+        branch_pick(
+            "Log of",
+            &self.scope,
+            self.filters.repo.as_deref(),
+            all_names,
+        )
+        .own([ALL, HEAD])
+        .here(here)
+        .open(on_pick, window, cx);
     }
 
     fn fields(&self) -> impl IntoElement + use<> {
@@ -146,8 +174,7 @@ impl Log {
         let status = match (self.loading, count) {
             (true, _) => "Loading…".to_owned(),
             _ if self.error.is_some() => String::new(),
-            (_, 1) => "1 commit".to_owned(),
-            _ => format!("{} commits", kit::fmt::thousands(count)),
+            _ => kit::fmt::count(count, "commit", "commits"),
         };
         div()
             .id("log.status")
@@ -274,10 +301,10 @@ impl Log {
             (_, false) => ("log.under", "size.log.under", 360., 160.),
             (_, true) => ("log.under", "size.log.under.file", 220., 120.),
         };
-        let size: f32 = ui_state::get(key, cx).unwrap_or(usual);
+        let size: f32 = workspace::kept(key, cx).unwrap_or(usual);
         let resize = move |to: Pixels, _: &mut Window, cx: &mut App| {
             let to = f32::from(to).round().clamp(least, MOST);
-            ui_state::set(key, to, cx);
+            workspace::keep(key, to, cx);
             cx.refresh_windows();
         };
         split(

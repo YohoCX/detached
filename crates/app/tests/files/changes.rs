@@ -78,7 +78,7 @@ fn the_changes_of_a_host_stay_while_it_is_offline(cx: &mut TestAppContext) {
         write(&repo(sb, "dirty"), [("draft.txt", "draft\n")]);
     });
     let dirty = home.sb.path("repos/dirty");
-    let workspace = home.workspace(|w, _| w.local_id().workspace.clone());
+    let workspace = home.workspace(|w, cx| w.view(cx).local_id().workspace.clone());
     let mut client = open_app(cx);
     let online = Rc::new(Cell::new(true));
     let pipes = Rc::new(RefCell::new(Vec::new()));
@@ -127,7 +127,7 @@ fn the_changes_of_a_host_stay_while_it_is_offline(cx: &mut TestAppContext) {
     assert_eq!(changes(&mut client), draft, "the last known ones");
 
     home.workspace(|w, cx| {
-        let local = w.local_id().clone();
+        let local = w.view(cx).local_id().clone();
         w.project_status(
             &local,
             dirty.to_str().unwrap(),
@@ -231,12 +231,10 @@ fn changes_are_since_the_work_began_or_since_a_picked_branch(cx: &mut TestAppCon
     assert_eq!(against.as_deref(), Some("Against main"));
     compare(cx, 1);
     assert!(says(cx, "Everything is committed."));
-    compare(cx, 0);
 
-    let lib = SharedString::from(cx.sb.path("repos/lib").display().to_string());
+    // To pick a branch is to compare with it.
     cx.click("changes.base");
-    cx.click(lib);
-    cx.update(|w, cx| w.within(("menu", 1usize)).click("middle", cx));
+    pick_branch(cx, "middle");
     wait_until(cx, |cx| changes(cx) == ["second.txt new"]);
 
     // A file saved meanwhile is in the list by itself.
@@ -244,6 +242,65 @@ fn changes_are_since_the_work_began_or_since_a_picked_branch(cx: &mut TestAppCon
     wait_until(cx, |cx| cx.update(|_, cx| invalidate::watching(cx)));
     write(&cx.sb.path("repos/lib"), [("draft.txt", "x\n")]);
     wait_watched(cx, |cx| changes(cx) == ["draft.txt new", "second.txt new"]);
+}
+
+#[gpui_kit::test]
+fn changes_compare_with_any_commit_git_finds_by_what_is_typed(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let lib = repo(sb, "lib");
+        sb.git(&lib, &["branch", "-M", "main"]);
+        sb.commit(&lib, "first.txt", "one\n", "first");
+        sb.git(&lib, &["tag", "v1"]);
+        sb.commit(&lib, "second.txt", "two\n", "second");
+        sb.commit(&lib, "third.txt", "three\n", "third");
+        let tree = sb.git(&lib, &["rev-parse", "HEAD^{tree}"]);
+        let alone = sb.git(&lib, &["commit-tree", &tree, "-m", "alone"]);
+        sb.git(&lib, &["tag", "alone", &alone]);
+    });
+    open_changes(cx);
+    wait_until(cx, |cx| says(cx, "Nothing has changed yet."));
+    let row = |cx: &mut TestApp, typed: &str| {
+        cx.click("changes.base");
+        cx.input(typed);
+        let label = format!("Compare with {typed}");
+        wait_until(cx, |cx| branches_offered(cx).contains(&label));
+        let n = branches_offered(cx).iter().position(|b| *b == label);
+        let id = ("branch.pick.row", n.unwrap());
+        let reads = |cx: &mut VisualTestContext| {
+            let row = cx.find(id).unwrap();
+            row.description().unwrap_or_default().to_owned()
+        };
+        wait_until(cx, |cx| reads(cx) != "Checking…");
+        (id, reads(cx))
+    };
+    for (typed, says) in [
+        ("HEAD~9", "There is no HEAD~9 here"),
+        ("--all", "There is no --all here"),
+        ("nowhere", "There is no nowhere here"),
+        ("alone", "alone has no commit in common with the work"),
+    ] {
+        let (id, why) = row(cx, typed);
+        assert_eq!(why, says);
+        cx.click(id);
+        cx.press("enter");
+        assert!(cx.find("branch.pick").is_some(), "{typed} cannot be taken");
+        cx.press("escape");
+    }
+    for (typed, want) in [
+        ("HEAD~1", &["third.txt new"][..]),
+        ("v1", &["second.txt new", "third.txt new"]),
+    ] {
+        row(cx, typed);
+        cx.press("enter");
+        wait_until(cx, |cx| changes(cx) == want);
+        assert!(says(cx, &format!("Against {typed}")));
+        compare(cx, 1);
+        compare(cx, 0);
+        wait_until(cx, |cx| changes(cx) == want);
+        cx.click("changes.base");
+        wait_until(cx, |cx| branches_offered(cx).iter().any(|b| b == typed));
+        cx.press("escape");
+    }
 }
 
 #[gpui_kit::test]
@@ -256,10 +313,8 @@ fn without_a_main_branch_changes_say_so_until_one_is_picked(cx: &mut TestAppCont
     wait_until(cx, |cx| {
         trouble(cx).contains("solo: no default branch found")
     });
-    let solo = SharedString::from(cx.sb.path("repos/solo").display().to_string());
     cx.click("changes.base");
-    cx.click(solo);
-    cx.click("trunk");
+    pick_branch(cx, "trunk");
     wait_until(cx, |cx| says(cx, "Nothing has changed yet."));
     assert!(cx.find("changes.trouble").is_none());
 }
@@ -391,9 +446,9 @@ fn the_tab_counts_a_checkout_listed_twice_once(cx: &mut TestAppContext) {
         let alias = repo.join("../app").display().to_string();
         detached_core::api::add_folder(&sb.state, None, alias).unwrap();
     });
-    cx.workspace(|w, _| {
-        assert_eq!(w.session_repos().len(), 2);
-        assert_eq!(w.session_checkouts().count(), 1);
+    cx.workspace(|w, cx| {
+        assert_eq!(w.view(cx).session_repos().len(), 2);
+        assert_eq!(w.view(cx).session_checkouts().count(), 1);
     });
     open_all(cx);
     wait_count(cx, "1");
@@ -478,6 +533,14 @@ fn changes_widens_with_tabs_folds_its_list_and_restores_width_on_close(cx: &mut 
     cx.click("changes.file.0.1");
     wait_until(cx, |cx| cx.find(("changes.tab", 1usize)).is_some());
 
+    // A tab is dragged to another place and back.
+    for (from, to, name) in [(1usize, 0usize, "b.rs"), (0, 1, "a.rs")] {
+        let [from, to] = [from, to].map(|n| cx.find(("changes.tab", n)).unwrap().bounds().center());
+        cx.update(|w, cx| w.drag(from, to, cx));
+        wait_until(cx, |cx| first(cx).as_deref() == Some(name));
+    }
+    assert!(cx.find(("changes.tab", 1usize)).is_some());
+
     cx.click("changes.tree");
     assert!(cx.find("changes.files").is_none());
     cx.click("changes.tree");
@@ -528,4 +591,30 @@ fn changes_and_files_sort_numbers_as_people_count(cx: &mut TestAppContext) {
     wait_until(cx, |cx| {
         changes(cx) == ["part_1.rs new", "part_2.rs new", "part_10.rs new"]
     });
+}
+
+#[gpui_kit::test]
+fn finding_opens_over_the_diff_in_sight_and_takes_the_keyboard(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        for name in ["app", "lib"] {
+            let r = repo(sb, name);
+            sb.commit_files(&r, "init", [("a.rs", "fn a() {}\n")]);
+            write(&r, [("a.rs", "fn a() { 1 }\n")]);
+        }
+    });
+    let [app, lib] = ["app", "lib"].map(|name| {
+        let path = cx.sb.path(&format!("repos/{name}"));
+        path.display().to_string()
+    });
+    for path in [&app, &lib, &app] {
+        open_repo_tab(cx, path, "changes");
+        wait_until(cx, |cx| cx.find("changes.file.0.0").is_some());
+        cx.click("changes.file.0.0");
+        wait_until(cx, |cx| diff_focused(cx).is_some());
+        cx.update(|w, cx| w.blur(cx));
+        act(cx, "find.here");
+        cx.input("fn");
+        assert_eq!(field_value(cx, "find.words").as_deref(), Some("fn"));
+        cx.press("escape");
+    }
 }

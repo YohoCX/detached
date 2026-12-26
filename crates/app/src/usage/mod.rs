@@ -1,14 +1,16 @@
-//! What the agents spent, a tab of History, and the prices in Settings.
+//! What the agents spent, a page and a tab of History, and the prices in Settings.
 
 mod chart;
 mod council;
 mod format;
+mod limits;
 mod settings;
 mod table;
 mod view;
 
 pub use council::open_council;
 pub use format::{cost, cost_source};
+pub(crate) use limits::{Left, left};
 pub use view::{Machine, Picked, UsageView};
 
 use gpui_kit::App;

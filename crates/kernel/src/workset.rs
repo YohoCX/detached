@@ -2,178 +2,25 @@ use std::collections::{BTreeSet, HashSet};
 use std::time::Duration;
 
 use detached_core::api::SessionBase;
-use detached_core::host::{Act, WorkAct};
-use detached_core::sessions::mission::Mission;
-use detached_core::sessions::{Member, Overlap, Workset};
-use detached_core::types::CommitSummary;
-use gpui::{App, Entity, Global};
+use detached_core::sessions::{Beginning, Member, Overlap, Planned, Workset};
+use gpui::{App, AsyncApp, Entity, Global};
 use serde::{Deserialize, Serialize};
 
 use crate::activity::Activity;
 use crate::calls::{Scope, ScopeId};
 use crate::council::live;
 use crate::resource::{self, On, Policy, Resource};
+use crate::session::{self, Session, State};
 use crate::workspace::Workspace;
 
 pub mod acceptance;
 pub mod assembly;
+pub mod load;
+pub mod requests;
 pub mod tasks;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MissionStage {
-    #[default]
-    Draft,
-    Awaiting,
-    Approved(u64),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AssignmentKind {
-    Worker,
-    Loop { steps: usize },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Assignment {
-    pub kind: AssignmentKind,
-    pub title: String,
-    pub repo: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MissionView {
-    pub stage: MissionStage,
-    pub goal: String,
-    pub planned: Vec<Assignment>,
-}
-
-impl MissionView {
-    pub fn from_mission(mission: &Mission, launched: &[Act]) -> Self {
-        let stage = if mission.approved() {
-            MissionStage::Approved(mission.revision)
-        } else if mission.revision > 0 && mission.readiness().is_ok() {
-            MissionStage::Awaiting
-        } else {
-            MissionStage::Draft
-        };
-        let planned = if mission.approved() {
-            let mut worker_launched = vec![false; mission.brief.workers.len()];
-            let mut unmatched_workers = vec![];
-            let mut loop_launched = vec![false; mission.brief.loops.len()];
-            let same_worker = |a: &WorkAct, b: &WorkAct| {
-                a.brief == b.brief
-                    && a.scope == b.scope
-                    && a.agent == b.agent
-                    && a.plugins == b.plugins
-            };
-            for act in launched {
-                match act {
-                    Act::Work(work) => {
-                        if let Some((i, _)) =
-                            mission.brief.workers.iter().enumerate().find(|(i, w)| {
-                                !worker_launched[*i] && same_worker(w, work) && w.repo == work.repo
-                            })
-                        {
-                            worker_launched[i] = true;
-                        } else {
-                            unmatched_workers.push(work);
-                        }
-                    }
-                    Act::Loop(plan) => {
-                        if let Some((i, _)) =
-                            mission.brief.loops.iter().enumerate().find(|(i, p)| {
-                                !loop_launched[*i]
-                                    && p.repo == plan.repo
-                                    && p.branch == plan.branch
-                                    && p.steps == plan.steps
-                                    && p.budget == plan.budget
-                                    && p.agent == plan.agent
-                                    && p.plugins == plan.plugins
-                            })
-                        {
-                            loop_launched[i] = true;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            for work in unmatched_workers {
-                if let Some((i, _)) =
-                    mission.brief.workers.iter().enumerate().find(|(i, w)| {
-                        !worker_launched[*i] && same_worker(w, work) && w.repo.is_none()
-                    })
-                {
-                    worker_launched[i] = true;
-                }
-            }
-            mission
-                .brief
-                .workers
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| !worker_launched[*i])
-                .map(|(_, w)| Assignment {
-                    kind: AssignmentKind::Worker,
-                    title: w.brief.clone(),
-                    repo: w.repo.clone(),
-                })
-                .chain(
-                    mission
-                        .brief
-                        .loops
-                        .iter()
-                        .enumerate()
-                        .filter(|(i, _)| !loop_launched[*i])
-                        .map(|(_, p)| Assignment {
-                            kind: AssignmentKind::Loop {
-                                steps: p.steps.len(),
-                            },
-                            title: p
-                                .steps
-                                .first()
-                                .map(|s| s.item.clone())
-                                .unwrap_or_else(|| p.branch.clone()),
-                            repo: Some(p.repo.clone()),
-                        }),
-                )
-                .collect()
-        } else {
-            vec![]
-        };
-        Self {
-            stage,
-            goal: mission.brief.goal.clone(),
-            planned,
-        }
-    }
-}
-
-fn mission_key(session: &str) -> String {
-    format!("session-mission:{session}")
-}
-
-pub fn mission(cx: &mut App, scope: Scope, session: &str) -> Entity<Resource<MissionView>> {
-    let key = mission_key(session);
-    let session = session.to_owned();
-    resource::named_for_view(
-        cx,
-        scope,
-        key,
-        Policy {
-            fresh_for: Some(Duration::ZERO),
-            poll: None,
-        },
-        vec![On::Mission],
-        move |scope, cx| scope.session_mission(cx, session.clone()),
-    )
-}
-
-pub fn mission_view<'a>(cx: &'a App, scope: &ScopeId, session: &str) -> Option<&'a MissionView> {
-    resource::find_named::<MissionView>(cx, scope, &mission_key(session))?
-        .read(cx)
-        .value
-        .as_ref()
-}
+/// A stopped agent has its own deadline; past this one the work that is left is named instead.
+const STOP_LIMIT: Duration = Duration::from_secs(30);
 
 fn overlap_targets(
     cx: &App,
@@ -275,23 +122,6 @@ pub fn overlaps(cx: &mut App, session: &str) -> Entity<Resource<Vec<Overlap>>> {
     )
 }
 
-pub fn commits_ahead(cx: &mut App, repo: &str, base: &str) -> Entity<Resource<Vec<CommitSummary>>> {
-    let scope = Workspace::get(cx).scope().clone();
-    let key = format!("session-commits\0{repo}\0{base}");
-    let (repo, base) = (repo.to_owned(), base.to_owned());
-    resource::named_for_view(
-        cx,
-        scope,
-        key,
-        Policy {
-            fresh_for: None,
-            poll: None,
-        },
-        vec![On::Status(repo.clone())],
-        move |scope, cx| scope.workset_commits(cx, repo.clone(), base.clone()),
-    )
-}
-
 fn base_key(member: &Member) -> String {
     format!(
         "session-base\0{}\0{}\0{:?}",
@@ -313,10 +143,37 @@ pub fn has_commits_ahead(cx: &App, member: &Member) -> bool {
     })
 }
 
+/// What a mission would start with, read again as its repositories move.
+pub fn planned(cx: &mut App, scope: Scope, start: &Beginning) -> Entity<Resource<Planned>> {
+    let on = (start.repos.iter()).flat_map(|repo| [On::Head, On::Refs].map(|on| on(repo.clone())));
+    let policy = Policy {
+        fresh_for: None,
+        poll: None,
+    };
+    let (key, on, start) = (format!("plan\0{start:?}"), on.collect(), start.clone());
+    resource::named_for_view(cx, scope, key, policy, on, move |scope, cx| {
+        scope.plan_beginning(cx, start.clone())
+    })
+}
+
 pub fn compare_base(cx: &mut App, member: &Member) -> Entity<Resource<SessionBase>> {
     let scope = Workspace::get(cx).scope().clone();
     let key = base_key(member);
     let member = member.clone();
+    let path = || member.path.clone();
+    let mut on = vec![
+        On::Changed(path()),
+        On::Changed(member.repo.clone()),
+        On::Fetched(member.repo.clone()),
+    ];
+    // A commit in one mission leaves the others alone.
+    match member.target_refs().filter(|_| scope.id().is_local()) {
+        Some(refs) => {
+            let refs = refs.map(Some).into_iter().chain([None]);
+            on.extend(refs.map(|name| On::Ref(path(), name)));
+        }
+        None => on.push(On::Refs(path())),
+    }
     resource::named_for_view(
         cx,
         scope,
@@ -325,10 +182,7 @@ pub fn compare_base(cx: &mut App, member: &Member) -> Entity<Resource<SessionBas
             fresh_for: None,
             poll: None,
         },
-        vec![
-            On::Status(member.path.clone()),
-            On::Status(member.repo.clone()),
-        ],
+        on,
         move |scope, cx| scope.compare_workset_base(cx, member.clone()),
     )
 }
@@ -361,37 +215,58 @@ pub fn register_shell_blocker(cx: &mut App, find: fn(&[&str], &App) -> Option<St
     cx.set_global(ShellBlocker(find));
 }
 
+/// Work that does not hold a mission back.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Except {
+    Nothing,
+    /// The turn that asks.
+    Turn(gpui::EntityId),
+    /// The mission's own agents, which Archive and Delete stop.
+    Agents,
+}
+
 pub fn blocker(
     scope: &ScopeId,
     set: &Workset,
     repos: Option<&[String]>,
+    except: Except,
     cx: &App,
 ) -> Option<String> {
-    blocker_except(scope, set, repos, None, cx)
+    let members = (set.members.iter()).filter(|m| repos.is_none_or(|r| r.contains(&m.repo)));
+    let paths: Vec<_> = members.clone().map(|m| m.path.as_str()).collect();
+    let whole = repos.is_none().then_some(set.id.as_str());
+    works_in(scope, &paths, whole, except, cx).or_else(|| {
+        let mains: Vec<_> = members.map(|m| m.repo.as_str()).collect();
+        op_in(&mains, cx)
+    })
 }
 
-pub(crate) fn blocker_except(
+/// What still works in the folder `path`.
+pub fn blocker_in(scope: &ScopeId, path: &str, cx: &App) -> Option<String> {
+    works_in(scope, &[path], None, Except::Nothing, cx)
+}
+
+fn op_in(paths: &[&str], cx: &App) -> Option<String> {
+    let ops = &Activity::global(cx).read(cx).ops;
+    let op = ops.iter().find(|op| paths.contains(&op.repo.as_str()))?;
+    Some(format!("{} is running.", op.label))
+}
+
+/// What works in `paths`, or in a chat of the mission `whole` wherever that is.
+fn works_in(
     scope: &ScopeId,
-    set: &Workset,
-    repos: Option<&[String]>,
-    except: Option<gpui::EntityId>,
+    paths: &[&str],
+    whole: Option<&str>,
+    except: Except,
     cx: &App,
 ) -> Option<String> {
-    let paths: Vec<_> = set
-        .members
-        .iter()
-        .filter(|m| repos.is_none_or(|repos| repos.contains(&m.repo)))
-        .map(|m| m.path.as_str())
-        .collect();
-    for chat in crate::session::all(cx) {
-        let exempt = except == Some(chat.entity_id());
+    for chat in session::all(cx) {
+        let exempt = except == Except::Turn(chat.entity_id());
+        let owns = whole.is_some_and(|id| owned(&chat, scope, id, cx));
+        if owns && except == Except::Agents {
+            continue;
+        }
         let chat = chat.read(cx);
-        let owns = repos.is_none()
-            && chat
-                .who
-                .workset
-                .as_ref()
-                .is_some_and(|(ws, id)| ws == &scope.workspace && id == &set.id);
         let doing = if !exempt && chat.busy() {
             "is working"
         } else if !chat.tasks.is_empty() {
@@ -405,7 +280,7 @@ pub(crate) fn blocker_except(
                 chat.spec.provider.name,
                 chat.items
                     .iter()
-                    .find_map(crate::session::Item::asked)
+                    .find_map(session::Item::asked)
                     .and_then(|text| text.lines().next())
                     .unwrap_or("a chat")
             ));
@@ -423,20 +298,15 @@ pub(crate) fn blocker_except(
             c.repo
         ));
     }
-    let looping = crate::session::plan_loop::plans(scope, cx)
-        .find(|v| (repos.is_none() && v.workset == set.id) || paths.contains(&v.repo.as_str()));
-    if let Some(plan) = looping {
-        return Some(format!(
-            "the plan loop in {} is at step {} of {}; stop it first.",
-            plan.repo, plan.step.index, plan.total
-        ));
-    }
-    if let Some(task) = crate::session::plan::at_work(cx, &set.id, repos.map(|_| &paths[..])) {
+    let homes = whole.is_none().then_some(paths);
+    if except != Except::Agents
+        && let Some(task) = session::plan::at_work(cx, whole.unwrap_or_default(), homes)
+    {
         return Some(format!(
             "a worker is on the task \"{task}\"; stop it first."
         ));
     }
-    for path in &paths {
+    for path in paths {
         for process in crate::proc::runs_in(cx, scope, path) {
             let p = process.read(cx);
             if p.running() {
@@ -446,25 +316,53 @@ pub(crate) fn blocker_except(
     }
     let command = cx
         .try_global::<ShellBlocker>()
-        .and_then(|find| (find.0)(&paths, cx));
+        .and_then(|find| (find.0)(paths, cx));
     if let Some(command) = command {
         return Some(format!("{command} is running in the terminal."));
     }
-    if let Some(shell) = crate::pty::Ptys::get(cx).hosted_in(&paths) {
+    if let Some(shell) = crate::pty::Ptys::get(cx).hosted_in(paths) {
         return Some(format!("a shell is open in {shell}."));
     }
-    Activity::global(cx)
-        .read(cx)
-        .ops
-        .iter()
-        .find(|op| {
-            paths.contains(&op.repo.as_str())
-                || set
-                    .members
-                    .iter()
-                    .any(|m| m.repo == op.repo && repos.is_none_or(|repos| repos.contains(&m.repo)))
-        })
-        .map(|op| format!("{} is running.", op.label))
+    op_in(paths, cx)
+}
+
+fn owned(session: &Entity<Session>, scope: &ScopeId, id: &str, cx: &App) -> bool {
+    let who = &session.read(cx).who;
+    let mission =
+        (who.workset.as_ref()).is_some_and(|(ws, set)| *ws == scope.workspace && set == id);
+    mission && who.council.is_none()
+}
+
+/// Stops the mission's agents and tasks and waits until they end.
+pub(crate) async fn stop_agents(scope: &ScopeId, id: &str, cx: &mut AsyncApp) {
+    let agents = cx.update(|cx| {
+        session::plan::halt_mission(cx, id);
+        let agents = session::all(cx).filter(|s| owned(s, scope, id, cx));
+        agents.collect()
+    });
+    end_agents(agents, cx).await;
+    until(cx, |cx| session::plan::at_work(cx, id, None).is_none()).await;
+}
+
+/// Stops `agents`, with the tasks they lead, and waits until they end.
+pub(crate) async fn end_agents(mut agents: Vec<Entity<Session>>, cx: &mut AsyncApp) {
+    let ended = |s: &Entity<Session>, cx: &App| matches!(s.read(cx).state, State::Ended(_));
+    cx.update(|cx| {
+        agents.retain(|s| !ended(s, cx));
+        for agent in &agents {
+            crate::inbox::stop_for_finish(cx, agent);
+        }
+    });
+    until(cx, |cx| agents.iter().all(|s| ended(s, cx))).await;
+}
+
+async fn until(cx: &mut AsyncApp, stopped: impl Fn(&App) -> bool) {
+    let limit = cx.background_executor().now() + STOP_LIMIT;
+    while !cx.update(|cx| stopped(cx)) && cx.background_executor().now() < limit {
+        cx.background_executor()
+            .timer(Duration::from_millis(100))
+            .await;
+    }
 }
 
 fn running(phase: &live::Phase) -> bool {
@@ -475,33 +373,29 @@ fn running(phase: &live::Phase) -> bool {
 }
 
 pub fn running_work(cx: &App) -> Vec<String> {
-    let name = |path: &str| {
-        std::path::Path::new(path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(path)
-            .to_owned()
-    };
-    let mut out: Vec<_> = crate::session::all(cx)
+    let w = Workspace::get(cx);
+    let mut out: Vec<_> = session::all(cx)
         .map(|s| s.read(cx))
         .filter(|s| s.is_worker() && s.workspace().is_local() && !s.quiet())
-        .map(|s| format!("{} · {} worker", name(&s.spec.repo), s.spec.provider.name))
+        .map(|s| {
+            format!(
+                "{} · {} worker",
+                w.name_of_in(s.workspace(), &s.spec.repo),
+                s.spec.provider.name
+            )
+        })
         .collect();
     for council in live::owners(cx) {
         let c = council.read(cx);
         if running(&c.phase) {
-            out.push(format!("{} · Council: {}", name(&c.repo), c.title()));
+            out.push(format!(
+                "{} · Council: {}",
+                w.name_of_in(c.scope(), &c.repo),
+                c.title()
+            ));
         }
     }
-    out.extend(crate::session::plan_loop::local_plans(cx).map(|p| {
-        format!(
-            "{} · plan loop, step {} of {}",
-            name(&p.repo),
-            p.step.index,
-            p.total
-        )
-    }));
-    out.extend(crate::session::plan::titles(cx).map(|title| format!("task · {title}")));
+    out.extend(session::plan::titles(cx).map(|title| format!("task · {title}")));
     out
 }
 

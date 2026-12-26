@@ -1,55 +1,50 @@
 //! Finishing a mission: what is left of it, then its agents and processes stop, its worktrees
 //! without changes go and it moves to History.
 
-mod drafts;
+pub(super) mod drafts;
 mod left;
 mod plan;
 mod steps;
 mod view;
 
+use crate::window;
 use std::time::Duration;
 
 use detached_core::error::{Error, Result};
+use detached_core::sessions::MAIN;
 use detached_core::sessions::finish::{Edit, Job, Outcome, Record, Summary, Target};
 use futures::channel::oneshot;
 use gpui_kit::{
-    AnyView, App, AppContext, AsyncApp, AsyncWindowContext, Context, Entity, Global, Subscription,
-    Task, WeakEntity, Window,
+    AnyView, App, AppContext, AsyncApp, AsyncWindowContext, Context, Entity, Subscription, Task,
+    WeakEntity, Window,
 };
-use kernel::activity;
 use kernel::calls::Scope;
+use kernel::own::{owned, set_own};
 use kernel::workspace::Workspace;
-use kit::controls::FieldState;
+use kernel::{activity, ui_state};
+use kit::controls::{FieldEvent, FieldState};
 
+use crate::settings;
 use left::{Left, Stock};
 
 /// How long the merge requests are waited for before the sheet shows without them.
 const PATIENCE: Duration = Duration::from_secs(3);
 
-const FIELDS: [&str; 4] = ["Goal", "Result", "Checks", "What remains"];
+pub(super) const FIELDS: [&str; 4] = ["Goal", "Result", "Checks", "What remains"];
 
 /// Holds the sheet over the window.
 struct Finish(Option<Entity<Sheet>>);
 
-struct Shown(WeakEntity<Finish>);
-
-impl Global for Shown {}
-
 pub(super) fn overlay(_: &mut Window, cx: &mut App) -> AnyView {
     let view = cx.new(|_| Finish(None));
-    cx.set_global(Shown(view.downgrade()));
+    set_own(view.downgrade(), cx);
     view.into()
 }
 
 /// Finishes the mission, or every mission of the workspace; asks only when something is left.
 pub(crate) fn open(session: Option<String>, window: &mut Window, cx: &mut App) {
     let target = session.map_or(Target::Workspace, Target::Session);
-    show(Some(target), None, window, cx);
-}
-
-/// What was finished before.
-pub(crate) fn history(window: &mut Window, cx: &mut App) {
-    show(None, None, window, cx);
+    show(target, None, window, cx);
 }
 
 fn close(cx: &mut App) {
@@ -57,7 +52,7 @@ fn close(cx: &mut App) {
 }
 
 fn set(sheet: Option<Entity<Sheet>>, cx: &mut App) {
-    let shown = cx.try_global::<Shown>().and_then(|s| s.0.upgrade());
+    let shown = owned::<WeakEntity<Finish>>(cx).and_then(WeakEntity::upgrade);
     if let Some(shown) = shown {
         shown.update(cx, |shown, cx| {
             shown.0 = sheet;
@@ -66,36 +61,34 @@ fn set(sheet: Option<Entity<Sheet>>, cx: &mut App) {
     }
 }
 
-/// Opens each conductor's proposal once its workspace is open; with no window they are refused.
+/// Opens each conductor's proposal in the window that opens its workspace; with no window they are
+/// refused.
 pub(crate) fn watch(cx: &mut App) {
     let show_waiting = |cx: &mut App| {
-        let window = cx.active_window().or_else(|| cx.windows().first().copied());
-        let open = Workspace::get(cx).id().map(str::to_owned);
-        let proposals = match (&window, &open) {
-            (None, _) => kernel::finish::take(cx, None),
-            (_, Some(open)) => kernel::finish::take(cx, Some(open)),
-            _ => return,
-        };
-        for proposal in proposals {
-            let Some(window) = window else {
+        let windows = window::mains(cx);
+        if windows.is_empty() {
+            for proposal in kernel::finish::take(cx, None) {
                 let _ = proposal.done.send(Err(kernel::finish::NO_FORM.into()));
-                continue;
-            };
-            window
-                .update(cx, |_, window, cx| {
+            }
+        }
+        for window in windows {
+            _ = window.update(cx, |_, window, cx| {
+                let Some(open) = Workspace::get(cx).id().map(str::to_owned) else {
+                    return;
+                };
+                for proposal in kernel::finish::take(cx, Some(&open)) {
                     let target = Target::Session(proposal.session);
                     let said = Some((proposal.summary, proposal.done));
-                    show(Some(target), said, window, cx);
-                })
-                .ok();
+                    show(target, said, window, cx);
+                }
+            });
         }
     };
     // The workspace exists once a session proposes, not yet when features register.
     let mut watching = false;
     kernel::finish::observe(cx, move |cx| {
         if !std::mem::replace(&mut watching, true) {
-            cx.observe(&Workspace::global(cx), move |_, cx| show_waiting(cx))
-                .detach();
+            kernel::workspace::observe_all(cx, show_waiting).detach();
         }
         show_waiting(cx);
     })
@@ -104,7 +97,7 @@ pub(crate) fn watch(cx: &mut App) {
 
 type Said = (Summary, oneshot::Sender<kernel::finish::Answer>);
 
-fn show(target: Option<Target>, said: Option<Said>, window: &mut Window, cx: &mut App) {
+fn show(target: Target, said: Option<Said>, window: &mut Window, cx: &mut App) {
     let sheet = cx.new(|cx| Sheet::new(target, said, window, cx));
     set(Some(sheet), cx);
 }
@@ -112,8 +105,7 @@ fn show(target: Option<Target>, said: Option<Said>, window: &mut Window, cx: &mu
 struct Sheet {
     scope: Scope,
     workspace: String,
-    /// None shows what was finished before.
-    target: Option<Target>,
+    target: Target,
     words: [Entity<FieldState>; 4],
     /// Whether the words for History show.
     says: bool,
@@ -130,11 +122,12 @@ struct Sheet {
     _task: Option<Task<()>>,
     _patience: Task<()>,
     _workspace: Subscription,
+    _typed: [Subscription; 4],
 }
 
 impl Sheet {
     fn new(
-        target: Option<Target>,
+        target: Target,
         said: Option<Said>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -142,20 +135,28 @@ impl Sheet {
         let w = Workspace::get(cx);
         let scope = w.scope().clone();
         let workspace = w.name(cx).unwrap_or(&scope.id().workspace).to_owned();
-        let missions = target.as_ref().map(|target| {
-            let sets = plan::missions(scope.id(), target, cx);
-            sets.into_iter().cloned().collect::<Vec<_>>()
-        });
+        let missions = plan::missions(scope.id(), &target, cx).into_iter();
+        let missions: Vec<_> = missions.cloned().collect();
         let (proposed, done) = said.unzip();
+        let words = FIELDS.map(|label| cx.new(|cx| FieldState::new(window, cx).placeholder(label)));
+        let _typed = std::array::from_fn(|i| {
+            cx.subscribe(&words[i], move |sheet: &mut Self, field, e, cx| {
+                if matches!(e, FieldEvent::Change) {
+                    let mut typed = sheet.typed(cx).unwrap_or_default();
+                    typed[i] = field.read(cx).value().to_string();
+                    ui_state::set(&sheet.note_key(), typed, cx);
+                }
+            })
+        });
         let mut sheet = Self {
-            stock: Stock::new(&scope, &missions.unwrap_or_default(), cx),
+            stock: Stock::new(&scope, &missions, cx),
             scope,
             workspace,
-            words: FIELDS.map(|label| cx.new(|cx| FieldState::new(window, cx).placeholder(label))),
+            words,
             says: done.is_some(),
             history: None,
             remove: true,
-            shown: done.is_some() || target.is_none(),
+            shown: done.is_some(),
             done,
             target,
             busy: false,
@@ -170,32 +171,45 @@ impl Sheet {
                 });
             }),
             _workspace: Workspace::observe(cx, |_: &mut Sheet, cx| cx.notify()),
+            _typed,
         };
         sheet.read(window, cx);
         sheet.fill(proposed, window, cx);
         sheet
     }
 
-    /// Starts the words with the agent's, and the empty ones with the mission's goal and open tasks.
-    fn fill(&mut self, proposed: Option<Summary>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Target::Session(id)) = self.target.clone() else {
-            return;
+    /// Where the words typed here wait until a finish took them.
+    fn note_key(&self) -> String {
+        let mission = match &self.target {
+            Target::Session(id) => id,
+            Target::Workspace => MAIN,
         };
-        let draft = self.scope.finish_draft(cx, id);
-        let proposed = proposed.unwrap_or_default();
+        self.scope.id().ui_key("finish.note", &[mission])
+    }
+
+    fn typed(&self, cx: &App) -> Option<[String; 4]> {
+        ui_state::get(&self.note_key(), cx)
+    }
+
+    /// Starts the words with the ones typed here before, then the agent's, then the mission's goal
+    /// and open tasks.
+    fn fill(&mut self, proposed: Option<Summary>, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.typed(cx);
+        self.says |= typed.is_some();
+        let draft = match self.target.clone() {
+            Target::Session(id) => self.scope.finish_draft(cx, id),
+            Target::Workspace => Task::ready(Ok(Summary::default())),
+        };
         self._fill = Some(cx.spawn_in(window, async move |this, cx| {
-            let draft = draft.await.unwrap_or_default();
-            let texts = [
-                (proposed.goal, draft.goal),
-                (proposed.outcome, draft.outcome),
-                (proposed.checks, draft.checks),
-                (proposed.remaining, draft.remaining),
-            ]
-            .map(|(said, drafted)| if said.is_empty() { drafted } else { said });
+            let words = |s: Summary| [s.goal, s.outcome, s.checks, s.remaining];
+            let said = [typed, proposed.map(words), draft.await.ok().map(words)];
             let _ = this.update_in(cx, |sheet, window, cx| {
-                for (field, text) in sheet.words.iter().zip(texts) {
-                    if field.read(cx).value().is_empty() {
-                        field.update(cx, |input, cx| input.set_value(text, window, cx));
+                for (i, field) in sheet.words.iter().enumerate() {
+                    let mut texts = said.iter().flatten().map(|said| &said[i]);
+                    if let Some(text) = texts.find(|text| !text.is_empty())
+                        && field.read(cx).value().is_empty()
+                    {
+                        field.update(cx, |input, cx| input.set_value(text.clone(), window, cx));
                     }
                 }
                 sheet._fill = None;
@@ -237,16 +251,13 @@ impl Sheet {
     }
 
     fn left(&self, cx: &App) -> Vec<Left> {
-        let Some(target) = &self.target else {
-            return vec![];
-        };
         let mut left = self.stock.left(&self.scope, cx);
-        left.extend(left::running(&self.scope, target, cx));
+        left.extend(left::running(&self.scope, &self.target, cx));
         left
     }
 
     fn pending(&self) -> Option<Record> {
-        plan::last_pending(self.history.as_ref()?, self.target.as_ref()?)
+        plan::last_pending(self.history.as_ref()?, &self.target)
     }
 
     /// Shows the sheet once something is left; finishes when nothing is.
@@ -255,7 +266,7 @@ impl Sheet {
         if self.shown || self.busy || self.history.is_none() || self._fill.is_some() {
             return;
         }
-        let asks = self.target != Some(Target::Workspace) && self.scope.is_connected();
+        let asks = self.target != Target::Workspace && self.scope.is_connected();
         if !asks || self.pending().is_some() || !self.left(cx).is_empty() {
             self.shown = true;
         } else if self.stock.ready(cx) {
@@ -271,12 +282,12 @@ impl Sheet {
     }
 
     fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.target.clone().filter(|_| !self.busy) else {
+        if self.busy {
             return;
-        };
+        }
         let begin = Edit::Begin {
-            jobs: plan::jobs(self.scope.id(), &target, cx),
-            target,
+            jobs: plan::jobs(self.scope.id(), &self.target, cx),
+            target: self.target.clone(),
             summary: self.summary(cx),
         };
         let (scope, saved, remove) = (self.scope.clone(), self.pending(), self.remove);
@@ -291,6 +302,7 @@ impl Sheet {
                 sheet.busy = false;
                 match result {
                     Ok(record) => {
+                        ui_state::remove(&sheet.note_key(), cx);
                         activity::say(done_words(&record), false, cx);
                         close(cx);
                     }
@@ -303,6 +315,20 @@ impl Sheet {
             });
         }));
         cx.notify();
+    }
+
+    /// Closes the sheet and lets go of a finish that stopped on the way.
+    fn cancel(&self, cx: &mut Context<Self>) {
+        if let Some(record) = self.pending() {
+            let drop = self.scope.edit_finish(cx, Edit::Drop { id: record.id });
+            kernel::spawn(cx, async move |cx| {
+                if let Err(e) = drop.await {
+                    cx.update(|cx| activity::say(e.to_string(), true, cx));
+                }
+            })
+            .detach();
+        }
+        close(cx);
     }
 
     fn summary(&self, cx: &App) -> Summary {
@@ -341,15 +367,25 @@ fn clear(scope: Scope, record: &Record, cx: &mut AsyncWindowContext) {
             let rows = cx
                 .update(|cx| scope.inspect_worktrees(cx, id.clone()))
                 .await;
-            let errors = match rows {
-                Ok(rows) => super::archive::remove_trees(&scope, id, rows, cx).await,
-                Err(e) => vec![e.to_string()],
-            };
-            cx.update(|cx| {
-                for e in errors {
-                    activity::say(e, true, cx);
+            let rows = match rows {
+                Ok(rows) => rows,
+                Err(e) => {
+                    cx.update(|cx| activity::say(e.to_string(), true, cx));
+                    continue;
                 }
-            });
+            };
+            for (member, lost) in rows {
+                if !lost.is_ok_and(|lost| lost.clean()) {
+                    continue;
+                }
+                let (how, tag) = ((false, false), detached_core::backend::random());
+                let done = cx.update(|cx| {
+                    settings::remove_member((&scope, id.clone()), member, how, tag, cx)
+                });
+                if let Err(e) = done.await {
+                    cx.update(|cx| activity::say(e, true, cx));
+                }
+            }
         }
     };
     let _ = cx.update(|_, cx| kernel::spawn(cx, clear).detach());

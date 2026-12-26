@@ -9,19 +9,20 @@ use gpui_kit::{AnyView, App, FocusHandle, Global, WeakEntity, Window};
 
 pub use detached_core::types::Side;
 
-pub(crate) use super::changes::{Compared, changed_row, compared, select_change};
+pub(crate) use super::changes::{Compared, FIND, changed_row, compared, select_change};
 pub(crate) use super::content::format as image_format;
 pub use super::diff::DiffView;
 pub use super::markdown::web::ImageFetch;
 pub(crate) use super::markdown::{agent_link_menu, first_agent_file_link, reveal_agent_link};
 pub use super::markdown::{markdown_options, markdown_options_in};
 pub use super::open::{cli_paths, listen, open_paths, url_paths};
+pub(crate) use super::open::{open_file_in, open_link_in};
 pub(crate) use super::patch::{Landed, Patch, Shown};
 pub(crate) use super::pictures::Pictures;
 pub use super::report::open as open_report;
 pub(crate) use super::settings::restore_hidden;
 pub(crate) use super::tree::DragFile;
-pub(crate) use super::view::register_tell;
+pub(crate) use super::view::{register_tell, tell};
 use super::viewer::FocusDiff;
 use super::{RevealRunner, RevealTargets, reveal_error, run_reveal};
 use crate::util::copy_path;
@@ -29,6 +30,7 @@ use kernel::calls::Scope;
 use kernel::doc::Doc;
 pub use kernel::doc::{DiffDoc, DocRef, Location};
 use kernel::nav;
+use kernel::own::set_own;
 use kernel::workspace::Workspace;
 use kit::controls::{Item, Menu, item};
 use kit::diff::Line;
@@ -129,12 +131,12 @@ pub fn open(cx: &mut App, loc: Location) {
 /// Shows a diff without recording it. `focus` moves focus into the diff once it loads (a double
 /// click or Enter); `false` leaves it in the caller's list (a click, arrow keys).
 pub fn show_diff(cx: &mut App, doc: DiffDoc, focus: bool) {
-    cx.set_global(FocusDiff(focus));
+    set_own(FocusDiff(focus), cx);
     Workspace::global(cx).update(cx, |w, cx| w.show(Doc::Diff(doc), cx));
 }
 
 pub(crate) fn show_companion_diff(doc: DiffDoc, focus: bool, w: &mut Window, cx: &mut App) {
-    cx.set_global(FocusDiff(focus));
+    set_own(FocusDiff(focus), cx);
     crate::dock::open_companion(Doc::Diff(doc), focus, w, cx);
 }
 

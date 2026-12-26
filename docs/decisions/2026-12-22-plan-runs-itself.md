@@ -25,8 +25,9 @@ How it is built:
   the mission's branch. A failure goes back to the worker, five attempts at most.
 - Tasks whose `paths` do not meet run side by side; one without paths runs alone in its repository.
 - With On its own the list starts by itself; step by step it waits for `Start now`. Stop on the lead or a worker pauses it.
-- The mission's agent is no longer offered `work`, `loop` and `mission`; a conversation that still calls them is answered, and
-  a running plan loop ends the old way. No launch asks for the mission's approval.
+- The mission's agent is no longer offered `work`, `loop` and `mission`. The plan loop and the approval of a brief are gone
+  since 0.11.3: a conversation that still calls them is told of `track`, and a plan that ran at the update stops in the
+  list. No launch asks for the mission's approval.
 - A fresh conversation is a trial behind `"freshStart": true` in `settings.json`: at 80 % of the context the next turn opens a
   new conversation in the same chat, which gets the memory and the last six messages, the inbox and the lead of the list. It
   waits while a worker, a Council or a watch started by hand still reports to the old one.

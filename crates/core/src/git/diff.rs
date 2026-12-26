@@ -13,7 +13,7 @@ use crate::git::runner::{Kind, Opts, out, run};
 use crate::git::{arg, status};
 use crate::hash::sha256;
 use crate::state::AppState;
-use crate::types::{CompareBase, Content, FileChange, FileDiff, Side, WorkingLineCounts};
+use crate::types::{Content, FileChange, FileDiff, Side, WorkingLineCounts};
 
 pub(super) const MAX_SIZE: u64 = 5 * 1024 * 1024;
 
@@ -92,70 +92,6 @@ fn lines(path: &Path) -> Option<(usize, usize)> {
     }
     let text = std::fs::read(path).ok()?;
     (!text.contains(&0)).then(|| (text.split_inclusive(|b| *b == b'\n').count(), 0))
-}
-
-pub(crate) fn default_base(env: &Env, repo: &Path) -> Result<String> {
-    let exists = |r: &str| {
-        let o = run(
-            env,
-            repo,
-            &["rev-parse", "-q", "--verify", r],
-            Kind::Read,
-            Opts::default(),
-        );
-        o.is_ok_and(|o| o.code == 0)
-    };
-    let head = ["symbolic-ref", "-q", "refs/remotes/origin/HEAD"];
-    let origin = run(env, repo, &head, Kind::Read, Opts::default())?;
-    Some(origin.text().trim().to_string())
-        .filter(|b| !b.is_empty())
-        .or_else(|| {
-            [
-                "refs/remotes/origin/dev",
-                "refs/remotes/origin/main",
-                "refs/remotes/origin/master",
-                "refs/heads/dev",
-                "refs/heads/main",
-                "refs/heads/master",
-            ]
-            .into_iter()
-            .find(|b| exists(b))
-            .map(String::from)
-        })
-        .ok_or_else(|| Error::Other("no default branch found; type one to compare with".into()))
-}
-
-/// `base`, or the remote's default branch, with its merge base against HEAD.
-pub fn compare_base(env: &Env, repo: &Path, base: Option<&str>) -> Result<CompareBase> {
-    let reference = match base {
-        Some(b) => arg(b)?.to_string(),
-        None => default_base(env, repo)?,
-    };
-    let merge_base = out(env, repo, &["merge-base", &reference, "HEAD"], Kind::Read)?
-        .trim()
-        .to_string();
-    let range = format!("{reference}...HEAD");
-    let counts = out(
-        env,
-        repo,
-        &["rev-list", "--left-right", "--count", &range],
-        Kind::Read,
-    )?;
-    let mut n = counts.split_whitespace().map(|n| n.parse().unwrap_or(0));
-    let (behind, ahead) = (n.next().unwrap_or(0), n.next().unwrap_or(0));
-    Ok(CompareBase {
-        base: base
-            .unwrap_or_else(|| {
-                reference
-                    .strip_prefix("refs/remotes/")
-                    .or_else(|| reference.strip_prefix("refs/heads/"))
-                    .unwrap_or(&reference)
-            })
-            .to_owned(),
-        merge_base,
-        ahead,
-        behind,
-    })
 }
 
 pub fn list_changes(env: &Env, repo: &Path, from: &Side, to: &Side) -> Result<Vec<FileChange>> {
@@ -460,14 +396,6 @@ pub fn format_text(old: &str, text: &str) -> String {
         out = out.replace('\n', "\r\n");
     }
     out
-}
-
-/// Writes text with the file's line endings and final newline.
-pub fn write_text(path: &Path, text: &str) -> Result<String> {
-    match save_text(path, text, None)? {
-        TextWrite::Saved(text) => Ok(text),
-        TextWrite::Conflict(_) => unreachable!("an unconditional save has no conflict"),
-    }
 }
 
 pub fn text_version(text: &str) -> [u8; 32] {
@@ -857,61 +785,6 @@ mod tests {
     }
 
     #[test]
-    fn compare_base_finds_the_default_branch_and_lists_only_this_branchs_changes() {
-        let sb = Sandbox::new();
-        let work = sb.clone_pair("work");
-        let other = sb.clone_pair("other");
-        sb.git(&work, &["switch", "-qc", "feature"]);
-        sb.commit(&work, "a", "1\n", "a");
-        sb.commit(&work, "b", "1\n", "b");
-        sb.commit(&other, "on-main", "1\n", "main moves on");
-        sb.git(&other, &["push", "-q", "origin", "main"]);
-        sb.git(&work, &["fetch", "-q"]);
-        std::fs::write(work.join("a"), "2\n").unwrap();
-
-        let env = sb.state.env();
-        sb.git(&work, &["branch", "origin/dev"]);
-        sb.git(&work, &["tag", "origin/main"]);
-        sb.git(
-            &work,
-            &[
-                "update-ref",
-                "refs/remotes/origin/release",
-                "refs/heads/main",
-            ],
-        );
-        sb.git(
-            &work,
-            &[
-                "symbolic-ref",
-                "refs/remotes/origin/HEAD",
-                "refs/remotes/origin/release",
-            ],
-        );
-        let c = compare_base(&env, &work, None).unwrap();
-        assert_eq!(
-            (c.base.as_str(), c.ahead, c.behind),
-            ("origin/release", 2, 0)
-        );
-        let rev = Side::Rev { rev: c.merge_base };
-        let mut paths: Vec<String> = list_changes(&env, &work, &rev, &Side::Worktree)
-            .unwrap()
-            .into_iter()
-            .map(|c| c.path)
-            .collect();
-        paths.sort();
-        assert_eq!(paths, ["a", "b"]);
-        sb.git(
-            &work,
-            &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
-        );
-        let c = compare_base(&env, &work, None).unwrap();
-        assert_eq!((c.base.as_str(), c.ahead, c.behind), ("origin/main", 2, 1));
-        assert!(compare_base(&env, &work, Some("-x")).is_err());
-        assert!(compare_base(&env, &work, Some("nope")).is_err());
-    }
-
-    #[test]
     fn images_as_data_urls() {
         let sb = Sandbox::new();
         let work = sb.clone_pair("work");
@@ -1031,16 +904,17 @@ mod tests {
     }
 
     #[test]
-    fn write_text_keeps_crlf_and_the_final_newline() {
+    fn a_save_keeps_crlf_and_the_final_newline() {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("f");
         std::fs::write(&f, "a\r\nb\r\n").unwrap();
-        assert_eq!(write_text(&f, "a\nx\nb").unwrap(), "a\r\nx\r\nb\r\n");
+        let save = |text| save_text(&f, text, None);
+        assert!(matches!(save("a\nx\nb"), Ok(TextWrite::Saved(t)) if t == "a\r\nx\r\nb\r\n"));
         assert_eq!(std::fs::read(&f).unwrap(), b"a\r\nx\r\nb\r\n");
         std::fs::write(&f, "a\nb").unwrap();
-        assert_eq!(write_text(&f, "a\nc").unwrap(), "a\nc");
+        assert!(matches!(save("a\nc"), Ok(TextWrite::Saved(t)) if t == "a\nc"));
         std::fs::write(&f, [0xff, 0xfe]).unwrap();
-        assert!(write_text(&f, "x").is_err());
+        assert!(save("x").is_err());
         assert_eq!(std::fs::read(&f).unwrap(), [0xff, 0xfe]);
     }
 

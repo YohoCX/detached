@@ -7,12 +7,12 @@ use detached_core::sessions::MAIN;
 use detached_core::types::RepoInfo;
 use gpui_kit::{AnyElement, App, Context, ElementId, IntoElement, ParentElement, Styled, Window};
 use kernel::repo::Repo;
-use kernel::workspace::Workspace;
+use kernel::workspace::{View, Workspace};
 use kit::basis::row;
 use kit::controls::{MenuButton, button, item, menu, menu_button};
 use kit::tokens::{space, width};
 
-use crate::util::{folder_name, group_repos, repo_folders};
+use crate::util::{folder_name, group_repos};
 
 /// Which repository a view shows; `Follow` tracks `Workspace::session_current()` until pinned, and
 /// all of the workspace's while the mission has none.
@@ -27,7 +27,7 @@ pub enum RepoScope {
 }
 
 /// The mission's repositories plus any other workspace repositories not already in it.
-fn workspace_repos(w: &Workspace) -> Vec<&RepoInfo> {
+fn workspace_repos<'a>(w: View<'a>) -> Vec<&'a RepoInfo> {
     if w.session_id() == MAIN || w.session_repos().is_empty() {
         return w.repos_at_hand().iter().collect();
     }
@@ -47,7 +47,7 @@ fn workspace_repos(w: &Workspace) -> Vec<&RepoInfo> {
 
 impl RepoScope {
     /// The single repo shown, or `None` in `All` / `Workspace` mode (or when the session has none).
-    pub fn resolve<'a>(&'a self, w: &'a Workspace) -> Option<&'a str> {
+    pub fn resolve<'a>(&'a self, w: View<'a>) -> Option<&'a str> {
         match self {
             Self::Follow => w.session_current(),
             Self::Pinned(path) => {
@@ -62,7 +62,7 @@ impl RepoScope {
     }
 
     /// Every repo this scope covers.
-    pub fn repos<'a>(&'a self, w: &'a Workspace) -> Vec<&'a str> {
+    pub fn repos<'a>(&'a self, w: View<'a>) -> Vec<&'a str> {
         match self {
             Self::Workspace => workspace_repos(w)
                 .into_iter()
@@ -76,7 +76,7 @@ impl RepoScope {
     }
 
     /// Every repo covered when a multi-repo list defaults to all repositories of an open mission.
-    pub fn mission_repos<'a>(&'a self, w: &'a Workspace) -> Vec<&'a str> {
+    pub fn mission_repos<'a>(&'a self, w: View<'a>) -> Vec<&'a str> {
         if matches!(self, Self::Follow) && w.session_id() != MAIN && !w.session_repos().is_empty() {
             return w.session_repos().iter().map(|r| r.path.as_str()).collect();
         }
@@ -128,45 +128,21 @@ fn worktree_name(wt: &RepoInfo) -> String {
     }
 }
 
-fn trigger_label(w: &Workspace, repo: &str) -> String {
-    let in_mission = w.session_id() != MAIN && !w.session_repos().is_empty();
-    let visible: Vec<RepoInfo> = if in_mission {
-        workspace_repos(w).into_iter().cloned().collect()
-    } else {
-        w.repos()
-            .iter()
-            .filter(|r| r.worktree_of.is_none())
-            .cloned()
-            .collect()
-    };
-    let folders = repo_folders(&visible);
-    if let Some(found) = visible.iter().find(|r| r.path == repo) {
-        let logical = found.worktree_of.as_deref().unwrap_or(&found.path);
-        let short = folder_name(logical);
-        return match folders.get(&found.path) {
-            Some(folder) => format!("{folder}/{short}"),
-            None => short.to_owned(),
-        };
-    }
-    if let Some(wt) = w.repos().iter().find(|r| r.path == repo) {
-        let name = worktree_name(wt);
-        let dup = w
-            .repos()
-            .iter()
-            .filter(|r| worktree_name(r).eq_ignore_ascii_case(&name))
-            .count()
-            > 1;
-        if dup && let Some(main) = wt.worktree_of.as_deref() {
-            return format!("{}/{name}", folder_name(main));
+/// A worktree outside the open mission is named with its repository: `billing/api · fix-login`.
+fn trigger_label(w: View, repo: &str) -> String {
+    let at_hand = w.session_repos().iter().find(|r| r.path == repo);
+    let info = at_hand.or_else(|| w.repos().iter().find(|r| r.path == repo));
+    match info.and_then(|r| r.worktree_of.as_deref()) {
+        Some(main) if at_hand.is_none() => {
+            format!("{} · {}", w.name_of(main), w.name_of(repo))
         }
-        return name;
+        _ => w.name_of(repo).to_owned(),
     }
-    folder_name(repo).to_owned()
 }
 
 type RepoPick = Rc<dyn Fn(RepoScope, &mut Window, &mut App)>;
 
-fn repo_menu_label(w: &Workspace, scope: &RepoScope, allow_all: bool, in_mission: bool) -> String {
+fn repo_menu_label(w: View, scope: &RepoScope, allow_all: bool, in_mission: bool) -> String {
     match scope {
         RepoScope::Workspace => "All repos".into(),
         RepoScope::Follow if in_mission && allow_all && w.session_repos().len() >= 2 => {
@@ -181,7 +157,7 @@ fn repo_menu_label(w: &Workspace, scope: &RepoScope, allow_all: bool, in_mission
 }
 
 struct MenuBuilder<'a> {
-    w: &'a Workspace,
+    w: View<'a>,
     current: Option<&'a str>,
     on_pick: &'a RepoPick,
     n: usize,
@@ -275,7 +251,7 @@ impl<'a> MenuBuilder<'a> {
                 }
             }
             for (main, mut list) in by_main {
-                all = all.group(folder_name(main).to_owned());
+                all = all.group(self.w.name_of(main).to_owned());
                 list.sort_by(|a, b| {
                     worktree_name(a)
                         .to_lowercase()

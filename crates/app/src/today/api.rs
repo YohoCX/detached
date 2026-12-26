@@ -4,7 +4,7 @@ use gpui_kit::{App, AppContext, Window};
 use kit::basis::Icon;
 
 pub use super::first::welcome;
-pub(crate) use super::needs::{count, next};
+pub(crate) use super::needs::{Need, What, count, needs, next};
 use super::page::Today;
 use crate::pages::{self, Badge, PageSpec, Place, Work};
 

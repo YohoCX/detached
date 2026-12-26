@@ -41,7 +41,7 @@ pub(super) fn head(path: &str, place: Option<&str>, read_only: bool, show_name: 
                     .min_w_0()
                     // The name gives way last.
                     .flex_shrink(100.)
-                    .child(small(shown).faint()),
+                    .child(small(shown).faint().elides_middle()),
             )
         })
         .when(show_name, |d| {

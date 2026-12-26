@@ -108,6 +108,8 @@ fn an_act_that_asks_is_let_through_and_an_always_is_taken_back(cx: &mut TestAppC
     let rules = |cx: &mut VisualTestContext| cx.settings(Rules::read);
     app.update(|_, cx| settings::open(cx, "asks"));
     wait_until(app, |cx| cx.find("asks.main.row").is_some());
+    let says = row_texts(app, "settings.body").concat();
+    assert!(says.contains("unless its mission works step by step"));
     assert!(asks_a_choice(app, "asks.main.row") && !asks_a_choice(app, "asks.access.row"));
     app.update(|w, cx| w.within("asks.lost").click(("option", 1usize), cx));
     wait_until(app, |cx| rules(cx).row(Row::Lost) == Rule::Do);
@@ -359,8 +361,7 @@ fn sharing_can_pick_a_workspaces_own_remote_and_include_forks(cx: &mut TestAppCo
         .unwrap();
     });
     let repo = cx.sb.path("repos/r").display().to_string();
-    cx.workspace(|w, cx| w.set_current(Some(repo), cx));
-    cx.update(|_, cx| settings::open(cx, "sharing"));
+    open_repo_tab(cx, &repo, "sharing");
     wait_until(cx, |cx| cx.find("sharing.local").is_some());
     reveal_setting(cx, "sharing.marks.workspace.Default.remote");
     choose(cx, "sharing.marks.workspace.Default.remote", "upstream");
@@ -413,28 +414,6 @@ fn bad_config_files_have_notices_and_bad_keymaps_stay_in_place(cx: &mut TestAppC
     {
         assert_eq!(std::fs::read_to_string(dir.join(file)).unwrap(), contents);
     }
-}
-
-#[gpui_kit::test]
-fn removing_a_council_identity_asks_first(cx: &mut TestAppContext) {
-    use detached_core::council::marks::{self, Council};
-
-    let cx = &mut open_app_with(cx, |sb| {
-        marks::change(&sb.state, |p| p.identities.push("me@example.com".into())).unwrap();
-    });
-    cx.update(|_, cx| settings::open(cx, "sharing"));
-    settle(cx);
-    cx.click(("sharing.identities.remove", 0usize));
-    cx.click(("sharing.identities.cancel", 0usize));
-    assert!(cx.find(("sharing.identities.confirm", 0usize)).is_none());
-    cx.click(("sharing.identities.remove", 0usize));
-    cx.click(("sharing.identities.confirm", 0usize));
-    wait_until(cx, |cx| {
-        cx.settings(|s| {
-            s.block::<Council>(marks::BLOCK)
-                .is_some_and(|c| c.identities.is_empty())
-        })
-    });
 }
 
 #[gpui_kit::test]
@@ -646,19 +625,21 @@ fn settings_pages_hold_layout_at_130_percent_for_git_accounts_env_and_appearance
 
     cx.update(|_, cx| settings::open(cx, "accounts"));
     wait_until(cx, |cx| cx.find(("accounts.row", 0usize)).is_some());
-    cx.update(|w, cx| w.within(("accounts.row", 0usize)).click("remove", cx));
-    settle(cx);
     let acc_page = cx.find("settings.accounts").unwrap().bounds();
-    let (name, cancel_b, confirm_b) = cx.update(|w, _| {
+    let (name, edit, remove) = cx.update(|w, _| {
         let row = w.within(("accounts.row", 0usize));
         (
             row.find("state").bounds(),
-            row.find("cancel").bounds(),
-            row.find("confirm").bounds(),
+            row.find("edit").bounds(),
+            row.find("remove").bounds(),
         )
     });
-    assert!(cancel_b.left() >= name.right(), "{cancel_b:?} vs {name:?}");
-    assert!(confirm_b.right() <= acc_page.right() + px(1.));
+    assert!(edit.left() >= name.right(), "{edit:?} vs {name:?}");
+    assert!(remove.right() <= acc_page.right() + px(1.));
+    cx.update(|w, cx| w.within(("accounts.row", 0usize)).click("remove", cx));
+    settle(cx);
+    assert_reachable(cx, "accounts.sure.go");
+    cx.click("accounts.sure.cancel");
 
     let main = cx.sb.path("repos/main").display().to_string();
     cx.workspace(|w, cx| w.set_current(Some(main), cx));
@@ -752,9 +733,10 @@ fn settings_repo_picker_switches_repository_env_and_follows_focused_view(cx: &mu
             .unwrap();
         }
     });
-    let (api, web) = app.workspace(|w, _| {
+    let (api, web) = app.workspace(|w, cx| {
         let by = |name| {
-            w.repos()
+            w.view(cx)
+                .repos()
                 .iter()
                 .find(|r| r.name == name)
                 .unwrap()
@@ -823,8 +805,23 @@ fn settings_repo_picker_switches_repository_env_and_follows_focused_view(cx: &mu
         !secrets::overrides(&app.sb.state, std::path::Path::new(&api)).unwrap()[0]
             .contains_key("web-env")
     );
+
+    // The page goes to another repository while the sheet asks; what it asked about is removed.
+    secrets::save(&core, "web-env", &[("PORT".into(), "1".into())]).unwrap();
+    app.workspace(|w, cx| w.set_current(Some(web.clone()), cx));
+    app.update(|_, cx| settings::open(cx, "env"));
+    settle(app);
+    app.update(|w, cx| w.within("env.scope").click(("option", 1usize), cx));
+    app.click("env.remove.web-env");
+    app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
+    settle(app);
+    app.click("env.sure.go");
+    wait_until(app, |_| {
+        secrets::overrides(&core, std::path::Path::new(&web)).unwrap()[0].is_empty()
+    });
+    assert!(secrets::values(&core, "web-env").is_ok());
     assert_eq!(
-        app.workspace(|w, _| w.current().map(String::from)),
+        app.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(api.clone())
     );
     app.update(|_, cx| settings::close(cx));
@@ -889,7 +886,7 @@ fn settings_layout_and_multi_button_rows_stay_reachable_at_720x480_with_large_te
         secrets::save(&sb.state, "very-long-profile-name", &vars).unwrap();
     });
     let main = cx.sb.path("repos/main").display().to_string();
-    cx.workspace(|w, cx| w.set_current(Some(main), cx));
+    cx.workspace(|w, cx| w.set_current(Some(main.clone()), cx));
     compact_large_text(cx);
 
     // Accounts: header Add button and multi-button row (Check token / Edit / Remove).
@@ -917,8 +914,8 @@ fn settings_layout_and_multi_button_rows_stay_reachable_at_720x480_with_large_te
     assert_reachable(cx, "env.cancel");
     assert_reachable(cx, "env.save");
 
-    // Worktrees: dirty worktree row with Remove anyway + Remove.
-    cx.update(|_, cx| settings::open(cx, "worktrees"));
+    // Worktrees: one with changes, in the sheet that removes it.
+    open_repo_tab(cx, &main, "worktrees");
     wait_until(cx, |cx| cx.find("worktrees.branch").is_some());
     cx.click("worktrees.branch");
     cx.input("feature/dirty-tree");
@@ -938,14 +935,10 @@ fn settings_layout_and_multi_button_rows_stay_reachable_at_720x480_with_large_te
         cx.notify();
     });
     cx.click("worktrees.remove.0");
-    let refused = |cx: &mut VisualTestContext| cx.find("worktrees.force.0").is_some();
-    wait_until_or(cx, refused, |cx| {
-        let error = cx.find("worktrees.error");
-        format!("{:?}", error.and_then(|e| e.label().map(String::from)))
-    });
-    reveal_setting(cx, "worktrees.force.0");
-    assert_reachable(cx, "worktrees.force.0");
-    assert_reachable(cx, "worktrees.remove.0");
+    wait_until(cx, |cx| cx.find(("trees.force", 0usize)).is_some());
+    assert_reachable(cx, ("trees.force", 0usize));
+    assert_reachable(cx, "trees.cancel");
+    cx.click("trees.cancel");
 
     cx.update(|_, cx| settings::open(cx, "agents"));
     wait_until(cx, |cx| cx.find("agents.claude.more").is_some());
@@ -1020,6 +1013,88 @@ fn settings_nav_moves_with_j_k_filters_pages_and_traps_focus(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn the_search_of_settings_leads_only_to_what_is_there_and_finds_every_page(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+    });
+    // So tall that no page scrolls.
+    cx.simulate_resize(size(px(1200.), px(6000.)));
+    cx.update(|_, cx| settings::open(cx, "appearance"));
+    wait_until(cx, |cx| cx.find("settings").is_some());
+    cx.press("/");
+    let pages = [
+        "appearance",
+        "alerts",
+        "keymap",
+        "updates",
+        "agents",
+        "chat",
+        "asks",
+        "usage",
+        "accounts",
+        "remote",
+        "env",
+        "repositories",
+        "workspace",
+        "files",
+        "plugins",
+        "catalog",
+    ];
+    for page in pages {
+        let row = format!("settings.nav.{page}");
+        let [there, called] = settings::found_by(page);
+        assert!(!there.is_empty() || !called.is_empty(), "{page}");
+        for word in there.iter().chain(&called) {
+            cx.press("secondary-a");
+            cx.input(word);
+            assert!(
+                cx.find(row.clone()).is_some(),
+                "{word} does not find {page}"
+            );
+        }
+        cx.update(|_, cx| settings::open(cx, page));
+        for word in there {
+            let stands = |cx: &mut VisualTestContext| {
+                let texts = row_texts(cx, "settings.body");
+                texts.iter().any(|t| t.contains(word))
+            };
+            wait_until_or(cx, stands, |cx| {
+                format!("{word}: {:?}", row_texts(cx, "settings.body"))
+            });
+        }
+    }
+
+    // What a repository has on its own page is found by its name.
+    cx.press("secondary-a");
+    cx.input("sharing");
+    let found = row_texts(cx, "settings.nav");
+    assert_eq!(found, ["api", "Sharing"]);
+    cx.press("enter");
+    wait_until(cx, |cx| {
+        cx.find("settings").is_none() && cx.find("sharing.local").is_some()
+    });
+}
+
+#[gpui_kit::test]
+fn forks_and_the_trusted_remote_wait_until_agents_may_work(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+    });
+    cx.update(|_, cx| settings::open_repositories(cx, None));
+    let off = |cx: &mut VisualTestContext| {
+        let forks = cx.find("repos.default.forks").unwrap();
+        forks.disabled() == Some(true)
+    };
+    wait_until(cx, |cx| cx.find("repos.default.forks").is_some());
+    assert!(off(cx));
+    reveal_setting(cx, "repos.default.trust");
+    cx.click("repos.default.trust");
+    wait_until(cx, |cx| !off(cx));
+}
+
+#[gpui_kit::test]
 fn the_groups_of_settings_are_at_the_top_and_open_their_pages(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
     cx.simulate_resize(size(px(1200.), px(800.)));
@@ -1050,8 +1125,8 @@ fn the_groups_of_settings_are_at_the_top_and_open_their_pages(cx: &mut TestAppCo
     }
     assert!(picked(cx, "agents"));
     cx.press("/");
-    cx.input("council");
-    for page in ["settings.nav.usage", "settings.nav.repositories"] {
+    cx.input("agents");
+    for page in ["settings.nav.agents", "settings.nav.repositories"] {
         assert!(cx.find(page).is_some(), "{page}");
     }
     // Escape clears the words first, and closes Settings only then.
@@ -1077,10 +1152,11 @@ fn project_list_filters_in_settings_nav(cx: &mut TestAppContext) {
         repo(sb, "web");
         repo(sb, "docs");
     });
-    wait_until(cx, |cx| cx.workspace(|w, _| w.repos().len() == 3));
-    let (ws, web) = cx.workspace(|w, _| {
-        let ws = w.scope().id().workspace.clone();
+    wait_until(cx, |cx| cx.workspace(|w, cx| w.view(cx).repos().len() == 3));
+    let (ws, web) = cx.workspace(|w, cx| {
+        let ws = w.view(cx).scope().id().workspace.clone();
         let web = w
+            .view(cx)
             .repos()
             .iter()
             .find(|r| r.name == "web")
@@ -1147,14 +1223,24 @@ fn project_page_shows_its_sections_for_the_selected_repo(cx: &mut TestAppContext
         repo(sb, "api");
         repo(sb, "web");
     });
-    let (api, web) = cx.workspace(|w, _| {
-        let find = |n| w.repos().iter().find(|r| r.name == n).unwrap().path.clone();
+    let (api, web) = cx.workspace(|w, cx| {
+        let find = |n| {
+            w.view(cx)
+                .repos()
+                .iter()
+                .find(|r| r.name == n)
+                .unwrap()
+                .path
+                .clone()
+        };
         (find("api"), find("web"))
     });
 
     cx.update(|_, cx| settings::open_project(cx, api.clone()));
     wait_until(cx, |cx| {
         cx.find("repository.settings").is_some()
+            && cx.find("repository.tab.worktrees").is_some()
+            && cx.find("repository.tab.sharing").is_some()
             && cx.find("settings.repo.none").is_some()
             && cx
                 .find("project.overview.path")
@@ -1164,8 +1250,6 @@ fn project_page_shows_its_sections_for_the_selected_repo(cx: &mut TestAppContext
         "repository.settings.shared",
         "project.overview.place",
         "settings.repo.none",
-        "repository.settings.worktrees",
-        "repository.settings.sharing",
         "project.remove.row",
     ] {
         assert!(cx.find(sec).is_some(), "missing {sec}");
@@ -1176,9 +1260,22 @@ fn project_page_shows_its_sections_for_the_selected_repo(cx: &mut TestAppContext
             .as_deref(),
         Some("As in every repository")
     );
-    // The link opens Settings › Repositories.
+    // The link opens the settings of this repository, and a change there is its own.
     cx.click("repository.settings.shared.open");
     wait_until(cx, |cx| cx.find("settings.repositories").is_some());
+    let fetch = ("repos.exception.fetch", 0usize);
+    reveal_setting(cx, fetch);
+    cx.click(fetch);
+    let own = |s: &detached_core::settings::Settings, repo: &str| {
+        detached_core::settings::repo_defaults::effective(s, &s.workspaces[0].id, repo).fetch
+    };
+    wait_until(cx, |cx| cx.settings(|s| own(s, &api).is_own()));
+    assert!(cx.settings(|s| !own(s, &web).is_own()));
+    // Changed back it is as in every repository, and its row stays under the pointer.
+    cx.click(fetch);
+    wait_until(cx, |cx| cx.settings(|s| !own(s, &api).is_own()));
+    settle(cx);
+    assert!(cx.find(fetch).is_some());
 
     cx.update(|_, cx| settings::open_project(cx, web.clone()));
     wait_until(cx, |cx| {
@@ -1195,8 +1292,16 @@ fn project_settings_from_repo_context_menu_and_palette_opens_that_repo(cx: &mut 
         repo(sb, "api");
         repo(sb, "web");
     });
-    let (api, web) = cx.workspace(|w, _| {
-        let find = |n| w.repos().iter().find(|r| r.name == n).unwrap().path.clone();
+    let (api, web) = cx.workspace(|w, cx| {
+        let find = |n| {
+            w.view(cx)
+                .repos()
+                .iter()
+                .find(|r| r.name == n)
+                .unwrap()
+                .path
+                .clone()
+        };
         (find("api"), find("web"))
     });
     cx.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
@@ -1261,17 +1366,18 @@ fn a_section_with_its_own_environments_says_so(cx: &mut TestAppContext) {
     reveal(cx, "settings.body", ("repos.exception.toggle", 0usize));
     cx.click(("repos.exception.toggle", 0usize));
     let has_values = |cx: &mut gpui_kit::VisualTestContext| {
-        let repo = cx.workspace(|w, _| w.repos()[0].path.clone());
+        let repo = cx.workspace(|w, cx| w.view(cx).repos()[0].path.clone());
         let core = cx.update(|_, cx| kernel::core(cx).clone());
         detached_core::secrets::values_for(&core, "dev", repo.as_ref()).is_ok()
     };
-    for (answer, kept) in [
-        ("repos.exception.0.all.reset.keep", true),
-        ("repos.exception.0.all.reset.confirm", false),
-    ] {
+    for (answer, kept) in [("env.clear.cancel", true), ("env.clear.go", false)] {
         reveal_setting(cx, "repos.exception.0.all.reset");
         cx.click("repos.exception.0.all.reset");
         wait_until(cx, |cx| cx.find(answer).is_some());
+        let asks = cx
+            .find("env.clear")
+            .and_then(|e| e.label().map(String::from));
+        assert_eq!(asks.as_deref(), Some("Remove the environments of api?"));
         assert!(has_values(cx));
         cx.click(answer);
         settle(cx);
@@ -1332,9 +1438,10 @@ fn project_settings_normalizes_worktrees_to_their_main_repo(cx: &mut TestAppCont
         })
         .unwrap();
     });
-    wait_until(cx, |cx| cx.workspace(|w, _| w.repos().len() == 2));
-    let (main, wt) = cx.workspace(|w, _| {
+    wait_until(cx, |cx| cx.workspace(|w, cx| w.view(cx).repos().len() == 2));
+    let (main, wt) = cx.workspace(|w, cx| {
         let main = w
+            .view(cx)
             .repos()
             .iter()
             .find(|r| r.worktree_of.is_none())
@@ -1342,6 +1449,7 @@ fn project_settings_normalizes_worktrees_to_their_main_repo(cx: &mut TestAppCont
             .path
             .clone();
         let wt = w
+            .view(cx)
             .repos()
             .iter()
             .find(|r| r.worktree_of.is_some())
@@ -1417,9 +1525,17 @@ fn a_repository_says_where_finished_work_goes_and_what_it_passes(cx: &mut TestAp
         sb.commit(&api, "package.json", scripts, "scripts");
         sb.commit(&web, "README.md", "web\n", "web");
     });
-    wait_until(cx, |cx| cx.workspace(|w, _| w.repos().len() == 2));
-    let (api, web) = cx.workspace(|w, _| {
-        let find = |n| w.repos().iter().find(|r| r.name == n).unwrap().path.clone();
+    wait_until(cx, |cx| cx.workspace(|w, cx| w.view(cx).repos().len() == 2));
+    let (api, web) = cx.workspace(|w, cx| {
+        let find = |n| {
+            w.view(cx)
+                .repos()
+                .iter()
+                .find(|r| r.name == n)
+                .unwrap()
+                .path
+                .clone()
+        };
         (find("api"), find("web"))
     });
     let check = |cx: &mut TestApp, path: &str| {
@@ -1565,7 +1681,9 @@ fn repositories_settings_groups_exceptions_holds_trust_whole_and_resets_with_bac
     // Trust default holds forks and remote branch.
     reveal_setting(cx, "repos.default.trust");
     cx.click("repos.default.trust");
-    wait_until(cx, |cx| cx.find("repos.default.remote").is_some());
+    wait_until(cx, |cx| {
+        cx.find("repos.default.forks").unwrap().disabled() != Some(true)
+    });
     reveal_setting(cx, "repos.default.remote");
     cx.click("repos.default.remote");
     cx.input("upstream");
@@ -1599,19 +1717,15 @@ fn repositories_settings_groups_exceptions_holds_trust_whole_and_resets_with_bac
     cx.press("secondary-a");
     cx.input("company");
     cx.click(("repos.exception.remote.save", 0usize));
-    wait_until(cx, |cx| {
-        cx.find(("repos.exception.diff", 0usize))
-            .and_then(|e| e.label().map(String::from))
-            .as_deref()
-            == Some("Council trust on (company)")
-    });
+    let differs = |cx: &mut VisualTestContext, what: &str| {
+        let says = cx.find(("repos.exception.diff", 0usize));
+        says.is_some_and(|e| e.label() == Some(what))
+    };
+    wait_until(cx, |cx| differs(cx, "Agents may work here (company)"));
     reveal(cx, "settings.body", ("repos.exception.forks", 0usize));
     cx.click(("repos.exception.forks", 0usize));
     wait_until(cx, |cx| {
-        cx.find(("repos.exception.diff", 0usize))
-            .and_then(|e| e.label().map(String::from))
-            .as_deref()
-            == Some("Council trust on (company, with forks)")
+        differs(cx, "Agents may work here (company, with forks)")
     });
     assert!(cx.settings(|s| {
         let ws = &s.workspaces[0].id;
@@ -1673,11 +1787,13 @@ fn a_repository_is_only_read_from_the_page_of_workspaces(cx: &mut TestAppContext
     wait_until(cx, |cx| cx.find("settings.workspace.base.add").is_some());
     cx.click("settings.workspace.base.add");
     cx.click(("settings.workspace.base.pick", 1usize));
-    wait_until(cx, |cx| cx.workspace(|w, _| w.is_read_only(&app)));
+    wait_until(cx, |cx| cx.workspace(|w, cx| w.view(cx).is_read_only(&app)));
     let base = ("settings.workspace.base", 0usize);
     wait_until(cx, |cx| {
         cx.find(base).is_some_and(|row| row.label() == Some("app"))
     });
     cx.update(|w, cx| w.within(base).click("remove", cx));
-    wait_until(cx, |cx| cx.workspace(|w, _| !w.is_read_only(&app)));
+    wait_until(cx, |cx| {
+        cx.workspace(|w, cx| !w.view(cx).is_read_only(&app))
+    });
 }

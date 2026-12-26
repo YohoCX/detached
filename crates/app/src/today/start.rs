@@ -1,11 +1,11 @@
 //! The field for new work: what to do, in which repositories, on which machine, by which model.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use detached_core::adapters::Provider;
-use detached_core::backend::Model;
 use detached_core::chat_settings::Preset;
-use detached_core::sessions::Beginning;
+use detached_core::limits::Snapshot;
 use detached_core::tracker::{Issue, SearchPage, TrackerInfo};
 use detached_core::types::RepoInfo;
 use gpui_kit::{
@@ -14,20 +14,24 @@ use gpui_kit::{
 };
 use kernel::agents::{Agents, Edit};
 use kernel::calls::{ScopeId, Start};
+use kernel::own::Own;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::{Icon, row};
-use kit::controls::{AreaState, FieldEvent, Menu, button, item, menu, menu_button};
-use kit::patterns::{agent, composer, said};
+use kit::basis::{Icon, column, row};
+use kit::controls::{AreaState, FieldEvent, button, item, menu, menu_button};
+use kit::patterns::{Pick, composer, said};
 use kit::tokens::space;
 
+use super::branch::Plan;
 use super::first;
-use crate::pages::{self, NewWork, Work};
+use crate::chat;
+use crate::pages::{self, Work};
 use crate::util::{folder_name, repo_folders};
-use crate::{chat, jira, remote, repos, settings, waiting};
+use crate::who::{Chosen, OnPick, Picked, Who};
+use crate::{jira, remote, repos, settings, util};
 
 const ASK: &str = "What should we work on?";
 const NO_AGENT: &str = "No agent here yet";
@@ -37,13 +41,14 @@ const NEAR: usize = 5;
 
 pub(super) struct Field {
     me: WeakEntity<Self>,
-    text: Entity<AreaState>,
-    scope: ScopeId,
-    picked: Vec<String>,
-    branch: Option<String>,
-    /// The agent and its model, when they are not the usual ones.
-    model: Option<(&'static str, String)>,
+    pub(super) text: Entity<AreaState>,
+    pub(super) scope: ScopeId,
+    pub(super) picked: Vec<String>,
+    pub(super) plan: Plan,
+    /// Who does it, when that is not the usual one.
+    chosen: Option<Chosen>,
     agents: Entity<Agents>,
+    quota: Interest<Snapshot>,
     /// The agents of this machine were asked for.
     looked: bool,
     /// Start was pressed before they were known.
@@ -59,12 +64,12 @@ struct Issues {
     found: Option<Interest<SearchPage>>,
 }
 
-fn key(name: &str, scope: &ScopeId) -> String {
+pub(super) fn key(name: &str, scope: &ScopeId) -> String {
     scope.ui_key(&format!("today.{name}"), &[])
 }
 
 /// The repositories a mission can take, the last used first.
-fn takes(scope: &ScopeId, cx: &App) -> Vec<RepoInfo> {
+pub(super) fn takes(scope: &ScopeId, cx: &App) -> Vec<RepoInfo> {
     let recent: Vec<String> = ui_state::get(&key("repos", scope), cx).unwrap_or_default();
     let all = Workspace::get(cx).repos_in(scope).iter();
     let mut all: Vec<_> = all
@@ -113,25 +118,29 @@ impl Field {
                 this.load_issues(cx);
                 cx.notify();
             }),
-            cx.observe_global_in::<NewWork>(window, |this, window, cx| this.take(window, cx)),
+            cx.observe_global_in::<Own<Work>>(window, |this, window, cx| this.take(window, cx)),
             cx.subscribe_in(&text, window, |this, text, event, window, cx| match event {
                 FieldEvent::Change => {
                     let draft = text.read(cx).value();
                     ui_state::set(&key("draft", &this.scope), draft.as_ref(), cx);
-                    cx.notify();
+                    this.replan(cx);
                 }
                 FieldEvent::PressEnter { shift: false, .. } => this.start(window, cx),
                 _ => {}
             }),
         ];
+        let here = Workspace::get(cx).scope().clone();
+        let quota = kernel::session::limits::get(cx, here);
+        let plan = Plan::saved(&scope, cx);
         let mut field = Self {
             me: cx.weak_entity(),
             text,
             scope,
             picked: vec![],
-            branch: None,
-            model: None,
+            plan,
+            chosen: None,
             agents,
+            quota: Interest::shared_view(quota, cx),
             looked: false,
             asked: false,
             starting: false,
@@ -161,7 +170,7 @@ impl Field {
                 self.look(cx);
             }
         }
-        cx.notify();
+        self.replan(cx);
     }
 
     /// Asks the machine which agents it has.
@@ -210,7 +219,7 @@ impl Field {
             self.picked = repos;
         }
         if branch.is_some() {
-            self.branch = branch;
+            self.name_branch(branch, cx);
         }
         self.follow(cx);
         self.focus(window, cx);
@@ -250,27 +259,26 @@ impl Field {
             Some(at) => _ = self.picked.remove(at),
             None => self.picked.push(repo.to_owned()),
         }
-        cx.notify();
+        self.replan(cx);
     }
 
-    /// The agent and the model it would start with.
-    fn agent(&self, cx: &App) -> Option<(&'static str, Option<String>, String)> {
-        let settings = Settings::in_scope(cx, &self.scope)?;
-        let preset = Preset::read(settings);
+    /// The agent, the model and the effort it would start with.
+    fn who(&self, cx: &App) -> Option<Chosen> {
         let here = self.here(cx);
-        let is_here = |id: &str| here.as_ref().is_none_or(|h| h.iter().any(|p| p.id == id));
-        let usual = kernel::chat::default_provider_in(&self.scope, cx)
-            .filter(|p| is_here(p.id))
+        let is_here = |p: &Provider| here.as_ref().is_none_or(|h| h.iter().any(|x| x.id == p.id));
+        if let Some(chosen) = self.chosen.as_ref().filter(|c| is_here(c.provider)) {
+            return Some(chosen.clone());
+        }
+        let provider = kernel::chat::default_provider_in(&self.scope, cx)
+            .filter(|p| is_here(p))
             .or_else(|| here.as_ref()?.first().copied())?;
-        let (provider, model) = match &self.model {
-            Some((provider, model)) if is_here(provider) => (*provider, Some(model.clone())),
-            _ => (
-                usual.id,
-                preset.providers.get(usual.id).and_then(|c| c.model.clone()),
-            ),
-        };
-        let label = chat::model_name(model.as_deref(), preset.models(provider));
-        Some((provider, model, label))
+        Some(Chosen::usual(provider, None, &self.preset(cx)))
+    }
+
+    fn preset(&self, cx: &App) -> Preset {
+        Settings::in_scope(cx, &self.scope)
+            .map(Preset::read)
+            .unwrap_or_default()
     }
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -279,11 +287,12 @@ impl Field {
             || self.starting
             || self.asked
             || takes(&self.scope, cx).is_empty()
-            || !kernel::chat::can_start(cx)
+            || self.wrong(cx).is_some()
+            || self.scope.is_local() && !kernel::chat::can_start(cx)
         {
             return;
         }
-        let Some((provider, model, _)) = self.agent(cx) else {
+        let Some(who) = self.who(cx) else {
             return;
         };
         if self.here(cx).is_none() {
@@ -294,14 +303,10 @@ impl Field {
         recent.sort_by_key(|p| !self.picked.contains(p));
         ui_state::set(&key("repos", &self.scope), recent, cx);
         let start = Start {
-            begin: Beginning {
-                repos: self.picked.clone(),
-                branch: self.branch.clone(),
-                name: text.clone(),
-            },
-            provider: provider.into(),
-            model,
-            effort: None,
+            begin: self.beginning(text.clone(), cx),
+            provider: who.provider.id.into(),
+            model: who.model,
+            effort: who.effort,
             prompt: text.clone().into(),
         };
         self.starting = true;
@@ -321,7 +326,7 @@ impl Field {
             this.update_in(cx, |this, window, cx| {
                 this.starting = false;
                 if begun {
-                    this.branch = None;
+                    this.forget_branch(cx);
                     this.picked.clear();
                     this.text
                         .update(cx, |text, cx| text.set_value("", window, cx));
@@ -405,11 +410,11 @@ impl Field {
         if remote::hosts(cx).is_empty() {
             return None;
         }
-        let here = waiting::machine_label(&self.scope.machine, cx);
+        let here = remote::machine_name(&self.scope.machine, cx).to_owned();
         let at = self.scope.machine.clone();
         let face = button("today.machine", here).quiet().icon(Icon::Machine);
         Some(menu_button(face, move |cx| {
-            let local = item("today.machine.local", waiting::LOCAL_FILTER)
+            let local = item("today.machine.local", util::LOCAL_NAME)
                 .checked(at == kernel::calls::Machine::Local)
                 .on_click(|_, cx| remote::switch_to_local(cx));
             let hosts = remote::hosts(cx).into_iter();
@@ -454,48 +459,59 @@ impl Field {
         }))
     }
 
-    fn agent_button(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let (provider, _, label) = self.agent(cx)?;
+    /// The chat's own choice of who answers, for what is not started yet.
+    fn agent_buttons(&self, cx: &App) -> Vec<Pick> {
+        let Some(chosen) = self.who(cx) else {
+            return vec![];
+        };
+        let limits = self.quota.read(cx).value.as_ref();
+        let limits = limits.map_or_else(Vec::new, |all| all.current(chosen.provider.id).to_vec());
         let me = self.me.clone();
-        let tip = kernel::chat::provider(provider).name;
-        Some(agent("today.agent", label, "").tip(tip).menu(move |cx| {
-            let field = me.upgrade();
-            field.map_or_else(Menu::default, |field| field.read(cx).models(cx))
-        }))
+        let on_pick: OnPick = Rc::new(move |picked, window, cx| {
+            me.update(cx, |this, cx| this.pick(picked, window, cx)).ok();
+        });
+        let who = Who::listed(
+            "today",
+            &self.scope,
+            chosen,
+            &self.preset(cx),
+            limits,
+            on_pick,
+        );
+        let mut buttons = vec![who.model_button(cx)];
+        buttons.extend(who.effort_button());
+        buttons
     }
 
-    fn models(&self, cx: &App) -> Menu {
-        let (Some((provider, model, _)), Some(settings)) =
-            (self.agent(cx), Settings::in_scope(cx, &self.scope))
-        else {
-            return Menu::default();
-        };
-        let preset = Preset::read(settings);
-        let mut items = menu();
-        let here = self.here(cx);
-        for p in here.unwrap_or_else(|| kernel::chat::providers(cx)) {
-            let models = preset.models(p.id);
-            items = items.group(p.name);
-            let usual = Model::find(models, "default").is_none();
-            let choices = usual
-                .then(|| ("default".to_owned(), chat::model_name(None, models)))
-                .into_iter()
-                .chain(models.iter().map(|m| (m.value.clone(), m.label.clone())));
-            for (value, label) in choices {
-                let id = SharedString::from(format!("today.model.{}.{value}", p.id));
-                let on = p.id == provider && value == model.as_deref().unwrap_or("default");
-                let me = self.me.clone();
-                items = items.item(item(id, label).checked(on).on_click(move |window, cx| {
-                    me.update(cx, |this, cx| {
-                        this.model = Some((p.id, value.clone()));
-                        this.focus(window, cx);
-                        cx.notify();
-                    })
-                    .ok();
-                }));
+    fn pick(&mut self, picked: Picked, window: &mut Window, cx: &mut Context<Self>) {
+        self.chosen = match picked {
+            Picked::Agent(provider) => Some(Chosen::usual(provider, None, &self.preset(cx))),
+            Picked::Model(model) => {
+                let preset = self.preset(cx);
+                (self.who(cx)).map(|who| Chosen::usual(who.provider, Some(model), &preset))
             }
-        }
-        items
+            Picked::Effort(effort) => self.who(cx).map(|who| Chosen {
+                effort: Some(effort),
+                ..who
+            }),
+        };
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    /// What to do where no agent can work.
+    fn agent_help(&self, cx: &App) -> AnyElement {
+        let (words, acts) = first::turned_off(self.agents.read(cx), &self.scope, cx)
+            .unwrap_or_else(|| {
+                let set_up = button("today.setUpAgent", "Set up an agent")
+                    .on_click(|_, _, cx| settings::open(cx, "agents"));
+                (NO_AGENT.into(), vec![set_up])
+            });
+        row()
+            .gap(space::SM)
+            .child(said("today.noAgent", words, Tone::Dim))
+            .children(acts)
+            .into_any_element()
     }
 }
 
@@ -529,31 +545,22 @@ impl Render for Field {
             ),
             false => place.children(self.repo_buttons(&takes, cx)),
         };
-        let branch = self.branch.clone().map(|branch| {
-            button("today.branch", branch)
-                .quiet()
-                .icon(Icon::Branch)
-                .tip("Start with a branch of its own instead")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.branch = None;
-                    cx.notify();
-                }))
-        });
+        let wrong = self.wrong(cx).map(str::to_owned);
         let place = place
-            .children(branch)
+            .when(!none, |d| d.child(self.branch_line(starting, cx)))
             .children(self.machine_button(cx))
             .child(div().flex_1())
             .children(self.issue_button(cx));
+        let place = column()
+            .gap(space::XS)
+            .child(place)
+            .children(wrong.clone().map(|why| said("today.wrong", why, Tone::Bad)));
         let who = match bare {
-            true => row()
-                .gap(space::SM)
-                .child(said("today.noAgent", NO_AGENT, Tone::Dim))
-                .child(
-                    button("today.setUpAgent", "Set up an agent")
-                        .on_click(|_, _, cx| settings::open(cx, "agents")),
-                )
+            true => self.agent_help(cx),
+            false => row()
+                .gap_0()
+                .children(self.agent_buttons(cx))
                 .into_any_element(),
-            false => div().children(self.agent_button(cx)).into_any_element(),
         };
         let this = self.me.clone();
         composer("today.field", &self.text, |_| {
@@ -561,7 +568,7 @@ impl Render for Field {
         })
         .buttons("today.start", "today.stop")
         .says(if starting { "Starting" } else { "Start" })
-        .disabled(off || bare)
+        .disabled(off || bare || wrong.is_some())
         .when(bare, |c| c.tip("It starts once an agent is set up"))
         .over(place)
         .trail(who)

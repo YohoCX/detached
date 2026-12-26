@@ -64,19 +64,6 @@ pub fn boards(
     Ok(out)
 }
 
-pub fn board_columns(
-    state: &AppState,
-    account_id: Option<&str>,
-    board_id: u64,
-) -> Result<Vec<JiraBoardColumn>> {
-    let client = Client::open(state, account_id)?;
-    let (status, v) = client.agile_call(&format!("/board/{board_id}/configuration"))?;
-    if status >= 400 {
-        return Err(jira_error(status, &v));
-    }
-    Ok(parse_board_columns(&v))
-}
-
 fn parse_board_columns(v: &Value) -> Vec<JiraBoardColumn> {
     v["columnConfig"]["columns"]
         .as_array()

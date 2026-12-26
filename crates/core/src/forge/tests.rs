@@ -78,6 +78,9 @@ impl Route {
     }
 }
 
+/// The status of a route that never answers.
+const SILENT: u16 = 0;
+
 /// A local multi-route API; `{base}` in bodies and headers is its URL.
 struct Fake {
     base: String,
@@ -162,6 +165,11 @@ fn answer(s: TcpStream, routes: &Mutex<Vec<Route>>, reqs: &Mutex<Vec<Req>>, base
         false => route("", 201, json!({})),
     });
     reqs.lock().unwrap().push(req);
+    if rt.status == SILENT {
+        // Until the client gives up.
+        let _ = r.read(&mut [0]);
+        return;
+    }
     let hs: String = rt
         .headers
         .iter()
@@ -1542,6 +1550,41 @@ fn redirects_are_refused_except_the_https_or_loopback_log_blob() {
         "https://pipelines.actions.githubusercontent.com/x"
     ));
     assert!(!blob_allowed("http://example.com/x"));
+}
+
+#[test]
+fn a_forge_that_does_not_answer_is_not_read_again_for_a_minute() {
+    let silent = |of: &str| route(of, SILENT, Value::Null);
+    let t = gitlab(
+        [
+            vec![silent(&format!("GET {GL}/merge_requests/1"))],
+            vec![silent("POST /gitlab/api/graphql")],
+            gl_mr_routes(1),
+            gl_mr_routes(2),
+        ]
+        .concat(),
+    );
+    let state = &t.sb.state;
+    let read = |n| get_mr(state, &t.repo, n);
+    let slow = std::thread::scope(|s| {
+        let slow = s.spawn(|| err(read(1)));
+        while t.fake.reqs().is_empty() {
+            std::thread::yield_now();
+        }
+        read(2).unwrap();
+        slow.join().unwrap()
+    });
+    assert!(slow.contains("in time"), "one slow page: {slow}");
+
+    let asked = t.fake.reqs().len();
+    let list = || list_mrs(state, &t.repo, MrFilter::Open);
+    for e in [err(list()), err(list()), err(read(1))] {
+        assert!(e.contains(" does not answer; retrying after "), "{e}");
+    }
+    assert_eq!(t.fake.reqs().len(), asked + 1, "one question a minute");
+    let body = "Hello".into();
+    mr_action(state, &t.repo, 1, &MrAction::Comment { body }).unwrap();
+    read(1).unwrap();
 }
 
 #[test]

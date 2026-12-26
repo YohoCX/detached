@@ -4,14 +4,17 @@
 mod run;
 mod worker;
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use detached_core::chat_settings::Preset;
 use detached_core::error::Result;
 use detached_core::host::{Act, AskLeadAct};
-use detached_core::sessions::tasks::{self, Edit, Lead, List, State as TaskState, Task as Entry};
+use detached_core::said::Why;
+use detached_core::sessions::tasks::{
+    self, Edit, Lead, List, State as TaskState, StepReport, Task as Entry,
+};
 use detached_core::state::AppState;
 use futures::channel::{mpsc, oneshot};
 use futures::lock::Mutex;
@@ -19,7 +22,7 @@ use gpui::{App, AsyncApp, Entity, EntityId, Task, WeakEntity};
 use serde_json::Value;
 
 use super::access::Room;
-use super::{SendMode, Session, Sessions, work};
+use super::{Item, SendMode, Session, Sessions, work};
 use crate::calls::ScopeId;
 use crate::inbox::{self, DETACHED};
 use crate::invalidate;
@@ -41,6 +44,8 @@ pub(super) struct Plans {
     held: HashSet<Owner>,
     /// A repository takes one finished task at a time.
     lands: HashMap<String, Arc<Mutex<()>>>,
+    /// One mission at a time takes places under the owner's limit.
+    claims: Arc<Mutex<()>>,
 }
 
 struct Control {
@@ -53,6 +58,8 @@ struct Control {
     stop: Option<oneshot::Sender<()>>,
     /// The owner stopped its worker or its lead.
     halted: bool,
+    /// It waits for its lead or a limit and holds no place under the owner's limit.
+    rests: bool,
     poke: mpsc::UnboundedSender<()>,
     worker: Option<WeakEntity<Session>>,
     op: Option<blocking::QueryId>,
@@ -134,10 +141,30 @@ pub(super) fn ask_lead(
     Ok("The lead was asked. End your turn; the answer comes as a message.".into())
 }
 
+/// Keeps the commit of a step for the check that follows its turn.
+pub(super) fn report(
+    s: &mut Session,
+    cx: &mut gpui::Context<Session>,
+    mut report: StepReport,
+) -> std::result::Result<Value, String> {
+    report.check()?;
+    if !s.step_active()
+        || s.items
+            .iter()
+            .any(|i| matches!(i, Item::Act(Act::ReportStep(_))))
+    {
+        return Err("The running step accepts one report per attempt.".into());
+    }
+    report.sha.make_ascii_lowercase();
+    s.acted(Act::ReportStep(report), cx);
+    Ok("Recorded. End your turn so Detached can verify the commit and run the check.".into())
+}
+
 /// Goes on with every list after a start of the app.
 pub(crate) fn recover(cx: &mut App) {
     let core = crate::core(cx).clone();
     let found = blocking::run(cx, move || {
+        let stopped = tasks::stop_old_plans(&core);
         let mut owners = vec![];
         for ws in core.get_settings().workspaces {
             for (id, list) in tasks::all(&core, &ws.id).unwrap_or_default() {
@@ -147,12 +174,19 @@ pub(crate) fn recover(cx: &mut App) {
                 }
             }
         }
-        owners
+        (stopped, owners)
     });
     crate::spawn(cx, async move |cx| {
-        for owner in found.await {
-            cx.update(|cx| look(cx, owner));
-        }
+        let (stopped, owners) = found.await;
+        cx.update(|cx| {
+            for plan in stopped {
+                changed(cx, &plan.owner);
+                wake(cx, &plan.owner, &plan.lead, plan.text);
+            }
+            for owner in owners {
+                look(cx, owner);
+            }
+        });
     })
     .detach();
 }
@@ -190,6 +224,7 @@ pub(crate) fn look(cx: &mut App, owner: Owner) {
 struct Seen {
     list: List,
     changed: bool,
+    started: Vec<u32>,
     /// Something waits for memory, a limit or a setting.
     held: bool,
     idle: Option<String>,
@@ -198,9 +233,12 @@ struct Seen {
 }
 
 async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
+    let claims = cx.update(|cx| plans(cx).claims.clone());
+    let claiming = claims.lock().await;
     let seen = cx.update(|cx| {
         let core = crate::core(cx).clone();
         let policy = work::policy(cx).err();
+        let (free, full) = (Cell::new(work::room(cx)), work::waits(cx));
         // The machine a test runs on may be short of memory.
         let machine = !cx.is_test();
         let led = super::all(cx).find_map(|s| {
@@ -214,24 +252,29 @@ async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
         let (ws, id) = owner.clone();
         blocking::run(cx, move || {
             let before = tasks::list(&core, &ws, &id)?;
-            let held = std::cell::Cell::new(false);
+            let held = Cell::new(false);
             let hold = |list: &List, task: &Entry| {
                 let why = policy
                     .clone()
                     .or_else(|| (!task.at_once).then(|| step_by_step(list, led)).flatten());
-                let why = why.or_else(|| {
-                    let provider = worker::provider_of(&core, list, task);
-                    let preset = Preset::read(&core.get_settings());
-                    let model = worker::model_of(list, task, &provider, &preset);
-                    let model = preset.resolve(&provider, model.as_deref());
+                let why = why.map(Why::from).or_else(|| {
+                    let (provider, model) = worker::runs_on(&core, list, task);
                     let running = list.running().next().is_some();
-                    (!task.at_once)
-                        .then(|| tasks::short(&core, &provider, model, running, machine))?
+                    (!task.at_once).then(|| {
+                        tasks::short(&core, &provider, model.as_deref(), running, machine)
+                    })?
+                });
+                let why = why.or_else(|| match free.get() {
+                    0 => Some(full.clone()),
+                    n => {
+                        free.set(n - 1);
+                        None
+                    }
                 });
                 held.set(held.get() || why.is_some());
                 why
             };
-            let (list, _) = tasks::claim(&core, &ws, &id, hold)?;
+            let (list, started) = tasks::claim(&core, &ws, &id, hold)?;
             let limited = limit_waits(&before, &list);
             let idle = tasks::idle_news(&core, &ws, &id)?;
             let gone: Vec<_> = (list.over.iter())
@@ -248,6 +291,7 @@ async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
             Ok(Seen {
                 changed: list != before,
                 list,
+                started: started.iter().map(|t| t.id).collect(),
                 held: held.get(),
                 idle,
                 limited,
@@ -271,7 +315,10 @@ async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
             let key = (owner.1.clone(), task.id);
             match plans(cx).runs.get(&key) {
                 Some(c) => _ = c.poke.unbounded_send(()),
-                None => run::start(cx, owner.clone(), task, seen.list.lead.as_ref()),
+                None => {
+                    let placed = seen.started.contains(&task.id);
+                    run::start(cx, owner.clone(), task, seen.list.lead.as_ref(), placed);
+                }
             }
         }
         if let Some(lead) = &seen.list.lead {
@@ -283,6 +330,7 @@ async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
             look_later(cx, owner.clone());
         }
     });
+    drop(claiming);
     for task in seen.list.running() {
         tell(cx, owner, task).await?;
     }
@@ -291,9 +339,9 @@ async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
 
 /// What to tell the lead of the tasks that began to wait for a usage limit.
 fn limit_waits(before: &List, list: &List) -> Option<String> {
-    fn why(t: &Entry) -> Option<&str> {
-        let why = t.why.as_deref()?;
-        (t.state == TaskState::Next && why.starts_with(tasks::LIMIT)).then_some(why)
+    fn why(t: &Entry) -> Option<&Why> {
+        let waits = t.state == TaskState::Next && matches!(t.why, Some(Why::Limit(_)));
+        t.why.as_ref().filter(|_| waits)
     }
     let new = |t: &&Entry| before.task(t.id).and_then(why).is_none();
     let lines: Vec<_> = (list.tasks.iter().filter(new))
@@ -390,11 +438,16 @@ fn changed(cx: &mut App, (ws, _): &Owner) {
 fn wake(cx: &mut App, owner: &Owner, lead: &str, text: String) {
     let id = format!("tasks:{}:{}", owner.1, detached_core::backend::random());
     let sent = inbox::report_as(cx, DETACHED, lead, id, text);
+    let lead = lead.to_owned();
     crate::spawn(cx, async move |cx| {
-        if let Err(e) = sent.await {
-            let text = format!("The mission's chat was not told about its tasks. {e}");
-            cx.update(|cx| crate::activity::say(text, true, cx));
-        }
+        let sent = sent.await;
+        cx.update(|cx| match sent {
+            Ok(()) => crate::chat::open_conductor(cx, lead),
+            Err(e) => {
+                let text = format!("The mission's chat was not told about its tasks. {e}");
+                crate::activity::say(text, true, cx)
+            }
+        });
     })
     .detach();
 }
@@ -427,11 +480,20 @@ fn end(cx: &mut App, key: &Key) {
 /// list pauses.
 pub(crate) fn halt(cx: &mut App, ids: &[String]) {
     let named = |id: &Option<String>| id.as_ref().is_some_and(|id| ids.contains(id));
+    halt_those(cx, |_, c, cx| {
+        let worker = c.worker.as_ref().and_then(WeakEntity::upgrade);
+        named(&c.lead) || worker.is_some_and(|w| named(&w.read(cx).id))
+    });
+}
+
+/// `halt` for all the tasks of a mission.
+pub(crate) fn halt_mission(cx: &mut App, session: &str) {
+    halt_those(cx, |(id, _), _, _| id == session);
+}
+
+fn halt_those(cx: &mut App, hit: impl Fn(&Key, &Control, &App) -> bool) {
     let hit: Vec<Key> = (plans(cx).runs.iter())
-        .filter(|(_, c)| {
-            let worker = c.worker.as_ref().and_then(WeakEntity::upgrade);
-            named(&c.lead) || worker.is_some_and(|w| named(&w.read(cx).id))
-        })
+        .filter(|(key, c)| hit(key, c, cx))
         .map(|(key, _)| key.clone())
         .collect();
     for key in hit {
@@ -451,6 +513,11 @@ pub(crate) fn stop_mission(cx: &mut App, session: &str) {
     for key in hit {
         stop(cx, &key);
     }
+}
+
+/// How many tasks hold a place under the owner's limit.
+pub(super) fn places(cx: &App) -> usize {
+    plans(cx).runs.values().filter(|c| !c.rests).count()
 }
 
 /// The chat that leads the task `worker` does.

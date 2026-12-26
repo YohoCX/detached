@@ -3,6 +3,7 @@
 use detached_core::settings::WorkLimit;
 
 use super::*;
+use crate::resource::Interest;
 
 #[gpui::test]
 fn a_session_chat_rechecks_added_checkout_trust_and_reads_only_its_session(
@@ -216,7 +217,7 @@ fn headless_chats_mirror_two_worksets_and_keep_their_session_chain(cx: &mut Test
             item,
             Item::Ask { id, tool, always: Some(always), answer: Answer::Waiting, .. }
                 if tool.input.as_ref() == Some(&input)
-                    && always == "this exact command in this session"
+                    && **always == *"this exact command in this session"
                     && run.ask_rule(id).is_none()
         )));
         second
@@ -906,67 +907,6 @@ fn a_worker_takes_the_conductor_s_mode_and_the_asked_provider_model_and_effort(
     });
 }
 
-fn step_by_step(chat: &Entity<Session>, cx: &mut TestAppContext) {
-    chat.update(cx, |s, _| s.set(Setting::Mode(Mode::Ask.as_str().into())))
-        .unwrap();
-    wait_until(cx, |cx| chat.read(cx).option("mode") == Some("ask"));
-}
-
-#[gpui::test]
-fn a_mission_s_scope_is_agreed_once_the_owner_approves_it(cx: &mut TestAppContext) {
-    use detached_core::sessions::mission::{self, Proposal};
-
-    let f = boot_fake(cx, Fake::Claude);
-    let (chat, checkout) = resilience::conductor(&f, cx);
-    step_by_step(&chat, cx);
-    let owner = chat.read_with(cx, |s, _| s.who.workset.clone().unwrap());
-    let work = resilience::work(&checkout, "fake: say Approved worker.");
-    let loop_act = json!({"action": "loop", "args": {
-        "repo": checkout, "branch": "worker-tree", "steps": [{"item": "Review", "check": "true"}],
-    }});
-    let acts = [work.clone(), loop_act];
-    let propose = |brief| {
-        act_prompt(
-            &serde_json::to_value(Act::Mission(Proposal {
-                brief,
-                request_approval: true,
-            }))
-            .unwrap(),
-        )
-    };
-    let brief = fixture_mission_brief(&acts);
-    let expect_decision = |cx: &mut TestAppContext, answer| {
-        wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
-        chat.update(cx, |s, cx| {
-            assert!(matches!(
-                s.items.last(),
-                Some(Item::Ask { tool, answer: Answer::Waiting, .. })
-                    if tool.kind.as_deref() == Some("mission")
-            ));
-            let ask = s.replies.keys().next().unwrap().clone();
-            s.answer(&ask, answer, cx).unwrap();
-        });
-        wait_until(cx, |cx| chat.read(cx).state == State::Idle);
-    };
-    chat.update(cx, |s, cx| s.prompt(propose(brief.clone()), cx));
-    expect_decision(cx, Answer::Rejected);
-    assert_eq!(mission::get(&f.core, &owner).unwrap().stage(), "DRAFT");
-    cx.read(|cx| {
-        assert!(!all(cx).any(|s| s.read(cx).is_worker()));
-        assert!(!plan_loop::busy(cx, &checkout));
-    });
-    chat.update(cx, |s, cx| s.prompt(propose(brief.clone()), cx));
-    expect_decision(cx, Answer::Once);
-    assert_eq!(mission::get(&f.core, &owner).unwrap().stage(), "AGREED");
-    let result: Value = turn_json(&chat, &act_prompt(&work), cx);
-    assert!(result["worker"].as_str().is_some());
-    let mut changed = brief;
-    changed.goal = "Changed scope".into();
-    chat.update(cx, |s, cx| s.prompt(propose(changed), cx));
-    expect_decision(cx, Answer::Rejected);
-    assert_eq!(mission::get(&f.core, &owner).unwrap().stage(), "DRAFT");
-}
-
 #[gpui::test]
 fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut TestAppContext) {
     use detached_core::adapters::CouncilStart;
@@ -1030,7 +970,6 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
     };
     let first = dispatch("fake: bash echo worker; write result.txt updated; say Worker finished.");
     let stop = dispatch("fake: wait never");
-    approve_chat_assignments(&chat, &[first.clone(), stop.clone()], cx);
     let prompt = act_prompt(&first);
     set_policy(cx, CouncilStart::Never);
     assert!(turn(&chat, &prompt, cx).contains("does not let agents start workers"));
@@ -1046,7 +985,7 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
         });
     };
     limit(0, cx);
-    assert!(turn(&chat, &prompt, cx).contains("The user lets 0 workers run at once"));
+    assert!(turn(&chat, &prompt, cx).contains("The user lets 0 workers and participants"));
     limit(1, cx);
     let result: Value = turn_json(&chat, &prompt, cx);
     let id = result["worker"].as_str().unwrap();
@@ -1087,7 +1026,6 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0].from, id);
     assert!(reports[0].report && reports[0].text.contains("\nWorker finished.\n"));
-    assert!(reports[0].text.contains("Mission revision: 1"));
     assert!(
         reports[0]
             .text
@@ -1136,9 +1074,16 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
         inbox::workers(route.id(), cx).find(|s| s.read(cx).id.as_deref() == Some(stopped))
     };
     wait_until(&mut client, |cx| mirrored(cx).is_some());
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    wait_until(&mut client, |cx| {
-        mirrored(cx).is_some_and(|worker| worker.read(cx).resources(cx).is_some())
+    let load = client.update(|cx| crate::workset::load::get(cx, route.clone(), &set.id));
+    let _held = client.update(|cx| Interest::new(load.clone(), cx));
+    wait_until(&mut client, |cx| load.read(cx).value.is_some());
+    client.read(|cx| {
+        let load = load.read(cx).value.as_ref().unwrap();
+        let worker = mirrored(cx).unwrap().read(cx).entry_id();
+        let known = cfg!(any(target_os = "macos", target_os = "linux"));
+        assert_eq!(load.of.len(), 2);
+        assert_eq!(load.of[worker].is_some(), known);
+        assert_eq!(load.all.is_some(), known);
     });
     let done = client.read(|cx| {
         let worker = mirrored(cx).unwrap();
@@ -1629,115 +1574,6 @@ fn chat_checkouts_sync_when_session_scope_updates(cx: &mut TestAppContext) {
 
 #[cfg(unix)]
 #[gpui::test]
-fn mission_reloads_on_proposal_and_approval_locally_and_on_mirror(cx: &mut TestAppContext) {
-    use crate::remote::{LinkState, Remote};
-    use crate::resource::Interest;
-    use crate::workset::{self, AssignmentKind, MissionStage};
-    use detached_core::host::WorkAct;
-    use detached_core::sessions::mission::{Brief, Proposal};
-
-    let _client = crate::boot(cx);
-    let mut host = cx.new_app();
-    let f = boot_fake(&mut host, Fake::Claude);
-    let (chat, checkout) = plan_chat(&f, "true", &mut host);
-    let (ws, session) = chat.read_with(&host, |s, _| s.who.workset.clone().unwrap());
-
-    let remote =
-        host.read(|server| cx.update(|cx| Remote::loopback("home".into(), ws.clone(), server, cx)));
-    wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
-    let remote_scope = cx.read(|cx| remote.read(cx).scope().clone());
-    let host_scope = host.read(|cx| Workspace::get(cx).scope().clone());
-
-    let _host_held =
-        host.update(|cx| Interest::new(workset::mission(cx, host_scope.clone(), &session), cx));
-    let _mirror_held =
-        cx.update(|cx| Interest::new(workset::mission(cx, remote_scope.clone(), &session), cx));
-    wait_until(&mut host, |cx| {
-        workset::mission_view(cx, host_scope.id(), &session)
-            .is_some_and(|m| m.stage == MissionStage::Draft && m.goal.is_empty())
-    });
-    wait_until(cx, |cx| {
-        workset::mission_view(cx, remote_scope.id(), &session)
-            .is_some_and(|m| m.stage == MissionStage::Draft && m.goal.is_empty())
-    });
-
-    let draft_prompt = act_prompt(
-        &serde_json::to_value(Act::Mission(Proposal {
-            brief: Brief {
-                goal: "Draft goal".into(),
-                ..Brief::default()
-            },
-            request_approval: false,
-        }))
-        .unwrap(),
-    );
-    turn(&chat, &draft_prompt, &mut host);
-    wait_until(&mut host, |cx| {
-        workset::mission_view(cx, host_scope.id(), &session)
-            .is_some_and(|m| m.stage == MissionStage::Draft && m.goal == "Draft goal")
-    });
-    wait_until(cx, |cx| {
-        workset::mission_view(cx, remote_scope.id(), &session)
-            .is_some_and(|m| m.stage == MissionStage::Draft && m.goal == "Draft goal")
-    });
-
-    let full_prompt = act_prompt(
-        &serde_json::to_value(Act::Mission(Proposal {
-            brief: Brief {
-                goal: "Ship board data".into(),
-                limits: "Fixture checkout only".into(),
-                acceptance: "Board cards cover every lane".into(),
-                verification: "cargo test".into(),
-                workers: vec![WorkAct {
-                    repo: Some(checkout.clone()),
-                    brief: "Add retry".into(),
-                    request_id: None,
-                    scope: None,
-                    agent: Default::default(),
-                    plugins: None,
-                }],
-                ..Brief::default()
-            },
-            request_approval: true,
-        }))
-        .unwrap(),
-    );
-    chat.update(&mut host, |s, cx| s.prompt(full_prompt, cx));
-    wait_until(&mut host, |cx| !chat.read(cx).replies.is_empty());
-    wait_until(&mut host, |cx| {
-        workset::mission_view(cx, host_scope.id(), &session).is_some_and(|m| {
-            m.stage == MissionStage::Awaiting && m.goal == "Ship board data" && m.planned.is_empty()
-        })
-    });
-    wait_until(cx, |cx| {
-        workset::mission_view(cx, remote_scope.id(), &session).is_some_and(|m| {
-            m.stage == MissionStage::Awaiting && m.goal == "Ship board data" && m.planned.is_empty()
-        })
-    });
-
-    chat.update(&mut host, |s, cx| {
-        let ask = s.replies.keys().next().unwrap().clone();
-        s.answer(&ask, Answer::Once, cx).unwrap();
-    });
-    wait_until(&mut host, |cx| chat.read(cx).state == State::Idle);
-    let check_approved = |m: &workset::MissionView| {
-        matches!(m.stage, MissionStage::Approved(2))
-            && m.goal == "Ship board data"
-            && m.planned.len() == 1
-            && m.planned[0].kind == AssignmentKind::Worker
-            && m.planned[0].title == "Add retry"
-            && m.planned[0].repo.as_deref() == Some(checkout.as_str())
-    };
-    wait_until(&mut host, |cx| {
-        workset::mission_view(cx, host_scope.id(), &session).is_some_and(check_approved)
-    });
-    wait_until(cx, |cx| {
-        workset::mission_view(cx, remote_scope.id(), &session).is_some_and(check_approved)
-    });
-}
-
-#[cfg(unix)]
-#[gpui::test]
 fn a_mirrored_turn_carries_its_start_time(cx: &mut TestAppContext) {
     use crate::chat::{self, State as ChatState};
     use crate::remote::{LinkState, Remote};
@@ -2025,26 +1861,24 @@ fn a_lead_opens_with_the_second_opinion_of_the_settings(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn a_worker_starts_without_an_approval_and_a_repeated_launch_once(cx: &mut TestAppContext) {
+fn workers_start_one_after_another_without_an_approval(cx: &mut TestAppContext) {
     let f = boot_fake(cx, Fake::Claude);
     let (chat, checkout) = resilience::conductor(&f, cx);
-    let work = |brief: &str| {
-        let args = json!({"repo": checkout, "brief": brief, "requestId": brief[..3]});
-        act_prompt(&json!({"action": "work", "args": args}))
+    let worker = |cx: &mut TestAppContext| {
+        let args = json!({"repo": checkout, "brief": "look around"});
+        let work = act_prompt(&json!({"action": "work", "args": args}));
+        turn_json(&chat, &work, cx)["worker"].clone()
     };
-    let worker =
-        |brief: &str, cx: &mut TestAppContext| turn_json(&chat, &work(brief), cx)["worker"].clone();
-    let one = worker("one: look around", cx);
-    let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
     let reported = |n: usize, cx: &mut TestAppContext| {
         wait_until(cx, |cx| {
-            let inbox = inbox::Messages::get(cx).inbox(&conductor);
+            let id = chat.read(cx).id.clone().unwrap();
+            let inbox = inbox::Messages::get(cx).inbox(&id);
             inbox.iter().filter(|m| m.report).count() == n && chat.read(cx).state == State::Idle
         })
     };
+    let one = worker(cx);
     reported(1, cx);
-    assert_eq!(worker("one: look around", cx), one);
-    let two = worker("two: look again", cx);
+    let two = worker(cx);
     assert!(two.is_string() && two != one, "{two}");
     reported(2, cx);
 }
@@ -2210,4 +2044,61 @@ fn a_mission_asked_for_a_new_chat_gives_the_one_it_has(cx: &mut TestAppContext) 
     let chat = cx.read(|cx| chat::by_id(scope.id(), &back.id, cx).unwrap());
     let shows = said.unwrap();
     assert!(cx.read(|cx| chat.read(cx).shows(&shows, cx)));
+}
+
+#[gpui::test]
+fn a_tab_left_without_its_chat_opens_it_again_unless_it_has_ended(cx: &mut TestAppContext) {
+    use crate::calls::{ChatAction, OpenChat, WriteOutcome};
+    use crate::chat::{self, State as ChatState};
+
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let scope = cx.read(|cx| Scope::local(Workspace::get(cx).id().unwrap().to_owned()));
+    let executor = cx.foreground_executor().clone();
+    let mission = executor
+        .block_test(cx.read(|cx| scope.open_chat(cx, OpenChat::Mission)))
+        .unwrap();
+    let chat = cx.read(|cx| chat::by_id(scope.id(), &mission.id, cx).unwrap());
+    let (repo, n) = cx.read(|cx| (chat.read(cx).repo.clone(), chat.read(cx).number));
+    let tab = |cx: &mut TestAppContext| {
+        let (workset, repo) = (mission.workset.clone(), repo.clone());
+        let opened = cx.read(|cx| scope.open_tab(cx, workset, repo, n));
+        cx.run_until_parked();
+        let opened = executor.block_test(opened).unwrap()?;
+        cx.read(|cx| chat::by_id(scope.id(), &opened.id, cx))
+    };
+    assert_eq!(tab(cx), Some(chat.clone()));
+
+    let say = ChatAction::Prompt {
+        receipt: "first".into(),
+        prompt: "say hello".into(),
+        waits: false,
+    };
+    let done = cx.read(|cx| scope.chat_action(cx, mission.id.clone(), say));
+    assert!(matches!(
+        executor.block_test(done),
+        WriteOutcome::Confirmed(())
+    ));
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
+    let said = cx.read(|cx| chat.read(cx).conversation(cx).map(String::from));
+    let said = said.unwrap();
+    let placed = |cx: &App| chat::placed(&scope.id().workspace, &mission.workset, cx).len();
+    wait_until(cx, |cx| placed(cx) == 1);
+    cx.update(|cx| chat::close(&chat, cx));
+
+    let back = tab(cx).unwrap();
+    cx.read(|cx| {
+        assert_eq!(
+            (back.read(cx).repo.as_str(), back.read(cx).number),
+            (repo.as_str(), n)
+        );
+        assert!(back.read(cx).shows(&said, cx));
+    });
+
+    cx.update(|cx| {
+        chat::close(&back, cx);
+        crate::session::archive(said, true, cx).detach();
+    });
+    wait_until(cx, |cx| placed(cx) == 0);
+    assert_eq!(tab(cx), None);
 }

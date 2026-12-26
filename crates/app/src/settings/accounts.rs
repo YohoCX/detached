@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use detached_core::accounts::valid_base_url;
 use detached_core::jira::{self, JiraAccountInput, JiraFlavor};
+use detached_core::said::Denied;
 use detached_core::types::{AccountInput, Provider, VerifyResult};
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, FocusHandle, Focusable, Global, InteractiveElement,
@@ -19,6 +20,8 @@ use kit::basis::Icon;
 use kit::controls::{Button, Field, FieldEvent, FieldState, button, field, select};
 use kit::patterns::{Setting, empty, said, setting, settings, settings_page, sheet};
 use kit::tokens::width;
+
+use crate::window::confirm;
 
 const WAITS: &str = "A token no longer works";
 const HTTPS: &str = "The address starts with https://";
@@ -174,7 +177,6 @@ fn page(window: &mut Window, cx: &mut App) -> AnyView {
             checks: HashMap::new(),
             form: None,
             draft: None,
-            removing: None,
             _load: Task::ready(()),
         };
         page.reload(cx);
@@ -206,7 +208,6 @@ struct Page {
     form: Option<Form>,
     /// A new account whose sheet was closed before it was connected.
     draft: Option<Form>,
-    removing: Option<String>,
     _load: Task<()>,
 }
 
@@ -217,9 +218,10 @@ fn said_of(check: &VerifyResult) -> (String, Tone) {
             status: Some(401 | 403),
             ..
         } => ("The token no longer works".into(), Tone::Waits),
-        VerifyResult::Failed { error, .. } if error == "no token stored" => {
-            ("No token".into(), Tone::Waits)
-        }
+        VerifyResult::Failed {
+            error: Denied::NoToken(_),
+            ..
+        } => ("No token".into(), Tone::Waits),
         VerifyResult::Failed { error, .. } => (format!("Could not check it: {error}"), Tone::Dim),
     }
 }
@@ -264,7 +266,7 @@ impl Page {
         kernel::spawn_entity(cx, async move |this, cx| {
             let check = done.await.unwrap_or_else(|e| VerifyResult::Failed {
                 status: None,
-                error: e.to_string(),
+                error: e.to_string().into(),
             });
             _ = this.update(cx, |page, cx| {
                 page.checks.insert(id, Some(check));
@@ -286,7 +288,6 @@ impl Page {
     }
 
     fn open(&mut self, entry: Option<&Entry>, window: &mut Window, cx: &mut Context<Self>) {
-        self.removing = None;
         if entry.is_none() && self.draft.is_some() {
             self.form = self.draft.take();
             return cx.notify();
@@ -429,7 +430,6 @@ impl Page {
                 cx.background_spawn(async move { done.await.map(drop) })
             }
         };
-        self.removing = None;
         kernel::spawn_entity(cx, async move |this, cx| {
             let done = done.await;
             _ = this.update(cx, |page, cx| {
@@ -455,21 +455,25 @@ impl Page {
                     page.check(&entry, cx);
                     cx.notify();
                 }
-                "confirm" => page.remove(&entry, cx),
                 _ => {
-                    page.removing = (id == "remove").then(|| entry.id.clone());
-                    cx.notify();
+                    let (this, entry) = (cx.weak_entity(), entry.clone());
+                    let title = format!("Remove {}?", entry.name());
+                    let go = move |_: &mut Window, cx: &mut App| {
+                        _ = this.update(cx, |page, cx| page.remove(&entry, cx));
+                    };
+                    confirm(
+                        "accounts.sure",
+                        title,
+                        "Its token is deleted.",
+                        ("Remove", go),
+                    )
+                    .show(window, cx);
                 }
             }))
         };
         let row = setting(("accounts.row", n), entry.name())
             .says("state", format!("{} · {line}", entry.service.name()))
             .tone(tone);
-        if self.removing.as_ref() == Some(&entry.id) {
-            return row
-                .control(act("cancel", "Keep it"))
-                .control(act("confirm", "Remove").bad());
-        }
         let again = matches!(check, Some(VerifyResult::Failed { .. })) && tone == Tone::Dim;
         row.when(tone == Tone::Waits, |row| {
             row.control(act("newToken", "New token").main())

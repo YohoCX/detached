@@ -12,7 +12,7 @@ use crate::tokens::{height, radius, space};
 #[derive(IntoElement)]
 pub struct Keys(SharedString);
 
-/// `chord` as the keymap writes it, such as `secondary-shift-k`.
+/// `chord` in GPUI's syntax, such as `secondary-shift-k`; a space stands between keys pressed in turn.
 pub fn keys(chord: impl Into<SharedString>) -> Keys {
     Keys(chord.into())
 }
@@ -20,9 +20,12 @@ pub fn keys(chord: impl Into<SharedString>) -> Keys {
 /// `chord` in one word: `⇧⌘K` or `Ctrl+Shift+K`.
 pub(crate) fn chord(chord: &str, cx: &App) -> String {
     let mac = cx.platform_info().is_mac();
-    names(chord, mac, cx).join(if mac { "" } else { "+" })
+    let strokes = chord.split_whitespace();
+    let strokes = strokes.map(|s| names(s, mac, cx).join(if mac { "" } else { "+" }));
+    strokes.collect::<Vec<_>>().join(" ")
 }
 
+/// The keys of one stroke.
 fn names(chord: &str, mac: bool, cx: &App) -> Vec<String> {
     let Ok(stroke) = Keystroke::parse_with_os(chord, cx.platform_info().os) else {
         return vec![chord.into()];
@@ -46,6 +49,11 @@ fn names(chord: &str, mac: bool, cx: &App) -> Vec<String> {
         ("delete", "⌦", "Delete"),
         ("escape", "Esc", "Esc"),
         ("space", "Space", "Space"),
+        ("shift", "⇧", "Shift"),
+        ("pageup", "PgUp", "PgUp"),
+        ("pagedown", "PgDn", "PgDn"),
+        ("home", "Home", "Home"),
+        ("end", "End", "End"),
     ];
     let key = (named.into_iter().find(|(key, ..)| *key == stroke.key)).map_or_else(
         || stroke.key.to_uppercase(),
@@ -64,7 +72,7 @@ impl RenderOnce for Keys {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = colors(cx);
         let mac = cx.platform_info().is_mac();
-        let caps = names(&self.0, mac, cx).into_iter().map(|name| {
+        let cap = |name: String| {
             div()
                 .flex()
                 .items_center()
@@ -75,14 +83,19 @@ impl RenderOnce for Keys {
                 .rounded(radius::LETTER)
                 .bg(c.at)
                 .child(tiny(name).dim())
-        });
+        };
+        let strokes = self.0.split_whitespace();
+        let words = strokes.clone().flat_map(|s| names(s, false, cx));
         row()
             .id(self.0.clone())
             .role(Role::Label)
-            .aria_label(names(&self.0, false, cx).join(" "))
+            .aria_label(words.collect::<Vec<_>>().join(" "))
             .flex_none()
-            .gap(space::XS)
-            .children(caps)
+            .gap(space::SM)
+            .children(strokes.map(|s| {
+                let caps = names(s, mac, cx).into_iter().map(cap);
+                row().gap(space::XS).children(caps)
+            }))
     }
 }
 
@@ -90,7 +103,7 @@ impl RenderOnce for Keys {
 mod tests {
     use gpui_kit::TestAppContext;
 
-    use super::names;
+    use super::{chord, names};
 
     #[gpui_kit::test]
     fn a_chord_is_symbols_on_a_mac_and_words_elsewhere(cx: &mut TestAppContext) {
@@ -98,6 +111,9 @@ mod tests {
             assert_eq!(names("cmd-shift-k", true, cx), ["⇧", "⌘", "K"]);
             assert_eq!(names("ctrl-alt-up", false, cx), ["Ctrl", "Alt", "Up"]);
             assert_eq!(names("escape", true, cx), ["Esc"]);
+            assert_eq!(names("cmd--", true, cx), ["⌘", "-"]);
+            assert_eq!(names("shift", false, cx), ["Shift"]);
+            assert_eq!(chord("no-such-chord x", cx), "no-such-chord X");
             assert_eq!(names("no-such-chord", true, cx), ["no-such-chord"]);
         });
     }

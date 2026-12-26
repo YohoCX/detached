@@ -1,23 +1,22 @@
 //! What agents do now, by mission.
 
 use std::collections::HashSet;
-use std::time::Duration;
 
 use detached_core::sessions::{MAIN, MAIN_NAME};
 use gpui_kit::{App, Entity, IntoElement, SharedString, Window};
 use kernel::council::owner::{council_mission, fix_mission, session_name_in};
 use kernel::council::{fixes, live};
 use kernel::doc::Doc;
-use kernel::session::plan_loop::StepState;
 use kernel::session::{Session, State as RunState};
 use kernel::waiting::{Kind, Waiting};
 use kernel::workspace::Workspace;
 use kit::controls::{State, mark};
-use kit::patterns::{ListRow, list_row, section};
+use kit::fmt::took;
+use kit::patterns::{list_row, section};
 
 use crate::council::council_active;
-use crate::sessions::{self, MissionState, attention, mission_state};
-use crate::{chat, dock, util};
+use crate::sessions::{self, MissionState, mission_state};
+use crate::{chat, dock};
 
 #[derive(Clone)]
 enum TurnTarget {
@@ -164,7 +163,7 @@ fn live_turns(cx: &App) -> Vec<LiveTurn> {
             let elapsed = (c.state.at > 0).then(|| {
                 let secs =
                     (detached_core::council::record::now() - c.state.at).max(0) as u64 / 1000;
-                format_duration(Duration::from_secs(secs))
+                took(Some(secs))
             });
             out.push(LiveTurn {
                 mission,
@@ -201,63 +200,11 @@ fn live_turns(cx: &App) -> Vec<LiveTurn> {
 
 fn turn_elapsed(s: &Session, cx: &App) -> Option<String> {
     let began = s.turn_at()?;
-    Some(format_duration(
-        cx.background_executor()
-            .now()
-            .saturating_duration_since(began),
-    ))
-}
-
-fn format_duration(d: Duration) -> String {
-    let secs = d.as_secs();
-    let mins = secs / 60;
-    let rem = secs % 60;
-    if mins >= 60 {
-        format!("{}h {}m", mins / 60, mins % 60)
-    } else {
-        format!("{mins}m {rem:02}s")
-    }
-}
-
-/// Plans that go on by themselves once a limit is over, with their missions here.
-fn sleeping(cx: &App) -> Vec<(Option<String>, ListRow)> {
-    let row = |need: attention::MissionAttention| {
-        let attention::Attention::Plan(step) = &need.item else {
-            return None;
-        };
-        let StepState::Sleeping(at) = step.state else {
-            return None;
-        };
-        let of = (need.scope, need.session);
-        let id = of.1.clone();
-        let row = list_row(
-            SharedString::from(format!("today.sleeping.{}", step.step.plan)),
-            super::needs::mission(Some(&of), cx),
-        );
-        let row = row
-            .under(goes_on((at / 1000) as i64, util::now()))
-            .leading(mark(State::Quiet));
-        let here = Workspace::get(cx).scope().id() == &of.0;
-        Some(match here {
-            true => (
-                Some(id.clone()),
-                row.on_click(move |_, window, cx| sessions::resume(&id, window, cx)),
-            ),
-            false => (None, row),
-        })
-    };
-    attention::pending(cx).into_iter().filter_map(row).collect()
-}
-
-fn goes_on(at: i64, now: i64) -> String {
-    match at - now {
-        left if left > 0 => format!(
-            "The limit is reached, goes on in {} · {}",
-            util::span(left),
-            util::when(at)
-        ),
-        _ => "The limit is over, goes on now".into(),
-    }
+    let ran = cx
+        .background_executor()
+        .now()
+        .saturating_duration_since(began);
+    Some(took(Some(ran.as_secs())))
 }
 
 pub(super) fn any_working(cx: &App) -> bool {
@@ -274,7 +221,6 @@ pub(super) fn any_working(cx: &App) -> bool {
 pub(super) fn working(cx: &App) -> Option<impl IntoElement + use<>> {
     let w = Workspace::get(cx);
     let turns = live_turns(cx);
-    let sleeping = sleeping(cx);
     let missions = w
         .sessions()
         .iter()
@@ -287,9 +233,6 @@ pub(super) fn working(cx: &App) -> Option<impl IntoElement + use<>> {
             continue;
         };
         let first = turns.iter().find(|t| !t.waiting && t.mission == id);
-        if first.is_none() && sleeping.iter().any(|(of, _)| of.as_deref() == Some(id)) {
-            continue;
-        }
         let row = list_row(
             SharedString::from(format!("today.working.{id}")),
             place.to_owned(),
@@ -305,24 +248,5 @@ pub(super) fn working(cx: &App) -> Option<impl IntoElement + use<>> {
             .unwrap_or_else(|| TurnTarget::Mission(id.to_owned()));
         rows.push(row.on_click(move |_, window, cx| target.open(window, cx)));
     }
-    rows.extend(sleeping.into_iter().map(|(_, row)| row));
     (!rows.is_empty()).then(|| section("today.working", "Working now").rows(rows))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_plan_that_waits_for_a_limit_says_when_it_goes_on() {
-        let at = 1_800_000_000;
-        assert_eq!(
-            goes_on(at, at - 180),
-            format!(
-                "The limit is reached, goes on in 3 min · {}",
-                util::when(at)
-            )
-        );
-        assert_eq!(goes_on(at, at), "The limit is over, goes on now");
-    }
 }

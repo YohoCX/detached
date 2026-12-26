@@ -9,7 +9,7 @@ use gpui_kit::{App, Context, SharedString, WeakEntity, Window};
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::{Icon, tiny};
+use kit::basis::Icon;
 use kit::controls::{Item, Menu, item, menu};
 use kit::patterns::{Node, node};
 
@@ -17,7 +17,7 @@ use super::model::Row;
 use super::private::new_file;
 use super::{DragFile, Tree, root_open, set_ref, tree_state};
 use crate::util::checkout_path;
-use crate::util::{Status, base_name, folder_name, letter};
+use crate::util::{Status, base_name, letter, tone, word};
 
 const NOT_INDEXED: &str = "Ignored by git: search does not look in it";
 
@@ -60,22 +60,10 @@ pub(super) struct Root {
     usable: bool,
 }
 
-fn status_word(status: Status) -> &'static str {
+fn status_tip(status: Status) -> String {
     match status {
-        Status::Conflict => "Conflict",
-        Status::Untracked => "Not in git yet",
-        Status::Added => "Added",
-        Status::Deleted => "Deleted",
-        Status::Renamed => "Renamed",
-        Status::Modified => "Changed",
-    }
-}
-
-fn status_tone(status: Status) -> Tone {
-    match status {
-        Status::Conflict | Status::Deleted => Tone::Bad,
-        Status::Untracked | Status::Added => Tone::Good,
-        Status::Renamed | Status::Modified => Tone::Runs,
+        Status::Untracked => "Not in git yet".into(),
+        status => kit::fmt::capitalize(word(status)),
     }
 }
 
@@ -98,19 +86,14 @@ impl Line {
         let row = match &self.kind {
             Kind::Root(root) => {
                 let tone = if root.usable { Tone::Dim } else { Tone::Bad };
-                let detail = root.detail.clone();
-                return node(root.name.clone())
-                    .icon(Icon::Repo)
-                    .open(root.open)
-                    .tip(match &detail {
-                        Some(detail) => format!("{} · {detail}", self.repo),
-                        None => self.repo.clone(),
-                    })
-                    .trailing(tiny(detail.unwrap_or_default()).tone(if root.at_ref {
-                        Tone::Runs
-                    } else {
-                        tone
-                    }));
+                let tone = if root.at_ref { Tone::Runs } else { tone };
+                let node = node(root.name.clone()).icon(Icon::Repo).open(root.open);
+                return match root.detail.clone() {
+                    Some(detail) => node
+                        .tip(format!("{} · {detail}", self.repo))
+                        .aside(detail, tone),
+                    None => node.tip(self.repo.clone()),
+                };
             }
             Kind::PrivateGroup {
                 kind, depth, open, ..
@@ -123,7 +106,7 @@ impl Line {
             Kind::PrivateFile { item, depth } => {
                 let n = node(item.name.clone()).depth(*depth);
                 return match item.scope {
-                    StoreScope::Shared => n.trailing(tiny("shared").faint()),
+                    StoreScope::Shared => n.aside("shared", Tone::Faint),
                     _ => n,
                 };
             }
@@ -143,11 +126,11 @@ impl Line {
         };
         let node = match row.status {
             _ if row.ignored => node.tone(Tone::Faint).tip(NOT_INDEXED),
-            Some(status) if row.dir => node.tip(status_word(status)),
+            Some(status) if row.dir => node.tip(status_tip(status)),
             Some(status) => node
-                .tone(status_tone(status))
-                .tip(status_word(status))
-                .trailing(tiny(letter(status)).tone(status_tone(status))),
+                .tone(tone(status))
+                .tip(status_tip(status))
+                .aside(letter(status), tone(status)),
             None => node,
         };
         match local && !row.dir {
@@ -372,17 +355,10 @@ impl Tree {
         let broken = set.filter(|_| self.only.is_none()).into_iter();
         let broken = broken.flat_map(|set| &set.members);
         roots.extend(broken.filter(|m| m.state != MemberState::Ready).map(|m| {
-            let name = match w.name_of(&m.repo) {
-                name if name == m.repo => folder_name(&m.repo),
-                name => name,
-            };
-            let detail = match m.state.is_gone() {
-                true => "Worktree removed",
-                false => m.state.label(),
-            };
+            let name = w.name_of(&m.repo);
             let root = Root {
                 name: name.to_owned().into(),
-                detail: Some(detail.into()),
+                detail: Some(m.state.label().into()),
                 at_ref: false,
                 open: false,
                 usable: false,

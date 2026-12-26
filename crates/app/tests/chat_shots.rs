@@ -53,7 +53,7 @@ impl Stand {
             let chat = chat::open(cx)[0].2.clone();
             let session = chat.read(cx).current().unwrap().clone();
             session.update(cx, |s, cx| {
-                s.items = items;
+                *s.items = items;
                 s.state = state;
                 s.discard_replayed();
                 cx.notify();
@@ -262,20 +262,7 @@ fn proposals() -> Vec<(&'static str, &'static str, &'static str, Value)> {
     let scope =
         json!({"items": 2, "files": 4, "repos": 1, "owner_decisions": 1, "fits_context": true});
     let estimate = json!({"duration_ms": 1_260_000, "samples": 5, "limit_share": {}});
-    let step = |item: &str| json!({"item": item, "check": "cargo test -p search", "paths": ["crates/search"]});
     vec![
-        (
-            "mission",
-            "mission",
-            "",
-            json!({"brief": {
-                "goal": "Make the search quick in big projects", "limits": "No new dependency",
-                "acceptance": "Under 50 ms on 40,000 files", "verification": "cargo bench",
-                "decisions": ["Keep the index in memory"],
-                "workers": [{"repo": "/src/api", "brief": "Build the index once", "agent": {"model": "opus"}}],
-                "loops": [{"repo": "/src/web", "branch": "search", "steps": [], "budget": 900_000}],
-            }}),
-        ),
         (
             "worktrees",
             kernel::workset::assembly::KIND,
@@ -287,12 +274,6 @@ fn proposals() -> Vec<(&'static str, &'static str, &'static str, Value)> {
             kernel::session::work::KIND,
             "Build the index once",
             json!({"scope": scope, "estimate": estimate, "checkout": "/src/api", "brief": "Build the index once and keep it.\nChange it only with the files."}),
-        ),
-        (
-            "plan",
-            kernel::session::plan_loop::KIND,
-            "",
-            json!({"checkout": "/src/api", "stage_branch": "search", "head": "3f2a9c1", "budget": 900_000, "steps": [step("Read the files once"), step("Drop what changed")]}),
         ),
         (
             "council",

@@ -194,14 +194,6 @@ pub fn edit(core: &AppState, workspace: &str, session: &str, edit: &Edit) -> Res
     Ok(list)
 }
 
-/// Notes work that something else runs, such as a plan loop's steps.
-pub fn log(core: &AppState, workspace: &str, session: &str, edit: &Edit) -> Result<List> {
-    Ok(change(core, workspace, session, |list| {
-        apply(list, edit, State::Later)
-    })?
-    .0)
-}
-
 /// The lead's edit; a new task is `Next` unless it says.
 pub fn edit_as_lead(
     core: &AppState,
@@ -254,7 +246,7 @@ fn apply(list: &mut List, edit: &Edit, fresh: State) -> Result<()> {
             None => {}
         }
         if let Some(why) = trimmed(&item.why) {
-            list.task_mut(id)?.why = Some(why);
+            list.task_mut(id)?.why = Some(why.into());
         }
     }
     for (item, id) in edit.items.iter().zip(&ids) {

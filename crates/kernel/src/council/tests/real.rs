@@ -262,7 +262,8 @@ fn an_orchestrator_finder_commits_on_its_branch_with_no_prompt_and_starts_no_rep
         head: None,
         ..Default::default()
     };
-    let shown = detached_core::council::run::preview(&f.core, &start, &Default::default()).unwrap();
+    let shown =
+        detached_core::council::seats::preview(&f.core, &start, &Default::default()).unwrap();
     detached_core::council::run::accept(&f.core, &shown).unwrap();
     let sha = String::from_utf8(
         std::process::Command::new("git")

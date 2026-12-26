@@ -1,11 +1,11 @@
 use std::time::Duration;
 
-use detached_core::types::{Job, JobLogChunk, Project, Step};
+use detached_core::types::{Job, JobLogChunk, PipelineStatus, Project, Step};
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Task,
-    UniformListScrollHandle, Window, div, prelude::FluentBuilder, rgb,
+    AnyElement, App, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Task, UniformListScrollHandle, Window, div, prelude::FluentBuilder, rgb,
 };
 use kernel::calls::Scope;
 use kernel::doc::Doc;
@@ -19,8 +19,8 @@ use kit::patterns::{banner, empty};
 use kit::theme::{Colors, colors};
 use kit::tokens::{CHEVRON, height, space};
 
-use super::ansi::{Color, LogParser, Span, visible};
-use super::pipelines::status_dot;
+use super::ansi::{Color, LogParser, Span, failing, visible};
+use super::api::mark;
 
 const MB: usize = 1 << 20;
 
@@ -33,8 +33,9 @@ pub struct JobLog {
     id: u64,
     name: String,
     parser: LogParser,
-    /// The indexes in `parser.lines` outside folded sections.
+    /// The indexes in `parser.lines` outside folded sections, or of what failed.
     rows: Vec<usize>,
+    only_failures: bool,
     /// The longest of `rows`, which sets the list's width.
     widest: usize,
     /// Its status and steps, from Pipelines, read again as the log grows.
@@ -75,6 +76,7 @@ impl JobLog {
             name,
             parser: LogParser::default(),
             rows: vec![],
+            only_failures: false,
             widest: 0,
             job: None,
             following: true,
@@ -96,6 +98,7 @@ impl JobLog {
     pub(super) fn start(&mut self, cx: &mut Context<Self>) {
         (self.parser, self.rows, self.widest) = (LogParser::default(), vec![], 0);
         (self.following, self.cut, self.error) = (true, false, None);
+        self.only_failures = false;
         (self.scroll, self.stick, self.offset) =
             (UniformListScrollHandle::new(), true, Pixels::ZERO);
         self.next = 0;
@@ -254,8 +257,11 @@ impl JobLog {
     }
 
     fn show(&mut self) {
-        self.rows = visible(&self.parser.lines);
         let lines = &self.parser.lines;
+        self.rows = match self.only_failures {
+            true => failing(lines),
+            false => visible(lines),
+        };
         let width = |i: usize| {
             lines[i].depth * 2 + lines[i].spans.iter().map(|s| s.text.len()).sum::<usize>()
         };
@@ -301,6 +307,17 @@ impl JobLog {
             };
             button("job.open", label).on_click(move |_, _, cx| crate::util::open_link(&url, cx))
         });
+        let failures = job.filter(|job| job.status == PipelineStatus::Failed);
+        let failures = failures.map(|_| {
+            button("job.failures", "Only failures")
+                .quiet()
+                .toggles(self.only_failures)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.only_failures = !this.only_failures;
+                    this.show();
+                    cx.notify();
+                }))
+        });
         let name = self.name.clone();
         row()
             .id("job.header")
@@ -313,7 +330,7 @@ impl JobLog {
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .children(job.map(|job| status_dot(&job.status)))
+                    .children(job.map(|job| mark(&job.status, cx)))
                     .child(
                         div()
                             .id("job.name")
@@ -330,6 +347,7 @@ impl JobLog {
                     .flex_none()
                     .children(news)
                     .children(cut)
+                    .children(failures)
                     .children(open),
             )
     }
@@ -373,14 +391,14 @@ impl JobLog {
         log("job.lines", size, &self.scroll, line, cx).into_any_element()
     }
 
-    fn steps(&self, steps: &[Step]) -> AnyElement {
+    fn steps(&self, steps: &[Step], cx: &App) -> AnyElement {
         let note = "GitHub serves the log once the job has finished.";
         let step = |(i, s): (usize, &Step)| {
             row()
                 .id(("step", i))
                 .test_support()
                 .aria_label(s.name.clone())
-                .child(status_dot(&s.status))
+                .child(mark(&s.status, cx))
                 .child(small(s.name.clone()))
         };
         let steps = column()
@@ -411,7 +429,7 @@ impl Render for JobLog {
         });
         let github = self.job.as_ref().filter(|j| self.following && !j.live_log);
         let body = match github.filter(|_| error.is_none()) {
-            Some(job) => Some(self.steps(&job.steps)),
+            Some(job) => Some(self.steps(&job.steps, cx)),
             None if !self.rows.is_empty() => Some(self.lines(cx)),
             None if error.is_some() => None,
             None => {

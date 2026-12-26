@@ -3,17 +3,15 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    Animation, AnimationExt, App, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    Role, StatefulInteractiveElement, Styled, Transformation, Window, div, percentage,
-    prelude::FluentBuilder, svg,
+    App, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, svg,
 };
 
+use crate::basis::turn;
 use crate::theme::colors;
 use crate::tokens::MARK;
 
 const TURN: Duration = Duration::from_secs(4);
-/// It turns too slowly to need more.
-const FRAMES: f32 = 20.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -88,54 +86,11 @@ impl RenderOnce for Mark {
                 State::Waiting => d.child(track()).child(layer(HALF, c.wait)),
                 State::Running => {
                     let part = layer(PART, c.run);
-                    d.child(track()).child(match window.is_window_active() {
-                        true => part
-                            .with_animation(
-                                "turn",
-                                Animation::new(TURN).repeat().with_max_fps(FRAMES),
-                                |s, t| s.with_transformation(Transformation::rotate(percentage(t))),
-                            )
-                            .into_any_element(),
-                        false => part.into_any_element(),
-                    })
+                    d.child(track())
+                        .child(part.with_transformation(turn(TURN, window, cx)))
                 }
                 State::Ready => d.child(layer(DISC, c.good)).child(layer(TICK, c.pane)),
                 State::Quiet => d.child(layer(DOTS, c.t3.opacity(0.8))),
             })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::{cell::Cell, rc::Rc};
-
-    use gpui_kit::{TestAppContext, VisualTestContext};
-
-    use super::*;
-    use crate::stage::{settle, stage};
-
-    #[gpui_kit::test]
-    fn it_turns_only_in_an_active_window_that_may_move(cx: &mut TestAppContext) {
-        let drawn = Rc::new(Cell::new(0));
-        let count = drawn.clone();
-        let mut cx = stage(cx, move |_, _| {
-            count.set(count.get() + 1);
-            mark(State::Running)
-        });
-        let turns = |cx: &mut VisualTestContext| {
-            settle(cx);
-            drawn.set(0);
-            for _ in 0..10 {
-                cx.executor().advance_clock(Duration::from_millis(100));
-                cx.run_until_parked();
-            }
-            drawn.get() > 5
-        };
-        assert!(turns(&mut cx));
-        cx.update(|_, cx| cx.set_reduce_motion(true));
-        assert!(!turns(&mut cx));
-        cx.update(|_, cx| cx.set_reduce_motion(false));
-        cx.deactivate_window();
-        assert!(!turns(&mut cx));
     }
 }

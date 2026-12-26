@@ -6,8 +6,9 @@ use detached_core::asks::Danger;
 use detached_core::backend::{Question, Tool};
 use detached_core::sessions::MAIN;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Pixels, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div,
 };
 use kernel::calls::AskAnswer;
 use kernel::session::{Answer, Item, Session};
@@ -50,15 +51,26 @@ impl Picked {
 
 /// Unsent question answers held by a view while asks wait.
 #[derive(Default)]
-pub(crate) struct AskPicks(HashMap<String, Vec<Picked>>);
+pub(crate) struct AskPicks {
+    asks: HashMap<String, Vec<Picked>>,
+    /// One card at a time shows here, and digits pick its options.
+    digits: bool,
+}
 
 impl AskPicks {
+    pub(crate) fn with_digits() -> Self {
+        Self {
+            digits: true,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn retain_waiting(&mut self, cx: &App) {
-        self.0.retain(|id, _| Waiting::get(cx).ask(id).is_some());
+        self.asks.retain(|id, _| Waiting::get(cx).ask(id).is_some());
     }
 
     fn picked(&mut self, ask: &str, q: usize) -> &mut Picked {
-        let picks = self.0.entry(ask.to_owned()).or_default();
+        let picks = self.asks.entry(ask.to_owned()).or_default();
         if picks.len() <= q {
             picks.resize_with(q + 1, Picked::default);
         }
@@ -106,12 +118,51 @@ impl AskPicks {
     }
 
     fn answers(&self, ask: &str, all: &[Question], cx: &App) -> Option<BTreeMap<String, String>> {
-        let picks = self.0.get(ask)?;
+        let picks = self.asks.get(ask)?;
         let answer = |(q, question): (usize, &Question)| {
             let words = picks.get(q)?.words(question, cx)?;
             Some((question.question.clone(), words))
         };
         all.iter().enumerate().map(answer).collect()
+    }
+
+    /// The question that digits answer: the first without an answer, unless words are being written.
+    fn at_hand(&self, ask: &str, questions: &[Question], cx: &App) -> Option<usize> {
+        let picks = self.asks.get(ask).map_or(&[][..], Vec::as_slice);
+        if !self.digits || picks.iter().any(|p| p.own.is_some()) {
+            return None;
+        }
+        let open = |&q: &usize| {
+            questions[q].multi
+                || picks
+                    .get(q)
+                    .and_then(|p| p.words(&questions[q], cx))
+                    .is_none()
+        };
+        (0..questions.len()).find(open)
+    }
+
+    /// Picks the option of a digit; the last pick sends the answers when each question has but one.
+    pub(crate) fn digit(&mut self, entry: &Entry, event: &KeyDownEvent, cx: &mut App) -> bool {
+        let Waits::Ask { id, session, .. } = &entry.kind else {
+            return false;
+        };
+        let Some(session) = session.upgrade().filter(|_| entry_online(entry, cx)) else {
+            return false;
+        };
+        let Some((_, _, questions)) = ask_item(session.read(cx), id) else {
+            return false;
+        };
+        let at = self.at_hand(id, questions, cx).zip(super::digit(event));
+        let Some((q, o)) = at.filter(|&(q, o)| o < questions[q].options.len()) else {
+            return false;
+        };
+        let (many, any_many) = (questions[q].multi, questions.iter().any(|q| q.multi));
+        self.toggle(id, q, o, many);
+        if !any_many {
+            self.send(entry, cx);
+        }
+        true
     }
 
     fn send(&self, entry: &Entry, cx: &mut App) {
@@ -318,12 +369,14 @@ fn question_card<V: 'static>(
 ) -> Ask {
     let (ask_id, entry, questions) = asked;
     let (prefix, i) = slot;
+    let at_hand = picks.at_hand(ask_id, questions, cx).filter(|_| online);
     for (q, question) in questions.iter().enumerate() {
         if questions.len() > 1 {
             let words = small(question.question.clone()).strong().wraps();
             card = card.child(div().px(space::SM).pt(space::SM).child(words));
         }
-        card = card.children(choices(slot, (ask_id, q), question, picks, get, cx));
+        let at = (ask_id, q, at_hand == Some(q));
+        card = card.children(choices(slot, at, question, picks, get, cx));
     }
     if !online {
         return card.why("Its machine cannot be reached");
@@ -344,15 +397,15 @@ fn question_card<V: 'static>(
 
 fn choices<V: 'static>(
     slot: (&'static str, usize),
-    at: (&str, usize),
+    at: (&str, usize, bool),
     question: &Question,
     picks: &AskPicks,
     get: fn(&mut V) -> &mut AskPicks,
     cx: &mut Context<V>,
 ) -> Vec<AnyElement> {
     let (prefix, i) = slot;
-    let (ask_id, q) = at;
-    let picked = picks.0.get(ask_id).and_then(|p| p.get(q));
+    let (ask_id, q, digits) = at;
+    let picked = picks.asks.get(ask_id).and_then(|p| p.get(q));
     let many = question.multi;
     let line = |name: String, label: String, on: bool| {
         let line = choice(SharedString::from(name), label).picked(on);
@@ -369,6 +422,11 @@ fn choices<V: 'static>(
         let row = match option.description.is_empty() {
             true => row,
             false => row.note(option.description.clone()),
+        };
+        let row = if digits && o < 9 {
+            row.digit(o + 1)
+        } else {
+            row
         };
         let ask = ask_id.to_owned();
         let row = row.on_click(cx.listener(move |this, _, _, cx| {

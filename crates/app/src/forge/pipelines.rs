@@ -2,9 +2,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use detached_core::types::{
-    Branches, JobAction, Pipeline, PipelineAction, PipelineStatus, Project, Stage,
-};
+use detached_core::types::{JobAction, Pipeline, PipelineAction, PipelineStatus, Project, Stage};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     App, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement, ListState,
@@ -30,8 +28,6 @@ mod rows;
 mod run;
 mod runs;
 mod toolbar;
-
-pub(super) use item::status_dot;
 
 const PREFETCH_JOBS: usize = 3;
 
@@ -59,35 +55,6 @@ enum BranchFilter {
     Branch(String),
 }
 
-fn status_word(s: &PipelineStatus) -> &'static str {
-    use PipelineStatus::*;
-    match s {
-        Success => "Passed",
-        Failed => "Failed",
-        Running => "Running",
-        Pending => "Pending",
-        Manual => "Manual",
-        Canceled => "Canceled",
-        Skipped => "Skipped",
-    }
-}
-
-fn collect_branches(b: &Branches) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    for name in b
-        .local
-        .iter()
-        .map(|l| l.name.as_str())
-        .chain(b.remote.iter().map(|r| r.name.as_str()))
-    {
-        if name != "HEAD" && seen.insert(name) {
-            out.push(name.to_string());
-        }
-    }
-    out
-}
-
 type JobMap = HashMap<(String, u64), (Project, PipelineStatus, Interest<Vec<Stage>>)>;
 
 /// Pipelines for one repo or all session repos; with `mr`, that MR's pipelines alone.
@@ -104,8 +71,6 @@ pub struct Pipelines {
     feed_all: bool,
     lists: HashMap<String, (Interest<Vec<Pipeline>>, Subscription)>,
     hosts: HashMap<String, Interest<PipelineHosts>>,
-    branches: HashMap<String, Vec<String>>,
-    branches_loading: HashSet<String>,
     subjects: HashMap<(String, String), Option<String>>,
     expanded: HashSet<(String, u64)>,
     jobs: JobMap,
@@ -154,8 +119,6 @@ impl Pipelines {
             feed_all: false,
             lists: HashMap::new(),
             hosts: HashMap::new(),
-            branches: HashMap::new(),
-            branches_loading: HashSet::new(),
             subjects: HashMap::new(),
             expanded: HashSet::new(),
             jobs: HashMap::new(),
@@ -257,8 +220,6 @@ impl Pipelines {
 
         if scope_changed {
             self.subjects.clear();
-            self.branches.clear();
-            self.branches_loading.clear();
             self.run = None;
             self.run_seq += 1;
         }
@@ -302,36 +263,7 @@ impl Pipelines {
             self.landed(repo, list, cx);
         }
 
-        if let Some(repo) = self.single_repo().map(String::from) {
-            self.ensure_branches(&repo, false, cx);
-        }
         cx.notify();
-    }
-
-    fn ensure_branches(&mut self, repo: &str, force: bool, cx: &mut Context<Self>) {
-        if (!force && self.branches.contains_key(repo))
-            || !self.branches_loading.insert(repo.to_string())
-        {
-            return;
-        }
-        let scope = self.scope.id().clone();
-        let path = repo.to_string();
-        let task = self.scope.branches(cx, path.clone());
-        kernel::spawn_entity(cx, async move |this, cx| {
-            let res = task.await;
-            this.update(cx, |this, cx| {
-                if this.scope.id() != &scope {
-                    return;
-                }
-                this.branches_loading.remove(&path);
-                if let Ok(branches) = res {
-                    this.branches.insert(path, collect_branches(&branches));
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
     }
 
     fn landed(
@@ -459,12 +391,6 @@ impl Pipelines {
         for (list, _) in self.lists.values() {
             list.refresh(cx);
         }
-        if let Some(repo) = self.single_repo().map(String::from) {
-            self.ensure_branches(&repo, true, cx);
-        }
-        if let Some(repo) = self.run.as_ref().map(|f| f.repo.clone()) {
-            self.ensure_branches(&repo, true, cx);
-        }
         cx.notify();
     }
 
@@ -553,7 +479,8 @@ impl Pipelines {
     fn setup_note_text(&self, repo: &str, cx: &App) -> String {
         self.hosts
             .get(repo)
-            .and_then(|h| h.read(cx).value.as_ref()?.setup.clone())
+            .and_then(|h| h.read(cx).value.as_ref()?.setup.as_ref())
+            .map(ToString::to_string)
             .unwrap_or_default()
     }
 

@@ -339,43 +339,6 @@ impl AppState {
         })
     }
 
-    pub fn set_file_nesting(
-        &self,
-        pattern: String,
-        children: Option<Vec<String>>,
-    ) -> Result<Settings> {
-        self.update_field("fileNesting", |s| {
-            put(&mut s.file_nesting, pattern, children)
-        })
-    }
-
-    /// Creates or replaces a nesting rule under one settings lock.
-    pub fn change_file_nesting(
-        &self,
-        original: Option<String>,
-        pattern: String,
-        children: Vec<String>,
-    ) -> Result<Settings> {
-        self.update(|settings| {
-            let rules = &mut settings.file_nesting;
-            if original.as_ref() != Some(&pattern) && rules.contains_key(&pattern) {
-                return Err(Error::Other(format!(
-                    "A nesting rule for {pattern} already exists."
-                )));
-            }
-            if let Some(original) = original
-                && rules.remove(&original).is_none()
-            {
-                return Err(Error::Other(format!(
-                    "The nesting rule for {original} no longer exists."
-                )));
-            }
-            rules.insert(pattern, children);
-            settings.recovery.invalid.remove("fileNesting");
-            Ok(())
-        })
-    }
-
     pub(crate) fn saved_workspaces(&self) -> Result<Vec<Workspace>> {
         let file = self.config_dir.join(FILE);
         let raw = read_json::<BTreeMap<String, Value>>(&file, false)
@@ -401,12 +364,15 @@ impl AppState {
         let mut seen = HashSet::new();
         let s = self.get_settings();
         let all = s.workspaces.iter().flat_map(|w| self.repos_of(w));
-        all.filter(|r| seen.insert(r.path.clone())).collect()
+        let mut all: Vec<_> = all.filter(|r| seen.insert(r.path.clone())).collect();
+        discovery::tell_apart(&mut all);
+        all
     }
 
     pub(crate) fn repos_of(&self, w: &Workspace) -> Vec<RepoInfo> {
         let mut repos = discovery::discover(&w.folders, &w.excluded_repos);
         worktree::add_linked(self, &mut repos, &w.excluded_repos);
+        discovery::tell_apart(&mut repos);
         let settings = self.get_settings();
         for repo in &mut repos {
             repo.read_only = crate::knowledge::is_read_only_in(

@@ -24,7 +24,7 @@ use super::events::{events, record, wake};
 use super::guard::{guard, guarded};
 use super::tools::{SessionPlugins, host_tools};
 use super::{
-    CONTINUE_ASSEMBLY, End, Item, Seat, Session, Sessions, State, backend_name_for,
+    CONTINUE_ASSEMBLY, End, Item, Rows, Seat, Session, Sessions, State, Told, backend_name_for,
     configured_name, prompt_rows, resources, transcript,
 };
 use crate::agents::Agents;
@@ -40,15 +40,6 @@ impl Session {
     /// Starts a session, or resumes the past session `past`, with its kind's host tools.
     pub fn open(spec: Spec, past: Option<String>, cx: &mut App) -> Entity<Session> {
         Session::open_as(spec, past, None, cx)
-    }
-
-    pub fn open_scoped(
-        spec: Spec,
-        past: Option<String>,
-        repos: Vec<RepoInfo>,
-        cx: &mut App,
-    ) -> Entity<Session> {
-        Self::open_scoped_with_plugins(spec, past, repos, PluginFilter::default(), cx)
     }
 
     pub(crate) fn open_scoped_with_plugins(
@@ -160,12 +151,9 @@ impl Session {
             },
             cx,
         );
-        cx.new(|cx| {
-            let who = Identity::of(spec.kind, &spec.repo);
-            let workspace = Workspace::get(cx).local_id().clone();
-            let backend = configured_name(spec.provider, cx);
-            let mut s = Self::new(spec, Some(id), who, None, workspace, backend);
-            s.state = State::Ended(End::Closed);
+        let workspace = Workspace::get(cx).local_id().clone();
+        let past = Self::ended(spec, Some(id), workspace, cx);
+        past.update(cx, |s, cx| {
             s.task(cx, async move |this, cx| {
                 let read = read.await;
                 this.update(cx, |s, cx| {
@@ -183,6 +171,23 @@ impl Session {
                 })
                 .ok();
             });
+        });
+        past
+    }
+
+    /// A session without an agent, for what a chat holds until it opens one.
+    pub(crate) fn ended(
+        spec: Spec,
+        id: Option<String>,
+        workspace: ScopeId,
+        cx: &mut App,
+    ) -> Entity<Session> {
+        cx.new(|cx| {
+            let who = Identity::of(spec.kind, &spec.repo);
+            let backend = configured_name(spec.provider, cx);
+            let usage = id.as_ref().and_then(|id| crate::chat::context_of(id, cx));
+            let mut s = Self::new(spec, id, who, None, workspace, backend);
+            (s.state, s.usage) = (State::Ended(End::Closed), usage);
             s
         })
     }
@@ -208,11 +213,8 @@ impl Session {
         let mut who = seat.map_or_else(|| Identity::of(spec.kind, &spec.repo), |s| s.who.clone());
         if let Some(worker) = worker {
             who = Identity::fix();
-            if let Worker::Step(step) = worker {
-                who.can = match step.home {
-                    Some(_) => &["proc", "report_step", "ask_lead"],
-                    None => &["proc", "report_step"],
-                };
+            if let Worker::Step(_) = worker {
+                who.can = &["proc", "report_step", "ask_lead"];
             }
         } else if has_workset {
             who.can = match spec.session_chat {
@@ -226,12 +228,8 @@ impl Session {
                     "assemble",
                     "work",
                     "answer",
-                    "loop",
-                    "resume_loop",
-                    "stop_loop",
                     "track",
                     "name",
-                    "mission",
                     "finish",
                     "finish_session",
                     "title",
@@ -249,9 +247,6 @@ impl Session {
                     "assemble",
                     "work",
                     "answer",
-                    "loop",
-                    "resume_loop",
-                    "stop_loop",
                     "finish_session",
                     "title",
                     "jira",
@@ -277,9 +272,9 @@ impl Session {
             plugins: plugin_filter,
         } = opts;
         let s = cx.new(|cx| {
-            let workspace = Workspace::global(cx);
+            let sources = Workspace::sources(cx);
             let scope = workset.as_ref().map_or_else(
-                || workspace.read(cx).local_id().clone(),
+                || Workspace::get(cx).local_id().clone(),
                 |(ws, _)| ScopeId::local(ws.clone()),
             );
             let workset = workset.filter(|(_, id)| id != sessions::MAIN);
@@ -291,9 +286,9 @@ impl Session {
             } else {
                 repos.unwrap_or_else(|| who.repos_in(&scope, cx).to_vec())
             };
-            workspace.update(cx, |w, cx| {
+            sources.update(cx, |s, cx| {
                 for repo in &repos {
-                    w.hold_in(&scope, &repo.path, cx);
+                    s.hold_in(&scope, &repo.path, cx);
                 }
             });
             let entity_id = cx.entity_id();
@@ -305,9 +300,9 @@ impl Session {
                     waiting::asks_removed(cx, s.replies.keys().map(String::as_str));
                 }
                 let repos = s.who.repos.take().unwrap_or_default();
-                workspace.update(cx, |w, _| {
+                sources.update(cx, |all, _| {
                     for repo in &repos {
-                        w.release_in(&s.workspace, &repo.path);
+                        all.release_in(&s.workspace, &repo.path);
                     }
                 });
             });
@@ -353,14 +348,16 @@ impl Session {
             all.retain(|s| s.upgrade().is_some());
             all.push(s.downgrade());
         }
-        cx.observe(&s, |s, cx| {
+        let mut told = Told::default();
+        cx.observe(&s, move |s, cx| {
             let live = s.read(cx);
             let active =
                 !matches!(live.state, State::Ended(_)) && (live.busy() || !live.replies.is_empty());
             let sampling = live.is_working() && live.process_tree().is_some();
-            let worker = live.is_worker();
+            let news = live.is_worker() && told.news(live);
             crate::keep_awake::session_active(cx, s.entity_id(), active);
-            if worker {
+            crate::chat::wake_host(cx);
+            if news {
                 inbox::changed(cx);
             }
             if sampling {
@@ -386,6 +383,7 @@ impl Session {
             runtime_generation: None,
             mirrored_revision: 0,
             mirrored_queue: vec![],
+            mirrored_keys: None,
             mirrored_worker: false,
             mirrored_turn_began_ms: None,
             mirrored_metrics: None,
@@ -407,7 +405,7 @@ impl Session {
             tokens: 0,
             failure: None,
             state: State::Starting,
-            items: vec![],
+            items: Rows::default(),
             structure_rev: 0,
             last_item_rev: 0,
             id,
@@ -424,6 +422,7 @@ impl Session {
             lacks: vec![],
             history: 0,
             queue: VecDeque::new(),
+            removed: VecDeque::new(),
             steering: None,
             prompt_states: BTreeMap::new(),
             prompt_rows: BTreeMap::new(),
@@ -460,6 +459,8 @@ impl Session {
             restart_at: None,
             resume: false,
             resume_at: None,
+            resume_wakes: false,
+            out_until: None,
             retry_at: None,
             retries: 0,
             wake_counted: false,
@@ -731,6 +732,8 @@ impl Session {
             self.wait_for_reset(at, self.wake_due == Some(Wake::Retry), cx);
         } else if let Some(p) = self.queue.pop_front() {
             self.submit(p, cx);
+        } else if let Some(retry) = self.retry_at.take() {
+            self.wait_to_retry(retry, cx);
         } else if assembly.is_some() {
             self.push_item(Item::User(CONTINUE_ASSEMBLY.into()));
             self.prepare_prompt(Prompt::from(CONTINUE_ASSEMBLY).into(), true, cx);

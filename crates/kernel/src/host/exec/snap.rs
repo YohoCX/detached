@@ -18,7 +18,6 @@ pub struct Snap {
     pub repos: Vec<RepoSnap>,
     pub knowledge: Vec<RepoInfo>,
     pub catalog: Option<String>,
-    pub mission: Option<(String, String)>,
     pub awaiting_repos: Vec<detached_core::sessions::Member>,
     pub session_needs_repos: bool,
     pub current: Option<String>,
@@ -27,6 +26,8 @@ pub struct Snap {
     pub council_disk: Option<CouncilDisk>,
     pub env: Option<Env>,
     pub core: Option<Arc<AppState>>,
+    /// Whether this run may ask a forge; one that may not says `Need::Forge`.
+    pub asks: bool,
     pub workspace: Option<String>,
     pub allow_plugins: bool,
     pub gate_logs: bool,
@@ -208,4 +209,5 @@ pub enum Need {
     Docs(String),
     Processes(String),
     Agents,
+    Forge,
 }

@@ -3,8 +3,9 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Div, Entity, Focusable, Hsla, InteractiveElement,
-    IntoElement, KeyBinding, ParentElement, Styled, Subscription, Task, Window, actions,
+    AnyElement, AnyWindowHandle, App, AppContext, Context, Div, Entity, EntityId, FocusHandle,
+    Focusable, Global, Hsla, InteractiveElement, IntoElement, KeyBinding, ParentElement, Styled,
+    Subscription, Task, WeakEntity, Window, actions,
     base::input::{Escape, Search},
     div,
     prelude::FluentBuilder,
@@ -228,6 +229,87 @@ impl<S: Searched> Find<S> {
     }
 }
 
+type Open = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// A text on screen: it lives while it is drawn.
+struct Text {
+    window: AnyWindowHandle,
+    at: Box<dyn Fn(&App) -> FocusHandle>,
+    open: Open,
+}
+
+/// In the order they came on screen.
+#[derive(Default)]
+struct Texts(Vec<WeakEntity<Text>>);
+
+impl Global for Texts {}
+
+/// Notes that the text `id` is drawn. `at` gives what takes its keyboard, `open` shows its bar.
+pub fn drawn(
+    id: EntityId,
+    at: impl Fn(&App) -> FocusHandle + 'static,
+    open: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window.use_keyed_state(("text", id), cx, |window, cx| {
+        let text = cx.weak_entity();
+        let all = &mut cx.default_global::<Texts>().0;
+        all.retain(|other| other.upgrade().is_some());
+        all.push(text);
+        Text {
+            window: window.window_handle(),
+            at: Box::new(at),
+            open: Rc::new(open),
+        }
+    });
+}
+
+/// The text that stands in what has the keyboard, else the one that came on screen last.
+fn in_sight(window: &Window, cx: &App) -> Option<Entity<Text>> {
+    let all = cx.try_global::<Texts>()?.0.iter().rev();
+    let all = all.filter_map(WeakEntity::upgrade);
+    let all: Vec<_> = all
+        .filter(|text| text.read(cx).window == window.window_handle())
+        .collect();
+    let focused = window.focused(cx);
+    let inside = |text: &&Entity<Text>| {
+        let at = (text.read(cx).at)(cx);
+        focused.as_ref().is_some_and(|f| f.contains(&at, window))
+    };
+    all.iter().find(inside).or(all.first()).cloned()
+}
+
+pub fn can_open(window: &Window, cx: &App) -> bool {
+    in_sight(window, cx).is_some()
+}
+
+/// Opens the bar over the text that has the keyboard, else over the one in sight.
+pub fn open(window: &mut Window, cx: &mut App) {
+    let is_over = window.context_stack().iter().any(|c| c.contains(CONTEXT));
+    // At once: the menu that asks may be gone by the next frame, and the keyboard with it.
+    if is_over && let Some(at) = window.focused(cx) {
+        at.dispatch_action(&Search, window, cx);
+    } else if let Some(text) = in_sight(window, cx) {
+        let open = text.read(cx).open.clone();
+        open(window, cx);
+    }
+}
+
+/// Calls `then` once what now changes is drawn.
+pub fn when_drawn(window: &mut Window, then: impl FnOnce(&mut Window, &mut App) + 'static) {
+    // A frame calls back before it is drawn.
+    window.on_next_frame(move |window, _| window.on_next_frame(then));
+}
+
+/// Opens the bar over the text that takes the keyboard by `at`, also over one not drawn yet.
+pub fn open_at(at: FocusHandle, window: &mut Window, cx: &mut App) {
+    at.focus(window, cx);
+    when_drawn(window, move |window, cx| {
+        at.dispatch_action(&Search, window, cx)
+    });
+}
+
 /// Behind a place found.
 pub fn mark(color: Hsla, is_present: bool) -> Hsla {
     color.opacity(if is_present { 0.4 } else { 0.2 })
@@ -240,10 +322,16 @@ pub fn findable<S: Searched>(
     view: impl IntoElement,
     lead: Option<AnyElement>,
     under: Option<AnyElement>,
-    window: &Window,
+    window: &mut Window,
     cx: &mut App,
 ) -> Div {
     let is_open = find.read(cx).is_open;
+    let (state, of) = (find.read(cx).state.clone(), find.clone());
+    let at = move |cx: &App| state.focus_handle(cx);
+    let open = move |window: &mut Window, cx: &mut App| {
+        of.update(cx, |find, cx| find.open(window, cx));
+    };
+    drawn(find.entity_id(), at, open, window, cx);
     div()
         .relative()
         .size_full()

@@ -2,22 +2,24 @@
 //! be read.
 
 use gpui_kit::{
-    AnyElement, App, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
-    Role, ScrollHandle, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
-    px,
+    AnyElement, App, Axis, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Pixels, Role, ScrollHandle, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
 };
-use kernel::ui_state;
-use kernel::workspace::Workspace;
+use kernel::workspace;
 use kit::TestSupportExt;
 use kit::basis::{Icon, column, divider, ring_inside, row, small, target};
-use kit::controls::{Menu, button, context_menu, cross, icon_button, item, menu, menu_button, tip};
+use kit::controls::{
+    Item, Menu, button, context_menu, cross, icon_button, item, menu, menu_button, tip,
+};
 use kit::frame::split;
-use kit::patterns::follow;
+use kit::patterns::{follow, movable};
 use kit::theme::colors;
 use kit::tokens::{height, space, terminal as term_size, width};
 
 use crate::keymap;
 use crate::terminal::{self, StripTab};
+use crate::util::folder_name;
 
 const SPLIT_WIDTH: &str = "size.terminal.split";
 
@@ -102,30 +104,54 @@ fn bar(
 
 fn new_button(cx: &App) -> AnyElement {
     let plus = icon_button("terminal.new", Icon::Plus, "New terminal");
-    let Some((name, online)) = terminal::remote_host(cx) else {
-        return plus
-            .on_click(|_, w, cx| terminal::open_new(w, cx))
-            .into_any_element();
+    let host = terminal::remote_host(cx);
+    if host.is_none() && terminal::checkouts(cx).len() < 2 {
+        let open = plus.on_click(|_, w, cx| terminal::open_new(w, cx));
+        return open.into_any_element();
+    }
+    menu_button(plus, move |cx| new_menu(host.as_ref(), cx)).into_any_element()
+}
+
+/// The folder of all the repositories here and each of them, on `host` when they are there.
+fn new_menu(host: Option<&(String, bool)>, cx: &App) -> Menu {
+    let offline = host.is_some_and(|(_, online)| !online);
+    let open = |row: Item, icon: Icon, path: String| {
+        row.icon(icon)
+            .disabled(offline)
+            .on_click(move |w, cx| terminal::open_tab(path.clone(), w, cx))
     };
-    menu_button(plus, move |cx| {
-        let remote = item("terminal.remote", format!("Terminal on {name}"))
+    let repos = terminal::checkouts(cx);
+    let all = (repos.len() > 1)
+        .then(|| terminal::common_folder(&repos))
+        .flatten();
+    let all = all.map(|path| {
+        let row = item("terminal.folder", "All repositories").place(folder_name(&path).to_owned());
+        open(row, Icon::Folder, path)
+    });
+    let each = repos.iter().enumerate().map(|(at, repo)| {
+        let row = item(("terminal.repo", at), repo.name.clone());
+        open(row, Icon::Repo, repo.path.clone())
+    });
+    let bare = repos.is_empty().then(|| {
+        item("terminal.bare", "New terminal")
             .icon(Icon::Terminal)
-            .disabled(!online)
-            .keys(keymap::chord_for("panel.terminal", cx))
-            .on_click(|w, cx| {
-                if Workspace::get(cx).session_repos().len() >= 2 {
-                    crate::search::choose_checkout("Open a terminal in", terminal::open_tab, w, cx);
-                } else {
-                    terminal::open_current(None, w, cx);
-                }
-            });
-        let local = item("terminal.local", "Local terminal")
-            .icon(Icon::Terminal)
-            .keys(keymap::chord_for("panel.terminalLocal", cx))
-            .on_click(terminal::open_local);
-        menu().item(remote).item(local)
-    })
-    .into_any_element()
+            .disabled(offline)
+            .on_click(terminal::open_new)
+    });
+    let there = match host {
+        Some((name, _)) => menu().group(format!("On {name}")),
+        None => menu(),
+    };
+    let rows = all.into_iter().chain(each).chain(bare);
+    let there = rows.fold(there, Menu::item);
+    if host.is_none() {
+        return there;
+    }
+    let local = item("terminal.local", "Local terminal")
+        .icon(Icon::Terminal)
+        .keys(keymap::keys_for("panel.terminalLocal", cx))
+        .on_click(terminal::open_local);
+    there.line().item(local)
 }
 
 fn tab_item(
@@ -181,8 +207,7 @@ fn tab_item(
         })
         .when(!is_renaming, |d| {
             d.on_click(move |e, w, cx| {
-                terminal::commit_rename(w, cx);
-                terminal::select_strip(ix, w, cx);
+                pick(ix, w, cx);
                 if e.click_count() == 2 {
                     terminal::start_rename(dbl_tab.clone(), w, cx);
                 }
@@ -198,14 +223,31 @@ fn tab_item(
             None => div()
                 .min_w_0()
                 .max_w(width::tag())
-                .child(small(title).strong())
+                .child(small(title.clone()).strong())
                 .into_any_element(),
         })
         .child(close_btn);
-    context_menu(id, face, move |cx| tab_menu(&menu_tab, ix, has_others, cx))
+    let face = context_menu(id, face, move |cx| tab_menu(&menu_tab, ix, has_others, cx))
+        .flex_none()
+        .max_w_full();
+    if is_renaming {
+        return face.into_any_element();
+    }
+    let (place, what) = (("terminal.place", ix), (tab.clone(), title));
+    let drop = move |from: &Entity<StripTab>, w: &mut Window, cx: &mut App| {
+        terminal::move_strip_tab(from, ix, w, cx);
+    };
+    movable(place, Axis::Horizontal, ix, what, face, drop)
         .flex_none()
         .max_w_full()
+        // A click that slips becomes a drag and is never a click.
+        .on_mouse_down(MouseButton::Left, move |_, w, cx| pick(ix, w, cx))
         .into_any_element()
+}
+
+fn pick(ix: usize, window: &mut Window, cx: &mut App) {
+    terminal::commit_rename(window, cx);
+    terminal::select_strip(ix, window, cx);
 }
 
 fn tab_menu(tab: &Entity<StripTab>, ix: usize, has_others: bool, cx: &App) -> Menu {
@@ -260,14 +302,14 @@ fn body(
             .child(half(right))
             .into_any_element();
     }
-    let saved = ui_state::get::<f32>(SPLIT_WIDTH, cx).map(px);
+    let saved = workspace::kept::<f32>(SPLIT_WIDTH, cx).map(px);
     split(
         "terminal.beside",
         saved.unwrap_or(wide / 2.),
         pane(left),
         pane(right),
         |to, w, cx| {
-            ui_state::set(SPLIT_WIDTH, to.as_f32(), cx);
+            workspace::keep(SPLIT_WIDTH, to.as_f32(), cx);
             w.refresh();
         },
     )

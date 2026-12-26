@@ -24,8 +24,9 @@ use serde_json::{Value, json};
 use super::access::{Tree, blocked};
 use super::events::deliver;
 use super::*;
-use crate::calls::Scope;
+use crate::calls::{Pipe, Request, Scope, serve_local};
 use crate::inbox;
+use crate::remote::Version;
 use crate::settings::Settings;
 use crate::waiting;
 use crate::workspace::Workspace;
@@ -34,15 +35,16 @@ use crate::{wait_for, wait_until};
 mod begin;
 mod claude;
 mod host_actions;
+mod limit_out;
 mod own_turn;
 mod owner_asks;
-#[cfg(unix)]
-mod plans;
 pub(crate) mod real;
 mod renew;
 mod resilience;
+mod restart;
 mod room;
 mod steering;
+mod stop;
 mod usage;
 
 /// The fakes the seam's tests run on, each through the same body.
@@ -84,36 +86,62 @@ both!(
 );
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-both!(resources_follow_the_working_process_tree);
+both!(what_agents_use_is_read_when_asked_for_and_told_only_to_an_older_detached);
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn resources_follow_the_working_process_tree(fake: Fake, cx: &mut TestAppContext) {
+fn what_agents_use_is_read_when_asked_for_and_told_only_to_an_older_detached(
+    fake: Fake,
+    cx: &mut TestAppContext,
+) {
     let f = boot_fake(cx, fake);
-    let working = open(&f, Kind::Chat, cx);
-    let idle = open(&f, Kind::Chat, cx);
-    assert!(working.read_with(cx, |s, cx| s.resources(cx).is_none()));
+    let agents = [open(&f, Kind::Chat, cx), open(&f, Kind::Chat, cx)];
+    let ask = |cx: &mut TestAppContext| {
+        let load = cx.read(|cx| resources::load(cx, Default::default(), &agents));
+        let load = load();
+        let each = agents.each_ref().map(|s| {
+            let entry = s.read_with(cx, |s, _| s.entry_id().to_owned());
+            load.of.get(&entry).map(|usage| usage.unwrap().process)
+        });
+        (each, load.all)
+    };
+    let (each, all) = ask(cx);
+    let most = each.map(|usage| usage.unwrap().memory_bytes);
+    assert!(most.iter().all(|bytes| *bytes > 0));
+    assert_eq!(all.unwrap().cpu_percent, None);
+    let (each, all) = ask(cx);
+    assert!(each[1].unwrap().cpu_percent.is_some());
+    assert!(all.unwrap().cpu_percent.is_some());
 
+    let [working, _] = &agents;
     working.update(cx, |s, cx| s.prompt("ask".into(), cx));
     wait_until(cx, |cx| {
-        asked(&working, 0, cx).is_some_and(|(_, answer)| answer == Answer::Waiting)
-            && working.read(cx).resources(cx).is_some()
+        asked(working, 0, cx).is_some_and(|(_, answer)| answer == Answer::Waiting)
     });
+    cx.executor().advance_clock(Duration::from_secs(9));
+    cx.run_until_parked();
+    let told = |cx: &App| working.read(cx).resources(cx).is_some();
+    assert!(!cx.read(told));
+
+    let (mut older, host) = Pipe::pair();
+    let _server = cx.update(|cx| serve_local(cx, host));
+    let hello = Request::Subscribe {
+        workspace: cx.read(|cx| Workspace::get(cx).local_id().workspace.clone()),
+        version: Version {
+            level: 0,
+            ..Version::current()
+        },
+    };
+    cx.foreground_executor()
+        .block_test(older.send(&hello))
+        .unwrap();
+    wait_until(cx, told);
+    drop(older);
+    wait_until(cx, |cx| crate::remote::subscribed(cx).is_empty());
     cx.executor().advance_clock(Duration::from_secs(3));
-    wait_until(cx, |cx| {
-        working
-            .read(cx)
-            .resources(cx)
-            .is_some_and(|usage| usage.process.cpu_percent.is_some())
-    });
-    working.read_with(cx, |s, cx| {
-        let usage = s.resources(cx).unwrap();
-        assert!(!usage.shared);
-        assert!(usage.process.memory_bytes > 0);
-        assert!(idle.read(cx).resources(cx).is_none());
-    });
+    wait_until(cx, |cx| !told(cx));
+
     working.update(cx, Session::end);
-    assert!(working.read_with(cx, |s, cx| s.resources(cx).is_none()));
-    idle.update(cx, Session::end);
+    assert_eq!(ask(cx).0[0], None);
 }
 
 #[gpui::test]
@@ -489,48 +517,6 @@ pub(super) fn act_prompt(act: &Value) -> String {
     format!("act {}", act.to_string().replace(';', r"\u003b"))
 }
 
-fn fixture_mission_brief(acts: &[Value]) -> detached_core::sessions::mission::Brief {
-    let mut brief = detached_core::sessions::mission::Brief {
-        goal: "Exercise the synthetic assignment".into(),
-        limits: "Work only in the attached fixture checkout".into(),
-        acceptance: "The assigned worker or plan reports a result".into(),
-        verification: "Inspect the synthetic result and saved records".into(),
-        ..Default::default()
-    };
-    for act in acts {
-        match serde_json::from_value(act.clone()).unwrap() {
-            Act::Work(work) => brief.workers.push(work),
-            Act::Loop(plan) => brief.loops.push(plan),
-            act => panic!("Expected a worker or plan launch, got {act:?}"),
-        }
-    }
-    brief
-}
-
-/// Existing worker and loop scenarios start after the owner has agreed to their exact assignments.
-pub(super) fn approve_fixture_mission(
-    core: &detached_core::state::AppState,
-    owner: &(String, String),
-    acts: &[Value],
-) {
-    use detached_core::sessions::mission;
-
-    let draft = mission::propose(core, owner, fixture_mission_brief(acts)).unwrap();
-    let agreed = mission::approve(core, owner, draft.revision, "fixture-owner".into(), 1).unwrap();
-    assert!(agreed.approved());
-}
-
-pub(super) fn approve_chat_assignments(
-    chat: &Entity<Session>,
-    acts: &[Value],
-    cx: &TestAppContext,
-) {
-    cx.read(|cx| {
-        let owner = chat.read(cx).who.workset.as_ref().unwrap();
-        approve_fixture_mission(crate::core(cx), owner, acts);
-    });
-}
-
 fn said(s: &Entity<Session>, from: usize, cx: &mut TestAppContext) -> String {
     s.read_with(cx, |s, _| {
         let text = s.items[from..].iter().filter_map(|i| match i {
@@ -562,7 +548,7 @@ pub(super) fn plan_chat(
 }
 
 #[cfg(unix)]
-pub(super) fn plan_room(
+pub(crate) fn plan_room(
     f: &Fixture,
     check: &str,
     cx: &mut TestAppContext,
@@ -611,26 +597,6 @@ pub(super) fn plan_room(
     ((ws, set.id), checkout)
 }
 
-#[cfg(unix)]
-fn answer_plan(chat: &Entity<Session>, answer: Answer, cx: &mut TestAppContext) {
-    chat.update(cx, |s, cx| {
-        let id = s.replies.keys().next().unwrap().clone();
-        assert!(matches!(
-            s.items.last(),
-            Some(Item::Ask { always: None, .. })
-        ));
-        s.answer(&id, answer, cx).unwrap();
-    });
-}
-
-#[cfg(unix)]
-fn reported(cx: &App, conductor: &str, text: &str) -> bool {
-    inbox::Messages::get(cx)
-        .inbox(conductor)
-        .iter()
-        .any(|m| m.report && m.text.contains(text))
-}
-
 #[gpui::test]
 fn a_chat_checks_its_checkout_and_reads_the_full_log(cx: &mut TestAppContext) {
     use detached_core::council::marks;
@@ -660,7 +626,7 @@ fn a_chat_checks_its_checkout_and_reads_the_full_log(cx: &mut TestAppContext) {
     let out = turn(&chat, &act("another-checkout"), cx);
     assert!(out.contains("is not a repo of this session"), "{out}");
     let out = turn(&chat, &act(&f.repo), cx);
-    assert!(out.contains("trusted checkout"), "{out}");
+    assert!(out.contains("Agents may not work here"), "{out}");
     marks::mark_repo(&f.core, &f.repo).unwrap();
     let out: Value = serde_json::from_str(&turn(&chat, &act(&f.repo), cx)).unwrap();
     assert_eq!(out["passed"], false);
@@ -806,6 +772,19 @@ fn a_turn_streams_lists_what_it_changed_and_goes_back(fake: Fake, cx: &mut TestA
         )
     });
     assert!(!Path::new(&f.repo).join("a.txt").exists());
+    let git = Path::new(&f.repo).join(".git");
+    std::fs::rename(&git, f.dir.path().join("away")).unwrap();
+    let undo = s.update(cx, |s, cx| s.restore(&change, RestoreAction::Plan, cx));
+    assert!(cx.foreground_executor().block_test(undo).is_err());
+    s.read_with(cx, |s, _| {
+        let Item::Changes { back, .. } = &s.items[2] else {
+            panic!("{:?}", s.items);
+        };
+        assert!(
+            matches!(back, Back::Done { .. }),
+            "still restored: {back:?}"
+        );
+    });
 }
 
 #[gpui::test]
@@ -940,7 +919,7 @@ fn a_start_that_ends_during_replay_keeps_only_its_diagnostics(cx: &mut TestAppCo
             s.update(Update::Text("replayed".into()), cx);
             s.fail("agent exited".into());
             s.close(End::Crashed("agent exited".into()), cx);
-            assert_eq!(s.items, [Item::Error("agent exited".into())]);
+            assert_eq!(*s.items, [Item::Error("agent exited".into())]);
             assert_eq!(s.returned.as_deref(), Some("retry me"));
         });
     });
@@ -1091,7 +1070,7 @@ fn chunks_go_on_with_their_message_and_a_break_starts_the_next(cx: &mut TestAppC
         Item::Text("main done".into()),
         Item::Text("done".into()),
     ];
-    s.read_with(cx, |s, _| assert_eq!(s.items, items));
+    s.read_with(cx, |s, _| assert_eq!(*s.items, items));
 }
 
 /// The first ask from item `from` on.
@@ -2059,7 +2038,10 @@ fn take_over_after_duplicate_open_rejection_clears_previous_without_leaving_self
             s.restart_at = Some(now);
             s.resume = true;
             s.resume_at = Some(999);
-            s.retry_at = Some((now, false));
+            s.retry_at = Some(Retry {
+                due: 999,
+                wake: false,
+            });
             s.wake_due = Some(Wake::Report);
             s.queue.push_back(Prompt::from("queued prompt").into());
         });

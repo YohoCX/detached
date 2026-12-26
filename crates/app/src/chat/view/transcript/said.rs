@@ -1,21 +1,24 @@
 //! What was said: a message of mine on the right, and what comes up under an answer.
 
-use detached_core::backend::{Model, TurnConfig, effort_label};
+use detached_core::backend::{Model, StopReason, TurnConfig, effort_label};
 use detached_core::run_record::TurnRecord;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
+use kernel::chat::Chat;
 use kernel::session::{Item, Session};
 use kit::Tone;
 use kit::basis::{Icon, row, tiny};
 use kit::controls::{button, copy, icon_button, tip};
-use kit::patterns::{bubble, happened};
+use kit::fmt::took_ms;
+use kit::patterns::{Happened, bubble, happened};
 use kit::tokens::{ICON, height, space};
 
-use super::super::format::{duration, model_label, turn_labels};
+use super::super::format::{model_label, turn_labels};
 use super::super::{At, ChatView};
+use crate::util;
 
 /// A message of more lines than `LONG` shows `SHORT` of them.
 const LONG: usize = 12;
@@ -24,9 +27,18 @@ const SHORT: f32 = 8.;
 const LINE: usize = 62;
 const SAID: &str = "chat.said";
 
+/// The last words of `chat`, or what it is about, on one line and without the marks of markdown.
+pub(crate) fn last_words(chat: &Chat, cx: &App) -> Option<String> {
+    let words = chat.last_said(cx).or_else(|| chat.topic(cx))?;
+    // Read again at every draw, so only its beginning.
+    let start = util::clip(words, 400);
+    Some(util::row_line(&kit::markdown::clean_quote(&start)))
+}
+
 /// How a turn ended.
 pub(super) struct Ended<'a> {
     pub(super) ok: bool,
+    stop: Option<StopReason>,
     pub(super) ms: Option<u64>,
     pub(super) config: &'a TurnConfig,
     pub(super) record: Option<&'a TurnRecord>,
@@ -41,13 +53,15 @@ impl<'a> Ended<'a> {
                 config,
                 record,
             } => Some(Self {
-                ok: crate::chat::done(*stop),
+                ok: *stop == Some(StopReason::EndTurn),
+                stop: *stop,
                 ms: Some(*ms),
                 config,
                 record: record.as_deref(),
             }),
             Item::PastTurn(config) => Some(Self {
                 ok: true,
+                stop: None,
                 ms: None,
                 config,
                 record: None,
@@ -187,17 +201,26 @@ impl ChatView {
             .into_any_element()
     }
 
-    /// What failed, with a way to say the same once more when nothing came after it.
-    pub(super) fn failure(&self, i: usize, at: At, text: &str, cx: &App) -> AnyElement {
+    /// Nothing was said after `at`.
+    fn is_last(&self, at: At, cx: &App) -> bool {
         let chat = self.session.read(cx);
-        let s = chat.sessions[at.0].read(cx);
         let later = chat.sessions[at.0 + 1..].iter().flat_map(|s| {
             let s = s.read(cx);
             &s.items[s.history.min(s.items.len())..]
         });
-        let mut after = s.items[at.1 + 1..].iter().chain(later);
-        let last = after.all(|it| matches!(it, Item::End { .. } | Item::Note(_)));
-        let quiet = chat.current().is_some_and(|s| s.read(cx).quiet());
+        let items = &chat.sessions[at.0].read(cx).items;
+        let mut after = items[at.1 + 1..].iter().chain(later);
+        after.all(|it| matches!(it, Item::End { .. } | Item::Note(_)))
+    }
+
+    /// What failed, with a way to say the same once more when nothing came after it.
+    pub(super) fn failure(&self, i: usize, at: At, text: &str, cx: &App) -> AnyElement {
+        let chat = self.session.read(cx);
+        let s = chat.sessions[at.0].read(cx);
+        let last = self.is_last(at, cx);
+        // While a limit is out, the banner has the ways on.
+        let quiet = (chat.current().map(|s| s.read(cx)))
+            .is_some_and(|s| s.quiet() && s.limited_until().is_none());
         let free = last && quiet && !chat.can_restart(cx) && self.composer_empty(cx);
         let said = s.items[..at.1].iter().rev().find_map(|it| match it {
             Item::User(text) => Some(text.clone()),
@@ -222,7 +245,7 @@ impl ChatView {
             let me = self.me.clone();
             button(("chat.retry", i), "Try again").on_click(move |_, _, cx| {
                 me.update(cx, |this, cx| {
-                    this.session.update(cx, |c, cx| c.send(said.clone(), cx));
+                    this.give(said.clone(), cx);
                 })
                 .ok();
             })
@@ -261,9 +284,16 @@ impl ChatView {
         let time = turn.record.map(|r| clock(r.finished_at_ms));
         let shown = time.into_iter().chain(short).collect::<Vec<_>>().join(", ");
         let full = SharedString::from(full.join(" · "));
+        // The agent's own record does not say why a turn stopped.
+        let stop = match turn.ms {
+            None if self.is_last(at, cx) => self.kept.stop,
+            _ => turn.stop,
+        };
+        let cut = stop.and_then(|stop| self.cut_off(i, at, stop, cx));
         // What stands over it says already why the turn stopped.
-        let failed = matches!(s.items[..at.1].last(), Some(Item::Error(_) | Item::Note(_)));
-        row()
+        let failed =
+            cut.is_some() || matches!(s.items[..at.1].last(), Some(Item::Error(_) | Item::Note(_)));
+        let line = row()
             .id(("chat.item", i))
             .test_support()
             .aria_label(full.clone())
@@ -289,8 +319,32 @@ impl ChatView {
                     })
                     .tooltip(tip(full))
                     .child(tiny(shown).faint()),
-            )
-            .into_any_element()
+            );
+        div().children(cut).child(line).into_any_element()
+    }
+
+    /// Why there is no whole answer.
+    fn cut_off(&self, i: usize, at: At, stop: StopReason, cx: &App) -> Option<Happened> {
+        let chat = self.session.read(cx);
+        let name = chat.provider.short_name;
+        let words = match stop {
+            StopReason::EndTurn | StopReason::Cancelled => return None,
+            StopReason::MaxTokens => "The answer was cut off at the limit of its length".into(),
+            StopReason::MaxTurnRequests => {
+                format!("{name} stopped at the limit of steps in one turn")
+            }
+            StopReason::Refusal => format!("{name} refused to answer this"),
+        };
+        let goes_on = stop != StopReason::Refusal
+            && self.is_last(at, cx)
+            && !chat.terminal
+            && !chat.busy(cx)
+            && crate::chat::connected(chat, cx);
+        let line = happened(("chat.short", i), words).tone(Tone::Waits);
+        Some(match goes_on {
+            true => line.action(self.go_on(("chat.short.goOn", i))),
+            false => line,
+        })
     }
 
     /// Everything about a turn, and what is worth a word: a model or an effort only when they are
@@ -325,7 +379,7 @@ impl ChatView {
             full.extend(now);
         }
         if let Some(ms) = turn.ms {
-            let took = duration(ms);
+            let took = took_ms(ms);
             full.push(match turn.ok {
                 true => format!("Done in {took}"),
                 false => format!("Stopped after {took}"),

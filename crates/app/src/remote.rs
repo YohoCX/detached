@@ -1,386 +1,38 @@
 mod api;
 mod host_update;
+mod hosts;
 mod machines;
 mod nat;
 mod network;
 pub mod pair;
 pub mod ports;
 mod register;
+mod state;
 
 pub use api::*;
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex as SyncMutex};
 
 use detached_core::error::{Error, Result};
 use detached_remote::{
-    BytePipe, EndpointAddr, EndpointId, Incoming, Link, NetworkReport, OwnedRelay, PathKind,
-    RelayUrl, Relays, Roster, SecretKey, TransportAddr,
+    BytePipe, EndpointAddr, EndpointId, Incoming, Link, NetworkReport, OwnedRelay, RelayUrl,
+    Relays, Roster, SecretKey, TransportAddr,
 };
 use futures::StreamExt;
-use futures::channel::{mpsc, oneshot};
+use futures::channel::mpsc;
 use futures::future::{Either, select};
 use futures::lock::Mutex;
-use gpui_kit::{App, Context, Entity, Global, Subscription, Task};
-use kernel::calls::{self, Machine, Pipe, ScopeId};
-use kernel::remote::devices::Access;
-use kernel::remote::{HostInfo, LinkState, NetEndpoint, Remote, Version, devices};
+use gpui_kit::{App, Entity, Global, Task};
+use kernel::calls::{self, Pipe, ScopeId};
+use kernel::remote::{HostInfo, NetEndpoint, Version, devices};
 use kernel::settings::Settings;
-use kernel::waiting::{Kind as WaitKind, Waiting};
-use kernel::{blocking, chat as kernel_chat, core, proc};
-use serde::{Deserialize, Serialize};
-
-const HOSTS_BLOCK: &str = "remote_hosts";
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct SavedHost {
-    name: String,
-    addr: EndpointAddr,
-    workspace: String,
-    last_seen_at: Option<i64>,
-    #[serde(default)]
-    workspaces: Vec<(String, String)>,
-    #[serde(default)]
-    forwards: Vec<(u16, u16)>,
-}
-
-type SavedHosts = BTreeMap<String, SavedHost>;
-type HostEdits = BTreeMap<String, Option<SavedHost>>;
-
-#[derive(Default)]
-struct HostSaves {
-    pending: Arc<SyncMutex<Option<HostEdits>>>,
-    done: Option<oneshot::Receiver<()>>,
-}
-
-struct HostRecord {
-    name: String,
-    addr: Option<EndpointAddr>,
-    remote: Entity<Remote>,
-    last_state: LinkState,
-    path_override: Option<PathInfo>,
-    route_override: Option<String>,
-    last_seen_at: Option<i64>,
-    last_work: Vec<LastWork>,
-    revoked_at: Option<i64>,
-    workspaces: Vec<(String, String)>,
-    forwards: Vec<(u16, u16)>,
-    _sub: Subscription,
-    settings_sub: Option<Subscription>,
-}
+use kernel::{blocking, core};
 
 struct GlobalHosts(Entity<Hosts>);
 
 impl Global for GlobalHosts {}
-
-fn host_workspaces(scope: &ScopeId, cx: &App) -> Option<Vec<(String, String)>> {
-    Settings::in_scope(cx, scope).map(|s| {
-        s.workspaces
-            .iter()
-            .map(|w| (w.id.clone(), w.name.clone()))
-            .collect()
-    })
-}
-
-impl HostRecord {
-    fn saved(&self, cx: &App) -> Option<SavedHost> {
-        let addr = self.addr.clone()?;
-        Some(SavedHost {
-            name: self.name.clone(),
-            addr,
-            workspace: self.remote.read(cx).scope().id().workspace.clone(),
-            last_seen_at: self.last_seen_at,
-            workspaces: self.workspaces.clone(),
-            forwards: self.forwards.clone(),
-        })
-    }
-
-    fn refresh_contact(&mut self, cx: &App) {
-        let remote = self.remote.read(cx);
-        if let Some(seen) = remote.last_seen() {
-            let age = cx
-                .background_executor()
-                .now()
-                .saturating_duration_since(seen);
-            let seen = crate::util::now().saturating_sub(age.as_secs() as i64);
-            self.last_seen_at = self.last_seen_at.max(Some(seen));
-        }
-        if remote.state() == &LinkState::Online {
-            if let Some(ws) = host_workspaces(remote.scope().id(), cx) {
-                self.workspaces = ws;
-            }
-            if let Some(addr) = &mut self.addr {
-                update_relays(addr, remote.scope().id(), cx);
-                if let Some(path) = transport_path(addr.id, cx)
-                    && path.kind == PathKind::Direct
-                    && path.route.is_ip()
-                    && !addr.addrs.contains(&path.route)
-                {
-                    addr.addrs.retain(|a| !a.is_ip());
-                    addr.addrs.insert(path.route);
-                }
-            }
-        }
-    }
-
-    fn observe_settings(&mut self, id: &str, scope: &ScopeId, cx: &mut Context<Hosts>) {
-        if self.settings_sub.is_none()
-            && let Some(settings) = Settings::entity_in(cx, scope)
-        {
-            let id = id.to_owned();
-            self.settings_sub = Some(cx.observe(&settings, move |hosts, _, cx| {
-                hosts.on_settings(&id, cx);
-            }));
-        }
-    }
-}
-
-impl Hosts {
-    fn save(&mut self, id: String, host: Option<SavedHost>, cx: &mut Context<Self>) {
-        {
-            let mut pending = self.saves.pending.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(edits) = pending.as_mut() {
-                edits.insert(id, host);
-                return;
-            }
-            *pending = Some(BTreeMap::from([(id, host)]));
-        }
-        let state = core(cx).clone();
-        let pending = self.saves.pending.clone();
-        let (done, wait) = oneshot::channel();
-        self.saves.done = Some(wait);
-        let save = blocking::run(cx, move || {
-            let mut result = Ok(());
-            loop {
-                let edits = {
-                    let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
-                    match pending.as_mut() {
-                        Some(edits) if !edits.is_empty() => std::mem::take(edits),
-                        _ => {
-                            *pending = None;
-                            break;
-                        }
-                    }
-                };
-                if let Err(error) = state.change_block::<SavedHosts>(HOSTS_BLOCK, |hosts| {
-                    for (id, host) in edits {
-                        match host {
-                            Some(host) => _ = hosts.insert(id, host),
-                            None => _ = hosts.remove(&id),
-                        }
-                    }
-                }) {
-                    result = Err(error);
-                }
-            }
-            _ = done.send(());
-            result
-        });
-        kernel::spawn(cx, async move |cx| {
-            if let Err(error) = save.await {
-                cx.update(|cx| {
-                    kernel::activity::say(format!("Could not save paired hosts: {error}"), true, cx)
-                });
-            }
-        })
-        .detach();
-    }
-
-    fn on_settings(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(rec) = self
-            .entries
-            .get_mut(id)
-            .filter(|rec| rec.last_state == LinkState::Online)
-        else {
-            return;
-        };
-        let previous = rec.saved(cx);
-        let prev_ws = rec.workspaces.clone();
-        rec.refresh_contact(cx);
-        let ws_changed = rec.workspaces != prev_ws;
-        let next = rec.saved(cx);
-        if next != previous {
-            self.save(id.to_owned(), next, cx);
-        }
-        if ws_changed {
-            cx.notify();
-        }
-    }
-
-    fn checkpoint(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(rec) = self
-            .entries
-            .get_mut(id)
-            .filter(|rec| rec.last_state == LinkState::Online)
-        else {
-            return;
-        };
-        let previous = rec.saved(cx);
-        if previous.is_none() {
-            return;
-        }
-        rec.refresh_contact(cx);
-        let next = rec.saved(cx);
-        if next != previous {
-            self.save(id.to_owned(), next, cx);
-        }
-    }
-
-    fn checkpoint_all(&mut self, cx: &mut Context<Self>) {
-        for id in self.order.clone() {
-            self.checkpoint(&id, cx);
-        }
-    }
-
-    fn on_remote(&mut self, host_id: &str, remote: Entity<Remote>, cx: &mut Context<Self>) {
-        let state = remote.read(cx).state().clone();
-        let scope = remote.read(cx).scope().id().clone();
-        let Some(rec) = self.entries.get_mut(host_id) else {
-            return;
-        };
-        if rec.remote != remote {
-            return;
-        }
-        let saved = rec.saved(cx);
-        let prev = rec.last_state.clone();
-        if state == LinkState::Online || prev == LinkState::Online {
-            rec.refresh_contact(cx);
-        }
-        match &state {
-            LinkState::Online => {
-                rec.observe_settings(host_id, &scope, cx);
-                rec.revoked_at = None;
-                rec.last_work = collect_work(&scope, cx);
-                self.browse_cached.remove(host_id);
-            }
-            LinkState::Reconnecting | LinkState::Down => {
-                if prev == LinkState::Online {
-                    let work = collect_work(&scope, cx);
-                    if !work.is_empty() {
-                        rec.last_work = work;
-                    }
-                } else if rec.last_work.is_empty() {
-                    rec.last_work = collect_work(&scope, cx);
-                }
-            }
-            LinkState::Refused(Access::Revoked) => {
-                rec.addr = None;
-                rec.settings_sub = None;
-                if prev != state {
-                    rec.revoked_at = Some(crate::util::now());
-                }
-                rec.last_work.clear();
-                rec.workspaces.clear();
-                rec.forwards.clear();
-                self.browse_cached.remove(host_id);
-            }
-            _ => {}
-        }
-        rec.last_state = state;
-        let next = rec.saved(cx);
-        if next != saved {
-            self.save(host_id.to_owned(), next, cx);
-        }
-        cx.notify();
-    }
-}
-
-fn register_inner(
-    name: String,
-    remote: Entity<Remote>,
-    saved: Option<SavedHost>,
-    persist: bool,
-    cx: &mut App,
-) {
-    let Machine::Host(host_id) = remote.read(cx).scope().id().machine.clone() else {
-        return;
-    };
-    let hosts = Hosts::global(cx);
-    hosts.update(cx, |hosts, cx| {
-        let state = remote.read(cx).state().clone();
-        let scope = remote.read(cx).scope().id().clone();
-        let prev = hosts.entries.remove(&host_id);
-        let addr = saved
-            .as_ref()
-            .map(|host| host.addr.clone())
-            .or_else(|| prev.as_ref().and_then(|rec| rec.addr.clone()));
-        let id = host_id.clone();
-        let sub = cx.observe(&remote, move |this, remote, cx| {
-            this.on_remote(&id, remote, cx);
-        });
-        let now = crate::util::now();
-        let (
-            path_override,
-            route_override,
-            last_seen_at,
-            mut last_work,
-            mut revoked_at,
-            prev_workspaces,
-            prev_forwards,
-        ) = match prev {
-            Some(p) => (
-                p.path_override,
-                p.route_override,
-                p.last_seen_at,
-                p.last_work,
-                p.revoked_at,
-                p.workspaces,
-                p.forwards,
-            ),
-            None => (None, None, None, Vec::new(), None, Vec::new(), Vec::new()),
-        };
-        let saved_workspaces = saved
-            .as_ref()
-            .map(|h| h.workspaces.clone())
-            .filter(|w| !w.is_empty());
-        let workspaces = saved_workspaces.unwrap_or(prev_workspaces);
-        let saved_forwards = saved
-            .as_ref()
-            .map(|h| h.forwards.clone())
-            .filter(|f| !f.is_empty());
-        let forwards = saved_forwards.unwrap_or(prev_forwards);
-        let last_seen_at = last_seen_at.max(saved.and_then(|host| host.last_seen_at));
-        if state == LinkState::Online {
-            revoked_at = None;
-            last_work = collect_work(&scope, cx);
-            hosts.browse_cached.remove(&host_id);
-        } else if state == LinkState::Refused(Access::Revoked) {
-            revoked_at.get_or_insert(now);
-            last_work.clear();
-            hosts.browse_cached.remove(&host_id);
-        }
-        hosts.removed.remove(&host_id);
-        if !hosts.order.contains(&host_id) {
-            hosts.order.push(host_id.clone());
-        }
-        let mut rec = HostRecord {
-            name,
-            addr,
-            remote,
-            last_state: state,
-            path_override,
-            route_override,
-            last_seen_at,
-            last_work,
-            revoked_at,
-            workspaces,
-            forwards,
-            _sub: sub,
-            settings_sub: None,
-        };
-        if rec.last_state == LinkState::Online {
-            rec.refresh_contact(cx);
-            rec.observe_settings(&host_id, &scope, cx);
-        }
-        if persist && let Some(saved) = rec.saved(cx) {
-            hosts.save(host_id.clone(), Some(saved), cx);
-        }
-        hosts.entries.insert(host_id, rec);
-        cx.notify();
-    });
-}
 
 pub fn register(cx: &mut App) -> Vec<crate::actions::Registration> {
     register::register(cx)
@@ -390,50 +42,6 @@ fn transport_path(peer: EndpointId, cx: &App) -> Option<detached_remote::Path> {
     let transport = cx.try_global::<Transport>()?;
     let guard = transport.client.try_lock()?;
     guard.as_ref()?.path(peer)
-}
-
-fn build_view(
-    host_id: &str,
-    name: String,
-    remote: Entity<Remote>,
-    rec: Option<&HostRecord>,
-    cx: &App,
-) -> HostView {
-    let r = remote.read(cx);
-    let scope = r.scope().id().clone();
-    let state = r.state().clone();
-    let attempt = r.attempt();
-    let path = live_path(host_id, cx);
-    let last_seen_at = rec.and_then(|rec| rec.last_seen_at);
-    let revoked_at = rec.and_then(|rec| rec.revoked_at);
-    let browse_cached = state == LinkState::Down
-        && cx
-            .try_global::<GlobalHosts>()
-            .is_some_and(|g| g.0.read(cx).browse_cached.contains(host_id));
-    let mut last_work = rec.map(|rec| rec.last_work.clone()).unwrap_or_default();
-    if state == LinkState::Down && last_work.is_empty() {
-        last_work = collect_work(&scope, cx);
-    }
-    let workspaces = rec
-        .map(|rec| rec.workspaces.clone())
-        .filter(|w| !w.is_empty())
-        .or_else(|| host_workspaces(&scope, cx))
-        .unwrap_or_default();
-    HostView {
-        id: host_id.to_owned(),
-        name,
-        scope,
-        remote,
-        state,
-        attempt,
-        path,
-        last_seen_at,
-        last_work,
-        revoked_at,
-        fingerprint: client_fingerprint(cx),
-        browse_cached,
-        workspaces,
-    }
 }
 
 type RelayProbeFn = Rc<dyn Fn(RelayUrl) -> Result<RelayProbe>>;
@@ -468,73 +76,6 @@ fn check_network(link: Task<Result<Link>>, relays: Relays, cx: &App) -> Task<Res
         let report = link.await?.check_network(relays).await.map_err(other)?;
         Ok(net_endpoint(report))
     })
-}
-
-fn collect_work(scope: &ScopeId, cx: &App) -> Vec<LastWork> {
-    let mut out = Vec::new();
-    for entry in Waiting::get(cx)
-        .entries()
-        .filter(|e| e.scope.as_ref() == Some(scope))
-    {
-        let (title, detail) = match &entry.kind {
-            WaitKind::Ask {
-                title, question, ..
-            } => {
-                let kind = if *question { "question" } else { "ask" };
-                (title.clone(), format!("{kind} waiting"))
-            }
-            WaitKind::Fix { title, .. } => (title.clone(), "fix ready".into()),
-            WaitKind::Council { count, .. } => (
-                crate::util::folder_name(&entry.repo).into(),
-                kit::fmt::count(*count, "finding", "findings"),
-            ),
-        };
-        out.push(LastWork { title, detail });
-    }
-    for chat in kernel_chat::all(scope, cx) {
-        let c = chat.read(cx);
-        if c.state(cx) != kernel_chat::State::Working {
-            continue;
-        }
-        let title = c.topic(cx).map_or_else(
-            || crate::util::folder_name(&c.repo).to_string(),
-            crate::util::first_line,
-        );
-        out.push(LastWork {
-            title,
-            detail: "running turn".into(),
-        });
-    }
-    let term_titles: Vec<String> = crate::dock::tabs_in(scope, cx)
-        .into_iter()
-        .filter(|tab| {
-            let tab = tab.read(cx);
-            !tab.archived()
-                && matches!(tab.doc, kernel::doc::Doc::Terminal { id, .. } if crate::terminal::is_hosted(id, cx))
-        })
-        .map(|tab| tab.read(cx).title(cx).to_string())
-        .collect();
-    if !term_titles.is_empty() {
-        let n = term_titles.len();
-        out.push(LastWork {
-            title: format!("{n} host terminal tab{}", if n == 1 { "" } else { "s" }),
-            detail: term_titles
-                .into_iter()
-                .take(3)
-                .collect::<Vec<_>>()
-                .join(", "),
-        });
-    }
-    for p in proc::all_in(cx, scope) {
-        let p = p.read(cx);
-        if matches!(p.state, proc::State::Running | proc::State::Starting) {
-            out.push(LastWork {
-                title: p.name.clone(),
-                detail: "process running".into(),
-            });
-        }
-    }
-    out
 }
 
 #[derive(Default)]
@@ -810,52 +351,6 @@ fn report(error: &Error, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn paired_hosts_round_trip_in_settings() {
-        use detached_core::git::testutil::Sandbox;
-        use detached_core::settings::Settings;
-
-        let sb = Sandbox::new();
-        let addr = EndpointAddr::new(SecretKey::generate().public())
-            .with_relay_url("https://relay.example.dev".parse().unwrap())
-            .with_ip_addr("192.0.2.1:4571".parse().unwrap())
-            .with_ip_addr("[2001:db8::1]:4571".parse().unwrap());
-        let id = addr.id.to_string();
-        let host = SavedHost {
-            name: "Home".into(),
-            workspace: "dev".into(),
-            addr: addr.clone(),
-            last_seen_at: Some(1_800_000_000),
-            workspaces: vec![("dev".into(), "Dev".into()), ("ops".into(), "Ops".into())],
-            forwards: vec![(5432, 5433), (5173, 5173)],
-        };
-        sb.state.set_block("future_settings", "retained").unwrap();
-        sb.state
-            .change_block::<SavedHosts>(HOSTS_BLOCK, |hosts| {
-                hosts.insert(id.clone(), host.clone());
-            })
-            .unwrap();
-        let reloaded = Settings::load(&sb.state.config_dir);
-        assert_eq!(
-            reloaded.block::<SavedHosts>(HOSTS_BLOCK).unwrap(),
-            BTreeMap::from([(id, host)])
-        );
-        // Old saves without `workspaces` or `forwards` still load with empty defaults.
-        let legacy: SavedHost = serde_json::from_value(serde_json::json!({
-            "name": "Legacy",
-            "addr": addr,
-            "workspace": "dev",
-            "last_seen_at": null
-        }))
-        .unwrap();
-        assert!(legacy.workspaces.is_empty());
-        assert!(legacy.forwards.is_empty());
-        assert_eq!(
-            reloaded.block::<String>("future_settings").as_deref(),
-            Some("retained")
-        );
-    }
 
     #[test]
     fn the_words_of_an_endpoint_are_those_of_its_key() {

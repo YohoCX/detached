@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use detached_core::adapters::default_provider;
 use detached_core::chat_settings::Choices;
+use detached_core::error::Result;
 use detached_core::sessions::MAIN;
 use detached_core::types::RepoInfo;
 use gpui::{App, AppContext, Entity, Global, Subscription, Task};
@@ -11,6 +12,7 @@ use super::Chat;
 use super::settings::defaults;
 use crate::blocking;
 use crate::calls::ScopeId;
+use crate::session;
 use crate::workspace::Workspace;
 
 #[derive(Default)]
@@ -30,6 +32,11 @@ pub(crate) fn observe_host(cx: &mut App, mut wake: impl FnMut() + 'static) -> Su
     cx.observe_global::<HostChats>(move |_| wake())
 }
 
+/// Something moved that only a connected machine must hear of now.
+pub(crate) fn wake_host(cx: &mut App) {
+    cx.default_global::<HostChats>();
+}
+
 pub fn all<'a>(scope: &ScopeId, cx: &'a App) -> impl Iterator<Item = &'a Entity<Chat>> {
     cx.try_global::<Chats>()
         .and_then(|chats| chats.chats.get(scope))
@@ -42,6 +49,14 @@ pub fn locals(cx: &App) -> impl Iterator<Item = &Entity<Chat>> {
         .into_iter()
         .flat_map(|chats| &chats.chats)
         .filter(|(scope, _)| scope.is_local())
+        .flat_map(|(_, chats)| chats.values())
+}
+
+pub fn mirrors(cx: &App) -> impl Iterator<Item = &Entity<Chat>> {
+    cx.try_global::<Chats>()
+        .into_iter()
+        .flat_map(|chats| &chats.chats)
+        .filter(|(scope, _)| !scope.is_local())
         .flat_map(|(_, chats)| chats.values())
 }
 
@@ -67,6 +82,11 @@ pub fn find(scope: &ScopeId, workset: &str, repo: &str, n: u32, cx: &App) -> Opt
                 && chat.owner().map_or(MAIN, |(_, id)| id) == workset
         })
         .cloned()
+}
+
+/// Whether no chat in use has the number `n`.
+pub(super) fn is_free(scope: &ScopeId, workset: &str, repo: &str, n: u32, cx: &App) -> bool {
+    find(scope, workset, repo, n, cx).is_none_or(|chat| chat.read(cx).untouched(cx))
 }
 
 pub fn by_id(scope: &ScopeId, id: &str, cx: &App) -> Option<Entity<Chat>> {
@@ -103,7 +123,7 @@ pub fn local(
     let chat = cx.new(|_| Chat::new(scope.clone(), repo, n, owner, checkouts, provider, choices));
     let mut last = chat.read(cx).summary(cx);
     cx.observe(&chat, move |chat, cx| {
-        cx.default_global::<HostChats>();
+        wake_host(cx);
         let next = chat.read(cx).summary(cx);
         if next != last {
             last = next;
@@ -122,7 +142,7 @@ pub(super) fn insert(scope: ScopeId, chat: Entity<Chat>, cx: &mut App) {
         .entry(scope)
         .or_default()
         .insert(id, chat);
-    cx.default_global::<HostChats>();
+    wake_host(cx);
 }
 
 pub fn close(chat: &Entity<Chat>, cx: &mut App) {
@@ -134,8 +154,27 @@ pub fn close(chat: &Entity<Chat>, cx: &mut App) {
     if let Some(chats) = cx.default_global::<Chats>().chats.get_mut(&scope) {
         chats.remove(&id);
     }
-    cx.default_global::<HostChats>();
-    chat.update(cx, Chat::end);
+    wake_host(cx);
+    chat.update(cx, |chat, cx| {
+        chat.end(cx);
+        chat.forget_kept(cx);
+    });
+}
+
+/// Closes the chat and puts what was said in it in History.
+pub(crate) fn end(chat: &Entity<Chat>, cx: &mut App) -> Task<Result<()>> {
+    let said = chat.read(cx).conversation(cx).map(str::to_owned);
+    if let Some(id) = &said {
+        chat.update(cx, |chat, cx| chat.put_by(id, cx));
+    }
+    close(chat, cx);
+    match said {
+        Some(id) => session::archive(id, true, cx),
+        None => {
+            session::history_changed(cx);
+            Task::ready(Ok(()))
+        }
+    }
 }
 
 pub fn close_under(scope: &ScopeId, roots: Vec<(PathBuf, PathBuf)>, cx: &mut App) {

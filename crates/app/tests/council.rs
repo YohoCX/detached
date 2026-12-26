@@ -130,7 +130,7 @@ fn round_shows_four_degraded_participants(cx: &mut TestAppContext) {
         assert!(row.label().unwrap().contains("exited 1"));
     }
     assert!(
-        matches!(app.workspace(|w, _| w.shown().cloned()), Some(Doc::Council { round, .. }) if round == "02-after-fix")
+        matches!(app.workspace(|w, cx| w.view(cx).shown().cloned()), Some(Doc::Council { round, .. }) if round == "02-after-fix")
     );
 }
 
@@ -257,7 +257,7 @@ fn finding_diff_shows_the_reviewed_commits_once_they_resolve(cx: &mut TestAppCon
         })
     });
     assert!(
-        app.workspace(|w, _| matches!(w.shown(), Some(Doc::File(loc))
+        app.workspace(|w, cx| matches!(w.view(cx).shown(), Some(Doc::File(loc))
         if loc.rev.as_deref() == Some(&b) && loc.path == "crates/core/src/watch.rs"
             && loc.line == Some(228)))
     );
@@ -274,7 +274,7 @@ fn repo_switch_and_refresh_load_the_selected_repos_rounds(cx: &mut TestAppContex
     app.workspace(|w, cx| w.set_current(Some(empty), cx));
     open_tab(&mut app, "tab.council");
     wait_until(&mut app, |cx| {
-        let Some(repo) = cx.workspace(|w, _| w.current().map(String::from)) else {
+        let Some(repo) = cx.workspace(|w, cx| w.view(cx).current().map(String::from)) else {
             return false;
         };
         cx.update(|_, cx| kernel::council::rounds(cx, &repo).read(cx).value.is_some())
@@ -424,13 +424,13 @@ fn dock_lists_tasks_and_history_findings_open_selected_findings(cx: &mut TestApp
         cx.find("council.task.round.16-codex").is_some()
     });
     assert!(
-        matches!(app.workspace(|w, _| w.shown().cloned()), Some(Doc::CouncilTask { task, .. }) if task == "agent-host-plan")
+        matches!(app.workspace(|w, cx| w.view(cx).shown().cloned()), Some(Doc::CouncilTask { task, .. }) if task == "agent-host-plan")
     );
     app.click("council.task.round.15-after-fix");
     app.click("council.task.finding.15-after-fix.risk-1");
     wait_until(&mut app, |cx| cx.find("council.findings").is_some());
     assert!(
-        matches!(app.workspace(|w, _| w.shown().cloned()), Some(Doc::Council { round, .. }) if round == "15-after-fix")
+        matches!(app.workspace(|w, cx| w.view(cx).shown().cloned()), Some(Doc::Council { round, .. }) if round == "15-after-fix")
     );
     let repo = app.sb.path("repos/reviewed").display().to_string();
     let key = format!("council.selection.{repo}.agent-host-plan.15-after-fix");
@@ -809,14 +809,14 @@ fn task_history_orders_rounds_expands_fates_and_remembers_expansion(cx: &mut Tes
     app.update(|w, cx| w.double_click("council.task.round.03", cx));
     settle(&app);
     assert!(
-        matches!(app.workspace(|w, _| w.shown().cloned()), Some(Doc::Council { round, .. }) if round == "03")
+        matches!(app.workspace(|w, cx| w.view(cx).shown().cloned()), Some(Doc::Council { round, .. }) if round == "03")
     );
     open_tab(&mut app, "tab.council");
     app.click("council.task.thread-history");
     app.click("council.task.open.02");
     settle(&app);
     assert!(
-        matches!(app.workspace(|w, _| w.shown().cloned()), Some(Doc::Council { round, .. }) if round == "02")
+        matches!(app.workspace(|w, cx| w.view(cx).shown().cloned()), Some(Doc::Council { round, .. }) if round == "02")
     );
 }
 
@@ -948,7 +948,7 @@ fn timeline_layout_shares_stages_and_keeps_marks_inside_lanes() {
         assert_ne!(data.stages[1].line, data.stages[2].line);
         assert_eq!(data.stages[0].duration, 118_000);
         assert!(data.ticks.len() > 1);
-        assert_eq!(data.ticks[0].label, "0");
+        assert_eq!(data.ticks[0].label, "0s");
         assert!(
             data.ticks
                 .windows(2)
@@ -983,7 +983,7 @@ fn timeline_layout_shares_stages_and_keeps_marks_inside_lanes() {
 }
 
 /// A personal mode with one finder, and roles whose text is `fake_claude`'s script.
-fn live_mode(sb: &Sandbox, finder: &str, verifier: &str) {
+pub fn live_mode(sb: &Sandbox, finder: &str, verifier: &str) {
     let dir = &sb.state.config_dir;
     let mode = "+++\ngraph = [\"find\", \"verify\"]\nverifiers = [\"sonnet\"]\n[[seat]]\nrole = \"f1\"\nmodel = \"opus\"\n+++\nReview it.\n";
     write(&dir.join("modes"), [("review.md", mode)]);
@@ -996,7 +996,7 @@ fn live_mode(sb: &Sandbox, finder: &str, verifier: &str) {
 
 const DONE: &str = r#"{"action": "done", "args": {"nothing_found": false}}"#;
 
-fn mark_trusted(sb: &Sandbox, repo: &Path) {
+pub fn mark_trusted(sb: &Sandbox, repo: &Path) {
     use detached_core::council::marks::{BLOCK, Council, Mark};
     let mark = Mark {
         name: repo.display().to_string(),
@@ -1101,6 +1101,7 @@ fn dismiss_supports_cancel_escape_enter_and_findings_support_filter_and_jk(
                 depth: Default::default(),
                 lenses: vec![],
                 session: None,
+                who: Default::default(),
             })),
         )
         .unwrap();
@@ -1199,6 +1200,7 @@ fn dismiss_supports_cancel_escape_enter_and_findings_support_filter_and_jk(
                 depth: Default::default(),
                 lenses: vec![],
                 session: None,
+                who: Default::default(),
             })),
         )
         .unwrap();
@@ -1371,6 +1373,7 @@ fn the_outcome_of_a_question_stands_without_findings(cx: &mut TestAppContext) {
                 depth: Default::default(),
                 lenses: vec![],
                 session: None,
+                who: Default::default(),
             })),
         )
         .unwrap();
@@ -1475,6 +1478,7 @@ fn council_header_findings_edits_and_task_loop_stay_stable_with_long_text(cx: &m
                 depth: Default::default(),
                 lenses: vec![],
                 session: None,
+                who: Default::default(),
             })),
         )
         .unwrap();
@@ -1584,6 +1588,7 @@ fn council_header_findings_edits_and_task_loop_stay_stable_with_long_text(cx: &m
                     depth: Default::default(),
                     lenses: vec![],
                     session: None,
+                    who: Default::default(),
                 })),
             )
             .unwrap();
@@ -1671,6 +1676,40 @@ fn description(app: &mut VisualTestContext, id: impl Into<ElementId>) -> String 
     app.find(id)
         .and_then(|e| e.description().map(String::from))
         .unwrap_or_default()
+}
+
+#[gpui_kit::test]
+fn a_round_says_that_nobody_reported_or_that_some_did_not(cx: &mut TestAppContext) {
+    let mut app = open_app_with(cx, |sb| {
+        let r = repo(sb, "reviewed");
+        for (task, degraded) in [("none", [true, true]), ("some", [true, false])] {
+            let dir = r.join(".revmux/tasks").join(task).join("01");
+            fs::create_dir_all(&dir).unwrap();
+            let agents = degraded.map(|d| {
+                serde_json::json!({
+                    "name": format!("bugs-{d}"), "requested_model": "opus",
+                    "degraded": d, "cause": "timed out"
+                })
+            });
+            let manifest = serde_json::json!({"profile": "default", "agents": agents});
+            fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+            let found = r#"{"sources": {}, "findings": []}"#;
+            fs::write(dir.join("findings.json"), found).unwrap();
+        }
+    });
+    open_tab(&mut app, "tab.council");
+    for (task, word) in [("none", "Failed"), ("some", "Incomplete")] {
+        let row = format!("council.task.{task}");
+        wait_until(&mut app, |cx| cx.find(row.clone()).is_some());
+        let listed = label(&mut app, row).unwrap();
+        assert!(listed.contains(&word.to_lowercase()), "{listed}");
+        assert!(!listed.contains("nothing found"), "{listed}");
+        open_round(&mut app, task, "01");
+        wait_until(&mut app, |cx| {
+            label(cx, "council.state").as_deref() == Some(word)
+        });
+        open_tab(&mut app, "tab.council");
+    }
 }
 
 #[gpui_kit::test]
@@ -1812,6 +1851,7 @@ fn finding_rows_are_one_line_hide_clean_unverified_and_keep_details_on_hover(
                 depth: Default::default(),
                 lenses: vec![],
                 session: None,
+                who: Default::default(),
             })),
         )
         .unwrap();

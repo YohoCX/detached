@@ -14,9 +14,8 @@ use kit::controls::button;
 use kit::patterns::{Empty, empty};
 use kit::tokens::space;
 
-use super::super::setup_empty;
+use super::super::{setup_empty, to_mend};
 use super::{BranchFilter, Pipelines, StatusFilter};
-use crate::settings;
 
 pub(super) struct CachedPipeline {
     pub(super) repo: String,
@@ -130,7 +129,11 @@ impl Pipelines {
         let mut any_unfiltered = false;
         let mut first_error: Option<String> = None;
         let mut stale_error: Option<String> = None;
-        let mut first_setup: Option<(String, String)> = None;
+        let setups = self.active_repos.iter().filter_map(|repo| {
+            let hosts = self.hosts.get(repo)?.read(cx).value.as_ref()?;
+            Some((repo.clone(), hosts.setup.clone()?))
+        });
+        let setup = to_mend(setups);
         for repo in &self.active_repos {
             if let Some((list, _)) = self.lists.get(repo) {
                 let l = list.read(cx);
@@ -147,17 +150,10 @@ impl Pipelines {
                     }
                 } else if let Some(err) = &l.error
                     && first_error.is_none()
+                    && !self.has_setup_problem(repo, cx)
                 {
                     first_error = Some(err.clone());
                 }
-            }
-            if first_setup.is_none()
-                && let Some(setup) = self
-                    .hosts
-                    .get(repo)
-                    .and_then(|h| h.read(cx).value.as_ref()?.setup.clone())
-            {
-                first_setup = Some((repo.clone(), setup));
             }
         }
         let rows = self.cached_rows(cx);
@@ -168,14 +164,13 @@ impl Pipelines {
         super::runs::sync_list(&self.list, &mut self.list_keys, Vec::new());
         let (state, setup_off) = if !any_list && any_loading {
             (empty("Loading…").id("pipelines.note"), false)
-        } else if !any_list && let Some((repo, problem)) = first_setup {
+        } else if !any_list && let Some(setup) = setup {
             let can_setup = !self.read_only && self.scope.id().is_local();
-            (
-                setup_empty(repo, problem, "pipelines", can_setup).id("pipelines.setup"),
-                true,
-            )
+            let name = Workspace::get(cx).name_of(&setup.0).to_owned();
+            let empty = setup_empty(setup, Some(&name), "pipelines", can_setup);
+            (empty.id("pipelines.setup"), true)
         } else if !any_list && let Some(err) = first_error.take() {
-            (self.error_empty(None, err, cx), false)
+            (self.error_empty(err, cx), false)
         } else if any_unfiltered {
             (self.no_match_empty(cx), false)
         } else {
@@ -219,9 +214,9 @@ impl Pipelines {
         let setup_off = setup.is_some();
         let state = match (has_list, list_empty, error.clone(), setup) {
             (false, _, _, Some(problem)) => {
-                setup_empty(repo, problem, "pipelines", can_setup).id("pipelines.setup")
+                setup_empty((repo, problem), None, "pipelines", can_setup).id("pipelines.setup")
             }
-            (false, _, Some(err), None) => self.error_empty(Some(repo), err, cx),
+            (false, _, Some(err), None) => self.error_empty(err, cx),
             (false, _, None, None) => empty("Loading…").id("pipelines.note"),
             (true, true, ..) => self.none_empty(cx),
             (true, false, ..) => self.no_match_empty(cx),
@@ -234,18 +229,10 @@ impl Pipelines {
         (body, bar_note, setup_off)
     }
 
-    fn error_empty(&self, repo: Option<String>, err: String, cx: &mut Context<Self>) -> Empty {
-        let can_setup = !self.read_only && self.scope.id().is_local();
-        let action = if let Some(repo) = repo.filter(|_| can_setup && err.ends_with("in Settings"))
-        {
-            button("forge.connect", "Connect…").on_click(move |_, _, cx| {
-                settings::open_project(cx, repo.clone());
-            })
-        } else {
-            button("pipelines.retry", "Try again")
-                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
-        };
-        empty(err).id("pipelines.error").button(action)
+    fn error_empty(&self, err: String, cx: &mut Context<Self>) -> Empty {
+        let again = button("pipelines.retry", "Try again")
+            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+        empty(err).id("pipelines.error").button(again)
     }
 
     fn none_empty(&self, cx: &mut Context<Self>) -> Empty {

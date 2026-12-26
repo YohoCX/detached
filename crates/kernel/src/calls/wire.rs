@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use detached_core::error::{Error, Result};
@@ -19,7 +20,7 @@ use super::forge::{ForgeEdit, ForgeRead, ForgeView};
 use super::git::{SyncOp, WorktreeEdit, WorktreeRecipe};
 use super::history::{CommitComparison, CommitView, FindMatch};
 use super::jira::{JiraEdit, JiraRead, JiraView};
-use super::repos::{BranchEdit, BranchResult, WorkspaceEdit};
+use super::repos::{BranchEdit, BranchResult, OwnCommits, WorkspaceEdit};
 use super::review::{self, FindingRef, FixAction};
 use super::settings::{SettingsEdit, SettingsPage};
 use super::worksets::{EditSession, RunWorkset, WorksetQuery, WorksetReply};
@@ -98,6 +99,9 @@ pub enum Call {
     CompareFiles {
         repo: String,
         base: String,
+        /// Where the work that began at `base` goes.
+        #[serde(default)]
+        target: Option<String>,
     },
     ResolveFiles {
         paths: Vec<PathBuf>,
@@ -246,6 +250,10 @@ pub enum Call {
     },
     WorktreeRecipe {
         repo: String,
+    },
+    OwnCommits {
+        repo: String,
+        of: OwnCommits,
     },
     SaveFile {
         source: FileSource,
@@ -396,6 +404,23 @@ pub enum Call {
 }
 
 impl Call {
+    /// The first level of `Version` that knows the call.
+    pub(super) fn level(&self) -> u32 {
+        match self {
+            Self::CouncilAction {
+                action: CouncilAction::Seen,
+                ..
+            }
+            | Self::WorksetQuery(
+                WorksetQuery::Models | WorksetQuery::Plan(_) | WorksetQuery::Load(_),
+            )
+            | Self::OpenChat(OpenChat::Tab { .. })
+            | Self::OwnCommits { .. } => 1,
+            Self::EditSettings(edit) => edit.level(),
+            _ => 0,
+        }
+    }
+
     pub(super) fn is_write(&self) -> bool {
         match self {
             Self::Status { .. }
@@ -453,6 +478,7 @@ impl Call {
             | Self::Folders { .. }
             | Self::FindRepos { .. }
             | Self::Branches { .. }
+            | Self::OwnCommits { .. }
             | Self::WorktreeRecipe { .. }
             | Self::HostUpdateStatus
             | Self::RemoteInfo
@@ -629,6 +655,7 @@ pub(crate) enum Reply {
     Folders(Folders),
     FoundRepos(Vec<RepoInfo>),
     Branches(detached_core::types::Branches),
+    OwnCommits(HashMap<String, Vec<String>>),
     WorktreeRecipe(Option<WorktreeRecipe>),
     SettingsPage(Box<SettingsPage>),
     Skills(detached_core::skills::Skills),
@@ -711,11 +738,7 @@ impl From<Error> for Reply {
 }
 
 pub(crate) fn closed() -> Error {
-    Error::Other("call pipe closed".into())
-}
-
-pub(super) fn offline() -> Error {
-    Error::Other("host workspace is disconnected".into())
+    Error::Link("The link to the other machine broke off")
 }
 
 pub(super) fn response(id: u64, response: Response) -> Result<Reply> {
@@ -727,7 +750,7 @@ pub(super) fn response(id: u64, response: Response) -> Result<Reply> {
 }
 
 pub(crate) fn invalid() -> Error {
-    Error::Other("invalid call frame".into())
+    Error::Link("Detached does not understand this request")
 }
 
 pub(crate) fn encode(value: &impl Serialize) -> Result<Vec<u8>> {

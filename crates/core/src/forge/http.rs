@@ -7,11 +7,13 @@ use serde_json::{Value, json};
 use ureq::Agent;
 use ureq::http::{HeaderMap, Request};
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, unread};
 use crate::os::now;
 use crate::types::{Account, Provider};
 
 const PAGES: usize = 50;
+/// How long, in seconds, reads leave a forge alone that did not answer.
+const QUIET: i64 = 60;
 const LOG_CAP: usize = 24 * 1024 * 1024;
 
 pub(super) struct LogReply {
@@ -144,6 +146,14 @@ impl Api {
         {
             return Err(limited(until));
         }
+        let query = body.and_then(|b| b["query"].as_str());
+        let read = method == "GET" || query.is_some_and(|q| q.starts_with("query"));
+        if read
+            && let Some(heard) = cache.heard.lock().unwrap().get(&self.base)
+            && heard.silent > now
+        {
+            return Err(self.silent(heard.silent));
+        }
         let key =
             (self.github && method == "GET" && !log).then(|| format!("{} {url}", self.account.id));
         let cached = key
@@ -171,8 +181,22 @@ impl Api {
             None => vec![],
         };
         let req = req.body(data).map_err(|e| Error::Other(e.to_string()))?;
-        let fail = |e: ureq::Error| Error::Other(format!("{url}: {e}"));
-        let mut resp = agent(log).run(req).map_err(fail)?;
+        let fail = |e: ureq::Error| unread(url, &e);
+        let mut resp = agent(log).run(req).map_err(|e| {
+            let mut heard = cache.heard.lock().unwrap();
+            let heard = heard.entry(self.base.clone()).or_default();
+            // One slow page is no silence while others got their answers.
+            if !read || heard.last >= now || !matches!(e, ureq::Error::Timeout(_)) {
+                return fail(e);
+            }
+            heard.silent = now + QUIET;
+            self.silent(heard.silent)
+        })?;
+        let heard = super::Heard {
+            last: crate::os::now(),
+            silent: 0,
+        };
+        cache.heard.lock().unwrap().insert(self.base.clone(), heard);
         let status = resp.status().as_u16();
         let headers = resp.headers().clone();
         let (body, read, truncated) = if log {
@@ -217,6 +241,11 @@ impl Api {
                 Ok((r, truncated, read))
             }
         }
+    }
+
+    fn silent(&self, until: i64) -> Error {
+        let (forge, clock) = (&self.account.base_url, clock(until));
+        Error::Other(format!("{forge} does not answer; retrying after {clock}"))
     }
 
     fn url(&self, path: &str) -> String {
@@ -327,7 +356,7 @@ impl Api {
                 r.status
             )));
         }
-        let fail = |e: ureq::Error| Error::Other(format!("job log: {e}"));
+        let fail = |e: ureq::Error| unread(to, &e);
         let mut resp = agent(true).get(to).call().map_err(fail)?;
         if !resp.status().is_success() {
             return Err(Error::Other(format!("job log: {}", resp.status())));
@@ -371,11 +400,13 @@ fn read_tail(mut r: impl Read, cap: usize) -> std::io::Result<(Vec<u8>, u64, boo
 }
 
 fn limited(until: i64) -> Error {
-    let tm = crate::os::local(until);
-    Error::Other(format!(
-        "Rate limited; retrying after {:02}:{:02}:{:02}",
-        tm.tm_hour, tm.tm_min, tm.tm_sec
-    ))
+    let clock = clock(until);
+    Error::Other(format!("Rate limited; retrying after {clock}"))
+}
+
+fn clock(at: i64) -> String {
+    // It says no seconds: the minute after is never too early.
+    crate::utc::at(at + 59, crate::os::now())
 }
 
 /// A missing scope only when the provider says so; else the status and the provider's message.

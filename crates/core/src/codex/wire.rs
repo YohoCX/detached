@@ -261,7 +261,7 @@ pub(super) fn ask(method: &str, p: &Value, earlier: Option<&Tool>) -> Option<Ask
             ..Tool::default()
         },
         key: rule.map(|(command, cwd)| json!(["codex", cwd, command]).to_string()),
-        always: rule.map(|(command, cwd)| format!("the command {command} in {cwd}")),
+        always: rule.map(|(command, cwd)| format!("the command {command} in {cwd}").into()),
         options: vec![],
         questions,
         danger: None,

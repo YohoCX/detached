@@ -122,7 +122,7 @@ Omit `query` to list every active skill; read any listed file with `file(path: "
 ```graphql
 { playbook(name: "cookbook") }
 ```
-Playbooks: `conductor`, `work`, `brainstorm`, `plan-review`, `loop`, `cookbook`, plus enabled plugin
+Playbooks: `conductor`, `work`, `brainstorm`, `plan-review`, `cookbook`, plus enabled plugin
 playbooks named `<plugin-id>:<name>`. Add `repo: "<checkout path>"` for the repo's accepted override.
 
 ## Processes and checks
@@ -166,13 +166,14 @@ Waits for the `check` process and returns `passed`, `exitCode`, `summary` and `l
 ```graphql
 { repo(path: "<checkout path>") { gateLog(id: "<log id>", offset: 0) { text nextOffset } } }
 ```
-Needs a trusted checkout in your scope, a `check` with agents START, and a running turn; one at a time.
+Needs a checkout in your scope where the owner lets agents work, a `check` with agents START, and a running turn; one at a time.
 
 ### Hear when CI ends
 ```json
 {"action": "watch", "args": {"repo": "<repo path>"}}
 ```
-One inbox message when the branch's next pipeline ends; pass `"pipeline": "<id>"` for a given one.
+One inbox message when the branch's next pipeline ends, or after an hour in which none came; pass
+`"pipeline": "<id>"` for a given one. It goes on after a restart of Detached.
 
 ## Other sessions
 
@@ -213,7 +214,9 @@ the owner in every mode. `intent` and `focus` are required.
 ```
 Other subjects: `{"mr": 7}` (review, gate, triage), `{"issue": 3}` (triage), `{"document":
 "PLAN.md"}` (plan-review), `{"question": "..."}` (dialectic, brainstorm, self-check). Optional: `criteria`,
-`paths`, `depth` (`quick`, `standard`, `deep`), `lenses`.
+`paths`, `depth` (`quick`, `standard`, `deep`), `lenses`, `agent` (who does it, for everyone) and `agents` (the same by
+role: a finder's, `verifier`, `merge`, `judge`, `synthesizer`, `cluster`, `ranker`), as
+`"agents": {"verifier": {"provider": "codex", "effort": "high"}}`. What you leave out comes from the mode.
 
 ### Weigh a decision
 ```json
@@ -267,8 +270,8 @@ and state; read them at once. Without `base` the branch starts from what the mai
 For a repository already in the session the same call with `base` starts its branch again from there,
 while the branch has no commits of its own and no uncommitted changes.
 
-A mission's chat puts work on its list with `track` (below); `work` and `loop` are for a session's
-other chats.
+A mission's chat puts work on its list with `track` (below); `work` is for a session's other
+chats.
 
 ### Hand a self-contained task to a worker
 ```graphql
@@ -279,37 +282,6 @@ other chats.
 ```
 The launch confirmation follows the Council setting and permission mode. Returns
 the worker's id; its final report arrives in `inbox` with `report: true`.
-
-### Run a multi-step plan
-```graphql
-{ playbook(name: "loop") }
-```
-```json
-{"action": "loop", "args": {"repo": "<stage worktree path>", "branch": "<stage branch>", "steps": [{"item": "Add the parser", "check": "Its tests pass", "paths": ["src/parse.rs"]}]}}
-```
-Auto or Full skips the launch confirmation. Returns the plan id; progress and pauses
-arrive as inbox reports.
-
-### Retry a paused step
-```json
-{"action": "resume_loop", "args": {"plan": "<plan id>", "hint": "The fixture path moved to tests/data"}}
-```
-After a trust checkpoint the owner confirms; after a patience pause too, unless
-you are in Auto or Full mode.
-
-If the step is already done and committed on the stage branch, accept it instead of rerunning it:
-```json
-{"action": "resume_loop", "args": {"plan": "<plan id>", "commit": "<full SHA>", "hint": "Summary of the step"}}
-```
-Detached verifies the commit like a reported step (on the stage branch, after the step's start,
-clean worktree, the check); if it passes the plan goes on, otherwise the pause stays with the reason.
-
-### Stop a plan
-```json
-{"action": "stop_loop", "args": {"plan": "<plan id>"}}
-```
-Ends the running step and the plan, and frees its checkout for a new `loop` or `work`. Only a plan
-of your own session; at once in Auto or Full mode, otherwise the owner confirms.
 
 ### Run the mission's list (mission conductor)
 ```json
@@ -358,8 +330,8 @@ answers with an error: report your summary and leave finishing to the owner. Do 
 - Scope: you see your session's repos alone; a Council participant sees its subject alone and
   cannot start a Council.
 - Actions by session: a chat has `proc`, `define`, `gate`, `send`, `watch`, `council`, `jira`, `forge`; a named
-  session's chat adds `assemble`, `work`, `loop`, `answer`, `resume_loop`, `stop_loop`, `finish_session`; a mission conductor has
-  `track`, `name` and `finish` in place of `work` and `loop`; a worker has no `council`, `jira` or `forge`; Council participants and untrusted roles never get `forge` or `jira` (reports alone); the worker of a task or a plan step has `proc`, `report_step` and
+  session's chat adds `assemble`, `work`, `answer`, `finish_session`; a mission conductor has
+  `track`, `name` and `finish` in place of `work`; a worker has no `council`, `jira` or `forge`; Council participants and untrusted roles never get `forge` or `jira` (reports alone); the worker of a task has `proc`, `report_step` and
   `ask_lead` alone, and no reads.
 - No action but `track` commits, pushes, moves a ref or edits a file: do those with your own tools, within the
   owner's permission mode and your brief.

@@ -5,6 +5,7 @@ use std::sync::{Arc, mpsc as sync};
 
 use detached_core::git::runner::{self, Kind, Opts};
 use detached_core::git::testutil::Sandbox;
+use detached_core::said::Refusal;
 use detached_core::types::LogRefs;
 use gpui::{Global, TestAppContext};
 
@@ -692,6 +693,52 @@ fn dropping_a_started_query_sends_its_request_id(cx: &mut TestAppContext) {
         .block_test(host.tx.send(encode(&reply).unwrap()))
         .unwrap();
     assert!(matches!(foreground.block_test(task), Err(Error::Cancelled)));
+}
+
+#[gpui::test]
+fn a_refusal_an_older_host_says_in_words_is_told_apart(cx: &mut TestAppContext) {
+    let (client, mut host) = Pipe::pair();
+    let pipe = RefCell::new(Some(client));
+    let scope = Scope::remote("host".into(), "workspace".into(), move || {
+        std::future::ready(Ok(pipe.borrow_mut().take().unwrap()))
+    });
+    let (query, task) = cx.update(|cx| scope.log(cx, "repo".into(), head(), |_, _| {}));
+    let words = "Confirm recreating the missing worktrees: api";
+    let reply = Response {
+        id: query.id,
+        reply: Reply::Refused(words.into()),
+    };
+    let foreground = cx.foreground_executor();
+    foreground
+        .block_test(host.tx.send(encode(&reply).unwrap()))
+        .unwrap();
+    assert!(matches!(
+        foreground.block_test(task),
+        Err(Error::Refused(why @ Refusal::Recreate(_))) if *why == *words
+    ));
+}
+
+#[gpui::test]
+fn an_edit_this_version_does_not_know_is_refused_in_words(cx: &mut TestAppContext) {
+    let _app = crate::boot(cx);
+    let (mut client, host) = Pipe::pair();
+    let _served = cx.update(|cx| serve_local(cx, host));
+    let known = Request::Start {
+        id: 7,
+        workspace: "workspace".into(),
+        version: Version::current(),
+        ticket: None,
+        call: Box::new(Call::CancelOp { op: 1 }),
+        cancelled: false,
+    };
+    let mut older = serde_json::to_value(&known).unwrap();
+    older["start"]["call"] = serde_json::json!({"EditSharing": {"AddIdentity": "me@example.com"}});
+    let answer = cx.foreground_executor().block_test(async {
+        client.send(&older).await.unwrap();
+        client.recv::<Response>().await.unwrap()
+    });
+    assert_eq!(answer.id, 7);
+    assert!(matches!(answer.reply, Reply::Refused(why) if why.contains("does not do that")));
 }
 
 #[test]

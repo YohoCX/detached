@@ -1,6 +1,9 @@
 //! What stays of a mission: name, dates, repositories and spending, never the text of a conversation.
 
+use std::collections::BTreeSet;
+
 use super::*;
+use crate::git::discovery;
 use crate::store;
 use crate::usage::{Period, Report, Totals, report};
 
@@ -18,12 +21,13 @@ pub struct Line {
 }
 
 impl Line {
-    fn of(workspace: &str, set: &Workset) -> Self {
+    /// `names` has those of its repositories by their paths.
+    fn of(workspace: &str, set: &Workset, names: &HashMap<String, String>) -> Self {
         Self {
             id: set.id.clone(),
             workspace: workspace.into(),
             name: set.name.clone(),
-            repos: set.members.iter().map(|m| folder(&m.repo)).collect(),
+            repos: set.members.iter().map(|m| names[&m.repo].clone()).collect(),
             created: set.created,
             archived: set.archived.map(|at| at * 1000),
             deleted: None,
@@ -35,6 +39,84 @@ impl Line {
     pub fn at(&self) -> i64 {
         self.deleted.or(self.archived).unwrap_or(self.created)
     }
+}
+
+/// The missions of a machine as it gave them at `at`, in seconds; the last of each paired one is
+/// kept for when it is off.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Record {
+    pub at: i64,
+    pub lines: Vec<Line>,
+}
+
+impl Record {
+    pub fn now(lines: Vec<Line>) -> Self {
+        let at = crate::os::now();
+        Self { at, lines }
+    }
+
+    pub fn keep(&self, core: &AppState, host: &str) -> Result<()> {
+        let path = record(core, host)?;
+        store::no_links(&path)?;
+        fs::create_dir_all(record_dir(core)?)?;
+        store::atomic(&path, &serde_json::to_vec(self)?)
+    }
+
+    pub fn kept(core: &AppState, host: &str) -> Option<Self> {
+        let path = record(core, host).ok()?;
+        store::no_links(&path).ok()?;
+        serde_json::from_slice(&fs::read(path).ok()?).ok()
+    }
+}
+
+/// Drops what is kept of a machine that is not paired any more.
+pub fn forget(core: &AppState, host: &str) -> Result<()> {
+    remove(&record(core, host)?)
+}
+
+fn record_dir(core: &AppState) -> Result<PathBuf> {
+    Ok(store::real_root(&core.data_dir)?.join("machines"))
+}
+
+fn record(core: &AppState, host: &str) -> Result<PathBuf> {
+    if !segment(host) {
+        return Err(Error::Other("Invalid machine id".into()));
+    }
+    Ok(record_dir(core)?.join(format!("{host}.json")))
+}
+
+fn remove(path: &Path) -> Result<()> {
+    store::no_links(path)?;
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+/// The names of the main checkouts at `paths`, told apart among them all.
+pub(super) fn repo_names<'a>(
+    paths: impl IntoIterator<Item = &'a String>,
+) -> HashMap<String, String> {
+    let at = |path: &String| (path.clone(), real(Path::new(path)).display().to_string());
+    let paths: HashMap<_, _> = paths.into_iter().map(at).collect();
+    let once: BTreeSet<_> = paths.values().collect();
+    let mut repos: Vec<_> = once.into_iter().map(|path| RepoInfo::at(path)).collect();
+    discovery::tell_apart(&mut repos);
+    let names: HashMap<_, _> = repos.into_iter().map(|r| (r.path, r.name)).collect();
+    let named = |(path, real)| (path, names[&real].clone());
+    paths.into_iter().map(named).collect()
+}
+
+/// The names of all repositories: those of the missions and those that the workspaces list.
+fn all_names(core: &AppState, missions: &[(PathBuf, Workset)]) -> HashMap<String, String> {
+    let listed = core.get_settings().workspaces;
+    let listed = listed
+        .iter()
+        .flat_map(|w| discovery::discover(&w.folders, &w.excluded_repos))
+        .filter(|r| r.worktree_of.is_none());
+    let listed: Vec<_> = listed.map(|r| r.path).collect();
+    let members = missions.iter().flat_map(|(_, set)| &set.members);
+    repo_names(members.map(|m| &m.repo).chain(&listed))
 }
 
 fn folder(repo: &str) -> String {
@@ -62,19 +144,20 @@ fn deleted(core: &AppState) -> Result<Vec<Line>> {
 }
 
 fn standing(core: &AppState) -> Result<Vec<Line>> {
-    Ok(collect_manifests(core, &mut vec![])?
-        .into_iter()
-        .filter(|(_, set)| !set.draft)
-        .map(|(ws, set)| Line::of(&folder(&ws.to_string_lossy()), &set))
-        .collect())
+    let all = collect_manifests(core, &mut vec![])?;
+    let names = all_names(core, &all);
+    let shown = all.iter().filter(|(_, set)| !set.draft);
+    let lines = shown.map(|(ws, set)| Line::of(&folder(&ws.to_string_lossy()), set, &names));
+    Ok(lines.collect())
 }
 
 /// The names of all missions, deleted ones included, by id.
 pub(crate) fn names(core: &AppState) -> Result<HashMap<String, String>> {
-    Ok(deleted(core)?
-        .into_iter()
-        .chain(standing(core)?)
-        .map(|line| (line.id, line.name))
+    let deleted = deleted(core)?.into_iter().map(|line| (line.id, line.name));
+    let standing = collect_manifests(core, &mut vec![])?.into_iter();
+    let standing = standing.filter(|(_, set)| !set.draft);
+    Ok(deleted
+        .chain(standing.map(|(_, set)| (set.id, set.name)))
         .collect())
 }
 
@@ -100,10 +183,13 @@ fn spent(report: &Report, id: &str) -> Totals {
 
 /// Leaves the line of a mission that is being deleted.
 pub(super) fn leave(core: &AppState, workspace: &str, set: &Workset) -> Result<()> {
+    let mut all = collect_manifests(core, &mut vec![])?;
+    all.push((PathBuf::new(), set.clone()));
+    let names = all_names(core, &all);
     let line = Line {
         deleted: Some(crate::os::now_ms() as i64),
         spent: spent(&report(core, Period::All)?, &set.id),
-        ..Line::of(workspace, set)
+        ..Line::of(workspace, set, &names)
     };
     let path = dir(core)?.join(format!("{}.json", set.id));
     store::no_links(&path)?;
@@ -116,12 +202,7 @@ pub fn erase(core: &AppState, id: &str) -> Result<()> {
     if !segment(id) {
         return Err(Error::Other("Invalid session id".into()));
     }
-    let path = dir(core)?.join(format!("{id}.json"));
-    store::no_links(&path)?;
-    match fs::remove_file(&path) {
-        Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
-        _ => Ok(()),
-    }
+    remove(&dir(core)?.join(format!("{id}.json")))
 }
 
 #[cfg(test)]
@@ -189,6 +270,47 @@ mod tests {
         erase(&sb.state, &set.id).unwrap();
         assert!(lines(&sb.state).unwrap().is_empty());
         assert!(erase(&sb.state, "../x").is_err());
+    }
+
+    #[test]
+    fn the_record_of_a_machine_is_kept_until_it_is_forgotten() {
+        let sb = Sandbox::new();
+        new_mission(&sb.state, None).unwrap();
+        let record = Record::now(lines(&sb.state).unwrap());
+        assert!(record.at > 0 && record.lines.len() == 1);
+        record.keep(&sb.state, "home").unwrap();
+        assert_eq!(Record::kept(&sb.state, "home"), Some(record.clone()));
+        assert_eq!(Record::kept(&sb.state, "office"), None);
+        forget(&sb.state, "home").unwrap();
+        forget(&sb.state, "home").unwrap();
+        assert_eq!(Record::kept(&sb.state, "home"), None);
+        assert!(record.keep(&sb.state, "../home").is_err());
+        assert!(forget(&sb.state, "../home").is_err());
+    }
+
+    #[test]
+    fn a_repository_of_a_mission_has_a_name_no_other_one_has() {
+        let sb = Sandbox::new();
+        let ws = sb.state.save_workspace("Work".into(), None).unwrap();
+        for path in ["billing/api", "shop/api"] {
+            let repo = sb.path(path);
+            fs::create_dir_all(&repo).unwrap();
+            sb.git(&repo, &["init", "-q", "-b", "main"]);
+            sb.commit(&repo, "f", "text", "Begin");
+            let path = repo.display().to_string();
+            sb.state.add_folder(Some(ws.clone()), path).unwrap();
+        }
+        let tree = sb.path("tree").display().to_string();
+        sb.git(
+            &sb.path("billing/api"),
+            &["worktree", "add", "-qb", "fix", &tree],
+        );
+        let set = adopt(&sb.state, &ws, "Fix", std::slice::from_ref(&tree)).unwrap();
+        assert_eq!(lines(&sb.state).unwrap()[0].repos, ["billing/api"]);
+        sb.git(&sb.path("billing/api"), &["worktree", "remove", &tree]);
+        archive(&sb.state, &ws, &set.id).unwrap();
+        delete_record(&sb.state, &ws, &set.id).unwrap();
+        assert_eq!(lines(&sb.state).unwrap()[0].repos, ["billing/api"]);
     }
 
     #[test]

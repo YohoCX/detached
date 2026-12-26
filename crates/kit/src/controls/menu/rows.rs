@@ -3,24 +3,28 @@
 
 use gpui_kit::base::Button as Base;
 use gpui_kit::{
-    AnyElement, App, Div, IntoElement, ParentElement, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 
 use super::{Item, Menu, Row};
 use crate::Tone;
 use crate::basis::{Icon, Scroll, column, divider, panel, scroll, small, tiny};
-use crate::controls::{keys::chord, tip};
+use crate::controls::keys::chord;
+use crate::fuzzy;
 use crate::theme::colors;
-use crate::tokens::{CHEVRON, ICON, MENU, height, radius, space, width};
+use crate::tokens::{CHEVRON, ICON, ICON_SMALL, MENU, height, radius, space, width};
 
 /// More items than this are found by typing.
 const LONG: usize = 12;
 
+/// How much is left of the words of an item that is off.
+const OFF: f32 = 0.45;
+
 impl Menu {
     pub(super) fn is_long(&self) -> bool {
-        let items = || (0..self.rows.len()).filter_map(|n| self.at(n));
-        items().any(|i| i.search_only) || items().count() > self.search_over.unwrap_or(LONG)
+        let items = (0..self.rows.len()).filter_map(|n| self.at(n));
+        items.count() > self.search_over.unwrap_or(LONG)
     }
 
     pub(crate) fn at(&self, n: usize) -> Option<&Item> {
@@ -30,23 +34,30 @@ impl Menu {
         }
     }
 
-    /// The rows to show: all but the search-only ones, or the items `typed` is in.
+    /// The rows to show: all, or the items `typed` is in with the names of their groups. An item is
+    /// found by its group too: `shop/api`.
     pub(super) fn found(&self, typed: &str) -> Vec<usize> {
-        let typed = typed.trim().to_lowercase();
-        let holds = |s: &SharedString| s.to_lowercase().contains(&typed);
-        let named = |i: &Item| {
-            [Some(&i.label), i.about.as_ref(), i.place.as_ref()]
-                .into_iter()
-                .flatten()
-                .any(holds)
-        };
-        (0..self.rows.len())
-            .filter(|n| match self.at(*n) {
-                Some(i) if typed.is_empty() => !i.search_only,
-                Some(i) => named(i),
-                None => typed.is_empty(),
-            })
-            .collect()
+        if typed.trim().is_empty() {
+            return (0..self.rows.len()).collect();
+        }
+        let (mut shown, mut group) = (vec![], None);
+        for (n, row) in self.rows.iter().enumerate() {
+            match row {
+                Row::Group(name) => group = Some((n, name)),
+                Row::Line => {}
+                Row::Item(i) => {
+                    let full = group.map(|(_, name)| format!("{name}/{}", i.label));
+                    let mut texts = vec![full.as_deref().unwrap_or(&i.label)];
+                    texts.extend([&i.about, &i.place].into_iter().flatten().map(|s| &**s));
+                    if fuzzy::among(typed, &texts) {
+                        let head = group.map(|(at, _)| at);
+                        shown.extend(head.filter(|at| shown.iter().all(|s| s < at)));
+                        shown.push(n);
+                    }
+                }
+            }
+        }
+        shown
     }
 
     /// The next of the `shown` that can be pressed, around the end; the first or the last from
@@ -152,6 +163,13 @@ impl Item {
     }
 }
 
+/// What stands after the label gives way first, down to its dots.
+fn after(id: &'static str, words: SharedString) -> impl IntoElement {
+    let words = tiny(words).dim().whole();
+    let after = div().id(id).min_w(ICON_SMALL).flex_shrink(1e6);
+    after.child(words)
+}
+
 /// With room for a check and for an icon when other items have one.
 fn line(item: &Item, checks: bool, icons: bool, lit: bool, cx: &App) -> Base {
     let c = colors(cx).panel();
@@ -166,9 +184,17 @@ fn line(item: &Item, checks: bool, icons: bool, lit: bool, cx: &App) -> Base {
         .min_w_0()
         .overflow_hidden()
         .gap(space::SM)
-        .child(small(item.label.clone()))
-        .children(item.about.clone().map(|a| tiny(a).dim()))
-        .children(item.place.clone().map(|p| tiny(p).dim()));
+        .child(div().min_w_0().child(small(item.label.clone()).whole()))
+        .children(item.about.clone().map(|a| after("about", a)))
+        .children(item.place.clone().map(|p| after("place", p)));
+    let words = match item.why.clone() {
+        Some(why) => div()
+            .flex_1()
+            .min_w_0()
+            .child(words.opacity(OFF))
+            .child(tiny(why).dim()),
+        None => words,
+    };
     Base::new(item.id.clone())
         .role(match item.checked {
             Some(_) => Role::MenuItemCheckBox,
@@ -180,14 +206,21 @@ fn line(item: &Item, checks: bool, icons: bool, lit: bool, cx: &App) -> Base {
         .relative()
         .w_full()
         .justify_start()
-        .h(height::menu_row())
+        .map(|b| match item.why {
+            Some(_) => b.py(space::XS),
+            None => b.h(height::menu_row()),
+        })
         .px(space::SM)
         .gap(space::ROW)
         .rounded(radius::MENU_ROW)
         .text_color(tone.color(cx))
         .when_some(item.checked, |b, on| b.aria_toggled(on.into()))
         .when_some(keys.clone(), |b, k| b.aria_keyshortcuts(k))
-        .when(item.disabled, |b| b.opacity(0.45))
+        .when_some(
+            item.why.clone().or(item.about.clone()),
+            Base::aria_description,
+        )
+        .when(item.disabled && item.why.is_none(), |b| b.opacity(OFF))
         .when(!item.disabled, |b| b.cursor_pointer())
         .when(lit, |b| b.bg(c.sel).aria_active_descendant())
         .children(checks.then(|| slot(checked)))
@@ -196,5 +229,4 @@ fn line(item: &Item, checks: bool, icons: bool, lit: bool, cx: &App) -> Base {
         .child(words)
         .children(keys.map(|k| div().flex_none().child(tiny(k).dim())))
         .children(item.inside.is_some().then(|| Icon::Chevron.size(CHEVRON)))
-        .when_some(item.tip.clone(), |b, t| b.tooltip(tip(t)))
 }

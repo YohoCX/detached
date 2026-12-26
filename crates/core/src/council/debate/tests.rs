@@ -32,8 +32,6 @@ fn seats_up_to_three_enabled_providers_and_never_two_opus() {
             ("challenger", "antigravity".into()),
         ]
     );
-    assert_eq!(who_summary(&all), "Claude, Codex, Antigravity take part");
-
     let two = AdapterConfig {
         claude: true,
         codex: true,
@@ -51,8 +49,6 @@ fn seats_up_to_three_enabled_providers_and_never_two_opus() {
         seated,
         [("thesis", "opus".into()), ("antithesis", "codex".into())]
     );
-    assert_eq!(who_summary(&two), "Claude, Codex take part");
-
     let claude_only = AdapterConfig::default();
     let mut m = builtin_dialectic();
     seat_mode(&mut m, &claude_only);
@@ -65,8 +61,6 @@ fn seats_up_to_three_enabled_providers_and_never_two_opus() {
         seated,
         [("thesis", "opus".into()), ("antithesis", "sonnet".into())]
     );
-    assert_eq!(who_summary(&claude_only), "Claude takes part");
-
     let codex_only = AdapterConfig {
         claude: false,
         codex: true,
@@ -154,6 +148,7 @@ fn mind_changes_and_rebuttals_exclude_agree_and_degraded_entries() {
                 lenses: vec![],
                 stage: Stage::Rebut,
                 model: "opus".into(),
+                effort: "high".into(),
                 actual: None,
                 attempt: 1,
                 session: None,
@@ -210,6 +205,9 @@ fn preview_with(accepted: bool, refused_providers: BTreeMap<String, String>) -> 
         fingerprint: String::new(),
         refused: refused_providers.get(CODEX.id).cloned(),
         refused_providers,
+        seats: vec![],
+        limits: vec![],
+        fault: None,
     }
 }
 
@@ -238,7 +236,8 @@ fn configure_mode_enforces_per_provider_trust_and_safe_debate_seating_and_scout(
         &Start::default(),
         &preview_with(false, BTreeMap::new()),
         &mut limits,
-    );
+    )
+    .unwrap();
     assert_eq!(scout, "haiku");
     let seated: Vec<String> = mode.roster.iter().map(Seat::model).collect();
     assert_eq!(seated, ["opus", "sonnet"]);
@@ -272,7 +271,8 @@ fn configure_mode_enforces_per_provider_trust_and_safe_debate_seating_and_scout(
         &Start::default(),
         &preview_with(false, BTreeMap::new()),
         &mut limits,
-    );
+    )
+    .unwrap();
     assert_eq!(scout, "haiku");
     let seated: Vec<String> = mode.roster.iter().map(Seat::model).collect();
     assert_eq!(seated, ["opus", "sonnet"]);
@@ -294,7 +294,8 @@ fn configure_mode_enforces_per_provider_trust_and_safe_debate_seating_and_scout(
         &start_codex,
         &preview_with(true, agy_refused.clone()),
         &mut limits,
-    );
+    )
+    .unwrap();
     assert_eq!(review.verifiers[0], CODEX.id);
     assert!(limits.is_empty(), "{limits:?}");
 
@@ -307,7 +308,8 @@ fn configure_mode_enforces_per_provider_trust_and_safe_debate_seating_and_scout(
         &Start::default(),
         &preview_with(true, agy_refused),
         &mut limits,
-    );
+    )
+    .unwrap();
     let seated: Vec<String> = mode.roster.iter().map(Seat::model).collect();
     assert_eq!(seated, ["opus", "codex"]);
     assert_eq!(limits.len(), 1);
@@ -338,11 +340,12 @@ fn an_enabled_provider_without_its_cli_leaves_the_debate_to_claude() {
         &Start::default(),
         &preview_with(true, BTreeMap::new()),
         &mut limits,
-    );
+    )
+    .unwrap();
     let seated: Vec<String> = mode.roster.iter().map(Seat::model).collect();
     assert_eq!(seated, ["opus", "sonnet"]);
     assert!(
-        limits[0].contains("no CLI was found, so Codex does not run"),
+        limits[0] == "Codex does not run here: no CLI was found",
         "{limits:?}"
     );
 }
@@ -382,6 +385,7 @@ fn summarize_merges_judge_directives_mind_changes_and_unresolved_objections() {
             lenses: vec![],
             stage: Stage::Rebut,
             model: "codex".into(),
+            effort: "high".into(),
             actual: None,
             attempt: 1,
             session: None,
@@ -451,6 +455,7 @@ fn compare_debates_matches_single_self_check_on_same_subject() {
             depth: Default::default(),
             lenses: vec![],
             session: None,
+            who: Default::default(),
         }))
     };
     let finding = |file: &str, line: u32, title: &str| Finding {
@@ -485,6 +490,7 @@ fn compare_debates_matches_single_self_check_on_same_subject() {
             lenses: vec![],
             stage: Stage::Find,
             model: "opus".into(),
+            effort: "high".into(),
             actual: None,
             attempt: 1,
             session: None,
@@ -527,6 +533,7 @@ fn compare_debates_matches_single_self_check_on_same_subject() {
             lenses: vec![],
             stage: Stage::Find,
             model: "opus".into(),
+            effort: "high".into(),
             actual: None,
             attempt: 1,
             session: None,
@@ -599,6 +606,7 @@ fn start_of_accepts_dialectic_and_self_check_on_same_question_task() {
         paths: vec![],
         depth: None,
         lenses: vec![],
+        who: Default::default(),
     };
     let d = start_of(&sb.state, &act("dialectic"), &at).unwrap();
     let s = start_of(&sb.state, &act("self-check"), &at).unwrap();

@@ -1,15 +1,19 @@
+use std::cell::RefCell;
 use std::fs;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
+use detached_core::env::Env;
 use detached_core::git::runner::{Kind, out};
 use detached_core::git::testutil::Sandbox;
 use detached_core::git::worktree::RECIPE;
 use detached_core::sessions;
 use detached_core::store::{self, RepoStore, Scope};
-use gpui::TestAppContext;
+use gpui::{Subscription, TestAppContext};
 
 use super::*;
+use crate::repo::Repo;
 use crate::resource::Interest;
 use crate::{blocking, invalidate, wait_until};
 
@@ -86,8 +90,8 @@ fn a_held_overlap_check_reloads_on_peer_changes_and_never_polls(cx: &mut TestApp
     wait_until(cx, settled);
     assert_eq!(
         cx.read(|cx| interest.read(cx).loads()),
-        loads + 2,
-        "deactivated + activated reloads once per watched checkout"
+        loads + 1,
+        "a short absence reloads the mission on screen"
     );
 
     cx.update(|cx| {
@@ -111,8 +115,19 @@ fn a_held_overlap_check_reloads_on_peer_changes_and_never_polls(cx: &mut TestApp
     wait_until(cx, settled);
     assert_eq!(
         cx.read(|cx| interest.read(cx).loads()),
+        loads,
+        "a short absence leaves what is watched to the watcher"
+    );
+    cx.update(invalidate::deactivated);
+    cx.executor().advance_clock(Duration::from_secs(10 * 60));
+    cx.update(invalidate::activated);
+    wait_until(cx, settled);
+    cx.run_until_parked();
+    wait_until(cx, settled);
+    assert_eq!(
+        cx.read(|cx| interest.read(cx).loads()),
         loads + 2,
-        "deactivated + activated on MAIN reloads held session checkouts"
+        "a long absence reloads held session checkouts"
     );
 
     let loads = cx.read(|cx| interest.read(cx).loads());
@@ -176,9 +191,7 @@ fn a_held_session_base_counts_new_work_against_the_saved_commit(cx: &mut TestApp
             && base.error.is_none()
             && base.value.as_ref().is_some_and(|v| {
                 v.reference == "origin/HEAD"
-                    && v.comparison
-                        .as_ref()
-                        .is_ok_and(|c| (c.ahead, c.behind) == (ahead, 0))
+                    && v.comparison.as_ref().is_ok_and(|c| c.ahead == ahead)
             })
     };
     wait_until(cx, |cx| check(cx, 0));
@@ -215,197 +228,175 @@ fn a_held_session_base_counts_new_work_against_the_saved_commit(cx: &mut TestApp
     assert!(cx.read(|cx| has_commits_ahead(cx, member)));
 }
 
+/// Two missions of one repo, the first on screen, each compared with its target.
+struct Two {
+    _dir: tempfile::TempDir,
+    env: Env,
+    sets: [Workset; 2],
+    /// The repo and each mission's checkout.
+    paths: [String; 3],
+    bases: [Interest<SessionBase>; 2],
+    /// The paths whose status was read.
+    read: Rc<RefCell<BTreeSet<String>>>,
+    _reads: Subscription,
+    watched: bool,
+}
+
+impl Two {
+    fn new(watched: bool, cx: &mut TestAppContext) -> Self {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api");
+        let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+        sb.state
+            .add_folder(Some(ws.clone()), repo.display().to_string())
+            .unwrap();
+        let sets = ["one", "two"].map(|branch| {
+            let path = sb.path(branch).display().to_string();
+            sb.git(&repo, &["worktree", "add", "-qb", branch, &path]);
+            sessions::adopt(&sb.state, &ws, branch, &[path]).unwrap()
+        });
+        let [one, two] = sets.each_ref().map(|set| &set.members[0]);
+        let paths = [&one.repo, &one.path, &two.path].map(String::clone);
+        let Sandbox { dir, state } = sb;
+        let env = state.env();
+        cx.update(|cx| crate::init(Arc::new(state), cx));
+        wait_until(cx, |cx| !invalidate::rescanning(cx));
+        if watched {
+            cx.update(invalidate::watch);
+        }
+        let read = Rc::new(RefCell::new(BTreeSet::new()));
+        let seen = read.clone();
+        let (bases, reads) = cx.update(|cx| {
+            let workspace = Workspace::global(cx);
+            workspace.update(cx, |w, cx| w.switch_session(&sets[0].id, cx));
+            let reads = cx.subscribe(&workspace, move |_, e, _| {
+                if let crate::workspace::Event::Status(path) = e {
+                    seen.borrow_mut().insert(path.clone());
+                }
+            });
+            let base = |set: &Workset| Interest::new(compare_base(cx, &set.members[0]), cx);
+            (sets.each_ref().map(base), reads)
+        });
+        let two = Self {
+            _dir: dir,
+            env,
+            sets,
+            paths,
+            bases,
+            read,
+            _reads: reads,
+            watched,
+        };
+        two.settle(cx);
+        two
+    }
+
+    fn settle(&self, cx: &mut TestAppContext) {
+        for _ in 0..2 {
+            wait_until(cx, |cx| {
+                !invalidate::rescanning(cx)
+                    && (!self.watched || invalidate::watching(cx))
+                    && !(self.paths.iter()).any(|r| invalidate::status_loading(cx, r))
+                    && (self.bases.iter()).all(|b| b.loaded(cx).is_some_and(|b| !b.loading()))
+            });
+            cx.run_until_parked();
+        }
+    }
+
+    fn compared(&self, cx: &TestAppContext) -> [u64; 2] {
+        cx.read(|cx| self.bases.each_ref().map(|b| b.read(cx).loads()))
+    }
+
+    fn ahead(&self, cx: &App) -> [bool; 2] {
+        let ahead = |set: &Workset| has_commits_ahead(cx, &set.members[0]);
+        self.sets.each_ref().map(ahead)
+    }
+
+    /// Git in the checkout of the first mission.
+    fn git(&self, args: &[&str]) {
+        out(&self.env, Path::new(&self.paths[1]), args, Kind::Write).unwrap();
+    }
+
+    /// Writes `file` in the first mission and waits until it shows: what the watcher tells of
+    /// earlier steps comes before it.
+    fn catch_up(&self, file: &str, cx: &mut TestAppContext) {
+        let one = &self.paths[1];
+        fs::write(Path::new(one).join(file), file).unwrap();
+        crate::wait_watched(cx, |cx| shows(one, file, cx));
+        self.settle(cx);
+    }
+}
+
+fn shows(repo: &str, file: &str, cx: &App) -> bool {
+    let status = Repo::get(cx, repo).and_then(Repo::status);
+    status.is_some_and(|s| s.changes.iter().any(|c| c.path == file))
+}
+
 #[gpui::test]
-fn commits_ahead_lists_branch_commits_and_reloads_on_status(cx: &mut TestAppContext) {
-    let sb = Sandbox::new();
-    let repo = sb.clone_pair("api");
-    let ws = sb.state.save_workspace("Office".into(), None).unwrap();
-    sb.state
-        .add_folder(Some(ws.clone()), repo.display().to_string())
-        .unwrap();
-    let path = sb.path("linked").display().to_string();
-    sb.git(&repo, &["worktree", "add", "-qb", "topic", &path]);
-    sb.commit(Path::new(&path), "first.txt", "1\n", "first commit");
-    let set = sessions::adopt(&sb.state, &ws, "Topic", std::slice::from_ref(&path)).unwrap();
-    let Sandbox { dir: _dir, state } = sb;
-    let env = state.env();
-    let core = Arc::new(state);
-    cx.update(|cx| crate::init(core, cx));
-    wait_until(cx, |cx| !invalidate::rescanning(cx));
-    let (base, _held_base) = cx.update(|cx| {
-        Workspace::global(cx).update(cx, |w, cx| w.switch_session(&set.id, cx));
-        let base = compare_base(cx, &set.members[0]);
-        let held = Interest::new(base.clone(), cx);
-        (base, held)
+fn a_mission_is_compared_again_when_its_status_changed_or_its_target_moved(
+    cx: &mut TestAppContext,
+) {
+    let two = Two::new(false, cx);
+    let [first, second] = two.compared(cx);
+    let status = |repo: &str, cx: &mut TestAppContext| {
+        cx.update(|cx| invalidate::status(cx, repo).detach());
+        two.settle(cx);
+    };
+    two.read.take();
+    for repo in &two.paths {
+        status(repo, cx);
+    }
+    assert_eq!(two.read.take().len(), 3);
+    assert_eq!(two.compared(cx), [first, second], "the same status");
+
+    let one = &two.paths[1];
+    two.git(&["commit", "-qm", "work", "--allow-empty"]);
+    status(one, cx);
+    assert_eq!(cx.read(|cx| two.ahead(cx)), [true, false]);
+    assert_eq!(two.compared(cx)[1], second);
+
+    two.git(&["push", "-q", "origin", "HEAD:main"]);
+    cx.update(|cx| {
+        let here = Workspace::get(cx).local_id().clone();
+        invalidate::refs(cx, &here, one);
     });
-    wait_until(cx, |cx| {
-        base.read(cx)
-            .value
-            .as_ref()
-            .is_some_and(|b| b.comparison.is_ok())
-    });
-    let merge_base = cx.read(|cx| {
-        base.read(cx)
-            .value
-            .as_ref()
-            .unwrap()
-            .comparison
-            .as_ref()
-            .unwrap()
-            .merge_base
-            .clone()
-    });
-    let (commits, _held_commits) = cx.update(|cx| {
-        let r = commits_ahead(cx, &path, &merge_base);
-        let held = Interest::new(r.clone(), cx);
-        (r, held)
-    });
-    wait_until(cx, |cx| {
-        commits
-            .read(cx)
-            .value
-            .as_ref()
-            .is_some_and(|list| list.len() == 1 && list[0].subject == "first commit")
-    });
-    out(
-        &env,
-        Path::new(&path),
-        &["commit", "-qm", "second commit", "--allow-empty"],
-        Kind::Write,
-    )
-    .unwrap();
-    let status = cx.update(|cx| invalidate::status(cx, &path));
-    cx.foreground_executor().block_test(status);
-    wait_until(cx, |cx| {
-        commits
-            .read(cx)
-            .value
-            .as_ref()
-            .is_some_and(|list| list.len() == 2 && list[0].subject == "second commit")
-    });
+    two.settle(cx);
+    assert_eq!(cx.read(|cx| two.ahead(cx)), [false, false]);
 }
 
-#[test]
-fn mission_view_planned_matches_launched_workers_by_repo_and_omits_launched_loops() {
-    use detached_core::sessions::mission::{Approval, Brief};
-    use detached_core::sessions::plan_loop::{Plan, Step};
+#[gpui::test]
+fn a_commit_compares_its_own_mission_and_a_push_to_the_target_every_one(cx: &mut TestAppContext) {
+    let two = Two::new(true, cx);
+    two.catch_up("before", cx);
+    let [_, second] = two.compared(cx);
+    two.git(&["commit", "-qm", "work", "--allow-empty"]);
+    two.catch_up("after", cx);
+    assert_eq!(cx.read(|cx| two.ahead(cx)), [true, false]);
+    assert_eq!(two.compared(cx)[1], second);
 
-    let worker = |repo: Option<&str>, brief: &str| WorkAct {
-        repo: repo.map(str::to_owned),
-        brief: brief.into(),
-        request_id: None,
-        scope: None,
-        agent: Default::default(),
-        plugins: None,
-    };
-    let plan = Plan {
-        repo: "/api".into(),
-        branch: "topic".into(),
-        steps: vec![Step {
-            item: "Ship step".into(),
-            check: "Check step".into(),
-            paths: vec![],
-        }],
-        budget: Some(50),
-        request_id: None,
-        agent: Default::default(),
-        plugins: None,
-    };
-    let mission = Mission {
-        revision: 2,
-        brief: Brief {
-            goal: "Ship".into(),
-            limits: "Scope".into(),
-            acceptance: "Passes".into(),
-            verification: "cargo test".into(),
-            workers: vec![worker(Some("/api"), "Fix"), worker(Some("/web"), "Fix")],
-            loops: vec![plan.clone()],
-            ..Brief::default()
-        },
-        approval: Some(Approval {
-            revision: 2,
-            at: 1,
-            decision: "ok".into(),
-        }),
-    };
-    let launched = vec![Act::Work(worker(Some("/web"), "Fix")), Act::Loop(plan)];
-    let view = MissionView::from_mission(&mission, &launched);
-    assert_eq!(view.stage, MissionStage::Approved(2));
-    assert_eq!(
-        view.planned,
-        vec![Assignment {
-            kind: AssignmentKind::Worker,
-            title: "Fix".into(),
-            repo: Some("/api".into()),
-        }]
-    );
+    two.git(&["push", "-q", "origin", "HEAD:main"]);
+    crate::wait_watched(cx, |cx| two.ahead(cx) == [false, false]);
+    two.settle(cx);
+    assert!(two.compared(cx)[1] > second);
 }
 
-#[test]
-fn mission_view_matches_workers_and_loops_by_plugins() {
-    use detached_core::sessions::mission::{Approval, Brief};
-    use detached_core::sessions::plan_loop::{Plan, Step};
+#[gpui::test]
+fn a_short_absence_reads_the_mission_on_screen_and_what_no_watch_sees(cx: &mut TestAppContext) {
+    let two = Two::new(true, cx);
+    let [main, one, _] = &two.paths;
+    two.catch_up("draft.txt", cx);
 
-    let worker = |repo: Option<&str>, plugins: Option<Vec<&str>>| WorkAct {
-        repo: repo.map(str::to_owned),
-        brief: "Fix".into(),
-        request_id: None,
-        scope: None,
-        agent: Default::default(),
-        plugins: plugins.map(|v| v.into_iter().map(str::to_owned).collect()),
-    };
-    let plan = |plugins: Option<Vec<&str>>| Plan {
-        repo: "/api".into(),
-        branch: "topic".into(),
-        steps: vec![Step {
-            item: "Ship step".into(),
-            check: "Check step".into(),
-            paths: vec![],
-        }],
-        budget: Some(50),
-        request_id: None,
-        agent: Default::default(),
-        plugins: plugins.map(|v| v.into_iter().map(str::to_owned).collect()),
-    };
-    let mission = Mission {
-        revision: 2,
-        brief: Brief {
-            goal: "Ship".into(),
-            limits: "Scope".into(),
-            acceptance: "Passes".into(),
-            verification: "cargo test".into(),
-            workers: vec![
-                worker(None, Some(vec!["a"])),
-                worker(Some("/api"), Some(vec!["b"])),
-            ],
-            loops: vec![plan(Some(vec!["a"])), plan(Some(vec!["b"]))],
-            ..Brief::default()
-        },
-        approval: Some(Approval {
-            revision: 2,
-            at: 1,
-            decision: "ok".into(),
-        }),
-    };
-    let launched = vec![
-        Act::Work(worker(Some("/api"), Some(vec!["a"]))),
-        Act::Loop(plan(Some(vec!["b"]))),
-        Act::Loop(plan(Some(vec!["b"]))),
-    ];
-    let view = MissionView::from_mission(&mission, &launched);
-    assert_eq!(
-        view.planned,
-        vec![
-            Assignment {
-                kind: AssignmentKind::Worker,
-                title: "Fix".into(),
-                repo: Some("/api".into()),
-            },
-            Assignment {
-                kind: AssignmentKind::Loop { steps: 1 },
-                title: "Ship step".into(),
-                repo: Some("/api".into()),
-            },
-        ]
-    );
+    two.read.take();
+    cx.update(invalidate::deactivated);
+    fs::write(Path::new(main).join("new.txt"), "new").unwrap();
+    cx.update(invalidate::activated);
+    crate::wait_watched(cx, |cx| shows(main, "new.txt", cx));
+    two.settle(cx);
+    assert_eq!(two.read.take(), [main.clone(), one.clone()].into());
+
+    cx.update(invalidate::deactivated);
+    cx.executor().advance_clock(Duration::from_secs(10 * 60));
+    cx.update(invalidate::activated);
+    two.settle(cx);
+    assert_eq!(two.read.take().len(), 3);
 }

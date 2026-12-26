@@ -206,3 +206,32 @@ fn a_scan_asked_for_while_one_runs_is_not_lost(cx: &mut TestAppContext) {
         assert_eq!(a.row(CLAUDE.id).unwrap().cli, None);
     });
 }
+
+#[gpui::test]
+fn an_agent_that_is_off_is_found_and_not_run(cx: &mut TestAppContext) {
+    let dir = crate::boot(cx);
+    let cli = dir.path().join("codex");
+    std::fs::write(&cli, "").unwrap();
+    let config = Config {
+        cli: [
+            (CODEX.id.into(), cli.to_string_lossy().into()),
+            ("antigravity".into(), "/nowhere/agy".into()),
+        ]
+        .into(),
+        ..Config::default()
+    };
+    cx.read(|cx| crate::core(cx).set_block(BLOCK, &config))
+        .unwrap();
+    let agents = cx.read(Agents::global);
+    agents.update(cx, |a, cx| a.load(cx));
+    wait_until(cx, |cx| Agents::global(cx).read(cx).loaded());
+    cx.read(|cx| {
+        let a = agents.read(cx);
+        assert_eq!(
+            a.off(&config).iter().map(|p| p.id).collect::<Vec<_>>(),
+            [CODEX.id]
+        );
+        let found = a.row(CODEX.id).unwrap().cli.as_ref().unwrap();
+        assert_eq!((&found.path, &found.version), (&cli, &None));
+    });
+}

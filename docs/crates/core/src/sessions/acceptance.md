@@ -3,28 +3,32 @@ checked: 2026-12-23
 covers:
   - crates/core/src/sessions/acceptance.rs
   - crates/core/src/sessions/acceptance/draft.rs
+  - crates/core/src/sessions/acceptance/rebase.rs
   - crates/kernel/src/workset/acceptance.rs
   - crates/app/src/sessions/mission/next.rs
+  - crates/app/src/repos/branches/edits.rs
 ---
 # core::sessions::acceptance
 
 ## Purpose
 
-The foot of a mission's panel offers one next step, from each member's base, checked-out commit,
-check result and local merge readiness: it merges the reviewed commits locally, rebases them onto the
-target, or pushes the mission's branches and opens their MRs. It also drafts a commit message from staged changes.
+What can be done with a mission's finished work, from each member's base, checked-out commit, check
+result and local merge readiness. The mission's panel pushes its branches and opens their MRs; Home and
+the branch's menu ("Merge into main") merge the reviewed commits locally or rebase them onto the target. It also drafts a commit message from staged changes.
 
 ## Public API
 
 - `review(core, set)` returns a `Row` per member, unavailable ones included; `can_merge`,
   `can_rebase`, `can_check`, `can_publish` gate the actions.
+- `Row::behind` counts the commits its target has, here or on the server as last fetched, that the
+  work lacks, or says why that is not known; none from an older host.
 - `Row::selection()` captures the reviewed `Commit`, base, target and `Merge` preview.
 - `apply(core, Job, selection, Action)` revalidates the selection under the sessions lock and
   runs `Check`, `Merge`, `Rebase` or `Publish`, returning an `Outcome` (never an error).
 - `draft::generate` drafts a `Message` tied to a `Staged` pair (HEAD and index tree).
 - Kernel: `preview` is a `Resource` of rows, with no poll: it reloads on `Status`, `Head`,
   `Refs` and `Fetched` of each member's repo and checkout. `loaded_preview` keeps the last
-  complete rows through a reload; the foot offers a merge only once its own reload ended.
+  complete rows through a reload.
   `run` is the per-session `Run` with results and drafts. `Scope::preview_acceptance`,
   `Scope::accept_session`, `Scope::draft_commit_message` and `Scope::cancel_commit_draft`
   route them to the serving kernel.
@@ -32,9 +36,12 @@ target, or pushes the mission's branches and opens their MRs. It also drafts a c
 ## Flow
 
 1. `mission/next.rs` picks the most urgent step over the mission's repositories; Home lists the
-   missions that are ready (`today/ready.rs`) with the same step.
+   missions that are ready (`today/ready.rs`) with the same step, or `Merge` when all of it goes into
+   local branches.
 2. A repository counts commits ahead of the saved base SHA and resolves the target branch from the
    saved base label.
+   A repository without a server takes its local default branch. `Row::merged` says that the
+   target has the commit, here or as its server last had it.
 3. With a configured `check`, merge needs a passing result for the current commit; `Check` runs
    it from the row (the conductor can too, with the same trust rules and log store).
 4. A merge, of all repositories or one by one, fast-forwards each
@@ -44,7 +51,8 @@ target, or pushes the mission's branches and opens their MRs. It also drafts a c
    revalidates, and moves the session branch. With a check it stops there (`Rebased`), so the
    new commit needs its own check and merge; without one it fast-forwards the target.
 6. Opening merge requests pushes the reviewed SHA by explicit refspec, then opens an MR through
-   `api::create_mr`, reusing an open MR for the branch with the same target.
+   `api::create_mr`, reusing an open MR for the branch with the same target. It may go into another
+   branch than the reviewed target; a merge or a rebase may not.
 7. The kernel runs one batch per session as an Activity op of that workspace and keeps
    per-repo results; a failed push shows a short reason, the full one in Events.
 8. Draft commit message with AI sends the staged patch for one turn, in a temporary directory,
@@ -57,6 +65,7 @@ target, or pushes the mission's branches and opens their MRs. It also drafts a c
 - Merge needs a clean session checkout and a clean target checkout when one exists. Both heads
   must descend from the saved base. A rebase conflict discards the temp worktree and names the
   conflicting paths.
+- `Row::gate` fails with `processes::Unusable`: a check to accept, or one that cannot run and why.
 - A base without a branch name still gives a comparison SHA; merge and publish need a target.
 - Once the session branch moves during a rebase, the fast-forward finishes even if cancelled.
 - Publish pushes with `--no-verify` unless Git LFS is in play, which needs a trusted checkout.
@@ -75,5 +84,5 @@ target, or pushes the mission's branches and opens their MRs. It also drafts a c
 - `crates/kernel/src/workset/acceptance.rs`: `cancelling_a_draft_cancels_only_its_operation`,
   `host_review_keeps_partial_results_and_refuses_a_concurrent_batch`,
   `the_preview_reloads_on_base_head_and_check_events_and_never_polls`.
-- `crates/app/tests/mission.rs`: the next step, merges here and on a host with a rebase, merge
-  requests on the forge fake, a message for the staged files. Run with `make check`.
+- `crates/app/tests/mission.rs`: the next step, merges from the branch's menu here and on a host with a
+  rebase, merge requests on the forge fake, a message for the staged files. Run with `make check`.

@@ -235,7 +235,7 @@ fn wide_files(cx: &mut VisualTestContext) {
 }
 
 fn shown_file(cx: &mut VisualTestContext) -> Option<Location> {
-    cx.workspace(|w, _| match w.shown() {
+    cx.workspace(|w, cx| match w.view(cx).shown() {
         Some(Doc::File(loc)) => Some(loc.clone()),
         _ => None,
     })

@@ -3,6 +3,7 @@ use std::rc::Rc;
 use super::super::{DocTab, hooks, panes};
 use super::{Group, Label, Preview, estimate, measured};
 use crate::actions;
+use crate::keymap::act_item;
 use crate::pages::Badge;
 use crate::panel::{self, Shelf};
 use gpui_kit::base::dock::{NodeId, PanelId, TabGroupContext};
@@ -498,7 +499,7 @@ fn tab_context_menu(
         let close = move |w: &mut Window, cx: &mut App| panes::close_panels(own.clone(), w, cx);
         item(id, label).disabled(ids.is_empty()).on_click(close)
     };
-    let select = select.clone();
+    let (select, show) = (select.clone(), select.clone());
     let below = item("tab.below", "Second tool under this one").on_click(move |w, cx| {
         select(w, cx);
         actions::dispatch(w, cx, "pane.splitDown");
@@ -522,10 +523,14 @@ fn tab_context_menu(
             w.refresh();
         }));
     }
-    match copy_path {
-        Some(path) => hooks::path_items(all.line(), path, cx),
-        None => all,
-    }
+    let Some(path) = copy_path else {
+        return all;
+    };
+    let find = act_item("find.here", "Find", cx).on_click(move |w, cx| {
+        show(w, cx);
+        kit::find::when_drawn(w, |w, cx| actions::dispatch(w, cx, "find.here"));
+    });
+    hooks::path_items(all.line().item(find), path, cx)
 }
 
 fn tab_icon(l: &Label, has_badge: bool, icon_only: bool, cx: &App) -> Option<Icon> {
@@ -599,8 +604,7 @@ pub(super) fn overflow_menu(
             (ids[ix], labels[ix].marked(), closable)
         })
         .collect();
-    let n = hidden.len();
-    let name = format!("{n} more tab{}", if n == 1 { "" } else { "s" });
+    let name = kit::fmt::count(hidden.len(), "more tab", "more tabs");
     let button = icon_button(("tabs.more", node.as_u64() as usize), Icon::More, name);
     let list = menu_button(button, move |_| {
         let rows = rows.iter().cloned().enumerate();

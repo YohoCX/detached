@@ -1,7 +1,6 @@
 //! The page of repositories: a three-level tree by folder, repository and worktree.
 
 mod add;
-mod cleanup;
 mod menus;
 mod rows;
 
@@ -31,8 +30,8 @@ use super::State;
 use super::status::listing_note;
 use super::sync::{Kind as Sync, pull_button, sync_repos_in};
 use crate::pages::{self, PageSpec, Place};
+use crate::settings;
 use add::Add;
-use cleanup::{CleanWorktree, Cleanup};
 pub(crate) use rows::behind;
 use rows::{
     Badge, Group, Kind, Row, WorktreeRow, groups, is_merged_into, matches_find, repo_state,
@@ -100,7 +99,6 @@ struct Repositories {
     find: Entity<FieldState>,
     /// The sheet that adds, and whether it shows: closed, it keeps what was typed.
     add: Option<(Entity<Add>, bool)>,
-    cleanup: Option<Entity<Cleanup>>,
     merged: HashMap<String, (MergedKey, bool)>,
     checking: HashMap<String, MergedKey>,
     tasks: Option<Interest<Tasks>>,
@@ -122,7 +120,6 @@ impl Repositories {
             needs_hand: false,
             wide: false,
             add: None,
-            cleanup: None,
             merged: HashMap::new(),
             checking: HashMap::new(),
             tasks: None,
@@ -157,18 +154,6 @@ impl Repositories {
             .take()
             .filter(|_| !done)
             .map(|(add, _)| (add, false));
-        cx.notify();
-    }
-
-    fn open_cleanup(&mut self, items: Vec<CleanWorktree>, cx: &mut Context<Self>) {
-        let scope = Workspace::get(cx).scope().clone();
-        let this = cx.weak_entity();
-        self.cleanup = Some(cx.new(|_| Cleanup::new(this, scope, items)));
-        cx.notify();
-    }
-
-    fn close_cleanup(&mut self, cx: &mut Context<Self>) {
-        self.cleanup = None;
         cx.notify();
     }
 
@@ -373,7 +358,7 @@ impl Repositories {
                     }
                     let wt_id = *next_id;
                     *next_id += 1;
-                    rows.push(worktree_row(wt_id, wt, &ws));
+                    rows.push(worktree_row(wt_id, wt, &ws, self.wide));
                 }
             }
         }
@@ -423,18 +408,14 @@ impl Repositories {
         )
     }
 
-    fn render_cleanup(
-        &self,
-        clean: Vec<CleanWorktree>,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
+    fn render_cleanup(clean: Vec<(String, String)>) -> Option<impl IntoElement> {
         if clean.is_empty() {
             return None;
         }
         let trees = kit::fmt::count(clean.len(), "worktree is", "worktrees are");
         let text = format!("{trees} merged and clean");
         let review = button("repositories.cleanup.review", "Review…")
-            .on_click(cx.listener(move |this, _, _, cx| this.open_cleanup(clean.clone(), cx)));
+            .on_click(move |_, window, cx| settings::remove_worktrees(&clean, window, cx));
         Some(
             row()
                 .id("repositories.cleanup")
@@ -478,10 +459,10 @@ fn badge_cell(
         .id((id, ix))
         .test_support()
         .aria_label(text.clone())
-        .flex_none()
+        .min_w_0()
         .w(w)
         .when_some(tooltip.filter(|t| !t.is_empty()), |d, t| d.tooltip(tip(t)))
-        .child(tiny(text).tone(tone))
+        .child(tiny(text).tone(tone).whole())
 }
 
 fn removed_row(ix: usize, row: &Row) -> ListRow {
@@ -532,7 +513,6 @@ fn repository_row(
                 .child(tiny(label))
         }));
     let facts = row()
-        .flex_none()
         .gap(space::MD)
         .child(badge_cell(
             "branch",
@@ -565,7 +545,7 @@ fn repository_row(
     }
 }
 
-fn worktree_row(ix: usize, wt: &WorktreeRow, st: &rows::CheckoutState) -> ListRow {
+fn worktree_row(ix: usize, wt: &WorktreeRow, st: &rows::CheckoutState, wide: bool) -> ListRow {
     let open_path = wt.path.clone();
     let of = Row {
         path: wt.path.clone(),
@@ -581,25 +561,19 @@ fn worktree_row(ix: usize, wt: &WorktreeRow, st: &rows::CheckoutState) -> ListRo
         .id(("owner", ix))
         .test_support()
         .aria_label(owner.clone())
-        .flex_none()
+        .min_w_0()
         .w(width::letters(22))
         .tooltip(tip(owner.clone()))
         .child(tiny(owner).dim());
-    let branch_cell = st.branch.as_ref().map(|b| {
-        div()
-            .id(("branch", ix))
-            .test_support()
-            .aria_label(b.text.clone())
-            .flex_none()
-            .max_w(width::letters(12))
-            .when_some(b.tip.clone(), |d, t| d.tooltip(tip(t)))
-            .child(tiny(b.text.clone()).tone(b.tone))
-    });
     let facts = row()
-        .flex_none()
         .gap(space::MD)
         .child(owner_cell)
-        .children(branch_cell)
+        .child(badge_cell(
+            "branch",
+            ix,
+            width::letters(if wide { 30 } else { 12 }),
+            st.branch.as_ref(),
+        ))
         .child(badge_cell(
             "state",
             ix,
@@ -615,7 +589,7 @@ fn worktree_row(ix: usize, wt: &WorktreeRow, st: &rows::CheckoutState) -> ListRo
 }
 
 impl Repositories {
-    fn summarize(&self, all_groups: &[Group], cx: &App) -> (usize, Vec<CleanWorktree>) {
+    fn summarize(&self, all_groups: &[Group], cx: &App) -> (usize, Vec<(String, String)>) {
         let mut troubled = 0usize;
         let mut clean = Vec::new();
         for g in all_groups {
@@ -632,13 +606,7 @@ impl Repositories {
                         troubled += 1;
                     }
                     if merged && wt.owner.removable() {
-                        clean.push(CleanWorktree {
-                            path: wt.path.clone(),
-                            repo: wt.main.clone(),
-                            repo_name: r.name.clone(),
-                            name: wt.name.clone(),
-                            owner: wt.owner.label(),
-                        });
+                        clean.push((wt.main.clone(), wt.path.clone()));
                     }
                 }
             }
@@ -699,7 +667,7 @@ impl Repositories {
 impl Render for Repositories {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.wide = window.viewport_size().width > width::table();
-        let find = self.find.read(cx).value().trim().to_lowercase();
+        let find = self.find.read(cx).value().trim().to_owned();
         let w = Workspace::get(cx);
         let scope = w.scope().clone();
         let has_repos = !w.repos().is_empty();
@@ -738,7 +706,7 @@ impl Render for Repositories {
         let more = icon_button("repositories.more", Icon::More, "More");
         let filter_bar = has_repos.then(|| self.filter_bar(troubled, cx));
         let nothing = if !find.is_empty() {
-            Some("No repository has this in its name.")
+            Some(add::NOT_FOUND)
         } else if self.needs_hand {
             Some("Nothing needs a hand.")
         } else {
@@ -746,7 +714,7 @@ impl Render for Repositories {
             listing_note(cx).or(Some(empty_msg))
         };
         let cleanup_row = (find.is_empty() && !self.needs_hand)
-            .then(|| self.render_cleanup(clean_trees, cx))
+            .then(|| Self::render_cleanup(clean_trees))
             .flatten();
 
         div()
@@ -771,6 +739,5 @@ impl Render for Repositories {
                     .filter(|(_, on)| *on)
                     .map(|(add, _)| add.clone()),
             )
-            .children(self.cleanup.clone())
     }
 }

@@ -2,17 +2,17 @@
 
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, Global, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder,
+    AnyElement, App, Div, ElementId, Entity, Global, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder,
 };
 
 type Observed = ObservedElement<Stateful<Div>>;
 
-use crate::basis::{Text, column, heading, row, small, title};
-use crate::controls::Button;
+use crate::basis::{Text, column, heading, row, small, tiny, title};
+use crate::controls::{Button, FieldState, field, tip};
 use crate::tokens::{height, radius, space, width};
-use crate::{Tone, colors};
+use crate::{Tone, colors, fuzzy};
 
 /// The letters of room its words have at least; a control that leaves less goes under them.
 const WORDS: usize = 20;
@@ -24,8 +24,8 @@ pub struct Sought(pub SharedString);
 impl Global for Sought {}
 
 fn marked(name: &str, text: Text, cx: &App) -> Div {
-    let sought = cx.try_global::<Sought>().map(|s| s.0.to_lowercase());
-    let hit = sought.is_some_and(|s| !s.is_empty() && name.to_lowercase().contains(&s));
+    let sought = cx.try_global::<Sought>().filter(|s| !s.0.is_empty());
+    let hit = sought.is_some_and(|s| fuzzy::find(&s.0, name).is_some());
     div()
         .flex()
         .child(div().min_w_0().child(text).when(hit, |d| {
@@ -37,8 +37,10 @@ fn marked(name: &str, text: Text, cx: &App) -> Div {
 pub struct Setting {
     id: ElementId,
     name: SharedString,
+    file: bool,
     lead: Option<AnyElement>,
     about: Option<(ElementId, SharedString)>,
+    tip: Option<SharedString>,
     tone: Tone,
     controls: Vec<AnyElement>,
     under: Vec<AnyElement>,
@@ -48,8 +50,10 @@ pub fn setting(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Setti
     Setting {
         id: id.into(),
         name: name.into(),
+        file: false,
         lead: None,
         about: None,
+        tip: None,
         tone: Tone::Dim,
         controls: Vec::new(),
         under: Vec::new(),
@@ -57,6 +61,12 @@ pub fn setting(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Setti
 }
 
 impl Setting {
+    /// The name is of files: cut in the middle, so that its end tells it apart.
+    pub fn file(mut self) -> Self {
+        self.file = true;
+        self
+    }
+
     /// A mark before the name.
     pub fn lead(mut self, mark: impl IntoElement) -> Self {
         self.lead = Some(mark.into_any_element());
@@ -70,6 +80,12 @@ impl Setting {
     /// The line about it is news, found by an `id` of its own.
     pub fn says(mut self, id: impl Into<ElementId>, line: impl Into<SharedString>) -> Self {
         self.about = Some((id.into(), line.into()));
+        self
+    }
+
+    /// What the line about it leaves out.
+    pub fn tip(mut self, words: impl Into<SharedString>) -> Self {
+        self.tip = Some(words.into());
         self
     }
 
@@ -93,12 +109,20 @@ impl Setting {
 
 impl RenderOnce for Setting {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let name = small(self.name.clone()).whole();
+        let name = match self.file {
+            true => name.elides_middle(),
+            false => name,
+        };
         let words = column()
             .flex_grow(1.)
             .flex_basis(width::letters(WORDS))
             .gap(space::XS / 2.)
-            .child(marked(&self.name, small(self.name.clone()), cx))
-            .children(self.about.map(|(id, line)| said(id, line, self.tone)));
+            .child(marked(&self.name, name, cx))
+            .children(self.about.map(|(id, line)| {
+                let line = said(id, line, self.tone);
+                line.when_some(self.tip, |line, words| line.tooltip(tip(words)))
+            }));
         let line = row()
             .flex_1()
             .flex_wrap()
@@ -121,6 +145,19 @@ impl RenderOnce for Setting {
             .child(line)
             .children(self.under)
     }
+}
+
+/// A field under its name.
+pub fn named(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    state: &Entity<FieldState>,
+) -> impl IntoElement {
+    column()
+        .w_full()
+        .gap(space::XS)
+        .child(tiny(name).dim())
+        .child(field(id, state, name))
 }
 
 /// A small line that says how something went, read out as it changes.

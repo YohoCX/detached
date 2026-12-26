@@ -9,14 +9,13 @@ use gpui_kit::{
 };
 use kit::basis::{column, row, small, tiny, title};
 use kit::controls::tip;
-use kit::fmt::{count, tokens};
+use kit::fmt::{count, tokens, took_ms};
 use kit::theme::Tone;
 use kit::tokens::{DOT, HAIR, bars, radius, space, width};
 
-use super::format::{
-    as_of_date, cost, cost_missing, cost_source, share, share_tip, time, tokens_split,
-};
+use super::format::{cost, cost_missing, cost_source, share, share_tip, tokens_split};
 use super::view::MachineNote;
+use crate::util::{at, now};
 
 /// How wide a day may be, in letters.
 const BAR_MOST: usize = 6;
@@ -64,7 +63,7 @@ pub(super) fn sums(t: &Totals, notes: &[MachineNote], cx: &App) -> AnyElement {
         .child(sum(
             "usage.total.time",
             "Agent time",
-            time(t.duration_ms),
+            took_ms(t.duration_ms),
             "while a turn ran".into(),
         ));
     column()
@@ -81,7 +80,7 @@ pub(super) fn sums(t: &Totals, notes: &[MachineNote], cx: &App) -> AnyElement {
 pub(super) fn machines(notes: &[MachineNote]) -> Option<impl IntoElement + use<>> {
     let words = |note: &MachineNote| match note {
         MachineNote::AsOf { name, saved_at_ms } => {
-            format!("{name}: as of {}", as_of_date(*saved_at_ms))
+            format!("{name}: as of {}", at(saved_at_ms / 1000, now()))
         }
         MachineNote::Missing { name } => format!("{name} could not be reached"),
     };

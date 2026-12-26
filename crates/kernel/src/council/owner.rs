@@ -94,9 +94,7 @@ pub(crate) fn round_mission(
     if let Some(council) = live::find_in(scope, cx, repo, task, run) {
         return Some(council_mission(scope, council.read(cx), cx));
     }
-    let rounds = (Workspace::get(cx).scope().id() == scope)
-        .then(|| super::loaded_rounds(cx, repo))
-        .flatten()?;
+    let rounds = super::loaded_rounds_in(cx, scope, repo)?;
     let state = rounds.records.get(&(task.to_owned(), run.to_owned()))?;
     let mut askers = state.askers.iter();
     let id = askers
@@ -108,19 +106,16 @@ pub(crate) fn round_mission(
 
 /// The mission whose Council or Fix the session `id` works for.
 pub fn run_mission(id: EntityId, cx: &App) -> Option<(String, String)> {
-    let scope = Workspace::get(cx).scope().id();
     let is = |s: &Entity<Session>| s.entity_id() == id;
-    let councils = live::all(cx);
-    let council = councils
-        .iter()
+    let council = live::everywhere(cx)
         .map(|c| c.read(cx))
         .find(|c| c.live.iter().any(|p| p.session.as_ref().is_some_and(is)))
-        .map(|c| council_mission(scope, c, cx));
+        .map(|c| (c.scope(), council_mission(c.scope(), c, cx)));
     let fix = || {
-        let mut all = fixes::all(cx).map(|f| f.read(cx));
+        let mut all = fixes::everywhere(cx).map(|f| f.read(cx));
         let fix = all.find(|f| f.session.as_ref().is_some_and(is))?;
-        Some(fix_mission(scope, fix, cx))
+        Some((&fix.scope, fix_mission(&fix.scope, fix, cx)))
     };
-    let (session, _) = council.or_else(fix)?;
+    let (scope, (session, _)) = council.or_else(fix)?;
     Some((scope.workspace.clone(), session))
 }

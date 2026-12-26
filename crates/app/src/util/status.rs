@@ -34,6 +34,7 @@ fn of(index: char, worktree: char, conflicted: bool) -> Status {
     }
 }
 
+/// For the narrow tree, where every file stands.
 pub fn letter(s: Status) -> &'static str {
     match s {
         Status::Modified => "M",
@@ -45,12 +46,21 @@ pub fn letter(s: Status) -> &'static str {
     }
 }
 
-/// Of its letter.
+pub fn word(s: Status) -> &'static str {
+    match s {
+        Status::Modified => "changed",
+        Status::Renamed => "renamed",
+        Status::Added | Status::Untracked => "new",
+        Status::Deleted => "deleted",
+        Status::Conflict => "conflict",
+    }
+}
+
 pub fn tone(s: Status) -> Tone {
     match s {
         Status::Added | Status::Untracked => Tone::Good,
         Status::Deleted | Status::Conflict => Tone::Bad,
-        Status::Renamed | Status::Modified => Tone::Dim,
+        Status::Renamed | Status::Modified => Tone::Runs,
     }
 }
 
@@ -73,7 +83,6 @@ mod tests {
             ]
         );
         assert_eq!(of('?', '?', false), Status::Untracked);
-        assert_eq!(letter(of('U', 'U', true)), "C");
-        assert_eq!(letter(Status::Untracked), "U");
+        assert_eq!(word(of('U', 'U', true)), "conflict");
     }
 }

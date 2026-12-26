@@ -1,15 +1,16 @@
 use std::time::Duration;
 
 use detached_core::adapters::{self, Provider};
-use detached_core::backend::{Cause, Failure};
+use detached_core::backend::{Cause, Failure, Limit};
 use detached_core::chat_settings::Preset;
 use detached_core::limits::{self, Snapshot};
-use gpui::{App, Entity, Task};
+use gpui::{App, Context, Entity, Task};
 
-use super::Session;
+use super::{Session, State};
 use crate::calls::{Call, Reply, Scope, ScopeId, invalid};
 use crate::resource::{self, On, Policy, Resource};
 use crate::settings::Settings;
+use crate::{blocking, clock};
 
 pub fn get(cx: &mut App, scope: Scope) -> Entity<Resource<Snapshot>> {
     resource::named_for_view(
@@ -50,26 +51,136 @@ pub(crate) fn limited(failure: &Failure) -> bool {
 
 /// When the limit that failed the last turn of `s` resets: as reported, else by the saved windows.
 pub(crate) fn reset_after(s: &Session, failure: &Failure, cx: &App) -> Task<Option<u64>> {
-    let now = detached_core::council::record::now().max(0) as u64;
     if let Some(Cause::RateLimited { resets }) = failure.cause {
-        return Task::ready((resets > now).then_some(resets));
+        return Task::ready((resets > clock::now(cx)).then_some(resets));
     }
+    let metrics = s.turn_metrics().or(s.last_run().map(|run| &run.metrics));
+    let model = metrics.and_then(|m| m.model.as_deref());
+    let model = model.or(s.option("model")).map(String::from);
+    saved(s, model, limits::reset, cx)
+}
+
+/// What the saved windows of the account of `s` say about `model`.
+fn saved<R: Send + 'static>(
+    s: &Session,
+    model: Option<String>,
+    ask: fn(&[Limit], Option<&str>, u64) -> Option<R>,
+    cx: &App,
+) -> Task<Option<R>> {
     let (core, provider, account) = (
         crate::core(cx).clone(),
         s.spec.provider.id,
         s.account.clone(),
     );
-    let metrics = s.turn_metrics().or(s.last_run().map(|run| &run.metrics));
-    let model = metrics.and_then(|m| m.model.as_deref());
-    let model = model.or(s.option("model")).map(String::from);
-    crate::blocking::run(cx, move || {
+    let now = clock::now(cx);
+    blocking::run(cx, move || {
         let (saved, preset) = (
             Snapshot::load(&core).ok()?,
             Preset::read(&core.get_settings()),
         );
         let model = preset.resolve(provider, model.as_deref());
-        limits::reset(saved.windows(provider, account.as_ref()), model, now)
+        // A conversation that does not run knows no account.
+        let windows = match &account {
+            Some(_) => saved.windows(provider, account.as_ref()),
+            None => saved.current(provider),
+        };
+        ask(windows, model, now)
     })
+}
+
+impl Session {
+    /// When the limit that stopped its last turn resets, in ms since the epoch.
+    pub fn limited_until(&self) -> Option<u64> {
+        self.out_until.or(self.resume_at)
+    }
+
+    /// An older host tells only of the waits, and knows no `try_now`.
+    pub fn can_try_now(&self) -> bool {
+        self.out_until.is_some()
+    }
+
+    pub fn waits_for_reset(&self) -> bool {
+        self.resume_at.is_some()
+    }
+
+    /// Says until `at` that the limit is out, in every way of working.
+    pub(crate) fn limit_out(&mut self, at: u64, cx: &mut Context<Self>) {
+        self.out_until = Some(at);
+        self.task(cx, async move |this, cx| {
+            clock::until(at, cx).await;
+            this.update(cx, |s, cx| {
+                s.out_until.take_if(|until| *until == at);
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    /// Goes on with the turn the limit stopped.
+    pub fn try_now(&mut self, cx: &mut Context<Self>) {
+        if self.is_mirror() || self.limited_until().is_none() {
+            return;
+        }
+        match self.state {
+            State::Idle => {
+                let wake = self.waits_for_reset() && self.resume_wakes;
+                self.forget_waits();
+                self.take_up(wake, cx);
+            }
+            State::Ended(_) => {
+                self.resume = true;
+                self.restart_at = Some(cx.background_executor().now());
+                cx.notify();
+            }
+            State::Starting | State::Running => {}
+        }
+    }
+
+    /// Whether it waits for the reset is up to the way of working.
+    pub(crate) fn way_changed(&mut self, cx: &mut Context<Self>) {
+        let waits = self.waits_for_reset();
+        if self.unattended() {
+            if let Some(at) = self
+                .out_until
+                .filter(|_| !waits && self.state == State::Idle)
+            {
+                self.wait_for_reset(at, false, cx);
+            }
+        } else if waits {
+            self.resume_at = None;
+            self.return_queue();
+        }
+        cx.notify();
+    }
+
+    /// With a model that no full limit counts, what the limit held goes on.
+    pub(crate) fn model_picked(&mut self, model: &str, cx: &mut Context<Self>) {
+        let Some(at) = self.limited_until() else {
+            return;
+        };
+        let free = saved(
+            self,
+            Some(model.into()),
+            |windows, model, now| (!limits::used_up(windows, model, now)).then_some(()),
+            cx,
+        );
+        self.task(cx, async move |this, cx| {
+            if free.await.is_none() {
+                return;
+            }
+            this.update(cx, |s, cx| {
+                if s.limited_until() != Some(at) {
+                    return;
+                }
+                match s.waits_for_reset() {
+                    true => s.try_now(cx),
+                    false => s.out_until = None,
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+    }
 }
 
 #[cfg(test)]

@@ -1,15 +1,22 @@
 //! What is kept of a session's panel, chats and files while they are not open.
 
+use std::path::PathBuf;
+
 use gpui_kit::base::dock::{DockArea, DockAreaState, PanelInfo, PanelState};
 use gpui_kit::{App, Entity};
+use kernel::calls::{FileSource, ScopeId};
 use kernel::doc::Doc;
+use kernel::own::{every, owned};
 use kernel::ui_state;
 use serde::{Deserialize, Serialize};
 
 use super::held::{self, Held, Saved as SavedHeld};
 use super::place::Place;
 use super::terminals::{SavedStrip, Strip};
-use super::{Layouts, VERSION, current_area, doc, file_tabs, layout_key, panes, session_key};
+use super::{
+    Layouts, SavedChats, VERSION, current_area, doc, file_tabs, layout_key, panes, session_key,
+    tabs_in,
+};
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct SavedLayout {
@@ -60,7 +67,7 @@ pub(super) fn persist(key: &str, area: &Entity<DockArea>, cx: &mut App) {
     } else {
         ui_state::get::<SavedLayout>(key, cx).map_or(0, |s| s.focus)
     };
-    let layouts = cx.try_global::<Layouts>();
+    let layouts = owned::<Layouts>(cx);
     let dump = |held: Option<&Held>| held.map_or_else(SavedHeld::default, |h| h.dump(cx));
     let chats = dump(layouts.and_then(|l| l.chats.get(key)));
     let files = dump(layouts.and_then(|l| l.files.get(key)));
@@ -80,8 +87,8 @@ pub(super) fn persist(key: &str, area: &Entity<DockArea>, cx: &mut App) {
 }
 
 pub(super) fn persist_key(key: &str, cx: &mut App) {
-    let area = cx.try_global::<Layouts>();
-    if let Some(area) = area.and_then(|l| l.areas.get(key)).cloned() {
+    let area = owned::<Layouts>(cx);
+    if let Some((_, area)) = area.and_then(|l| l.areas.get(key)).cloned() {
         persist(key, &area, cx);
     }
 }
@@ -96,9 +103,37 @@ pub(super) fn saved_focus(cx: &App) -> usize {
     ui_state::get::<SavedLayout>(&layout_key(cx), cx).map_or(0, |layout| layout.focus)
 }
 
-pub(super) fn session_layout(workspace: &str, session: &str, cx: &App) -> Option<SavedLayout> {
-    ui_state::get::<SavedLayout>(&session_key(workspace, session), cx)
-        .filter(|layout| layout.dock.version == Some(VERSION))
+pub(super) fn session_layout(key: &str, cx: &App) -> Option<SavedLayout> {
+    ui_state::get::<SavedLayout>(key, cx).filter(|layout| layout.dock.version == Some(VERSION))
+}
+
+/// The files in the session's tabs that were not on screen yet: a draft of theirs is on disk alone.
+pub(crate) fn unseen_files(scope: &ScopeId, session: &str, cx: &App) -> Vec<PathBuf> {
+    let Some(mut layout) = session_layout(&scope.ui_key("session", &[session, "layout"]), cx)
+    else {
+        return vec![];
+    };
+    layout.gather(&scope.workspace, session);
+    let mut seen = tabs_in(scope, cx);
+    seen.retain(|tab| tab.read(cx).view.is_some());
+    let files = layout.files.tabs.iter();
+    files
+        .filter_map(|tab| saved_doc(tab, &scope.workspace, session))
+        .filter(|doc| {
+            let mut seen = seen.iter().map(|tab| tab.read(cx));
+            !seen.any(|tab| tab.session.as_deref() == Some(session) && tab.doc == *doc)
+        })
+        .filter_map(|doc| match doc {
+            Doc::File(at) => FileSource::Repo {
+                repo: at.repo,
+                rev: at.rev,
+                path: at.path,
+            }
+            .draft_path(),
+            Doc::Loose(path) => FileSource::Loose(path).draft_path(),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The document of a tab of this session that was saved open.
@@ -117,10 +152,8 @@ pub(super) fn saved_doc(panel: &PanelState, workspace: &str, session: &str) -> O
 
 pub(crate) fn session_chats(workspace: &str, session: &str, cx: &App) -> Vec<(String, u32)> {
     let key = session_key(workspace, session);
-    let Some(layouts) = cx.try_global::<Layouts>() else {
-        return vec![];
-    };
-    if let Some(chats) = layouts.chats.get(&key) {
+    let mut layouts = every::<Layouts>(cx);
+    if let Some(chats) = layouts.find_map(|(_, l)| l.chats.get(&key)) {
         return chats
             .tabs
             .iter()
@@ -130,12 +163,15 @@ pub(crate) fn session_chats(workspace: &str, session: &str, cx: &App) -> Vec<(St
             })
             .collect();
     }
-    layouts
-        .saved_chats
+    let Some(saved) = cx.try_global::<SavedChats>() else {
+        return vec![];
+    };
+    saved
+        .0
         .borrow_mut()
         .entry(key)
         .or_insert_with(|| {
-            let Some(mut layout) = session_layout(workspace, session, cx) else {
+            let Some(mut layout) = session_layout(&session_key(workspace, session), cx) else {
                 return vec![];
             };
             layout.gather(workspace, session);

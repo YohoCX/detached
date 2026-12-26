@@ -18,6 +18,7 @@ use kit::basis::{Icon, column};
 use kit::controls::{
     Button, FieldEvent, FieldState, button, field, icon_button, segmented, toggle,
 };
+use kit::fmt::{count, human_bytes};
 use kit::patterns::{Setting, said, setting, settings, settings_page};
 use kit::tokens::space;
 
@@ -215,7 +216,7 @@ fn state(r: &Row, a: &Agents, config: &Config) -> (String, Tone) {
         State::Downloading { received, total } => {
             let done = match total {
                 Some(t) if t > 0 => format!("{}%", received * 100 / t),
-                _ => format!("{:.1} MB", received as f64 / 1e6),
+                _ => human_bytes(received),
             };
             return (format!("Downloading {part}: {done}"), Tone::Dim);
         }
@@ -268,17 +269,16 @@ impl Page {
         let old = kernel::chat::outdated(&self.scope.id().machine, p, cx).len();
         if old > 0 {
             let restart = move || Edit::Restart(id.into());
-            let tip = match old {
-                1 => "1 mission moves to the new version".into(),
-                n => format!("{n} missions move to the new version"),
-            };
+            let tip = count(old, "mission moves", "missions move") + " to the new version";
             buttons.push(
                 self.act(at(id, "restart"), "Restart all", restart, cx)
                     .tip(tip),
             );
         }
+        let missing = r.cli.is_none() && a.loaded() && !config.cli.contains_key(id);
         let offer = (a.offer(id)).filter(|e| r.installed.current.as_ref() != Some(&e.version));
-        if let Some(offer) = offer.filter(|_| config.adapter(p).is_some() && !r.busy()) {
+        let fits = config.adapter(p).is_some() && !missing && !r.busy();
+        if let Some(offer) = offer.filter(|_| fits) {
             let version = offer.version.clone();
             let label = match r.installed.current {
                 Some(_) => "Update",
@@ -294,12 +294,11 @@ impl Page {
         let line = match &r.cli {
             Some(cli) if cli.login == LoginStatus::LoggedIn => None,
             Some(cli) => Some(("login", "Log in", adapters::login(p, &cli.path))),
-            None => adapters::installer(p)
-                .filter(|_| a.loaded() && !config.cli.contains_key(id))
-                .map(|line| ("installer", "Install", line.to_string())),
+            None => missing.then(|| ("installer", "Install", adapters::installer(p).to_owned())),
         };
         buttons.extend(line.map(|(what, label, line)| {
-            button(at(id, what), label).on_click(cx.listener(move |page, _, window, cx| {
+            let run = button(at(id, what), label).tip(format!("Runs {line}"));
+            run.on_click(cx.listener(move |page, _, window, cx| {
                 page.run(id, what == "installer", &line, window, cx);
             }))
         }));
@@ -314,7 +313,7 @@ impl Page {
         let about = match found.map(Path::display) {
             Some(_) if own => "Your own path".into(),
             Some(path) => format!("Found at {}", shorten_home(&path.to_string())),
-            None => format!("{} is not on this machine's path", p.cli),
+            None => format!("{} is not on the path", p.cli),
         };
         let program = setting(at(id, "program"), "Program")
             .says(at(id, "found"), about)
@@ -358,6 +357,7 @@ impl Page {
         let on = config.shows(p);
         let (line, tone) = match on {
             true => state(r, a, config),
+            false if r.cli.is_some() => ("Installed, turned off".into(), Tone::Dim),
             false => ("Off".into(), Tone::Dim),
         };
         let switch = toggle(at(id, "enabled"), format!("Use {}", p.name))

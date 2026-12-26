@@ -5,13 +5,16 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::mode::{self, Mode, Seat, Stage};
+use super::mode::{self, Mode, Stage};
 use super::record::{Found, REBUT, State, Status};
 use super::run::{Preview, Start};
+use super::seats;
 use crate::adapters::{
     self, ANTIGRAVITY, CLAUDE, CODEX, Config as AdapterConfig, PROVIDERS, Provider, RepoTrust,
 };
 use crate::backend;
+use crate::chat_settings::Preset;
+use crate::error::Result;
 use crate::state::AppState;
 
 pub const MAX_REBUT_ROUNDS: u32 = 2;
@@ -100,41 +103,6 @@ pub fn adapter_config(core: &AppState) -> AdapterConfig {
         .unwrap_or_default()
 }
 
-/// Puts Claude in the place of every other provider in `mode`; whether there was one.
-pub(super) fn claude_only(m: &mut Mode) -> bool {
-    let other = |model: &String| mode::provider(model).0.id != CLAUDE.id;
-    let mut changed = false;
-    if m.debate() {
-        if m.roster.iter().any(|s| s.provider != CLAUDE.id) {
-            changed = true;
-            m.roster.truncate(2);
-            for (i, s) in m.roster.iter_mut().enumerate() {
-                s.provider = CLAUDE.id.into();
-                s.model = if i == 0 { "opus" } else { "sonnet" }.into();
-            }
-        }
-    } else {
-        for s in m.roster.iter_mut().filter(|s| s.provider != CLAUDE.id) {
-            (s.provider, s.model, changed) = (CLAUDE.id.into(), "opus".into(), true);
-        }
-    }
-    changed |= m.verifiers.iter().any(other);
-    m.verifiers.retain(|v| !other(v));
-    for one in [
-        &mut m.merge,
-        &mut m.synthesizer,
-        &mut m.cluster,
-        &mut m.rank,
-    ] {
-        changed |= one.as_ref().is_some_and(other);
-        *one = one.take().filter(|v| !other(v));
-    }
-    if changed && m.debate() && m.synthesizer.is_none() {
-        m.synthesizer = Some("sonnet".into());
-    }
-    changed
-}
-
 fn used_providers(mode: &Mode) -> Vec<&'static Provider> {
     let mut out: Vec<&'static Provider> = Vec::new();
     let mut push = |p: &'static Provider| {
@@ -142,17 +110,11 @@ fn used_providers(mode: &Mode) -> Vec<&'static Provider> {
             out.push(p);
         }
     };
-    for s in &mode.roster {
-        push(mode::provider(&s.model()).0);
+    for seat in mode.roster.iter().chain(&mode.later) {
+        push(mode::provider(&seat.model()).0);
     }
     for v in &mode.verifiers {
         push(mode::provider(v).0);
-    }
-    for m in [&mode.merge, &mode.synthesizer, &mode.cluster, &mode.rank]
-        .into_iter()
-        .flatten()
-    {
-        push(mode::provider(m).0);
     }
     out
 }
@@ -161,24 +123,11 @@ fn block_reason<'a>(pv: &'a Preview, p: &Provider) -> Option<&'a str> {
     if p.repo_trust != RepoTrust::RequireTrust {
         return None;
     }
-    pv.refuses(p)
-        .or_else(|| (!pv.accepted).then_some("the subject's agent settings are not accepted"))
-}
-
-fn strip_blocked(m: &mut Mode, is_blocked: impl Fn(&str) -> bool) {
-    let blocked_model = |model: &String| is_blocked(mode::provider(model).0.id);
-    for s in m.roster.iter_mut().filter(|s| is_blocked(&s.provider)) {
-        (s.provider, s.model) = (CLAUDE.id.into(), "opus".into());
-    }
-    m.verifiers.retain(|v| !blocked_model(v));
-    for one in [
-        &mut m.merge,
-        &mut m.synthesizer,
-        &mut m.cluster,
-        &mut m.rank,
-    ] {
-        *one = one.take().filter(|v| !blocked_model(v));
-    }
+    let unaccepted = (!pv.accepted).then_some("the subject's agent settings are not accepted");
+    // Nothing keeps Antigravity's reads inside the subject.
+    let loose = !pv.trust.trusted && p.id == ANTIGRAVITY.id;
+    let loose = loose.then_some("it needs a place where agents may work");
+    pv.refuses(p).or(unaccepted).or(loose)
 }
 
 fn push_block_limits(blocked: &[(&'static Provider, &str)], limits: &mut Vec<String>) {
@@ -195,33 +144,23 @@ fn push_block_limits(blocked: &[(&'static Provider, &str)], limits: &mut Vec<Str
             [one] => (String::from(*one), "does not run"),
             many => (many.join(" and "), "do not run"),
         };
-        limits.push(format!(
-            "cross-provider verification unavailable: {why}, so {who} {verb}"
-        ));
+        limits.push(format!("{who} {verb} here: {why}"));
     }
 }
 
+/// Seats `mode` for `s`. An agent the subject's own settings keep from running stays out whoever
+/// chose it, and `limits` say so. Its answer is the model of the scouts.
 pub(super) fn configure_mode(
     core: &AppState,
     mode: &mut Mode,
     s: &Start,
     pv: &Preview,
     limits: &mut Vec<String>,
-) -> String {
-    let cfg = adapter_config(core);
-    seat_mode(mode, &cfg);
-    mode::sit(mode, s.depth, &s.lenses);
-    for r in &s.roles {
-        if !mode.roster.iter().any(|x| &x.role == r) {
-            mode.roster.push(Seat {
-                role: r.clone(),
-                ..mode.roster[0].clone()
-            });
-        }
-    }
-    if s.codex {
-        mode.verifiers.insert(0, CODEX.id.into());
-    }
+) -> Result<String> {
+    let (cfg, preset) = (adapter_config(core), Preset::read(&core.get_settings()));
+    let own = mode.clone();
+    seats::seat(mode, s, &cfg, &preset);
+    s.who.check(core, mode, &preset)?;
     let (debate, env) = (mode.debate(), core.env());
     let no_cli = |p: &Provider| {
         let setting = cfg.cli.get(p.id).map(String::as_str);
@@ -235,27 +174,24 @@ pub(super) fn configure_mode(
             safe_cfg.set_enabled(p, false);
         }
     }
+    safe_cfg.claude |= !PROVIDERS.iter().any(|p| safe_cfg.shows(p));
     let blocked_used: Vec<(&'static Provider, &str)> = used_providers(mode)
         .into_iter()
         .filter_map(|p| Some((p, reason(p)?)))
         .collect();
     if !blocked_used.is_empty() {
-        let is_blocked = |id: &str| blocked_used.iter().any(|(p, _)| p.id == id);
-        let fallback_claude = !PROVIDERS
-            .iter()
-            .any(|p| p.id != CLAUDE.id && safe_cfg.shows(p));
-        if mode.debate() && fallback_claude {
-            claude_only(mode);
-        } else if mode.debate() {
-            seat_mode(mode, &safe_cfg);
-            mode::sit(mode, s.depth, &s.lenses);
-            strip_blocked(mode, is_blocked);
-        } else {
-            strip_blocked(mode, is_blocked);
-        }
+        let s = Start {
+            who: s.who.pinned(mode),
+            ..s.clone()
+        };
+        *mode = own;
+        seats::seat(mode, &s, &safe_cfg, &preset);
         push_block_limits(&blocked_used, limits);
     }
-    scout_model(&safe_cfg)
+    Ok(match s.who.all.provider.as_deref() {
+        Some(p) if p != CLAUDE.id && safe_cfg.on(p).is_ok() => p.into(),
+        _ => scout_model(&safe_cfg),
+    })
 }
 
 pub fn cases(state: &State) -> Vec<(String, String)> {
@@ -317,19 +253,6 @@ pub fn seat_mode(mode: &mut Mode, cfg: &AdapterConfig) {
     {
         let p = enabled[0];
         mode.synthesizer = Some(if p.id == CLAUDE.id { "sonnet" } else { p.id }.into());
-    }
-}
-
-pub fn who_summary(cfg: &AdapterConfig) -> String {
-    let enabled: Vec<&'static Provider> =
-        PROVIDERS.iter().copied().filter(|p| cfg.shows(p)).collect();
-    match enabled.as_slice() {
-        [] => "Claude takes part".into(),
-        [only] => format!("{} takes part", only.short_name),
-        many => {
-            let names: Vec<&str> = many.iter().map(|p| p.short_name).collect();
-            format!("{} take part", names.join(", "))
-        }
     }
 }
 

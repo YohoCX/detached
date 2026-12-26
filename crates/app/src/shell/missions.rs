@@ -6,7 +6,7 @@ use std::rc::Rc;
 use detached_core::sessions::{MAIN, Stage, Workset};
 use gpui_kit::base::{Button as BaseButton, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext, Axis, Context, Entity, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled,
     Subscription, WeakEntity, Window, div, prelude::FluentBuilder,
 };
@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Shell, data};
 use crate::chat::SessionChat;
-use crate::{chat, dock, pages, sessions, util};
+use crate::{chat, dock, pages, sessions, settings, util};
 
 const ORDER_PREFIX: &str = "missions.order";
 const FILTER_PREFIX: &str = "missions.filter";
@@ -64,16 +64,6 @@ impl Filter {
         }
     }
 }
-
-/// Rows that fit the active filter stay visible until the filter changes.
-#[derive(Default)]
-struct Held {
-    scope: Option<ScopeId>,
-    filter: Option<Filter>,
-    ids: HashSet<String>,
-}
-
-impl Global for Held {}
 
 #[derive(Clone)]
 struct Moved(String);
@@ -127,6 +117,16 @@ fn current(cx: &App) -> String {
     match dock::chat(cx).map(|tab| tab.read(cx).doc.clone()) {
         Some(Doc::Chat { repo, n }) if id == MAIN => chat_id(&repo, n),
         _ => id.to_owned(),
+    }
+}
+
+/// What waits for the person first, then what is ready, what works and what sleeps.
+fn place(state: State) -> u8 {
+    match state {
+        State::Waiting => 0,
+        State::Ready => 1,
+        State::Running => 2,
+        State::Quiet => 3,
     }
 }
 
@@ -269,12 +269,6 @@ fn filter_key(scope: &ScopeId) -> String {
 fn set_filter(filter: Option<Filter>, cx: &mut App) {
     let scope = Workspace::get(cx).scope().id().clone();
     ui_state::set(&filter_key(&scope), filter, cx);
-    if cx.has_global::<Held>() {
-        let held = cx.global_mut::<Held>();
-        held.scope = Some(scope);
-        held.filter = filter;
-        held.ids.clear();
-    }
 }
 
 fn toggle_filter(filter: Filter, cx: &mut App) {
@@ -342,41 +336,7 @@ fn move_mission(from: &str, onto: &str, cx: &mut App) {
     }
 }
 
-fn apply_filter(
-    all: Vec<Entry>,
-    scope: &ScopeId,
-    filter: Option<Filter>,
-    picked: Option<&str>,
-    cx: &mut App,
-) -> Vec<Entry> {
-    let Some(active) = filter else {
-        if cx.has_global::<Held>() {
-            let held = cx.global_mut::<Held>();
-            held.filter = None;
-            held.ids.clear();
-        }
-        return all;
-    };
-    let want = active.state();
-    let held = cx.default_global::<Held>();
-    if held.scope.as_ref() != Some(scope) || held.filter != Some(active) {
-        held.scope = Some(scope.clone());
-        held.filter = Some(active);
-        held.ids.clear();
-    }
-    for entry in &all {
-        if entry.state == want {
-            held.ids.insert(entry.id.clone());
-        }
-    }
-    held.ids.retain(|id| all.iter().any(|e| &e.id == id));
-    let kept = held.ids.clone();
-    all.into_iter()
-        .filter(|e| e.state == want || kept.contains(&e.id) || picked == Some(e.id.as_str()))
-        .collect()
-}
-
-fn plan(window: &Window, cx: &mut App) -> Plan {
+fn plan(shell: &mut Shell, window: &Window, cx: &App) -> Plan {
     let (scope, newest) = {
         let w = Workspace::get(cx);
         let scope = w.scope().id().clone();
@@ -413,8 +373,20 @@ fn plan(window: &Window, cx: &mut App) -> Plan {
             meta,
         });
     }
+    // The mission at hand goes up when it wants the person, and down only once it is left.
+    let at_hand = all.iter().find(|row| Some(&row.id) == picked.as_ref());
+    shell.held = at_hand.map(|row| {
+        let was = shell.held.take().filter(|(id, _)| *id == row.id);
+        let at = place(row.state);
+        (row.id.clone(), was.map_or(at, |(_, was)| was.min(at)))
+    });
+    all.sort_by_key(|row| match &shell.held {
+        Some((id, at)) if *id == row.id => *at,
+        _ => place(row.state),
+    });
     let has_any = !all.is_empty();
-    let rows = apply_filter(all, &scope, filter, picked.as_deref(), cx);
+    let fits = |entry: &Entry| filter.is_none_or(|filter| entry.state == filter.state());
+    let rows = all.into_iter().filter(fits).collect();
     Plan {
         counts,
         filter,
@@ -425,7 +397,10 @@ fn plan(window: &Window, cx: &mut App) -> Plan {
 }
 
 pub(super) fn step(by: isize, window: &mut Window, cx: &mut App) {
-    let rows = plan(window, cx).rows;
+    let Some(shell) = super::shell(window, cx) else {
+        return;
+    };
+    let rows = shell.update(cx, |shell, cx| plan(shell, window, cx).rows);
     if rows.is_empty() {
         return;
     }
@@ -439,7 +414,7 @@ pub(super) fn step(by: isize, window: &mut Window, cx: &mut App) {
 }
 
 pub(super) fn list(
-    shell: &Shell,
+    shell: &mut Shell,
     window: &mut Window,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement + use<> {
@@ -449,7 +424,7 @@ pub(super) fn list(
         rows,
         picked,
         has_any,
-    } = plan(window, cx);
+    } = plan(shell, window, cx);
     let show_head = has_any || filter.is_some();
     let empty_view = rows.is_empty().then_some(filter).flatten().map(|active| {
         let show_all = button("missions.show-all", "Show all").on_click(|_, window, cx| {
@@ -566,7 +541,7 @@ fn mission(
     let since = of
         .touched(cx)
         .map(|at| util::age((util::now() - at / 1000).max(0)));
-    let aside = meta.work.clone().or(since);
+    let aside = since.filter(|_| meta.work.is_none());
     let row = list_row(
         SharedString::from(format!("sessions.row.{id}")),
         name.clone(),
@@ -580,11 +555,22 @@ fn mission(
         None => row,
     };
     let tasks = kernel::workset::tasks::progress(cx, &id);
+    let under = tasks
+        .filter(|(done, total)| done < total)
+        .map(|(done, total)| format!("{done} of {total}"));
+    let under = [meta.work.clone(), under, meta.now.clone()]
+        .into_iter()
+        .flatten();
+    let under = under.collect::<Vec<_>>().join(" · ");
+    let row = row.under(match under.is_empty() {
+        true => meta.repositories.clone(),
+        false => under,
+    });
     let about = tasks
         .map(|(done, total)| format!("{done} of {total} tasks done"))
         .into_iter()
         .chain(meta.work)
-        .chain(meta.asks)
+        .chain(meta.now)
         .chain([meta.repositories])
         .collect::<Vec<_>>()
         .join("\n");
@@ -615,6 +601,7 @@ fn mission(
     let place = SharedString::from(format!("sessions.place.{id}"));
     movable(
         place,
+        Axis::Vertical,
         at,
         (Moved(id), name),
         row,
@@ -644,11 +631,11 @@ pub(super) fn acts(set: &Workset, spot: Spot, shell: WeakEntity<Shell>, cx: &App
         }))
         .item(item("add", "Add a repository…").on_click(with(sessions::provision::add)));
     if set.members.iter().any(|member| member.claims_path()) {
-        let set = set.clone();
+        let (id, name) = (set.id.clone(), set.name.clone());
         acts = acts.item(
-            item("worktrees", "Remove its worktrees from disk…").on_click(move |_, cx| {
-                let scope = Workspace::get(cx).scope().clone();
-                sessions::provision::cleanup(scope, set.clone(), cx);
+            item("worktrees", "Remove its worktrees from disk…").on_click(move |window, cx| {
+                let of = (Workspace::get(cx).scope().clone(), id.clone(), name.clone());
+                settings::remove_worktrees_of(vec![of], window, cx);
             }),
         );
     }
@@ -657,10 +644,11 @@ pub(super) fn acts(set: &Workset, spot: Spot, shell: WeakEntity<Shell>, cx: &App
             let repo = member.repo.clone();
             let name = Workspace::get(cx).name_of(&repo).to_owned();
             let id = SharedString::from(format!("without-{repo}"));
-            let of = set.id.clone();
+            let of = set.clone();
             let less = move |window: &mut Window, cx: &mut App| {
-                sessions::select(&of, window, cx);
-                sessions::provision::remove_member(repo.clone(), cx);
+                sessions::select(&of.id, window, cx);
+                let scope = Workspace::get(cx).scope().clone();
+                settings::take_out(scope, &of, repo.clone(), window, cx);
             };
             menu.item(item(id, name).on_click(less))
         });

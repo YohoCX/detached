@@ -46,11 +46,8 @@ pub fn bare_title(mr: &MergeRequest) -> &str {
     prefix.map_or(&mr.title, |d| mr.title[d.len()..].trim_start())
 }
 
-/// The page of one MR.
-pub(super) const PAGE: &str = "merge-request";
-
 pub(super) fn page(repo: &str, number: u64) -> Page {
-    Page::of(PAGE, format!("{number} {repo}"))
+    Page::of(pages::MERGE_REQUEST, format!("{number} {repo}"))
 }
 
 /// The view behind [`page`].

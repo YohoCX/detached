@@ -30,6 +30,7 @@ use kit::tokens::space;
 
 use crate::dock::{self, DocKind};
 use crate::panel::{self, Shelf, ToolSpec};
+use crate::window::confirm;
 
 pub fn register(cx: &mut App) {
     panel::register_tool(
@@ -39,8 +40,8 @@ pub fn register(cx: &mut App) {
             id: "tab.council",
             title: "Council",
             icon: Icon::Conductor,
-            shelf: Shelf::Hidden,
-            action: None,
+            shelf: Shelf::Add(25),
+            action: Some("panel.council"),
             badge: None,
             view: |_, cx| cx.new(list::List::new).into(),
             shown: None,
@@ -64,30 +65,22 @@ pub fn register(cx: &mut App) {
     );
 }
 
-/// The second click of a confirm in place: `Cancel`, then `label`.
-fn confirm(
+/// A button that asks `title` before it does `act`; `says` is what comes of it.
+fn asks_first(
     id: impl Into<ElementId>,
-    label: &'static str,
-    cancel: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    sure: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> [Button; 2] {
-    [
-        button("council.confirm.cancel", "Cancel")
-            .quiet()
-            .on_click(cancel),
-        button(id, label).bad().on_click(sure),
-    ]
+    words: &'static str,
+    [title, says]: [String; 2],
+    act: impl Fn(&mut Window, &mut App) + Clone + 'static,
+) -> Button {
+    button(id, words).quiet().on_click(move |_, window, cx| {
+        let go = (words, act.clone());
+        confirm("council.sure", title.clone(), says.clone(), go).show(window, cx);
+    })
 }
 
 /// "Plan review" for `plan-review`.
 fn mode_name(mode: &str) -> String {
-    capital(&mode.replace('-', " "))
-}
-
-fn capital(s: &str) -> String {
-    let mut c = s.chars();
-    c.next()
-        .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+    kit::fmt::capitalize(&mode.replace('-', " "))
 }
 
 fn selection_key(scope: &kernel::calls::ScopeId, repo: &str, task: &str, round: &str) -> String {

@@ -31,7 +31,7 @@ mod verify;
 
 pub use probe::{
     LoginStatus, antigravity_usage, cli_version, cli_version_until, installer, login, login_probe,
-    login_status, parse_antigravity_limits,
+    parse_antigravity_limits,
 };
 pub(crate) use providers::parse_tool_kind;
 pub use providers::{

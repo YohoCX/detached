@@ -8,7 +8,7 @@ use std::time::Duration;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use super::{Agents, Definition, Output, entry, get, scripts, start_run};
+use super::{Agents, Definition, Output, Unusable, entry, get, scripts, start_run};
 use crate::error::{Error, Result};
 use crate::git::worktree::cancelled;
 use crate::hash::{Sha256, sha256, sha256_hex};
@@ -65,21 +65,29 @@ fn fingerprint(def: &Definition) -> Result<String> {
     Ok(sha256_hex(input))
 }
 
-pub fn status(state: &AppState, repo: &Path, branch: &str, head: &str) -> Result<Status> {
+pub fn status(
+    state: &AppState,
+    repo: &Path,
+    branch: &str,
+    head: &str,
+) -> std::result::Result<Status, Unusable> {
     let Some(entry) = entry(state, repo, NAME)? else {
         return Ok(Status::Unconfigured);
     };
-    let def = entry.def.map_err(Error::Other)?;
+    let def = entry.def?;
     let bytes = match fs::read(log_dir(state, repo)?.join("latest.json")) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Status::Needed),
-        Err(e) => return Err(e.into()),
+        Err(e) => return Err(Error::from(e).into()),
     };
-    let checked: Checked = serde_json::from_slice(&bytes)?;
-    if checked.head != head || checked.branch != branch || checked.definition != fingerprint(&def)?
-    {
+    let definition = fingerprint(&def)?;
+    // A record that cannot be read is no answer: the check runs again.
+    let checked = serde_json::from_slice::<Checked>(&bytes).ok();
+    let Some(checked) = checked.filter(|checked| {
+        checked.head == head && checked.branch == branch && checked.definition == definition
+    }) else {
         return Ok(Status::Needed);
-    }
+    };
     Ok(if checked.exit_code == Some(0) {
         Status::Passed
     } else {
@@ -158,7 +166,7 @@ pub fn run_once_on(
     cancel: &Cancel,
 ) -> Result<Report> {
     if dispatch.is_empty() || !dispatch.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return Err(Error::Other("Invalid plan dispatch id.".into()));
+        return Err(Error::Other("Invalid dispatch id.".into()));
     }
     run_check(
         state,
@@ -212,13 +220,7 @@ fn run_check(
         match fs::read(path) {
             Ok(bytes) => {
                 let checked: Checked = serde_json::from_slice(&bytes)?;
-                let trust = crate::council::marks::checkout(state, repo)?;
-                if !trust.trusted {
-                    return Err(Error::Other(format!(
-                        "The check needs a trusted checkout: {}.",
-                        trust.why
-                    )));
-                }
+                crate::council::marks::require(state, repo)?;
                 if expected != Some((&checked.branch, &checked.head))
                     || checked.definition != fingerprint(&def)?
                     || checked.dispatch.as_deref() != dispatch
@@ -393,10 +395,46 @@ static FAILED_TEST: LazyLock<Regex> = LazyLock::new(|| {
     .expect("test pattern")
 });
 
+/// Tells the lines of a log that say a failure, each with those that belong to it.
+#[derive(Default)]
+struct Failures {
+    context: u8,
+}
+
+impl Failures {
+    fn has(&mut self, line: &str, hit: bool) -> bool {
+        if hit {
+            self.context = 16;
+        }
+        let belongs = hit
+            || line.starts_with(char::is_whitespace)
+            || line.is_empty()
+            || line.starts_with("at ")
+            || line.starts_with("Caused by:")
+            || line.split_once('(').is_some_and(|(frame, _)| {
+                frame.contains('.') && !frame.contains(' ') && line.ends_with(')')
+            });
+        let has = belongs && self.context > 0;
+        self.context = if has { self.context - 1 } else { 0 };
+        has
+    }
+}
+
+/// The places of the lines that say what failed, with those that belong to them.
+pub fn failed_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<usize> {
+    let mut failures = Failures::default();
+    let said = |(at, line): (usize, &str)| {
+        // A passed suite of a failed job counts its failures too.
+        let hit = FAILURE.is_match(&line.replace(" 0 fail", ""));
+        failures.has(line, hit).then_some(at)
+    };
+    lines.enumerate().filter_map(said).collect()
+}
+
 fn summarize(log: impl BufRead, cancel: &Cancel) -> Result<(String, Option<String>)> {
     let mut summary = String::new();
     let mut tail = VecDeque::new();
-    let mut context = 0;
+    let mut near = Failures::default();
     let mut failures = BTreeSet::new();
     let mut tests = BTreeSet::new();
     let mut truncated = false;
@@ -424,9 +462,6 @@ fn summarize(log: impl BufRead, cancel: &Cancel) -> Result<(String, Option<Strin
         if truncated {
             continue;
         }
-        if hit {
-            context = 16;
-        }
         let mut end = line.len().min(512);
         while !line.is_char_boundary(end) {
             end -= 1;
@@ -436,27 +471,14 @@ fn summarize(log: impl BufRead, cancel: &Cancel) -> Result<(String, Option<Strin
         } else {
             format!("{}…", &line[..end])
         };
-        if context > 0 {
-            if hit
-                || line.starts_with(char::is_whitespace)
-                || line.is_empty()
-                || line.starts_with("at ")
-                || line.starts_with("Caused by:")
-                || line.split_once('(').is_some_and(|(frame, _)| {
-                    frame.contains('.') && !frame.contains(' ') && line.ends_with(')')
-                })
-            {
-                if summary.len() + line.len() + 1 > SUMMARY {
-                    summary.push_str("… (more in the log)\n");
-                    truncated = true;
-                    continue;
-                }
-                summary.push_str(&line);
-                summary.push('\n');
-                context -= 1;
-            } else {
-                context = 0;
+        if near.has(&line, hit) {
+            if summary.len() + line.len() + 1 > SUMMARY {
+                summary.push_str("… (more in the log)\n");
+                truncated = true;
+                continue;
             }
+            summary.push_str(&line);
+            summary.push('\n');
         }
         if tail.len() == 12 {
             tail.pop_front();
@@ -484,6 +506,30 @@ mod tests {
     use crate::git::testutil::Sandbox;
     use crate::processes::{Definition, save, start};
 
+    #[cfg(unix)]
+    #[test]
+    fn a_check_on_a_commit_cannot_push() {
+        let sb = Sandbox::new();
+        let repo = crate::os::canonical(&sb.clone_pair("repo")).unwrap();
+        marks::mark_repo(&sb.state, repo.to_str().unwrap()).unwrap();
+        let def = Definition {
+            name: NAME.into(),
+            command: "git push origin HEAD:refs/heads/leaked".into(),
+            agents: Agents::Start,
+            ..Default::default()
+        };
+        save(&sb.state, &repo, &def).unwrap();
+        let head = sb.git(&repo, &["rev-parse", "HEAD"]);
+        let ran = run_once_on(&sb.state, &repo, "main", &head, "push", &Cancel::default());
+        let report = ran.unwrap();
+        assert_ne!(report.exit_code, Some(0));
+        let log = fs::read_to_string(report.log_path).unwrap();
+        assert!(log.contains("transport 'file' not allowed"), "{log}");
+        let origin = sb.path("origin.git");
+        let refs = sb.git(&origin, &["for-each-ref", "--format=%(refname)"]);
+        assert_eq!(refs, "refs/heads/main");
+    }
+
     #[test]
     fn a_check_runs_only_on_a_trusted_checkout_and_respects_agent_access() {
         let sb = Sandbox::new();
@@ -507,7 +553,7 @@ mod tests {
             check()
                 .unwrap_err()
                 .to_string()
-                .contains("trusted checkout")
+                .contains("Agents may not work here")
         );
         assert!(start(&sb.state, &checkout, &def, |_| {}).is_err());
         marks::mark_repo(&sb.state, main.to_str().unwrap()).unwrap();
@@ -547,6 +593,27 @@ mod tests {
         assert!(!marker.exists());
         assert_eq!(check().unwrap().exit_code, Some(0));
         assert!(marker.exists());
+    }
+
+    #[test]
+    fn a_damaged_record_of_a_check_asks_for_another_run() {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("repo");
+        marks::mark_repo(&sb.state, repo.to_str().unwrap()).unwrap();
+        let def = Definition {
+            name: NAME.into(),
+            command: "exit 0".into(),
+            agents: Agents::Start,
+            ..Default::default()
+        };
+        save(&sb.state, &repo, &def).unwrap();
+        run(&sb.state, &repo, sb.state.ops.id()).unwrap();
+        let head = sb.git(&repo, &["rev-parse", "HEAD"]);
+        let status = || status(&sb.state, &repo, "main", &head);
+        assert_eq!(status(), Ok(Status::Passed));
+        let latest = log_dir(&sb.state, &repo).unwrap().join("latest.json");
+        fs::write(latest, "{").unwrap();
+        assert_eq!(status(), Ok(Status::Needed));
     }
 
     #[test]

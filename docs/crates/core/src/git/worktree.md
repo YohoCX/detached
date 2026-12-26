@@ -8,7 +8,7 @@ covers:
 ## Purpose
 Creates and removes managed linked worktrees with hooks off, in the place and with the recipe
 of [write-managed-worktrees](../../../../decisions/2026-11-12-write-managed-worktrees.md).
-Callers: `core::api` (a repository's settings, New worktrees, [worktrees.md](../../../app/src/settings/worktrees.md)),
+Callers: `core::api` (the Worktrees tab of a repository's page, [worktrees.md](../../../app/src/settings/worktrees.md)),
 `sessions::provision` ([sessions.md](../sessions.md)), Council's Fix, and `hookless`/`sha` for
 pinned trees and acceptance. A plugin provider's recipe, its consent and `profile` output:
 [plugins.md](../plugins.md). Git runs through [runner](../git.md).
@@ -79,5 +79,5 @@ pinned trees and acceptance. A plugin provider's recipe, its consent and `profil
   `a_shared_recipe_asks_for_trust_before_it_runs`, `a_dirty_worktree_is_not_removed_without_force`,
   `repo_folders_with_one_basename_each_list_their_own_worktrees`.
 - `crates/app/tests/worktrees.rs`: `the_worktrees_page_creates_a_worktree_with_its_recipe_and_removes_it`,
-  `host_worktrees_use_the_host_recipe_and_the_menu_stops_teardown`.
+  `host_worktrees_use_the_host_recipe_and_the_sheet_stops_teardown`.
 - Run: `cargo test -p detached-core worktree`, `make ui-test t=worktrees`.

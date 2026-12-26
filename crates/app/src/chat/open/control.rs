@@ -1,4 +1,4 @@
-use gpui_kit::{App, Entity, Window};
+use gpui_kit::{App, Entity, Task, Window};
 use kernel::calls::{AskAnswer, ChatAction, Scope, ScopeId, WriteOutcome};
 use kernel::chat::Chat;
 use kernel::doc::Doc;
@@ -29,23 +29,28 @@ pub(crate) fn connected(chat: &Chat, cx: &App) -> bool {
 }
 
 pub(crate) fn command(chat: &Entity<Chat>, action: ChatAction, cx: &mut App) {
+    try_command(chat, action, cx).detach();
+}
+
+/// `command`, with whether it was done.
+pub(crate) fn try_command(chat: &Entity<Chat>, action: ChatAction, cx: &mut App) -> Task<bool> {
     let chat = chat.read(cx);
     let Some(scope) = route(chat.scope(), cx) else {
-        return kernel::activity::say("Host workspace is unavailable", true, cx);
+        kernel::activity::say("Host workspace is unavailable", true, cx);
+        return Task::ready(false);
     };
     let save_defaults = matches!(action, ChatAction::SaveDefaults);
     let done = scope.chat_action(cx, chat.id().into(), action);
-    kernel::spawn(cx, async move |cx| match done.await {
-        WriteOutcome::Confirmed(()) if save_defaults => {
-            cx.update(|cx| kernel::activity::say("Chat defaults saved", false, cx))
-        }
-        WriteOutcome::Confirmed(()) => {}
-        WriteOutcome::Refused(e) => cx.update(|cx| kernel::activity::say(e.to_string(), true, cx)),
-        WriteOutcome::Unknown => {
-            cx.update(|cx| kernel::activity::say("The host did not confirm the outcome", true, cx))
-        }
+    cx.spawn(async move |cx| {
+        let (words, failed) = match done.await {
+            WriteOutcome::Confirmed(()) if save_defaults => ("Chat defaults saved".into(), false),
+            WriteOutcome::Confirmed(()) => return true,
+            WriteOutcome::Refused(e) => (e.to_string(), true),
+            WriteOutcome::Unknown => ("The host did not confirm the outcome".into(), true),
+        };
+        cx.update(|cx| kernel::activity::say(words, failed, cx));
+        !failed
     })
-    .detach();
 }
 
 pub(crate) fn answer(run: &Entity<Session>, id: String, answer: AskAnswer, cx: &mut App) {

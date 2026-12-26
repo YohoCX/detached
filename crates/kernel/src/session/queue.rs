@@ -2,15 +2,21 @@
 
 use std::collections::VecDeque;
 
-use detached_core::backend::Prompt;
+use detached_core::backend::{Chip, Prompt};
 use gpui::Context;
+use serde::{Deserialize, Serialize};
 
-use super::Session;
+use super::{PromptState, Session, State};
+
+/// How many removed messages can be brought back.
+const REMOVED: usize = 8;
 
 pub struct Submission {
     pub prompt: Prompt,
     pub(crate) receipt: Option<String>,
     pub queue_key: u64,
+    /// Tells the order among those that wait.
+    pub place: u64,
     /// It waits for the next turn, also when the agent could take it in the running one.
     pub(crate) waits: bool,
 }
@@ -19,10 +25,12 @@ impl Submission {
     pub(crate) fn new(prompt: Prompt, receipt: Option<String>) -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
+        let key = NEXT.fetch_add(1, Ordering::Relaxed);
         Self {
             prompt,
             receipt,
-            queue_key: NEXT.fetch_add(1, Ordering::Relaxed),
+            queue_key: key,
+            place: key,
             waits: false,
         }
     }
@@ -39,6 +47,26 @@ impl From<Prompt> for Submission {
     }
 }
 
+/// A message that waits, as it is shown. An older machine gives no key to act on it by.
+#[derive(Clone)]
+pub struct Queued {
+    pub key: Option<u64>,
+    pub text: String,
+    pub chips: Vec<Chip>,
+}
+
+/// What a person does with a message that waits.
+#[derive(Serialize, Deserialize)]
+pub enum QueueEdit {
+    Text(String),
+    Remove,
+    /// Brings a removed one back.
+    Restore,
+    Move(usize),
+    /// To the agent now, or first after its turn when it takes none in one.
+    Send,
+}
+
 pub(super) struct Steering {
     pub(super) submission: Submission,
     pub(super) at: usize,
@@ -47,19 +75,64 @@ pub(super) struct Steering {
 }
 
 impl Session {
+    /// The messages that wait, without the one that goes to the agent now.
+    pub fn queue_shown(&self) -> Vec<Queued> {
+        let mut all = self.queued();
+        let going = usize::from(self.is_steering());
+        let keys: Vec<_> = match &self.mirrored_keys {
+            _ if !self.is_mirror() => self.queue.iter().map(|s| Some(s.queue_key)).collect(),
+            Some(keys) => keys.iter().copied().map(Some).collect(),
+            None => vec![None; all.len()],
+        };
+        let shown = all.drain(going..).zip(keys);
+        shown
+            .map(|((text, chips), key)| Queued { key, text, chips })
+            .collect()
+    }
+
+    /// False when the message no longer waits.
+    pub fn edit_queue(&mut self, key: u64, edit: QueueEdit, cx: &mut Context<Self>) -> bool {
+        let Some(at) = self.queue.iter().position(|s| s.queue_key == key) else {
+            return false;
+        };
+        match edit {
+            QueueEdit::Text(text) => self.queue[at].prompt.text = text,
+            QueueEdit::Remove => {
+                let removed = self.queue.remove(at).expect("found above");
+                if let Some(receipt) = removed.receipt.clone() {
+                    self.prompt_states.insert(receipt, PromptState::Returned);
+                }
+                self.removed.truncate(REMOVED - 1);
+                self.removed.push_front(removed);
+            }
+            QueueEdit::Restore => return false,
+            QueueEdit::Move(to) => self.move_queued(key, to, cx),
+            QueueEdit::Send => self.send_queued(key, cx),
+        }
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn take_removed(&mut self, key: u64) -> Option<Submission> {
+        let at = self.removed.iter().position(|s| s.queue_key == key)?;
+        self.removed.remove(at)
+    }
+
     /// Gives the message to the agent now, or first after its turn when it takes none in one.
-    pub fn send_queued(&mut self, key: u64, cx: &mut Context<Self>) {
+    pub(super) fn send_queued(&mut self, key: u64, cx: &mut Context<Self>) {
         let Some(submission) = self.queue.iter_mut().find(|s| s.queue_key == key) else {
             return;
         };
         submission.waits = false;
         self.move_queued(key, 0, cx);
+        if self.state == State::Idle && self.resume_at.take().is_some() {
+            return self.next_turn(cx);
+        }
         self.steer_next(cx);
     }
 
-    /// Puts the message at `to` among those that wait. The keys keep telling the order, so each is
-    /// dealt anew.
-    pub fn move_queued(&mut self, key: u64, to: usize, cx: &mut Context<Self>) {
+    /// Puts the message at `to` among those that wait, and deals their places anew.
+    pub(crate) fn move_queued(&mut self, key: u64, to: usize, cx: &mut Context<Self>) {
         let Some(at) = self.queue.iter().position(|s| s.queue_key == key) else {
             return;
         };
@@ -67,10 +140,10 @@ impl Session {
             return;
         };
         self.queue.insert(to.min(self.queue.len()), moved);
-        let mut keys: Vec<_> = self.queue.iter().map(|s| s.queue_key).collect();
-        keys.sort_unstable();
-        for (submission, key) in self.queue.iter_mut().zip(keys) {
-            submission.queue_key = key;
+        let mut places: Vec<_> = self.queue.iter().map(|s| s.place).collect();
+        places.sort_unstable();
+        for (submission, place) in self.queue.iter_mut().zip(places) {
+            submission.place = place;
         }
         cx.notify();
     }

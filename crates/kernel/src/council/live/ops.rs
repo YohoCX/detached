@@ -3,7 +3,7 @@ use std::path::Path;
 use detached_core::council::marks;
 use detached_core::council::record::{self, Disposition, End, Event, State};
 use detached_core::council::run::{self, Over, Start};
-use detached_core::council::{track, tree};
+use detached_core::council::{seats, track, tree};
 use detached_core::error::{Error, Result};
 use detached_core::state::AppState;
 use futures::channel::oneshot;
@@ -134,12 +134,6 @@ pub(crate) fn append_in(
     )
 }
 
-/// Closes a run its app left mid-way: its trusted trees go, and the record ends as interrupted.
-pub fn close_interrupted(repo: &str, task: &str, run: &str, cx: &mut App) -> Task<Result<()>> {
-    let scope = Workspace::get(cx).local_id().clone();
-    close_in(scope, repo, task, run, cx)
-}
-
 fn close_locked(
     core: &AppState,
     path: &Path,
@@ -227,7 +221,7 @@ pub(crate) fn close_in(
                     let sent =
                         cx.update(|cx| crate::inbox::deliver_council(cx, &to, &run, text.clone()));
                     sent.await;
-                    cx.update(|cx| crate::inbox::open_conductor(cx, to));
+                    cx.update(|cx| crate::chat::open_conductor(cx, to));
                 }
             }
             cx.update(|cx| {
@@ -300,7 +294,7 @@ pub(crate) fn recover_in(run: String, active: detached_core::inbox::ActiveCounci
                 let sent =
                     cx.update(|cx| crate::inbox::deliver_council(cx, &to, &run, text.clone()));
                 sent.await;
-                cx.update(|cx| crate::inbox::open_conductor(cx, to));
+                cx.update(|cx| crate::chat::open_conductor(cx, to));
             }
         }
         cx.update(|cx| {
@@ -322,11 +316,11 @@ pub fn preview(s: Start, cx: &mut App) -> Task<Result<run::Preview>> {
 pub(crate) fn preview_in(scope: ScopeId, s: Start, cx: &mut App) -> Task<Result<run::Preview>> {
     let Over::Mr(n) = s.over else {
         let core = crate::core(cx).clone();
-        return blocking::run(cx, move || run::preview(&core, &s, &Default::default()));
+        return blocking::run(cx, move || seats::preview(&core, &s, &Default::default()));
     };
     let (repo, label) = (s.repo.clone(), format!("Check !{n}"));
     let op = move |core: &AppState, id, _: &(dyn Fn(&str) + Sync)| {
-        core.op(id, |c| run::preview(core, &s, c))
+        core.op(id, |c| seats::preview(core, &s, c))
     };
     let a = crate::activity::Activity::global(cx);
     a.update(cx, |a, cx| a.run_op_in(scope, &repo, &label, op, cx))

@@ -1,12 +1,13 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
+use detached_core::git::discovery;
 use detached_core::sessions::{Listing, MAIN, Workset};
 use detached_core::settings;
 use detached_core::types::RepoInfo;
 use gpui::{App, AppContext, Context, Entity, Subscription};
 
-use super::{Event, Workspace};
+use super::{Event, Sources, Workspace};
 use crate::activity::Activity;
 use crate::calls::Scope;
 use crate::doc::Doc;
@@ -100,30 +101,30 @@ impl Source {
 
     pub(super) fn report_problems(
         &mut self,
-        sessions: Option<&Result<Listing, settings::FileProblem>>,
+        sessions: &Result<Listing, settings::FileProblem>,
         cx: &mut App,
     ) {
-        if let Some(problems) = sessions.map(|result| match result {
+        let problems = match sessions {
             Ok(listing) => listing.problems.as_slice(),
             Err(problem) => std::slice::from_ref(problem),
-        }) {
-            let seen = std::mem::replace(
-                &mut self.session_problems,
-                problems.iter().map(|p| p.file.clone()).collect(),
-            );
-            for problem in problems.iter().filter(|p| !seen.contains(&p.file)) {
-                Activity::config_problem(problem, cx);
-            }
+        };
+        let seen = std::mem::replace(
+            &mut self.session_problems,
+            problems.iter().map(|p| p.file.clone()).collect(),
+        );
+        for problem in problems.iter().filter(|p| !seen.contains(&p.file)) {
+            Activity::config_problem(problem, cx);
         }
     }
 
+    /// Whether another mission became the current one.
     pub(super) fn apply_listing(
         &mut self,
         list: RepoList,
         sessions: Option<Vec<Workset>>,
         complete: bool,
-        cx: &mut Context<Workspace>,
-    ) {
+        cx: &mut Context<Sources>,
+    ) -> bool {
         self.aliases.retain(|path, _| self.held.contains_key(path));
         self.aliases.extend(list.aliases);
         let previous = self.session.clone();
@@ -151,8 +152,11 @@ impl Source {
             self.restore_selection(cx);
         }
         self.repos = list.repos;
+        // A machine of an older version sends them alike.
+        discovery::tell_apart(&mut self.repos);
         self.loaded = true;
         self.apply_repos(cx);
+        self.session != previous
     }
 
     pub(super) fn release(&mut self, repo: &str) {
@@ -171,7 +175,7 @@ impl Source {
         }
     }
 
-    pub(super) fn apply_repos(&mut self, cx: &mut Context<Workspace>) {
+    pub(super) fn apply_repos(&mut self, cx: &mut Context<Sources>) {
         self.session_repos = match self.sessions.iter().find(|s| s.id == self.session) {
             Some(set) => set
                 .members
@@ -222,14 +226,14 @@ impl Source {
         }
     }
 
-    pub(super) fn ensure_repo(&mut self, key: String, path: String, cx: &mut Context<Workspace>) {
+    pub(super) fn ensure_repo(&mut self, key: String, path: String, cx: &mut Context<Sources>) {
         let (repo, _) = self.entities.entry(key).or_insert_with(|| {
             let id = self.scope.id().clone();
             let repo = cx.new(|_| Repo::new(id.clone(), path.clone()));
-            let sub = cx.observe(&repo, move |w, repo, cx| {
-                let path = &repo.read(cx).path;
-                if w.active == id && w.repo(path) == Some(&repo) {
-                    cx.emit(Event::Changed(path.clone()));
+            let sub = cx.observe(&repo, move |sources: &mut Sources, repo, cx| {
+                let path = repo.read(cx).path.clone();
+                if sources.0.get(&id).and_then(|s| s.repo(&path)) == Some(&repo) {
+                    Workspace::update_showing(&id, cx, |_, cx| cx.emit(Event::Changed(path)));
                 }
             });
             (repo, sub)

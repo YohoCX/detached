@@ -1,5 +1,6 @@
 //! How an open merge request is merged: whether it can be, and the sheet with the choices.
 
+use detached_core::said::Hold;
 use detached_core::types::{MergeMethod, MergeRequest, MrAction, PipelineStatus};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -37,20 +38,18 @@ fn label(m: &MergeMethod) -> &'static str {
 }
 
 /// What the server names in its own words, said plainly.
-fn held(why: &str) -> &str {
+pub(crate) fn held(why: &Hold) -> &str {
     match why {
-        "ci must pass" => "the pipeline must pass",
-        "ci still running" => "the pipeline is still running",
-        "conflict" | "conflicts" => "it has conflicts",
-        "discussions not resolved" => "some threads are not resolved",
-        "draft" | "draft status" => "it is a draft",
-        "need rebase" => "it needs a rebase",
-        "not approved" => "it needs an approval",
-        "requested changes" => "changes are requested",
-        "checking" | "unchecked" | "preparing" | "checking mergeability" => {
-            "the server is still checking it"
-        }
-        why => why,
+        Hold::PipelineFailed(_) => "the pipeline must pass",
+        Hold::PipelineRuns(_) => "the pipeline is still running",
+        Hold::Conflicts(_) => "it has conflicts",
+        Hold::Threads(_) => "some threads are not resolved",
+        Hold::Draft(_) => "it is a draft",
+        Hold::Behind(_) => "it needs a rebase",
+        Hold::Unapproved(_) => "it needs an approval",
+        Hold::ChangesAsked(_) => "changes are requested",
+        Hold::Checking(_) => "the server is still checking it",
+        Hold::Protected(words) | Hold::Other(words) => words,
     }
 }
 

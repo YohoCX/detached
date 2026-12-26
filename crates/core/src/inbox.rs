@@ -13,7 +13,7 @@ use crate::store;
 /// Maximum read messages retained per chat inbox; unread messages are never pruned.
 pub const READ_CAP: usize = 100;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub id: String,
     pub from: String,
@@ -28,7 +28,7 @@ pub struct Message {
     pub worker: Option<WorkerReport>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkerReport {
     pub brief: String,
     pub outcome: WorkerOutcome,
@@ -36,14 +36,15 @@ pub struct WorkerReport {
     pub wake_suppressed: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorkerOutcome {
     Completed,
     Failed,
     Cancelled,
 }
 
-#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+// `Eq` is what lets the `Arc`s of one inbox compare by address.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Inbox {
     pub messages: Vec<Message>,
 }
@@ -79,8 +80,6 @@ pub struct Dispatch {
     pub conductor: String,
     pub checkout: String,
     pub brief: String,
-    #[serde(default)]
-    pub revision: Option<u64>,
     #[serde(default)]
     pub started_at: Option<i64>,
     #[serde(default)]
@@ -190,13 +189,7 @@ impl Dispatch {
         );
         let _ = writeln!(
             out,
-            "\nMission revision: {}",
-            self.revision
-                .map_or_else(|| "unknown".into(), |n| n.to_string())
-        );
-        let _ = writeln!(
-            out,
-            "Started: {}",
+            "\nStarted: {}",
             self.started_at
                 .map_or_else(|| "unknown".into(), |time| time.to_string())
         );
@@ -306,6 +299,23 @@ pub struct ActiveCouncil {
     pub askers: Vec<String>,
 }
 
+/// An agent's `watch` that has not said its word yet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Watched {
+    pub watcher: String,
+    pub workspace: String,
+    pub repo: String,
+    /// What the repo is called.
+    pub name: String,
+    /// The process; without one it waits for a pipeline: this one, or the next.
+    pub process: Option<String>,
+    pub pipeline: Option<String>,
+    /// When it began, in ms since the epoch.
+    pub since: u64,
+    /// The lowest ID the next pipeline can have.
+    pub from: Option<u64>,
+}
+
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
     pub inboxes: HashMap<String, Arc<Inbox>>,
@@ -315,6 +325,8 @@ pub struct Saved {
     pub dispatches: HashMap<String, Dispatch>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub councils: HashMap<String, ActiveCouncil>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub watches: HashMap<u64, Watched>,
 }
 
 impl Saved {

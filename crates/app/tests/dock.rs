@@ -3,8 +3,8 @@ use detached_app::chat;
 use detached_app::dock::{self, DocKind};
 use detached_app::files::{self, DiffDoc, Side};
 use detached_app::panel::{self, Shelf, ToolSpec};
-use detached_app::shell;
 use detached_app::terminal::Terminals;
+use detached_app::{pages, settings, shell};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
@@ -107,6 +107,7 @@ fn the_plus_of_a_half_opens_a_tool_or_a_terminal_there(cx: &mut TestAppContext) 
     for (tool, tab) in [
         ("checks", "tab.checks"),
         ("team", "tab.team"),
+        ("council", "tab.council"),
         ("pipelines", "bottom.Pipelines"),
         ("processes", "bottom.Processes"),
         ("log", "bottom.Log"),
@@ -151,7 +152,7 @@ fn the_palette_brings_a_tool_into_the_panel(cx: &mut TestAppContext) {
             .find(|&row| cx.find(row).is_some_and(|e| e.label() == Some(title)))
             .unwrap_or_else(|| panic!("no {title} in the palette"));
         cx.click(row);
-        let shown = cx.workspace(|w, _| w.shown().cloned()).unwrap();
+        let shown = cx.workspace(|w, cx| w.view(cx).shown().cloned()).unwrap();
         assert_eq!(shown.kind(), kind, "{title}");
         if kind == "terminal" {
             assert!(
@@ -169,6 +170,14 @@ fn the_palette_brings_a_tool_into_the_panel(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn councils_open_by_their_action(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| drop(repo(sb, "only")));
+    open_all(cx);
+    run(cx, "panel.council");
+    assert!(cx.find("tab.council").is_some_and(|tab| tab.visible()));
+}
+
+#[gpui_kit::test]
 fn a_terminal_opens_directly_for_a_single_checkout(cx: &mut TestAppContext) {
     plain_shell();
     let cx = &mut open_app_with(cx, |sb| {
@@ -180,7 +189,7 @@ fn a_terminal_opens_directly_for_a_single_checkout(cx: &mut TestAppContext) {
     assert!(cx.find("palette").is_none());
     assert!(cx.find("terminal.strip").is_some());
     let expected = cx.sb.path("repos/only").display().to_string();
-    let shown = cx.workspace(|w, _| w.shown().cloned());
+    let shown = cx.workspace(|w, cx| w.view(cx).shown().cloned());
     assert!(matches!(shown, Some(Doc::Terminal { cwd, .. }) if cwd == expected));
 }
 
@@ -249,7 +258,7 @@ fn an_app_registered_by_a_test_alone_can_open_its_tab(cx: &mut TestAppContext) {
         id: "tab.stub",
         title: "Stub",
         icon: kit::basis::Icon::Plugin,
-        shelf: Shelf::Hidden,
+        shelf: Shelf::Add(99),
         action: None,
         badge: None,
         view: |_, cx| cx.new(|_| Stub).into(),
@@ -412,7 +421,9 @@ fn switch(cx: &mut VisualTestContext, name: &str) {
     let id = all.into_iter().find(|w| w.name == name).unwrap().id;
     let to = id.clone();
     cx.workspace(|w, cx| w.switch(to, cx));
-    wait_until(cx, |cx| cx.workspace(|w, _| w.id() == Some(id.as_str())));
+    wait_until(cx, |cx| {
+        cx.workspace(|w, cx| w.view(cx).id() == Some(id.as_str()))
+    });
     settle(cx);
 }
 
@@ -435,6 +446,107 @@ fn the_tab_steps_walk_the_open_files_while_one_is_in_sight(cx: &mut TestAppConte
     assert_eq!(picked(cx, "doc.file.src/index.ts"), Some(true));
     run(cx, "tabs.next");
     assert_eq!(picked(cx, "doc.file.src/old.ts"), Some(true));
+}
+
+#[gpui_kit::test]
+fn a_tab_moves_along_its_strip_by_keys(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, layout);
+    cx.simulate_resize(gpui_kit::size(px(1400.), px(900.)));
+    let app = cx.sb.repo("app");
+    show(cx, file(&app, "src/index.ts"));
+    cx.update(|w, cx| w.double_click("doc.file.src/index.ts", cx));
+    show(cx, file(&app, "src/old.ts"));
+    moves(cx, "doc.file.src/old.ts", "doc.file.src/index.ts");
+    for tool in ["docs", "council"] {
+        cx.update(|w, cx| dock::open(tool, w, cx));
+        settle(cx);
+    }
+    moves(cx, "tab.council", "tab.docs");
+}
+
+/// The keys bring the tab in front before its neighbour at the left, and back.
+fn moves(cx: &mut VisualTestContext, tab: &'static str, neighbour: &'static str) {
+    let left = |cx: &mut VisualTestContext, id: &'static str| cx.find(id).unwrap().bounds().left();
+    let first = |cx: &mut VisualTestContext| left(cx, tab) < left(cx, neighbour);
+    assert!(!first(cx));
+    run(cx, "tab.moveLeft");
+    assert!(first(cx));
+    run(cx, "tab.moveRight");
+    assert!(!first(cx));
+    assert_eq!(cx.find(tab).unwrap().selected(), Some(true));
+}
+
+#[gpui_kit::test]
+fn an_open_file_is_dragged_along_its_strip(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, layout);
+    cx.simulate_resize(gpui_kit::size(px(1400.), px(900.)));
+    let app = cx.sb.repo("app");
+    for path in FILES {
+        keep(cx, &app, path);
+    }
+    assert_eq!(strip(cx), FILES);
+    let [first, _, last] = FILES.map(|path| tab_of(cx, path).center());
+    cx.update(|w, cx| w.drag(first, last, cx));
+    settle(cx);
+    assert_eq!(strip(cx), [FILES[1], FILES[2], FILES[0]]);
+    assert_eq!(cx.find(tab_id(FILES[0])).unwrap().selected(), Some(true));
+
+    let from = tab_of(cx, FILES[0]).center();
+    cx.update(|w, cx| w.drag(from, first, cx));
+    settle(cx);
+    assert_eq!(strip(cx), FILES);
+
+    // A click that slips a few pixels is still a click.
+    let from = tab_of(cx, FILES[1]).center();
+    cx.update(|w, cx| w.drag(from, from + point(px(3.), px(0.)), cx));
+    settle(cx);
+    assert_eq!(strip(cx), FILES);
+    assert_eq!(cx.find(tab_id(FILES[1])).unwrap().selected(), Some(true));
+}
+
+#[gpui_kit::test]
+fn a_file_on_the_page_of_a_repository_moves_among_the_files_of_that_repository(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open_app_with(cx, layout);
+    let [app, lib] = ["app", "lib"].map(|name| cx.sb.repo(name));
+    keep(cx, &app, FILES[0]);
+    keep(cx, &lib, "feature.txt");
+    keep(cx, &app, FILES[1]);
+    let page = app.display().to_string();
+    cx.update(|w, cx| detached_app::repos::open_tab(&page, "files", w, cx));
+    settle(cx);
+    assert_eq!(strip(cx), FILES[..2]);
+    cx.click(tab_id(FILES[1]));
+    run(cx, "tab.moveLeft");
+    assert_eq!(strip(cx), [FILES[1], FILES[0]]);
+    run(cx, "tabs.next");
+    assert_eq!(cx.find(tab_id(FILES[0])).unwrap().selected(), Some(true));
+}
+
+const FILES: [&str; 3] = ["src/index.ts", "src/new.ts", "notes.txt"];
+
+fn keep(cx: &mut VisualTestContext, repo: &Path, path: &str) {
+    show(cx, file(repo, path));
+    cx.update(|w, cx| w.double_click(tab_id(path), cx));
+    settle(cx);
+}
+
+fn tab_id(path: &str) -> SharedString {
+    format!("doc.file.{path}").into()
+}
+
+fn tab_of(cx: &mut VisualTestContext, path: &str) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    cx.find(tab_id(path)).unwrap().bounds()
+}
+
+/// The open files in sight, from the left.
+fn strip(cx: &mut VisualTestContext) -> Vec<&'static str> {
+    let mut seen: Vec<_> = (FILES.into_iter())
+        .filter_map(|path| Some((cx.find(tab_id(path))?.bounds().left(), path)))
+        .collect();
+    seen.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    seen.into_iter().map(|(_, path)| path).collect()
 }
 
 #[gpui_kit::test]
@@ -489,13 +601,13 @@ fn a_workspace_switch_hides_its_tabs_shows_the_other_s_and_a_restart_keeps_both(
     switch(cx, "Other");
     assert!(cx.find("doc.file.README.md").is_none());
     assert_eq!(
-        cx.workspace(|w, _| w.shown().cloned()),
+        cx.workspace(|w, cx| w.view(cx).shown().cloned()),
         Some(Doc::SessionOverview)
     );
     show(cx, file(&solo, "README.md"));
     switch(cx, "Default");
     assert_eq!(
-        cx.workspace(|w, _| w.shown().cloned()),
+        cx.workspace(|w, cx| w.view(cx).shown().cloned()),
         Some(file(&app, "README.md"))
     );
     let again = reopen(cx);
@@ -513,7 +625,7 @@ fn a_host_with_the_same_workspace_id_has_its_own_tabs(cx: &mut TestAppContext) {
     show(cx, local_doc.clone());
     let local_area = app(cx, |cx| dock::current_area(cx).unwrap());
     let (local, remote) = cx.workspace(|w, cx| {
-        let local = w.local_id().clone();
+        let local = w.view(cx).local_id().clone();
         let scope = Scope::remote("home".into(), local.workspace.clone(), || async {
             Ok(Pipe::pair().0)
         });
@@ -529,11 +641,17 @@ fn a_host_with_the_same_workspace_id_has_its_own_tabs(cx: &mut TestAppContext) {
     show(cx, Doc::NewTab);
     cx.workspace(|w, cx| w.switch_scope(&local, cx));
     settle(cx);
-    assert_eq!(cx.workspace(|w, _| w.shown().cloned()), Some(local_doc));
+    assert_eq!(
+        cx.workspace(|w, cx| w.view(cx).shown().cloned()),
+        Some(local_doc)
+    );
     assert_eq!(app(cx, |cx| dock::current_area(cx)), Some(local_area));
     cx.workspace(|w, cx| w.switch_scope(&remote, cx));
     settle(cx);
-    assert_eq!(cx.workspace(|w, _| w.shown().cloned()), Some(Doc::NewTab));
+    assert_eq!(
+        cx.workspace(|w, cx| w.view(cx).shown().cloned()),
+        Some(Doc::NewTab)
+    );
     assert_eq!(app(cx, |cx| dock::current_area(cx)), Some(host_area));
 }
 
@@ -592,6 +710,7 @@ fn every_registered_kind_has_a_registered_category(cx: &mut TestAppContext) {
             id: 1,
             cwd: "/r".into(),
             title: None,
+            hosted: None,
         },
         Doc::Council {
             repo: "/r".into(),
@@ -740,6 +859,37 @@ fn a_docked_terminal_lives_on_across_workspace_switches(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn another_workspace_leaves_the_page_of_a_repository_it_does_not_have(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, two_workspaces);
+    let app = cx.sb.repo("app").display().to_string();
+    let request = pages::Page::of(pages::MERGE_REQUEST, format!("7 {app}"));
+    cx.update(|w, cx| {
+        pages::open(pages::HISTORY, w, cx);
+        detached_app::repos::open(&app, w, cx);
+        pages::open_page(request.clone(), w, cx);
+        pages::open(pages::TODAY, w, cx);
+        detached_app::repos::open(&app, w, cx);
+    });
+    wait_until(cx, |cx| cx.find("repository.tabs").is_some());
+    switch(cx, "Other");
+    wait_until(cx, |cx| cx.find("repository.tabs").is_none());
+    assert!(cx.update(|w, cx| pages::is_open(pages::REPOSITORIES, w, cx)));
+    let back = |cx: &mut VisualTestContext| cx.update(|w, cx| pages::step(false, w, cx));
+    while back(cx) {
+        settle(cx);
+        assert!(cx.find("repository.tabs").is_none());
+        assert!(!cx.update(|w, cx| pages::is_open(pages::MERGE_REQUEST, w, cx)));
+    }
+
+    switch(cx, "Default");
+    cx.update(|w, cx| pages::open_page(request, w, cx));
+    switch(cx, "Other");
+    wait_until(cx, |cx| {
+        cx.update(|w, cx| pages::is_open(pages::MERGE_REQUESTS, w, cx))
+    });
+}
+
+#[gpui_kit::test]
 fn a_workspace_with_a_docked_terminal_is_not_deleted_and_otherwise_its_tabs_go(
     cx: &mut TestAppContext,
 ) {
@@ -770,11 +920,33 @@ fn a_workspace_with_a_docked_terminal_is_not_deleted_and_otherwise_its_tabs_go(
     assert!(said.is_some_and(|t| t.starts_with("Close its terminals first")));
     cx.press("escape");
 
+    // Settings asks the same and refuses the same.
+    let delete = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| settings::open(cx, "workspace"));
+        wait_until(cx, |cx| {
+            cx.find(("settings.workspace.row", 1usize)).is_some()
+        });
+        cx.update(|w, cx| {
+            let row = ("settings.workspace.row", 1usize);
+            w.within(row).click("delete", cx)
+        });
+        wait_until(cx, |cx| cx.find("places.delete.go").is_some());
+    };
+    for button in ["places.delete.go", "places.delete.cancel"] {
+        delete(cx);
+        cx.click(button);
+        settle(cx);
+        assert!(cx.settings(|s| s.workspaces.iter().any(|w| w.name == "Other")));
+        assert!(cx.find("places.delete.go").is_none());
+        assert!(cx.find("settings.workspace").is_some());
+    }
+    cx.press("escape");
+
     switch(cx, "Other");
     close_terminal(cx);
     settle(cx);
     switch(cx, "Default");
-    in_place(cx, "Other", "Delete…");
+    delete(cx);
     cx.click("places.delete.go");
     wait_until(cx, |cx| {
         cx.settings(|s| s.workspaces.len() == 1)
@@ -844,8 +1016,8 @@ fn the_menu_of_an_open_file_copies_its_path_and_closes_the_others(cx: &mut TestA
     let root = cx.sb.root().join("repos/only");
     for name in ["a.txt", "b.txt"] {
         cx.workspace(|w, cx| {
-            let scope = w.scope().id().clone();
-            let session = w.session_id().to_owned();
+            let scope = w.view(cx).scope().id().clone();
+            let session = w.view(cx).session_id().to_owned();
             w.show_in_scope(scope, session, file(&root, name), true, cx);
         });
         settle(cx);
@@ -897,8 +1069,8 @@ fn strip_at_panel_least_width_keeps_standing_tabs_with_four_opened_tabs(cx: &mut
             right: Side::Worktree,
         });
         cx.workspace(|w, cx| {
-            let scope = w.scope().id().clone();
-            let session = w.session_id().to_owned();
+            let scope = w.view(cx).scope().id().clone();
+            let session = w.view(cx).session_id().to_owned();
             w.show_in_scope(scope, session, doc, true, cx);
         });
         settle(cx);

@@ -1,11 +1,12 @@
 use detached_core::api;
+use detached_core::asks::{self, Allowed, Row, Rule};
+use detached_core::chat_settings::PresetEdit;
 use detached_core::error::Result;
-use detached_core::git::pull::{set_auto_fetch_seconds, set_auto_fetches};
-use detached_core::sessions::tasks::Goes;
 use detached_core::settings::repo_defaults::{self, DefaultEdit, ExceptionEdit};
 use detached_core::settings::{Settings, WorkLimit};
 use detached_core::state::AppState;
 use detached_core::types::{Account, AccountInput, EnvInfo, ForgeHosts, HostAccount, VerifyResult};
+use detached_core::usage::ModelPrice;
 use gpui::{App, Task};
 use serde::{Deserialize, Serialize};
 
@@ -41,17 +42,17 @@ pub enum SettingsEdit {
         repo: String,
         remote: Option<String>,
     },
-    GitPath(Option<String>),
-    AutoFetchSeconds(u32),
     RemoteRelays(serde_json::Value),
-    AutoFetch {
-        repo: String,
-        on: bool,
-    },
     Workers(WorkLimit),
-    WorkGoes {
-        repo: String,
-        goes: Goes,
+    /// Whether agents ask before a row of the list.
+    Asks(Row, Rule),
+    /// Takes an `Always` back.
+    AskAgain(Allowed),
+    NewMissions(PresetEdit),
+    /// What a model costs; None takes the price given back.
+    Price {
+        model: String,
+        price: Option<ModelPrice>,
     },
     RepoDefault {
         workspace: String,
@@ -62,6 +63,15 @@ pub enum SettingsEdit {
         repo: String,
         edit: ExceptionEdit,
     },
+}
+
+impl SettingsEdit {
+    pub(super) fn level(&self) -> u32 {
+        match self {
+            Self::Asks(..) | Self::AskAgain(_) | Self::NewMissions(_) | Self::Price { .. } => 1,
+            _ => 0,
+        }
+    }
 }
 
 impl Scope {
@@ -116,7 +126,7 @@ pub(super) fn edit(edit: SettingsEdit, cx: &App) -> Task<Result<Reply>> {
     // The repositories whose merge requests may be read as someone else from now on.
     let read_anew: Vec<_> = match &edit {
         SettingsEdit::SaveAccount(_) | SettingsEdit::RemoveAccount(_) => {
-            let repos = Workspace::get(cx).local_repos().iter();
+            let repos = Workspace::all(cx).flat_map(|w| w.repos_in(w.local_id()));
             repos.map(|r| r.path.clone()).collect()
         }
         SettingsEdit::ForgeAccount { repo, .. } => vec![repo.clone()],
@@ -141,17 +151,14 @@ pub(super) fn edit(edit: SettingsEdit, cx: &App) -> Task<Result<Reply>> {
             SettingsEdit::MrRemote { repo, remote } => {
                 api::set_mr_remote(&core, repo, remote)?;
             }
-            SettingsEdit::GitPath(path) => {
-                api::set_git_path(&core, path)?;
-            }
-            SettingsEdit::AutoFetchSeconds(seconds) => {
-                set_auto_fetch_seconds(&core, seconds)?;
-            }
-            SettingsEdit::AutoFetch { repo, on } => {
-                set_auto_fetches(&core, repo, on)?;
-            }
             SettingsEdit::Workers(limit) => limit.save(&core)?,
-            SettingsEdit::WorkGoes { repo, goes } => drop(goes.set(&core, repo)?),
+            SettingsEdit::Asks(row, rule) => drop(asks::set_row(&core, row, rule)?),
+            SettingsEdit::AskAgain(allowed) => drop(asks::disallow(&core, &allowed)?),
+            SettingsEdit::NewMissions(edit) => edit.save(&core)?,
+            SettingsEdit::Price { model, price } => core.edit_usage_pricing(|p| match price {
+                Some(price) => _ = p.models.insert(model, price),
+                None => _ = p.models.remove(&model),
+            })?,
             SettingsEdit::RepoDefault { workspace, edit } => {
                 drop(repo_defaults::edit_default(&core, &workspace, edit)?);
             }

@@ -26,7 +26,6 @@ struct Start {
     window: WindowId,
     guide: &'static str,
     steps: Vec<Step>,
-    store_version: Option<String>,
 }
 
 struct Controller;
@@ -42,13 +41,7 @@ pub(super) fn init(cx: &mut App) {
     cx.set_global(GlobalController(controller));
 }
 
-pub(super) fn start(
-    guide: &'static str,
-    steps: Vec<Step>,
-    store_version: Option<String>,
-    window: &mut Window,
-    cx: &mut App,
-) {
+pub(super) fn start(guide: &'static str, steps: Vec<Step>, window: &mut Window, cx: &mut App) {
     if steps.is_empty() {
         return;
     }
@@ -61,7 +54,6 @@ pub(super) fn start(
             window: id,
             guide,
             steps,
-            store_version,
         });
     });
 }
@@ -75,13 +67,7 @@ pub(super) fn layer(window: &mut Window, cx: &mut App) -> AnyView {
             window,
             move |host: &mut TourOverlay, _, e: &Start, window, cx| {
                 if e.window == id {
-                    host.begin(
-                        e.guide,
-                        e.steps.clone(),
-                        e.store_version.clone(),
-                        window,
-                        cx,
-                    );
+                    host.begin(e.guide, e.steps.clone(), window, cx);
                 }
             },
         );
@@ -105,7 +91,6 @@ pub(super) fn layer(window: &mut Window, cx: &mut App) -> AnyView {
 struct Active {
     guide: &'static str,
     steps: Vec<Step>,
-    store_version: Option<String>,
     index: usize,
     history: Vec<usize>,
     dir: i8,
@@ -129,7 +114,6 @@ impl TourOverlay {
         &mut self,
         guide: &'static str,
         steps: Vec<Step>,
-        store_version: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -145,7 +129,6 @@ impl TourOverlay {
         self.active = Some(Active {
             guide,
             steps,
-            store_version,
             index: 0,
             history: Vec::new(),
             dir: 1,
@@ -221,7 +204,7 @@ impl TourOverlay {
         let Some(active) = self.active.take() else {
             return;
         };
-        record_finished(active.guide, active.store_version.as_deref(), cx);
+        record_finished(active.guide, cx);
         settings::close(cx);
         crate::window::sink(window, cx);
         if let Some((page, menu)) = self.began.take() {
@@ -260,7 +243,7 @@ pub(crate) fn place_card(
     let fits_below = below_y + card.height <= vp.height - margin;
     let fits_above = above_y >= margin;
 
-    let prefer_vertical = target.size.width > vp.width * 0.45 || target.bottom() <= height::bar();
+    let prefer_vertical = target.size.width > vp.width * 0.45 || target.bottom() <= height::head();
     let candidates = if prefer_vertical {
         [
             (fits_below, point(clamp_x(target.left()), below_y)),
@@ -391,7 +374,7 @@ impl TourOverlay {
         let counter = format!("{} of {}", active.index + 1, active.steps.len());
         let last = active.index + 1 == active.steps.len();
         let chord = step.key.and_then(|id| {
-            let chord = keymap::keystroke_for(id, cx).unwrap_or_else(|| keymap::chord_for(id, cx));
+            let chord = keymap::keys_for(id, cx);
             (!chord.is_empty()).then(|| {
                 div()
                     .id("tour.chord")

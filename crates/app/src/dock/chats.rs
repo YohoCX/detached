@@ -2,27 +2,31 @@
 
 use gpui_kit::{App, Entity, Focusable, Window};
 use kernel::doc::Doc;
+use kernel::own::{every, own, owned};
 use kernel::workspace::Workspace;
 
 use super::held::{self, Held};
-use super::{DocTab, Layouts, areas, doc_kind, docs, layout_key, panes};
+use super::{DocTab, Layouts, doc_kind, docs, layout_key, panes};
 
 fn current(cx: &App) -> Option<&Held> {
-    cx.try_global::<Layouts>()?.chats.get(&layout_key(cx))
+    owned::<Layouts>(cx)?.chats.get(&layout_key(cx))
 }
 
-/// Every tab of every session: chats, files, terminals and panel tabs.
+impl Layouts {
+    /// Every tab of every session: chats, files, terminals and panel tabs.
+    pub(super) fn tabs(&self, cx: &App) -> Vec<Entity<DocTab>> {
+        let held = self.chats.values().chain(self.files.values());
+        let held = held.flat_map(|h| &h.tabs);
+        let held = held.chain(self.terminals.values().flat_map(|s| &s.tabs));
+        let panel = self.areas.values().flat_map(|(_, a)| docs(a.read(cx)));
+        held.cloned().chain(panel.map(|(_, tab)| tab)).collect()
+    }
+}
+
+/// The tabs of all windows.
 pub(super) fn all_tabs(cx: &App) -> Vec<Entity<DocTab>> {
-    let held = cx.try_global::<Layouts>().into_iter();
-    let held = held.flat_map(|l| {
-        l.chats
-            .values()
-            .chain(l.files.values())
-            .flat_map(|h| h.tabs.iter().cloned())
-            .chain(l.terminals.values().flat_map(|s| s.tabs.iter().cloned()))
-    });
-    let panel = areas(cx).into_iter().flat_map(|a| docs(a.read(cx)));
-    held.chain(panel.map(|(_, tab)| tab)).collect()
+    let all = every::<Layouts>(cx);
+    all.flat_map(|(_, layouts)| layouts.tabs(cx)).collect()
 }
 
 /// The chat on screen in the current session.
@@ -41,7 +45,7 @@ pub(crate) fn chat_focused(cx: &App) -> bool {
 
 pub(super) fn leave(cx: &mut App) {
     let key = layout_key(cx);
-    if let Some(chats) = cx.global_mut::<Layouts>().chats.get_mut(&key) {
+    if let Some(chats) = own::<Layouts>(cx).chats.get_mut(&key) {
         chats.focused = false;
     }
 }
@@ -55,18 +59,14 @@ pub(super) fn show(doc: Doc, window: &mut Window, cx: &mut App) -> Option<Entity
     let new = found
         .is_none()
         .then(|| DocTab::new(doc.clone(), kind.clone(), panes::Open::Keep, cx));
-    let chats = cx
-        .global_mut::<Layouts>()
-        .chats
-        .entry(key.clone())
-        .or_default();
+    let chats = own::<Layouts>(cx).chats.entry(key.clone()).or_default();
     chats.tabs.extend(new);
     chats.shown = found.unwrap_or(chats.tabs.len() - 1);
     let tab = chats.shown()?.clone();
     if found.is_some() {
         tab.update(cx, |t, cx| t.set_doc(doc, kind, window, cx));
     }
-    if let Some(place) = cx.global_mut::<Layouts>().places.get_mut(&key) {
+    if let Some(place) = own::<Layouts>(cx).places.get_mut(&key) {
         place.fill = super::Fill::Beside;
     }
     focus(window, cx);
@@ -84,7 +84,7 @@ pub(crate) fn add(doc: Doc, cx: &mut App) {
     }
     let tab = DocTab::new(doc, kind, panes::Open::Keep, cx);
     let key = layout_key(cx);
-    let chats = cx.global_mut::<Layouts>().chats.entry(key).or_default();
+    let chats = own::<Layouts>(cx).chats.entry(key).or_default();
     chats.tabs.push(tab);
     chats.shown = chats.tabs.len() - 1;
     super::save_current(cx);
@@ -93,7 +93,7 @@ pub(crate) fn add(doc: Doc, cx: &mut App) {
 /// Puts the session's first chat back on screen.
 pub(crate) fn show_first(window: &mut Window, cx: &mut App) {
     let key = layout_key(cx);
-    if let Some(chats) = cx.global_mut::<Layouts>().chats.get_mut(&key) {
+    if let Some(chats) = own::<Layouts>(cx).chats.get_mut(&key) {
         chats.shown = 0;
     }
     focus(window, cx);
@@ -105,7 +105,7 @@ pub(crate) fn focus(window: &mut Window, cx: &mut App) -> bool {
         return false;
     };
     let key = layout_key(cx);
-    if let Some(chats) = cx.global_mut::<Layouts>().chats.get_mut(&key) {
+    if let Some(chats) = own::<Layouts>(cx).chats.get_mut(&key) {
         chats.focused = true;
     }
     super::terminals::leave(cx);
@@ -128,7 +128,7 @@ pub(crate) fn click(cx: &mut App) {
     let (key, Some(tab)) = (layout_key(cx), chat(cx)) else {
         return;
     };
-    if let Some(chats) = cx.global_mut::<Layouts>().chats.get_mut(&key) {
+    if let Some(chats) = own::<Layouts>(cx).chats.get_mut(&key) {
         chats.focused = true;
     }
     super::terminals::leave(cx);
@@ -139,7 +139,7 @@ pub(crate) fn click(cx: &mut App) {
 
 /// Drops the tab when it is a chat; false when it is not.
 pub(super) fn remove(tab: &Entity<DocTab>, window: &mut Window, cx: &mut App) -> bool {
-    let Some(key) = held::remove(cx.global_mut::<Layouts>().chats.iter_mut(), tab) else {
+    let Some(key) = held::remove(own::<Layouts>(cx).chats.iter_mut(), tab) else {
         return false;
     };
     let focused = held::closed(tab, window, cx);

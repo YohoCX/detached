@@ -97,6 +97,14 @@ fn the_setting_sources_follow_the_kind_and_the_trust_and_no_spawn_goes_without_t
     assert!(!f.core.data_dir.join("private").exists());
 }
 
+/// The skills among the commands: the CLI's own three come first.
+fn skills_of(s: &Entity<Session>, cx: &mut TestAppContext) -> Vec<String> {
+    s.read_with(cx, |s, _| {
+        let commands = s.commands.iter().flatten().skip(3);
+        commands.map(|c| c.name.clone()).collect()
+    })
+}
+
 #[gpui::test]
 fn skills_the_cli_does_not_read_itself_reach_it_as_a_plugin_and_an_untrusted_shared_one_not(
     cx: &mut TestAppContext,
@@ -107,31 +115,18 @@ fn skills_the_cli_does_not_read_itself_reach_it_as_a_plugin_and_an_untrusted_sha
     skill(&Path::new(&f.repo).join(".detached/skills/team"));
     let skills = |kind: Kind, cx: &mut TestAppContext| {
         let s = open(&f, kind, cx);
-        let names: Vec<String> = s.read_with(cx, |s, _| {
-            s.commands
-                .as_ref()
-                .unwrap()
-                .iter()
-                .map(|c| c.name.clone())
-                .collect()
-        });
+        let names = skills_of(&s, cx);
         s.update(cx, |s, cx| s.end(cx));
         names
     };
     let plugin = ["detached:theirs"];
-    assert_eq!(
-        skills(Kind::Untrusted, cx),
-        ["review", "detached:mine", plugin[0]]
-    );
-    assert_eq!(skills(Kind::Chat, cx), ["review", "mine", plugin[0]]);
+    assert_eq!(skills(Kind::Untrusted, cx), ["detached:mine", plugin[0]]);
+    assert_eq!(skills(Kind::Chat, cx), ["mine", plugin[0]]);
     let store = RepoStore::open(&f.core, f.repo.as_ref()).unwrap();
     for item in store.list(&f.core, StoreKind::Skills).unwrap() {
         store.accept(&f.core, &item).unwrap();
     }
-    assert_eq!(
-        skills(Kind::Chat, cx),
-        ["review", "mine", "detached:team", plugin[0]]
-    );
+    assert_eq!(skills(Kind::Chat, cx), ["mine", "detached:team", plugin[0]]);
     let plugins = f.core.cache_dir.join("plugins");
     wait_for(cx, START, |_| {
         std::fs::read_dir(&plugins).is_ok_and(|mut d| d.next().is_none())
@@ -154,34 +149,21 @@ fn a_skill_the_cli_reads_itself_loads_only_where_it_wins_and_each_kind_gets_the_
     store.write(&f.core, StoreKind::Skills, "x", &x).unwrap();
     let skills = |kind: Kind, cx: &mut TestAppContext| {
         let s = open(&f, kind, cx);
-        let names: Vec<String> = s.read_with(cx, |s, _| {
-            s.commands
-                .as_ref()
-                .unwrap()
-                .iter()
-                .map(|c| c.name.clone())
-                .collect()
-        });
+        let names = skills_of(&s, cx);
         s.update(cx, |s, cx| s.end(cx));
         names
     };
     assert_eq!(
         skills(Kind::Chat, cx),
-        ["review", "u", "q", "detached:p", "detached:x"]
+        ["u", "q", "detached:p", "detached:x"]
     );
     assert_eq!(
         skills(Kind::Verifier, cx),
-        ["review", "u", "detached:p", "detached:q", "detached:x"]
+        ["u", "detached:p", "detached:q", "detached:x"]
     );
     assert_eq!(
         skills(Kind::Untrusted, cx),
-        [
-            "review",
-            "detached:p",
-            "detached:q",
-            "detached:u",
-            "detached:x"
-        ]
+        ["detached:p", "detached:q", "detached:u", "detached:x"]
     );
 }
 
@@ -448,7 +430,7 @@ fn a_resumed_session_shows_its_past_as_its_turns_did(cx: &mut TestAppContext) {
     });
     s.update(cx, |s, cx| s.end(cx));
     let resumed = open_spec(f.spec(Kind::Chat), id, cx);
-    resumed.read_with(cx, |s, _| assert_eq!(s.items, live));
+    resumed.read_with(cx, |s, _| assert_eq!(*s.items, live));
     assert_eq!(lines(&live)[4], "Bash echo hi completed");
     assert_eq!(turn(&resumed, "say again", cx), "again");
 }
@@ -851,7 +833,8 @@ fn a_queued_prompt_taken_out_leaves_the_rest(cx: &mut TestAppContext) {
     let f = boot(cx, &[]);
     let s = running_with_two_queued(&f, "wait never", cx);
     s.update(cx, |s, cx| {
-        assert_eq!(s.unqueue(0, cx), Some("say two".into()));
+        let taken = s.take_queued(s.queue[0].queue_key, cx).unwrap();
+        assert_eq!(taken.prompt, "say two".into());
         assert_eq!(s.queued_text(), ["say three"]);
         s.cancel(cx);
     });
@@ -1111,7 +1094,7 @@ fn plugin_mcp_tools_scope_by_role_and_workspace_and_confirm_writes(cx: &mut Test
 
     // Pre-populate disk cache via Test and stop servers; chat tools/list must not respawn `notes`.
     plugins::mcp::test(&core, &notes, &detached_core::state::Cancel::default()).unwrap();
-    core.stop_plugin_mcp();
+    core.stop_plugins();
     let notes_log = plugins::mcp::log_path(&core, &notes.scope, &notes.manifest.id);
     let _ = std::fs::remove_file(&notes_log);
 
@@ -1450,17 +1433,6 @@ fn plugin_skills_load_natively_in_claude_and_respect_overrides(cx: &mut TestAppC
     plugins::set_on(&f.core, &p, true).unwrap();
     plugins::accept(&f.core, &p).unwrap();
 
-    let commands = |s: &Entity<Session>, cx: &mut TestAppContext| -> Vec<String> {
-        s.read_with(cx, |s, _| {
-            s.commands
-                .as_ref()
-                .unwrap()
-                .iter()
-                .map(|c| c.name.clone())
-                .collect()
-        })
-    };
-
     let chat = open(&f, Kind::Chat, cx);
     let args = argv(&chat, cx);
     let plugin_dir = Path::new(flag(&args, "--plugin-dir").expect("session plugin dir"));
@@ -1472,14 +1444,14 @@ fn plugin_skills_load_natively_in_claude_and_respect_overrides(cx: &mut TestAppC
             .any(|w| w[0] == "--add-dir" && w[1].contains("outline")),
         "plugin folder must not be passed with --add-dir: {args:?}"
     );
-    assert_eq!(commands(&chat, cx), ["review", "detached:find-docs"]);
+    assert_eq!(skills_of(&chat, cx), ["detached:find-docs"]);
     chat.update(cx, |s, cx| s.end(cx));
 
     // Verifier, Untrusted, Draft and Council participants never receive plugin skills.
     for (kind, want) in [
-        (Kind::Verifier, vec!["review", "find-docs"]),
-        (Kind::Untrusted, vec!["review", "detached:find-docs"]),
-        (Kind::Draft, vec!["review", "detached:find-docs"]),
+        (Kind::Verifier, vec!["find-docs"]),
+        (Kind::Untrusted, vec!["detached:find-docs"]),
+        (Kind::Draft, vec!["detached:find-docs"]),
     ] {
         let s = open(&f, kind, cx);
         let args = argv(&s, cx);
@@ -1491,7 +1463,7 @@ fn plugin_skills_load_natively_in_claude_and_respect_overrides(cx: &mut TestAppC
                 "{kind:?} got plugin skill"
             );
         }
-        assert_eq!(commands(&s, cx), want, "{kind:?}");
+        assert_eq!(skills_of(&s, cx), want, "{kind:?}");
         s.update(cx, |s, cx| s.end(cx));
     }
 
@@ -1510,7 +1482,7 @@ fn plugin_skills_load_natively_in_claude_and_respect_overrides(cx: &mut TestAppC
     let council =
         cx.update(|cx| Session::open_as(f.spec(Kind::Chat), None, Some(council_seat), cx));
     wait_until(cx, |cx| council.read(cx).state == State::Idle);
-    assert_eq!(commands(&council, cx), ["review", "find-docs"]);
+    assert_eq!(skills_of(&council, cx), ["find-docs"]);
     council.update(cx, |s, cx| s.end(cx));
 
     // Disabling the plugin skill removes it from Claude and lets the user skill load instead.
@@ -1527,7 +1499,7 @@ fn plugin_skills_load_natively_in_claude_and_respect_overrides(cx: &mut TestAppC
         })
         .unwrap();
     let after = open(&f, Kind::Chat, cx);
-    assert_eq!(commands(&after, cx), ["review", "find-docs"]);
+    assert_eq!(skills_of(&after, cx), ["find-docs"]);
     after.update(cx, |s, cx| s.end(cx));
 }
 
@@ -1586,7 +1558,7 @@ fn plugin_broker_session_toggle_and_worker_plugins(cx: &mut TestAppContext) {
     for p in direct_plugins.iter().chain([&zbig, &docs]) {
         plugins::mcp::test(&core, p, &cancel).unwrap();
     }
-    core.stop_plugin_mcp();
+    core.stop_plugins();
     let zbig_log = plugins::mcp::log_path(&core, &zbig.scope, &zbig.manifest.id);
     let docs_log = plugins::mcp::log_path(&core, &docs.scope, &docs.manifest.id);
     let _ = std::fs::remove_file(&zbig_log);
@@ -1886,7 +1858,7 @@ fn plugin_broker_session_toggle_and_worker_plugins(cx: &mut TestAppContext) {
         matches!(live_worker.read(cx).state, State::Ended(_))
     });
 
-    // `loop` with `plugins` scopes its `Role::Step` worker and cannot re-enable `a1`.
+    // The worker of a task has what its lead has.
     detached_core::processes::save(
         &f.core,
         Path::new(&f.repo),
@@ -1898,32 +1870,28 @@ fn plugin_broker_session_toggle_and_worker_plugins(cx: &mut TestAppContext) {
         },
     )
     .unwrap();
-    let plan = json!({
-        "action": "loop",
-        "args": {
-            "repo": checkout,
-            "branch": "worker-tree",
-            "steps": [{
-                "item": "fake: mcp; write step.txt done; commit step; report-step Done",
-                "check": "step.txt exists"
-            }],
-            "plugins": ["a1", "a2"]
-        }
+    let track = json!({"action": "track", "args": {"items": [{
+        "title": "Step",
+        "paths": ["step.txt"],
+        "brief": "fake: mcp; wait seen; write step.txt done; commit step; report-step Done",
+    }]}});
+    let root = detached_core::sessions::chat_root(&f.core, &ws, &set.id).unwrap();
+    let mut spec = Spec::new(f.provider, root.join("chat").to_str().unwrap(), Kind::Chat);
+    spec.mode = Mode::Auto.as_str().into();
+    let lead = cx.update(|cx| {
+        Session::open_in_workset(spec, None, vec![], (ws.clone(), set.id.clone()), cx)
     });
-    let plan_reply = turn(&conductor, &act_prompt(&plan), cx);
-    assert!(plan_reply.contains("\"plan\""), "{plan_reply}");
-    wait_until(cx, |cx| {
-        all(cx).any(|s| matches!(s.read(cx).worker, Some(Worker::Step(_))))
+    lead.update(cx, |s, _| {
+        s.set_plugin_filter(PluginFilter::Exclude(BTreeSet::from(["a1".into()])));
     });
-    let step_worker = cx
-        .update(|cx| all(cx).find(|s| matches!(s.read(cx).worker, Some(Worker::Step(_)))))
-        .unwrap();
+    wait_until(cx, |cx| lead.read(cx).state == State::Idle);
+    turn(&lead, &act_prompt(&track), cx);
+    let steps = |cx: &App| all(cx).find(|s| matches!(s.read(cx).worker, Some(Worker::Step(_))));
+    wait_until(cx, |cx| steps(cx).is_some());
+    let step_worker = cx.read(steps).unwrap();
+    std::fs::write(f.dir.path().join("claude-config/seen"), "").unwrap();
     wait_until(cx, |cx| {
         matches!(step_worker.read(cx).state, State::Ended(_))
-            && !plan_loop::busy(cx, &checkout)
-            && conductor.read(cx).state == State::Idle
-            && !conductor.read(cx).busy()
-            && conductor.read(cx).wake_due.is_none()
     });
     let step_text = step_worker.read_with(cx, |s, _| {
         s.items
@@ -1941,9 +1909,10 @@ fn plugin_broker_session_toggle_and_worker_plugins(cx: &mut TestAppContext) {
         .iter()
         .map(|t| t["name"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(
-        step_tools,
-        ["detached_act", "a2__read_item", "a2__write_item"]
+    assert!(
+        step_tools.contains(&"a2__read_item".into())
+            && !step_tools.iter().any(|t| t.starts_with("a1__")),
+        "{step_tools:?}"
     );
 }
 
@@ -2034,7 +2003,7 @@ fn stopping_a_session_cancels_a_plugin_mcp_call_and_keeps_the_server_running(
         .unwrap()
         .to_owned();
     assert_eq!(pid2, pid1);
-    core.stop_plugin_mcp();
+    core.stop_plugins();
 }
 
 #[gpui::test]
@@ -2051,6 +2020,12 @@ fn deleting_a_live_busy_session_stops_it_first_and_deletes_cleanly(cx: &mut Test
             .iter()
             .any(|p| p.id == id)
     );
+    let past = cx.update(|cx| resource::Interest::new(past_of(&CLAUDE, &f.repo, cx), cx));
+    let lists = |cx: &App| {
+        let past = past.resource().read(cx).value.as_ref()?;
+        Some(past.iter().any(|p| p.id == id))
+    };
+    wait_until(cx, |cx| lists(cx) == Some(true));
 
     chat.update(cx, |s, cx| s.prompt("stall".into(), cx));
     wait_until(cx, |cx| chat.read(cx).state == State::Running);
@@ -2073,6 +2048,7 @@ fn deleting_a_live_busy_session_stops_it_first_and_deletes_cleanly(cx: &mut Test
             .iter()
             .all(|p| p.id != id)
     );
+    wait_until(cx, |cx| lists(cx) == Some(false));
 }
 
 #[gpui::test]
@@ -2169,7 +2145,7 @@ fn slow_plugin_server_does_not_block_tools_list_and_notifies_when_ready(cx: &mut
         second_names.contains(&"slow__write_item"),
         "{second_names:?}"
     );
-    core.stop_plugin_mcp();
+    core.stop_plugins();
 }
 
 #[gpui::test]
@@ -2245,5 +2221,5 @@ fn failing_plugin_server_raises_one_activity_notice(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(cx.read(matches_broken), 1);
-    core.stop_plugin_mcp();
+    core.stop_plugins();
 }

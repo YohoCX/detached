@@ -1,7 +1,7 @@
 //! The pages in the menu on the left, and how the person arranges them.
 
 use crate::common::*;
-use detached_app::pages::{self, HISTORY, TODAY};
+use detached_app::pages::{self, HISTORY, TODAY, USAGE};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Bounds, ElementId, Pixels, SharedString, TestAppContext, VisualTestContext};
 use kernel::ui_state;
@@ -28,7 +28,7 @@ fn order(app: &mut VisualTestContext, ids: &[&'static str]) -> Vec<&'static str>
     rows.into_iter().map(|(_, id)| id).collect()
 }
 
-const USUAL: [&str; 4] = [TODAY, "repositories", "machines", HISTORY];
+const USUAL: [&str; 5] = [TODAY, "repositories", "machines", HISTORY, USAGE];
 
 #[gpui_kit::test]
 fn rows_stay_in_place_and_open_nothing_while_the_menu_is_arranged(cx: &mut TestAppContext) {
@@ -57,7 +57,7 @@ fn rows_are_dragged_and_moved_by_keys(cx: &mut TestAppContext) {
     let [from, to] = [HISTORY, "repositories"].map(|id| bounds(app, id).center());
     app.update(|w, cx| w.drag(from, to, cx));
     settle(app);
-    let moved = [TODAY, HISTORY, "repositories", "machines"];
+    let moved = [TODAY, HISTORY, "repositories", "machines", USAGE];
     assert_eq!(order(app, &USUAL), moved);
 
     app.click(row(HISTORY));
@@ -68,7 +68,7 @@ fn rows_are_dragged_and_moved_by_keys(cx: &mut TestAppContext) {
     assert_eq!(order(app, &USUAL), USUAL);
     app.press("alt-up");
     app.click("menu.done");
-    let kept = [TODAY, "repositories", HISTORY, "machines"];
+    let kept = [TODAY, "repositories", HISTORY, "machines", USAGE];
     assert_eq!(order(app, &USUAL), kept);
 
     act(app, "menu.customize");
@@ -109,6 +109,21 @@ fn with_nothing_behind_more_the_row_goes(cx: &mut TestAppContext) {
     app.update(|w, cx| w.right_click(row(TODAY), cx));
     settle(app);
     assert!(app.find("keep").is_none(), "Home stays");
+    app.press("escape");
+
+    // Hidden, a page is in neither list until the menu is arranged; its key still opens it.
+    app.update(|w, cx| w.right_click(row("docs"), cx));
+    settle(app);
+    app.click("hide");
+    assert!(app.find(row("docs")).is_none());
+    assert!(app.find("menu.more").is_none());
+    act(app, "menu.customize");
+    app.click(put("docs"));
+    app.click("menu.done");
+    assert!(app.find(row("docs")).is_some());
+
+    app.update(|w, cx| w.right_click(row(TODAY), cx));
+    settle(app);
     app.click("customize");
     assert!(app.find("menu.done").is_some());
     act(app, "panel.sessions");
@@ -143,7 +158,8 @@ fn an_order_with_pages_that_are_gone_still_shows_the_rest(cx: &mut TestAppContex
         cx.refresh_windows();
     });
     settle(app);
-    assert_eq!(order(app, &USUAL), [TODAY, HISTORY, "machines"]);
+    // Repositories went behind More in 0.11.2, which had no Usage to put away.
+    assert_eq!(order(app, &USUAL), [TODAY, HISTORY, "machines", USAGE]);
 }
 
 #[gpui_kit::test]

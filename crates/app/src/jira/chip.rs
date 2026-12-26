@@ -1,20 +1,18 @@
 //! An issue's key as a tag, what is known of each key, and the tag of the mission's branch.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
 
 use detached_core::capped::CapMap;
-use detached_core::git::branches::own_commit_subjects;
 use detached_core::tracker::{Board, TrackerSource, Transition, extract_keys};
 use detached_core::types::RepoStatus;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, AppContext, Context, Div, ElementId, Entity, Global, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription,
-    Window, div,
+    App, AppContext, Context, Div, ElementId, Entity, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription, Window, div,
 };
-use kernel::calls::{JiraIssueDetail, Scope, ScopeId};
+use kernel::calls::{self, JiraIssueDetail, Scope, ScopeId};
 use kernel::jira as kernel_jira;
+use kernel::own::{owned, set_own};
 use kernel::repo::Repo;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
@@ -310,19 +308,16 @@ struct OwnCommitEntry {
     subjects: Vec<String>,
 }
 
-struct GlobalOwnCommits(Entity<OwnCommits>);
-impl Global for GlobalOwnCommits {}
-
-/// Shared observable cache of each local repo's own non-merge commit subjects.
+/// Shared observable cache of each repository's own non-merge commit subjects, one a window.
 pub(super) struct OwnCommits {
-    repos: HashMap<String, OwnCommitEntry>,
+    repos: HashMap<(ScopeId, String), OwnCommitEntry>,
     _workspace: Subscription,
 }
 
 impl OwnCommits {
     pub fn global(cx: &mut App) -> Entity<Self> {
-        if let Some(g) = cx.try_global::<GlobalOwnCommits>() {
-            return g.0.clone();
+        if let Some(own) = owned::<Entity<Self>>(cx) {
+            return own.clone();
         }
         let entity = cx.new(|cx| {
             let w = Workspace::global(cx);
@@ -331,7 +326,8 @@ impl OwnCommits {
                     &w,
                     |this: &mut Self, _, event: &WorkspaceEvent, cx| match event {
                         WorkspaceEvent::Status(path) => {
-                            this.repos.entry(path.clone()).or_default().seq += 1;
+                            let of = this.repos.iter_mut().filter(|((_, repo), _)| repo == path);
+                            of.for_each(|(_, entry)| entry.seq += 1);
                             cx.notify();
                         }
                         WorkspaceEvent::Switched | WorkspaceEvent::SessionChanged => {
@@ -348,7 +344,7 @@ impl OwnCommits {
                 _workspace,
             }
         });
-        cx.set_global(GlobalOwnCommits(entity.clone()));
+        set_own(entity.clone(), cx);
         entity
     }
 
@@ -359,14 +355,15 @@ impl OwnCommits {
         st: &RepoStatus,
         cx: &mut Context<Self>,
     ) -> Vec<String> {
-        if !scope.id().is_local() || !kernel_jira::has_sources(cx, scope.id()) {
+        if !kernel_jira::has_sources(cx, scope.id()) {
             return Vec::new();
         }
         let Some(head) = st.head.clone() else {
             return Vec::new();
         };
         let upstream = st.upstream.clone();
-        let entry = self.repos.entry(repo.to_string()).or_default();
+        let key = (scope.id().clone(), repo.to_string());
+        let entry = self.repos.entry(key.clone()).or_default();
         let want = OwnKey {
             head: head.clone(),
             upstream: upstream.clone(),
@@ -383,21 +380,19 @@ impl OwnCommits {
                 entry.subjects.clear();
             }
             entry.in_flight = Some(want.clone());
-            let core = kernel::core(cx).clone();
-            let repo_path = repo.to_string();
-            let task = kernel::blocking::run(cx, move || {
-                let env = core.env();
-                own_commit_subjects(&env, Path::new(&repo_path), &head, upstream.as_deref())
-            });
-            let repo_key = repo.to_string();
+            let of = calls::OwnCommits::Rev {
+                rev: head.clone(),
+                upstream,
+            };
+            let own = scope.own_commits(cx, repo.to_string(), of);
             kernel::spawn_entity(cx, async move |this, cx| {
-                let loaded = task.await.unwrap_or_default();
+                let loaded = own.await.unwrap_or_default().remove(&head);
                 this.update(cx, |this, cx| {
-                    let entry = this.repos.entry(repo_key).or_default();
+                    let entry = this.repos.entry(key).or_default();
                     if entry.in_flight.as_ref() == Some(&want) {
                         entry.in_flight = None;
                         entry.loaded = Some(want);
-                        entry.subjects = loaded;
+                        entry.subjects = loaded.unwrap_or_default();
                         cx.notify();
                     }
                 })
@@ -412,11 +407,15 @@ impl OwnCommits {
         }
     }
 
-    fn is_in_flight(&self, repo: &str, st: &RepoStatus) -> bool {
+    fn entry(&self, scope: &ScopeId, repo: &str) -> Option<&OwnCommitEntry> {
+        self.repos.get(&(scope.clone(), repo.to_owned()))
+    }
+
+    fn is_in_flight(&self, scope: &ScopeId, repo: &str, st: &RepoStatus) -> bool {
         let Some(head) = st.head.as_deref() else {
             return false;
         };
-        let Some(entry) = self.repos.get(repo) else {
+        let Some(entry) = self.entry(scope, repo) else {
             return false;
         };
         entry
@@ -432,11 +431,8 @@ impl OwnCommits {
         st: &RepoStatus,
         known: &HashSet<String>,
     ) -> Option<String> {
-        if !scope_id.is_local() {
-            return None;
-        }
         let head = st.head.as_deref()?;
-        let entry = self.repos.get(repo)?;
+        let entry = self.entry(scope_id, repo)?;
         let loaded = entry.loaded.as_ref()?;
         if loaded.head != head || loaded.upstream != st.upstream || loaded.seq != entry.seq {
             return None;
@@ -450,7 +446,7 @@ impl OwnCommits {
     /// Triggers own-commit loads for candidate repos up to the first branch-name match.
     /// Returns true while any needed candidate load is still in flight.
     pub fn ensure_for_projects(scope: &Scope, boards: &[Board], cx: &mut App) -> bool {
-        if !scope.id().is_local() || !kernel_jira::has_sources(cx, scope.id()) {
+        if !kernel_jira::has_sources(cx, scope.id()) {
             return false;
         }
         let known: HashSet<String> = boards.iter().filter_map(|b| b.project.clone()).collect();
@@ -483,7 +479,7 @@ impl OwnCommits {
             }
             let in_flight = own.update(cx, |c, cx| {
                 let _ = c.ensure(scope, &path, &st, cx);
-                c.is_in_flight(&path, &st)
+                c.is_in_flight(scope.id(), &path, &st)
             });
             pending |= in_flight;
         }
@@ -496,7 +492,7 @@ impl OwnCommits {
             return None;
         }
         let w = Workspace::get(cx);
-        let own = cx.try_global::<GlobalOwnCommits>().map(|g| g.0.read(cx));
+        let own = owned::<Entity<Self>>(cx).map(|own| own.read(cx));
         let mut seen = HashSet::new();
         let candidates = w
             .session_current()

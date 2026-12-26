@@ -1,13 +1,18 @@
 //! New missions: the agent they start with, each agent's own model and effort, how they work.
 
 use detached_core::adapters::Provider;
-use detached_core::backend::{Model, effort_label};
-use detached_core::chat_settings::{Preset, SecondOpinion, Works};
+use detached_core::backend::effort_label;
+use detached_core::chat_settings::{Preset, PresetEdit, SecondOpinion, Works};
 use detached_core::settings::WorkLimit;
 use gpui_kit::{AnyView, App, Context, IntoElement, ParentElement, Render, SharedString, Window};
+use kernel::calls::{Scope, SettingsEdit};
+use kernel::chat::providers_in;
 use kernel::settings::Settings;
 use kit::controls::{segmented, select};
 use kit::patterns::{empty, setting, settings, settings_page};
+
+use crate::settings::{locked, whose};
+use crate::who::models_by_use;
 
 pub(super) const WORKS: [(Works, &str, &str); 2] = [
     (
@@ -40,14 +45,14 @@ const OPINIONS: [(SecondOpinion, &str, &str); 3] = [
     ),
 ];
 
-struct Page;
+struct Page(Scope);
 
 pub(super) fn page(_: &mut Window, cx: &mut App) -> AnyView {
     crate::settings::shows_settings(Page, cx)
 }
 
-fn save(cx: &mut App, edit: impl FnOnce(&mut Preset) + Send + 'static) {
-    crate::settings::save(cx, |core| Preset::save(core, edit).map(drop));
+fn save(scope: &Scope, edit: PresetEdit, cx: &mut App) {
+    crate::settings::save(scope, SettingsEdit::NewMissions(edit), cx);
 }
 
 /// "Default", then `listed`, then `saved` when the list does not have it; and where `saved` is.
@@ -65,44 +70,42 @@ fn options(
     (options, at)
 }
 
-/// The efforts of `model`, or the agent's when its models name none.
-fn efforts<'a>(preset: &'a Preset, id: &str, model: Option<&str>) -> &'a [String] {
-    let models = preset.models(id);
-    if models.iter().all(|m| m.efforts.is_empty()) {
-        return preset.efforts(id);
-    }
-    Model::find(models, model.unwrap_or("default")).map_or(&[], |m| &m.efforts)
-}
-
-fn agent(p: &'static Provider, preset: &Preset) -> impl IntoElement + use<> {
+fn agent(
+    p: &'static Provider,
+    preset: &Preset,
+    scope: &Scope,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let locked = locked(scope).is_some();
     let id = |key: &str| SharedString::from(format!("chat.defaults.{}.{key}", p.id));
     let saved = preset.providers.get(p.id);
     let model = saved.and_then(|c| c.model.as_deref());
     let effort = saved.and_then(|c| c.effort.as_deref());
-    let listed = preset.models(p.id).iter().filter(|m| m.value != "default");
+    let (near, older) = models_by_use(p.id, preset.models(p.id), cx);
+    let listed = near
+        .into_iter()
+        .chain(older)
+        .filter(|m| m.value != "default");
     let (models, model_at) = options(listed.map(|m| (m.value.clone(), m.label.clone())), model);
-    let listed = efforts(preset, p.id, model);
+    let listed = preset.efforts_of(p.id, model).unwrap_or_default();
     let (levels, level_at) = options(listed.iter().map(|e| (e.clone(), effort_label(e))), effort);
     let names =
         |of: &[(Option<String>, SharedString)]| of.iter().map(|o| o.1.clone()).collect::<Vec<_>>();
+    let on = scope.clone();
     let pick_model = select(id("model"), "Model", names(&models))
         .picked(model_at)
+        .disabled(locked)
         .on_pick(move |n, _, cx| {
-            let model = models[n].0.clone();
-            save(cx, move |preset| {
-                let known = efforts(preset, p.id, model.as_deref()).to_vec();
-                let choices = preset.choices(p.id);
-                choices
-                    .effort
-                    .take_if(|e| !known.is_empty() && !known.contains(e));
-                choices.model = model;
-            });
+            let (provider, model) = (p.id.into(), models[n].0.clone());
+            save(&on, PresetEdit::Model { provider, model }, cx);
         });
+    let on = scope.clone();
     let pick_effort = select(id("effort"), "Effort", names(&levels))
         .picked(level_at)
+        .disabled(locked)
         .on_pick(move |n, _, cx| {
-            let effort = levels[n].0.clone();
-            save(cx, move |preset| preset.choices(p.id).effort = effort);
+            let (provider, effort) = (p.id.into(), levels[n].0.clone());
+            save(&on, PresetEdit::Effort { provider, effort }, cx);
         });
     let row = setting(id("model.row"), "Model").control(pick_model);
     let row = match preset.models(p.id).is_empty() {
@@ -115,9 +118,10 @@ fn agent(p: &'static Provider, preset: &Preset) -> impl IntoElement + use<> {
         .child(setting(id("effort.row"), "Effort").control(pick_effort))
 }
 
-fn second_opinion(preset: &Preset, cx: &App) -> impl IntoElement + use<> {
+fn second_opinion(preset: &Preset, limit: WorkLimit, scope: &Scope) -> impl IntoElement + use<> {
     let at = (OPINIONS.iter().position(|o| o.0 == preset.second_opinion)).unwrap_or(0);
-    let off = WorkLimit::read(Settings::get(cx)) == WorkLimit::None;
+    let off = limit == WorkLimit::None;
+    let on = scope.clone();
     let about = match off {
         true => "Councils are set to None in Limits and prices",
         false => OPINIONS[at].2,
@@ -128,8 +132,8 @@ fn second_opinion(preset: &Preset, cx: &App) -> impl IntoElement + use<> {
         OPINIONS.map(|o| o.1),
     )
     .picked(at)
-    .disabled(off)
-    .on_pick(|n, _, cx| save(cx, move |preset| preset.second_opinion = OPINIONS[n].0));
+    .disabled(off || locked(scope).is_some())
+    .on_pick(move |n, _, cx| save(&on, PresetEdit::SecondOpinion(OPINIONS[n].0), cx));
     setting("chat.defaults.opinion.row", "Second opinion")
         .about(about)
         .control(pick)
@@ -137,29 +141,38 @@ fn second_opinion(preset: &Preset, cx: &App) -> impl IntoElement + use<> {
 
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let page = settings_page("settings.chat", "New missions", []);
-        let shown = super::providers(cx);
+        let scope = &self.0;
+        let page = settings_page("settings.chat", "New missions", []).children(whose(
+            "settings.chat.host",
+            scope,
+            cx,
+        ));
+        let shown = providers_in(scope.id(), cx);
         if shown.is_empty() {
             return page.child(empty("Turn an agent on in Installed agents"));
         }
-        let preset = Preset::read(Settings::get(cx));
+        let saved = Settings::in_scope(cx, scope.id());
+        let preset = saved.map_or_else(Preset::default, Preset::read);
+        let limit = saved.map_or(WorkLimit::NoLimit, WorkLimit::read);
+        let locked = locked(scope).is_some();
         let at = (shown.iter().position(|p| p.id == preset.provider)).unwrap_or(0);
         let works = preset.works(shown[at].id);
         let ids: Vec<_> = shown.iter().map(|p| p.id).collect();
+        let on = scope.clone();
         let first = select(
             "chat.defaults.provider",
             "Agent",
             shown.iter().map(|p| p.name),
         )
         .picked(at)
-        .on_pick(move |n, _, cx| {
-            let id = ids[n];
-            save(cx, move |preset| preset.provider = id.into());
-        });
+        .disabled(locked)
+        .on_pick(move |n, _, cx| save(&on, PresetEdit::Provider(ids[n].into()), cx));
         let works_at = WORKS.iter().position(|w| w.0 == works).unwrap_or(0);
+        let on = scope.clone();
         let how = segmented("chat.defaults.works", "Works", WORKS.map(|w| w.1))
             .picked(works_at)
-            .on_pick(|n, _, cx| save(cx, move |preset| preset.set_works(WORKS[n].0)));
+            .disabled(locked)
+            .on_pick(move |n, _, cx| save(&on, PresetEdit::Works(WORKS[n].0), cx));
         let about = kit::fmt::capitalize(WORKS[works_at].2);
         page.child(
             settings()
@@ -173,8 +186,8 @@ impl Render for Page {
                         .about(about)
                         .control(how),
                 )
-                .child(second_opinion(&preset, cx)),
+                .child(second_opinion(&preset, limit, scope)),
         )
-        .children(shown.into_iter().map(|p| agent(p, &preset)))
+        .children(shown.into_iter().map(|p| agent(p, &preset, scope, cx)))
     }
 }

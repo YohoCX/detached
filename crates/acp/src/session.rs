@@ -22,9 +22,8 @@ pub(super) struct Live {
     pub(super) adapter: Adapter,
     pub(super) demux: Arc<Mutex<Demux>>,
     entry: Option<(Weak<Adapters>, Key)>,
-    /// How long, in milliseconds, a setting may wait for its answer and a Stop for the turn's end.
+    /// How long, in milliseconds, a setting may wait for its answer.
     pub(super) set_ms: AtomicU64,
-    pub(super) stop_ms: AtomicU64,
 }
 
 impl Drop for Live {
@@ -64,7 +63,6 @@ impl Live {
             demux,
             entry,
             set_ms: AtomicU64::new(SHORT.as_millis() as u64),
-            stop_ms: AtomicU64::new(SHORT.as_millis() as u64),
         })
     }
 
@@ -184,7 +182,7 @@ impl Live {
                 }
                 Some(Request::Prompt(p)) => {
                     let config = state.snapshot();
-                    (state.running, state.turns) = (true, state.turns + 1);
+                    state.turns += 1;
                     let model = config.model.clone();
                     self.adapter.prompt(id, &p, config)?;
                     if let Some(model) = model {
@@ -205,9 +203,7 @@ struct SessionConfig {
     full_by_flag: bool,
     setting: Option<Arc<bool>>,
     queue: VecDeque<Request>,
-    /// A prompt is out and its turn has not ended.
-    running: bool,
-    /// Prompts sent: a Stop watches the one it found running.
+    /// Prompts sent.
     turns: u64,
 }
 
@@ -339,9 +335,6 @@ impl Demux {
                 return;
             }
             Event::Ended(id, r, config) => {
-                if let Some(state) = self.configs.get_mut(&id) {
-                    state.running = false;
-                }
                 self.calls.remove(&id);
                 self.names.remove(&id);
                 (id, backend::Event::Ended(r, config))
@@ -530,7 +523,7 @@ pub(super) struct Open {
 
 impl backend::Session for Open {
     fn process_tree(&self) -> Option<detached_core::os::ProcessTree> {
-        self.live.adapter.tree
+        self.live.adapter.proc.process_tree()
     }
 
     fn prompt(&self, prompt: &Prompt) -> Result<()> {
@@ -567,26 +560,16 @@ impl backend::Session for Open {
             return;
         }
         self.live.adapter.cancel(&self.id);
-        if let Some(turn) = demux
-            .configs
-            .get(&self.id)
-            .filter(|s| s.running)
-            .map(|s| s.turns)
-        {
-            let id = self.id.clone();
-            drop(demux);
-            self.live.later(&self.live.stop_ms, move |live| {
-                let stuck = live
-                    .demux
-                    .lock()
-                    .unwrap()
-                    .configs
-                    .get(&id)
-                    .is_some_and(|s| s.running && s.turns == turn);
-                if stuck {
-                    live.end(&id, "The agent did not stop, so the session was ended");
-                }
-            });
+    }
+
+    /// An adapter that other sessions run on only closes this one.
+    fn kill(&self) {
+        let mut demux = self.live.demux.lock().unwrap();
+        if demux.sinks.keys().all(|id| *id == self.id) {
+            self.live.adapter.kill();
+        } else {
+            self.live.adapter.close_session(&self.id);
+            demux.got(Event::Closed(self.id.clone()));
         }
     }
 

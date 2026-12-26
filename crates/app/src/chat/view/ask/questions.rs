@@ -34,8 +34,19 @@ impl ChatView {
         choice.is_some_and(|c| !c.is_empty(cx))
     }
 
+    pub(super) fn page(&self, id: &str, count: usize) -> usize {
+        let page = self.pages.get(id).copied().unwrap_or(0);
+        page.min(count.saturating_sub(1))
+    }
+
     /// The next question without an answer after `page`, around the end.
-    fn next_question(&self, id: &str, count: usize, page: usize, cx: &App) -> Option<usize> {
+    pub(super) fn next_question(
+        &self,
+        id: &str,
+        count: usize,
+        page: usize,
+        cx: &App,
+    ) -> Option<usize> {
         (page + 1..count)
             .chain(0..page)
             .find(|&q| !self.has_answer(id, q, cx))
@@ -61,7 +72,7 @@ impl ChatView {
         cx: &App,
     ) -> Ask {
         let (id, count) = (asked.id, asked.questions.len());
-        let page = self.pages.get(id).copied().unwrap_or(0).min(count - 1);
+        let page = self.page(id, count);
         let Some(question) = asked.questions.get(page) else {
             return card;
         };
@@ -162,6 +173,11 @@ impl ChatView {
                 false => line.note(option.description.clone()),
             };
             let line = if multi { line.many() } else { line };
+            let line = if online && o < 9 {
+                line.digit(o + 1)
+            } else {
+                line
+            };
             let (me, ask) = (self.me.clone(), id.to_owned());
             match online {
                 true => line.on_click(move |_, _, cx| {
@@ -214,7 +230,14 @@ impl ChatView {
         rows.collect()
     }
 
-    fn pick(&mut self, key: &str, q: usize, o: usize, multi: bool, cx: &mut Context<Self>) {
+    pub(super) fn pick(
+        &mut self,
+        key: &str,
+        q: usize,
+        o: usize,
+        multi: bool,
+        cx: &mut Context<Self>,
+    ) {
         let choice = self.choice(key, q);
         match choice.options.iter().position(|x| *x == o) {
             Some(at) if multi => _ = choice.options.remove(at),

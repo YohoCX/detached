@@ -14,6 +14,7 @@ use kernel::calls::Scope;
 use kernel::workspace::Workspace;
 use kit::basis::{body, row, small, spinner};
 use kit::controls::button;
+use kit::fmt::human_bytes;
 use kit::patterns::sheet;
 use kit::{Tone, colors};
 
@@ -246,7 +247,7 @@ impl Render for Sheet {
             State::Transferring { bytes, total } => {
                 let words = total.map_or_else(
                     || "Reading the report…".into(),
-                    |total| format!("Saved {} of {} KiB", bytes / 1024, total.div_ceil(1024)),
+                    |total| format!("Saved {} of {}", human_bytes(*bytes), human_bytes(total)),
                 );
                 let line = row().child(spinner(colors(cx).t2));
                 sheet = sheet.child(line.child(said("report.save.progress", words)));

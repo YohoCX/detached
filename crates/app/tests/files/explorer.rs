@@ -31,7 +31,7 @@ fn copying_a_tree_path_uses_the_clicked_checkout_and_keeps_selection(cx: &mut Te
         .filter(|(_, row)| row.label() == Some(filename))
         .map(|(i, _)| i)
         .collect();
-    let current = app.workspace(|w, _| w.session_current().map(String::from));
+    let current = app.workspace(|w, cx| w.view(cx).session_current().map(String::from));
     let selected = selected_row(app);
     for (i, root) in rows.into_iter().zip(&roots) {
         pick_on_line(app, i, "copy-full-path");
@@ -41,7 +41,7 @@ fn copying_a_tree_path_uses_the_clicked_checkout_and_keeps_selection(cx: &mut Te
         assert_eq!(copied, root.join(filename));
     }
     assert_eq!(
-        app.workspace(|w, _| w.session_current().map(String::from)),
+        app.workspace(|w, cx| w.view(cx).session_current().map(String::from)),
         current
     );
     assert_eq!(selected_row(app), selected);
@@ -253,7 +253,7 @@ fn repositories_on_one_branch_do_not_repeat_it(cx: &mut TestAppContext) {
     let mut id = String::new();
     let mut app = open_app_with(cx, |sb| {
         let paths = ["api", "web"].map(|name| {
-            let repo = repo(sb, &format!("health-application/{name}"));
+            let repo = repo(sb, &format!("garden-application/{name}"));
             let tree = sb.path(&format!("{name}-tree"));
             let path = tree.display().to_string();
             sb.git(&repo, &["worktree", "add", "-b", branch, &path]);
@@ -267,8 +267,8 @@ fn repositories_on_one_branch_do_not_repeat_it(cx: &mut TestAppContext) {
     app.workspace(|w, cx| w.switch_session(&id, cx));
     settle(&app);
     wide_files(&mut app);
-    let api = root(&mut app, "health-application/api");
-    root(&mut app, "health-application/web");
+    let api = root(&mut app, "garden-application/api");
+    root(&mut app, "garden-application/web");
     let tip = line(&mut app, api).description().unwrap().to_string();
     assert!(tip.ends_with("api-tree"), "no branch in {tip}");
 }
@@ -286,15 +286,11 @@ fn a_branch_or_a_commit_is_browsed_and_the_way_back_is_one_click(cx: &mut TestAp
 
     // Fields say they have the keyboard only in an active window.
     cx.update(|w, _| w.activate_window());
-    let names = |cx: &mut VisualTestContext| -> Vec<String> {
-        (0usize..)
-            .map_while(|i| cx.find(("tree.refs.row", i)))
-            .filter_map(|e| e.label().map(String::from))
-            .collect()
-    };
     cx.click("tree.ref");
-    wait_until(cx, |cx| names(cx).contains(&"feature".to_string()));
-    assert!(names(cx).contains(&"origin/main".to_string()));
+    wait_until(cx, |cx| {
+        branches_offered(cx).contains(&"feature".to_string())
+    });
+    assert!(branches_offered(cx).contains(&"origin/main".to_string()));
     cx.input("nope");
     cx.press("enter");
     let failed = |cx: &mut VisualTestContext| tree(cx).iter().any(|row| row.contains("nope"));
@@ -322,6 +318,16 @@ fn a_branch_or_a_commit_is_browsed_and_the_way_back_is_one_click(cx: &mut TestAp
         Some("main")
     );
     assert_eq!(label(cx, "tree.ref").as_deref(), Some("main"));
+    cx.click("tree.ref");
+    assert_eq!(branches_offered(cx)[0], "Working tree");
+    wait_until(cx, |cx| cx.find("Chosen now").is_some());
+    let main = branches_offered(cx).iter().position(|b| b == "main");
+    let main = cx.find(("branch.pick.row", main.unwrap())).unwrap();
+    let chosen = cx.find("Chosen now").unwrap();
+    assert!(main.bounds().contains(&chosen.bounds().center()));
+    cx.input("orkin");
+    assert_eq!(branches_offered(cx), ["Working tree", "Use “orkin”"]);
+    cx.press("escape");
     // lib's branch changed it; main has the original.
     click_row(cx, "index.ts");
     wait_until(cx, |cx| {
@@ -445,49 +451,6 @@ fn ignored_dot_folders_expand_lazily_refresh_and_hide_in_every_repo(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn a_renamed_nesting_rule_moves_its_children_in_the_tree(cx: &mut TestAppContext) {
-    let app = &mut open_app_with(cx, |sb| {
-        layout(sb);
-        let root = sb.repo("lib");
-        sb.commit_files(
-            &root,
-            "nest",
-            [
-                ("widget.css", "a"),
-                ("next.scss", "b"),
-                ("next.map", "d"),
-                ("widget.map", "c"),
-            ],
-        );
-    });
-    let change = |app: &mut TestApp, original: Option<&str>, pattern: &str, children: &str| {
-        let edit = kernel::calls::FileSettingsEdit::ChangeNesting {
-            original: original.map(Into::into),
-            pattern: pattern.into(),
-            children: vec![children.into()],
-        };
-        app.workspace(|w, cx| w.scope().edit_file_settings(cx, edit))
-            .detach();
-    };
-    let shut = |app: &mut VisualTestContext, name: &str| {
-        tree_rows(app)
-            .iter()
-            .any(|r| r.label() == Some(name) && r.expanded() == Some(false))
-    };
-    open_tree(app, "lib");
-    change(app, None, ".css", ".map");
-    wait_until(app, |app| shut(app, "widget.css"));
-    click_arrow(app, "widget.css");
-    let nested = |app: &mut TestApp, pair: [&str; 2]| tree(app).windows(2).any(|w| w == pair);
-    assert!(nested(app, ["widget.css", "widget.map"]));
-    change(app, Some(".css"), ".scss", ".map");
-    wait_until(app, |app| shut(app, "next.scss"));
-    click_arrow(app, "next.scss");
-    assert!(nested(app, ["next.scss", "next.map"]));
-    assert_ne!(tree_row(app, "widget.css").1.expanded(), Some(true));
-}
-
-#[gpui_kit::test]
 fn the_tree_of_a_mission_never_changes_the_current_repository(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         let api = repo(sb, "api");
@@ -501,7 +464,7 @@ fn the_tree_of_a_mission_never_changes_the_current_repository(cx: &mut TestAppCo
     let api = cx.sb.path("repos/api");
     make_current(cx, &api);
     wide_files(cx);
-    let current = |cx: &mut TestApp| cx.workspace(|w, _| w.current().map(String::from));
+    let current = |cx: &mut TestApp| cx.workspace(|w, cx| w.view(cx).current().map(String::from));
     let api = current(cx);
     open_root(cx, "web");
     wait_until(cx, |cx| tree(cx).contains(&"extra.txt".to_string()));

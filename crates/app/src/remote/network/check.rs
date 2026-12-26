@@ -18,6 +18,7 @@ use crate::remote::{
     self, HostView, PathInfo, RemoteHooks, Transport, host_for, live_path, live_route, other,
     relay_display_name,
 };
+use crate::util::LOCAL_NAME;
 
 pub(super) struct Check {
     scope: Scope,
@@ -61,10 +62,10 @@ impl Check {
             let direct = this.update(cx, |this, cx| {
                 match (here, there) {
                     (Some(here), there) => {
-                        this.here = this.kept(here, "This computer");
+                        this.here = this.kept(here, LOCAL_NAME);
                         this.there = this.kept(there, "The other one");
                     }
-                    (None, there) => this.here = this.kept(there, "This computer"),
+                    (None, there) => this.here = this.kept(there, LOCAL_NAME),
                 }
                 let host = host_for(this.scope.id(), cx)?;
                 let relayed = path(&host, cx).is_some_and(|p| p.kind == PathKind::Relayed);
@@ -111,7 +112,7 @@ impl Render for Check {
         let (title, detail, tone) =
             verdict(host.as_ref(), self.here.as_ref(), self.there.as_ref(), cx);
         let ways = [
-            Some(("network.check.here", "This computer".to_owned(), &self.here)),
+            Some(("network.check.here", LOCAL_NAME.to_owned(), &self.here)),
             host.map(|h| ("network.check.there", h.name, &self.there)),
         ];
         let ways = ways.into_iter().flatten().filter_map(|(id, name, net)| {

@@ -16,7 +16,7 @@ use gpui_kit::{App, AppContext, Entity, Global, Subscription, Window};
 
 pub use api::*;
 use branches::branches;
-pub(crate) use places::switch_only;
+pub(crate) use places::{delete_workspace, new_workspace, rename_workspace, scope_of, switch_only};
 use sync::sync_buttons;
 
 use crate::actions::{self, Registration};
@@ -25,7 +25,6 @@ use crate::settings;
 use crate::window::{self, Foot};
 use branches::Intent;
 use kernel::calls::{Scope, ScopeId};
-use kernel::remote::Remote;
 use kernel::workspace::Workspace;
 use sync::{Bulk, Kind};
 
@@ -33,30 +32,24 @@ struct State {
     sync: HashMap<ScopeId, Bulk>,
     /// Per repo, newest first; in memory only.
     recent: HashMap<(ScopeId, String), Vec<String>>,
-    hosts: HashMap<ScopeId, Entity<Remote>>,
-    selection: Vec<Subscription>,
-    /// The name typed for a new branch that was not made.
-    new_branch: String,
-    _actions: Vec<Registration>,
 }
+
+/// What waits to go to another workspace.
+#[derive(Default)]
+struct Selection(Vec<Subscription>);
 
 struct GlobalState(Entity<State>);
 
 impl Global for GlobalState {}
 
 impl State {
-    /// Made on first use, by the shell's slot constructors at the latest; it registers the actions.
     fn global(cx: &mut App) -> Entity<State> {
         if let Some(g) = cx.try_global::<GlobalState>() {
             return g.0.clone();
         }
-        let state = cx.new(|cx| State {
+        let state = cx.new(|_| State {
             sync: HashMap::new(),
             recent: HashMap::new(),
-            hosts: HashMap::new(),
-            selection: Vec::new(),
-            new_branch: String::new(),
-            _actions: register_actions(cx),
         });
         cx.set_global(GlobalState(state.clone()));
         state
@@ -99,12 +92,28 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             },
         },
     );
-    settings::register_open_repository(cx, |repo, w, cx| {
-        repository::open_tab(repo, "settings", w, cx);
-    });
+    register_tab(
+        cx,
+        RepoTab {
+            name: "worktrees",
+            title: "Worktrees",
+            order: 45,
+            view: settings::worktrees_tab,
+        },
+    );
+    register_tab(
+        cx,
+        RepoTab {
+            name: "sharing",
+            title: "Sharing",
+            order: 65,
+            view: settings::sharing_tab,
+        },
+    );
+    settings::register_open_repository(cx, repository::open_tab);
     window::foot(cx, Foot::Branch, 0, branches);
     window::foot(cx, Foot::Right, 1, |_, cx| sync_buttons(cx));
-    vec![]
+    register_actions(cx)
 }
 
 fn register_actions(cx: &mut App) -> Vec<Registration> {
@@ -259,13 +268,4 @@ fn select_workspace(scope: &Scope, workspace: String, cx: &mut App) {
         workspace,
     };
     places::switch_only(target, cx);
-}
-
-fn feedback_name<'a>(workspace: &'a Workspace, scope: &ScopeId, repo: &'a str) -> &'a str {
-    let name = workspace.name_of_in(scope, repo);
-    if name == repo {
-        crate::util::folder_name(repo)
-    } else {
-        name
-    }
 }

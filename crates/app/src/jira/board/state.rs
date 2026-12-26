@@ -14,6 +14,7 @@ use kernel::resource::Interest;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 use kit::controls::{FieldEvent, FieldState};
+use kit::fuzzy;
 
 use super::format::{VIEW_STATE_KEY, board_state_key, column_for_issue};
 use crate::jira::chip::OwnCommits;
@@ -320,17 +321,8 @@ impl JiraView {
     }
 
     fn matches_filters(&self, issue: &Issue, cx: &App) -> bool {
-        let q = self
-            .board
-            .filter_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_lowercase();
-        if !q.is_empty()
-            && !issue.key.to_lowercase().contains(&q)
-            && !issue.summary.to_lowercase().contains(&q)
-        {
+        let typed = self.board.filter_input.read(cx).value();
+        if !fuzzy::among(&typed, &[&issue.key, &issue.summary]) {
             return false;
         }
         if self.board.only_mine {

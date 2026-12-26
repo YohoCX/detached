@@ -239,19 +239,14 @@ fn the_log_keeps_200_and_drops_the_oldest(cx: &mut TestAppContext) {
         assert_eq!(a.log[0].text, "1");
         assert_eq!(a.log[LOG - 1].text, LOG.to_string());
 
-        let last = a.log[LOG - 1].id;
         a.read_log(cx);
         a.record(Level::Error, "new", cx);
-        assert_eq!(a.unread, 1);
-        a.clear_log_through(None, last, cx);
-        assert_eq!(a.log.len(), 1);
-        assert_eq!(a.log[0].text, "new");
         assert_eq!(a.unread, 1);
     });
 }
 
 #[gpui::test]
-fn a_filtered_clear_preserves_read_state_and_later_entries(cx: &mut TestAppContext) {
+fn reading_by_level_leaves_the_others_and_later_entries_unread(cx: &mut TestAppContext) {
     let (_dir, activity) = boot(cx);
     let last = activity.update(cx, |a, cx| {
         a.say("read error", true, cx);
@@ -272,9 +267,8 @@ fn a_filtered_clear_preserves_read_state_and_later_entries(cx: &mut TestAppConte
     activity.update(cx, |a, cx| {
         assert_eq!(a.notices.len(), 1, "a failure stays");
         assert_eq!(a.log.len(), 3, "the warning outlives its toast");
-        a.record(Level::Warn, "warning", cx);
+        a.record(Level::Warn, "later warning", cx);
         a.read_log_through(Some(Level::Warn), last, cx);
-        a.clear_log_through(Some(Level::Warn), last, cx);
         assert_eq!(a.unread, 2);
         assert_eq!(
             a.log
@@ -283,26 +277,22 @@ fn a_filtered_clear_preserves_read_state_and_later_entries(cx: &mut TestAppConte
                 .collect::<Vec<_>>(),
             [
                 ("read error", false),
+                ("warning", false),
                 ("unread error", true),
-                ("warning", true)
+                ("later warning", true)
             ]
         );
-        assert!(a.log[2].id > last);
+        assert!(a.log[3].id > last);
 
-        a.read_log_through(Some(Level::Warn), a.log[2].id, cx);
+        a.read_log_through(Some(Level::Warn), a.log[3].id, cx);
         assert_eq!(a.unread, 1);
-        assert!(a.log[1].unread);
-        assert!(!a.log[2].unread);
-        a.clear_log(cx);
-        assert_eq!(a.notices[0].title, "read error");
-        a.record(Level::Warn, "warning", cx);
-        a.clear_log_through(None, last, cx);
-        assert_eq!((a.log.len(), a.unread), (1, 1));
+        assert!(a.log[2].unread);
+        assert!(!a.log[3].unread);
     });
 }
 
 #[gpui::test]
-fn unread_counts_and_clears(cx: &mut TestAppContext) {
+fn unread_counts_until_the_log_is_read(cx: &mut TestAppContext) {
     let (_dir, activity) = boot(cx);
     record(2, &activity, cx);
     activity.update(cx, |a, cx| a.say("failed", true, cx));
@@ -326,11 +316,6 @@ fn unread_counts_and_clears(cx: &mut TestAppContext) {
         assert_eq!((a.unread, a.log.len()), (1, 5));
         assert_eq!(a.notices.last().unwrap().title, "failed again");
     });
-    activity.update(cx, |a, cx| a.clear_log(cx));
-    assert_eq!(
-        activity.read_with(cx, |a, _| (a.unread, a.log.len())),
-        (0, 0)
-    );
 }
 
 #[gpui::test]

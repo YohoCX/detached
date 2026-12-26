@@ -11,12 +11,12 @@ use gpui_kit::{
 };
 use kit::basis::{column, row, small, tiny};
 use kit::controls::{segmented, tip};
-use kit::fmt::tokens;
+use kit::fmt::{count, tokens, took_ms};
 use kit::patterns::{Sort, col, empty, table};
 use kit::tokens::{height, space};
 
 use super::format::{
-    cache, cache_cell, cache_tip, cost, cost_source, footnote, input_cell, input_tip, spent, time,
+    cache, cache_cell, cache_tip, cost, cost_source, footnote, input_cell, input_tip, spent,
 };
 use super::view::UsageView;
 
@@ -158,9 +158,9 @@ fn cells(n: usize, line: &Shown) -> Vec<AnyElement> {
     let t = &line.totals;
     let (input, cache) = (input_cell(t), cache_cell(t));
     let words = format!(
-        "{} · {} turns · {} tokens · {}",
+        "{} · {} · {} tokens · {}",
         line.name,
-        t.turns,
+        count(t.turns as usize, "turn", "turns"),
         tokens(t.total_tokens()),
         cost(t)
     );
@@ -181,8 +181,13 @@ fn cells(n: usize, line: &Shown) -> Vec<AnyElement> {
         .flex_1()
         .min_w_0()
         .tooltip(tip(name_tip))
-        .child(small(line.name.clone()))
-        .child(tiny(line.more.clone()).faint());
+        .child(div().min_w_0().child(small(line.name.clone())))
+        .child(
+            div()
+                .min_w_0()
+                .flex_shrink(1e6)
+                .child(tiny(line.more.clone()).faint().elides_middle()),
+        );
     let number = |id: &'static str, words: String, more: Option<String>| {
         div()
             .id((id, n))
@@ -196,7 +201,7 @@ fn cells(n: usize, line: &Shown) -> Vec<AnyElement> {
         number("in", input, input_tip(t)),
         number("out", tokens(t.output_tokens), None),
         number("cache", cache, cache_tip(t)),
-        number("time", time(t.duration_ms), None),
+        number("time", took_ms(t.duration_ms), None),
         number("cost", cost(t), Some(cost_source(t))),
     ]
 }

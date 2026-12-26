@@ -3,13 +3,15 @@
 use gpui_kit::base::dock::{DockArea, DockPlacement, InsertTarget, NodeId, PanelId, PanelView};
 use gpui_kit::{App, Window};
 use kernel::doc::Doc;
+use kernel::own::own;
 use kernel::workspace::Workspace;
 
-use super::{Panes, groups, other_half};
+use super::{Asking, groups, other_half};
 use crate::dock::{
     self, DocTab, chat,
     hooks::{Question, ask},
 };
+use crate::util::names_in;
 
 pub(in crate::dock) fn confirm_close(
     area: gpui_kit::Entity<DockArea>,
@@ -105,7 +107,7 @@ pub(in crate::dock) fn confirm_live(
     if live.is_empty() {
         return then(false, w, cx);
     }
-    if std::mem::replace(&mut cx.default_global::<Panes>().asking, true) {
+    if std::mem::replace(&mut own::<Asking>(cx).0, true) {
         return;
     }
     let question = Question {
@@ -118,7 +120,7 @@ pub(in crate::dock) fn confirm_live(
     crate::spawn_window(w, cx, async move |cx| {
         let answer = answer.await;
         let _ = cx.update(|w, cx| {
-            cx.default_global::<Panes>().asking = false;
+            own::<Asking>(cx).0 = false;
             if let Ok(kept) = answer {
                 then(kept, w, cx);
             }
@@ -138,7 +140,7 @@ pub(in crate::dock) fn confirm_unsaved(
     if tabs.is_empty() {
         return then(false, w, cx);
     }
-    if std::mem::replace(&mut cx.default_global::<Panes>().asking, true) {
+    if std::mem::replace(&mut own::<Asking>(cx).0, true) {
         return;
     }
     let destinations: Vec<_> = tabs
@@ -154,6 +156,8 @@ pub(in crate::dock) fn confirm_unsaved(
             (tab.title(cx), path, repo)
         })
         .collect();
+    let scope = Workspace::get(cx).scope().id();
+    let repos = names_in(scope, destinations.iter().map(|(.., repo)| *repo), cx);
     let names: Vec<_> = destinations
         .iter()
         .enumerate()
@@ -180,16 +184,7 @@ pub(in crate::dock) fn confirm_unsaved(
             if repo.is_empty() {
                 suffix
             } else {
-                let basename = crate::util::folder_name(repo);
-                let label = if similar
-                    .iter()
-                    .any(|(_, other)| other != repo && crate::util::folder_name(other) == basename)
-                {
-                    *repo
-                } else {
-                    basename
-                };
-                format!("{label} · {suffix}")
+                format!("{} · {suffix}", repos[*repo])
             }
         })
         .collect();
@@ -216,7 +211,7 @@ pub(in crate::dock) fn confirm_unsaved(
                 .into_iter()
                 .all(|ok| ok);
             let _ = cx.update(|w, cx| {
-                cx.default_global::<Panes>().asking = false;
+                own::<Asking>(cx).0 = false;
                 if ok {
                     then(false, w, cx);
                 }
@@ -224,12 +219,12 @@ pub(in crate::dock) fn confirm_unsaved(
         }
         Ok(false) => {
             let _ = cx.update(|w, cx| {
-                cx.default_global::<Panes>().asking = false;
+                own::<Asking>(cx).0 = false;
                 then(true, w, cx);
             });
         }
         _ => {
-            let _ = cx.update(|_, cx| cx.default_global::<Panes>().asking = false);
+            let _ = cx.update(|_, cx| own::<Asking>(cx).0 = false);
         }
     })
     .detach();

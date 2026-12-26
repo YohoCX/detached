@@ -42,6 +42,7 @@ pub mod remote;
 pub mod report;
 pub mod retention;
 pub mod run_record;
+pub mod said;
 pub mod search;
 pub mod secrets;
 #[cfg(unix)]

@@ -1,9 +1,10 @@
 ---
-checked: 2026-12-07
+checked: 2026-12-25
 covers:
   - crates/kernel/src/session.rs
   - crates/kernel/src/session/probe.rs
   - crates/kernel/src/session/transcript.rs
+  - crates/kernel/src/clock.rs
 ---
 # kernel::session
 
@@ -11,19 +12,21 @@ covers:
 `Session` is one live agent conversation on its provider's backend (`core::backend`), as a GPUI
 entity: start or resume, prompt, stream into `items`, permissions, cancel and end, with a trust
 check and worktree snapshots around each turn. Callers: `kernel::chat` (a chat is a chain of
-sessions, see [chat](../../app/src/chat.md)), Council, `work` and `plan_loop` workers, `inbox`
+sessions, see [chat](../../app/src/chat.md)), Council, `work` and `plan` workers, `inbox`
 wakes, and `remote`, which mirrors sessions to clients. Callees: `core::backend` through
 `backend_for`, `core::trust`, `core::api` snapshots, `core::host` tools, `core::chat_index`,
 `core::run_record` ([turn records](../../core/src/run_record.md)). Siblings:
-[work](session/work.md), [plan](session/plan.md), [plan_loop](session/plan_loop.md), [resources](session/resources.md),
+[work](session/work.md), [plan](session/plan.md), [resources](session/resources.md),
 [limits](../../core/src/limits.md). `probe` fills the pickers' cache before any chat starts;
 `transcript` sends `items` to mirrors as deltas.
 
 ## Public API
-- `Session::open(spec, past, cx)`, `open_scoped` (fixed repos), `open_in_workset` (a named
-  session's chat), `open_as` (a Council seat): starts, or resumes `past`, with the kind's host tools.
+- `Session::open(spec, past, cx)`, `open_in_workset`, `open_as` (a Council seat): starts, or resumes `past`, with the kind's host tools.
 - `Session::past(spec, id, cx)`: a passive session, ended, holding the transcript read from disk, on the backend the settings configure for its provider.
-- `prompt`, `prompt_parts`: send now when idle, else queue (`queue`); `unqueue(i)` takes one back.
+- `prompt`, `prompt_parts`: send now when idle, else queue (`queue`).
+- `queue_shown`: the queued messages by key, a mirror's from its host's snapshot (`queue_keys`, which an older
+  host does not send). `edit_queue(key, QueueEdit)` edits, moves, removes, restores or sends one now;
+  `ChatAction::Queue` asks the host for the same.
 - `cancel` stops the turn and returns the queue to `returned`; `end` closes; `cancel_and_end`
   closes once the cancelled turn has listed its changes.
 - `answer(id, Answer)`, `answer_questions(id, answers)`, `ask_rule(id)`: permission asks.
@@ -31,16 +34,18 @@ wakes, and `remote`, which mirrors sessions to clients. Callees: `core::backend`
 - `restore(id, RestoreAction)`: plan, confirm or cancel going back to before a `Changes` item.
 - State reads: `busy`, `is_working`, `quiet`, `is_waiting`, `is_passive`, `is_mirror`,
   `is_worker`, `restart_due`, `wake_requested`, `option`, `configured_mode`, `limits_settled`.
+- `summary` holds what the lists say of an agent, without its words; a list follows it with
+  `observe_summary` and so stands still while the agent writes.
 - `turn_at`, `turn_metrics`, `last_run`: the running turn and the last record. A turn the agent
   begins itself (`Update::TurnBegan`, on a task notification) is `Running` with an `ActiveTurn`
   without start snapshots, so actions, Stop, queue, wakes and the `Item::End` work as in a
   prompted turn ([decision](../../../decisions/2026-12-11-self-started-turns.md)).
-- `set_visible` drives hibernation; `take_over(previous)` carries a wake, restarts, queue and cut
-  turn into the session that goes on.
+- `set_visible` drives hibernation; `take_over(previous)` carries a wake, restarts, queue, cut
+  turn and how full the context is into the session that goes on. The chat index keeps the last for a restart.
 - `append_transcript`, `discard_replayed`: rows added after a terminal handoff; drop replayed history.
 - `reserve_terminal(id)`, `release_terminal(id)`: hold a conversation for a CLI tab.
 - `all(cx)`: live sessions. `State`, `End`, `Answer`, `Back`, `Item`, `PromptState`, `Seat`.
-- History: `past(spec)`, `past_of`, `past_in_workset`, `archive_past`, `scoped_past` (resources on
+- History: `past(spec)`, `past_of`, `archive_past`, `scoped_past` (resources on
   `On::ChatHistory`, `history_policy` fresh for 60 s), `transcript`, `owned`, `archive`, `delete`.
 - `probe::start(cx)` at launch, `probe::start_provider` from the Agents page.
 
@@ -67,7 +72,8 @@ wakes, and `remote`, which mirrors sessions to clients. Callees: `core::backend`
    (10 s, one retry), then runs `inbox::WAKE`; `unwake` restores the owner's mode and picks. See
    [inbox](inbox.md).
 10. Crash (`Exited`): unattended chats and `work` workers `restart_later` (session.rs:1585); the
-    chat opens a new session and calls `take_over`. A limit failure waits with `wait_for_reset`.
+    chat opens a new session and calls `take_over`. A limit failure waits with `wait_for_reset`,
+    on the wall clock (`clock::until`), as GPUI's timers stand still while the machine sleeps.
     A `Cause::Transient` failure (overloaded, 5xx, timeout, connection) of a chat, worker or step waits
     `RETRY_AFTER` (30 s, 2 min, 10 min) in `retry_later`, then sends `go_on`, or the wake again for a woken turn
     with an unread message, which also gives its cap count back; the fourth failure in a row stops with a note
@@ -88,25 +94,24 @@ wakes, and `remote`, which mirrors sessions to clients. Callees: `core::backend`
   state, at the turn's end too. New untrusted settings cancel and end with `End::Trust`, unless every
   moved file is in the backend's `blocks` or not loaded by the provider's `trust` globs; then the turn goes on with `TRUST_STALE` and its end
   ends the session, so the trust request comes before the next turn
-  ([decision](../../../decisions/2026-12-10-trust-mid-turn.md)). Plan steps follow the same rule;
-  `Worker::Step` holds the baseline's key and the loop's `Guard` compares the key too.
+  ([decision](../../../decisions/2026-12-10-trust-mid-turn.md)). The worker of a task follows the same rule;
+  `Worker::Step` holds the key of its trusted settings.
 - `End::Trust` and `End::Closed` keep the first receipt-less queued prompt as `unsent` for the next
   session; prompts with a receipt (remote) are marked `Returned` instead of moved to the composer.
 - "Always" rules live on the host (`rules`), never sent to the agent, and are ignored in woken turns.
 - In Auto or Full, `ask_action` allows host action cards at once with `Answer::Auto`
   ([decision](../../../decisions/2026-12-03-agents-in-auto-mode.md)). A woken turn runs in the
   owner's mode only if the agent reports it; otherwise Ask.
-- An agent that drops to another mode gets a note; a plan step running then fails.
+- An agent that drops to another mode gets a note; a task's worker then fails.
 - The retry wait is `busy` (not `is_waiting`, which means a question for the owner). Stop, `close` and a typed
   prompt clear `retry_at`; the prompt runs at once, and `retry_now` (Try now) does not wait. Seats and non-chat kinds do not retry.
-- Plan steps run in Full: `set` refuses another mode, and a step does not restart itself.
-- `unattended` excludes Council seats, non-chat kinds and plan steps.
+- The worker of a task runs in Full: `set` refuses another mode, and it does not restart itself.
+- `unattended` excludes Council seats, non-chat kinds and the workers of tasks.
 - `close` while `Starting` after `Opened` drops replayed rows except notes and errors.
 - `limits` windows are this connection's only; cached limits never show
   ([decision](../../../decisions/2026-11-24-chat-starts-on-send.md)).
 - Council turns keep `last_run` but save no run record.
-- Mirrors (`is_mirror`) refuse every write and read the `mirrored_*` fields; their `entry_id` is
-  the host's.
+- Mirrors (`is_mirror`) refuse every write and read the `mirrored_*` fields; their `entry_id` is the host's.
 - `Transcript` equality is its revision; a delta whose base is not the mirror's revision is
   refused (`calls::invalid`) and the caller takes a fresh snapshot. `retain_seen` drops baselines of
   sessions not captured since the last call.

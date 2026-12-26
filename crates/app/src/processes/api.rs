@@ -3,7 +3,21 @@
 use detached_core::host::Op;
 use gpui_kit::App;
 use kernel::calls::Scope;
-use kernel::proc::Edit;
+use kernel::proc::{Edit, State};
+use kit::Tone;
+
+/// How a process stands: the color of its mark and its word.
+pub(crate) fn stands(state: &State, ready: bool) -> (Tone, String) {
+    match state {
+        State::Stopped | State::Exited(None) => (Tone::Dim, "Stopped".into()),
+        State::Starting => (Tone::Runs, "Starting".into()),
+        State::Running if ready => (Tone::Good, "Running · ready".into()),
+        State::Running => (Tone::Runs, "Running".into()),
+        State::Exited(Some(0)) => (Tone::Dim, "Finished".into()),
+        State::Exited(Some(code)) => (Tone::Bad, format!("Failed with code {code}")),
+        State::Failed(_) => (Tone::Bad, "Failed".into()),
+    }
+}
 
 pub(crate) fn control(scope: &Scope, repo: String, name: String, op: Op, cx: &App) {
     let done = scope.edit_process(cx, repo, Edit::Control { name, op });

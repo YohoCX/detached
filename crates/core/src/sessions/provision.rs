@@ -124,13 +124,7 @@ pub fn worker_checkout(
         .into_iter()
         .find(|r| r.path == repo)
         .ok_or_else(|| Error::Other(format!("{repo} is not a usable worktree of this session.")))?;
-    let trust = crate::council::marks::checkout(core, Path::new(repo))?;
-    if !trust.trusted {
-        return Err(Error::Other(format!(
-            "A worker needs a trusted checkout: {repo} is {}.",
-            trust.why
-        )));
-    }
+    crate::council::marks::require(core, Path::new(repo))?;
     Ok(checkout)
 }
 

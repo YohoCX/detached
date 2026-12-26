@@ -10,7 +10,7 @@ use kernel::chat::Chat;
 use kernel::session::PromptState;
 use kit::Tone;
 use kit::basis::{column, row, small, tiny};
-use kit::controls::{Button, button};
+use kit::controls::button;
 use kit::patterns::bubble;
 use kit::tokens::space;
 
@@ -55,23 +55,23 @@ impl From<PromptState> for Status {
 }
 
 impl Status {
-    pub(super) fn label(self, i: usize) -> impl IntoElement + use<> {
+    /// None for a message that arrived: it stands in the queue or the chat.
+    pub(super) fn label(self, i: usize) -> Option<impl IntoElement + use<>> {
         let label = match self {
-            Self::Sending => "Sending…",
-            Self::Accepted => "Received",
-            Self::Queued => "Queued",
-            Self::Sent => "Sent",
+            Self::Sending | Self::Accepted => "Sending…",
+            Self::Queued | Self::Sent => return None,
             Self::Refused => "Refused",
             Self::Unconfirmed => "It may not have arrived",
             Self::Checking => "Checking…",
             Self::SavedDraft => "Saved draft",
         };
-        div()
+        let label = div()
             .id(("chat.delivery", i))
             .test_support()
             .aria_label(label)
             .flex_none()
-            .child(tiny(label).faint())
+            .child(tiny(label).faint());
+        Some(label)
     }
 }
 
@@ -211,7 +211,7 @@ impl ChatView {
             || self.outgoing.iter().any(|entry| {
                 matches!(
                     entry.read(cx).status(chat, cx),
-                    Status::Sending | Status::Accepted | Status::Queued | Status::Checking
+                    Status::Sending | Status::Accepted | Status::Checking
                 )
             })
     }
@@ -428,6 +428,8 @@ impl ChatView {
         });
         self.pasted = draft.pasted;
         self.attached = draft.attached;
+        // The copies went when it left the box.
+        self.attached.iter_mut().for_each(|a| a.saved = None);
         self.input
             .update(cx, |s, cx| s.set_value(draft.text, window, cx));
         self.focus(window, cx);
@@ -435,6 +437,27 @@ impl ChatView {
         self.composer_changed(cx);
     }
 
+    /// The one sent from here that says `text` and waits on its machine.
+    pub(super) fn waiting_there(&self, text: &str, cx: &App) -> Option<usize> {
+        let chat = self.session.read(cx);
+        self.outgoing.iter().position(|entry| {
+            let entry = entry.read(cx);
+            let draft = &entry.draft;
+            entry.status(chat, cx) == Status::Queued
+                && prompt_text(draft.text.text(), &draft.pasted) == text
+        })
+    }
+
+    pub(super) fn rewrite_outgoing(&self, was: &str, text: String, cx: &mut App) {
+        if let Some(at) = self.waiting_there(was, cx) {
+            self.outgoing[at].update(cx, |entry, _| {
+                entry.draft.text = text.into();
+                entry.draft.pasted.clear();
+            });
+        }
+    }
+
+    /// A message on its way: the bubble, and under it how far it is and what can be done.
     pub(super) fn outgoing_row(
         &self,
         i: usize,
@@ -473,24 +496,9 @@ impl ChatView {
             );
         }
         let text = prompt_text(p.draft.text.text(), &p.draft.pasted);
-        let files = p
-            .draft
-            .attached
-            .iter()
+        let files: Vec<_> = (p.draft.attached.iter())
             .map(|a| a.part.chip().name)
             .collect();
-        self.delivery_row(i, text, files, (status, reason), actions)
-    }
-
-    /// A message on its way: the bubble, and under it how far it is and what can be done.
-    pub(super) fn delivery_row(
-        &self,
-        i: usize,
-        text: String,
-        files: Vec<String>,
-        (status, reason): (Status, Option<String>),
-        actions: Vec<Button>,
-    ) -> AnyElement {
         let files = files.join(", ");
         let said = [text.as_str(), files.as_str()];
         let said: Vec<_> = said.into_iter().filter(|s| !s.is_empty()).collect();
@@ -510,7 +518,7 @@ impl ChatView {
             .gap(space::XS)
             .child(bubble)
             .children(reason)
-            .child(row().child(status.label(i)).children(actions))
+            .child(row().children(status.label(i)).children(actions))
             .into_any_element()
     }
 }

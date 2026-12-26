@@ -6,7 +6,7 @@ a merge that removes the source branch) and upstream changes, managed worktrees
 (`git worktree add`/`remove`), Council's pinned trees and finder branches with their Merge and Discard,
 a Fix's branch and worktree, a mission's tasks (a `detached-task/` branch and worktree for each, merged
 into the mission's branch or, by the repository's setting, the local `main`), MR subject refs under `refs/detached/subjects/`, chat turn snapshots
-and restores, plan-loop recovery backups under `refs/detached/loop/` and checkout cleanup,
+and restores, the removal of old versions' backups under `refs/detached/loop/`,
 the git-dir store and Share / Make local moves, a file saved in its tab, and Review's local
 fast-forwards and branch pushes for an MR set. The host makes the same writes on its machine.
 - `crates/core`: the backend (git, forge, accounts, search, settings, store, the agents' processes
@@ -26,7 +26,9 @@ fast-forwards and branch pushes for an MR set. The host makes the same writes on
 - `crates/server`: `detached-server`, the self-hosted relay.
 - `crates/fakes`: the standalone `fake_*` test binaries (`fake_acp`, `fake_claude`, `fake_codex`, `fake_hook`, `fake_mcp`, `fake_pg`, `fake_tracker`).
 - `crates/forge-fake`: a local GitLab and GitHub Enterprise for the tests.
-- `vendor/gpui-pre`: GPUI with one addition, `Window::magnify`; see [the pinch decision](docs/decisions/2026-12-24-pinch.md).
+- `vendor/gpui-pre`: GPUI with two additions, `Window::magnify` ([the pinch decision](docs/decisions/2026-12-24-pinch.md))
+  and `App::window_at_hand` ([several windows](docs/decisions/2026-12-22-several-windows.md)), and tips that a press
+  keeps away; see `vendor/README.md`.
 
 ## Commands
 
@@ -51,7 +53,8 @@ make warm     # macOS, in a new worktree: clones target/debug of the worktree th
 make ramdisk  # macOS, once per boot: the tests' sandboxes go on a RAM disk, a quarter faster
 make smoke    # build and run `--smoke` on a temp config directory, recording the stand on Linux
 make drive    # macOS and Linux: the app for an agent to drive, headless over temp repos and the fake Claude;
-              # repos=<n>, DRIVE=<dir> (default $TMPDIR/detached-drive), PLUGIN=<dir> to install; usage below
+              # repos=<n>, DRIVE=<dir> (default $TMPDIR/detached-drive), PLUGIN=<dir> to install, REAL=1 for data
+              # like a person's; usage below
 make fmt      # cargo fmt over the workspace
 make build    # the packages for this OS under target/package (scripts/package.sh)
 make deny     # cargo deny over deny.toml (advisories, bans, licenses, sources); by hand, not in CI
@@ -71,10 +74,15 @@ Driving the app: run `make drive` in the background; once it prints `ready <sock
 one in /tmp when that path is too long for a socket), each `echo '<command>' | nc -U <sock>` answers
 one JSON line, `{"ok": …}` or `{"error": "…"}`:
 `shot <name>` (the PNG's path), `tree` (visible elements: id, role, label, value, bounds),
-`click <id>`, `type <text>`, `key <chord> [<chord>…]`, `scroll <id> <dy>` (dy > 0 goes down), `pinch <id> <delta>` (0.5 enlarges by half),
-`wait <id|text>` (30 s), `resize <w> <h>`, `mode light|dark`, `quit`. An id is `name` or `name:3`;
+`click <id>`, `hover <id>` (its tip comes up), `type <text>`, `key <chord> [<chord>…]`, `act <action>` (`text.increase`), `scroll <id> <dy>` (dy > 0 goes down), `pinch <id> <delta>` (0.5 enlarges by half),
+`wait <id|text>` (30 s), `resize <w> <h>`, `mode light|dark`,
+`frame macos|windows|bare` (whose window buttons it has), `window main|<n>|over` (which window the next commands go to:
+the first, the nth one opened, or the small one where an ask is answered over other apps), `quit`. An id is `name` or `name:3`;
 `scope/id` picks one of several. The chat runs `fake_claude` (crates/fakes/src/bin): `pong` answers
 `said pong`; `wait chat.send` before the next prompt, as a busy chat drops Enter.
+Look at a screen with `REAL=1` (`crates/app/tests/real.rs`): thirty repositories of which several share a name,
+long names of missions, models and commands, full lists and ten machines that do not answer; `show answer` says an
+answer with a wide table.
 
 Opening files: `detached <path>…` hands the paths to the running app over the owner socket (`Ask::Open`,
 answered to any local process) and exits; without one it starts and opens them. macOS gets Finder's files
@@ -173,6 +181,8 @@ bundle's `LSHandlerRank`) make Detached their default app.
 - Native UI: `crates/app/tests/<vertical>.rs` with the kit's headless harness, real git, the forge
   fake. They link as one binary: a new file gets its `mod` line in `tests/all.rs`. A new behavior
   gets a test unless it would be expensive; say so in the commit.
+- docs/ABILITIES.md names the test of each thing a person can do. A change that alters what an
+  ability's test asserts needs the owner's word, and a new ability brings its line.
 - Tests and agents never touch the real config directory: `Sandbox` has a temp one and `make smoke`
   sets a temp `DETACHED_CONFIG_DIR`; run the app yourself only that way, never through `make app`.
 - No sleeps for timing; wait on state with the fixtures' `settle`/`wait_until`.
@@ -213,6 +223,7 @@ bundle's `LSHandlerRank`) make Detached their default app.
 
 - Commit and push only when the owner asks (vertical agents commit on their own branch when the
   owner started them for that).
+- Work goes into `main` squashed: one commit per version or merge request. Its steps stay on their branch.
 - Messages: one summary line in the style of `git log` (what changed, comma-separated parts), body
   only for the why.
 - Never add Co-Authored-By or "Generated with" lines for Claude or Anthropic.

@@ -25,17 +25,19 @@ ACP serve it through `host::http`, Streamable HTTP on 127.0.0.1 with a secret pa
   plugin MCP servers into `detached-host`.
 - `Act` — every action, serde-tagged `{"action": "<snake_case>", "args": {...}}`: the Council reports
   (`report_*`, `done`), `proc`, `define`, `gate`, `send`, `watch`, `council`, `assemble`, `work`,
-  `loop`, `resume_loop`, `stop_loop`, `report_step`, `track`, `name`, `mission`, `finish`, `finish_session`, `title`, `tracker`, `jira`, `forge`. `Act::name()` is what `Identity::may` checks.
+  `report_step`, `track`, `name`, `finish`, `finish_session`, `title`, `tracker`, `jira`, `forge`. `Act::name()` is what `Identity::may` checks.
+  `Act::Gone` reads what older conversations and hosts still send (`loop`, `resume_loop`, `stop_loop`, `mission`); it is
+  offered to nobody and refused with words that name `track`.
 - `Outcome::check`, `Synthesis::check`, `Rank::check` refuse blank arguments (and a rank outside 1–5).
 - `CouncilAct` carries the caller's `intent` and `focus` (required in the schema; `council::run::start_of`
   refuses a call without them), `criteria`, `paths`, `depth` (standard when left out) and `lenses`.
 - `ProcAct`, `DefineAct`, `GateAct`, `SendAct`, `WatchAct`, `CouncilAct`, `AssembleAct`, `WorkAct`,
-  `NameAct`, `FinishAct` (goal, result, checks, remaining), `FinishSessionAct` (force), `TitleAct`, `ResumeLoop`, `TrackerAct` / `JiraAct` (`op`: `transition`, `comment`, `assign`, `create`), `ForgeAct` (`ForgeOp`) — typed args; `define`, `gate`, `work`, `name`, `title`,
-  `resume_loop`, `finish`, `finish_session`, `tracker`, `jira`, `forge` refuse unknown fields. `repo` is optional on `proc`, `define`, `gate`, `watch`,
+  `NameAct`, `FinishAct` (goal, result, checks, remaining), `FinishSessionAct` (force), `TitleAct`, `TrackerAct` / `JiraAct` (`op`: `transition`, `comment`, `assign`, `create`), `ForgeAct` (`ForgeOp`) — typed args; `define`, `gate`, `work`, `name`, `title`,
+  `finish`, `finish_session`, `tracker`, `jira`, `forge` refuse unknown fields. `repo` is optional on `proc`, `define`, `gate`, `watch`,
   `council`, `forge` and `work` (defaults to the session's sole repo in single-repo chats).
-- `Role` — `Chat`, which gets `tracker` / `jira` and `forge` and may `title` its own chat at any time; `Session` (any chat of a named session) adds `work`, `loop`, `resume_loop`, `stop_loop`, `finish_session`;
-  `Mission` (the session's own chat) adds `track`, `name`, `mission`, `finish` and the conductor's guidance and playbooks; `Worker` omits `define`, `council`, `assemble`, `tracker`, `jira` and `forge`.
-- `Role::Step` — a plan step's worker: `detached_act` alone, with `proc` and `report_step`.
+- `Role` — `Chat`, which gets `tracker` / `jira` and `forge` and may `title` its own chat at any time; `Session` (any chat of a named session) adds `work`, `finish_session`;
+  `Mission` (the session's own chat) adds `track`, `name`, `finish` and the conductor's guidance and playbooks; `Worker` omits `define`, `council`, `assemble`, `tracker`, `jira` and `forge`.
+- `Role::Step` — a task's worker: `detached_act` alone, with `proc`, `report_step` and `ask_lead`.
 - `Role::Participant` — a Council participant or untrusted role: `detached_read` and report actions alone (never `tracker`, `jira` or `forge`).
 - `server(answer)` = `server_as(Role::Chat, answer)` → `backend::Tools`; `server_with(role,
   plugins, answer)` takes `Option<Arc<dyn PluginHost>>` as its second parameter to add dynamic
@@ -55,12 +57,11 @@ ACP serve it through `host::http`, Streamable HTTP on 127.0.0.1 with a secret pa
    `Call::Read` queries against `skills` / `skills(name:)` so all providers see them over the
    existing MCP channel.
 4. `tools/call`: `detached_read` takes `arguments.query` as a string; `detached_act` deserializes
-   `arguments` into `Act` (`WorkAct` on `work` and `sessions::plan_loop::Plan` on `loop` carry
-   optional `plugins: [ids]`);
+   `arguments` into `Act` (`WorkAct` on `work` carries optional `plugins: [ids]`);
    `detached_tool` handles `{op: "search", query, plugin?}` (top 8 cached definitions, no spawn)
    and `{op: "call", tool, arguments}` (same dispatch/confirmation path as direct plugin tools);
    direct `<prefix>__<tool>` names dispatch to the plugin's MCP server; any other name is an error.
-5. A step server refuses everything but `proc` and `report_step` before `answer` runs.
+5. A step server refuses everything but `proc`, `report_step` and `ask_lead` before `answer` runs.
 6. `answer`'s string result goes back as is, other JSON serialized; any `Err` (parse or
    `answer`'s) becomes the text with `isError: true`.
 7. A notification (no `id`) gets an empty result; `ping` gets `{}`; an unknown method with an `id`
@@ -79,10 +80,10 @@ ACP serve it through `host::http`, Streamable HTTP on 127.0.0.1 with a secret pa
   at once ([decision](../../../decisions/2026-12-03-agents-in-auto-mode.md)).
 - `http` refuses any request with an `Origin` header or a `Host` other than `127.0.0.1:<port>`
   (DNS rebinding), non-POST requests, and bodies over 8 MB or chunked.
-- Permissions, the active plan step and the kernel's checks (`proc` only where `agents = start`,
+- Permissions, the active task and the kernel's checks (`proc` only where `agents = start`,
   `define` refused on processes its owner set Off or Read) live in the kernel, not here; see
   [kernel::proc](../../kernel/src/proc.md), [worker dispatch](../../kernel/src/session/work.md),
-  [plan loop](../../kernel/src/session/plan_loop.md).
+  [task list](../../kernel/src/session/plan.md).
 
 ## Tests
 - `crates/core/src/host.rs`: `answers_the_handshake_lists_two_tools_and_dispatches_their_calls`,

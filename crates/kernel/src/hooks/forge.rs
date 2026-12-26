@@ -292,7 +292,7 @@ fn fire_pipeline_failed(workspace: String, repo: String, pipeline: Pipeline, cx:
         let (c, w, r, p) = (core.clone(), ws.clone(), repo.clone(), pipeline.clone());
         let prepared = cx
             .update(|cx| {
-                blocking::run(cx, move || {
+                blocking::run_as(cx, true, move || {
                     let matches =
                         matching_hooks(&c, w.as_deref(), "pipeline.failed", Some(&p.ref_));
                     if matches.is_empty() {

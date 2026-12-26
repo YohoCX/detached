@@ -16,14 +16,10 @@ pub(super) enum Kind {
     Council,
     Worktrees,
     Worker,
-    Plan,
-    /// A plan that stopped and would go on.
-    Resume,
     Process,
     Finish,
     Tracker,
     Forge,
-    Mission,
 }
 
 /// The buttons of an ask, by id and label; with no `yes` it can only be put aside.
@@ -45,21 +41,14 @@ impl Kind {
         if !questions.is_empty() {
             return Kind::Questions;
         }
-        let resumes = || {
-            let input = tool.input.as_ref();
-            input.is_some_and(|i| i["resume_reason"].is_string())
-        };
         match tool.kind.as_deref() {
             Some(launch::KIND) => Kind::Council,
             Some(kernel::workset::assembly::KIND) => Kind::Worktrees,
             Some(kernel::session::work::KIND) => Kind::Worker,
-            Some(kernel::session::plan_loop::KIND) if resumes() => Kind::Resume,
-            Some(kernel::session::plan_loop::KIND) => Kind::Plan,
             Some(kernel::proc::DEFINE) => Kind::Process,
             Some(kernel::finish::KIND) => Kind::Finish,
             Some(kernel::jira::ACT_KIND) => Kind::Tracker,
             Some(kernel::forge::ACT_KIND) => Kind::Forge,
-            Some("mission") => Kind::Mission,
             _ => Kind::Tool,
         }
     }
@@ -67,7 +56,7 @@ impl Kind {
     /// Whether its terms are words, whose question says the title too, and not code.
     pub(super) fn is_prose(self) -> bool {
         use Kind::*;
-        matches!(self, Worker | Plan | Resume | Finish | Tracker)
+        matches!(self, Worker | Finish | Tracker)
     }
 
     /// The question on the card.
@@ -80,8 +69,6 @@ impl Kind {
             Kind::Council => "Start a Council?".into(),
             Kind::Worktrees => "Add these worktrees?".into(),
             Kind::Worker => "Start a worker?".into(),
-            Kind::Plan => "Start this plan?".into(),
-            Kind::Resume => "Go on with the plan?".into(),
             Kind::Process => "Add this process?".into(),
             Kind::Finish => "Finish this mission?".into(),
             Kind::Tracker => format!("Update {}?", tracker(tool)),
@@ -89,7 +76,6 @@ impl Kind {
                 t if t.is_empty() => "Do this in the merge request?".into(),
                 t => format!("{}?", capitalize(&t)),
             },
-            Kind::Mission => "Start on this mission?".into(),
             Kind::Tool => tool_question(tool),
         }
     }
@@ -102,8 +88,6 @@ impl Kind {
             Kind::Council => "Start Council".into(),
             Kind::Worktrees => "Add worktrees".into(),
             Kind::Worker => "Start worker".into(),
-            Kind::Plan => "Start plan loop".into(),
-            Kind::Resume => "Continue plan loop".into(),
             Kind::Process => "Define process".into(),
             Kind::Finish => "Finish mission".into(),
             Kind::Tracker => format!("Update {}", tracker(tool)),
@@ -111,7 +95,6 @@ impl Kind {
                 t if t.is_empty() => "Run forge action".into(),
                 t => capitalize(&t),
             },
-            Kind::Mission => "Approve the mission".into(),
             Kind::Tool => format!("Allow {}", kind(tool)),
         }
     }
@@ -138,10 +121,7 @@ impl Kind {
                 "chat.assemble.decline",
             ),
             Kind::Worker => of(("chat.work.start", "Start"), None, "chat.work.decline"),
-            Kind::Plan => of(("chat.loop.start", "Start"), None, "chat.loop.decline"),
-            Kind::Resume => of(("chat.loop.resume", "Go on"), None, "chat.loop.decline"),
             Kind::Tracker => of(("chat.jira.approve", "Update"), None, "chat.jira.decline"),
-            Kind::Mission => of(("chat.allow", "Start"), Some("chat.always"), "chat.deny"),
             _ => of(
                 ("chat.allow", "Allow once"),
                 Some("chat.always"),
@@ -177,12 +157,9 @@ impl Kind {
             Kind::Council => of("a Council"),
             Kind::Worktrees => "worktrees for the mission".into(),
             Kind::Worker => "a worker".into(),
-            Kind::Plan => "the plan".into(),
-            Kind::Resume => "going on with the plan".into(),
             Kind::Process => of("a process"),
             Kind::Finish => "finishing the mission".into(),
             Kind::Tracker => format!("a change in {}", tracker(asked.tool)),
-            Kind::Mission => "the mission".into(),
         };
         (words, what)
     }

@@ -203,10 +203,6 @@ impl AppState {
         self.env.write().unwrap().display = display;
     }
 
-    pub fn stop_plugin_mcp(&self) {
-        self.plugin_mcp.stop_all();
-    }
-
     pub fn stop_plugins(&self) {
         self.plugin_mcp.stop_all();
         self.plugin_rpc.stop_all();

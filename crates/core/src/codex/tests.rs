@@ -670,6 +670,23 @@ fn interrupt_cleans_background_commands_and_keeps_the_thread_open() {
 }
 
 #[test]
+fn a_kill_closes_the_session_and_ends_its_background_command() {
+    let (sb, _, spec) = setup();
+    let (session, rx, _) = open(&sb, &spec, None);
+    session.prompt(&"bg".into()).unwrap();
+    let pid: u32 = until(&rx, |e| match e {
+        Event::Update(Update::Tasks(tasks)) => tasks.first().map(|t| t.id.parse().unwrap()),
+        _ => None,
+    });
+    session.kill();
+    let end = until(&rx, |e| {
+        matches!(e, Event::Closed | Event::Exited(_)).then_some(e)
+    });
+    assert!(matches!(end, Event::Closed));
+    crate::testutil::eventually("the command ends", || !crate::testutil::alive(pid));
+}
+
+#[test]
 fn settings_are_confirmed_before_prompts_and_a_missing_ack_expires() {
     let (sb, home, mut spec) = setup();
     spec.mode = "agent".into();

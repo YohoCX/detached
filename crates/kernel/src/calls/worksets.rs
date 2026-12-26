@@ -7,21 +7,23 @@ use detached_core::api::{self, SessionBase};
 use detached_core::error::{Error, Result};
 use detached_core::git::worktree::{Cleanup, Preview, check_branch};
 use detached_core::host::AssembleAct;
+use detached_core::said::Refusal;
 use detached_core::sessions::finish;
 use detached_core::sessions::ledger::{self, Line};
 use detached_core::sessions::tasks::{self, Edit as TaskEdit};
 use detached_core::sessions::{
-    self, Assembly, Candidate, Job, Member, Overlap, Plan, Request, Workset,
+    self, Assembly, Beginning, Candidate, Job, Member, Overlap, Plan, Planned, Request, Workset,
 };
 use detached_core::state::{AppState, Cancel};
-use detached_core::types::{CommitSummary, RepoInfo};
+use detached_core::types::RepoInfo;
 use detached_core::usage::{Period, Report};
 use gpui::{App, Task};
 use serde::{Deserialize, Serialize};
 
 use super::{Call, Reply, Scope, ScopeId, invalid};
 use crate::activity::Activity;
-use crate::workset::{self, Change};
+use crate::session::resources::Load;
+use crate::workset::{self, Change, Except};
 use crate::workspace::Workspace;
 use crate::{chat, session};
 
@@ -33,7 +35,7 @@ pub type InspectWorktrees = Vec<(Member, Inspection<Cleanup>)>;
 #[derive(Serialize, Deserialize)]
 pub struct ProvisionPreview {
     pub shared: Inspection<()>,
-    pub rows: Vec<Inspection<Preview>>,
+    pub rows: Vec<std::result::Result<Preview, Refusal>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -44,16 +46,16 @@ pub enum WorksetQuery {
         requests: Vec<Request>,
     },
     Inspect(String),
+    InspectTree {
+        repo: String,
+        path: String,
+    },
     DeletePreview(Vec<String>),
     Overlaps {
         session: String,
         repos: Vec<String>,
     },
     Compare(Box<Member>),
-    Commits {
-        repo: String,
-        base: String,
-    },
     AssemblyRepositories,
     PreviewAssembly {
         id: String,
@@ -61,9 +63,14 @@ pub enum WorksetQuery {
     },
     Tasks,
     FinishDraft(String),
-    Mission(String),
     Ledger,
     Usage(Period),
+    /// The models its agents have worked with.
+    Models,
+    /// What a mission would start with.
+    Plan(Beginning),
+    /// What the agents of a mission use.
+    Load(String),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -131,19 +138,21 @@ pub(crate) enum WorksetReply {
     Candidates(Vec<Candidate>),
     Preview(ProvisionPreview),
     Inspected(InspectWorktrees),
+    TreeInspected(Box<Cleanup>),
     Deletions(Vec<Plan>),
     Overlaps(Vec<Overlap>),
     Compared(SessionBase),
-    Commits(Vec<CommitSummary>),
     AssemblyRepositories(Vec<RepoInfo>),
     AssemblyPreview(Assembly),
     Saved(Option<Workset>),
     Ran(WorksetRun),
     Tasks(#[serde(deserialize_with = "lists")] workset::tasks::Tasks),
     FinishDraft(finish::Summary),
-    Mission(workset::MissionView),
     Ledger(Vec<Line>),
     Usage(Box<Report>),
+    Models(Vec<String>),
+    Plan(Planned),
+    Load(Load),
 }
 
 /// A 0.10 host sends bare tasks.
@@ -210,33 +219,71 @@ impl Scope {
         })
     }
 
+    /// What goes with the worktree `path` of `repo`; none from an older host, which cannot tell.
+    pub fn inspect_worktree(
+        &self,
+        cx: &App,
+        repo: String,
+        path: String,
+    ) -> Task<Result<Option<Cleanup>>> {
+        if self.is_older() {
+            return Task::ready(Ok(None));
+        }
+        let query = WorksetQuery::InspectTree { repo, path };
+        self.workset_query(cx, query, |reply| match reply {
+            WorksetReply::TreeInspected(tree) => Some(Some(*tree)),
+            _ => None,
+        })
+    }
+
     pub fn preview_delete(&self, cx: &App, ids: Vec<String>) -> Task<Result<Vec<Plan>>> {
-        let remote = !self.id.is_local();
         let task = self.workset_query(cx, WorksetQuery::DeletePreview(ids), |reply| match reply {
             WorksetReply::Deletions(plans) => Some(plans),
             _ => None,
         });
         let text = "The host could not check the deletion. If it runs an older Detached, update it to delete archived sessions.";
+        let remote = !self.id.is_local();
         cx.spawn(async move |_| task.await.map_err(|e| older_host(e, remote, text)))
     }
 
     /// Every mission of the machine, deleted ones included, whatever the workspace.
     pub fn ledger(&self, cx: &App) -> Task<Result<Vec<Line>>> {
-        let remote = !self.id.is_local();
         let task = self.workset_query(cx, WorksetQuery::Ledger, |reply| match reply {
             WorksetReply::Ledger(lines) => Some(lines),
             _ => None,
         });
+        let remote = !self.id.is_local();
         cx.spawn(async move |_| task.await.map_err(|e| older_host(e, remote, NO_LEDGER)))
     }
 
     pub fn usage(&self, cx: &App, period: Period) -> Task<Result<Report>> {
-        let remote = !self.id.is_local();
         let task = self.workset_query(cx, WorksetQuery::Usage(period), |reply| match reply {
             WorksetReply::Usage(report) => Some(*report),
             _ => None,
         });
+        let remote = !self.id.is_local();
         cx.spawn(async move |_| task.await.map_err(|e| older_host(e, remote, NO_LEDGER)))
+    }
+
+    pub fn seen_models(&self, cx: &App) -> Task<Result<Vec<String>>> {
+        self.workset_query(cx, WorksetQuery::Models, |reply| match reply {
+            WorksetReply::Models(models) => Some(models),
+            _ => None,
+        })
+    }
+
+    pub fn plan_beginning(&self, cx: &App, start: Beginning) -> Task<Result<Planned>> {
+        self.workset_query(cx, WorksetQuery::Plan(start), |reply| match reply {
+            WorksetReply::Plan(plan) => Some(plan),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn mission_load(&self, cx: &App, id: String) -> Task<Result<Load>> {
+        self.workset_query(cx, WorksetQuery::Load(id), |reply| match reply {
+            WorksetReply::Load(load) => Some(load),
+            _ => None,
+        })
     }
 
     pub(crate) fn workset_overlaps(
@@ -245,14 +292,11 @@ impl Scope {
         session: String,
         repos: Vec<String>,
     ) -> Task<Result<Vec<Overlap>>> {
-        self.workset_query(
-            cx,
-            WorksetQuery::Overlaps { session, repos },
-            |reply| match reply {
-                WorksetReply::Overlaps(rows) => Some(rows),
-                _ => None,
-            },
-        )
+        let query = WorksetQuery::Overlaps { session, repos };
+        self.workset_query(cx, query, |reply| match reply {
+            WorksetReply::Overlaps(rows) => Some(rows),
+            _ => None,
+        })
     }
 
     pub(crate) fn compare_workset_base(
@@ -260,41 +304,19 @@ impl Scope {
         cx: &App,
         member: Member,
     ) -> Task<Result<SessionBase>> {
-        self.workset_query(
-            cx,
-            WorksetQuery::Compare(Box::new(member)),
-            |reply| match reply {
-                WorksetReply::Compared(base) => Some(base),
-                _ => None,
-            },
-        )
-    }
-
-    pub(crate) fn workset_commits(
-        &self,
-        cx: &App,
-        repo: String,
-        base: String,
-    ) -> Task<Result<Vec<CommitSummary>>> {
-        self.workset_query(
-            cx,
-            WorksetQuery::Commits { repo, base },
-            |reply| match reply {
-                WorksetReply::Commits(commits) => Some(commits),
-                _ => None,
-            },
-        )
+        let query = WorksetQuery::Compare(Box::new(member));
+        self.workset_query(cx, query, |reply| match reply {
+            WorksetReply::Compared(base) => Some(base),
+            _ => None,
+        })
     }
 
     pub fn assembly_repositories(&self, cx: &App) -> Task<Result<Vec<RepoInfo>>> {
-        self.workset_query(
-            cx,
-            WorksetQuery::AssemblyRepositories,
-            |reply| match reply {
-                WorksetReply::AssemblyRepositories(rows) => Some(rows),
-                _ => None,
-            },
-        )
+        let query = WorksetQuery::AssemblyRepositories;
+        self.workset_query(cx, query, |reply| match reply {
+            WorksetReply::AssemblyRepositories(rows) => Some(rows),
+            _ => None,
+        })
     }
 
     pub fn preview_assembly(
@@ -303,14 +325,11 @@ impl Scope {
         id: String,
         act: AssembleAct,
     ) -> Task<Result<Assembly>> {
-        self.workset_query(
-            cx,
-            WorksetQuery::PreviewAssembly { id, act },
-            |reply| match reply {
-                WorksetReply::AssemblyPreview(plan) => Some(plan),
-                _ => None,
-            },
-        )
+        let query = WorksetQuery::PreviewAssembly { id, act };
+        self.workset_query(cx, query, |reply| match reply {
+            WorksetReply::AssemblyPreview(plan) => Some(plan),
+            _ => None,
+        })
     }
 
     pub(crate) fn session_tasks(&self, cx: &App) -> Task<Result<workset::tasks::Tasks>> {
@@ -320,26 +339,12 @@ impl Scope {
         })
     }
 
-    pub(crate) fn session_mission(
-        &self,
-        cx: &App,
-        session: String,
-    ) -> Task<Result<workset::MissionView>> {
-        self.workset_query(cx, WorksetQuery::Mission(session), |reply| match reply {
-            WorksetReply::Mission(mission) => Some(mission),
+    pub fn finish_draft(&self, cx: &App, session: String) -> Task<Result<finish::Summary>> {
+        let query = WorksetQuery::FinishDraft(session);
+        self.workset_query(cx, query, |reply| match reply {
+            WorksetReply::FinishDraft(summary) => Some(summary),
             _ => None,
         })
-    }
-
-    pub fn finish_draft(&self, cx: &App, session: String) -> Task<Result<finish::Summary>> {
-        self.workset_query(
-            cx,
-            WorksetQuery::FinishDraft(session),
-            |reply| match reply {
-                WorksetReply::FinishDraft(summary) => Some(summary),
-                _ => None,
-            },
-        )
     }
 
     pub(crate) fn edit_tasks(&self, cx: &App, id: String, edit: TaskEdit) -> Task<Result<()>> {
@@ -374,6 +379,11 @@ pub(super) fn query(core: &AppState, ws: &str, query: WorksetQuery) -> Result<Re
         WorksetQuery::Usage(period) => {
             WorksetReply::Usage(Box::new(detached_core::usage::report(core, period)?))
         }
+        WorksetQuery::Models => WorksetReply::Models(detached_core::usage::seen_models(core)?),
+        WorksetQuery::Plan(start) => {
+            WorksetReply::Plan(sessions::plan_beginning(core, ws, &start)?)
+        }
+        WorksetQuery::Load(_) => return Err(invalid()),
         WorksetQuery::Candidates => WorksetReply::Candidates(sessions::candidates(core, ws)?),
         WorksetQuery::Preview { shared, requests } => WorksetReply::Preview(ProvisionPreview {
             shared: shared.map_or(Ok(()), |(repo, branch)| {
@@ -381,7 +391,7 @@ pub(super) fn query(core: &AppState, ws: &str, query: WorksetQuery) -> Result<Re
             }),
             rows: requests
                 .iter()
-                .map(|request| sessions::preview(core, ws, request).map_err(|e| e.to_string()))
+                .map(|request| sessions::preview(core, ws, request).map_err(Refusal::from))
                 .collect(),
         }),
         WorksetQuery::Inspect(id) => WorksetReply::Inspected(
@@ -390,6 +400,10 @@ pub(super) fn query(core: &AppState, ws: &str, query: WorksetQuery) -> Result<Re
                 .map(|(m, p)| (m, p.map_err(|e| e.to_string())))
                 .collect(),
         ),
+        WorksetQuery::InspectTree { repo, path } => {
+            let lost = api::inspect_worktree(core, &repo, &path)?;
+            WorksetReply::TreeInspected(Box::new(lost))
+        }
         WorksetQuery::DeletePreview(ids) => {
             WorksetReply::Deletions(sessions::delete_preview(core, ws, &ids)?)
         }
@@ -399,9 +413,6 @@ pub(super) fn query(core: &AppState, ws: &str, query: WorksetQuery) -> Result<Re
         WorksetQuery::Compare(member) => {
             WorksetReply::Compared(api::compare_session_base(core, &member)?)
         }
-        WorksetQuery::Commits { repo, base } => {
-            WorksetReply::Commits(api::range_log(core, &repo, &base, "HEAD")?)
-        }
         WorksetQuery::AssemblyRepositories => {
             WorksetReply::AssemblyRepositories(sessions::assembly_repositories(core, ws)?)
         }
@@ -410,35 +421,52 @@ pub(super) fn query(core: &AppState, ws: &str, query: WorksetQuery) -> Result<Re
         }
         WorksetQuery::Tasks => WorksetReply::Tasks(tasks::all(core, ws)?),
         WorksetQuery::FinishDraft(id) => WorksetReply::FinishDraft(finish::draft(core, ws, &id)?),
-        WorksetQuery::Mission(id) => WorksetReply::Mission(if id == sessions::MAIN {
-            workset::MissionView::default()
-        } else {
-            let owner = (ws.to_owned(), id);
-            let mission = sessions::mission::get(core, &owner)?;
-            let launched = if mission.approved() {
-                sessions::mission::launched(core, &owner, mission.revision)?
-            } else {
-                vec![]
-            };
-            workset::MissionView::from_mission(&mission, &launched)
-        }),
     };
     Ok(Reply::Workset(reply))
 }
 
+/// Archive and Delete stop the mission's agents first; other work refuses them.
 pub(super) fn edit(edit: EditSession, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>> {
-    let guard = match &edit {
-        EditSession::Archive(id) => check_idle(scope, id, None, cx),
-        EditSession::Delete(ids) => ids
-            .iter()
-            .try_for_each(|id| check_idle(scope, id, None, cx)),
-        EditSession::Drop { id, repo } => {
-            check_idle(scope, id, Some(std::slice::from_ref(repo)), cx)
-        }
-        _ => Ok(()),
+    let ids = match &edit {
+        EditSession::Archive(id) => vec![id.clone()],
+        EditSession::Delete(ids) => ids.clone(),
+        _ => return apply(edit, scope, cx),
     };
-    if let Err(e) = guard {
+    let scope = scope.clone();
+    let idle = {
+        let (scope, ids) = (scope.clone(), ids.clone());
+        move |except, cx: &App| {
+            (ids.iter()).try_for_each(|id| check_idle(&scope, id, None, except, cx))
+        }
+    };
+    if let Err(e) = idle(Except::Agents, cx) {
         return Task::ready(Err(e));
+    }
+    if idle(Except::Nothing, cx).is_ok() {
+        return apply(edit, &scope, cx);
+    }
+    crate::spawn_or(
+        cx,
+        || Err(crate::app_closed()),
+        async move |cx| {
+            for id in &ids {
+                workset::stop_agents(&scope, id, cx).await;
+            }
+            let done = cx.update(|cx| match idle(Except::Nothing, cx) {
+                Ok(()) => apply(edit, &scope, cx),
+                Err(e) => Task::ready(Err(e)),
+            });
+            done.await
+        },
+    )
+}
+
+fn apply(edit: EditSession, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>> {
+    if let EditSession::Drop { id, repo } = &edit {
+        let repo = Some(std::slice::from_ref(repo));
+        if let Err(e) = check_idle(scope, id, repo, Except::Nothing, cx) {
+            return Task::ready(Err(e));
+        }
     }
     if let EditSession::Tasks { id, edit } = edit {
         let done = workset::tasks::apply(cx, scope.workspace.clone(), id, move |core, ws, id| {
@@ -536,19 +564,25 @@ pub(super) fn edit(edit: EditSession, scope: &ScopeId, cx: &mut App) -> Task<Res
 
 /// A host that predates the call drops the pipe on a request it cannot decode.
 fn older_host(error: Error, remote: bool, text: &str) -> Error {
-    match error.to_string().as_str() {
-        "call pipe closed" | "invalid call frame" if remote => Error::Other(text.into()),
-        _ => error,
+    match error {
+        Error::Link(_) if remote => Error::Other(text.into()),
+        error => error,
     }
 }
 
-fn check_idle(scope: &ScopeId, id: &str, repos: Option<&[String]>, cx: &App) -> Result<()> {
+fn check_idle(
+    scope: &ScopeId,
+    id: &str,
+    repos: Option<&[String]>,
+    except: Except,
+    cx: &App,
+) -> Result<()> {
     let set = Workspace::get(cx)
         .sessions_in(scope)
         .iter()
         .find(|s| s.id == id)
         .ok_or_else(|| Error::Other("Session no longer exists".into()))?;
-    if let Some(reason) = workset::blocker(scope, set, repos, cx) {
+    if let Some(reason) = workset::blocker(scope, set, repos, except, cx) {
         return Err(Error::Other(format!("Refused: {reason}")));
     }
     Ok(())
@@ -582,7 +616,7 @@ pub(super) fn run(
             repos,
             action: Change::Remove { .. },
         } => {
-            if let Err(e) = check_idle(scope, id, Some(repos), cx) {
+            if let Err(e) = check_idle(scope, id, Some(repos), Except::Nothing, cx) {
                 return Task::ready(Err(e));
             }
             (repos.first().map(String::as_str), "Remove worktree")

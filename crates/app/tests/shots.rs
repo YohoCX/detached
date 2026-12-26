@@ -16,7 +16,7 @@ use std::time::Duration;
 use crate::common;
 
 use detached_app::files::{self, DiffDoc, Side};
-use detached_app::{pages, remote, settings};
+use detached_app::{pages, remote, repos, settings};
 use detached_core::api;
 use detached_core::error::Error;
 use detached_core::git::files::TreeSettings;
@@ -48,9 +48,9 @@ const PAGES: [(&str, &str, &str); 19] = [
     ("catalog", "plugins.catalog.browse", ""),
     ("env", "env.profile.dev", ""),
     ("files", "files.hidden.remove.0", ""),
-    ("repository", "settings.repo", ""),
+    ("repository", "settings.repo.knowledge", ""),
     ("sharing", "sharing.local", ""),
-    ("skills", "skills.folder.Agents", ""),
+    ("repositories", "repos.default.trust", ""),
     ("worktrees", "worktrees.recipe", "Recipe:"),
 ];
 
@@ -402,7 +402,25 @@ pub fn main() {
         if !wanted(page) {
             continue;
         }
-        cx.update(|cx| settings::open(cx, page));
+        let body = match page {
+            "sharing" => "sharing.body",
+            "worktrees" => "worktrees.body",
+            "repository" => "repository.settings",
+            _ => "settings.body",
+        };
+        cx.update_window(window, |_, w, cx| match body {
+            "settings.body" => settings::open(cx, page),
+            _ => {
+                settings::close(cx);
+                let tab = if page == "repository" {
+                    "settings"
+                } else {
+                    page
+                };
+                repos::open_tab(&repo, tab, w, cx);
+            }
+        })
+        .unwrap();
         let id = match page {
             "accounts" => ElementId::from((ready, 0usize)),
             _ => ElementId::from(ready),
@@ -422,7 +440,7 @@ pub fn main() {
         img.save(out.join(format!("{page}.png"))).unwrap();
         let down = ScrollDelta::Pixels(point(px(0.), px(-2000.)));
         cx.update_window(window, |_, w, cx| {
-            w.scroll("settings.body", down, cx);
+            w.scroll(body, down, cx);
             w.render_frame(cx);
         })
         .unwrap();

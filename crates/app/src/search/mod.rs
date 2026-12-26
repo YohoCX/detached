@@ -9,7 +9,8 @@ pub(crate) use api::*;
 
 use std::cell::Cell;
 
-use gpui_kit::{AnyView, App, AppContext, Global, Window};
+use gpui_kit::{AnyView, App, AppContext, Window};
+use kernel::own::{own, owned, set_own};
 
 use crate::actions::{self, Registration};
 use crate::dock;
@@ -66,11 +67,17 @@ impl Default for Search {
     }
 }
 
-impl Global for Search {}
+fn mode(cx: &App) -> Option<Mode> {
+    owned::<Search>(cx)?.mode
+}
+
+fn scope(cx: &App) -> RepoScope {
+    owned::<Search>(cx).map_or(RepoScope::All, |s| s.scope.clone())
+}
 
 /// Go to File while it is open toggles between All repos and the current repo.
 fn open(mode: Mode, cx: &mut App) {
-    let s = cx.global_mut::<Search>();
+    let s = own::<Search>(cx);
     s.checkout = None;
     if s.mode == Some(mode) && mode == Mode::File {
         s.scope = if s.scope.is_all() {
@@ -87,7 +94,7 @@ fn open(mode: Mode, cx: &mut App) {
 
 fn open_tabs(by: isize, cx: &mut App) {
     if crate::dock::focused_tabs(cx).0.len() > 1 {
-        let search = cx.global_mut::<Search>();
+        let search = own::<Search>(cx);
         search.mode = Some(Mode::Tabs);
         search.checkout = None;
         search.tab_step.set(search.tab_step.get() + by);
@@ -95,7 +102,7 @@ fn open_tabs(by: isize, cx: &mut App) {
 }
 
 fn close(cx: &mut App) {
-    let s = cx.global_mut::<Search>();
+    let s = own::<Search>(cx);
     s.mode = None;
     s.checkout = None;
 }
@@ -103,7 +110,7 @@ fn close(cx: &mut App) {
 pub fn register(cx: &mut App) -> Vec<Registration> {
     window::gives_way(
         |cx| {
-            let search = cx.global_mut::<Search>();
+            let search = own::<Search>(cx);
             search.find = false;
             close(cx);
         },
@@ -126,13 +133,13 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
 
 /// The palette, drawn over the window while open; it registers the palette actions.
 fn palette(window: &mut Window, cx: &mut App) -> AnyView {
-    cx.set_global(Search::default());
+    set_own(Search::default(), cx);
     cx.new(|cx| palette::Palette::new(window, cx)).into()
 }
 
 /// Find in Files, drawn over the window while open; it registers find.inFiles.
 fn find(window: &mut Window, cx: &mut App) -> AnyView {
-    cx.default_global::<Search>();
+    own::<Search>(cx);
     cx.new(|cx| find::Find::new(window, cx)).into()
 }
 

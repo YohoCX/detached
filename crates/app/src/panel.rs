@@ -17,8 +17,6 @@ pub enum Shelf {
     Pinned(i32),
     /// Behind `+`.
     Add(i32),
-    /// Opened by an action or a link only.
-    Hidden,
 }
 
 #[derive(Clone, Copy)]

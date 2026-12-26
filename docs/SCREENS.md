@@ -2,7 +2,8 @@
 
 What a release is walked by: each screen is opened in each of its states, dark and light, on a narrow and a wide window.
 A new screen gets its row with the change that brings it. Which shape a thing takes is settled in
-[the decision](decisions/2026-12-25-shapes.md), how it looks in [the look](LOOK.md).
+[the decision](decisions/2026-12-25-shapes.md), how it looks in [the look](LOOK.md), what a person can do on them in
+[the abilities](ABILITIES.md).
 
 ## The window, search, machines
 
@@ -15,7 +16,7 @@ A new screen gets its row with the change that brings it. Which shape a thing ta
 | Way back in a peek | Back, Mod+[ | something behind, nothing behind | peek |
 | Confirmation | whatever cannot be undone | with a note, with a command | confirm: a small sheet that begins on Cancel |
 | Running a plugin's action | its button, Find Action | with a row, without | confirm |
-| Notices | an event | one, three, error, with an action | line |
+| Notices | an event | one, three, more with `Dismiss all`, error, with an action | line |
 | Jobs | pull, fetch | one, several | line in the menu |
 | Search Everywhere | Shift twice | nothing typed, results, none | popover |
 | Find Action | Mod+Shift+P | nothing typed, typed, none, not possible here | popover |
@@ -41,7 +42,8 @@ A new screen gets its row with the change that brings it. Which shape a thing ta
 | Screen | How one gets there | States | Shape |
 | --- | --- | --- | --- |
 | Home | start, the menu, Mod+N | a day with nothing, work under way, no agent, no repositories, narrow | page |
-| Field that starts a mission | Home | empty, written, repositories picked, from an issue, starting, failed | card |
+| Field that starts a mission | Home | empty, written, repositories picked, its branch and what it goes from, a wrong one, an older machine, from an issue, starting, failed | card |
+| Branch of the new mission | the branch over the field | one repository, several, a wrong name, a base that is not there, a branch that is there already | sheet |
 | Needs you, work under way | Home | none, some, many, several machines | rows |
 | Repositories on Home | Home | none, to commit, to push, to pull, several behind with `Pull all`, busy, the rest folded | rows |
 | All repositories | `Changes`, `Terminal`, `New chat` on Home | with a chat, without | page, with a way back to Home |
@@ -79,40 +81,38 @@ A new screen gets its row with the change that brings it. Which shape a thing ta
 | Closing with work running | cross, Mod+W | running, unsaved, both, several files | confirm |
 | Tab of a tool this build lacks | saved panel | – | panel |
 | Mission | first tab | empty, next step, working, ready, trouble, long names | panel |
-| Next step card | Mission | open MR, merge, fix, resolve, push, finish, waits, checks run, blocked | panel |
+| Next step card | Mission | open MR, ready to merge or why it cannot now, fix, resolve, push, finish, waits, checks run, blocked; while agents work only fix, resolve and a review | panel |
 | Its menu | arrow of the button | with and without a server | menu |
 | Tasks | Mission | none, next, later, waiting, paused, over the limit, all | panel |
-| Changed files | Mission | up to five, by repository, folded | panel |
-| Changed elsewhere too | Mission | overlap, conflict, order | panel |
+| Changed files | Mission | up to five, by repository, folded; behind the target, none changed but behind, not known how far | panel |
+| Changed elsewhere too | Mission | overlap, conflict with its lines, order | panel |
 | Checks group | Mission | failed, runs, passed, folded | panel |
 | Waits, Team, Services groups | Mission | none, some | panel |
+| Councils | Mission, its plus starts one over the mission's branch | none, preparing, running, paused, ended with what it found, over the limit, no repository | panel |
 | Trouble | Mission | missing worktree, no repository | line |
-| Changes | tab, Mod+3 | nothing, loading, error, one and several repositories, only one, notes | panel |
+| Changes | tab, Mod+3 | nothing, loading, error, one and several repositories, only one, many files filtered, notes | panel |
 | Changes with a file open | a file | narrow, wide, list hidden, seen, passing tab | panel |
-| Compare with | `…` in Changes | one and several repositories, 40 branches | menu |
+| Compare with | `…` in Changes | one repository; several, chosen in a menu; a typed commit checked, found, not there | the list of branches to choose from |
 | Checks | `+`, Mod+I | none, no server, runs, failed, passed | panel |
-| Agents | `+`, Mod+5 | nobody, works, asks, done, stopped, Councils, messages | panel |
+| Agents | `+`, Mod+5 | nobody, the lead with what it uses and the sum, not known on an older machine, works, asks, done, failed, stopped, Councils, a Council failed or incomplete, messages | panel |
 | Open merge requests | the step's menu | one, several, uncommitted, draft | sheet |
-| Merge | the step, several | picked, blocked | sheet |
-| How it stands here | the step, not ready | ready, no target, uncommitted, check failed | sheet |
 | Commit message | the step's menu | reading, ready, stale | sheet |
 | Add a repository | head's menu | none left, picked, customized, checking, refused, existing worktree | sheet |
-| Make a mission of worktrees | palette | none, some, taken by others | sheet |
-| Remove worktrees | head's menu, History | clean, changed, locked, detached, removed, failed, looking | sheet |
+| Adopt worktrees | `…` of All repositories and of Repositories, Settings › Workspaces, palette | none, some, taken by others | sheet |
+| Remove worktrees | head's menu, History, "Review…" in Repositories, a repository's Worktrees | one, several with ticks, whose each is, clean, changed, locked, detached, at work, removed, failed, looking, none left, an older machine that cannot tell | sheet |
 | Take out of the mission | head's menu | clean, changed, gone | sheet |
-| Discard one worktree | `Remove anyway…` | – | sheet, second step |
-| Archive | head's menu, menu of missions | quiet (at once, with Undo), at work | notice, sheet |
+| Discard one worktree | `Remove…` beside one with changes | – | confirm over that sheet |
+| Archive | head's menu, menu of missions | quiet (at once, with Undo), its agents stop first, other work goes on | notice, sheet |
 | Bring back | History | worktrees there, missing | sheet only when they are missing |
 | Worktree details, preparing | trouble, menu | runs, failed, ready, missing | sheet |
-| Delete | head's menu, History | looking, clean, changed, unmerged branch, at work | sheet |
-| Finish | the step, head's menu | nothing left, something left, stopped, busy, note | sheet |
-| Finished before | palette | none, some, stopped | sheet |
+| Delete | head's menu, History, one or all by age | looking, clean, changed, unmerged branch, files not saved, its agents stop first, other work goes on, only worktrees can go, none left | sheet |
+| Finish | the step, head's menu; every mission: History's `…`, palette | nothing left, something left, no missions, stopped, busy, note | sheet |
 | Rename | head's menu, click on the name | – | field in place |
-| History, missions | menu | none, one, many, long names, filters, nothing found, several machines, offline, reading | page |
+| History, missions | menu | none, one, many, long names, filters, nothing found, several machines, those away on one line with the date of the record, reading | page |
 | History's menus | `…` | live, archived, deleted; all archived, by age | menu |
-| Archived mission | a row | one chat, several, none, other workspace, reading, error, deleted | page, Back |
+| Archived mission | a row | the note of its finish, one chat, several, none, other workspace, reading, error, deleted, its machine away | page, Back |
 | Chats without a mission | History's `…` | none, some, closed tabs, clear | page, Back |
-| Bulk delete, remove worktrees, erase, clear | History's `…` | looking, none, some | sheet |
+| Erase a line, clear chats | History's `…` | – | confirm |
 | Usage | second tab | – | page |
 | Terminal under the chat | Terminal | closed, one, several, split, expanded, running hidden | under the chat |
 
@@ -123,12 +123,13 @@ A new screen gets its row with the change that brings it. Which shape a thing ta
 | New chat | A mission without messages | Named, unnamed, past conversations, no Effort yet | Page |
 | Preparing | A mission whose worktrees are made | Going, failed with Try again, queued messages | Lines in the talk |
 | My message | Sent | Short, long with Show all, with files, hover tools | Bubble |
-| Answer | The agent speaks | Text, headings, lists, table, quote, code, image, link, wide code | Text |
+| Answer | The agent speaks | Text, headings, lists, table, wide table, quote, code, image, link, wide code | Text |
 | Work, live | The agent works | Thinking, Writing, Running, Reading, starting | Line with a ring |
 | Work, folded and open | After steps | Done, failed, outcome unknown, one thought, one file | Line that opens |
 | Output of a step | Click on a step | Command, output, long output | Card in place |
 | End of a turn | After an answer | Done, stopped, failed, changed model | Line on hover |
-| Changed files | After a turn | Closed, open, restore planned, restored, failed | Line that opens, card for the restore |
+| Answer without its end | The model's limit of length or steps, a refusal | Go on, refused | Line under the answer |
+| Changed files | After a turn | Closed, open, restore planned, restored, undo planned, failed | Line that opens, card for the restore and its undo |
 | Docs out of date | After a turn | List, Update them | Lines |
 | Ask: a command | Step by step, dangerous acts | One, several (1 of 3), long, many lines, danger, offline, answered | Card in the talk |
 | Ask: a file | The same | Diff, folded diff, Show all | Card |
@@ -137,25 +138,27 @@ A new screen gets its row with the change that brings it. Which shape a thing ta
 | Proposals | The agent proposes | Mission, worktrees, worker, plan, Council, issue, merge request, process, finish | Card |
 | Trust the settings of a repository | A repository with agent settings | Asked, What it means | Card over the box |
 | Ask of another agent of the mission | A worker asks | One, several with Next | Card over the box |
-| Queue | Enter while the agent works | One, many, long, edited, dragged, removed with Undo, going now | Rows over the box |
-| Message to a machine | A chat on a host | Sending, queued, sent, refused, unknown, checking | Words under the bubble |
-| Stop | Stop, Escape, Cmd+. | Stopping, queue returned to the box | Button, box |
+| Ask over other apps, macOS | An agent asks while Detached is behind; Alerts turns it off | command, file, question, own words, several with Next, offline, light and dark | Small window in the corner |
+| Queue | Enter while the agent works, here or on another machine | One, many, long, edited, dragged, removed with Undo, going now, off with a reason, back after a restart of the app | Rows over the box |
+| Message to a machine | A chat on a host | Sending, refused, unknown, checking; nothing once it arrived | Words under the bubble |
+| Stop | Stop, Escape, Cmd+. | Stopping, queue returned to the box, deaf agent (its process ends after 5 s, the talk stays) | Button, box |
 | Failed turn | The provider's error | With Try again, tried again by itself | Red line |
 | Crash | The agent exits | Restart, message kept | Red line, line over the box |
 | Extra usage out | The provider's error |  | Line |
-| Limit out | The plan's limit | Until when, go on with another | Banner over the box |
+| Limit out | The plan's limit | Until when, goes on by itself or not, try now, go on with another | Banner over the box |
 | Not installed, not logged in | A provider without its program | Install, Log in | Banner over the box |
-| Newer version | An update of the agent | Ready, starts later | Line over the box |
+| Newer version, restart | An update of the agent, Restart in `...` | Ready, starts later | Line over the box |
 | App closed in the middle | Restart of the app | Go on | Line over the box |
 | Council paused | A budget is out | Go on, offline | Banner |
-| Message box | Always | Empty, written, long, busy, offline, in a terminal, files, long paste, image refused | Box |
-| Model | Box | Few, many with Older models and a search, another agent | Menu |
-| Effort | Box | Levels | Menu beside the model |
+| Message box | Always | Empty, written, long, busy, offline, in a terminal, files, long paste, image refused, back after a restart of the app, a file gone since | Box |
+| Model | Box, Home | Few, many with Older models and a search, another agent, one turned off, what is left of the limit | Menu |
+| Effort | Box, Home | Levels | Menu beside the model |
+| Context | Box | Not known yet, percent, yellow from 70, red from 85 | Ring; a click lists what takes the room |
 | How it works | Box | Two ways, finer ways under a line | Menu |
 | Slash commands, files, repositories, workers | `/`, `@` | List, not known yet, nothing found | List over the box |
-| Search in the chat | Cmd+F | Found, none | Bar over the talk |
+| Search in the chat | Cmd+F, Head's `...` | Found, none | Bar over the talk |
 | Latest | Scrolled up |  | Button over the talk |
-| Chat's part of `...` | Head | Plugins, wake, context | Menu |
+| Chat's part of `...` | Head | Plugins, wake, restart, terminal; what is off says why | Menu |
 
 ## Repositories, log, branches, diffs
 
@@ -166,13 +169,12 @@ A new screen gets its row with the change that brings it. Which shape a thing ta
 | Repository's menu | `…`, right click | own, read only, on a host | menu |
 | Branches in that menu | "Branches" |  | submenu |
 | Removed | the list's last group | folded, open | section |
-| Add repositories, a folder | `Add` | empty, looking, found, none, wrong path, on a host | sheet |
+| Add repositories, a folder | `Add` | empty, looking, found, many filtered with ticks out of sight, none, wrong path, on a host | sheet |
 | Add repositories, a link | "A link" | empty, cloning, failed | sheet |
-| Merged and clean worktrees | "Review…" | some, removing, failed | sheet |
 | A repository | its row | files, 900 px, long name, broken, no branch, unknown | page |
 | A repository that cannot be read | its row | no repository any more, on a host | the page |
 | Files of a repository | tab | none yet, reading, one, error | tab |
-| Tree's branch or tag | "Working tree" | list, typed, reading | took the tree's place |
+| Tree's branch or tag | "Working tree" | reading, chosen, typed | the list of branches to choose from |
 | Tree's `…`, menus of a file, folder, repository | `…`, right click |  | menu |
 | New private file | "New…" in the tree | empty, wrong name, busy | took the tree's place |
 | Changes of a repository | tab |  | tab |
@@ -183,7 +185,8 @@ A new screen gets its row with the change that brings it. Which shape a thing ta
 | File history, line history | menu of a file, palette |  | log |
 | Branches of a repository | tab | many, none, typed, error, read only | tab |
 | Branches | Mod+B, the button with the branch | reading, recent, typed, none, delete | list over the page |
-| What to do with a branch | `›` | local, remote, current | the same list, one level in |
+| Branches to choose from | wherever a branch is asked for: the tree, Changes, pipelines and a run, a Council, a repository added to a mission, what a new mission goes from, the branch to track | reading, failed, chosen now, typed, "Use “…”" for a tag or a commit | list over the page or the sheet that asks |
+| What to do with a branch | `›` | local, remote, current, a mission's work that can go into its target or why not | the same list, one level in |
 | New branch | `New branch`, the list | empty, busy, taken | sheet |
 | Not merged, delete on the server | Delete |  | confirm |
 | Fetch, Pull at the panel's foot | the foot | running, counting | icon buttons |
@@ -194,7 +197,8 @@ A new screen gets its row with the change that brings it. Which shape a thing ta
 | Diff | a file of a commit, Show diff | split, unified, new, deleted, renamed, binary, picture, large, submodule, conflict, unchanged, reading, error | panel's tab, log |
 | Go to line | Ctrl+G | empty, wrong | field over the text |
 | Save a report from a host | link in a chat | choosing, bytes, saved, failed | sheet |
-| Workspaces and machines | the workspace's name, Mod+O | one, many, offline, typed | list over the page |
+| Workspaces and machines | the workspace's name, Mod+O | one, many, offline, typed, open in another window | list over the page |
+| Another window | Shift+Mod+N, Open in a new window in that list | beside the first, back after a restart, every workspace has its window | window |
 | Rename, delete, new workspace | that list | busy, taken name | sheet, confirm |
 
 ## Merge requests, pipelines, issues
@@ -211,15 +215,15 @@ A new screen gets its row with the change that brings it. Which shape a thing ta
 | Review not sent yet | Comments added to a review | written, sent, discarded | bar |
 | Suggestions | A `suggestion` block in a thread | plain | code |
 | Commits | Tab | one, many, none, history is fetched, not reachable | list with the commit beside |
-| Changes | Tab | files, renamed, binary, none, the request moved | list with the diff beside |
+| Changes | Tab | files, many filtered, renamed, binary, none, the request moved | list with the diff beside |
 | Pipelines of a request | Tab | none, one, several, running | list |
 | Merge | Merge… | method, delete the branch, wait for the pipeline, busy, failed | sheet |
 | Conflicts | A request that cannot be merged | status in the bar, button off | line |
 | Chip of the branch's request | Foot of the panel | none, offer to create, open, several | tag |
-| Create a merge request | Chip, list, key | from a fork, issue to move, busy, failed, not pushed | sheet |
+| Create merge requests | Chip, list, key | one repository, several with ticks, target by a list of branches, from a fork, issue to move, not committed, busy, failed in one of them, not pushed, an older machine keeps its target | sheet |
 | Pipelines | Menu, Checks | list, by branch, by status, one and several repositories, none, error | page, panel |
 | A pipeline | Its row | running, passed, failed, manual, retry, cancel | row that opens |
-| A job and its log | Its row | running, long, cut to the last 1 MB, steps only, empty, failed, connection lost | peek, tab beside the chat |
+| A job and its log | Its row | running, long, cut to the last 1 MB, steps only, empty, failed, only what failed, connection lost | peek, tab beside the chat |
 | Run pipeline | Run…, key | branch, variables, workflow and its inputs, failed | sheet |
 | Issues, list | Menu, the panel's + | list, pages, search, none found, loading, error | page, panel |
 | Issues, not connected, wrong token | The same | no account, a refused token | sentence with a button |
@@ -235,28 +239,28 @@ A new screen gets its row with the change that brings it. Which shape a thing ta
 | Screen | How one gets there | States | Shape |
 | --- | --- | --- | --- |
 | Council, list of tasks | `+` of the panel, search, a mission's Checks | none, loading, by day, broken archive, stale after a failed refresh, read-only repository, 1 and many repositories | panel |
-| Council, start | `Start` of the list; an MR, a plan file | branch, MR, issue, document, question; checking, trusted, not trusted, settings to accept, error, busy, budget wrong | in the panel's place from the list, a sheet from elsewhere |
+| Council, start | `Start` of the list; the plus of a mission's Councils; an MR, a plan file | branch, MR, issue, document, question; who takes part as usual, chosen for all, chosen for one, a choice that cannot be, an older host; checking, agents may work, may not, settings to accept, error, busy, budget wrong | in the panel's place from the list, a sheet from elsewhere |
 | Council, a round: head | a task, a chat's line, a finding | running, paused, preparing, done, ship, do not ship, incomplete, cancelled, failed, interrupted, offline host | tab of the panel |
 | Council, participants | in the round | queued, running, quiet, retrying, done, failed | section |
 | Council, findings | in the round | none, clean, filtered to none, set aside, many, long titles, narrow | list |
 | Council, one finding | a row | verified, unverified, fixed, dismissed, deferred, without a file, file unchanged, conflict | beside or under the row |
 | Council, dismissal | `Dismiss` | words asked | line in place |
-| Council, a fix | `Fix it` | reading, settings to accept, not trusted, brief, making, working, re-check, passed, failed, merged, thrown away, on a remote branch | card in the finding |
-| Council, take or throw away a finder's branch | in the round | local, for you to push, dirty | line with a second click |
+| Council, a fix | `Fix it` | reading, settings to accept, agents may not work, brief, making, working, re-check, passed, failed, merged, thrown away, on a remote branch | card in the finding |
+| Council, take or throw away a finder's branch | in the round | local, for you to push, dirty | line, confirm |
 | Council, flow | `Flow` | full, archive without first findings, narrow | tab in the round |
 | Council, timeline | `Timeline` | full, running, no times, event times shown | tab in the round |
 | Council, outcomes | a question, a document, triage | waits, ended without, six answers, sides, ideas, edits | in the round |
 | Council, a task's rounds | `…`, a row of the list | loop on, stopped, due, running, folded, fixes between | tab |
 | Council, statistics | the list, `…` | none, loading, old, failed, rows, unfolded, debates | in Usage |
-| Terminal, below the mission | `Terminal`, Mod+T | one, several, split, whole height, hidden with a command, long title, long path | strip (shell) |
+| Terminal, below the mission | `Terminal`, Mod+T | one, several, dragged, split, whole height, hidden with a command, long title, long path | strip (shell) |
 | Terminal, the screen | a tab of it | shell, full-screen program, viewing a host's, paused link, scrolled, composing | strip |
 | Terminal, find | Mod+F | empty, none, found, picked | bar over the corner |
-| Terminal, links | Mod+click | address, path, wrapped | plate under the pointer |
-| Terminal, cannot start | a restored tab, no folder | the reason | sentence |
+| Terminal, links | Mod+click | address, path, wrapped, a localhost of a host (through a forward) | plate under the pointer |
+| Terminal, cannot start | a restored tab, no folder | the reason, a shell of another machine that ended | sentence, `New terminal` |
 | Terminal, on a host | a remote mission | connected, slow, lost, controlled from elsewhere | line over the screen |
-| Terminal, where to open it | Mod+T with several repositories | list | chooser |
+| Terminal, where to open it | the strip's `+` | the folder of all the repositories, each of them, a host's and this machine's, offline | menu |
 | Terminal, folder missing | Mod+Shift+T |  | notice |
-| Processes, list | Mod+6, `+`, a repository's tab | no repository, none, loading, failed to load, defined, running, ready, port, ended, failed, definition gone, not trusted | page, peek, panel, tab |
+| Processes, list | Mod+6, `+`, a repository's tab | no repository, none, loading, failed to load, defined, running, ready, port, ended, failed, definition gone, waits for a yes, agents may not work | page, peek, panel, tab |
 | Processes, one open | a row | as above; a check | under its row |
 | Processes, add and edit | `New process`, `Edit` | new, name taken, invalid, saving, failed | in place |
 | Processes, delete | the open one, right click | stopped, running | confirm |
@@ -273,24 +277,24 @@ A new screen gets its row with the change that brings it. Which shape a thing ta
 | The frame: groups, menu, search, Back | Mod+, , the menu's foot | wide, narrow (900, 420), search with hits, nothing found, exception found by a repository's name, a mark on a page that waits | page over the window |
 | The frame: search | the same | words typed, Escape | menu |
 | Appearance | General | theme, mode, text size, background, own picture, motion | page |
-| Alerts | General | three answers | page |
+| Alerts | General | three answers, Answer over other apps on macOS | page |
 | Keys | General | list, search, nothing found, recording, conflict, reserved keys, failed save, own keys with Reset, terminal or shell | page, recorder in the row |
-| Updates | General | off, idle, checking, up to date, offered, downloading, verifying, ready, failed, deb, a service; what a restart ends | page, banner |
+| Updates | General | the git it runs or that it does not; off, idle, checking, up to date, offered, downloading, verifying, ready, failed, deb, a service; what a restart ends | page, banner |
 | Log | Updates, Open the log | empty, rows, one unfolded | sheet |
 | Hidden files | Repositories | empty, rows, bad pattern, busy, another machine | page |
 | Installed agents | Agents | on, off, looking, missing, old, blocked, log in, terminal in the row, download, update, rollback, own path, another machine, offline | page, details unfold |
-| New missions | Agents | no agent, one, several, no models yet, Councils off | page |
-| Asks you first | Agents | defaults, let through, always allowed | page |
-| Limits and prices | Agents | no limit, up to, none; prices empty, built in, own, being typed, wrong | page |
-| Accounts | Connections | empty, checking, signed in, dead token, offline, removing, form new and edit per service, fault, busy | page, the form a sheet |
+| New missions | Agents | no agent, one, several, no models yet, Councils off, another machine, offline | page |
+| Asks you first | Agents | defaults, let through, always allowed, another machine, offline, older | page |
+| Limits and prices | Agents | no limit, up to, none; prices empty, built in, own, being typed, wrong; another machine, offline, older | page |
+| Accounts | Connections | empty, checking, signed in, dead token, offline, form new and edit per service, fault, busy | page, the form a sheet, removing a confirm |
 | Network | Connections | off, on, others connected, asks before off, own relays, adding one, check, another machine, offline | page |
-| Environments | Connections; Repositories; a repository's page | empty, list, new, edit, removing, unsaved while switching, behind another checkout, failed read | page or part of one |
-| Repositories, defaults | Repositories | check unset, being typed, from a file; trust with forks and remote; skills and environments unfolded | page |
+| Environments | Connections; Repositories; a repository's page | empty, list, many variables, new, edit, unsaved while switching, behind another checkout, failed read | page or part of one, removing a confirm |
+| Repositories, defaults | Repositories | check unset, being typed, from a file; agents may work with forks and remote, or not; skills and environments unfolded | page |
 | Repositories, exceptions | the same | none, folded, unfolded, by folder; menu to add | rows, menu |
 | Workspaces | Repositories | one, several, new, rename, delete, no repositories, taken off the list | page |
 | A repository's settings | its page, tab Settings | default, own values, read only | tab of a page |
 | Skills | Repositories, unfolded | loading, failed, empty, off, not trusted | part |
-| Sharing, Worktrees | a repository's menu | recipe trusted or not, dirty tree, failed | section |
+| Sharing, Worktrees | a repository's page, its tabs; Sharing also over a mission, from what waits for a yes | recipe trusted or not, none, some, failed | tab of a page, page over a mission |
 | Plugins, installed | Plugins | loading, empty, on, off, waits, broken, update out, details, secrets, tools, own settings, only this workspace | page |
 | Plugins, catalog | Plugins | loading, unreachable, none fits, installed, update out, other machine | page |
 | Plugin from Git | catalog | empty, fault, busy | sheet |

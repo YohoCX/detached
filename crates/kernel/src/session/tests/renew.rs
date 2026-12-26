@@ -7,8 +7,10 @@ use super::*;
 use crate::agents::{Agents, Edit};
 use crate::calls::Machine;
 use crate::chat::{self, Chat, State as ChatState};
+use crate::session::recovery::Retry;
+use crate::session::turns::STOP_WAIT;
 
-fn chat_in(f: &Fixture, mode: Mode, cx: &mut TestAppContext) -> Entity<Chat> {
+pub(super) fn chat_in(f: &Fixture, mode: Mode, cx: &mut TestAppContext) -> Entity<Chat> {
     let chat = cx.update(|cx| {
         let workspace = Workspace::get(cx).local_id().workspace.clone();
         chat::local(
@@ -27,15 +29,15 @@ fn chat_in(f: &Fixture, mode: Mode, cx: &mut TestAppContext) -> Entity<Chat> {
     chat
 }
 
-fn send(chat: &Entity<Chat>, prompt: &str, cx: &mut TestAppContext) {
+pub(super) fn send(chat: &Entity<Chat>, prompt: &str, cx: &mut TestAppContext) {
     assert!(chat.update(cx, |c, cx| c.send(prompt, cx)));
 }
 
-fn current(chat: &Entity<Chat>, cx: &mut TestAppContext) -> Entity<Session> {
+pub(super) fn current(chat: &Entity<Chat>, cx: &mut TestAppContext) -> Entity<Session> {
     chat.read_with(cx, |c, _| c.current().unwrap().clone())
 }
 
-fn done(chat: &Entity<Chat>, cx: &mut TestAppContext) -> Entity<Session> {
+pub(super) fn done(chat: &Entity<Chat>, cx: &mut TestAppContext) -> Entity<Session> {
     wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
     current(chat, cx)
 }
@@ -51,7 +53,11 @@ fn install_claude(f: &Fixture, version: &str, cx: &mut TestAppContext) {
 }
 
 /// The chat's session after `old`, once it is ready.
-fn swapped(chat: &Entity<Chat>, old: &Entity<Session>, cx: &mut TestAppContext) -> Entity<Session> {
+pub(super) fn swapped(
+    chat: &Entity<Chat>,
+    old: &Entity<Session>,
+    cx: &mut TestAppContext,
+) -> Entity<Session> {
     wait_until(cx, |cx| {
         let now = chat.read(cx).current().unwrap();
         now != old && !matches!(now.read(cx).state, State::Starting)
@@ -126,6 +132,61 @@ fn a_restart_waits_for_background_commands(cx: &mut TestAppContext) {
     let task = old.read_with(cx, |s, _| s.tasks[0].id.clone());
     old.read_with(cx, |s, _| s.stop_task(&task));
     swapped(&chat, &old, cx);
+}
+
+#[gpui::test]
+fn a_restart_now_stops_the_turn_and_the_queue_goes_on(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    send(&chat, "stall", cx);
+    let old = current(&chat, cx);
+    wait_until(cx, |cx| old.read(cx).turn_at().is_some());
+    assert!(chat.update(cx, |c, cx| c.queue("say queued", cx)));
+    chat.update(cx, |c, cx| c.restart_now(cx));
+    let new = swapped(&chat, &old, cx);
+    done(&chat, cx);
+    let said = new.read_with(cx, |s, _| lines(&s.items));
+    assert!(said.contains(&"queued".into()), "{said:?}");
+    assert!(said.iter().any(|l| l.starts_with("Restarted on Claude")));
+}
+
+#[gpui::test]
+fn a_restart_now_ends_a_deaf_agent_and_opens_the_next(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    send(&chat, "hang", cx);
+    let old = current(&chat, cx);
+    wait_until(cx, |cx| old.read(cx).turn_at().is_some());
+    chat.update(cx, |c, cx| c.restart_now(cx));
+    cx.executor().advance_clock(STOP_WAIT);
+    let new = swapped(&chat, &old, cx);
+    assert!(new.read_with(cx, |s, _| s.state == State::Idle));
+}
+
+#[gpui::test]
+fn a_restart_now_ends_background_commands_and_keeps_the_wait(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Auto, cx);
+    send(&chat, "background server", cx);
+    wait_until(cx, |cx| {
+        let s = chat.read(cx).current().unwrap().read(cx);
+        s.state == State::Idle && !s.tasks.is_empty()
+    });
+    let old = current(&chat, cx);
+    let until = detached_core::os::now_ms() + 3_600_000;
+    old.update(cx, |s, cx| s.wait_for_reset(until, false, cx));
+    let retry = Retry {
+        due: until,
+        wake: false,
+    };
+    old.update(cx, |s, cx| s.wait_to_retry(retry, cx));
+    chat.update(cx, |c, cx| c.restart_now(cx));
+    let new = swapped(&chat, &old, cx);
+    new.read_with(cx, |s, _| {
+        assert!(s.tasks.is_empty());
+        assert_eq!(s.limited_until(), Some(until));
+        assert!(s.retry_at.is_some());
+    });
 }
 
 #[gpui::test]

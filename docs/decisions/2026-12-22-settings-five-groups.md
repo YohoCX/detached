@@ -4,7 +4,7 @@ Decided 2026-12-22 by the owner; built in 0.11.0.
 
 - Settings take the whole window. Groups: General, Agents, Connections, Repositories ([one page of defaults and exceptions](2026-12-23-repository-defaults.md)), Plugins. They stand [at the top](2026-12-24-settings-groups-on-top.md).
 - The path to git, the nesting rules and Council's timeouts and identities are only in `settings.json`.
-- What widens trust stays on screen, whatever its use: Council's trust and `Include forks` among them.
+- What widens trust stays on screen, whatever its use: `Agents may work here` and `Include forks` among them.
 - Every saved value has a stated successor with a test. `Never` for Councils and workers stays never.
 - Machines are a page of the main menu, not a setting.
 - First start lets a person in with a repository or a connected machine; an agent is advised, not required.

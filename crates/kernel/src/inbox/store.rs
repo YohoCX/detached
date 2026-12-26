@@ -11,8 +11,7 @@ use crate::activity::Notice;
 use crate::blocking;
 
 use super::{
-    Generation, Messages, Wake, has_report, open_conductor, problem, report_wake_suppressed,
-    save_report, wake,
+    Generation, Messages, Wake, has_report, problem, report_wake_suppressed, save_report, wake,
 };
 
 /// Coalesces worker activity disk writes so tool-call titles do not rewrite `messages.json` every step.
@@ -121,20 +120,22 @@ pub(crate) fn init(cx: &mut App) {
                                 ))
                             }).await;
                             save_report(cx, &worker, &conductor, text, WorkerOutcome::Failed).await;
-                            cx.update(|cx| open_conductor(cx, conductor));
+                            cx.update(|cx| crate::chat::open_conductor(cx, conductor));
                         }).detach();
                     }
                     for (run, active) in &saved.councils {
                         crate::council::live::recover_in(run.clone(), active.clone(), cx);
                     }
+                    let watches = saved.watches.clone();
                     m.update(cx, |m, cx| {
                         m.local.saved = saved;
                         m.loaded = true;
                         cx.notify();
                     });
+                    super::watch::restore(cx, watches);
                     for id in pending {
                         wake(cx, &id, Wake::Report);
-                        open_conductor(cx, id);
+                        crate::chat::open_conductor(cx, id);
                     }
                 });
                 Ok(store)

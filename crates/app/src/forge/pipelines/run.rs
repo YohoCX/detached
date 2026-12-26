@@ -11,15 +11,12 @@ use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, column, row, small};
 use kit::controls::{FieldEvent, FieldState, button, field, icon_button, select};
-use kit::patterns::{Chooser, group, level, line, said, sheet};
-use kit::tokens::{space, width};
+use kit::patterns::{said, sheet};
+use kit::tokens::space;
 
 use super::super::named;
 use super::Pipelines;
-use crate::util::fuzzy;
-use crate::window;
-
-const BRANCHES: &str = "run.branches";
+use crate::repos::{Chosen, branch_button, branch_pick, short_names};
 
 pub(super) struct RunForm {
     pub(super) repo: String,
@@ -50,43 +47,17 @@ fn var_keys_key(project: &Project) -> String {
 impl Pipelines {
     /// Asks for the branch over the form; what is typed may be a tag, which the list does not have.
     fn choose_run_branch(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &self.run else { return };
         let this = cx.entity();
-        let of = this.clone();
-        let lines = move |typed: &str, cx: &App| {
-            let pick = |name: &str| {
-                let (this, name) = (of.clone(), name.to_owned());
-                move |_: &mut Window, cx: &mut App| {
-                    this.update(cx, |this, cx| this.set_run_branch(name.clone(), cx));
-                }
-            };
-            let (typed, view) = (typed.trim(), of.read(cx));
-            let Some(form) = &view.run else {
-                return vec![];
-            };
-            let Some(names) = view.branches.get(&form.repo) else {
-                return vec![group("Loading…")];
-            };
-            let found = fuzzy::filter(names, typed, String::as_str).into_iter();
-            let mut lines: Vec<_> = found
-                .map(|hit| {
-                    line(hit.item.clone())
-                        .icon(Icon::Branch)
-                        .typed(hit.indices)
-                        .here(*hit.item == form.branch)
-                        .on_pick(pick(hit.item))
-                })
-                .collect();
-            if !typed.is_empty() && names.iter().all(|name| name != typed) {
-                lines.push(line(format!("Use “{typed}”")).on_pick(pick(typed)));
-            }
-            lines
+        let on_pick = move |to: Chosen, _: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.set_run_branch(to.name(), cx));
         };
-        let first = level("Branch", "Find a branch or type a tag", lines).none("No branches");
-        let chooser = cx.new(|cx| {
-            cx.observe(&this, |_, _, cx| cx.notify()).detach();
-            Chooser::new(BRANCHES, first, "", |w, cx| window::sink(w, cx), window, cx)
-        });
-        window::float(BRANCHES, chooser, window, cx);
+        branch_pick("Branch", &self.scope, Some(&form.repo), |b, _| {
+            short_names(b)
+        })
+        .here(Chosen::Branch(form.branch.clone()))
+        .other("Find a branch or type a tag")
+        .open(on_pick, window, cx);
     }
 
     fn set_run_branch(&mut self, branch: String, cx: &mut Context<Self>) {
@@ -172,7 +143,6 @@ impl Pipelines {
                             .and_then(|s| s.branch.clone())
                             .unwrap_or_default();
                         this.note = None;
-                        this.ensure_branches(&repo, true, cx);
                         this.mount_run_form(repo, form, branch, window, cx);
                     }
                     Err(e) => this.note = Some(e.to_string()),
@@ -343,14 +313,7 @@ impl Pipelines {
     }
 
     fn run_branch_field(&self, f: &RunForm, cx: &mut Context<Self>) -> AnyElement {
-        let label = match f.branch.as_str() {
-            "" => "Choose a branch",
-            branch => branch,
-        };
-        let pick = button("run.branch", label.to_owned())
-            .icon(Icon::Branch)
-            .shrinks(width::tag())
-            .opens()
+        let pick = branch_button("run.branch", &f.branch)
             .on_click(cx.listener(|this, _, window, cx| this.choose_run_branch(window, cx)));
         named("Branch", row().child(pick)).into_any_element()
     }

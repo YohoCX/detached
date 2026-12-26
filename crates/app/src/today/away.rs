@@ -1,7 +1,6 @@
 //! What finished or failed while nobody looked.
 
 use gpui_kit::{App, Entity, IntoElement, SharedString};
-use kernel::session::Item;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 use kit::controls::{State, button, mark};
@@ -61,15 +60,7 @@ fn news(cx: &App) -> Vec<News> {
 }
 
 fn said(chat: &chat::Chat, cx: &App) -> String {
-    let last = chat.feed(cx).rev().find_map(|(_, item)| match item {
-        Item::Text(text) if !text.trim().is_empty() => Some(util::first_line(text.trim())),
-        _ => None,
-    });
-    let topic = || chat.topic(cx).map(util::first_line);
-    util::clip(
-        &last.or_else(topic).unwrap_or_else(|| "Finished".into()),
-        160,
-    )
+    chat::last_words(chat, cx).unwrap_or_else(|| "Finished".into())
 }
 
 fn line(news: &News, cx: &App) -> ListRow {

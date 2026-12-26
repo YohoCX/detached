@@ -117,6 +117,7 @@ impl ChatView {
             let last = ix + 1 == row_count;
             let drawn = row.zip(me.upgrade()).map(|(row, me)| {
                 me.update(cx, |v, cx| {
+                    let row = (row, last);
                     let el = v.transcript_row(row, &transcript.items, ask_pane_h, window, cx);
                     (el, last.then(|| v.last_line(cx)).flatten())
                 })
@@ -160,7 +161,7 @@ impl ChatView {
             .items_center()
             .flex_1()
             .min_h_0()
-            .pt(space::SM)
+            .pt(space::LG)
             .when(find_open, |d| {
                 d.pt(space::SM + height::control() + space::LG)
             })

@@ -50,7 +50,7 @@ hands a local Claude or Codex conversation to a terminal tab.
 7. `Chat::submit` numbers attachments (`Image N`, `File N · name`) and copies each to
    `<data>/chats/<chat id>/<n>-<name>` (`Chip::saved`); clicking one opens Quick Look.
 8. With Settings › Agents on Ask, `work` shows a card with checkout, brief, scope and an estimate
-   from comparable runs. In Auto or Full these cards (and Council, loop, `define`) are answered at
+   from comparable runs. In Auto or Full these cards (and Council, `define`) are answered at
    once as "allowed automatically". Worker permission requests go to Needs you.
 9. Restore previews belong to a turn's change entry and have their own ids; confirming a stale
    one is refused, and a checkout changed since preview gets a fresh plan to approve.

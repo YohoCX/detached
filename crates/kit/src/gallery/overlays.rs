@@ -64,9 +64,14 @@ pub const SECTIONS: &[Section] = &[
                                 .child(
                                     choice("week", "A week")
                                         .note("Enough to go back after the release")
+                                        .digit(1)
                                         .picked(true),
                                 )
-                                .child(choice("year", "A year").note("What the auditors ask for"))
+                                .child(
+                                    choice("year", "A year")
+                                        .note("What the auditors ask for")
+                                        .digit(2),
+                                )
                                 .answer(button("ok", "Answer").main()),
                         )
                         .into_any_element()

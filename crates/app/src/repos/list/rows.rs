@@ -2,44 +2,21 @@
 
 use std::collections::HashSet;
 
-use detached_core::council::{fix as council_fix, tree as council_tree};
 use detached_core::git::error_summary;
-use detached_core::git::files::slashed;
 use detached_core::sessions::Workset;
-use detached_core::sessions::tasks::tree as task_tree;
 use detached_core::settings;
-use detached_core::types::{InProgress, RepoInfo, RepoStatus};
+use detached_core::types::{RepoInfo, RepoStatus};
 use gpui_kit::App;
 use kernel::repo::{Outcome, Repo};
 use kernel::workset::tasks::Tasks;
 use kernel::workspace::Workspace;
-use kit::Tone;
+use kit::{Tone, fuzzy};
 
-use crate::repos::status::CheckoutStatus;
+use crate::repos::status::{CheckoutStatus, stands};
+use crate::settings::{Owner, worktree_owner};
 use crate::util::{folder_name, group_repos, in_folder};
 
 const REMOVED: &str = "removed";
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Owner {
-    Mission(String),
-    Agent,
-    Hand,
-}
-
-impl Owner {
-    pub fn label(&self) -> String {
-        match self {
-            Self::Mission(name) => format!("a mission's: {name}"),
-            Self::Agent => "an agent's".into(),
-            Self::Hand => "by hand".into(),
-        }
-    }
-
-    pub fn removable(&self) -> bool {
-        !matches!(self, Self::Mission(_))
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct WorktreeRow {
@@ -124,50 +101,6 @@ pub(in crate::repos) fn can_pull(path: &str, cx: &App) -> bool {
 pub(in crate::repos) fn state_of(path: &str, cx: &App) -> Option<Badge> {
     Repo::get(cx, path)?.status.as_ref()?;
     repo_state(path, false, "", false, cx).state
-}
-
-pub(super) fn worktree_owner(
-    path: &str,
-    branch: Option<&str>,
-    sessions: &[Workset],
-    tasks: Option<&Tasks>,
-    same_path: impl Fn(&str, &str) -> bool,
-) -> Owner {
-    for set in sessions {
-        if set
-            .members
-            .iter()
-            .any(|m| m.claims_path() && same_path(&m.path, path))
-        {
-            return Owner::Mission(set.name.clone());
-        }
-    }
-    if let Some(tasks) = tasks {
-        let owns = tasks.values().any(|list| {
-            let runs = list
-                .tasks
-                .iter()
-                .filter_map(|t| t.run.as_ref())
-                .chain(&list.over);
-            runs.into_iter()
-                .any(|r| !r.tree.is_empty() && same_path(&r.tree, path))
-        });
-        if owns {
-            return Owner::Agent;
-        }
-    }
-    if let Some(b) = branch
-        && [task_tree::PREFIX, council_tree::PREFIX, council_fix::PREFIX]
-            .into_iter()
-            .any(|p| b.starts_with(&format!("{p}/")))
-    {
-        return Owner::Agent;
-    }
-    let norm = slashed(path);
-    if norm.contains("/trees/tasks/") || norm.contains("/trees/trusted/") {
-        return Owner::Agent;
-    }
-    Owner::Hand
 }
 
 fn worktrees_of(
@@ -283,11 +216,9 @@ pub(super) fn groups(
         if !mains.iter().any(|r| same_path(&r.path, main)) {
             external_mains.push(main.to_owned());
             mains.push(RepoInfo {
-                path: main.to_owned(),
-                name: folder_name(main).to_owned(),
                 folder: wt.folder.clone(),
-                worktree_of: None,
                 read_only: wt.read_only,
+                ..RepoInfo::at(main)
             });
         }
     }
@@ -340,14 +271,10 @@ pub(super) fn matches_find(group: &str, row: &Row, find: &str) -> (bool, bool) {
     if find.is_empty() {
         return (true, false);
     }
-    let repo_text = format!("{group}/{}{}", row.parent, row.name).to_lowercase();
-    let repo_hit = repo_text.contains(find);
+    let repo_hit = fuzzy::among(find, &[&format!("{group}/{}{}", row.parent, row.name)]);
     let wt_hit = row.worktrees.iter().any(|wt| {
-        wt.name.to_lowercase().contains(find)
-            || wt.owner.label().to_lowercase().contains(find)
-            || format!("{group}/{}/{}", row.name, wt.name)
-                .to_lowercase()
-                .contains(find)
+        let path = format!("{group}/{}/{}", row.name, wt.name);
+        fuzzy::among(find, &[&path, &wt.owner.label()])
     });
     (repo_hit || wt_hit, wt_hit)
 }
@@ -401,19 +328,11 @@ pub(super) fn describe_status(
     };
 
     let branch = branch_badge(s, worktree, name);
-    let conflicts = s.changes.iter().filter(|c| c.conflicted).count();
-    let needs_hand = conflicts > 0
+    let needs_hand = s.changes.iter().any(|c| c.conflicted)
         || s.in_progress.is_some()
         || (!worktree && s.branch.is_none())
         || error.is_some();
-    let state = status_badge(
-        s,
-        conflicts,
-        error,
-        auto_fetch_error.is_some(),
-        worktree,
-        merged_clean,
-    );
+    let state = status_badge(s, error, auto_fetch_error.is_some(), worktree, merged_clean);
     CheckoutState {
         branch,
         state,
@@ -421,20 +340,20 @@ pub(super) fn describe_status(
     }
 }
 
+fn error_badge(err: &str, fetch_error: bool) -> Badge {
+    Badge {
+        tone: Tone::Bad,
+        text: match fetch_error {
+            true => "fetch failed".into(),
+            false => error_summary(err),
+        },
+        tip: Some(err.to_owned()),
+    }
+}
+
 fn unloaded_badge(error: Option<&str>, fetch_error: bool, offline: bool) -> (Option<Badge>, bool) {
     match error {
-        Some(err) => (
-            Some(Badge {
-                tone: Tone::Bad,
-                text: if fetch_error {
-                    "fetch failed".into()
-                } else {
-                    error_summary(err)
-                },
-                tip: Some(err.to_owned()),
-            }),
-            true,
-        ),
+        Some(err) => (Some(error_badge(err, fetch_error)), true),
         None if offline => (
             Some(Badge {
                 tone: Tone::Dim,
@@ -460,7 +379,7 @@ fn branch_badge(s: &RepoStatus, worktree: bool, name: &str) -> Option<Badge> {
         Some(b) => Some(Badge {
             tone: Tone::Dim,
             text: b.clone(),
-            tip: Some(b.clone()),
+            tip: None,
         }),
         None if !worktree => Some(Badge {
             tone: Tone::Waits,
@@ -477,77 +396,24 @@ fn branch_badge(s: &RepoStatus, worktree: bool, name: &str) -> Option<Badge> {
 
 fn status_badge(
     s: &RepoStatus,
-    conflicts: usize,
     error: Option<&str>,
     fetch_error: bool,
     worktree: bool,
     merged_clean: bool,
 ) -> Option<Badge> {
-    if matches!(s.in_progress, Some(InProgress::Rebase)) {
-        let tip = (conflicts > 0).then(|| {
-            let files = kit::fmt::count(conflicts, "file has", "files have");
-            format!("{files} conflicts")
-        });
-        return Some(Badge {
-            tone: Tone::Bad,
-            text: "rebase stopped".into(),
-            tip,
-        });
+    let (tone, mut words) = stands(s);
+    if tone == Tone::Dim
+        && let Some(err) = error
+    {
+        return Some(error_badge(err, fetch_error));
     }
-    if conflicts > 0 {
-        let files = kit::fmt::count(conflicts, "file has", "files have");
-        return Some(Badge {
-            tone: Tone::Bad,
-            text: "conflicts".into(),
-            tip: Some(format!("{files} conflicts")),
-        });
+    if words.is_empty() && worktree && merged_clean {
+        words.push("merged and clean".into());
     }
-    if let Some(op) = &s.in_progress {
-        let text = match op {
-            InProgress::Rebase => "rebase stopped",
-            InProgress::Merge => "merge stopped",
-            InProgress::CherryPick => "cherry-pick stopped",
-            InProgress::Revert => "revert stopped",
-            InProgress::Bisect => "bisect in progress",
-        };
-        return Some(Badge {
-            tone: Tone::Bad,
-            text: text.into(),
-            tip: None,
-        });
-    }
-    if let Some(err) = error {
-        let text = if fetch_error {
-            "fetch failed".to_owned()
-        } else {
-            error_summary(err)
-        };
-        return Some(Badge {
-            tone: Tone::Bad,
-            text,
-            tip: Some(err.to_owned()),
-        });
-    }
-    let mut parts = Vec::new();
-    if s.behind > 0 {
-        parts.push(format!("{} to pull", s.behind));
-    }
-    if s.ahead > 0 {
-        parts.push(format!("{} to push", s.ahead));
-    }
-    if !s.changes.is_empty() {
-        parts.push(kit::fmt::count(s.changes.len(), "change", "changes"));
-    }
-    if parts.is_empty() && worktree && merged_clean {
-        parts.push("merged and clean".into());
-    }
-    if s.head.is_none() {
-        parts.push("no commits yet".into());
-    }
-    (!parts.is_empty()).then(|| {
-        let text = parts.join(", ");
+    (!words.is_empty()).then(|| {
+        let text = words.join(", ");
         Badge {
-            tone: Tone::Dim,
+            tone,
             tip: Some(text.clone()),
             text,
         }

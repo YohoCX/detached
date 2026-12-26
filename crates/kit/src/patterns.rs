@@ -33,18 +33,21 @@ pub use chooser::{Chooser, Level, Line, group, level, line, separator, walk};
 pub use composer::{Composer, Sent, composer};
 pub use empty::{Empty, empty};
 pub use found::{
-    Found, found, found_group, found_line, found_separator, row_action, row_mark, row_more,
+    Found, found, found_group, found_line, found_separator, row_action, row_icon, row_mark,
+    row_more,
 };
 pub use ground_picker::{Background, GroundPicker, GroundTiles, ground_picker, ground_tiles};
 pub use list_row::{ListRow, list_row};
 pub use meter::{Meter, meter};
 pub use movable::movable;
-pub use notice::{Notice, notice, notices};
-pub use page::{Page, page};
+pub use notice::{Notice, more_notices, notice, notices};
+pub use page::{Page, page, page_body};
 pub use palette::{Palette, palette};
-pub use pick::{Pick, agent, pick};
+pub use pick::{Pick, agent, gauge, pick};
 pub use section::{Section, section};
-pub use setting::{Setting, Settings, Sought, said, setting, settings, settings_page, stepper};
+pub use setting::{
+    Setting, Settings, Sought, named, said, setting, settings, settings_page, stepper,
+};
 pub use sheet::{Over, Sheet, over, sheet};
 pub use step::{Step, step};
 pub use table::{Column, Sort, Table, col, table};

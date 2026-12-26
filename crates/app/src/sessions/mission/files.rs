@@ -11,8 +11,8 @@ use kit::tokens::{ICON_SMALL, space, width};
 
 use super::super::changed::ChangedFile;
 use super::super::changes;
-use super::Mission;
 use super::facts::{Facts, RepoFacts};
+use super::{Mission, behind};
 use crate::files::changed_row;
 
 pub(super) fn changed(
@@ -30,8 +30,9 @@ pub(super) fn changed(
             Some((at, repo, files))
         })
         .collect();
+    let all = section("mission.changes", "Changes");
     if repos.is_empty() {
-        return None;
+        return behind::head(all, None, facts, cx);
     }
     let total_files: usize = repos.iter().map(|(.., f)| f.len()).sum();
     let files_text = kit::fmt::count(total_files, "file", "files");
@@ -47,17 +48,14 @@ pub(super) fn changed(
         let several = repos.len() > 1;
         for (at, repo, files) in &repos {
             for (i, f) in files.iter().enumerate() {
-                let item = file(format!("mission.file.{at}.{i}"), f);
-                rows.push(match several {
-                    true => {
-                        let whole = format!("{}/{}", repo.name, f.doc.path);
-                        let folder = whole.rsplit_once('/').map_or("", |(folder, _)| folder);
-                        item.beside(folder.to_owned())
-                            .says(whole.clone())
-                            .tip(whole)
+                let mut f = f.clone();
+                if several {
+                    let was = f.change.orig_path.as_mut();
+                    for path in [&mut f.change.path].into_iter().chain(was) {
+                        *path = format!("{}/{path}", repo.name);
                     }
-                    false => item,
-                });
+                }
+                rows.push(file(format!("mission.file.{at}.{i}"), &f));
             }
         }
     } else {
@@ -66,9 +64,13 @@ pub(super) fn changed(
             let open_path = repo.path.clone();
             let toggle_path = repo.path.clone();
             let view_toggle = view.clone();
+            let row = list_row(("mission.repo", *at), repo.name.clone());
+            let row = match facts.row(&repo.path, cx).and_then(behind::words) {
+                Some(behind) => row.beside(behind),
+                None => row,
+            };
             rows.push(
-                list_row(("mission.repo", *at), repo.name.clone())
-                    .tip(repo.name.clone())
+                row.tip(repo.name.clone())
                     .branch(0, Some(is_open))
                     .on_fold(move |open, _, cx| {
                         view_toggle.update(cx, |this, cx| {
@@ -105,13 +107,11 @@ pub(super) fn changed(
                 .on_click(|_, w, cx| changes::show_all(w, cx)),
         );
     }
-    Some(
-        section("mission.changes", "Changes")
-            .summary(summary)
-            .folded(super::folded("changes", false, cx))
-            .on_fold(|to, w, cx| super::set_folded("changes", to, w, cx))
-            .rows(rows),
-    )
+    let all = all
+        .folded(super::folded("changes", false, cx))
+        .on_fold(|to, w, cx| super::set_folded("changes", to, w, cx))
+        .rows(rows);
+    behind::head(all, Some(summary), facts, cx)
 }
 
 fn repo_counts(files: &[ChangedFile]) -> impl IntoElement + use<> {
@@ -156,7 +156,7 @@ pub(in crate::sessions) fn row(id: String, file: &ChangedFile) -> ListRow {
         Some((added, removed)) => counts(added, removed).columns().into_any_element(),
         None => div().into_any_element(),
     };
-    changed_row(SharedString::from(id), &file.doc.path, &file.change)
+    changed_row(SharedString::from(id), &file.change)
         .leading(div().size(ICON_SMALL))
         .trailing(end)
 }

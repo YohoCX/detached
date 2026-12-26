@@ -92,7 +92,7 @@ fn parts(kind: &str, end: &str, all: Vec<(String, String)>) -> Vec<AnyElement> {
 fn waits(state: &State, what: &str, comes: &str) -> AnyElement {
     let words = match state.ended {
         Some(_) => format!("The run ended without {what}."),
-        None => format!("{} {comes}.", capital(what)),
+        None => format!("{} {comes}.", kit::fmt::capitalize(what)),
     };
     empty(words).into_any_element()
 }
@@ -231,7 +231,7 @@ fn edits(path: &str, run: &Run) -> AnyElement {
     });
     let label = match count {
         0 => NONE.into(),
-        n => format!("{n} edits"),
+        n => kit::fmt::count(n, "edit", "edits"),
     };
     let head = [head.into_any_element()];
     let none = none.map(IntoElement::into_any_element);

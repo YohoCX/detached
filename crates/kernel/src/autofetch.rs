@@ -1,21 +1,25 @@
-use std::{collections::HashSet, time::Duration};
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
-use detached_core::{api, git::pull::auto_fetch_period, settings::repo_defaults::Resolver};
+use detached_core::error::Result;
+use detached_core::git::pull::{self, auto_fetch_period};
+use detached_core::{api, settings::repo_defaults::Resolver};
 use futures::{StreamExt, stream};
 use gpui::{App, Global, Task};
 
 use crate::activity::Activity;
 use crate::blocking::{self, QueryId};
-use crate::calls::ScopeId;
+use crate::calls::{ScopeId, SyncOp};
 use crate::repo::Repo;
 use crate::settings::Settings;
-use crate::workspace::Workspace;
+use crate::workspace::{View, Workspace};
 
 #[derive(Default)]
 struct AutoFetch {
     seconds: u32,
     timer: Option<Task<()>>,
-    batch: Option<Task<()>>,
+    /// One for each workspace that a window has open.
+    batches: HashMap<ScopeId, Task<()>>,
     manual_batch: bool,
 }
 
@@ -42,22 +46,22 @@ pub(crate) fn init(cx: &mut App) {
         state.seconds = seconds;
         state.timer = timer;
         if seconds == 0 {
-            state.batch = None;
+            state.batches.clear();
         }
     })
     .detach();
     cx.on_app_quit(|cx| {
         let state = cx.global_mut::<AutoFetch>();
         state.timer = None;
-        state.batch = None;
+        state.batches.clear();
         std::future::ready(())
     })
     .detach();
 }
 
-pub(crate) fn cancel(cx: &mut App) {
+pub(crate) fn cancel(scope: &ScopeId, cx: &mut App) {
     if cx.has_global::<AutoFetch>() {
-        cx.global_mut::<AutoFetch>().batch = None;
+        cx.global_mut::<AutoFetch>().batches.remove(scope);
     }
 }
 
@@ -66,27 +70,37 @@ pub fn set_manual_batch(running: bool, cx: &mut App) {
 }
 
 fn manual_busy(cx: &App) -> bool {
+    let syncs = [SyncOp::Fetch, SyncOp::Pull, SyncOp::Prune].map(SyncOp::label);
     cx.global::<AutoFetch>().manual_batch
         || Activity::global(cx)
             .read(cx)
             .ops
             .iter()
-            .any(|op| matches!(op.label.as_str(), "Fetch" | "Pull" | "Prune"))
+            .any(|op| syncs.contains(&op.label.as_str()))
 }
 
 fn tick(cx: &mut App) {
-    let w = Workspace::get(cx);
-    let scope = w.local_id();
-    if scope.workspace.is_empty()
-        || w.wanted().as_ref() != Some(&scope.workspace)
-        || manual_busy(cx)
-        || cx.global::<AutoFetch>().batch.is_some()
-    {
+    if manual_busy(cx) {
         return;
     }
-    let scope = scope.clone();
+    let open: HashSet<_> = open(cx).cloned().collect();
+    for scope in open {
+        if !cx.global::<AutoFetch>().batches.contains_key(&scope) {
+            fetch(scope, cx);
+        }
+    }
+}
+
+/// The local workspaces of the windows that are not leaving them.
+fn open(cx: &App) -> impl Iterator<Item = &ScopeId> {
+    let stays = |w: &View| !w.switching() && !w.local_id().workspace.is_empty();
+    Workspace::all(cx).filter(stays).map(View::local_id)
+}
+
+fn fetch(scope: ScopeId, cx: &mut App) {
+    let w = Workspace::get(cx);
     let (mains, linked): (Vec<_>, Vec<_>) = w
-        .local_repos()
+        .repos_in(&scope)
         .iter()
         .partition(|r| r.worktree_of.is_none());
     let mut seen = HashSet::new();
@@ -104,6 +118,7 @@ fn tick(cx: &mut App) {
     if repos.is_empty() {
         return;
     }
+    let id = scope.clone();
     let batch = crate::spawn(cx, async move |cx| {
         stream::iter(repos)
             .map(|repo| {
@@ -111,10 +126,9 @@ fn tick(cx: &mut App) {
                 let cx = &*cx;
                 async move {
                     let job = cx.update(|cx| {
-                        let w = Workspace::get(cx);
-                        if w.local_id() != scope
-                            || w.wanted().as_ref() != Some(&scope.workspace)
-                            || !w.local_repos().iter().any(|r| r.path == repo)
+                        let mut repos = Workspace::get(cx).repos_in(scope).iter();
+                        if !open(cx).any(|id| id == scope)
+                            || !repos.any(|r| r.path == repo)
                             || manual_busy(cx)
                             || cx.global::<AutoFetch>().seconds == 0
                         {
@@ -136,15 +150,17 @@ fn tick(cx: &mut App) {
             .buffer_unordered(4)
             .for_each(|()| std::future::ready(()))
             .await;
-        cx.update(|cx| cx.global_mut::<AutoFetch>().batch = None);
+        cx.update(|cx| cancel(&scope, cx));
     });
-    cx.global_mut::<AutoFetch>().batch = Some(batch);
+    cx.global_mut::<AutoFetch>().batches.insert(id, batch);
 }
 
-fn finish(scope: &ScopeId, repo: &str, result: detached_core::error::Result<bool>, cx: &mut App) {
-    if matches!(result, Ok(false)) {
-        return;
-    }
+fn finish(scope: &ScopeId, repo: &str, result: Result<Option<pull::AutoFetch>>, cx: &mut App) {
+    let (moved, result) = match result {
+        Ok(None) => return,
+        Ok(Some(fetch)) => (fetch.moved, fetch.result),
+        Err(e) => (false, Err(e)),
+    };
     let error = result.err().map(|e| format!("Auto-fetch: {e}"));
     Repo::update_in(cx, scope, repo, |r, cx| {
         if r.auto_fetch_error != error {
@@ -152,6 +168,9 @@ fn finish(scope: &ScopeId, repo: &str, result: detached_core::error::Result<bool
             cx.notify();
         }
     });
+    if !moved {
+        return;
+    }
     let w = Workspace::get(cx);
     let family = w.listed_repos_in(scope).find(|r| r.path == repo);
     let key = w.path_key_in(
@@ -252,7 +271,7 @@ mod tests {
         assert_eq!(cx.read(behind), Some(0));
         cx.update(|cx| set_manual_batch(true, cx));
         advance(cx, 300);
-        assert!(cx.read(|cx| cx.global::<AutoFetch>().batch.is_none()));
+        assert!(cx.read(|cx| cx.global::<AutoFetch>().batches.is_empty()));
         assert_eq!(cx.read(behind), Some(0));
         cx.update(|cx| set_manual_batch(false, cx));
         let prune = cx.update(|cx| {
@@ -273,12 +292,12 @@ mod tests {
         });
         assert!(cx.read(manual_busy));
         advance(cx, 300);
-        assert!(cx.read(|cx| cx.global::<AutoFetch>().batch.is_none()));
+        assert!(cx.read(|cx| cx.global::<AutoFetch>().batches.is_empty()));
         drop(prune);
         cx.run_until_parked();
         assert!(!cx.read(manual_busy));
         advance(cx, 299);
-        assert!(cx.read(|cx| cx.global::<AutoFetch>().batch.is_none()));
+        assert!(cx.read(|cx| cx.global::<AutoFetch>().batches.is_empty()));
         advance(cx, 1);
         wait_until(cx, |cx| behind(cx) == Some(1));
         wait_until(cx, |cx| {
@@ -288,6 +307,21 @@ mod tests {
                 .as_ref()
                 .is_some_and(|s| s.behind == 1)
         });
+
+        let idle = |cx: &App| cx.global::<AutoFetch>().batches.is_empty();
+        wait_until(cx, idle);
+        cx.run_until_parked();
+        let loads = cx.read(|cx| fetched.read(cx).loads());
+        advance(cx, 300);
+        assert!(!cx.read(idle));
+        wait_until(cx, idle);
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| crate::invalidate::status_loading(cx, &path)));
+        assert_eq!(
+            cx.read(|cx| fetched.read(cx).loads()),
+            loads,
+            "nothing came"
+        );
         assert_eq!(
             api::repo_status(&state, other.to_str().unwrap())
                 .unwrap()
@@ -398,7 +432,7 @@ mod tests {
         cx.update(|cx| {
             Workspace::global(cx).update(cx, |w, cx| w.switch(other_id.clone(), cx));
         });
-        assert!(cx.read(|cx| cx.global::<AutoFetch>().batch.is_none()));
+        assert!(cx.read(|cx| cx.global::<AutoFetch>().batches.is_empty()));
         wait_until(cx, |_| closed1.load(Ordering::SeqCst));
         wait_until(cx, |cx| {
             !crate::invalidate::rescanning(cx)
@@ -411,7 +445,7 @@ mod tests {
         let save = cx.update(|cx| blocking::run(cx, move || set_auto_fetch_seconds(&state, 0)));
         cx.foreground_executor().block_test(save).unwrap();
         wait_until(cx, |cx| cx.global::<AutoFetch>().seconds == 0);
-        assert!(cx.read(|cx| cx.global::<AutoFetch>().batch.is_none()));
+        assert!(cx.read(|cx| cx.global::<AutoFetch>().batches.is_empty()));
         wait_until(cx, |_| closed2.load(Ordering::SeqCst));
         assert!(cx.read(|cx| {
             Repo::get(cx, &other_path).is_some_and(|r| r.auto_fetch_error.is_none())

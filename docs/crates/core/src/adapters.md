@@ -27,7 +27,7 @@ session start, the chat's terminal resume. Why signed in CI: docs/decisions/2026
 - `install(data, entry, cancel, progress)`, `rollback(data, name)`, `installed`, `exe`.
 - `check_cli(p, entry, v)` (adapter in use), `check_own_cli(p, catalog, v)` (a CLI driven without
   one): `Cli::Ok`, `Old(need)`, `Blocked`.
-- `find_cli`, `cli_version[_until]`, `login_status`, `login`, `installer`, `resume_command`.
+- `find_cli`, `cli_version[_until]`, `login_probe`, `login`, `installer`, `resume_command`.
 
 ## Flow
 1. `adapters-<name>-<version>` tag on main: `adapters.yml` checks the package pin, builds with
@@ -55,7 +55,7 @@ session start, the chat's terminal resume. Why signed in CI: docs/decisions/2026
 - `find_cli`: a configured path that is not a file finds nothing (no PATH fallback); PATH entries
   that are not absolute are skipped; `~/.local/bin` is the last try.
 - Probes clear the env and pass only `proc::env(provider.env, …)`. One past its deadline (5 s for
-  `login_status`) kills its process group; `cli_version` without a deadline waits 10 s; the error names the CLI.
+  `login_probe`) kills its process group; `cli_version` without a deadline waits 10 s; the error names the CLI.
 - Codex on the direct backend checks only its floor: no catalog rule applies to it.
 - Removing an entry takes deleting its line and its release, or `plan` adds it back.
 - The committed `adapters/adapters.json` must parse as a `Catalog`.

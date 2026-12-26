@@ -10,17 +10,17 @@ mod mr_council;
 mod mr_list;
 mod mr_page;
 mod pipelines;
+mod request;
 mod runs;
 mod thread;
 
 pub use api::*;
 
 use detached_core::error::Error;
-use detached_core::types::PipelineStatus;
+use detached_core::said::Setup;
 use gpui_kit::{
     AnyView, App, AppContext, Div, IntoElement, ParentElement, SharedString, Styled, Window, div,
 };
-use kit::Tone;
 use kit::basis::{column, row, small};
 use kit::controls::button;
 use kit::patterns::{Empty, empty};
@@ -67,7 +67,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     pages::register(
         cx,
         PageSpec {
-            id: mr::PAGE.into(),
+            id: pages::MERGE_REQUEST.into(),
             title: "Merge request".into(),
             icon: kit::basis::Icon::Mr,
             place: Place::Hidden,
@@ -248,16 +248,6 @@ fn failed(title: &str, error: &Error, cx: &mut App) {
     kernel::activity::notify(notice, cx);
 }
 
-fn pipeline_tone(s: &PipelineStatus) -> Tone {
-    match s {
-        PipelineStatus::Success => Tone::Good,
-        PipelineStatus::Failed => Tone::Bad,
-        PipelineStatus::Running => Tone::Runs,
-        PipelineStatus::Pending | PipelineStatus::Manual => Tone::Waits,
-        PipelineStatus::Canceled | PipelineStatus::Skipped => Tone::Dim,
-    }
-}
-
 /// A field of a form under its name.
 fn named(name: &'static str, field: impl IntoElement) -> impl IntoElement {
     column()
@@ -271,13 +261,28 @@ fn framed(inner: impl IntoElement) -> Div {
     row().w_full().justify_center().px(space::XL).child(inner)
 }
 
-/// Why a repo's forge view is empty, and the way to Settings.
-fn setup_empty(repo: String, problem: String, what: &str, can_setup: bool) -> Empty {
-    let none = problem.starts_with("No account for ");
-    let alone = problem == kernel::forge::NO_REMOTE;
-    let text = match none {
-        true => format!("Connect GitLab or GitHub to see {what}"),
-        false => problem,
+/// Which of the repositories that cannot be read to tell of, with the reason: one that can be
+/// mended, when there is any.
+fn to_mend(troubles: impl Iterator<Item = (String, Setup)>) -> Option<(String, Setup)> {
+    troubles.min_by_key(|(_, problem)| matches!(problem, Setup::NoRemote(_)))
+}
+
+/// Why a forge view is empty, and the way to Settings; `name` is the repository's, in a view of
+/// several.
+fn setup_empty(
+    (repo, problem): (String, Setup),
+    name: Option<&str>,
+    what: &str,
+    can_setup: bool,
+) -> Empty {
+    let none = matches!(problem, Setup::NoAccount(_));
+    let alone = matches!(problem, Setup::NoRemote(_));
+    let text = match name {
+        Some(name) if none => format!("Connect GitLab or GitHub to see {what} of {name}"),
+        None if none => format!("Connect GitLab or GitHub to see {what}"),
+        Some(_) if alone => "No repository here has a remote on GitLab or GitHub".into(),
+        Some(name) => format!("{name}: {problem}"),
+        None => problem.into(),
     };
     let words = if none { "Connect…" } else { "Settings…" };
     let connect = button("forge.connect", words).on_click(move |_, _, cx| match none {

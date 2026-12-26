@@ -28,11 +28,20 @@ use std::collections::HashSet;
 
 use gpui_kit::{App, AppContext, Entity, EntityId, EventEmitter, Global, WindowId};
 use kernel::calls::Scope;
+use kernel::own::owned;
 use kernel::workspace::Workspace;
 
-pub use alerts::{Tell, tell};
+pub use alerts::{Tell, answers_over_apps, tell};
 pub use api::*;
+pub use nav::found_by;
+pub(crate) use nav::holds;
+pub(crate) use project::{ABOUT as AGENTS_WORK, agents_may_work, let_agents_work};
+pub use sharing::tab as sharing_tab;
 pub(crate) use updates::restart_asking;
+pub(crate) use worktrees::{
+    Owner, register_close_shells, remove_member, remove_worktrees, remove_worktrees_of,
+    tab as worktrees_tab, take_out, worktree_owner,
+};
 
 use crate::actions::Registration;
 use crate::{keymap, window};
@@ -56,14 +65,13 @@ struct Open(&'static str, Option<WindowId>, Option<OpenTarget>);
 
 enum OpenTarget {
     Repo(String),
-    KeepRepo,
+    /// The skills of a repository, among what it has of its own.
+    Skills(String),
     Agent {
         scope: Scope,
         provider: &'static str,
         log_in: bool,
     },
-    SharingCheck(sharing::CheckLink),
-    SharedSkill(sharing::ItemFocus),
 }
 
 struct Close(Option<WindowId>);
@@ -90,22 +98,13 @@ struct PinnedRepo {
     active_pages: HashSet<EntityId>,
 }
 
-struct GlobalPinnedRepo(Entity<PinnedRepo>);
-
-impl Global for GlobalPinnedRepo {}
-
 fn current_repo_target(cx: &App) -> Option<RepoTarget> {
-    Some(
-        cx.try_global::<GlobalPinnedRepo>()?
-            .0
-            .read(cx)
-            .target
-            .clone(),
-    )
+    let pinned = owned::<Entity<PinnedRepo>>(cx)?;
+    Some(pinned.read(cx).target.clone())
 }
 
 fn set_repo_target(target: RepoTarget, cx: &mut App) {
-    if let Some(p) = cx.try_global::<GlobalPinnedRepo>().map(|p| p.0.clone()) {
+    if let Some(p) = owned::<Entity<PinnedRepo>>(cx).cloned() {
         p.update(cx, |p, cx| {
             if p.target != target {
                 p.target = target;
@@ -116,7 +115,7 @@ fn set_repo_target(target: RepoTarget, cx: &mut App) {
 }
 
 fn set_active_pages(pages: HashSet<EntityId>, cx: &mut App) {
-    if let Some(p) = cx.try_global::<GlobalPinnedRepo>().map(|p| p.0.clone()) {
+    if let Some(p) = owned::<Entity<PinnedRepo>>(cx).cloned() {
         p.update(cx, |p, _| p.active_pages = pages);
     }
 }
@@ -125,11 +124,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     nav::bind_keys(cx);
     let opener = cx.new(|_| Opener);
     cx.set_global(GlobalOpener(opener));
-    let pinned = cx.new(|_| PinnedRepo {
-        target: RepoTarget::Closed,
-        active_pages: HashSet::new(),
-    });
-    cx.set_global(GlobalPinnedRepo(pinned));
     window::overlay(cx, host::layer);
     register_page(
         cx,
@@ -164,15 +158,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         "Workspaces",
         Group::Repositories,
         workspace::page,
-    );
-    register_page(cx, "sharing", "Sharing", Group::Section, sharing::page);
-    register_page(cx, "skills", "Skills", Group::Section, skills::page);
-    register_page(
-        cx,
-        "worktrees",
-        "Worktrees",
-        Group::Section,
-        worktrees::page,
     );
     let mut regs = crate::appearance::register(cx);
     regs.push(crate::actions::register_when(

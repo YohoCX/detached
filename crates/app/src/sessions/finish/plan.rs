@@ -6,11 +6,10 @@ use detached_core::sessions::finish::{Job, Record, Target};
 use detached_core::sessions::{MAIN, Workset};
 use gpui_kit::{App, Entity};
 use kernel::calls::ScopeId;
-use kernel::session::{self, plan_loop::StepState};
+use kernel::session;
 use kernel::workspace::Workspace;
 
-use super::drafts::tab_id;
-use crate::{dock, util};
+use super::drafts::{tab_id, unsaved};
 
 fn selected(target: &Target, session: &str) -> bool {
     match target {
@@ -34,27 +33,22 @@ pub(super) fn agents(scope: &ScopeId, cx: &App) -> Vec<Entity<session::Session>>
 }
 
 fn drafts(scope: &ScopeId, target: &Target, cx: &App) -> Vec<Job> {
-    let tabs = dock::tabs_in(scope, cx);
-    let draft = |tab: &Entity<dock::DocTab>| {
-        let tab = tab.read(cx);
-        let session = tab.session.as_ref().filter(|id| selected(target, id))?;
-        tab.unsaved(cx).then(|| Job::Draft {
-            session: session.clone(),
-            doc: tab_id(tab),
-            title: tab.title(cx).to_string(),
-        })
-    };
-    tabs.iter().filter_map(draft).collect()
+    let tabs = unsaved(scope, |id| selected(target, id), cx);
+    let tabs = tabs.iter().map(|tab| tab.read(cx));
+    tabs.map(|tab| Job::Draft {
+        session: tab.session.clone().unwrap_or_default(),
+        doc: tab_id(tab),
+        title: tab.title(cx).to_string(),
+    })
+    .collect()
 }
 
 fn busy(scope: &ScopeId, target: &Target, cx: &App) -> Vec<Job> {
     let job = |entity: Entity<session::Session>| {
         let run = entity.read(cx);
         let id = run.who.workset.as_ref().map_or(MAIN, |(_, id)| id.as_str());
-        let leads = session::plan_loop::plans(scope, cx)
-            .any(|p| run.id.as_ref() == Some(&p.conductor) && p.state != StepState::Stopping);
         let here = run.workspace() == scope && selected(target, id);
-        (here && (run.busy() || leads)).then(|| Job::Agent {
+        (here && run.busy()).then(|| Job::Agent {
             session: id.to_string(),
             entry: run.entry_id().to_string(),
             name: run.spec.provider.name.to_string(),
@@ -96,17 +90,6 @@ pub(super) fn jobs(scope: &ScopeId, target: &Target, cx: &App) -> Vec<Job> {
         .chain(processes(scope, target, cx))
         .chain(archive)
         .chain(tabs.into_iter().map(|session| Job::Tabs { session }))
-        .collect()
-}
-
-/// The steps of plans that still run.
-pub(super) fn steps(scope: &ScopeId, target: &Target, cx: &App) -> Vec<String> {
-    session::plan_loop::plans(scope, cx)
-        .filter(|plan| selected(target, &plan.workset) && plan.state != StepState::Stopping)
-        .map(|plan| {
-            let item = util::short_text_paths(&plan.step.item, Some(&plan.repo), Some(64));
-            format!("Step {} of a plan: {item}", plan.step.index + 1)
-        })
         .collect()
 }
 

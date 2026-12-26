@@ -2,50 +2,47 @@
 //! group's Stop, and `watch`. A message is data the receiver reads with `detached_read`; the wake
 //! prompt carries none of it.
 
+mod council;
+mod mirror;
 mod moved;
 mod prune;
 mod stop;
 mod store;
+mod watch;
 
 use std::any::Any;
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::rc::Rc;
 use std::sync::Arc;
 
 use detached_core::backend;
 use detached_core::error::{Error, Result};
-use detached_core::host::{SendAct, WatchAct};
-use detached_core::inbox::{
-    ActiveCouncil, Dispatch, ObservedActivity, Saved, WorkerOutcome, WorkerReport,
-};
+use detached_core::host::SendAct;
+use detached_core::inbox::{Dispatch, ObservedActivity, Saved, WorkerOutcome, WorkerReport};
 pub use detached_core::inbox::{Group, Inbox, Message};
 use gpui::{App, AsyncApp, Entity, Task};
 use serde::{Deserialize, Serialize};
 
-use crate::blocking;
 use crate::calls::ScopeId;
-use crate::forge;
-use crate::host::Identity;
-use crate::proc;
 use crate::resource::Interest;
-use crate::session::plan_loop::{self, StepView};
 use crate::session::{self, Session, State};
 use crate::workspace::Workspace;
 
+pub(crate) use council::{council, council_msg, deliver_council, track_council, untrack_council};
+pub(crate) use mirror::{Patch, apply, project};
 pub(crate) use moved::{awaited, rename};
 use stop::FINISH_WORK;
 pub(crate) use stop::stop_for_finish;
 pub use stop::{stop, stop_preview};
 use store::{Arrival, GlobalMessages, save_in_background, write, write_checked, write_debounced};
 pub(crate) use store::{init, ready};
+use watch::WATCH;
+pub(crate) use watch::watch_in;
+pub use watch::{Watch, watch};
 
 /// The wake prompt.
 pub const WAKE: &str = "You have new messages";
 /// Ordinary woken turns a group runs without a user turn between.
 pub const CAP: u32 = 5;
-/// How often a pipeline watch reloads the branch's pipelines.
-const POLL: std::time::Duration = std::time::Duration::from_secs(10);
 /// The sender of what `watch` puts in an inbox.
 pub const DETACHED: &str = "detached";
 
@@ -67,15 +64,6 @@ struct Budget {
     stopped: bool,
 }
 
-/// An active `watch` registered by an agent session.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Watch {
-    pub id: u64,
-    pub watcher: String,
-    pub repo: String,
-    pub target: String,
-}
-
 #[derive(Default)]
 pub struct Messages {
     local: View,
@@ -91,7 +79,9 @@ pub struct Messages {
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct View {
     pub saved: Saved,
-    pub(crate) plans: Vec<StepView>,
+    /// 0.11.2 does not read a view without it.
+    #[serde(default, skip_deserializing)]
+    plans: [(); 0],
     watches: Vec<Watch>,
     workers: BTreeSet<String>,
     #[serde(default)]
@@ -101,7 +91,6 @@ pub struct View {
 #[derive(Clone, Serialize, Deserialize)]
 pub enum MessageAction {
     Join(Option<String>),
-    NewGroup,
     Wake(bool),
 }
 
@@ -136,11 +125,6 @@ impl View {
     /// Session `id`'s group.
     pub fn group(&self, id: &str) -> Option<&Group> {
         group(&self.saved, id)
-    }
-
-    /// The first "Group n" not taken.
-    pub fn fresh_name(&self) -> String {
-        fresh_name(&self.saved)
     }
 
     pub fn inbox(&self, id: &str) -> &[Message] {
@@ -201,9 +185,6 @@ pub(crate) fn capture(scope: &ScopeId, transcripts: &mut session::Transcripts, c
         .flat_map(|chat| &chat.read(cx).sessions)
         .filter_map(|s| s.read(cx).id.clone())
         .collect();
-    let mut plans: Vec<_> = plan_loop::plans(scope, cx).cloned().collect();
-    plans.sort_unstable_by(|a, b| a.step.plan.cmp(&b.step.plan));
-    ids.extend(plans.iter().map(|p| p.conductor.clone()));
     let worksets = Workspace::get(cx).sessions_in(scope);
     for workset in std::iter::once(detached_core::sessions::MAIN)
         .chain(worksets.iter().map(|set| set.id.as_str()))
@@ -228,10 +209,11 @@ pub(crate) fn capture(scope: &ScopeId, transcripts: &mut session::Transcripts, c
         }
     }
     View {
-        plans,
+        plans: [],
         saved: Saved {
             dispatches: HashMap::new(),
             councils: HashMap::new(),
+            watches: HashMap::new(),
             groups: local.saved.groups.clone(),
             inboxes: local
                 .saved
@@ -266,21 +248,6 @@ pub(crate) fn capture(scope: &ScopeId, transcripts: &mut session::Transcripts, c
     }
 }
 
-pub(crate) fn project(scope: &ScopeId, mut view: View, cx: &mut App) -> Result<()> {
-    Messages::global(cx).update(cx, |m, cx| {
-        let workers = m.mirrored_workers.entry(scope.clone()).or_default();
-        let working = std::mem::take(&mut view.working);
-        workers.retain(|id, _| working.contains_key(id));
-        for (id, snapshot) in working {
-            let worker = snapshot.project(scope, workers.get(&id), cx)?;
-            workers.insert(id, worker);
-        }
-        m.mirrors.insert(scope.clone(), view);
-        cx.notify();
-        Ok(())
-    })
-}
-
 fn fresh_name(saved: &Saved) -> String {
     let taken = |n: &usize| saved.groups.iter().any(|g| g.name == format!("Group {n}"));
     format!("Group {}", (1..).find(|n| !taken(n)).unwrap_or(1))
@@ -304,11 +271,6 @@ fn leave(saved: &mut Saved, id: &str) {
 /// empty goes.
 pub fn join(cx: &mut App, id: &str, name: Option<String>) {
     let done = action(cx, id, MessageAction::Join(name));
-    save_in_background(cx, done);
-}
-
-pub fn new_group(cx: &mut App, id: &str) {
-    let done = action(cx, id, MessageAction::NewGroup);
     save_in_background(cx, done);
 }
 
@@ -388,7 +350,6 @@ pub(crate) fn action(cx: &App, id: &str, action: MessageAction) -> Task<Result<(
         move |saved| {
             let name = match action {
                 MessageAction::Join(name) => name,
-                MessageAction::NewGroup => Some(fresh_name(saved)),
                 MessageAction::Wake(true) => return Ok(saved.wake.insert(id)),
                 MessageAction::Wake(false) => return Ok(saved.wake.remove(&id)),
             };
@@ -652,45 +613,6 @@ pub(crate) fn report_as(
     )
 }
 
-/// A Council's result or pause notice into the inbox of a session that asked for it.
-pub(crate) fn council(cx: &App, to: &str, run: &str, text: String) {
-    council_msg(cx, to, format!("council:{run}"), text);
-}
-
-pub(crate) fn council_msg(cx: &App, to: &str, id: String, text: String) {
-    let done = report_as(cx, DETACHED, to, id, text);
-    save_in_background(cx, done);
-}
-
-pub(crate) fn deliver_council(cx: &App, to: &str, run: &str, text: String) -> Task<()> {
-    let done = report_as(cx, DETACHED, to, format!("council:{run}"), text);
-    crate::spawn(cx, async move |cx| {
-        if let Err(e) = done.await {
-            cx.update(|cx| problem(cx, &e.to_string()));
-        }
-    })
-}
-
-pub(crate) fn track_council(cx: &App, run: String, active: ActiveCouncil) {
-    let done = write(
-        cx,
-        move |s| {
-            if s.councils.get(&run) == Some(&active) {
-                return Ok(false);
-            }
-            s.councils.insert(run, active);
-            Ok(true)
-        },
-        None,
-    );
-    save_in_background(cx, done);
-}
-
-pub(crate) fn untrack_council(cx: &App, run: String) {
-    let done = write(cx, move |s| Ok(s.councils.remove(&run).is_some()), None);
-    save_in_background(cx, done);
-}
-
 pub(crate) fn deliver_plugin(
     cx: &App,
     plugin_id: &str,
@@ -775,6 +697,9 @@ fn deliver_checked(
                     saved.councils.remove(run);
                 }
             }
+            if let Some(n) = message.id.strip_prefix(WATCH).and_then(|n| n.parse().ok()) {
+                saved.watches.remove(&n);
+            }
             let inbox = Arc::make_mut(saved.inboxes.entry(to).or_default());
             if message.report
                 && let Some(kept) = inbox.messages.iter().find(|m| m.id == message.id)
@@ -803,104 +728,6 @@ fn wake(cx: &mut App, id: &str, why: Wake) {
     }
 }
 
-pub(crate) fn open_conductor(cx: &App, id: String) {
-    use crate::chat;
-    use detached_core::{adapters, chat_index, sessions};
-
-    let absent = |cx: &App, id: &str| {
-        pending_report(cx, id) && !session::all(cx).any(|s| s.read(cx).id.as_deref() == Some(id))
-    };
-    if !absent(cx, &id) {
-        return;
-    }
-    let core = crate::core(cx).clone();
-    let lookup = id.clone();
-    let found = blocking::run(cx, move || {
-        let mut index = chat_index::index(&core);
-        let entry = index.remove(&lookup)?;
-        let cwd = entry.cwd?;
-        let settings = core.get_settings();
-        let config: adapters::Config = settings.block(adapters::BLOCK).unwrap_or_default();
-        let provider = adapters::PROVIDERS
-            .into_iter()
-            .find(|p| Some(p.id) == entry.owner.as_deref() && config.shows(p))?;
-        if entry.archived {
-            return None;
-        }
-        let home = entry
-            .home
-            .filter(|h| h.provider.as_deref().is_none_or(|p| p == provider.id));
-        let (ws, set) = if let Some(home) = &home {
-            (home.workspace.clone(), home.session.clone())
-        } else if let Some((ws, set)) = sessions::chat_owner(&core, &cwd) {
-            (ws.to_owned(), set.to_owned())
-        } else {
-            let mut owners = settings.workspaces.iter().flat_map(|ws| {
-                sessions::list(&core, &ws.id)
-                    .into_iter()
-                    .flat_map(|l| l.sets)
-                    .filter(|s| {
-                        s.visible() && s.members.iter().any(|m| m.state.usable() && m.path == cwd)
-                    })
-                    .map(|s| (ws.id.clone(), s.id))
-            });
-            let owner = owners.next()?;
-            if owners.next().is_some() {
-                return None;
-            }
-            owner
-        };
-        let repos = if set == sessions::MAIN {
-            if !settings.workspaces.iter().any(|w| w.id == ws) {
-                return None;
-            }
-            core.list_repos(&ws)
-                .into_iter()
-                .filter(|r| r.worktree_of.is_none())
-                .collect()
-        } else {
-            if !sessions::get(&core, &ws, &set).ok()?.visible() {
-                return None;
-            }
-            sessions::chat_repos(&core, &ws, &set).ok()?
-        };
-        let reserved = index
-            .values()
-            .filter(|e| e.cwd.as_ref() == Some(&cwd))
-            .filter_map(|e| e.home.as_ref())
-            .filter(|h| h.workspace == ws && h.session == set)
-            .filter_map(|h| h.tab)
-            .max();
-        Some((ws, set, cwd, provider, repos, home, reserved))
-    });
-    crate::spawn(cx, async move |cx| {
-        let Some((ws, set, cwd, provider, repos, home, reserved)) = found.await else {
-            return;
-        };
-        cx.update(|cx| {
-            if !absent(cx, &id) {
-                return;
-            }
-            let scope = ScopeId::local(ws.clone());
-            let existing = chat::all(&scope, cx)
-                .find(|c| c.read(cx).shows(&id, cx))
-                .cloned();
-            let chat = existing.unwrap_or_else(|| {
-                let tab = home.as_ref().and_then(|h| h.tab).filter(|&n| {
-                    chat::find(&scope, &set, &cwd, n, cx).is_none_or(|c| c.read(cx).untouched(cx))
-                });
-                let n = tab.unwrap_or_else(|| {
-                    chat::next_number(&scope, &cwd, cx)
-                        .max(reserved.map_or(0, |n| n.saturating_add(1)))
-                });
-                chat::local(ws, set, cwd, n, repos, cx)
-            });
-            chat.update(cx, |c, cx| c.wake_past(provider, id, home, cx));
-        });
-    })
-    .detach();
-}
-
 fn report_wake_suppressed(message: &Message) -> bool {
     message.worker.as_ref().is_some_and(|w| w.wake_suppressed)
 }
@@ -909,7 +736,7 @@ fn has_report(saved: &Saved, id: &str) -> bool {
     saved.inboxes.get(id).is_some_and(|i| {
         i.messages
             .iter()
-            .any(|m| m.report && !m.read && !report_wake_suppressed(m))
+            .any(|m| (m.report || m.id.starts_with(WATCH)) && !m.read && !report_wake_suppressed(m))
     })
 }
 
@@ -1012,180 +839,13 @@ pub(crate) fn forget(cx: &mut App, id: String) -> Task<Result<()>> {
             let woke = saved.wake.remove(&id);
             let had_inbox = saved.inboxes.remove(&id).is_some();
             let dispatched = saved.dispatches.remove(&id).is_some();
-            Ok(grouped || woke || had_inbox || dispatched)
+            let watches = saved.watches.len();
+            saved.watches.retain(|_, w| w.watcher != id);
+            let watched = saved.watches.len() != watches;
+            Ok(grouped || woke || had_inbox || dispatched || watched)
         },
         None,
     )
-}
-
-/// `watcher`'s `watch`: one message into its inbox once the process is ready or the pipeline
-/// ended.
-pub fn watch(cx: &mut App, watcher: &str, who: &Identity, w: &WatchAct) -> Result<String> {
-    let scope = who.scope(cx);
-    watch_in(cx, watcher, &scope, who, None, &mut w.clone())
-}
-
-pub(crate) fn watch_in(
-    cx: &mut App,
-    watcher: &str,
-    scope: &ScopeId,
-    who: &Identity,
-    defaults: Option<&[String]>,
-    w: &mut WatchAct,
-) -> Result<String> {
-    let found = who
-        .resolve_repo(scope, defaults, w.repo.as_deref(), cx)
-        .map_err(Error::Other)?;
-    w.repo = Some(found.path.clone());
-    let (repo_path, repo) = (found.path, found.name);
-    if let Some(name) = &w.process {
-        let p = proc::get(cx, &repo_path, name).filter(|p| p.read(cx).running());
-        let p = p.ok_or_else(|| Error::Other(format!("{name} does not run in {repo}.")))?;
-        let said = format!("The process {name} in {repo}");
-        let run = p.clone();
-        let target = format!("process: {name}");
-        on_change(
-            cx,
-            watcher,
-            &repo_path,
-            target,
-            &p,
-            (),
-            move |cx: &App| match &run.read(cx).state {
-                _ if run.read(cx).ready => Some(format!("{said} is ready.")),
-                proc::State::Exited(code) => {
-                    let code = code.map_or("a signal".into(), |c| format!("code {c}"));
-                    Some(format!("{said} exited with {code}."))
-                }
-                proc::State::Failed(e) => Some(format!("{said} did not start: {e}")),
-                _ => None,
-            },
-        );
-        return Ok(format!(
-            "Watching {name} in {repo}: one message once it is ready or ends."
-        ));
-    }
-    let given = (w.pipeline.as_ref())
-        .map(|p| {
-            p.parse::<u64>()
-                .map_err(|_| Error::Other(format!("No pipeline {p}.")))
-        })
-        .transpose()?;
-    let which = given.map_or("its next pipeline to end".into(), |p| {
-        format!("pipeline {p}")
-    });
-    let target = given.map_or_else(|| "pipeline".into(), |p| format!("pipeline #{p}"));
-    let said = format!("Watching {which} in {repo}: one message once it ends.");
-    let r = forge::pipelines(
-        cx,
-        crate::calls::Scope::local(scope.workspace.clone()),
-        &repo_path,
-        None,
-        false,
-    );
-    let held = Rc::new(Interest::new(r.clone(), cx));
-    // A new pipeline appears only on a reload, which nothing else asks for while none runs.
-    let reload = held.clone();
-    let poll = crate::spawn(cx, async move |cx| {
-        loop {
-            cx.background_executor().timer(POLL).await;
-            cx.update(|cx| reload.refresh(cx));
-        }
-    });
-    let start = Cell::new(None);
-    let last_load = Cell::new(None);
-    let failures = Cell::new(0);
-    let check = move |cx: &App| {
-        let r = held.loaded(cx)?;
-        if last_load.replace(r.at) == r.at {
-            return None;
-        }
-        if let Some(e) = &r.error {
-            failures.set(failures.get() + 1);
-            return (failures.get() >= 3).then(|| format!("{repo}'s pipelines did not load: {e}"));
-        }
-        failures.set(0);
-        let list = r.value.as_ref()?;
-        let p = if let Some(id) = given {
-            list.iter()
-                .find(|p| p.id == id && !forge::active(&p.status))
-        } else {
-            let from = start.get().unwrap_or_else(|| {
-                let newest = list.iter().max_by_key(|p| p.id);
-                newest.map_or(0, |p| p.id + u64::from(!forge::active(&p.status)))
-            });
-            start.set(Some(from));
-            list.iter()
-                .filter(|p| p.id >= from && !forge::active(&p.status))
-                .max_by_key(|p| p.id)
-        }?;
-        let status = format!("{:?}", p.status).to_lowercase();
-        let (id, on) = (p.id, &p.ref_);
-        Some(format!("Pipeline {id} on {on} in {repo}: {status}."))
-    };
-    on_change(cx, watcher, &repo_path, target, &r, poll, check);
-    Ok(said)
-}
-
-/// Delivers what `check` says, now or at a later change of `e`, once.
-fn on_change<T: 'static>(
-    cx: &mut App,
-    watcher: &str,
-    repo: &str,
-    target: String,
-    e: &Entity<T>,
-    keep: impl Any,
-    check: impl Fn(&App) -> Option<String> + 'static,
-) {
-    set_wake(cx, watcher, true);
-    let (to, fired) = (watcher.to_string(), Rc::new(Cell::new(false)));
-    let n = Messages::global(cx).update(cx, |m, _| {
-        m.next += 1;
-        m.next
-    });
-    let watch = Watch {
-        id: n,
-        watcher: watcher.into(),
-        repo: repo.into(),
-        target,
-    };
-    let fire = Rc::new(move |cx: &mut App| {
-        let Some(text) = check(cx).filter(|_| !fired.get()) else {
-            return;
-        };
-        fired.set(true);
-        let done = deliver(
-            cx,
-            to.clone(),
-            Wake::Watch,
-            Message {
-                id: backend::random(),
-                from: DETACHED.into(),
-                text,
-                reply_to: None,
-                read: false,
-                read_bytes: 0,
-                report: false,
-                worker: None,
-            },
-        );
-        save_in_background(cx, done);
-        cx.defer(move |cx| {
-            Messages::global(cx).update(cx, |m, cx| {
-                m.watches.remove(&n);
-                m.local.watches.retain(|w| w.id != n);
-                cx.notify();
-            })
-        });
-    });
-    let on = fire.clone();
-    let sub = cx.observe(e, move |_, cx| on(cx));
-    Messages::global(cx).update(cx, |m, cx| {
-        m.watches.insert(n, Box::new((sub, keep)));
-        m.local.watches.push(watch);
-        cx.notify();
-    });
-    fire(cx);
 }
 
 #[cfg(test)]

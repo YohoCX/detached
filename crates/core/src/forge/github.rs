@@ -6,6 +6,7 @@ use super::http::Api;
 use super::log::{chunk, chunk_reply};
 use super::*;
 use crate::os::now;
+use crate::said::Hold;
 
 pub struct GitHub(pub Api);
 
@@ -169,7 +170,7 @@ impl GitHub {
             approved_by,
             approvals_required: None,
             has_conflicts: v["mergeable_state"].as_str() == Some("dirty"),
-            blocking: blocking.map(String::from),
+            blocking: blocking.map(Hold::from),
             merge_methods: [
                 (allowed("allow_merge_commit"), Merge),
                 (allowed("allow_squash_merge"), Squash),

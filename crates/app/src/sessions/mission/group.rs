@@ -2,18 +2,20 @@
 
 use std::collections::HashMap;
 
-use gpui_kit::{App, AppContext, Context, Entity, Subscription};
+use gpui_kit::{App, AppContext, Context, Entity, Subscription, prelude::FluentBuilder};
 use kernel::doc::Doc;
 use kernel::ports::{self, Owner, Port};
-use kernel::proc::{self as procs, Proc, State};
+use kernel::proc::{self as procs, Proc};
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
-use kit::basis::Icon;
+use kit::Tone;
+use kit::basis::{Icon, tiny};
 use kit::controls::icon_button;
 use kit::patterns::{ListRow, Section, list_row, section};
 use kit::tokens::ICON_SMALL;
 
 use crate::panel;
+use crate::processes::stands;
 
 pub(super) struct Services {
     ports: Interest<Vec<Port>>,
@@ -36,21 +38,6 @@ fn icon(name: &str) -> Icon {
         true => Icon::Database,
         false => Icon::Server,
     }
-}
-
-fn state(p: &Proc, port: Option<u16>) -> String {
-    match (&p.state, port) {
-        (State::Running, Some(port)) => format!("port {port}"),
-        (State::Running, None) => "runs".into(),
-        (State::Starting, _) => "starts".into(),
-        (State::Failed(_), _) => "failed".into(),
-        (State::Exited(Some(code)), _) if *code != 0 => format!("Failed with code {code}"),
-        _ => "stopped".into(),
-    }
-}
-
-fn broken(p: &Proc) -> bool {
-    matches!(p.state, State::Failed(_)) || matches!(p.state, State::Exited(Some(c)) if c != 0)
 }
 
 impl Services {
@@ -85,9 +72,10 @@ impl Services {
         for repo in w.session_repos() {
             for process in procs::runs_in(cx, w.scope().id(), &repo.path) {
                 let p = process.read(cx);
-                if p.running() || broken(p) {
+                let failed = stands(&p.state, p.ready).0 == Tone::Bad;
+                if p.running() || failed {
                     let port = of.get(&(repo.path.as_str(), p.name.as_str())).copied();
-                    entries.push((broken(p), repo.path.as_str(), p, port));
+                    entries.push((failed, repo.path.as_str(), p, port));
                 }
             }
         }
@@ -127,11 +115,15 @@ impl Services {
 }
 
 fn service(at: usize, repo: &str, p: &Proc, port: Option<u16>) -> ListRow {
-    let status = state(p, port);
+    let (_, state) = stands(&p.state, p.ready);
+    let port = port.map(|port| format!("port {port}"));
+    let tip = [Some(&p.name), port.as_ref(), Some(&state)];
+    let tip: Vec<_> = tip.into_iter().flatten().map(String::as_str).collect();
     let row = list_row(("mission.service", at), p.name.clone())
-        .tip(format!("{} · {status}", p.name))
+        .tip(tip.join(" · "))
         .leading(icon(&p.name).size(ICON_SMALL))
-        .aside(status);
+        .when_some(port, |row, port| row.facts(tiny(port).faint()))
+        .aside(state);
     let doc = Doc::Process { repo: repo.into() };
     let row = row.on_click(move |_, w, cx| panel::open_doc(doc.clone(), w, cx));
     let (repo, name) = (repo.to_owned(), p.name.clone());

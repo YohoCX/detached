@@ -4,7 +4,7 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 use super::super::acceptance::ancestor;
-use super::super::plan_loop::StepReport;
+use super::StepReport;
 use super::{Goes, List, Run, Task, list};
 use crate::asks::Record;
 use crate::council::run::copy_local;
@@ -14,7 +14,7 @@ use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::runner::{Kind, out};
 use crate::git::worktree::{self, Steps, all_linked, hookless};
-use crate::git::{arg, diff, locked, status};
+use crate::git::{arg, compare, locked, status};
 use crate::processes::{self, Agents, gate};
 use crate::sessions::worker_checkout;
 use crate::state::{AppState, Cancel};
@@ -241,7 +241,7 @@ fn main_of(core: &AppState, run: &Run) -> Result<Option<String>> {
     if Goes::of(&core.get_settings(), &repo.display().to_string()) != Goes::Main {
         return Ok(None);
     }
-    let base = diff::default_base(&env, home)?;
+    let base = compare::default_base(&env, home)?;
     let name = (base.strip_prefix("refs/remotes/origin/"))
         .or_else(|| base.strip_prefix("refs/heads/"))
         .unwrap_or(&base);

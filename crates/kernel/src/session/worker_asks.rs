@@ -9,7 +9,7 @@ use gpui::{App, Context, Entity, EntityId};
 use serde_json::Value;
 
 use super::recovery::wake_target;
-use super::{Answer, Session, State, plan, plan_loop};
+use super::{Answer, Session, State, plan};
 use crate::inbox::{self, Messages};
 use crate::waiting::{Kind, Waiting};
 
@@ -80,7 +80,6 @@ impl Session {
 fn conductor_of(cx: &App, worker: EntityId, id: Option<&str>) -> Option<String> {
     id.and_then(|id| inbox::dispatch_info(cx, id))
         .map(|d| d.conductor)
-        .or_else(|| plan_loop::conductor_of(cx, worker))
         .or_else(|| plan::lead_of(cx, worker))
 }
 
@@ -88,7 +87,6 @@ fn conductor_of(cx: &App, worker: EntityId, id: Option<&str>) -> Option<String> 
 fn task_of(cx: &App, worker: EntityId, id: Option<&str>) -> String {
     let header = |line: &str| line.starts_with("Checkout:") || line.starts_with("Mission:");
     let text = plan::task_title(cx, worker)
-        .or_else(|| plan_loop::step_title(cx, worker))
         .or_else(|| Some(inbox::dispatch_info(cx, id?)?.brief))
         .unwrap_or_default();
     let mut lines = text.lines().map(str::trim);

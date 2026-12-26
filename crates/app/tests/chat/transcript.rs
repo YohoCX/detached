@@ -287,7 +287,7 @@ fn a_turn_s_changes_open_their_diff_and_the_files_go_back_and_forth(cx: &mut Tes
     assert!(cx.find(file.clone()).is_none());
     cx.click(("chat.files", i));
     cx.click(file);
-    let shown = cx.workspace(|w, _| w.shown().cloned());
+    let shown = cx.workspace(|w, cx| w.view(cx).shown().cloned());
     assert!(
         matches!(shown, Some(Doc::Diff(d)) if d.path == "README.md" && matches!(d.right, detached_core::types::Side::Rev { .. }))
     );
@@ -304,12 +304,60 @@ fn a_turn_s_changes_open_their_diff_and_the_files_go_back_and_forth(cx: &mut Tes
     wait_until(cx, |cx| items(cx)[i].ends_with("restored"));
     assert_eq!(read("README.md"), before);
     assert_eq!(read("made-by-agent.txt"), None);
-    cx.click(("chat.back", i));
-    wait_until(cx, |cx| items(cx)[i].ends_with("planned"));
-    cx.click(("chat.back.confirm", i));
-    wait_until(cx, |cx| items(cx)[i].ends_with("restored"));
+    for answer in ["chat.back.cancel", "chat.back.confirm"] {
+        assert_eq!(label(cx, ("chat.back", i)).as_deref(), Some("Undo"));
+        cx.click(("chat.back", i));
+        wait_until(cx, |cx| cx.find(("chat.back.plan", i)).is_some());
+        assert_eq!(
+            label(cx, ("chat.back.plan", i)).as_deref(),
+            Some("Put the changes back in 2 files?")
+        );
+        assert_eq!(
+            label(cx, ("chat.back.confirm", i)).as_deref(),
+            Some("Put back")
+        );
+        cx.click((answer, i));
+        wait_until(cx, |cx| cx.find(("chat.back.plan", i)).is_none());
+    }
+    wait_until(cx, |cx| items(cx)[i].ends_with("changed"));
+    assert_eq!(label(cx, ("chat.back", i)).as_deref(), Some("Restore"));
     assert_eq!(read("README.md").as_deref(), Some("agent"));
     assert_eq!(read("made-by-agent.txt").as_deref(), Some("x"));
+}
+
+#[gpui_kit::test]
+fn an_answer_without_its_end_says_why_under_it(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    for (prompt, why, goes_on) in [
+        (
+            "say half;max-tokens",
+            "cut off at the limit of its length",
+            true,
+        ),
+        (
+            "say far;max-turns",
+            "at the limit of steps in one turn",
+            true,
+        ),
+        ("say no;refusal", "Claude refused to answer this", false),
+    ] {
+        say(cx, prompt);
+        idle(cx);
+        let end = items(cx).len() - 1;
+        wait_until(cx, |cx| cx.find(("chat.short", end)).is_some());
+        let line = cx.find(("chat.short", end)).unwrap();
+        assert!(line.label().unwrap().contains(why), "{prompt}");
+        assert!(items(cx)[end].contains("Stopped after"), "{:?}", items(cx));
+        assert_eq!(cx.find(("chat.short.goOn", end)).is_some(), goes_on);
+        if goes_on {
+            cx.click(("chat.short.goOn", end));
+            wait_until(cx, |cx| items(cx).len() > end + 2);
+            idle(cx);
+            let next = &items(cx)[end + 1];
+            assert_eq!(next, "You: Go on from where you stopped.");
+            assert!(cx.find(("chat.short.goOn", end)).is_none(), "said after it");
+        }
+    }
 }
 
 #[gpui_kit::test]
@@ -325,7 +373,7 @@ fn a_restore_the_files_moved_on_from_restores_nothing_and_plans_again(cx: &mut T
     wait_until(cx, |cx| items(cx)[i].ends_with("planned"));
     std::fs::write(solo.join("made-by-agent.txt"), "mine\n").unwrap();
     cx.click(("chat.back.confirm", i));
-    wait_for_item(cx, "nothing was restored");
+    wait_for_item(cx, "nothing was done");
     assert!(items(cx)[i].ends_with("planned"));
     assert_eq!(read("README.md").as_deref(), Some("agent"));
     cx.click(("chat.back.confirm", i));
@@ -345,9 +393,11 @@ fn the_context_shows_by_part(cx: &mut TestAppContext) {
     say(cx, "hello");
     wait_for_item(cx, "said hello");
     idle(cx);
-    cx.click("mission.more");
-    assert!(within(cx, "chat.context").contains("26% of 200.0k"));
+    wait_until(cx, |cx| {
+        label(cx, "chat.context").as_deref() == Some("Context 26%")
+    });
     cx.click("chat.context");
+    assert_eq!(within(cx, "chat.context.all"), "Context 53.0k of 200.0k");
     assert_eq!(within(cx, "chat.context.0"), "System prompt 3.0k");
     assert_eq!(within(cx, "chat.context.1"), "Messages 50.0k");
     assert!(
@@ -387,8 +437,10 @@ fn clicking_an_agent_reply_s_file_link_opens_its_tab_on_the_linked_line(cx: &mut
     idle(cx);
     click_agent_link(cx, "Open the readme");
     wait_until(cx, |cx| cx.find("doc.file.README.md").is_some());
-    assert!(cx.workspace(|w, _| matches!(w.shown(), Some(Doc::File(loc))
-        if loc.repo == repo && loc.path == "README.md" && loc.line == Some(2))));
+    assert!(
+        cx.workspace(|w, cx| matches!(w.view(cx).shown(), Some(Doc::File(loc))
+        if loc.repo == repo && loc.path == "README.md" && loc.line == Some(2)))
+    );
 }
 
 #[gpui_kit::test]
@@ -572,7 +624,9 @@ fn closing_a_chat_change_diff_restores_composer_typing(cx: &mut TestAppContext) 
     assert_eq!(composer(cx).focused(), Some(true));
     cx.click(file);
     wait_until(cx, |cx| {
-        cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Diff(d)) if d.path == "README.md"))
+        cx.workspace(
+            |w, cx| matches!(w.view(cx).shown(), Some(Doc::Diff(d)) if d.path == "README.md"),
+        )
     });
     cx.press("secondary-w");
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "pane.focusLeft"));

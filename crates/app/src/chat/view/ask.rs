@@ -2,21 +2,23 @@
 
 mod card;
 mod kinds;
-mod mission;
 mod questions;
 mod review;
 mod shown;
 
 use detached_core::asks::Danger;
 use detached_core::backend::{Question, Tool};
+use detached_core::said::Rule;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Pixels, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder,
+    AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::AskAnswer;
 use kernel::session::{Answer, Item};
+use kernel::waiting::Waiting;
+use kernel::workspace::Workspace;
 use kit::basis::{column, small, tiny};
 use kit::controls::{Button, button, context_menu, field};
 use kit::input::{Escape, InputEvent, InputState};
@@ -30,7 +32,6 @@ use super::format::tool_title_in;
 use super::layout::file_menu;
 use super::transcript::RowCtx;
 use super::{At, ChatView};
-use crate::util::folder_name;
 use kinds::Kind;
 
 /// The letters of a rule its button says; a longer one is in its tip.
@@ -42,7 +43,7 @@ pub(super) struct Asked<'a> {
     pub(super) id: &'a str,
     pub(super) tool: &'a Tool,
     pub(super) answer: Answer,
-    pub(super) always: Option<&'a str>,
+    pub(super) always: Option<&'a Rule>,
     pub(super) questions: &'a [Question],
     danger: Option<&'a Danger>,
 }
@@ -61,7 +62,7 @@ impl<'a> Asked<'a> {
                 id,
                 tool,
                 answer: *answer,
-                always: always.as_deref(),
+                always: always.as_ref(),
                 questions,
                 danger: danger.as_deref(),
             }),
@@ -72,6 +73,16 @@ impl<'a> Asked<'a> {
     fn waits(&self) -> bool {
         self.answer == Answer::Waiting
     }
+}
+
+/// The option that a digit alone picks.
+fn digit(event: &KeyDownEvent) -> Option<usize> {
+    let key = &event.keystroke;
+    let held = key.modifiers.control || key.modifiers.alt || key.modifiers.platform;
+    // On some layouts a digit is typed with Shift.
+    let typed = key.key_char.as_ref().unwrap_or(&key.key);
+    let n: usize = typed.parse().ok().filter(|_| !held && !event.is_held)?;
+    (1..=9).contains(&n).then(|| n - 1)
 }
 
 /// What the agent is told to do instead, while it is written.
@@ -95,6 +106,65 @@ impl ChatView {
             out.extend(asks.filter_map(|(i, it)| Asked::of(it)?.waits().then_some((n, i))));
         }
         out
+    }
+
+    /// A digit in the empty message box answers the question on screen.
+    pub(super) fn digit(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = self.input.read(cx);
+        if !input.value().is_empty() || !input.focus_handle(cx).is_focused(window) {
+            return;
+        }
+        let taken = match self.waiting(cx).first() {
+            Some(&at) => self.own_digit(at, event, window, cx),
+            None => {
+                let shown = self.waiting_ask.as_ref();
+                let entry = shown.and_then(|id| Waiting::get(cx).ask(id)).cloned();
+                entry.is_some_and(|entry| self.waiting_picks.digit(&entry, event, cx))
+            }
+        };
+        if taken {
+            cx.stop_propagation();
+            window.prevent_default();
+            cx.notify();
+        }
+    }
+
+    fn own_digit(
+        &mut self,
+        (session, item): At,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let chat = self.session.read(cx);
+        let run = chat.sessions[session].read(cx);
+        let Some(asked) = Asked::of(&run.items[item]) else {
+            return false;
+        };
+        let (id, count) = (asked.id.to_owned(), asked.questions.len());
+        let page = self.page(&id, count);
+        let question = asked.questions.get(page);
+        let option = digit(event).zip(question);
+        let Some((o, multi)) =
+            option.and_then(|(o, q)| (o < q.options.len()).then_some((o, q.multi)))
+        else {
+            return false;
+        };
+        if !crate::chat::connected(chat, cx) {
+            return false;
+        }
+        self.pick(&id, page, o, multi, cx);
+        match self.next_question(&id, count, page, cx) {
+            _ if multi => {}
+            Some(next) => _ = self.pages.insert(id, next),
+            None => self.submit_questions(&id, window, cx),
+        }
+        true
     }
 
     /// An ask waits, but others wait before it: it is not on screen yet.
@@ -133,7 +203,11 @@ impl ChatView {
             .filter(|_| matches!(kind, Kind::Process | Kind::Forge))
             .and_then(|i| i["repo"].as_str());
         match repo {
-            Some(path) => Some((folder_name(path).to_owned(), path.to_owned())),
+            Some(path) => {
+                let scope = self.session.read(cx).scope();
+                let name = Workspace::get(cx).name_of_in(scope, path);
+                Some((name.to_owned(), path.to_owned()))
+            }
             None => self.ask_place(cx),
         }
     }
@@ -237,7 +311,7 @@ impl ChatView {
                 None => ("Always allow", "From now on allows"),
             };
             let label = match rule.chars().count() > RULE {
-                true if rule.starts_with("this exact") => format!("{word} exactly this"),
+                true if matches!(rule, Rule::Exact(_)) => format!("{word} exactly this"),
                 true => word.to_owned(),
                 false => format!("{word} {rule}"),
             };

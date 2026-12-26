@@ -7,11 +7,12 @@ use detached_core::backend::{self, Spec, Update};
 use detached_core::chat_index;
 use detached_core::error::{Error, Result};
 use detached_core::run_record;
-use detached_core::sessions;
+use detached_core::sessions::{self, ledger, ledger::Record};
 use detached_core::state::AppState;
 use gpui::{App, Entity, Task};
 
 use crate::blocking::{self, FRAME};
+use crate::calls::{Machine, Scope};
 use crate::inbox;
 use crate::resource::{self, Policy, Resource};
 
@@ -57,6 +58,35 @@ fn apply_index(core: &AppState, provider: &Provider, all: &mut Vec<backend::Past
     });
 }
 
+/// The missions of the machine of `scope`; the last it gave, while it does not answer.
+pub fn missions_of(scope: &Scope, cx: &App) -> Task<Result<Record>> {
+    let asked = scope.ledger(cx);
+    let Machine::Host(host) = scope.id().machine.clone() else {
+        return cx.spawn(async move |_| asked.await.map(Record::now));
+    };
+    let (scope, core) = (scope.clone(), crate::core(cx).clone());
+    let closed = || Err(crate::app_closed());
+    crate::spawn_or(cx, closed, async move |cx| {
+        let asked = asked.await;
+        let away = !scope.is_connected();
+        let job = move || match asked {
+            Ok(lines) => {
+                let record = Record::now(lines);
+                record.keep(&core, &host).ok();
+                Ok(record)
+            }
+            Err(error) => (Record::kept(&core, &host).filter(|_| away)).ok_or(error),
+        };
+        cx.update(|cx| blocking::run(cx, job)).await
+    })
+}
+
+/// Drops the record of a machine that is not paired any more.
+pub fn forget_missions_of(host: String, cx: &App) {
+    let core = crate::core(cx).clone();
+    blocking::run(cx, move || ledger::forget(&core, &host)).detach();
+}
+
 pub const fn history_policy<T>() -> Policy<T> {
     Policy {
         fresh_for: Some(Duration::from_secs(60)),
@@ -92,47 +122,20 @@ pub fn past_of(
             let spec = Spec::new(provider, &folder, backend::Kind::Chat);
             move || listed(&core, &spec)
         })
+        .on(resource::On::ChatHistory)
     })
 }
 
-pub(crate) fn chat_folders(core: &AppState, workspace: &str, session: Option<&str>) -> Vec<String> {
+fn chat_folders(core: &AppState, workspace: &str) -> Vec<String> {
     let mut folders: Vec<_> = chat_index::index(core)
         .into_values()
         .filter(|e| e.owner.is_some())
         .filter_map(|e| e.cwd)
-        .filter(|p| {
-            sessions::chat_owner(core, p)
-                .is_some_and(|(ws, id)| ws == workspace && session.is_none_or(|s| s == id))
-        })
+        .filter(|p| sessions::chat_owner(core, p).is_some_and(|(ws, _)| ws == workspace))
         .collect();
     folders.sort();
     folders.dedup();
     folders
-}
-
-pub fn past_in_workset(
-    provider: &'static Provider,
-    workspace: &str,
-    session: &str,
-    cx: &mut App,
-) -> Entity<Resource<Vec<backend::Past>>> {
-    let (workspace, session) = (workspace.to_string(), session.to_string());
-    resource::get_for_view(
-        cx,
-        format!("past:{}:{workspace}:{session}", provider.id),
-        || {
-            Resource::new(history_policy(), move |cx| {
-                let core = crate::core(cx).clone();
-                let (workspace, session) = (workspace.clone(), session.clone());
-                move || {
-                    let folders = chat_folders(&core, &workspace, Some(&session));
-                    let history = history(&core, provider, &folders);
-                    Ok(history.chats)
-                }
-            })
-            .on(resource::On::ChatHistory)
-        },
-    )
 }
 
 pub fn archive_past(
@@ -149,7 +152,7 @@ pub fn archive_past(
                 let core = crate::core(cx).clone();
                 let (workspace, mut folders) = (workspace.clone(), folders.clone());
                 move || {
-                    folders.extend(chat_folders(&core, &workspace, None));
+                    folders.extend(chat_folders(&core, &workspace));
                     folders.sort();
                     folders.dedup();
                     let mut history = history(&core, provider, &folders);

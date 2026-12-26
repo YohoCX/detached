@@ -9,7 +9,7 @@ use detached_core::chat_settings::Choices;
 use detached_core::error::{Error, Result};
 use gpui::{App, Context, Entity, Global, Task};
 
-use super::registry::{Chats, HostChats};
+use super::registry::{Chats, wake_host};
 use super::settings::provider;
 use super::{ArchivedChat, Chat};
 use crate::blocking;
@@ -36,6 +36,8 @@ type Then = Box<dyn FnOnce(&mut App)>;
 pub(crate) fn init(cx: &mut App) {
     super::renew::init(cx);
     load_index(cx);
+    let started = std::time::SystemTime::now();
+    when_indexed(cx, move |cx| super::kept::init(started, cx));
     cx.observe_global::<session::HistoryRevision>(load_index)
         .detach();
 }
@@ -105,7 +107,7 @@ fn update_index(
                 }
             }
             cx.default_global::<Chats>();
-            cx.default_global::<HostChats>();
+            wake_host(cx);
         });
     });
     cx.default_global::<Index>().pending = Some(task);
@@ -132,6 +134,11 @@ pub fn entry_title<'a>(id: &str, cx: &'a App) -> Option<&'a str> {
     e.title
         .as_deref()
         .or_else(|| e.home.as_ref()?.title.as_deref())
+}
+
+/// How full the context of conversation `id` was after its last answer.
+pub(crate) fn context_of(id: &str, cx: &App) -> Option<(u64, u64)> {
+    index(cx)?.get(id)?.context
 }
 
 /// Whether `repo` is gone on disk; brand-new scratch chats in an active session create on send.
@@ -311,6 +318,20 @@ pub fn placed<'a>(
     all
 }
 
+/// The number the chat of conversation `id` had here, unless another one took it.
+pub(crate) fn number_of(
+    id: &str,
+    scope: &ScopeId,
+    session: &str,
+    folder: &str,
+    cx: &App,
+) -> Option<u32> {
+    let all = placed(&scope.workspace, session, cx);
+    let (.., home) = (all.into_iter()).find(|(at, _, cwd, _)| *at == id && *cwd == folder)?;
+    let free = |n: &u32| super::registry::is_free(scope, session, folder, *n, cx);
+    home.tab.filter(free)
+}
+
 /// Detached's own conversations of `session`, archived ones too, as (id, provider, folder).
 pub fn owned_by(
     workspace: &str,
@@ -334,7 +355,10 @@ pub fn restore(chat: &Entity<Chat>, cx: &mut App) {
     let chat = chat.downgrade();
     when_indexed(cx, move |cx| {
         if let Some(chat) = chat.upgrade() {
-            chat.update(cx, Chat::rebind);
+            chat.update(cx, |chat, cx| {
+                chat.rebind(cx);
+                chat.take_back(cx);
+            });
         }
     });
 }
@@ -399,8 +423,26 @@ impl Chat {
         update_index(cx, move || chat_index::place(&core, &id, &cwd, home));
     }
 
+    /// Writes how full the context is to the index, for a restart to say.
+    pub(super) fn keep_context(&self, run: &Entity<Session>, cx: &mut Context<Self>) {
+        let run = run.read(cx);
+        let (Some(id), Some(context), false) = (run.id.clone(), run.usage, self.is_mirror()) else {
+            return;
+        };
+        let index = cx.default_global::<Index>().all.as_mut();
+        let Some(entry) = index
+            .and_then(|all| all.get_mut(&id))
+            .filter(|entry| entry.context != Some(context))
+        else {
+            return;
+        };
+        entry.context = Some(context);
+        let core = crate::core(cx).clone();
+        update_index(cx, move || chat_index::set_context(&core, &id, context));
+    }
+
     /// Shows the conversation the index places in this chat's tab, as a restored tab does.
-    fn rebind(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn rebind(&mut self, cx: &mut Context<Self>) {
         if self.is_mirror() || !self.untouched(cx) {
             return;
         }
@@ -507,5 +549,6 @@ impl Chat {
         let s = Session::past(Spec::new(p, &self.repo, Kind::Chat), id, cx);
         self.track(s, cx);
         self.place(cx);
+        self.take_back(cx);
     }
 }

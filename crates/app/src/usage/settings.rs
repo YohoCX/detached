@@ -9,23 +9,23 @@ use detached_core::settings::WorkLimit;
 use detached_core::usage::{self, BLOCK, BUILTIN_PRICES_AS_OF, ModelPrice, Pricing};
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, ElementId, Entity, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled, Subscription, Task,
-    WeakEntity, Window, div, prelude::FluentBuilder,
+    IntoElement, KeyDownEvent, ParentElement, Render, Styled, Subscription, Task, WeakEntity,
+    Window, div, prelude::FluentBuilder,
 };
 use kernel::agents::Edit;
-use kernel::blocking;
 use kernel::calls::{Scope, SettingsEdit};
+use kernel::resource::{self, Interest};
+use kernel::session::history_policy;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::tiny;
 use kit::controls::{FieldEvent, FieldState, button, field, segmented};
 use kit::patterns::{
-    Setting, col, list_row, said, setting, settings, settings_page, stepper, table,
+    ListRow, Setting, col, list_row, said, setting, settings, settings_page, stepper, table,
 };
 use kit::tokens::{height, space};
 
-use crate::settings::notice_failure;
+use crate::settings::{locked, notice_failure, on_host, why_locked};
 
 const AWAKE: [(KeepAwake, &str); 3] = [
     (KeepAwake::Auto, "Auto"),
@@ -45,35 +45,26 @@ const RATES: [(&str, &str); 4] = [
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
         let scope = Workspace::get(cx).scope().clone();
-        cx.observe(&Settings::global(cx), |page: &mut Page, _, cx| {
-            if page.pending.as_ref() == Some(&saved_pricing(cx)) {
-                page.pending = None;
-            }
-            cx.notify();
-        })
-        .detach();
-        if let Some(settings) = Settings::entity_in(cx, scope.id())
-            && !scope.id().is_local()
-        {
-            cx.observe(&settings, |_, _, cx| cx.notify()).detach();
-        }
-        let core = kernel::core(cx).clone();
-        let seen = blocking::run(cx, move || usage::seen_models(&core));
-        kernel::spawn_entity(cx, async move |this, cx| {
-            let seen = seen.await;
-            this.update(cx, |page: &mut Page, cx| {
-                match seen {
-                    Ok(models) => page.seen = models,
-                    Err(e) => page.fault = Some(e.to_string()),
+        if let Some(settings) = Settings::entity_in(cx, scope.id()) {
+            cx.observe(&settings, |page: &mut Page, _, cx| {
+                if page.pending.as_ref() == Some(&page.saved_pricing(cx)) {
+                    page.pending = None;
                 }
                 cx.notify();
             })
-            .ok();
-        })
-        .detach();
+            .detach();
+        }
+        let seen = resource::named_for_view(
+            cx,
+            scope.clone(),
+            "seen models".into(),
+            history_policy(),
+            vec![],
+            |scope, cx| scope.seen_models(cx),
+        );
         Page {
             scope,
-            seen: vec![],
+            seen: Interest::view(seen, cx),
             pending: None,
             editing: None,
             fault: None,
@@ -92,7 +83,7 @@ struct Editing {
 struct Page {
     /// The machine the limits are of.
     scope: Scope,
-    seen: Vec<String>,
+    seen: Interest<Vec<String>>,
     /// The prices with changes that are not saved yet.
     pending: Option<Pricing>,
     editing: Option<Editing>,
@@ -105,6 +96,7 @@ struct PriceRow {
     own: bool,
     builtin_id: Option<&'static str>,
     inherited_own: bool,
+    locked: bool,
     editing: Option<(usize, Entity<FieldState>)>,
 }
 
@@ -132,10 +124,6 @@ fn parse_rate(raw: &str, name: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("{name} must be a number, 0 or more."))
 }
 
-fn saved_pricing(cx: &App) -> Pricing {
-    Settings::get(cx).block(BLOCK).unwrap_or_default()
-}
-
 fn source_note(row: &PriceRow) -> Option<String> {
     if row.own {
         return Some("yours".into());
@@ -154,13 +142,8 @@ fn cells(n: usize, data: &PriceRow, this: &WeakEntity<Page>) -> Vec<AnyElement> 
     let tip_text = format!("{} · {desc}", data.model);
     let name = list_row(ElementId::from(("usage.price.row", n)), data.model.clone())
         .tip(tip_text)
-        .when_some(note, |row, note| {
-            if data.own {
-                row.trailing(tiny(note).tone(Tone::Runs))
-            } else {
-                row.aside(note)
-            }
-        });
+        .when_some(note, ListRow::aside)
+        .when(data.own, |row| row.aside_tone(Tone::Runs));
     let mut out = Vec::with_capacity(6);
     // Cancel the row's own horizontal inset so names align with the `Model` header.
     out.push(
@@ -197,6 +180,7 @@ fn cells(n: usize, data: &PriceRow, this: &WeakEntity<Page>) -> Vec<AnyElement> 
         let this = this.clone();
         let cell = button(ElementId::from((*cell_id, n)), text)
             .map(|b| if data.own { b.plain() } else { b.quiet() })
+            .disabled(data.locked)
             .on_click(move |_, window, cx| {
                 _ = this.update(cx, |page, cx| {
                     page.begin_edit(model.clone(), col_ix, window, cx)
@@ -215,10 +199,9 @@ fn cells(n: usize, data: &PriceRow, this: &WeakEntity<Page>) -> Vec<AnyElement> 
         };
         button(ElementId::from(("usage.price.reset", n)), label)
             .quiet()
+            .disabled(data.locked)
             .on_click(move |_, _, cx| {
-                let model = model.clone();
-                let back = move |p: &mut Pricing| _ = p.models.remove(&model);
-                _ = this.update(cx, |page, cx| page.edit(back, cx));
+                _ = this.update(cx, |page, cx| page.edit(model.clone(), None, cx));
             })
             .into_any_element()
     });
@@ -227,18 +210,23 @@ fn cells(n: usize, data: &PriceRow, this: &WeakEntity<Page>) -> Vec<AnyElement> 
 }
 
 impl Page {
+    fn saved_pricing(&self, cx: &App) -> Pricing {
+        let saved = Settings::in_scope(cx, self.scope.id());
+        saved.and_then(|s| s.block(BLOCK)).unwrap_or_default()
+    }
+
     fn pricing(&self, cx: &App) -> Pricing {
-        self.pending.clone().unwrap_or_else(|| saved_pricing(cx))
+        (self.pending.clone()).unwrap_or_else(|| self.saved_pricing(cx))
     }
 
     fn limit(&self, limit: WorkLimit, cx: &mut App) {
-        let done = self.scope.edit_settings(cx, SettingsEdit::Workers(limit));
-        notice_failure(done, cx);
+        crate::settings::save(&self.scope, SettingsEdit::Workers(limit), cx);
     }
 
     fn limits(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let saved = Settings::in_scope(cx, self.scope.id());
         let now = saved.map_or(WorkLimit::NoLimit, WorkLimit::read);
+        let away = !self.scope.is_connected();
         let at = match now {
             WorkLimit::NoLimit => 0,
             WorkLimit::Most(_) => 1,
@@ -246,13 +234,14 @@ impl Page {
         };
         let choice = segmented("limits.workers", "Workers", ["No limit", "Up to", "None"])
             .picked(at)
+            .disabled(away)
             .on_pick(cx.processor(|page, n: usize, _, cx| {
                 let limits = [WorkLimit::NoLimit, WorkLimit::Most(FEW), WorkLimit::None];
                 page.limit(limits[n], cx);
             }));
         let step = |id: &'static str, label: &'static str, to: Option<usize>| {
             button(id, label)
-                .disabled(to.is_none())
+                .disabled(away || to.is_none())
                 .on_click(cx.listener(move |page, _, _, cx| {
                     if let Some(to) = to {
                         page.limit(WorkLimit::Most(to), cx);
@@ -270,11 +259,12 @@ impl Page {
         };
         let about = match now {
             WorkLimit::None => "Agents work alone: no workers and no Councils",
-            _ => "How many a mission may have at work at once",
+            _ => "How many work at once in all missions; chats do not count",
         };
         let awake = saved.map_or(KeepAwake::Auto, KeepAwake::read);
         let keep = segmented("agents.keepAwake", "Keep awake", AWAKE.map(|a| a.1))
             .picked(AWAKE.iter().position(|a| a.0 == awake).unwrap_or(0))
+            .disabled(away)
             .on_pick(cx.processor(|page, n: usize, _, cx| {
                 let done = page.scope.edit_agents(cx, Edit::KeepAwake(AWAKE[n].0));
                 notice_failure(done, cx);
@@ -370,24 +360,21 @@ impl Page {
         if was.is_some_and(|mut p| shown(*rate_of(&mut p, column)) == shown(rate)) {
             return;
         }
-        let model = edit.model;
-        let set = move |p: &mut Pricing| {
-            let own = p
-                .models
-                .entry(model.clone())
-                .or_insert(was.unwrap_or_default());
-            *rate_of(own, column) = rate;
-        };
-        self.edit(set, cx);
+        let mut price = was.unwrap_or_default();
+        *rate_of(&mut price, column) = rate;
+        self.edit(edit.model, Some(price), cx);
     }
 
-    /// Shows the change at once and saves it.
-    fn edit(&mut self, change: impl Fn(&mut Pricing) + Send + 'static, cx: &mut Context<Self>) {
+    /// Shows the price of `model` at once and saves it; None takes the one given back.
+    fn edit(&mut self, model: String, price: Option<ModelPrice>, cx: &mut Context<Self>) {
         let mut next = self.pricing(cx);
-        change(&mut next);
+        match price {
+            Some(price) => _ = next.models.insert(model.clone(), price),
+            None => _ = next.models.remove(&model),
+        }
         self.pending = Some(next);
-        let core = kernel::core(cx).clone();
-        let saved = blocking::run(cx, move || core.edit_usage_pricing(change));
+        let edit = SettingsEdit::Price { model, price };
+        let saved = self.scope.edit_settings(cx, edit);
         kernel::spawn_entity(cx, async move |this, cx| {
             let saved = saved.await;
             if saved.is_err() {
@@ -405,7 +392,9 @@ impl Page {
 
     fn prices_table(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let pricing = self.pricing(cx);
-        let models: BTreeSet<_> = self.seen.iter().chain(pricing.models.keys()).collect();
+        let locked = locked(&self.scope).is_some();
+        let seen = self.seen.read(cx).value.iter().flatten();
+        let models: BTreeSet<_> = seen.chain(pricing.models.keys()).collect();
         let rows: Vec<_> = models
             .into_iter()
             .cloned()
@@ -425,13 +414,17 @@ impl Page {
                     own,
                     builtin_id: builtin.map(|b| b.id),
                     inherited_own,
+                    locked,
                     editing,
                 }
             })
             .collect();
         let count = rows.len();
         if count == 0 {
-            let line = "A model is listed here after its first turn";
+            let line = match self.seen.read(cx).value {
+                Some(_) => "A model is listed here after its first turn",
+                None => "The list of models is not read yet",
+            };
             return said("usage.price.empty", line, Tone::Dim).into_any_element();
         }
         let rows = Rc::new(rows);
@@ -464,18 +457,29 @@ impl Page {
 
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let about: SharedString = format!(
-            "US dollars for a million tokens. Built-in prices are of {BUILTIN_PRICES_AS_OF}. \
-             Click any price to change it."
-        )
-        .into();
-        let fault = self.fault.clone();
+        // An older machine locks the prices alone, one that is away the whole page.
+        let mut why = why_locked(&self.scope);
+        let hint = if why.is_none() {
+            " Click any price to change it."
+        } else {
+            ""
+        };
+        let about = format!(
+            "US dollars for a million tokens. Built-in prices are of {BUILTIN_PRICES_AS_OF}.{hint}"
+        );
+        let away = why.take_if(|_| !self.scope.is_connected());
+        let unread = self.seen.read(cx).error.as_ref();
+        let unread = unread.filter(|_| self.scope.is_connected());
+        let fault = (self.fault.clone()).or_else(|| unread.map(ToString::to_string));
         settings_page("settings.usage", "Limits and prices", [])
+            .children(on_host("settings.usage.host", self.scope.id(), cx))
+            .children(away)
             .child(self.limits(cx))
             .child(
                 settings()
                     .title("Prices")
                     .about(about)
+                    .children(why)
                     .child(self.prices_table(cx))
                     .children(fault.map(|e| said("usage.price.error", e, Tone::Bad))),
             )

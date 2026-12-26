@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use detached_core::error::Result;
 use detached_core::sessions::Workset;
@@ -18,6 +19,7 @@ use crate::proc::{self, RunView};
 use crate::resource::{self, Input, On};
 use crate::session::{ChatDeltas, HistoryRevision, Transcripts};
 use crate::settings::Settings;
+use crate::usage::Recorded;
 use crate::waiting;
 use crate::workset::acceptance;
 use crate::workspace::Workspace;
@@ -34,12 +36,12 @@ pub(crate) struct Listing {
 
 type Status = std::result::Result<RepoStatus, String>;
 pub(crate) type Statuses = HashMap<String, Status>;
-type SettingsView = (u64, detached_core::settings::Settings);
+type SettingsView = (u64, Arc<detached_core::settings::Settings>);
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Snapshot {
-    pub(super) listing: Listing,
-    pub(super) statuses: Statuses,
+    pub(super) listing: Arc<Listing>,
+    pub(super) statuses: Arc<Statuses>,
     pub(super) settings: SettingsView,
     pub(super) agents: agents::Projection,
     pub(super) ops: Vec<Op>,
@@ -53,12 +55,14 @@ pub(super) struct Snapshot {
     pub(super) fixes: fixes::Snapshot,
     pub(super) messages: inbox::View,
     pub(super) history: u64,
+    #[serde(default)]
+    pub(super) recorded: u64,
 }
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Patch {
-    pub(super) listing: Option<Listing>,
-    pub(super) statuses: HashMap<String, Option<Status>>,
+    pub(super) listing: Option<Arc<Listing>>,
+    pub(super) statuses: BTreeMap<String, Option<Status>>,
     pub(super) settings: Option<SettingsView>,
     pub(super) agents: Option<agents::Projection>,
     pub(super) ops: Option<Vec<Op>>,
@@ -70,8 +74,14 @@ pub(super) struct Patch {
     pub(super) waiting: Option<waiting::Snapshot>,
     pub(super) acceptance: Option<acceptance::Snapshot>,
     pub(super) fixes: Option<fixes::Snapshot>,
+    /// All of the messages, for a client that takes no `mail`.
     pub(super) messages: Option<inbox::View>,
+    #[serde(default, skip_serializing_if = "inbox::Patch::is_empty")]
+    pub(super) mail: inbox::Patch,
     pub(super) history_changed: bool,
+    /// Turn records were written.
+    #[serde(default)]
+    pub(super) recorded: bool,
 }
 
 impl Patch {
@@ -90,22 +100,53 @@ impl Patch {
             && self.acceptance.is_none()
             && self.fixes.is_none()
             && self.messages.is_none()
+            && self.mail.is_empty()
             && !self.history_changed
+            && !self.recorded
     }
 }
 
+/// What `after` has that `before` had not, and None for what is gone.
+pub(crate) fn changes<'a, V: Clone + PartialEq + 'a>(
+    before: impl IntoIterator<Item = (&'a String, &'a V)>,
+    after: impl IntoIterator<Item = (&'a String, &'a V)>,
+) -> BTreeMap<String, Option<V>> {
+    let mut before: HashMap<_, _> = before.into_iter().collect();
+    let mut changes: BTreeMap<_, _> = after
+        .into_iter()
+        .filter(|(id, value)| before.remove(id) != Some(*value))
+        .map(|(id, value)| (id.clone(), Some(value.clone())))
+        .collect();
+    changes.extend(before.into_keys().map(|id| (id.clone(), None)));
+    changes
+}
+
 impl Snapshot {
+    /// `last` still has the listing and the statuses, unless they `moved`.
     pub(super) fn capture(
         scope: &ScopeId,
         transcripts: &mut Transcripts,
+        last: Option<&Self>,
+        moved: bool,
         cx: &App,
     ) -> Option<Self> {
-        let (listing, statuses) = Workspace::get(cx).projection(scope, cx)?;
+        let (listing, statuses) = match last {
+            Some(last) if !moved => (last.listing.clone(), last.statuses.clone()),
+            _ => {
+                let (listing, statuses) = Workspace::get(cx).projection(scope, cx)?;
+                (listing.into(), statuses.into())
+            }
+        };
         let settings = Settings::global(cx).read(cx);
+        let revision = settings.revision()?;
+        let settings = match last {
+            Some(last) if last.settings.0 == revision => last.settings.clone(),
+            _ => (revision, Arc::new((**settings).clone())),
+        };
         let snapshot = Self {
             listing,
             statuses,
-            settings: (settings.revision()?, (**settings).clone()),
+            settings,
             agents: agents::Projection::capture(cx),
             ops: Activity::global(cx)
                 .read(cx)
@@ -122,48 +163,34 @@ impl Snapshot {
             fixes: fixes::capture(scope, transcripts, cx),
             messages: inbox::capture(scope, transcripts, cx),
             history: cx.try_global::<HistoryRevision>().map_or(0, |h| h.0),
+            recorded: cx.try_global::<Recorded>().map_or(0, |r| r.0),
         };
         transcripts.retain_seen();
         Some(snapshot)
     }
 
-    pub(super) fn patch(&self, before: &Self) -> Patch {
-        let mut statuses: HashMap<_, _> = self
-            .statuses
-            .iter()
-            .filter(|(path, status)| before.statuses.get(*path) != Some(*status))
-            .map(|(path, status)| (path.clone(), Some(status.clone())))
-            .collect();
-        statuses.extend(
-            before
-                .statuses
-                .keys()
-                .filter(|path| !self.statuses.contains_key(*path))
-                .map(|path| (path.clone(), None)),
-        );
-        let mut chats: BTreeMap<_, _> = self
-            .chats
-            .iter()
-            .filter(|(id, chat)| before.chats.get(*id) != Some(*chat))
-            .map(|(id, chat)| (id.clone(), Some(chat.clone())))
-            .collect();
-        chats.extend(
-            before
-                .chats
-                .keys()
-                .filter(|id| !self.chats.contains_key(*id))
-                .map(|id| (id.clone(), None)),
-        );
+    /// `mail`: the client takes the messages in parts.
+    pub(super) fn patch(&self, before: &Self, mail: bool) -> Patch {
+        let statuses = match Arc::ptr_eq(&self.statuses, &before.statuses) {
+            true => BTreeMap::new(),
+            false => changes(&*before.statuses, &*self.statuses),
+        };
+        let listed = Arc::ptr_eq(&self.listing, &before.listing) || self.listing == before.listing;
         Patch {
             transcripts: self.transcripts.clone(),
-            chats,
+            chats: changes(&before.chats, &self.chats),
             councils: self.councils.patch(&before.councils),
             acceptance: (before.acceptance != self.acceptance).then(|| self.acceptance.clone()),
             fixes: (before.fixes != self.fixes).then(|| self.fixes.clone()),
-            messages: (before.messages != self.messages).then(|| self.messages.clone()),
+            messages: (!mail && before.messages != self.messages).then(|| self.messages.clone()),
+            mail: match mail {
+                true => self.messages.patch(&before.messages),
+                false => inbox::Patch::default(),
+            },
             waiting: (before.waiting != self.waiting).then(|| self.waiting.clone()),
             history_changed: before.history != self.history,
-            listing: (before.listing != self.listing).then(|| self.listing.clone()),
+            recorded: before.recorded != self.recorded,
+            listing: (!listed).then(|| self.listing.clone()),
             statuses,
             settings: (before.settings.0 != self.settings.0).then(|| self.settings.clone()),
             agents: (before.agents != self.agents).then(|| self.agents.clone()),
@@ -190,8 +217,7 @@ pub(super) fn apply(
         Body::Snapshot(snapshot) => (
             Patch {
                 listing: Some(snapshot.listing),
-                statuses: snapshot
-                    .statuses
+                statuses: Arc::unwrap_or_clone(snapshot.statuses)
                     .into_iter()
                     .map(|(path, status)| (path, Some(status)))
                     .collect(),
@@ -204,8 +230,10 @@ pub(super) fn apply(
                 acceptance: Some(snapshot.acceptance),
                 fixes: Some(snapshot.fixes),
                 messages: Some(snapshot.messages),
+                mail: inbox::Patch::default(),
                 councils: snapshot.councils.full(),
                 history_changed: false,
+                recorded: false,
                 transcripts: snapshot.transcripts,
                 chats: snapshot
                     .chats
@@ -215,10 +243,11 @@ pub(super) fn apply(
             },
             true,
         ),
-        Body::Update(patch) => (patch, false),
+        Body::Update(patch) => (*patch, false),
         Body::Pulse | Body::Refused(_) => return Ok(None),
     };
     if let Some((revision, value)) = patch.settings {
+        let value = Arc::unwrap_or_clone(value);
         Settings::project_remote(cx, &id.machine, &ticket.boot, revision, value, opening);
     }
     if let Some(agents) = patch.agents {
@@ -226,12 +255,12 @@ pub(super) fn apply(
     }
     if patch.listing.is_some() || !patch.statuses.is_empty() {
         Workspace::global(cx).update(cx, |workspace, cx| {
-            if fresh && let Some((_, old)) = workspace.projection(id, cx) {
+            if fresh && let Some((_, old)) = workspace.view(cx).projection(id, cx) {
                 for path in old.into_keys() {
                     patch.statuses.entry(path).or_insert(None);
                 }
             }
-            if let Some(listing) = patch.listing {
+            if let Some(listing) = patch.listing.map(Arc::unwrap_or_clone) {
                 workspace.project(
                     scope.clone(),
                     listing.repos,
@@ -243,14 +272,14 @@ pub(super) fn apply(
             let mut statuses = HashMap::new();
             for (path, value) in patch.statuses {
                 let status = statuses
-                    .entry(workspace.path_key_in(id, &path).to_owned())
+                    .entry(workspace.view(cx).path_key_in(id, &path).to_owned())
                     .or_insert(None);
                 if value.is_some() {
                     *status = value;
                 }
             }
             for (path, status) in statuses {
-                if workspace.repo_in(id, &path).is_some() {
+                if workspace.view(cx).repo_in(id, &path).is_some() {
                     workspace.project_status_value(id, &path, status, cx);
                 }
             }
@@ -261,6 +290,7 @@ pub(super) fn apply(
     if let Some(messages) = patch.messages {
         inbox::project(id, messages, cx)?;
     }
+    inbox::apply(id, patch.mail, cx)?;
     if let Some(acceptance) = patch.acceptance {
         acceptance::project(id, acceptance, cx);
     }
@@ -272,6 +302,11 @@ pub(super) fn apply(
     }
     if patch.history_changed {
         resource::input(cx, Input::Scoped(id, &BTreeSet::from([On::ChatHistory])));
+    }
+    if patch.recorded {
+        resource::input(cx, Input::Scoped(id, &BTreeSet::from([On::Turns])));
+        // Counted here, the turn would go back to the machine it came from.
+        cx.default_global::<Recorded>();
     }
     if !patch.councils.apply(id, fresh, cx) {
         return Err(protocol());
@@ -307,8 +342,8 @@ pub(super) enum Control {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Body {
-    Snapshot(Snapshot),
-    Update(Patch),
+    Snapshot(Box<Snapshot>),
+    Update(Box<Patch>),
     Pulse,
     Refused(Access),
 }

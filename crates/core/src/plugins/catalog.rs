@@ -191,26 +191,6 @@ pub fn update(state: &AppState, plugin: &Plugin, version: &Version, cancel: &Can
     staged.update(state, plugin)
 }
 
-/// Downloads, verifies sha256, unpacks into a temp dir and updates `plugin` like a folder.
-pub fn update_entry(
-    state: &AppState,
-    plugin: &Plugin,
-    entry: &Entry,
-    cancel: &Cancel,
-) -> Result<()> {
-    if entry.id != plugin.manifest.id {
-        return Err(Error::Other(format!(
-            "Expected plugin {}",
-            plugin.manifest.id
-        )));
-    }
-    let staged = stage_entry(&state.data_dir, entry, cancel)?;
-    if cancel.load(Ordering::Relaxed) {
-        return Err(Error::Cancelled);
-    }
-    staged.update(state, plugin)
-}
-
 fn lookup(data: &Path, id: &str, version: &Version) -> Result<Entry> {
     let catalog = stored(data)
         .ok_or_else(|| Error::Other("Fetch the plugins catalog before installing".into()))?;

@@ -11,12 +11,12 @@ use gpui_kit::{
     prelude::FluentBuilder, relative,
 };
 
-use super::{line, message};
+use super::message;
 use crate::files::{self, DiffDoc, OnClose};
-use crate::util::{self, Status, ago_text, base_name, dir_name, now, status_of, when};
+use crate::util::{ago_text, now, status_of, when};
 use kernel::calls::{CommitComparison, CommitView, EMPTY_TREE, Scope};
 use kernel::workspace::Workspace;
-use kit::basis::{Icon, code, column, list, row, small, target, tiny};
+use kit::basis::{Icon, code, column, list, row, target, tiny};
 use kit::controls::{icon_button, tip};
 use kit::fmt::{count, short_sha};
 use kit::tokens::{height, radius, space, text};
@@ -407,36 +407,11 @@ impl CommitDetails {
             return None;
         };
         let c = d.files.get(i)?;
-        let status = status_of(c);
-        let more = match &c.orig_path {
-            Some(orig) => format!("{orig} → {}", c.path),
-            None => c.path.clone(),
-        };
-        let name = small(base_name(&c.path).to_owned());
-        let name = match status {
-            Status::Deleted => name.faint(),
-            _ => name,
-        };
         let picked = self.sel == Some(i);
-        let focused = self.focus.is_focused(window);
-        let row = line(("details.file", i), &c.path, picked, focused, cx)
-            .aria_description(more.clone())
-            .tooltip(tip(more))
-            .child(
-                div()
-                    .id("letter")
-                    .test_support()
-                    .aria_label(util::letter(status))
-                    .flex_none()
-                    .child(code(util::letter(status)).tone(util::tone(status))),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .when(status == Status::Deleted, |d| d.line_through())
-                    .child(name),
-            )
-            .child(small(dir_name(&c.path).to_owned()).faint())
+        let ringed = picked && self.focus.is_focused(window) && window.last_input_was_keyboard();
+        let row = files::changed_row(("details.file", i), c)
+            .picked(picked)
+            .ringed(ringed)
             .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                 this.focus.focus(w, cx);
                 this.open(i, e.click_count() > 1, w, cx)
@@ -509,7 +484,7 @@ impl Render for CommitDetails {
                 .id("details.files")
                 .test_support()
                 .track_focus(&self.focus)
-                .role(Role::ListBox)
+                .role(Role::List)
                 .flex_1()
                 .min_h_0()
                 .pl(space::SM)

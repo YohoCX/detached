@@ -80,6 +80,9 @@ pub(crate) struct Snapshot {
     worker: bool,
     metrics: Option<Metrics>,
     queued: Vec<(String, Vec<Chip>)>,
+    /// Of those of `queued` that can still be changed: all but the one that goes to the agent now.
+    #[serde(default)]
+    queue_keys: Option<Vec<u64>>,
     prompt_states: BTreeMap<String, PromptState>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     prompt_rows: PromptRows,
@@ -119,6 +122,10 @@ pub(crate) struct Snapshot {
     renewal: Renewal,
     #[serde(default)]
     resume_at: Option<u64>,
+    #[serde(default)]
+    out_until: Option<u64>,
+    #[serde(default)]
+    stopping: bool,
 }
 
 impl Snapshot {
@@ -138,6 +145,7 @@ impl Snapshot {
             worker: s.is_worker(),
             metrics: s.turn_metrics().cloned(),
             queued: s.queued(),
+            queue_keys: Some(s.queue.iter().map(|s| s.queue_key).collect()),
             prompt_states: s.prompt_states.clone(),
             prompt_rows: s.prompt_rows.clone(),
             tokens: s.tokens,
@@ -167,7 +175,16 @@ impl Snapshot {
             turn_began_ms: s.turn_began_ms(),
             renewal: s.renewal.clone(),
             resume_at: s.resume_at,
+            out_until: s.out_until,
+            stopping: s.stopping(),
         }
+    }
+
+    /// Its new rows, when nothing else of it moved since `before`.
+    pub(crate) fn rows_alone(&self, before: &Self) -> Option<Transcript> {
+        let mut same = before.clone();
+        same.items = self.items.clone();
+        (same == *self).then_some(same.items)?
     }
 
     pub(crate) fn project(
@@ -236,6 +253,7 @@ impl Snapshot {
             s.mirrored_queue = self.queued;
             s.structure_rev += 1;
         }
+        s.mirrored_keys = self.queue_keys;
         s.prompt_states = self.prompt_states;
         s.prompt_rows = self.prompt_rows;
         s.tokens = self.tokens;
@@ -261,6 +279,8 @@ impl Snapshot {
         s.mirrored_turn_began_ms = self.turn_began_ms;
         s.renewal = self.renewal;
         s.resume_at = self.resume_at;
+        s.out_until = self.out_until;
+        s.cancelled = self.stopping;
         s.who.session.clone_from(&s.id);
         Ok(())
     }

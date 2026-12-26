@@ -30,6 +30,8 @@ fn finding(severity: Severity, class: Class, title: &str, at: (&str, u32, u32)) 
 struct Rounds {
     sb: Sandbox,
     repo: PathBuf,
+    /// Where the change begins; HEAD without one.
+    base: Option<String>,
     n: i64,
     /// Dispositions so far, each a moment later than the one before.
     said: std::cell::Cell<i64>,
@@ -46,6 +48,7 @@ impl Rounds {
         Rounds {
             sb,
             repo,
+            base: None,
             n: 0,
             said: Default::default(),
         }
@@ -63,7 +66,7 @@ impl Rounds {
             branch: TASK.into(),
             remote: false,
             base: "main".into(),
-            base_sha: head.clone(),
+            base_sha: self.base.clone().unwrap_or(head.clone()),
             head_sha: head,
             of: Default::default(),
         };
@@ -85,6 +88,7 @@ impl Rounds {
                 depth: Default::default(),
                 lenses: vec![],
                 session: None,
+                who: Default::default(),
             })),
             Event::ParticipantStarted {
                 participant: "f1".into(),
@@ -92,6 +96,7 @@ impl Rounds {
                 lenses: vec![],
                 stage: Stage::Find,
                 model: "opus".into(),
+                effort: "high".into(),
                 actual: None,
                 attempt: 1,
                 session: None,
@@ -365,6 +370,49 @@ fn a_changed_range_with_nothing_raised_there_is_fixed_and_the_loop_stops() {
     assert_eq!(k.threads[0].marks[2], Some(Mark::Fixed));
     assert_eq!(k.threads[0].fate, Fate::Fixed);
     assert!(k.stops());
+}
+
+#[test]
+fn a_change_that_grows_with_every_round_of_fixes_is_told_by_its_sizes() {
+    let mut t = Rounds::new();
+    t.base = Some(t.sb.git(&t.repo, &["rev-parse", "HEAD"]));
+    let major = || {
+        let at = ("a.txt", 5, 5);
+        (
+            finding(Severity::Major, Class::Correctness, "Wrong", at),
+            None,
+        )
+    };
+    let now = |t: &Rounds| {
+        let head = t.sb.git(&t.repo, &["rev-parse", "HEAD"]);
+        let subject = Subject {
+            repo: String::new(),
+            branch: TASK.into(),
+            remote: false,
+            base: "main".into(),
+            base_sha: t.base.clone().unwrap(),
+            head_sha: head,
+            of: Default::default(),
+        };
+        growth(&t.sb.state, &t.repo, TASK, &subject).unwrap()
+    };
+    t.commit("c.txt", &lines(10));
+    t.round(&[major()], true);
+    t.commit("c.txt", &lines(14));
+    assert!(now(&t).is_empty(), "one round of fixes says nothing");
+    t.round(&[major()], true);
+    t.round(&[major()], true);
+    t.commit("c.txt", &lines(30));
+    assert_eq!(now(&t), [10, 14, 30]);
+    t.round(&[], true);
+    t.commit("c.txt", &lines(50));
+    assert!(
+        now(&t).is_empty(),
+        "nothing was to fix, so the work went on"
+    );
+    t.round(&[major()], true);
+    t.commit("c.txt", &lines(8));
+    assert!(now(&t).is_empty(), "the fixes made it smaller");
 }
 
 #[test]

@@ -11,7 +11,7 @@ use gpui_kit::{
     Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::activity::Activity;
-use kernel::calls::Scope;
+use kernel::calls::{Scope, SyncOp};
 use kernel::repo::Repo;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
@@ -24,7 +24,6 @@ use super::branches::{self, Intent};
 use super::sync::{self, Kind};
 use super::{list, relocate, start_mission, take_off};
 use crate::pages::{self, Page, PageSpec, Place};
-use crate::util::folder_name;
 
 /// A tab of the page, given by the feature it shows.
 #[derive(Clone, Copy)]
@@ -93,6 +92,18 @@ pub fn open_tab(
     })
 }
 
+/// Opens the page with the tab `name` made anew, so that it shows what was just asked of it.
+pub(super) fn open_tab_anew(path: &str, name: &'static str, window: &mut Window, cx: &mut App) {
+    open(path, window, cx);
+    let page = pages::view(window, cx).and_then(|view| view.downcast::<Repository>().ok());
+    if let Some(page) = page {
+        page.update(cx, |page, cx| {
+            page.views.remove(name);
+            page.pick(name, cx);
+        });
+    }
+}
+
 /// The repository whose page is in sight, with the name of its tab.
 pub fn shown(window: &mut Window, cx: &mut App) -> Option<(String, &'static str)> {
     if !pages::is_open(pages::REPOSITORY, window, cx) {
@@ -152,7 +163,7 @@ impl Repository {
         let scope = Workspace::get(cx).scope().id();
         let activity = Activity::global(cx).read(cx);
         let mut ops = activity.ops_in(scope);
-        let busy = ops.any(|op| op.label == "Pull" && op.repo == *self.path);
+        let busy = ops.any(|op| op.label == SyncOp::Pull.label() && op.repo == *self.path);
         let repo = self.path.to_string();
         (busy || list::can_pull(&self.path, cx)).then(|| {
             button("repository.pull", "Pull")
@@ -188,7 +199,7 @@ impl Repository {
             take_off(&scope, path.clone(), cx);
             pages::open(pages::REPOSITORIES, window, cx);
         });
-        let name = folder_name(&self.path);
+        let name = Workspace::get(cx).name_of(&self.path);
         let words = empty(format!("{name} cannot be read: {why}."));
         let acts = row().justify_center().gap(space::SM);
         column()
@@ -208,6 +219,7 @@ impl Repository {
         let (path, of) = (self.path.clone(), self.path.clone());
         let start = self.path.to_string();
         let more = icon_button("repository.more", Icon::More, "More");
+        // The state gives way first, then the name: a branch is short or cut at its most.
         row()
             .flex_none()
             .w_full()
@@ -219,19 +231,19 @@ impl Repository {
                     .id("repository.name")
                     .test_support()
                     .min_w_0()
+                    .flex_shrink(1e3)
                     .tooltip(tip(self.path.clone()))
-                    .child(title(folder_name(&self.path).to_owned())),
+                    .child(title(w.name_of(&self.path).to_owned())),
             )
             .children((!broken).then(|| {
-                div().min_w_0().max_w(width::letters(32)).child(
-                    button("repository.branch", branch)
-                        .icon(Icon::Branch)
-                        .opens()
-                        .disabled(read_only || status.is_none())
-                        .on_click(move |_, w, cx| {
-                            branches::open_for(Intent::Checkout, Some(path.to_string()), w, cx);
-                        }),
-                )
+                button("repository.branch", branch)
+                    .icon(Icon::Branch)
+                    .opens()
+                    .shrinks(width::letters(32))
+                    .disabled(read_only || status.is_none())
+                    .on_click(move |_, w, cx| {
+                        branches::open_for(Intent::Checkout, Some(path.to_string()), w, cx);
+                    })
             }))
             .children(list::state_of(&self.path, cx).map(|state| {
                 div()
@@ -239,6 +251,7 @@ impl Repository {
                     .test_support()
                     .aria_label(state.text.clone())
                     .min_w_0()
+                    .flex_shrink(1e6)
                     .when_some(state.tip, |d, words| d.tooltip(tip(words)))
                     .child(tiny(state.text).tone(state.tone))
             }))

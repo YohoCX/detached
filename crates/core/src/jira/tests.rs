@@ -624,7 +624,11 @@ fn agile_boards_columns_scrum_kanban_and_404_fallback() {
     assert_eq!(det_only[0].id, all[0].id);
 
     // Columns with status ids and WIP min/max limits.
-    let scrum_cols = board_columns(&sb.state, Some(&cloud.id), all[0].id).unwrap();
+    let columns = |account: &str, board| {
+        let board = load_board(&sb.state, Some(account), Some(board), "");
+        board.unwrap().columns
+    };
+    let scrum_cols = columns(&cloud.id, &all[0]);
     assert_eq!(
         scrum_cols
             .iter()
@@ -635,7 +639,7 @@ fn agile_boards_columns_scrum_kanban_and_404_fallback() {
     assert_eq!(scrum_cols[1].status_ids, ["3"]);
     assert_eq!(scrum_cols[1].max, Some(2));
 
-    let kanban_cols = board_columns(&sb.state, Some(&dc.id), all[1].id).unwrap();
+    let kanban_cols = columns(&dc.id, &all[1]);
     assert_eq!(kanban_cols[1].status_ids, ["3", "4"]);
     assert_eq!(kanban_cols[1].min, Some(1));
     assert_eq!(kanban_cols[1].max, Some(3));

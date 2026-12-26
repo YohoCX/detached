@@ -46,7 +46,7 @@ fn adds(p: &Plugin) -> String {
     ];
     let parts: Vec<_> = (parts.into_iter())
         .filter(|(n, _)| *n > 0)
-        .map(|(n, part)| format!("{n} {part}{}", if n == 1 { "" } else { "s" }))
+        .map(|(n, part)| kit::fmt::count(n, part, &format!("{part}s")))
         .collect();
     parts.join(", ")
 }

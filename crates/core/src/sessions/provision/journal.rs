@@ -84,11 +84,11 @@ impl ProvisionJournal<'_> {
             cur_stage,
             cur_gen.as_deref(),
         )?;
-        if m.steps.last().is_none_or(|last| last != line) {
+        if m.steps.last().is_none_or(|last| **last != *line) {
             if m.steps.len() == 20 {
                 m.steps.remove(0);
             }
-            m.steps.push(line.to_owned());
+            m.steps.push(line.into());
             save(self.path, &set)?;
         }
         Ok(())

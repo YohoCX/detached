@@ -1,0 +1,39 @@
+//! Archiving a mission and bringing it back.
+
+use detached_core::sessions::{Member, Stage};
+use gpui_kit::{Context, Div, ParentElement, Styled};
+use kernel::workspace::Workspace;
+use kit::basis::column;
+use kit::controls::Button;
+use kit::tokens::space;
+
+use super::super::{Manage, Management, Sheet};
+use super::quiet;
+
+impl Sheet {
+    pub(super) fn management(&self, m: &Management, cx: &Context<Self>) -> Div {
+        let d = column().gap(space::MD);
+        match &m.mode {
+            Manage::Archive => d.child(quiet(
+                "What works in it has to stop first. Nothing of it is lost.",
+            )),
+            Manage::Resume(_) => {
+                let gone = |m: &&Member| !m.state.usable() && m.stage != Stage::Pending;
+                d.children(m.set.members.iter().filter(gone).map(|m| {
+                    let name = Workspace::get(cx).name_of(&m.repo);
+                    let branch = m.branch.as_deref().unwrap_or("its branch");
+                    quiet(format!("{name}: its worktree is made again from {branch}."))
+                }))
+            }
+        }
+    }
+
+    pub(super) fn manage_button(&self, m: &Management, cx: &Context<Self>) -> Button {
+        let (id, label) = match &m.mode {
+            Manage::Archive => ("sessions.archive.confirm", "Archive"),
+            Manage::Resume(_) => ("sessions.resume.confirm", "Bring back"),
+        };
+        let act = self.act(id, label, Self::commit_manage, cx);
+        act.disabled(self.busy).main()
+    }
+}

@@ -31,7 +31,7 @@ pub mod testutil;
 /// The release key's public half: the second line of its `minisign.pub`.
 pub const PUBLIC_KEY: &str = "RWQA2ncifHAARGR4m3nVLn/10nR/FZjkpUc8ObrB5Ca4FS9UyD/QIzeZ";
 pub const LATEST: &str = "https://github.com/YohoCX/detached/releases/latest/download";
-pub const RELEASES: &str = "https://github.com/YohoCX/detached/releases/latest";
+pub const RELEASES: &str = "https://github.com/YohoCX/detached/releases";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Release {
@@ -172,7 +172,7 @@ fn call_with(url: &str, global: Duration) -> Result<ureq::http::Response<ureq::B
     ureq::Agent::new_with_config(config.build())
         .get(url)
         .call()
-        .map_err(|e| fail(url, &e))
+        .map_err(|e| crate::error::unread(url, &e))
 }
 
 pub(crate) fn call(url: &str) -> Result<ureq::http::Response<ureq::Body>> {

@@ -4,11 +4,9 @@ allow_attr crates/core/src/git/testutil.rs 1
 allow_attr crates/core/src/git/worktree.rs 1
 allow_attr crates/core/src/trust.rs 1
 allow_attr crates/kernel/src/council/live.rs 1
-allow_attr crates/kernel/src/council/live/stages.rs 1
 allow_attr crates/kernel/src/hooks.rs 2
 command_new crates/app/src/main.rs 2
 command_new crates/app/src/owner/service.rs 2
-local_fmt crates/app/src/sessions/mission/next.rs 1
 px_literal crates/app/src/chat/view.rs 1
 px_literal crates/app/src/dock/panes.rs 1
 px_literal crates/app/src/remote/pair.rs 1

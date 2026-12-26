@@ -92,6 +92,8 @@ pub struct Spec {
     pub guard: Option<Arc<Guard>>,
     /// The sandbox: an untrusted participant runs in one always, a verifier where the probe passed.
     pub sandbox: Option<Sandbox>,
+    /// A participant of a Council.
+    pub council: bool,
 }
 
 impl Spec {
@@ -120,6 +122,7 @@ impl Spec {
             wsl: None,
             guard: None,
             sandbox: None,
+            council: false,
         }
     }
 

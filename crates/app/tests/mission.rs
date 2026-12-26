@@ -1,32 +1,50 @@
 //! The panel's tools over a mission: its next step, changed files, tasks, checks and its end.
 
+#[path = "mission/agents.rs"]
+mod agents;
+#[path = "mission/menu.rs"]
+mod menu;
+#[path = "mission/notes.rs"]
+mod notes;
+
+use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::archive;
 use crate::common::mission::{Topic, topic};
 use crate::common::*;
+use detached_app::shell::Shell;
 use detached_app::{chat, dock, panel};
 use detached_core::adapters::CLAUDE;
 use detached_core::chat_index::{self, Home};
 use detached_core::chat_settings::Preset;
 use detached_core::council::marks;
+use detached_core::council::run::Over;
 use detached_core::inbox::{Message, Saved, Store, WorkerOutcome, WorkerReport};
 use detached_core::processes::{self, Agents, Definition, gate};
 use detached_core::sessions::tasks::{self, State as Step};
 use detached_core::sessions::{self, Stage, finish};
 use detached_core::settings::WorkLimit;
+use detached_core::settings::repo_defaults::{
+    DefaultEdit, ExceptionEdit, TrustSetting, edit_default, edit_exception,
+};
 use detached_core::state::AppState;
+use detached_core::store::{Kind as StoreKind, RepoStore, Scope};
 use detached_core::testutil::claude::fake;
 use detached_forge_fake::{Kind, Status};
+use gpui_kit::base::Root;
 use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     ElementId, Modifiers, SharedString, TestAppContext, VisualTestContext, point, px, size,
 };
+use kernel::council::live;
 use kernel::doc::Doc;
 use kernel::remote::{LinkState, Remote};
+use kernel::session::Item;
 use kernel::{inbox, ui_state, workset, workspace::Workspace};
 
 fn label(app: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
@@ -101,6 +119,64 @@ fn merges(topic: &Topic) -> usize {
     writes.iter().filter(|w| w.path.ends_with("/merge")).count()
 }
 
+/// The branches that the requests opened here go into.
+fn asked_into(topic: &Topic) -> Vec<String> {
+    let writes = topic.forge.writes().into_iter();
+    (writes.filter(|w| w.path.ends_with("/merge_requests")))
+        .map(|w| w.body["target_branch"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The panel offers no merge, not even in the menu of its step.
+#[track_caller]
+fn never_merges(app: &mut VisualTestContext) {
+    app.click("mission.else");
+    wait_until(app, |app| app.find("refresh").is_some());
+    let offers = app.update(|w, cx| {
+        w.render_frame(cx);
+        let texts = texts(w);
+        let offers = texts.iter().filter(|t| t.text().starts_with("Merge"));
+        offers.map(|t| t.text().to_string()).collect::<Vec<_>>()
+    });
+    assert_eq!(offers, Vec::<String>::new());
+    app.press("escape");
+}
+
+/// Merges the request whose page is open, and goes back to the mission's tools.
+#[track_caller]
+fn merge_here(app: &mut VisualTestContext) {
+    press(app, "merge.open");
+    press(app, "merge.submit");
+    wait_until(app, |app| app.find("merge.sheet").is_none());
+    app.update(|w, cx| panel::open_tool("mission", w, cx));
+    settle(app);
+}
+
+/// Merges the branch `name` of `repo` from its menu on the page of the repository.
+#[track_caller]
+fn merge_branch(app: &mut VisualTestContext, repo: &Path, name: &str) {
+    let repo = repo.display().to_string();
+    app.update(|w, cx| detached_app::repos::open_tab(&repo, "branches", w, cx));
+    let row = SharedString::from(format!("branches.local:{name}"));
+    wait_until(app, |app| {
+        let there = app.find(row.clone()).is_some();
+        if there {
+            app.update(|w, cx| w.right_click(row.clone(), cx));
+            settle(app);
+        }
+        let can = there && app.find("branches.act.merge").is_some();
+        if there && !can {
+            app.press("escape");
+        }
+        can
+    });
+    assert_eq!(
+        label(app, "branches.act.merge").as_deref(),
+        Some("Merge into main")
+    );
+    app.click("branches.act.merge");
+}
+
 fn core(app: &mut VisualTestContext) -> Arc<AppState> {
     app.update(|_, cx| kernel::core(cx).clone())
 }
@@ -124,11 +200,9 @@ fn a_mission_goes_from_changed_files_to_merged_and_ends_without_a_word(cx: &mut 
     let head = app.sb.git(&topic.trees[0], &["rev-parse", "HEAD"]);
     assert_eq!(app.sb.git(&bare, &["rev-parse", "retry"]), head);
 
-    assert_eq!(
-        label(app, "mission.merge").as_deref(),
-        Some("Merge into main")
-    );
-    press(app, "mission.merge");
+    never_merges(app);
+    app.click("mission.mr");
+    merge_here(app);
     stands(app, "Merged");
     assert_eq!(merges(&topic), 1);
     app.click("mission.finish");
@@ -142,21 +216,56 @@ fn a_mission_goes_from_changed_files_to_merged_and_ends_without_a_word(cx: &mut 
 }
 
 #[gpui_kit::test]
-fn two_repositories_open_and_merge_together_or_one_by_one(cx: &mut TestAppContext) {
+fn two_repositories_open_together_and_merge_one_by_one(cx: &mut TestAppContext) {
     let mut of = None;
     let app = &mut open_app_with(cx, |sb| of = Some(topic(sb, &["api", "web"])));
     let topic = of.unwrap();
     open(app, &topic.set.id, "mission");
     stands(app, "2 files in api, web");
     press(app, "mission.open");
-    press(app, "request.open");
+    press(app, "mr.submit");
     stands(app, "Ready to merge");
-    press(app, "mission.merge");
-    wait_until(app, |app| app.find("merge.go").is_some());
-    app.click(("merge.repo", 1usize));
-    app.click("merge.go");
+    assert!(app.find("mission.mr").is_none(), "there are two");
+    choose(app, "mission.else", "mr-0");
+    merge_here(app);
     stands(app, "Merged in api, web waits");
     assert_eq!(merges(&topic), 1);
+}
+
+#[gpui_kit::test]
+fn the_form_of_one_repository_sends_its_commits_into_a_chosen_branch(cx: &mut TestAppContext) {
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| {
+        let topic = topic(sb, &["api", "web"]);
+        let next = ["update-ref", "refs/remotes/origin/next", "HEAD"];
+        sb.git(&topic.repos[1], &next);
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    open(app, &topic.set.id, "mission");
+    stands(app, "2 files in api, web");
+    let web = topic.trees[1].display().to_string();
+    app.update(|w, cx| detached_app::forge::create_mr_for(web, w, cx));
+    // The others of the mission are there and wait for a tick.
+    wait_until(app, |app| ready(app, "mr.submit"));
+    let ticked = [0usize, 1].map(|at| {
+        let repo = app.find(("mr.repo", at)).unwrap();
+        (repo.label().unwrap().to_owned(), repo.checked())
+    });
+    assert_eq!(
+        ticked,
+        [("web".into(), Some(true)), ("api".into(), Some(false))]
+    );
+    app.click(("mr.target", 0usize));
+    pick_branch(app, "next");
+    press(app, "mr.submit");
+    wait_until(app, |app| app.find("mr.form").is_none());
+    assert_eq!(asked_into(&topic), ["next"]);
+    let head = app.sb.git(&topic.trees[1], &["rev-parse", "HEAD"]);
+    assert_eq!(
+        app.sb.git(&app.sb.path("web.git"), &["rev-parse", "retry"]),
+        head
+    );
 }
 
 #[gpui_kit::test]
@@ -170,21 +279,162 @@ fn requests_that_could_not_open_keep_their_words(cx: &mut TestAppContext) {
     open(app, &topic.set.id, "mission");
     stands(app, "2 files in api, web");
     press(app, "mission.open");
-    press(app, "request.text");
+    press(app, "mr.description");
     app.input("Waits twice as long");
-    press(app, "request.open");
+    press(app, "mr.submit");
     wait_until(app, |app| {
         shown(app, "Could not open a merge request for web")
     });
+    app.update(|_, cx| ui_state::flush(cx));
+    let stored = fs::read_to_string(app.sb.state.config_dir.join("ui.json")).unwrap();
+    assert!(stored.contains("Waits twice as long"), "kept for a restart");
 
+    wait_until(app, |app| app.find(("mr.error", 1usize)).is_some());
     bare.iter().for_each(|b| fs::rename(away(b), b).unwrap());
+    app.press("escape");
+    wait_until(app, |app| app.find("mr.form").is_none());
     press(app, "mission.open");
     wait_until(app, |app| {
-        let text = find_in(app, "request.text", "input-state");
+        let text = find_in(app, "mr.description", "input-state");
         text.is_some_and(|t| t.value() == Some("Waits twice as long"))
     });
-    press(app, "request.open");
+    press(app, "mr.submit");
     stands(app, "Ready to merge");
+
+    choose(app, "mission.else", "mr-0");
+    merge_here(app);
+    stands(app, "Merged in api, web waits");
+    choose(app, "mission.else", "mr-0");
+    merge_here(app);
+    stands(app, "Merged");
+    let tree = &topic.trees[0];
+    fs::write(tree.join("more.txt"), "more\n").unwrap();
+    app.sb.git(tree, &["add", "more.txt"]);
+    app.sb.git(tree, &["commit", "-qm", "More"]);
+    let read = tree.to_str().unwrap();
+    app.update(|_, cx| kernel::invalidate::status(cx, read).detach());
+    // Opens at once: the words are used up.
+    wait_until(app, |app| {
+        press(app, "mission.open");
+        let asks = app.find("mr.submit").is_some();
+        if asks {
+            app.press("escape");
+        }
+        !asks
+    });
+    stands(app, "Merged in web, api waits");
+}
+
+#[gpui_kit::test]
+fn a_request_closed_before_it_opens_keeps_its_words(cx: &mut TestAppContext) {
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| of = Some(topic(sb, &["api", "web"])));
+    let topic = of.unwrap();
+    open(app, &topic.set.id, "mission");
+    stands(app, "2 files in api, web");
+    let written = |app: &mut VisualTestContext| {
+        find_in(app, "mr.description", "input-state").and_then(|t| t.value().map(String::from))
+    };
+    press(app, "mission.open");
+    press(app, "mr.description");
+    app.input("Waits twice as long");
+    app.update(|_, cx| ui_state::flush(cx));
+    let stored = fs::read_to_string(app.sb.state.config_dir.join("ui.json")).unwrap();
+    assert!(stored.contains("Waits twice as long"), "kept for a restart");
+    app.press("escape");
+    wait_until(app, |app| app.find("mr.submit").is_none());
+    press(app, "mission.open");
+    wait_until(app, |app| {
+        written(app).as_deref() == Some("Waits twice as long")
+    });
+
+    app.workspace(|w, cx| w.switch_session(sessions::MAIN, cx));
+    settle(app);
+    open(app, &topic.set.id, "mission");
+    press(app, "mission.open");
+    wait_until(app, |app| {
+        written(app).as_deref() == Some("Waits twice as long")
+    });
+}
+
+#[gpui_kit::test]
+fn a_check_that_cannot_run_says_why(cx: &mut TestAppContext) {
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| {
+        let topic = topic(sb, &["api"]);
+        let store = RepoStore::open(&sb.state, &topic.trees[0]).unwrap();
+        let file = store.path(&sb.state, StoreKind::Processes, Scope::Local, "check.toml");
+        let file = file.unwrap();
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "command = [1]\n").unwrap();
+        for item in store.list(&sb.state, StoreKind::Processes).unwrap() {
+            store.accept(&sb.state, &item).unwrap();
+        }
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    let why = |app: &mut VisualTestContext, id: &'static str| {
+        let said = app.find(id)?.description().map(String::from);
+        said.filter(|said| said.starts_with("check.toml, line 1: "))
+    };
+    open(app, &topic.set.id, "mission");
+    wait_until(app, |app| why(app, "mission.check.own.0").is_some());
+    app.update(|w, cx| panel::open_tool("checks", w, cx));
+    wait_until(app, |app| why(app, "checks.own.0").is_some());
+    app.click("checks.own.0");
+    wait_until(app, |app| app.find("bottom.Processes").is_some());
+}
+
+#[gpui_kit::test]
+fn a_checkout_on_no_branch_waits_only_for_work_that_is_nowhere_else(cx: &mut TestAppContext) {
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| {
+        let topic = topic(sb, &["api", "web"]);
+        for tree in &topic.trees {
+            sb.git(tree, &["checkout", "-q", "--detach"]);
+            sb.commit(tree, "mine", "one", "mine");
+        }
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    open(app, &topic.set.id, "mission");
+    let banner = ("mission.stopped", 0usize);
+    let words = "api, web: the work is on no branch";
+    wait_until(app, |app| shown(app, words));
+    assert!(app.find(banner).is_some() && app.find(("mission.stopped", 1usize)).is_none());
+
+    for (tree, name) in topic.trees.iter().zip(["api", "web"]) {
+        let repo = app.sb.path(&format!("repos/{name}"));
+        app.sb.git(tree, &["push", "-q", "origin", "HEAD:main"]);
+        let head = app.sb.git(tree, &["rev-parse", "HEAD"]);
+        let server = "refs/remotes/origin/main";
+        app.sb.git(&repo, &["update-ref", server, &head]);
+        let path = tree.display().to_string();
+        let read = app.update(|_, cx| kernel::invalidate::status(cx, &path));
+        app.foreground_executor().block_test(read);
+    }
+    wait_until(app, |app| app.find(banner).is_none());
+    stands(app, "Merged");
+    assert_eq!(label(app, "mission.finish").as_deref(), Some("Finish"));
+}
+
+#[gpui_kit::test]
+fn a_new_check_leads_to_sharing_and_back(cx: &mut TestAppContext) {
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| {
+        let topic = topic(sb, &["api"]);
+        let file = topic.trees[0].join(".detached/processes/check.toml");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "command = \"true\"\n").unwrap();
+        of = Some(topic);
+    });
+    open(app, &of.unwrap().set.id, "mission");
+    wait_until(app, |app| app.find("mission.check.own.0").is_some());
+    app.click("mission.check.own.0");
+    wait_until(app, |app| app.find("sharing.check").is_some());
+    app.click("page.over.close");
+    wait_until(app, |app| app.find("sharing.check").is_none());
+    assert!(app.find("mission.check.own.0").is_some());
 }
 
 #[gpui_kit::test]
@@ -213,7 +463,115 @@ fn a_failed_check_and_a_conflict_go_to_the_agent(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn running_checks_offer_the_merge_for_later(cx: &mut TestAppContext) {
+fn while_an_agent_works_only_what_needs_a_person_is_told(cx: &mut TestAppContext) {
+    let (mut of, mut config) = (None, PathBuf::new());
+    let app = &mut open_app_with(cx, |sb| {
+        config = claude(sb, &fake());
+        of = Some(asked(sb, &[("api", 142, &[("lint", Status::Failed)])]));
+    });
+    let mut topic = of.unwrap();
+    open(app, &topic.set.id, "mission");
+    app.click(SharedString::from(format!("sessions.row.{}", topic.set.id)));
+    press(app, "chat.input");
+    app.input("wait release");
+    app.press("enter");
+    wait_until(app, |app| app.find("chat.stop").is_some());
+    stands(app, "lint failed");
+
+    topic.open_mr(&app.sb, 0, 142, &[("lint", Status::Success)]);
+    choose(app, (ElementId::from("mission.fix"), "more"), "refresh");
+    wait_until(app, |app| app.find("mission.next").is_none());
+    assert!(app.find("chat.stop").is_some(), "it still works");
+    fs::write(config.join("release"), "").unwrap();
+    stands(app, "Checks passed, ready to merge");
+}
+
+#[gpui_kit::test]
+fn councils_have_a_section_of_their_own_with_a_plus(cx: &mut TestAppContext) {
+    let (mut app, topic) = crate::today::working_fixture(cx);
+    let app = &mut app;
+    open(app, &topic.set.id, "mission");
+    let first = || ElementId::from(("mission.council", 0usize));
+    let says = |app: &mut VisualTestContext, words: &[&str]| {
+        wait_until_or(
+            app,
+            |app| label(app, first()).is_some_and(|l| words.iter().all(|w| l.contains(w))),
+            |app| format!("{:?} without {words:?}", label(app, first())),
+        );
+    };
+    says(app, &["Review retry", "1 major"]);
+    app.click("mission.councils.add");
+    wait_until(app, |app| ready(app, "council.form.start"));
+    let names = ["council.form.branch", "council.form.base"].map(|id| label(app, id).unwrap());
+    assert_eq!(names, ["retry", "main"]);
+    app.click("council.form.start");
+    wait_until(app, |app| app.find("council.live").is_some());
+    app.update(|w, cx| panel::open_tool("mission", w, cx));
+    says(app, &["Review retry", "0 of 2 done"]);
+    assert!(app.find(("mission.council", 1usize)).is_none());
+    assert!(app.find("mission.team").is_none());
+    let release = app.sb.path("claude/cgo");
+    fs::write(&release, "").unwrap();
+    says(app, &["Review retry", "nothing found"]);
+
+    fs::remove_file(&release).unwrap();
+    let start = |app: &mut VisualTestContext, over: Over, provider: &str| {
+        app.update(|_, cx| {
+            let mut s = live::all(cx)[0].read(cx).start.clone();
+            (s.over, s.who.all.provider) = (over, Some(provider.into()));
+            live::start(s, cx);
+        });
+    };
+    let list = |app: &mut VisualTestContext, all: [&[&str]; 2]| {
+        let row = |n: usize| ElementId::from(("mission.council", n));
+        let mut said = |n| label(app, row(n)).unwrap_or_default();
+        let said = [said(0), said(1), said(2)];
+        let mut fits = all.iter().zip(&said);
+        fits.all(|(words, l)| words.iter().all(|w| l.contains(w))) && said[2].is_empty()
+    };
+    start(app, Over::Question("Why retry?".into()), "claude");
+    start(app, Over::Branch, "codex");
+    wait_until(app, |app| {
+        list(
+            app,
+            [&["Why retry?", "0 of 2 done"], &["Review retry", "failed"]],
+        )
+    });
+    start(app, Over::Branch, "claude");
+    start(app, Over::Branch, "claude");
+    let third = ElementId::from(("mission.council", 2usize));
+    wait_until(app, |app| {
+        label(app, third.clone()).is_some_and(|l| l.contains("0 of 2 done"))
+    });
+    fs::write(&release, "").unwrap();
+    wait_until(app, |app| {
+        let end = "nothing found";
+        list(app, [&["Review retry", end], &["Why retry?", end]])
+    });
+}
+
+#[gpui_kit::test]
+fn a_request_that_cannot_be_merged_says_why_in_the_words_of_its_page(cx: &mut TestAppContext) {
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| {
+        let mut topic = asked(sb, &[("api", 142, &[("lint", Status::Success)])]);
+        topic.seed.projects[0].mrs[0].draft = true;
+        topic.forge.reset(topic.seed.clone());
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    open(app, &topic.set.id, "mission");
+    stands(app, "It is a draft");
+    never_merges(app);
+    app.click("mission.mr");
+    wait_until(app, |app| {
+        label(app, "merge.status").as_deref() == Some("Cannot merge: it is a draft")
+    });
+    assert!(!ready(app, "merge.open"));
+}
+
+#[gpui_kit::test]
+fn running_checks_are_said_and_nothing_is_offered(cx: &mut TestAppContext) {
     let mut of = None;
     let app = &mut open_app_with(cx, |sb| {
         let jobs = [("test", Status::Success), ("e2e", Status::Running)];
@@ -222,8 +580,7 @@ fn running_checks_offer_the_merge_for_later(cx: &mut TestAppContext) {
     let topic = of.unwrap();
     open(app, &topic.set.id, "mission");
     stands(app, "Checks are running, 1 of 2");
-    choose(app, "mission.else", "later");
-    wait_until(app, |_| merges(&topic) == 1);
+    never_merges(app);
     app.update(|w, cx| panel::open_tool("checks", w, cx));
     wait_until(app, |app| shown(app, "e2e"));
 }
@@ -281,7 +638,25 @@ fn without_a_server_the_work_joins_main_here_and_is_sent(cx: &mut TestAppContext
     let (set, repo, tree) = of.unwrap();
     open(app, &set, "mission");
     stands(app, "1 file changed");
-    press(app, "mission.merge");
+    wait_until(app, |app| shown(app, "Ready to merge into main"));
+    let write = |app: &mut TestApp, text: &str| {
+        std::fs::write(repo.join("readme"), text).unwrap();
+        app.update(|_, cx| kernel::invalidate::status(cx, repo.to_str().unwrap()).detach());
+    };
+    write(app, "mine\n");
+    wait_until(app, |app| shown(app, "Waits for main"));
+    assert!(shown(app, "main has changes that are not committed"));
+    write(app, "base");
+    wait_until(app, |app| shown(app, "Ready to merge into main"));
+    never_merges(app);
+    merge_branch(app, &repo, "topic");
+    wait_until(app, |app| {
+        app.activity(|a, _| {
+            let mut said = a.notices.iter();
+            said.any(|n| n.title == "Merged topic into main")
+        })
+    });
+    open(app, &set, "mission");
     stands(app, "In main, 1 commit not pushed");
     let head = app.sb.git(&tree, &["rev-parse", "HEAD"]);
     assert_eq!(app.sb.git(&repo, &["rev-parse", "main"]), head);
@@ -289,6 +664,64 @@ fn without_a_server_the_work_joins_main_here_and_is_sent(cx: &mut TestAppContext
     stands(app, "Merged");
     let bare = app.sb.path("api.git");
     assert_eq!(app.sb.git(&bare, &["rev-parse", "main"]), head);
+}
+
+#[gpui_kit::test]
+fn the_branch_at_the_foot_of_a_mission_offers_its_merge(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        member(sb, "api", false);
+        claude(sb, &fake());
+    });
+    act(app, "mission.new");
+    wait_until(app, |app| app.find("today.agent").is_some());
+    app.input("say Ready to work");
+    app.press("enter");
+    wait_until(app, |app| shown(app, "Ready to work"));
+    let core = core(app);
+    let ws = core.get_settings().workspaces[0].id.clone();
+    let made = || sessions::list(&core, &ws).unwrap().sets.remove(0);
+    wait_until(app, |_| {
+        made().members.iter().any(|m| m.stage == Stage::Ready)
+    });
+    let set = made();
+    let tree = PathBuf::from(&set.members[0].path);
+    app.update(|w, cx| panel::open_tool("mission", w, cx));
+    settle(app);
+    let look = |app: &mut VisualTestContext, at: &str| {
+        app.update(|_, cx| kernel::invalidate::status(cx, at).detach());
+    };
+    app.sb.commit(&tree, "work", "topic", "work");
+    look(app, &set.members[0].path);
+    stands(app, "1 file changed");
+
+    app.click("branches");
+    wait_until(app, |app| {
+        app.find(("branches.picker.row", 0usize)).is_some()
+    });
+    app.click(("branches.picker.row", 0usize));
+    let merge = |app: &mut VisualTestContext| {
+        let rows = (0..6usize).map(|n| ElementId::from(("branches.picker.row", n)));
+        rows.into_iter()
+            .find(|id| label(app, id.clone()).as_deref() == Some("Merge into main"))
+    };
+    let ready = |app: &mut VisualTestContext| merge(app).is_some_and(|row| ready(app, row));
+    wait_until(app, |app| ready(app));
+
+    let repo = set.members[0].repo.clone();
+    let left = Path::new(&repo).join("left.txt");
+    fs::write(&left, "mine").unwrap();
+    look(app, &repo);
+    wait_until(app, |app| merge(app).is_some() && !ready(app));
+    let next = label(app, "mission.next").unwrap();
+    assert!(next.contains("main has changes"), "{next}");
+    fs::remove_file(&left).unwrap();
+    look(app, &repo);
+    wait_until(app, |app| ready(app));
+    let row = merge(app).unwrap();
+    app.click(row);
+    stands(app, "In main, 1 commit not pushed");
+    let main = app.sb.git(&tree, &["rev-parse", "main"]);
+    assert_eq!(main, app.sb.git(&tree, &["rev-parse", "HEAD"]));
 }
 
 #[gpui_kit::test]
@@ -318,24 +751,66 @@ fn a_host_joins_one_mission_and_puts_the_next_on_top_of_it(cx: &mut TestAppConte
     let scope = app.update(|_, cx| remote.read(cx).scope().id().clone());
     app.workspace(|w, cx| w.switch_scope(&scope, cx));
     let known = |app: &mut VisualTestContext, id: &str| {
-        app.workspace(|w, _| w.sessions().iter().any(|set| set.id == id))
+        app.workspace(|w, cx| w.view(cx).sessions().iter().any(|set| set.id == id))
     };
     wait_until(app, |app| known(app, &topic) && known(app, &next));
     open(app, &topic, "mission");
     stands(app, "1 file changed");
-    press(app, "mission.merge");
+    merge_branch(app, &repo, "topic");
+    open(app, &topic, "mission");
     stands(app, "In main, 1 commit not pushed");
     assert_eq!(app.sb.git(&repo, &["rev-parse", "main"]), head);
 
     open(app, &next, "mission");
     stands(app, "1 file changed");
-    press(app, "mission.merge");
+    merge_branch(app, &repo, "second");
+    open(app, &next, "mission");
     stands(app, "In main, 2 commits not pushed");
     assert_eq!(
         app.sb.git(&repo, &["rev-parse", "main"]),
         app.sb.git(&second, &["rev-parse", "HEAD"])
     );
     assert_eq!(app.sb.git(&repo, &["rev-parse", "main^"]), head);
+}
+
+#[gpui_kit::test]
+fn the_form_opens_the_request_of_a_mission_on_a_host_and_shows_it(cx: &mut TestAppContext) {
+    let host = cx.new_app();
+    let sb = Sandbox::new();
+    let folder = sb.path("repos");
+    fs::create_dir_all(&folder).unwrap();
+    let folder = folder.display().to_string();
+    sb.state.add_folder(None, folder).unwrap();
+    let topic = topic(&sb, &["api"]);
+    let next = ["update-ref", "refs/remotes/origin/next", "HEAD"];
+    sb.git(&topic.repos[0], &next);
+    let home = topic.ws.clone();
+    let Sandbox { dir: _host, state } = sb;
+    host.update(|cx| kernel::init(Arc::new(state), cx));
+
+    let app = &mut open_app(cx);
+    let remote =
+        host.read(|server| app.update(|_, cx| Remote::loopback("home".into(), home, server, cx)));
+    wait_until(app, |app| {
+        app.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+    let scope = app.update(|_, cx| remote.read(cx).scope().id().clone());
+    app.workspace(|w, cx| w.switch_scope(&scope, cx));
+    let id = topic.set.id.clone();
+    wait_until(app, |app| {
+        app.workspace(|w, cx| w.view(cx).sessions().iter().any(|set| set.id == id))
+    });
+    open(app, &id, "mission");
+    stands(app, "1 file changed");
+    let api = topic.trees[0].display().to_string();
+    app.update(|w, cx| detached_app::forge::create_mr_for(api, w, cx));
+    wait_until(app, |app| ready(app, "mr.submit"));
+    app.click(("mr.target", 0usize));
+    pick_branch(app, "next");
+    press(app, "mr.submit");
+    wait_until(app, |app| app.find("mr.form").is_none());
+    assert_eq!(asked_into(&topic), ["next"]);
+    wait_until(app, |app| app.find("mr.header").is_some());
 }
 
 #[gpui_kit::test]
@@ -352,8 +827,7 @@ fn a_message_for_the_staged_files_can_be_copied(cx: &mut TestAppContext) {
     });
     open(app, &set, "mission");
     stands(app, "1 file changed");
-    let more = (ElementId::from("mission.merge"), "more");
-    choose(app, more, "message");
+    choose(app, "mission.else", "message");
     let said = |app: &mut VisualTestContext| app.activity(|s, _| s.message().map(|m| m.text));
     let written = |app: &mut VisualTestContext| app.find("message.copy").is_some();
     wait_until_or(app, written, |app| format!("{:?}", said(app)));
@@ -392,6 +866,19 @@ fn tasks_are_added_started_and_ticked_off_in_the_mission(cx: &mut TestAppContext
     wait_until(app, |_| list().tasks[0].done());
     menu(app, 2, "drop");
     wait_until(app, |_| list().tasks.len() == 1);
+}
+
+#[gpui_kit::test]
+fn a_mission_without_tasks_takes_its_first(cx: &mut TestAppContext) {
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| of = Some(topic(sb, &["api"])));
+    let topic = of.unwrap();
+    open(app, &topic.set.id, "mission");
+    stands(app, "1 file changed");
+    app.click("mission.tasks.add");
+    app.input("Test it");
+    app.press("enter");
+    wait_until(app, |app| app.find(("mission.task", 1usize)).is_some());
 }
 
 #[gpui_kit::test]
@@ -477,7 +964,7 @@ fn a_finished_mission_brought_back_has_its_worktree_and_its_chat(cx: &mut TestAp
     let topic = of.unwrap();
     let core = core(app);
     open(app, &topic.set.id, "mission");
-    stands(app, "Checks passed");
+    stands(app, "Checks passed, ready to merge");
     app.click(SharedString::from(format!("sessions.row.{}", topic.set.id)));
     press(app, "chat.input");
     app.input("say It waits longer");
@@ -485,15 +972,17 @@ fn a_finished_mission_brought_back_has_its_worktree_and_its_chat(cx: &mut TestAp
     wait_until(app, |app| {
         app.find(("chat.item", 1usize)).is_some() && app.find("chat.send").is_some()
     });
-    press(app, "mission.merge");
+    wait_until(app, |app| app.find("mission.mr").is_some());
+    app.click("mission.mr");
+    merge_here(app);
     stands(app, "Merged");
     press(app, "mission.finish");
     wait_until(app, |_| archived(&core, &topic) && !topic.trees[0].exists());
 
     app.click("page.history");
     wait_until(app, |app| {
-        let gone = app.workspace(|w, _| {
-            let mut sets = w.sessions().iter();
+        let gone = app.workspace(|w, cx| {
+            let mut sets = w.view(cx).sessions().iter();
             let set = sets.find(|s| s.id == topic.set.id);
             set.is_some_and(|s| s.members.iter().all(|m| m.stage == Stage::Removed))
         });
@@ -508,6 +997,34 @@ fn a_finished_mission_brought_back_has_its_worktree_and_its_chat(cx: &mut TestAp
         label(app, ("chat.item", 0usize)).is_some_and(|said| said.contains("It waits longer"))
     });
     assert!(topic.trees[0].exists());
+}
+
+#[gpui_kit::test]
+fn the_panel_says_how_far_the_branches_are_behind_and_the_agent_brings_it_in(
+    cx: &mut TestAppContext,
+) {
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| {
+        claude(sb, &fake());
+        let trees = ["api", "web"].map(|name| member(sb, name, true).1.display().to_string());
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        of = Some(sessions::adopt(&sb.state, &ws, "Topic", &trees).unwrap());
+    });
+    open(app, &of.unwrap().id, "mission");
+    wait_until(app, |app| shown(app, "2 repositories, 2 files"));
+    assert!(app.find("mission.catch-up").is_none());
+
+    let seed = app.sb.path("web-seed");
+    for n in ["one", "two"] {
+        app.sb.commit(&seed, n, n, n);
+    }
+    app.sb.git(&seed, &["push", "-q", "origin", "main"]);
+    app.click("sync.fetch");
+    wait_until(app, |app| {
+        shown(app, "2 repositories, 2 files, up to 2 behind")
+    });
+    app.click("mission.catch-up");
+    wait_until(app, |app| shown(app, "web: "));
 }
 
 #[gpui_kit::test]
@@ -565,28 +1082,17 @@ fn changes_keep_what_was_seen_and_send_notes_to_the_agent(cx: &mut TestAppContex
             .iter()
             .all(|at| app.find(file(at)).is_some())
     });
-    app.click(file("0.0"));
-    wait_until(app, |app| {
-        label(app, "changes.diff").is_some_and(|diff| diff.contains("1 added, 1 removed"))
-    });
-    let diff = app.find("changes.diff").unwrap().bounds();
-    let plus =
-        |app: &mut VisualTestContext| (1usize..9).find(|&line| app.find(("note", line)).is_some());
-    let line = (0..20).find_map(|n| {
-        let at = point(diff.left() + px(80.), diff.top() + px(12. * n as f32));
-        app.simulate_mouse_move(at, None, Modifiers::none());
-        plus(app)
-    });
-    app.click(("note", line.expect("a line takes a note")));
-    app.input("Cap it at a minute");
-    app.click("changes.note.keep");
+    notes::write(app, "0.0", "Cap it at a minute");
+    assert!(label(app, "changes.diff").is_some_and(|diff| diff.contains("1 added, 1 removed")));
     wait_until(app, |app| shown(app, "Send 1 note"));
 
     app.update(|w, cx| w.hover(file("0.0"), cx));
     app.update(|w, cx| w.within(file("0.0")).click("seen", cx));
     app.click("changes.edit");
     wait_until(app, |app| {
-        app.workspace(|w, _| matches!(w.shown(), Some(Doc::File(at)) if at.path == "src/retry.rs"))
+        app.workspace(
+            |w, cx| matches!(w.view(cx).shown(), Some(Doc::File(at)) if at.path == "src/retry.rs"),
+        )
     });
     app.update(|w, cx| panel::open_tool("changes", w, cx));
     app.click("changes.send");
@@ -646,6 +1152,46 @@ fn finishing_says_what_is_left_and_keeps_it(cx: &mut TestAppContext) {
     assert!(record.completed.is_some());
     settle(app);
     assert!(topic.trees[0].join("notes.md").exists());
+}
+
+#[gpui_kit::test]
+fn finishing_names_commits_merged_nowhere_without_a_server(cx: &mut TestAppContext) {
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| {
+        let main = repo(sb, "api");
+        let tree = sb.path("api-topic");
+        let at = tree.to_str().unwrap();
+        sb.git(&main, &["worktree", "add", "-qb", "topic", at]);
+        sb.commit(&tree, "work", "topic", "work");
+        of = Some((adopt(sb, "Topic", &tree), main, tree));
+    });
+    let (set, main, tree) = of.unwrap();
+    open(app, &set, "mission");
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "work.finish"));
+    wait_until(app, |app| ready(app, "work.finish.start"));
+    let left = label(app, ("work.finish.left", 0usize)).unwrap();
+    assert!(left.contains("1 commit not merged"), "{left}");
+    app.click("work.finish.back");
+
+    merge_branch(app, &main, "topic");
+    let head = app.sb.git(&tree, &["rev-parse", "HEAD"]);
+    open(app, &set, "mission");
+    stands(app, "Merged");
+    assert_eq!(app.sb.git(&main, &["rev-parse", "main"]), head);
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "work.finish"));
+    let (core, ws) = (
+        core(app),
+        app.workspace(|w, cx| w.view(cx).id().unwrap().to_owned()),
+    );
+    wait_until(app, |app| {
+        // Where reading takes long the sheet shows meanwhile.
+        if ready(app, "work.finish.start") {
+            assert_eq!(label(app, ("work.finish.left", 0usize)), None);
+            app.click("work.finish.start");
+        }
+        let set = sessions::get(&core, &ws, &set).unwrap();
+        set.archived.is_some()
+    });
 }
 
 #[gpui_kit::test]
@@ -730,6 +1276,13 @@ fn seed_done_workers(sb: &Sandbox, topic: &Topic, count: usize) {
             }),
         });
     }
+    // A Council's result comes the same way and is nobody's report.
+    messages.push(Message {
+        id: "council:run".into(),
+        from: kernel::inbox::DETACHED.into(),
+        worker: None,
+        ..messages[0].clone()
+    });
     Store::open(&sb.state).unwrap().save(&saved).unwrap();
 }
 
@@ -760,6 +1313,128 @@ fn one_repository_with_three_files_shows_the_files(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn find_stands_in_the_menu_of_a_changed_file(cx: &mut TestAppContext) {
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| of = Some(topic(sb, &["api"])));
+    open(app, &of.unwrap().set.id, "changes");
+    let file = "changes.file.0.0";
+    wait_until(app, |app| app.find(file).is_some());
+    app.click(file);
+    wait_until(app, |app| diff_focused(app).is_some());
+    app.update(|w, cx| w.right_click(file, cx));
+    settle(app);
+    app.click("find.here");
+    find_opens(app);
+}
+
+fn let_agents_work(sb: &Sandbox) {
+    let trust = DefaultEdit::Trust(TrustSetting {
+        trusted: true,
+        ..TrustSetting::default()
+    });
+    edit_default(&sb.state, &crate::sessions::workspace(sb), trust).unwrap();
+}
+
+#[gpui_kit::test]
+fn a_stuck_task_has_the_button_that_lets_agents_work_and_starts_it(cx: &mut TestAppContext) {
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| {
+        claude(sb, &fake());
+        let topic = topic(sb, &["api"]);
+        topic.add_task(sb, "Write the parser", Step::Stuck);
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    let core = core(app);
+    let repo = topic.set.members[0].repo.clone();
+    assert!(!marks::covers(&core, &repo));
+    open(app, &topic.set.id, "mission");
+    let allow = ("mission.task.allow", 1usize);
+    wait_until(app, |app| app.find(allow).is_some());
+    assert_eq!(
+        app.find(allow).unwrap().label(),
+        Some("Let agents work here")
+    );
+    app.click(allow);
+    wait_until(app, |app| {
+        let list = tasks::list(&core, &topic.ws, &topic.set.id).unwrap();
+        marks::covers(&core, &repo)
+            && list.tasks[0].state != Step::Stuck
+            && app.find(allow).is_none()
+    });
+}
+
+fn give_checks(sb: &Sandbox, topic: &Topic) {
+    let def = Definition {
+        name: gate::NAME.into(),
+        command: "true".into(),
+        agents: Agents::Start,
+        ..Definition::default()
+    };
+    for tree in &topic.trees {
+        processes::save(&sb.state, tree, &def).unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn the_check_of_a_repository_offers_to_let_agents_work_there(cx: &mut TestAppContext) {
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| {
+        let topic = topic(sb, &["api"]);
+        give_checks(sb, &topic);
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    let core = core(app);
+    let repo = topic.set.members[0].repo.clone();
+    let runs = |app: &mut TestApp| {
+        open(app, &topic.set.id, "mission");
+        let more = (ElementId::from("mission.open"), "more");
+        wait_until(app, |app| app.find(more.clone()).is_some());
+        app.click(more);
+        wait_until(app, |app| app.find("refresh").is_some());
+        let runs = app.find("check").is_some();
+        app.press("escape");
+        runs
+    };
+    open(app, &topic.set.id, "checks");
+    let allow = SharedString::from(format!("checks.allow.{repo}"));
+    wait_until(app, |app| app.find(allow.clone()).is_some());
+    assert!(shown(app, "Agents may not work here yet"));
+    assert!(!runs(app));
+    open(app, &topic.set.id, "checks");
+    app.click(allow.clone());
+    wait_until(app, |app| {
+        marks::covers(&core, &repo) && app.find(allow.clone()).is_none()
+    });
+    assert!(runs(app));
+}
+
+#[gpui_kit::test]
+fn run_all_passes_over_a_repository_where_agents_may_not_work(cx: &mut TestAppContext) {
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| {
+        let topic = topic(sb, &["api", "web"]);
+        give_checks(sb, &topic);
+        let trust = ExceptionEdit::Trust(Some(TrustSetting {
+            trusted: true,
+            ..TrustSetting::default()
+        }));
+        let ws = crate::sessions::workspace(sb);
+        edit_exception(&sb.state, &ws, &topic.set.members[0].repo, trust).unwrap();
+        of = Some(topic);
+    });
+    open(app, &of.unwrap().set.id, "mission");
+    let all = "mission.checks.runAll";
+    wait_until(app, |app| app.find(all).is_some());
+    app.click(all);
+    wait_until(app, |app| app.find(all).is_none());
+    settle(app);
+    let said = app.activity(|a, _| a.message().as_ref().map(|m| m.text.clone()));
+    assert_eq!(said, None);
+}
+
+#[gpui_kit::test]
 fn eight_repositories_thirty_agents_and_a_thousand_files_fit_900_px_without_a_scroll(
     cx: &mut TestAppContext,
 ) {
@@ -768,6 +1443,7 @@ fn eight_repositories_thirty_agents_and_a_thousand_files_fit_900_px_without_a_sc
     let app = &mut open_app_with(cx, |sb| {
         config = claude(sb, &fake());
         WorkLimit::NoLimit.save(&sb.state).unwrap();
+        let_agents_work(sb);
         let names = ["r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8"];
         let topic = topic(sb, &names);
         for tree in &topic.trees {
@@ -798,9 +1474,6 @@ fn eight_repositories_thirty_agents_and_a_thousand_files_fit_900_px_without_a_sc
     app.simulate_resize(size(px(1400.), px(900.)));
     app.click(SharedString::from(format!("sessions.row.{}", topic.set.id)));
     wait_until(app, |app| app.find("chat.composer").is_some());
-    wait_until(app, |app| {
-        app.read(|cx| !kernel::session::plan_loop::recovering(cx))
-    });
     let repo = topic.set.members[0].path.clone();
     let prompt = (0..6)
         .map(|i| {
@@ -837,9 +1510,10 @@ fn eight_repositories_thirty_agents_and_a_thousand_files_fit_900_px_without_a_sc
             )
         },
     );
-    stands(app, "8 repositories, 1008 files");
-    assert!(shown(app, "Still at work"));
-    assert!(app.find("mission.open").is_some());
+    assert!(
+        app.find("mission.next").is_none(),
+        "nothing waits for a person"
+    );
     assert!(app.find("mission.team.more").is_some());
     assert!(app.find("mission.changes.all").is_some());
     assert!(app.find(("mission.repo", 5usize)).is_none());
@@ -860,7 +1534,8 @@ fn eight_repositories_thirty_agents_and_a_thousand_files_fit_900_px_without_a_sc
     );
 
     fs::write(config.join("release"), "").unwrap();
-    settle(app);
+    stands(app, "8 repositories, 1,008 files");
+    assert!(app.find("mission.open").is_some());
 }
 
 #[gpui_kit::test]
@@ -1231,7 +1906,9 @@ fn waits_for_you_section_sits_between_next_step_and_agents_and_opens_what_waits(
 }
 
 #[gpui_kit::test]
-fn working_agent_row_shows_activity_beside_name_without_growing_height(cx: &mut TestAppContext) {
+fn a_working_agent_shows_its_act_in_its_row_and_its_words_in_its_chat_alone(
+    cx: &mut TestAppContext,
+) {
     let mut of = None;
     let app = &mut open_app_with(cx, |sb| {
         claude(sb, &fake());
@@ -1266,16 +1943,44 @@ fn working_agent_row_shows_activity_beside_name_without_growing_height(cx: &mut 
             && app.find(("mission.task", 1usize)).is_some()
             && shown(app, "sleep")
     });
-    let worker_bounds = app.find(row_id).unwrap().bounds();
+    let worker_bounds = app.find(row_id.clone()).unwrap().bounds();
     let task_bounds = app.find(("mission.task", 1usize)).unwrap().bounds();
     assert_eq!(worker_bounds.size.height, task_bounds.size.height);
 
-    app.update(|_, cx| {
-        let worker = inbox::workers(Workspace::get(cx).scope().id(), cx).next();
-        if let Some(worker) = worker {
-            inbox::stop(cx, &worker);
-        }
+    let worker = app.update(|_, cx| {
+        let mut workers = inbox::workers(Workspace::get(cx).scope().id(), cx);
+        workers.next().unwrap()
     });
+    let say = |app: &mut VisualTestContext, word: &str| {
+        worker.update(app, |s, cx| {
+            match s.items.last_mut() {
+                Some(Item::Text(was)) => was.push_str(word),
+                _ => s.items.push(Item::Text(word.into())),
+            }
+            cx.notify();
+        });
+        settle(app);
+    };
+    say(app, "It reads");
+    let redrawn = Rc::new(Cell::new(0));
+    let count = redrawn.clone();
+    let _watch = app.update(|w, cx| {
+        let view = w.root::<Root>().flatten().unwrap().read(cx).view().clone();
+        let shell = view.downcast::<Shell>().ok().unwrap();
+        cx.observe(&shell, move |_, _| count.set(count.get() + 1))
+    });
+    // The lead's turn or a late load may redraw it beside a word.
+    wait_until(app, |app| {
+        redrawn.set(0);
+        say(app, " on");
+        redrawn.get() == 0
+    });
+    app.click(row_id);
+    wait_until(app, |app| shown(app, "It reads on"));
+    say(app, " and the code");
+    assert!(shown(app, "on and the code"));
+
+    app.update(|_, cx| inbox::stop(cx, &worker));
     settle(app);
 }
 

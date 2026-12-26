@@ -123,7 +123,9 @@ pub(super) fn delete_sessions(
                     cx.update(|cx| {
                         crate::blocking::run(cx, move || sessions::delete_record(&core, &w, &i))
                     })
-                    .await
+                    .await?;
+                    cx.update(|cx| chat::forget_mission(&scope, &id, cx));
+                    Ok(())
                 };
                 if let Err(e) = step.await {
                     let cancelled = matches!(e, Error::Cancelled);

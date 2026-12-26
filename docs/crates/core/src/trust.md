@@ -11,7 +11,7 @@ Decides whether an agent may load a repo's own agent settings: lists what they w
 (hooks, MCP servers, allowed tools, env) and keeps the owner's yes to exactly those files in
 `<config dir>/agent-trust.json`. A session shows no trust dialog, so this is the only gate.
 Callers: `kernel::session` (a session's access and its watch), `kernel::chat` (the trust card),
-`core::skills`, `core::council::run` (a subject's head), `core::sessions::plan_loop`. This is not a
+`core::skills`, `core::council::run` (a subject's head), `core::sessions::tasks::tree`. This is not a
 Council subject's trust, which `council::marks` decides
 (docs/decisions/2026-11-12-untrusted-read-only.md).
 

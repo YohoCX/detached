@@ -3,7 +3,9 @@ use std::time::Duration;
 
 use detached_core::api;
 use detached_core::git::testutil::Sandbox;
-use detached_core::types::{AccountInput, HostAccount, MrAction, MrFilter, Pipeline, Provider};
+use detached_core::types::{
+    self, AccountInput, HostAccount, MrAction, MrFilter, Pipeline, PipelineStatus, Provider,
+};
 use detached_forge_fake::{
     Forge, Job, Kind, Mr, MrState, Pipeline as FakePipeline, Project, Seed, Status,
 };
@@ -101,6 +103,14 @@ fn the_mr_list_polls_every_60_s(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_mr_of_a_branch_polls_every_5_minutes(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let (held, n) = counted(cx, MR, &Arc::new(Mutex::new(Some(None))));
+    assert_eq!(tick(cx, &held, &n, 299), 0);
+    assert_eq!(tick(cx, &held, &n, 1), 1);
+}
+
+#[gpui::test]
 fn the_mr_list_polls_after_a_failed_first_load(cx: &mut TestAppContext) {
     let _dir = crate::boot(cx);
     let value = Arc::new(Mutex::new(None));
@@ -116,6 +126,61 @@ fn pipelines_that_failed_to_load_do_not_poll(cx: &mut TestAppContext) {
     let _dir = crate::boot(cx);
     let (held, n) = counted(cx, PIPELINES, &Arc::new(Mutex::new(None)));
     assert_eq!(tick(cx, &held, &n, 5), 0);
+}
+
+#[gpui::test]
+fn a_silent_forge_holds_four_requests_and_local_reads_go_on(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let forge = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/gitlab", forge.local_addr().unwrap());
+    let repo = sb.path("app");
+    std::fs::create_dir(&repo).unwrap();
+    sb.git(&repo, &["init", "-q"]);
+    let origin = format!("{url}/group/app.git");
+    sb.git(&repo, &["remote", "add", "origin", &origin]);
+    let account = AccountInput {
+        id: None,
+        provider: Provider::GitlabSelfHosted,
+        base_url: url,
+        username: "tester".into(),
+        label: "GitLab".into(),
+        token: Some("gitlab-token".into()),
+    };
+    api::save_account(&sb.state, account).unwrap();
+    let path = repo.display().to_string();
+    let Sandbox { dir: _dir, state } = sb;
+    state.add_folder(None, path.clone()).unwrap();
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+    wait_until(cx, |cx| !invalidate::rescanning(cx));
+    let scope = cx.read(|cx| Workspace::get(cx).scope().clone());
+    let numbers = 1..=2 * crate::blocking::THREADS as u64;
+    let agent = crate::host::Identity::owner();
+    let queries: Vec<_> = numbers
+        .clone()
+        .map(|n| format!("{{ repo(path: {path:?}) {{ mr(number: {n}) {{ title }} }} }}"))
+        .map(|q| cx.update(|cx| crate::host::query(cx, &agent, &q)))
+        .collect();
+    forge.set_nonblocking(true).unwrap();
+    let asked = std::cell::RefCell::new(vec![]);
+    wait_until(cx, |_| {
+        asked.borrow_mut().extend(forge.accept());
+        asked.borrow().len() == 4
+    });
+    let mrs: Vec<_> = numbers
+        .map(|n| cx.update(|cx| Interest::new(super::mr(cx, scope.clone(), &path, n), cx)))
+        .collect();
+    let status = cx.update(|cx| scope.status(cx, path.clone()));
+    cx.foreground_executor().block_test(status).unwrap();
+    assert!(forge.accept().is_err(), "a fifth request");
+    drop((asked, forge));
+    for mr in &mrs {
+        settle(cx, mr);
+        assert!(cx.read(|cx| mr.read(cx).error.is_some()));
+    }
+    for query in queries {
+        let said = cx.foreground_executor().block_test(query).unwrap();
+        assert!(said["errors"].is_array(), "{said}");
+    }
 }
 
 #[gpui::test]
@@ -443,18 +508,20 @@ fn names_what_is_missing_to_load_mrs() {
             ambiguous,
         }],
     };
-    let says = |h: ForgeHosts| setup_problem(&h).unwrap_or_default();
+    let says = |h: ForgeHosts| setup_problem(&h).unwrap();
     let alone = ForgeHosts {
         mr_remote: None,
         hosts: vec![],
     };
-    assert_eq!(says(alone), NO_REMOTE);
+    assert!(matches!(says(alone), Setup::NoRemote(_)));
     assert_eq!(setup_problem(&h(Some("a"), false, Some("origin"))), None);
-    assert!(says(h(None, false, Some("origin"))).starts_with("No account for h"));
+    let none = says(h(None, false, Some("origin")));
+    assert!(matches!(none, Setup::NoAccount(_)));
+    assert_eq!(&*none, "No account for h; add one in Settings.");
     assert!(says(h(None, true, Some("origin"))).starts_with("Several accounts fit h"));
     assert!(says(h(Some("a"), false, None)).starts_with("Choose the remote"));
     assert_eq!(
-        says(h(Some("a"), false, Some("up"))),
+        &*says(h(Some("a"), false, Some("up"))),
         "Remote up is not on GitLab or GitHub."
     );
 }
@@ -706,4 +773,44 @@ fn open_mr_rechecks_branch_and_push_state_and_allows_fork_same_branch() {
         )
         .is_ok()
     );
+}
+
+#[test]
+fn a_branch_stands_by_the_newest_run_of_each_workflow_at_its_newest_commit() {
+    use PipelineStatus::*;
+    let run = |id: u64, sha: &str, workflow, status| Pipeline {
+        id,
+        workflow_id: Some(workflow),
+        project: types::Project {
+            host: "forge.test".into(),
+            path: "team/api".into(),
+        },
+        status,
+        ref_: "topic".into(),
+        sha: sha.into(),
+        source: "push".into(),
+        created: id as i64,
+        started: None,
+        finished: None,
+        web_url: String::new(),
+        cancellable: false,
+        retryable: false,
+    };
+    let stands = |runs: &[Pipeline]| {
+        let last = last_runs(runs);
+        let ids: Vec<_> = last.iter().map(|r| r.id).collect();
+        (ids, worst(&last).map(|r| r.id))
+    };
+    let mut runs = vec![
+        run(9, "new", 1, Success),
+        run(8, "new", 2, Running),
+        run(7, "new", 1, Failed),
+        run(5, "old", 3, Failed),
+    ];
+    assert_eq!(stands(&runs), (vec![9, 8], Some(8)));
+    runs[1].status = Failed;
+    assert_eq!(stands(&runs), (vec![9, 8], Some(8)));
+    runs[1].status = Skipped;
+    assert_eq!(stands(&runs), (vec![9, 8], Some(9)));
+    assert_eq!(stands(&[]), (vec![], None));
 }

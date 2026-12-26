@@ -1,9 +1,10 @@
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use detached_core::api;
-use detached_core::backend::{self, Prompt, StopReason};
+use detached_core::backend::{self, Prompt, StopReason, Turn, TurnConfig};
 use detached_core::council::record as council_record;
 use detached_core::knowledge;
 use detached_core::run_record::Metrics;
@@ -12,7 +13,6 @@ use futures::channel::oneshot;
 use gpui::Context;
 
 use super::access::access;
-use super::events::name;
 use super::wakes::log_wake;
 use super::{
     ActiveTurn, End, Item, PreparedTurn, PromptState, SendMode, Session, State, Steering,
@@ -20,6 +20,10 @@ use super::{
 };
 use crate::blocking;
 use crate::inbox;
+use crate::workspace::Workspace;
+
+/// A stopped turn that has not ended by then loses its process.
+pub(super) const STOP_WAIT: Duration = Duration::from_secs(5);
 
 impl Session {
     /// Starts a turn: the trust check and the worktrees' snapshots first, then the prompt. While the
@@ -209,7 +213,7 @@ impl Session {
     ) {
         (self.state, self.cancelled, self.done) = (State::Running, false, false);
         self.reset_plugin_cancel();
-        (self.resume_at, self.retry_at) = (None, None);
+        self.forget_waits();
         self.hibernation = None;
         let core = crate::core(cx).clone();
         let (spec, was) = (self.spec.clone(), self.access.clone());
@@ -340,9 +344,6 @@ impl Session {
         } else {
             o.prompt(&prompt)
         };
-        if sent.is_ok() && self.cancelled {
-            o.cancel();
-        }
         match sent {
             Ok(()) => {
                 if !command {
@@ -357,7 +358,8 @@ impl Session {
                     match tree {
                         Ok(t) => starts.push((repo, t)),
                         Err(e) => {
-                            self.fail(format!("No snapshot of {} for this turn: {e}", name(&repo)))
+                            let name = Workspace::get(cx).name_of_in(&self.workspace, &repo);
+                            self.fail(format!("No snapshot of {name} for this turn: {e}"));
                         }
                     }
                 }
@@ -371,6 +373,9 @@ impl Session {
                     cost: None,
                     scope,
                 });
+                if self.cancelled {
+                    self.interrupt(cx);
+                }
             }
             Err(e) => {
                 self.state = State::Idle;
@@ -400,33 +405,14 @@ impl Session {
         }
     }
 
-    pub fn unqueue(&mut self, i: usize, cx: &mut Context<Self>) -> Option<Prompt> {
-        if self.is_mirror() {
-            return None;
-        }
-        let queue_index = i.checked_sub(usize::from(self.is_steering()))?;
-        let p = self.queue.remove(queue_index)?;
-        cx.notify();
-        self.return_prompt(p)
-    }
-
-    pub fn take_queued(
-        &mut self,
-        key: u64,
-        removed: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<Submission> {
+    /// Takes the message out for as long as it is edited.
+    pub fn take_queued(&mut self, key: u64, cx: &mut Context<Self>) -> Option<Submission> {
         let index = self
             .queue
             .iter()
             .position(|submission| submission.queue_key == key)?;
-        let submission = self.queue.remove(index)?;
-        if removed && let Some(receipt) = &submission.receipt {
-            self.prompt_states
-                .insert(receipt.clone(), PromptState::Returned);
-        }
         cx.notify();
-        Some(submission)
+        self.queue.remove(index)
     }
 
     pub(crate) fn can_reinsert(&self) -> bool {
@@ -467,7 +453,7 @@ impl Session {
         let index = self
             .queue
             .iter()
-            .position(|p| p.queue_key > submission.queue_key)
+            .position(|p| p.place > submission.place)
             .unwrap_or(self.queue.len());
         self.queue.insert(index, submission);
         self.steer_next(cx);
@@ -517,16 +503,62 @@ impl Session {
         self.assembly_resume = None;
         self.assembly = None;
         self.return_queue();
+        self.stop_turn(cx);
         cx.notify();
-        let (Some(o), State::Running) = (&self.open, &self.state) else {
+    }
+
+    pub(super) fn stop_turn(&mut self, cx: &mut Context<Self>) {
+        if self.state != State::Running || self.open.is_none() || self.cancelled {
             return;
-        };
-        self.cancel_plugins();
-        if self.turn.is_some() {
-            o.cancel();
         }
         self.cancelled = true;
+        self.cancel_plugins();
+        self.interrupt(cx);
         self.drop_replies(cx);
+    }
+
+    /// Asks the agent to end its turn, and ends its process when it does not in `STOP_WAIT`.
+    pub(super) fn interrupt(&mut self, cx: &mut Context<Self>) {
+        let (Some(o), Some(at)) = (&self.open, self.turn_at()) else {
+            return;
+        };
+        o.cancel();
+        self.task(cx, async move |this, cx| {
+            cx.background_executor().timer(STOP_WAIT).await;
+            this.update(cx, |s, cx| {
+                if s.cancelled && s.turn_at() == Some(at) {
+                    s.kill(cx);
+                }
+            })
+            .ok();
+        });
+    }
+
+    /// Ends the process of a turn deaf to its stop; the conversation goes on in a new one.
+    fn kill(&mut self, cx: &mut Context<Self>) {
+        let Some(o) = self.open.take() else { return };
+        o.kill();
+        let next = match self.renewing() {
+            true => "",
+            false => " Your next message goes on from here.",
+        };
+        self.note(format!(
+            "{} did not stop, so its process was ended.{next}",
+            self.spec.provider.short_name
+        ));
+        self.ending.get_or_insert(End::Hibernated);
+        let turn = Turn {
+            stop: StopReason::Cancelled,
+            tokens: None,
+            cache_read: None,
+            cache_write: None,
+        };
+        self.turn_ended(Ok(turn), TurnConfig::default(), cx);
+    }
+
+    /// A stop was asked for and the turn has not ended.
+    pub fn stopping(&self) -> bool {
+        self.cancelled && self.state == State::Running
     }
 
     pub(super) fn reset_plugin_cancel(&self) {

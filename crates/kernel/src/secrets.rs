@@ -10,7 +10,7 @@ use crate::calls::Scope;
 use crate::resource::{self, Policy, Resource};
 use crate::workspace::Workspace;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum EnvEdit {
     SaveProfile {
         profile: String,

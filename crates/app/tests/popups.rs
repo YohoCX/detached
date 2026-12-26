@@ -676,7 +676,7 @@ fn places_shows_workspace_badges_live_activity_uniform_rows_and_alt_menu(cx: &mu
     });
     app.simulate_resize(size(px(1400.), px(900.)));
 
-    let default_ws = app.workspace(|w, _| w.local_id().workspace.clone());
+    let default_ws = app.workspace(|w, cx| w.view(cx).local_id().workspace.clone());
     let default_scope = ScopeId::local(default_ws.clone());
     let work_scope = ScopeId::local(work_ws.clone());
     let _chats = app.update(|_, cx| {
@@ -837,14 +837,14 @@ fn places_lists_each_machine_once_folds_offline_and_keeps_head_on_filter(cx: &mu
         repo(sb, "api");
         api::save_workspace(&sb.state, "Alpha".into(), None).unwrap();
     });
-    let studio_ws = studio_home.workspace(|w, _| w.local_id().workspace.clone());
+    let studio_ws = studio_home.workspace(|w, cx| w.view(cx).local_id().workspace.clone());
 
     let mut box_host = cx.new_app();
     let mut box_home = open_app_with(&mut box_host, |sb| {
         repo(sb, "old");
         api::save_workspace(&sb.state, "Archive".into(), None).unwrap();
     });
-    let box_ws = box_home.workspace(|w, _| w.local_id().workspace.clone());
+    let box_ws = box_home.workspace(|w, cx| w.view(cx).local_id().workspace.clone());
 
     let mut client = open_app_with(cx, |sb| {
         repo(sb, "office");
@@ -1197,10 +1197,12 @@ fn a_sheet_stands_in_the_place_of_a_peek_and_another_mission_closes_it(cx: &mut 
     wait_until(&mut app, |cx| cx.find("page.over").is_none());
     assert_eq!(app.update(|w, cx| w.focused(cx)), box_focus);
 
-    app.leader("m");
-    wait_until(&mut app, over);
+    app.leader("g");
+    wait_until(&mut app, |cx| cx.find("pipelines.branch").is_some());
+    app.click("pipelines.branch");
+    wait_until(&mut app, |cx| cx.find("branch.pick").is_some());
     enter_room(&mut app, detached_core::sessions::MAIN);
-    wait_until(&mut app, |cx| cx.find("page.over").is_none());
+    wait_until(&mut app, |cx| !over(cx) && cx.find("branch.pick").is_none());
 }
 
 #[gpui_kit::test]

@@ -4,7 +4,6 @@ covers:
   - crates/kernel/src/forge.rs
   - crates/kernel/src/calls/forge.rs
   - crates/app/src/forge
-  - crates/app/src/shell/news.rs
 ---
 # Forge resources and calls
 
@@ -27,9 +26,9 @@ calls for failed jobs and their logs.
 
 1. A view holds an `Interest` in a resource; the call runs on the scope's serving kernel, which
    resolves the forge and account.
-2. Policies: the MR list polls every 60 s; pipelines every 5 s while one is pending or running;
-   details and jobs reload on refresh or their `On` events (`MrRemote`, `Mrs`, `Pipelines`, `Head`;
-   the branch MR also on `Fetched`). Polls pause while the window is hidden.
+2. Policies: the MR list polls every 60 s, the branch MR every 5 min and on `Fetched`; pipelines
+   every 5 s while one is pending or running; details and jobs reload on refresh or their `On` events
+   (`MrRemote`, `Mrs`, `Pipelines`, `Head`). Polls pause while the window is hidden.
 3. A job log polls with the last accepted byte offset, drains pages marked `more`, and resumes
    that offset after a reconnect. GitHub serves the log only after the job ends; steps show meanwhile.
 4. `mr_comparison` asks `NeedsMrFetch`; if objects are missing, `Call::FetchMr` runs a `Fetch !<n>`

@@ -6,6 +6,7 @@ mod composer;
 mod find;
 mod format;
 mod kept;
+mod late;
 mod layout;
 mod outgoing;
 mod preparing;
@@ -21,10 +22,11 @@ use std::time::{Duration, Instant};
 
 use detached_core::backend::Past;
 use detached_core::limits::Snapshot;
+use detached_core::sessions::MAIN;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    App, AppContext, Context, Div, Entity, EntityId, ExternalPaths, FocusHandle, FollowMode,
+    App, AppContext, Context, Entity, EntityId, ExternalPaths, FocusHandle, FollowMode,
     InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement, Pixels, Render,
     SharedString, Size, Styled, Subscription, Task, WeakEntity, Window, canvas, div, px,
 };
@@ -35,18 +37,19 @@ use kernel::inbox::Messages;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
-use kit::basis::{column, small};
+use kit::basis::column;
 use kit::find::{Find, findable};
 use kit::input::InputContent;
 use kit::input::{InputEvent, TextareaState};
-use kit::tokens::space;
 
 pub(crate) use ask::{AskPicks, ask_card, entry_online, entry_summary};
-pub(crate) use format::{model_name, tool_summary_in, tool_title_in};
+pub(crate) use format::{tool_summary_in, tool_title_in};
+pub(super) use late::{Late, is_settled};
 pub(super) use outgoing::Outgoing;
+pub(crate) use transcript::{doing_now, last_words};
 
 use super::Chat;
-use super::state::{Attached, Composer, Draft, HostDrafts};
+use super::state::{Attached, Composer, HostDrafts};
 use crate::files::DragFile;
 use ask::{Choice, Telling};
 use composer::{Suggest, placeholder};
@@ -71,8 +74,7 @@ pub struct ChatView {
     /// How many items there were when it was last on screen, and when it changed after that.
     read: usize,
     changed: Option<Instant>,
-    /// The agent worked when it was last heard of.
-    cut: bool,
+    kept: kept::Kept,
     /// The item that was found, marked.
     found: Option<At>,
     suggest: Option<Suggest>,
@@ -115,8 +117,8 @@ pub struct ChatView {
     /// The `/clear` whose earlier entries show.
     earlier: Option<usize>,
     _files: Option<Task<()>>,
-    queue_edit: Option<queue::QueueEdit>,
-    queue_removed: Vec<kernel::session::Submission>,
+    queue_edit: Option<queue::Editing>,
+    queue_removed: Vec<queue::Removed>,
     _subscriptions: Vec<Subscription>,
     #[cfg(test)]
     transcript_builds: usize,
@@ -131,13 +133,13 @@ impl ChatView {
         let p = session.read(cx).provider;
         let local = !session.read(cx).is_mirror();
         let Composer { draft, outgoing } = Self::take_up(&session, cx);
-        let mut kept = kept::kept(&session, cx);
+        let kept = kept::Kept::of(&session, cx);
         let mut draft = draft;
         let files = match draft.is_empty() {
             true => {
-                draft.text = InputContent::from(std::mem::take(&mut kept.text));
-                draft.pasted = std::mem::take(&mut kept.pasted);
-                std::mem::take(&mut kept.files)
+                draft.text = InputContent::from(kept.text.clone());
+                draft.pasted = kept.pasted.clone();
+                kept.files.clone()
             }
             false => vec![],
         };
@@ -190,7 +192,7 @@ impl ChatView {
             stick: true,
             read: 0,
             changed: None,
-            cut: kept.cut,
+            kept,
             found: None,
             suggest: None,
             open_work: HashSet::new(),
@@ -207,7 +209,7 @@ impl ChatView {
             picked: HashMap::new(),
             pages: HashMap::new(),
             waiting_ask: None,
-            waiting_picks: AskPicks::default(),
+            waiting_picks: AskPicks::with_digits(),
             telling: None,
             changed_files: HashSet::new(),
             past,
@@ -235,8 +237,9 @@ impl ChatView {
         }
         view.seen = view.transcript(cx).items.len();
         view.read = view.seen;
-        if !files.is_empty() {
-            view.attach(files, false, cx);
+        view.hold_again(files, cx);
+        if let Some(prompt) = super::session::returned(&view.session, cx) {
+            view.put_back(prompt, window, cx);
         }
         view
     }
@@ -299,25 +302,31 @@ impl ChatView {
         if !session.read(cx).is_mirror() {
             super::session::track(session, cx);
             cx.on_release(|view: &mut Self, cx| {
-                if let Some(edit) = view.queue_edit.take() {
-                    view.session
-                        .update(cx, |chat, cx| chat.requeue(edit.original, cx));
+                if let Some(held) = view.queue_edit.take().and_then(|edit| edit.held) {
+                    view.session.update(cx, |chat, cx| chat.requeue(held, cx));
                 }
                 let chat = view.session.read(cx);
-                if kernel::chat::by_id(chat.scope(), chat.id(), cx).is_none() {
-                    kept::forget(&view.session.clone(), cx);
+                let closed = kernel::chat::by_id(chat.scope(), chat.id(), cx).is_none();
+                if closed && !chat.put_away(cx) {
+                    kernel::chat::forget_kept(&chat.ui_key(kernel::chat::DRAFT), cx);
                 }
             })
             .detach();
-            return restored(session, cx);
+            return Composer::default();
         }
         let chat = session.read(cx);
-        let key = (chat.scope().clone(), chat.id().to_owned());
+        let mission = chat.owner().map_or(MAIN, |(_, id)| id).to_owned();
+        let key = (
+            chat.scope().clone(),
+            mission,
+            chat.repo.clone(),
+            chat.number,
+        );
         let saved = cx
             .default_global::<HostDrafts>()
             .0
             .remove(&key)
-            .unwrap_or_else(|| restored(session, cx));
+            .unwrap_or_default();
         cx.on_release(move |view: &mut Self, cx| {
             let draft = view.take_draft(cx);
             if !draft.is_empty() || !view.outgoing.is_empty() {
@@ -351,6 +360,9 @@ impl ChatView {
     fn follow_act(&mut self, cx: &mut Context<Self>) {
         let act = self.act_now(cx);
         if act.is_some() == self.act.is_some() {
+            if self.stopping(cx) {
+                self.act = act;
+            }
             return;
         }
         self.act = act;
@@ -403,6 +415,18 @@ impl ChatView {
     }
 }
 
+/// Whether `view` stands for a chat of another machine that has gone, or that has come since.
+pub(super) fn outdated(view: &gpui_kit::AnyView, cx: &App) -> bool {
+    if let Ok(late) = view.clone().downcast::<Late>() {
+        return late.read(cx).has_come(cx);
+    }
+    let Ok(view) = view.clone().downcast::<ChatView>() else {
+        return false;
+    };
+    let chat = view.read(cx).session.read(cx);
+    chat.is_mirror() && kernel::chat::by_id(chat.scope(), chat.id(), cx).is_none()
+}
+
 /// The local chat `view` shows when it was closed elsewhere, as archiving its session does.
 pub(super) fn ended(view: &gpui_kit::AnyView, cx: &App) -> Option<Entity<Chat>> {
     let chat = view
@@ -420,7 +444,7 @@ impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let chat = self.session.read(cx);
         if chat.is_mirror() && kernel::chat::by_id(chat.scope(), chat.id(), cx).is_none() {
-            return unavailable().into_any_element();
+            return div().into_any_element();
         }
         self.follow(window, cx);
         self.follow_act(cx);
@@ -487,6 +511,7 @@ impl Render for ChatView {
         div()
             .id("chat")
             .test_support()
+            .capture_key_down(cx.listener(Self::digit))
             .relative()
             .w_full()
             .when(!only_foot, |d| d.h_full().child(measure_panel))
@@ -498,30 +523,5 @@ impl Render for ChatView {
             )
             .child(body)
             .into_any_element()
-    }
-}
-
-pub(super) struct Unavailable;
-
-impl Render for Unavailable {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        unavailable()
-    }
-}
-
-fn unavailable() -> Div {
-    div().p(space::MD).child(small("Chat unavailable").dim())
-}
-
-/// The composer refilled with the prompt the chat handed back, if any.
-fn restored(session: &Entity<Chat>, cx: &mut App) -> Composer {
-    let prompt = super::session::returned(session, cx).unwrap_or_default();
-    Composer {
-        draft: Draft {
-            text: InputContent::from(prompt.text),
-            attached: prompt.parts.into_iter().map(Attached::restored).collect(),
-            ..Draft::default()
-        },
-        outgoing: Vec::new(),
     }
 }

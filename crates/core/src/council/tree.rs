@@ -609,7 +609,7 @@ pub fn export(
 #[cfg(not(unix))]
 pub fn export(_: &Env, _: &Path, _: &str, _: &Path, _: &dyn Fn() -> bool) -> Result<()> {
     Err(Error::Other(
-        "An untrusted run needs WSL here, which this build does not run yet".into(),
+        "A read-only run needs WSL here, which this build does not run yet".into(),
     ))
 }
 

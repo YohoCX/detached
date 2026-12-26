@@ -26,6 +26,7 @@ mod pipelines;
 fn show(cx: &mut VisualTestContext, name: &str) {
     cx.workspace(|w, cx| {
         let repo = w
+            .view(cx)
             .repos()
             .iter()
             .find(|r| r.name == name)
@@ -38,8 +39,9 @@ fn show(cx: &mut VisualTestContext, name: &str) {
 }
 
 fn repo_path(cx: &mut VisualTestContext, name: &str) -> String {
-    cx.workspace(|w, _| {
-        w.repos()
+    cx.workspace(|w, cx| {
+        w.view(cx)
+            .repos()
             .iter()
             .find(|r| r.name == name)
             .unwrap()
@@ -62,7 +64,7 @@ fn pick_menu_item(cx: &mut VisualTestContext, name: &str) {
 }
 
 fn shown_mr(cx: &mut VisualTestContext) -> Option<u64> {
-    match cx.workspace(|w, _| w.shown().cloned()) {
+    match cx.workspace(|w, cx| w.view(cx).shown().cloned()) {
         Some(Doc::Mr { number, .. }) => Some(number),
         _ => None,
     }
@@ -203,8 +205,12 @@ fn the_gitlab_list_row_opens_the_mr(cx: &mut TestAppContext) {
     act(cx, "nav.back");
     wait_until(cx, |cx| label(cx, row).is_some());
 
-    let (core, repo) =
-        cx.workspace(|w, cx| (kernel::core(cx).clone(), w.current().unwrap().to_string()));
+    let (core, repo) = cx.workspace(|w, cx| {
+        (
+            kernel::core(cx).clone(),
+            w.view(cx).current().unwrap().to_string(),
+        )
+    });
     let head_sha = api::get_mr(&core, &repo, 1).unwrap().head_sha;
     api::mr_action(&core, &repo, 1, &MrAction::Approve { head_sha }).unwrap();
     cx.click("mrs.refresh");
@@ -222,7 +228,7 @@ fn the_create_form_waits_for_a_status_not_read_yet(cx: &mut TestAppContext) {
     act(cx, "mr.create");
     pick_checkout(cx, "gitlab");
     wait_until(cx, |cx| cx.find("mr.form").is_some());
-    let from = label(cx, "mr.from");
+    let from = label(cx, ("mr.from", 0usize));
     assert_eq!(from.as_deref(), Some("group/app:topic into group/app"));
 }
 
@@ -264,10 +270,10 @@ fn creates_an_mr_from_the_current_branch(cx: &mut TestAppContext) {
     wait_until(cx, |cx| cx.find("mr.form").is_some());
     let typed = value(cx, "mr.description");
     assert_eq!(typed.as_deref(), Some(""), "dropped by Cancel");
-    let from = label(cx, "mr.from");
+    let from = label(cx, ("mr.from", 0usize));
     assert_eq!(from.as_deref(), Some("group/app:topic into group/app"));
     assert_eq!(value(cx, "mr.title").as_deref(), Some("topic work"));
-    assert_eq!(value(cx, "mr.target").as_deref(), Some("main"));
+    assert_eq!(label(cx, ("mr.target", 0usize)).as_deref(), Some("main"));
     assert_eq!(text_in(cx, "mr.title").unwrap().focused(), Some(true));
     let draft = |cx: &mut VisualTestContext| cx.find("mr.draft").unwrap().checked();
     assert_eq!(draft(cx), Some(false));
@@ -317,7 +323,7 @@ fn an_ambiguous_host_says_so_and_settings_picks_the_account(cx: &mut TestAppCont
         w.within(("menu", 0usize)).click(("option", n), cx);
     });
     settle(cx);
-    let repo = cx.workspace(|w, _| w.current().unwrap().to_string());
+    let repo = cx.workspace(|w, cx| w.view(cx).current().unwrap().to_string());
     wait_until(cx, |_| {
         api::get_settings(&core).forge_accounts.contains_key(&repo)
     });
@@ -367,7 +373,7 @@ fn mr_create_without_an_upstream_says_so(cx: &mut TestAppContext) {
     let cx = &mut app;
     assert!(cx.update(|w, cx| actions::run(w, cx, "mr.create")));
     let text = "Push this branch first, then create its merge request";
-    assert_eq!(said(cx).as_deref(), Some(text));
+    wait_until(cx, |cx| said(cx).as_deref() == Some(text));
     assert!(cx.find("mr.new").is_none() && cx.find("mr.chip").is_none());
 }
 
@@ -408,7 +414,7 @@ fn the_list_filters_searches_and_polls_every_60_s(cx: &mut TestAppContext) {
 /// Shows MR 1 of the forge repo `name`, loaded.
 fn open_mr(cx: &mut VisualTestContext, name: &str) {
     show(cx, name);
-    let repo = cx.workspace(|w, _| w.current().unwrap().to_string());
+    let repo = cx.workspace(|w, cx| w.view(cx).current().unwrap().to_string());
     cx.workspace(|w, cx| w.show(Doc::Mr { repo, number: 1 }, cx));
     wait_until_or(
         cx,
@@ -418,7 +424,7 @@ fn open_mr(cx: &mut VisualTestContext, name: &str) {
                 "name={name:?}, title={:?}, state={:?}, shown={:?}",
                 label(cx, "mr.title"),
                 label(cx, "mr.state"),
-                cx.workspace(|w, _| w.shown().cloned()),
+                cx.workspace(|w, cx| w.view(cx).shown().cloned()),
             )
         },
     );
@@ -996,7 +1002,7 @@ fn mr_list_repo_picker_all_repos_disambiguated_tabs_and_settings(cx: &mut TestAp
                 .any(|t| t.starts_with("#1 · "))
     });
     assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
+        cx.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(gitlab.clone())
     );
 
@@ -1008,7 +1014,7 @@ fn mr_list_repo_picker_all_repos_disambiguated_tabs_and_settings(cx: &mut TestAp
         label(cx, gh_tab.clone()).as_deref() == Some("github · #1 Add feature")
     });
     assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
+        cx.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(gitlab.clone())
     );
 
@@ -1030,7 +1036,7 @@ fn mr_list_repo_picker_all_repos_disambiguated_tabs_and_settings(cx: &mut TestAp
     });
     assert_eq!(requested(&forge, "/ghe/api/graphql"), gh_before_all);
     assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
+        cx.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(gitlab.clone())
     );
 
@@ -1058,7 +1064,7 @@ fn mr_list_repo_picker_all_repos_disambiguated_tabs_and_settings(cx: &mut TestAp
             && label(cx, gh_tab.clone()).as_deref() == Some("github · #1 Add feature")
     });
     assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
+        cx.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(gitlab.clone())
     );
 
@@ -1088,9 +1094,43 @@ fn mr_list_repo_picker_all_repos_disambiguated_tabs_and_settings(cx: &mut TestAp
         cx.find(gl_job.clone()).is_some() && cx.find(gh_job.clone()).is_some()
     });
     assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
+        cx.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(gitlab)
     );
+}
+
+#[gpui_kit::test]
+fn all_repositories_name_the_one_with_the_trouble_and_offer_to_connect(cx: &mut TestAppContext) {
+    let (mut app, _forge, _) = open_forge_setup(cx, |sb, _, _| {
+        for account in api::list_accounts(&sb.state).unwrap() {
+            api::remove_account(&sb.state, &account.id).unwrap();
+        }
+        repo(sb, "alone");
+    });
+    let cx = &mut app;
+    let views = [
+        ("panel.mergeRequests", "mrs", "merge requests"),
+        ("panel.pipelines", "pipelines", "pipelines"),
+    ];
+    for (action, view, what) in views {
+        act(cx, action);
+        let picker = match view {
+            "mrs" => "mrs.repo",
+            _ => "pipelines.repo",
+        };
+        wait_until(cx, |cx| cx.find(picker).is_some());
+        pick_repo(cx, picker, "All repos");
+        wait_until(cx, |cx| cx.find("forge.connect").is_some());
+        let says = label(cx, format!("{view}.setup")).unwrap();
+        let of = ["gitlab", "github"]
+            .map(|repo| format!("Connect GitLab or GitHub to see {what} of {repo}"));
+        assert!(of.contains(&says), "{says}");
+        cx.click("forge.connect");
+        wait_until(cx, |cx| {
+            cx.find("settings.accounts").is_some_and(|a| a.visible())
+        });
+        cx.press("escape");
+    }
 }
 
 #[gpui_kit::test]
@@ -1125,7 +1165,7 @@ fn connect_without_an_account_opens_accounts_over_the_list_and_keeps_the_reposit
     assert!(cx.find("settings").is_none_or(|s| !s.visible()));
     assert!(cx.find("mrs.setup").is_some());
     assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
+        cx.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(gitlab)
     );
 }
@@ -1169,7 +1209,7 @@ fn pick_checkout(cx: &mut VisualTestContext, name: &str) {
 }
 
 #[gpui_kit::test]
-fn mr_create_targets_focused_view_repo_and_switches_repo_in_form(cx: &mut TestAppContext) {
+fn mr_create_targets_focused_view_repo_and_offers_the_others_in_form(cx: &mut TestAppContext) {
     let (mut app, forge, _) = open_forge(cx);
     let cx = &mut app;
     let (gitlab, github) = on_topic(cx);
@@ -1184,24 +1224,29 @@ fn mr_create_targets_focused_view_repo_and_switches_repo_in_form(cx: &mut TestAp
     // Global `mr.create` resolves via focused view (`github`), not `Workspace::current()` (`gitlab`).
     assert!(cx.update(|w, cx| actions::run(w, cx, "mr.create")));
     wait_until(cx, |cx| {
-        label(cx, "mr.from").as_deref() == Some("owner/app:topic into owner/app")
-            && label(cx, "mr.repo").as_deref() == Some("github")
+        label(cx, ("mr.from", 0usize)).as_deref() == Some("owner/app:topic into owner/app")
+            && label(cx, ("mr.repo", 0usize)).as_deref() == Some("github")
     });
     assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
+        cx.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(gitlab.clone())
     );
 
-    // Switch target repo in place inside the Create MR form to gitlab, then back to github.
-    pick_repo(cx, "mr.repo", "gitlab");
+    // Another repository can go in its place; the title nobody typed is of the first one.
+    let checked =
+        |cx: &mut VisualTestContext, at: usize| cx.find(("mr.repo", at)).unwrap().checked();
+    assert_eq!(label(cx, ("mr.repo", 1usize)).as_deref(), Some("gitlab"));
+    assert_eq!(checked(cx, 1), Some(false));
+    cx.click(("mr.repo", 1usize));
+    cx.click(("mr.repo", 0usize));
     wait_until(cx, |cx| {
-        label(cx, "mr.from").as_deref() == Some("group/app:topic into group/app")
+        label(cx, ("mr.from", 1usize)).as_deref() == Some("group/app:topic into group/app")
             && value(cx, "mr.title").as_deref() == Some("gitlab topic")
     });
-    pick_repo(cx, "mr.repo", "github");
+    cx.click(("mr.repo", 1usize));
+    cx.click(("mr.repo", 0usize));
     wait_until(cx, |cx| {
-        label(cx, "mr.from").as_deref() == Some("owner/app:topic into owner/app")
-            && value(cx, "mr.title").as_deref() == Some("github topic")
+        value(cx, "mr.title").as_deref() == Some("github topic")
     });
 
     wait_until(cx, |cx| ready(cx, "mr.submit"));
@@ -1223,9 +1268,42 @@ fn mr_create_targets_focused_view_repo_and_switches_repo_in_form(cx: &mut TestAp
         forge.writes()
     );
     assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
+        cx.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(gitlab)
     );
+}
+
+#[gpui_kit::test]
+fn one_form_opens_the_requests_of_several_repositories(cx: &mut TestAppContext) {
+    let (mut app, forge, mut seed) = open_forge(cx);
+    let cx = &mut app;
+    on_topic(cx);
+    let gitlab = cx.sb.forge_dir().join("gitlab");
+    (cx.sb).git(&gitlab, &["update-ref", "refs/remotes/origin/next", "HEAD"]);
+    act(cx, "mr.create");
+    pick_checkout(cx, "gitlab");
+    wait_until(cx, |cx| cx.find("mr.form").is_some());
+    cx.click(("mr.repo", 1usize));
+    cx.click(("mr.target", 0usize));
+    pick_branch(cx, "next");
+    assert_eq!(label(cx, ("mr.target", 0usize)).as_deref(), Some("next"));
+    cx.click("mr.title");
+    cx.press("secondary-a");
+    cx.input("Both at once");
+    wait_until(cx, |cx| ready(cx, "mr.submit"));
+    seed.projects.pop();
+    forge.reset(seed);
+    cx.click("mr.submit");
+
+    // What was refused stays with its reason and its words.
+    wait_until(cx, |cx| cx.find(("mr.error", 0usize)).is_some());
+    assert_eq!(label(cx, ("mr.repo", 0usize)), None, "one is left");
+    let why = label(cx, ("mr.error", 0usize)).unwrap();
+    assert!(why.contains("404"), "{why}");
+    assert_eq!(value(cx, "mr.title").as_deref(), Some("Both at once"));
+    let body = json!({ "source_branch": "topic", "target_branch": "next", "title": "Both at once", "description": "" });
+    let api = "/gitlab/api/v4/projects/group/app/merge_requests";
+    assert!(wrote(&forge, api, Some(body)), "{:?}", forge.writes());
 }
 
 #[gpui_kit::test]
@@ -1238,11 +1316,11 @@ fn mr_create_asks_checkout_from_all_repos_and_overview(cx: &mut TestAppContext) 
     act(cx, "mr.create");
     pick_checkout(cx, "github");
     wait_until(cx, |cx| {
-        label(cx, "mr.from").as_deref() == Some("owner/app:topic into owner/app")
-            && label(cx, "mr.repo").as_deref() == Some("github")
+        label(cx, ("mr.from", 0usize)).as_deref() == Some("owner/app:topic into owner/app")
+            && label(cx, ("mr.repo", 0usize)).as_deref() == Some("github")
     });
     assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
+        cx.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(gitlab.clone())
     );
     cx.click("mr.cancel");
@@ -1259,11 +1337,11 @@ fn mr_create_asks_checkout_from_all_repos_and_overview(cx: &mut TestAppContext) 
     assert!(cx.update(|w, cx| actions::run(w, cx, "mr.create")));
     pick_checkout(cx, "github");
     wait_until(cx, |cx| {
-        label(cx, "mr.from").as_deref() == Some("owner/app:topic into owner/app")
-            && label(cx, "mr.repo").as_deref() == Some("github")
+        label(cx, ("mr.from", 0usize)).as_deref() == Some("owner/app:topic into owner/app")
+            && label(cx, ("mr.repo", 0usize)).as_deref() == Some("github")
     });
     assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
+        cx.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(gitlab.clone())
     );
     cx.click("mr.cancel");
@@ -1275,11 +1353,11 @@ fn mr_create_asks_checkout_from_all_repos_and_overview(cx: &mut TestAppContext) 
     assert!(cx.update(|w, cx| actions::run(w, cx, "mr.create")));
     pick_checkout(cx, "github");
     wait_until(cx, |cx| {
-        label(cx, "mr.from").as_deref() == Some("owner/app:topic into owner/app")
-            && label(cx, "mr.repo").as_deref() == Some("github")
+        label(cx, ("mr.from", 0usize)).as_deref() == Some("owner/app:topic into owner/app")
+            && label(cx, ("mr.repo", 0usize)).as_deref() == Some("github")
     });
     assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
+        cx.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(gitlab)
     );
 }
@@ -1290,7 +1368,9 @@ fn the_page_of_merge_requests_creates_in_its_repository(cx: &mut TestAppContext)
     let cx = &mut app;
     on_topic(cx);
     let form_of = |cx: &mut VisualTestContext, repo: &str| {
-        wait_until(cx, |cx| label(cx, "mr.repo").as_deref() == Some(repo));
+        wait_until(cx, |cx| {
+            label(cx, ("mr.repo", 0usize)).as_deref() == Some(repo)
+        });
         cx.click("mr.cancel");
         wait_until(cx, |cx| cx.find("mr.form").is_none());
     };
@@ -1331,7 +1411,7 @@ fn a_mission_without_a_repository_lists_the_requests_of_the_workspace(cx: &mut T
     });
     let cx = &mut app;
     enter_room(cx, &mission);
-    assert!(cx.workspace(|w, _| w.session_repos().is_empty()));
+    assert!(cx.workspace(|w, cx| w.view(cx).session_repos().is_empty()));
 
     act(cx, "panel.mergeRequests");
     // One request of each repository, both with the number 1.

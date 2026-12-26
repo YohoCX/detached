@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value;
 
 use crate::capped::CapMap;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, unread};
 use crate::git::runner::{self, Kind, out};
 use crate::sessions::Workset;
 use crate::state::{AppState, Cancel};
@@ -47,10 +47,13 @@ pub fn verify(provider: &Provider, base_url: &str, token: &str) -> VerifyResult 
             (req.header("PRIVATE-TOKEN", token), "username")
         }
     };
-    let failed = |status, error: String| VerifyResult::Failed { status, error };
+    let failed = |status, error: String| VerifyResult::Failed {
+        status,
+        error: error.into(),
+    };
     let mut resp = match req.call() {
         Ok(r) => r,
-        Err(e) => return failed(None, e.to_string()),
+        Err(e) => return failed(None, unread(base_url, &e).to_string()),
     };
     let status = resp.status();
     if !status.is_success() {
@@ -99,6 +102,14 @@ pub trait Forge: Sync {
 const LIST: usize = 50;
 const DONE_CAP: usize = 256;
 
+/// Whether an API base answers, in unix seconds.
+#[derive(Default)]
+struct Heard {
+    last: i64,
+    /// Until when reads leave it alone, as it did not answer.
+    silent: i64,
+}
+
 /// What the forges told us, kept for the session.
 #[derive(Default)]
 pub struct Cache {
@@ -106,6 +117,7 @@ pub struct Cache {
     done: Mutex<CapMap<String, MergeRequest, DONE_CAP>>,
     /// Per API base: until when (unix seconds) it rate-limits us.
     limited: Mutex<BTreeMap<String, i64>>,
+    heard: Mutex<BTreeMap<String, Heard>>,
     /// GitHub GETs by account and URL: the ETag and the reply it came with.
     etags: Mutex<http::Etags>,
 }
@@ -571,7 +583,7 @@ pub fn default_branch(state: &AppState, repo: &Path) -> Option<String> {
     {
         return Some(branch);
     }
-    let raw = crate::git::diff::default_base(&state.env(), repo).ok()?;
+    let raw = crate::git::compare::default_base(&state.env(), repo).ok()?;
     let branch = if let Some(rest) = raw.strip_prefix("refs/remotes/") {
         rest.split_once('/').map_or(rest, |(_, b)| b)
     } else {

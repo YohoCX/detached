@@ -1,6 +1,6 @@
 //! Between Read and Edit. Markdown is read as it looks, in place of its source.
 
-use gpui_kit::{App, AppContext, Entity, Window};
+use gpui_kit::{AnyElement, App, AppContext, Context, Entity, IntoElement, Window};
 use kernel::calls::Scope;
 use kernel::ui_state;
 use kit::markdown::Markdown;
@@ -30,6 +30,21 @@ pub(super) fn rendered(
         shown.read(cx).focus_handle(cx).focus(window, cx);
     }
     shown
+}
+
+/// `preview` in place of its source, which `find` shows to look for words there.
+pub(super) fn shown<V: 'static>(
+    preview: &Entity<Markdown>,
+    find: fn(&mut V, &mut Window, &mut Context<V>),
+    window: &mut Window,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    let (view, at) = (cx.weak_entity(), preview.read(cx).focus_handle(cx));
+    let open = move |window: &mut Window, cx: &mut App| {
+        view.update(cx, |view, cx| find(view, window, cx)).ok();
+    };
+    kit::find::drawn(preview.entity_id(), move |_| at.clone(), open, window, cx);
+    preview.clone().into_any_element()
 }
 
 /// Goes to Edit or to Read, at the line in sight. `markdown` is its place when the file is one, and

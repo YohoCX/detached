@@ -7,7 +7,7 @@ use gpui::{App, Context, Entity, EntityId};
 
 use super::index::title_of;
 use super::{Chat, State};
-use crate::session::{self, Answer, End, Item, PromptState, Session, State as Run};
+use crate::session::{Answer, End, Item, PromptState, Session, State as Run};
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Summary {
@@ -51,14 +51,7 @@ impl Chat {
             return false;
         };
         let messages = crate::inbox::Messages::in_scope(&self.scope, cx);
-        let group = messages.and_then(|m| m.group(id));
-        let includes = |member: &str| {
-            member == id || group.is_some_and(|g| g.members.iter().any(|m| m == member))
-        };
-        session::plan_loop::plans(&self.scope, cx).any(|p| {
-            p.state != session::plan_loop::StepState::Stopping
-                && (includes(&p.conductor) || p.step.worker.as_deref().is_some_and(includes))
-        }) || messages.is_some_and(|m| m.has_worker(id, &self.scope, cx))
+        messages.is_some_and(|m| m.has_worker(id, &self.scope, cx))
     }
 
     /// Stops the group's turns, returns queued prompts, and closes sessions without per-task stop.
@@ -228,6 +221,14 @@ impl Chat {
             .or(self.topic.as_deref())
     }
 
+    /// Its agent's last words, as markdown.
+    pub fn last_said<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
+        self.feed(cx).rev().find_map(|(_, item)| match item {
+            Item::Text(text) => Some(text.trim()).filter(|text| !text.is_empty()),
+            _ => None,
+        })
+    }
+
     /// The title its owner or its agent gave it.
     pub fn title<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
         self.title
@@ -258,10 +259,6 @@ impl Chat {
             current: self.current().map(Entity::entity_id),
         }
     }
-}
-
-pub fn done(stop: Option<StopReason>) -> bool {
-    stop.is_some_and(|s| s != StopReason::Cancelled)
 }
 
 pub(super) fn has_messages(items: &[Item]) -> bool {

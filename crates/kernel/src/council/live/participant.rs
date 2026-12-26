@@ -7,12 +7,12 @@ use detached_core::council::mode::{self, Stage};
 use detached_core::council::record::Event;
 use detached_core::host::Act;
 use detached_core::run_record::TurnRecord;
-use gpui::{Context, Entity};
+use gpui::{App, Context, Entity};
 
 use super::{Council, Status, write_pointer};
 use crate::blocking;
 use crate::host::{Identity, Scope};
-use crate::session::{self, Answer, Item, Seat, Session};
+use crate::session::{self, Answer, Item, Seat, Session, Told, limits};
 
 const CONTINUE: &str = "You were interrupted. Go on where you left off: report what you have not \
     reported yet through the tools, then call `done`.";
@@ -33,6 +33,7 @@ impl Council {
         let (provider, model) = mode::provider(&l.model);
         let mut spec = Spec::new(provider, &l.cwd.display().to_string(), kind);
         (spec.model, spec.effort) = (model.map(String::from), Some(l.effort.clone()));
+        spec.council = true;
         spec.mode = match (trusted, is_scout) {
             (_, true) => debate::scout_mode(provider).as_str(),
             (true, false) => detached_core::backend::Mode::Full.as_str(),
@@ -95,6 +96,7 @@ impl Council {
             lenses: vec![],
             stage: l.stage,
             model: l.model.clone(),
+            effort: l.effort.clone(),
             actual: None,
             attempt: l.attempt,
             session: past.clone(),
@@ -104,7 +106,13 @@ impl Council {
         self.exits.push(exit);
         let s = Session::open_council(spec, past, seat, &self.scope, cx);
         let watched = name.to_string();
-        let watch = cx.observe(&s, move |p, s, cx| p.watch(&watched, s, cx));
+        let mut told = Told::default();
+        let watch = cx.observe(&s, move |p, s, cx| {
+            if told.news(s.read(cx)) {
+                cx.notify();
+            }
+            p.watch(&watched, s, cx)
+        });
         let now = Self::now(cx);
         let l = &mut self.live[i];
         (l.session, l._watch, l.status, l.last) = (Some(s), Some(watch), Status::Running, now);
@@ -142,7 +150,6 @@ impl Council {
                 text,
             )
         };
-        cx.notify();
         let now = Self::now(cx);
         let l = &mut self.live[i];
         l.read += items.len();
@@ -291,6 +298,9 @@ impl Council {
         {
             return self.fail(name, format!("It called `done` without {what}."), cx);
         }
+        if self.live[i].reported && self.saw_nothing(i, cx) {
+            return self.fail(name, "Every command it ran was refused.".into(), cx);
+        }
         if self.live[i].reported {
             if self.live[i].role == debate::SCOUT_ROLE {
                 self.record_scout_fact(name, cx);
@@ -300,18 +310,30 @@ impl Council {
             self.close(i, cx);
             return self.schedule(cx);
         }
-        self.live[i].prompted = false;
         match failure {
-            Some(backend::Failure {
-                cause: Some(Cause::RateLimited { resets }),
-                ..
-            }) => self.back_off(Some(resets), cx),
             Some(f) if f.cause == Some(Cause::OutOfExtraUsage) => {
+                self.live[i].prompted = false;
                 self.until = None;
                 let (provider, _) = mode::provider(&self.live[i].model);
                 self.pause(provider.out_of_extra_usage(), cx);
             }
-            Some(f) if limited(&f.text) => self.back_off(None, cx),
+            Some(f) if limits::limited(&f) => {
+                let Some(s) = &self.live[i].session else {
+                    return;
+                };
+                let resets = limits::reset_after(s.read(cx), &f, cx);
+                let name = name.to_string();
+                self.task(cx, async move |this, cx| {
+                    let resets = resets.await;
+                    this.update(cx, |p, cx| {
+                        p.back_off(resets, cx);
+                        if let Some(i) = p.find(&name) {
+                            p.live[i].prompted = false;
+                        }
+                    })
+                    .ok();
+                });
+            }
             Some(f) => self.fail(name, format!("The turn failed: {}", f.text), cx),
             None => self.fail(name, session::NO_DONE.into(), cx),
         }
@@ -341,6 +363,17 @@ impl Council {
             Stage::Rank if unranked() => Some("ranking every idea"),
             _ => None,
         }
+    }
+
+    /// A finder that found nothing because none of its commands was let through.
+    fn saw_nothing(&self, i: usize, cx: &App) -> bool {
+        let l = &self.live[i];
+        let finds = l.stage == Stage::Find
+            && l.role != debate::SCOUT_ROLE
+            && (self.prepared.as_ref()).is_some_and(|p| !p.mode.sides());
+        let session = l.session.as_ref();
+        let ran = session.map_or(l.ran, |s| ran(s.read(cx), l.ran));
+        finds && l.raised == 0 && ran == Some(false)
     }
 
     fn act(&mut self, name: &str, act: Act, cx: &mut Context<Self>) {
@@ -449,15 +482,12 @@ impl Council {
             | Act::Send(_)
             | Act::Watch(_)
             | Act::Council(_)
-            | Act::Mission(_)
             | Act::Finish(_)
             | Act::FinishSession(_)
             | Act::Assemble(_)
             | Act::Work(_)
             | Act::Answer(_)
-            | Act::Loop(_)
-            | Act::ResumeLoop(_)
-            | Act::StopLoop(_)
+            | Act::Gone(_)
             | Act::ReportStep(_)
             | Act::AskLead(_)
             | Act::Track(_)
@@ -500,6 +530,7 @@ impl Council {
         let l = &mut self.live[i];
         l._watch = None;
         if let Some(s) = l.session.take() {
+            l.ran = ran(s.read(cx), l.ran);
             let record = s.update(cx, |s, cx| {
                 s.end(cx);
                 s.last_run().cloned()
@@ -507,6 +538,22 @@ impl Council {
             self.record_turn(i, record, cx);
         }
     }
+}
+
+/// Whether a command was let through since `s` opened or `before`; None when it ran none.
+fn ran(s: &Session, before: Option<bool>) -> Option<bool> {
+    let items = s.items.iter().skip(s.history);
+    let refused = |t: &Tool| {
+        t.status.as_deref() == Some("denied")
+            || items.clone().any(|i| {
+                matches!(i, Item::Ask { tool, answer: Answer::Rejected, .. } if tool.id == t.id)
+            })
+    };
+    let commands = items.clone().filter_map(|i| match i {
+        Item::Tool(t) if t.is_command() => Some(!refused(t)),
+        _ => None,
+    });
+    commands.chain(before).reduce(|a, b| a || b)
 }
 
 /// A tool call is still out in the running turn.
@@ -532,10 +579,4 @@ pub(crate) fn last_sentence(text: &str) -> String {
     let end = t.char_indices().last().map_or(0, |(i, _)| i);
     let cut = t[..end].rfind(['.', '!', '?', '\n']).map_or(0, |i| i + 1);
     t[cut..].trim().chars().take(160).collect()
-}
-
-/// A failure that reads as a rate limit.
-fn limited(text: &str) -> bool {
-    let t = text.to_lowercase();
-    t.contains("rate limit") || t.contains("rate_limit") || t.contains("429")
 }

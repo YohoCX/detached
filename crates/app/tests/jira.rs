@@ -1,6 +1,7 @@
 use crate::common::*;
 use detached_app::{actions, dock, settings};
 use detached_core::api;
+use detached_core::git::testutil::Sandbox;
 use detached_core::jira::{self, JiraAccountInput, JiraFlavor};
 use detached_core::types::{AccountInput, Provider};
 use detached_forge_fake::{Forge, Kind, Mr, MrState, Project, Seed};
@@ -109,7 +110,7 @@ fn add_jira_account_list_issues_open_create_branch_and_start_chat_with_brief(
     });
 
     // Create branch from DET-101 in the workspace repo.
-    let app_repo = cx.workspace(|w, _| w.repos()[0].path.clone());
+    let app_repo = cx.workspace(|w, cx| w.view(cx).repos()[0].path.clone());
     cx.click("jira.createBranch");
     wait_until(cx, |cx| {
         cx.read(|cx| {
@@ -372,7 +373,7 @@ fn create_mr_offers_opt_in_jira_transition_and_remembers_per_project(cx: &mut Te
     let cx = &mut app;
 
     // Submitting with `mr.jiraMove` left unchecked creates the MR without moving the Jira issue.
-    let app_repo = cx.workspace(|w, _| w.repos()[0].path.clone());
+    let app_repo = cx.workspace(|w, cx| w.view(cx).repos()[0].path.clone());
     cx.sb.git(
         std::path::Path::new(&app_repo),
         &["switch", "DET-101-unchecked"],
@@ -511,7 +512,7 @@ fn agent_jira_transition_shows_confirmation_card_and_approve_applies_it(cx: &mut
     let cx = &mut app;
 
     // Open a chat on the repo and send a scripted detached_act jira transition.
-    let app_repo = cx.workspace(|w, _| w.repos()[0].path.clone());
+    let app_repo = cx.workspace(|w, cx| w.view(cx).repos()[0].path.clone());
     cx.workspace(|w, cx| w.set_current(Some(app_repo), cx));
     cx.update(|w, cx| actions::dispatch(w, cx, "agent.chat"));
     wait_until(cx, |cx| cx.find("chat.composer").is_some());
@@ -737,7 +738,7 @@ fn jira_board_columns_keyboard_drag_context_menu_unmatched_and_filters(cx: &mut 
     assert!(label(cx, "jira.board.card.DET-101").is_some_and(|l| l.contains("(Done)")));
 
     // Filter hides non-matching cards.
-    type_into(cx, "jira.board.filter", "timeout");
+    type_into(cx, "jira.board.filter", "timeout det101");
     wait_until(cx, |cx| {
         cx.find("jira.board.card.DET-101").is_some() && cx.find("jira.board.card.DET-102").is_none()
     });
@@ -906,7 +907,7 @@ fn jira_board_mr_chip_filters_board_switch_keys_and_rollback(cx: &mut TestAppCon
         .unwrap();
     });
     let cx = &mut app;
-    let repo_path = cx.workspace(|w, _| w.repos()[0].path.clone());
+    let repo_path = cx.workspace(|w, cx| w.view(cx).repos()[0].path.clone());
 
     // Wait for the top bar's current_mr resource to load for the tracked branch.
     wait_until(cx, |cx| {
@@ -1488,56 +1489,63 @@ fn jira_detail_ordered_actions_people_block_and_authenticated_avatars(cx: &mut T
     );
 }
 
+/// `app` on `feat/spec-rewrite`, with an own commit of DET-101 on `feat/own-commit`, a branch named
+/// after DET-102, and OPS-7 in the base alone.
+fn branches_of_issues(sb: &Sandbox, cloud_url: &str) {
+    let r = repo(sb, "app");
+    // Base branch `dev` whose tip is a merge commit naming known key OPS-7.
+    sb.git(&r, &["switch", "-qc", "dev"]);
+    sb.git(&r, &["switch", "-qc", "feat/OPS-7"]);
+    sb.commit(&r, "ops.txt", "1\n", "OPS-7 deploy change");
+    sb.git(&r, &["switch", "-q", "dev"]);
+    sb.git(
+        &r,
+        &[
+            "merge",
+            "--no-ff",
+            "-q",
+            "feat/OPS-7",
+            "-m",
+            "Merge branch 'feat/OPS-7' into 'dev'",
+        ],
+    );
+    sb.git(&r, &["branch", "-D", "feat/OPS-7"]);
+
+    // Branch with its own non-merge commit naming DET-101.
+    sb.git(&r, &["switch", "-qc", "feat/own-commit", "dev"]);
+    sb.commit(&r, "own.txt", "1\n", "DET-101 rewrite login");
+
+    // Branch named with DET-102, cut from dev with no own commits.
+    sb.git(&r, &["branch", "feat/DET-102-named", "dev"]);
+
+    // New branch cut from dev with no own commits (tip is dev's merge commit naming OPS-7).
+    sb.git(&r, &["switch", "-qc", "feat/spec-rewrite", "dev"]);
+    issues_account(sb, cloud_url);
+}
+
+pub fn issues_account(sb: &Sandbox, cloud_url: &str) {
+    jira::save_account(
+        &sb.state,
+        JiraAccountInput {
+            id: None,
+            flavor: JiraFlavor::Cloud,
+            base_url: cloud_url.into(),
+            email: "dev@example.com".into(),
+            label: "Work Cloud".into(),
+            token: Some("jira-cloud-token".into()),
+        },
+    )
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn branch_issue_chip_uses_branch_name_or_own_non_merge_commits_only(cx: &mut TestAppContext) {
     let forge = Forge::start().unwrap();
     let cloud_url = forge.jira_cloud();
-    let mut app = open_app_with(cx, |sb| {
-        let r = repo(sb, "app");
-        // Base branch `dev` whose tip is a merge commit naming known key OPS-7.
-        sb.git(&r, &["switch", "-qc", "dev"]);
-        sb.git(&r, &["switch", "-qc", "feat/OPS-7"]);
-        sb.commit(&r, "ops.txt", "1\n", "OPS-7 deploy change");
-        sb.git(&r, &["switch", "-q", "dev"]);
-        sb.git(
-            &r,
-            &[
-                "merge",
-                "--no-ff",
-                "-q",
-                "feat/OPS-7",
-                "-m",
-                "Merge branch 'feat/OPS-7' into 'dev'",
-            ],
-        );
-        sb.git(&r, &["branch", "-D", "feat/OPS-7"]);
-
-        // Branch with its own non-merge commit naming DET-101.
-        sb.git(&r, &["switch", "-qc", "feat/own-commit", "dev"]);
-        sb.commit(&r, "own.txt", "1\n", "DET-101 rewrite login");
-
-        // Branch named with DET-102, cut from dev with no own commits.
-        sb.git(&r, &["branch", "feat/DET-102-named", "dev"]);
-
-        // New branch cut from dev with no own commits (tip is dev's merge commit naming OPS-7).
-        sb.git(&r, &["switch", "-qc", "feat/spec-rewrite", "dev"]);
-
-        jira::save_account(
-            &sb.state,
-            JiraAccountInput {
-                id: None,
-                flavor: JiraFlavor::Cloud,
-                base_url: cloud_url.clone(),
-                email: "dev@example.com".into(),
-                label: "Work Cloud".into(),
-                token: Some("jira-cloud-token".into()),
-            },
-        )
-        .unwrap();
-    });
+    let mut app = open_app_with(cx, |sb| branches_of_issues(sb, &cloud_url));
     let cx = &mut app;
     open_all(cx);
-    let app_repo = cx.workspace(|w, _| w.repos()[0].path.clone());
+    let app_repo = cx.workspace(|w, cx| w.view(cx).repos()[0].path.clone());
 
     // Open Branches picker: own-commit and named branches show chips, base-tip merge branch does not.
     cx.update(|w, cx| actions::dispatch(w, cx, "vcs.checkout"));
@@ -1604,6 +1612,62 @@ fn branch_issue_chip_uses_branch_name_or_own_non_merge_commits_only(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn an_issue_is_found_by_the_own_commits_of_a_branch_on_another_machine(cx: &mut TestAppContext) {
+    let forge = Forge::start().unwrap();
+    let cloud_url = forge.jira_cloud();
+    let mut host = cx.new_app();
+    let mut home = open_app_with(&mut host, |sb| branches_of_issues(sb, &cloud_url));
+    let app_repo = home.workspace(|w, cx| w.view(cx).repos()[0].path.clone());
+    let workspace = home.workspace(|w, cx| w.view(cx).local_id().workspace.clone());
+    let mut client = open_app_with(cx, |sb| drop(repo(sb, "office")));
+    let line = Line::to(&mut host);
+    line.older.set(true);
+    let scope = line.pair(&mut client, &workspace);
+    client.update(|_, cx| {
+        let remote = kernel::remote::Remote::get(&scope, cx).unwrap();
+        detached_app::remote::switch_to_host(remote, cx);
+    });
+    settle(&client);
+    open_all(&mut client);
+
+    let switch = |home: &mut TestApp, branch: &str| {
+        (home.sb).git(std::path::Path::new(&app_repo), &["switch", "-q", branch]);
+        home.update(|_, cx| kernel::invalidate::status(cx, &app_repo).detach());
+    };
+    switch(&mut home, "feat/own-commit");
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| {
+            let repo = Repo::get_in(cx, &scope, &app_repo);
+            repo.and_then(Repo::status)
+                .and_then(|s| s.branch.as_deref())
+                == Some("feat/own-commit")
+        })
+    });
+    settle(&client);
+    assert!(client.find("branch.jira").is_none());
+
+    line.older.set(false);
+    line.cut();
+    wait_until(&mut client, |cx| !linked(cx, &scope));
+    line.mend(&mut client);
+    wait_until(&mut client, |cx| {
+        label(cx, "branch.jira").as_deref() == Some("DET-101 In Progress")
+    });
+
+    client.update(|w, cx| actions::dispatch(w, cx, "vcs.checkout"));
+    wait_until(&mut client, |cx| {
+        let chips: Vec<_> = (0usize..10)
+            .filter_map(|i| label(cx, ("branches.row.jira", i)))
+            .collect();
+        chips.contains(&"DET-101 In Progress".into()) && chips.contains(&"DET-102 To Do".into())
+    });
+    client.update(|w, cx| actions::dispatch(w, cx, "vcs.checkout"));
+
+    switch(&mut home, "feat/spec-rewrite");
+    wait_until(&mut client, |cx| cx.find("branch.jira").is_none());
+}
+
+#[gpui_kit::test]
 fn board_default_project_loads_own_commits_for_non_current_repo_and_repicks_ops(
     cx: &mut TestAppContext,
 ) {
@@ -1629,8 +1693,9 @@ fn board_default_project_loads_own_commits_for_non_current_repo_and_repicks_ops(
         .unwrap();
     });
     let cx = &mut app;
-    let (primary_repo, secondary_repo) = cx.workspace(|w, _| {
+    let (primary_repo, secondary_repo) = cx.workspace(|w, cx| {
         let primary = w
+            .view(cx)
             .repos()
             .iter()
             .find(|r| r.name == "app")
@@ -1638,6 +1703,7 @@ fn board_default_project_loads_own_commits_for_non_current_repo_and_repicks_ops(
             .path
             .clone();
         let secondary = w
+            .view(cx)
             .repos()
             .iter()
             .find(|r| r.name == "infra")
@@ -1647,7 +1713,7 @@ fn board_default_project_loads_own_commits_for_non_current_repo_and_repicks_ops(
         (primary, secondary)
     });
     assert_eq!(
-        cx.workspace(|w, _| w.session_current().map(str::to_owned)),
+        cx.workspace(|w, cx| w.view(cx).session_current().map(str::to_owned)),
         Some(primary_repo)
     );
 

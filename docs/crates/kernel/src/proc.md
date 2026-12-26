@@ -34,7 +34,7 @@ the session room and the right rail show the runs of the workspace they display,
    `agents = start`. A brand-new one without a `profile` and not named `check` (the gate) goes through
    `Session::ask_action` (allowed at once in Auto or Full); anything else asks the owner in every mode.
 6. It saves with `agents = start` only in the same turn and if the definition did not change
-   meanwhile; the reply says when the owner must accept a shared one on the Sharing page.
+   meanwhile; the reply says when the owner must accept a shared one in the repository's Sharing.
 
 ## Gotchas
 - An agent's grant is checked again when the run launches: a revoked grant stops a pending restart.

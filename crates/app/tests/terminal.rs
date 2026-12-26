@@ -4,8 +4,8 @@ use crate::common::*;
 use detached_app::terminal::{Rgb, Session, Terminals};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    Bounds, Modifiers, MouseButton, Pixels, Role, ScrollDelta, TestAppContext, VisualTestContext,
-    point, px, size,
+    Bounds, ElementId, Modifiers, MouseButton, Pixels, Role, ScrollDelta, TestAppContext,
+    VisualTestContext, point, px, size,
 };
 
 /// A plain shell, so no rc file slows the tests or changes the prompt.
@@ -154,7 +154,7 @@ fn cmd_t_opens_a_terminal_beside_the_chat_and_refocuses_it(cx: &mut TestAppConte
     wait_until(cx, |cx| cx.find("chat.composer").is_some());
     cx.click("chat.input");
     cx.press("secondary-2");
-    assert!(cx.find("menu.new").is_none());
+    assert!(cx.find("rail").is_none());
     cx.input("draft");
     cx.update(|w, cx| {
         w.render_frame(cx);
@@ -192,7 +192,7 @@ fn cmd_t_opens_a_terminal_beside_the_chat_and_refocuses_it(cx: &mut TestAppConte
     assert!(focused(cx));
 
     cx.press("secondary-2");
-    assert!(cx.find("menu.new").is_some());
+    assert!(cx.find("rail").is_some());
     assert!(focused(cx));
     assert_eq!(sessions(cx), 1);
 
@@ -923,7 +923,7 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
         session.host_target().unwrap().1.clone()
     });
     let host_tab = SharedString::from(format!("doc.terminal.{}", reattached.entity_id().as_u64()));
-    let link_label = "On Home · via relay 48 ms";
+    let link_label = "On Home · Online · via relay 48 ms";
     assert_eq!(
         client.find("terminal.link").unwrap().label(),
         Some(link_label)
@@ -962,7 +962,7 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
     client.update(|w, cx| {
         w.render_frame(cx);
         let badge = w.within(local_tab.clone()).find("terminal.scope");
-        assert_eq!(badge.label(), Some("Local"));
+        assert_eq!(badge.label(), Some(HERE));
     });
     client.click(host_tab.clone());
     assert!(client.update(|w, cx| reattached.read(cx).focus.is_focused(w)));
@@ -1207,9 +1207,38 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
     });
 }
 
+fn last_cwd(cx: &mut VisualTestContext) -> std::path::PathBuf {
+    cx.update(|_, cx| {
+        let shells = Terminals::global(cx);
+        let last = shells.read(cx).docked.last().unwrap();
+        last.read(cx).cwd.clone()
+    })
+}
+
+#[gpui_kit::test]
+fn a_terminal_of_a_mission_opens_in_the_folder_of_its_checkouts(cx: &mut TestAppContext) {
+    let mut id = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let trees = ["api", "web"].map(|name| {
+            let main = repo(sb, name);
+            let tree = sb.path("trees").join(name).display().to_string();
+            sb.git(&main, &["worktree", "add", "-qb", "topic", &tree]);
+            tree
+        });
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        id = detached_core::sessions::adopt(&sb.state, &ws, "Topic", &trees)
+            .unwrap()
+            .id;
+    });
+    enter_room(app, &id);
+    app.press("secondary-t");
+    wait_until(app, |cx| sessions(cx) == 1);
+    assert_eq!(last_cwd(app), app.sb.path("trees"));
+}
+
 #[cfg(unix)]
 #[gpui_kit::test]
-fn terminal_keybindings_and_remote_menu_follow_active_repo_and_choose_checkout(
+fn terminals_open_at_once_in_the_folder_of_all_and_the_plus_names_each_repository(
     cx: &mut TestAppContext,
 ) {
     use std::sync::Arc;
@@ -1227,51 +1256,37 @@ fn terminal_keybindings_and_remote_menu_follow_active_repo_and_choose_checkout(
     app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
     settle(app);
 
-    // On Overview with 2 repos, Cmd+T and Cmd+Shift+T ask via choose_checkout.
-    app.press("secondary-t");
-    wait_until(app, |cx| cx.find("palette").is_some());
-    assert_eq!(sessions(app), 0);
-    app.press("escape");
-    wait_until(app, |cx| cx.find("palette").is_none());
+    let folder = app.sb.path("repos");
+    for keys in ["secondary-t", "secondary-shift-t"] {
+        app.press(keys);
+        wait_until(app, |cx| sessions(cx) == 1);
+        assert!(app.find("palette").is_none());
+        session(app, |s| assert_eq!(s.cwd, folder));
+        close_terminal(app);
+        wait_until(app, |cx| sessions(cx) == 0);
+    }
 
-    app.press("secondary-shift-t");
-    wait_until(app, |cx| cx.find("palette").is_some());
-    app.input("web");
-    app.press("enter");
-    wait_until(app, |cx| sessions(cx) == 1);
-    session(app, |s| assert_eq!(s.cwd, std::path::Path::new(&web)));
-    assert_eq!(
-        app.workspace(|w, _| w.current().map(String::from)),
-        Some(api.clone())
+    app.press("secondary-t");
+    wait_until(app, |cx| cx.find("terminal.new").is_some());
+    app.click("terminal.new");
+    assert!(app.find("terminal.folder").is_some());
+    assert!(
+        app.find(("terminal.repo", 2usize)).is_none(),
+        "the worktree of a mission"
     );
-    close_terminal(app);
-    wait_until(app, |cx| sessions(cx) == 0);
-
-    // Focus a `web`-picked view while `current` stays `api`: Cmd+T opens terminal strip on `web`.
-    open_tab(app, "bottom.Log");
-    wait_until(app, |cx| cx.find("log.repo").is_some());
-    app.click("log.repo");
-    let web_item = (1usize..4)
-        .find(|&i| {
-            app.find(("repo", i))
-                .is_some_and(|e| e.label() == Some("web"))
-        })
-        .expect("web menu item");
-    app.click(("repo", web_item));
-    wait_until(app, |cx| {
-        cx.find("log.repo")
-            .is_some_and(|e| e.label() == Some("web"))
+    assert!(app.find("terminal.local").is_none(), "there is one machine");
+    let at = (0usize..2).find(|&i| {
+        let row = app.find(("terminal.repo", i));
+        row.is_some_and(|e| e.label() == Some("web"))
     });
-    app.press("secondary-t");
-    wait_until(app, |cx| cx.find("terminal").is_some());
-    assert!(app.find("palette").is_none());
-    session(app, |s| assert_eq!(s.cwd, std::path::Path::new(&web)));
+    app.click(("terminal.repo", at.unwrap()));
+    wait_until(app, |cx| sessions(cx) == 2);
+    assert_eq!(last_cwd(app), std::path::Path::new(&web));
     assert_eq!(
-        app.workspace(|w, _| w.current().map(String::from)),
+        app.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(api)
     );
 
-    // Remote strip '+' -> "Terminal on Home" prompts with choose_checkout when 2+ repos exist.
     let host = cx.new_app();
     let sb = Sandbox::new();
     let h_api = repo(&sb, "api");
@@ -1298,42 +1313,74 @@ fn terminal_keybindings_and_remote_menu_follow_active_repo_and_choose_checkout(
         w.switch_scope(&scope, cx);
         w.set_current(Some(h_api_str.clone()), cx);
     });
-    wait_until(app, |cx| cx.workspace(|w, _| w.session_repos().len() == 2));
+    wait_until(app, |cx| {
+        cx.workspace(|w, cx| w.view(cx).session_repos().len() == 2)
+    });
 
     // Open a local terminal first to reveal the remote strip's '+' menu.
     app.press("secondary-shift-t");
     wait_until(app, |cx| cx.find("terminal.new").is_some());
-    let before = sessions(app);
-    app.click("terminal.new");
     let there = |cx: &mut VisualTestContext| {
         cx.update(|w, cx| {
             w.render_frame(cx);
             gpui_kit::base::test_support::texts(w)
                 .iter()
-                .any(|t| t.text() == "Terminal on Home")
+                .any(|t| t.text() == "On Home")
         })
     };
-    wait_until(app, there);
-    app.click("terminal.remote");
-    wait_until(app, |cx| cx.find("palette").is_some());
-    app.input("web");
-    app.press("enter");
-    wait_until(app, |cx| sessions(cx) == before + 1);
-    let opened_cwd = app.update(|_, cx| {
-        Terminals::global(cx)
-            .read(cx)
-            .docked
-            .last()
-            .unwrap()
-            .read(cx)
-            .cwd
-            .clone()
+    let open = |cx: &mut TestApp, id: ElementId| {
+        let before = sessions(cx);
+        cx.click("terminal.new");
+        wait_until(cx, there);
+        assert!(cx.find("terminal.local").is_some());
+        cx.click(id);
+        wait_until(cx, |cx| sessions(cx) == before + 1);
+        last_cwd(cx)
+    };
+    let all = open(app, "terminal.folder".into());
+    assert_eq!(all, h_web.parent().unwrap());
+    app.click("terminal.new");
+    let at = (0usize..2).find(|&i| {
+        let row = app.find(("terminal.repo", i));
+        row.is_some_and(|e| e.label() == Some("web"))
     });
-    assert_eq!(opened_cwd, h_web);
+    app.press("escape");
+    assert_eq!(open(app, ("terminal.repo", at.unwrap()).into()), h_web);
     assert_eq!(
-        app.workspace(|w, _| w.current().map(String::from)),
+        app.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(h_api_str)
     );
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn the_plus_opens_a_terminal_on_a_machine_without_repositories(cx: &mut TestAppContext) {
+    use kernel::remote::{LinkState, Remote};
+
+    plain_shell();
+    let mut server = cx.new_app();
+    let mut bare = String::new();
+    let home = open_app_with(&mut server, |sb| {
+        bare = detached_core::api::save_workspace(&sb.state, "Bare".into(), None).unwrap();
+    });
+    let app = &mut open_app(cx);
+    let remote =
+        home.read(|server| app.update(|_, cx| Remote::loopback("Home".into(), bare, server, cx)));
+    wait_until(app, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+    let scope = app.update(|_, cx| remote.read(cx).scope().id().clone());
+    app.workspace(|w, cx| w.switch_scope(&scope, cx));
+    app.press("secondary-shift-t");
+    wait_until(app, |cx| cx.find("terminal.new").is_some());
+    app.click("terminal.new");
+    app.click("terminal.bare");
+    wait_until(app, |cx| sessions(cx) == 2);
+    let there = app.update(|_, cx| {
+        let last = Terminals::global(cx).read(cx).docked[1].read(cx);
+        last.host_target().map(|(scope, _)| scope.id().clone())
+    });
+    assert_eq!(there, Some(scope));
 }
 
 #[gpui_kit::test]
@@ -1907,6 +1954,26 @@ fn terminal_tabs_show_for_several_split_side_by_side_and_name_by_command_folder_
         .and_then(|e| e.description().map(String::from))
         .unwrap_or_default();
     assert!(tip.contains(&repo_str), "whole path in tip: {tip:?}");
+
+    // The keys move the tab along the strip.
+    let order = |cx: &mut VisualTestContext, id: &str| {
+        cx.update(|w, cx| detached_app::actions::dispatch(w, cx, id));
+        settle(cx);
+        cx.find(tab_id.clone()).unwrap().bounds().left()
+    };
+    let second = cx.find(tab_id.clone()).unwrap().bounds().left();
+    assert!(order(cx, "tab.moveLeft") < second);
+    assert_eq!(order(cx, "tab.moveRight"), second);
+
+    // The pointer drags it before the first one.
+    cx.update(|w, cx| {
+        let from = w.find(tab_id.clone()).bounds();
+        let first = point(from.left() - from.size.width / 2., from.center().y);
+        w.drag(from.center(), first, cx);
+    });
+    settle(cx);
+    assert!(cx.find(tab_id.clone()).unwrap().bounds().left() < second);
+    assert_eq!(order(cx, "tab.moveRight"), second);
 
     // Split puts two terminals side by side, and toggles back.
     cx.click("terminal.split.toggle");

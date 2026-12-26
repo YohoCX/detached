@@ -22,15 +22,13 @@ fn release(f: &Fixture, name: &str) {
 
 #[cfg(unix)]
 #[gpui::test]
-fn a_self_started_turn_accepts_gate_work_and_the_plan_actions(cx: &mut TestAppContext) {
+fn a_self_started_turn_accepts_gate_and_work_and_refuses_an_old_plan(cx: &mut TestAppContext) {
     let f = boot_fake(cx, Fake::Claude);
     let (chat, checkout) = plan_chat(&f, "true", cx);
     let work = json!({"action": "work", "args": {"repo": checkout, "brief": "fake: say Worker finished."}});
-    approve_chat_assignments(&chat, std::slice::from_ref(&work), cx);
     let gate = json!({"action": "gate", "args": {"repo": checkout}});
-    let resume = json!({"action": "resume_loop", "args": {"plan": "none"}});
-    let launch = json!({"action": "loop", "args": {"repo": checkout, "steps": []}});
-    let steps = [&gate, &work, &resume, &launch].map(act_prompt).join("; ");
+    let plan = json!({"action": "loop", "args": {"repo": checkout, "steps": []}});
+    let steps = [&gate, &work, &plan].map(act_prompt).join("; ");
     own_turn(
         &chat,
         &format!("say own; wait go; {steps}; say done"),
@@ -46,29 +44,9 @@ fn a_self_started_turn_accepts_gate_work_and_the_plan_actions(cx: &mut TestAppCo
     let text = said(&chat, 0, cx);
     assert!(text.contains(r#""passed":true"#), "{text}");
     assert!(text.contains(r#""worker""#), "{text}");
+    assert!(text.contains("from the task list alone"), "{text}");
     assert!(!text.contains("active turn"), "{text}");
     assert!(chat.read_with(cx, |s, _| s.turn_at().is_none()));
-}
-
-#[cfg(unix)]
-#[gpui::test]
-fn a_self_started_turn_launches_a_plan_the_owner_approves(cx: &mut TestAppContext) {
-    let f = boot_fake(cx, Fake::Claude);
-    let (chat, checkout) = plan_chat(&f, "true", cx);
-    let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
-    let plan = json!({"action": "loop", "args": {
-        "repo": checkout, "branch": "loop-tree", "steps": [
-            {"item": "fake: write result.txt done; commit result", "check": "result.txt exists"},
-            {"item": "fake: write second.txt done; commit second; report-step Second", "check": "true"},
-        ]
-    }});
-    approve_chat_assignments(&chat, std::slice::from_ref(&plan), cx);
-    own_turn(&chat, &format!("say own; {}", act_prompt(&plan)), &f, cx);
-    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
-    answer_plan(&chat, Answer::Once, cx);
-    wait_until(cx, |cx| {
-        chat.read(cx).state == State::Idle && reported(cx, &conductor, "without report_step")
-    });
 }
 
 #[gpui::test]
@@ -120,32 +98,6 @@ fn a_prompt_and_a_wake_during_a_self_started_turn_wait_for_its_end(cx: &mut Test
         assert_eq!(before.count(), 2);
         assert!(s.wake_due.is_none());
     });
-}
-
-#[cfg(unix)]
-#[gpui::test]
-fn a_self_started_turn_records_a_mission_brief(cx: &mut TestAppContext) {
-    use detached_core::sessions::mission::{self, Proposal};
-
-    let f = boot_fake(cx, Fake::Claude);
-    let (chat, checkout) = plan_chat(&f, "true", cx);
-    let owner = chat.read_with(cx, |s, _| s.who.workset.clone().unwrap());
-    let work = json!({"action": "work", "args": {"repo": checkout, "brief": "fake: say Worker."}});
-    let brief = fixture_mission_brief(&[work]);
-    let propose = Act::Mission(Proposal {
-        brief,
-        request_approval: false,
-    });
-    let propose = act_prompt(&serde_json::to_value(propose).unwrap());
-    own_turn(&chat, &format!("say own; wait go; {propose}"), &f, cx);
-    release(&f, "go");
-    wait_until(cx, |cx| {
-        let s = chat.read(cx);
-        s.state == State::Idle && ends(s) == 2
-    });
-    let text = said(&chat, 0, cx);
-    assert!(!text.contains("Open the mission conversation"), "{text}");
-    assert_eq!(mission::get(&f.core, &owner).unwrap().stage(), "DRAFT");
 }
 
 #[gpui::test]

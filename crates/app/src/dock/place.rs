@@ -1,8 +1,9 @@
 //! How the chat and the panel of a mission share the page.
 
-use gpui_kit::{App, Pixels, Window, px};
+use gpui_kit::{App, Focusable, Pixels, Window, px};
 use kernel::doc::Doc;
-use kernel::ui_state;
+use kernel::own::{own, owned};
+use kernel::workspace;
 use kit::tokens::{files as file_size, space, width, window as size};
 use serde::{Deserialize, Serialize};
 
@@ -11,8 +12,8 @@ use super::{DocTab, Layouts, chats, current_area, docs, file_tabs, layout_key, p
 pub(crate) const PANEL: f32 = 420.;
 const CHAT_LEAST: f32 = 420.;
 const STEP: f32 = 40.;
-const LIST_WIDTH: &str = "size.panel.list";
-const FILE_WIDTH: &str = "size.panel.file";
+const LIST_WIDTH: &str = "size.mission.list";
+const FILE_WIDTH: &str = "size.mission.file";
 
 fn chat_most() -> Pixels {
     width::input() + space::MD * 2.
@@ -78,7 +79,7 @@ fn share(
     panel: bool,
     chat_focused: bool,
     wide: bool,
-    widths: (f32, Option<f32>),
+    chosen: Option<f32>,
     room: Pixels,
 ) -> Columns {
     let alone = |chat: bool| Columns {
@@ -103,16 +104,13 @@ fn share(
     if room < chat_least + panel_least {
         return alone(chat_focused);
     }
-    let want = if wide {
-        widths.1.map(px).unwrap_or(room * (2. / 3.))
-    } else {
-        px(widths.0)
-    };
-    let least = panel_least.max(room - chat_most());
-    let most = (room - chat_least).max(least);
+    let usual = if wide { room * (2. / 3.) } else { px(PANEL) };
+    // It takes the empty sides of the chat until the person picks its width.
+    let want = chosen.map_or(usual.max(room - chat_most()), px);
+    let most = (room - chat_least).max(panel_least);
     Columns {
         chat: true,
-        panel: Some(want.clamp(least, most)),
+        panel: Some(want.clamp(panel_least, most)),
     }
 }
 
@@ -142,33 +140,34 @@ pub(crate) fn wide_mode(cx: &App) -> bool {
 }
 
 pub(crate) fn place(cx: &App) -> Place {
-    let layouts = cx.try_global::<Layouts>();
+    let layouts = owned::<Layouts>(cx);
     let place = layouts.and_then(|l| l.places.get(&layout_key(cx)));
     place.copied().unwrap_or_default()
 }
 
-fn remembered_widths(place: Place, cx: &App) -> (f32, Option<f32>) {
-    let list = ui_state::get::<f32>(LIST_WIDTH, cx).unwrap_or(place.width);
-    let file = ui_state::get::<f32>(FILE_WIDTH, cx);
-    (list, file)
+fn chosen_width(place: Place, wide: bool, cx: &App) -> Option<f32> {
+    if wide {
+        return workspace::kept(FILE_WIDTH, cx);
+    }
+    workspace::kept(LIST_WIDTH, cx).or((place.width != PANEL).then_some(place.width))
 }
 
 pub(crate) fn columns(room: Pixels, cx: &App) -> Columns {
-    if let Some(layouts) = cx.try_global::<Layouts>() {
+    if let Some(layouts) = owned::<Layouts>(cx) {
         layouts.room.set(room);
     }
     let panel = current_area(cx).is_some_and(|area| !docs(area.read(cx)).is_empty());
     let chat = chats::chat(cx).is_some();
     let place = place(cx);
     let wide = panel && wide_mode(cx);
-    let widths = remembered_widths(place, cx);
+    let chosen = chosen_width(place, wide, cx);
     let chat_focused = chats::chat_focused(cx);
-    share(place, chat, panel, chat_focused, wide, widths, room)
+    share(place, chat, panel, chat_focused, wide, chosen, room)
 }
 
 /// What is on screen since the page was last drawn.
 fn shown(cx: &App) -> Columns {
-    let room = cx.try_global::<Layouts>().map(|l| l.room.get());
+    let room = owned::<Layouts>(cx).map(|l| l.room.get());
     columns(room.unwrap_or_default(), cx)
 }
 
@@ -178,10 +177,24 @@ pub(crate) fn chat_in_sight(cx: &App) -> Option<Doc> {
     Some(tab.read(cx).doc.clone())
 }
 
+/// Brings the chat in sight, with the keyboard in it.
+pub(crate) fn to_chat(window: &mut Window, cx: &mut App) {
+    set_place(|place| place.fill = Fill::Beside, window, cx);
+    chats::focus(window, cx);
+}
+
+/// Opens over it the bar that finds words.
+pub(crate) fn find_in_chat(window: &mut Window, cx: &mut App) {
+    to_chat(window, cx);
+    if let Some(chat) = chats::chat(cx) {
+        kit::find::open_at(chat.read(cx).focus_handle(cx), window, cx);
+    }
+}
+
 /// Changes the place as the person wants it, which no longer changes by itself.
 pub(crate) fn set_place(change: impl FnOnce(&mut Place), window: &mut Window, cx: &mut App) {
     let key = layout_key(cx);
-    let places = &mut cx.default_global::<Layouts>().places;
+    let places = &mut own::<Layouts>(cx).places;
     let place = places.entry(key).or_default();
     change(place);
     place.awaited = false;
@@ -194,7 +207,7 @@ pub(crate) fn set_place(change: impl FnOnce(&mut Place), window: &mut Window, cx
 /// them has room.
 pub(crate) fn bring_panel(cx: &mut App) {
     let key = layout_key(cx);
-    let layouts = cx.default_global::<Layouts>();
+    let layouts = own::<Layouts>(cx);
     let fits = layouts.room.get() >= px(CHAT_LEAST) + size::panel_least();
     let Some(place) = layouts.places.get_mut(&key).filter(|p| fits && p.awaited) else {
         return;
@@ -215,10 +228,10 @@ pub(super) fn uncover(window: &mut Window, cx: &mut App) {
 pub(crate) fn set_panel_width(to: Pixels, window: &mut Window, cx: &mut App) {
     let to = to.as_f32();
     if wide_mode(cx) {
-        ui_state::set(FILE_WIDTH, to, cx);
+        workspace::keep(FILE_WIDTH, to, cx);
         window.refresh();
     } else {
-        ui_state::set(LIST_WIDTH, to, cx);
+        workspace::keep(LIST_WIDTH, to, cx);
         set_place(|place| place.width = to, window, cx);
     }
 }
@@ -286,7 +299,7 @@ mod tests {
             true,
             chat_focused,
             false,
-            (place.width, None),
+            (place.width != PANEL).then_some(place.width),
             px(room),
         )
     }
@@ -312,21 +325,26 @@ mod tests {
             both(780.),
             "the chat keeps its least"
         );
+        let narrow = Place {
+            width: 410.,
+            ..Place::default()
+        };
+        assert_eq!(at(1600., narrow, true), both(410.), "a picked width stays");
         assert_eq!(at(820., Place::default(), false), both(400.));
     }
 
     #[test]
     fn a_file_widens_the_panel_to_two_thirds_and_takes_the_whole_page_when_narrow() {
         let p = Place::default();
-        let wide = share(p, true, true, false, true, (PANEL, None), px(1350.));
+        let wide = share(p, true, true, false, true, None, px(1350.));
         assert!(wide.chat);
         assert_eq!(wide.panel, Some(px(900.)));
-        let clamped = share(p, true, true, false, true, (PANEL, None), px(1140.));
+        let clamped = share(p, true, true, false, true, None, px(1140.));
         assert!(clamped.chat);
         assert_eq!(clamped.panel, Some(px(720.)), "chat keeps its 420 px least");
-        let saved = share(p, true, true, false, true, (PANEL, Some(650.)), px(1350.));
+        let saved = share(p, true, true, false, true, Some(650.), px(1350.));
         assert_eq!(saved.panel, Some(px(650.)));
-        let narrow = share(p, true, true, false, true, (PANEL, None), px(900.));
+        let narrow = share(p, true, true, false, true, None, px(900.));
         assert_eq!(
             narrow,
             Columns {
@@ -370,7 +388,7 @@ mod tests {
             true,
             false,
             false,
-            (PANEL, None),
+            None,
             px(500.),
         );
         assert_eq!(no_chat.panel, Some(px(500.)), "nothing else to show");

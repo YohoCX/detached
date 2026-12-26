@@ -593,6 +593,7 @@ impl TestAppContext {
             app: Rc::downgrade(&self.app),
             background_executor: self.background_executor.clone(),
             foreground_executor: self.foreground_executor.clone(),
+            window: None,
         }
     }
 

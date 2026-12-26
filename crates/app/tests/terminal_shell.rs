@@ -129,7 +129,7 @@ fn exercise_shell(
     // Bash does not tell what it runs.
     if shell_name != "bash" {
         wait_until(&mut app, |cx| {
-            cx.update(|_, cx| session.read(cx).tab_title().contains("sleep"))
+            cx.update(|_, cx| session.read(cx).tab_title(cx).contains("sleep"))
         });
     }
 
@@ -144,7 +144,10 @@ fn exercise_shell(
     wait_until(&mut app, |cx| {
         cx.update(|_, cx| !session.read(cx).running())
     });
-    assert_eq!(app.update(|_, cx| session.read(cx).tab_title()), "sub dir");
+    assert_eq!(
+        app.update(|_, cx| session.read(cx).tab_title(cx)),
+        "sub dir"
+    );
 
     let close = app.update(|_, cx| scope.close_pty(cx, &pty));
     assert!(matches!(

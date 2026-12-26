@@ -4,7 +4,8 @@
 use std::path::PathBuf;
 
 use detached_core::api;
-use detached_core::council::run::{self, Over};
+use detached_core::council::run::Over;
+use detached_core::council::seats;
 use detached_core::host::{Answer, Outcome};
 use detached_core::types::{AccountInput, Provider};
 use detached_forge_fake::{Comment, Forge, Issue, Kind as Forged, Mr, MrState, Project, Seed};
@@ -217,7 +218,7 @@ fn a_colleague_s_mr_gets_six_answers_its_text_quoted_and_its_fetched_head_goes_w
         started
             .limits
             .iter()
-            .any(|l| l.starts_with("Line 5 is a mitigation"))
+            .any(|l| l.starts_with("The discussion is given to the agents as a quote"))
     );
     assert_eq!(started.subject.head_sha, head);
     assert_eq!(s.outcome, Some(outcome()));
@@ -281,12 +282,12 @@ fn mr_trust_takes_the_repo_s_mark_and_forks_only_when_included(cx: &mut TestAppC
             over: Over::Mr(n),
             ..Start::default()
         };
-        run::preview(&f.core, &s, &Default::default())
+        seats::preview(&f.core, &s, &Default::default())
             .unwrap()
             .trust
     };
     let t = trusted(7);
-    assert!(!t.trusted && t.why.contains("not marked trusted"), "{t:?}");
+    assert!(!t.trusted && t.why.contains("agents may not work"), "{t:?}");
     trust(&f);
     assert!(trusted(7).trusted);
     let t = trusted(8);
@@ -319,7 +320,7 @@ fn a_cancel_stops_an_mr_s_fetch(cx: &mut TestAppContext) {
         ..Start::default()
     };
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let r = run::preview(&f.core, &s, &stop);
+    let r = seats::preview(&f.core, &s, &stop);
     assert!(
         matches!(r, Err(detached_core::error::Error::Cancelled)),
         "{:?}",

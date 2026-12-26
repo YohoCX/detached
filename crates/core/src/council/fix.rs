@@ -35,7 +35,7 @@ pub fn preview(
     at: &str,
     cancel: &Cancel,
 ) -> Result<(Preview, String)> {
-    let pv = run::preview(core, &run::again(s), cancel)?;
+    let pv = run::look(core, &run::again(s), cancel)?;
     let brief = brief::fix(f, &pv.subject.head_sha, at);
     Ok((pv, brief))
 }
@@ -79,10 +79,10 @@ pub fn make(
     }
     let s = &pv.subject;
     crate::knowledge::require_writable(core, Path::new(&s.repo))?;
-    let now = run::preview(core, &run::again(s), cancel)?;
+    let now = run::look(core, &run::again(s), cancel)?;
     if !now.trust.trusted {
         return Err(Error::Other(format!(
-            "{} is untrusted ({}), so it gets no Fix",
+            "Agents may not work on {} ({}), so it gets no Fix",
             s.branch, now.trust.why
         )));
     }

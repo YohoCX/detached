@@ -33,11 +33,7 @@ fn send(
         ));
     }
     let hook = if remotes::lfs_in_play(&env, checkout, sha)? {
-        if !crate::council::marks::checkout(core, checkout)?.trusted {
-            return Err(Error::Other(
-                "Trust this checkout before running its Git LFS push hook.".into(),
-            ));
-        }
+        crate::council::marks::require(core, checkout)?;
         "--verify"
     } else {
         "--no-verify"
@@ -124,4 +120,37 @@ pub(super) fn publish(
     Ok(Outcome::Published(
         mr().map(Box::new).map_err(|e| e.to_string()),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::fixture;
+    use super::super::{Action, Outcome, apply, review};
+    use crate::sessions::Job;
+    use crate::state::Cancel;
+
+    #[test]
+    fn only_a_request_may_go_into_another_branch_than_the_reviewed_one() {
+        let (sb, ws, set, _, _) = fixture();
+        let mut row = review(&sb.state, &set)[0].selection().unwrap();
+        row.target = Some("release".into());
+        let changed = |action| {
+            let job = Job {
+                ws: &ws,
+                id: &set.id,
+                repo: &row.repo,
+                cancel: &Cancel::default(),
+                progress: &|_| {},
+            };
+            let went = apply(&sb.state, job, &row, &action);
+            matches!(went, Outcome::Failed(e) if e.contains("reviewed checkout or base changed"))
+        };
+        let publish = Action::Publish {
+            title: "Topic".into(),
+            text: String::new(),
+            draft: false,
+        };
+        assert!(changed(Action::Merge) && changed(Action::Rebase));
+        assert!(!changed(publish));
+    }
 }

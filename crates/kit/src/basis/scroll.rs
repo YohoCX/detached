@@ -3,9 +3,9 @@
 
 use gpui_kit::base::{Scrollbar, ScrollbarHandle, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, InteractiveElement, IntoElement, ListSizingBehavior,
-    ParentElement, RenderOnce, ScrollHandle, StatefulInteractiveElement, Styled,
-    UniformListScrollHandle, Window, div, uniform_list,
+    AnyElement, App, Bounds, Div, ElementId, InteractiveElement, IntoElement, ListSizingBehavior,
+    ParentElement, Pixels, RenderOnce, ScrollHandle, StatefulInteractiveElement, Styled,
+    UniformListScrollHandle, Window, canvas, div, point, px, uniform_list,
 };
 
 /// As high as its content while there is room.
@@ -67,6 +67,24 @@ impl RenderOnce for Scroll {
     }
 }
 
+/// Fills a place inside what scrolls, and once that is laid out scrolls `by` what it says of the
+/// place and of the view.
+pub fn brings(
+    handle: ScrollHandle,
+    by: fn(Bounds<Pixels>, Bounds<Pixels>) -> Pixels,
+) -> impl IntoElement {
+    canvas(
+        move |place, window, cx| {
+            let by = point(px(0.), by(place, handle.bounds()));
+            handle.set_offset(handle.offset() - by);
+            window.defer(cx, |window, _| window.refresh());
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
 type DrawRow = Box<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
 
 #[derive(IntoElement)]
@@ -120,7 +138,7 @@ impl RenderOnce for List {
 #[cfg(test)]
 mod tests {
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{ScrollStrategy, TestAppContext, px};
+    use gpui_kit::{ScrollStrategy, TestAppContext};
 
     use super::*;
     use crate::stage::stage;

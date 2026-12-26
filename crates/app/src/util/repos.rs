@@ -3,8 +3,12 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
 
+use detached_core::git::discovery::tell_apart;
 use detached_core::git::files::slashed;
 use detached_core::types::RepoInfo;
+use gpui_kit::App;
+use kernel::calls::ScopeId;
+use kernel::workspace::Workspace;
 
 use super::{folder_name, in_folder};
 
@@ -171,6 +175,23 @@ pub fn repo_folders(repos: &[RepoInfo]) -> HashMap<String, String> {
     out
 }
 
+/// The names of `repos` by their paths; those of a workspace that is not open are told apart here.
+pub fn names_in<'a>(
+    scope: &ScopeId,
+    repos: impl Iterator<Item = &'a str>,
+    cx: &App,
+) -> HashMap<String, String> {
+    let w = Workspace::get(cx);
+    let info = |path| RepoInfo {
+        name: w.name_of_in(scope, path).into(),
+        ..RepoInfo::at(path)
+    };
+    let paths: BTreeSet<_> = repos.collect();
+    let mut infos: Vec<_> = paths.into_iter().map(info).collect();
+    tell_apart(&mut infos);
+    infos.into_iter().map(|r| (r.path, r.name)).collect()
+}
+
 fn grouped_item(repo: &RepoInfo, logical: &str) -> GroupedRepo {
     let folder = repo.folder.trim_end_matches(['/', '\\']);
     GroupedRepo {
@@ -243,9 +264,12 @@ fn disambiguate_items(group: &mut RepoGroup, all_counts: &HashMap<String, usize>
     let mut depths = vec![0usize; group.repos.len()];
     for (i, item) in group.repos.iter_mut().enumerate() {
         let key = item.name.to_lowercase();
-        let needs_parent = match group.folder {
-            Some(_) => local_counts.get(&key).copied().unwrap_or(0) > 1,
-            None => all_counts.get(&key).copied().unwrap_or(0) > 1,
+        let shared = |counts: &HashMap<String, usize>| counts.get(&key).is_some_and(|n| *n > 1);
+        // The head of the group tells apart only what lies right in its folder.
+        let under_head = group.folder.as_deref() == Some(parent(&item.logical_path));
+        let needs_parent = match under_head {
+            true => shared(&local_counts),
+            false => shared(all_counts),
         };
         if !needs_parent {
             continue;
@@ -400,6 +424,18 @@ mod tests {
         assert_eq!(grouped[1].name, "beta");
         assert_eq!(grouped[1].repos[0].parent, "");
         assert_eq!(grouped[1].repos[0].name, "api");
+
+        // One deeper than its group's folder says where it is.
+        let deeper = [
+            repo("/ws/billing/api", "/ws"),
+            repo("/ws/docs", "/ws"),
+            repo("/ws/desk/api", "/ws"),
+            repo("/ws/desk/web", "/ws"),
+        ];
+        let grouped = group_repos(&deeper);
+        let shown =
+            |g: usize| format!("{}{}", grouped[g].repos[0].parent, grouped[g].repos[0].name);
+        assert_eq!([shown(0), shown(1)], ["api", "billing/api"]);
 
         // A lone repo in Other folders sharing a name with a grouped repo shows its parent.
         let mixed = [

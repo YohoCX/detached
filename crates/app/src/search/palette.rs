@@ -26,7 +26,7 @@ gpui_kit::actions!(
     ]
 );
 
-use super::{Mode, Search, at_rev, close, open, open_tabs};
+use super::{Mode, Search, at_rev, close, mode, open, open_tabs, scope};
 use crate::actions::{self, Action, Group, Registration};
 use crate::dock::RecentTab;
 use crate::keymap;
@@ -37,6 +37,7 @@ use items::{mr_number, resolve_sel};
 use kernel::calls::ScopeId;
 use kernel::doc::Location;
 use kernel::nav;
+use kernel::own::{Own, owned};
 use kernel::waiting::{Entry, Waiting};
 use kernel::workspace::{Event, Workspace};
 use kit::controls::Spot;
@@ -66,6 +67,11 @@ enum Item {
         id: gpui_kit::SharedString,
         title: gpui_kit::SharedString,
         icon: kit::basis::Icon,
+    },
+    Settings {
+        id: &'static str,
+        title: &'static str,
+        group: &'static str,
     },
     Session(String, String),
     Archived(String, String),
@@ -101,7 +107,7 @@ impl Item {
             Item::Branch { label, .. } => label,
             Item::Mr { title, .. } => title,
             Item::Action(a, _) => a.title,
-            Item::DockApp { title, .. } => title,
+            Item::DockApp { title, .. } | Item::Settings { title, .. } => title,
             Item::Page { title, .. } => title,
             Item::Recent(tab) => &tab.title,
             Item::NewSession { title, .. } => title,
@@ -191,7 +197,7 @@ impl Palette {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx));
         let subscriptions = vec![
-            cx.observe_global_in::<Search>(window, Self::opened),
+            cx.observe_global_in::<Own<Search>>(window, Self::opened),
             crate::chat::observe_open(cx),
             cx.observe(&kernel::inbox::Messages::global(cx), |_, _, cx| cx.notify()),
             cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
@@ -286,7 +292,7 @@ impl Palette {
     /// A new mode resets the selection, opening clears the query and the scroll; the query field
     /// takes focus.
     fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mode = cx.global::<Search>().mode;
+        let mode = mode(cx);
         if self.mode.is_none() && mode.is_some() {
             crate::window::sink(window, cx);
             self.return_focus = window.focused(cx).map(|focus| focus.downgrade());
@@ -323,7 +329,7 @@ impl Palette {
             if previous != mode {
                 self.sel = crate::dock::focused_tabs(cx).1;
             }
-            let by = cx.global::<Search>().tab_step.take();
+            let by = owned::<Search>(cx).map_or(0, |s| s.tab_step.take());
             self.step(by, window, cx);
         }
         self.sync(window, cx);
@@ -332,7 +338,7 @@ impl Palette {
     /// Follows the mode, repo scope, query and workspace with the placeholder, quick open,
     /// recent files and branches.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let repo_scope = cx.global::<Search>().scope.clone();
+        let repo_scope = scope(cx);
         self.recent.clear();
         self.recent_load = None;
         let w = Workspace::get(cx);
@@ -402,7 +408,7 @@ impl Palette {
         let scope = if self.mode == Some(Mode::Everywhere) {
             RepoScope::All
         } else {
-            cx.global::<Search>().scope.clone()
+            scope(cx)
         };
         let query = self.input.read(cx).value().to_string();
         let (repos, rev) = super::source(&scope, cx);
@@ -713,37 +719,37 @@ mod tests {
         let home = Some(Path::new("/Users/me"));
         assert_eq!(
             checkout_detail(
-                "console/api",
-                "/Users/me/dev/work/typescript/console/api",
+                "catalog/api",
+                "/Users/me/dev/code/javascript/catalog/api",
                 home,
             ),
-            "~/dev/work/typescript"
+            "~/dev/code/javascript"
         );
         assert_eq!(checkout_detail("detached", "/Users/me/detached", home), "~");
         assert_eq!(
-            checkout_detail("console/api", "/Users/me/worktrees/console/api/feat", home),
-            "~/worktrees/console/api/feat"
+            checkout_detail("catalog/api", "/Users/me/worktrees/catalog/api/feat", home),
+            "~/worktrees/catalog/api/feat"
         );
         assert_eq!(
-            checkout_detail("console/api", "/srv/work/console/api", None),
+            checkout_detail("catalog/api", "/srv/work/catalog/api", None),
             "/srv/work"
         );
         assert_eq!(
-            checkout_detail("console/api", r"C:\Users\me\dev\console\api", None),
+            checkout_detail("catalog/api", r"C:\Users\me\dev\catalog\api", None),
             r"C:\Users\me\dev"
         );
         assert_eq!(
-            checkout_detail("console/api", r"C:\console\api", None),
+            checkout_detail("catalog/api", r"C:\catalog\api", None),
             r"C:\"
         );
         assert_eq!(
-            checkout_detail("console/api", r"\\files\share\work\console\api", None),
+            checkout_detail("catalog/api", r"\\files\share\work\catalog\api", None),
             r"\\files\share\work"
         );
         assert_eq!(
             checkout_detail(
-                "console/api",
-                r"C:\Users\me\dev\console\api",
+                "catalog/api",
+                r"C:\Users\me\dev\catalog\api",
                 Some(Path::new(r"C:\Users\me")),
             ),
             "~/dev"

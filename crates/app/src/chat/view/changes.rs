@@ -14,18 +14,16 @@ use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::session::{Back, Item, RestoreAction};
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::{code, column, row, small, tiny};
-use kit::controls::{Button, button, context_menu, counts, item, menu};
+use kit::basis::{column, row, small, tiny};
+use kit::controls::{Button, button, counts, item, menu};
 use kit::patterns::{ask, list_row};
 use kit::tokens::{CHEVRON, space};
 
 use super::layout::path_items;
 use super::transcript::{FocusSpec, RowCtx, bind_focus};
 use super::{At, ChatView};
-use crate::util::{Status, count_label, letter, status_of, tone};
-
-/// The names of files a question about them says.
-const NAMED: usize = 3;
+use crate::files::changed_row;
+use crate::util::{Status, count_label, status_of};
 
 impl ChatView {
     pub(super) fn prepare_changes_focus(
@@ -160,6 +158,7 @@ impl ChatView {
             Back::Planned { .. } => "planned",
             Back::Done { .. } => "restored",
         };
+        let restored = matches!(back, Back::Done { .. } | Back::Planned { undoes: true, .. });
         let online = crate::chat::connected(chat, cx);
         let restore =
             |label| self.restore_button(("chat.back", i), label, at, id, RestoreAction::Plan, cx);
@@ -186,7 +185,7 @@ impl ChatView {
             .gap(space::XS)
             .child(div().ml(-space::WORDS).flex_none().child(show))
             .children(lines.map(|(added, removed)| counts(added, removed)))
-            .children(matches!(back, Back::Done { .. }).then(|| tiny("Restored").faint()))
+            .children(restored.then(|| tiny("Restored").faint()))
             .children(action.filter(|_| online).map(Button::quiet));
         let detail = match back {
             Back::Failed(e) => Some(
@@ -195,11 +194,15 @@ impl ChatView {
                     .wraps()
                     .into_any_element(),
             ),
-            Back::Planned { id: plan_id, plan } => {
+            Back::Planned {
+                id: to,
+                plan,
+                undoes,
+            } => {
                 let act = |name, label: String, action| {
                     self.restore_button((name, i), label, at, id, action, cx)
                 };
-                Some(plan_card(i, plan_id, plan, online, act).into_any_element())
+                Some(plan_card(i, to, (plan, *undoes), online, act).into_any_element())
             }
             _ => None,
         };
@@ -293,23 +296,12 @@ impl ChatView {
                 }
             }
         });
-        let status = status_of(f);
-        let (folder, name) = match f.path.rfind('/') {
-            Some(at) => f.path.split_at(at + 1),
-            None => ("", f.path.as_str()),
-        };
         let press = open.clone();
-        let line = list_row(
-            SharedString::from(format!("chat.file.{i}.{j}")),
-            name.to_owned(),
-        )
-        .beside_text()
-        .folder(folder.to_owned())
-        .leading(code(letter(status)).tone(tone(status)))
-        .on_click(move |_, w, cx| press(w, cx));
         let (rel, abs) = (f.path.clone(), crate::util::checkout_path(repo, &f.path));
-        let on_disk = local && status != Status::Deleted;
-        context_menu(("chat.file.menu", i * 1000 + j), line, move |_| {
+        let on_disk = local && status_of(f) != Status::Deleted;
+        let row = changed_row(SharedString::from(format!("chat.file.{i}.{j}")), f);
+        let row = row.beside_text().on_click(move |_, w, cx| press(w, cx));
+        row.right_click(move |_| {
             let open = open.clone();
             let menu = menu()
                 .item(item("chat.file.diff", "Show the diff").on_click(move |w, cx| open(w, cx)))
@@ -319,7 +311,6 @@ impl ChatView {
                 );
             path_items(menu, Path::new(&abs), on_disk)
         })
-        .w_full()
     }
 }
 
@@ -327,7 +318,7 @@ impl ChatView {
 fn plan_card(
     i: usize,
     id: &str,
-    plan: &Restore,
+    (plan, undoes): (&Restore, bool),
     online: bool,
     act: impl Fn(&'static str, String, RestoreAction) -> Button,
 ) -> impl IntoElement {
@@ -335,31 +326,36 @@ fn plan_card(
         .filter(|c| c.skip.is_none())
         .map(|c| c.path.as_str())
         .collect();
-    let mut names = todo[..todo.len().min(NAMED)].join(", ");
-    if todo.len() > NAMED {
-        names += &format!(" and {} more", todo.len() - NAMED);
-    }
+    let names = kit::fmt::named(&todo);
+    let (yes, since, again) = match undoes {
+        true => ("Put back", "restore", "restore again"),
+        false => ("Restore", "turn", "undo this"),
+    };
     let kept = plan.changes.iter().filter_map(|c| {
         let why = match c.skip {
-            Some(Skip::Edited) => "stays: changed since the turn",
-            Some(Skip::Ignored) => "stays: ignored now, no copy to undo with",
-            Some(Skip::Submodule) => "stays: a submodule",
-            None if c.edited && !c.remove => "goes back over changes made since the turn",
+            Some(Skip::Edited) => format!("stays: changed since the {since}"),
+            Some(Skip::Ignored) => "stays: ignored now, no copy to undo with".into(),
+            Some(Skip::Submodule) => "stays: a submodule".into(),
+            None if c.edited && !c.remove => format!("goes back over changes since the {since}"),
             None => return None,
         };
         Some(small(format!("{}: {why}", c.path)).dim().wraps())
     });
-    let title = match todo.len() {
-        0 => "Nothing to restore".to_owned(),
-        n => format!("Restore {}?", count_label(n, "file", "files")),
+    let files = count_label(todo.len(), "file", "files");
+    let title = match undoes {
+        _ if todo.is_empty() => format!("Nothing to {}", yes.to_lowercase()),
+        true => format!("Put the changes back in {files}?"),
+        false => format!("Restore {files}?"),
     };
     ask(("chat.back.plan", i), title)
-        .why("Ignored files and submodules stay as they are. You can undo this.")
+        .why(format!(
+            "Ignored files and submodules stay as they are. You can {again}."
+        ))
         .when(!names.is_empty(), |a| a.exactly(names))
         .children(kept.map(|line| div().px(space::SM).child(line)))
         .when(online && !todo.is_empty(), |a| {
             let confirm = RestoreAction::Confirm(id.to_owned());
-            a.answer(act("chat.back.confirm", "Restore".into(), confirm).main())
+            a.answer(act("chat.back.confirm", yes.into(), confirm).main())
         })
         .when(online, |a| {
             let cancel = RestoreAction::Cancel(id.to_owned());

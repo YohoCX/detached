@@ -139,7 +139,7 @@ enum Request {
 
 struct Run {
     id: Option<String>,
-    cancel_by: Option<Instant>,
+    cancelled: bool,
     interrupt_sent: bool,
     steers: VecDeque<(Value, SteerReply)>,
     config: TurnConfig,
@@ -245,7 +245,6 @@ impl Live {
                 .pending
                 .values()
                 .map(|(at, _)| *at)
-                .chain(self.turn.as_ref().and_then(|t| t.cancel_by))
                 .chain(self.tasks_at)
                 .min();
             let next = match next {
@@ -314,14 +313,6 @@ impl Live {
                 self.answered(request, Err("Codex did not answer in time.".into()))?;
             }
         }
-        if self
-            .turn
-            .as_ref()
-            .and_then(|t| t.cancel_by)
-            .is_some_and(|at| at <= now)
-        {
-            return Err(Error::Other("Codex did not stop the turn in time.".into()));
-        }
         if self.tasks_at.is_some_and(|at| at <= now) {
             self.list_tasks()?;
         }
@@ -387,7 +378,7 @@ impl Live {
         self.request("turn/start", p, Request::Start)?;
         self.turn = Some(Run {
             id: None,
-            cancel_by: None,
+            cancelled: false,
             interrupt_sent: false,
             steers: VecDeque::new(),
             config,
@@ -401,7 +392,7 @@ impl Live {
         let Some(turn) = &mut self.turn else {
             return Ok(());
         };
-        if turn.cancel_by.is_some()
+        if turn.cancelled
             || turn.interrupt_sent
             || self
                 .pending
@@ -451,7 +442,7 @@ impl Live {
         let Some(turn) = &mut self.turn else {
             return self.clean(None);
         };
-        turn.cancel_by.get_or_insert_with(|| Instant::now() + WAIT);
+        turn.cancelled = true;
         turn.steers.clear();
         let asks: Vec<_> = self.asks.keys().cloned().collect();
         for id in asks {
@@ -462,7 +453,7 @@ impl Live {
 
     fn interrupt(&mut self) -> Result<()> {
         if let Some(turn) = &mut self.turn
-            && turn.cancel_by.is_some()
+            && turn.cancelled
             && !turn.interrupt_sent
             && let Some(id) = &turn.id
         {
@@ -675,9 +666,9 @@ impl Live {
                 self.pending
                     .retain(|_, (_, r)| !matches!(r, Request::Start | Request::Interrupt));
                 let outcome = wire::turn(&p["turn"], turn.tokens, turn.cache_read);
-                if turn.cancel_by.is_some() {
+                if turn.cancelled {
                     let (tokens, cache_read) = (turn.tokens, turn.cache_read);
-                    self.turn.as_mut().expect("a running turn").cancel_by = None;
+                    self.turn.as_mut().expect("a running turn").cancelled = false;
                     self.clean(Some(Ok(Turn {
                         stop: StopReason::Cancelled,
                         tokens,
@@ -785,7 +776,7 @@ impl Live {
             return self.rpc.unknown(id);
         };
         let own = params["threadId"] == self.id;
-        let turn = self.turn.as_ref().filter(|t| t.cancel_by.is_none());
+        let turn = self.turn.as_ref().filter(|t| !t.cancelled);
         let of = |t: &Run| !own || t.id.as_deref().is_none_or(|id| params["turnId"] == id);
         if self.kind != Kind::Chat || !turn.is_some_and(of) || !(own || self.settings.guarded) {
             let result = wire::answer(method, params, Answer::Cancel);

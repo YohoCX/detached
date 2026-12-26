@@ -4,17 +4,15 @@ use std::collections::HashMap;
 
 use detached_core::git::patch::FilePatch;
 use detached_core::types::{CompareBase, FileChange};
-use gpui_kit::{App, ElementId, Entity, Global, Window};
+use gpui_kit::{App, ElementId, Entity, Global, Window, prelude::FluentBuilder};
 
 use super::api::{DiffDoc, Side};
 use super::content::file_input;
-use crate::util::{Status, status_of};
+use crate::util::{Status, base_name, dir_name, status_of, tone, word};
 use kernel::calls::{Scope, ScopeId};
 use kernel::doc::Doc;
 use kernel::resource::{self, On, Policy, Resource};
 use kernel::workspace::Workspace;
-use kit::Tone;
-use kit::basis::tiny;
 use kit::patterns::{ListRow, list_row};
 
 /// Around the tool; Show Diff takes the selected change while focus is inside.
@@ -53,19 +51,25 @@ pub(super) fn selected_diff(window: &Window, cx: &App) -> Option<(DiffDoc, bool)
     })
 }
 
-pub(crate) fn compared(cx: &mut App, repo: &str, base: &str) -> Entity<Resource<Compared>> {
+pub(crate) fn compared(
+    cx: &mut App,
+    repo: &str,
+    base: &str,
+    target: Option<&str>,
+) -> Entity<Resource<Compared>> {
     let (repo, base) = (repo.to_string(), base.to_string());
+    let target = target.map(String::from);
     let scope = Workspace::get(cx).scope().clone();
     resource::named_for_view(
         cx,
         scope,
-        format!("changes\0{repo}\0{base}"),
+        format!("changes\0{repo}\0{base}\0{target:?}"),
         Policy {
             fresh_for: None,
             poll: None,
         },
-        vec![On::Status(repo.clone())],
-        move |scope, cx| scope.compare_files(cx, repo.clone(), base.clone()),
+        vec![On::Status(repo.clone()), On::Refs(repo.clone())],
+        move |scope, cx| scope.compare_files(cx, repo.clone(), base.clone(), target.clone()),
     )
 }
 
@@ -93,22 +97,24 @@ pub(super) fn patch(scope: Scope, doc: &DiffDoc, cx: &mut App) -> Entity<Resourc
     )
 }
 
-/// The row of a changed file: where it is, its name, and what became of it if it is not only edited.
-pub(crate) fn changed_row(id: impl Into<ElementId>, path: &str, change: &FileChange) -> ListRow {
-    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-    let (word, tone) = match status_of(change) {
-        Status::Modified => ("", Tone::Faint),
-        Status::Conflict => ("conflict", Tone::Bad),
-        Status::Untracked | Status::Added => ("new", Tone::Faint),
-        Status::Deleted => ("deleted", Tone::Bad),
-        Status::Renamed => ("renamed", Tone::Faint),
+/// What a field over many changed files says.
+pub(crate) const FIND: &str = "Find a file";
+
+/// The row of a changed file: its name, where it is and what became of it, when it is not only edited.
+pub(crate) fn changed_row(id: impl Into<ElementId>, change: &FileChange) -> ListRow {
+    let (path, status) = (&change.path, status_of(change));
+    let folder = dir_name(path);
+    let tip = match &change.orig_path {
+        Some(from) => format!("{from} → {path}"),
+        None => path.clone(),
     };
-    let row = list_row(id, name.to_owned())
-        .tip(path.to_owned())
-        .says(path.to_owned())
-        .facts(tiny(word).tone(tone));
-    match folder {
-        "" => row,
-        folder => row.beside(folder.to_owned()),
-    }
+    list_row(id, base_name(path).to_owned())
+        .file()
+        .gone(status == Status::Deleted)
+        .says(path.clone())
+        .tip(tip)
+        .when(!folder.is_empty(), |row| row.beside(folder.to_owned()))
+        .when(status != Status::Modified, |row| {
+            row.aside(word(status)).aside_tone(tone(status))
+        })
 }

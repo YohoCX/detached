@@ -1,3 +1,4 @@
+use detached_core::types::Branches;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     App, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
@@ -6,11 +7,11 @@ use gpui_kit::{
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, row, title};
-use kit::controls::{button, icon_button, item, menu, menu_button, segmented};
+use kit::controls::{button, icon_button, segmented};
 use kit::tokens::{space, width};
 
 use super::{BranchFilter, Pipelines, StatusFilter};
-use crate::repos;
+use crate::repos::{self, Chosen, branch_pick, short_names};
 
 const STATUSES: [(StatusFilter, &str); 3] = [
     (StatusFilter::All, "All"),
@@ -88,25 +89,6 @@ impl Pipelines {
             .child(self.branch_menu(cx))
     }
 
-    fn branch_names(&self, cx: &App) -> Vec<String> {
-        let single = self.single_repo();
-        let mut names = single
-            .and_then(|r| self.branches.get(r))
-            .cloned()
-            .unwrap_or_default();
-        if let Some(repo) = single
-            && let Some((list, _)) = self.lists.get(repo)
-            && let Some(pipelines) = &list.read(cx).value
-        {
-            for p in pipelines {
-                if !p.ref_.is_empty() && !names.iter().any(|b| b == &p.ref_) {
-                    names.push(p.ref_.clone());
-                }
-            }
-        }
-        names
-    }
-
     fn branch_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let current_branch = self.single_repo().and_then(|repo| {
             Repo::get_in(cx, self.scope.id(), repo)
@@ -129,47 +111,40 @@ impl Pipelines {
             .shrinks(width::tag())
             .opens()
             .tip(tip);
-        let this = cx.weak_entity();
-        menu_button(trigger, move |cx| {
-            let (filter, names) = this
-                .upgrade()
-                .map(|e| {
-                    let this = e.read(cx);
-                    (this.branch_filter.clone(), this.branch_names(cx))
-                })
-                .unwrap_or((BranchFilter::Current, Vec::new()));
-            let pick = |to: BranchFilter| {
-                let this = this.clone();
-                move |_: &mut Window, cx: &mut App| {
-                    let to = to.clone();
-                    this.update(cx, |this, cx| this.set_branch_filter(to, cx))
-                        .ok();
-                }
-            };
-            let mut m = menu()
-                .search_over(8)
-                .item(
-                    item(("option", 0usize), "Current branch")
-                        .checked(matches!(filter, BranchFilter::Current))
-                        .on_click(pick(BranchFilter::Current)),
-                )
-                .item(
-                    item(("option", 1usize), "All branches")
-                        .checked(matches!(filter, BranchFilter::All))
-                        .on_click(pick(BranchFilter::All)),
-                );
-            if !names.is_empty() {
-                m = m.line();
-                for (i, name) in names.iter().enumerate() {
-                    let on = matches!(&filter, BranchFilter::Branch(b) if b == name);
-                    m = m.item(
-                        item(("option", i + 2), name.clone())
-                            .checked(on)
-                            .on_click(pick(BranchFilter::Branch(name.clone()))),
-                    );
+        trigger.on_click(cx.listener(|this, _, window, cx| this.choose_branch(window, cx)))
+    }
+
+    /// Asks for the branch to show the runs of; those of tags and requests are known by the runs.
+    fn choose_branch(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let list = self.single_repo().and_then(|repo| self.lists.get(repo));
+        let runs = list.map(|(list, _)| list.resource().clone());
+        let names = move |b: &Branches, cx: &App| {
+            let mut names = short_names(b);
+            let runs = runs.as_ref().and_then(|runs| runs.read(cx).value.as_ref());
+            for run in runs.into_iter().flatten() {
+                if !run.ref_.is_empty() && !names.contains(&run.ref_) {
+                    names.push(run.ref_.clone());
                 }
             }
-            m
-        })
+            names
+        };
+        let this = cx.entity();
+        let on_pick = move |to: Chosen, _: &mut Window, cx: &mut App| {
+            let filter = match to {
+                Chosen::Own(0) => BranchFilter::Current,
+                Chosen::Own(_) => BranchFilter::All,
+                to => BranchFilter::Branch(to.name()),
+            };
+            this.update(cx, |this, cx| this.set_branch_filter(filter, cx));
+        };
+        let here = match &self.branch_filter {
+            BranchFilter::Current => Chosen::Own(0),
+            BranchFilter::All => Chosen::Own(1),
+            BranchFilter::Branch(name) => Chosen::Branch(name.clone()),
+        };
+        branch_pick("Pipelines of", &self.scope, self.single_repo(), names)
+            .own(["Current branch", "All branches"])
+            .here(here)
+            .open(on_pick, window, cx);
     }
 }

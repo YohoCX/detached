@@ -11,9 +11,10 @@ use crate::Tone;
 use crate::basis::{Icon, On, body, column, divider, row, scroll, small, tiny};
 use crate::code::{card, lines};
 use crate::controls::{
-    Popover, State, button, counts, dot, icon_button, item, mark, menu, popover, split_button,
+    Popover, State, button, counts, dot, icon_button, item, mark, menu, popover, search_button,
+    split_button,
 };
-use crate::frame::{Frame, Ground, Over, Rail, Zones, frame, ground, mist, rail, window_buttons};
+use crate::frame::{Bar, Frame, Ground, Over, Rail, Zones, bar, frame, ground, mist, rail};
 use crate::highlight::Language;
 use crate::markdown::{Markdown, Options};
 use crate::patterns::{
@@ -53,7 +54,7 @@ fn place(id: &'static str, icon: Icon, name: &'static str) -> ListRow {
         .on_click(|_, _, _| {})
 }
 
-fn menu_rail(chooser: Popover, cx: &App) -> Rail {
+fn line(cx: &App) -> Bar {
     let c = colors(cx);
     let logo = row()
         .flex_none()
@@ -63,16 +64,22 @@ fn menu_rail(chooser: Popover, cx: &App) -> Rail {
         .bg(c.pri)
         .text_color(c.onpri)
         .child(tiny("D").strong());
-    let top = row()
-        .h(height::code_head())
-        .mb(space::ICON)
-        .pl(space::SM)
-        .gap(space::XS)
-        .child(logo)
-        .child(agent("s.space", "Detached", ""))
-        .child(div().flex_1())
-        .child(icon_button("s.find", Icon::Search, "Search"))
-        .child(icon_button("s.new", Icon::Edit, "New mission").plain());
+    let search = search_button("s.find", "Search or run a command", "shift shift", cx);
+    bar()
+        .lead(icon_button("s.menu", Icon::PanelLeft, "Hide the menu"))
+        .lead(logo)
+        .lead(agent("s.space", "Detached", ""))
+        .lead(small("/").faint())
+        .lead(small("Speed up search").strong())
+        .lead(small("billing-api, web-client").faint())
+        .lead(icon_button("s.more", Icon::More, "More"))
+        .middle(search)
+        .trail(button("s.new", "New").icon(Icon::Edit).main())
+        .trail(button("s.terminal", "Terminal").icon(Icon::Terminal))
+        .trail(icon_button("s.panel", Icon::PanelRight, "Hide the panel").plain())
+}
+
+fn menu_rail(chooser: Popover) -> Rail {
     let places = column()
         .gap_0()
         .child(place("s.home", Icon::Home, "Home").aside("3"))
@@ -88,8 +95,6 @@ fn menu_rail(chooser: Popover, cx: &App) -> Rail {
         .child(chooser)
         .child(icon_button("s.settings", Icon::Gear, "Settings"));
     rail()
-        .corner(icon_button("s.menu", Icon::PanelLeft, "Hide the menu"))
-        .top(top)
         .top(places)
         .child(section("s.needs", "Needs you").rows([
             job("s.a", State::Waiting, "Speed up search", "2m").picked(true),
@@ -134,21 +139,6 @@ fn said(words: &'static str, cx: &App) -> impl IntoElement + use<> {
 }
 
 fn chat(window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
-    let head = row()
-        .flex_none()
-        .h(height::head())
-        .pl(space::LG + space::XS)
-        .pr(space::MD)
-        .child(div().flex_none().child(small("Speed up search").strong()))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(small("billing-api, web-client").faint()),
-        )
-        .child(icon_button("s.more", Icon::More, "More"))
-        .child(button("s.terminal", "Terminal").icon(Icon::Terminal))
-        .child(icon_button("s.panel", Icon::PanelRight, "Hide the panel").plain());
     let waits = ask("s.ask", "Run the benchmark on home server?")
         .why("About a minute, changes nothing.")
         .exactly("cargo bench --bench index")
@@ -182,7 +172,6 @@ fn chat(window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
     column()
         .size_full()
         .gap_0()
-        .child(head)
         .child(
             column()
                 .flex_1()
@@ -246,7 +235,7 @@ fn repo(id: &'static str, name: &'static str, files: Vec<ListRow>) -> Section {
         .rows(files)
 }
 
-fn tools(window: &Window, cx: &App) -> impl IntoElement + use<> {
+fn tools(cx: &App) -> impl IntoElement + use<> {
     let views = [
         tab("s.t1", "Mission"),
         tab("s.t2", "Changes").count(5),
@@ -256,8 +245,7 @@ fn tools(window: &Window, cx: &App) -> impl IntoElement + use<> {
         .flex_none()
         .h(height::head())
         .child(div().flex_1().child(tabs("s.tools", views).picked(0)))
-        .child(icon_button("s.share", Icon::Share, "Share"))
-        .children(window_buttons(window, cx));
+        .child(icon_button("s.share", Icon::Share, "Share"));
     let core = "crates/search/src/";
     let changed = column()
         .gap_0()
@@ -365,9 +353,9 @@ pub(super) fn mission(
     let chooser = popover(button, move |_, _| {
         ground_picker(ground_tiles(now.clone(), change.clone(), |_, _| {}))
     });
-    let page = frame(chat(window, cx))
-        .rail(menu_rail(chooser.bare(), cx), |_, _| {})
-        .panel(tools(window, cx), frame_width::panel(), |_, _, _| {});
+    let page = frame(line(cx), chat(window, cx))
+        .rail(menu_rail(chooser.bare()), |_, _| {})
+        .panel(tools(cx), frame_width::panel(), |_, _, _| {});
     let page = on_ground(page, gallery, c.dark());
     let bar = bar.map(|bar| column().gap_0().child(bar).child(divider(cx)));
     column()

@@ -3,12 +3,11 @@ use std::time::Duration;
 
 use detached_core::api;
 use detached_core::backend::{self, Prompt};
-use detached_core::council::record as council_record;
 use detached_core::error::{Error, Result};
 use gpui::{App, Context, Entity, EntityId, Task, WeakEntity};
 
 use super::{Back, CONTINUE, End, Item, PromptState, RestoreAction, Session, Sessions, State};
-use crate::blocking;
+use crate::{blocking, clock};
 
 const TRUST_CHANGED: &str = "The repo's agent settings changed, so the session ended. A new one \
     loads them only once you trust them.";
@@ -24,9 +23,17 @@ pub(super) const RETRY_AFTER: [Duration; 3] = [
 ];
 
 const RESTORE_STALE: &str =
-    "The files changed since that list, so nothing was restored. Check the new one.";
+    "The files changed since that list, so nothing was done. Check the new one.";
 
 const ALREADY_OPEN: &str = "This conversation is already open in another session.";
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Retry {
+    /// In ms since the epoch.
+    pub(crate) due: u64,
+    /// The turn was a wake's.
+    pub(crate) wake: bool,
+}
 
 pub(super) fn drop_from_all(cx: &mut App, id: EntityId) {
     cx.global_mut::<Sessions>()
@@ -158,56 +165,48 @@ impl Session {
                 self.wake_due = s.wake_due.take();
             }
             self.restarts = take(&mut s.restarts);
+            self.out_until = s.out_until.take();
             self.renewal = take(&mut s.renewal);
+            self.removed = take(&mut s.removed);
+            if self.renewal.fresh.is_none() {
+                (self.usage, self.parts) = (s.usage, s.parts.clone());
+            }
             if self.renewal.replaces {
                 self.rules = take(&mut s.rules);
             }
-            if s.restart_at.take().is_some() || self.renewal.replaces {
+            if s.restart_at.take().is_some() || self.renewal.replaces || s.is_passive() {
                 self.queue.append(&mut s.queue);
                 self.resume = take(&mut s.resume);
                 self.retries = take(&mut s.retries);
                 self.assembly_resume = s.assembly_resume.take();
                 self.resume_at = s.resume_at.take();
-                s.retry_at = None;
+                self.retry_at = s.retry_at.take();
             }
             cx.notify();
         });
+        if let Some(at) = self.out_until {
+            self.limit_out(at, cx);
+        }
     }
 
-    /// Waits for the limit's reset at `at` on the wall clock, which goes on while the host
-    /// sleeps, then goes on with the turn.
+    /// A turn begins, so nothing before it is waited for.
+    pub(super) fn forget_waits(&mut self) {
+        (self.resume_at, self.retry_at, self.out_until) = (None, None, None);
+    }
+
+    /// Goes on with the turn once the limit resets at `at`.
     pub(super) fn wait_for_reset(&mut self, at: u64, retry_wake: bool, cx: &mut Context<Self>) {
         self.unwake();
-        self.resume_at = Some(at);
+        (self.resume_at, self.resume_wakes) = (Some(at), retry_wake);
         self.note(format!(
             "The turn will continue when the limit resets at {}.",
             detached_core::limits::reset_time(at)
         ));
         self.task(cx, async move |this, cx| {
-            loop {
-                let left = at.saturating_sub(council_record::now().max(0) as u64);
-                if left == 0 {
-                    break;
-                }
-                let wait = Duration::from_millis(left).min(Duration::from_secs(60));
-                cx.background_executor().timer(wait).await;
-                if this
-                    .read_with(cx, |s, _| s.resume_at != Some(at))
-                    .unwrap_or(true)
-                {
-                    return;
-                }
-            }
+            clock::until(at, cx).await;
             this.update(cx, |s, cx| {
                 if s.resume_at == Some(at) && s.state == State::Idle {
-                    s.resume_at = None;
-                    if retry_wake {
-                        s.next_turn(cx);
-                        s.arm_hibernation(cx);
-                    } else {
-                        s.go_on(cx);
-                    }
-                    cx.notify();
+                    s.try_now(cx);
                 }
             })
             .ok();
@@ -219,18 +218,21 @@ impl Session {
     pub(super) fn retry_later(&mut self, wake: bool, cx: &mut Context<Self>) {
         let delay = RETRY_AFTER[self.retries];
         self.retries += 1;
-        let at = cx.background_executor().now() + delay;
-        self.retry_at = Some((at, wake));
-        let when = council_record::now().max(0) as u64 + delay.as_millis() as u64;
+        let due = clock::now(cx) + delay.as_millis() as u64;
+        self.wait_to_retry(Retry { due, wake }, cx);
+    }
+
+    pub(super) fn wait_to_retry(&mut self, retry: Retry, cx: &mut Context<Self>) {
+        self.retry_at = Some(retry);
         self.note(format!(
             "{}'s servers did not answer. The turn is tried again at {}.",
             self.spec.provider.short_name,
-            detached_core::limits::reset_time(when)
+            detached_core::limits::reset_time(retry.due)
         ));
         self.task(cx, async move |this, cx| {
-            cx.background_executor().timer(delay).await;
+            clock::until(retry.due, cx).await;
             this.update(cx, |s, cx| {
-                if s.retry_at.is_some_and(|(due, _)| due == at) {
+                if s.retry_at == Some(retry) {
                     s.retry_now(cx);
                 }
             })
@@ -248,7 +250,13 @@ impl Session {
         if !self.waits_to_retry() {
             return;
         }
-        if self.retry_at.take().is_some_and(|(_, wake)| wake) {
+        let wake = self.retry_at.take().is_some_and(|retry| retry.wake);
+        self.take_up(wake, cx);
+    }
+
+    /// Goes on after a wait: with the wake that failed, else with the turn.
+    pub(super) fn take_up(&mut self, wake: bool, cx: &mut Context<Self>) {
+        if wake {
             self.next_turn(cx);
             self.arm_hibernation(cx);
         } else {
@@ -366,7 +374,9 @@ impl Session {
         drop(self.spec.exit_guard.take());
         self.wake_pending = false;
         self.trust_wake = false;
-        self.retry_at = None;
+        if !self.renewal.replaces {
+            self.retry_at = None;
+        }
         if self.restart_at.is_none() {
             self.assembly_resume = None;
             if let Some(why) = self.wake_due.take() {
@@ -461,23 +471,33 @@ impl Session {
         else {
             return Task::ready(Err(stale()));
         };
-        let (to, end, approved) = match (&action, &*back) {
+        let (to, end, undoes, approved) = match (&action, &*back) {
             (RestoreAction::Plan, Back::Idle | Back::Failed(_)) => {
-                (start.clone(), end.clone(), None)
+                (start.clone(), end.clone(), false, None)
             }
             (RestoreAction::Plan, Back::Done { undo, after }) => {
-                (undo.clone(), after.clone(), None)
+                (undo.clone(), after.clone(), true, None)
             }
-            (RestoreAction::Confirm(expected), Back::Planned { id, plan }) if expected == id => {
-                (plan.to.clone(), plan.end.clone(), Some(plan.clone()))
-            }
-            (RestoreAction::Cancel(expected), Back::Planned { id, .. }) if expected == id => {
-                *back = Back::Idle;
-                cx.notify();
-                return Task::ready(Ok(()));
-            }
+            (
+                RestoreAction::Confirm(expected) | RestoreAction::Cancel(expected),
+                Back::Planned { id, plan, undoes },
+            ) if expected == id => (
+                plan.to.clone(),
+                plan.end.clone(),
+                *undoes,
+                Some(plan.clone()),
+            ),
             _ => return Task::ready(Err(stale())),
         };
+        let restored = undoes.then(|| Back::Done {
+            undo: to.clone(),
+            after: end.clone(),
+        });
+        if matches!(action, RestoreAction::Cancel(_)) {
+            *back = restored.unwrap_or(Back::Idle);
+            cx.notify();
+            return Task::ready(Ok(()));
+        }
         *back = Back::Working;
         let (core, repo) = (crate::core(cx).clone(), repo.clone());
         let confirmed = approved.is_some();
@@ -494,6 +514,7 @@ impl Session {
             Ok(Back::Planned {
                 id: backend::random(),
                 plan,
+                undoes,
             })
         });
         let id = id.to_owned();
@@ -525,7 +546,11 @@ impl Session {
                         {
                             snap.clone_from(after);
                         }
-                        *back = done.unwrap_or_else(|e| Back::Failed(e.to_string()));
+                        *back = match done {
+                            Ok(Back::Done { .. }) if undoes => Back::Idle,
+                            Ok(done) => done,
+                            Err(e) => restored.unwrap_or(Back::Failed(e.to_string())),
+                        };
                         crate::invalidate::status_in(cx, &s.workspace, repo).detach();
                     }
                     cx.notify();

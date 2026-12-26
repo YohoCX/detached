@@ -49,63 +49,6 @@ fn ask_input_shows_bash_in_full_and_formats_other_tools() {
 }
 
 #[test]
-fn a_mission_brief_reads_as_compact_rows_with_hover_metadata() {
-    let brief = serde_json::from_value(json!({
-        "goal": "Ship it",
-        "limits": "",
-        "acceptance": "Tests pass",
-        "verification": "CI",
-        "decisions": ["Keep the API"],
-        "workers": [
-            {"repo": "/src/app", "brief": "Fix the bug\nmore", "agent": {"model": "opus"}},
-            {"brief": "Write a thorough single-line brief without extra metadata"}
-        ],
-        "loops": [
-            {"repo": "/src/api", "branch": "loop", "steps": [], "budget": 900},
-            {"repo": "web", "branch": "feat/very-long-branch-name", "steps": []}
-        ]
-    }))
-    .unwrap();
-    let layout = super::mission_layout(&brief);
-    let s = |label: &str, value: &str| (label.to_string(), value.to_string());
-    assert_eq!(layout.primary, [s("Goal", "Ship it")]);
-    assert_eq!(
-        layout.workers,
-        [
-            super::MissionItem {
-                label: "app — Fix the bug".into(),
-                tip: Some("Fix the bug\nmore · Agent: opus · /src/app".into()),
-            },
-            super::MissionItem {
-                label: "Write a thorough single-line brief without extra metadata".into(),
-                tip: Some("Write a thorough single-line brief without extra metadata".into()),
-            },
-        ]
-    );
-    assert_eq!(
-        layout.loops,
-        [
-            super::MissionItem {
-                label: "api · loop — 0 steps".into(),
-                tip: Some("api · loop — 0 steps · Budget: 900 tokens · /src/api".into()),
-            },
-            super::MissionItem {
-                label: "web · feat/very-long-branch-name — 0 steps".into(),
-                tip: Some("web · feat/very-long-branch-name — 0 steps".into()),
-            },
-        ]
-    );
-    assert_eq!(
-        layout.secondary,
-        [
-            s("Done when", "Tests pass"),
-            s("Checked by", "CI"),
-            s("Decisions", "• Keep the API"),
-        ]
-    );
-}
-
-#[test]
 fn estimate_and_council_lines_omit_zero_and_unavailable_fields() {
     let input = json!({
         "scope": {"items": 2, "files": 4, "repos": 1, "owner_decisions": 0, "fits_context": true},
@@ -136,14 +79,23 @@ fn estimate_and_council_lines_omit_zero_and_unavailable_fields() {
             "budget": 5000,
             "estimate": null,
             "trusted": true,
-            "why": "marked"
+            "why": "marked",
+            "who": {"agent": {"provider": "codex", "model": "gpt-5.5"},
+                "agents": {"verifier": {"provider": "claude", "effort": "high"}}}
         })),
         ..Tool::default()
     };
     let same_place = super::council_lines(&council, Some("solo"));
     assert!(!same_place.iter().any(|l| l.starts_with("Repo:")));
     assert!(!same_place.iter().any(|l| l.contains("No estimate")));
-    assert!(same_place.iter().any(|l| l == "Question: Why?"));
+    assert_eq!(
+        same_place[..3],
+        [
+            "Question: Why?",
+            "Everyone: Codex, gpt-5.5",
+            "Verifier: Claude, High effort"
+        ]
+    );
 
     for other in ["api", "my-solo", "solo-tools · web (feat/solo)"] {
         let lines = super::council_lines(&council, Some(other));

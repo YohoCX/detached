@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use crate::common::*;
 use detached_app::remote::pair::{self, InviteTarget};
-use detached_app::{chat, remote, settings, shell};
+use detached_app::{chat, pages, remote, settings};
 use detached_core::api;
 use detached_core::error::Error;
 use detached_core::git::files::TreeSettings;
@@ -204,10 +204,10 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
     client.press("secondary-o");
     client.click(("places.row", 1usize));
     wait_until(&mut client, |cx| {
-        cx.workspace(|w, _| w.scope().id().is_local())
+        cx.workspace(|w, cx| w.view(cx).scope().id().is_local())
     });
     assert_eq!(
-        home.workspace(|w, _| w.current().map(String::from)),
+        home.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(repo)
     );
 }
@@ -246,7 +246,7 @@ fn a_mission_of_the_host_shows_its_docs_and_changes_on_both_machines(cx: &mut Te
         .unwrap()
         .id;
     });
-    let workspace = home.workspace(|w, _| w.local_id().workspace.clone());
+    let workspace = home.workspace(|w, cx| w.view(cx).local_id().workspace.clone());
     let mut client = open_app(cx);
     let remote = host.read(|server| {
         client.update(|_, cx| {
@@ -298,7 +298,7 @@ fn an_ask_of_a_hosts_other_agent_is_answered_over_the_box_of_a_client(cx: &mut T
             .unwrap()
             .id;
     });
-    let workspace = home.workspace(|w, _| w.local_id().workspace.clone());
+    let workspace = home.workspace(|w, cx| w.view(cx).local_id().workspace.clone());
     let mut client = open_app(cx);
     let remote = host.read(|server| {
         client.update(|_, cx| {
@@ -316,12 +316,14 @@ fn an_ask_of_a_hosts_other_agent_is_answered_over_the_box_of_a_client(cx: &mut T
         app.simulate_resize(size(px(1400.), px(900.)));
         wait_until(app, |cx| cx.find(row.clone()).is_some());
         app.click(row.clone());
-        wait_until(app, |cx| cx.workspace(|w, _| !w.session_repos().is_empty()));
+        wait_until(app, |cx| {
+            cx.workspace(|w, cx| !w.view(cx).session_repos().is_empty())
+        });
     }
-    let tree = home.workspace(|w, _| w.session_repos()[0].path.clone());
+    let tree = home.workspace(|w, cx| w.view(cx).session_repos()[0].path.clone());
     let mut open = |prompt: &str| {
         home.update(|_, cx| chat::ask(tree.clone(), prompt.into(), cx));
-        let doc = home.workspace(|w, _| w.shown().cloned()).unwrap();
+        let doc = home.workspace(|w, cx| w.view(cx).shown().cloned()).unwrap();
         let Doc::Chat { repo, n } = &doc else {
             panic!("expected a chat");
         };
@@ -363,10 +365,10 @@ fn remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting(cx: &mut 
         step_by_step(sb);
     });
     client.simulate_resize(size(px(1400.), px(900.)));
-    let home_repo = home.workspace(|w, _| w.repos()[0].path.clone());
-    let office_repo = client.workspace(|w, _| w.repos()[0].path.clone());
-    let local = client.workspace(|w, _| w.local_id().clone());
-    let workspace = home.workspace(|w, _| w.local_id().workspace.clone());
+    let home_repo = home.workspace(|w, cx| w.view(cx).repos()[0].path.clone());
+    let office_repo = client.workspace(|w, cx| w.view(cx).repos()[0].path.clone());
+    let local = client.workspace(|w, cx| w.view(cx).local_id().clone());
+    let workspace = home.workspace(|w, cx| w.view(cx).local_id().workspace.clone());
     let online = Rc::new(Cell::new(true));
     let served = Rc::new(RefCell::new(Vec::new()));
     let (tx, mut rx) = mpsc::unbounded();
@@ -380,8 +382,8 @@ fn remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting(cx: &mut 
             }
         })
     });
+    start_alerts(&mut client, false);
     let remote = client.update(|_, cx| {
-        shell::start_waiting_alerts(cx);
         let online = online.clone();
         let remote = Remote::connect(
             "home-key".into(),
@@ -406,7 +408,7 @@ fn remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting(cx: &mut 
     client.deactivate_window();
 
     home.update(|_, cx| chat::ask(home_repo.clone(), "Review deployment".into(), cx));
-    let doc = home.workspace(|w, _| w.shown().cloned()).unwrap();
+    let doc = home.workspace(|w, cx| w.view(cx).shown().cloned()).unwrap();
     let Doc::Chat { n, .. } = &doc else {
         panic!("expected the host chat");
     };
@@ -419,7 +421,8 @@ fn remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting(cx: &mut 
     let alert = |app: &VisualTestContext| {
         app.shown_system_notifications()
             .into_iter()
-            .find(|n| n.title.starts_with("Home · linux — Review deployment"))
+            .filter(|n| n.title.starts_with("Home · linux — Review deployment"))
+            .find(|n| n.tag.starts_with("waiting-chat:"))
     };
     wait_until(&mut client, |app| alert(app).is_some());
     let notice = alert(&client).unwrap();
@@ -442,7 +445,10 @@ fn remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting(cx: &mut 
         label(&mut client, "today.mission.1").as_deref(),
         Some("Home · linux › Default › All repositories")
     );
-    assert_eq!(client.workspace(|w, _| w.scope().id().clone()), local);
+    assert_eq!(
+        client.workspace(|w, cx| w.view(cx).scope().id().clone()),
+        local
+    );
 
     client.deactivate_window();
     client.simulate_system_notification_response(SystemNotificationResponse {
@@ -487,11 +493,99 @@ fn remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn a_chat_that_failed_on_a_host_waits_on_home_and_on_machines(cx: &mut TestAppContext) {
+    use detached_core::chat_settings::Preset;
+
+    let mut host = cx.new_app();
+    let mut home = open_app_with(&mut host, |sb| {
+        repo(sb, "api");
+        claude(sb, &detached_core::testutil::claude::fake());
+        let ask = |p: &mut Preset| p.choices("claude").mode = Some("ask".into());
+        Preset::save(&sb.state, ask).unwrap();
+    });
+    let (workspace, api) = home.workspace(|w, cx| {
+        (
+            w.view(cx).local_id().workspace.clone(),
+            w.view(cx).repos()[0].path.clone(),
+        )
+    });
+    let mut client = open_app(cx);
+    let remote = host.read(|server| {
+        client.update(|_, cx| {
+            let remote = Remote::loopback("home".into(), workspace, server, cx);
+            remote::register_host("Home".into(), remote.clone(), cx);
+            remote
+        })
+    });
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+    home.update(|_, cx| chat::ask(api, "die".into(), cx));
+    client.update(|w, cx| pages::open(pages::MACHINES, w, cx));
+    wait_until(&mut client, |cx| shows(cx, "1 waits for you, 1 repository"));
+    client.click("page.today");
+    wait_until(&mut client, |cx| cx.find("today.open.0").is_some());
+    client.click("today.open.0");
+    wait_until(&mut client, |cx| {
+        let there = cx.workspace(|w, cx| !w.view(cx).scope().id().is_local());
+        there && cx.find("chat").is_some()
+    });
+}
+
+#[gpui_kit::test]
+fn a_mission_starts_on_a_host_also_when_this_computer_has_no_agent(cx: &mut TestAppContext) {
+    use detached_core::adapters::{BLOCK, Config};
+
+    let mut host = cx.new_app();
+    let mut home = open_app_with(&mut host, |sb| {
+        repo(sb, "api");
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    let workspace = home.workspace(|w, cx| w.view(cx).local_id().workspace.clone());
+    let mut client = open_app_with(cx, |sb| {
+        let config = Config {
+            claude: false,
+            ..Config::default()
+        };
+        sb.state.set_block(BLOCK, config).unwrap();
+    });
+    let remote = host.read(|server| {
+        client.update(|_, cx| {
+            let remote = Remote::loopback("home".into(), workspace, server, cx);
+            remote::register_host("Home".into(), remote.clone(), cx);
+            remote
+        })
+    });
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+    client.update(|_, cx| remote::switch_to_host(remote, cx));
+    client.click("page.today");
+    wait_until(&mut client, |cx| cx.find("today.agent").is_some());
+    assert!(client.find("today.noAgent").is_none());
+    client.click("today.field");
+    client.input("say from afar");
+    client.click("today.start");
+    let named = |cx: &mut VisualTestContext| {
+        cx.workspace(|w, cx| {
+            w.view(cx)
+                .sessions()
+                .iter()
+                .any(|s| s.name.contains("from afar"))
+        })
+    };
+    wait_until(&mut home, named);
+    wait_until(&mut client, |cx| {
+        cx.workspace(|w, cx| w.view(cx).session_name().contains("from afar"))
+    });
+}
+
+#[gpui_kit::test]
 fn long_host_chip_and_link_banner_stay_bounded_at_narrow_130_percent(cx: &mut TestAppContext) {
     let long_host = "very-long-production-build-host-cluster-node-01.internal.example.com";
     let mut host = cx.new_app();
     let mut home = open_app_with(&mut host, |sb| drop(repo(sb, "home")));
-    let workspace = home.workspace(|w, _| w.local_id().workspace.clone());
+    let workspace = home.workspace(|w, cx| w.view(cx).local_id().workspace.clone());
     let mut client = open_app_with(cx, |sb| {
         sb.state.change_text_size(|_| 130).unwrap();
         repo(sb, "office");
@@ -594,13 +688,13 @@ fn places_keyboard_navigates_local_to_inactive_host_second_workspace_session_and
         .unwrap()
         .id;
     });
-    let ws1 = home.workspace(|w, _| w.local_id().workspace.clone());
+    let ws1 = home.workspace(|w, cx| w.view(cx).local_id().workspace.clone());
 
     let mut solo_host = cx.new_app();
     let mut solo = open_app_with(&mut solo_host, |sb| {
         repo(sb, "solo-repo");
     });
-    let solo_ws = solo.workspace(|w, _| w.local_id().workspace.clone());
+    let solo_ws = solo.workspace(|w, cx| w.view(cx).local_id().workspace.clone());
 
     let mut client = open_app_with(cx, |sb| {
         repo(sb, "local-repo");
@@ -698,7 +792,7 @@ fn places_keyboard_navigates_local_to_inactive_host_second_workspace_session_and
     wait_until(&mut client, |cx| {
         cx.update(|_, cx| Workspace::get(cx).scope().id().is_local())
     });
-    let local_scope = client.workspace(|w, _| w.local_id().clone());
+    let local_scope = client.workspace(|w, cx| w.view(cx).local_id().clone());
     let third_scope = calls::ScopeId {
         machine: calls::Machine::Host("studio".into()),
         workspace: third_ws.clone(),
@@ -716,7 +810,7 @@ fn places_keyboard_navigates_local_to_inactive_host_second_workspace_session_and
     });
     pick_place(&mut client, "New mission…");
     wait_until(&mut client, |cx| {
-        cx.workspace(|w, _| w.scope().id() == &third_scope)
+        cx.workspace(|w, cx| w.view(cx).scope().id() == &third_scope)
     });
     assert_eq!(
         client.update(|_, cx| kernel::chat::all(&local_scope, cx).count()),
@@ -733,7 +827,7 @@ fn places_shows_down_host_workspaces_dimmed_and_connects_on_select(cx: &mut Test
         repo(sb, "api");
         second_ws = api::save_workspace(&sb.state, "Staging".into(), None).unwrap();
     });
-    let ws1 = home.workspace(|w, _| w.local_id().workspace.clone());
+    let ws1 = home.workspace(|w, cx| w.view(cx).local_id().workspace.clone());
     let mut client = open_app_with(cx, |sb| {
         repo(sb, "office");
     });
@@ -1018,7 +1112,7 @@ fn places_are_found_by_machine_and_missions_across_machines(cx: &mut TestAppCont
         .id;
         api::save_workspace(&sb.state, "Prod".into(), None).unwrap();
     });
-    let ws1 = home.workspace(|w, _| w.local_id().workspace.clone());
+    let ws1 = home.workspace(|w, cx| w.view(cx).local_id().workspace.clone());
 
     let mut client = open_app_with(cx, |sb| {
         repo(sb, "office");
@@ -1117,7 +1211,7 @@ fn a_key_pressed_right_after_a_remote_reconnect_keeps_tree_selection_and_focus(
         let api = repo(sb, "api");
         sb.commit(&api, "z_other.txt", "other\n", "other");
     });
-    let ws1 = home.workspace(|w, _| w.local_id().workspace.clone());
+    let ws1 = home.workspace(|w, cx| w.view(cx).local_id().workspace.clone());
     let mut client = open_app_with(cx, |sb| {
         repo(sb, "office");
     });
@@ -1270,6 +1364,92 @@ fn a_key_pressed_right_after_a_remote_reconnect_keeps_tree_selection_and_focus(
     assert!(focused(&mut client));
     client.press("enter");
     wait_until(&mut client, |cx| {
-        cx.workspace(|w, _| matches!(w.shown(), Some(Doc::File(at)) if at.path == "z_other.txt"))
+        cx.workspace(
+            |w, cx| matches!(w.view(cx).shown(), Some(Doc::File(at)) if at.path == "z_other.txt"),
+        )
     });
+}
+
+#[gpui_kit::test]
+fn a_chat_that_a_restarted_host_lost_is_opened_there_again(cx: &mut TestAppContext) {
+    let mut host = cx.new_app();
+    let mut home = open_app_with(&mut host, |sb| {
+        repo(sb, "api");
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    let (workspace, api) = home.workspace(|w, cx| {
+        (
+            w.view(cx).local_id().workspace.clone(),
+            w.view(cx).repos()[0].path.clone(),
+        )
+    });
+    let mut client = open_app(cx);
+    let remote = host.read(|server| {
+        client.update(|_, cx| {
+            let remote = Remote::loopback("home".into(), workspace, server, cx);
+            remote::register_host("Home".into(), remote.clone(), cx);
+            remote
+        })
+    });
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+    home.update(|_, cx| chat::ask(api.clone(), "Review deployment".into(), cx));
+    let doc = home.workspace(|w, cx| w.view(cx).shown().cloned()).unwrap();
+    let Doc::Chat { n, .. } = doc else {
+        panic!("expected the host chat");
+    };
+    let there = home.update(|_, cx| chat::find(&api, n, cx).unwrap());
+    wait_until(&mut home, |cx| {
+        cx.update(|_, cx| there.read(cx).state(cx) == chat::State::Done)
+    });
+
+    client.update(|_, cx| remote::switch_to_host(remote, cx));
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| kernel::chat::mirrors(cx).count() == 1)
+    });
+    client.update(|_, cx| chat::show(api.clone(), cx));
+    wait_until(&mut client, |cx| cx.find("chat.input").is_some());
+    client.click("chat.input");
+    client.input("not sent yet");
+
+    let lost = client.update(|_, cx| {
+        kernel::chat::mirrors(cx)
+            .next()
+            .unwrap()
+            .read(cx)
+            .id()
+            .to_owned()
+    });
+    home.update(|_, cx| kernel::chat::close(&there, cx));
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| {
+            let mut chats = kernel::chat::mirrors(cx);
+            chats.next().is_some_and(|c| c.read(cx).id() != lost)
+        })
+    });
+    wait_until(&mut client, |cx| cx.find("chat.input").is_some());
+    assert!(client.find("chat.late").is_none());
+    let typed = text_in(&mut client, "chat.input").unwrap();
+    assert_eq!(typed.value(), Some("not sent yet"));
+
+    let agent = |home: &mut VisualTestContext, on: bool| {
+        home.update(|_, cx| settings::open(cx, "agents"));
+        home.click("agents.claude.enabled");
+        home.update(|_, cx| settings::close(cx));
+        wait_until(home, |cx| {
+            cx.update(|_, cx| {
+                let config = kernel::chat::provider_config_in(Workspace::get(cx).scope().id(), cx);
+                config.shows(&detached_core::adapters::CLAUDE) == on
+            })
+        });
+    };
+    agent(&mut home, false);
+    let back = home.update(|_, cx| chat::find(&api, n, cx).unwrap());
+    home.update(|_, cx| kernel::chat::close(&back, cx));
+    wait_until(&mut client, |cx| cx.find("chat.late.again").is_some());
+    assert!(shows(&mut client, "Enable an agent"));
+    agent(&mut home, true);
+    client.click("chat.late.again");
+    wait_until(&mut client, |cx| cx.find("chat.input").is_some());
 }

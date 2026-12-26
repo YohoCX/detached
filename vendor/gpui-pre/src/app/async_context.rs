@@ -2,7 +2,7 @@ use crate::{
     AnyView, AnyWindowHandle, App, AppCell, AppContext, BackgroundExecutor, BorrowAppContext,
     Entity, EntityId, EventEmitter, Focusable, ForegroundExecutor, Global, GpuiBorrow,
     PromptButton, PromptLevel, Render, Reservation, Result, Subscription, Task, VisualContext,
-    Window, WindowHandle,
+    Window, WindowHandle, WindowId,
 };
 use anyhow::{Context as _, bail};
 use derive_more::{Deref, DerefMut};
@@ -23,6 +23,8 @@ pub struct AsyncApp {
     pub(crate) app: Weak<AppCell>,
     pub(crate) background_executor: BackgroundExecutor,
     pub(crate) foreground_executor: ForegroundExecutor,
+    /// The window whose work the task is.
+    pub(crate) window: Option<WindowId>,
 }
 
 impl AsyncApp {
@@ -37,7 +39,7 @@ impl AppContext for AsyncApp {
     fn new<T: 'static>(&mut self, build_entity: impl FnOnce(&mut Context<T>) -> T) -> Entity<T> {
         let app = self.app();
         let mut app = app.borrow_mut();
-        app.new(build_entity)
+        app.update(|cx| cx.at_window(self.window, |cx| cx.new(build_entity)))
     }
 
     fn reserve_entity<T: 'static>(&mut self) -> Reservation<T> {
@@ -53,7 +55,9 @@ impl AppContext for AsyncApp {
     ) -> Entity<T> {
         let app = self.app();
         let mut app = app.borrow_mut();
-        app.insert_entity(reservation, build_entity)
+        app.update(|cx| {
+            cx.at_window(self.window, |cx| cx.insert_entity(reservation, build_entity))
+        })
     }
 
     #[inline(always)]
@@ -64,7 +68,7 @@ impl AppContext for AsyncApp {
     ) -> R {
         let app = self.app();
         let mut app = app.borrow_mut();
-        app.update_entity(handle, update)
+        app.update(|cx| cx.at_window(self.window, |cx| cx.update_entity(handle, update)))
     }
 
     fn as_mut<'a, T>(&'a mut self, _handle: &Entity<T>) -> GpuiBorrow<'a, T>
@@ -81,7 +85,7 @@ impl AppContext for AsyncApp {
     {
         let app = self.app();
         let lock = app.borrow();
-        lock.read_entity(handle, callback)
+        lock.read_at_window(self.window, |cx| cx.read_entity(handle, callback))
     }
 
     #[inline(always)]
@@ -141,7 +145,7 @@ impl AppContext for AsyncApp {
     {
         let app = self.app();
         let mut lock = app.borrow_mut();
-        lock.update(|this| this.read_global(callback))
+        lock.update(|cx| cx.at_window(self.window, |cx| cx.read_global(callback)))
     }
 }
 
@@ -176,7 +180,7 @@ impl AsyncApp {
     pub fn update<R>(&self, f: impl FnOnce(&mut App) -> R) -> R {
         let app = self.app();
         let mut lock = app.borrow_mut();
-        lock.update(f)
+        lock.update(|cx| cx.at_window(self.window, f))
     }
 
     /// Arrange for the given callback to be invoked whenever the given entity emits an event of a given type.
@@ -192,7 +196,7 @@ impl AsyncApp {
     {
         let app = self.app();
         let mut lock = app.borrow_mut();
-        lock.subscribe(entity, on_event)
+        lock.at_window(self.window, |cx| cx.subscribe(entity, on_event))
     }
 
     /// Open a window with the given options based on the root view returned by the given function.
@@ -239,7 +243,7 @@ impl AsyncApp {
     pub fn read_global<G: Global, R>(&self, read: impl FnOnce(&G, &App) -> R) -> R {
         let app = self.app();
         let app = app.borrow_mut();
-        read(app.global(), &app)
+        app.read_at_window(self.window, |app| read(app.global(), app))
     }
 
     /// Reads the global state of the specified type, passing it to the given callback.
@@ -251,7 +255,7 @@ impl AsyncApp {
         if app.quitting {
             return None;
         }
-        Some(read(app.try_global()?, &app))
+        app.read_at_window(self.window, |app| Some(read(app.try_global()?, app)))
     }
 
     /// Reads the global state of the specified type, passing it to the given callback.
@@ -265,7 +269,7 @@ impl AsyncApp {
         app.update(|cx| {
             cx.default_global::<G>();
         });
-        read(app.global(), &app)
+        app.read_at_window(self.window, |app| read(app.global(), app))
     }
 
     /// A convenience method for [`App::update_global`](BorrowAppContext::update_global)
@@ -273,7 +277,7 @@ impl AsyncApp {
     pub fn update_global<G: Global, R>(&self, update: impl FnOnce(&mut G, &mut App) -> R) -> R {
         let app = self.app();
         let mut app = app.borrow_mut();
-        app.update(|cx| cx.update_global(update))
+        app.update(|cx| cx.at_window(self.window, |cx| cx.update_global(update)))
     }
 
     /// Run something using this entity and cx, when the returned struct is dropped

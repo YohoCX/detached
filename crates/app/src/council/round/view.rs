@@ -6,6 +6,8 @@ use kit::controls::button;
 use kit::patterns::{banner, empty, list_row};
 use kit::tokens::width;
 
+use detached_core::said::Warning;
+
 use super::head::participant_label;
 use super::*;
 
@@ -37,14 +39,12 @@ impl RunView {
             .flatten();
         let live = self.live.as_ref().map(|(p, ..)| p.clone());
         let record_actions = record.and_then(|state| {
-            let edit = (!self.read_only).then(|| (&self.scope, cx.weak_entity()));
+            let edit = (!self.read_only).then_some(&self.scope);
             super::super::live::record_actions(
                 [&self.repo, &self.task, &self.round],
                 state,
                 live.is_some(),
-                self.confirm.as_deref(),
                 edit,
-                |v: &mut RunView, c| v.confirm = c,
             )
         });
         let troubled = run.participants.iter().filter(|_| live.is_none());
@@ -52,7 +52,7 @@ impl RunView {
         let troubled = troubled.enumerate().map(|(i, p)| {
             let tone = if p.degraded { Tone::Waits } else { Tone::Good };
             let label = participant_label(p);
-            list_row(("council.participant", i), p.name.clone())
+            list_row(("council.participant", i), mode_name(&p.name))
                 .says(label.clone())
                 .tip(label)
                 .leading(kit::controls::dot(tone, "Failed"))
@@ -88,11 +88,16 @@ impl RunView {
             .children(
                 run.warnings
                     .iter()
-                    .filter(|w| !super::head::is_trust_note(w))
+                    .filter(|w| match w {
+                        // A live round says it in its header, beside Go on.
+                        Warning::Paused(_) => live.is_none(),
+                        Warning::Note(_) => false,
+                        Warning::Other(_) => true,
+                    })
                     .map(|w| {
                         div()
                             .px(space::SM)
-                            .child(tiny(w.clone()).tone(Tone::Waits).wraps())
+                            .child(tiny(w.to_string()).tone(Tone::Waits).wraps())
                     }),
             )
             .children(outcome);
@@ -166,19 +171,19 @@ impl Render for RunView {
             if run.as_ref() != self.live.as_ref().map(|(p, ..)| p) {
                 self.live = run.map(|p| Self::attach_live(p, cx));
             }
-            if self.scope.id().is_local()
-                && self.record(cx).is_some_and(|s| s.ended.is_some())
-                && kernel::waiting::Waiting::get(cx).has_council(
-                    &self.repo,
-                    &self.task,
-                    &self.round,
-                )
-            {
-                let (repo, task, round) =
-                    (self.repo.clone(), self.task.clone(), self.round.clone());
-                cx.defer(move |cx| {
-                    kernel::waiting::mark_council_seen(&repo, &task, &round, cx);
-                });
+            let of = [&*self.repo, &*self.task, &*self.round];
+            let ended = self.record(cx).is_some_and(|s| s.ended.is_some());
+            let waits = kernel::waiting::Waiting::get(cx).has_council(
+                self.scope.id(),
+                &self.repo,
+                &self.task,
+                &self.round,
+            );
+            if !ended || !waits {
+                self.read = false;
+            } else if !self.read && self.scope.is_connected() {
+                super::super::read(&self.scope, of, cx);
+                self.read = true;
             }
         }
         self.sync_selection(cx);

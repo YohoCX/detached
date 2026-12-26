@@ -321,7 +321,7 @@ fn global_vcs_and_panel_chords_target_focused_view_repo_without_changing_current
         })
     });
     assert_eq!(
-        app.workspace(|w, _| w.current().map(String::from)),
+        app.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(api.clone())
     );
 
@@ -353,17 +353,19 @@ fn global_vcs_and_panel_chords_target_focused_view_repo_without_changing_current
             .is_some_and(|e| e.label() == Some("Log · web"))
     });
     assert_eq!(
-        app.workspace(|w, _| w.current().map(String::from)),
+        app.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(api.clone())
     );
 
     // `agent.chat` opens a chat on `web` while `web` Log is focused, keeping `current == api`.
     app.update(|w, cx| actions::dispatch(w, cx, "agent.chat"));
     wait_until(app, |cx| {
-        cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Chat { repo, .. }) if *repo == web))
+        cx.workspace(
+            |w, cx| matches!(w.view(cx).shown(), Some(Doc::Chat { repo, .. }) if *repo == web),
+        )
     });
     assert_eq!(
-        app.workspace(|w, _| w.current().map(String::from)),
+        app.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(api.clone())
     );
 
@@ -377,7 +379,9 @@ fn global_vcs_and_panel_chords_target_focused_view_repo_without_changing_current
         })
     });
     app.workspace(|w, cx| w.switch_session(&session, cx));
-    wait_until(app, |cx| cx.workspace(|w, _| w.session_repos().len() == 1));
+    wait_until(app, |cx| {
+        cx.workspace(|w, cx| w.view(cx).session_repos().len() == 1)
+    });
     assert!(app.update(|w, cx| actions::run(w, cx, "vcs.pruneAll")));
     wait_until(app, |cx| {
         cx.activity(|a, _| {
@@ -401,7 +405,7 @@ fn global_vcs_and_panel_chords_target_focused_view_repo_without_changing_current
         })
     });
     assert_eq!(
-        app.workspace(|w, _| w.current().map(String::from)),
+        app.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(api)
     );
 }

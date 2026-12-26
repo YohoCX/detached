@@ -11,6 +11,7 @@ use super::{
 };
 use crate::error::{Error, Result};
 use crate::forge;
+use crate::said::{Denied, NO_TOKEN};
 use crate::state::AppState;
 use crate::types::VerifyResult;
 
@@ -24,7 +25,7 @@ pub fn verify_account(state: &AppState, id: &str) -> Result<VerifyResult> {
     let Some(token) = state.tokens.get(id)? else {
         return Ok(VerifyResult::Failed {
             status: None,
-            error: "no token stored".into(),
+            error: Denied::NoToken(NO_TOKEN.into()),
         });
     };
     Ok(check(account, &token))
@@ -47,11 +48,11 @@ pub(super) fn check(account: JiraAccount, token: &str) -> VerifyResult {
         },
         Ok((status, v)) => VerifyResult::Failed {
             status: Some(status),
-            error: jira_error(status, &v).to_string(),
+            error: jira_error(status, &v).to_string().into(),
         },
         Err(e) => VerifyResult::Failed {
             status: None,
-            error: e.to_string(),
+            error: e.to_string().into(),
         },
     }
 }

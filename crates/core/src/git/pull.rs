@@ -11,11 +11,10 @@ use crate::error::{Error, Result};
 use crate::git::locked;
 use crate::git::remotes::{lfs_cred, network};
 use crate::git::runner::{Kind, Opts, out, run};
-use crate::git::status::status;
 use crate::settings::Settings;
 use crate::settings::repo_defaults::{self, ExceptionEdit};
 use crate::state::{AppState, Cancel};
-use crate::types::{PullResult, RepoStatus};
+use crate::types::PullResult;
 
 pub(crate) const BLOCK: &str = "git";
 const FETCH_PERIOD: u32 = 300;
@@ -146,21 +145,43 @@ pub fn fetch(
     network(state, repo, &args, remote.as_deref(), cancel, progress).map(drop)
 }
 
-/// False when another fetch of the repository is running.
-pub(crate) fn auto_fetch(state: &AppState, repo: &Path, cancel: &Cancel) -> Result<bool> {
+/// How an auto-fetch ended.
+#[derive(Debug)]
+pub struct AutoFetch {
+    /// A remote's branch or a tag is not what it was, also when one of several remotes failed.
+    pub moved: bool,
+    pub result: Result<()>,
+}
+
+/// None when another fetch of the repository is running.
+pub(crate) fn auto_fetch(
+    state: &AppState,
+    repo: &Path,
+    cancel: &Cancel,
+) -> Result<Option<AutoFetch>> {
     let sync = sync_lock(state, repo)?;
     let _sync = match sync.try_lock() {
         Ok(guard) => guard,
         Err(TryLockError::Poisoned(e)) => e.into_inner(),
-        Err(TryLockError::WouldBlock) => return Ok(false),
+        Err(TryLockError::WouldBlock) => return Ok(None),
     };
+    let refs = || {
+        let format = "--format=%(objectname) %(refname)";
+        let args = ["for-each-ref", format, "refs/remotes", "refs/tags"];
+        out(&state.env(), repo, &args, Kind::Read)
+    };
+    let before = refs()?;
     let args = [
         "fetch",
         "--all",
         "--no-write-fetch-head",
         "--no-recurse-submodules",
     ];
-    network(state, repo, &args, None, cancel, &|_| {}).map(|_| true)
+    let result = network(state, repo, &args, None, cancel, &|_| {}).map(drop);
+    Ok(Some(AutoFetch {
+        moved: refs()? != before,
+        result,
+    }))
 }
 
 /// Fetch, then fast-forward only; a diverged branch is reported and left alone.
@@ -170,37 +191,7 @@ pub fn pull(
     cancel: &Cancel,
     progress: &(dyn Fn(&str) + Sync),
 ) -> Result<PullResult> {
-    pull_with_status(state, repo, None, cancel, progress)
-}
-
-pub(crate) fn pull_with_status(
-    state: &AppState,
-    repo: &Path,
-    expected: Option<&RepoStatus>,
-    cancel: &Cancel,
-    progress: &(dyn Fn(&str) + Sync),
-) -> Result<PullResult> {
     let env = state.env();
-    let verify = || {
-        let Some(expected) = expected else {
-            return Ok(());
-        };
-        let actual = status(&env, repo)?;
-        if actual.in_progress.is_none()
-            && actual.head == expected.head
-            && actual.branch == expected.branch
-            && actual.upstream == expected.upstream
-            && actual.changes == expected.changes
-            && !actual.changes.iter().any(|c| c.conflicted)
-        {
-            Ok(())
-        } else {
-            Err(Error::Other(
-                "The checkout changed. Review its status before pulling again.".into(),
-            ))
-        }
-    };
-    verify()?;
     let Some(remote) = upstream_remote(&env, repo)? else {
         return Ok(PullResult::NoUpstream);
     };
@@ -227,7 +218,6 @@ pub(crate) fn pull_with_status(
             Some(PullResult::NoUpstream)
         };
         if let Some(result) = result {
-            verify()?;
             return Ok(result);
         }
         let head =
@@ -238,7 +228,6 @@ pub(crate) fn pull_with_status(
             cred: cred.as_ref(),
             ..Default::default()
         };
-        verify()?;
         if cancel.load(Ordering::SeqCst) {
             return Err(Error::Cancelled);
         }
@@ -256,7 +245,6 @@ pub(crate) fn pull_with_status(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicBool;
 
     use super::*;
     use crate::git::testutil::Sandbox;
@@ -297,16 +285,24 @@ mod tests {
         let lock = sync_lock(&sb.state, &linked).unwrap();
         let busy = lock.lock().unwrap();
         let fetch = || auto_fetch(&sb.state, &work, &Cancel::default()).unwrap();
-        assert!(!fetch());
+        assert!(fetch().is_none());
         assert_eq!(sb.git(&work, &["rev-parse", "origin/main"]), head);
         drop(busy);
-        assert!(fetch());
+        assert!(fetch().is_some_and(|f| f.moved && f.result.is_ok()));
         assert_eq!(sb.git(&work, &["rev-parse", "origin/main"]), next);
         assert_eq!(sb.git(&work, &["rev-parse", "HEAD"]), head);
         assert_eq!(
             std::fs::read_to_string(fetch_head).unwrap(),
             "previous fetch\n"
         );
+        assert!(fetch().is_some_and(|f| !f.moved && f.result.is_ok()));
+
+        sb.commit(&other, "f", "newer", "remote");
+        sb.git(&other, &["push", "-q"]);
+        let missing = sb.path("missing.git").display().to_string();
+        sb.git(&work, &["remote", "add", "gone", &missing]);
+        assert!(fetch().is_some_and(|f| f.moved && f.result.is_err()));
+        assert!(fetch().is_some_and(|f| !f.moved && f.result.is_err()));
     }
 
     #[test]
@@ -329,42 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn a_confirmed_pull_leaves_both_branches_unchanged_if_checkout_moves_during_fetch() {
-        let sb = Sandbox::new();
-        let work = sb.clone_pair("work");
-        let other = sb.clone_pair("other");
-        let original = sb.git(&work, &["rev-parse", "HEAD"]);
-        sb.git(&work, &["branch", "--track", "alternate", "origin/main"]);
-        sb.commit(&other, "g", "1\n", "first remote change");
-        sb.git(&other, &["push", "-q"]);
-        sb.git(&work, &["fetch", "-q"]);
-        let expected = status(&sb.state.env(), &work).unwrap();
-        assert_eq!(expected.behind, 1);
-        let remote = sb.commit(&other, "g", "2\n", "second remote change");
-        sb.git(&other, &["push", "-q"]);
-
-        let switched = AtomicBool::new(false);
-        let result = pull_with_status(
-            &sb.state,
-            &work,
-            Some(&expected),
-            &Cancel::default(),
-            &|_| {
-                if !switched.swap(true, Ordering::Relaxed) {
-                    sb.git(&work, &["switch", "-q", "alternate"]);
-                }
-            },
-        );
-        assert!(switched.load(Ordering::Relaxed));
-        assert!(matches!(result, Err(Error::Other(e)) if e.contains("checkout changed")));
-        assert_eq!(sb.git(&work, &["branch", "--show-current"]), "alternate");
-        assert_eq!(sb.git(&work, &["rev-parse", "main"]), original);
-        assert_eq!(sb.git(&work, &["rev-parse", "alternate"]), original);
-        assert_eq!(sb.git(&work, &["rev-parse", "origin/main"]), remote);
-    }
-
-    #[test]
-    fn confirmed_pull_preserves_local_edits_and_reports_a_checkout_without_upstream() {
+    fn a_pull_preserves_local_edits_and_reports_a_checkout_without_upstream() {
         let sb = Sandbox::new();
         let work = sb.clone_pair("work");
         let editor = sb.clone_pair("editor");
@@ -373,22 +334,12 @@ mod tests {
         sb.git(&editor, &["push", "-q"]);
         let file = work.join("f");
         std::fs::write(&file, "local\n").unwrap();
-        let confirm = || {
-            let expected = status(&sb.state.env(), &work).unwrap();
-            pull_with_status(
-                &sb.state,
-                &work,
-                Some(&expected),
-                &Cancel::default(),
-                &|_| {},
-            )
-        };
-        assert!(matches!(confirm(), Err(Error::Git { .. })));
+        assert!(matches!(pull_now(&sb, &work), Err(Error::Git { .. })));
         assert_eq!(sb.git(&work, &["rev-parse", "HEAD"]), head);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "local\n");
         assert!(sb.git(&work, &["stash", "list"]).is_empty());
         sb.git(&work, &["switch", "-qc", "local-only"]);
-        assert_eq!(confirm().unwrap(), PullResult::NoUpstream);
+        assert_eq!(pull_now(&sb, &work).unwrap(), PullResult::NoUpstream);
     }
 
     #[test]
@@ -463,7 +414,8 @@ mod tests {
                 fetch(&sb.state, &work, &Cancel::default(), &held).unwrap();
             });
             started.recv().unwrap();
-            assert!(!auto_fetch(&sb.state, &work, &Cancel::default()).unwrap());
+            let busy = auto_fetch(&sb.state, &work, &Cancel::default()).unwrap();
+            assert!(busy.is_none());
             assert!(sync_lock(&sb.state, &work).unwrap().try_lock().is_err());
             crate::git::snapshot::snapshot(&sb.state, &work).unwrap();
             assert!(sb.state.locks.get(&work).try_lock().is_ok());

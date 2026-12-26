@@ -12,7 +12,6 @@ use crate::settings::{Tell, tell};
 struct Composer {
     returned: Option<Prompt>,
     has_draft: bool,
-    unseen: bool,
 }
 
 #[derive(Default)]
@@ -40,32 +39,18 @@ pub(super) fn track(chat: &Entity<Chat>, cx: &mut App) {
     cx.observe(chat, move |chat, cx| {
         let state = chat.read(cx).state(cx);
         let completed = matches!(was, State::Working | State::Waiting) && state == State::Done;
-        let failed = was != State::Failed && state == State::Failed;
+        let fails = (was == State::Failed) != (state == State::Failed);
         was = state;
-        if state == State::Idle && mark_seen(&chat, cx) {
+        if fails {
             cx.defer(crate::shell::popups::alerts::refresh);
         }
-        if !completed && !failed {
-            return;
-        }
-        let focused = crate::shell::main_active(cx);
-        if (!focused || !chat.read(cx).visible())
-            && let Some(composer) = cx.global_mut::<Composers>().0.get_mut(&id)
-        {
-            composer.unseen = true;
-            cx.defer(crate::shell::popups::alerts::refresh);
-            if !focused && tell(cx) == Tell::Done {
-                super::tabs::alert_completion(&chat, failed, cx);
-            }
+        if completed && !crate::shell::main_active(cx) && tell(cx) == Tell::Done {
+            super::tabs::alert_ended(&chat, "is done", cx);
         }
     })
     .detach();
     cx.observe_release(chat, move |_, cx| {
-        if let Some(composer) = cx.global_mut::<Composers>().0.remove(&id)
-            && composer.unseen
-        {
-            cx.defer(crate::shell::popups::alerts::refresh);
-        }
+        cx.global_mut::<Composers>().0.remove(&id);
     })
     .detach();
 }
@@ -105,22 +90,6 @@ pub(super) fn returned(chat: &Entity<Chat>, cx: &mut App) -> Option<Prompt> {
         .get_mut(&chat.entity_id())?
         .returned
         .take()
-}
-
-pub(super) fn mark_seen(chat: &Entity<Chat>, cx: &mut App) -> bool {
-    cx.default_global::<Composers>()
-        .0
-        .get_mut(&chat.entity_id())
-        .is_some_and(|c| std::mem::take(&mut c.unseen))
-}
-
-#[cfg(target_os = "macos")]
-pub(super) fn unseen_count(cx: &App) -> usize {
-    cx.try_global::<Composers>()
-        .into_iter()
-        .flat_map(|all| all.0.values())
-        .filter(|c| c.unseen)
-        .count()
 }
 
 pub(crate) fn continue_in_terminal(chat: &Entity<Chat>, window: &Window, cx: &mut App) {

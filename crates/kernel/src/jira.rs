@@ -60,10 +60,6 @@ const BOARD_DATA_POLICY: Policy<BoardData> = Policy {
     poll: None,
 };
 
-pub fn has_accounts(cx: &App, scope: &ScopeId) -> bool {
-    Settings::in_scope(cx, scope).is_some_and(|s| !jira::config_from(s).accounts.is_empty())
-}
-
 /// True when the scope has a Jira account or at least one enabled plugin that may provide a tracker.
 pub fn has_sources(cx: &App, scope: &ScopeId) -> bool {
     let ws = (!scope.workspace.is_empty()).then_some(scope.workspace.as_str());

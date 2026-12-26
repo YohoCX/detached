@@ -37,6 +37,10 @@ impl<'a> Ctx<'a> {
     }
 
     fn core(&self) -> Result<&AppState, String> {
+        if !self.snap.asks {
+            self.needs.borrow_mut().push(Need::Forge);
+            return Err("The forge is not asked yet.".into());
+        }
         self.snap
             .core
             .as_deref()

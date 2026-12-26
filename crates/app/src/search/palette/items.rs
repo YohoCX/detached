@@ -1,18 +1,23 @@
 //! What each mode of the palette lists, the way through it, and what a picked row does.
 
+use std::collections::HashSet;
+
 use detached_core::sessions::{MAIN, MAIN_NAME};
+use detached_core::types::RepoInfo;
 use gpui_kit::{App, Context, Focusable, ScrollStrategy, Window};
 use kernel::calls::ScopeId;
 use kernel::doc::{Doc, Location};
+use kernel::own::own;
 use kernel::waiting::{Entry, Waiting};
-use kernel::workspace::Workspace;
+use kernel::workspace::{View, Workspace};
 use kit::basis::Icon;
+use kit::fuzzy;
 use kit::patterns::walk;
 
-use super::{Item, Mode, Palette, Row, Search, close, hits};
+use super::{Item, Mode, Palette, Row, Search, close, hits, mode};
 use crate::actions::{self, Action};
 use crate::dock::RecentTab;
-use crate::{dock, files, repos};
+use crate::{dock, files, repos, settings};
 
 /// The actions about git that keep the repositories up to date.
 const SYNC: [&str; 6] = [
@@ -128,51 +133,7 @@ impl Palette {
                     .filter(|repo| !writable || !repo.read_only)
                     .cloned()
                     .collect();
-                let folders = crate::util::repo_folders(&repos);
-                let items: Vec<_> = repos
-                    .into_iter()
-                    .map(|repo| {
-                        let logical = repo.worktree_of.as_deref().unwrap_or(&repo.path);
-                        let name = crate::util::folder_name(logical).to_owned();
-                        let folder = folders.get(&repo.path).cloned().unwrap_or_default();
-                        Item::Checkout {
-                            name,
-                            folder,
-                            path: repo.path,
-                        }
-                    })
-                    .collect();
-                let mut rows = hits(&items, &query);
-                let q = query.trim().to_lowercase();
-                if !q.is_empty() {
-                    let seen: std::collections::HashSet<&str> = rows
-                        .iter()
-                        .filter_map(|r| match &r.item {
-                            Item::Checkout { path, .. } => Some(path.as_str()),
-                            _ => None,
-                        })
-                        .collect();
-                    let extra: Vec<Row> = items
-                        .iter()
-                        .filter(|item| match item {
-                            Item::Checkout {
-                                name, folder, path, ..
-                            } => {
-                                !seen.contains(path.as_str())
-                                    && !folder.is_empty()
-                                    && format!("{folder}/{name}").to_lowercase().contains(&q)
-                            }
-                            _ => false,
-                        })
-                        .cloned()
-                        .map(|item| Row {
-                            item,
-                            indices: vec![],
-                        })
-                        .collect();
-                    rows.extend(extra);
-                }
-                rows
+                checkouts(repos, &query)
             }
             Some(Mode::Session) => self.session_rows(query.trim(), cx),
             None => vec![],
@@ -218,23 +179,38 @@ impl Palette {
         let sessions = Workspace::get(cx).sessions().iter();
         let missions: Vec<_> = sessions.filter(|s| s.visible()).map(session_item).collect();
         let missions = few(hits(&missions, query));
+        let pages = crate::pages::listed(cx).into_iter().map(|page| Item::Page {
+            id: page.id,
+            title: page.title,
+            icon: page.icon,
+        });
+        let mut pages: Vec<_> = pages.collect();
         if query.is_empty() {
-            let pages = crate::pages::listed(cx).into_iter().map(|page| Item::Page {
-                id: page.id,
-                title: page.title,
-                icon: page.icon,
-            });
             return listed(vec![
                 ("Missions", missions),
                 ("Recent files", few(hits(&self.recent, ""))),
-                ("Go to", hits(&pages.collect::<Vec<_>>(), "")),
+                ("Go to", hits(&pages, "")),
             ]);
         }
+        let w = Workspace::get(cx);
+        let mains = w.repos().iter().filter(|r| r.worktree_of.is_none());
+        let repositories = few(checkouts(mains.cloned().collect(), query));
+        let titles: Vec<_> = pages.iter().map(|p| p.text().to_owned()).collect();
+        let settings = settings::pages(cx).into_iter();
+        pages.extend(settings.map(|(id, title, group)| Item::Settings { id, title, group }));
+        let mut there = hits(&pages, query);
+        if there.is_empty() {
+            pages.retain(|p| matches!(p, Item::Settings { id, .. } if settings::holds(id, query)));
+            there = hits(&pages, "");
+        }
         let (plugins, actions): (Vec<_>, Vec<_>) = all_actions(window, cx)
+            .filter(|(a, _)| !titles.iter().any(|title| title == a.title))
             .map(|(a, off)| Item::Action(a, off))
             .partition(|i| matches!(i, Item::Action(a, _) if a.group == actions::Group::Plugins));
         let mut rows = listed(vec![
             ("Missions", missions),
+            ("Repositories", repositories),
+            ("Go to", few(there)),
             ("Actions", few(hits(&actions, query))),
             ("Files", self.files.clone()),
             ("Branches", few(hits(&self.branches, query))),
@@ -359,7 +335,7 @@ impl Palette {
             cx.notify();
             return;
         }
-        let checkout = cx.global_mut::<Search>().checkout.take();
+        let checkout = own::<Search>(cx).checkout.take();
         let return_focus = self.return_focus.take();
         let field = self.input.focus_handle(cx);
         let before = return_focus.clone().and_then(|f| f.upgrade());
@@ -379,11 +355,10 @@ impl Palette {
         });
         close(cx);
         match item {
-            Item::Checkout { path, .. } => {
-                if let Some(run) = checkout {
-                    run(path, window, cx);
-                }
-            }
+            Item::Checkout { path, .. } => match checkout {
+                Some(run) => run(path, window, cx),
+                None => repos::open(&path, window, cx),
+            },
             Item::File(loc)
                 if matches!(self.mode, Some(Mode::File | Mode::Recent))
                     && (self.mode == Some(Mode::Recent)
@@ -397,7 +372,7 @@ impl Palette {
             }
             Item::Action(a, _) => {
                 actions::dispatch(window, cx, a.id);
-                if cx.global::<Search>().mode.is_some() {
+                if mode(cx).is_some() {
                     self.return_focus = return_focus;
                 }
             }
@@ -406,6 +381,7 @@ impl Palette {
             } => actions::dispatch(window, cx, id),
             Item::DockApp { name, .. } => dock::open(name, window, cx),
             Item::Page { id, .. } => crate::pages::open(&id, window, cx),
+            Item::Settings { id, .. } => settings::open(cx, id),
             Item::Session(id, _) => crate::sessions::resume(&id, window, cx),
             Item::Archived(id, _) => {
                 let w = Workspace::get(cx);
@@ -506,10 +482,45 @@ fn all_actions(
     actions::all_in(Some(window), cx).into_iter()
 }
 
+/// The `repos` whose name, or folder and name, the query matches.
+fn checkouts(repos: Vec<RepoInfo>, query: &str) -> Vec<Row> {
+    let folders = crate::util::repo_folders(&repos);
+    let items: Vec<_> = repos
+        .into_iter()
+        .map(|repo| {
+            let logical = repo.worktree_of.as_deref().unwrap_or(&repo.path);
+            Item::Checkout {
+                name: crate::util::folder_name(logical).to_owned(),
+                folder: folders.get(&repo.path).cloned().unwrap_or_default(),
+                path: repo.path,
+            }
+        })
+        .collect();
+    let mut rows = hits(&items, query);
+    if query.trim().is_empty() {
+        return rows;
+    }
+    let path_of = |item: &Item| match item {
+        Item::Checkout { path, .. } => path.clone(),
+        _ => String::new(),
+    };
+    let seen: HashSet<_> = rows.iter().map(|r| path_of(&r.item)).collect();
+    let extra = items.into_iter().filter(|item| {
+        matches!(item, Item::Checkout { name, folder, path }
+            if !seen.contains(path) && !folder.is_empty()
+                && fuzzy::among(query, &[&format!("{folder}/{name}")]))
+    });
+    rows.extend(extra.map(|item| Row {
+        item,
+        indices: vec![],
+    }));
+    rows
+}
+
 /// Those already read for a repository of the current session.
 fn merge_requests(cx: &App) -> Vec<Item> {
     let w = Workspace::get(cx);
-    let of_repo = |repo: &detached_core::types::RepoInfo| {
+    let of_repo = |repo: &RepoInfo| {
         let repo = repo.path.clone();
         kernel::forge::loaded_mrs(cx, w.scope().id(), &repo)
             .into_iter()
@@ -613,15 +624,16 @@ fn session_hits(items: &[Item], query: &str, cx: &App) -> Vec<Row> {
     if query.is_empty() {
         return rows;
     }
-    let found: std::collections::HashSet<_> = rows
+    let found: HashSet<_> = rows
         .iter()
         .filter_map(|r| match &r.item {
             Item::Chat(_, _, c) => Some(std::rc::Rc::as_ptr(c)),
             _ => None,
         })
         .collect();
-    let query = query.to_lowercase();
-    let contains = |s: &str| s.to_lowercase().contains(&query);
+    // What was said is long: only the words as they are typed are looked for in it.
+    let lower = query.to_lowercase();
+    let contains = |s: &str| s.to_lowercase().contains(&lower);
     for item in items {
         let Item::Chat(_, owner, chat) = item else {
             continue;
@@ -629,8 +641,7 @@ fn session_hits(items: &[Item], query: &str, cx: &App) -> Vec<Row> {
         if found.contains(&std::rc::Rc::as_ptr(chat)) {
             continue;
         }
-        let matches = contains(owner)
-            || contains(&chat.tab.place)
+        let matches = fuzzy::among(query, &[owner, &chat.tab.place])
             || chat.tab.chat.as_ref().is_some_and(|entity| {
                 let c = entity.read(cx);
                 c.queued(cx).iter().any(|text| contains(text))
@@ -649,7 +660,7 @@ fn session_hits(items: &[Item], query: &str, cx: &App) -> Vec<Row> {
     rows
 }
 
-pub(super) fn session_name<'a>(id: &str, w: &'a Workspace) -> &'a str {
+pub(super) fn session_name<'a>(id: &str, w: View<'a>) -> &'a str {
     w.sessions()
         .iter()
         .find(|s| s.id == id)

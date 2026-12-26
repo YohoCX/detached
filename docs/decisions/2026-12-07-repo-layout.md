@@ -12,8 +12,6 @@
 - `KEYMAP.md` and `THEMES.md` are contracts: a change to default chords or theme tokens updates them
   in the same commit.
 - `releases/<version>.md` are the release notes; they are history and stay as written.
-- `design/` keeps the canvases and notes of the
-  [approved design](2026-11-27-design-stillness.md).
 
 Rejected: plans and notes at the root, where they read as current after they ship; a wiki or docs
 outside the repo, which agents cannot read beside the code.

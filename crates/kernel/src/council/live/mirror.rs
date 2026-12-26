@@ -22,7 +22,7 @@ pub(crate) struct Patch {
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
-struct Snapshot {
+pub(super) struct Snapshot {
     start: Start,
     task: String,
     phase: Phase,
@@ -50,6 +50,16 @@ struct Participant {
     status: Status,
     quiet: Duration,
     activity: Option<(String, Option<Usage>)>,
+}
+
+impl Snapshot {
+    /// Without what each sign of life moves.
+    fn told(&self) -> Self {
+        let mut told = self.clone();
+        (told.offset, told.events) = (0, vec![]);
+        told.live.iter_mut().for_each(|l| l.quiet = Duration::ZERO);
+        told
+    }
 }
 
 impl Projection {
@@ -208,13 +218,18 @@ impl Patch {
                 p
             });
             run.update(cx, |p, cx| {
+                let told = Some(value.told());
+                if p.mirrored != told || !value.events.is_empty() {
+                    p.mirrored = told;
+                    cx.notify();
+                }
                 p.phase = value.phase;
                 p.graph = value.graph;
                 p.offline = value.offline;
                 p.askers = value.askers;
                 p.mirror_tokens = value.tokens;
                 let now = Council::now(cx);
-                p.until = value.waiting_until.then_some((now, 0));
+                p.until = value.waiting_until.then_some(0);
                 p.live = value
                     .live
                     .into_iter()
@@ -244,7 +259,6 @@ impl Patch {
                 }
                 p.events.extend(value.events);
                 p.state.notes = value.notes;
-                cx.notify();
             });
         }
         if !self.history.is_empty() {

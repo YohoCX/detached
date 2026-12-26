@@ -10,7 +10,7 @@ pub(super) use docs::CouncilDocs;
 
 use std::collections::HashMap;
 
-use detached_core::council::record::{End, Participant, State, Status};
+use detached_core::council::record::{End, Ending, State};
 use detached_core::council::track::{Fate, Track};
 use detached_core::council::{Finding, Run};
 use gpui_kit::{AnyElement, FocusHandle, Pixels, ScrollHandle, Task};
@@ -51,8 +51,6 @@ pub(super) struct RunView {
     scope: Scope,
     read_only: bool,
     live: Option<LiveRun>,
-    /// The kept branch whose discard waits for its second click.
-    confirm: Option<String>,
     reason: Option<Reason>,
     fixes: HashMap<String, (Entity<FixCard>, Subscription)>,
     pub(super) timeline_events: bool,
@@ -79,6 +77,8 @@ pub(super) struct RunView {
     beside: ScrollHandle,
     /// The picked finding comes to the top with the next frame.
     bring: bool,
+    /// What waits was told that this run is read.
+    read: bool,
     width: Pixels,
     _subscriptions: [Subscription; 3],
 }
@@ -100,7 +100,6 @@ impl RunView {
             read_only,
             scope,
             live: live.map(|p| Self::attach_live(p, cx)),
-            confirm: None,
             reason: None,
             fixes: HashMap::new(),
             timeline_events: false,
@@ -122,6 +121,7 @@ impl RunView {
             scroll: ScrollHandle::new(),
             beside: ScrollHandle::new(),
             bring: false,
+            read: false,
             width: Pixels::ZERO,
             _subscriptions: [
                 live::observe_runs(cx),
@@ -180,20 +180,19 @@ impl RunView {
     }
 
     /// Why no finding stands here.
-    fn nothing(&self, cx: &App) -> String {
-        if let Some((p, ..)) = self.live.as_ref().filter(|_| self.is_running(cx)) {
-            return super::live::rail(p.read(cx));
+    fn nothing(&self, cx: &App) -> &'static str {
+        if self.is_running(cx) {
+            return "Nothing found yet.";
         }
         let Some(record) = self.record(cx) else {
-            return "Nothing found in this round.".into();
+            return "Nothing found in this round.";
         };
-        let failed = |p: &Participant| p.status == Status::Degraded;
-        match record.ended {
-            Some(End::Done { .. }) if record.participants.iter().any(failed) => {
-                "Nothing found, but not every reviewer finished.".into()
-            }
-            Some(End::Done { .. }) => "Nothing found in this round.".into(),
-            _ => "The round did not finish. Nothing was found before that.".into(),
+        let done = matches!(record.ended, Some(End::Done { .. }));
+        match record.ending() {
+            Some(Ending::Failed) if done => "Nothing was checked.",
+            Some(Ending::Incomplete) => "Nothing found, but not every reviewer reported.",
+            _ if done => "Nothing found in this round.",
+            _ => "The round did not finish. Nothing was found before that.",
         }
     }
 

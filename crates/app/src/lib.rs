@@ -30,6 +30,7 @@ pub mod tour;
 pub mod usage;
 pub mod util;
 mod waiting;
+pub(crate) mod who;
 pub(crate) mod window;
 
 use gpui_kit::{App, AsyncWindowContext, Context, Global, Task, WeakEntity, Window};

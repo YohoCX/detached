@@ -12,7 +12,7 @@ use kit::Tone;
 use kit::controls::button;
 use kit::patterns::{said, sheet};
 
-use super::{float, sink};
+use super::{float, float_over, sink, sink_over};
 
 type Act = Box<dyn Fn(&mut Window, &mut App)>;
 type Below = Box<dyn Fn(&mut Window, &mut App) -> AnyElement>;
@@ -25,6 +25,7 @@ pub(crate) struct Confirm {
     cancel: Act,
     go: (SharedString, Act),
     main: Option<(SharedString, Act)>,
+    over: bool,
 }
 
 /// `title` names the thing; `go` names its button and is what it does; the sheet is gone by then.
@@ -45,6 +46,7 @@ pub(crate) fn confirm(
         cancel: Box::new(|_, _| ()),
         go: (go.0.into(), Box::new(go.1)),
         main: None,
+        over: false,
     }
 }
 
@@ -65,12 +67,21 @@ impl Confirm {
     }
 
     pub(crate) fn show(self, window: &mut Window, cx: &mut App) {
-        let id = self.id;
+        let (id, over) = (self.id, self.over);
         let view = cx.new(|cx| Asked {
             asks: self,
             cancel: cx.focus_handle(),
         });
-        float(id, view, window, cx);
+        match over {
+            true => float_over(view, window, cx),
+            false => float(id, view, window, cx),
+        }
+    }
+
+    /// Like `show`, over the sheet that asks, which stays.
+    pub(crate) fn show_over(mut self, window: &mut Window, cx: &mut App) {
+        self.over = true;
+        self.show(window, cx);
     }
 
     /// Asks for a task that waits: `Ok` is a yes, a closed sheet is an error.
@@ -119,14 +130,25 @@ struct Asked {
     cancel: FocusHandle,
 }
 
+impl Asked {
+    fn close(&self, window: &mut Window, cx: &mut App) {
+        match self.asks.over {
+            true => sink_over(window, cx),
+            false => sink(window, cx),
+        }
+    }
+}
+
 impl Render for Asked {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let asks = &self.asks;
         let below = asks.below.as_ref().map(|f| f(window, cx));
         let this = cx.entity();
         let cancel = move |window: &mut Window, cx: &mut App| {
-            sink(window, cx);
-            this.update(cx, |this, cx| (this.asks.cancel)(window, cx));
+            this.update(cx, |this, cx| {
+                this.close(window, cx);
+                (this.asks.cancel)(window, cx);
+            });
         };
         let close = cancel.clone();
         sheet(asks.id, asks.title.clone(), close)
@@ -144,7 +166,7 @@ impl Render for Asked {
                 button(asks.id("go"), asks.go.0.clone())
                     .bad()
                     .on_click(cx.listener(|this, _, w, cx| {
-                        sink(w, cx);
+                        this.close(w, cx);
                         (this.asks.go.1)(w, cx);
                     })),
             )
@@ -153,7 +175,7 @@ impl Render for Asked {
                     button(asks.id("main"), label.clone())
                         .main()
                         .on_click(cx.listener(|this, _, w, cx| {
-                            sink(w, cx);
+                            this.close(w, cx);
                             if let Some((_, act)) = &this.asks.main {
                                 act(w, cx);
                             }

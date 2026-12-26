@@ -65,10 +65,18 @@ pub(crate) fn format_utc(dt: OffsetDateTime) -> String {
     )
 }
 
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// "2026-11-04" or a timestamp of that day as "Nov 4".
+pub fn month_day(iso: &str) -> Option<String> {
+    let date = parse_date(iso.get(..10)?)?;
+    let month = MONTHS[u8::from(date.month()) as usize - 1];
+    Some(format!("{month} {}", date.day()))
+}
+
 fn stamp(year: i32, month: i32, day: i32, hour: i32, min: i32) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
     let month = MONTHS[month.clamp(0, 11) as usize];
     let (h12, pm) = ((hour + 11) % 12 + 1, hour >= 12);
     let ampm = if pm { "PM" } else { "AM" };
@@ -95,6 +103,58 @@ pub fn at(t: i64, now: i64) -> String {
         (Some((day, time)), Some((now_day, _))) if day == now_day => time.into(),
         _ => said,
     }
+}
+
+/// "now", "5m", "3h" or "12d"; None from 30 days on.
+fn short(s: i64) -> Option<String> {
+    let m = s / 60;
+    Some(match m {
+        ..1 => "now".into(),
+        1..60 => format!("{m}m"),
+        60..1440 => format!("{}h", m / 60),
+        1440..43_200 => format!("{}d", m / 1440),
+        _ => return None,
+    })
+}
+
+/// A span of seconds, coarse: "13 min", "2 h 5 min", "3 d 4 h".
+pub fn span(s: i64) -> String {
+    let m = s / 60;
+    match m {
+        ..1 => "under a minute".into(),
+        1..60 => format!("{m} min"),
+        60..1440 => format!("{} h {} min", m / 60, m % 60),
+        _ => format!("{} d {} h", m / 1440, m % 1440 / 60),
+    }
+}
+
+/// `short` before `now`, else the date; empty when `t <= 0`.
+pub fn ago(t: i64, now: i64) -> String {
+    if t <= 0 {
+        return String::new();
+    }
+    short(now - t).unwrap_or_else(|| {
+        when(t)
+            .rsplit_once(", ")
+            .map_or_else(String::new, |d| d.0.into())
+    })
+}
+
+/// `ago` in a sentence: "3d ago", "just now", or the bare date; empty when `t <= 0`.
+pub fn ago_text(t: i64, now: i64) -> String {
+    if t <= 0 {
+        return String::new();
+    }
+    match short(now - t) {
+        Some(a) if a == "now" => "just now".into(),
+        Some(a) => format!("{a} ago"),
+        None => ago(t, now),
+    }
+}
+
+/// `short` for a slot too narrow for a date: months from 30 days on.
+pub fn age(s: i64) -> String {
+    short(s).unwrap_or_else(|| format!("{}mo", s / 2_592_000))
 }
 
 pub(crate) fn format_rfc3339_millis(ms: i64) -> String {
@@ -196,10 +256,32 @@ mod tests {
         assert_eq!(stamp(2026, 10, 4, 15, 5), "Nov 4, 2026, 3:05 PM");
         assert_eq!(stamp(2026, 0, 1, 0, 30), "Jan 1, 2026, 12:30 AM");
         assert_eq!(stamp(2026, 0, 1, 12, 0), "Jan 1, 2026, 12:00 PM");
+        assert_eq!(month_day("2026-11-04T23:30:00.000+0300").unwrap(), "Nov 4");
+        assert_eq!(month_day("4 Nov"), None);
         assert!(when(0).contains("19"));
         let now = crate::os::now();
         assert!(!at(now, now).contains(','));
         assert_eq!(at(now + 2 * 86_400, now), when(now + 2 * 86_400));
+    }
+
+    #[test]
+    fn counts_minutes_hours_and_days_then_shows_the_date() {
+        let now = 1_800_000_000;
+        let got = [10, 90, 7200, 12 * 86400, 31 * 86400].map(|s| ago(now - s, now));
+        assert_eq!(got[..4], ["now", "1m", "2h", "12d"]);
+        assert_eq!(age(12 * 86400), "12d");
+        assert_eq!(age(65 * 86400), "2mo");
+        assert_eq!(ago_text(now - 10, now), "just now");
+        assert!(got[4].ends_with(", 2026"), "{}", got[4]);
+        assert_eq!(ago_text(now - 7200, now), "2h ago");
+        assert_eq!(
+            ago_text(now - 31 * 86400, now),
+            got[4],
+            "no ago after a date"
+        );
+        assert_eq!(ago(0, now), "");
+        assert_eq!(ago(-10, now), "");
+        assert_eq!(ago_text(0, now), "");
     }
 
     #[test]

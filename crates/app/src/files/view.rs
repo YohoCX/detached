@@ -1,6 +1,7 @@
 //! Files: the tree on the left, what is open on the right. A tool of a mission, a tab of a
 //! repository's page, and without the tree the page of a file opened from outside.
 
+use crate::keymap::act_item;
 use crate::util::checkout_path;
 use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::{
@@ -8,17 +9,18 @@ use gpui_kit::{
     Pixels, Render, Styled, Subscription, Window, div, px,
 };
 use kernel::doc::Doc;
-use kernel::ui_state;
-use kernel::workspace::Workspace;
+use kernel::own::{owned, take_own};
+use kernel::workspace::{self, Workspace};
 use kit::basis::{Icon, column, row};
 use kit::controls::{FieldEvent, FieldState, Menu, field, icon_button, item, menu};
+use kit::find::when_drawn;
 use kit::frame::split;
 use kit::patterns::{empty, tab, tabs};
 use kit::tokens::{files, space};
 
 use super::tree::{Opened, Tree};
-use crate::dock::{self, DocTab};
-use crate::{pages, repos};
+use crate::dock::{self, DocTab, move_file, select_file};
+use crate::{actions, pages, repos};
 
 const TREE_HIDDEN: &str = "files.tree.hidden";
 const TREE_WIDTH: &str = "size.files.tree";
@@ -55,15 +57,18 @@ pub(crate) fn register_tell(cx: &mut App, tell: Tell) {
     cx.set_global(Teller(tell));
 }
 
+pub(crate) fn tell(words: String, cx: &mut App) -> bool {
+    let tell = cx.try_global::<Teller>().map(|t| t.0);
+    tell.is_some_and(|tell| tell(words, cx))
+}
+
 /// A file from outside that is to be shown on a page of its own.
 pub(super) struct FromOutside(pub Doc);
 
-impl Global for FromOutside {}
-
 /// Whether the page in sight shows `doc`, or the page of files from outside when it came so.
 pub(super) fn on_page(doc: &Doc, window: &mut Window, cx: &mut App) -> bool {
-    if cx.try_global::<FromOutside>().is_some_and(|f| f.0 == *doc) {
-        cx.remove_global::<FromOutside>();
+    if owned::<FromOutside>(cx).is_some_and(|f| f.0 == *doc) {
+        take_own::<FromOutside>(cx);
         pages::open(pages::FILE, window, cx);
     }
     if pages::is_open(pages::FILE, window, cx) {
@@ -127,7 +132,7 @@ impl Files {
         let Some(tree) = &self.tree else {
             return;
         };
-        ui_state::set(TREE_HIDDEN, false, cx);
+        workspace::keep(TREE_HIDDEN, false, cx);
         self.over = true;
         let focus = tree.read(cx).focus().clone();
         window.focus(&focus, cx);
@@ -168,8 +173,7 @@ impl Files {
         let ask = self.ask.clone();
         // The chat comes into sight, which looks at this view again.
         window.defer(cx, move |window, cx| {
-            let tell = cx.try_global::<Teller>().map(|t| t.0);
-            if tell.is_some_and(|tell| tell(prompt, cx)) {
+            if tell(prompt, cx) {
                 ask.update(cx, |ask, cx| ask.set_value("", window, cx));
             }
         });
@@ -197,7 +201,7 @@ impl Files {
                     }
                     this.over = false;
                     if !narrow {
-                        ui_state::set(TREE_HIDDEN, true, cx);
+                        workspace::keep(TREE_HIDDEN, true, cx);
                     }
                     cx.notify();
                 }))
@@ -205,6 +209,7 @@ impl Files {
         let faces = tabs_open.iter().map(|tab_of| {
             let of = tab_of.read(cx);
             let face = tab(of.id(), of.title(cx))
+                .file()
                 .dirty(of.unsaved(cx))
                 .passing(!of.keep);
             match of.tip(cx) {
@@ -223,11 +228,19 @@ impl Files {
         };
         let of = tabs_open.to_vec();
         let strip = strip
-            .on_pick(act(dock::select_file))
+            .on_pick(act(select_file))
             .on_again(act(|tab, window, cx| {
                 tab.update(cx, |tab, cx| tab.keep(cx));
-                dock::select_file(tab, window, cx);
+                select_file(tab, window, cx);
             }))
+            .on_move({
+                let tabs = tabs_open.to_vec();
+                move |from, to, window, cx| {
+                    if let (Some(tab), Some(to)) = (tabs.get(from), tabs.get(to)) {
+                        move_file(tab, to, window, cx);
+                    }
+                }
+            })
             .on_close(act(|tab, window, cx| {
                 dock::close_doc(tab.clone(), window, cx)
             }))
@@ -244,7 +257,7 @@ impl Files {
 
 /// What can be done with an open file.
 fn acts(tab: &Entity<DocTab>, cx: &App) -> Menu {
-    let (keep, others, close) = (tab.clone(), tab.clone(), tab.clone());
+    let (keep, others, close, find) = (tab.clone(), tab.clone(), tab.clone(), tab.clone());
     let of = tab.read(cx);
     let mut all = menu();
     if !of.keep {
@@ -261,7 +274,13 @@ fn acts(tab: &Entity<DocTab>, cx: &App) -> Menu {
             item("close-others", "Close the others")
                 .on_click(move |window, cx| dock::close_other_files(&others, window, cx)),
         )
-        .line();
+        .line()
+        .item(
+            act_item("find.here", "Find", cx).on_click(move |window, cx| {
+                select_file(&find, window, cx);
+                when_drawn(window, |w, cx| actions::dispatch(w, cx, "find.here"));
+            }),
+        );
     let (path, full) = match &of.doc {
         Doc::File(loc) => (Some(loc.path.clone()), checkout_path(&loc.repo, &loc.path)),
         Doc::Loose(path) => (None, path.clone()),
@@ -280,7 +299,7 @@ impl Render for Files {
             self.last = doc;
         }
         let narrow = self.narrow();
-        let hidden = ui_state::get(TREE_HIDDEN, cx).unwrap_or(false);
+        let hidden = workspace::kept(TREE_HIDDEN, cx).unwrap_or(false);
         let tree = self.tree.clone().filter(|_| match narrow {
             _ if tabs.is_empty() => true,
             true => self.over || shown.is_none(),
@@ -308,7 +327,7 @@ impl Render for Files {
             (Some(tree), true) => tree.into_any_element(),
             (None, _) => file(shown).into_any_element(),
             (Some(tree), false) => {
-                let width = files::tree(ui_state::get(TREE_WIDTH, cx).unwrap_or(files::TREE));
+                let width = files::tree(workspace::kept(TREE_WIDTH, cx).unwrap_or(files::TREE));
                 let main = div()
                     .size_full()
                     .min_w_0()
@@ -317,7 +336,7 @@ impl Render for Files {
                     .child(file(shown));
                 let side = div().size_full().min_h_0().pr(space::SM).child(tree);
                 split("files.split", width, main, side, move |to, _, cx| {
-                    ui_state::set(TREE_WIDTH, files::tree_at(to), cx);
+                    workspace::keep(TREE_WIDTH, files::tree_at(to), cx);
                     cx.refresh_windows();
                 })
                 .first()

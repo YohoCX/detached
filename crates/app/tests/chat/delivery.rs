@@ -5,6 +5,7 @@ use gpui_kit::{Entity, Global, Task, Window};
 use kernel::calls::{Call, ChatAction, Pipe, WriteOutcome, serve_local};
 use kernel::chat::Chat;
 use kernel::remote::{LinkState, Remote};
+use kernel::session::{PromptState, QueueEdit};
 use kernel::workspace::Workspace;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
@@ -123,6 +124,18 @@ fn wait_status(app: &mut VisualTestContext, status: &str) -> usize {
     row.unwrap()
 }
 
+/// The host has the message, and nothing is said of its way.
+fn wait_arrived(f: &mut HostChat, message: &str) {
+    let said = format!("You: {message}");
+    wait_until(&mut f.app, |app| {
+        items(app).contains(&said) && app.update(|w, _| nothing_on_way(w))
+    });
+}
+
+fn nothing_on_way(w: &Window) -> bool {
+    (0usize..64).all(|i| w.try_find(("chat.delivery", i)).is_none())
+}
+
 #[gpui_kit::test]
 fn enter_and_send_show_the_prompt_and_file_in_the_first_frame(cx: &mut TestAppContext) {
     let mut f = HostChat::open(cx);
@@ -161,12 +174,11 @@ fn enter_and_send_show_the_prompt_and_file_in_the_first_frame(cx: &mut TestAppCo
         wait_until(&mut f.app, |app| {
             app.update(|w, cx| {
                 w.render_frame(cx);
-                (0usize..64).any(|i| {
+                let arrived = (0usize..64).any(|i| {
                     w.try_find(("chat.item", i))
                         .is_some_and(|e| e.label() == Some(attachment.as_str()))
-                        && w.try_find(("chat.delivery", i))
-                            .is_some_and(|e| e.label() == Some("Sent"))
-                })
+                });
+                arrived && nothing_on_way(w)
             })
         });
         assert_eq!(f.count(message), 1);
@@ -192,7 +204,7 @@ fn an_identical_next_draft_survives_the_reply_and_mirror(cx: &mut TestAppContext
         w.render_frame(cx);
         assert_eq!(w.find("chat.send").disabled(), Some(true));
     });
-    wait_status(&mut f.app, "Sent");
+    wait_arrived(&mut f, message);
     assert_eq!(composer(&mut f.app).value(), Some(message));
     assert_eq!(f.count(message), 1);
     assert_eq!(f.app.find("chat.send").unwrap().disabled(), None);
@@ -219,13 +231,16 @@ fn a_returned_queued_prompt_and_the_next_draft_keep_their_own_files(cx: &mut Tes
     f.app.click("chat.send");
     f.app.input("next draft");
     paste_files(&mut f.app, &[&next]);
-    let queued = wait_status(&mut f.app, "Queued") + 1;
     wait_until(&mut f.app, |app| {
-        label(app, ("chat.item", queued)).is_some_and(|l| l.contains("first.txt"))
+        label(app, "chat.queue.0").as_deref() == Some("first prompt")
     });
-    assert_eq!(f.app.find("chat.send").unwrap().disabled(), Some(true));
-    f.host
-        .update(|cx| f.chat.update(cx, |c, cx| c.unqueue(1, false, cx)));
+    f.host.update(|cx| {
+        let run = f.chat.read(cx).current().unwrap().clone();
+        run.update(cx, |run, cx| {
+            let last = run.queue.back().unwrap().queue_key;
+            assert!(run.edit_queue(last, QueueEdit::Remove, cx));
+        });
+    });
     let refused = wait_status(&mut f.app, "Refused");
     assert_eq!(composer(&mut f.app).value(), Some("next draft"));
     f.app.click(("chat.restoreDraft", refused));
@@ -376,8 +391,12 @@ fn lost_request_and_lost_reply_reconcile_one_receipt_on_reconnect(cx: &mut TestA
     wait_until(&mut f.app, |app| {
         app.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
     });
-    let sent = wait_status(&mut f.app, "Sent");
-    assert!(f.app.find(("chat.retry", sent)).is_none());
+    let sent = Some(PromptState::Sent);
+    wait_until(&mut f.app, |app| {
+        items(app).iter().any(|i| i == "You: say delivered")
+            && app.update(|w, _| nothing_on_way(w))
+            && (f.host).read(|cx| f.chat.read(cx).prompt_state(&receipt, cx)) == sent
+    });
     let replay = f.app.update(|_, cx| {
         remote.read(cx).scope().chat_action(
             cx,
@@ -395,10 +414,7 @@ fn lost_request_and_lost_reply_reconcile_one_receipt_on_reconnect(cx: &mut TestA
     ));
     let attachment = f.host.read(|cx| {
         let chat = f.chat.read(cx);
-        assert_eq!(
-            chat.prompt_state(&receipt, cx),
-            Some(kernel::session::PromptState::Sent)
-        );
+        assert_eq!(chat.prompt_state(&receipt, cx), Some(PromptState::Sent));
         assert_eq!(
             chat.feed(cx)
                 .filter(|(_, i)| matches!(i, Item::User(t) if t == message))
@@ -460,5 +476,154 @@ fn how_far_a_message_is_stands_right_under_it(cx: &mut TestAppContext) {
     let status = f.app.find(("chat.delivery", i)).unwrap().bounds();
     let room = status.top() - bubble.bottom();
     assert!(room >= px(0.) && room <= kit::tokens::space::SM, "{room:?}");
+    f.host.update(|cx| kernel::chat::close(&f.chat, cx));
+}
+
+/// A chat of the host at work, with `messages` behind its turn.
+fn queued(cx: &mut TestAppContext, messages: &[&str]) -> HostChat {
+    let mut f = HostChat::open(cx);
+    f.host
+        .update(|cx| f.chat.update(cx, |c, cx| assert!(c.send(HANG, cx))));
+    working(&mut f.app);
+    for (i, message) in messages.iter().enumerate() {
+        f.app.input(message);
+        f.app.press("enter");
+        let row = SharedString::from(format!("chat.queue.{i}"));
+        wait_until(&mut f.app, |app| {
+            label(app, row.clone()).as_deref() == Some(*message)
+        });
+    }
+    f
+}
+
+fn wait_queue(f: &mut HostChat, want: &[&str]) {
+    wait_until(&mut f.app, |app| {
+        let row = |i: usize| SharedString::from(format!("chat.queue.{i}"));
+        let shown = want
+            .iter()
+            .enumerate()
+            .all(|(i, text)| label(app, row(i)).as_deref() == Some(*text));
+        shown && app.find(row(want.len())).is_none()
+    });
+    let there = f.host.read(|cx| {
+        let queued = f.chat.read(cx).queued(cx);
+        queued.into_iter().map(String::from).collect::<Vec<_>>()
+    });
+    assert_eq!(there, want);
+}
+
+fn undo(app: &mut TestApp) {
+    wait_until(app, |app| app.find("chat.queue.removed").is_some());
+    let undo = app.update(|w, cx| {
+        use gpui_kit::test::TestQueryExt as _;
+        w.render_frame(cx);
+        w.find_by_label("Undo").path().last().unwrap().clone()
+    });
+    app.click(undo);
+}
+
+#[gpui_kit::test]
+fn a_removed_message_that_cannot_return_to_its_machine_comes_to_the_box(cx: &mut TestAppContext) {
+    let mut f = queued(cx, &["one", "two"]);
+    f.app.click("chat.queue.0.remove");
+    wait_queue(&mut f, &["two"]);
+    let HostChat {
+        mut app,
+        host,
+        remote,
+        _dir,
+        ..
+    } = f;
+    drop(host);
+    wait_until(&mut app, |app| {
+        app.update(|_, cx| remote.read(cx).state() != &LinkState::Online)
+    });
+    app.input("next");
+    undo(&mut app);
+    wait_until(&mut app, |app| {
+        try_composer(app).is_some_and(|c| c.value() == Some("one\nnext"))
+    });
+}
+
+#[gpui_kit::test]
+fn the_queue_of_a_hosts_chat_is_edited_ordered_and_emptied_over_the_box(cx: &mut TestAppContext) {
+    let mut f = queued(cx, &["one", "two", "three"]);
+    assert!(f.app.update(|w, _| nothing_on_way(w)), "they arrived");
+
+    f.app.click("chat.queue.1");
+    wait_until(&mut f.app, |app| app.find("chat.queue.editor").is_some());
+    f.app.press("secondary-a");
+    f.app.input("two and a half");
+    f.app.click("chat.queue.save");
+    wait_queue(&mut f, &["one", "two and a half", "three"]);
+
+    f.app.click("chat.queue.0.remove");
+    wait_queue(&mut f, &["two and a half", "three"]);
+    undo(&mut f.app);
+    wait_queue(&mut f, &["one", "two and a half", "three"]);
+
+    let from = f.app.find("chat.queue.2").unwrap().bounds().center();
+    let to = f.app.find("chat.queue.0").unwrap().bounds().center();
+    f.app.update(|w, cx| w.drag(from, to, cx));
+    wait_queue(&mut f, &["three", "one", "two and a half"]);
+
+    f.app.click("chat.queue.2.now");
+    wait_until(&mut f.app, |app| app.find("chat.queue.steering").is_some());
+    wait_until(&mut f.app, |app| {
+        label(app, "chat.queue.0").as_deref() == Some("three")
+    });
+    f.host.update(|cx| kernel::chat::close(&f.chat, cx));
+}
+
+#[gpui_kit::test]
+fn a_queue_says_why_it_is_off_while_its_machine_cannot_be_reached(cx: &mut TestAppContext) {
+    let HostChat {
+        mut app,
+        host,
+        remote,
+        _dir,
+        ..
+    } = queued(cx, &["one", "two"]);
+    drop(host);
+    wait_until(&mut app, |app| {
+        app.update(|_, cx| remote.read(cx).state() != &LinkState::Online)
+    });
+    settle(&app);
+    for id in ["chat.queue.0.now", "chat.queue.1.remove"] {
+        assert_eq!(app.find(id).unwrap().disabled(), Some(true), "{id}");
+        app.update(|w, cx| w.hover(id, cx));
+        app.executor().advance_clock(Duration::from_secs(1));
+        settle(&app);
+        let why = app.update(|w, cx| {
+            w.render_frame(cx);
+            let why = "Its machine cannot be reached now";
+            texts(w).iter().any(|t| t.text() == why)
+        });
+        assert!(why, "{id}");
+    }
+}
+
+#[gpui_kit::test]
+fn what_a_hosts_agent_does_is_said_once_also_with_a_message_on_its_way(cx: &mut TestAppContext) {
+    let mut f = HostChat::open(cx);
+    f.host
+        .update(|cx| f.chat.update(cx, |c, cx| assert!(c.send("stall", cx))));
+    let act = "Running sleep";
+    let told = |app: &mut VisualTestContext| {
+        app.update(|w, cx| {
+            w.render_frame(cx);
+            texts(w).iter().filter(|t| t.text() == act).count()
+        })
+    };
+    wait_until(&mut f.app, |app| told(app) == 1);
+    f.app.input("and then this");
+    let _hold = f.hold_request();
+    f.app.click("chat.send");
+    wait_status(&mut f.app, "Sending…");
+    assert_eq!(told(&mut f.app), 1);
+    let at = f.app.find("chat.working").unwrap().bounds();
+    let last = wait_status(&mut f.app, "Sending…");
+    let last = f.app.find(("chat.item", last)).unwrap().bounds();
+    assert!(at.top() >= last.bottom(), "{at:?} under {last:?}");
     f.host.update(|cx| kernel::chat::close(&f.chat, cx));
 }

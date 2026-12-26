@@ -404,6 +404,12 @@ impl Session {
             .or_else(|| self.host_target.as_ref().map(|(_, pty)| pty.id))
     }
 
+    /// The place on another machine it runs in.
+    pub(super) fn away(&self) -> Option<&Scope> {
+        let (scope, _) = self.host_target.as_ref()?;
+        Some(scope).filter(|scope| !scope.id().is_local())
+    }
+
     pub fn host_target(&self) -> Option<(&Scope, &HostedPty)> {
         self.host_target.as_ref().map(|(scope, pty)| (scope, pty))
     }
@@ -445,9 +451,9 @@ impl Session {
             .flatten()
     }
 
-    pub fn tab_title(&self) -> String {
+    pub fn tab_title(&self, cx: &App) -> String {
         self.running_command()
-            .unwrap_or_else(|| super::folder_title(&self.cwd))
+            .unwrap_or_else(|| super::folder_title(&self.cwd.to_string_lossy(), cx))
     }
 
     pub fn mode(&self) -> Mode {
@@ -520,7 +526,7 @@ impl Session {
             hosted
                 .error
                 .as_deref()
-                .unwrap_or("Reconnecting to host terminal…")
+                .unwrap_or("Connecting to the shell…")
         })
     }
 
@@ -642,7 +648,7 @@ impl Session {
 
     /// Draws the windows anew when what the strip and the head say of it has changed.
     fn tell(&mut self, cx: &mut Context<Self>) {
-        let now = (self.tab_title(), self.running(), self.cwd.clone());
+        let now = (self.tab_title(cx), self.running(), self.cwd.clone());
         if self.told != now {
             self.told = now;
             cx.refresh_windows();
@@ -661,7 +667,7 @@ impl Session {
     }
 
     fn exited(&mut self, cx: &mut Context<Self>) {
-        self.fail_hosted("Host terminal ended".into(), cx);
+        self.fail_hosted(super::ENDED.into(), cx);
         cx.emit(Exited);
     }
 }

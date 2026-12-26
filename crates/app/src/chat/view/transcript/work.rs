@@ -9,18 +9,19 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
 use kernel::doc::Doc;
-use kernel::session::{Answer, Item, State};
+use kernel::session::{Answer, Item, Session, State};
 use kit::Tone;
 use kit::basis::{Icon, column, row, small, spinner, spinner_in};
 use kit::code::card;
 use kit::controls::{button, context_menu, copy, counts};
+use kit::fmt::took_ms;
 use kit::patterns::{happened, list_row, work};
 use kit::tokens::{CHEVRON, ICON, height, space, text};
 
-use super::super::format::{duration, kind, output, title};
+use super::super::format::{kind, output, title};
 use super::super::layout::file_menu;
 use super::super::{At, ChatView};
-use super::{RowCtx, ToolState};
+use super::{RowCtx, ToolState, step_state};
 use crate::util::{clip, count_label};
 
 /// The lines of an output that show; the rest scrolls in its place.
@@ -114,6 +115,40 @@ fn doing(tool: &Tool) -> String {
     }
 }
 
+/// The step the agent is at, when it is the last thing in the chat.
+fn at_step(s: &Session) -> Option<&Tool> {
+    let last = s.items.len().checked_sub(1)?;
+    match &s.items[last] {
+        Item::Tool(tool) if step_state(s, last, tool) == ToolState::Running => Some(tool),
+        _ => None,
+    }
+}
+
+/// What the agent of `s` does this moment; None when it is free or waits for a word.
+pub(crate) fn doing_now(s: &Session) -> Option<String> {
+    // Between tries of a failed turn nothing goes on.
+    let rests = s.waits_to_retry() || s.waits_for_reset();
+    if !s.busy() || s.is_waiting() && !s.stopping() || rests {
+        return None;
+    }
+    if s.stopping() {
+        return Some("Stopping…".into());
+    }
+    if s.state == State::Starting {
+        return Some(format!("Starting {}", s.spec.provider.short_name));
+    }
+    let step = at_step(s).map(|tool| {
+        let act = crate::util::short_text_paths(&doing(tool), Some(&s.spec.repo), None);
+        clip(&act, STEP)
+    });
+    step.or_else(|| {
+        Some(match s.items.last()? {
+            Item::Text(text) if !text.trim().is_empty() => "Writing".into(),
+            _ => "Thinking".into(),
+        })
+    })
+}
+
 impl ChatView {
     /// Whether the step waits for the owner or was refused: its ask says so for it.
     pub(in crate::chat::view) fn held_by_ask(&self, at: At, item: &Item, cx: &App) -> bool {
@@ -130,38 +165,14 @@ impl ChatView {
     /// What the agent does this moment and for how long; None when it is free or waits for a word.
     pub(in crate::chat::view) fn act_now(&self, cx: &App) -> Option<(SharedString, SharedString)> {
         let chat = self.session.read(cx);
-        let session = chat.sessions.len().checked_sub(1)?;
-        let s = chat.sessions[session].read(cx);
-        // Between tries of a failed turn nothing goes on.
-        if !s.busy() || s.is_waiting() || s.waits_to_retry() {
-            return None;
-        }
-        let since = |from: i64| {
-            let ms = detached_core::os::now_ms() as i64 - from;
-            match ms {
-                1000.. => duration(ms as u64).into(),
-                _ => SharedString::default(),
-            }
-        };
-        let turn = s.turn_began_ms().map(since).unwrap_or_default();
-        if s.state == State::Starting {
-            return Some((
-                format!("Starting {}", chat.provider.short_name).into(),
-                turn,
-            ));
-        }
-        let last = s.items.len().checked_sub(1)?;
-        Some(match &s.items[last] {
-            Item::Tool(tool)
-                if self.tool_state((session, last), tool, cx) == ToolState::Running =>
-            {
-                let at = s.tool_time(&tool.id).map(|(from, _)| since(from));
-                let act = crate::util::short_text_paths(&doing(tool), Some(&chat.repo), None);
-                (clip(&act, STEP).into(), at.unwrap_or(turn))
-            }
-            Item::Text(text) if !text.trim().is_empty() => ("Writing".into(), turn),
-            _ => ("Thinking".into(), turn),
-        })
+        let s = chat.current()?.read(cx);
+        let act = doing_now(s)?;
+        let began = at_step(s).and_then(|tool| s.tool_time(&tool.id));
+        let began = began.map(|(from, _)| from).or(s.turn_began_ms());
+        let passed = began.map(|from| detached_core::os::now_ms() as i64 - from);
+        let passed = passed.filter(|ms| *ms >= 1000);
+        let passed = passed.map(|ms| took_ms(ms as u64).into());
+        Some((act.into(), passed.unwrap_or_default()))
     }
 
     /// The steps `entries` as one line, which opens to them.
@@ -235,7 +246,7 @@ impl ChatView {
             false => "Worked",
         };
         let words = match ms.filter(|ms| *ms >= 1000) {
-            Some(ms) => format!("{did} for {}", duration(ms)),
+            Some(ms) => format!("{did} for {}", took_ms(ms)),
             None => did.into(),
         };
         (words.into(), sum.words().into())

@@ -3,10 +3,10 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    Animation, AnimationExt, App, Div, Hsla, IntoElement, ParentElement, Pixels, RenderOnce,
-    Styled, Transformation, Window, div, percentage, svg,
+    App, Div, Hsla, IntoElement, ParentElement, Pixels, RenderOnce, Styled, Window, div, svg,
 };
 
+use super::turn::turn;
 use crate::tokens;
 
 /// Each icon by its drawing, 1.3 px thick at the usual 15 px.
@@ -60,6 +60,7 @@ icons! {
     Up "<path d='M5 12l7 -7 7 7M12 19V5'/>"
     Next "<path d='M12 5v14M19 12l-7 7-7-7'/>"
     External "<path d='M21 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6M21 3l-9 9M15 3h6v6'/>"
+    Window "<rect x='2' y='4' width='20' height='16' rx='2'/><path d='M2 9h20M6 6.5h.01M9 6.5h.01'/>"
     Search "<path d='M21 21l-4.34 -4.34M3 11a8 8 0 1 0 16 0 8 8 0 1 0 -16 0'/>"
     EyeOff "<path d='M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49M14.084 14.158a3 3 0 0 1-4.242-4.242M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143M2 2l20 20'/>"
     Edit "<path d='M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z'/>"
@@ -188,17 +189,22 @@ impl IntoElement for Icon {
 const SPINNER: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" fill="none" stroke="#000" stroke-width="1.5"><path d="M8 8A4.25 4.25 0 1 1 8 2"/></svg>"##;
 
 /// The 10px ring of a running op, turning once every 0.8 s.
-pub fn spinner(color: Hsla) -> impl IntoElement {
-    svg()
-        .data(SPINNER.as_bytes())
-        .size(tokens::SPINNER)
-        .flex_none()
-        .text_color(color)
-        .with_animation(
-            "spinner",
-            Animation::new(Duration::from_millis(800)).repeat(),
-            |s, t| s.with_transformation(Transformation::rotate(percentage(t))),
-        )
+pub fn spinner(color: Hsla) -> Spinner {
+    Spinner(color)
+}
+
+#[derive(IntoElement)]
+pub struct Spinner(Hsla);
+
+impl RenderOnce for Spinner {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        svg()
+            .data(SPINNER.as_bytes())
+            .size(tokens::SPINNER)
+            .flex_none()
+            .text_color(self.0)
+            .with_transformation(turn(Duration::from_millis(800), window, cx))
+    }
 }
 
 /// The ring in the room of an icon of `size`.

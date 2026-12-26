@@ -5,15 +5,12 @@ use serde_json::{Value, json};
 use super::{ACT, READ, Role};
 
 const SESSION_ACTIONS: &str = " `answer` allows or refuses a worker's permission ask; \
-     `resume_loop` retries a paused plan step, or with `commit` verifies and accepts a finished one; \
-     `stop_loop` stops a plan and frees its checkout; \
      `finish_session` removes managed worktrees and archives the session (refuses dirty, untracked \
      or ignored files without `force: true`).";
 
 const WORKER_ACTIONS: &str = " `work` starts a worker in a trusted worktree and returns its id \
-     and any estimate (final report arrives in `inbox`); \
-     `loop` starts a sequential plan in a stage worktree and returns its plan id (progress and \
-     pauses arrive in `inbox`). Omitted `agent` fields and `plugins` inherit this chat's.";
+     and any estimate (final report arrives in `inbox`). Omitted `agent` fields and `plugins` \
+     inherit this chat's.";
 
 const MISSION_ACTIONS: &str = " As the mission conductor, follow `{ playbook(name: \"conductor\") }`. \
      `track` updates and returns the task list (`{}` reads it; running tasks cannot be redefined \
@@ -51,11 +48,11 @@ const CHAT_ACTS: &str = "Council reports (`report_finding`, `report_verdict`, `r
      `report_outcome`, `report_synthesis`, `report_idea`, `report_rank`, `done`); \
      `proc` starts, stops or restarts an agent-enabled defined process; \
      `define` creates or replaces one (refused when its owner keeps it from agents); \
-     `gate` runs a trusted checkout's `check` process and returns `passed`, `exitCode`, `summary` \
+     `gate` runs the `check` process where agents may work and returns `passed`, `exitCode`, `summary` \
      and `logQuery` for `detached_read`; \
      `send` messages a session of `group`; \
      `watch` posts one inbox message when a process is ready or a pipeline ends; \
-     `council` starts a Council (same head, mode, depth and lenses are reused; result arrives in \
+     `council` starts a Council (same head, mode, depth, lenses and participants are reused; result arrives in \
      `inbox`; participants are refused); \
      `assemble` adds repo worktrees (`repos: []` lists workspace repos); \
      `tracker` (alias `jira`) runs `transition`, `comment`, `assign` or `create` and returns `key` \
@@ -147,18 +144,13 @@ fn chat(role: Role) -> Value {
     let mut reads = READS.to_owned();
     let mut acts = [CHAT_ACTS, FORGE_ACTIONS].concat();
     if matches!(role, Role::Session | Role::Mission) {
-        actions.extend(["answer", "resume_loop", "stop_loop", "finish_session"]);
-        args.extend([
-            args::answer(),
-            args::resume_loop(),
-            args::stop_loop(),
-            args::finish_session(),
-        ]);
+        actions.extend(["answer", "finish_session"]);
+        args.extend([args::answer(), args::finish_session()]);
         acts.push_str(SESSION_ACTIONS);
     }
     if role == Role::Session {
-        actions.extend(["work", "loop"]);
-        args.extend([args::work(), args::run_loop()]);
+        actions.push("work");
+        args.push(args::work());
         acts.push_str(WORKER_ACTIONS);
     } else if role == Role::Mission {
         actions.extend(["track", "name", "finish"]);

@@ -127,7 +127,7 @@ fn the_page_shows_each_state_with_its_buttons(cx: &mut TestAppContext) {
                 received: 2_500_000,
                 total: None,
             },
-            "Downloading 9.9.9: 2.5 MB",
+            "Downloading 9.9.9: 2.4 MB",
             &["check", "cancel"],
         ),
         (State::Verifying, "Verifying 9.9.9…", &["check"]),
@@ -145,6 +145,18 @@ fn the_page_shows_each_state_with_its_buttons(cx: &mut TestAppContext) {
     }
     let version = label(cx, "settings.update.version").unwrap();
     assert_eq!(version, format!("Detached {}", env!("CARGO_PKG_VERSION")));
+}
+
+#[gpui_kit::test]
+fn the_page_names_the_git_it_runs(cx: &mut TestAppContext) {
+    let cx = &mut open_app(cx);
+    cx.update(|_, cx| settings::open(cx, "updates"));
+    let git = detached_core::api::env_info(&cx.sb.state);
+    let version = git.git_version.replace("git version", "Git");
+    wait_until(cx, |cx| {
+        label(cx, "settings.git").as_ref() == Some(&version)
+    });
+    assert_eq!(label(cx, "settings.git.path"), Some(git.git_path));
 }
 
 #[gpui_kit::test]

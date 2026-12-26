@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-09
+checked: 2026-12-25
 covers:
   - crates/kernel/src/pty.rs
   - crates/core/src/os.rs
@@ -40,8 +40,8 @@ answers VT queries with no client attached; every viewer rebuilds its screen fro
    a plugin closes its superseded hosted TUIs.
 
 ## Gotchas
-- IDs belong to the host boot and workspace; keep a `HostedPty` with its scope. A close or attach
-  from another workspace fails as "ended".
+- IDs belong to the host boot and workspace; keep a `HostedPty` with its scope, on the disk too. A
+  close or attach from another workspace fails as "ended".
 - The journal keeps up to 8 MiB or 8,192 changes per PTY. An expired offset needs a compatible
   snapshot. A zero-size or invalid resize is refused.
 - One attached viewer controls input and size. Another viewer can request control while watching

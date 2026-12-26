@@ -2,13 +2,16 @@
 
 use std::path::PathBuf;
 
+use detached_core::error::Error;
+use detached_core::links::{self, LinkTarget};
 use detached_core::sessions::MAIN;
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
 use gpui_kit::App;
-use kernel::calls::{Scope, ScopeId};
+use kernel::calls::{OpenedFile, Scope, ScopeId};
 use kernel::doc::Doc;
-use kernel::workspace::Workspace;
+use kernel::own::set_own;
+use kernel::workspace::{self, View, Workspace};
 
 /// The files among a command line's arguments, absolute; anything else is named on stderr.
 pub fn cli_paths(args: &[String]) -> Vec<PathBuf> {
@@ -56,6 +59,21 @@ pub fn open_paths(cx: &mut App, paths: Vec<PathBuf>) {
     open_in(cx, paths, OpenFrom::System);
 }
 
+/// Opens a link met on the machine of `scope`: its files in a tab, its `localhost` by a forward.
+pub(crate) fn open_link_in(scope: &Scope, url: &str, cx: &mut App) {
+    match links::policy(url, None) {
+        Ok(LinkTarget::File(path)) if !scope.id().is_local() => {
+            open_file_in(scope, path, None, cx);
+        }
+        _ => crate::util::open_link_of(&scope.id().machine, url, cx),
+    }
+}
+
+/// Opens `path` as the machine of `scope` has it, `~/` being its home.
+pub(crate) fn open_file_in(scope: &Scope, path: PathBuf, line: Option<u32>, cx: &mut App) {
+    open_in(cx, vec![path], OpenFrom::Link(scope.clone(), line));
+}
+
 pub(super) fn open_in(cx: &mut App, paths: Vec<PathBuf>, from: OpenFrom) {
     if paths.is_empty() {
         return;
@@ -66,14 +84,21 @@ pub(super) fn open_in(cx: &mut App, paths: Vec<PathBuf>, from: OpenFrom) {
         OpenFrom::AddedRepo(scope, repo) => (Some(scope), None, Some((MAIN.into(), repo))),
     };
     let from_os = scope.is_none();
+    let here = |w: View| (w.scope_id().clone(), w.session_id().to_owned());
+    let clicked = here(Workspace::get(cx));
+    let named = paths[0].display().to_string();
     let id = scope.as_ref().map(|s| s.id().clone());
     let workspace = Workspace::global(cx);
-    let loaded = move |w: &Workspace| w.loaded_in(id.as_ref().unwrap_or(w.local_id()));
-    let listed = (!loaded(workspace.read(cx))).then(|| {
+    let settled = |w: View| !w.switching() && (w.loaded() || !w.scope_id().is_local());
+    let loaded = move |cx: &App| match &id {
+        Some(id) => Workspace::get(cx).loaded_in(id),
+        None => Workspace::all(cx).all(settled),
+    };
+    let listed = (!loaded(cx)).then(|| {
         let (tx, rx) = oneshot::channel();
         let mut tx = Some(tx);
-        let sub = cx.observe(&workspace, move |w, cx| {
-            if loaded(w.read(cx))
+        let sub = workspace::observe_all(cx, move |cx| {
+            if loaded(cx)
                 && let Some(tx) = tx.take()
             {
                 tx.send(()).ok();
@@ -85,23 +110,36 @@ pub(super) fn open_in(cx: &mut App, paths: Vec<PathBuf>, from: OpenFrom) {
         if let Some((_sub, listed)) = listed {
             listed.await.ok();
         }
-        let (job, id, origin) = cx.update(|cx| {
-            let w = Workspace::get(cx);
-            let scope = scope.unwrap_or_else(|| Scope::local(w.local_id().workspace.clone()));
-            let id = scope.id().clone();
-            let origin = w.session_id_in(&id).to_owned();
-            let mut places = places(&id, cx);
-            places.extend(added);
-            (scope.resolve_files(cx, paths, places), id, origin)
+        let (job, scopes) = cx.update(|cx| {
+            let scope = scope.unwrap_or_else(|| Scope::local(Workspace::home(cx).workspace));
+            let mut scopes = vec![scope.id().clone()];
+            if from_os {
+                scopes.extend(Workspace::all(cx).map(|w| w.local_id().clone()));
+            }
+            let places = scopes.iter().flat_map(|id| places(id, cx));
+            let places = places.chain(added).collect();
+            (scope.resolve_files(cx, paths, places), scopes)
         });
         match job.await {
+            Ok(targets) if targets.is_empty() && !from_os => cx.update(|cx| {
+                let there = if scopes[0].is_local() {
+                    ""
+                } else {
+                    " on that machine"
+                };
+                let gone = format!("There is no file {named}{there}.");
+                super::markdown::link_error(Error::Other(gone), cx);
+            }),
             Ok(targets) => {
-                for mut target in targets {
+                let first = if from_os { targets.len() } else { 1 };
+                for mut target in targets.into_iter().take(first) {
                     cx.update(|cx| {
-                        let w = workspace.read(cx);
-                        if !from_os && (w.scope().id() != &id || w.session_id() != origin) {
+                        let w = workspace.read(cx).view(cx);
+                        if !from_os && here(w) != clicked {
                             return;
                         }
+                        let id = scopes.iter().find(|id| holds(id, &target, cx));
+                        let id = id.unwrap_or(&scopes[0]).clone();
                         let session = target
                             .session
                             .unwrap_or_else(|| w.session_id_in(&id).into());
@@ -110,7 +148,9 @@ pub(super) fn open_in(cx: &mut App, paths: Vec<PathBuf>, from: OpenFrom) {
                             kernel::nav::visit_in(cx, &id, loc);
                         }
                         if from_os {
-                            cx.set_global(super::view::FromOutside(target.doc.clone()));
+                            let outside = super::view::FromOutside(target.doc.clone());
+                            let window = Workspace::window_of(&id, cx).or(workspace::window(cx));
+                            cx.at_window(window, |cx| set_own(outside, cx));
                         }
                         workspace.update(cx, |w, cx| {
                             w.show_in_scope(id.clone(), session, target.doc, true, cx);
@@ -125,6 +165,15 @@ pub(super) fn open_in(cx: &mut App, paths: Vec<PathBuf>, from: OpenFrom) {
         }
     })
     .detach();
+}
+
+/// Whether `file` is of a repository or mission of the workspace `id`.
+fn holds(id: &ScopeId, file: &OpenedFile, cx: &App) -> bool {
+    let (Some(session), Doc::File(loc)) = (&file.session, &file.doc) else {
+        return false;
+    };
+    let own = |(of, repo): (String, String)| of == *session && repo == loc.repo;
+    places(id, cx).into_iter().any(own)
 }
 
 fn places(id: &ScopeId, cx: &App) -> Vec<(String, String)> {

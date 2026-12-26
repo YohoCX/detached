@@ -5,12 +5,12 @@ use detached_core::adapters::Provider;
 use detached_core::chat_settings::Preset;
 use detached_core::sessions::MAIN;
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::{AnyElement, App, Context, IntoElement, ParentElement, Styled, div};
-use kernel::calls::{ChatAction, CouncilAction};
+use gpui_kit::{AnyElement, App, Context, ElementId, IntoElement, ParentElement, Styled, div};
+use kernel::calls::ChatAction;
 use kernel::council::live;
 use kernel::council::owner::council_mission;
+use kernel::session::Session;
 use kernel::settings::Settings;
-use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::controls::{Button, button};
 use kit::patterns::{Happened, banner, happened};
@@ -61,12 +61,9 @@ impl ChatView {
             ));
         }
         if self.was_cut(cx) {
-            let go = button("chat.goOn", "Go on").on_click(cx.listener(|this, _, window, cx| {
-                this.give("Go on from where you stopped.".into(), cx);
-                this.focus(window, cx);
-            }));
             return Some(line(
-                happened("chat.cut", "The app closed before the agent was done").action(go),
+                happened("chat.cut", "The app closed before the agent was done")
+                    .action(self.go_on("chat.goOn")),
             ));
         }
         if let Some(el) = self.paused_council(cx) {
@@ -75,27 +72,30 @@ impl ChatView {
         let s = chat.current()?.read(cx);
         if let Some(until) = s.limited_until() {
             let until = crate::util::at(until as i64 / 1000, crate::util::now());
-            let name = provider.short_name;
-            let words =
-                format!("{name}'s limit is out until {until}. The mission goes on by itself then.");
+            let mut words = format!("{}'s limit is out until {until}.", provider.short_name);
+            if s.waits_for_reset() {
+                words += " The mission goes on by itself then.";
+            }
             return Some(
                 banner("chat.limited", words)
                     .tone(Tone::Waits)
+                    .button(self.try_now(s, cx))
                     .when_some(self.stand_in(cx), |band, p| {
                         band.button(self.go_on_with(p, !s.tasks.is_empty(), cx))
                     })
                     .into_any_element(),
             );
         }
-        let newer = s.newer()?;
         let name = provider.short_name;
+        let words = match (s.renewing(), s.newer()) {
+            (true, Some(newer)) => format!("{name} {newer} starts when this turn ends"),
+            (true, None) => format!("{name} restarts when this turn ends"),
+            (false, newer) => format!("{name} {} is ready", newer?),
+        };
+        let line_ = happened("chat.newer", words);
         Some(line(match s.renewing() {
-            true => happened(
-                "chat.newer",
-                format!("{name} {newer} starts when this turn ends"),
-            ),
-            false => happened("chat.newer", format!("{name} {newer} is ready"))
-                .action(restart("chat.renew", cx)),
+            true => line_,
+            false => line_.action(restart("chat.renew", cx)),
         }))
     }
 
@@ -113,28 +113,24 @@ impl ChatView {
             .paused
             .clone()
             .unwrap_or_else(|| format!("{} is paused", c.title()));
-        let target = c.id();
-        let scope = scope.clone();
-        let online = crate::chat::connected(chat, cx);
-        let go = button("chat.council.goOn", "Go on")
-            .disabled(!online)
-            .on_click(move |_, _, cx| {
-                if let Some(scope) = Workspace::get(cx).scope_in(&scope) {
-                    let done = scope.council_action(cx, target.clone(), CouncilAction::Resume);
-                    kernel::spawn(cx, async move |cx| {
-                        if let Err(e) = done.await {
-                            cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
-                        }
-                    })
-                    .detach();
-                }
-            });
         Some(
             banner("chat.council.paused", reason)
                 .tone(Tone::Waits)
-                .button(go)
+                .button(crate::council::go_on("chat.council.goOn", &run, cx))
                 .into_any_element(),
         )
+    }
+
+    /// Asks the agent to go on from where it stopped.
+    pub(super) fn go_on(&self, id: impl Into<ElementId>) -> Button {
+        let me = self.me.clone();
+        button(id, "Go on").on_click(move |_, window, cx| {
+            me.update(cx, |this, cx| {
+                this.give("Go on from where you stopped.".into(), cx);
+                this.focus(window, cx);
+            })
+            .ok();
+        })
     }
 
     /// Who can go on while the limit of the chat's own agent is out.
@@ -150,6 +146,25 @@ impl ChatView {
             .unwrap_or_default();
         let limits = self.quota.as_ref()?.read(cx).value.as_ref()?;
         (self.agents.read(cx)).stand_in(chat.provider, &config, &preset, limits)
+    }
+
+    fn try_now(&self, s: &Session, cx: &Context<Self>) -> Button {
+        let entry = s.entry_id().to_owned();
+        let why = match () {
+            _ if !crate::chat::connected(self.session.read(cx), cx) => {
+                Some("Its machine is not connected")
+            }
+            _ if !s.can_try_now() => Some("Detached on its machine is too old for this"),
+            _ => None,
+        };
+        button("chat.tryNow", "Try now")
+            .disabled(why.is_some())
+            .when_some(why, Button::tip)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let entry = entry.clone();
+                crate::chat::command(&this.session, ChatAction::TryNow { entry }, cx);
+                this.focus(window, cx);
+            }))
     }
 
     fn go_on_with(&self, p: &'static Provider, cuts: bool, cx: &Context<Self>) -> Button {

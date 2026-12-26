@@ -14,7 +14,8 @@ views never schedule reloads themselves.
 - `Policy<T> { fresh_for, poll }`: activation reloads a value older than `fresh_for`; `poll` is a
   period and a `When<T>` (`fn(Option<&T>) -> bool`, `None` before a first success).
 - `On`: inputs that mark a resource stale, e.g. `Status(repo)`, `Head(repo)`, `Refs(repo)`,
-  `Fetched(repo)`, `File(path)`, `Pipelines(repo)`, `ProcessDefinitions(repo)`, `ChatHistory`.
+  `Fetched(repo)`, `File(path)`, `Pipelines(repo)`, `ProcessDefinitions(repo)`, `ChatHistory`;
+  `Changed(repo)`, a status unlike the last one, and `Ref(repo, name)` never leave the machine.
 - `get(cx, key, make)` returns the local resource under `key`, made the first time; loads nothing.
   `find(cx, key)` and `find_named(cx, scope, key)` only look up.
 - `named(cx, scope, key, policy, on, load)` shares a resource per machine, workspace and key; its
@@ -56,7 +57,7 @@ views never schedule reloads themselves.
 - `at` and the poll use the background executor's clock: tests drive them with `advance_clock`.
 
 ## Tests
-- `crates/kernel/src/resource.rs` on a counter resource: activation and `fresh_for`, the poll, a
+- `crates/kernel/src/resource/tests.rs` on a counter resource: activation and `fresh_for`, the poll, a
   failed refresh, refreshes during a load, `loaded`, `shared_view`, edits, scoped invalidations,
   `named_view_resources_share_while_held_and_release_their_value`, resets.
 - `crates/kernel/src/forge.rs`: `a_pipeline_polls_every_5_s_only_while_it_runs_held_and_shown`.

@@ -16,7 +16,8 @@ for turn records, limit waits and the rail and composer meters.
 - `reset(windows, now)`: the latest reset among full windows.
 - `session::limits::get(cx, scope)` is the scoped resource; `supported(provider, scope, cx)` checks
   that workspace's configured backend.
-- `crates/app/src/shell/limits.rs` draws them at the foot of the menu.
+- `crates/app/src/usage/limits.rs` words what is left; `crates/app/src/shell/limits.rs` draws it at the foot
+  of the menu, the model's menu (`who.rs`) beside the models.
 
 ## Flow
 

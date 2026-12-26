@@ -105,7 +105,7 @@ pub fn draw(out: &Path) {
     pictures(cx, window, out, "run");
     click(cx, window, "run.branch");
     pictures(cx, window, out, "run-branch");
-    click(cx, window, ("run.branches.row", 0usize));
+    click(cx, window, ("branch.pick.row", 0usize));
     click(cx, window, "run.cancel");
     cx.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.show(doc.clone(), cx)));
     settle(cx);

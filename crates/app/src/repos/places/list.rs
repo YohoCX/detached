@@ -20,8 +20,8 @@ use kit::tokens::sheet;
 use super::rows::{host_head, local_head, new_workspace_row, workspace_row};
 use super::sheets::{delete_workspace, rename_workspace};
 use super::{
-    HostView, Hosts, LIST, LOCAL_NAME, Landing, display_path, fuzzy_indices, host_workspaces,
-    machine_name, open, open_target, remote, workspace_name,
+    HostView, Hosts, LIST, LOCAL_NAME, Landing, display_path, host_workspaces, machine_name, open,
+    open_beside, open_target, remote, workspace_name,
 };
 use crate::remote::pair::InviteTarget;
 use crate::util::count_label;
@@ -215,7 +215,7 @@ fn all(seen: Entity<Seen>) -> Level {
 
             let knocks = devices::snapshot(cx).map(|d| d.pending).unwrap_or_default();
             for k in knocks {
-                if let Some(letters) = fuzzy_indices(&k.name, q.typed) {
+                if let Some(letters) = fuzzy::find(q.typed, &k.name) {
                     let lit = q.active() && q.take(true);
                     lines.push(knock(k).typed(letters).here(lit));
                 }
@@ -225,7 +225,7 @@ fn all(seen: Entity<Seen>) -> Level {
                 append_missions(&online_machines, &mut q, &mut lines, cx);
             }
 
-            if let Some(letters) = fuzzy_indices("Connect a machine…", q.typed) {
+            if let Some(letters) = fuzzy::find(q.typed, "Connect a machine…") {
                 if !lines.is_empty() {
                     lines.push(separator());
                 }
@@ -251,9 +251,9 @@ fn append_local(
     lines: &mut Vec<Line>,
     cx: &App,
 ) {
-    let m_hit = fuzzy_indices(LOCAL_NAME, q.typed);
+    let m_hit = fuzzy::find(q.typed, LOCAL_NAME);
     let ws_hits = found(workspaces, q.typed, LOCAL_NAME, |w| &w.name);
-    let new_hit = fuzzy_indices("New workspace", q.typed);
+    let new_hit = fuzzy::find(q.typed, "New workspace");
     if q.active() && m_hit.is_none() && ws_hits.is_empty() && new_hit.is_none() {
         return;
     }
@@ -265,7 +265,7 @@ fn append_local(
         head_lit,
     ));
     for (w, letters) in ws_hits {
-        let direct = !m_found || fuzzy_indices(&w.name, q.typed).is_some();
+        let direct = !m_found || fuzzy::find(q.typed, &w.name).is_some();
         let lit = match q.active() {
             true => q.take(direct),
             false => Workspace::get(cx).scope().id() == &w.target,
@@ -288,14 +288,14 @@ fn append_host(
 ) {
     let online = host.state == LinkState::Online;
     let expanded = host.state == LinkState::Down && seen.read(cx).is_expanded(&host.id);
-    let m_hit = fuzzy_indices(&host.name, q.typed);
+    let m_hit = fuzzy::find(q.typed, &host.name);
     let ws_hits: Vec<(&WsEntry, Vec<usize>)> = match (q.active(), online || expanded) {
         (false, true) => workspaces.iter().map(|w| (w, Vec::new())).collect(),
         (false, false) => Vec::new(),
         (true, true) => found(workspaces, q.typed, &host.name, |w| &w.name),
         (true, false) => workspaces
             .iter()
-            .filter_map(|w| Some((w, fuzzy_indices(&w.name, q.typed)?)))
+            .filter_map(|w| Some((w, fuzzy::find(q.typed, &w.name)?)))
             .collect(),
     };
     if q.active() && m_hit.is_none() && ws_hits.is_empty() {
@@ -312,7 +312,7 @@ fn append_host(
         cx,
     ));
     for (w, letters) in ws_hits {
-        let direct = !m_found || fuzzy_indices(&w.name, q.typed).is_some();
+        let direct = !m_found || fuzzy::find(q.typed, &w.name).is_some();
         let lit = match q.active() {
             true => q.take(direct),
             false => online && Workspace::get(cx).scope().id() == &w.target,
@@ -356,8 +356,8 @@ fn found<'a, T>(
     name: impl Fn(&T) -> &str,
 ) -> Vec<(&'a T, Vec<usize>)> {
     let letters = |t: &T| {
-        let place = || fuzzy_indices(&format!("{place} {}", name(t)), typed);
-        fuzzy_indices(name(t), typed).or_else(|| place().map(|_| vec![]))
+        let place = || fuzzy::find(typed, &format!("{place} {}", name(t)));
+        fuzzy::find(typed, name(t)).or_else(|| place().map(|_| vec![]))
     };
     items
         .iter()
@@ -417,11 +417,20 @@ pub(super) fn inside(target: ScopeId, seen: &Entity<Seen>, cx: &mut App) -> Leve
         let delete = line("Delete…").icon(Icon::Trash).on_pick(move |w, cx| {
             delete_workspace(machine.clone(), id.clone(), &name, w, cx);
         });
-        let own = vec![("Rename…".into(), rename), ("Delete…".into(), delete)];
+        let beside = Workspace::window_of(&target, cx).is_none().then(|| {
+            let (name, target) = ("Open in a new window", target.clone());
+            let beside = line(name).icon(Icon::External).on_pick(move |w, cx| {
+                window::sink(w, cx);
+                open_beside(&target, cx);
+            });
+            (name.into(), beside)
+        });
+        let own = beside.into_iter();
+        let own = own.chain([("Rename…".into(), rename), ("Delete…".into(), delete)]);
         let groups = [
             ("Missions", missions),
             ("Repositories", repositories(&target, cx)),
-            ("This workspace", own),
+            ("This workspace", own.collect()),
         ];
         grouped(groups, typed)
     })

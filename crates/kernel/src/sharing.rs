@@ -2,9 +2,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use detached_core::council::marks;
-use detached_core::error::{Error, Result};
+use detached_core::error::Result;
 use detached_core::git::remotes;
-use detached_core::settings::repo_defaults::{self, DefaultEdit, ExceptionEdit, TrustSetting};
 use detached_core::state::AppState;
 use detached_core::store::{self, Item, Kind, RepoStore, Scope as StoreScope};
 use gpui::{App, Entity};
@@ -23,25 +22,8 @@ pub struct Sharing {
 
 #[derive(Serialize, Deserialize)]
 pub enum SharingEdit {
-    Repo {
-        repo: String,
-        edit: RepoEdit,
-    },
-    Trust {
-        target: TrustTarget,
-        edit: TrustEdit,
-    },
-    RemoveBranch {
-        repo: String,
-        branch: String,
-    },
-    AddIdentity(String),
-    RemoveIdentity(String),
-    Limits {
-        cap: Option<usize>,
-        stall: u64,
-        tool: u64,
-    },
+    Repo { repo: String, edit: RepoEdit },
+    RemoveBranch { repo: String, branch: String },
     Revoke(String),
 }
 
@@ -50,19 +32,6 @@ pub enum RepoEdit {
     Default(Kind, StoreScope),
     Accept(Item),
     Move(Item),
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub enum TrustTarget {
-    Repo(String),
-    Workspace(String),
-}
-
-#[derive(Serialize, Deserialize)]
-pub enum TrustEdit {
-    Trusted(bool),
-    Remote(Option<String>),
-    Forks(bool),
 }
 
 impl SharingEdit {
@@ -84,7 +53,10 @@ pub fn get(cx: &mut App, scope: Scope, repo: &str) -> Entity<Resource<Sharing>> 
             fresh_for: Some(Duration::ZERO),
             poll: None,
         },
-        vec![On::Status(repo.clone())],
+        vec![
+            On::Status(repo.clone()),
+            On::ProcessDefinitions(repo.clone()),
+        ],
         move |scope, cx| scope.read_sharing(cx, repo.clone()),
     )
 }
@@ -119,69 +91,11 @@ pub(crate) fn edit(core: &AppState, edit: SharingEdit) -> Result<()> {
                 RepoEdit::Move(item) => store.move_item(core, &item),
             }
         }
-        SharingEdit::Trust { target, edit } => edit_trust(core, target, edit),
         SharingEdit::RemoveBranch { repo, branch } => marks::change(core, |p| {
             p.branches.retain(|b| b.repo != repo || b.branch != branch)
         }),
-        SharingEdit::AddIdentity(email) => {
-            if !email
-                .split_once('@')
-                .is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && !b.contains('@'))
-                || email.chars().any(char::is_whitespace)
-            {
-                return Err(Error::Other("Enter a commit email address.".into()));
-            }
-            marks::change(core, |p| {
-                if !p.identities.contains(&email) {
-                    p.identities.push(email);
-                }
-            })
-        }
-        SharingEdit::RemoveIdentity(email) => {
-            marks::change(core, |p| p.identities.retain(|e| *e != email))
-        }
-        SharingEdit::Limits { cap, stall, tool } => {
-            marks::change(core, |p| (p.cap, p.stall, p.tool) = (cap, stall, tool))
-        }
         SharingEdit::Revoke(path) => store::revoke(core, &path),
     }
-}
-
-/// What clients of 0.11.0 send for the trust of a repository or a workspace.
-fn edit_trust(core: &AppState, target: TrustTarget, edit: TrustEdit) -> Result<()> {
-    let settings = core.get_settings();
-    let change = |mut trust: TrustSetting| {
-        match &edit {
-            TrustEdit::Trusted(on) => trust.trusted = *on,
-            TrustEdit::Remote(remote) => trust.remote = remote.clone(),
-            TrustEdit::Forks(forks) => trust.forks = *forks,
-        }
-        trust
-    };
-    match target {
-        TrustTarget::Repo(repo) => {
-            let places: Vec<_> = repo_defaults::places(&settings, repo.as_ref()).collect();
-            if places.is_empty() {
-                return Err(Error::Other("No workspace has this repository.".into()));
-            }
-            for (w, repo) in places {
-                let now = repo_defaults::effective(&settings, &w.id, &repo)
-                    .trust
-                    .value;
-                let own = ExceptionEdit::Trust(Some(change(now)));
-                repo_defaults::edit_exception(core, &w.id, &repo, own)?;
-            }
-        }
-        TrustTarget::Workspace(name) => {
-            let mut all = settings.workspaces.iter();
-            let Some(w) = all.find(|w| w.id == name || w.name == name) else {
-                return Err(Error::Other(format!("No workspace \"{name}\".")));
-            };
-            let now = repo_defaults::defaults_of(&settings, &w.id).trust;
-            repo_defaults::edit_default(core, &w.id, DefaultEdit::Trust(change(now)))?;
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -193,7 +107,6 @@ mod tests {
 
     use super::*;
     use crate::remote::{LinkState, Remote};
-    use crate::settings::Settings;
 
     #[gpui::test]
     fn sharing_edits_use_the_host_store_and_recheck_the_item(cx: &mut TestAppContext) {
@@ -261,22 +174,5 @@ mod tests {
         );
         write(cx, SharingEdit::Revoke(local.path.display().to_string())).unwrap();
         assert!(!read(cx).items[0].trusted);
-
-        write(cx, SharingEdit::AddIdentity("host@example.com".into())).unwrap();
-        let identities = |cx: &App| {
-            Settings::in_scope(cx, scope.id())
-                .and_then(|s| s.block::<marks::Council>(marks::BLOCK))
-                .map(|p| p.identities)
-        };
-        crate::wait_until(cx, |cx| {
-            identities(cx) == Some(vec!["host@example.com".into()])
-        });
-        for on in [true, false] {
-            let target = TrustTarget::Repo(repo.clone());
-            let edit = TrustEdit::Trusted(on);
-            write(cx, SharingEdit::Trust { target, edit }).unwrap();
-            assert_eq!(marks::covers(&core, &repo), on);
-        }
-        cx.read(|cx| assert!(marks::load(crate::core(cx)).identities.is_empty()));
     }
 }

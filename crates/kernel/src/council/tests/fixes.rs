@@ -382,6 +382,8 @@ fn two_findings_are_fixed_in_parallel_and_one_is_merged(cx: &mut TestAppContext)
     wait_on(cx, LONG, phases, |p| {
         p.iter().all(|p| *p == FixPhase::Working)
     });
+    let session = started[0].read_with(cx, |fix, _| fix.session.clone().unwrap());
+    assert_eq!(woke::<fixes::Fixes>(&session, cx), [true, false]);
     std::fs::write(f.dir.path().join("claude-config/go"), "").unwrap();
     let end = |p: &FixPhase| matches!(p, FixPhase::Ended(_) | FixPhase::Failed(_));
     let phases = wait_on(cx, LONG, phases, |p| p.iter().all(end));

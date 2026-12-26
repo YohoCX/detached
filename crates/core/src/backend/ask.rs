@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use super::{Question, Tool};
-use crate::asks::{Allowed, Danger};
+use crate::asks::Danger;
+use crate::said::Rule;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ask {
@@ -11,7 +12,7 @@ pub struct Ask {
     /// What an "Always" rule matches, built by the backend from the whole call; None takes no rule.
     pub key: Option<String>,
     /// What an "Always" answer would allow, for the card; None when `key` is None.
-    pub always: Option<String>,
+    pub always: Option<Rule>,
     pub options: Vec<String>,
     /// Questions for the user, answered by `Answer::Answers`.
     pub questions: Vec<Question>,
@@ -21,7 +22,7 @@ pub struct Ask {
 
 impl Ask {
     /// An ask that Detached raises for an act through its own tools.
-    pub fn action(tool: Tool, always: Option<String>) -> Ask {
+    pub fn action(tool: Tool, always: Option<Rule>) -> Ask {
         Ask {
             tool,
             key: None,
@@ -34,7 +35,7 @@ impl Ask {
 
     /// The owner's ask about an act on the list.
     pub fn of(tool: Tool, danger: Danger) -> Ask {
-        let always = danger.always.as_ref().map(Allowed::text);
+        let always = danger.always.as_ref().map(|a| a.text().into());
         Ask {
             danger: Some(danger),
             ..Ask::action(tool, always)

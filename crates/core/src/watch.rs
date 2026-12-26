@@ -1,6 +1,6 @@
 //! Watches Git directories, worktrees and individual files, and reports changes in batches.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, Weak};
@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use notify::event::ModifyKind;
-use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
+use notify::{
+    Event, EventKind, PathOp, RecommendedWatcher, RecursiveMode, WatchPathConfig, Watcher as _,
+};
 
 use crate::error::{Error, Result};
 use crate::store::Kind;
@@ -25,7 +27,8 @@ const CAP: usize = if cfg!(test) { 50 } else { 10_000 };
 #[derive(Debug, Default)]
 pub struct Batch {
     pub repos: BTreeSet<String>,
-    pub refs: BTreeSet<String>,
+    /// By repo, the refs that moved; None when it is not known which.
+    pub refs: BTreeMap<String, BTreeSet<Option<String>>>,
     pub files: BTreeSet<String>,
     pub dirs: BTreeSet<String>,
     pub errors: BTreeSet<String>,
@@ -78,6 +81,8 @@ struct Current {
 impl Watcher {
     /// Starts watching nothing; `on_batch` runs on the watcher's thread.
     pub fn new(on_batch: impl Fn(Batch) + Send + 'static) -> Result<Watcher> {
+        #[cfg(target_os = "macos")]
+        allow_files();
         let (tx, rx) = mpsc::channel();
         let events = tx.clone();
         let notify = notify::recommended_watcher(move |e| _ = tx.send(e))
@@ -183,6 +188,35 @@ impl Watcher {
             inner.subscribe(&mut inner.state.lock().unwrap());
         }
     }
+
+    /// The worktrees whose files Linux's budget has no room for.
+    pub fn skipped(&self) -> BTreeSet<String> {
+        let s = self.0.state.lock().unwrap();
+        let over = |c: &&Current| cfg!(target_os = "linux") && !s.work.contains_key(&c.root);
+        s.current
+            .iter()
+            .filter(over)
+            .map(|c| c.repo.clone())
+            .collect()
+    }
+}
+
+/// `notify` watches a path for every twelve files the process may open, and an app started by Finder
+/// may open 256.
+#[cfg(target_os = "macos")]
+fn allow_files() {
+    const FILES: libc::rlim_t = 10_240;
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: both calls only read or write `limit`.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 && limit.rlim_cur < FILES {
+            limit.rlim_cur = FILES.min(limit.rlim_max);
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
+    }
 }
 
 impl Inner {
@@ -191,28 +225,30 @@ impl Inner {
         if *old == new {
             return new;
         }
+        let gone = old.iter().filter(|(p, m)| new.get(*p) != Some(m));
+        let fresh = new.iter().filter(|(p, m)| old.get(*p) != Some(m));
+        let watch = |(p, m): (&PathBuf, &_)| PathOp::Watch(p.clone(), WatchPathConfig::new(*m));
+        let mut ops: Vec<_> = gone.map(|(p, _)| PathOp::unwatch(p)).collect();
+        ops.extend(fresh.map(watch));
         let mut notify = self.notify.lock().unwrap();
-        let mut paths = notify.paths_mut();
-        for p in old.iter().filter(|(p, m)| new.get(*p) != Some(m)) {
-            _ = paths.remove(p.0);
-        }
-        new.retain(|p, m| {
-            if old.get(p) == Some(m) {
-                return true;
-            }
-            match paths.add(p, *m) {
-                Ok(()) => true,
-                Err(mut e) => {
-                    if e.paths.is_empty() {
-                        e.paths.push(p.clone());
+        // It stops at each path it refuses.
+        while !ops.is_empty()
+            && let Err(refused) = notify.update_paths(ops)
+        {
+            ops = refused.remaining;
+            let mut error = refused.source;
+            match refused.origin {
+                Some(PathOp::Unwatch(_)) => continue,
+                Some(op) => {
+                    let path = op.into_path();
+                    new.remove(&path);
+                    if error.paths.is_empty() {
+                        error.paths.push(path);
                     }
-                    let _ = self.events.send(Err(e));
-                    false
                 }
+                None => {}
             }
-        });
-        if let Err(e) = paths.commit() {
-            let _ = self.events.send(Err(e));
+            let _ = self.events.send(Err(error));
         }
         new
     }
@@ -278,6 +314,7 @@ impl Inner {
                 }
             }
         }
+        s.move_head(&mut b);
         if cfg!(target_os = "linux") && again && !s.walking {
             s.walking = true;
             let inner = self.clone();
@@ -294,7 +331,7 @@ impl Inner {
         }
         // A removed worktree still shares common refs; drop missing directories before dispatch.
         b.repos.retain(|p| Path::new(p).is_dir());
-        b.refs.retain(|p| Path::new(p).is_dir());
+        b.refs.retain(|p, _| Path::new(p).is_dir());
         b
     }
 }
@@ -347,7 +384,24 @@ impl State {
         for d in &self.repos {
             if near(&d.work) || near(&d.git) || near(&d.common) {
                 b.repos.insert(d.repo.clone());
-                b.refs.insert(d.repo.clone());
+                b.refs.entry(d.repo.clone()).or_default().insert(None);
+            }
+        }
+    }
+
+    /// `origin/HEAD` moves with the branch it stands for.
+    fn move_head(&self, b: &mut Batch) {
+        const HEAD: &str = "refs/remotes/origin/HEAD";
+        for d in &self.repos {
+            let Some(moved) = b.refs.get_mut(&d.repo) else {
+                continue;
+            };
+            let head = std::fs::read_to_string(d.common.join(HEAD)).unwrap_or_default();
+            let branch = head
+                .strip_prefix("ref: ")
+                .map(|name| name.trim().to_owned());
+            if branch.is_some() && moved.contains(&branch) {
+                moved.insert(Some(HEAD.into()));
             }
         }
     }
@@ -356,6 +410,7 @@ impl State {
         self.repos.iter().any(|d| {
             p.starts_with(d.git.join("detached"))
                 || p.starts_with(d.common.join("detached"))
+                || p.starts_with(d.refs.join("detached"))
                 || Kind::ALL.iter().any(|kind| {
                     p.starts_with(
                         d.work
@@ -398,11 +453,12 @@ impl State {
                 hit = true;
             }
             // Git writes `X.lock` and renames it over `X`.
-            if (parent == Some(d.common.as_path()) && name == "packed-refs")
-                || (p.starts_with(&d.refs) && !name.ends_with(".lock"))
-            {
+            let loose = p.starts_with(&d.refs) && !name.ends_with(".lock");
+            if loose || (parent == Some(d.common.as_path()) && name == "packed-refs") {
+                let moved = p.strip_prefix(&d.common).ok().filter(|_| loose && !dir);
+                let moved = moved.and_then(Path::to_str).map(|r| r.replace('\\', "/"));
                 b.repos.insert(d.repo.clone());
-                b.refs.insert(d.repo.clone());
+                b.refs.entry(d.repo.clone()).or_default().insert(moved);
                 hit = true;
             }
         }
@@ -539,468 +595,4 @@ fn canon(p: impl AsRef<Path>) -> Option<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::cell::Cell;
-    use std::fs;
-
-    use super::*;
-    use crate::git::discovery::discover;
-    use crate::git::testutil::Sandbox;
-
-    #[test]
-    fn a_refused_path_is_reported_without_a_file_change() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("missing");
-        let (tx, rx) = mpsc::channel();
-        let watcher = Watcher::new(move |batch| _ = tx.send(batch)).unwrap();
-        let wanted = [(path, RecursiveMode::NonRecursive)].into();
-        assert!(watcher.0.apply(&Watches::new(), wanted).is_empty());
-        let batch = rx
-            .recv_timeout(crate::testutil::scaled(Duration::from_secs(10)))
-            .unwrap();
-        assert!(batch.repos.is_empty());
-        assert!(batch.errors.iter().any(|error| error.contains("missing")));
-    }
-
-    /// Repos in a folder `ws`, `control` among them, and a watcher over them.
-    struct T {
-        sb: Sandbox,
-        w: Watcher,
-        rx: Receiver<Batch>,
-        n: Cell<u32>,
-    }
-
-    impl T {
-        fn new(names: &[&str]) -> T {
-            let (tx, rx) = mpsc::channel();
-            let w = Watcher::new(move |b| _ = tx.send(b)).unwrap();
-            let t = T {
-                sb: Sandbox::new(),
-                w,
-                rx,
-                n: Cell::new(0),
-            };
-            for name in ["control"].iter().chain(names) {
-                fs::create_dir_all(t.dir(name)).unwrap();
-                t.git(name, &["init", "-q"]);
-                t.commit(name);
-            }
-            t
-        }
-
-        fn dir(&self, name: &str) -> PathBuf {
-            self.sb.path("ws").join(name)
-        }
-
-        fn path(&self, name: &str) -> String {
-            self.dir(name).display().to_string()
-        }
-
-        fn git(&self, name: &str, args: &[&str]) {
-            self.sb.git(&self.dir(name), args);
-        }
-
-        fn write(&self, name: &str, file: &str) {
-            let p = self.dir(name).join(file);
-            fs::create_dir_all(p.parent().unwrap()).unwrap();
-            self.n.set(self.n.get() + 1);
-            fs::write(p, format!("{}\n", self.n.get())).unwrap();
-        }
-
-        fn commit(&self, name: &str) {
-            self.write(name, "f");
-            self.git(name, &["add", "f"]);
-            self.git(name, &["commit", "-qm", "c"]);
-        }
-
-        /// Watches what the folder lists, then waits out what came before.
-        fn watch(&self, current: Option<&str>) {
-            let repos = discover(&[self.sb.path("ws").display().to_string()], &[]);
-            self.w.set(&repos, current.map(|c| self.path(c)).as_slice());
-            self.after(|| {});
-        }
-
-        /// The batches until `done` holds of them together.
-        fn until(&self, done: impl Fn(&Batch) -> bool) -> Batch {
-            let end = Instant::now() + crate::testutil::scaled(Duration::from_secs(60));
-            let mut all = Batch::default();
-            while !done(&all) {
-                let left = end.saturating_duration_since(Instant::now());
-                let b = self.rx.recv_timeout(left).expect("no batch in time");
-                all.repos.extend(b.repos);
-                all.refs.extend(b.refs);
-                all.files.extend(b.files);
-            }
-            all
-        }
-
-        /// What `f` marked, up to a commit in `control` made after it: events come in order, and
-        /// the commit's ref moves last but for what marks nothing, so no part of it is left over.
-        fn after(&self, f: impl FnOnce()) -> Batch {
-            f();
-            self.commit("control");
-            let control = self.path("control");
-            let mut b = self.until(|b| b.refs.contains(&control));
-            b.repos.remove(&control);
-            b.refs.remove(&control);
-            b
-        }
-
-        /// Waits for the walk a new directory or ignore file started.
-        fn walked(&self) {
-            while self.w.0.state.lock().unwrap().walking {
-                thread::yield_now();
-            }
-            drop(self.w.0.setup.lock().unwrap());
-        }
-    }
-
-    fn set(names: &[&str], t: &T) -> BTreeSet<String> {
-        names.iter().map(|n| t.path(n)).collect()
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_explicit_file_watch_reports_ignored_saves_and_shares_the_worktree_watch() {
-        let t = T::new(&["a"]);
-        fs::write(t.dir("a").join(".gitignore"), "*.log\n").unwrap();
-        t.write("a", "view.log");
-        let file = t.dir("a").join("view.log");
-        let files = [file.display().to_string()].into();
-        let repos = discover(&[t.sb.path("ws").display().to_string()], &[]);
-        let trees = [t.path("a")];
-        t.w.set_with_files(&repos, &trees, &files);
-        t.after(|| {});
-
-        let b = t.after(|| {
-            t.write("a", "ignored.log");
-            fs::rename(t.dir("a").join("ignored.log"), &file).unwrap();
-        });
-        assert!(b.repos.is_empty());
-        assert_eq!(b.files, files);
-
-        t.w.set(&repos, &trees);
-        let b = t.after(|| {
-            t.write("a", "view.log");
-            t.write("a", "f");
-        });
-        assert!(b.files.is_empty());
-        assert_eq!(b.repos, set(&["a"], &t));
-    }
-
-    #[test]
-    fn trash_filter_is_limited_to_store_roots() {
-        let sb = Sandbox::new();
-        let root = canon(sb.dir.path())
-            .unwrap()
-            .join(".detached-trash/project");
-        fs::create_dir_all(&root).unwrap();
-        let repo = root.display().to_string();
-        let git = root.join(".git");
-        let common = root.join("common");
-        let mut state = State {
-            repos: vec![Dirs {
-                repo: repo.clone(),
-                work: root.clone(),
-                refs: common.join("refs"),
-                git: git.clone(),
-                common: common.clone(),
-            }],
-            current: Current::new(&repo, &common).into_iter().collect(),
-            ..Default::default()
-        };
-        for path in [
-            root.join("file"),
-            root.join("tracked/.detached-trash/file"),
-            root.join(".detached/roles/review.md"),
-            git.join("HEAD"),
-            git.join("index"),
-            common.join("refs/heads/main"),
-        ] {
-            let mut batch = Batch::default();
-            state.mark(&path, EventKind::Any, &mut batch);
-            assert!(batch.repos.contains(&repo), "{}", path.display());
-            let mut batch = Batch::default();
-            state.dropped(&path, &mut batch);
-            assert!(batch.repos.contains(&repo), "{}", path.display());
-        }
-        for path in [
-            git.join("detached/trash/random/item"),
-            common.join("detached/local/roles/review.md"),
-            root.join(".detached/roles/.detached-trash/random/item"),
-        ] {
-            let mut batch = Batch::default();
-            assert!(!state.mark(&path, EventKind::Any, &mut batch));
-            state.dropped(&path, &mut batch);
-            assert!(batch.repos.is_empty(), "{}", path.display());
-            assert!(batch.refs.is_empty());
-        }
-    }
-
-    #[test]
-    fn detached_events_mark_nothing_in_main_and_linked_worktrees() {
-        let t = T::new(&["main"]);
-        t.git(
-            "main",
-            &["worktree", "add", "-q", "-b", "side", &t.path("wt")],
-        );
-        let repos = discover(&[t.sb.path("ws").display().to_string()], &[]);
-        let mut state = State {
-            repos: repos.iter().filter_map(Dirs::of).collect(),
-            ..Default::default()
-        };
-        let common = canon(t.dir("main").join(".git")).unwrap();
-        for current in ["main", "wt"] {
-            state.current = Current::new(&t.path(current), &common)
-                .into_iter()
-                .collect();
-            t.write("main", ".git/detached/local/roles/reviewer.md");
-            let path = common.join("detached/local/roles/reviewer.md");
-            let mut batch = Batch::default();
-            assert!(!state.mark(&path, EventKind::Any, &mut batch));
-            state.dropped(&path, &mut batch);
-            assert!(batch.repos.is_empty());
-            assert!(batch.refs.is_empty());
-            t.write(current, ".detached/roles/shared.md");
-            let shared = canon(t.dir(current))
-                .unwrap()
-                .join(".detached/roles/shared.md");
-            state.mark(&shared, EventKind::Any, &mut batch);
-            assert_eq!(batch.repos, set(&[current], &t));
-        }
-    }
-
-    #[test]
-    fn three_commits_in_a_row_each_arrive_in_their_repo_alone() {
-        let t = T::new(&["a", "b"]);
-        t.watch(None);
-        for _ in 0..3 {
-            assert_eq!(t.after(|| t.commit("a")).repos, set(&["a"], &t));
-        }
-    }
-
-    #[test]
-    fn a_linked_worktree_commit_marks_it_and_a_ref_moved_in_the_main_repo_marks_both() {
-        let t = T::new(&["main"]);
-        t.git(
-            "main",
-            &["worktree", "add", "-q", "-b", "side", &t.path("wt")],
-        );
-        t.watch(None);
-        assert!(t.after(|| t.commit("wt")).repos.contains(&t.path("wt")));
-        let b = t.after(|| t.commit("main"));
-        assert_eq!(b.repos, set(&["main", "wt"], &t));
-        assert_eq!(b.refs, set(&["main", "wt"], &t));
-    }
-
-    #[test]
-    fn git_gc_and_a_packed_branch_deleted_rewrite_packed_refs_and_mark_the_refs() {
-        let t = T::new(&["a"]);
-        t.git("a", &["branch", "x"]);
-        t.watch(None);
-        assert_eq!(t.after(|| t.git("a", &["gc", "-q"])).refs, set(&["a"], &t));
-        assert!(!t.dir("a").join(".git/refs/heads/x").exists());
-        let b = t.after(|| t.git("a", &["branch", "-qD", "x"]));
-        assert_eq!(b.refs, set(&["a"], &t));
-    }
-
-    #[test]
-    fn a_repo_whose_git_file_points_elsewhere_is_watched() {
-        let t = T::new(&[]);
-        fs::create_dir_all(t.sb.path("elsewhere")).unwrap();
-        fs::create_dir_all(t.dir("sep")).unwrap();
-        let git = t.sb.path("elsewhere/sep.git").display().to_string();
-        t.git("sep", &["init", "-q", "--separate-git-dir", &git]);
-        t.commit("sep");
-        t.watch(None);
-        t.commit("sep");
-        let sep = t.path("sep");
-        t.until(|b| b.refs.contains(&sep));
-    }
-
-    #[test]
-    fn an_index_lock_and_cores_own_status_mark_nothing() {
-        let t = T::new(&["a"]);
-        t.watch(Some("a"));
-        let b = t.after(|| {
-            let lock = t.dir("a").join(".git/index.lock");
-            fs::write(&lock, "").unwrap();
-            fs::remove_file(&lock).unwrap();
-            crate::api::repo_status(&t.sb.state, &t.path("a")).unwrap();
-        });
-        assert!(b.repos.is_empty(), "{b:?}");
-    }
-
-    #[test]
-    fn the_current_worktree_marks_a_save_and_a_new_directory_but_no_ignored_write() {
-        let t = T::new(&["a", "b"]);
-        fs::write(t.dir("a").join(".gitignore"), "target/\n*.log\n").unwrap();
-        t.write("a", "sub/.gitignore");
-        fs::write(t.dir("a").join("sub/.gitignore"), "gen/\n").unwrap();
-        t.git("a", &["add", "-A"]);
-        t.git("a", &["commit", "-qm", "ignores"]);
-        t.watch(Some("a"));
-        let b = t.after(|| {
-            (0..200).for_each(|i| t.write("a", &format!("target/debug/d{}/o{i}", i % 20)));
-            t.write("a", "x.log");
-            t.write("a", "sub/gen/out.rs");
-            t.write("b", "untracked");
-        });
-        assert!(b.repos.is_empty(), "{b:?}");
-        assert_eq!(t.after(|| t.write("a", "f")).repos, set(&["a"], &t));
-        assert_eq!(t.after(|| t.write("a", "src/new/a")).repos, set(&["a"], &t));
-        t.walked();
-        assert_eq!(t.after(|| t.write("a", "src/new/b")).repos, set(&["a"], &t));
-        let b = t.after(|| fs::write(t.dir("a").join(".gitignore"), "").unwrap());
-        assert_eq!(b.repos, set(&["a"], &t));
-        t.walked();
-        assert_eq!(t.after(|| t.write("a", "x.log")).repos, set(&["a"], &t));
-    }
-
-    #[test]
-    fn a_tracked_lock_file_marks_and_directories_made_again_are_watched_again() {
-        let t = T::new(&["a", "b"]);
-        t.write("a", "Cargo.lock");
-        t.write("a", "d/f");
-        t.git("a", &["add", "-A"]);
-        t.git("a", &["commit", "-qm", "lock"]);
-        t.watch(Some("a"));
-        assert_eq!(
-            t.after(|| t.write("a", "Cargo.lock")).repos,
-            set(&["a"], &t)
-        );
-        let d = t.dir("a").join("d");
-        let b = t.after(|| {
-            fs::remove_dir_all(&d).unwrap();
-            fs::create_dir(&d).unwrap();
-        });
-        assert_eq!(b.repos, set(&["a"], &t));
-        t.walked();
-        assert_eq!(t.after(|| t.write("a", "d/g")).repos, set(&["a"], &t));
-        t.after(|| {
-            fs::remove_dir_all(t.dir("b").join(".git")).unwrap();
-            t.git("b", &["init", "-q"]);
-        });
-        t.watch(Some("a"));
-        assert!(t.after(|| t.commit("b")).repos.contains(&t.path("b")));
-    }
-
-    #[test]
-    fn events_the_os_dropped_mark_the_repos_near_them_unless_git_ignores_them() {
-        let t = T::new(&["a", "b"]);
-        fs::write(t.dir("a").join(".gitignore"), "target/\n").unwrap();
-        t.write("a", "target/x/o");
-        t.watch(Some("a"));
-        let dropped = |paths: Vec<PathBuf>| {
-            let mut e = Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
-            e.paths = paths;
-            t.w.0.mark(vec![Ok(e)]).repos
-        };
-        let a = canon(t.dir("a")).unwrap();
-        assert!(dropped(vec![a.join("target/x")]).is_empty());
-        assert_eq!(dropped(vec![a.join("src")]), set(&["a"], &t));
-        assert_eq!(dropped(vec![]), set(&["a", "b", "control"], &t));
-    }
-
-    #[test]
-    fn the_excludes_are_read_again_on_each_set_and_a_change_walks_again() {
-        let t = T::new(&["a"]);
-        t.write("a", "gen/f");
-        let exclude = t.dir("a").join(".git/info/exclude");
-        fs::create_dir_all(exclude.parent().unwrap()).unwrap();
-        fs::write(&exclude, "gen/\n").unwrap();
-        t.watch(Some("a"));
-        assert!(t.after(|| t.write("a", "gen/x")).repos.is_empty());
-        assert_eq!(t.after(|| t.write("a", "x.tmp")).repos, set(&["a"], &t));
-        fs::write(&exclude, "*.tmp\n").unwrap();
-        t.watch(Some("a"));
-        assert!(t.after(|| t.write("a", "x.tmp")).repos.is_empty());
-        assert_eq!(t.after(|| t.write("a", "gen/y")).repos, set(&["a"], &t));
-    }
-
-    #[test]
-    fn switching_the_current_repo_moves_the_worktree_watch() {
-        let t = T::new(&["a", "b"]);
-        t.watch(Some("a"));
-        t.watch(Some("b"));
-        assert!(t.after(|| t.write("a", "new")).repos.is_empty());
-        assert_eq!(t.after(|| t.write("b", "new")).repos, set(&["b"], &t));
-    }
-
-    #[test]
-    fn overlapping_active_worktrees_use_the_deeper_roots_ignores_and_switch_together() {
-        let t = T::new(&["outer", "outer/inner", "other"]);
-        fs::write(t.dir("outer/inner").join(".gitignore"), "*.log\n").unwrap();
-        let repos = discover(
-            &[t.sb.path("ws").display().to_string(), t.path("outer/inner")],
-            &[],
-        );
-        let mark = |file: &str| {
-            let mut batch = Batch::default();
-            let path = canon(t.dir("")).unwrap().join(file);
-            t.w.0
-                .state
-                .lock()
-                .unwrap()
-                .mark(&path, EventKind::Any, &mut batch);
-            batch.repos
-        };
-        t.w.set(&repos, &[t.path("outer"), t.path("outer/inner")]);
-        assert_eq!(mark("outer/tracked"), set(&["outer"], &t));
-        assert_eq!(mark("outer/inner/tracked"), set(&["outer/inner"], &t));
-        assert!(mark("outer/inner/ignored.log").is_empty());
-        assert!(mark("other/tracked").is_empty());
-
-        t.w.set(&repos, &[t.path("other")]);
-        assert!(mark("outer/tracked").is_empty());
-        assert!(mark("outer/inner/tracked").is_empty());
-        assert_eq!(mark("other/tracked"), set(&["other"], &t));
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn a_worktree_over_the_cap_is_not_watched_and_its_git_directory_is() {
-        let t = T::new(&["big"]);
-        (0..CAP).for_each(|i| t.write("big", &format!("d{i}/f")));
-        t.watch(Some("big"));
-        assert!(t.w.0.state.lock().unwrap().work.is_empty());
-        assert!(t.after(|| t.write("big", "d1/f")).repos.is_empty());
-        assert_eq!(t.after(|| t.commit("big")).repos, set(&["big"], &t));
-    }
-
-    /// Step 0's Windows rows: under live watches each succeeds and the watcher goes on.
-    #[test]
-    fn folders_renamed_moved_and_deleted_under_live_watches() {
-        let t = T::new(&["cur", "gone", "moved", "sw"]);
-        (1..=3).for_each(|i| t.write("cur", &format!("src/d{i}/f")));
-        t.git(
-            "cur",
-            &["worktree", "add", "-q", "-b", "side", &t.path("cur-wt")],
-        );
-        t.watch(Some("cur"));
-        let src = t.dir("cur").join("src");
-        let b = t.after(|| {
-            fs::rename(src.join("d1"), src.join("d1b")).unwrap();
-            fs::rename(src.join("d2"), src.join("d1b/d2")).unwrap();
-            fs::remove_dir_all(src.join("d3")).unwrap();
-        });
-        assert_eq!(b.repos, set(&["cur"], &t));
-        t.after(|| {
-            fs::remove_dir_all(t.dir("gone")).unwrap();
-            fs::rename(t.dir("moved"), t.dir("moved2")).unwrap();
-        });
-        t.git("sw", &["switch", "-qc", "dirs"]);
-        t.write("sw", "deep/a/f");
-        t.git("sw", &["add", "-A"]);
-        t.git("sw", &["commit", "-qm", "deep"]);
-        let b = t.after(|| t.git("sw", &["switch", "-q", "main"]));
-        assert!(!t.dir("sw/deep").exists() && b.repos == set(&["sw"], &t));
-        t.git("cur", &["branch", "feature/y"]);
-        let b = t.after(|| t.git("cur", &["branch", "-qD", "feature/y"]));
-        assert!(b.refs.contains(&t.path("cur")));
-        let b = t.after(|| t.git("cur", &["worktree", "remove", "--force", &t.path("cur-wt")]));
-        assert!(!t.dir("cur-wt").exists() && !b.refs.contains(&t.path("cur-wt")));
-        let b = t.after(|| t.commit("cur"));
-        assert!(b.refs.contains(&t.path("cur")) && !b.repos.contains(&t.path("cur-wt")));
-    }
-}
+mod tests;

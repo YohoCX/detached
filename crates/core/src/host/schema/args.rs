@@ -158,7 +158,10 @@ pub(super) fn council() -> Value {
             "depth": {"type": "string", "enum": ["quick", "standard", "deep"],
                 "description": "quick: one finder on Sonnet at medium effort; standard (default): first two finders or given lenses at medium effort; deep: full roster at high effort; debate and triage keep all sides"},
             "lenses": {"type": "array", "items": {"type": "string"},
-                "description": "Which roles sit as finders, e.g. [\"bugs\", \"docs\"]; the mode's own when left out"}}),
+                "description": "Which roles sit as finders, e.g. [\"bugs\", \"docs\"]; the mode's own when left out"},
+            "agent": agent(),
+            "agents": {"type": "object", "additionalProperties": agent(),
+                "description": "The same by role, over `agent`: a finder's role, `verifier`, `merge`, `judge`, `synthesizer`, `cluster` or `ranker`"}}),
         &["mode", "over", "intent", "focus"],
     )
 }
@@ -276,18 +279,6 @@ pub(super) fn answer() -> Value {
     )
 }
 
-pub(super) fn resume_loop() -> Value {
-    object(
-        json!({"plan": text("The loop id"), "hint": text("Optional guidance for retrying the paused step; the summary when `commit` is given"),
-                    "commit": text("Full SHA of a commit that already finishes the paused step: Detached verifies it like a reported step and goes on to the next one")}),
-        &["plan"],
-    )
-}
-
-pub(super) fn stop_loop() -> Value {
-    object(json!({"plan": text("The loop id")}), &["plan"])
-}
-
 pub(super) fn finish_session() -> Value {
     object(
         json!({"force": {"type": "boolean",
@@ -309,26 +300,8 @@ pub(super) fn work() -> Value {
     object(
         json!({"repo": text("The session worktree's absolute path; this session's when left out"),
                     "brief": text("Goal, allowed changes, expected result and check"),
-                    "agent": agent(), "scope": scope(), "requestId": request(), "plugins": plugins()}),
+                    "agent": agent(), "scope": scope(), "plugins": plugins()}),
         &["brief"],
-    )
-}
-
-pub(super) fn run_loop() -> Value {
-    let step = object(
-        json!({"item": text("The change to make"), "check": text("The step's acceptance check"),
-                "paths": {"type": "array", "items": {"type": "string"},
-                    "description": "Expected changed paths, relative to the checkout, for doc lookup"}}),
-        &["item", "check"],
-    );
-    object(
-        json!({"repo": text("The stage worktree's absolute path"), "branch": text("Its stage branch"),
-                    "steps": {"type": "array", "items": step, "minItems": 1},
-                    "requestId": request(),
-                    "budget": {"type": "integer", "minimum": 1,
-                        "description": "Reported input plus output tokens after which the plan pauses for approval"},
-                    "agent": agent(), "plugins": plugins()}),
-        &["repo", "branch", "steps"],
     )
 }
 
@@ -374,10 +347,6 @@ pub(super) fn track() -> Value {
         "remove": ints("Ids to drop; a running one is stopped"),
         "paused": {"type": "boolean", "description": "Nothing new starts while true"},
     }, "required": []})
-}
-
-fn request() -> Value {
-    text("Reuse it to retry a launch; a new one starts the same work again")
 }
 
 fn plugins() -> Value {

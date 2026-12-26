@@ -164,7 +164,7 @@ fn starts_council_from_an_mr_page(cx: &mut TestAppContext) {
     wait_until(&mut app, |cx| cx.find("council.live").is_some());
     assert!(app.find("council.form").is_none());
     assert!(matches!(
-        app.workspace(|w, _| w.shown().cloned()),
+        app.workspace(|w, cx| w.view(cx).shown().cloned()),
         Some(Doc::Council { ref task, .. }) if task == "mr_7"
     ));
     wait_watched(&mut app, round_over);
@@ -292,7 +292,7 @@ fn starts_council_from_a_markdown_file(cx: &mut TestAppContext) {
     wait_until(&mut app, |cx| cx.find("council.live").is_some());
     assert!(app.find("council.form").is_none());
     assert!(matches!(
-        app.workspace(|w, _| w.shown().cloned()),
+        app.workspace(|w, cx| w.view(cx).shown().cloned()),
         Some(Doc::Council { ref task, .. }) if task == "doc_PLAN.md"
     ));
     wait_watched(&mut app, round_over);
@@ -305,7 +305,7 @@ fn workspace_trust_persists_across_workspace_rename(cx: &mut TestAppContext) {
         let _ = repo(sb, "reviewed");
     });
     let repo_path = app.sb.path("repos/reviewed").display().to_string();
-    let ws_id = app.workspace(|w, _| w.scope().id().workspace.clone());
+    let ws_id = app.workspace(|w, cx| w.view(cx).scope().id().workspace.clone());
     app.update(|_, cx| settings::open(cx, "repositories"));
     reveal_setting(&mut app, "repos.default.trust");
     app.click("repos.default.trust");
@@ -330,7 +330,7 @@ fn workspace_trust_persists_across_workspace_rename(cx: &mut TestAppContext) {
     });
     app.foreground_executor().block_test(rename).unwrap();
     wait_until(&mut app, |cx| {
-        cx.workspace(|w, cx| w.name(cx) == Some("Renamed"))
+        cx.workspace(|w, cx| w.view(cx).name(cx) == Some("Renamed"))
     });
     assert!(app.find("repos.default.forks").is_some());
     assert!(app.update(|_, cx| marks::covers(kernel::core(cx), &repo_path)));

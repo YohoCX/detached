@@ -36,7 +36,7 @@ pub use dev::{add_dev, dev_dirs, reload_dev};
 use dev::{dev_plugin, load_dev};
 pub use git::{
     GitCheckout, GitSource, GitUpdate, ManifestDiff, SectionDiff, check_git_update, fetch_git,
-    fetch_git_update, install_git, update_git,
+    fetch_git_update, install_git,
 };
 pub use pipe::HostFn;
 pub use run::{Cmd, Output, Row, execute, execute_hook, rows, rows_for, run, spec, with_spec};
@@ -448,15 +448,6 @@ pub fn set_setting(state: &AppState, p: &Plugin, key: &str, value: SettingValue)
     Ok(())
 }
 
-/// `PLUGIN_OPT_<KEY>` pairs for every declared setting of `manifest` in `scope`.
-pub fn setting_env(state: &AppState, scope: &Scope, manifest: &Manifest) -> Vec<(String, String)> {
-    let saved = match state.plugin_dev.get(scope, &manifest.id) {
-        Some(dev) => dev.settings,
-        None => setting_values(&entry(state, scope, &manifest.id).settings),
-    };
-    setting_env_from(&manifest.settings, &saved)
-}
-
 fn setting_env_from(
     defs: &[SettingDef],
     saved: &BTreeMap<String, SettingValue>,
@@ -541,11 +532,6 @@ pub fn parse_output(stdout: &[u8]) -> PluginOutput {
     });
     let inbox = env.inbox.filter(|i| !i.text.trim().is_empty());
     PluginOutput { notice, inbox }
-}
-
-/// Parses an optional `{"notice": ...}` JSON object from stdout.
-pub fn parse_notice(stdout: &[u8]) -> Option<PluginNotice> {
-    parse_output(stdout).notice
 }
 
 pub struct HookRun<'a> {

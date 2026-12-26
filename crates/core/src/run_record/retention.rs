@@ -10,28 +10,6 @@ use crate::store::{self, RepoStore};
 use super::{Store, TurnRecord};
 
 impl Store {
-    /// Records a `refs/detached/loop/` backup prefix owned by plan `id`.
-    pub fn record_plan_ref(&self, id: &str, prefix: &str) -> Result<()> {
-        let path = self.plan_path(id, "refs")?;
-        let mut lines = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e.into()),
-        };
-        if !lines.lines().any(|l| l == prefix) {
-            if !lines.is_empty() && !lines.ends_with('\n') {
-                lines.push('\n');
-            }
-            lines.push_str(prefix);
-            lines.push('\n');
-            if let Some(dir) = path.parent() {
-                fs::create_dir_all(dir)?;
-            }
-            store::atomic(&path, lines.as_bytes())?;
-        }
-        Ok(())
-    }
-
     /// Deletes the records of `session`; what each turn spent stays in the usage summaries.
     fn delete_session_turns(&self, session: &str) -> Result<usize> {
         let dir = self.runs.join("turns");

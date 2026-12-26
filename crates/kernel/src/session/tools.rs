@@ -391,7 +391,7 @@ fn role(who: &Identity) -> tools::Role {
         tools::Role::Participant
     } else if !who.can.contains(&"forge") {
         tools::Role::Worker
-    } else if who.can.contains(&"mission") {
+    } else if who.can.contains(&"track") {
         tools::Role::Mission
     } else if who.can.contains(&"work") {
         tools::Role::Session

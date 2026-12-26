@@ -1,9 +1,8 @@
-//! The welcome tour and What's new over the real window.
+//! The welcome tour over the real window, and What is new.
 
 use crate::common::*;
-use detached_app::{actions, settings, tour};
+use detached_app::{actions, pages, settings, tour};
 use gpui_kit::{Bounds, Pixels, TestAppContext, VisualTestContext, px, size};
-use kernel::ui_state;
 
 fn card_and_highlight(
     app: &mut VisualTestContext,
@@ -115,10 +114,6 @@ fn the_welcome_tour_steps_through_its_targets_in_a_wide_and_the_smallest_window(
         "Settings",
     ];
     assert_eq!(walk_welcome(app, 1280., 800.), steps);
-    assert_eq!(
-        app.update(|_, cx| tour::seen_version(cx)),
-        Some(tour::latest_version())
-    );
     assert_eq!(walk_welcome(app, 800., 600.), steps);
 }
 
@@ -132,10 +127,6 @@ fn skip_and_escape_end_the_tour_and_do_not_come_back(cx: &mut TestAppContext) {
     wait_until(app, |app| app.find("tour.card").is_some());
     app.click("tour.skip");
     wait_until(app, |app| app.find("tour.card").is_none());
-    assert_eq!(
-        app.update(|_, cx| tour::seen_version(cx)),
-        Some(tour::latest_version())
-    );
     assert!(
         app.update(|_, cx| tour::completed(cx))
             .iter()
@@ -174,38 +165,14 @@ fn restarting_from_command_and_help_settings_works(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn whats_new_starts_once_after_an_update_and_gives_the_page_back(cx: &mut TestAppContext) {
-    use detached_app::pages;
-
-    let app = &mut open_app_with(cx, |sb| {
-        repo(sb, "app");
-        let ws = &sb.state.get_settings().workspaces[0].id;
-        detached_core::sessions::new_mission(&sb.state, Some(ws)).unwrap();
-    });
-    app.simulate_resize(size(px(1280.), px(800.)));
-    app.update(|w, cx| {
-        ui_state::set(tour::SEEN_VERSION_KEY, "0.10.0", cx);
-        ui_state::set(tour::COMPLETED_KEY, vec![tour::WELCOME_ID], cx);
-        pages::open(pages::MACHINES, w, cx);
-    });
-    app.update(tour::auto_start_in);
-    assert_eq!(
-        walk_all_steps(app, 10),
-        [
-            "One mission, one chat",
-            "Home",
-            "The panel beside the chat",
-            "One search",
-            "Backgrounds",
-        ]
-    );
-    assert!(app.update(|w, cx| pages::is_open(pages::MACHINES, w, cx)));
-    assert_eq!(
-        app.update(|_, cx| tour::seen_version(cx)),
-        Some(tour::latest_version())
-    );
-    app.update(tour::auto_start_in);
-    settle(app);
+fn whats_new_opens_the_notes_of_the_running_release(cx: &mut TestAppContext) {
+    let app = &mut open_app(cx);
+    app.update(|_, cx| settings::open(cx, "updates"));
+    wait_until(app, |app| app.find("tour.settings.whatsNew").is_some());
+    app.click("tour.settings.whatsNew");
+    wait_until(app, |app| app.opened_url().is_some());
+    let notes = concat!("/releases/tag/v", env!("CARGO_PKG_VERSION"));
+    assert!(app.opened_url().is_some_and(|url| url.ends_with(notes)));
     assert!(app.find("tour.card").is_none());
 }
 
@@ -235,7 +202,7 @@ fn a_missing_target_skips_its_step(cx: &mut TestAppContext) {
             prepare: tour::over_the_page,
         },
     ];
-    app.update(|w, cx| tour::start_steps("missing-test", steps, None, w, cx));
+    app.update(|w, cx| tour::start_steps("missing-test", steps, w, cx));
     wait_until(app, |app| current_title(app) == "First");
 
     app.press("right");
@@ -263,9 +230,9 @@ fn resizing_mid_tour_snaps_highlight_and_card_to_moved_target(cx: &mut TestAppCo
         title: "The panel",
         body: "Stands beside the chat.",
         key: None,
-        prepare: tour::in_mission,
+        prepare: |w, cx| pages::open(pages::MISSION, w, cx),
     }];
-    app.update(|w, cx| tour::start_steps("resize-test", steps, None, w, cx));
+    app.update(|w, cx| tour::start_steps("resize-test", steps, w, cx));
     let (_, wide_highlight, _) = card_and_highlight(app);
     let wide_target = app
         .find("mission.panel.hide")
@@ -335,36 +302,4 @@ fn the_tour_shows_a_hidden_menu_and_enter_presses_the_button_tab_is_on(cx: &mut 
     assert_ne!(app.update(|w, cx| w.focused(cx)), overlay);
     app.press("enter");
     wait_until(app, |app| app.find("tour.card").is_none());
-}
-
-fn walk_all_steps(app: &mut TestApp, limit: usize) -> Vec<String> {
-    let mut seen = Vec::new();
-    for _ in 0..limit {
-        wait_until(app, |app| app.find("tour.title").is_some());
-        let title = current_title(app);
-        assert_card_in_window_and_next_to_target(app, &title);
-        seen.push(title.clone());
-        let is_done = app
-            .find("tour.next")
-            .and_then(|e| e.label().map(String::from))
-            .as_deref()
-            == Some("Done");
-        app.press("right");
-        if is_done {
-            wait_until(app, |app| app.find("tour.card").is_none());
-            break;
-        }
-        wait_until(app, |app| {
-            app.find("tour.card").is_none()
-                || app
-                    .find("tour.title")
-                    .and_then(|e| e.label().map(String::from))
-                    .as_deref()
-                    != Some(title.as_str())
-        });
-        if app.find("tour.card").is_none() {
-            break;
-        }
-    }
-    seen
 }

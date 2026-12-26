@@ -13,16 +13,18 @@ use gpui_kit::{
 };
 use kit::basis::{Icon, tiny};
 use kit::controls::{FieldEvent as InputEvent, FieldState as InputState, button, field};
+use kit::fmt::count;
 use kit::input::{Enter, Escape, MoveDown, MoveUp};
 use kit::patterns::{found, found_line, palette};
 
-use super::Search;
+use super::{Search, scope};
 use crate::actions::{self, Group, Registration};
 use crate::files;
 use crate::util::{base_name, dir_name};
 use kernel::blocking::QueryId;
 use kernel::calls::{FindMatch, ScopeId};
 use kernel::doc::Location;
+use kernel::own::{Own, own, owned};
 use kernel::workspace::Workspace;
 
 const DEBOUNCE: Duration = Duration::from_millis(150);
@@ -88,7 +90,7 @@ pub struct Find {
 }
 
 fn show(open: bool, cx: &mut App) {
-    cx.global_mut::<Search>().find = open;
+    own::<Search>(cx).find = open;
 }
 
 impl Find {
@@ -102,7 +104,7 @@ impl Find {
             }
         };
         let subscriptions = vec![
-            cx.observe_global_in::<Search>(window, Self::opened),
+            cx.observe_global_in::<Own<Search>>(window, Self::opened),
             Workspace::observe(cx, |this, cx| this.changed(cx)),
             cx.subscribe(&input, edit),
             cx.subscribe(&glob, edit),
@@ -143,7 +145,7 @@ impl Find {
 
     /// Opening selects the kept text and searches it again; closing drops the search.
     fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let open = cx.global::<Search>().find;
+        let open = owned::<Search>(cx).is_some_and(|s| s.find);
         if open == self.open {
             if open {
                 self.changed(cx);
@@ -182,7 +184,7 @@ impl Find {
             regex,
             glob: (!glob.is_empty()).then_some(glob),
         };
-        let (repos, rev) = super::source(&cx.global::<Search>().scope, cx);
+        let (repos, rev) = super::source(&scope(cx), cx);
         (q, (w.scope().id().clone(), repos, rev))
     }
 
@@ -329,7 +331,7 @@ impl Find {
             Row::File(f) => {
                 let file = &self.files[f];
                 let hits = file.hits.len();
-                let count = match cx.global::<Search>().scope.is_all() {
+                let count = match scope(cx).is_all() {
                     true => format!("{} {hits}", Workspace::get(cx).name_of(&file.repo)),
                     false => hits.to_string(),
                 };
@@ -357,14 +359,13 @@ impl Find {
     }
 
     fn status(&self) -> String {
-        let n = |k: usize, one, many| format!("{k} {}", if k == 1 { one } else { many });
         match self.running {
             true => format!("Searching… {}", self.count),
             false if self.count == 0 => String::new(),
             false => format!(
                 "{} in {}",
-                n(self.count, "match", "matches"),
-                n(self.files.len(), "file", "files")
+                count(self.count, "match", "matches"),
+                count(self.files.len(), "file", "files")
             ),
         }
     }
@@ -411,11 +412,11 @@ impl Render for Find {
         if !self.open {
             return div();
         }
-        let repo_scope = cx.global::<Search>().scope.clone();
+        let repo_scope = scope(cx);
         let (repos, revision) = super::source(&repo_scope, cx);
         let this = cx.entity();
         let pick = move |next, window: &mut Window, cx: &mut App| {
-            cx.global_mut::<Search>().scope = next;
+            own::<Search>(cx).scope = next;
             this.update(cx, |this, cx| {
                 this.typed(window, cx);
                 this.changed(cx);

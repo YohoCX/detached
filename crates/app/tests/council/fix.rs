@@ -166,7 +166,20 @@ fn a_fix_from_its_card_asks_first_shows_its_commits_merges_and_an_untrusted_subj
         label(cx, ("council.fix.commit", 0usize)).is_some_and(|l| l.ends_with(" fix x"))
     });
     let before = app.sb.git(&repo, &["rev-parse", "feat"]);
-    fix_click(&mut app, "council.fix.merge");
+
+    // Home offers the same, in the same words and asked the same way.
+    assert!(app.find("council.fix.merge").is_some());
+    let page = app.workspace(|w, cx| w.view(cx).shown().cloned()).unwrap();
+    app.click("page.today");
+    let [take, away] = ["today.fix.take.0", "today.fix.away.0"];
+    assert_eq!(label(&mut app, take).as_deref(), Some("Take it"));
+    assert_eq!(label(&mut app, away).as_deref(), Some("Throw away"));
+    app.click(away);
+    app.click("council.sure.cancel");
+    assert!(app.find("council.sure").is_none() && ready(&mut app));
+    app.click(take);
+    wait_until(&mut app, |app| !ready(app));
+    app.workspace(|w, cx| w.show(page, cx));
     wait_until(&mut app, |cx| {
         label(cx, "council.fix.state").is_some_and(|l| l.ends_with(" · merged"))
     });
@@ -177,10 +190,10 @@ fn a_fix_from_its_card_asks_first_shows_its_commits_merges_and_an_untrusted_subj
 
     // Discard after a confirm; a head that changes its agent settings asks before a new Fix.
     fix_click(&mut app, "council.fix.discard");
-    fix_click(&mut app, "council.confirm.cancel");
+    app.click("council.sure.cancel");
     assert!(app.find("council.fix.merge").is_none() && app.find("council.fix.discard").is_some());
     fix_click(&mut app, "council.fix.discard");
-    fix_click(&mut app, "council.fix.discard");
+    app.click("council.sure.go");
     wait_until(&mut app, |cx| cx.find("council.fix").is_some());
     fs::create_dir_all(repo.join(".claude")).unwrap();
     let hook = r#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x"}]}]}}"#;
@@ -264,6 +277,17 @@ fn a_remote_branch_s_fix_offers_no_merge_and_keeps_its_branch(cx: &mut TestAppCo
     assert!(app.find("council.fix.merge").is_none());
     let pushed = app.sb.git(&repo, &["ls-remote", "origin"]);
     assert!(!pushed.contains("detached-fix"), "nothing pushes: {pushed}");
+
+    app.click("page.today");
+    wait_until(&mut app, |cx| cx.find("today.fix.away.0").is_some());
+    assert!(app.find("today.fix.take.0").is_none());
+    app.update(|w, _| {
+        let kept = "Its branch is kept for you to push.";
+        assert!(texts(w).iter().any(|t| t.text().contains(kept)));
+    });
+    app.click("today.fix.away.0");
+    app.click("council.sure.go");
+    wait_until(&mut app, |cx| cx.find("today.fix.away.0").is_none());
 }
 
 #[gpui_kit::test]
@@ -346,11 +370,39 @@ fn a_fix_whose_re_check_fails_merges_only_anyway_after_a_confirm(cx: &mut TestAp
         before,
         "asks first"
     );
-    fix_click(&mut app, "council.fix.force");
+    app.click("council.sure.go");
     wait_until(&mut app, |cx| {
         label(cx, "council.fix.state").is_some_and(|l| l.ends_with(" · merged"))
     });
     assert_ne!(app.sb.git(&repo, &["rev-parse", "feat"]), before);
+}
+
+#[gpui_kit::test]
+fn a_council_over_an_mr_offers_to_let_agents_work_in_its_repository(cx: &mut TestAppContext) {
+    use detached_core::council::marks;
+
+    let mut forged = None;
+    let mut app = open_app_with(cx, |sb| {
+        claude(sb, &detached_core::testutil::claude::fake());
+        forged = Some(on_forge(sb));
+        sb.state
+            .set_block(marks::BLOCK, marks::Council::default())
+            .unwrap();
+        fix_mode(sb);
+    });
+    open_tab(&mut app, "tab.council");
+    app.click("council.new");
+    wait_until(&mut app, |cx| cx.find("council.form").is_some());
+    subject(&mut app, 1);
+    app.click("council.form.item");
+    app.input("7");
+    wait_until(&mut app, |cx| cx.find("council.form.allow").is_some());
+    app.click("council.form.allow");
+    wait_until(&mut app, |cx| {
+        cx.find("council.form.allow").is_none()
+            && label(cx, "council.form.trust")
+                .is_some_and(|l| l.starts_with("Agents may work here ("))
+    });
 }
 
 #[gpui_kit::test]
@@ -415,7 +467,10 @@ fn an_mr_s_triage_from_the_council_app_shows_six_answers_and_its_fix_keeps_its_b
     app.input("7");
     wait_until(&mut app, |cx| cx.find("council.form.trust").is_some());
     let trust = label(&mut app, "council.form.trust").unwrap();
-    assert!(trust.starts_with("Trusted (trusted by repo"), "{trust}");
+    assert!(
+        trust.starts_with("Agents may work here (allowed in this repository"),
+        "{trust}"
+    );
     assert!(
         app.find("council.form.mark").is_none(),
         "an MR is no branch to mark"
@@ -488,7 +543,7 @@ fn a_commit_of_a_fix_opens_what_it_changed(cx: &mut TestAppContext) {
     wait_until(&mut app, |cx| {
         cx.find("details.files").is_some()
             && matches!(
-                cx.workspace(|w, _| w.shown().cloned()),
+                cx.workspace(|w, cx| w.view(cx).shown().cloned()),
                 Some(Doc::Log { .. })
             )
     });

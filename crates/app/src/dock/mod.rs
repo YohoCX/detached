@@ -25,18 +25,18 @@ pub use closing::{close_doc, close_docs, confirm_restart, confirm_window_close, 
 pub use doc::{DocKind, DocTab, ViewPosition, doc_kind, register_doc};
 pub(crate) use drafts::pending_drafts;
 use drafts::save_drafts;
-pub(crate) use file_tabs::{close_other_files, file, files, select_file};
+pub(crate) use file_tabs::{close_other_files, file, files, move_file, select_file};
 use held::Held;
 pub(crate) use hooks::*;
 pub(crate) use panes::open_companion;
 pub(crate) use place::{
-    Fill, bring_panel, chat_in_sight, columns, hide_panel, place, set_panel_width, set_place,
-    show_panel, toggle_fill,
+    Fill, bring_panel, chat_in_sight, columns, find_in_chat, hide_panel, place, set_panel_width,
+    set_place, show_panel, to_chat, toggle_fill,
 };
 use place::{Place, widen};
 pub use saved::save_current;
-pub(crate) use saved::session_chats;
 use saved::{SavedLayout, persist, persist_key, saved_focus};
+pub(crate) use saved::{session_chats, unseen_files};
 pub(crate) use skin::{commit_rename, rename_input, render_rename_input, start_rename};
 pub use tabs::tabs_of;
 pub(crate) use tabs::{
@@ -47,11 +47,11 @@ pub(crate) use terminals::{
     active as terminal_active, click as click_terminal, close_others as close_other_terminals,
     count as terminal_count, focus as focus_terminal, focused as terminal_focused,
     has_any as has_terminals, hide as hide_terminal, is_expanded as terminal_expanded,
-    is_open as terminal_open, is_split as terminal_split, pair_next as pair_next_terminal,
-    running_hidden as terminal_running_hidden, show as show_terminal, show_at as select_terminal,
-    shrink as shrink_terminal, split_existing as split_existing_terminal, tabs as terminal_tabs,
-    terminal_below, terminal_below_in, toggle_expanded as toggle_terminal_expanded,
-    unsplit as unsplit_terminal,
+    is_open as terminal_open, is_split as terminal_split, move_to as move_terminal,
+    pair_next as pair_next_terminal, running_hidden as terminal_running_hidden,
+    show as show_terminal, show_at as select_terminal, shrink as shrink_terminal,
+    split_existing as split_existing_terminal, tabs as terminal_tabs, terminal_below_in,
+    toggle_expanded as toggle_terminal_expanded, unsplit as unsplit_terminal,
 };
 
 use tools::{Missing, Tab, ToolDocs, ToolStub, missing};
@@ -67,13 +67,15 @@ use gpui_kit::base::dock::{
 };
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, EntityId, Global, IntoElement, Pixels, Render,
-    SharedString, Window, WindowId,
+    SharedString, Window,
 };
 
 use crate::actions::{self, Group, Registration};
 use crate::panel;
 use detached_core::sessions::MAIN;
+use kernel::calls::ScopeId;
 use kernel::doc::Doc;
+use kernel::own::{each, every, own, owned, take_own};
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 
@@ -91,19 +93,8 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     panel::set_opener(cx, opener);
     let mut all = tabs::register(cx);
     all.extend(panes::register(cx).into_iter().chain([skin::register(cx)]));
-    cx.on_window_closed(|cx, id| {
-        if cx.try_global::<Layouts>().and_then(|z| z.window) == Some(id) {
-            save_current(cx);
-            set_visible(false, cx);
-        }
-        if cx.windows().is_empty() {
-            panes::reset_asking(cx);
-            let _ = save_drafts(cx);
-        }
-    })
-    .detach();
     cx.on_app_quit(|cx| {
-        save_current(cx);
+        each::<Layouts>(cx, save_current);
         let done = save_drafts(cx);
         async move {
             if let Some(done) = done {
@@ -127,7 +118,7 @@ pub fn forget_workspace(id: &str, window: &mut Window, cx: &mut App) {
     tabs::forget(id, window, cx);
 }
 
-pub(crate) fn forget_workspace_in(id: &kernel::calls::ScopeId, window: &mut Window, cx: &mut App) {
+pub(crate) fn forget_workspace_in(id: &ScopeId, window: &mut Window, cx: &mut App) {
     if id.is_local() {
         forget_workspace(&id.workspace, window, cx);
     } else {
@@ -137,25 +128,28 @@ pub(crate) fn forget_workspace_in(id: &kernel::calls::ScopeId, window: &mut Wind
     }
 }
 
+/// What a window has of the missions it showed; another window that opens one takes it over.
 #[derive(Default)]
 struct Layouts {
     current: String,
-    window: Option<WindowId>,
     visible: bool,
     /// Whether the window is on a mission's page.
     on_mission: bool,
-    areas: HashMap<String, Entity<DockArea>>,
+    areas: HashMap<String, (ScopeId, Entity<DockArea>)>,
     chats: HashMap<String, Held>,
     files: HashMap<String, Held>,
     terminals: HashMap<String, terminals::Strip>,
     places: HashMap<String, Place>,
     /// The width the page had when it was last drawn.
     room: Cell<Pixels>,
-    saved_chats: RefCell<HashMap<String, Vec<(String, u32)>>>,
     visits: u64,
 }
 
-impl Global for Layouts {}
+/// The chats of missions that no window has shown.
+#[derive(Default)]
+struct SavedChats(RefCell<HashMap<String, Vec<(String, u32)>>>);
+
+impl Global for SavedChats {}
 
 fn layout_key(cx: &App) -> String {
     let w = Workspace::get(cx);
@@ -169,8 +163,10 @@ fn session_key(workspace: &str, session: &str) -> String {
 }
 
 fn areas(cx: &App) -> Vec<Entity<DockArea>> {
-    cx.try_global::<Layouts>()
-        .map_or_else(Vec::new, |z| z.areas.values().cloned().collect())
+    let areas = owned::<Layouts>(cx).into_iter();
+    areas
+        .flat_map(|l| l.areas.values().map(|(_, area)| area.clone()))
+        .collect()
 }
 
 pub(crate) fn open_views(cx: &App) -> Vec<(Option<String>, AnyView)> {
@@ -187,44 +183,72 @@ pub(crate) fn open_views(cx: &App) -> Vec<(Option<String>, AnyView)> {
 }
 
 pub fn current_area(cx: &App) -> Option<Entity<DockArea>> {
-    cx.try_global::<Layouts>()?
-        .areas
-        .get(&layout_key(cx))
-        .cloned()
+    let areas = &owned::<Layouts>(cx)?.areas;
+    areas.get(&layout_key(cx)).map(|(_, area)| area.clone())
 }
 
 pub(super) fn new_window(window: &mut Window, cx: &mut App) {
-    panes::reset_asking(cx);
-    if cx.try_global::<Layouts>().is_some() {
-        cx.remove_global::<Layouts>();
-    }
+    take_own::<Layouts>(cx);
     restore(window, cx);
-    cx.global_mut::<Layouts>().window = Some(window.window_handle().window_id());
     set_visible(window.is_visible(), cx);
+    window.on_window_should_close(cx, confirm_window_close);
+}
+
+/// The window at hand is gone.
+pub(crate) fn window_closed(cx: &mut App) {
+    set_visible(false, cx);
+    let_go(None, cx);
+}
+
+/// The window at hand forgets `scope`, which another one opens; all it has without one.
+fn let_go(scope: Option<&ScopeId>, cx: &mut App) {
+    let areas = owned::<Layouts>(cx).into_iter().flat_map(|l| &l.areas);
+    let keys: Vec<_> = areas
+        .filter(|(_, (of, _))| scope.is_none_or(|scope| of == scope))
+        .map(|(key, _)| key.clone())
+        .collect();
+    if !keys.is_empty() {
+        let _ = save_drafts(cx);
+    }
+    for key in keys {
+        persist_key(&key, cx);
+        terminals::let_go(&key, cx);
+        let l = own::<Layouts>(cx);
+        l.areas.remove(&key);
+        l.chats.remove(&key);
+        l.files.remove(&key);
+        l.places.remove(&key);
+    }
 }
 
 pub fn area(window: &mut Window, cx: &mut App) -> Entity<DockArea> {
     if let Some(area) = current_area(cx) {
         return area;
     }
-    if cx.try_global::<Layouts>().is_none() {
+    if owned::<Layouts>(cx).is_none() {
         register_panel(cx, doc::NAME, |b, _, cx| {
             doc::load(b.state(), cx).unwrap_or_else(|| missing(b.state(), cx))
         });
-        cx.set_global(Layouts::default());
+        own::<Layouts>(cx);
     }
     let key = layout_key(cx);
     build_area(key, window, cx)
 }
 
 fn build_area(key: String, window: &mut Window, cx: &mut App) -> Entity<DockArea> {
+    let w = Workspace::get(cx);
+    let (scope, session) = (w.scope().id().clone(), w.session_id().to_owned());
+    let here = kernel::workspace::window(cx);
+    each::<Layouts>(cx, |cx| {
+        if kernel::workspace::window(cx) != here {
+            let_go(Some(&scope), cx);
+        }
+    });
     let saved = ui_state::get::<SavedLayout>(&key, cx)
         .filter(|layout| layout.dock.version == Some(VERSION));
-    let w = Workspace::get(cx);
-    let (workspace, session) = (w.scope().id().workspace.clone(), w.session_id().to_owned());
     let (saved, chats, files, term_strip, place) =
         saved.map_or_else(Default::default, |mut layout| {
-            layout.gather(&workspace, &session);
+            layout.gather(&scope.workspace, &session);
             (
                 Some(layout.dock),
                 layout.chats,
@@ -240,9 +264,9 @@ fn build_area(key: String, window: &mut Window, cx: &mut App) -> Entity<DockArea
     let (chats, files, term_strip) = (
         Held::load(chats, cx),
         Held::load(files, cx),
-        terminals::Strip::load(term_strip, cx),
+        terminals::Strip::load(&key, term_strip, cx),
     );
-    let layouts = cx.global_mut::<Layouts>();
+    let layouts = own::<Layouts>(cx);
     layouts.chats.insert(key.clone(), chats);
     layouts.files.insert(key.clone(), files);
     layouts.terminals.insert(key.clone(), term_strip);
@@ -262,9 +286,9 @@ fn build_area(key: String, window: &mut Window, cx: &mut App) -> Entity<DockArea
         }
         area
     });
-    let layouts = cx.global_mut::<Layouts>();
-    layouts.saved_chats.get_mut().remove(&key);
-    layouts.areas.insert(key.clone(), area.clone());
+    cx.default_global::<SavedChats>().0.get_mut().remove(&key);
+    let areas = &mut own::<Layouts>(cx).areas;
+    areas.insert(key.clone(), (scope, area.clone()));
     let save = move |area: &Entity<DockArea>, cx: &mut App| {
         persist(&key, area, cx);
         panes::changed(area, cx);
@@ -526,12 +550,14 @@ fn active(area: &DockArea) -> Vec<PanelId> {
 }
 
 pub(crate) fn set_visible(visible: bool, cx: &mut App) {
-    cx.default_global::<Layouts>().visible = visible;
+    own::<Layouts>(cx).visible = visible;
+    let any = every::<Layouts>(cx).any(|(_, l)| l.visible);
+    kernel::invalidate::set_visible(cx, any);
     sync_chat_visibility(cx);
 }
 
 pub(crate) fn set_on_mission(on: bool, cx: &mut App) {
-    let layouts = cx.default_global::<Layouts>();
+    let layouts = own::<Layouts>(cx);
     if std::mem::replace(&mut layouts.on_mission, on) != on {
         sync_chat_visibility(cx);
     }
@@ -539,15 +565,22 @@ pub(crate) fn set_on_mission(on: bool, cx: &mut App) {
 
 pub(crate) fn sync_chat_visibility(cx: &mut App) {
     let mut shown = vec![];
+    each::<Layouts>(cx, |cx| shown.extend(sync_visible(cx)));
+    hooks::chat_visibility(&shown, cx);
+}
+
+/// Tells the tabs of the window at hand whether they are on screen; gives its chat that is.
+fn sync_visible(cx: &mut App) -> Option<(String, u32)> {
+    let mut shown = None;
     let mut visible_tabs = HashSet::new();
-    let on_screen = cx
-        .try_global::<Layouts>()
-        .is_some_and(|layouts| layouts.visible && layouts.on_mission);
+    let layouts = owned::<Layouts>(cx)?;
+    let on_screen = layouts.visible && layouts.on_mission;
+    let all = layouts.tabs(cx);
     if let Some(area) = current_area(cx).filter(|_| on_screen) {
         if let Some(tab) = chat(cx) {
             visible_tabs.insert(tab.entity_id());
             if let Doc::Chat { repo, n } = &tab.read(cx).doc {
-                shown.push((repo.clone(), *n));
+                shown = Some((repo.clone(), *n));
             }
         }
         for tab in terminals::visible_tabs(cx) {
@@ -569,8 +602,7 @@ pub(crate) fn sync_chat_visibility(cx: &mut App) {
             }
         }
     }
-    hooks::chat_visibility(&shown, cx);
-    let mounted: Vec<_> = all_tabs(cx)
+    let mounted: Vec<_> = all
         .into_iter()
         .filter_map(|tab| {
             let t = tab.read(cx);
@@ -582,10 +614,11 @@ pub(crate) fn sync_chat_visibility(cx: &mut App) {
     for (kind, view, visible) in mounted {
         kind.set_visible(&view, visible, cx);
     }
+    shown
 }
 
 fn visit(tab: &mut DocTab, cx: &mut Context<DocTab>) {
-    let l = cx.global_mut::<Layouts>();
+    let l = own::<Layouts>(cx);
     l.visits += 1;
     tab.visited = l.visits;
 }
@@ -607,15 +640,14 @@ pub(crate) fn select_tab(id: PanelId, w: &mut Window, cx: &mut App) {
 
 pub(crate) fn restore(w: &mut Window, cx: &mut App) {
     let key = layout_key(cx);
-    if let Some((old, area)) = cx
-        .try_global::<Layouts>()
+    if let Some((old, area)) = owned::<Layouts>(cx)
         .filter(|z| z.current != key)
-        .and_then(|z| Some((z.current.clone(), z.areas.get(&z.current)?.clone())))
+        .and_then(|z| Some((z.current.clone(), z.areas.get(&z.current)?.1.clone())))
     {
         persist(&old, &area, cx);
     }
     let area = area(w, cx);
-    cx.global_mut::<Layouts>().current = key;
+    own::<Layouts>(cx).current = key;
     let work = Workspace::get(cx);
     if work.scope().id().is_local() {
         ui_state::assign_archived_tabs(work.id().map(String::from), cx);

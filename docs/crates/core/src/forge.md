@@ -24,7 +24,8 @@ only; an MR's commits come local through `git::remotes::fetch_mr` ([git.md](git.
 - `list_pipelines(repo, all)`, `mr_pipelines`, `pipeline_jobs`, `pipeline_action`, `job_action`,
   `job_log`, `job_log_page`, `workflows`, `run_pipeline`.
 - Crate `sessions_for_mr` (sessions whose member branch is the MR's source) and `push_source`.
-- `Cache` (`AppState.forge`): merged and closed MRs, rate limits per API base, GitHub ETags.
+- `Cache` (`AppState.forge`): merged and closed MRs, rate limits per API base, GitHub ETags, the
+  bases that do not answer.
 
 ## Flow
 1. `project::remotes` reads `git remote -v`; an ssh host goes through `ssh -G`, and
@@ -38,8 +39,11 @@ only; an MR's commits come local through `git::remotes::fetch_mr` ([git.md](git.
 6. `open` reads the token from the token store and builds `http::Api`, then `GitHub` or `GitLab`.
 7. `Api::call` refuses while the API base is rate-limited. 429, or 403 with no remaining quota or
    a `Retry-After`, sets until when: `retry-after`, a reset header, else 60 s (`http.rs:65`).
-8. GitHub GETs with a cached ETag send `If-None-Match`. A 304 reuses the saved reply.
-   Job-log downloads bypass this cache. A fresh 200 without an ETag clears the previous entry.
+8. After a read (a GET or a GraphQL query) that timed out while nothing else was answered, a base
+   gets no read for `QUIET` (60 s): reads fail at once and say when they go on. Writes go through,
+   and any answer ends it. GitHub GETs with a cached ETag send `If-None-Match`; a 304 reuses the
+   saved reply. Job-log downloads bypass this cache. A fresh 200 without an ETag clears the previous
+   entry.
 9. No redirect is followed: it would carry the token. A GitHub job log's redirect to an https
    blob (loopback in tests) is fetched once without the token.
 10. Lists follow up to 50 pages: GitHub's `Link: rel="next"` only on the same API base, GitLab's

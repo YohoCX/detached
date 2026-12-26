@@ -317,11 +317,11 @@ impl Effective {
                 .filter(|r| !r.is_empty() && *r != "origin");
             parts.push(
                 match (self.trust.value.trusted, self.trust.value.forks, remote) {
-                    (true, true, Some(r)) => format!("Council trust on ({r}, with forks)"),
-                    (true, false, Some(r)) => format!("Council trust on ({r})"),
-                    (true, true, None) => "Council trust on (with forks)".into(),
-                    (true, false, None) => "Council trust on".into(),
-                    (false, _, _) => "Council trust off".into(),
+                    (true, true, Some(r)) => format!("agents may work here ({r}, with forks)"),
+                    (true, false, Some(r)) => format!("agents may work here ({r})"),
+                    (true, true, None) => "agents may work here (with forks)".into(),
+                    (true, false, None) => "agents may work here".into(),
+                    (false, _, _) => "agents may not work here".into(),
                 },
             );
         }
@@ -583,7 +583,7 @@ pub(crate) fn trust_for(core: &AppState, p: &Council, repo: &str) -> Option<(Mar
     let mark = (p.repos.iter().find(|m| m.name == repo))
         .or_else(|| p.repos.iter().find(|m| norm(Path::new(&m.name)) == path));
     if let Some(mark) = mark {
-        return Some((mark.clone(), "trusted by repo".into()));
+        return Some((mark.clone(), "allowed in this repository".into()));
     }
     let settings = core.get_settings();
     let found: Vec<_> = places(&settings, &path)
@@ -601,10 +601,13 @@ pub(crate) fn trust_for(core: &AppState, p: &Council, repo: &str) -> Option<(Mar
     let own = found.iter().find(|(_, t)| t.is_own());
     if let Some((_, own)) = own {
         let mark = own.value.to_mark(repo.into());
-        return own.value.trusted.then(|| (mark, "trusted by repo".into()));
+        return own
+            .value
+            .trusted
+            .then(|| (mark, "allowed in this repository".into()));
     }
     let (w, trust) = found.iter().find(|(_, t)| t.value.trusted)?;
-    let why = format!("trusted by workspace {}", w.name);
+    let why = format!("allowed in the workspace {}", w.name);
     Some((trust.value.to_mark(w.id.clone()), why))
 }
 

@@ -211,7 +211,7 @@ pub(super) fn found_in(
     finder: &Entity<Finder>,
     text: impl IntoElement,
     editable: bool,
-    window: &Window,
+    window: &mut Window,
     cx: &mut App,
 ) -> Div {
     let state = finder.read(cx);

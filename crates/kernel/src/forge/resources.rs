@@ -1,17 +1,18 @@
+use std::cmp::Reverse;
 use std::time::Duration;
 
+use detached_core::said::Setup;
 use detached_core::types::{MergeRequest, MrFilter, Pipeline, PipelineStatus, Project, Stage};
 use gpui::{App, Entity};
 use serde::{Deserialize, Serialize};
 
 use crate::calls::{ForgeRead, ForgeView, MrDetail, PipelineHosts, Scope, ScopeId};
 use crate::resource::{self, On, Policy, Resource};
-use crate::workspace::Workspace;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Listed {
     Mrs(Vec<MergeRequest>),
-    Setup(String),
+    Setup(Setup),
 }
 
 const FRESH: Duration = Duration::from_secs(30);
@@ -30,11 +31,47 @@ pub const PIPELINES: Policy<Vec<Pipeline>> = Policy {
 
 pub const MR: Policy<Option<MergeRequest>> = Policy {
     fresh_for: Some(FRESH),
-    poll: None,
+    poll: Some((Duration::from_secs(5 * 60), |_| true)),
 };
 
 pub fn active(s: &PipelineStatus) -> bool {
     matches!(s, PipelineStatus::Pending | PipelineStatus::Running)
+}
+
+/// The runs a branch stands by: the newest of each workflow at the newest commit.
+pub fn last_runs(runs: &[Pipeline]) -> Vec<&Pipeline> {
+    let newest = runs.iter().max_by_key(|p| (p.created, p.id));
+    let mut last: Vec<&Pipeline> = Vec::new();
+    for run in runs
+        .iter()
+        .filter(|p| Some(&p.sha) == newest.map(|n| &n.sha))
+    {
+        let same =
+            |p: &&mut &Pipeline| p.workflow_id == run.workflow_id && p.project == run.project;
+        match last.iter_mut().find(same) {
+            Some(old) if (run.created, run.id) > (old.created, old.id) => *old = run,
+            Some(_) => {}
+            None => last.push(run),
+        }
+    }
+    last
+}
+
+/// Orders runs by what a person has to know first: one that failed, then one that still runs.
+pub fn urgency(run: &Pipeline) -> impl Ord + use<> {
+    let rank = match run.status {
+        PipelineStatus::Failed => 0,
+        PipelineStatus::Running => 1,
+        PipelineStatus::Pending => 2,
+        PipelineStatus::Success => 3,
+        _ => 4,
+    };
+    (rank, Reverse(run.created))
+}
+
+/// The run that says how these stand together.
+pub fn worst<'a>(runs: &[&'a Pipeline]) -> Option<&'a Pipeline> {
+    runs.iter().copied().min_by_key(|run| urgency(run))
 }
 
 pub fn mrs(cx: &mut App, scope: Scope, repo: &str, filter: MrFilter) -> Entity<Resource<Listed>> {
@@ -139,10 +176,6 @@ pub fn loaded_pipelines_in(
     mr: Option<u64>,
 ) -> Option<Entity<Resource<Vec<Pipeline>>>> {
     resource::find_named(cx, scope, &format!("pipelines\0{repo}\0{mr:?}\0false"))
-}
-
-pub fn loaded_pipelines(cx: &App, repo: &str) -> Option<Entity<Resource<Vec<Pipeline>>>> {
-    loaded_pipelines_in(cx, Workspace::get(cx).scope().id(), repo, None)
 }
 
 pub fn pipelines(
@@ -251,7 +284,7 @@ mod tests {
     #[gpui::test]
     fn per_item_forge_resources_evict_when_their_interest_drops(cx: &mut TestAppContext) {
         let _dir = crate::boot(cx);
-        let scope = cx.read(|cx| Workspace::get(cx).scope().clone());
+        let scope = cx.read(|cx| crate::workspace::Workspace::get(cx).scope().clone());
         let repo = "/tmp/fake-repo";
 
         let mr = cx.update(|cx| current_mr(cx, scope.clone(), repo, "feat"));
@@ -275,11 +308,11 @@ mod tests {
         cx.update(|_| {});
         assert!(all_pipe_weak.upgrade().is_none());
 
-        // Active-branch pipelines stay retained so `loaded_pipelines` can read them without an active view.
+        // Active-branch pipelines stay retained so `loaded_pipelines_in` can read them without an active view.
         let branch_pipe = cx.update(|cx| pipelines(cx, scope.clone(), repo, None, false));
         let branch_held = cx.update(|cx| Interest::new(branch_pipe, cx));
         drop(branch_held);
         cx.update(|_| {});
-        assert!(cx.read(|cx| loaded_pipelines(cx, repo).is_some()));
+        assert!(cx.read(|cx| loaded_pipelines_in(cx, scope.id(), repo, None).is_some()));
     }
 }

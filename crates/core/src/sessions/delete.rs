@@ -36,15 +36,6 @@ impl Plan {
     }
 }
 
-/// The archived sessions archived at least `days` days before `now` (seconds).
-pub fn older_than(sets: &[Workset], days: i64, now: i64) -> Vec<String> {
-    let cutoff = now - days * 86_400;
-    sets.iter()
-        .filter(|s| s.archived.is_some_and(|at| at <= cutoff))
-        .map(|s| s.id.clone())
-        .collect()
-}
-
 fn dirty(c: &worktree::Cleanup) -> String {
     if c.locked {
         "locked".into()
@@ -153,7 +144,8 @@ pub fn delete_checkouts(core: &AppState, ws: &str, id: &str, cancel: &Cancel) ->
     Ok(delete_preview(core, ws, &[id.into()])?.remove(0))
 }
 
-/// Leaves the mission's line in the ledger, then removes the manifest and what sits beside it; `work-history.json` is the workspace's and stays.
+/// Leaves the mission's line in the ledger, then removes the manifest and what sits beside it. What
+/// was finished stays in the workspace's `work-history.json`.
 pub fn delete_record(core: &AppState, ws: &str, id: &str) -> Result<()> {
     {
         let _guard = lock(core)?;
@@ -167,6 +159,8 @@ pub fn delete_record(core: &AppState, ws: &str, id: &str) -> Result<()> {
         {
             return Err(Error::Other("The session still holds a worktree".into()));
         }
+        // A damaged history does not hold the mission.
+        let _ = finish::forget(core, ws, id);
         ledger::leave(core, ws, &set)?;
         if let Some(dir) = manifest.parent() {
             fs::remove_dir_all(dir)?;

@@ -1,14 +1,15 @@
 //! The Mission tool: everything about a mission in one place, its next step first.
 
 pub(super) mod acts;
+mod behind;
 mod card;
 pub(super) mod checkouts;
 pub(super) mod facts;
 pub(super) mod files;
 mod group;
+mod message;
 pub(super) mod next;
-mod sheets;
-mod tasks;
+pub(super) mod tasks;
 mod trouble;
 mod waits;
 
@@ -18,7 +19,7 @@ use detached_core::sessions::{MAIN, Overlap};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Styled, Subscription, Window, prelude::FluentBuilder,
+    ParentElement, Render, ScrollHandle, SharedString, Styled, Subscription, Window,
 };
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
@@ -27,16 +28,17 @@ use kernel::ui_state;
 use kernel::workset;
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, column, scroll};
-use kit::controls::button;
+use kit::fmt::count;
 use kit::patterns::{Section, empty, list_row, section};
 use kit::tokens::space;
 
+use super::state::agents_work;
+use super::team::councils::Councils;
 use super::{checks, team};
 use crate::dock::{self, DocKind, chat_in_sight};
 use crate::pages::Badge;
-use acts::How;
 use facts::{Facts, set};
-use sheets::Open;
+use next::{Act, Next};
 
 pub(super) const LIMIT: usize = 5;
 
@@ -118,12 +120,13 @@ pub(crate) struct Mission {
     overlaps: Option<Interest<Vec<Overlap>>>,
     tasks: tasks::Tasks,
     team: Entity<team::Members>,
+    councils: Councils,
     services: Entity<group::Services>,
     mission_id: String,
     unfolded_repos: HashSet<String>,
-    how: How,
-    sheet: Option<Open>,
-    busy: bool,
+    /// The messages for the staged files are open.
+    message: bool,
+    scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -134,12 +137,12 @@ impl Mission {
         let services = group::Services::new(cx);
         let mut this = Self {
             tasks: tasks::Tasks::new(cx),
+            scroll: ScrollHandle::new(),
+            councils: Councils::default(),
             overlaps: None,
             mission_id: String::new(),
             unfolded_repos: HashSet::new(),
-            how: How::default(),
-            sheet: None,
-            busy: false,
+            message: false,
             _subscriptions: vec![
                 cx.observe(&facts, |_, _, cx| cx.notify()),
                 cx.observe(&team, |_, _, cx| cx.notify()),
@@ -160,7 +163,9 @@ impl Mission {
     fn follow(&mut self, cx: &mut Context<Self>) {
         let id = Workspace::get(cx).session_id();
         if self.mission_id != id {
-            self.mission_id = id.to_owned();
+            let id = id.to_owned();
+            self.message = false;
+            self.mission_id = id;
             self.unfolded_repos.clear();
         }
         let here = set(cx).filter(|set| !set.members.is_empty());
@@ -169,9 +174,10 @@ impl Mission {
             .map(|id| workset::overlaps(cx, &id));
         if self.overlaps.as_ref().map(Interest::resource) != overlaps.as_ref() {
             self.overlaps = overlaps.map(|o| Interest::shared_view(o, cx));
-            self.sheet = None;
+            self.message = false;
         }
         self.tasks.follow(cx);
+        self.councils.follow(cx);
         cx.notify();
     }
 
@@ -184,28 +190,40 @@ impl Mission {
             || self.services.read(cx).group(cx).is_some()
     }
 
+    /// The step for its card: while agents work, only what they wait for.
+    fn next(&self, cx: &App) -> Option<Next> {
+        let facts = self.facts.read(cx);
+        let next = facts.next(cx)?;
+        let shows = match next.act {
+            act if act.urgent() => true,
+            Act::Ready if !facts.looked(cx) => false,
+            _ => !agents_work(set(cx), &self.mission_id, cx),
+        };
+        shows.then_some(next)
+    }
+
     /// What other missions change in the same places.
     fn elsewhere(&self, cx: &App) -> Option<Section> {
         let overlaps = self.overlaps.as_ref()?.loaded(cx)?.value.as_ref()?;
         let w = Workspace::get(cx);
         let rows = overlaps.iter().enumerate().map(|(i, o)| {
-            let (n, what) = match o.conflicts.len() {
-                0 => (o.paths.len(), "file"),
-                n => (n, "conflict"),
+            let what = match o.conflicts.len() {
+                0 => count(o.paths.len(), "file", "files"),
+                n => count(n, "conflict", "conflicts"),
             };
             let of = w
                 .sessions()
                 .iter()
                 .find(|s| s.name == o.session || s.id == o.session);
             let id = of.map(|s| s.id.clone());
-            let end = if n == 1 { "" } else { "s" };
+            let order = (o.merge_order.len() > 1)
+                .then(|| format!("Merge in this order: {}", o.merge_order.join(", ")));
+            let said: Vec<_> = order.into_iter().chain(places(o)).collect();
             let row = list_row(("mission.overlap", i), o.session.clone())
                 .leading(Icon::Warning.size(kit::tokens::ICON_SMALL))
-                .aside(format!("{n} {what}{end} in {}", w.name_of(&o.repo)));
-            let row = match &o.merge_order[..] {
-                [] | [_] => row,
-                order => row.under(format!("Merge in this order: {}", order.join(", "))),
-            };
+                .aside(format!("{what} in {}", w.name_of(&o.repo)))
+                .under(said.join(" · "))
+                .tip(said.join("\n"));
             match id {
                 Some(id) => row.on_click(move |_, w, cx| super::api::resume(&id, w, cx)),
                 None => row,
@@ -244,15 +262,34 @@ pub(crate) fn await_first(comes: fn(&mut App), window: &mut Window, cx: &mut App
     window.use_keyed_state(SharedString::from(id), cx, |_, cx| Awaited::new(comes, cx));
 }
 
+/// The colliding lines of `o`, `file:line`, or the files when no conflict is known.
+fn places(o: &Overlap) -> Vec<String> {
+    let at = o.conflicts.iter().flat_map(|c| match &c.lines[..] {
+        [] => vec![c.path.clone()],
+        lines => lines.iter().map(|n| format!("{}:{n}", c.path)).collect(),
+    });
+    match o.conflicts.is_empty() {
+        true => o.paths.clone(),
+        false => at.collect(),
+    }
+}
+
 impl Render for Mission {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let next = self.facts.read(cx).next(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(task) = self.tasks.asked(cx) {
+            cx.defer_in(window, move |this, window, cx| {
+                this.tasks.tell(task, window, cx)
+            });
+        }
+        let next = self.next(cx);
         let card = next.map(|next| self.card(&next, cx).into_any_element());
-        let trouble = trouble::banners(cx);
+        let trouble = trouble::banners(self.facts.read(cx), cx);
         let plain = Workspace::get(cx).session_id() == MAIN;
-        let waits = waits::group(chat_in_sight(cx), cx);
+        let answered = self.tasks.answered(&self.scroll, cx);
+        let waits = waits::group(chat_in_sight(cx), answered, cx);
         let team = self.team.read(cx).group(cx);
-        let tasks = self.tasks.group(cx);
+        let councils = self.councils.group(self.facts.read(cx), cx);
+        let tasks = self.tasks.group(&self.scroll, cx);
         let changed = match plain {
             true => checkouts::group(cx),
             false => files::changed(self.facts.read(cx), &self.unfolded_repos, cx.entity(), cx),
@@ -262,18 +299,17 @@ impl Render for Mission {
         let services = self.services.read(cx).group(cx);
         let bare = waits.is_none()
             && team.is_none()
-            && tasks.is_none()
+            && !self.tasks.shows(cx)
+            && !self.councils.any(cx)
             && changed.is_none()
             && elsewhere.is_none()
             && checks.is_none()
             && services.is_none();
         let nothing = (bare && card.is_none() && trouble.is_empty()).then(|| {
-            let add = cx.listener(|this, _, window, cx| this.tasks.add(window, cx));
-            let task = button("mission.task", "Add a task").on_click(add);
-            match plain {
-                true => empty("No repositories here yet."),
-                false => empty("What the agent changes, checks and runs shows here.").button(task),
-            }
+            empty(match plain {
+                true => "No repositories here yet.",
+                false => "What the agent changes, checks and runs shows here.",
+            })
         });
         let groups = column()
             .id("mission.facts.body")
@@ -282,7 +318,9 @@ impl Render for Mission {
             .pb(space::MD)
             .children(waits)
             .children(team)
+            .children(councils)
             .children(tasks)
+            .children(nothing)
             .children(changed)
             .children(elsewhere)
             .children(checks)
@@ -294,8 +332,7 @@ impl Render for Mission {
             .gap_0()
             .px(space::WORDS - space::XS / 2.)
             .child(column().gap(space::XS).children(card).children(trouble))
-            .children(nothing)
-            .when(!bare, |d| d.child(scroll("mission.facts", groups)))
-            .children(self.sheet(cx))
+            .child(scroll("mission.facts", groups).track(&self.scroll))
+            .children(self.message.then(|| self.message_sheet(cx)))
     }
 }

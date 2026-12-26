@@ -840,6 +840,21 @@ fn dispatches_chords_and_double_shift(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_keys_of_an_action_are_strokes_that_gpui_knows(cx: &mut TestAppContext) {
+    let (_root, cx) = root(cx, &BTreeMap::new());
+    cx.update(|_, cx| {
+        assert_eq!(keys_for("search.everywhere", cx), "shift shift");
+        assert!(keys_for("panel.repositories", cx).ends_with("-space r"));
+        for action in actions::ACTIONS {
+            for stroke in keys_for(action.id, cx).leak().split_whitespace() {
+                let is_known = gpui_kit::Keystroke::parse(stroke).is_ok();
+                assert!(is_known, "{}: {stroke}", action.id);
+            }
+        }
+    });
+}
+
+#[gpui_kit::test]
 fn uses_overrides(cx: &mut TestAppContext) {
     let o = [
         ("file.goto".to_string(), "Cmd+Shift+Y".to_string()),

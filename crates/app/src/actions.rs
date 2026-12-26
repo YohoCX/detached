@@ -7,7 +7,8 @@ use std::sync::{LazyLock, Mutex};
 
 use futures::StreamExt;
 use futures::channel::mpsc::{self, UnboundedSender};
-use gpui_kit::{App, Global, Task, Window};
+use gpui_kit::{App, Global, Task, Window, WindowId};
+use kernel::workspace;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
@@ -71,9 +72,8 @@ pub const ACTIONS: &[Action] = &[
     a("markdown.preview", "Toggle markdown preview", Group::View),
     a("panel.terminal", "Terminal", Group::View),
     a("panel.terminalLocal", "New local terminal", Group::View),
-    a("agent.chat", "New chat in main checkouts", Group::View),
+    a("agent.chat", "New chat in All repositories", Group::View),
     a("panel.docs", "Docs", Group::View),
-    a("panel.processes", "Processes", Group::View),
     a("tabs.next", "Next tab", Group::View),
     a("tabs.prev", "Previous tab", Group::View),
     a("session.adopt", "Adopt worktrees…", Group::View),
@@ -85,7 +85,6 @@ pub const ACTIONS: &[Action] = &[
     a("session.archiveCurrent", "Archive the mission", Group::View),
     a("work.finish", "Finish the mission…", Group::View),
     a("work.finishAll", "Finish every mission…", Group::View),
-    a("work.history", "Finished work", Group::View),
     a("session.rename", "Rename the mission", Group::View),
     a("session.archive", "History", Group::View),
     a("panel.sessions", "Show or hide the menu", Group::View),
@@ -93,6 +92,7 @@ pub const ACTIONS: &[Action] = &[
     a("panel.changes", "Changes", Group::View),
     a("room.processes", "Processes", Group::View),
     a("chat.workers", "Agents", Group::View),
+    a("panel.council", "Council", Group::View),
     a("session.switch", "Switch mission or tab", Group::View),
     a("waiting.show", "Next that needs you", Group::View),
     a("session.next", "Next mission", Group::View),
@@ -131,6 +131,7 @@ pub const ACTIONS: &[Action] = &[
     a("text.reset", "Reset text size", Group::View),
     a("session.chatOnly", "Only the chat, and back", Group::View),
     a("mission.new", "New mission", Group::View),
+    a("window.new", "New window", Group::View),
     a("workspace.switch", "Switch workspace or host", Group::View),
     a("remote.connect", "Connect to a host…", Group::View),
     a("ports.open", "Ports", Group::View),
@@ -142,7 +143,7 @@ pub const ACTIONS: &[Action] = &[
     a("agent.chatInRepo", "New mission here", Group::View),
     a("room.ci", "Checks", Group::View),
     a("tour.welcome", "Show welcome tour", Group::View),
-    a("tour.whatsNew", "What's new", Group::View),
+    a("tour.whatsNew", "What is new", Group::View),
     a("panel.jira", "Issues", Group::View),
     a(
         "jira.board.up",
@@ -199,6 +200,7 @@ pub const ACTIONS: &[Action] = &[
     ),
     a("terminal.rename", "Rename terminal tab", Group::View),
     a("file.run", "Run mark at caret", Group::View),
+    a("find.here", "Find in the chat, file or diff", Group::Search),
 ];
 
 pub fn find(id: &str) -> Option<&'static Action> {
@@ -266,11 +268,20 @@ pub(crate) struct JumpRecent(pub usize);
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 type Available = Rc<dyn Fn(Option<&Window>, &App) -> Option<&'static str>>;
 
+struct Entry {
+    action: Action,
+    key: u64,
+    /// That of the view it came with; one without a window is of all.
+    window: Option<WindowId>,
+    handler: Handler,
+    disabled: Available,
+}
+
 #[derive(Default)]
 struct Handlers {
     last: u64,
     /// Latest last; the latest registration of an id is the one that runs.
-    stack: Vec<(Action, u64, Handler, Available)>,
+    stack: Vec<Entry>,
     plugin_watchers: Vec<UnboundedSender<()>>,
 }
 
@@ -297,11 +308,10 @@ impl Drop for Registration {
     fn drop(&mut self) {
         if let Some(h) = self.handlers.upgrade() {
             let mut h = h.borrow_mut();
-            if let Some(i) = h.stack.iter().position(|(_, key, ..)| *key == self.key) {
-                let (action, ..) = h.stack.remove(i);
-                if action.group == Group::Plugins {
-                    h.notify_plugins();
-                }
+            if let Some(i) = h.stack.iter().position(|e| e.key == self.key)
+                && h.stack.remove(i).action.group == Group::Plugins
+            {
+                h.notify_plugins();
             }
         }
     }
@@ -364,12 +374,13 @@ fn register_with_reason(
     let mut h = handlers.borrow_mut();
     h.last += 1;
     let key = h.last;
-    h.stack.push((
-        Action { id, title, group },
+    h.stack.push(Entry {
+        action: Action { id, title, group },
         key,
-        Rc::new(handler),
-        Rc::new(disabled),
-    ));
+        window: workspace::window(cx),
+        handler: Rc::new(handler),
+        disabled: Rc::new(disabled),
+    });
     if group == Group::Plugins {
         h.notify_plugins();
     }
@@ -387,9 +398,9 @@ pub fn raise(regs: &[Registration], cx: &App) {
     let mut h = r.0.borrow_mut();
     let mut plugin = false;
     for reg in regs {
-        if let Some(i) = h.stack.iter().position(|(_, key, ..)| *key == reg.key) {
+        if let Some(i) = h.stack.iter().position(|e| e.key == reg.key) {
             let entry = h.stack.remove(i);
-            plugin |= entry.0.group == Group::Plugins;
+            plugin |= entry.action.group == Group::Plugins;
             h.stack.push(entry);
         }
     }
@@ -416,8 +427,15 @@ pub fn observe_plugins(cx: &mut App, mut changed: impl FnMut(&mut App) + 'static
 
 fn registered(cx: &App, id: &str) -> Option<(Action, Handler, Available)> {
     let h = cx.try_global::<Registry>()?.0.borrow();
-    let (a, _, f, available) = h.stack.iter().rev().find(|(a, ..)| a.id == id)?;
-    Some((*a, f.clone(), available.clone()))
+    let e = here(&h, cx).find(|e| e.action.id == id)?;
+    Some((e.action, e.handler.clone(), e.disabled.clone()))
+}
+
+/// Those that the window at hand can run, the latest first.
+fn here<'a>(handlers: &'a Handlers, cx: &App) -> impl Iterator<Item = &'a Entry> {
+    let window = workspace::window(cx);
+    let own = move |e: &&Entry| e.window.is_none() || e.window == window;
+    handlers.stack.iter().rev().filter(own)
 }
 
 /// Every action in list order and whether one is registered.
@@ -439,11 +457,9 @@ pub(crate) fn all_in(window: Option<&Window>, cx: &App) -> Vec<(Action, Option<&
         let mut seen = BTreeSet::new();
         let h = r.0.borrow();
         all.extend(
-            h.stack
-                .iter()
-                .rev()
-                .filter(|(a, ..)| a.group == Group::Plugins && seen.insert(a.id))
-                .map(|(a, _, _, disabled)| (*a, disabled(window, cx))),
+            here(&h, cx)
+                .filter(|e| e.action.group == Group::Plugins && seen.insert(e.action.id))
+                .map(|e| (e.action, (e.disabled)(window, cx))),
         );
     }
     all

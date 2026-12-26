@@ -11,6 +11,7 @@ use crate::council::run;
 use crate::error::{Error, Result};
 use crate::git::worktree;
 use crate::paths::directories;
+use crate::said::Step;
 use crate::settings::FileProblem;
 use crate::state::AppState;
 use crate::types::RepoInfo;
@@ -69,22 +70,13 @@ pub struct Member {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     comparison_base: Option<ComparisonBase>,
     #[serde(default)]
-    pub steps: Vec<String>,
+    pub steps: Vec<Step>,
     #[serde(default)]
     registration: Option<PathBuf>,
     #[serde(default)]
     generation: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     provider: Option<crate::plugins::Provider>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ComparisonBase {
-    Selected {
-        reference: String,
-        sha: std::result::Result<String, String>,
-    },
-    Unavailable(String),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,23 +93,6 @@ pub enum Stage {
 }
 
 impl Member {
-    pub fn has_provider(&self) -> bool {
-        self.provider.is_some()
-    }
-
-    pub fn base_ref(&self) -> ComparisonBase {
-        self.comparison_base.clone().unwrap_or_else(|| {
-            if self.base_sha.is_empty() {
-                ComparisonBase::Unavailable("No comparison base was recorded".into())
-            } else {
-                ComparisonBase::Selected {
-                    reference: self.base_sha.chars().take(7).collect(),
-                    sha: Ok(self.base_sha.clone()),
-                }
-            }
-        })
-    }
-
     fn bind(&mut self, registration: PathBuf) -> Result<()> {
         self.generation = Some(worktree::bind_generation(&registration)?);
         self.registration = Some(registration);
@@ -127,39 +102,6 @@ impl Member {
     /// Whether this member still owns a path that can be inspected for cleanup.
     pub fn claims_path(&self) -> bool {
         !matches!(self.stage, Stage::Pending | Stage::Removed)
-    }
-}
-
-fn comparison_base(
-    core: &AppState,
-    repo: &Path,
-    base: Option<&str>,
-    recipe_base: Result<Option<String>>,
-) -> ComparisonBase {
-    let env = core.env();
-    let reference = match base {
-        Some(base) => {
-            if base.starts_with("origin/")
-                && let Ok(sha) = worktree::sha(&env, repo, &format!("refs/remotes/{base}"))
-            {
-                return ComparisonBase::Selected {
-                    reference: base.into(),
-                    sha: Ok(sha),
-                };
-            }
-            Ok(base.into())
-        }
-        None => recipe_base.and_then(|base| match base {
-            Some(base) => worktree::recipe_base(&env, repo, &base),
-            None => Ok("refs/remotes/origin/HEAD".into()),
-        }),
-    };
-    match reference {
-        Ok(reference) => ComparisonBase::Selected {
-            sha: worktree::sha(&env, repo, &reference).map_err(|e| e.to_string()),
-            reference: reference.trim_start_matches("refs/remotes/").into(),
-        },
-        Err(error) => ComparisonBase::Unavailable(error.to_string()),
     }
 }
 
@@ -245,9 +187,7 @@ impl MemberState {
             Self::Provisioning => "Worktree not created",
             Self::CopyFailed => "Copy incomplete",
             Self::InstallFailed => "Install incomplete",
-            Self::Removed => "Removed",
-
-            Self::Missing => "Missing",
+            Self::Removed | Self::Missing => "Worktree removed",
             Self::Unavailable => "Unavailable",
             Self::Conflict => "Conflict",
         }
@@ -296,6 +236,7 @@ impl Candidate {
             generation: None,
             provider: None,
         };
+        member.comparison_base = Some(member.base_here(&core.env()));
         member.bind(registration)?;
         Ok(member)
     }
@@ -674,7 +615,7 @@ pub(crate) fn require_free(core: &AppState, path: &Path) -> Result<()> {
     });
     if let Some(owner) = owner {
         return Err(Error::Other(format!(
-            "{} belongs to {owner}. Manage it in Sessions.",
+            "{} belongs to the mission {owner}.",
             path.display()
         )));
     }
@@ -758,21 +699,22 @@ pub fn adopt(core: &AppState, workspace: &str, label: &str, paths: &[String]) ->
 }
 
 pub mod acceptance;
+mod base;
 mod beginning;
 mod candidates;
 mod delete;
 pub mod finish;
 pub mod ledger;
-pub mod mission;
 mod naming;
 mod overlap;
-pub mod plan_loop;
 mod provision;
 pub mod tasks;
-pub use beginning::{Beginning, begin_worktrees};
+pub use base::ComparisonBase;
+use base::comparison_base;
+pub use beginning::{Beginning, Planned, begin_worktrees, branch_for, plan_beginning};
 pub use candidates::candidates;
 use candidates::candidates_for;
-pub use delete::{Plan, Row, Tree, delete_checkouts, delete_preview, delete_record, older_than};
+pub use delete::{Plan, Row, Tree, delete_checkouts, delete_preview, delete_record};
 use naming::name;
 pub use naming::{name_by_prompt, name_mission, rename};
 pub use overlap::{Conflict, Overlap, overlaps, suggest_merge_order};

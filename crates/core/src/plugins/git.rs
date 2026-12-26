@@ -207,17 +207,6 @@ pub fn fetch_git_update(
     })
 }
 
-/// Copies the fetched files at `rev` over `p`, keeping the old consent hash so `p` awaits review.
-pub fn update_git(
-    state: &AppState,
-    p: &Plugin,
-    rev: &str,
-    expected_commit: Option<&str>,
-    cancel: &Cancel,
-) -> Result<Plugin> {
-    fetch_git_update(state, p, rev, expected_commit, cancel)?.replace(state, p)
-}
-
 fn fetch_update_ref(
     state: &AppState,
     url: &str,
@@ -810,6 +799,12 @@ mod tests {
         fs::write(path, text).unwrap();
     }
 
+    fn update_git(state: &AppState, p: &Plugin, upd: &GitUpdate) -> Plugin {
+        let to = Some(upd.next_commit.as_str());
+        let staged = fetch_git_update(state, p, &upd.next_rev, to, &Cancel::default());
+        staged.unwrap().replace(state, p).unwrap()
+    }
+
     /// Creates a bare repo `bare.git` and a working clone `work` to push commits and tags from.
     fn bare_repo(sb: &Sandbox, name: &str) -> (PathBuf, PathBuf) {
         let root = sb.dir.path();
@@ -936,14 +931,7 @@ mod tests {
         assert_eq!(still.state, State::On);
         assert_eq!(still.hash, old_hash);
 
-        let updated = update_git(
-            &sb.state,
-            &p,
-            &upd.next_rev,
-            Some(&upd.next_commit),
-            &Cancel::default(),
-        )
-        .unwrap();
+        let updated = update_git(&sb.state, &p, &upd);
         assert_ne!(updated.hash, old_hash);
         assert_eq!(updated.state, State::Consent);
         assert_eq!(updated.git.as_ref().unwrap().rev, "v0.2.0");
@@ -1014,14 +1002,7 @@ mod tests {
             .unwrap()
             .expect("update available");
         assert_eq!(upd.diff.new_version, "0.2.0");
-        update_git(
-            &sb.state,
-            &broken,
-            &upd.next_rev,
-            Some(&upd.next_commit),
-            &Cancel::default(),
-        )
-        .unwrap();
+        update_git(&sb.state, &broken, &upd);
         let fixed = list(&sb.state, None).unwrap().pop().unwrap();
         assert!(
             !matches!(fixed.state, State::Broken(_)),
@@ -1365,14 +1346,7 @@ source = ["echo", "new"]
         assert_eq!(tag_upd.next_rev, "v0.2.0");
         assert_eq!(tag_upd.next_commit, c_tag);
         assert!(tag_upd.files_changed);
-        let updated = update_git(
-            &sb.state,
-            &p_tag,
-            &tag_upd.next_rev,
-            Some(&tag_upd.next_commit),
-            &Cancel::default(),
-        )
-        .unwrap();
+        let updated = update_git(&sb.state, &p_tag, &tag_upd);
         assert_eq!(updated.git.as_ref().unwrap().commit, c_tag);
         assert_eq!(updated.manifest.version, "0.2.0");
 

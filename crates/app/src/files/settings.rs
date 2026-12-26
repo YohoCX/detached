@@ -14,6 +14,8 @@ use kit::basis::{row, small};
 use kit::controls::{FieldEvent, FieldState, button, field};
 use kit::patterns::{said, setting, settings, settings_page};
 
+use crate::settings::on_host;
+
 pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
         let name = cx.new(|cx| FieldState::new(window, cx).placeholder(".env or *.log"));
@@ -141,7 +143,7 @@ impl Render for Page {
             let show = cx.listener(move |this, _, window, cx| {
                 this.write(shown.clone(), false, window, cx);
             });
-            setting(id("row"), name).control(
+            setting(id("row"), name).file().control(
                 button(id("remove"), "Show again")
                     .disabled(self.busy)
                     .on_click(show),
@@ -161,12 +163,14 @@ impl Render for Page {
             );
         let fault = self.fault.clone();
         let fault = fault.map(|f| said("files.hidden.error", f, Tone::Bad));
-        settings_page("settings.files", "Hidden files", []).child(
-            settings()
-                .child(small("The file tree leaves them out in every repository").dim())
-                .child(add)
-                .children(fault)
-                .children(rows),
-        )
+        settings_page("settings.files", "Hidden files", [])
+            .children(on_host("settings.files.host", &self.scope, cx))
+            .child(
+                settings()
+                    .child(small("The file tree leaves them out in every repository").dim())
+                    .child(add)
+                    .children(fault)
+                    .children(rows),
+            )
     }
 }

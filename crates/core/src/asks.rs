@@ -16,6 +16,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::git::files::folder_name;
 use crate::settings::Settings;
 use crate::state::AppState;
 
@@ -73,7 +74,7 @@ impl Row {
             Row::Name => "Approve a merge request",
             Row::Access => {
                 "Pair or remove a machine, read secrets and tokens, use a profile with secrets, \
-                 trust a repository, let a plugin run something new"
+                 let agents work in a repository, let a plugin run something new"
             }
             Row::Rights => "Change its mode or this list",
         }
@@ -105,10 +106,7 @@ pub struct Allowed {
 impl Allowed {
     /// "merge into main in api".
     pub fn text(&self) -> String {
-        let name = self
-            .repo
-            .as_deref()
-            .and_then(|r| r.rsplit(['/', '\\']).next());
+        let name = self.repo.as_deref().map(folder_name);
         name.map_or_else(
             || self.act.clone(),
             |name| format!("{} in {name}", self.act),

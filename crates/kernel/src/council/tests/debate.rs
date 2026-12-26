@@ -46,7 +46,7 @@ fn judge(f: &Fixture, why: &str) {
     role(f, "judge", &format!("fake: act {s};{}", done()));
 }
 
-fn three_providers(f: &Fixture) {
+pub(super) fn three_providers(f: &Fixture) {
     let fake_acp = detached_acp::testutil::fake();
     detached_acp::testutil::install_as(&f.core, CODEX.adapter().unwrap(), &fake_acp, "2.6.0");
     let fake_claude = detached_core::testutil::claude::fake();

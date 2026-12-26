@@ -1,7 +1,7 @@
 # Design: "Stillness" approved as drawn, popups in the window, one native HUD
 
-2026-11-27, the owner: the canvas approved, its open questions left to the agent. Canvases and
-notes: `docs/design/`.
+2026-11-27, the owner: the canvas approved, its open questions left to the agent. The look is replaced
+by [Graphite](2026-12-22-graphite-and-grounds.md); its canvases are deleted.
 
 - Stillness: monochrome at rest, color only for a signal (amber waits for you, green ready to
   accept, red failure). Cards have no border and no colored stripe: a card is a step of background

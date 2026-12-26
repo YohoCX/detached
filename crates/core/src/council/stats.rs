@@ -156,7 +156,7 @@ fn pct(a: usize, n: usize) -> usize {
 }
 
 fn millions(t: u64) -> String {
-    format!("{:.1} M", t as f64 / 1e6)
+    format!("{:.1}M", t as f64 / 1e6)
 }
 
 /// The one change the numbers suggest, with the number behind it.

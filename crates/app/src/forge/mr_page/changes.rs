@@ -10,8 +10,8 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Task, Window, div,
 };
 use kernel::calls::{ForgeRead, ForgeView, MrComparison};
-use kit::basis::{Icon, row as line, small, tiny};
-use kit::controls::{button, tip};
+use kit::basis::{Icon, column, row as line, small, tiny};
+use kit::controls::{button, search, tip};
 use kit::diff::{Line, Side as Half};
 use kit::tokens::{ICON_SMALL, height, space};
 
@@ -19,6 +19,7 @@ use super::super::mr::{is_gitlab, links};
 use super::super::thread::{DraftKey, Thread};
 use super::{MrPage, Refs, Tab, views, words};
 use crate::files::{self, Annotation, DiffDoc, DiffOptions, DiffView};
+use crate::util::{MANY, fuzzy};
 
 impl MrPage {
     /// Shows `f`'s diff; on GitHub its hunks load meanwhile.
@@ -175,6 +176,13 @@ impl MrPage {
         cx.notify();
     }
 
+    /// The files that the list is narrowed to.
+    fn found<'a>(&self, r: &'a MrComparison, cx: &App) -> Vec<&'a FileChange> {
+        let typed = self.find.read(cx).value();
+        let found = fuzzy::filter(&r.files, &typed, |f| &f.path);
+        found.into_iter().map(|hit| hit.item).collect()
+    }
+
     pub(super) fn changes(&self, r: &MrComparison, cx: &mut Context<Self>) -> AnyElement {
         if r.files.is_empty() {
             return words("mr.no_files", "It changes no files.");
@@ -184,18 +192,15 @@ impl MrPage {
             let threads = self.threads.iter().filter(|_| !r.moved);
             threads.filter(on).count()
         };
-        let rows = r.files.iter().enumerate().map(|(i, f)| {
-            let (n, picked) = (count(f), f.clone());
-            let row = files::changed_row(("file", i), &f.path, f)
+        let shown = self.found(r, cx);
+        let rows = shown.iter().enumerate().map(|(i, f)| {
+            let (n, picked) = (count(f), (*f).clone());
+            let row = files::changed_row(("file", i), f)
                 .picked(self.file.as_ref().is_some_and(|x| x.path == f.path))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     window.focus(&this.list, cx);
                     this.pick(picked.clone(), cx);
                 }));
-            let row = match &f.orig_path {
-                Some(from) => row.tip(format!("{from} → {}", f.path)),
-                None => row,
-            };
             if n == 0 {
                 return row;
             }
@@ -230,12 +235,17 @@ impl MrPage {
             .justify_between()
             .child(small(head).dim())
             .children(review);
+        let find = (r.files.len() > MANY).then(|| {
+            let find = search("mr.find", &self.find, files::FIND, cx);
+            div().p(space::XS).child(find)
+        });
+        let head = column().gap_0().child(head).children(find);
         let at = (self.file.as_ref())
-            .and_then(|f| r.files.iter().position(|x| x.path == f.path))
+            .and_then(|f| shown.iter().position(|x| x.path == f.path))
             .unwrap_or(0);
         let go = |this: &mut Self, to: usize, cx: &mut Context<Self>| {
             if let Refs::Ready(r) = &this.refs
-                && let Some(file) = r.files.get(to).cloned()
+                && let Some(file) = this.found(r, cx).get(to).copied().cloned()
             {
                 this.pick(file, cx);
             }

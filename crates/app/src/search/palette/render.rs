@@ -1,5 +1,6 @@
 //! The palette over the window and its keys.
 
+use kernel::own::own;
 use std::rc::Rc;
 
 use gpui_kit::base::ElementExt;
@@ -14,7 +15,7 @@ use kit::patterns::palette;
 use super::items::resolve_sel;
 use super::{
     AttachExternalDoc, HandoverPlaces, Item, Mode, NextGroup, Palette, PaletteMoveDown,
-    PaletteMoveUp, PrevGroup, Row, RowMenu, Search, close,
+    PaletteMoveUp, PrevGroup, Row, RowMenu, Search, close, scope,
 };
 use crate::actions;
 use crate::keymap;
@@ -41,9 +42,9 @@ impl Palette {
 
     fn repo_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let this = cx.entity();
-        let scope = cx.global::<Search>().scope.clone();
+        let scope = scope(cx);
         let pick = move |next, window: &mut Window, cx: &mut gpui_kit::App| {
-            cx.global_mut::<Search>().scope = next;
+            own::<Search>(cx).scope = next;
             let input = this.read(cx).input.clone();
             input.update(cx, |s, cx| s.focus(window, cx));
         };

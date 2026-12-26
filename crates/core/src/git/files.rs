@@ -104,6 +104,11 @@ pub fn slashed(p: &str) -> String {
     }
 }
 
+/// The last segment of a disk path, which may use `\` on Windows.
+pub fn folder_name(p: &str) -> &str {
+    p.split(['/', '\\']).rfind(|s| !s.is_empty()).unwrap_or(p)
+}
+
 pub fn list_files(env: &Env, repo: &Path, rev: Option<&str>) -> Result<Vec<FileEntry>> {
     let files = paths(env, repo, rev)?;
     let changes = match rev {
@@ -314,6 +319,12 @@ pub fn children(repo: &Path, dir: &str, settings: &TreeSettings) -> Result<Vec<F
 mod tests {
     use super::*;
     use crate::git::testutil::Sandbox;
+
+    #[test]
+    fn a_folder_is_named_by_its_last_segment() {
+        assert_eq!(folder_name("/home/me/dev/"), "dev");
+        assert_eq!(folder_name(r"C:\me\dev\"), "dev");
+    }
 
     #[test]
     fn worktree_listing_respects_gitignore_and_carries_status() {

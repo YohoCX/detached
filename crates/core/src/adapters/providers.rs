@@ -1,6 +1,8 @@
 use semver::Version;
 
+use super::Config;
 use crate::backend;
+use crate::error::{Error, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Launch {
@@ -61,7 +63,7 @@ pub struct Provider {
     /// Run in a terminal tab, the CLI's name first.
     pub login: &'static [&'static str],
     /// The vendor's installer as typed in a shell: Unix, then Windows.
-    pub installer: Option<[&'static str; 2]>,
+    pub installer: [&'static str; 2],
     /// Passed from the app's env when set: the login, cloud and proxy variables the provider
     /// documents.
     pub env: &'static [&'static str],
@@ -113,13 +115,6 @@ impl Provider {
         match self.launch {
             Launch::AcpAdapter { cli_var, .. } => Some(cli_var),
             Launch::Direct | Launch::AcpCli { .. } => None,
-        }
-    }
-
-    pub const fn acp_args(&self) -> &'static [&'static str] {
-        match self.launch {
-            Launch::AcpCli { args } => args,
-            Launch::Direct | Launch::AcpAdapter { .. } => &[],
         }
     }
 
@@ -192,10 +187,10 @@ pub static CLAUDE: Provider = Provider {
     cli: "claude",
     min_cli: Version::new(2, 1, 322),
     login: &["claude", "/login"],
-    installer: Some([
+    installer: [
         "curl -fsSL https://claude.ai/install.sh | bash",
         "irm https://claude.ai/install.ps1 | iex",
-    ]),
+    ],
     env: &[
         "CLAUDE_CONFIG_DIR",
         "CLAUDE_CODE_TMPDIR",
@@ -272,7 +267,10 @@ pub static CODEX: Provider = Provider {
     cli: "codex",
     min_cli: Version::new(0, 166, 0),
     login: &["codex", "login"],
-    installer: None,
+    installer: [
+        "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+        "irm https://chatgpt.com/codex/install.ps1 | iex",
+    ],
     env: &["CODEX_HOME"],
     trust: &[".codex/**", ".agents/skills/*/SKILL.md"],
     modes: &[
@@ -316,7 +314,10 @@ pub static ANTIGRAVITY: Provider = Provider {
     cli: "agy",
     min_cli: Version::new(1, 5, 0),
     login: &["agy", "acp", "--login"],
-    installer: None,
+    installer: [
+        "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+        "irm https://antigravity.google/cli/install.ps1 | iex",
+    ],
     env: &[
         "GEMINI_API_KEY",
         "GOOGLE_API_KEY",
@@ -366,6 +367,21 @@ pub(crate) fn parse_tool_kind(raw: &str) -> Option<backend::ToolKind> {
 
 pub const fn default_provider() -> &'static Provider {
     &CLAUDE
+}
+
+impl Config {
+    /// The provider of `id`, or why it cannot work.
+    pub fn on(&self, id: &str) -> Result<&'static Provider> {
+        let provider = PROVIDERS.into_iter().find(|p| p.id == id);
+        let provider = provider.ok_or_else(|| Error::Other(format!("No provider {id}.")))?;
+        match self.shows(provider) {
+            true => Ok(provider),
+            false => Err(Error::Other(format!(
+                "{} is off in Settings › Installed agents.",
+                provider.name
+            ))),
+        }
+    }
 }
 
 #[cfg(test)]

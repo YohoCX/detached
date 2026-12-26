@@ -3,7 +3,7 @@ use std::time::Duration;
 use detached_core::error::{Error, Result};
 use gpui::{App, Task};
 
-use super::{Call, Reply, Scope, WriteOutcome, invalid, offline, written};
+use super::{Call, Reply, Scope, WriteOutcome, invalid, written};
 use crate::remote::{self, within};
 use crate::update::{self, HostAction, HostStatus};
 
@@ -52,7 +52,7 @@ impl Scope {
         } else if let Some(Some(ticket)) = self.stamp() {
             Some(ticket.boot)
         } else {
-            return Task::ready(Err(offline()));
+            return Task::ready(Err(self.away()));
         };
         let target = HostUpdateTarget {
             scope: self.clone(),

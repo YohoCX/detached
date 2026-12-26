@@ -3,6 +3,7 @@
 use gpui_kit::base::dock::PanelView;
 use gpui_kit::{App, Entity, Focusable, Window};
 use kernel::doc::Doc;
+use kernel::own::{own, owned};
 use kernel::workspace::Workspace;
 
 use super::held::{self, Held};
@@ -19,7 +20,7 @@ pub(super) fn is_tool(doc: &Doc) -> bool {
 }
 
 fn current(cx: &App) -> Option<&Held> {
-    cx.try_global::<Layouts>()?.files.get(&layout_key(cx))
+    owned::<Layouts>(cx)?.files.get(&layout_key(cx))
 }
 
 /// The open files of the current session and which of them is in sight.
@@ -85,7 +86,7 @@ fn show(doc: Doc, keep: bool, window: &mut Window, cx: &mut App) -> Option<Entit
         None => {
             let tab = DocTab::new(doc, kind, panes::Open::live(keep), cx);
             let key = layout_key(cx);
-            let held = cx.global_mut::<Layouts>().files.entry(key).or_default();
+            let held = own::<Layouts>(cx).files.entry(key).or_default();
             held.tabs.push(tab);
             held.tabs.len() - 1
         }
@@ -95,7 +96,7 @@ fn show(doc: Doc, keep: bool, window: &mut Window, cx: &mut App) -> Option<Entit
 
 fn select(at: usize, window: &mut Window, cx: &mut App) -> Option<Entity<DocTab>> {
     let key = layout_key(cx);
-    cx.global_mut::<Layouts>().files.get_mut(&key)?.shown = at;
+    own::<Layouts>(cx).files.get_mut(&key)?.shown = at;
     super::chats::leave(cx);
     super::terminals::leave(cx);
     let tab = file(cx)?;
@@ -124,16 +125,70 @@ fn focus_file(window: &mut Window, cx: &mut App) {
     }
 }
 
+fn has_keyboard(cx: &App) -> bool {
+    Workspace::get(cx).shown().is_some_and(is_file) && !super::chat_focused(cx)
+}
+
+/// The files in one strip and which of them is in sight: a repository's page shows its own alone.
+fn strip(window: &mut Window, cx: &mut App) -> (Vec<Entity<DocTab>>, usize) {
+    let (mut tabs, at) = files(cx);
+    let Some(shown) = tabs.get(at).cloned() else {
+        return (tabs, at);
+    };
+    let mut on_page = |tab: &Entity<DocTab>| {
+        let doc = tab.read(cx).doc.clone();
+        hooks::on_file_page(&doc, window, cx)
+    };
+    let here = on_page(&shown);
+    tabs.retain(|tab| on_page(tab) == here);
+    let at = tabs.iter().position(|tab| *tab == shown).unwrap_or(0);
+    (tabs, at)
+}
+
 /// Goes to a file next to the one in sight; false when the files do not have the keyboard.
 pub(super) fn step(by: isize, window: &mut Window, cx: &mut App) -> bool {
-    let (tabs, at) = files(cx);
-    let shown = Workspace::get(cx).shown().is_some_and(is_file);
-    if tabs.len() < 2 || !shown || super::chat_focused(cx) {
+    if !has_keyboard(cx) {
+        return false;
+    }
+    let (tabs, at) = strip(window, cx);
+    if tabs.len() < 2 {
         return false;
     }
     let at = (at as isize + by).rem_euclid(tabs.len() as isize) as usize;
     select_file(&tabs[at], window, cx);
     true
+}
+
+/// Moves the file in sight one place along its strip; false when the files do not have the keyboard.
+pub(super) fn shift(by: isize, window: &mut Window, cx: &mut App) -> bool {
+    if !has_keyboard(cx) {
+        return false;
+    }
+    let (tabs, at) = strip(window, cx);
+    if let Some(to) = at.checked_add_signed(by).and_then(|to| tabs.get(to)) {
+        move_file(&tabs[at], to, window, cx);
+    }
+    true
+}
+
+/// Puts an open file in the place of another and shows it.
+pub(crate) fn move_file(
+    tab: &Entity<DocTab>,
+    to: &Entity<DocTab>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let tabs = files(cx).0;
+    let place = |of| tabs.iter().position(|t| t == of);
+    let (Some(from), Some(to)) = (place(tab), place(to)) else {
+        return;
+    };
+    let key = layout_key(cx);
+    if let Some(held) = own::<Layouts>(cx).files.get_mut(&key) {
+        let tab = held.tabs.remove(from);
+        held.tabs.insert(to, tab);
+    }
+    select_file(tab, window, cx);
 }
 
 pub(crate) fn close_other_files(tab: &Entity<DocTab>, window: &mut Window, cx: &mut App) {
@@ -144,7 +199,7 @@ pub(crate) fn close_other_files(tab: &Entity<DocTab>, window: &mut Window, cx: &
 
 /// Drops the tab when it is an open file; false when it is not.
 pub(super) fn remove(tab: &Entity<DocTab>, window: &mut Window, cx: &mut App) -> bool {
-    let Some(key) = held::remove(cx.global_mut::<Layouts>().files.iter_mut(), tab) else {
+    let Some(key) = held::remove(own::<Layouts>(cx).files.iter_mut(), tab) else {
         return false;
     };
     let was_shown = Workspace::get(cx).shown() == Some(&tab.read(cx).doc);

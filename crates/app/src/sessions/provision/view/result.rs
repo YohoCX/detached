@@ -1,5 +1,6 @@
 //! How the worktrees of a mission came out, and what can be done where one did not.
 
+use detached_core::said::Step;
 use detached_core::sessions::{Member, Stage, Workset};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{Context, Div, Entity, ParentElement, Styled, Window};
@@ -10,13 +11,13 @@ use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{code, column, row, spinner_in, tiny};
 use kit::controls::{Button, FieldState, button, dot};
-use kit::patterns::{ListRow, list_row};
+use kit::patterns::{ListRow, list_row, named};
 use kit::tokens::{ICON_SMALL, space};
 
-use super::super::{Manage, Sheet, drop_members_now, manage};
-use super::{named, progress, quiet, warning};
+use super::super::{Sheet, drop_members_now};
+use super::{progress, quiet, warning};
 use crate::sessions::away::archive_now;
-use crate::util::folder_name;
+use crate::settings;
 
 fn whole(m: &Member) -> bool {
     m.state.usable() && m.stage == Stage::Ready
@@ -63,9 +64,11 @@ impl Sheet {
     ) -> Div {
         let op = self.current_op(cx).filter(|op| op.repo == m.repo);
         let steps = m.steps.iter().map(|step| {
-            let failed = step.starts_with("Fetch failed");
-            let tone = if failed { Tone::Waits } else { Tone::Dim };
-            tiny(step.clone()).tone(tone).wraps()
+            let tone = match step {
+                Step::FetchFailed(_) => Tone::Waits,
+                Step::Other(_) => Tone::Dim,
+            };
+            tiny(step.to_string()).tone(tone).wraps()
         });
         let error = m.error.as_deref().map(|e| {
             let (words, log) = e.split_once('\n').unwrap_or((e, ""));
@@ -97,17 +100,13 @@ impl Sheet {
         scope: &Scope,
         cx: &Context<Self>,
     ) -> ListRow {
-        let name = folder_name(Workspace::get(cx).name_of_in(scope.id(), &m.repo));
+        let name = Workspace::get(cx).name_of_in(scope.id(), &m.repo);
         let label = match &m.branch {
             Some(branch) => format!("{name} · {branch}"),
             None => name.to_owned(),
         };
-        let state = match m.state.is_gone() {
-            true => "Worktree removed",
-            false => m.state.label(),
-        };
         let line = list_row(("sessions.result.repo", i), label)
-            .aside(state.to_lowercase())
+            .aside(m.state.label().to_lowercase())
             .tip(m.path.clone());
         match (runs, whole(m), m.error.is_some()) {
             (true, ..) => line.leading(spinner_in(ICON_SMALL, Tone::Runs.color(cx))),
@@ -138,7 +137,7 @@ impl Sheet {
                 .when(scope.id().is_local(), |d| {
                     d.child(terminal(i, m, scope, set, cx))
                 })
-                .child(remove(i, m, scope, set)),
+                .child(remove(i, m, scope, set, cx)),
             false if set.archived.is_none() => acts.child(drop_out(i, m, set, cx)),
             false => acts,
         };
@@ -190,14 +189,14 @@ fn terminal(i: usize, m: &Member, scope: &Scope, set: &Workset, cx: &Context<She
         }))
 }
 
-fn remove(i: usize, m: &Member, scope: &Scope, set: &Workset) -> Button {
+fn remove(i: usize, m: &Member, scope: &Scope, set: &Workset, cx: &Context<Sheet>) -> Button {
     let (scope, set, repo) = (scope.clone(), set.clone(), m.repo.clone());
     button(("sessions.removeFailed", i), "Remove this worktree")
         .bad()
-        .on_click(move |_, _, cx| {
-            let only = Manage::Cleanup(Some(repo.clone()));
-            manage(scope.clone(), set.clone(), only, cx);
-        })
+        .on_click(cx.listener(move |s, _, window, cx| {
+            s.close(cx);
+            settings::take_out(scope.clone(), &set, repo.clone(), window, cx);
+        }))
 }
 
 fn drop_out(i: usize, m: &Member, set: &Workset, cx: &Context<Sheet>) -> Button {

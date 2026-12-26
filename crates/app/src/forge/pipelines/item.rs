@@ -11,33 +11,26 @@ use kernel::resource::Resource;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, column, row, small, tiny};
-use kit::controls::{dot, icon_button, tag, tip};
+use kit::controls::{icon_button, tag, tip};
+use kit::fmt::took;
 use kit::patterns::{ListRow, list_row};
-use kit::tokens::{ICON_SMALL, height, space};
+use kit::tokens::{height, space};
 
+use super::super::api::{mark, word};
 use super::super::job_log::JobLog;
 use super::super::mr::beside_chat;
-use super::super::{name, now, pipeline_tone};
+use super::super::{name, now};
+use super::Pipelines;
 use super::keys::Held;
-use super::{Pipelines, status_word};
 use crate::util::{ago, when};
-
-fn clock(secs: u64) -> String {
-    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
-    if h > 0 {
-        format!("{h}:{m:02}:{s:02}")
-    } else {
-        format!("{m}:{s:02}")
-    }
-}
 
 fn status_label(p: &Pipeline) -> String {
     if p.status == PipelineStatus::Running
         && let Some(started) = p.started
     {
-        return format!("Running {}", clock((now() - started).max(0) as u64));
+        return format!("Running {}", took(Some((now() - started).max(0) as u64)));
     }
-    status_word(&p.status).into()
+    word(&p.status).into()
 }
 
 fn pipeline_ref(ref_: &str) -> SharedString {
@@ -54,20 +47,6 @@ fn pipeline_ref(ref_: &str) -> SharedString {
     ref_.to_owned().into()
 }
 
-pub(in super::super) fn status_dot(status: &PipelineStatus) -> AnyElement {
-    if *status == PipelineStatus::Skipped {
-        return div().flex_none().size(ICON_SMALL).into_any_element();
-    }
-    let word = status_word(status);
-    div()
-        .id("status")
-        .test_support()
-        .aria_label(word)
-        .flex_none()
-        .child(dot(pipeline_tone(status), word))
-        .into_any_element()
-}
-
 impl Pipelines {
     pub(super) fn row(
         &self,
@@ -79,9 +58,7 @@ impl Pipelines {
     ) -> ListRow {
         let sha = kit::fmt::short_sha(&p.sha, 8).to_string();
         let end = p.finished.unwrap_or_else(now);
-        let dur_text = p
-            .started
-            .map(|s| kit::fmt::took(Some((end - s).max(0) as u64)));
+        let dur_text = p.started.map(|s| took(Some((end - s).max(0) as u64)));
         let age_text = (p.created > 0).then(|| ago(p.created, now()));
         let mut meta = p.source.clone();
         if p.created > 0 {
@@ -127,7 +104,7 @@ impl Pipelines {
         let toggle_repo = repo.to_string();
         let p1 = p.clone();
         let mut item_row = list_row(row_id, pipeline_ref(&p.ref_))
-            .leading(status_dot(&p.status))
+            .leading(mark(&p.status, cx))
             .tip(row_tip)
             .trailing(trailing)
             .picked(is_expanded)
@@ -266,13 +243,13 @@ impl Pipelines {
         inline_stage: Option<(usize, &Stage)>,
         cx: &Context<Self>,
     ) -> ListRow {
-        let duration = kit::fmt::took(j.duration);
+        let duration = took(j.duration);
         let open = self.opens(repo, p, j);
         let inline_name = inline_stage.filter(|(_, g)| !g.name.eq_ignore_ascii_case(&j.name));
         let lead = row()
             .flex_none()
             .gap(space::SM)
-            .child(status_dot(&j.status))
+            .child(mark(&j.status, cx))
             .when_some(inline_name, |r, (i, g)| {
                 r.child(
                     div()
@@ -376,7 +353,7 @@ impl Pipelines {
                         .test_support()
                         .aria_label(g.name.clone())
                         .tooltip(tip(g.name.clone()))
-                        .child(status_dot(&g.status))
+                        .child(mark(&g.status, cx))
                         .child(
                             div()
                                 .flex_1()

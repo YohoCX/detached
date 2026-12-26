@@ -1,6 +1,7 @@
 //! Quick Look over the window, and the alerts of what waits.
 
 pub(crate) mod alerts;
+mod ask_window;
 pub(crate) mod quick_look;
 
 use gpui_kit::{App, Window};

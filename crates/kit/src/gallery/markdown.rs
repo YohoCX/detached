@@ -31,6 +31,13 @@ fn is_old(invoice: &Invoice, today: Date) -> bool {
 | 2026 | 21,950 | 1.6 GB |
 "#;
 
+const WIDE: &str = "\
+| Service | Who looks at it | Before | After | What the bank answered |
+| --- | --- | ---: | ---: | --- |
+| `customer_notification_preferences` | Payments | 812 ms | 46 ms | It takes the card again |
+| `international_settlement` | Platform | 640 ms | 51 ms | It asks to try again in an hour |
+";
+
 const DIAGRAM: &str = "```mermaid\ngraph LR\n  Order --> Invoice --> Archive\n```";
 const BROKEN: &str = "```mermaid\ngraph LR; Order -->\n```";
 
@@ -58,6 +65,10 @@ pub(super) const SECTIONS: &[Section] = &[Section {
         Cell {
             state: "An answer",
             draw: |w, cx| text("m.answer", ANSWER, sheet::WIDE, w, cx),
+        },
+        Cell {
+            state: "A table wider than its place",
+            draw: |w, cx| text("m.wide", WIDE, sheet::USUAL, w, cx),
         },
         Cell {
             state: "A diagram",

@@ -1,5 +1,6 @@
 mod words;
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -10,7 +11,7 @@ use detached_core::git::testutil::Sandbox;
 use detached_core::types::RepoInfo;
 use futures::channel::mpsc;
 use futures::{FutureExt, StreamExt};
-use gpui::{Entity, TestAppContext};
+use gpui::{Entity, Task, TestAppContext};
 
 use crate::activity::Activity;
 use crate::agents;
@@ -19,7 +20,9 @@ use crate::chat;
 use crate::council::fixes;
 use crate::council::live as council;
 use crate::inbox;
+use crate::resource::{self, Interest, On, Policy};
 use crate::settings::Settings;
+use crate::usage::Recorded;
 use crate::waiting;
 use crate::workset::acceptance;
 use crate::workspace::Workspace;
@@ -39,7 +42,7 @@ const REPO: &str = "/host/repo";
 fn relay_changes_wait_for_the_settings_acknowledgement(cx: &mut TestAppContext) {
     let (sub, wait) = cx.update(|cx| {
         let scope = ScopeId::local("workspace".into());
-        let (sub, _) = Subscription::new(scope, Some("peer".into()), cx);
+        let (sub, _) = Subscription::new(scope, Some("peer".into()), Version::current(), cx);
         (sub, wait_for_settings(2, cx))
     });
     cx.run_until_parked();
@@ -81,14 +84,16 @@ fn snapshot(status: &str, revision: u64, repo: &str) -> Snapshot {
             }],
             aliases: HashMap::new(),
             sessions: Vec::new(),
-        },
-        statuses: [(repo.into(), Err(status.into()))].into(),
+        }
+        .into(),
+        statuses: Arc::new([(repo.into(), Err(status.into()))].into()),
         settings: (
             revision,
             detached_core::settings::Settings {
                 git_path: Some(status.into()),
                 ..Default::default()
-            },
+            }
+            .into(),
         ),
         agents: agents::Projection::default(),
         ops: Vec::new(),
@@ -102,6 +107,7 @@ fn snapshot(status: &str, revision: u64, repo: &str) -> Snapshot {
         fixes: fixes::Snapshot::default(),
         messages: inbox::View::default(),
         history: 0,
+        recorded: 0,
     }
 }
 
@@ -116,7 +122,7 @@ async fn welcome(host: &mut Pipe, ticket: &Ticket, snapshot: Snapshot) {
     host.send(&Frame {
         ticket: ticket.clone(),
         seq: 0,
-        body: Body::Snapshot(snapshot),
+        body: Body::Snapshot(Box::new(snapshot)),
         invalidations: BTreeSet::new(),
         device_changes: Vec::new(),
     })
@@ -150,17 +156,17 @@ fn stale_frames_leave_the_mirror_alone_and_a_gap_takes_a_fresh_snapshot(cx: &mut
     let repo = cx.update(|cx| {
         Workspace::global(cx).update(cx, |workspace, cx| {
             workspace.switch_scope(&scope, cx);
-            workspace.repo(REPO).unwrap().clone()
+            workspace.view(cx).repo(REPO).unwrap().clone()
         })
     });
 
     let status = |ticket: &Ticket, seq, value: Option<&str>| Frame {
         ticket: ticket.clone(),
         seq,
-        body: Body::Update(Patch {
+        body: Body::Update(Box::new(Patch {
             statuses: [(REPO.to_string(), value.map(|s| Err(s.into())))].into(),
             ..Patch::default()
-        }),
+        })),
         invalidations: BTreeSet::new(),
         device_changes: Vec::new(),
     };
@@ -204,6 +210,64 @@ fn stale_frames_leave_the_mirror_alone_and_a_gap_takes_a_fresh_snapshot(cx: &mut
             Some("fresh")
         );
     });
+}
+
+#[gpui::test]
+fn a_turn_counted_on_a_host_is_read_again_here_and_not_sent_back(cx: &mut TestAppContext) {
+    let _client = crate::boot(cx);
+    let (remote, mut pipes) = mock(cx);
+    let foreground = cx.foreground_executor();
+    let mut feed = foreground.block_test(pipes.next()).unwrap();
+    let ticket = ticket("boot", 1);
+    foreground.block_test(welcome(&mut feed, &ticket, snapshot("", 1, REPO)));
+    let reads = Rc::new(Cell::new(0));
+    let woken = Rc::new(Cell::new(0));
+    let _held = cx.update(|cx| {
+        let scope = remote.read(cx).scope().clone();
+        let (reads, woken) = (reads.clone(), woken.clone());
+        let chats = resource::named(
+            cx,
+            scope,
+            "chats".into(),
+            Policy {
+                fresh_for: None,
+                poll: None,
+            },
+            vec![On::Turns],
+            move |_, _| {
+                reads.set(reads.get() + 1);
+                Task::ready(Ok(()))
+            },
+        );
+        let seen = cx.observe_global::<Recorded>(move |_| woken.set(woken.get() + 1));
+        (Interest::new(chats, cx), seen)
+    });
+    cx.run_until_parked();
+    let (read, counted) = (
+        reads.get(),
+        cx.update(|cx| cx.default_global::<Recorded>().0),
+    );
+    cx.run_until_parked();
+    woken.set(0);
+
+    foreground.block_test(async {
+        let body = Body::Update(Box::new(Patch {
+            recorded: true,
+            ..Patch::default()
+        }));
+        let frame = Frame {
+            ticket,
+            seq: 1,
+            body,
+            invalidations: BTreeSet::new(),
+            device_changes: Vec::new(),
+        };
+        feed.send(&frame).await.unwrap();
+        assert_eq!(feed.recv::<u64>().await.unwrap(), 1);
+    });
+    cx.run_until_parked();
+    assert_eq!((reads.get(), woken.get()), (read + 1, 1));
+    cx.read(|cx| assert_eq!(cx.global::<Recorded>().0, counted));
 }
 
 #[gpui::test]
@@ -295,7 +359,7 @@ fn a_different_build_on_the_same_protocol_links_both_ways(cx: &mut TestAppContex
         feed.send(&Frame {
             ticket: ticket("boot", 1),
             seq: 0,
-            body: Body::Snapshot(snapshot("initial", 1, REPO)),
+            body: Body::Snapshot(Box::new(snapshot("initial", 1, REPO))),
             invalidations: BTreeSet::new(),
             device_changes: Vec::new(),
         })
@@ -590,7 +654,7 @@ fn devices_pair_once_and_the_host_cuts_revoked_and_disabled_links(cx: &mut TestA
         stolen,
         &local.workspace,
         Some(owner_ticket.clone()),
-        "subscription",
+        "was renewed",
     ));
 
     assert!(matches!(
@@ -734,7 +798,7 @@ fn expired_and_denied_knocks_cannot_be_approved(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_slow_reader_gets_one_fresh_snapshot_after_acknowledging(cx: &mut TestAppContext) {
+fn a_slow_reader_gets_only_what_changed_after_acknowledging(cx: &mut TestAppContext) {
     let mut host = cx.new_app();
     let sandbox = Sandbox::new();
     sandbox.git(sandbox.dir.path(), &["init", "-q", "repo"]);
@@ -791,14 +855,65 @@ fn a_slow_reader_gets_one_fresh_snapshot_after_acknowledging(cx: &mut TestAppCon
     foreground.block_test(reader.send(&0u64)).unwrap();
     tick(cx, crate::blocking::FRAME);
     let frame = foreground.block_test(reader.recv()).unwrap();
-    assert!(
-        matches!(frame, Frame { ticket, seq: 1, body: Body::Snapshot(snapshot), .. }
-        if ticket == first && snapshot.statuses.get(&path) == Some(&Err("63".into())))
-    );
+    let Frame {
+        ticket,
+        seq: 1,
+        body: Body::Update(patch),
+        ..
+    } = frame
+    else {
+        panic!("expected an update");
+    };
+    assert_eq!(ticket, first);
+    assert_eq!(patch.statuses.get(&path), Some(&Some(Err("63".into()))));
+    assert!(patch.listing.is_none() && patch.settings.is_none());
     assert!(matches!(
         reader.rx.try_recv(),
         Err(mpsc::TryRecvError::Empty)
     ));
+}
+
+#[gpui::test]
+fn messages_go_in_parts_and_whole_to_an_older_client(cx: &mut TestAppContext) {
+    let mut host = cx.new_app();
+    let _dir = crate::boot(&mut host);
+    crate::wait_until(&mut host, crate::settings::loaded);
+    let workspace = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+    let foreground = cx.foreground_executor();
+    for level in [0, 1] {
+        let (mut reader, writer) = Pipe::pair();
+        let _server = host.update(|cx| serve_local(cx, writer));
+        let version = Version {
+            level,
+            ..Version::current()
+        };
+        foreground.block_test(async {
+            reader
+                .send(&Request::Subscribe {
+                    workspace: workspace.clone(),
+                    version,
+                })
+                .await
+                .unwrap();
+            reader.recv::<Welcome>().await.unwrap();
+            let first: Frame = reader.recv().await.unwrap();
+            assert!(matches!(first.body, Body::Snapshot(_)));
+            reader.send(&0u64).await.unwrap();
+        });
+        host.update(|cx| inbox::join(cx, &format!("agent-{level}"), Some("parts".into())));
+        let (whole, parts) = foreground.block_test(async {
+            loop {
+                let frame: Frame = reader.recv().await.unwrap();
+                reader.send(&frame.seq).await.unwrap();
+                if let Body::Update(patch) = frame.body
+                    && (patch.messages.is_some() || !patch.mail.is_empty())
+                {
+                    return (patch.messages.is_some(), !patch.mail.is_empty());
+                }
+            }
+        });
+        assert_eq!((whole, parts), (level == 0, level == 1));
+    }
 }
 
 #[gpui::test]
@@ -1059,7 +1174,7 @@ fn vanished_worktree_branch_reload_raises_no_remote_activity_error(cx: &mut Test
     host.update(|cx| {
         Workspace::global(cx).update(cx, |w, cx| {
             w.session_saved(&ws, set, true, cx);
-            w.hold_in(&host_scope, &wt_str, cx);
+            Workspace::sources(cx).update(cx, |s, cx| s.hold_in(&host_scope, &wt_str, cx));
         });
     });
 
@@ -1147,20 +1262,16 @@ fn vanished_worktree_branch_reload_raises_no_remote_activity_error(cx: &mut Test
     crate::wait_until(cx, |cx| crate::activity::quiet(cx, ""));
 }
 
-#[gpui::test]
-fn older_host_answers_that_it_does_not_know_plugins_for_files(cx: &mut TestAppContext) {
-    let _client = crate::boot(cx);
+/// A host whose version says nothing of what came after 0.11.0, and its feed.
+fn older_host(cx: &TestAppContext) -> (Entity<Remote>, mpsc::UnboundedReceiver<Pipe>, Pipe) {
     let (remote, mut pipes) = mock(cx);
     let foreground = cx.foreground_executor();
     let mut feed = foreground.block_test(pipes.next()).unwrap();
-
-    // Simulate an older host whose Version JSON omits `plugin_files`.
     let legacy: Version = serde_json::from_value(serde_json::json!({
         "protocol": Version::current().protocol,
         "build": "0.11.0"
     }))
     .unwrap();
-    assert!(!legacy.plugin_files);
     foreground.block_test(async {
         assert!(matches!(
             feed.recv().await.unwrap(),
@@ -1170,7 +1281,7 @@ fn older_host_answers_that_it_does_not_know_plugins_for_files(cx: &mut TestAppCo
         feed.send(&Frame {
             ticket: ticket("boot-old", 1),
             seq: 0,
-            body: Body::Snapshot(snapshot("ok", 1, REPO)),
+            body: Body::Snapshot(Box::new(snapshot("ok", 1, REPO))),
             invalidations: BTreeSet::new(),
             device_changes: Vec::new(),
         })
@@ -1179,7 +1290,58 @@ fn older_host_answers_that_it_does_not_know_plugins_for_files(cx: &mut TestAppCo
         assert_eq!(feed.recv::<u64>().await.unwrap(), 0);
     });
     cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Online));
+    (remote, pipes, feed)
+}
 
+#[gpui::test]
+fn an_older_host_keeps_a_stopped_finish_and_archives_an_ended_chat_when_told(
+    cx: &mut TestAppContext,
+) {
+    use crate::calls::{Call, ChatAction, HistoryEdit};
+
+    let _client = crate::boot(cx);
+    let (remote, mut pipes, _feed) = older_host(cx);
+    let foreground = cx.foreground_executor();
+    let scope = cx.read(|cx| remote.read(cx).scope().clone());
+    let drop = detached_core::sessions::finish::Edit::Drop { id: "1".into() };
+    let refused = foreground.block_test(cx.update(|cx| scope.edit_finish(cx, drop)));
+    let why = refused.unwrap_err().to_string();
+    assert!(why.contains("Update Detached on the host"), "{why}");
+    let lost = cx.read(|cx| scope.inspect_worktree(cx, REPO.into(), "/tree".into()));
+    assert!(foreground.block_test(lost).unwrap().is_none());
+
+    let said = HistoryEdit {
+        provider: "claude".into(),
+        repo: REPO.into(),
+        id: "said".into(),
+        archived: Some(true),
+    };
+    let ended = cx.update(|cx| scope.end_chat(cx, "chat".into(), Some(said.clone())));
+    let mut asked = vec![];
+    foreground.block_test(async {
+        for _ in 0..2 {
+            let mut pipe = pipes.next().await.unwrap();
+            let Request::Start { id, call, .. } = pipe.recv().await.unwrap() else {
+                panic!("not a call");
+            };
+            asked.push(call);
+            let done = serde_json::json!({"id": id, "reply": "written"});
+            pipe.send(&done).await.unwrap();
+        }
+        ended.await.unwrap();
+    });
+    assert!(matches!(
+        &*asked[0],
+        Call::ChatAction { chat, action: ChatAction::End } if chat == "chat"
+    ));
+    assert!(matches!(&*asked[1], Call::EditChatHistory(edit) if *edit == said));
+}
+
+#[gpui::test]
+fn older_host_answers_that_it_does_not_know_plugins_for_files(cx: &mut TestAppContext) {
+    let _client = crate::boot(cx);
+    let (remote, _pipes, _feed) = older_host(cx);
+    let foreground = cx.foreground_executor();
     let scope = cx.read(|cx| remote.read(cx).scope().clone());
     let takers = foreground
         .block_test(cx.read(|cx| scope.plugin_files_takers(cx, "a.demo".into())))

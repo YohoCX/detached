@@ -1,15 +1,17 @@
 //! What each repository of the mission stands at: its files, its merge request and its checks.
 
-use std::collections::BTreeMap;
-
+use detached_core::said::Hold;
 use detached_core::sessions::acceptance::{Merge, Row};
 use detached_core::sessions::tasks::Goes;
 use detached_core::sessions::{MAIN, Workset};
 use detached_core::settings::repo_defaults::effective;
-use detached_core::types::{Job, MergeRequest, MrState, Pipeline, PipelineStatus, Stage};
-use gpui_kit::{App, AppContext, Context, Entity, Global, Subscription, WeakEntity};
+use detached_core::types::{
+    Job, MergeRequest, MrState, Pipeline, PipelineStatus, RepoStatus, Stage,
+};
+use gpui_kit::{App, AppContext, Context, Entity, Subscription, WeakEntity};
 use kernel::calls::{MrDetail, PipelineHosts, ScopeId};
 use kernel::forge as kforge;
+use kernel::own::{owned, set_own};
 use kernel::repo::Repo;
 use kernel::resource::{Interest, Resource};
 use kernel::settings::Settings;
@@ -20,6 +22,9 @@ use kernel::workspace::Workspace;
 use super::super::changed::{Changed, ChangedFile};
 use super::super::pipeline::{self, Pipe};
 use super::next::{At, Checks, Next, Stand, next};
+use crate::forge;
+use crate::forge::seen_key;
+pub(in crate::sessions) use crate::forge::seen_mrs;
 
 pub(in crate::sessions) struct Facts {
     /// The mission it is about; none for the one on screen.
@@ -75,42 +80,21 @@ fn ready<T: 'static + Send>(interest: &Interest<T>, cx: &App) -> bool {
         .is_some_and(|r| r.error.is_none() && r.value.is_some())
 }
 
-/// The newest run of each workflow at the newest commit.
-fn last_runs(runs: &[Pipeline]) -> Vec<&Pipeline> {
-    let newest = runs.iter().max_by_key(|p| (p.created, p.id));
-    let mut last: Vec<&Pipeline> = Vec::new();
-    for run in runs
-        .iter()
-        .filter(|p| Some(&p.sha) == newest.map(|n| &n.sha))
-    {
-        let same =
-            |p: &&mut &Pipeline| p.workflow_id == run.workflow_id && p.project == run.project;
-        match last.iter_mut().find(same) {
-            Some(old) if (run.created, run.id) > (old.created, old.id) => *old = run,
-            Some(_) => {}
-            None => last.push(run),
-        }
-    }
-    last
-}
-
 fn checks_of(runs: &[&Pipeline], jobs: &[Check]) -> Checks {
-    let failed = |s: &PipelineStatus| *s == PipelineStatus::Failed;
     let ended = |s: &PipelineStatus| !kforge::active(s);
-    if runs.is_empty() {
-        Checks::None
-    } else if runs.iter().any(|r| failed(&r.status)) {
-        let job = jobs
-            .iter()
-            .find(|c| failed(&c.job.status) && !c.job.allow_failure);
-        Checks::Failed(job.map_or_else(|| "A check".into(), |c| c.job.name.clone()))
-    } else if runs.iter().any(|r| kforge::active(&r.status)) {
-        Checks::Running {
+    match kforge::worst(runs).map(|r| &r.status) {
+        None => Checks::None,
+        Some(PipelineStatus::Failed) => {
+            let job = jobs
+                .iter()
+                .find(|c| c.job.status == PipelineStatus::Failed && !c.job.allow_failure);
+            Checks::Failed(job.map_or_else(|| "A check".into(), |c| c.job.name.clone()))
+        }
+        Some(s) if kforge::active(s) => Checks::Running {
             done: jobs.iter().filter(|c| ended(&c.job.status)).count(),
             total: jobs.len(),
-        }
-    } else {
-        Checks::Passed
+        },
+        Some(_) => Checks::Passed,
     }
 }
 
@@ -121,7 +105,7 @@ impl Facts {
             return facts;
         }
         let facts = Self::of(None, cx);
-        cx.set_global(Shown(facts.downgrade()));
+        set_own(facts.downgrade(), cx);
         facts
     }
 
@@ -219,12 +203,6 @@ impl Facts {
         rows.is_some_and(|(_, rows)| rows.loaded(cx).is_some()) && self.repos.iter().all(asked)
     }
 
-    /// Whether all of it goes into local main branches, by the settings of its repositories.
-    pub fn goes_to_main(&self, cx: &App) -> bool {
-        self.set(cx)
-            .is_some_and(|set| set.members.iter().all(|m| goes_to_main(&m.repo, cx)))
-    }
-
     pub fn stands(&self, cx: &App) -> Vec<Stand> {
         let stand = |repo: &RepoFacts| Stand {
             name: repo.name.clone(),
@@ -265,12 +243,8 @@ fn goes_to_main(repo: &str, cx: &App) -> bool {
     settings.is_some_and(|s| effective(s, &scope.workspace, repo).work_goes.value == Goes::Main)
 }
 
-struct Shown(WeakEntity<Facts>);
-
-impl Global for Shown {}
-
 fn shown(cx: &App) -> Option<Entity<Facts>> {
-    cx.try_global::<Shown>()?.0.upgrade()
+    owned::<WeakEntity<Facts>>(cx)?.upgrade()
 }
 
 /// How many files the mission on screen changed.
@@ -278,9 +252,9 @@ pub(in crate::sessions) fn changed(cx: &App) -> usize {
     shown(cx).map_or(0, |facts| facts.read(cx).changed)
 }
 
-fn seen_key(mission: &str, cx: &App) -> String {
-    let scope = Workspace::get(cx).scope().id();
-    scope.ui_key("mission.mrs", &[mission])
+/// Whether it was merged with the checkout's last commit.
+pub(in crate::sessions) fn took(mr: &MrDetail, status: &RepoStatus) -> bool {
+    mr.mr.state == MrState::Merged && Some(&mr.mr.head_sha) == status.head.as_ref()
 }
 
 impl RepoFacts {
@@ -372,7 +346,7 @@ impl RepoFacts {
             return;
         }
         let key = seen_key(mission, cx);
-        let mut seen: BTreeMap<String, u64> = ui_state::get(&key, cx).unwrap_or_default();
+        let mut seen = seen_mrs(mission, cx);
         if let Some(number) = self.mr(cx).map(|mr| mr.number) {
             if seen.insert(self.path.clone(), number) != Some(number) {
                 ui_state::set(&key, seen, cx);
@@ -404,19 +378,20 @@ impl RepoFacts {
         mr.as_ref().filter(|mr| mr.state == MrState::Open)
     }
 
+    /// Whether a merge request, open or merged, has its work.
+    pub fn asked(&self, cx: &App) -> bool {
+        self.mr(cx).is_some() || self.merged(cx)
+    }
+
     fn merged(&self, cx: &App) -> bool {
-        let head = Repo::get(cx, &self.path)
-            .and_then(Repo::status)
-            .and_then(|s| s.head.as_ref());
-        self.before
-            .as_ref()
-            .and_then(|(_, mr)| mr.loaded(cx)?.value.as_ref())
-            .is_some_and(|d| d.mr.state == MrState::Merged && Some(&d.mr.head_sha) == head)
+        let status = Repo::get(cx, &self.path).and_then(Repo::status);
+        let mr = (self.before.as_ref()).and_then(|(_, mr)| mr.loaded(cx)?.value.as_ref());
+        mr.zip(status).is_some_and(|(mr, status)| took(mr, status))
     }
 
     pub fn last_runs<'a>(&self, cx: &'a App) -> Vec<&'a Pipeline> {
         let runs = self.runs.as_ref().and_then(|r| r.list.loaded(cx));
-        last_runs(runs.and_then(|r| r.value.as_deref()).unwrap_or_default())
+        kforge::last_runs(runs.and_then(|r| r.value.as_deref()).unwrap_or_default())
     }
 
     /// What the pipeline of its merge request is at; None until that is read.
@@ -435,14 +410,13 @@ impl RepoFacts {
         if !ready(&runs.list, cx) {
             return None;
         }
-        let last = self.last_runs(cx);
-        Some(if last.iter().any(|r| r.status == PipelineStatus::Failed) {
-            Pipe::Failed
-        } else if last.iter().any(|r| kforge::active(&r.status)) {
-            Pipe::Runs(mr.number)
-        } else {
-            Pipe::Calm
-        })
+        Some(
+            match kforge::worst(&self.last_runs(cx)).map(|r| &r.status) {
+                Some(PipelineStatus::Failed) => Pipe::Failed,
+                Some(s) if kforge::active(s) => Pipe::Runs(mr.number),
+                _ => Pipe::Calm,
+            },
+        )
     }
 
     /// The checks of the last run.
@@ -461,17 +435,16 @@ impl RepoFacts {
     fn at(&self, row: Option<&Row>, cx: &App) -> At {
         if let Some(mr) = self.mr(cx) {
             let approved = mr.approved_by.len() as u32;
-            let said = mr.blocking.as_deref().unwrap_or_default();
+            let held = mr.blocking.as_ref();
             return At::Open {
                 checks: match &self.runs {
                     Some(runs) if runs.list.loaded(cx).is_none() => Checks::Unread,
                     _ => checks_of(&self.last_runs(cx), &self.checks(cx)),
                 },
-                conflict: mr.has_conflicts || said == "conflicts",
+                conflict: mr.has_conflicts || matches!(held, Some(Hold::Conflicts(_))),
                 review: mr.approvals_required.is_some_and(|n| approved < n)
-                    || said == "not approved"
-                    || said == "blocked by branch protection",
-                blocked: mr.blocking.clone(),
+                    || matches!(held, Some(Hold::Unapproved(_) | Hold::Protected(_))),
+                blocked: held.map(|why| forge::held(why).into()),
             };
         }
         if self.merged(cx) {
@@ -482,7 +455,9 @@ impl RepoFacts {
         {
             return self.unpushed(row, cx).unwrap_or(At::Merged);
         }
+        let nothing = row.is_some_and(|row| row.merge == Ok(Merge::NoCommits));
         match self.files(cx).map_or(0, |files| files.len()) {
+            0 if !nothing && row.is_some_and(|row| row.merged) => At::Merged,
             0 => At::Unchanged,
             files => At::Changed {
                 files,
@@ -516,47 +491,37 @@ mod tests {
 
     use super::*;
 
-    fn run(id: u64, sha: &str, workflow: Option<u64>, status: PipelineStatus) -> Pipeline {
-        Pipeline {
-            id,
-            workflow_id: workflow,
+    #[test]
+    fn checks_are_told_by_the_worst_of_the_last_runs() {
+        use PipelineStatus::*;
+        let run = |status| Pipeline {
+            id: 1,
+            workflow_id: None,
             project: Project {
                 host: "forge.test".into(),
                 path: "team/api".into(),
             },
             status,
             ref_: "topic".into(),
-            sha: sha.into(),
+            sha: "new".into(),
             source: "push".into(),
-            created: id as i64,
+            created: 1,
             started: None,
             finished: None,
             web_url: String::new(),
             cancellable: false,
             retryable: false,
-        }
-    }
-
-    #[test]
-    fn the_last_run_is_the_newest_of_each_workflow_at_the_newest_commit() {
-        use PipelineStatus::*;
-        let runs = [
-            run(9, "new", Some(1), Success),
-            run(8, "new", Some(2), Running),
-            run(7, "new", Some(1), Failed),
-            run(5, "old", Some(3), Failed),
-        ];
-        let last = last_runs(&runs);
-        assert_eq!(last.iter().map(|r| r.id).collect::<Vec<_>>(), [9, 8]);
+        };
+        let (passed, runs, failed) = (run(Success), run(Running), run(Failed));
         assert_eq!(
-            checks_of(&last, &[]),
+            checks_of(&[&passed, &runs], &[]),
             Checks::Running { done: 0, total: 0 },
             "its jobs are not read yet"
         );
-        assert_eq!(checks_of(&last[..1], &[]), Checks::Passed);
+        assert_eq!(checks_of(&[&passed], &[]), Checks::Passed);
         assert_eq!(checks_of(&[], &[]), Checks::None);
         assert_eq!(
-            checks_of(&[&runs[2]], &[]),
+            checks_of(&[&runs, &failed], &[]),
             Checks::Failed("A check".into())
         );
     }

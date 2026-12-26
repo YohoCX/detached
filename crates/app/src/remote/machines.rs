@@ -5,12 +5,12 @@ use std::collections::HashMap;
 use detached_core::remote::fingerprint_for;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, Styled, Subscription, Window, div, prelude::FluentBuilder,
+    AnyView, App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement,
+    ParentElement, Render, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::{Machine, ScopeId};
 use kernel::remote::LinkState;
-use kernel::remote::devices::{self, Access, Command, Devices, Knock};
+use kernel::remote::devices::{self, Command, Devices, Knock};
 use kernel::update;
 use kernel::workspace::Workspace;
 use kit::Tone;
@@ -21,10 +21,41 @@ use kit::patterns::{page, said, setting, settings};
 use super::host_update::{HostUpdates, host_updates};
 use super::network::manage;
 use crate::pages::{self, Page, PageSpec, Place};
-use crate::remote::pair::{InviteTarget, default_host_name, open_confirm};
-use crate::remote::{self, HostView, live_path};
-use crate::util;
+use crate::remote::pair::{InviteTarget, open_confirm, own_name};
+use crate::remote::{self, HostView};
+use crate::util::{self, LOCAL_NAME};
 use crate::window::confirm;
+
+struct Waits(fn(&ScopeId, &App) -> usize);
+
+impl Global for Waits {}
+
+/// Counts what waits for the person on the machine of a scope.
+pub(crate) fn register_waits(cx: &mut App, count: fn(&ScopeId, &App) -> usize) {
+    cx.set_global(Waits(count));
+}
+
+/// What is on a machine and what waits there, in a few words.
+pub(crate) fn work_on(scope: &ScopeId, answers: bool, cx: &App) -> String {
+    let ws = Workspace::get(cx);
+    let (repos, _) = crate::util::repo_counts(ws.repos_in(scope));
+    let missions = ws.sessions_in(scope).len();
+    let waits = cx.try_global::<Waits>().map_or(0, |w| (w.0)(scope, cx));
+    let parts: Vec<_> = [
+        (missions, "mission", "missions"),
+        (waits, "waits for you", "wait for you"),
+        (repos, "repository", "repositories"),
+    ]
+    .into_iter()
+    .filter(|(n, ..)| *n > 0)
+    .map(|(n, one, many)| kit::fmt::count(n, one, many))
+    .collect();
+    match (parts.is_empty(), answers) {
+        (true, true) => "Nothing on it yet".into(),
+        (true, false) => "What is on it shows once it answers".into(),
+        _ => parts.join(", "),
+    }
+}
 
 pub(super) fn register(cx: &mut App) {
     pages::register(
@@ -151,27 +182,25 @@ impl Machines {
         host: Option<HostView>,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let name = (host.as_ref()).map_or_else(default_host_name, |h| h.name.clone());
+        let name = (host.as_ref()).map_or_else(own_name, |h| h.name.clone());
         let scope = match &host {
             Some(host) => host.scope.clone(),
             None => Workspace::get(cx).local_id().clone(),
         };
         let current = Workspace::get(cx).scope().id().machine == scope.machine;
         let (line, tone) = match &host {
-            None => ("This computer".into(), Tone::Dim),
-            Some(host) => state(host, cx),
+            None => (LOCAL_NAME.into(), Tone::Dim),
+            Some(host) => (host.link_says(), tone(host)),
         };
-        let row = setting("machine.row", remote::work_on(&scope, cx))
+        let answers = (host.as_ref()).is_none_or(|h| h.state == LinkState::Online);
+        let row = setting("machine.row", work_on(&scope, answers, cx))
             .says("machine.state", line)
             .tone(tone)
             .when(!current, |r| r.control(open(host.as_ref())))
-            .when_some(host.as_ref(), |r, host| {
-                r.when(host.state != LinkState::Online, |r| r.control(again(host)))
+            .when_some(host.as_ref().filter(|_| !answers), |r, host| {
+                r.control(again(host))
             })
-            .when(
-                (host.as_ref()).is_none_or(|h| h.state == LinkState::Online),
-                |r| r.control(terminal(host.as_ref())),
-            )
+            .when(answers, |r| r.control(terminal(host.as_ref())))
             .control(ports(scope.machine.clone()));
         let devices = match &host {
             Some(host) => host.remote.read(cx).devices().cloned(),
@@ -303,32 +332,27 @@ fn target(name: &str, host: Option<&HostView>, cx: &App) -> InviteTarget {
     }
 }
 
-fn go_to(host: Option<&HostView>) -> impl Fn(&mut App) + 'static {
+type Act = fn(&mut Window, &mut App);
+
+/// Goes to the machine and does `act` there.
+fn there(button: Button, host: Option<&HostView>, act: Act) -> Button {
     let remote = host.map(|h| h.remote.clone());
-    move |cx| match &remote {
-        Some(remote) => remote::switch_to_host(remote.clone(), cx),
-        None => remote::switch_to_local(cx),
-    }
+    button.on_click(move |_, window, cx| remote::go_to_machine(remote.clone(), act, window, cx))
 }
 
 fn open(host: Option<&HostView>) -> Button {
-    let go = go_to(host);
-    button("machine.open", "Open").on_click(move |_, window, cx| {
-        go(cx);
+    there(button("machine.open", "Open"), host, |window, cx| {
         pages::open(pages::TODAY, window, cx);
     })
 }
 
 fn terminal(host: Option<&HostView>) -> Button {
-    let go = go_to(host);
-    button("machine.terminal", "Terminal")
-        .quiet()
-        .on_click(move |_, window, cx| {
-            go(cx);
-            window.defer(cx, |window, cx| {
-                crate::actions::dispatch(window, cx, "panel.terminal");
-            });
-        })
+    let button = button("machine.terminal", "Terminal").quiet();
+    there(button, host, |window, cx| {
+        window.defer(cx, |window, cx| {
+            crate::actions::dispatch(window, cx, "panel.terminal");
+        });
+    })
 }
 
 fn ports(machine: Machine) -> Button {
@@ -338,13 +362,10 @@ fn ports(machine: Machine) -> Button {
 }
 
 fn turn_on(host: Option<&HostView>) -> Button {
-    let go = go_to(host);
-    button("machine.letIn", "Turn on…")
-        .quiet()
-        .on_click(move |_, _, cx| {
-            go(cx);
-            cx.defer(|cx| crate::settings::open(cx, "remote"));
-        })
+    let button = button("machine.letIn", "Turn on…").quiet();
+    there(button, host, |_, cx| {
+        cx.defer(|cx| crate::settings::open(cx, "remote"));
+    })
 }
 
 fn again(host: &HostView) -> Button {
@@ -359,33 +380,11 @@ fn again(host: &HostView) -> Button {
     }
 }
 
-/// How the machine is reached, or why it is not.
-fn state(host: &HostView, cx: &App) -> (String, Tone) {
-    let line = match &host.state {
-        LinkState::Online => {
-            return match live_path(&host.id, cx).or_else(|| host.path.clone()) {
-                Some(path) => (path.line(), Tone::Dim),
-                None => ("Connected".into(), Tone::Dim),
-            };
-        }
-        LinkState::Connecting | LinkState::Reconnecting => {
-            return ("Connecting".into(), Tone::Runs);
-        }
-        LinkState::Down => match host.last_seen_at {
-            Some(at) => format!(
-                "Does not answer. It was here {}",
-                util::ago_text(at, util::now())
-            ),
-            None => "Does not answer. Check that it is on and online".into(),
-        },
-        LinkState::Refused(Access::Revoked) => "It has shut this computer out".into(),
-        LinkState::Refused(Access::Off) => {
-            "It lets nobody in now. Turn that on in its Settings, Network".into()
-        }
-        LinkState::Refused(Access::Unknown) => "It does not know this computer".into(),
-        LinkState::Incompatible { .. } => "It has another version of Detached. Update both".into(),
-    };
-    (line, Tone::Bad)
+fn tone(host: &HostView) -> Tone {
+    match host.tone() {
+        Tone::Good => Tone::Dim,
+        tone => tone,
+    }
 }
 
 impl Render for Machines {

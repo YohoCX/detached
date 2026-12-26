@@ -6,13 +6,15 @@ use gpui_kit::{
     Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
+use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, column, heading, row, small, tiny};
 use kit::controls::{button, dot, icon_button, segmented, tag, tip};
 use kit::tokens::{space, width};
 
+use super::super::api::mark;
 use super::super::mr::{bare_title, is_gitlab};
-use super::super::{mr_council, name, now, pipeline_tone};
+use super::super::{mr_council, name, now};
 use super::{MrPage, TABS, Tab};
 use crate::util::{ago, when};
 
@@ -51,6 +53,7 @@ impl MrPage {
             true => (None, stands),
             false => (stands, None),
         };
+        let repo = Workspace::get(cx).name_of_in(self.scope.id(), &self.repo);
         let names = row()
             .flex_1()
             .min_w_0()
@@ -102,23 +105,19 @@ impl MrPage {
                     .children(m.and_then(|m| self.more(m, cx))),
             )
             .children(under)
-            .children(m.map(meta))
+            .children(m.map(|m| meta(m, repo)))
             .child(row().pt(space::XS).child(tabs))
     }
 
     fn pipeline(&self, status: &PipelineStatus, cx: &Context<Self>) -> impl IntoElement + use<> {
-        row()
-            .flex_none()
-            .gap_0()
-            .child(dot(pipeline_tone(status), name(status)))
-            .child(
-                button("mr.pipeline", format!("Pipeline {}", name(status)))
-                    .quiet()
-                    .tip("Show its pipelines")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.set_tab(Tab::Pipelines, window, cx);
-                    })),
-            )
+        row().flex_none().gap_0().child(mark(status, cx)).child(
+            button("mr.pipeline", format!("Pipeline {}", name(status)))
+                .quiet()
+                .tip("Show its pipelines")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.set_tab(Tab::Pipelines, window, cx);
+                })),
+        )
     }
 }
 
@@ -156,8 +155,8 @@ fn state(state: &MrState) -> impl IntoElement + use<> {
         .child(dot(tone, word).worded())
 }
 
-/// Who asks, from which branch into which, and when it last changed.
-fn meta(m: &MergeRequest) -> impl IntoElement + use<> {
+/// Which repository, who asks, from which branch into which, and when it last changed.
+fn meta(m: &MergeRequest, repo: &str) -> impl IntoElement + use<> {
     let source = match m.source_project.path.as_str() {
         p if p == m.target_project.path => m.source_branch.clone(),
         "" => format!("a deleted fork:{}", m.source_branch),
@@ -167,7 +166,10 @@ fn meta(m: &MergeRequest) -> impl IntoElement + use<> {
     let after = updated
         .as_ref()
         .map_or(String::new(), |u| format!(" · {u}"));
-    let said = format!("{} · {source} → {}{after}", m.author, m.target_branch);
+    let said = format!(
+        "{repo} · {} · {source} → {}{after}",
+        m.author, m.target_branch
+    );
     let part = |id: &'static str, words: String| {
         div()
             .id(id)
@@ -183,6 +185,8 @@ fn meta(m: &MergeRequest) -> impl IntoElement + use<> {
         .min_w_0()
         .overflow_hidden()
         .gap(space::XS)
+        .child(part("mr.repository", repo.to_owned()).flex_none())
+        .child(tiny("·").faint())
         .child(part("mr.author", m.author.clone()))
         .child(tiny("·").faint())
         .child(part("mr.source", source))

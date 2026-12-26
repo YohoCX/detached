@@ -331,7 +331,7 @@ impl Processes {
                     .child(small(script_text).dim().wraps()),
             )
             .child(
-                tiny("Agents may then start it in a checkout you trust.")
+                tiny("Agents may then start it where they may work.")
                     .dim()
                     .wraps(),
             )

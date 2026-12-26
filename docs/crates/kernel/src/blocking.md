@@ -15,12 +15,15 @@ core's cancellable op ids. Every `Resource` load and named call ends here.
   result, then reloads the `Settings` snapshot if core's revision moved.
 - `stream(cx, f, on_batch) -> Task<R>`: `f` gets a sink; items reach `on_batch` in order, at most
   one batch per `FRAME`; the task resolves with `f`'s result after the last batch.
+- `run_as(cx, ask, f)`: `run`, in a lane of its own when `f` asks a forge.
 - `QueryId::new(cx)`: a fresh core op id (`AppState::ops`); `id` is what the job passes to
   `core.op`. Dropping the handle cancels the op.
 - `THREADS` (16) and `FRAME` (16 ms).
 
 ## Flow
-1. `submit` starts the pool on first use: 16 threads named `core-<i>` share one channel.
+1. `submit` starts the pool on first use: 16 threads named `core-<i>` share one queue. At most
+   `ASKS` (4) of them ask a forge at a time, the newest request first, so that a forge that does
+   not answer leaves threads for the rest.
 2. `run` sends the job wrapped in `catch_unwind` and awaits its answer on the UI thread.
 3. A panic in the job resumes on the UI thread (`blocking.rs:60`).
 4. After each job, `settings::refresh` reloads the snapshot when `AppState::revision` changed,
@@ -41,5 +44,6 @@ core's cancellable op ids. Every `Resource` load and named call ends here.
 ## Tests
 - `crates/kernel/src/blocking.rs`: `runs_off_the_ui_thread_and_resumes_on_it`,
   `runs_sixteen_jobs_at_once`, `streams_every_item_in_order_and_then_the_result`,
+  `a_few_jobs_ask_a_forge_at_a_time_and_the_newest_goes_first`,
   `a_panic_in_the_job_resumes_on_the_ui_thread`, `a_dropped_query_id_cancels_its_query`.
 - `cargo test -p detached-kernel blocking::`.

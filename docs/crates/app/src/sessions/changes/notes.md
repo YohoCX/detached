@@ -16,7 +16,7 @@ mission's repositories, sent to its agent as one prompt.
 
 ## Flow
 
-1. Changes lists the files against the target branch, those not committed, or those of the last
+1. Changes lists the files against the target branch or a picked branch or commit, those not committed, or those of the last
    turn; a picked file shows its diff below the list, beside it when the panel is wide.
 2. `+` beside a line, unified or split, opens a field under it on that `Anchor` (doc, side, line,
    reviewed source text). A kept note shows under its line, with Edit and Remove.

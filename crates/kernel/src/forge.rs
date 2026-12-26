@@ -9,6 +9,7 @@ use detached_core::asks::Danger;
 use detached_core::backend::{Answer as ReplyAnswer, Reply, Tool};
 use detached_core::forge as core_forge;
 use detached_core::host::{Act, ForgeAct, ForgeOp};
+use detached_core::said::{NO_REMOTE, Setup};
 use detached_core::state::AppState;
 use detached_core::types::{
     CreateMr, ForgeHosts, JobAction, MergeMethod, MrAction, NewMr, PipelineAction, Project,
@@ -28,29 +29,30 @@ pub use resources::*;
 
 pub const ACT_KIND: &str = "forge";
 
-pub const NO_REMOTE: &str = "This repository has no remote yet";
-
 /// Why MRs cannot load for a repo; None when they can.
-pub fn setup_problem(h: &ForgeHosts) -> Option<String> {
+pub fn setup_problem(h: &ForgeHosts) -> Option<Setup> {
     if h.hosts.is_empty() {
-        return Some(NO_REMOTE.into());
+        return Some(Setup::NoRemote(NO_REMOTE.into()));
     }
     let Some(remote) = &h.mr_remote else {
         return Some("Choose the remote to use in Settings.".into());
     };
     let Some(host) = h.hosts.iter().find(|x| x.remotes.contains(remote)) else {
-        return Some(format!("Remote {remote} is not on GitLab or GitHub."));
+        return Some(format!("Remote {remote} is not on GitLab or GitHub.").into());
     };
     match (&host.account_id, host.ambiguous) {
         (Some(_), _) => None,
-        (None, true) => Some(format!(
-            "Several accounts fit {}; choose one in Settings.",
-            host.host
-        )),
-        (None, false) => Some(format!(
+        (None, true) => {
+            let words = format!(
+                "Several accounts fit {}; choose one in Settings.",
+                host.host
+            );
+            Some(words.into())
+        }
+        (None, false) => Some(Setup::NoAccount(format!(
             "No account for {}; add one in Settings.",
             host.host
-        )),
+        ))),
     }
 }
 

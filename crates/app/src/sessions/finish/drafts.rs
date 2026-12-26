@@ -1,9 +1,12 @@
-//! Saving unsaved tab drafts before a finish operation archives or closes tabs.
+//! Keeping what is not saved in a mission's tabs before the mission goes.
 
+use std::path::PathBuf;
+
+use detached_core::drafts::{Draft, Key};
 use detached_core::error::{Error, Result};
 use detached_core::sessions::finish::{Outcome, Record};
-use gpui_kit::AsyncWindowContext;
-use kernel::calls::Scope;
+use gpui_kit::{App, AsyncWindowContext, Entity, Task, Window};
+use kernel::calls::{Scope, ScopeId};
 
 use crate::dock::{self, DocTab};
 
@@ -11,52 +14,72 @@ pub(super) fn tab_id(tab: &DocTab) -> String {
     serde_json::to_string(&tab.doc).unwrap_or_default()
 }
 
+/// The tabs of `sessions` with text that is not saved.
+pub(in crate::sessions) fn unsaved(
+    scope: &ScopeId,
+    sessions: impl Fn(&str) -> bool,
+    cx: &App,
+) -> Vec<Entity<DocTab>> {
+    let mut tabs = dock::tabs_in(scope, cx);
+    tabs.retain(|tab| {
+        let tab = tab.read(cx);
+        tab.session.as_deref().is_some_and(&sessions) && tab.unsaved(cx)
+    });
+    tabs
+}
+
+/// Saves the text of the tabs as drafts, which their files open with; answers those files.
+pub(in crate::sessions) fn keep(tabs: &[Entity<DocTab>], cx: &App) -> Task<Result<Vec<PathBuf>>> {
+    let draft = |tab: &Entity<DocTab>| {
+        let tab = tab.read(cx);
+        let draft = tab.draft(cx);
+        draft.ok_or_else(|| Error::Other(format!("Save {} first.", tab.title(cx))))
+    };
+    let drafts = match tabs.iter().map(draft).collect::<Result<Vec<_>>>() {
+        Ok(drafts) => drafts,
+        Err(e) => return Task::ready(Err(e)),
+    };
+    let data = kernel::core(cx).data_dir.clone();
+    kernel::blocking::run(cx, move || {
+        let save = |(key, draft): (Key, Draft)| key.save(&data, &draft).map(|()| key.file());
+        drafts.into_iter().map(save).collect()
+    })
+}
+
+pub(in crate::sessions) fn close_tabs(
+    scope: &ScopeId,
+    session: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    for tab in dock::tabs_in(scope, cx) {
+        if tab.read(cx).session.as_deref() == Some(session) {
+            dock::remove_doc(tab, window, cx);
+        }
+    }
+}
+
+/// Keeps what was typed since the step that saved the drafts; a file it did not list is to be
+/// saved by hand.
 pub(super) async fn ensure_current_drafts(
     scope: &Scope,
     session: &str,
     record: &Record,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
-    // Save drafts again if they were edited since the earlier step. Unlisted files need an explicit save.
-    let saves = cx
-        .update(|_, cx| {
-            let tabs = dock::tabs_in(scope.id(), cx);
-            let mut saves = Vec::new();
-            for tab in tabs {
-                let tab = tab.read(cx);
-                if tab.session.as_deref() != Some(session) || !tab.unsaved(cx) {
-                    continue;
-                }
-                let key = format!("draft:{session}:{}", tab_id(tab));
-                if !matches!(record.results.get(&key), Some(Outcome::Confirmed(_))) {
-                    return Err(Error::Other(format!(
-                        "{} has new unsaved changes. Save it before resuming.",
-                        tab.title(cx)
-                    )));
-                }
-                let Some(draft) = tab.draft(cx) else {
-                    return Err(Error::Other(format!(
-                        "Save {} before closing it.",
-                        tab.title(cx)
-                    )));
-                };
-                saves.push(draft);
-            }
-            Ok(saves)
-        })
-        .map_err(|_| Error::Cancelled)??;
-    if !saves.is_empty() {
-        cx.update(|_, cx| {
-            let data = kernel::core(cx).data_dir.clone();
-            kernel::blocking::run(cx, move || {
-                for (key, draft) in saves {
-                    key.save(&data, &draft)?;
-                }
-                Ok::<_, Error>(())
-            })
-        })
-        .map_err(|_| Error::Cancelled)?
-        .await?;
-    }
-    Ok(())
+    let kept = cx.update(|_, cx| {
+        let tabs = unsaved(scope.id(), |id| id == session, cx);
+        let new = tabs.iter().map(|tab| tab.read(cx)).find(|tab| {
+            let key = format!("draft:{session}:{}", tab_id(tab));
+            !matches!(record.results.get(&key), Some(Outcome::Confirmed(_)))
+        });
+        match new {
+            Some(tab) => Task::ready(Err(Error::Other(format!(
+                "{} has new unsaved changes. Save it before resuming.",
+                tab.title(cx)
+            )))),
+            None => keep(&tabs, cx),
+        }
+    });
+    kept.map_err(|_| Error::Cancelled)?.await.map(drop)
 }

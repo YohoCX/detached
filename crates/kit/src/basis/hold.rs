@@ -71,10 +71,14 @@ pub fn hold(
                 return;
             };
             let now = window.focused(cx);
+            let held = now.as_ref() == Some(inside);
             // Otherwise a click elsewhere has already moved it.
-            if now.as_ref() == Some(inside) || now.is_some() && now == to.read(cx).to {
+            if held || now.is_some() && now == to.read(cx).to {
                 let back = cx.default_global::<Gone>().from(before.clone());
-                back.focus(window, cx);
+                // A place that closed meanwhile would keep the keyboard from every key.
+                if held || now.is_some_and(|now| now.contains(&back, window)) {
+                    back.focus(window, cx);
+                }
             } else {
                 cx.update_default_global(|gone: &mut Gone, _| gone.add(inside, before.clone()));
             }

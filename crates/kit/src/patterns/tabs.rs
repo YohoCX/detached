@@ -4,22 +4,25 @@ use std::rc::Rc;
 
 use gpui_kit::base::{Button as Base, TestSupportExt};
 use gpui_kit::{
-    App, Axis, ClickEvent, ElementId, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder,
+    App, Axis, ClickEvent, ElementId, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement, RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, prelude::FluentBuilder,
 };
 
 use crate::basis::{ring_inside, row, small, target, tiny, walks};
-use crate::controls::{Menu, context_menu, cross, dot, tip, wider};
+use crate::controls::{Menu, context_menu, cross, dot, tip};
+use crate::patterns::movable;
 use crate::theme::{Tone, colors};
-use crate::tokens::{DOT, height, space, text, width};
+use crate::tokens::{DOT, height, space, width};
 
 type OnTab = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+type OnMove = Rc<dyn Fn(usize, usize, &mut Window, &mut App)>;
 type Acts = Rc<dyn Fn(usize, &mut App) -> Menu>;
 
 pub struct Tab {
     id: ElementId,
     title: SharedString,
+    file: bool,
     count: Option<usize>,
     dirty: bool,
     passing: bool,
@@ -31,6 +34,7 @@ pub fn tab(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Tab {
     Tab {
         id: id.into(),
         title: title.into(),
+        file: false,
         count: None,
         dirty: false,
         passing: false,
@@ -40,6 +44,12 @@ pub fn tab(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Tab {
 }
 
 impl Tab {
+    /// The title is the name of a file: cut in the middle, so that its end tells it apart.
+    pub fn file(mut self) -> Self {
+        self.file = true;
+        self
+    }
+
     pub fn count(mut self, count: usize) -> Self {
         self.count = Some(count);
         self
@@ -77,6 +87,7 @@ pub struct Tabs {
     on_pick: OnTab,
     on_close: Option<OnTab>,
     on_again: Option<OnTab>,
+    on_move: Option<OnMove>,
     menu: Option<Acts>,
 }
 
@@ -89,6 +100,7 @@ pub fn tabs(id: impl Into<ElementId>, tabs: impl IntoIterator<Item = Tab>) -> Ta
         on_pick: Rc::new(|_, _, _| {}),
         on_close: None,
         on_again: None,
+        on_move: None,
         menu: None,
     }
 }
@@ -113,6 +125,12 @@ impl Tabs {
     /// A second click on a tab, which keeps a passing one.
     pub fn on_again(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_again = Some(Rc::new(f));
+        self
+    }
+
+    /// Lets a tab be dragged; it gets its place and the one it is dropped on.
+    pub fn on_move(mut self, f: impl Fn(usize, usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_move = Some(Rc::new(f));
         self
     }
 
@@ -153,8 +171,8 @@ impl RenderOnce for Tabs {
                     .clone()
                     .map(|f| close(ix, &tab, ix == picked, f, cx));
                 let (pick, again) = (self.on_pick.clone(), self.on_again.clone());
-                let id = tab.id.clone();
-                let face = face(tab, ix == picked, window, cx)
+                let (id, title) = (tab.id.clone(), tab.title.clone());
+                let face = face(tab, ix == picked, cx)
                     .aria_position_in_set(ix + 1)
                     .aria_size_of_set(n)
                     .focusable(ix == picked)
@@ -165,12 +183,27 @@ impl RenderOnce for Tabs {
                         Some(again) if e.click_count() > 1 => again(ix, window, cx),
                         _ => pick(ix, window, cx),
                     });
-                match self.menu.clone() {
+                let face = match self.menu.clone() {
                     Some(make) => context_menu(id, face, move |cx| make(ix, cx))
                         .flex_none()
                         .into_any_element(),
                     None => face.into_any_element(),
-                }
+                };
+                let Some(moved) = self.on_move.clone() else {
+                    return face;
+                };
+                let (strip, pick) = (self.id.clone(), self.on_pick.clone());
+                let what = ((strip.clone(), ix), title);
+                let drop = move |(of, from): &(ElementId, usize), w: &mut Window, cx: &mut App| {
+                    if *of == strip {
+                        moved(*from, ix, w, cx);
+                    }
+                };
+                movable(("place", ix), Axis::Horizontal, ix, what, face, drop)
+                    .flex_none()
+                    // A click that slips becomes a drag and is never a click.
+                    .on_mouse_down(MouseButton::Left, move |_, w, cx| pick(ix, w, cx))
+                    .into_any_element()
             })
             .collect();
         let go = self.on_pick;
@@ -199,14 +232,17 @@ impl RenderOnce for Tabs {
     }
 }
 
-fn face(tab: Tab, picked: bool, window: &Window, cx: &App) -> Base {
+fn face(tab: Tab, picked: bool, cx: &App) -> Base {
     let c = colors(cx);
-    let most = width::tag();
     let name = match tab.dirty {
         true => format!("{}, not saved", tab.title).into(),
         false => tab.title.clone(),
     };
-    let cut = wider(&tab.title, text::small(), most, window);
+    let title = small(tab.title.clone()).strong().whole();
+    let title = match tab.file {
+        true => title.elides_middle(),
+        false => title,
+    };
     Base::new(tab.id)
         .role(Role::Tab)
         .accessibility_label(name)
@@ -227,13 +263,10 @@ fn face(tab: Tab, picked: bool, window: &Window, cx: &App) -> Base {
             false => s.bg(c.hov).text_color(c.t1),
         })
         .focus_visible(|s| ring_inside(s, c))
-        .when_some(
-            tab.tip.or_else(|| cut.then(|| tab.title.clone())),
-            |b, t| b.tooltip(tip(t)),
-        )
+        .when_some(tab.tip, |b, t| b.tooltip(tip(t)))
         .when(tab.passing, |b| b.italic())
-        .child(target(None, Some(tab.title.clone())))
-        .child(div().max_w(most).child(small(tab.title).strong()))
+        .child(target(None, Some(tab.title)))
+        .child(div().max_w(width::tag()).child(title))
         .children(tab.count.map(|n| tiny(n.to_string()).faint()))
         .children(tab.waits.map(|why| dot(Tone::Waits, why)))
 }
@@ -255,7 +288,12 @@ fn close(ix: usize, tab: &Tab, picked: bool, act: OnTab, cx: &App) -> impl IntoE
     let cross = cross(("close", ix), name, move |w, cx| act(ix, w, cx), cx)
         .opacity(shown)
         .group_hover("tab", |s| s.opacity(1.));
-    div().relative().flex_none().children(dirty).child(cross)
+    div()
+        .relative()
+        .flex_none()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .children(dirty)
+        .child(cross)
 }
 
 #[cfg(test)]

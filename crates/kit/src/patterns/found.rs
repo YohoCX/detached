@@ -8,7 +8,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
 };
 
-use crate::basis::{Icon, divider, row, tiny, unfocused};
+use crate::basis::{Icon, divider, row, tiny, unfocused, whole};
 use crate::controls::{Button, tip};
 use crate::theme::{colors, theme};
 use crate::tokens::{ICON_SMALL, MARK, height, radius, space, text, width};
@@ -202,7 +202,7 @@ impl Found {
 }
 
 impl RenderOnce for Found {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = colors(cx);
         let place = self.place.as_ref().map(|p| p.text.clone());
         let reads = [&self.off, &self.desc, &self.aside, &self.keys, &place]
@@ -215,12 +215,25 @@ impl RenderOnce for Found {
         // Without a click it tells about the rows after it.
         let picked = self.on_click.is_some();
         let name = self.says.unwrap_or_else(|| self.label.text.clone());
+        let told = self.off.is_none() && self.tip.is_none();
+        let weight = match self.strong {
+            true => FontWeight::MEDIUM,
+            false => FontWeight::NORMAL,
+        };
+        let words = self.label.text.clone();
         let label = div()
             .flex_initial()
             .min_w_0()
             .truncate()
-            .when(self.strong, |d| d.font_weight(FontWeight::MEDIUM))
+            .font_weight(weight)
             .child(self.label.drawn(cx));
+        let label = match told {
+            true => {
+                let look = (text::small(), weight, false);
+                whole(label, "label".into(), words, look, window, cx).into_any_element()
+            }
+            false => label.into_any_element(),
+        };
         let place = self.place.map(|p| {
             div()
                 .flex_1()
@@ -307,23 +320,24 @@ fn hover_slot(
             .child(el)
     };
     match hover_end {
+        // Both stand in one cell, so the row keeps room for the wider of them.
         Some((true, el)) => {
             let resting = aside.map(|a| {
                 row()
-                    .absolute()
-                    .right_0()
-                    .top_0()
-                    .bottom_0()
+                    .justify_end()
+                    .col_start(1)
+                    .row_start(1)
                     .opacity(if lit { 0. } else { 1. })
                     .group_hover("found", |s| s.opacity(0.))
-                    .child(part("aside", a))
+                    .child(part("aside", a).flex_shrink_1().min_w_0())
             });
-            let slot = row()
-                .relative()
+            let slot = div()
+                .grid()
+                .grid_cols(1)
                 .flex_none()
-                .justify_end()
+                .max_w_1_2()
                 .children(resting)
-                .child(reveal(el));
+                .child(reveal(el).justify_end().col_start(1).row_start(1));
             (None, Some(slot.into_any_element()))
         }
         Some((false, el)) => (
@@ -336,7 +350,7 @@ fn hover_slot(
 
 fn part(id: &'static str, words: SharedString) -> ObservedElement<Stateful<Div>> {
     let part = div().id(id).test_support().flex_none();
-    part.child(tiny(words).faint())
+    part.child(tiny(words).faint().whole())
 }
 
 /// A line of a file with what was looked for in it: `runs` of its text, each marked whether it is one.
@@ -438,9 +452,21 @@ pub fn row_more(
     on_click: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> impl IntoElement {
+    row_icon(id, Icon::More, name, on_click, cx)
+}
+
+pub fn row_icon(
+    id: impl Into<ElementId>,
+    icon: Icon,
+    name: impl Into<SharedString>,
+    on_click: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
     let c = colors(cx);
+    let name = name.into();
     unfocused(Base::new(id))
-        .accessibility_label(name.into())
+        .accessibility_label(name.clone())
+        .tooltip(tip(name))
         .focusable(false)
         .flex_none()
         .size(height::tag())
@@ -449,7 +475,7 @@ pub fn row_more(
         .text_color(c.t2)
         .hover(move |s| s.bg(c.hov).text_color(c.t1))
         .active(move |s| s.bg(c.sel))
-        .child(Icon::More.size(ICON_SMALL))
+        .child(icon.size(ICON_SMALL))
         .on_click(move |e, window, cx| on_click(e.position(), window, cx))
 }
 
@@ -471,11 +497,7 @@ pub fn row_mark(
 }
 
 /// The name over the rows after it, as high as they are.
-pub fn found_group(
-    id: impl Into<ElementId>,
-    name: impl Into<SharedString>,
-    aside: Option<SharedString>,
-) -> impl IntoElement {
+pub fn found_group(id: impl Into<ElementId>, name: impl Into<SharedString>) -> impl IntoElement {
     let name = name.into();
     row()
         .id(id)
@@ -488,5 +510,32 @@ pub fn found_group(
         .pb(space::XS)
         .px(space::SM)
         .child(tiny(name).faint())
-        .children(aside.map(|a| tiny(a).faint()))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{TestAppContext, px};
+
+    use super::*;
+    use crate::controls::button;
+    use crate::stage::stage;
+
+    #[gpui_kit::test]
+    fn a_long_aside_leaves_the_name_half_of_the_row(cx: &mut TestAppContext) {
+        let aside = "feature/customer-notification-preferences-and-delivery";
+        let mut cx = stage(cx, move |_, _| {
+            let row = |id| found(id, "customer-notifications", &[]).aside(aside);
+            let acted = row("acted").hover_end(true, button("go", "Go"));
+            let rows = [row("plain"), acted];
+            div().w(px(260.)).children(rows)
+        });
+        cx.update(|w, _| {
+            for id in ["plain", "acted"] {
+                let (row, aside) = (w.find(id).bounds(), w.within(id).find("aside").bounds());
+                assert!(aside.size.width <= row.size.width / 2., "{id}: {aside:?}");
+                assert!(aside.right() <= row.right(), "{id}: {aside:?}");
+            }
+        });
+    }
 }

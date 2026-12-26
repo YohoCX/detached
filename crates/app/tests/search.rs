@@ -80,9 +80,9 @@ fn scope_label(cx: &mut VisualTestContext, id: &'static str) -> Option<String> {
 /// Types `query` and waits for the first row to be `first`.
 fn search(cx: &mut VisualTestContext, query: &str, first: &str) {
     cx.input(query);
-    wait_until(cx, |cx| {
-        cx.find(row(0)).is_some_and(|e| e.label() == Some(first))
-    });
+    let found =
+        |cx: &mut VisualTestContext| cx.find(row(0)).is_some_and(|e| e.label() == Some(first));
+    wait_until_or(cx, found, |cx| format!("{:?}", rows(cx)));
 }
 
 const VCS: &str = "secondary-shift-g";
@@ -97,7 +97,7 @@ fn double_shift(cx: &mut VisualTestContext) {
 }
 
 fn shown(cx: &mut VisualTestContext) -> Option<Doc> {
-    cx.workspace(|w, _| w.shown().cloned())
+    cx.workspace(|w, cx| w.view(cx).shown().cloned())
 }
 
 fn file(repo: &str, rev: Option<&str>, path: &str) -> Option<Doc> {
@@ -313,8 +313,9 @@ fn go_to_file_again_toggles_all_repositories(cx: &mut TestAppContext) {
     search(cx, "readme", "README.md");
     let mut details: Vec<_> = rows(cx).into_iter().map(|r| r.1).collect();
     details.sort();
-    let mut names = cx.workspace(|w, _| {
-        w.session_repos()
+    let mut names = cx.workspace(|w, cx| {
+        w.view(cx)
+            .session_repos()
             .iter()
             .map(|r| r.name.clone())
             .collect::<Vec<_>>()
@@ -394,6 +395,56 @@ fn search_everywhere_offers_pages_before_anything_is_typed(cx: &mut TestAppConte
     cx.press("enter");
     assert_eq!(title(cx), None);
     assert!(cx.update(|w, cx| pages::is_open(pages::REPOSITORIES, w, cx)));
+}
+
+#[gpui_kit::test]
+fn search_everywhere_finds_a_repository_a_page_and_a_page_of_settings_by_name_and_nothing_twice(
+    cx: &mut TestAppContext,
+) {
+    let (mut app, _) = open(cx);
+    let cx = &mut app;
+    double_shift(cx);
+    search(cx, "web", "web");
+    assert_eq!(groups(cx)[0], "Repositories");
+    cx.press("enter");
+    wait_until(cx, |cx| cx.find("repository.tabs").is_some());
+
+    double_shift(cx);
+    search(cx, "history", "History");
+    cx.press("enter");
+    assert!(cx.update(|w, cx| pages::is_open(pages::HISTORY, w, cx)));
+
+    double_shift(cx);
+    search(cx, "limits and", "Limits and prices");
+    assert_eq!(rows(cx)[0].1, "Settings › Agents");
+    cx.press("enter");
+    wait_until(cx, |cx| cx.find("settings.usage").is_some());
+    cx.press("escape");
+
+    for (query, page) in [("mcp", "Installed"), ("text size", "Appearance")] {
+        double_shift(cx);
+        search(cx, query, page);
+        cx.press("escape");
+    }
+
+    for query in [
+        "processes",
+        "plugins",
+        "repositories",
+        "settings",
+        "usage",
+        "keys",
+    ] {
+        double_shift(cx);
+        cx.input(query);
+        settle(cx);
+        let mut all = rows(cx);
+        let len = all.len();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), len, "{query}: {all:?}");
+        cx.press("escape");
+    }
 }
 
 #[gpui_kit::test]
@@ -492,7 +543,8 @@ fn search_everywhere_lists_what_it_finds_under_names_and_enter_on_a_branch_check
     double_shift(cx);
     assert_eq!(scope_label(cx, "palette.repo"), None);
     cx.input("fe");
-    wait_until(cx, |cx| groups(cx) == ["Actions", "Files", "Branches"]);
+    let all = ["Go to", "Actions", "Files", "Branches"];
+    wait_until_or(cx, |cx| groups(cx) == all, |cx| format!("{:?}", rows(cx)));
     let names: Vec<_> = rows(cx).into_iter().map(|r| r.0).collect();
     for name in ["feature.txt", "feature"] {
         assert!(names.iter().any(|n| n == name), "{names:?}");
@@ -501,10 +553,12 @@ fn search_everywhere_lists_what_it_finds_under_names_and_enter_on_a_branch_check
     assert_eq!(first.0, 0);
     // Tab goes to the first row of the next group, and around.
     cx.press("tab");
+    cx.press("tab");
     assert_eq!(selected(cx).unwrap().1, "feature.txt");
     cx.press("shift-tab");
+    cx.press("shift-tab");
     assert_eq!(selected(cx), Some(first.clone()));
-    for _ in 0..3 {
+    for _ in 0..all.len() {
         cx.press("tab");
     }
     assert_eq!(selected(cx), Some(first));
@@ -676,7 +730,7 @@ fn recent_files_persist_and_an_empty_go_to_file_lists_the_current_repos(cx: &mut
     search(cx, "index", "src/index.ts");
     cx.press("enter");
     opened(cx, "export {}");
-    let recent = cx.workspace(|w, _| w.scope().id().ui_key("nav.recent", &[]));
+    let recent = cx.workspace(|w, cx| w.view(cx).scope().id().ui_key("nav.recent", &[]));
     cx.update(|_, cx| kernel::ui_state::flush(cx));
     let saved = std::fs::read_to_string(cx.sb.state.config_dir.join("ui.json")).unwrap();
     let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
@@ -731,7 +785,10 @@ fn an_empty_pane_opens_palettes_from_its_hints_and_shows_their_chords(cx: &mut T
     let (mut app, _) = open(cx);
     let cx = &mut app;
     cx.workspace(|w, cx| {
-        let (scope, session) = (w.scope().id().clone(), w.session_id().to_owned());
+        let (scope, session) = (
+            w.view(cx).scope().id().clone(),
+            w.view(cx).session_id().to_owned(),
+        );
         w.show_in_scope(scope, session, Doc::NewTab, true, cx);
     });
     settle(cx);
@@ -1076,9 +1133,9 @@ fn find_options_mask_all_repositories_errors_and_the_cap(cx: &mut TestAppContext
     assert!(focused(cx, "find.text"));
     assert!(cx.find("find.scope").is_none());
     retype(cx, "upstream");
-    let mut want: Vec<String> = cx.workspace(|w, _| {
+    let mut want: Vec<String> = cx.workspace(|w, cx| {
         let has = |r: &&RepoInfo| Path::new(&r.path).join("CHANGELOG.md").exists();
-        let repos = w.session_repos().iter().filter(has);
+        let repos = w.view(cx).session_repos().iter().filter(has);
         repos.map(|r| format!("{} 1", r.name)).collect()
     });
     want.sort();
@@ -1098,7 +1155,7 @@ fn find_options_mask_all_repositories_errors_and_the_cap(cx: &mut TestAppContext
     cx.click("find.regex");
 
     retype(cx, "omega");
-    wait_status(cx, "10000 matches in 1 file");
+    wait_status(cx, "10,000 matches in 1 file");
     assert_eq!(
         note(cx).as_deref(),
         Some("Results truncated at 10,000 matches. Narrow the search.")
@@ -1282,7 +1339,7 @@ fn search_repo_picker_sync_and_everywhere_cross_repo_branch_checkout(cx: &mut Te
     wait_status(cx, "1 match in 1 file");
     assert_eq!(headers(cx), ["only_on_branch.txt"]);
     assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
+        cx.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(api.clone())
     );
     // Canceling `find.repo` via Escape leaves the modal open; a second Escape closes Find.
@@ -1339,7 +1396,7 @@ fn search_repo_picker_sync_and_everywhere_cross_repo_branch_checkout(cx: &mut Te
         "main"
     );
     assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
+        cx.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(api)
     );
 }

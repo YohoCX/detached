@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::env::Env;
 use crate::error::Result;
 pub use crate::git::merge_tree::Conflict;
-use crate::git::{diff, log, merge_tree, status, worktree};
+use crate::git::{diff, log, merge_tree, status};
 use crate::state::AppState;
 use crate::types::Side;
 
@@ -281,15 +281,9 @@ fn inspect_member(env: &Env, member: &Member) -> MemberInfo {
     let dirty = !status.changes.is_empty();
     let head = status.head.clone();
     if let Some(head) = status.head {
-        let repo = Path::new(&member.repo);
-        let base = match member.base_ref() {
-            ComparisonBase::Selected { sha: Ok(sha), .. } => Some(sha),
-            ComparisonBase::Selected { reference, .. } if reference == "origin/HEAD" => {
-                diff::default_base(env, repo)
-                    .and_then(|base| worktree::sha(env, repo, &base))
-                    .ok()
-            }
-            _ => None,
+        let base = match member.base_here(env) {
+            ComparisonBase::Selected { sha, .. } => sha.ok(),
+            ComparisonBase::Unavailable(_) => None,
         };
         let rev = base
             .and_then(|base| log::merge_base(env, path, &base, &head).ok())

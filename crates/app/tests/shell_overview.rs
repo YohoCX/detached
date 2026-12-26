@@ -20,9 +20,7 @@ fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String>
 }
 
 #[gpui_kit::test]
-fn the_menu_shows_a_saved_limit_near_its_end_and_hides_an_unsupported_backend(
-    cx: &mut TestAppContext,
-) {
+fn the_menu_shows_a_saved_limit_and_hides_an_unsupported_backend(cx: &mut TestAppContext) {
     let now = detached_core::os::now() as u64 * 1000;
     let window = Limit {
         name: "Week".into(),
@@ -119,10 +117,8 @@ fn antigravity_s_limits_are_read_after_the_agents_scan(cx: &mut TestAppContext) 
         let left = read(app);
         [69, 53, 75].iter().all(|n| left.contains(n))
     });
-    assert!(
-        app.find("rail.limit.antigravity").is_none(),
-        "the menu shows a limit past 70%"
-    );
+    app.press("escape");
+    wait_until(app, |app| label(app, "rail.limit.antigravity").is_some());
     assert!(app.find("rail.limit.codex").is_none());
 }
 
@@ -213,23 +209,26 @@ fn the_menu_shows_a_row_a_provider_whose_limit_is_near_with_all_of_them_on_hover
     let agy_meter = app.find("rail.meter.antigravity").unwrap();
     assert!(claude_meter.visible());
     assert!(agy_meter.visible());
-    assert!(
-        agy_meter.bounds().size.width < claude_meter.bounds().size.width,
-        "bar shrinks for longer agent name: agy={:?} vs claude={:?}",
-        agy_meter.bounds().size.width,
-        claude_meter.bounds().size.width,
-    );
     app.update(|w, _| {
-        let name_right = |row_id: &'static str, name: &str| {
-            texts(w)
-                .into_iter()
-                .find(|t| t.visible() && t.text() == name && t.path().contains(&row_id.into()))
-                .unwrap_or_else(|| panic!("missing {name} in {row_id}"))
-                .bounds()
-                .right()
-        };
-        assert!(name_right("rail.limit.claude", "Claude") <= claude_meter.bounds().left());
-        assert!(name_right("rail.limit.antigravity", "Antigravity") <= agy_meter.bounds().left());
+        for (id, bar, name, word) in [
+            ("rail.limit.claude", &claude_meter, "Claude", "17% left"),
+            (
+                "rail.limit.antigravity",
+                &agy_meter,
+                "Antigravity",
+                "22% left",
+            ),
+        ] {
+            let row = w.find(id).bounds();
+            let of = |words: &str| {
+                let mut shown = texts(w).into_iter().filter(|t| t.visible());
+                let text = shown.find(|t| t.text() == words && t.path().contains(&id.into()));
+                text.unwrap_or_else(|| panic!("no {words}")).bounds()
+            };
+            assert!(of(name).right() <= bar.bounds().left(), "{name}");
+            assert!(of(word).right() <= row.right(), "{word}");
+            assert!(bar.bounds().size.width > px(40.), "{name}");
+        }
     });
 
     let hover_tip = |app: &mut VisualTestContext, id: &'static str| -> String {
@@ -347,11 +346,11 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
     app.simulate_resize(size(px(1400.), px(900.)));
     app.click(SharedString::from(format!("sessions.row.{id}")));
     wait_until(app, |app| app.find("chat.composer").is_some());
-    let doc = app.workspace(|w, _| {
-        assert!(w.session_tab_only());
-        assert!(w.session_repos().is_empty());
-        assert!(matches!(w.shown(), Some(Doc::Chat { n: 0, .. })));
-        w.shown().cloned()
+    let doc = app.workspace(|w, cx| {
+        assert!(w.view(cx).session_tab_only());
+        assert!(w.view(cx).session_repos().is_empty());
+        assert!(matches!(w.view(cx).shown(), Some(Doc::Chat { n: 0, .. })));
+        w.view(cx).shown().cloned()
     });
     assert_eq!(label(app, "title.session").as_deref(), Some("New mission"));
     assert!(app.find("mission.chat").is_some());
@@ -366,9 +365,9 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
     assert!(app.find("today.ready").is_none());
     open_all(app);
     app.update(|w, cx| actions::dispatch(w, cx, "session.next"));
-    assert!(app.workspace(|w, _| w.session_id() == id));
+    assert!(app.workspace(|w, cx| w.view(cx).session_id() == id));
     open_all(app);
-    assert!(app.workspace(|w, _| w.session_id() == sessions::MAIN));
+    assert!(app.workspace(|w, cx| w.view(cx).session_id() == sessions::MAIN));
     app.press("secondary-k");
     wait_until(app, |app| {
         app.find(("palette.row", 0usize))
@@ -396,11 +395,13 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
     let index = chat_row(app).unwrap();
     app.click(("palette.row", index));
     wait_until(app, |app| app.find("chat.composer").is_some());
-    assert!(app.workspace(|w, _| w.session_id() == id && w.shown() == doc.as_ref()));
+    assert!(
+        app.workspace(|w, cx| w.view(cx).session_id() == id && w.view(cx).shown() == doc.as_ref())
+    );
 
     app.press("secondary-w");
     wait_until(app, |app| {
-        app.workspace(|w, _| w.session_id() == sessions::MAIN)
+        app.workspace(|w, cx| w.view(cx).session_id() == sessions::MAIN)
     });
 }
 
@@ -417,7 +418,12 @@ fn the_conductor_names_its_mission_once(cx: &mut TestAppContext) {
     wait_until(app, |app| {
         label(app, "title.session").as_deref() == Some("Faster search")
     });
-    let (ws, id) = app.workspace(|w, _| (w.id().unwrap().to_owned(), w.session_id().to_owned()));
+    let (ws, id) = app.workspace(|w, cx| {
+        (
+            w.view(cx).id().unwrap().to_owned(),
+            w.view(cx).session_id().to_owned(),
+        )
+    });
     let again = sessions::name_mission(&app.sb.state, &ws, &id, "Other").unwrap_err();
     assert_eq!(
         again.to_string(),
@@ -481,7 +487,10 @@ fn the_menu_scrolls_many_missions_between_its_pages_and_its_foot(cx: &mut TestAp
         "16th session should scroll into view: {after:?} vs {viewport:?}"
     );
     app.click(last);
-    assert_eq!(app.workspace(|w, _| w.session_id().to_owned()), last_id);
+    assert_eq!(
+        app.workspace(|w, cx| w.view(cx).session_id().to_owned()),
+        last_id
+    );
 }
 
 #[gpui_kit::test]
@@ -529,7 +538,7 @@ fn the_leader_opens_docs_and_history(cx: &mut TestAppContext) {
     wait_until(app, |cx| cx.find("docs.doc.docs/arch.md").is_none());
     app.press("enter");
     wait_until(app, |cx| {
-        let shown = cx.workspace(|w, _| w.shown().cloned());
+        let shown = cx.workspace(|w, cx| w.view(cx).shown().cloned());
         matches!(shown, Some(Doc::File(at)) if at.path.ends_with("-choice.md"))
             && cx.find("markdown").is_some()
     });
@@ -543,7 +552,7 @@ fn the_leader_opens_docs_and_history(cx: &mut TestAppContext) {
     wait_until(app, |cx| cx.find("history.bringBack").is_some());
     app.click("history.bringBack");
     wait_until(app, |cx| {
-        cx.workspace(|w, _| w.session_name() == "Beta archive")
+        cx.workspace(|w, cx| w.view(cx).session_name() == "Beta archive")
     });
     assert!(app.find("history.page").is_none());
 }

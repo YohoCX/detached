@@ -14,10 +14,10 @@ use kernel::resource::Interest;
 use kernel::session;
 use kernel::workspace::Workspace;
 use kit::basis::column;
-use kit::frame::{Over, frame, next_keys, top_bar};
-use kit::tokens::{space, width, window as size};
+use kit::frame::{Over, frame, next_keys};
+use kit::tokens::{space, window as size};
 
-use super::{Shell, current_view, data, ground, menu, mission, remote_state};
+use super::{Shell, bar, current_view, data, ground, mission, remote_state};
 use crate::{actions, appearance, chat, dock, keymap, pages, settings, window};
 
 /// All but the ground, so that a ground that moves draws nothing else again.
@@ -35,15 +35,6 @@ impl Render for Content {
         let drawn = self.0.update(cx, |shell, cx| shell.content(window, cx));
         div().size_full().children(drawn.ok())
     }
-}
-
-fn session_summary(s: &session::Session) -> (bool, bool, bool, bool) {
-    (
-        s.state == session::State::Running,
-        s.is_working(),
-        s.is_waiting(),
-        s.tasks.is_empty(),
-    )
 }
 
 impl Shell {
@@ -66,6 +57,17 @@ impl Shell {
             }
             cx.defer(move |cx| dock::set_on_mission(on, cx));
         });
+    }
+
+    fn follow_title(&mut self, window: &mut Window, cx: &Context<Self>) {
+        let title = match Workspace::get(cx).name(cx) {
+            Some(name) => format!("{name} · Detached"),
+            None => "Detached".into(),
+        };
+        if self.title != title {
+            window.set_window_title(&title);
+            self.title = title;
+        }
     }
 
     fn menu_is_over(&self, window: &Window) -> bool {
@@ -155,32 +157,10 @@ impl Shell {
             }
         }
 
-        let chat_sessions: HashSet<EntityId> = chat::open(cx)
-            .into_iter()
-            .flat_map(|(.., c)| {
-                c.read(cx)
-                    .sessions
-                    .iter()
-                    .map(Entity::entity_id)
-                    .collect::<Vec<_>>()
-            })
-            .collect();
         for s in session::all(cx).collect::<Vec<_>>() {
             let id = s.entity_id();
-            if chat_sessions.contains(&id) {
-                continue;
-            }
             seen.insert(id);
-            self.observed.entry(id).or_insert_with(|| {
-                let mut last = session_summary(s.read(cx));
-                cx.observe(&s, move |_, s, cx| {
-                    let next = session_summary(s.read(cx));
-                    if next != last {
-                        last = next;
-                        cx.notify();
-                    }
-                })
-            });
+            (self.observed.entry(id)).or_insert_with(|| session::observe_summary(&s, cx));
         }
         for c in live::all(cx) {
             self.watch_on(&c, &mut seen, |_| {}, cx);
@@ -214,26 +194,16 @@ impl Shell {
     /// The open page, when it is not the mission.
     fn page(
         &self,
-        top_left: bool,
         band: Option<AnyElement>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let body = div().size_full().children(pages::view(window, cx));
-        let head = top_bar(
-            "page.head",
-            Some(menu::menu_button().into_any_element()),
-            top_left,
-            true,
-            window,
-            cx,
-        );
         column()
             .id("shell.page")
             .test_support()
             .size_full()
             .gap_0()
-            .child(head)
             .children(band)
             .child(column().flex_1().min_h_0().child(body))
             .into_any_element()
@@ -254,40 +224,31 @@ impl Shell {
             over: Over::Panel,
             panel: None,
         };
-        let sheet = || column().size_full().gap_0();
         let parts = if let Some(view) = blocking {
-            let head = top_bar(
-                "page.head",
-                Some(menu::menu_button().into_any_element()),
-                !beside,
-                true,
-                window,
-                cx,
-            );
-            alone(
-                sheet()
-                    .child(head)
-                    .child(column().flex_1().min_h_0().child(view)),
-            )
+            alone(column().size_full().child(view))
         } else if self.page.id == pages::MISSION {
             mission::parts(self, beside, band, window, cx)
         } else {
             mission::Parts {
-                page: self.page(!beside, band, window, cx),
+                page: self.page(band, window, cx),
                 over: Over::Panel,
                 panel: None,
             }
         };
         let menu = (beside || self.menu_is_over(window)).then(|| self.menu(window, cx));
         let has_panel = parts.panel.is_some();
-        let framed = frame(parts.page)
-            .page_most(width::input() + space::MD * 2.)
-            .when_some(menu, |frame, menu| {
-                frame.rail(menu, |window, cx| super::set_menu(false, window, cx))
-            })
-            .when_some(parts.panel, |frame, (view, width)| {
-                frame.panel(view, width, mission::resize)
-            });
+        let mission = !self.blocked && self.page.id == pages::MISSION;
+        let mission = mission.then(|| bar::has_panel(window, cx));
+        let framed = frame(
+            bar::line(self, menu.is_some(), mission, window, cx),
+            parts.page,
+        )
+        .when_some(menu, |frame, menu| {
+            frame.rail(menu, |window, cx| super::set_menu(false, window, cx))
+        })
+        .when_some(parts.panel, |frame, (view, width)| {
+            frame.panel(view, width, mission::resize)
+        });
         settings::on_ground(framed, parts.over, has_panel, cx)
     }
 
@@ -314,7 +275,10 @@ impl Shell {
         };
         let labels = self.labels.render(window, cx, label_scroll);
         let hinting = labels.is_some();
-        Activity::global(cx).update(cx, |a, cx| a.set_notice_hint_mode(hinting, cx));
+        // Each time it would undo what the other window says.
+        if std::mem::replace(&mut self.hinting, hinting) != hinting {
+            Activity::global(cx).update(cx, |a, cx| a.set_notice_hint_mode(hinting, cx));
+        }
         // Without the menu there is no foot for what runs.
         let menu = super::menu_beside(window, cx)
             || self.menu_is_over(window)
@@ -357,6 +321,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_title(window, cx);
         let shell = cx.entity();
         let content = self
             .content

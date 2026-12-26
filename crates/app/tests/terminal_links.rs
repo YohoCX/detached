@@ -267,7 +267,7 @@ fn terminal_tab_rename_is_saved_on_the_doc_and_empty_resets(cx: &mut TestAppCont
     };
     let untitled = |cx: &mut TestApp| {
         matches!(
-            cx.workspace(|w, _| w.shown().cloned()),
+            cx.workspace(|w, cx| w.view(cx).shown().cloned()),
             Some(Doc::Terminal { title: None, .. })
         )
     };
@@ -292,7 +292,7 @@ fn terminal_tab_rename_is_saved_on_the_doc_and_empty_resets(cx: &mut TestAppCont
     assert!(cx.find("tab.rename").is_none());
     assert_eq!(tab_label(cx), "build-shell");
     assert!(matches!(
-        cx.workspace(|w, _| w.shown().cloned()),
+        cx.workspace(|w, cx| w.view(cx).shown().cloned()),
         Some(Doc::Terminal { title: Some(t), .. }) if t == "build-shell"
     ));
 
@@ -324,7 +324,7 @@ fn terminal_tab_rename_is_saved_on_the_doc_and_empty_resets(cx: &mut TestAppCont
     cx.press("enter");
     settle(cx);
     assert!(matches!(
-        cx.workspace(|w, _| w.shown().cloned()),
+        cx.workspace(|w, cx| w.view(cx).shown().cloned()),
         Some(Doc::Terminal { title: Some(t), .. }) if t == "deploy-logs"
     ));
 }

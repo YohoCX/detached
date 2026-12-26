@@ -774,10 +774,10 @@ pub(crate) fn init(cx: &mut App) {
     cx.observe(&Settings::global(cx), |_, cx| sync_schedules(false, cx))
         .detach();
     let mut local_ws = Workspace::get(cx).local_id().workspace.clone();
-    cx.observe(&Workspace::global(cx), move |w, cx| {
-        let ws = w.read(cx).local_id().workspace.clone();
-        if ws != local_ws {
-            local_ws = ws;
+    crate::workspace::observe_all(cx, move |cx| {
+        let ws = &Workspace::get(cx).local_id().workspace;
+        if *ws != local_ws {
+            local_ws.clone_from(ws);
             sync_schedules(false, cx);
         }
     })

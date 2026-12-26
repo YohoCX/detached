@@ -1,5 +1,4 @@
 use crate::common::*;
-use detached_app::settings;
 use detached_core::council::marks;
 use detached_core::settings::repo_defaults::effective;
 use detached_core::store::{Files, Kind, RepoStore, Scope};
@@ -8,14 +7,6 @@ use std::path::PathBuf;
 
 fn files(text: &str) -> Files {
     [(PathBuf::new(), text.as_bytes().to_vec())].into()
-}
-
-#[gpui_kit::test]
-fn the_sharing_page_handles_no_repository(cx: &mut TestAppContext) {
-    let cx = &mut open_app(cx);
-    cx.update(|_, cx| settings::open(cx, "sharing"));
-    settle(cx);
-    assert!(cx.find("sharing.empty").unwrap().visible());
 }
 
 #[gpui_kit::test]
@@ -41,8 +32,7 @@ fn sharing_defaults_and_item_moves_follow_the_repo_and_its_linked_worktree(
     });
     let main = cx.sb.path("repos/main").display().to_string();
     let linked = cx.sb.path("repos/linked").display().to_string();
-    cx.workspace(|w, cx| w.set_current(Some(main.clone()), cx));
-    cx.update(|_, cx| settings::open(cx, "sharing"));
+    open_repo_tab(cx, &main, "sharing");
     wait_until(cx, |cx| {
         cx.find("sharing.roles.reviewer.md.Local.move").is_some()
     });
@@ -103,7 +93,7 @@ fn sharing_defaults_and_item_moves_follow_the_repo_and_its_linked_worktree(
         .label()
         .unwrap()
         .to_string();
-    cx.workspace(|w, cx| w.set_current(Some(linked.clone()), cx));
+    open_repo_tab(cx, &linked, "sharing");
     wait_until(cx, |cx| {
         cx.find("sharing.roles.reviewer.md.Local.move").is_some()
     });
@@ -133,7 +123,8 @@ fn a_foreign_local_item_asks_once_and_shared_edits_ask_again(cx: &mut TestAppCon
     let store = RepoStore::open(&cx.sb.state, &cx.sb.path("repos/main")).unwrap();
     let local = store.list(&cx.sb.state, Kind::Modes).unwrap().remove(0);
     assert!(!local.trusted);
-    cx.update(|_, cx| settings::open(cx, "sharing"));
+    let main = store.repo.display().to_string();
+    open_repo_tab(cx, &main, "sharing");
     wait_until(cx, |cx| {
         cx.find("sharing.modes.review.md.Local.accept").is_some()
     });
@@ -212,11 +203,8 @@ fn sharing_an_item_moves_it_in_the_host_checkout(cx: &mut TestAppContext) {
         cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
     });
     let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
-    cx.workspace(|w, cx| {
-        w.switch_scope(&scope, cx);
-        w.set_current(Some(path.clone()), cx);
-    });
-    cx.update(|_, cx| settings::open(cx, "sharing"));
+    cx.workspace(|w, cx| w.switch_scope(&scope, cx));
+    open_repo_tab(cx, &path, "sharing");
     let share = "sharing.roles.host.md.Local.move";
     wait_until(cx, |cx| cx.find(share).is_some());
     cx.click(share);
@@ -255,8 +243,7 @@ fn a_long_remote_and_an_untrusted_item_hold_layout_at_130_percent(cx: &mut TestA
     });
     cx.simulate_resize(gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(768.)));
     let main = cx.sb.path("repos/main").display().to_string();
-    cx.workspace(|w, cx| w.set_current(Some(main.clone()), cx));
-    cx.update(|_, cx| settings::open(cx, "sharing"));
+    open_repo_tab(cx, &main, "sharing");
 
     let accept_id = format!("sharing.roles.{long}.Shared.accept");
     wait_until(cx, |cx| {
@@ -299,9 +286,7 @@ fn a_long_remote_and_an_untrusted_item_hold_layout_at_130_percent(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn sharing_repo_picker_switches_to_other_repo_and_writes_without_changing_current(
-    cx: &mut TestAppContext,
-) {
+fn each_repository_shares_on_its_own_page(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
         let w = repo(sb, "web");
@@ -314,12 +299,11 @@ fn sharing_repo_picker_switches_to_other_repo_and_writes_without_changing_curren
     let api_store = RepoStore::open(&cx.sb.state, std::path::Path::new(&api)).unwrap();
     let web_local = web_store.local.display().to_string();
 
-    cx.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
-    cx.update(|_, cx| settings::open(cx, "sharing"));
+    open_repo_tab(cx, &api, "sharing");
     wait_until(cx, |cx| cx.find("sharing.local").is_some());
     assert!(cx.find("sharing.roles.web-role.md.Shared.accept").is_none());
 
-    cx.update(|_, cx| settings::open_repo(cx, "sharing", web.clone()));
+    open_repo_tab(cx, &web, "sharing");
     wait_until(cx, |cx| {
         cx.find("sharing.local")
             .and_then(|e| e.label().map(String::from))
@@ -335,8 +319,4 @@ fn sharing_repo_picker_switches_to_other_repo_and_writes_without_changing_curren
             .is_ok_and(|d| d.get(&Kind::Roles) == Some(&Scope::Shared))
     });
     assert_eq!(api_store.defaults().unwrap().get(&Kind::Roles), None);
-    assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
-        Some(api)
-    );
 }

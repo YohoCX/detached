@@ -7,7 +7,7 @@
   `crates/core/src/testutil.rs`; `detached-kernel`'s `testutil` feature exports `wait_until`
   (`crates/kernel/Cargo.toml`); the `KEYMAP.md` contract test checks both directions; the
   50,000-file ranking benchmark stays `#[ignore]`.
-- **Releases and CI:** desktop builds run `--locked`; `rust-version = "1.100"` matches the pinned
+- **Releases and CI:** desktop builds run `--locked`; `rust-version = "1.101"` matches the pinned
   toolchain (`Cargo.toml`); `scripts/package.sh` pins AppRun's SHA-256; `scripts/install.sh`
   refuses apps not signed by Detached Dev and matches the README's Intel Mac note; `make release`
   (`scripts/release.sh`) requires a green Check on `HEAD` and `.github/workflows/release.yml`

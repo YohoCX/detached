@@ -5,16 +5,18 @@ use detached_core::sessions::finish::{Job, Target};
 use detached_core::sessions::{Member, Workset};
 use detached_core::types::{MergeRequest, MrState, RepoStatus};
 use gpui_kit::{App, Context, SharedString};
-use kernel::calls::Scope;
+use kernel::calls::{MrDetail, Scope};
 use kernel::repo::Repo;
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 use kernel::{forge as kforge, workset::acceptance};
 use kit::basis::Icon;
+use kit::fmt::count;
 
-use super::super::mission::next::plural;
+use super::super::mission::facts::{seen_mrs, took};
 use super::{Sheet, plan};
 use crate::forge;
+use crate::repos::status::not_committed;
 
 pub(super) struct Left {
     pub icon: Icon,
@@ -26,6 +28,8 @@ pub(super) struct Left {
 struct Checkout {
     member: Member,
     mr: Option<Interest<Option<MergeRequest>>>,
+    /// The one it had before.
+    last: Option<Interest<MrDetail>>,
 }
 
 /// The checkouts of the missions and how their work stands.
@@ -51,6 +55,7 @@ impl Stock {
             stock
                 .rows
                 .push(Interest::observe_view(rows, true, landed, cx));
+            let seen = seen_mrs(&set.id, cx);
             for member in set.members.iter().filter(|m| m.state.usable()) {
                 let of = status(scope, &member.path, cx).and_then(|s| {
                     Some(format!("{}\0{}", s.branch.as_ref()?, s.upstream.as_ref()?))
@@ -59,9 +64,14 @@ impl Stock {
                     let mr = kforge::current_mr(cx, scope.clone(), &member.path, &of);
                     Interest::observe_view(mr, true, landed, cx)
                 });
+                let last = seen.get(&member.path).map(|number| {
+                    let mr = kforge::mr(cx, scope.clone(), &member.path, *number);
+                    Interest::observe_view(mr, true, landed, cx)
+                });
                 stock.checkouts.push(Checkout {
                     member: member.clone(),
                     mr,
+                    last,
                 });
             }
         }
@@ -70,9 +80,16 @@ impl Stock {
 
     /// Whether everything that may be left is known.
     pub fn ready(&self, cx: &App) -> bool {
-        let mut mrs = self.checkouts.iter().filter_map(|c| c.mr.as_ref());
+        let read = |c: &Checkout| {
+            (c.mr.as_ref()).is_none_or(|mr| mr.loaded(cx).is_some())
+                && (c.last.as_ref()).is_none_or(|mr| mr.loaded(cx).is_some())
+        };
+        self.compared(cx) && self.checkouts.iter().all(read)
+    }
+
+    /// Whether the commits of the branches were counted.
+    pub fn compared(&self, cx: &App) -> bool {
         self.rows.iter().all(|rows| rows.loaded(cx).is_some())
-            && mrs.all(|mr| mr.loaded(cx).is_some())
     }
 
     fn row<'a>(&self, path: &str, cx: &'a App) -> Option<&'a Row> {
@@ -85,7 +102,7 @@ impl Stock {
 
     pub fn left(&self, scope: &Scope, cx: &App) -> Vec<Left> {
         let mut left = Vec::new();
-        for Checkout { member, mr } in &self.checkouts {
+        for Checkout { member, mr, last } in &self.checkouts {
             let name = Workspace::get(cx).name_of(&member.repo).to_owned();
             let mut add = |icon, what: String, then| {
                 left.push(Left {
@@ -99,20 +116,23 @@ impl Stock {
                 continue;
             };
             if !status.changes.is_empty() {
-                let files = plural(status.changes.len(), "file");
-                add(
-                    Icon::File,
-                    format!("{files} not committed"),
-                    "stay in the worktree",
-                );
-            }
-            if let Some(what) = not_pushed(status, self.row(&member.path, cx)) {
-                add(Icon::Up, what, "stay on the branch");
+                let files = not_committed(status.changes.len());
+                add(Icon::File, files, "kept in the worktree");
             }
             let mr = mr.as_ref().and_then(|mr| mr.loaded(cx)?.value.as_ref());
-            if let Some(mr) = mr.and_then(|mr| mr.as_ref())
-                && mr.state == MrState::Open
-            {
+            let open = (mr.and_then(|mr| mr.as_ref())).filter(|mr| mr.state == MrState::Open);
+            let last = last.as_ref().and_then(|mr| mr.loaded(cx)?.value.as_ref());
+            let work = Work {
+                status,
+                row: self.row(&member.path, cx),
+                compared: self.compared(cx),
+                open: open.is_some(),
+                merged: last.map(|mr| took(mr, status)),
+            };
+            if let Some(what) = work.left() {
+                add(Icon::Up, what, "kept on the branch");
+            }
+            if let Some(mr) = open {
                 let what = format!("{} is not merged", forge::number(mr));
                 add(Icon::Mr, what, "stays open");
             }
@@ -127,20 +147,41 @@ impl Stock {
     }
 }
 
-fn not_pushed(status: &RepoStatus, row: Option<&Row>) -> Option<String> {
-    let joined =
-        row.is_some_and(|r| matches!(r.merge, Ok(Merge::AlreadyMerged | Merge::NoCommits)));
-    if joined || status.upstream_gone {
-        return None;
-    }
-    if status.upstream.is_some() {
-        let ahead = status.ahead as usize;
-        return (ahead > 0).then(|| format!("{} not pushed", plural(ahead, "commit")));
-    }
-    let ahead = row.and_then(|r| r.commit.as_ref().ok()?.ahead.as_ref().ok().copied());
-    match ahead {
-        Some(0) | None => None,
-        Some(ahead) => Some(format!("{} not pushed", plural(ahead as usize, "commit"))),
+/// What is known of the commits of a checkout.
+struct Work<'a> {
+    status: &'a RepoStatus,
+    row: Option<&'a Row>,
+    /// Whether the rows were read; without its own one the commits could not be compared.
+    compared: bool,
+    /// Whether its merge request is open.
+    open: bool,
+    /// Whether its last merge request took them; None without one.
+    merged: Option<bool>,
+}
+
+impl Work<'_> {
+    /// The commits that are nowhere but on the branch here.
+    fn left(&self) -> Option<String> {
+        let status = self.status;
+        let joined = |row: &Row| {
+            row.merged || matches!(row.merge, Ok(Merge::AlreadyMerged | Merge::NoCommits))
+        };
+        if self.row.is_some_and(joined) {
+            return None;
+        }
+        let commits = |n: u32, what| format!("{} {what}", count(n as usize, "commit", "commits"));
+        if status.upstream.is_some() && !status.upstream_gone && status.ahead > 0 {
+            return Some(commits(status.ahead, "not pushed"));
+        }
+        if self.open || self.merged.unwrap_or(status.upstream_gone) {
+            return None;
+        }
+        let ahead = |row: &Row| row.commit.as_ref().ok()?.ahead.as_ref().ok().copied();
+        match self.row.and_then(ahead) {
+            Some(0) => None,
+            Some(ahead) => Some(commits(ahead, "not merged")),
+            None => self.compared.then(|| "commits may not be merged".into()),
+        }
     }
 }
 
@@ -152,10 +193,8 @@ pub(super) fn running(scope: &Scope, target: &Target, cx: &App) -> Vec<Left> {
         what: what.into(),
         then,
     };
-    let steps = plan::steps(scope.id(), target, cx).into_iter();
-    let steps = steps.map(|step| row(Icon::Conductor, step, "stops"));
     let jobs = plan::jobs(scope.id(), target, cx).into_iter();
-    let jobs = jobs.filter_map(|job| {
+    jobs.filter_map(|job| {
         let (icon, then) = match &job {
             Job::Draft { .. } => (Icon::Edit, "kept as a draft"),
             Job::Agent { .. } => (Icon::Agent, "stops"),
@@ -163,6 +202,6 @@ pub(super) fn running(scope: &Scope, target: &Target, cx: &App) -> Vec<Left> {
             Job::Archive { .. } | Job::Tabs { .. } => return None,
         };
         Some(row(icon, plan::label(&job), then))
-    });
-    jobs.chain(steps).collect()
+    })
+    .collect()
 }

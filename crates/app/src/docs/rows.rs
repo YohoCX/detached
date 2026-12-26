@@ -8,6 +8,7 @@ use kernel::doc::Location;
 use kernel::workspace::Workspace;
 use kit::basis::column;
 use kit::controls::{MenuButton, button};
+use kit::fuzzy;
 use kit::patterns::{banner, empty, section};
 
 use super::{DocsApp, preview};
@@ -34,20 +35,20 @@ pub(super) fn doc_folder(d: &Doc) -> Option<String> {
 }
 
 pub(super) fn stale_note(count: usize) -> String {
-    let unit = if count == 1 { "commit" } else { "commits" };
-    format!("Possibly stale: {count} newer {unit}")
+    let newer = kit::fmt::count(count, "newer commit", "newer commits");
+    format!("Possibly stale: {newer}")
 }
 
 fn doc_matches(d: &Doc, query: &str) -> bool {
-    query.split_whitespace().all(|term| {
-        let has = |text: &str| text.to_lowercase().contains(term);
-        has(&d.title)
-            || has(&d.path)
-            || d.when.as_deref().is_some_and(has)
-            || d.error.as_deref().is_some_and(has)
-            || (!d.newer.is_empty() && "stale".contains(term))
-            || d.sections.iter().any(|s| has(&s.heading))
-    })
+    let stale = (!d.newer.is_empty()).then_some("stale");
+    let mut texts = vec![d.title.as_str(), &d.path];
+    texts.extend(
+        [d.when.as_deref(), d.error.as_deref(), stale]
+            .into_iter()
+            .flatten(),
+    );
+    texts.extend(d.sections.iter().map(|s| s.heading.as_str()));
+    fuzzy::among(query, &texts)
 }
 
 /// `path` in `repo`'s working tree, at `line`.

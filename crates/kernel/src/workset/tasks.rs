@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use detached_core::error::Result;
-use detached_core::sessions::tasks::{self, Edit, Item, List};
+use detached_core::sessions::tasks::{Edit, List};
 use detached_core::state::AppState;
 use gpui::{App, Entity, Task};
 
@@ -101,86 +101,6 @@ pub(crate) fn apply(
                 crate::session::plan::look(cx, owner);
             });
             Ok(list)
-        },
-    )
-}
-
-/// A started plan loop's steps, as tasks `by` the loop; their ids in step order, none when the
-/// write failed.
-pub(crate) fn plan_started(
-    cx: &mut App,
-    owner: (String, String),
-    plan: &str,
-    steps: Vec<String>,
-) -> Task<Vec<u32>> {
-    let (n, by) = (steps.len(), Some(format!("loop:{plan}")));
-    let items = steps
-        .into_iter()
-        .map(|title| Item {
-            title: Some(title),
-            by: by.clone(),
-            ..Item::default()
-        })
-        .collect();
-    let edit = Edit {
-        items,
-        ..Edit::default()
-    };
-    let mine = by.clone();
-    let done = logged(cx, owner, move |core, ws, id| {
-        let list = tasks::list(core, ws, id)?;
-        match list.tasks.iter().any(|t| t.by == by) {
-            true => Ok(list),
-            false => tasks::log(core, ws, id, &edit),
-        }
-    });
-    cx.spawn(async move |_| {
-        let list = done.await.unwrap_or_default();
-        let ids = list.tasks.iter().filter(|t| t.by == mine).map(|t| t.id);
-        Some(ids.collect::<Vec<_>>())
-            .filter(|ids| ids.len() == n)
-            .unwrap_or_default()
-    })
-}
-
-/// Ticks the task of a passed step, unless it is done or gone.
-pub(crate) fn step_passed(cx: &mut App, owner: (String, String), task: u32) {
-    logged(cx, owner, move |core, ws, id| {
-        let list = tasks::list(core, ws, id)?;
-        if list.task(task).is_none_or(|t| t.done()) {
-            return Ok(list);
-        }
-        let tick = Item {
-            id: Some(task),
-            done: Some(true),
-            ..Item::default()
-        };
-        let edit = Edit {
-            items: vec![tick],
-            ..Edit::default()
-        };
-        tasks::log(core, ws, id, &edit)
-    })
-    .detach();
-}
-
-fn logged(
-    cx: &mut App,
-    (ws, session): (String, String),
-    f: impl FnOnce(&AppState, &str, &str) -> Result<List> + Send + 'static,
-) -> Task<Option<List>> {
-    let done = apply(cx, ws, session, f);
-    crate::spawn_or(
-        cx,
-        || None,
-        async move |cx| match done.await {
-            Ok(list) => Some(list),
-            Err(e) => {
-                cx.update(|cx| {
-                    crate::activity::say(format!("Could not update the task list. {e}"), true, cx)
-                });
-                None
-            }
         },
     )
 }

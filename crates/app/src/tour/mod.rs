@@ -1,19 +1,18 @@
-//! The tour of the window and what is new in it, over the real controls.
+//! The tour of the window, over the real controls.
 
 mod guides;
 mod overlay;
 
+use detached_core::update::RELEASES;
 use gpui_kit::{App, Window};
 use kernel::ui_state;
 
-pub use guides::News;
-use guides::{NEWS, WELCOME};
+use guides::WELCOME;
 
 use crate::actions::{self, Group, Registration};
+use crate::util::open_link;
 use crate::{settings, shell};
 
-pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const SEEN_VERSION_KEY: &str = "tour.seenVersion";
 pub const COMPLETED_KEY: &str = "tour.completed";
 pub const WELCOME_ID: &str = "welcome";
 
@@ -33,14 +32,14 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     shell::overlay(cx, overlay::layer);
     let welcome = "tour.welcome";
     let news = "tour.whatsNew";
+    let release = |_: &mut Window, cx: &mut App| {
+        let notes = format!("{RELEASES}/tag/v{}", env!("CARGO_PKG_VERSION"));
+        open_link(&notes, cx);
+    };
     vec![
         actions::register(cx, welcome, "Show welcome tour", Group::View, start_welcome),
-        actions::register(cx, news, "What's new", Group::View, start_whats_new),
+        actions::register(cx, news, "What is new", Group::View, release),
     ]
-}
-
-pub fn seen_version(cx: &App) -> Option<String> {
-    ui_state::get(SEEN_VERSION_KEY, cx)
 }
 
 pub fn completed(cx: &App) -> Vec<String> {
@@ -54,89 +53,24 @@ pub fn over_the_page(window: &mut Window, cx: &mut App) {
     shell::set_menu(true, window, cx);
 }
 
-pub fn in_mission(window: &mut Window, cx: &mut App) {
-    settings::close(cx);
-    crate::window::sink(window, cx);
-    shell::enter_session(window, cx);
-}
-
-fn parse_version(s: &str) -> (u32, u32, u32) {
-    let core = s.split(['-', '+']).next().unwrap_or("");
-    let mut parts = core.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
-    (
-        parts.next().unwrap_or(0),
-        parts.next().unwrap_or(0),
-        parts.next().unwrap_or(0),
-    )
-}
-
-fn version_newer(candidate: &str, than: &str) -> bool {
-    parse_version(candidate) > parse_version(than)
-}
-
-fn max_version<'a>(a: &'a str, b: &'a str) -> &'a str {
-    if version_newer(b, a) { b } else { a }
-}
-
-fn record_finished(id: &'static str, store_version: Option<&str>, cx: &mut App) {
+fn record_finished(id: &'static str, cx: &mut App) {
     let mut done = completed(cx);
     if !done.iter().any(|existing| existing == id) {
         done.push(id.into());
         ui_state::set(COMPLETED_KEY, done, cx);
     }
-    if let Some(version) = store_version
-        && seen_version(cx).is_none_or(|seen| version_newer(version, &seen))
-    {
-        ui_state::set(SEEN_VERSION_KEY, version, cx);
-    }
-}
-
-/// What came after `newer_than`, the oldest first; without it what came last.
-pub fn whats_new(all: &'static [News], newer_than: Option<&str>) -> Vec<&'static News> {
-    let latest = all.iter().map(|n| parse_version(n.since)).max();
-    all.iter()
-        .filter(|n| match newer_than {
-            Some(seen) => version_newer(n.since, seen),
-            None => Some(parse_version(n.since)) == latest,
-        })
-        .collect()
-}
-
-pub fn latest_version() -> String {
-    let news = NEWS.iter().map(|n| n.since);
-    news.fold(CURRENT_VERSION, max_version).to_owned()
 }
 
 pub fn start_welcome(window: &mut Window, cx: &mut App) {
-    let steps = WELCOME.to_vec();
-    start_steps(WELCOME_ID, steps, Some(latest_version()), window, cx);
-}
-
-pub fn start_whats_new(window: &mut Window, cx: &mut App) {
-    let mut news = whats_new(NEWS, seen_version(cx).as_deref());
-    if news.is_empty() {
-        news = whats_new(NEWS, None);
-    }
-    show_news(&news, window, cx);
-}
-
-fn show_news(news: &[&'static News], window: &mut Window, cx: &mut App) {
-    let steps = news.iter().flat_map(|n| n.steps).copied().collect();
-    start_steps("news", steps, Some(latest_version()), window, cx);
+    start_steps(WELCOME_ID, WELCOME.to_vec(), window, cx);
 }
 
 /// Shows `steps` in `window`; the end of them is remembered under `id`.
-pub fn start_steps(
-    id: &'static str,
-    steps: Vec<Step>,
-    store_version: Option<String>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    overlay::start(id, steps, store_version, window, cx);
+pub fn start_steps(id: &'static str, steps: Vec<Step>, window: &mut Window, cx: &mut App) {
+    overlay::start(id, steps, window, cx);
 }
 
-/// Starts the tour on a fresh config or What's new after an update.
+/// Starts the tour on a fresh config.
 /// Called only from `main.rs` on interactive launches (never in tests, `--smoke`, or `make drive`).
 pub fn auto_start(cx: &mut App) {
     let Some(window) = shell::main_window(cx) else {
@@ -146,17 +80,8 @@ pub fn auto_start(cx: &mut App) {
 }
 
 pub fn auto_start_in(window: &mut Window, cx: &mut App) {
-    match seen_version(cx) {
-        None if !completed(cx).iter().any(|id| id == WELCOME_ID) => start_welcome(window, cx),
-        None => {}
-        Some(seen) => {
-            let news = whats_new(NEWS, Some(&seen));
-            if !news.is_empty() {
-                show_news(&news, window, cx);
-            } else if version_newer(CURRENT_VERSION, &seen) {
-                ui_state::set(SEEN_VERSION_KEY, CURRENT_VERSION, cx);
-            }
-        }
+    if !completed(cx).iter().any(|id| id == WELCOME_ID) {
+        start_welcome(window, cx);
     }
 }
 
@@ -167,35 +92,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compares_semantic_versions() {
-        assert!(version_newer("0.9.1", "0.9.0"));
-        assert!(version_newer("0.10.0", "0.9.9"));
-        assert!(version_newer("1.0.0", "0.9.3"));
-        assert!(!version_newer("0.9.1", "0.9.1"));
-        assert!(!version_newer("0.8.9", "0.9.0"));
-        assert_eq!(parse_version("0.9.3-rc.1"), (0, 9, 3));
-    }
-
-    #[test]
-    fn news_are_those_after_the_version_that_was_seen() {
-        const ALL: &[News] = &[
-            News {
-                since: "0.10.0",
-                steps: &[],
-            },
-            News {
-                since: "0.11.0",
-                steps: &[],
-            },
-        ];
-        let since = |seen| {
-            let news = whats_new(ALL, seen).into_iter();
-            news.map(|n| n.since).collect::<Vec<_>>()
-        };
-        assert_eq!(since(Some("0.9.4")), ["0.10.0", "0.11.0"]);
-        assert_eq!(since(Some("0.10.0")), ["0.11.0"]);
-        assert!(since(Some("0.11.0")).is_empty());
-        assert_eq!(since(None), ["0.11.0"]);
+    fn every_step_shows_the_keys_of_an_action() {
+        let known = |id| actions::ACTIONS.iter().any(|a| a.id == id);
+        for step in WELCOME {
+            assert!(step.key.is_some_and(known), "{}", step.title);
+        }
     }
 
     #[test]

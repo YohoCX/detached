@@ -3,7 +3,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use detached_core::adapters::ANTIGRAVITY;
+use detached_core::backend::{Model, Part, Setting};
 use detached_core::chat_index;
+use detached_core::chat_settings::Preset;
 use detached_core::git::testutil::Sandbox;
 use gpui::TestAppContext;
 
@@ -195,6 +197,48 @@ fn restore_waits_for_in_flight_index_reload_after_unarchive(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn another_model_takes_its_usual_effort_before_the_first_message(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    cx.read(|cx| {
+        Preset::save(crate::core(cx), |p| {
+            let claude = p.choices("claude");
+            claude.models = [("opus", 1), ("sonnet", 1), ("haiku", 0)]
+                .map(|(value, efforts)| Model {
+                    value: value.into(),
+                    efforts: vec!["high".into(); efforts],
+                    ..Model::default()
+                })
+                .into();
+            claude.effort = Some("high".into());
+        })
+    })
+    .unwrap();
+    cx.update(crate::settings::refresh);
+    wait_until(cx, |cx| {
+        let saved = Preset::read(Settings::get(cx)).providers;
+        saved.contains_key("claude")
+    });
+    let chat = cx.update(|cx| local("ws".into(), MAIN.into(), ".".into(), 0, vec![], cx));
+    let set = |to: Setting, cx: &mut TestAppContext| {
+        chat.update(cx, |c, cx| c.set(to, cx).unwrap());
+        chat.read_with(cx, |c, _| c.effort.clone())
+    };
+    assert_eq!(
+        set(Setting::Effort("low".into()), cx).as_deref(),
+        Some("low")
+    );
+    assert_eq!(
+        set(Setting::Model("sonnet".into()), cx).as_deref(),
+        Some("high")
+    );
+    assert_eq!(
+        set(Setting::Model("haiku".into()), cx),
+        None,
+        "it has no efforts"
+    );
+}
+
+#[gpui::test]
 fn failed_attachment_save_reports_status_error(cx: &mut TestAppContext) {
     let sb = Sandbox::new();
     let repo = sb.clone_pair("api");
@@ -220,12 +264,30 @@ fn failed_attachment_save_reports_status_error(cx: &mut TestAppContext) {
         }],
         ..Prompt::default()
     };
-    chat.read_with(cx, |c, cx| c.keep_attachments(&mut prompt, cx));
+    chat.update(cx, |c, cx| c.keep_attachments(&mut prompt, cx));
     wait_until(cx, |cx| {
         Activity::global(cx).read(cx).notices.iter().any(|n| {
             n.level == crate::activity::Level::Error && n.title.contains("chat attachment")
         })
     });
+}
+
+#[gpui::test]
+fn a_file_does_not_overwrite_the_copy_of_another(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let chat = cx.update(|cx| local("ws".into(), MAIN.into(), ".".into(), 0, vec![], cx));
+    let mut copy = || {
+        let picture = Part::Image {
+            mime: "image/png".into(),
+            data: vec![1],
+        };
+        let mut prompt = Prompt::from("look");
+        prompt.parts.push(picture);
+        chat.update(cx, |c, cx| c.keep_attachments(&mut prompt, cx));
+        prompt.chips[0].saved.clone().unwrap()
+    };
+    // Neither is in the chat yet, so both are its first picture.
+    assert_ne!(copy(), copy());
 }
 
 #[gpui::test]

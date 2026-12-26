@@ -4,70 +4,44 @@ use gpui_kit::{
     AnyElement, App, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,
     Window, div, prelude::FluentBuilder,
 };
-use kernel::calls::Machine;
+use kernel::calls::{Machine, ScopeId};
 use kernel::remote::LinkState;
-use kernel::remote::devices::Access;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, badge_of, row, tiny};
 use kit::controls::{Menu, item, menu, show_menu};
 use kit::fuzzy;
-use kit::patterns::{Level, Line, level, line, row_action, row_mark, row_more};
+use kit::patterns::{Level, Line, level, line, row_action, row_icon, row_mark, row_more};
 use kit::theme::colors;
 use kit::tokens::{DOT, HAIR, ICON_SMALL, height, space};
 
 use super::list::{Seen, WsEntry, inside};
 use super::sheets::{delete_workspace, new_workspace, remove_host, rename_host, rename_workspace};
 use super::{
-    Activity, HostView, LOCAL_NAME, open, open_terminal, remote, workspace_activity,
+    Activity, HostView, LOCAL_NAME, open, open_beside, open_terminal, remote, workspace_activity,
     workspace_detail,
 };
 use crate::util::count_label;
 use crate::window;
 
-fn machine_mark(state: Option<&LinkState>, cx: &App) -> AnyElement {
-    let c = colors(cx);
-    let (outer, inner, ring) = match state {
-        None | Some(LinkState::Online) => (
-            Some(Tone::Good.color(cx).opacity(0.22)),
-            Some(Tone::Good.color(cx)),
-            None,
-        ),
-        Some(LinkState::Connecting | LinkState::Reconnecting) => (
-            Some(Tone::Runs.color(cx).opacity(0.22)),
-            Some(Tone::Runs.color(cx)),
-            None,
-        ),
-        Some(LinkState::Down) => (None, None, Some(c.t3)),
-        Some(LinkState::Refused(_) | LinkState::Incompatible { .. }) => (
-            Some(Tone::Bad.color(cx).opacity(0.22)),
-            Some(Tone::Bad.color(cx)),
-            None,
-        ),
-    };
+/// None: the machine is off.
+fn machine_mark(tone: Option<Tone>, cx: &App) -> AnyElement {
     let mark = div()
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
         .size(ICON_SMALL)
-        .rounded_full()
-        .when_some(outer, |d, bg| d.bg(bg));
-    match (inner, ring) {
-        (Some(fg), _) => mark
-            .child(div().size(DOT).rounded_full().bg(fg))
-            .into_any_element(),
-        (None, Some(edge)) => mark
-            .child(
-                div()
-                    .size(DOT + HAIR * 2.)
-                    .rounded_full()
-                    .border(HAIR)
-                    .border_color(edge),
-            )
-            .into_any_element(),
-        _ => mark.into_any_element(),
-    }
+        .rounded_full();
+    let dot = div().rounded_full();
+    let mark = match tone.map(|tone| tone.color(cx)) {
+        Some(color) => mark.bg(color.opacity(0.22)).child(dot.size(DOT).bg(color)),
+        None => {
+            let edge = colors(cx).t3;
+            mark.child(dot.size(DOT + HAIR * 2.).border(HAIR).border_color(edge))
+        }
+    };
+    mark.into_any_element()
 }
 
 fn local_menu() -> Menu {
@@ -104,7 +78,7 @@ pub(super) fn local_head(workspaces: usize, letters: Vec<usize>, lit: bool) -> L
         .here(lit)
         .aside(Some(count))
         .tip(Some(LOCAL_NAME))
-        .lead(|_, _, cx| machine_mark(None, cx))
+        .lead(|_, _, cx| machine_mark(Some(Tone::Good), cx))
         .hover_end(true, |rank, _, cx| {
             row()
                 .flex_none()
@@ -138,31 +112,6 @@ pub(super) fn local_head(workspaces: usize, letters: Vec<usize>, lit: bool) -> L
         .on_menu(|at, w, cx| show_menu(local_menu(), at, w, cx))
         .inside(|_| local_acts())
         .quiet_inside()
-}
-
-fn host_state_line(host: &HostView) -> String {
-    match &host.state {
-        LinkState::Online => match host.path_label() {
-            Some(path) => format!("online · {path}"),
-            None => "online".into(),
-        },
-        LinkState::Connecting => "Connecting…".into(),
-        LinkState::Reconnecting => match host.attempt {
-            0 => "Reconnecting…".into(),
-            n => format!("Reconnecting… ({n})"),
-        },
-        LinkState::Down => match host.last_seen_at {
-            Some(ts) => format!(
-                "Offline, seen {}",
-                crate::util::ago_text(ts, crate::util::now())
-            ),
-            None => "Offline".into(),
-        },
-        LinkState::Refused(Access::Revoked) => "Revoked".into(),
-        LinkState::Refused(Access::Off) => "Remote off".into(),
-        LinkState::Refused(Access::Unknown) => "Not paired".into(),
-        LinkState::Incompatible { .. } => "Version mismatch".into(),
-    }
 }
 
 fn host_menu(host: &HostView) -> Menu {
@@ -315,11 +264,11 @@ pub(super) fn host_head(
     seen: &Entity<Seen>,
     cx: &App,
 ) -> Line {
-    let state_line = host_state_line(host);
+    let state_line = host.link_line();
     let ports = remote::ports::host_count(&host.id, cx);
     let aside = (ports > 0).then(|| count_label(ports, "port", "ports"));
     let tip = format!("{} — {state_line}", host.name);
-    let state = host.state.clone();
+    let tone = (host.state != LinkState::Down).then(|| host.tone());
     let act_host = host.clone();
     let menu_host = host.clone();
     let head = line(host.name.clone())
@@ -330,7 +279,7 @@ pub(super) fn host_head(
         .place(Some(state_line))
         .aside(aside)
         .tip(Some(tip))
-        .lead(move |_, _, cx| machine_mark(Some(&state), cx))
+        .lead(move |_, _, cx| machine_mark(tone, cx))
         .on_menu(move |at, w, cx| show_menu(host_menu(&menu_host), at, w, cx));
     // The one thing to do with a machine that is away stays in sight.
     let head = match host.state {
@@ -351,35 +300,46 @@ pub(super) fn host_head(
 }
 
 fn workspace_summary(activity: &Activity, detail: Option<&str>) -> Option<String> {
-    if activity.working > 0 || activity.waits > 0 {
-        let mut parts = Vec::new();
-        if activity.working > 0 {
-            parts.push(format!("{} at work", activity.working));
-        }
-        if activity.waits > 0 {
-            parts.push(count_label(activity.waits, "waits for you", "wait for you"));
-        }
-        return Some(parts.join(", "));
+    let mut parts = Vec::new();
+    if activity.working > 0 {
+        parts.push(format!("{} at work", activity.working));
     }
-    detail.map(str::to_owned)
+    if activity.waits > 0 {
+        parts.push(count_label(activity.waits, "waits for you", "wait for you"));
+    }
+    parts.extend(detail.map(str::to_owned));
+    (!parts.is_empty()).then(|| parts.join(", "))
 }
 
-fn workspace_menu(machine: Machine, id: String, name: String) -> Menu {
+fn workspace_menu(target: &ScopeId, name: &str, cx: &App) -> Menu {
+    let (machine, id) = (target.machine.clone(), target.workspace.clone());
+    let name = name.to_owned();
     let (rm_m, rm_id, rm_name) = (machine.clone(), id.clone(), name.clone());
-    menu()
-        .item(
-            item("places.ws.rename", "Rename…")
-                .icon(Icon::Edit)
-                .on_click(move |w, cx| rename_workspace(machine.clone(), id.clone(), &name, w, cx)),
-        )
-        .item(
-            item("places.ws.delete", "Delete…")
-                .icon(Icon::Trash)
-                .danger()
-                .on_click(move |w, cx| {
-                    delete_workspace(rm_m.clone(), rm_id.clone(), &rm_name, w, cx)
-                }),
-        )
+    let beside = Workspace::window_of(target, cx).is_none().then(|| {
+        let target = target.clone();
+        item("places.ws.window", "Open in a new window")
+            .icon(Icon::External)
+            .on_click(move |w, cx| {
+                window::sink(w, cx);
+                open_beside(&target, cx);
+            })
+    });
+    let menu = menu();
+    let menu = match beside {
+        Some(beside) => menu.item(beside),
+        None => menu,
+    };
+    menu.item(
+        item("places.ws.rename", "Rename…")
+            .icon(Icon::Edit)
+            .on_click(move |w, cx| rename_workspace(machine.clone(), id.clone(), &name, w, cx)),
+    )
+    .item(
+        item("places.ws.delete", "Delete…")
+            .icon(Icon::Trash)
+            .danger()
+            .on_click(move |w, cx| delete_workspace(rm_m.clone(), rm_id.clone(), &rm_name, w, cx)),
+    )
 }
 
 pub(super) fn workspace_row(
@@ -403,19 +363,20 @@ pub(super) fn workspace_row(
     if offline {
         return row_line.dim();
     }
+    let is_free = Workspace::window_of(&entry.target, cx).is_none();
     let activity = workspace_activity(&entry.target, cx);
-    let detail = (activity.working == 0 && activity.waits == 0)
-        .then(|| workspace_detail(entry.folders, &entry.target, cx))
-        .flatten();
+    let detail = match window::elsewhere(&entry.target, cx) {
+        Some(_) => Some("in another window".into()),
+        None => (activity.working == 0 && activity.waits == 0)
+            .then(|| workspace_detail(entry.folders, &entry.target, cx))
+            .flatten(),
+    };
     let summary = workspace_summary(&activity, detail.as_deref());
     let (working, waits) = (activity.working, activity.waits);
-    let (m_btn, id_btn, name_btn) = (
-        entry.target.machine.clone(),
-        entry.target.workspace.clone(),
-        entry.name.clone(),
-    );
-    let (m_key, id_key, name_key) = (m_btn.clone(), id_btn.clone(), name_btn.clone());
-    let (seen, inside_target) = (seen.clone(), entry.target.clone());
+    let name = entry.name.clone();
+    let (target_btn, name_btn) = (entry.target.clone(), name.clone());
+    let (seen, target) = (seen.clone(), entry.target.clone());
+    let inside_target = target.clone();
     row_line
         .desc(summary)
         .end(move |_, _, cx| {
@@ -442,30 +403,34 @@ pub(super) fn workspace_row(
                 .into_any_element()
         })
         .hover_end(false, move |rank, _, cx| {
-            let (m, id, name) = (m_btn.clone(), id_btn.clone(), name_btn.clone());
-            row_more(
+            let (target, name) = (target_btn.clone(), name_btn.clone());
+            let beside = target.clone();
+            let more = row_more(
                 ("places.more", rank),
                 format!("More for {name}"),
-                move |at, w, cx| {
-                    show_menu(
-                        workspace_menu(m.clone(), id.clone(), name.clone()),
-                        at,
-                        w,
-                        cx,
-                    )
-                },
+                move |at, w, cx| show_menu(workspace_menu(&target, &name, cx), at, w, cx),
                 cx,
-            )
-            .into_any_element()
+            );
+            let beside = is_free.then(|| {
+                row_icon(
+                    ("places.window", rank),
+                    Icon::Window,
+                    "Open in a new window",
+                    move |_, w, cx| {
+                        window::sink(w, cx);
+                        open_beside(&beside, cx);
+                    },
+                    cx,
+                )
+            });
+            row()
+                .flex_none()
+                .gap(space::XS)
+                .children(beside)
+                .child(more)
+                .into_any_element()
         })
-        .on_menu(move |at, w, cx| {
-            show_menu(
-                workspace_menu(m_key.clone(), id_key.clone(), name_key.clone()),
-                at,
-                w,
-                cx,
-            )
-        })
+        .on_menu(move |at, w, cx| show_menu(workspace_menu(&target, &name, cx), at, w, cx))
         .inside(move |cx| inside(inside_target.clone(), &seen, cx))
         .quiet_inside()
 }

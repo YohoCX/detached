@@ -10,10 +10,10 @@ use kernel::settings::Settings;
 use kernel::sharing::Sharing;
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::{column, row, scroll};
+use kit::basis::column;
 use kit::controls::{button, select, toggle};
-use kit::patterns::{Setting, said, setting, settings};
-use kit::tokens::{space, width};
+use kit::patterns::{Setting, page_body, said, setting, settings};
+use kit::tokens::space;
 
 use super::{take_off, workspace_then};
 use crate::pages;
@@ -89,7 +89,6 @@ impl SettingsTab {
         let saved = Settings::in_scope(cx, self.scope.id());
         let eff =
             saved.map(|s| repo_defaults::effective(s, &self.scope.id().workspace, &self.repo));
-        let has_own = eff.as_ref().is_some_and(repo_defaults::Effective::has_own);
         let stored = self.sharing.read(cx).value.as_ref().is_some_and(|s| {
             (s.items.iter()).any(|i| i.kind == Kind::Processes && i.name == "check.toml")
         });
@@ -110,7 +109,7 @@ impl SettingsTab {
             button("repository.settings.shared.open", "Change")
                 .quiet()
                 .on_click(move |_, _, cx| {
-                    settings::open_repositories(cx, has_own.then_some(repo.clone()));
+                    settings::open_repositories(cx, Some(repo.clone()));
                 }),
         )
     }
@@ -132,38 +131,11 @@ impl SettingsTab {
                 workspace_then(&of.0, edit, cx, |_, _| {}).detach();
             });
 
-        let wt_repo = repo.to_owned();
-        let worktrees = setting("repository.settings.worktrees", "New worktrees")
-            .about("Copied files, install and clean up for new worktrees")
-            .control(
-                button("repository.settings.worktrees.open", "Open")
-                    .quiet()
-                    .on_click(move |_, _, cx| {
-                        settings::open_repo(cx, "worktrees", wt_repo.clone());
-                    }),
-            );
-
-        let share_repo = repo.to_owned();
-        let sharing = setting("repository.settings.sharing", "Sharing")
-            .about("What is kept in the repository for the team, and what only here")
-            .control(
-                button("repository.settings.sharing.open", "Open")
-                    .quiet()
-                    .on_click(move |_, _, cx| {
-                        settings::open_repo(cx, "sharing", share_repo.clone());
-                    }),
-            );
-
-        settings()
-            .child(self.shared_row(cx))
-            .child(place)
-            .child(
-                setting("settings.knowledge.current", "Read only")
-                    .about("Agents read it and never write there")
-                    .control(base),
-            )
-            .child(worktrees)
-            .child(sharing)
+        settings().child(self.shared_row(cx)).child(place).child(
+            setting("settings.knowledge.current", "Read only")
+                .about("Agents read it and never write there")
+                .control(base),
+        )
     }
 
     fn accounts(&self) -> impl IntoElement + use<> {
@@ -289,19 +261,10 @@ impl SettingsTab {
 impl Render for SettingsTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let inner = column()
-            .w_full()
-            .max_w(width::page())
             .gap(space::XL)
             .child(self.overview(cx))
             .child(self.accounts())
             .child(settings().child(self.remove_row()));
-        scroll(
-            "repository.settings",
-            row()
-                .items_start()
-                .justify_center()
-                .p(space::XL)
-                .child(inner),
-        )
+        page_body("repository.settings", inner)
     }
 }

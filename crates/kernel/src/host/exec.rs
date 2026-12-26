@@ -47,7 +47,6 @@ pub fn run(snap: &Snap, query: &str) -> Result<(Value, Vec<Need>, ReadOffsets), 
         needs: RefCell::default(),
         env: OnceCell::new(),
         available: OnceCell::new(),
-        mission: OnceCell::new(),
         limits: OnceCell::new(),
         full_mrs: RefCell::default(),
         errors: RefCell::default(),
@@ -72,9 +71,6 @@ pub fn run(snap: &Snap, query: &str) -> Result<(Value, Vec<Need>, ReadOffsets), 
             },
         });
     }
-    if let Ok(Some(mission)) = c.mission() {
-        out["extensions"]["mission"] = mission.clone();
-    }
     let errors = c.errors.into_inner();
     if !errors.is_empty() {
         out["errors"] = errors.into();
@@ -88,7 +84,6 @@ struct Ctx<'a> {
     needs: RefCell<Vec<Need>>,
     env: OnceCell<Env>,
     available: OnceCell<Result<Vec<RepoInfo>, String>>,
-    mission: OnceCell<Result<Value, String>>,
     limits: OnceCell<detached_core::limits::Snapshot>,
     full_mrs: RefCell<HashMap<(String, u64), MergeRequest>>,
     errors: RefCell<Vec<Value>>,
@@ -139,10 +134,6 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     ("Query", "repo", |c, _, a| {
         Ok(c.repo(text(a, "path"))
             .map_or(Out::Value(Value::Null), Out::Node))
-    }),
-    ("Query", "mission", |c, _, _| {
-        Ok(c.mission()?
-            .map_or(Out::Value(Value::Null), |row| Out::Row(row.clone())))
     }),
     ("Query", "availableSearch", |c, _, a| {
         let path = text(a, "path").unwrap_or_default();

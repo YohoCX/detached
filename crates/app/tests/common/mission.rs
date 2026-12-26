@@ -10,7 +10,7 @@ use detached_forge_fake::{Forge, Job, Kind, Mr, MrState, Pipeline, Project, Seed
 
 pub struct Topic {
     pub forge: Forge,
-    seed: Seed,
+    pub seed: Seed,
     pub ws: String,
     pub set: Workset,
     pub repos: Vec<PathBuf>,

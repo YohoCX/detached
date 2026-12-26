@@ -200,7 +200,13 @@ fn malformed_blocks_are_reported_and_kept_until_edited() {
     assert_eq!(read()["workspaces"][0]["later"], 42);
     crate::council::marks::change(&state, |p| p.stall = 6).unwrap();
     state
-        .set_file_nesting(".js".into(), Some(vec![".js.map".into()]))
+        .update_field("fileNesting", |s| {
+            put(
+                &mut s.file_nesting,
+                ".js".into(),
+                Some(vec![".js.map".into()]),
+            )
+        })
         .unwrap();
     assert_eq!(read()["council"]["stall"], 6);
     assert_eq!(read()["fileNesting"][".js"], serde_json::json!([".js.map"]));

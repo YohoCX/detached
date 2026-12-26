@@ -83,7 +83,9 @@ fn closing_session_and_removing_worktree_archives_antigravity_chat_and_keeps_it_
 
     app.workspace(|w, cx| w.switch_session(&session, cx));
     wait_until(app, |app| {
-        app.workspace(|w, _| w.session_id() == session && !w.session_repos().is_empty())
+        app.workspace(|w, cx| {
+            w.view(cx).session_id() == session && !w.view(cx).session_repos().is_empty()
+        })
     });
 
     app.update(|_, cx| chat::ask(tree.clone(), "say Console fixed".into(), cx));
@@ -103,8 +105,8 @@ fn closing_session_and_removing_worktree_archives_antigravity_chat_and_keeps_it_
     });
     write_antigravity_transcript(&app.sb, &id, "say Console fixed", "Console fixed");
 
-    let ws = app.workspace(|w, _| w.id().unwrap().to_owned());
-    let scope = app.workspace(|w, _| w.scope().clone());
+    let ws = app.workspace(|w, cx| w.view(cx).id().unwrap().to_owned());
+    let scope = app.workspace(|w, cx| w.view(cx).scope().clone());
     let archive_task =
         app.update(|_, cx| scope.edit_session(cx, EditSession::Archive(session.clone())));
     app.foreground_executor().block_test(archive_task).unwrap();
@@ -170,7 +172,7 @@ fn reopening_a_chat_whose_folder_is_gone_opens_read_only_with_one_notice_and_pru
     });
 
     // On startup load, the orphan entry is archived on disk and excluded from live placed chats.
-    let ws = app.workspace(|w, _| w.id().unwrap().to_owned());
+    let ws = app.workspace(|w, cx| w.view(cx).id().unwrap().to_owned());
     wait_until(app, |app| {
         app.update(|_, cx| {
             chat_index::index(kernel::core(cx))

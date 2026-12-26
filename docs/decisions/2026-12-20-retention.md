@@ -7,7 +7,7 @@ Decided 2026-12-20 by the owner.
 | Chat turn records | while the chat exists; deleted with it, their usage summaries kept ([2026-12-22](2026-12-22-quiet-ui.md)) |
 | Inbox | the last 100 read messages per chat (unread are never pruned) |
 | Ended Council runs | 90 days |
-| Plan-loop recovery refs (`refs/detached/loop/`) | 7 days after the plan ends |
+| Backups of the old plan loop (`refs/detached/loop/`) | 7 days after the plan ends |
 | Usage cache | in memory for the turn records and summaries on disk |
 | Plugin binaries | only those an installed plugin references |
 

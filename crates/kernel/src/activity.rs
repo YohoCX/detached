@@ -11,14 +11,14 @@ pub use detached_core::app_log::Level;
 use detached_core::state::AppState;
 use gpui::{
     App, AppContext, AsyncApp, Context, Entity, EventEmitter, Global, Subscription, Task,
-    WeakEntity,
+    WeakEntity, WindowId,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::blocking;
 use crate::calls::{Scope, ScopeId, WriteOutcome};
 use crate::doc::Doc;
-use crate::workspace::Workspace;
+use crate::workspace::{self, Workspace};
 
 const TOAST_TICK_MS: u64 = 250;
 
@@ -53,6 +53,12 @@ pub enum ToastAction {
         scope: crate::calls::ScopeId,
         id: String,
     },
+    /// Takes a chat back out of History, into the mission of `owner`.
+    BringBackChat {
+        scope: crate::calls::ScopeId,
+        owner: Option<(String, String)>,
+        edit: crate::calls::HistoryEdit,
+    },
     ShowHiddenFile {
         scope: crate::calls::ScopeId,
         name: String,
@@ -78,6 +84,8 @@ pub enum ToastAction {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Notice {
     pub id: u64,
+    /// The window it is said in: that whose work it comes from.
+    pub window: Option<WindowId>,
     pub level: Level,
     pub signal: Option<ToastSignal>,
     pub title: String,
@@ -139,7 +147,6 @@ pub struct Activity {
     loaded: bool,
     dirty: bool,
     saving: bool,
-    cleared: bool,
     quitting: bool,
     _quit: Option<Subscription>,
     op_scopes: HashMap<u64, ScopeId>,
@@ -255,6 +262,7 @@ impl Activity {
     /// same one.
     pub fn say(&mut self, text: impl Into<String>, error: bool, cx: &mut Context<Self>) {
         let n = Notice {
+            window: workspace::window(cx),
             level: if error { Level::Error } else { Level::Info },
             title: text.into(),
             ..Notice::default()
@@ -311,7 +319,7 @@ impl Activity {
 
     fn merge_loaded(&mut self, loaded: Vec<app_log::Entry>, cx: &mut Context<Self>) {
         self.loaded = true;
-        if self.cleared || loaded.is_empty() {
+        if loaded.is_empty() {
             if self.dirty {
                 self.schedule_save(cx);
             }
@@ -358,6 +366,14 @@ impl Activity {
                 count: e.count,
             })
             .collect()
+    }
+
+    pub fn clear_log(&mut self, cx: &mut Context<Self>) {
+        self.log.clear();
+        self.unread = 0;
+        self.dirty = true;
+        self.schedule_save(cx);
+        cx.notify();
     }
 
     fn schedule_save(&mut self, cx: &mut Context<Self>) {
@@ -460,26 +476,6 @@ impl Activity {
         }
     }
 
-    pub fn clear_log(&mut self, cx: &mut Context<Self>) {
-        self.clear_log_through(None, self.last_event, cx);
-    }
-
-    /// Entries arriving after the displayed count survive the clear.
-    pub fn clear_log_through(&mut self, filter: Option<Level>, last: u64, cx: &mut Context<Self>) {
-        let before = self.log.len();
-        self.log
-            .retain(|entry| entry.id > last || !entry.matches(filter));
-        if self.log.len() != before {
-            self.unread = self.log.iter().filter(|entry| entry.unread).count();
-            self.cleared |= self.log.is_empty();
-            self.dirty = true;
-            if self.loaded {
-                self.schedule_save(cx);
-            }
-            cx.notify();
-        }
-    }
-
     /// Adds `n` with a fresh id; info notices go away after 6 s, warnings and failures stay until dismissed.
     pub fn notify(&mut self, n: Notice, cx: &mut Context<Self>) -> u64 {
         self.notify_with_details(n, None, cx)
@@ -495,6 +491,7 @@ impl Activity {
         self.last_notice += 1;
         let id = self.last_notice;
         n.id = id;
+        n.window = workspace::window(cx);
         let actionable = n.action.is_some() || n.open.is_some() || n.reveal.is_some();
         if n.level != Level::Info || actionable {
             let text = std::iter::once(n.title.as_str())
@@ -633,6 +630,12 @@ impl Activity {
         cx.notify();
     }
 
+    pub fn dismiss_all(&mut self, cx: &mut Context<Self>) {
+        for n in std::mem::take(&mut self.notices) {
+            self.dismiss(n.id, cx);
+        }
+    }
+
     /// Runs a cancellable op (`f` gets the op id and a progress sink) with its latest progress line in
     /// the menu's foot, then emits `OpEnded`.
     pub fn run_op<R: Send + 'static>(
@@ -728,6 +731,15 @@ impl Activity {
 
     pub fn cancel_op(id: u64, cx: &App) {
         crate::core(cx).ops.cancel(id);
+    }
+
+    /// Stops an operation of `scope`, wherever that is.
+    pub fn cancel_in(scope: &Scope, id: u64, cx: &App) {
+        if scope.id().is_local() {
+            Self::cancel_op(id, cx);
+        } else if let Some((boot, _)) = Activity::global(cx).read(cx).host_ops(scope.id()) {
+            Self::cancel_host_op(scope, boot, id, cx).detach();
+        }
     }
 }
 

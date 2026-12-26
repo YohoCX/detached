@@ -3,10 +3,10 @@
 mod api;
 mod asks;
 mod away;
+mod branch;
 mod first;
 mod needs;
 mod page;
-pub(crate) mod readiness;
 mod ready;
 mod repositories;
 mod reviews;
@@ -23,6 +23,7 @@ use crate::pages;
 pub fn register(cx: &mut App) -> Vec<Registration> {
     pages::register(cx, api::page());
     first::register(cx);
+    crate::remote::register_waits(cx, needs::count_on);
     vec![
         actions::register(cx, "mission.new", "New Mission", Group::View, new_mission),
         actions::register(cx, "waiting.show", "Next That Needs You", Group::View, next),

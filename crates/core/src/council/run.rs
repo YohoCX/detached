@@ -13,6 +13,7 @@ use super::debate;
 use super::marks::{self, Trust};
 use super::mode::{self, Depth, Mode, Role, Seat, Stage};
 use super::record::{self, Event, Of, Record, Subject};
+use super::seats::{self, Choice};
 use super::track::{self, Prior};
 use super::{brief, root, tree};
 use crate::adapters::{CODEX, PROVIDERS, Provider};
@@ -54,6 +55,8 @@ pub struct Start {
     pub lenses: Vec<String>,
     #[serde(default)]
     pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Choice::is_empty")]
+    pub who: Choice,
 }
 
 /// What an agent asks of a run; the caller's text, so the briefs hold it as data.
@@ -239,12 +242,11 @@ pub fn start_of(core: &AppState, a: &CouncilAct, repo: &str) -> Result<Start> {
             (at.clone(), at, over)
         }
     };
-    Ok(Start {
+    let start = Start {
         repo: repo.into(),
         branch,
         base,
         mode: a.mode.clone(),
-        budget: None,
         over,
         ask: Some(Ask {
             intent,
@@ -254,16 +256,16 @@ pub fn start_of(core: &AppState, a: &CouncilAct, repo: &str) -> Result<Start> {
         }),
         depth,
         lenses: a.lenses.clone(),
+        who: a.who.clone(),
         ..Default::default()
-    })
-}
-
-/// The finder roles that sit for `s`.
-pub fn seats(core: &AppState, s: &Start) -> Result<Vec<String>> {
-    let mut m = mode::mode(core, Path::new(&s.repo), &s.mode)?;
-    debate::seat_mode(&mut m, &debate::adapter_config(core));
-    mode::sit(&mut m, s.depth, &s.lenses);
-    Ok(m.roster.into_iter().map(|seat| seat.role).collect())
+    };
+    let m = seats::seated(core, &start)?;
+    let names: Vec<String> = m.people().into_iter().map(|(name, _)| name).collect();
+    if let Some(other) = a.who.each.keys().find(|n| !names.contains(n)) {
+        let names = names.join(", ");
+        return Err(Error::Other(format!("No participant {other}: use {names}")));
+    }
+    Ok(start)
 }
 
 /// How many known issues a finder's brief lists.
@@ -530,29 +532,33 @@ pub struct Preview {
     /// Why each provider's files at the head were not scanned, keyed by provider id.
     #[serde(default)]
     pub refused_providers: BTreeMap<String, String>,
+    /// Who would take part, each by name; empty from a host before 0.11.3, which lets nobody choose.
+    #[serde(default)]
+    pub seats: Vec<Seat>,
+    /// Why somebody chosen would not.
+    #[serde(default)]
+    pub limits: Vec<String>,
+    /// Why nothing starts with who was chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fault: Option<String>,
 }
 
 impl Preview {
     pub fn refuses(&self, provider: &Provider) -> Option<&str> {
-        if let Some(why) = self.refused_providers.get(provider.id) {
-            return Some(why.as_str());
-        }
-        if provider.id == CODEX.id {
-            self.refused.as_deref()
-        } else {
-            None
-        }
+        let codex = || self.refused.as_ref().filter(|_| provider.id == CODEX.id);
+        let why = self.refused_providers.get(provider.id).or_else(codex);
+        why.map(String::as_str)
     }
 }
 
-/// The preview of `s`, its MR fetched when the repo lacks it.
-pub fn preview(core: &AppState, s: &Start, cancel: &Cancel) -> Result<Preview> {
+/// The subject of `s` and its trust, its MR fetched when the repo lacks it.
+pub fn look(core: &AppState, s: &Start, cancel: &Cancel) -> Result<Preview> {
     let subject = subject(core, s, Some(cancel))?;
     let p = marks::load(core);
     let trust = match s.untrusted {
         true => Trust {
             trusted: false,
-            why: "untrusted for this run".into(),
+            why: "read-only for this run".into(),
         },
         false => marks::classify(core, &p, &subject)?,
     };
@@ -571,6 +577,9 @@ pub fn preview(core: &AppState, s: &Start, cancel: &Cancel) -> Result<Preview> {
         items: project.items,
         trust,
         subject,
+        seats: vec![],
+        limits: vec![],
+        fault: None,
     })
 }
 
@@ -657,7 +666,7 @@ pub fn prepare(
     let env = core.env();
     let repo = Path::new(&s.repo);
     crate::knowledge::require_writable(core, repo)?;
-    let pv = preview(core, s, cancel)?;
+    let pv = look(core, s, cancel)?;
     let subject = pv.subject.clone();
     brief::sha(&subject.head_sha)?;
     if s.head.as_ref().is_some_and(|h| *h != subject.head_sha) {
@@ -667,7 +676,7 @@ pub fn prepare(
     }
     let mut mode = mode::mode(core, repo, &s.mode)?;
     let mut limits = vec![];
-    let scout_model = debate::configure_mode(core, &mut mode, s, &pv, &mut limits);
+    let scout_model = debate::configure_mode(core, &mut mode, s, &pv, &mut limits)?;
     let role = |n: &str| mode::role(core, repo, n);
     let synthesizer = role(if mode.debate() {
         "judge"
@@ -687,11 +696,8 @@ pub fn prepare(
     };
     let common = common(core, repo)?;
     let record = Record::create(&dir(core, repo, task, run)?)?;
-    let mut names: Vec<String> = vec![];
     let mut seats = vec![];
-    for seat in &mode.roster {
-        let name = unique(&names, &seat.role);
-        names.push(name.clone());
+    for (name, seat) in seats::names(&mode.roster).into_iter().zip(&mode.roster) {
         seats.push((name, role(&seat.role)?, seat.clone()));
     }
     let mut data = brief::subject(&env, &subject)?;
@@ -768,7 +774,7 @@ pub fn prepare(
             Probe::Passed => {}
             Probe::Failed(why) => {
                 return Err(Error::Other(format!(
-                    "The sandbox is not ready, so an untrusted run cannot start: {why}"
+                    "The sandbox is not ready, so a read-only run cannot start: {why}"
                 )));
             }
         }
@@ -981,37 +987,6 @@ mod tests {
     }
 
     #[test]
-    fn claude_stands_in_for_every_other_provider() {
-        let seat = |provider: &str, model: &str| Seat {
-            role: "bugs".into(),
-            model: model.into(),
-            provider: provider.into(),
-            effort: "high".into(),
-        };
-        let mut m = Mode {
-            name: "review".into(),
-            graph: vec![],
-            roster: vec![seat("claude", "sonnet"), seat("codex", "gpt-5.5")],
-            merge: Some("codex".into()),
-            synthesizer: Some("codex:gpt-5.5".into()),
-            cluster: None,
-            rank: Some("codex".into()),
-            verifiers: vec!["codex:gpt-5.5".into(), "opus".into()],
-            block: vec![],
-            text: String::new(),
-        };
-        assert_eq!(m.roster[1].model(), "codex:gpt-5.5");
-        assert!(debate::claude_only(&mut m));
-        let models: Vec<String> = m.roster.iter().map(Seat::model).collect();
-        assert_eq!(models, ["sonnet", "opus"]);
-        assert_eq!(
-            (&m.merge, &m.synthesizer, &m.rank, &m.verifiers[..]),
-            (&None, &None, &None, &["opus".to_string()][..])
-        );
-        assert!(!debate::claude_only(&mut m));
-    }
-
-    #[test]
     fn accepting_a_head_covers_the_local_settings_its_finders_get() {
         let sb = Sandbox::new();
         let repo = sb.path("r");
@@ -1030,7 +1005,7 @@ mod tests {
             mode: "review".into(),
             ..Default::default()
         };
-        let pv = preview(&sb.state, &s, &Default::default()).unwrap();
+        let pv = seats::preview(&sb.state, &s, &Default::default()).unwrap();
         assert!(!pv.accepted && pv.items.iter().any(|i| i.contains("FROM_LOCAL")));
         accept(&sb.state, &pv).unwrap();
         let head = pv.subject.head_sha.clone();
@@ -1061,6 +1036,7 @@ mod tests {
             paths: vec![],
             depth: None,
             lenses: vec![],
+            who: Default::default(),
         };
         let at = repo.display().to_string();
         let legacy: CouncilAct = serde_json::from_value(json!({
@@ -1132,7 +1108,18 @@ mod tests {
             (s.depth, &s.lenses[..]),
             (Depth::Quick, &["risks".to_string()][..])
         );
-        assert_eq!(seats(&sb.state, &s).unwrap(), ["risks"]);
+        let roster = seats::seated(&sb.state, &s).unwrap().roster;
+        assert_eq!(seats::names(&roster), ["risks"]);
+        let who = |who: Value| CouncilAct {
+            who: serde_json::from_value(who).unwrap(),
+            ..picked.clone()
+        };
+        let chosen = who(json!({"agents": {"risks": {"model": "opus"}}}));
+        assert_eq!(start_of(&sb.state, &chosen, &at).unwrap().who, chosen.who);
+        assert_eq!(
+            refused(who(json!({"agents": {"bugs": {"model": "opus"}}}))),
+            "No participant bugs: use risks, merge, verifier"
+        );
         assert!(
             refused(CouncilAct {
                 lenses: vec!["bugs".into(), "docs".into()],
@@ -1207,6 +1194,7 @@ mod tests {
             depth: Depth::Deep,
             lenses: vec![],
             session: None,
+            who: Default::default(),
         };
         r.append(1, &Event::RunStarted(Box::new(started))).unwrap();
         let add = |at: i64, id: &str, f: Finding, v: Judged| {
@@ -1413,19 +1401,19 @@ mod tests {
             mode: "review".into(),
             ..Default::default()
         };
-        let shown = preview(&sb.state, &s, &Default::default()).unwrap();
+        let shown = seats::preview(&sb.state, &s, &Default::default()).unwrap();
         fs::write(repo.join(".claude/settings.json"), settings("never shown")).unwrap();
         sb.git(&repo, &["commit", "-qam", "b"]);
         accept(&sb.state, &shown).unwrap();
         assert!(
-            !preview(&sb.state, &s, &Default::default())
+            !seats::preview(&sb.state, &s, &Default::default())
                 .unwrap()
                 .accepted,
             "the moved head is not accepted"
         );
         sb.git(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
         assert!(
-            preview(&sb.state, &s, &Default::default())
+            seats::preview(&sb.state, &s, &Default::default())
                 .unwrap()
                 .accepted
         );

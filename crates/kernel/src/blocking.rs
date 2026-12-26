@@ -16,10 +16,15 @@ type Job = Box<dyn FnOnce() + Send>;
 
 /// Enough for fetch all's parallelism next to statuses, logs and finds.
 pub const THREADS: usize = 16;
+/// How many of them may wait for a forge at a time.
+const ASKS: usize = 4;
 pub const FRAME: Duration = Duration::from_millis(16);
 
 struct PoolState {
     queue: VecDeque<Job>,
+    /// Jobs that ask a forge; the newest goes first, as a click comes after the lists it was in.
+    asks: Vec<Job>,
+    asking: usize,
     live: usize,
     idle: usize,
     closed: bool,
@@ -31,12 +36,30 @@ struct Pool {
 
 impl Global for Pool {}
 
+impl PoolState {
+    fn ready(&self) -> usize {
+        self.queue.len() + self.asks.len().min(ASKS - self.asking)
+    }
+
+    /// The next job, and whether it asks a forge.
+    fn next(&mut self) -> Option<(Job, bool)> {
+        if let Some(job) = self.queue.pop_front() {
+            return Some((job, false));
+        }
+        let job = (self.asking < ASKS).then(|| self.asks.pop()).flatten()?;
+        self.asking += 1;
+        Some((job, true))
+    }
+}
+
 impl Pool {
     fn new() -> Self {
         Self {
             inner: Arc::new((
                 Mutex::new(PoolState {
                     queue: VecDeque::new(),
+                    asks: Vec::new(),
+                    asking: 0,
                     live: 0,
                     idle: 0,
                     closed: false,
@@ -46,12 +69,15 @@ impl Pool {
         }
     }
 
-    fn submit(&self, job: Job) {
+    fn submit(&self, job: Job, ask: bool) {
         let (lock, cvar) = &*self.inner;
         let spawn = {
             let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-            state.queue.push_back(job);
-            if state.queue.len() > state.idle && state.live < THREADS {
+            match ask {
+                true => state.asks.push(job),
+                false => state.queue.push_back(job),
+            }
+            if state.ready() > state.idle && state.live < THREADS {
                 let id = state.live;
                 state.live += 1;
                 Some(id)
@@ -82,11 +108,11 @@ impl Drop for Pool {
 fn worker(inner: Arc<(Mutex<PoolState>, Condvar)>) {
     let (lock, cvar) = &*inner;
     loop {
-        let job = {
+        let (job, ask) = {
             let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
             loop {
-                if let Some(job) = state.queue.pop_front() {
-                    break job;
+                if let Some(next) = state.next() {
+                    break next;
                 }
                 if state.closed {
                     return;
@@ -97,6 +123,9 @@ fn worker(inner: Arc<(Mutex<PoolState>, Condvar)>) {
             }
         };
         job();
+        if ask {
+            lock.lock().unwrap_or_else(|e| e.into_inner()).asking -= 1;
+        }
     }
 }
 
@@ -107,11 +136,15 @@ pub(crate) fn init(cx: &mut App) {
 }
 
 pub(crate) fn submit(cx: &App, job: Job) {
+    submit_as(cx, job, false);
+}
+
+fn submit_as(cx: &App, job: Job, ask: bool) {
     if let Some(pool) = cx.try_global::<Pool>() {
-        pool.submit(job);
+        pool.submit(job, ask);
     } else {
         static FALLBACK: OnceLock<Pool> = OnceLock::new();
-        FALLBACK.get_or_init(Pool::new).submit(job);
+        FALLBACK.get_or_init(Pool::new).submit(job, ask);
     }
 }
 
@@ -119,21 +152,28 @@ pub(crate) fn submit(cx: &App, job: Job) {
 pub(crate) fn idle(cx: &App) -> bool {
     cx.try_global::<Pool>().is_none_or(|pool| {
         let state = pool.inner.0.lock().unwrap_or_else(|e| e.into_inner());
-        state.queue.is_empty() && state.idle == state.live
+        state.queue.is_empty() && state.asks.is_empty() && state.idle == state.live
     })
 }
 
 /// Runs `f` on the pool; the task resolves on the UI thread with its result, after asking the
 /// settings snapshot to reload if `f` changed settings. A panic in `f` resumes there.
 pub fn run<R: Send + 'static>(cx: &App, f: impl FnOnce() -> R + Send + 'static) -> Task<R> {
+    run_as(cx, false, f)
+}
+
+/// `run`; what asks a forge goes a few at a time, so one that does not answer holds up only them.
+pub(crate) fn run_as<R: Send + 'static>(
+    cx: &App,
+    ask: bool,
+    f: impl FnOnce() -> R + Send + 'static,
+) -> Task<R> {
     let (tx, rx) = oneshot::channel();
     let life = crate::Lifetime::of(cx);
-    submit(
-        cx,
-        Box::new(move || {
-            let _ = tx.send(panic::catch_unwind(AssertUnwindSafe(f)));
-        }),
-    );
+    let job = move || {
+        let _ = tx.send(panic::catch_unwind(AssertUnwindSafe(f)));
+    };
+    submit_as(cx, Box::new(job), ask);
     cx.spawn(async move |cx| {
         let r = match rx.await {
             Ok(Ok(r)) => r,
@@ -289,6 +329,37 @@ mod tests {
             .collect();
         let leaders = tasks.into_iter().map(|t| finish(cx, t)).filter(|l| *l);
         assert_eq!(leaders.count(), 1);
+    }
+
+    #[gpui::test]
+    fn a_few_jobs_ask_a_forge_at_a_time_and_the_newest_goes_first(cx: &mut TestAppContext) {
+        cx.update(init);
+        let (began, order) = mpsc::channel();
+        let gate = Arc::new(RwLock::new(()));
+        let held = gate.write().unwrap();
+        let jobs: Vec<_> = (0..THREADS * 2)
+            .map(|n| {
+                let (began, gate) = (began.clone(), gate.clone());
+                cx.update(|cx| {
+                    run_as(cx, true, move || {
+                        began.send(n).unwrap();
+                        drop(gate.read().unwrap());
+                    })
+                })
+            })
+            .collect();
+        let limit = detached_core::testutil::scaled(Duration::from_secs(10));
+        let first = (0..ASKS).map(|_| order.recv_timeout(limit).unwrap());
+        assert_eq!(first.count(), ASKS);
+        let local = cx.update(|cx| run(cx, || 42));
+        assert_eq!(finish(cx, local), 42);
+        assert!(order.try_recv().is_err(), "the others wait");
+        drop(held);
+        for job in jobs {
+            finish(cx, job);
+        }
+        assert!(order.recv_timeout(limit).unwrap() >= THREADS);
+        assert_eq!(order.try_iter().count(), THREADS * 2 - ASKS - 1);
     }
 
     #[gpui::test]

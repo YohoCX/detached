@@ -7,18 +7,24 @@ use gpui_kit::{
     ParentElement, Render, Styled, Subscription, Window, WindowId, div,
 };
 use kernel::calls::ScopeId;
+use kernel::own::set_own;
 use kernel::workspace::Workspace;
 use kit::patterns::Sought;
 
 use super::screen::Screen;
 use super::{
-    Close, GlobalOpener, Open, OpenTarget, RepoTarget, current_repo_target, set_active_pages,
-    set_repo_target,
+    Close, GlobalOpener, Open, OpenTarget, PinnedRepo, RepoTarget, current_repo_target,
+    set_active_pages, set_repo_target,
 };
 use crate::window;
 
 /// Holds the screen while it is open; it takes no room.
 pub(super) fn layer(window: &mut Window, cx: &mut App) -> AnyView {
+    let pinned = cx.new(|_| PinnedRepo {
+        target: RepoTarget::Closed,
+        active_pages: HashSet::new(),
+    });
+    set_own(pinned, cx);
     cx.new(|cx| {
         let id = window.window_handle().window_id();
         let opener = cx.global::<GlobalOpener>().0.clone();
@@ -77,10 +83,10 @@ struct Host {
 
 impl Host {
     fn open(&mut self, e: &Open, window: &mut Window, cx: &mut Context<Self>) {
-        window::clear(window, cx);
         if e.1.is_some_and(|target| target != self.window) {
             return;
         }
+        window::clear(window, cx);
         if e.0 == super::REPOSITORY_TARGET {
             let repo = match &e.2 {
                 Some(OpenTarget::Repo(repo)) => Some(repo.clone()),
@@ -95,22 +101,19 @@ impl Host {
             self.close(cx);
             if let Some(repo) = repo {
                 let repo = super::project_of(repo, cx);
-                super::open_repository_page(&repo, window, cx);
+                super::open_repository_tab(&repo, "settings", window, cx);
             }
             return;
         }
-        let keep_repo = matches!(
-            e.2,
-            Some(OpenTarget::KeepRepo | OpenTarget::Agent { .. } | OpenTarget::SharedSkill(_))
-        );
         if let Some((screen, _)) = &self.screen
-            && keep_repo
+            && matches!(e.2, Some(OpenTarget::Agent { .. }))
         {
             return screen.update(cx, |d, cx| d.open(e, window, cx));
         }
         let target = match &e.2 {
-            Some(OpenTarget::Repo(repo)) => RepoTarget::Pinned(repo.clone()),
-            Some(OpenTarget::SharingCheck(check)) => RepoTarget::Pinned(check.repo.clone()),
+            Some(OpenTarget::Repo(repo) | OpenTarget::Skills(repo)) => {
+                RepoTarget::Pinned(repo.clone())
+            }
             _ => match crate::dock::active_repo(cx) {
                 Some(repo) if Some(repo.as_str()) != Workspace::get(cx).session_current() => {
                     RepoTarget::Pinned(repo)
@@ -154,31 +157,22 @@ impl Host {
     fn save_open(&mut self, cx: &mut Context<Self>) -> Option<FocusHandle> {
         let (screen, _) = self.screen.take()?;
         cx.set_global(Sought::default());
-        let (context, pages, agents, sharing, return_focus) = {
+        let (context, pages, agents, return_focus) = {
             let screen = screen.read(cx);
             let pages = screen
                 .pages
                 .iter()
-                .filter(|(p, _)| {
-                    matches!(
-                        p.id,
-                        "accounts" | "chat" | "agents" | "env" | "files" | "sharing"
-                    )
-                })
+                .filter(|(p, _)| matches!(p.id, "accounts" | "chat" | "agents" | "env" | "files"))
                 .map(|(p, view)| (p.id, view.clone()))
                 .collect();
             (
                 screen.context.clone(),
                 pages,
                 screen.agent_pages.clone(),
-                screen.sharing(),
                 screen.return_focus.clone(),
             )
         };
         self.drafts.insert(context, Drafts { pages, agents });
-        if let Some(sharing) = sharing {
-            sharing.update(cx, |p, cx| p.clear_check(cx));
-        }
         return_focus
     }
 

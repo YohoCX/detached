@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::future::{Future, pending};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -53,17 +54,22 @@ pub use history::{CommitComparison, CommitView, EMPTY_TREE, FindMatch};
 pub use host::HostUpdateTarget;
 pub use jira::{JiraBoards, JiraEdit, JiraIssueDetail, JiraRead, JiraView};
 pub use pty::{AttachError, HostedPty, PtyInput, PtyLink};
-pub use repos::{BranchEdit, BranchResult, CLONE, WorkspaceEdit, clone_path, edit_workspaces};
+pub use repos::{
+    BranchEdit, BranchResult, CLONE, OwnCommits, WorkspaceEdit, clone_path, edit_workspaces,
+};
 pub use review::{FindingRef, FixAction};
 pub use serve::{serve, serve_local};
 pub use settings::{SettingsEdit, SettingsPage};
-use wire::{BUFFER, Response, offline, payload, response};
+use wire::{BUFFER, Response, payload, response};
 pub use wire::{Call, MAX_FRAME, Pipe};
 pub(crate) use wire::{Reply, Request, closed, decode, encode, invalid, send};
+pub(crate) use worksets::WorksetReply;
 pub use worksets::{
     EditSession, InspectWorktrees, ProvisionPreview, RunWorkset, WorksetQuery, WorksetRun,
 };
 
+/// Why something is off for a host that runs an older Detached.
+pub const OLDER: &str = "Detached on that machine is older and cannot do this. Update it there.";
 const BATCH_ITEMS: usize = 512;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 const ACK_TIMEOUT: Duration = Duration::from_secs(12);
@@ -140,6 +146,8 @@ pub struct Scope {
     id: ScopeId,
     link: Link,
     gate: Option<Gate>,
+    /// What its machine is called; its copies share it.
+    name: Rc<RefCell<String>>,
 }
 
 impl Scope {
@@ -148,6 +156,7 @@ impl Scope {
             id: ScopeId::local(workspace),
             link: Link::Local,
             gate: None,
+            name: Rc::default(),
         }
     }
 
@@ -156,6 +165,7 @@ impl Scope {
         F: Future<Output = Result<Pipe>> + 'static,
     {
         Self {
+            name: Rc::new(RefCell::new(host.clone())),
             id: ScopeId {
                 machine: Machine::Host(host),
                 workspace,
@@ -187,6 +197,15 @@ impl Scope {
         &self.id
     }
 
+    /// Tells what its machine is called.
+    pub fn call_machine(&self, name: &str) {
+        name.clone_into(&mut self.name.borrow_mut());
+    }
+
+    pub(crate) fn away(&self) -> Error {
+        Error::Other(format!("{} cannot be reached now", self.name.borrow()))
+    }
+
     pub(crate) fn with_gate(mut self, gate: Gate) -> Self {
         self.gate = Some(gate);
         self
@@ -213,13 +232,19 @@ impl Scope {
                 gate.borrow()
                     .as_ref()
                     .map(|(connection, _)| connection.clone())
-                    .ok_or_else(offline)
+                    .ok_or_else(|| self.away())
             })
             .transpose()
     }
 
     pub fn is_connected(&self) -> bool {
         self.connection().is_ok()
+    }
+
+    /// The host's Detached lacks what this one brought to the link.
+    pub fn is_older(&self) -> bool {
+        let connection = self.connection().ok().flatten();
+        connection.is_some_and(|c| c.version.level < Version::current().level)
     }
 
     pub(crate) fn stamp(&self) -> Option<Option<Ticket>> {
@@ -337,6 +362,11 @@ impl Scope {
         cx: &App,
         edit: detached_core::sessions::finish::Edit,
     ) -> Task<Result<detached_core::sessions::finish::Record>> {
+        if matches!(edit, detached_core::sessions::finish::Edit::Drop { .. }) && self.is_older() {
+            return Task::ready(Err(Error::Other(
+                "This host keeps the stopped finish. Update Detached on the host.".into(),
+            )));
+        }
         self.edit(cx, Call::EditFinish(edit), |reply| match reply {
             Reply::FinishRecord(record) => Ok(record),
             _ => Err(invalid()),
@@ -403,7 +433,7 @@ impl Scope {
     pub(crate) fn check_plugin_files(&self, text: &str) -> Result<()> {
         detached_core::plugins::files::check_text_size(text)?;
         if let Some(connection) = self.connection()?
-            && !connection.plugin_files
+            && !connection.version.plugin_files
         {
             return Err(Error::Other(
                 "This host does not know plugins for files. Update Detached on the host.".into(),
@@ -494,6 +524,7 @@ impl Scope {
             || Err(crate::app_closed()),
             async move |cx| {
                 let connection = connection?;
+                known(&call, connection.as_ref())?;
                 let run = async {
                     let mut pipe = within(cx, OPEN_TIMEOUT, scope.open()).await?;
                     let cancelled = matches!(cancel.try_recv(), Ok(Some(())));
@@ -521,7 +552,8 @@ impl Scope {
                     pin_mut!(read, control);
                     select(read, control).await.factor_first().0
                 };
-                until_disconnect(connection.as_ref(), run).await?
+                let done = until_disconnect(connection.as_ref(), run).await;
+                done.unwrap_or_else(|_| Err(scope.away()))
             },
         );
         (query, task)
@@ -569,8 +601,11 @@ impl Scope {
             Ok(Some(connection)) if boot.is_none_or(|boot| connection.ticket.boot == boot) => {
                 connection
             }
-            _ => return Task::ready(WriteOutcome::Refused(offline())),
+            _ => return Task::ready(WriteOutcome::Refused(self.away())),
         };
+        if let Err(error) = known(&call, Some(&connection)) {
+            return Task::ready(WriteOutcome::Refused(error));
+        }
         let scope = self.clone();
         crate::spawn_or(
             cx,
@@ -579,7 +614,7 @@ impl Scope {
                 let open = within(cx, OPEN_TIMEOUT, scope.open());
                 let mut pipe = match until_disconnect(Some(&connection), open)
                     .await
-                    .and_then(|r| r)
+                    .unwrap_or_else(|_| Err(scope.away()))
                 {
                     Ok(pipe) => pipe,
                     Err(error) => return WriteOutcome::Refused(error),
@@ -602,7 +637,7 @@ impl Scope {
                     }
                 };
                 match until_disconnect(Some(&connection), run).await {
-                    Ok(Ok(Reply::Refused(message))) => WriteOutcome::Refused(Error::Other(message)),
+                    Ok(Ok(Reply::Refused(message))) => WriteOutcome::Refused(Error::said(message)),
                     Ok(Ok(Reply::ProcessExists(name))) => {
                         WriteOutcome::Refused(Error::ProcessExists(name))
                     }
@@ -639,6 +674,14 @@ impl Scope {
     }
 }
 
+/// Refuses a call that the host would not understand.
+fn known(call: &Call, connection: Option<&Connection>) -> Result<()> {
+    match connection.is_some_and(|c| c.version.level < call.level()) {
+        true => Err(Error::Other(OLDER.into())),
+        false => Ok(()),
+    }
+}
+
 pub(crate) fn written(reply: Reply) -> Result<()> {
     match reply {
         Reply::Written => Ok(()),
@@ -658,7 +701,7 @@ async fn until_disconnect<T>(
     if let Some(connection) = connection {
         pin_mut!(task);
         match select(connection.lost.clone(), task).await {
-            Either::Left(_) => Err(offline()),
+            Either::Left(_) => Err(closed()),
             Either::Right((result, _)) => Ok(result),
         }
     } else {
@@ -687,7 +730,7 @@ async fn receive<T>(
             let Some(rows) = chunk(&mut reply) else {
                 break Some(match reply {
                     Reply::Cancelled => Err(Error::Cancelled),
-                    Reply::Refused(message) => Err(Error::Other(message)),
+                    Reply::Refused(message) => Err(Error::said(message)),
                     reply => Ok(reply),
                 });
             };

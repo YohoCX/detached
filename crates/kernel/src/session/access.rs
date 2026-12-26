@@ -95,13 +95,13 @@ pub(super) enum Worker {
     Step(Step),
 }
 
-/// A worker whose turns Detached runs: a plan's step, or a task in a worktree of its own.
+/// A worker whose turns Detached runs: a task in a worktree of its own.
 #[derive(Clone)]
 pub(super) struct Step {
     /// The trust key its checkout has to keep.
     pub(super) trust: String,
-    /// The mission's checkout a task's worktree comes from.
-    pub(super) home: Option<String>,
+    /// The mission's checkout its worktree comes from.
+    pub(super) home: String,
 }
 
 #[derive(Default)]
@@ -136,7 +136,7 @@ impl Session {
         let old = self.who.repos.replace(repos).unwrap_or_default();
         let new = self.who.repos.as_deref().unwrap_or_default();
         let mut added = vec![];
-        Workspace::global(cx).update(cx, |w, cx| {
+        Workspace::sources(cx).update(cx, |w, cx| {
             for r in &old {
                 if !new.iter().any(|n| n.path == r.path) {
                     w.release_in(&self.workspace, &r.path);
@@ -236,13 +236,9 @@ impl Session {
                 && !assembly.interrupted
                 && was.assembly_change(&found, &assembly.paths, true)
                 && self.turn.is_some()
-                && let Some(open) = &self.open
             {
                 assembly.interrupted = true;
-                self.cancelled = true;
-                self.cancel_plugins();
-                open.cancel();
-                self.drop_replies(cx);
+                self.stop_turn(cx);
             }
             return;
         }
@@ -287,10 +283,8 @@ pub(super) fn access(
     }) = room
     {
         let home = match worker {
-            Worker::Step(Step {
-                home: Some(home), ..
-            }) => home,
-            _ => &spec.repo,
+            Worker::Step(step) => &step.home,
+            Worker::Brief => &spec.repo,
         };
         sessions::worker_checkout(core, ws, id, home)?;
         if matches!(worker, Worker::Step(_)) {

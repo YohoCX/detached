@@ -15,62 +15,42 @@ use kit::controls::toggle;
 use kit::patterns::{Setting, said, setting, settings};
 use kit::tokens::{space, width};
 
-use super::Page;
+use super::{LookAt, Page};
 
 impl Page {
     fn read_only(&self, cx: &Context<Self>) -> bool {
-        let repo = self.target.1.as_deref();
-        repo.is_some_and(|r| Workspace::get(cx).is_read_only_in(&self.target.0, r))
+        Workspace::get(cx).is_read_only_in(self.scope.id(), &self.repo)
     }
 
-    fn checks(&self) -> bool {
-        self.check.as_ref().is_some_and(|check| {
-            self.target.0 == check.scope && self.target.1.as_ref() == Some(&check.repo)
-        })
+    fn is_looked_at(&self, item: &Item) -> bool {
+        match &self.look_at {
+            Some(LookAt::Check) => {
+                item.kind == Kind::Processes && item.name == "check.toml" && !item.overridden
+            }
+            Some(LookAt::Skill { name, scope }) => {
+                item.kind == Kind::Skills && item.name == *name && item.scope == *scope
+            }
+            None => false,
+        }
     }
 
-    /// The one item another page sent here for, with the way back to it.
-    pub(super) fn way_back(
+    /// The one item another page sent here for.
+    pub(super) fn looked_at(
         &self,
         value: Option<&Sharing>,
         cx: &Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        if self.checks() {
-            let of_check =
-                |i: &&Item| i.kind == Kind::Processes && i.name == "check.toml" && !i.overridden;
-            let entry = value.and_then(|v| v.items.iter().find(of_check));
-            let line = match entry {
-                Some(entry) if entry.trusted => "Accepted",
-                Some(_) => "Look at what it runs, then accept it below",
-                None => "The repository has no check",
-            };
-            let back = self.button(
-                "sharing.backToReview",
-                "Back to Review",
-                |_, cx| crate::settings::close(cx),
-                cx,
-            );
-            return Some(
-                setting("sharing.check", "The check")
-                    .about(line)
-                    .control(back),
-            );
-        }
-        let focus = self.focus.as_ref()?;
-        let entry = value.and_then(|v| {
-            (v.items.iter())
-                .find(|i| i.kind == Kind::Skills && i.name == focus.name && i.scope == focus.scope)
-        });
-        let back = |p: &mut Self, cx: &mut Context<Self>| {
-            (p.focus, p.preview) = (None, None);
-            crate::settings::switch_page(cx, "skills");
+        let row = match self.look_at.as_ref()? {
+            LookAt::Check => setting("sharing.check", "The check"),
+            LookAt::Skill { name, .. } => {
+                let back = |p: &mut Self, cx: &mut Context<Self>| {
+                    crate::settings::open_skills(cx, p.repo.clone());
+                };
+                let back = self.button("sharing.backToSkills", "Back to Skills", back, cx);
+                setting("sharing.focus", name.clone()).control(back)
+            }
         };
-        let row = setting("sharing.focus", focus.name.clone()).control(self.button(
-            "sharing.backToSkills",
-            "Back to Skills",
-            back,
-            cx,
-        ));
+        let entry = value?.items.iter().find(|item| self.is_looked_at(item));
         Some(match entry {
             Some(entry) if !entry.trusted => {
                 let id = format!("sharing.focus.{}.{:?}", entry.name, entry.scope);
@@ -82,7 +62,6 @@ impl Page {
                     .when_some(self.version(&id, entry, cx), Setting::under)
             }
             Some(_) => row.about("Accepted"),
-            None if value.is_none() => row,
             None => row.about("It is not in this repository any more"),
         })
     }
@@ -147,10 +126,7 @@ impl Page {
             let look = move |p: &mut Self, cx: &mut Context<Self>| p.review_item(item.clone(), cx);
             self.button(of("accept"), "Look", look, cx)
         });
-        let focused = (self.focus.as_ref()).is_some_and(|f| {
-            entry.kind == Kind::Skills && entry.name == f.name && entry.scope == f.scope
-        });
-        let version = (!focused && !entry.trusted)
+        let version = (!self.is_looked_at(entry) && !entry.trusted)
             .then(|| self.version(&id, entry, cx))
             .flatten();
         setting(SharedString::from(id.clone()), entry.name.clone())

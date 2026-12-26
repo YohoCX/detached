@@ -151,7 +151,7 @@ impl RenderOnce for Face {
             .flex_none()
             .p(space::MD)
             .pl(space::LG)
-            .child(div().flex_1().min_w_0().child(heading(self.name)))
+            .child(div().flex_1().min_w_0().child(heading(self.name).whole()))
             .children(self.beside)
             .child(
                 icon_button("close", Icon::Close, "Close")
@@ -350,7 +350,7 @@ mod tests {
     use super::*;
     use crate::basis::targets;
     use crate::controls::button;
-    use crate::stage::{click_held, stage};
+    use crate::stage::{click_held, settle, shell, stage};
 
     /// A button that opens a sheet with two acts.
     fn opened(cx: &mut TestAppContext) -> (VisualTestContext, Rc<Cell<bool>>) {
@@ -390,6 +390,39 @@ mod tests {
         cx.update(|w, cx| {
             w.render_frame(cx);
             assert_eq!(w.find("open").focused(), Some(true));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_place_that_closed_under_it_does_not_get_the_keyboard(cx: &mut TestAppContext) {
+        let (page, over) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(false)));
+        let there = page.clone();
+        let mut cx = stage(cx, move |window, cx| {
+            let over = over.clone();
+            let (here, shown) = (there.get(), over.get());
+            let show = over.clone();
+            shell(window, cx)
+                .children(here.then(|| {
+                    button("open", "Open").on_click(move |_, window, _| {
+                        show.set(true);
+                        window.refresh();
+                    })
+                }))
+                .children(shown.then(|| {
+                    sheet("sheet", "Finish", move |window, _| {
+                        over.set(false);
+                        window.refresh();
+                    })
+                }))
+        });
+        click_held(&mut cx, "open");
+        page.set(false);
+        settle(&mut cx);
+        cx.simulate_keystrokes("escape");
+        settle(&mut cx);
+        cx.update(|w, _| {
+            assert!(w.try_find("sheet").is_none());
+            assert_eq!(w.find("shell").focused(), Some(true));
         });
     }
 

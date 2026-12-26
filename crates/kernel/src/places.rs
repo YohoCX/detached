@@ -17,7 +17,6 @@ use crate::council::{fixes, live};
 use crate::inbox;
 use crate::remote::{LinkState, Remote};
 use crate::resource::{self, Policy, Resource};
-use crate::session::plan_loop::{self, StepState};
 use crate::waiting;
 use crate::workset::tasks;
 use crate::workspace::Workspace;
@@ -59,13 +58,6 @@ impl Counts {
             if f.phase.active() {
                 let (id, _) = fix_mission(scope, f, cx);
                 *working.entry(id).or_default() += 1;
-            }
-        }
-        for plan in plan_loop::plans(scope, cx) {
-            match plan.state {
-                StepState::Paused(_) => *asks.entry(plan.workset.clone()).or_default() += 1,
-                StepState::Settled(_) => {}
-                _ => *working.entry(plan.workset.clone()).or_default() += 1,
             }
         }
         for c in chat::all(scope, cx) {
@@ -187,7 +179,7 @@ pub fn sessions(
     })
 }
 
-/// Already-loaded sessions for `scope`: live for the workspace on screen, else as last loaded.
+/// Already-loaded sessions for `scope`: live for a workspace on screen, else as last loaded.
 pub fn loaded_sessions(cx: &App, scope: &ScopeId) -> Option<Vec<SessionPlace>> {
     let ws = Workspace::get(cx);
     let live = || {
@@ -196,7 +188,7 @@ pub fn loaded_sessions(cx: &App, scope: &ScopeId) -> Option<Vec<SessionPlace>> {
         let sets = ws.sessions_in(scope).iter().cloned();
         Some(counts.with_tasks(tasks).build(sets))
     };
-    if ws.scope().id() == scope
+    if Workspace::all(cx).any(|w| w.scope_id() == scope)
         && let Some(all) = live()
     {
         return Some(all);

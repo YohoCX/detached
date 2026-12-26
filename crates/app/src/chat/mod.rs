@@ -18,12 +18,18 @@ use kernel::chat::{self as model, Chats};
 use kernel::workspace::Workspace;
 
 use crate::actions::{self, Registration};
-use crate::dock;
+use crate::dock::{self, close_docs_where, register_chat_visibility, unmount_where};
 
 fn register_dock(cx: &mut App) {
     dock::register_doc(cx, "chat", tabs::ChatDocs);
     dock::register_live_work(cx, "chat", live);
-    dock::register_chat_visibility(cx, visibility);
+    register_chat_visibility(cx, visibility);
+    cx.set_global(crate::notices::ChatBack(open::bring_back));
+}
+
+/// Closes the places of chats that ended on their machine, or stand in another tab.
+fn close_late(cx: &mut App) {
+    close_docs_where(view::is_settled, cx);
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
@@ -43,14 +49,14 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
                 open_after.push(r);
             }
         }
-        dock::unmount_where(
+        unmount_where(
             |v, cx| {
                 view::ended(v, cx)
                     .is_some_and(|c| !c.read(cx).was_redirected() && tabs::archived(&c, cx))
             },
             cx,
         );
-        dock::close_docs_where(|v, cx| view::ended(v, cx).is_some(), cx);
+        close_docs_where(|v, cx| view::ended(v, cx).is_some(), cx);
         if !open_after.is_empty() {
             cx.defer(move |cx| {
                 for r in open_after {
@@ -60,13 +66,21 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         }
     })
     .detach();
+    // A mission of another machine tells its end too; what it is when it first comes is no news.
+    cx.observe_global::<Chats>(|cx| {
+        unmount_where(view::outdated, cx);
+        for chat in model::mirrors(cx).cloned().collect::<Vec<_>>() {
+            session::track(&chat, cx);
+        }
+    })
+    .detach();
     cx.on_system_notification_response(notification_response);
     vec![
-        // A mission has one chat; a second one only stands among the main checkouts.
+        // A mission has one chat; a second one only stands in All repositories.
         actions::register_when(
             cx,
             "agent.chat",
-            "New chat in main checkouts",
+            "New chat in All repositories",
             actions::Group::View,
             |cx| {
                 Workspace::get(cx).session_id() == detached_core::sessions::MAIN
@@ -111,24 +125,17 @@ fn notification_response(r: gpui_kit::SystemNotificationResponse, cx: &mut App) 
     let Ok((host, id)) = serde_json::from_str::<(Option<String>, String)>(target) else {
         return;
     };
-    let shown = crate::owner::show(crate::owner::current_display(), cx);
-    kernel::spawn(cx, async move |cx| {
-        let result = shown.await;
-        cx.update(|cx| {
-            if let Err(err) = result {
-                kernel::activity::say(err.to_string(), true, cx);
-                return;
-            }
-            let chat = match host {
-                Some(host) => model::by_host_id(&host, &id, cx),
-                None => model::locals(cx)
-                    .find(|chat| chat.read(cx).id() == id)
-                    .cloned(),
-            };
-            if let Some(chat) = chat {
-                show_chat(&chat, cx);
-            }
-        });
-    })
-    .detach();
+    let find = move |cx: &App| match &host {
+        Some(host) => model::by_host_id(host, &id, cx),
+        None => model::locals(cx)
+            .find(|chat| chat.read(cx).id() == id)
+            .cloned(),
+    };
+    let scope = find(cx).map(|chat| chat.read(cx).scope().clone());
+    let show = move |cx: &mut App| {
+        if let Some(chat) = find(cx) {
+            show_chat(&chat, cx);
+        }
+    };
+    crate::shell::popups::alerts::come_forward(scope.as_ref(), show, cx);
 }

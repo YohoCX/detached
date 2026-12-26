@@ -157,10 +157,10 @@ fn open_link(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if matches!(links, Links::Agent { .. }) && Workspace::get(cx).scope().id() != scope.id() {
+    if policy::open_policy_link(scope, links, url, cx) {
         return;
     }
-    if policy::open_policy_link(links, url, cx) {
+    if matches!(links, Links::Agent { .. }) && Workspace::get(cx).scope().id() != scope.id() {
         return;
     }
     if let Links::Agent { folder, rev } = links {
@@ -181,11 +181,11 @@ fn open_link(
                     },
                 );
             } else {
-                open_in(
-                    cx,
-                    vec![folder.join(path)],
-                    OpenFrom::Link(scope.clone(), line),
-                );
+                let repos = Workspace::get(cx).session_repos().iter();
+                let near = repos.flat_map(|r| Path::new(&r.path).ancestors().take(2));
+                let paths = std::iter::once(&**folder).chain(near);
+                let paths = paths.map(|from| from.join(&path)).collect();
+                open_in(cx, paths, OpenFrom::Link(scope.clone(), line));
             }
         }
     } else if let Links::Loose { path } = links {
@@ -1066,8 +1066,8 @@ mod tests {
             .unwrap();
             let job = open_agent_link("README.md", &repo, None, cx);
             Workspace::global(cx).update(cx, |w, cx| {
-                w.session_adopted(&ws, other, cx);
-                assert_eq!(w.session_id(), "other");
+                w.session_saved(&ws, other, true, cx);
+                assert_eq!(w.view(cx).session_id(), "other");
                 w.set_shown(Some(preview.clone()), cx);
             });
             job

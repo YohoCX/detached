@@ -15,7 +15,7 @@ use crate::blocking;
 use crate::calls::ScopeId;
 use crate::chat;
 use crate::session::{Session, State};
-use crate::workset;
+use crate::workset::{self, Except};
 use crate::workspace::Workspace;
 
 pub const KIND: &str = "finish_session";
@@ -139,7 +139,7 @@ pub(crate) fn finish_session(
             if set.archived.is_some() {
                 return Err("This session is already archived.".into());
             }
-            if let Some(reason) = workset::blocker_except(&check_scope, set, None, Some(me_id), cx)
+            if let Some(reason) = workset::blocker(&check_scope, set, None, Except::Turn(me_id), cx)
             {
                 return Err(format!("Refused: {reason}"));
             }

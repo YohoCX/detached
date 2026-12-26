@@ -32,7 +32,7 @@ The serving kernel owns catalog checks, adapter files, settings edits and intera
 4. A host's state reaches clients as `agents::Projection` in the subscription.
 5. Log in and Run installer open a shell PTY on the serving machine and type the command.
 6. `Edit::KeepAwake` saves Auto, On or Off under `keepAwake`. Auto keeps the machine awake while
-   a session is busy or has pending replies, or a plan loop runs.
+   a session is busy or has pending replies, or a task runs.
 
 ## Gotchas
 

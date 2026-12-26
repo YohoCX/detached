@@ -3,10 +3,10 @@
 use std::collections::BTreeSet;
 
 use detached_core::adapters::{self, Provider};
-use detached_core::backend::{Chip, Kind, Part, Prompt, SlashCommand, Spec, Update, random};
+use detached_core::backend::{Chip, Kind, Prompt, SlashCommand, Spec, Update, random};
 use detached_core::chat_index::Home;
 use detached_core::chat_settings::Choices;
-use detached_core::error::Error;
+use detached_core::error::{Error, Result};
 use detached_core::plugins::PluginFilter;
 use detached_core::sessions::MAIN;
 use detached_core::trust::Project;
@@ -17,39 +17,47 @@ use serde_json::Value;
 
 use crate::blocking;
 use crate::calls::ScopeId;
-use crate::session::{self, End, Item, Session, State as Run, Submission};
+use crate::session::{self, End, Item, QueueEdit, Session, State as Run, Submission};
 use crate::settings::Settings;
 use crate::ui_state;
 use crate::workspace::Workspace;
 
 mod feed;
 mod index;
+mod kept;
 mod prepare;
 mod registry;
 mod renew;
+mod reopen;
 mod settings;
 mod snapshot;
 
-pub use feed::done;
 use feed::has_messages;
 
+pub(crate) use kept::forget_mission;
+pub use kept::{
+    DRAFT, KeptPart, delete_copies, draft_file, forget as forget_kept, forget_conversation,
+    save_part,
+};
 pub use prepare::{Held, Preparing};
 
-pub(crate) use index::init;
 pub use index::{
     archived_at, archived_at_cached, entry_title, history_owned, owned_by, placed, restore,
     title_of, when_indexed,
 };
+pub(crate) use index::{context_of, init, number_of};
 pub use registry::{
     Chats, all, by_host_id, by_id, close, close_under, close_workspace, find, local, locals,
+    mirrors,
 };
-pub(crate) use registry::{close_under_task, next_number, observe_host};
+pub(crate) use registry::{close_under_task, end, next_number, observe_host, wake_host};
 pub use renew::outdated;
 pub(crate) use renew::renew_all;
+pub(crate) use reopen::open_conductor;
 use settings::{COMMANDS, defaults, prune_commands};
 pub use settings::{
-    cached_efforts, can_start, default_provider_in, provider, provider_config, provider_config_in,
-    providers,
+    can_start, default_provider_in, provider, provider_config, provider_config_in, providers,
+    providers_in,
 };
 pub(crate) use snapshot::{Snapshot, capture, project, project_items};
 
@@ -115,6 +123,7 @@ pub struct Chat {
     archived_redirect: Option<ArchivedChat>,
     redirected: bool,
     gone_notified: bool,
+    kept: kept::Keeping,
     _watch: Vec<Subscription>,
     _work: Vec<Task<()>>,
 }
@@ -179,6 +188,7 @@ impl Chat {
             archived_redirect: None,
             redirected: false,
             gone_notified: false,
+            kept: kept::Keeping::default(),
             _watch: vec![],
             _work: vec![],
         }
@@ -225,16 +235,6 @@ impl Chat {
             .map_or_else(Vec::new, |s| s.read(cx).queued_text())
     }
 
-    pub fn unqueue(&mut self, i: usize, edit: bool, cx: &mut Context<Self>) {
-        let Some(s) = self.current().cloned() else {
-            return;
-        };
-        if let Some(prompt) = s.update(cx, |s, cx| s.unqueue(i, cx)).filter(|_| edit) {
-            cx.emit(Returned(prompt));
-        }
-        cx.notify();
-    }
-
     fn open(&mut self, past: Option<String>, cx: &mut Context<Self>) -> Entity<Session> {
         let previous = self.current().cloned();
         self.remembered = None;
@@ -243,16 +243,12 @@ impl Chat {
         spec.model = self.model.clone();
         spec.effort = self.effort.clone();
         spec.validate_choices = !self.resumed;
-        let repos = if self.all_repos
+        let on_main = self.all_repos
             && self.scope.is_local()
-            && self.owner.as_ref().is_some_and(|(ws, id)| {
-                let w = Workspace::get(cx);
-                id == MAIN && w.id() == Some(ws.as_str()) && w.session_id() == MAIN
-            }) {
-            Workspace::get(cx).session_repos().to_vec()
-        } else {
-            self.checkouts.clone()
-        };
+            && self.owner.as_ref().is_some_and(|(_, id)| id == MAIN);
+        let shown = Workspace::all(cx)
+            .find(|w| on_main && w.scope_id() == &self.scope && w.session_id() == MAIN);
+        let repos = shown.map_or_else(|| self.checkouts.clone(), |w| w.session_repos().to_vec());
         if self.all_repos {
             spec.session_repos = repos
                 .iter()
@@ -351,6 +347,14 @@ impl Chat {
         }
     }
 
+    /// `restart` that does not wait for what the agent does now.
+    pub fn restart_now(&mut self, cx: &mut Context<Self>) {
+        match self.live(cx) {
+            Some(s) => s.update(cx, Session::renew_now),
+            None => self.restart(cx),
+        }
+    }
+
     pub fn can_continue_in_terminal(&self, cx: &App) -> bool {
         !self.is_mirror()
             && !self.terminal
@@ -446,13 +450,46 @@ impl Chat {
         if !self.can_requeue(cx) {
             return false;
         }
-        if let Some(run) = self.live(cx).filter(|run| run.read(cx).can_reinsert()) {
+        self.kept
+            .edited
+            .take_if(|(place, _)| *place == submission.place);
+        let queues = |run: &Entity<Session>| {
+            let run = run.read(cx);
+            run.can_reinsert() || run.is_passive()
+        };
+        if let Some(run) = self.current().filter(|run| queues(run)).cloned() {
             run.update(cx, |run, cx| run.reinsert_queued(submission, cx));
             cx.notify();
             true
         } else {
             self.submit(submission, cx)
         }
+    }
+
+    /// Changes the message `key` that waits.
+    pub(crate) fn edit_queue(
+        &mut self,
+        key: u64,
+        edit: QueueEdit,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let run = self.current().cloned();
+        let changed = match (run, edit) {
+            (Some(run), QueueEdit::Restore) if self.can_requeue(cx) => run
+                .update(cx, |run, _| run.take_removed(key))
+                .is_some_and(|back| self.requeue(back, cx)),
+            (Some(run), edit) => {
+                let sends = matches!(edit, QueueEdit::Send);
+                let changed = run.update(cx, |run, cx| run.edit_queue(key, edit, cx));
+                if changed && sends && self.live(cx).is_none() && !self.terminal {
+                    self.reopen(cx);
+                }
+                changed
+            }
+            (None, _) => false,
+        };
+        let gone = || Error::Other("The message no longer waits".into());
+        changed.then_some(()).ok_or_else(gone)
     }
 
     pub(crate) fn submit(&mut self, mut submission: Submission, cx: &mut Context<Self>) -> bool {
@@ -465,9 +502,11 @@ impl Chat {
         if self.redirect_gone(cx) {
             return false;
         }
+        self.keep_attachments(&mut submission.prompt, cx);
         submission = match self.hold(submission) {
             Some(submission) => submission,
             None => {
+                self.keep(cx);
                 cx.notify();
                 return true;
             }
@@ -489,32 +528,35 @@ impl Chat {
                 return false;
             }
         }
+        let was_live = self.live(cx).is_some();
         let s = self
             .live(cx)
             .unwrap_or_else(|| self.open(self.conversation(cx).map(String::from), cx));
         if self.topic.is_none() {
-            let topic = match prompt.text.is_empty() {
-                true => prompt
-                    .chips()
-                    .first()
-                    .map_or_else(String::new, |c| c.name.clone()),
-                false => prompt.text.clone(),
-            };
+            let topic = topic_of(prompt);
             if let Some((ws, set)) = self.owner().filter(|(_, set)| *set != MAIN) {
                 name_mission(ws, set, &topic, cx);
             }
             self.topic = Some(topic);
         }
-        self.keep_attachments(&mut submission.prompt, cx);
-        s.update(cx, |s, cx| s.submit(submission, cx));
+        // What goes at once goes before what was brought back.
+        let first = (!submission.waits && !was_live).then_some(submission.queue_key);
+        s.update(cx, |s, cx| {
+            s.submit(submission, cx);
+            if let Some(key) = first {
+                s.move_queued(key, 0, cx);
+            }
+        });
         cx.notify();
         true
     }
 
     /// How many attachments the chat's messages and queue carry, which numbers the next ones.
     pub fn attachments(&self, cx: &App) -> usize {
-        let queued = self.current().map(|s| s.read(cx).queued());
-        let queued = queued.iter().flatten().map(|(_, chips)| chips.len());
+        let run = self.current().map(|s| s.read(cx));
+        let held = self.start.iter().flat_map(|s| &s.held);
+        let queued = run.into_iter().flat_map(Session::pending_prompts);
+        let queued = held.chain(queued).map(|s| s.prompt.parts.len());
         let sent = self.feed(cx).map(|(_, it)| match it {
             Item::Attached(chips) => chips.len(),
             _ => 0,
@@ -523,19 +565,19 @@ impl Chat {
     }
 
     /// Numbers the prompt's parts and copies each into the chat's folder.
-    fn keep_attachments(&self, prompt: &mut Prompt, cx: &App) {
+    fn keep_attachments(&mut self, prompt: &mut Prompt, cx: &App) {
         if prompt.parts.is_empty() || !prompt.chips.is_empty() {
             return;
         }
-        let dir = crate::core(cx).data_dir.join("chats").join(&self.id);
+        let dir = self.files(cx);
         let first = self.attachments(cx);
         prompt.chips = (prompt.parts.iter().enumerate())
             .map(|(i, part)| {
                 let chip = part.chip();
-                let n = first + i + 1;
+                self.kept.copied += 1;
                 Chip {
-                    name: chip.numbered(n),
-                    saved: Some(dir.join(format!("{n}-{}", chip.name))),
+                    name: chip.numbered(first + i + 1),
+                    saved: Some(dir.join(format!("{}-{}", self.kept.copied, chip.name))),
                     ..chip
                 }
             })
@@ -544,19 +586,7 @@ impl Chat {
             .zip(prompt.chips.iter().filter_map(|c| c.saved.clone()))
             .collect();
         let write = blocking::run(cx, move || {
-            std::fs::create_dir_all(&dir)?;
-            for (part, to) in copies {
-                match part {
-                    Part::Image { data, .. } => detached_core::store::atomic(&to, &data)?,
-                    Part::File { text: Some(t), .. } => {
-                        detached_core::store::atomic(&to, t.as_bytes())?
-                    }
-                    Part::File { path, .. } => {
-                        std::fs::copy(path, to)?;
-                    }
-                }
-            }
-            Ok::<_, Error>(())
+            (copies.into_iter()).try_for_each(|(part, to)| save_part(part, &to))
         });
         crate::spawn(cx, async move |cx| {
             if let Err(e) = write.await {
@@ -666,6 +696,10 @@ impl Chat {
             }
             self.was_busy = busy;
             self.place(cx);
+            if !busy {
+                self.keep_context(&s, cx);
+            }
+            self.keep(cx);
         }
         cx.notify();
     }
@@ -710,6 +744,13 @@ impl Chat {
 pub struct Returned(pub Prompt);
 
 impl EventEmitter<Returned> for Chat {}
+
+fn topic_of(prompt: &Prompt) -> String {
+    match prompt.parts.first() {
+        Some(part) if prompt.text.is_empty() => part.chip().name,
+        _ => prompt.text.clone(),
+    }
+}
 
 /// Gives a mission nobody named its first prompt's first line.
 fn name_mission(ws: &str, id: &str, prompt: &str, cx: &mut App) {

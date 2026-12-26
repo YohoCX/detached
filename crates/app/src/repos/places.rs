@@ -6,25 +6,21 @@ mod sheets;
 
 use detached_core::sessions::MAIN;
 use gpui_kit::{App, Entity, Window};
-use kernel::calls::{Machine, ScopeId};
+use kernel::calls::{Machine, Scope, ScopeId};
+use kernel::own::own;
 use kernel::places as kplaces;
 use kernel::remote::{LinkState, Remote};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
-use kit::fuzzy;
 
-use super::State;
-use crate::remote::{self, HostView, Hosts};
-use crate::util::{count_label, repo_counts, shorten_home};
+pub(crate) use sheets::{delete_workspace, new_workspace, rename_workspace};
+
+use super::Selection;
+use crate::remote::{self, HostView, Hosts, machine_name};
+use crate::util::{LOCAL_NAME, count_label, repo_counts, shorten_home};
 use crate::{actions, shell, window};
 
 const LIST: &str = "places";
-
-pub(crate) const LOCAL_NAME: &str = if cfg!(target_os = "macos") {
-    "This Mac"
-} else {
-    "This machine"
-};
 
 /// Opens the list of workspaces, or closes it.
 pub(crate) fn toggle(window: &mut Window, cx: &mut App) {
@@ -63,7 +59,11 @@ pub(crate) fn switch_only(target: ScopeId, cx: &mut App) {
 }
 
 fn open_target(target: ScopeId, landing: Landing, window: Option<&mut Window>, cx: &mut App) {
-    State::global(cx).update(cx, |s, _| s.selection.clear());
+    own::<Selection>(cx).0.clear();
+    if let Some(other) = window::elsewhere(&target, cx) {
+        let open = |w: &mut Window, cx: &mut App| open_target(target, landing, Some(w), cx);
+        return window::go_to(other, open, cx);
+    }
     if target.is_local() {
         Workspace::global(cx).update(cx, |w, cx| {
             w.switch_scope(&target, cx);
@@ -71,7 +71,7 @@ fn open_target(target: ScopeId, landing: Landing, window: Option<&mut Window>, c
                 Landing::Session(sid) => w.select_saved_session(&target, sid, cx),
                 Landing::Repo(repo) => {
                     w.select_saved_session(&target, MAIN, cx);
-                    if !w.switching() && w.scope().id() == &target {
+                    if !w.view(cx).switching() && w.view(cx).scope().id() == &target {
                         w.set_current(Some(repo.clone()), cx);
                     }
                 }
@@ -90,10 +90,13 @@ fn open_target(target: ScopeId, landing: Landing, window: Option<&mut Window>, c
                 let selection = cx.observe(&ws, move |w, cx| {
                     let (switching, matched) = {
                         let w = w.read(cx);
-                        (w.switching(), w.scope().id() == &target_obs)
+                        (
+                            w.view(cx).switching(),
+                            w.view(cx).scope().id() == &target_obs,
+                        )
                     };
                     if !switching && matched {
-                        State::global(cx).update(cx, |s, _| s.selection.clear());
+                        own::<Selection>(cx).0.clear();
                         if let Landing::Repo(repo) = &landing {
                             w.update(cx, |w, cx| w.set_current(Some(repo.clone()), cx));
                         }
@@ -101,10 +104,10 @@ fn open_target(target: ScopeId, landing: Landing, window: Option<&mut Window>, c
                             apply_landing(&landing, window, cx);
                         });
                     } else if !switching {
-                        State::global(cx).update(cx, |s, _| s.selection.clear());
+                        own::<Selection>(cx).0.clear();
                     }
                 });
-                State::global(cx).update(cx, |s, _| s.selection = vec![selection]);
+                own::<Selection>(cx).0 = vec![selection];
             } else {
                 apply_landing(&landing, window, cx);
             }
@@ -114,17 +117,8 @@ fn open_target(target: ScopeId, landing: Landing, window: Option<&mut Window>, c
     let Some(host) = remote::host_for(&target, cx) else {
         return;
     };
-    let base_remote = host.remote;
-    let base_scope = base_remote.read(cx).scope().clone();
-    let next = if base_scope.id() == &target {
-        base_remote
-    } else {
-        Remote::workspace(&base_scope, target.workspace.clone(), cx)
-    };
+    let next = link(&host, &target, cx);
     if next.read(cx).state() == &LinkState::Online {
-        State::global(cx).update(cx, |s, _| {
-            s.hosts.insert(target.clone(), next.clone());
-        });
         finish_remote(next, &target, &landing, cx);
         if let Some(window) = window {
             apply_landing(&landing, window, cx);
@@ -151,10 +145,12 @@ fn open_target(target: ScopeId, landing: Landing, window: Option<&mut Window>, c
     let start_scope = Workspace::get(cx).scope().id().clone();
     let target_obs = target.clone();
     let target_ws = target.clone();
-    let selection = cx.observe(&next, move |remote, cx| match remote.read(cx).state() {
+    // Until it is online only this observer holds the link of a workspace just made there.
+    let held = next.clone();
+    let selection = cx.observe(&next, move |_, cx| match held.read(cx).state() {
         LinkState::Online => {
-            State::global(cx).update(cx, |s, _| s.selection.clear());
-            finish_remote(remote, &target_obs, &landing, cx);
+            own::<Selection>(cx).0.clear();
+            finish_remote(held.clone(), &target_obs, &landing, cx);
             if let Some(win) = handle {
                 let _ = win.update(cx, |_, window, cx| apply_landing(&landing, window, cx));
             }
@@ -163,25 +159,49 @@ fn open_target(target: ScopeId, landing: Landing, window: Option<&mut Window>, c
             attempted = true;
         }
         LinkState::Down if attempted => {
-            State::global(cx).update(cx, |s, _| s.selection.clear());
+            own::<Selection>(cx).0.clear();
             kernel::activity::say(format!("Couldn't connect to {host_name}."), true, cx);
         }
         LinkState::Refused(_) | LinkState::Incompatible { .. } => {
-            State::global(cx).update(cx, |s, _| s.selection.clear());
+            own::<Selection>(cx).0.clear();
             kernel::activity::say(format!("Couldn't connect to {host_name}."), true, cx);
         }
         LinkState::Down => {}
     });
     let ws_sub = cx.observe(&Workspace::global(cx), move |w, cx| {
-        let cur = w.read(cx).scope().id();
+        let cur = w.read(cx).view(cx).scope().id();
         if cur != &start_scope && cur != &target_ws {
-            State::global(cx).update(cx, |s, _| s.selection.clear());
+            own::<Selection>(cx).0.clear();
         }
     });
-    State::global(cx).update(cx, |s, _| {
-        s.hosts.insert(target, next);
-        s.selection = vec![selection, ws_sub];
-    });
+    own::<Selection>(cx).0 = vec![selection, ws_sub];
+}
+
+/// The link of a workspace of `host`.
+fn link(host: &HostView, target: &ScopeId, cx: &mut App) -> Entity<Remote> {
+    let base = host.remote.read(cx).scope().clone();
+    match base.id() == target {
+        true => host.remote.clone(),
+        false => Remote::workspace(&base, target.workspace.clone(), cx),
+    }
+}
+
+/// None for a machine that is not connected any more.
+pub(crate) fn scope_of(target: &ScopeId, cx: &mut App) -> Option<Scope> {
+    if target.is_local() {
+        return Some(Scope::local(target.workspace.clone()));
+    }
+    let host = remote::host_for(target, cx)?;
+    let link = link(&host, target, cx);
+    remote::update_host_remote(link.clone(), cx);
+    Some(link.read(cx).scope().clone())
+}
+
+/// Opens `target` in a window of its own.
+fn open_beside(target: &ScopeId, cx: &mut App) {
+    if let Some(scope) = scope_of(target, cx) {
+        shell::open_beside(Some(scope), cx);
+    }
 }
 
 fn finish_remote(remote: Entity<Remote>, target: &ScopeId, landing: &Landing, cx: &mut App) {
@@ -207,13 +227,6 @@ fn apply_landing(landing: &Landing, window: &mut Window, cx: &mut App) {
         Landing::Overview => shell::show_overview(window, cx),
         Landing::Session(_) | Landing::Repo(_) => shell::enter_session(window, cx),
         Landing::NewMission => actions::dispatch(window, cx, "mission.new"),
-    }
-}
-
-fn machine_name(machine: &Machine, cx: &App) -> String {
-    match machine {
-        Machine::Local => LOCAL_NAME.into(),
-        Machine::Host(id) => remote::host_name(id, cx).into(),
     }
 }
 
@@ -306,30 +319,19 @@ fn workspace_detail(folders: Option<usize>, target: &ScopeId, cx: &App) -> Optio
 
 /// A terminal on `machine`.
 fn open_terminal(machine: &Machine, window: &mut Window, cx: &mut App) {
-    match machine {
-        Machine::Local => {
-            if !Workspace::get(cx).scope().id().is_local() {
-                remote::switch_to_local(cx);
-            }
-            shell::enter_session(window, cx);
-            actions::dispatch(window, cx, "panel.terminalLocal");
-        }
+    let (host, action) = match machine {
+        Machine::Local => (None, "panel.terminalLocal"),
         Machine::Host(id) => {
             let host = host_by_id(id, cx).filter(|h| h.state == LinkState::Online);
             let Some(host) = host else { return };
-            remote::switch_to_host(host.remote, cx);
-            shell::enter_session(window, cx);
-            actions::dispatch(window, cx, "panel.terminal");
+            (Some(host.remote), "panel.terminal")
         }
-    }
-}
-
-fn fuzzy_indices(text: &str, query: &str) -> Option<Vec<usize>> {
-    let slice = [text];
-    fuzzy::filter(&slice, query, |s| s)
-        .into_iter()
-        .next()
-        .map(|h| h.indices)
+    };
+    let open = move |window: &mut Window, cx: &mut App| {
+        shell::enter_session(window, cx);
+        actions::dispatch(window, cx, action);
+    };
+    remote::go_to_machine(host, open, window, cx);
 }
 
 #[cfg(test)]

@@ -3,18 +3,19 @@
 use detached_core::adapters::PROVIDERS;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, Context, DismissEvent, InteractiveElement, IntoElement, KeyBinding,
-    ParentElement, Styled, Window, div, prelude::FluentBuilder,
+    AnyElement, App, Context, DismissEvent, Div, InteractiveElement, IntoElement, KeyBinding,
+    ParentElement, SharedString, Styled, Window, div,
 };
+use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, On, column, row, small};
-use kit::controls::{dot, search};
-use kit::frame::{Rail, grab, lights, narrow, rail, window_buttons};
+use kit::controls::{Button, dot, search};
+use kit::frame::{Bar, Rail, bar, rail};
 use kit::patterns::{ListRow, list_row, tab, tabs};
-use kit::tokens::{height, space};
+use kit::tokens::space;
 
 use super::screen::{NavTarget, Screen};
-use super::{Group, waits};
+use super::{Group, target_repo, waits};
 
 gpui_kit::actions!(settings_nav, [NextPage, PrevPage, FocusFilter]);
 
@@ -26,56 +27,38 @@ const GROUPS: [Group; 5] = [
     Group::Plugins,
 ];
 
-/// The pages as they stand in their groups, each with the settings that are found by it.
+/// The pages as they stand in their groups, each with what stands on it.
 const PAGES: &[(&str, &[&str])] = &[
     (
         "appearance",
-        &[
-            "Theme",
-            "Light and dark mode",
-            "Text size",
-            "Pinch",
-            "Background",
-        ],
+        &["Theme", "Mode", "Text size", "Pinch", "Background"],
     ),
-    ("alerts", &["Notifications", "Tell me when I am needed"]),
-    (
-        "keymap",
-        &["Shortcuts", "Leader key", "Double Shift", "Terminal keys"],
-    ),
+    ("alerts", &["Tell me"]),
+    ("keymap", &["Keys file"]),
     (
         "updates",
-        &["Version", "Command line", "First start", "Tour", "Log"],
+        &["Command line", "First start", "Tour", "What is new", "Log"],
     ),
-    ("agents", &["Log in", "Versions", "Path to the program"]),
+    ("agents", &["Check for updates"]),
     (
         "chat",
-        &[
-            "Model",
-            "Effort",
-            "Permission mode",
-            "Second opinion",
-            "Default agent",
-        ],
+        &["Agent", "Model", "Effort", "Works", "Second opinion"],
     ),
-    (
-        "asks",
-        &["Push into main", "Deploy", "Always allowed", "Approvals"],
-    ),
-    ("usage", &["Workers", "Councils", "Keep awake", "Costs"]),
-    ("accounts", &["GitLab", "GitHub", "Jira", "Tokens"]),
+    ("asks", &[]),
+    ("usage", &["Workers and Councils", "Keep awake", "Prices"]),
+    ("accounts", &["Add account"]),
     (
         "remote",
-        &["Devices", "Pairing", "Relay server", "Network check"],
+        &["Let other computers in", "Relays", "Check the network"],
     ),
-    ("env", &["Variables", "Secrets"]),
+    ("env", &["Applies to"]),
     (
         "repositories",
         &[
             "Fetch in the background",
             "Finished work",
             "Check",
-            "Council trust",
+            "Agents may work here",
             "Include forks",
             "Trusted remote",
             "Skills",
@@ -83,23 +66,59 @@ const PAGES: &[(&str, &[&str])] = &[
             "Exceptions",
         ],
     ),
-    ("workspace", &["Folders", "Read-only repositories"]),
-    ("files", &["File tree"]),
-    ("plugins", &["MCP tools", "Hooks", "Secrets"]),
-    ("catalog", &["Add a plugin", "From Git", "From a folder"]),
+    (
+        "workspace",
+        &["Add a folder", "Adopt worktrees", "Read-only repositories"],
+    ),
+    ("files", &[]),
+    ("plugins", &[]),
+    ("catalog", &["From Git", "From a folder"]),
 ];
+
+/// What else a page is called.
+const CALLED: &[(&str, &[&str])] = &[
+    ("appearance", &["Dark and light mode"]),
+    ("alerts", &["Notifications"]),
+    ("keymap", &["Shortcuts"]),
+    ("updates", &["Version"]),
+    ("asks", &["Approvals", "Permissions", "Always allowed"]),
+    ("usage", &["Usage", "Costs"]),
+    ("accounts", &["GitLab", "GitHub", "Jira", "Tokens"]),
+    ("remote", &["Who may connect", "Devices", "Pairing"]),
+    ("env", &["Variables", "Secrets"]),
+    ("files", &["File tree"]),
+    ("plugins", &["Plugins", "MCP tools", "Hooks"]),
+    ("catalog", &["Plugins"]),
+];
+
+/// What a repository has on its own page.
+const TABS: [(&str, &str); 2] = [("worktrees", "Worktrees"), ("sharing", "Sharing")];
 
 /// Where page `id` stands among the others; one that is not known comes last.
 pub(super) fn place(id: &str) -> usize {
     PAGES.iter().position(|p| p.0 == id).unwrap_or(PAGES.len())
 }
 
+/// The names page `id` is found by: of the settings on it, then its own others.
+pub fn found_by(id: &str) -> [Vec<&'static str>; 2] {
+    [PAGES, CALLED].map(|all| {
+        let names = all.iter().find(|p| p.0 == id);
+        names.map_or(vec![], |p| p.1.to_vec())
+    })
+}
+
 /// The setting of page `id` that `query` names.
 fn named(id: &str, query: &str) -> Option<&'static str> {
-    let query = query.to_lowercase();
-    let settings = PAGES.iter().find(|p| p.0 == id).map_or(&[][..], |p| p.1);
+    let [settings, called] = found_by(id);
     let agents = PROVIDERS.iter().map(|p| p.name).filter(|_| id == "agents");
-    (settings.iter().copied().chain(agents)).find(|s| s.to_lowercase().contains(&query))
+    let names: Vec<_> = settings.into_iter().chain(agents).chain(called).collect();
+    let found = kit::fuzzy::filter(&names, query, |name| name);
+    found.first().map(|hit| *hit.item)
+}
+
+/// Whether `query` names a setting of page `id`, or the page by another name.
+pub(crate) fn holds(id: &str, query: &str) -> bool {
+    named(id, query.trim()).is_some()
 }
 
 pub(super) fn bind_keys(cx: &mut App) {
@@ -134,6 +153,11 @@ pub(super) fn actions<E: InteractiveElement>(place: E, cx: &mut Context<Screen>)
         }))
 }
 
+fn group_title(name: impl Into<SharedString>) -> Div {
+    let name = small(name).faint();
+    row().px(space::SM).pb(space::XS).child(name)
+}
+
 impl Screen {
     /// The rows of `group` that pass the search, each with the setting that matched.
     fn matches(&self, group: Group, cx: &App) -> Vec<(NavTarget, Option<&'static str>)> {
@@ -142,7 +166,7 @@ impl Screen {
         let mut found: Vec<_> = (self.pages.iter())
             .filter(|(p, _)| p.group == group)
             .filter_map(|(p, _)| {
-                let titled = !kit::fuzzy::filter(&[p.title], query, |t| t).is_empty();
+                let titled = kit::fuzzy::find(query, p.title).is_some();
                 let setting = named(p.id, query).filter(|_| !titled);
                 (titled || setting.is_some()).then_some((NavTarget::Page(p.id), setting))
             })
@@ -165,6 +189,19 @@ impl Screen {
             .flat_map(|group| self.matches(group, cx))
             .map(|(target, _)| target)
             .collect()
+    }
+
+    /// The tabs of the repository in sight that the search names.
+    pub(super) fn found_tabs(
+        &self,
+        cx: &App,
+    ) -> Option<(String, Vec<&'static (&'static str, &'static str)>)> {
+        let query = self.filter.read(cx).value();
+        let query = query.trim();
+        let repo = target_repo(cx).filter(|_| !query.is_empty())?;
+        let found = kit::fuzzy::filter(&TABS, query, |t| t.1);
+        let found: Vec<_> = found.into_iter().map(|hit| hit.item).collect();
+        (!found.is_empty()).then_some((repo, found))
     }
 
     fn nav_row(
@@ -215,13 +252,8 @@ impl Screen {
         page.map_or(Group::General, |(p, _)| p.group)
     }
 
-    /// The top line: the groups over the page, `menu` before them in a narrow window.
-    pub(super) fn head(
-        &self,
-        menu: Option<AnyElement>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    /// The line over the window: the groups, `menu` before them in a narrow window.
+    pub(super) fn head(&self, menu: Option<Button>, cx: &mut Context<Self>) -> Bar {
         let of = |group| (self.pages.iter()).filter(move |(p, _)| p.group == group);
         let groups = tabs(
             "settings.groups",
@@ -238,26 +270,11 @@ impl Screen {
                     .ok();
             }
         });
-        let small = narrow(window);
-        let lead = (small.then(|| lights("settings.head.lights", window, cx))).flatten();
-        let space_at = |id: &'static str, window: &mut Window, cx: &mut App| {
-            grab(id, window, cx).test_support().flex_1().h_full()
-        };
-        row()
-            .id("settings.head")
-            .test_support()
-            .flex_none()
-            .w_full()
-            .h(height::head())
-            .px(space::MD)
-            .children(lead)
-            .children(menu)
-            .when(!small, |d| {
-                d.child(space_at("settings.head.before", window, cx))
-            })
-            .child(div().min_w_0().child(groups))
-            .child(space_at("settings.head.grab", window, cx))
-            .children(window_buttons(window, cx))
+        let line = bar().middle(div().min_w_0().child(groups));
+        match menu {
+            Some(menu) => line.lead(menu),
+            None => line.lead(small("Settings").strong()),
+        }
     }
 
     fn pick_group(&mut self, group: Group, window: &mut Window, cx: &mut Context<Self>) {
@@ -296,18 +313,26 @@ impl Screen {
                 continue;
             }
             empty = false;
-            let title = one.is_none().then(|| {
-                row()
-                    .px(space::SM)
-                    .pb(space::XS)
-                    .child(small(group.title()).faint())
-            });
+            let title = one.is_none().then(|| group_title(group.title()));
             groups = groups.child(column().gap_0().children(title).children(rows));
+        }
+        if let Some((repo, tabs)) = self.found_tabs(cx) {
+            empty = false;
+            let rows = tabs.into_iter().map(|(id, title)| {
+                let repo = repo.clone();
+                list_row(format!("settings.nav.{id}"), *title)
+                    .on(On::Ground)
+                    .on_click(move |_, window, cx| {
+                        super::open_repository_tab(&repo, id, window, cx);
+                    })
+            });
+            let title = group_title(Workspace::get(cx).name_of(&repo).to_owned());
+            groups = groups.child(column().gap_0().child(title).children(rows));
         }
         if empty {
             groups = groups.child(div().px(space::SM).child(small("Nothing found").dim()));
         }
-        rail().top(back).top(filter).child(groups)
+        rail().top(column().child(back).child(filter)).child(groups)
     }
 }
 
@@ -318,6 +343,8 @@ mod tests {
     #[test]
     fn a_page_is_found_by_a_setting_it_holds() {
         assert_eq!(named("appearance", "text s"), Some("Text size"));
+        assert_eq!(named("appearance", "sz txt"), Some("Text size"));
+        assert_eq!(named("keymap", "shortc"), Some("Shortcuts"));
         assert_eq!(named("env", "THEME"), None);
         assert_eq!(named("stub", "theme"), None);
         assert!(place("appearance") < place("updates") && place("plugins") < place("stub"));

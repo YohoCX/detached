@@ -3,6 +3,7 @@ use std::sync::Arc;
 use detached_core::adapters::{self, Provider};
 use detached_core::council::mode;
 use detached_core::state::AppState;
+use detached_core::utc;
 #[cfg(test)]
 use gpui::App;
 
@@ -50,9 +51,6 @@ pub(super) fn probe_providers(
 }
 
 pub(super) fn offline_since(ms: i64) -> String {
-    let t = detached_core::os::local(ms / 1000);
-    format!(
-        "network unreachable since {:02}:{:02}, paused",
-        t.tm_hour, t.tm_min
-    )
+    let since = utc::at(ms / 1000, detached_core::os::now());
+    format!("network unreachable since {since}, paused")
 }

@@ -1,9 +1,23 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
 
+use crate::git::files::folder_name;
 use crate::types::RepoInfo;
 
 const DEPTH: u32 = 3;
+
+impl RepoInfo {
+    /// The checkout at `path`, named by its folder.
+    pub fn at(path: &str) -> Self {
+        Self {
+            path: path.into(),
+            name: folder_name(path).into(),
+            folder: String::new(),
+            worktree_of: None,
+            read_only: false,
+        }
+    }
+}
 
 /// Repos in and up to 3 levels below each folder, sorted by path; the first folder wins a duplicate.
 pub fn discover(folders: &[String], excluded: &[String]) -> Vec<RepoInfo> {
@@ -59,6 +73,29 @@ fn walk(
             && e.file_type().is_ok_and(|t| t.is_dir())
         {
             walk(&e.path(), depth + 1, folder, excluded, out);
+        }
+    }
+}
+
+/// Puts folders before the names that several main checkouts share, until they differ.
+pub fn tell_apart(repos: &mut [RepoInfo]) {
+    let mut alike = true;
+    while alike {
+        let mut said = HashMap::new();
+        for r in repos.iter().filter(|r| r.worktree_of.is_none()) {
+            *said.entry(r.name.to_lowercase()).or_insert(0) += 1;
+        }
+        alike = false;
+        for r in repos.iter_mut().filter(|r| r.worktree_of.is_none()) {
+            // The path may be of a machine with another system.
+            let folders = r.path.rsplit(['/', '\\']);
+            let folder = (folders.filter(|s| !s.is_empty())).nth(r.name.split('/').count());
+            if said[&r.name.to_lowercase()] > 1
+                && let Some(folder) = folder
+            {
+                r.name = format!("{folder}/{}", r.name);
+                alike = true;
+            }
         }
     }
 }
@@ -183,5 +220,35 @@ mod tests {
                 ("sub".into(), None),
             ]
         );
+    }
+
+    #[test]
+    fn main_checkouts_of_one_name_get_folders_until_they_differ() {
+        let repo = |path: &str, name: &str, worktree_of: Option<&str>| RepoInfo {
+            path: path.into(),
+            name: name.into(),
+            folder: String::new(),
+            worktree_of: worktree_of.map(Into::into),
+            read_only: false,
+        };
+        let mut repos = [
+            repo("/a/shop/v1/api", "api", None),
+            repo("/b/shop/v1/api", "api", None),
+            repo("/c/billing/Api", "Api", None),
+            repo("/c/web", "web", None),
+            repo("/trees/api", "api", Some("/c/billing/Api")),
+            repo(r"C:\work\shop\web", "web", None),
+        ];
+        tell_apart(&mut repos);
+        let names = repos.map(|r| r.name);
+        let want = [
+            "a/shop/v1/api",
+            "b/shop/v1/api",
+            "billing/Api",
+            "c/web",
+            "api",
+            "shop/web",
+        ];
+        assert_eq!(names, want);
     }
 }

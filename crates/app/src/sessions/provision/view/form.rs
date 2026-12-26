@@ -1,15 +1,20 @@
 //! Which repository is added, on which branch and from where.
 
 use detached_core::git::worktree::Preview;
+use detached_core::said::Refusal;
 use detached_core::sessions::Request;
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::{Context, Div, IntoElement, ParentElement, SharedString, Styled, div};
+use gpui_kit::{App, Context, Div, IntoElement, ParentElement, SharedString, Styled, Window, div};
 use kit::basis::{column, row, tiny};
-use kit::controls::{Button, MenuButton, button, checkbox, field, item, menu, menu_button};
+use kit::controls::{Button, button, checkbox};
+use kit::patterns::named;
 use kit::tokens::{sheet, space};
 
 use super::super::{Dialog, Form, Row, Sheet, existing, valid};
-use super::{beneath, named, quiet, warning};
+use super::{beneath, quiet, warning};
+use crate::repos::branch_button;
+use crate::sessions::base_pick::{pick_base, short};
+use crate::settings;
 use crate::util::shorten_home;
 
 impl Sheet {
@@ -94,8 +99,8 @@ impl Sheet {
             })
         });
         beneath().children(there).when(!of.adopt, |d| {
-            let own = of.customize.then(|| self.customized(of, request));
-            d.children(own).children(self.refusal(of))
+            let own = of.customize.then(|| self.customized(of, request, cx));
+            d.children(own).children(self.refusal(of, cx))
         })
     }
 
@@ -123,17 +128,16 @@ impl Sheet {
             .on_click(cx.listener(move |s, _, _, cx| act(s, cx)))
     }
 
-    fn customized(&self, of: &Row, request: &Request) -> Div {
+    fn customized(&self, of: &Row, request: &Request, cx: &Context<Self>) -> Div {
         let i = of.i;
         let plan = of.preview.as_ref().and_then(|p| p.as_ref().ok());
         let from = plan.is_none_or(|p| p.new_branch).then(|| {
-            let picker = plan.map(|p| self.base_picker(of, p, request));
             let name = div().flex_1().child(tiny("Start from").dim());
-            column()
-                .w_full()
-                .gap(space::XS)
-                .child(row().child(name).children(picker))
-                .child(field(("sessions.base", i), &of.base, "Start from"))
+            let pick = branch_button(("sessions.base", i), &starts(request, plan))
+                .quiet()
+                .disabled(self.busy)
+                .on_click(cx.listener(move |s, _, window, cx| s.choose_base(i, window, cx)));
+            row().w_full().child(name).child(pick)
         });
         let says = plan.map(|p| {
             let lines = [
@@ -157,56 +161,52 @@ impl Sheet {
             .children(says)
     }
 
-    fn refusal(&self, of: &Row) -> Option<impl IntoElement + use<>> {
+    fn refusal(&self, of: &Row, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let Some(Err(error)) = &of.preview else {
             return None;
         };
-        let refused = warning(("sessions.refusal", of.i), error.clone());
+        let refused = warning(("sessions.refusal", of.i), error.to_string());
         let repo = of.repo.path.clone();
         let trust = button(("sessions.trust", of.i), "Trust…")
             .disabled(self.busy)
-            .on_click(move |_, _, cx| crate::settings::open_repo(cx, "sharing", repo.clone()));
-        Some(match error.contains("Accept the worktree recipe") {
-            true => refused.button(trust),
-            false => refused,
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.looks_away = true;
+                settings::show_sharing(&repo, window, cx);
+            }));
+        Some(match error {
+            Refusal::NotAccepted(_) => refused.button(trust),
+            _ => refused,
         })
     }
 
-    fn base_picker(&self, of: &Row, p: &Preview, request: &Request) -> MenuButton {
-        let short = |b: &str| b.trim_start_matches("refs/remotes/").to_owned();
-        let caption = match &request.base {
-            Some(base) => plain(&short(base)),
-            None => plain(p.decision.trim_start_matches("New branch from ")),
+    fn choose_base(&self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Dialog::Form(f)) = &self.dialog else {
+            return;
         };
-        let caption = match caption.as_str() {
-            "the main checkout" => "The main checkout".into(),
-            _ => caption,
+        let of = &f.rows[i];
+        let sheet = cx.entity();
+        let on_pick = move |base: String, _: &mut Window, cx: &mut App| {
+            sheet.update(cx, |s, cx| {
+                if let Some(Dialog::Form(f)) = &mut s.dialog {
+                    f.rows[i].base = base;
+                }
+                s.preview(cx);
+            });
         };
-        let own = [
-            ("The usual one".to_owned(), String::new()),
-            ("The main checkout".into(), "HEAD".into()),
-        ];
-        let all: Vec<_> = (own.into_iter())
-            .chain(p.bases.iter().map(|b| (short(b), b.clone())))
-            .collect();
-        let base = of.base.clone();
-        let button = button(("sessions.basePicker", of.i), caption)
-            .quiet()
-            .opens()
-            .shrinks(sheet::USUAL)
-            .disabled(self.busy);
-        menu_button(button, move |_| {
-            all.iter()
-                .enumerate()
-                .fold(menu(), |menu, (n, (name, value))| {
-                    let (base, value) = (base.clone(), value.clone());
-                    menu.item(item(("sessions.base.pick", n), name.clone()).on_click(
-                        move |window, cx| {
-                            base.update(cx, |input, cx| input.set_value(&value, window, cx))
-                        },
-                    ))
-                })
-        })
+        pick_base(&f.scope, &of.repo, &of.base, on_pick, window, cx);
+    }
+}
+
+/// Where the new branch starts, in words.
+fn starts(request: &Request, plan: Option<&Preview>) -> String {
+    let from = match (&request.base, plan) {
+        (Some(base), _) => short(base),
+        (None, Some(p)) => p.from().unwrap_or(&p.decision),
+        (None, None) => "As in settings",
+    };
+    match from {
+        "HEAD" => "The main checkout".into(),
+        from => from.to_owned(),
     }
 }
 

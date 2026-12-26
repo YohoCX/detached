@@ -6,12 +6,12 @@ use std::time::Instant;
 use detached_core::council::stats::{self, By, DebateCompare, Row, Stats};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, BorrowAppContext, Context, Global, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    div,
+    AnyElement, AnyView, App, AppContext, Context, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
 use kernel::council::Rounds;
 use kernel::doc::Doc;
+use kernel::own::set_own;
 use kernel::resource::Interest;
 use kit::basis::{Icon, column, row, scroll, small, tiny};
 use kit::controls::button;
@@ -20,16 +20,14 @@ use kit::theme::Tone;
 use kit::tokens::{CHEVRON, height, space};
 
 use crate::dock::DocKind;
+use crate::util::span;
 
 /// The repository somebody asked to see in Usage.
-#[derive(Default)]
-pub(super) struct Asked(pub Option<String>);
-
-impl Global for Asked {}
+pub(super) struct Asked(pub String);
 
 /// Shows the statistics of `repo` in Usage.
 pub fn open_council(repo: String, window: &mut Window, cx: &mut App) {
-    cx.update_default_global(|asked: &mut Asked, _| asked.0 = Some(repo));
+    set_own(Asked(repo), cx);
     crate::actions::dispatch(window, cx, "panel.usage");
 }
 
@@ -263,7 +261,7 @@ impl Reviews {
             let label = match self.at {
                 Some(at) => {
                     let age = cx.background_executor().now().saturating_duration_since(at);
-                    format!("Showing data from {} min ago", age.as_secs() / 60)
+                    format!("Showing data from {} ago", span(age.as_secs() as i64))
                 }
                 None => "Showing previously loaded data".into(),
             };

@@ -1,5 +1,6 @@
 //! The window: the menu, the open page, the panel beside a mission's chat, the ground under them.
 
+mod bar;
 mod controls;
 mod data;
 mod ground;
@@ -22,21 +23,22 @@ use detached_core::limits::Snapshot;
 use detached_core::plugins::Plugin;
 use gpui_kit::{
     AnyView, AnyWindowHandle, App, AppContext, Context, Entity, EntityId, FocusHandle, IntoElement,
-    ParentElement, Pixels, Size, Styled, Subscription, TitlebarOptions, Window, WindowDecorations,
-    WindowOptions, px, size,
+    Pixels, Size, Subscription, TitlebarOptions, Window, WindowDecorations, WindowOptions, px,
+    size,
 };
 use kernel::activity::Activity;
-use kernel::calls::ScopeId;
+use kernel::calls::{Scope, ScopeId};
 use kernel::council::{Rounds, fixes, live};
 use kernel::resource::Interest;
+use kernel::settings::Settings;
 use kernel::update::Update;
 use kernel::waiting::Waiting;
-use kernel::workspace::{Event, Workspace};
+use kernel::workspace::{self, Event, View, Workspace};
 use kernel::{invalidate, proc, session};
 
 use crate::actions::{self, Group, Registration};
 use crate::notices::Notices;
-use crate::{appearance, dock, keymap, pages, window};
+use crate::{appearance, dock, keymap, pages, repos, window};
 use kit::frame::Labels;
 
 pub use crate::window::{Foot, ShellView, foot, main_window, overlay};
@@ -85,24 +87,30 @@ type Act = fn(&mut Window, &mut App);
 /// Registers shell navigation actions before the window opens.
 pub fn register(cx: &mut App) -> Vec<Registration> {
     register_hosts(cx);
+    cx.on_window_closed(|cx, id| {
+        if workspace::windows(cx).contains(&id) {
+            cx.at_window(Some(id), dock::window_closed);
+            workspace::closed(id, cx);
+            pages::window_closed(id, cx);
+            if workspace::windows(cx).is_empty() {
+                // Without a window all goes on as with one on screen.
+                invalidate::set_visible(cx, true);
+            }
+            cx.refresh_windows();
+        }
+    })
+    .detach();
+    // The menu of macOS is there without a window too.
+    cx.on_action(|run: &actions::Run, cx| match main_window(cx) {
+        None if run.0 == "window.new" => popups::alerts::come_forward(None, |_| (), cx),
+        _ => cx.propagate(),
+    });
     popups::quick_look::register(cx);
     dock::register_strip_ends(
         cx,
         dock::StripEnds {
-            corners: mission::panel_corners,
             lead: |window, cx| {
-                let (top_left, _) = mission::panel_corners(window, cx);
-                let menu = top_left.then(|| menu::menu_button().into_any_element());
-                let back = mission::chat_is_behind(window, cx)
-                    .then(|| head::back_to_chat().into_any_element());
-                (menu.is_some() || back.is_some()).then(|| {
-                    kit::basis::row()
-                        .flex_none()
-                        .gap(kit::tokens::space::XS)
-                        .children(menu)
-                        .children(back)
-                        .into_any_element()
-                })
+                mission::chat_is_behind(window, cx).then(|| head::back_to_chat().into_any_element())
             },
             trail: |cx| dock::chat(cx).map(|_| head::wide(cx).into_any_element()),
         },
@@ -147,12 +155,25 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             "Only the chat, and back",
             toggle_chat_alone,
         ),
+        view(cx, "window.new", "New window", new_window),
         view(cx, "session.next", "Next mission", |w, cx| {
             missions::step(1, w, cx)
         }),
         view(cx, "session.prev", "Previous mission", |w, cx| {
             missions::step(-1, w, cx)
         }),
+        actions::register_with_context(
+            cx,
+            "find.here",
+            "",
+            Group::Search,
+            |window, cx| window.is_none_or(|w| kit::find::can_open(w, cx)),
+            |window, cx| {
+                if !window::covered(window, cx) {
+                    kit::find::open(window, cx);
+                }
+            },
+        ),
         actions::register(
             cx,
             "hints.open",
@@ -174,7 +195,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
 const SIZE: Size<Pixels> = size(px(1400.), px(900.));
 const MIN_SIZE: Size<Pixels> = size(px(800.), px(600.));
 
-pub fn window_options(cx: &App) -> WindowOptions {
+pub fn window_options(cx: &mut App) -> WindowOptions {
     let (bounds, display_id) = place::window_bounds(cx);
     WindowOptions {
         window_bounds: Some(bounds),
@@ -193,14 +214,69 @@ pub fn window_options(cx: &App) -> WindowOptions {
     }
 }
 
-/// Opens the main window; the kernel must be booted.
+/// Opens the windows that were open last; the kernel must be booted.
 pub fn open(cx: &mut App) -> gpui_kit::Result<AnyWindowHandle> {
+    let last = workspace::last(cx);
+    let front = open_one(cx)?;
+    // One alone comes back to this computer.
+    let [(_, first), rest @ ..] = &last[..] else {
+        return Ok(front);
+    };
+    if rest.is_empty() {
+        return Ok(front);
+    }
+    let away = |id: &Option<ScopeId>, cx: &mut App| repos::scope_of(id.as_ref()?, cx);
+    if let Some(scope) = away(first, cx) {
+        front.update(cx, |_, _, cx| {
+            Workspace::global(cx).update(cx, |w, cx| w.open_scope(scope, cx));
+        })?;
+    }
+    for (slot, id) in rest {
+        let scope = away(id, cx);
+        workspace::prepare(*slot, scope, cx);
+        opened_or_given_up(cx);
+    }
+    front.update(cx, |_, window, _| window.activate_window())?;
+    Ok(front)
+}
+
+/// Opens a window on the workspace that waits for one.
+fn open_one(cx: &mut App) -> gpui_kit::Result<AnyWindowHandle> {
     appearance::init(cx);
     let options = window_options(cx);
     let (window, _) = gpui_kit::open_window(options, cx, |window, cx| {
+        workspace::attach(window.window_handle().window_id(), cx);
         cx.new(|cx| Shell::new(window, cx))
     })?;
     Ok(window)
+}
+
+/// Opens one more window on `scope`, or on a workspace that no window has.
+pub(crate) fn open_beside(scope: Option<Scope>, cx: &mut App) {
+    // Deferred: it takes its place from the window in front, which may be in the middle of a click.
+    cx.defer(move |cx| {
+        workspace::prepare(workspace::free_slot(cx), scope, cx);
+        if let Some(new) = opened_or_given_up(cx) {
+            new.update(cx, |_, window, _| window.activate_window()).ok();
+        }
+    });
+}
+
+fn new_window(_: &mut Window, cx: &mut App) {
+    let mut all = Settings::get(cx).workspaces.iter();
+    if all.any(|w| Workspace::window_of(&ScopeId::local(w.id.clone()), cx).is_none()) {
+        return open_beside(None, cx);
+    }
+    kernel::activity::say("Every workspace here has its window already", false, cx);
+}
+
+fn opened_or_given_up(cx: &mut App) -> Option<AnyWindowHandle> {
+    let opened = open_one(cx);
+    if let Err(e) = &opened {
+        workspace::give_up(cx);
+        kernel::activity::say(format!("The window did not open: {e}"), true, cx);
+    }
+    opened.ok()
 }
 
 pub fn start_waiting_alerts(cx: &mut App) {
@@ -222,7 +298,11 @@ pub struct Shell {
     /// Has the keyboard while the menu is arranged.
     customizing: Option<FocusHandle>,
     renaming: Option<missions::Renaming>,
+    /// The mission at hand and its place in the menu's list.
+    held: Option<(String, u8)>,
     content: Option<Entity<view::Content>>,
+    /// The window's name in the lists of the system.
+    title: String,
     /// What stands beside the repositories in the mission's head.
     head: Vec<AnyView>,
     branches: Vec<AnyView>,
@@ -245,6 +325,8 @@ pub struct Shell {
     notices: Entity<Notices>,
     focus: FocusHandle,
     blocked: bool,
+    /// Whether labels are over the controls.
+    hinting: bool,
     synced: Option<()>,
     _place: Entity<place::Keeper>,
     _subscriptions: Vec<Subscription>,
@@ -255,14 +337,79 @@ impl Shell {
         self.synced = None;
     }
 
+    fn follow_workspace(&mut self, e: &Event, window: &mut Window, cx: &mut Context<Self>) {
+        let w = Workspace::get(cx);
+        match e {
+            Event::Shown {
+                scope,
+                session,
+                doc,
+                keep,
+            } => {
+                let is_here = {
+                    let (scope, session) = (scope.clone(), session.clone());
+                    move |w: View| *w.scope_id() == scope && w.session_id() == session
+                };
+                if !is_here(w) {
+                    return;
+                }
+                let (doc, keep) = (doc.as_ref().clone(), *keep);
+                window.defer(cx, move |window, cx| {
+                    if is_here(Workspace::get(cx)) {
+                        dock::open_doc(doc, keep, window, cx);
+                    }
+                });
+            }
+            Event::SessionChanged => {
+                let main = w.session_id() == detached_core::sessions::MAIN;
+                // A repository's page is one of the main checkouts.
+                if !main || !pages::is_open(pages::REPOSITORY, window, cx) {
+                    pages::open(pages::MISSION, window, cx);
+                }
+                self.renaming = None;
+                self.invalidate_all();
+                window.defer(cx, crate::sessions::restore);
+            }
+            Event::Switched => {
+                pages::reset(w.repos().to_vec(), window, cx);
+                self.renaming = None;
+                self.invalidate_all();
+                window.defer(cx, dock::restore);
+            }
+            Event::Raised => window.activate_window(),
+            Event::Homeless => window.remove_window(),
+            Event::Changed(_) | Event::Status(_) => {
+                self.invalidate_all();
+                cx.notify();
+            }
+        }
+    }
+
+    fn follow_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !window.is_window_active() {
+            if self.labels.clear() {
+                window.refresh();
+            }
+            return invalidate::deactivated(cx);
+        }
+        if workspace::came_forward(window.window_handle().window_id(), cx) {
+            cx.refresh_windows();
+        }
+        invalidate::activated(cx);
+        cx.defer(|cx| {
+            popups::alerts::dismiss(cx);
+            dock::sync_chat_visibility(cx);
+        });
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::appearance::init(cx);
         appearance::follow(window, cx);
-        let workspace = window::workspace(window, cx);
+        let workspace = Workspace::global(cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         dock::new_window(window, cx);
-        let scope = workspace.read(cx).scope().clone();
+        let scope = workspace.read(cx).view(cx).scope().clone();
         let plugins_interest = Interest::observe_view(
             kernel::plugins::list(cx, scope.clone()),
             true,
@@ -272,7 +419,6 @@ impl Shell {
         let quota = Interest::shared_view(session::limits::get(cx, scope.clone()), cx);
         let tasks = Interest::shared_view(kernel::workset::tasks::get(cx, scope.clone()), cx);
         let hosts = crate::remote::Hosts::global(cx);
-        window.on_window_should_close(cx, dock::confirm_window_close);
         let subscriptions = vec![
             // The app's chords need focus inside the shell's key context.
             cx.on_focus_lost(window, |this, window, cx| {
@@ -297,12 +443,9 @@ impl Shell {
                 this.invalidate_all();
                 cx.notify();
             }),
-            cx.observe(&kernel::settings::Settings::global(cx), |this, _, cx| {
+            cx.observe(&Settings::global(cx), |this, _, cx| {
                 this.invalidate_all();
                 cx.notify();
-            }),
-            cx.observe(&session::resources::Resources::global(cx), |_, _, cx| {
-                cx.notify()
             }),
             cx.observe(&kernel::inbox::Messages::global(cx), |this, _, cx| {
                 this.synced = None;
@@ -321,73 +464,21 @@ impl Shell {
                 this.synced = None;
                 cx.notify();
             }),
-            cx.subscribe_in(&workspace, window, |this, w, e: &Event, window, cx| {
-                if let Event::Shown {
-                    scope,
-                    session,
-                    doc,
-                    keep,
-                } = e
-                {
-                    if w.read(cx).scope().id() != scope || w.read(cx).session_id() != session {
-                        return;
-                    }
-                    let (scope, session, doc, keep) =
-                        (scope.clone(), session.clone(), doc.as_ref().clone(), *keep);
-                    window.defer(cx, move |window, cx| {
-                        let w = Workspace::get(cx);
-                        if *w.scope().id() == scope && w.session_id() == session {
-                            dock::open_doc(doc, keep, window, cx);
-                        }
-                    });
-                } else if matches!(e, Event::SessionChanged) {
-                    let main = w.read(cx).session_id() == detached_core::sessions::MAIN;
-                    // A repository's page is one of the main checkouts.
-                    if !main || !pages::is_open(pages::REPOSITORY, window, cx) {
-                        pages::open(pages::MISSION, window, cx);
-                    }
-                    this.renaming = None;
-                    this.invalidate_all();
-                    window.defer(cx, crate::sessions::restore);
-                } else if matches!(e, Event::Switched) {
-                    pages::reset(window, cx);
-                    this.renaming = None;
-                    this.invalidate_all();
-                    window.defer(cx, dock::restore);
-                } else if matches!(e, Event::Changed(_) | Event::Status(_)) {
-                    this.invalidate_all();
-                    cx.notify();
-                }
+            cx.subscribe_in(&workspace, window, |this, _, e, window, cx| {
+                this.follow_workspace(e, window, cx);
             }),
             cx.observe_window_bounds(window, |this, _, _| _ = this.labels.clear()),
             cx.observe_window_appearance(window, |_, w, cx| appearance::follow(w, cx)),
-            cx.observe_window_activation(window, |this, window, cx| {
-                if window.is_window_active() {
-                    invalidate::activated(cx);
-                    cx.defer(|cx| {
-                        popups::alerts::dismiss(cx);
-                        dock::sync_chat_visibility(cx);
-                    });
-                } else {
-                    if this.labels.clear() {
-                        window.refresh();
-                    }
-                    invalidate::deactivated(cx);
-                }
-            }),
+            cx.observe_window_activation(window, Self::follow_activation),
             cx.observe_window_visibility(window, |_, v, _, cx| {
-                invalidate::set_visible(cx, v.is_visible());
                 dock::set_visible(v.is_visible(), cx);
             }),
         ];
         window::set_active_view(ShellView::Overview, cx);
-        let window::Slots {
-            foot: mut slots,
-            overlays,
-        } = window::slots(cx);
-        slots.sort_by_key(|(_, order, _)| *order);
+        let mut slots = window::slots(cx);
+        slots.foot.sort_by_key(|(_, order, _)| *order);
         let mut bar = |slot| {
-            let views = slots.iter().filter(|(s, ..)| *s == slot);
+            let views = slots.foot.iter().filter(|(s, ..)| *s == slot);
             views.map(|(.., view)| view(window, cx)).collect()
         };
         Shell {
@@ -398,13 +489,15 @@ impl Shell {
             menu_over: None,
             customizing: None,
             renaming: None,
+            held: None,
             content: None,
+            title: String::new(),
             head: bar(Foot::Head),
             branches: bar(Foot::Branch),
             center: bar(Foot::Center),
             right: bar(Foot::Right),
             beside_machine: bar(Foot::Machine),
-            overlays: overlays.iter().map(|view| view(window, cx)).collect(),
+            overlays: slots.overlays.iter().map(|view| view(window, cx)).collect(),
             review_bases: HashMap::new(),
             plugins: (scope.id().clone(), plugins_interest),
             quota,
@@ -420,6 +513,7 @@ impl Shell {
             notices: cx.new(Notices::new),
             focus,
             blocked: false,
+            hinting: false,
             synced: None,
             _place: cx.new(|cx| place::Keeper::new(window, cx)),
             _subscriptions: subscriptions,
@@ -608,7 +702,7 @@ mod tests {
             crate::register(cx);
         });
         let w = cx.update(open).unwrap();
-        let at_130 = cx.read(|cx| {
+        let at_130 = cx.update(|cx| {
             window_options(cx)
                 .titlebar
                 .and_then(|t| t.traffic_light_position)
@@ -618,7 +712,7 @@ mod tests {
             at_130.unwrap().y + kit::tokens::window::LIGHTS_CENTER,
             kit::frame::top_line_center()
         );
-        assert!(at_130.unwrap().y > px(20.));
+        assert!(at_130.unwrap().y > px(15.));
 
         act(cx, w, |window, cx| {
             actions::dispatch(window, cx, "text.reset");
@@ -632,7 +726,7 @@ mod tests {
             let tick = cx.executor().timer(Duration::from_millis(10));
             cx.foreground_executor().block_test(tick);
         }
-        let at_100 = cx.read(|cx| {
+        let at_100 = cx.update(|cx| {
             window_options(cx)
                 .titlebar
                 .and_then(|t| t.traffic_light_position)

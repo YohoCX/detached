@@ -1,25 +1,24 @@
 //! The parts of Council's start form.
 
 use detached_core::council::marks::Branch;
-use detached_core::council::mode;
 use detached_core::council::run::Preview;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, div,
 };
 use kit::Tone;
 use kit::basis::{column, row, small, tiny};
-use kit::controls::{Button, button, field, segmented, select, tip};
+use kit::controls::{Button, button, field, select, tip};
 use kit::patterns::choice;
 use kit::tokens::space;
 
 use super::super::{current_route, start};
 use super::{Form, SUBJECTS};
-use crate::repos::{RepoScope, repo_menu};
-use crate::window;
+use crate::repos::{RepoScope, branch_button, repo_menu};
+use crate::{settings, window};
 
-fn step(id: &'static str, name: &'static str) -> impl ParentElement + IntoElement {
+pub(super) fn step(id: &'static str, name: &'static str) -> impl ParentElement + IntoElement {
     column()
         .id(id)
         .test_support()
@@ -36,9 +35,9 @@ impl Form {
             "council.form.repo",
             &RepoScope::Pinned(self.repo.clone()),
             false,
-            move |next, window, cx| {
+            move |next, _, cx| {
                 if let RepoScope::Pinned(repo) = next {
-                    form.update(cx, |f, cx| f.switch_repo(repo, window, cx));
+                    form.update(cx, |f, cx| f.switch_repo(repo, cx));
                 }
             },
             cx,
@@ -52,21 +51,22 @@ impl Form {
         .picked(self.kind)
         .on_pick(move |kind, _, cx| {
             form.update(cx, |f, cx| {
-                (f.kind, f.mode) = (kind, SUBJECTS[kind].1[0].0);
-                f.check(cx);
+                f.kind = kind;
+                f.preview = None;
+                f.go(SUBJECTS[kind].1[0].0, cx);
             });
         });
-        let room = |field: AnyElement| div().flex_1().min_w_0().child(field);
-        let branch = (self.kind != 1).then(|| {
-            let branch = field("council.form.branch", &self.branch, "Branch");
-            room(branch.into_any_element())
-        });
+        let pick = |id, name: &str, base, cx: &mut Context<Self>| {
+            branch_button(id, name)
+                .on_click(cx.listener(move |f, _, window, cx| f.choose_branch(base, window, cx)))
+        };
+        let branch = (self.kind != 1).then(|| pick("council.form.branch", &self.branch, false, cx));
         let base = (self.kind == 0).then(|| {
-            let base = field("council.form.base", &self.base, "Base");
-            [
-                div().flex_none().child(small("→").faint()),
-                room(base.into_any_element()),
-            ]
+            row()
+                .flex_none()
+                .max_w_1_2()
+                .child(small("→").faint())
+                .child(pick("council.form.base", &self.base, true, cx).tip("Compare with"))
         });
         let item = (self.kind != 0).then(|| {
             let name = match self.kind {
@@ -83,12 +83,7 @@ impl Form {
         });
         step("council.form.step.1", "What to review")
             .child(row().min_w_0().child(kinds).children(repo))
-            .child(
-                row()
-                    .min_w_0()
-                    .children(branch)
-                    .children(base.into_iter().flatten()),
-            )
+            .child(row().min_w_0().children(branch).children(base))
             .children(item)
     }
 
@@ -99,10 +94,7 @@ impl Form {
             choice(i, title)
                 .note(about)
                 .picked(mode == self.mode)
-                .on_click(cx.listener(move |f, _, _, cx| {
-                    f.mode = mode;
-                    cx.notify();
-                }))
+                .on_click(cx.listener(move |f, _, _, cx| f.go(mode, cx)))
         });
         let all = column()
             .id("council.form.mode")
@@ -110,64 +102,6 @@ impl Form {
             .gap(space::XS / 2.)
             .children(all);
         step("council.form.step.2", "How").child(all)
-    }
-
-    /// Who finds and who verifies, and under Change the verifier and the budget.
-    pub(super) fn who(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let providers = kernel::chat::provider_config_in(self.scope.id(), cx);
-        let verifies = self.verifies();
-        let who = mode::who_for(&providers, self.mode, self.codex, verifies);
-        let who = SharedString::from(who);
-        let change = button("council.form.change", "Change")
-            .quiet()
-            .toggles(self.change)
-            .on_click(cx.listener(|f, _, _, cx| {
-                f.change = !f.change;
-                cx.notify();
-            }));
-        let form = cx.entity();
-        let options = mode::VERIFIER_OPTIONS;
-        let verifier = self.change && verifies && mode::can_switch_verifier(&providers);
-        let verifier = verifier.then(|| {
-            let picked = options.iter().position(|(codex, _)| *codex == self.codex);
-            segmented("council.form.verifier", "Verifier", options.map(|o| o.1))
-                .picked(picked.unwrap_or(0))
-                .on_pick(move |n, _, cx| {
-                    form.update(cx, |f, cx| {
-                        f.codex = options[n].0;
-                        cx.notify();
-                    });
-                })
-        });
-        let budget = self.change.then(|| {
-            let fault = self.budget_of(cx).err().map(|e| {
-                div()
-                    .id("council.form.budget.error")
-                    .test_support()
-                    .aria_label(e.clone())
-                    .child(small(e).tone(Tone::Bad).wraps())
-            });
-            column()
-                .gap(space::XS)
-                .child(div().id("council.form.budget").test_support().child(field(
-                    "council.form.budget.text",
-                    &self.budget,
-                    "Budget",
-                )))
-                .children(fault)
-        });
-        let words = div()
-            .id("council.form.who")
-            .test_support()
-            .aria_label(who.clone())
-            .tooltip(tip(who.clone()))
-            .flex_1()
-            .min_w_0()
-            .child(small(who).dim());
-        step("council.form.step.3", "Who works")
-            .child(row().min_w_0().child(words).child(change))
-            .children(verifier)
-            .children(budget)
     }
 
     /// The trust of the subject, and what to do about it.
@@ -190,12 +124,12 @@ impl Form {
         let (how, tone) = match p.trust.trusted {
             true => (
                 format!(
-                    "Trusted ({why}): the agents work in copies of their own and may run commands"
+                    "Agents may work here ({why}): in copies of their own, and they may run commands"
                 ),
                 Tone::Ink,
             ),
             false => (
-                format!("Not trusted ({why}): the agents only read"),
+                format!("Agents may not work here ({why}): they only read"),
                 Tone::Waits,
             ),
         };
@@ -244,12 +178,22 @@ impl Form {
                 head: p.subject.head_sha.clone(),
                 ..Default::default()
             };
-            button("council.form.mark", "Mark this branch trusted").on_click(cx.listener(
+            button("council.form.mark", "Let agents work on this branch").on_click(cx.listener(
                 move |f, _, _, cx| {
                     let t = current_route(&f.scope, cx).mark_council_branch(cx, mark.clone());
                     f.after(t, cx);
                 },
             ))
+        });
+        let theirs = !p.trust.trusted && p.subject.remote && !self.untrusted;
+        let allow = theirs.then(|| {
+            let repo = p.subject.repo.clone();
+            let here = settings::let_agents_work("council.form.allow", &repo, |_| (), cx);
+            here.unwrap_or_else(|| {
+                button("council.form.settings", "Change in Settings").on_click(move |_, _, cx| {
+                    settings::open_repositories(cx, Some(repo.clone()));
+                })
+            })
         });
         let only = (p.trust.trusted || self.untrusted).then(|| {
             let label = match self.untrusted {
@@ -269,6 +213,7 @@ impl Form {
             .gap(space::XS)
             .children(accept)
             .children(mark)
+            .children(allow)
             .children(only);
         out.push(acts.into_any_element());
         out
@@ -291,7 +236,8 @@ impl Form {
     pub(super) fn starts(&self, cx: &mut Context<Self>) -> Button {
         let known = matches!(
             &self.preview,
-            Some(Ok(p)) if !p.trust.trusted || p.accepted || p.items.is_empty()
+            Some(Ok(p)) if p.fault.is_none()
+                && (!p.trust.trusted || p.accepted || p.items.is_empty())
         );
         button("council.form.start", "Start")
             .main()
@@ -301,7 +247,9 @@ impl Form {
     }
 
     fn launch(&mut self, _: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Ok(mut s) = self.start(cx) else { return };
+        let (mut s, None) = self.start(cx) else {
+            return;
+        };
         if let Some(Ok(p)) = &self.preview {
             s.head = Some(p.subject.head_sha.clone());
         }

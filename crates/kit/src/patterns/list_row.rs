@@ -5,18 +5,24 @@ use std::rc::Rc;
 use gpui_kit::base::actions::{SelectLeft, SelectRight};
 use gpui_kit::base::{Button as Base, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder,
+    AnyElement, App, ClickEvent, DefiniteLength, Div, ElementId, FocusHandle, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, relative,
 };
 
 use crate::Tone;
 use crate::basis::{
-    Icon, KEYS, On, column, fills, ring_inside, row, small, target, tiny, unfocused, unselecting,
+    Icon, KEYS, On, Text, column, fills, ring_inside, row, small, target, tiny, unfocused,
+    unselecting,
 };
 use crate::controls::{Button, Menu, Shared, context_menu, icon_button, tip};
 use crate::theme::colors;
 use crate::tokens::{CHEVRON, ICON_SMALL, height, radius, space};
+
+/// The most of a row that its aside takes.
+const HALF: DefiniteLength = relative(0.5);
+/// The same beside a title with a line under it, and the least of a row that its name keeps.
+const THIRD: DefiniteLength = relative(1. / 3.);
 
 pub(super) type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type Fold = Rc<dyn Fn(bool, &mut Window, &mut App)>;
@@ -45,8 +51,11 @@ pub struct ListRow {
     id: ElementId,
     title: SharedString,
     lines: Option<usize>,
+    file: bool,
+    gone: bool,
     tone: Tone,
     under: Option<SharedString>,
+    whole: bool,
     beside: Option<SharedString>,
     folder: Option<SharedString>,
     tip: Option<SharedString>,
@@ -54,6 +63,7 @@ pub struct ListRow {
     leading: Option<AnyElement>,
     facts: Option<AnyElement>,
     aside: Option<SharedString>,
+    aside_tone: Option<Tone>,
     trailing: Option<AnyElement>,
     actions: Vec<Button>,
     picked: bool,
@@ -63,6 +73,8 @@ pub struct ListRow {
     hold: Hold,
     menu: Option<Acts>,
     more: bool,
+    /// Its menu is open: no tip comes up over it.
+    open: bool,
     on_click: Option<Click>,
     beside_text: bool,
     take: Option<Take>,
@@ -73,8 +85,11 @@ pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Lis
         id: id.into(),
         title: title.into(),
         lines: None,
+        file: false,
+        gone: false,
         tone: Tone::Ink,
         under: None,
+        whole: false,
         beside: None,
         folder: None,
         tip: None,
@@ -82,6 +97,7 @@ pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Lis
         leading: None,
         facts: None,
         aside: None,
+        aside_tone: None,
         trailing: None,
         actions: Vec::new(),
         picked: false,
@@ -91,6 +107,7 @@ pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Lis
         hold: Hold::Own,
         menu: None,
         more: false,
+        open: false,
         on_click: None,
         beside_text: false,
         take: None,
@@ -110,9 +127,27 @@ impl ListRow {
         self
     }
 
+    /// The title is the name of a file: cut in the middle, so that its end tells it apart.
+    pub fn file(mut self) -> Self {
+        self.file = true;
+        self
+    }
+
+    /// What the title names is no more.
+    pub fn gone(mut self, gone: bool) -> Self {
+        self.gone = gone;
+        self
+    }
+
     /// A short line under the title.
     pub fn under(mut self, line: impl Into<SharedString>) -> Self {
         self.under = Some(line.into());
+        self
+    }
+
+    /// The line under the title is not cut, it wraps.
+    pub fn whole(mut self) -> Self {
+        self.whole = true;
         self
     }
 
@@ -151,7 +186,7 @@ impl ListRow {
         self
     }
 
-    /// A time or a short state: it keeps its width, and the title gives way.
+    /// A control or a mark. The title gives way to it down to a third of the row, then its words are cut.
     pub fn trailing(mut self, end: impl IntoElement) -> Self {
         self.trailing = Some(end.into_any_element());
         self
@@ -173,9 +208,15 @@ impl ListRow {
         self
     }
 
-    /// A time or a count at the end, quieter than the row.
+    /// A time or a count at the end, quieter than the row; a long one is cut at half of the row.
     pub fn aside(mut self, aside: impl Into<SharedString>) -> Self {
         self.aside = Some(aside.into());
+        self
+    }
+
+    /// What the color of the aside says.
+    pub fn aside_tone(mut self, tone: Tone) -> Self {
+        self.aside_tone = Some(tone);
         self
     }
 
@@ -204,7 +245,7 @@ impl ListRow {
     }
 
     /// The menu without an action that opens it.
-    pub(super) fn right_click(mut self, make: impl Fn(&mut App) -> Menu + 'static) -> Self {
+    pub fn right_click(mut self, make: impl Fn(&mut App) -> Menu + 'static) -> Self {
         self.menu = Some(Rc::new(make));
         self
     }
@@ -282,9 +323,10 @@ impl RenderOnce for ListRow {
         };
         let id = self.id.clone();
         let shared = Shared::of(id.clone(), make.clone(), window, cx);
+        self.open = shared.is_open(cx);
         if self.more {
             let show = shared.clone();
-            let more = icon_button("more", Icon::More, "More");
+            let more = icon_button("more", Icon::More, "More").expanded(self.open);
             let more = more.on_click(move |e, window, cx| show.at(e.position(), window, cx));
             self.actions.push(more);
         }
@@ -297,9 +339,31 @@ impl RenderOnce for ListRow {
 }
 
 impl ListRow {
+    /// With nothing to press at the end the aside stands on the title's line and leaves the second one whole.
+    fn aside_on_title(&self) -> bool {
+        self.under.is_some() && self.trailing.is_none() && self.actions.is_empty()
+    }
+
+    fn note(&self) -> Option<Div> {
+        let quiet = if self.picked { Tone::Dim } else { Tone::Faint };
+        let note = tiny(self.aside.clone()?).tone(self.aside_tone.unwrap_or(quiet));
+        Some(div().min_w_0().child(self.told(note)))
+    }
+
+    /// Words that are cut say themselves whole, but for a row with a tip of its own.
+    #[track_caller]
+    fn told(&self, words: Text) -> Text {
+        match self.tip.is_some() || self.open {
+            true => words,
+            false => words.whole(),
+        }
+    }
+
     fn words(&self) -> Div {
         let quiet = self.on == On::Ground && !self.picked && !self.unread;
-        let title = small(self.title.clone()).tone(match self.tone {
+        let title = small(self.title.clone()).struck(self.gone);
+        let title = title.tone(match self.tone {
+            Tone::Ink if self.gone => Tone::Faint,
             Tone::Ink if quiet => Tone::Dim,
             tone => tone,
         });
@@ -307,9 +371,10 @@ impl ListRow {
             true => title.strong(),
             false => title,
         };
-        let title = match self.lines {
-            Some(_) => title.wraps(),
-            None => title,
+        let title = match (self.lines, self.file) {
+            (Some(_), _) => title.wraps(),
+            (None, true) => self.told(title.elides_middle()),
+            (None, false) => self.told(title),
         };
         // The folder gives way first, down to its dots, so that all rows begin at one edge.
         let title = match (self.folder.clone(), self.beside.clone(), self.lines) {
@@ -320,7 +385,7 @@ impl ListRow {
                     div()
                         .min_w(ICON_SMALL)
                         .flex_shrink(1e6)
-                        .child(small(folder).faint().elides_middle()),
+                        .child(self.told(small(folder).faint().elides_middle())),
                 )
                 .child(div().min_w_0().child(title)),
             (None, Some(beside), _) => div()
@@ -331,7 +396,12 @@ impl ListRow {
                 .overflow_hidden()
                 .gap(space::SM)
                 .child(div().flex_none().max_w_full().min_w_0().child(title))
-                .child(div().flex_1().min_w_0().child(small(beside).dim())),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.told(small(beside).dim())),
+                ),
             (None, None, Some(n)) => (div().w_full().min_w_0())
                 .line_clamp(n)
                 .text_ellipsis()
@@ -340,12 +410,28 @@ impl ListRow {
         };
         column()
             .flex_1()
+            .min_w(THIRD)
             .gap_0()
             .when(self.lines.is_some() && self.under.is_none(), |d| {
                 d.py(space::XS)
             })
-            .child(title)
-            .children(self.under.clone().map(|u| tiny(u).dim()))
+            .child(match self.note().filter(|_| self.aside_on_title()) {
+                Some(note) => row()
+                    .gap(space::SM)
+                    .child(div().flex_1().min_w_0().child(title))
+                    .child(note.flex_none().max_w(THIRD)),
+                None => title,
+            })
+            .children(self.under.clone().map(|u| {
+                let under = tiny(u).tone(match self.on {
+                    On::Ground => Tone::Faint,
+                    _ => Tone::Dim,
+                });
+                match self.whole {
+                    true => under.wraps(),
+                    false => self.told(under),
+                }
+            }))
     }
 
     fn draw(self, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
@@ -353,6 +439,7 @@ impl ListRow {
         let acts = self.on_click.is_some();
         let in_section = matches!(self.hold, Hold::Group(_));
         let words = self.words();
+        let aside = self.note().filter(|_| !self.aside_on_title());
         let (focus, ringed) = match self.hold {
             Hold::Own if acts => {
                 let own =
@@ -388,24 +475,27 @@ impl ListRow {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .children(self.actions.into_iter().map(|a| a.tab_stop(held)))
         });
-        let aside = self.aside.map(|a| {
-            let quiet = if self.picked { Tone::Dim } else { Tone::Faint };
-            tiny(a).tone(quiet)
-        });
-        // The actions take the place of what is there.
+        let aside = aside.map(|a| a.min_w(ICON_SMALL).flex_shrink(1e6));
+        // The actions take the place of what is there, of the trailing alone when there is one.
+        let (kept, aside) = match acting && self.trailing.is_some() {
+            true => (aside.map(|a| a.max_w(HALF)), None),
+            false => (None, aside),
+        };
+        let bounded = aside.is_some();
+        let ends = acting || bounded || self.trailing.is_some();
         let end = row()
-            .flex_none()
             .children(aside)
-            .children(self.trailing)
+            .children(self.trailing.map(|t| row().child(t)))
             .when(acting, |d| {
                 d.opacity(if held { 0. } else { 1. })
                     .group_hover("row", |s| s.opacity(0.))
             });
         let end = row()
             .relative()
-            .flex_none()
+            .flex_initial()
             .justify_end()
             .min_w(room)
+            .when(bounded, |d| d.max_w(HALF))
             .when(acting, |d| d.min_h(height::control()))
             .child(end)
             .children(actions);
@@ -420,7 +510,7 @@ impl ListRow {
         .when_some(self.tip.clone().or(self.under), |b, d| {
             b.aria_description(d)
         })
-        .when_some(self.tip, |b, t| b.tooltip(tip(t)))
+        .when_some(self.tip.filter(|_| !self.open), |b, t| b.tooltip(tip(t)))
         .when_some(self.branch.as_ref(), |b, at| {
             b.aria_level(at.depth + 1)
                 .when_some(at.open, |b, open| b.aria_expanded(open))
@@ -452,8 +542,9 @@ impl ListRow {
                 .map(|l| div().flex_none().text_color(c.t3).child(l)),
         )
         .child(words)
-        .children(self.facts)
-        .child(end)
+        .children(self.facts.map(|f| row().child(f)))
+        .children(kept)
+        .children(ends.then_some(end))
         .when(self.beside_text, unfocused)
         .when_some(self.on_click, |b, f| b.on_click(f))
         .when_some(self.take, |b, take| take(b))
@@ -482,11 +573,15 @@ fn fold_keys(base: Base, branch: Option<&Branch>) -> Base {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use gpui_kit::base::test_support::texts;
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{TestAppContext, px};
 
     use super::*;
-    use crate::stage::stage;
+    use crate::controls::{item, menu};
+    use crate::stage::{settle, stage};
 
     #[gpui_kit::test]
     fn lines_lets_a_long_title_wrap_up_to_two_lines(cx: &mut TestAppContext) {
@@ -525,6 +620,111 @@ mod tests {
             let busy = w.find("busy").bounds();
             assert_eq!(busy.size.height, plain.size.height);
             assert!(busy.size.width <= px(240.1));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_aside_leaves_the_second_line_whole(cx: &mut TestAppContext) {
+        let words = "Both services answer again, all tests pass";
+        let mut cx = stage(cx, move |_, _| {
+            let row = list_row("two", "Fix the stand").under(words);
+            column().w(px(300.)).child(row.aside("Council 1 of 2"))
+        });
+        cx.update(|w, _| {
+            let texts = texts(w);
+            let of = |s: &str| texts.iter().find(|t| t.text() == s).unwrap().bounds();
+            let [line, aside] = [words, "Council 1 of 2"].map(of);
+            assert!(aside.bottom() <= line.top() + px(1.), "{aside:?} {line:?}");
+            assert!(line.right() > aside.left(), "{aside:?} {line:?}");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_long_aside_leaves_the_name_half_of_the_row(cx: &mut TestAppContext) {
+        let name = "billing-export-of-all-invoices";
+        let note = "Writes every invoice of the last year to one file, then checks its sums";
+        let mut cx = stage(cx, move |_, _| {
+            let row = |id: &'static str| list_row(id, name).aside(note);
+            let rows = [row("one"), row("two").under("All tests pass")];
+            column().w(px(400.)).children(rows)
+        });
+        cx.update(|w, _| {
+            let names = texts(w).into_iter().filter(|t| t.text() == name);
+            let widths: Vec<_> = names.map(|t| t.bounds().size.width).collect();
+            assert!(
+                matches!(widths[..], [a, b] if a.min(b) > px(150.)),
+                "{widths:?}"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn whatever_stands_at_the_end_leaves_the_name_a_third_of_the_row(cx: &mut TestAppContext) {
+        let name = "billing-export-of-all-invoices";
+        let note = "feature/customer-notification-preferences-and-delivery";
+        let mut cx = stage(cx, move |_, _| {
+            let row = |id: &'static str| list_row(id, name);
+            let words = || crate::basis::row().child(small(note)).child(small(note));
+            let rows = [row("one").trailing(words()), row("two").facts(words())];
+            column().w(px(300.)).children(rows)
+        });
+        cx.update(|w, _| {
+            let (names, notes): (Vec<_>, Vec<_>) =
+                texts(w).into_iter().partition(|t| t.text() == name);
+            for name in names {
+                assert!(name.bounds().size.width > px(90.), "{name:?}");
+            }
+            for note in notes {
+                assert!(note.bounds().right() <= px(300.), "{note:?}");
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_actions_cover_the_trailing_and_leave_the_aside_in_sight(cx: &mut TestAppContext) {
+        let mut cx = stage(cx, |_, _| {
+            let row = list_row("one", "poll.rs").aside("deleted");
+            let row = row.trailing(small("-4")).menu(|_| menu());
+            column().w(px(300.)).child(row)
+        });
+        cx.update(|w, _| {
+            let texts = texts(w);
+            let word = texts.iter().find(|t| t.text() == "deleted").unwrap();
+            assert!(word.bounds().right() <= w.find("more").bounds().left());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_second_line_takes_the_width_of_the_row(cx: &mut TestAppContext) {
+        let words = "I have added the export and its tests, and all of them pass now";
+        let mut cx = stage(cx, move |_, _| {
+            column()
+                .w(px(700.))
+                .child(list_row("two", "Export").under(words))
+        });
+        cx.update(|w, _| {
+            let line = texts(w).into_iter().find(|t| t.text() == words).unwrap();
+            assert!(line.bounds().size.width > px(600.), "{line:?}");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn no_tip_comes_up_over_the_menu_of_a_row(cx: &mut TestAppContext) {
+        let mut cx = stage(cx, |_, _| {
+            let row = list_row("one", "Export").tip("All of it");
+            row.menu(|_| menu().item(item("rename", "Rename")))
+        });
+        cx.update(|w, cx| w.hover("one", cx));
+        cx.update(|w, cx| w.click("more", cx));
+        settle(&mut cx);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        settle(&mut cx);
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("rename").is_some());
+            let tips = ["All of it", "More"];
+            let shown = texts(w).into_iter().filter(|t| t.visible());
+            assert!(shown.into_iter().all(|t| !tips.contains(&t.text())));
         });
     }
 }

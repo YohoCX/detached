@@ -8,6 +8,7 @@ use gpui_kit::{
     Render, StatefulInteractiveElement, Styled, Subscription, Window, div,
 };
 use kernel::calls::{BranchEdit, BranchResult};
+use kernel::own::own;
 use kit::basis::{code, column, row, small, tiny};
 use kit::controls::{FieldState, button, checkbox, field};
 use kit::input::Enter;
@@ -17,7 +18,6 @@ use kit::tokens::space;
 use super::edits::{self, delete_local, run_edit};
 use super::list;
 use super::state::BranchState;
-use crate::repos::State;
 use crate::repos::api::{branch_before, finish_checkout};
 use crate::window::{self, confirm};
 
@@ -41,6 +41,10 @@ struct NewBranch {
     _seen: [Subscription; 2],
 }
 
+/// The name typed for a new branch that was not made.
+#[derive(Default)]
+struct Typed(String);
+
 pub(super) fn new_branch(
     state: Entity<BranchState>,
     from: (String, String),
@@ -49,7 +53,7 @@ pub(super) fn new_branch(
     cx: &mut App,
 ) {
     let typed = match name {
-        "" => State::global(cx).read(cx).new_branch.clone(),
+        "" => own::<Typed>(cx).0.clone(),
         name => name.to_owned(),
     };
     let form = cx.new(|cx| {
@@ -63,7 +67,7 @@ pub(super) fn new_branch(
             _seen: [
                 cx.observe(&name, |this: &mut NewBranch, name, cx| {
                     let typed = name.read(cx).value().to_string();
-                    State::global(cx).update(cx, |s, _| s.new_branch = typed);
+                    own::<Typed>(cx).0 = typed;
                     this.fault = None;
                     cx.notify();
                 }),
@@ -114,7 +118,7 @@ impl NewBranch {
                 }
                 Ok(_) => kernel::activity::say(format!("Created branch {name}"), false, cx),
             }
-            State::global(cx).update(cx, |s, _| s.new_branch.clear());
+            own::<Typed>(cx).0.clear();
             if window::afloat(window, cx) == Some(NEW) {
                 window::sink(window, cx);
             }

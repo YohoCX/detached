@@ -17,7 +17,8 @@ draws which-key and the two-letter navigation labels (`crates/kit/src/frame/hint
   adds the leader sequences and applies overrides.
 - `parse(s, mac)` and `format(chord, mac)` convert between config text and `Chord`.
 - `load(core, cx)` reads `keymap.json` on the pool and calls `bind(overrides, cx)`, once per app.
-- `chord_for(id, cx)` and `tip(title, id, cx)` show an action's primary chord; `action_of` maps a
+- `chord_for(id, cx)` and `tip(title, id, cx)` show an action's primary chord, `keys_for(id, cx)` gives it
+  to the kit's `keys`, `act_item` is a menu's row of an action with its keys; `action_of` maps a
   single keystroke to its action for terminal routing.
 - `page(window, cx)` builds the Settings Keymap page.
 - `DoubleShift` detects two lone Shift taps within 300 ms; `CONTEXT`, `REVIEW`, `VIEWER`,

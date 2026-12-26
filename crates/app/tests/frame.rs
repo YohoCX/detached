@@ -49,7 +49,7 @@ fn keymap_json_rebinds_and_unbinds_chords(cx: &mut TestAppContext) {
 }
 
 fn names(cx: &mut VisualTestContext) -> Vec<String> {
-    cx.workspace(|w, _| w.repos().iter().map(|r| r.name.clone()).collect())
+    cx.workspace(|w, cx| w.view(cx).repos().iter().map(|r| r.name.clone()).collect())
 }
 
 #[gpui_kit::test]
@@ -108,7 +108,7 @@ fn the_e2e_layout_lists_its_repos_with_their_branch_state(cx: &mut TestAppContex
     assert_eq!(branches, "main\nother\nspike\nwt");
     assert_eq!(sb.git(&sb.solo(), &["ls-files"]).lines().count(), 46);
 
-    let repos = cx.workspace(|w, _| w.repos().to_vec());
+    let repos = cx.workspace(|w, cx| w.view(cx).repos().to_vec());
     let paths: Vec<_> = repos.iter().map(|r| &r.path).collect();
     assert_eq!(paths, [&solo, &app, &wt, &api, &web, &lib]);
     // Windows: names hold `\` and the worktree's link is unchecked (docs/TECHDEBT.md).
@@ -235,7 +235,9 @@ fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String>
 }
 
 #[gpui_kit::test]
-fn the_menu_s_top_foot_and_jobs_stay_inside_it_at_130_percent(cx: &mut TestAppContext) {
+fn the_line_over_the_window_and_the_menu_s_foot_and_jobs_fit_at_130_percent(
+    cx: &mut TestAppContext,
+) {
     use kernel::activity::Op;
 
     let long_ws = "Very Long Workspace Name That Would Overflow A Narrow Title Bar";
@@ -253,14 +255,14 @@ fn the_menu_s_top_foot_and_jobs_stay_inside_it_at_130_percent(cx: &mut TestAppCo
     let new = app.find("menu.new").unwrap().bounds();
     assert!(top.right() <= app.find("menu.search").unwrap().bounds().left());
     assert!((top.center().y - new.center().y).abs() < px(2.));
-    assert!(new.right() <= menu.right());
+    assert!(top.bottom() <= menu.top() && new.right() <= px(1200.));
     let machine = app.find("menu.machine").unwrap().bounds();
     let settings = app.find("rail.settings").unwrap().bounds();
     assert!((machine.center().y - settings.center().y).abs() < px(2.));
     assert!(machine.right() <= settings.left());
     assert!(settings.right() <= menu.right());
 
-    let repo_path = app.workspace(|w, _| w.repos()[0].path.clone());
+    let repo_path = app.workspace(|w, cx| w.view(cx).repos()[0].path.clone());
     app.activity(|a, cx| {
         a.ops.push(Op {
             id: 101,
@@ -394,5 +396,23 @@ fn a_page_behind_more_is_kept_in_the_menu_and_goes_back(cx: &mut TestAppContext)
     assert!(app.find("page.docs").is_some());
     assert!(app.find("page.pipelines").is_none());
     assert_eq!(turn(app), "Move to More");
+    assert!(app.find("page.docs").is_none());
+}
+
+#[gpui_kit::test]
+fn less_folds_the_menu_and_keeps_only_the_open_page(cx: &mut TestAppContext) {
+    let app = &mut open_app(cx);
+    let word = |app: &mut VisualTestContext| {
+        let more = app.find("menu.more").unwrap();
+        more.label().map(String::from).unwrap()
+    };
+    app.click("menu.more");
+    app.click("page.docs");
+    assert_eq!(word(app), "Less");
+    app.click("menu.more");
+    assert_eq!(word(app), "More");
+    assert!(app.find("page.docs").is_some());
+    assert!(app.find("page.pipelines").is_none());
+    app.click("page.today");
     assert!(app.find("page.docs").is_none());
 }

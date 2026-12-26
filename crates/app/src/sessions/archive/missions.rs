@@ -16,6 +16,7 @@ use kernel::workspace::Workspace;
 use kit::basis::{Icon, column, row, small, tiny};
 use kit::controls::{Menu, button, icon_button, item, menu, menu_button, search, select, tip};
 use kit::fmt::tokens;
+use kit::fuzzy;
 use kit::patterns::{Sort, col, empty, table};
 use kit::theme::Tone;
 use kit::tokens::space;
@@ -23,6 +24,7 @@ use kit::tokens::space;
 use super::Archive;
 use super::bulk::has_trees;
 use crate::actions;
+use crate::keymap::act_item;
 use crate::usage::{cost, cost_source};
 
 const AGES: [(&str, i64); 3] = [
@@ -103,11 +105,12 @@ impl Default for Filter {
 
 impl Filter {
     fn lets(&self, entry: &Entry, words: &str) -> bool {
-        let mut texts = std::iter::once(&entry.line.name).chain(&entry.line.repos);
+        let texts = std::iter::once(&entry.line.name).chain(&entry.line.repos);
+        let texts: Vec<_> = texts.map(String::as_str).collect();
         self.state.is_none_or(|s| s == entry.state())
             && (self.repo.as_ref()).is_none_or(|r| entry.line.repos.contains(r))
             && (self.machine.as_ref()).is_none_or(|m| *m == entry.machine)
-            && (words.is_empty() || texts.any(|t| t.to_lowercase().contains(words)))
+            && fuzzy::among(words, &texts)
     }
 
     fn compare(&self, a: &Entry, b: &Entry) -> Ordering {
@@ -213,7 +216,7 @@ fn cells(
 }
 
 impl Archive {
-    /// Every mission of every machine that answered.
+    /// Every mission of every machine that answered now or before.
     pub(super) fn entries(&self, cx: &App) -> Vec<Entry> {
         let shelf = |shelf: &super::Shelf| {
             let entry = |line: &Line| Entry {
@@ -224,14 +227,14 @@ impl Archive {
                 machine: shelf.machine.name.clone(),
                 line: line.clone(),
             };
-            let lines = shelf.lines.read(cx).value.iter().flatten();
-            lines.map(entry).collect::<Vec<_>>()
+            let record = shelf.record.read(cx).value.iter();
+            record.flat_map(|r| &r.lines).map(entry).collect::<Vec<_>>()
         };
         self.shelves.iter().flat_map(shelf).collect()
     }
 
     fn shown(&self, all: &[Entry], cx: &App) -> Vec<Entry> {
-        let words = self.words.read(cx).value().trim().to_lowercase();
+        let words = self.words.read(cx).value();
         let mut shown: Vec<_> = all
             .iter()
             .filter(|e| self.filter.lets(e, &words))
@@ -241,29 +244,39 @@ impl Archive {
         shown
     }
 
+    /// The machines that do not answer, on one line.
+    fn away(&self, cx: &App) -> Option<String> {
+        let (mut off, mut lines) = (vec![], vec![]);
+        for shelf in &self.shelves {
+            let (name, record) = (&shelf.machine.name, shelf.record.read(cx));
+            match (shelf.machine.scope.is_connected(), &record.value) {
+                (true, _) => lines.extend(record.error.as_ref().map(|e| format!("{name}: {e}"))),
+                (_, Some(r)) => {
+                    off.push(format!("{name} (as of {})", crate::util::when(r.at)));
+                }
+                (_, None) => off.push(name.to_string()),
+            }
+        }
+        lines.extend((!off.is_empty()).then(|| format!("Not connected: {}", off.join(", "))));
+        (!lines.is_empty()).then(|| lines.join(" · "))
+    }
+
     pub(super) fn missions(&self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let all = self.entries(cx);
         let shown = self.shown(&all, cx);
         let loading = self.shelves.iter().any(|s| {
-            let lines = s.lines.read(cx);
-            lines.value.is_none() && lines.loading()
+            let record = s.record.read(cx);
+            record.value.is_none() && record.loading()
         });
         let filters = self.filters(&all, &shown, all.is_empty() && !loading, cx);
-        let away = self.shelves.iter().filter_map(|s| {
-            let error = s.lines.read(cx).error.as_ref()?;
-            Some(match s.machine.scope.is_connected() {
-                true => format!("{}: {error}", s.machine.name),
-                false => format!("{} is not connected.", s.machine.name),
-            })
-        });
-        let away = away.enumerate().map(|(n, text)| {
+        let away = self.away(cx).map(|line| {
             div()
-                .id(("history.error", n))
+                .id("history.error")
                 .test_support()
-                .aria_label(text.clone())
-                .child(tiny(text).faint().wraps())
+                .aria_label(line.clone())
+                .flex_none()
+                .child(tiny(line).faint().whole())
         });
-        let away: Vec<_> = away.collect();
         let list = if !shown.is_empty() {
             div()
                 .flex_1()
@@ -357,7 +370,7 @@ impl Archive {
             .cloned()
             .collect();
         let more = icon_button("history.more", Icon::More, "More");
-        let more = menu_button(more, move |_| bulk_menu(&this, &archived));
+        let more = menu_button(more, move |cx| bulk_menu(&this, &archived, cx));
         let place = row().flex_none();
         if none {
             return place.justify_end().child(more).into_any_element();
@@ -385,13 +398,13 @@ impl Archive {
         let heads: Vec<_> = columns
             .iter()
             .map(|column| match column {
-                Column::Name => col("Mission"),
+                Column::Name => col("Mission").share(2.),
                 Column::State => col("State").letters(9).yields(3),
-                Column::Repositories => col("Repositories").letters(16).yields(1),
+                Column::Repositories => col("Repositories").yields(1),
                 Column::Machine => col("Machine").letters(12).yields(4),
                 Column::Date => col("Date").letters(9).yields(2),
-                Column::Tokens => col("Tokens").letters(8).right().yields(0),
-                Column::Cost => col("Cost").letters(8).right(),
+                Column::Tokens => col("Tokens").letters(9).right().yields(0),
+                Column::Cost => col("Cost").letters(11).right(),
                 Column::More => col("").letters(4).right(),
             })
             .collect();
@@ -468,7 +481,7 @@ impl Archive {
                     act(
                         "history.removeTrees",
                         "Remove worktrees…",
-                        Self::remove_trees,
+                        |this, e, window, cx| this.remove_trees(vec![e], window, cx),
                     )
                     .disabled(!has_trees(entry, cx)),
                 )
@@ -479,9 +492,13 @@ impl Archive {
                     .danger(),
                 ),
             State::Deleted => menu().item(
-                act("history.erase", "Erase this line…", |this, e, _, cx| {
-                    this.ask_erase(e, cx);
-                })
+                act(
+                    "history.erase",
+                    "Erase this line…",
+                    |this, e, window, cx| {
+                        this.ask_erase(e, window, cx);
+                    },
+                )
                 .danger(),
             ),
         }
@@ -530,7 +547,7 @@ fn totals(shown: &[Entry]) -> impl IntoElement {
         .child(tiny(words).faint())
 }
 
-fn bulk_menu(this: &gpui_kit::WeakEntity<Archive>, archived: &[Entry]) -> Menu {
+fn bulk_menu(this: &gpui_kit::WeakEntity<Archive>, archived: &[Entry], cx: &App) -> Menu {
     let now = detached_core::os::now_ms() as i64;
     let delete = |id: String, label: &'static str, entries: Vec<Entry>| {
         let this = this.clone();
@@ -565,11 +582,14 @@ fn bulk_menu(this: &gpui_kit::WeakEntity<Archive>, archived: &[Entry]) -> Menu {
             }),
         )
         .line()
+        .item(act_item("work.finishAll", "Finish every mission…", cx))
         .item(
             item("history.removeAll", "Remove worktrees of archived…")
                 .disabled(entries.is_empty())
-                .on_click(move |_, cx| {
-                    _ = trees.update(cx, |this, cx| this.ask_trees(entries.clone(), cx));
+                .on_click(move |window, cx| {
+                    _ = trees.update(cx, |this, cx| {
+                        this.remove_trees(entries.clone(), window, cx);
+                    });
                 }),
         )
         .item(item("history.deleteOld", "Delete archived").inside(old))

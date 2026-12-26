@@ -11,7 +11,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
 };
 use kernel::calls::{Machine, Scope, ScopeId};
-use kernel::ports::{self as kports, Port};
+use kernel::ports::{self as kports, Owner, Port};
 use kernel::remote::LinkState;
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
@@ -21,6 +21,7 @@ use kit::controls::{
     Button, FieldEvent, FieldState, button, dot, field, icon_button, search, select,
 };
 use kit::fmt::count;
+use kit::fuzzy;
 use kit::patterns::{banner, empty, list_row, page, said};
 use kit::tokens::{DOT, space, width};
 
@@ -28,8 +29,8 @@ use super::line::{Line, combined};
 use super::{Forwards, first_forwarded_host, for_host, host_count, start, stop};
 use crate::pages::{self, Page, PageSpec, Place};
 use crate::remote::{Hosts, host_for, hosts};
-use crate::repos::LOCAL_NAME;
 use crate::util;
+use crate::util::{LOCAL_NAME, names_in};
 
 pub(in crate::remote) fn register(cx: &mut App) {
     pages::register(
@@ -174,9 +175,19 @@ impl Ports {
         let listening = self.listening.as_ref();
         let ports = listening.and_then(|l| l.read(cx).value.clone());
         let forwards = self.host().map(|id| for_host(id, cx));
-        let typed = self.query.read(cx).text().to_string().to_lowercase();
-        let mut lines = combined(ports.unwrap_or_default(), forwards);
-        lines.retain(|line| line.words().contains(typed.trim()));
+        let typed = self.query.read(cx).text().to_string();
+        let ports = ports.unwrap_or_default();
+        let repos = ports.iter().filter_map(|p| match &p.owner {
+            Owner::Process { repo, .. } => Some(repo.as_str()),
+            _ => None,
+        });
+        let id = scope_id(&self.machine);
+        let names = match &id {
+            Some(id) => names_in(id, repos, cx),
+            None => names_in(Workspace::get(cx).local_id(), repos, cx),
+        };
+        let mut lines = combined(ports, forwards, &names);
+        lines.retain(|line| fuzzy::among(&typed, &line.words().each_ref().map(|s| s.as_str())));
         let found = lines.len();
         lines.retain(|line| self.others || !typed.is_empty() || line.own());
         let left = found - lines.len();
@@ -527,7 +538,7 @@ impl Render for Ports {
             .action(refresh)
             .child(search("ports.filter", &self.query, "Filter the ports", cx))
             .when(self.relayed(cx), |p| {
-                let slow = "This machine is reached through a relay, so its ports are slower";
+                let slow = "It is reached through a relay, so its ports are slower";
                 p.child(said("ports.relay", slow, Tone::Dim))
             })
             .children(error.map(|e| banner("ports.failed", e).tone(Tone::Bad)))

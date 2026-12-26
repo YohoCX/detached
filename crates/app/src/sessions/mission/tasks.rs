@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use detached_core::sessions::tasks::{Edit, List, State, Task};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, Styled, Subscription,
-    Window, div,
+    AnyElement, App, AppContext, Axis, Bounds, Context, Entity, Global, IntoElement, ParentElement,
+    Pixels, ScrollHandle, Styled, Subscription, Window, div, px,
 };
 use kernel::calls::ScopeId;
 use kernel::resource::Interest;
@@ -13,9 +13,9 @@ use kernel::waiting::{Entry, Kind, Waiting};
 use kernel::workset::tasks::{self, Tasks as All};
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::{Icon, row, small, spinner_in};
+use kit::basis::{Icon, brings, row, small, spinner_in};
 use kit::controls::{
-    FieldEvent, FieldState, Menu, State as MarkState, button, context_menu, dot, field,
+    Button, FieldEvent, FieldState, Menu, State as MarkState, button, context_menu, dot, field,
     icon_button, item, mark, menu,
 };
 use kit::patterns::{ListRow, Section, list_row, movable, section};
@@ -23,7 +23,7 @@ use kit::tokens::{ICON_SMALL, space};
 
 use super::Mission;
 use super::facts::set;
-use crate::{chat, util, waiting};
+use crate::{chat, settings, util, waiting};
 
 /// What the field is for.
 #[derive(Clone, Copy, PartialEq)]
@@ -33,11 +33,22 @@ enum Writes {
     Tell(u32),
 }
 
+/// The task of a mission whose answer is written as soon as that mission shows.
+struct Answers(ScopeId, String, u32);
+
+impl Global for Answers {}
+
+pub(crate) fn answer(scope: ScopeId, mission: String, task: u32, cx: &mut App) {
+    cx.set_global(Answers(scope, mission, task));
+}
+
 pub(super) struct Tasks {
     of: ScopeId,
     mission: String,
     all: Interest<All>,
     field: Option<(Writes, Entity<FieldState>, Subscription)>,
+    /// The field has just opened and is to be brought into view.
+    opened: bool,
     /// Whether every task shows past the summary limit.
     expanded: bool,
 }
@@ -62,6 +73,7 @@ impl Tasks {
             mission: w.session_id().to_owned(),
             all: watch(cx),
             field: None,
+            opened: false,
             expanded: false,
         }
     }
@@ -104,15 +116,32 @@ impl Tasks {
             },
         );
         self.field = Some((what, state, events));
+        self.opened = true;
         cx.notify();
+    }
+
+    /// The task to answer that was asked for from elsewhere.
+    pub fn asked(&self, cx: &mut App) -> Option<u32> {
+        let Answers(of, mission, task) = cx.try_global()?;
+        let task = (*of == self.of && *mission == self.mission).then_some(*task)?;
+        cx.remove_global::<Answers>();
+        Some(task)
     }
 
     pub fn add(&mut self, window: &mut Window, cx: &mut Context<Mission>) {
         self.write(Writes::Add, window, cx);
     }
 
+    /// Words begun for the same task stay.
     pub fn tell(&mut self, id: u32, window: &mut Window, cx: &mut Context<Mission>) {
-        self.write(Writes::Tell(id), window, cx);
+        match &self.field {
+            Some((what, state, _)) if *what == Writes::Tell(id) => {
+                state.update(cx, |field, cx| field.focus(window, cx));
+                self.opened = true;
+                cx.notify();
+            }
+            _ => self.write(Writes::Tell(id), window, cx),
+        }
     }
 
     /// Saves what is written; after a new task the field stays for one more.
@@ -151,12 +180,47 @@ impl Tasks {
         }
     }
 
-    pub fn group(&self, cx: &Context<Mission>) -> Option<Section> {
+    /// Whether there is more to show than the head and its plus.
+    pub fn shows(&self, cx: &App) -> bool {
+        self.field.is_some()
+            || (self.list(cx)).is_some_and(|l| !l.tasks.is_empty() || !l.decided.is_empty())
+    }
+
+    fn line(&mut self, scroll: &ScrollHandle) -> Option<AnyElement> {
+        let opened = std::mem::take(&mut self.opened);
+        let (_, state, _) = self.field.as_ref()?;
+        let line = div()
+            .relative()
+            .px(space::SM)
+            .py(space::XS)
+            .child(field("mission.tasks.field", state, "A task"))
+            .children(opened.then(|| brings(scroll.clone(), whole)));
+        Some(line.into_any_element())
+    }
+
+    /// The task that waits and is being answered, with the field; it stands in `Waits for you`.
+    pub fn answered(&mut self, scroll: &ScrollHandle, cx: &App) -> Option<(u32, AnyElement)> {
+        let id = self.answers(cx)?;
+        Some((id, self.line(scroll)?))
+    }
+
+    fn answers(&self, cx: &App) -> Option<u32> {
+        let Some((Writes::Tell(id), ..)) = self.field else {
+            return None;
+        };
+        let task = self.list(cx)?.tasks.iter().find(|t| t.id == id)?;
+        (task.state == State::Waiting).then_some(id)
+    }
+
+    /// None in the plain checkouts.
+    pub fn group(&mut self, scroll: &ScrollHandle, cx: &Context<Mission>) -> Option<Section> {
+        set(cx)?;
+        let field = match self.answers(cx) {
+            Some(_) => None,
+            None => self.line(scroll),
+        };
         let none = List::default();
         let list = self.list(cx).unwrap_or(&none);
-        if list.tasks.is_empty() && list.decided.is_empty() && self.field.is_none() {
-            return None;
-        }
         let mut open: Vec<_> = list.tasks.iter().filter(|t| !t.done()).collect();
         open.sort_by_key(|t| {
             if waiting_entry(t, cx).is_some() {
@@ -178,10 +242,16 @@ impl Tasks {
             done.into_iter().rev().take(super::LIMIT).collect()
         };
         let has_more = !self.expanded && picked.len() < total;
-        let rows = picked
+        // The field stands under what was pressed: the head, or a task.
+        let under = self.field.as_ref().map(|(what, ..)| match what {
+            Writes::Add => 0,
+            Writes::Tell(id) => (picked.iter().position(|t| t.id == *id)).map_or(0, |at| at + 1),
+        });
+        let mut rows: Vec<_> = picked
             .into_iter()
             .enumerate()
-            .map(|(at, task)| self.row(at, task, list, cx));
+            .map(|(at, task)| self.row(at, task, list, cx))
+            .collect();
         let more = has_more.then(|| {
             list_row("mission.tasks.all", "All tasks")
                 .leading(div().size(ICON_SMALL))
@@ -209,13 +279,9 @@ impl Tasks {
             .gap(space::XS)
             .children((paused || runs).then_some(hold))
             .child(plus);
-        let field = self.field.as_ref().map(|(_, state, _)| {
-            div()
-                .px(space::SM)
-                .py(space::XS)
-                .child(field("mission.tasks.field", state, "A task"))
-                .into_any_element()
-        });
+        if let Some((at, field)) = under.zip(field) {
+            rows.insert(at, field);
+        }
         let decided = (!list.decided.is_empty()).then(|| {
             let rows = list.decided.iter().rev().take(5).enumerate();
             section("mission.decided", "Decided")
@@ -231,14 +297,16 @@ impl Tasks {
                 .child(small(list.stopped.clone()).dim().wraps())
                 .into_any_element()
         });
-        let s = section("mission.tasks", "Tasks")
-            .action(action)
+        let s = section("mission.tasks", "Tasks").action(action);
+        if !self.shows(cx) {
+            return Some(s);
+        }
+        let s = s
             .folded(self.field.is_none() && super::folded("tasks", all_done, cx))
             .on_fold(|to, w, cx| super::set_folded("tasks", to, w, cx))
             .children(stopped)
             .children(rows)
             .children(more)
-            .children(field)
             .children(decided);
         Some(match total > 0 {
             true => s.summary(format!("{done_count} of {total}")),
@@ -258,6 +326,11 @@ impl Tasks {
             }
             (None, None) => row,
         };
+        let refused = (task.state == State::Stuck).then(|| allow(task, cx));
+        let row = match refused.flatten() {
+            Some(button) => row.facts(button),
+            None => row,
+        };
         let row = match task.state {
             State::Later | State::Next => row.action(
                 icon_button("start", Icon::Next, "Start now")
@@ -266,7 +339,7 @@ impl Tasks {
             State::Waiting | State::Stuck => row.action(
                 icon_button("answer", Icon::Chat, "Answer").on_click(cx.listener(
                     move |this, _, window, cx| {
-                        this.tasks.write(Writes::Tell(id), window, cx);
+                        this.tasks.tell(id, window, cx);
                     },
                 )),
             ),
@@ -283,12 +356,27 @@ impl Tasks {
         }
         let place = ("mission.task.place", id as usize);
         let what = (Moved(id), task_title(&task.title).into());
-        movable(place, at, what, row, move |Moved(from), _, cx| {
-            if let Some(moved) = to_place_of(&list, *from, id) {
-                edit(moved, cx);
-            }
-        })
+        movable(
+            place,
+            Axis::Vertical,
+            at,
+            what,
+            row,
+            move |Moved(from), _, cx| {
+                if let Some(moved) = to_place_of(&list, *from, id) {
+                    edit(moved, cx);
+                }
+            },
+        )
         .into_any_element()
+    }
+}
+
+/// How far to scroll until all of `place` is in the view.
+fn whole(place: Bounds<Pixels>, view: Bounds<Pixels>) -> Pixels {
+    match place.top() < view.top() {
+        true => place.top() - view.top(),
+        false => (place.bottom() - view.bottom()).max(px(0.)),
     }
 }
 
@@ -424,10 +512,25 @@ fn line(task: &Task, list: &List, wait: Option<&Entry>, cx: &App) -> ListRow {
     let after = (task.state == State::Next)
         .then(|| waits_for(task, list))
         .flatten();
-    match asked.or_else(|| task.why.clone()).or(after) {
+    match asked
+        .or_else(|| task.why.clone().map(String::from))
+        .or(after)
+    {
         Some(why) if task.state != State::Done => row.under(why),
         _ => row,
     }
+}
+
+/// The button that lets agents work where the task is, and starts it.
+fn allow(task: &Task, cx: &App) -> Option<Button> {
+    let id = task.id;
+    let start = move |cx: &mut App| edit(Edit::start_now(id), cx);
+    let mut repos = Workspace::get(cx).session_repos().iter();
+    let repo = task
+        .repo
+        .clone()
+        .or_else(|| repos.next().map(|r| r.path.clone()))?;
+    settings::let_agents_work(("mission.task.allow", id as usize), &repo, start, cx)
 }
 
 fn waits_for(task: &Task, list: &List) -> Option<String> {

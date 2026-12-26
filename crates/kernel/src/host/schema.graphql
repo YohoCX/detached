@@ -3,7 +3,6 @@ schema { query: Query }
 type Query {
   schema: String!
   workspace: Workspace!
-  mission: Mission
   repo(path: String!): Repo
   availableSearch(path: String!, pattern: String!, source: ReadSource!, rev: String, limit: Int): [Match!]
   playbooks(repo: String): [PlaybookInfo!]! # built-ins, repo playbooks, and enabled plugin playbooks
@@ -25,12 +24,6 @@ type Query {
   skills(query: String, name: String): [Skill!] # active skills across this session's sources; omit query to list all
   usage(period: UsagePeriod, groupBy: UsageGroup): UsageReport
 }
-type Mission {
-  revision: Int!  stage: MissionStage!  goal: String!  limits: String!  acceptance: String!
-  verification: String!  missing: [String!]!  decisions: [String!]!  playbook: String!
-  nextStep: String!  approvedBy: String  approvedAt: String
-}
-enum MissionStage { NEW DRAFT AGREED }
 type Workspace {
   repos: [Repo!]! # attached checkouts visible to this session
   current: Repo # this chat's repo when single-repo, null in multi-repo chats

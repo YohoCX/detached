@@ -38,20 +38,8 @@ impl FileSource {
 
 #[derive(Serialize, Deserialize)]
 pub enum FileSettingsEdit {
-    Hidden {
-        pattern: String,
-        add: bool,
-    },
+    Hidden { pattern: String, add: bool },
     HideName(String),
-    Nesting {
-        pattern: String,
-        children: Option<Vec<String>>,
-    },
-    ChangeNesting {
-        original: Option<String>,
-        pattern: String,
-        children: Vec<String>,
-    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -165,8 +153,10 @@ impl Scope {
         cx: &App,
         repo: String,
         base: String,
+        target: Option<String>,
     ) -> Task<Result<(CompareBase, Vec<FileChange>)>> {
-        self.query(cx, Call::CompareFiles { repo, base }, |reply| match reply {
+        let call = Call::CompareFiles { repo, base, target };
+        self.query(cx, call, |reply| match reply {
             Reply::ComparedFiles(info, changes) => Ok((info, changes)),
             _ => Err(invalid()),
         })
@@ -275,37 +265,9 @@ pub(super) fn edit_settings(edit: FileSettingsEdit, cx: &App) -> Task<Result<Rep
         match edit {
             FileSettingsEdit::Hidden { pattern, add } => files::change_hidden(&core, pattern, add)?,
             FileSettingsEdit::HideName(name) => files::hide(&core, &name)?,
-            FileSettingsEdit::Nesting { pattern, children } => {
-                validate_nesting(&pattern, children.iter().flatten())?;
-                core.set_file_nesting(pattern, children)?;
-            }
-            FileSettingsEdit::ChangeNesting {
-                original,
-                pattern,
-                children,
-            } => {
-                validate_nesting(&pattern, children.iter().chain(original.iter()))?;
-                core.change_file_nesting(original, pattern, children)?;
-            }
         };
         Ok(Reply::Written)
     })
-}
-
-fn validate_nesting<'a>(
-    pattern: &'a String,
-    suffixes: impl Iterator<Item = &'a String>,
-) -> Result<()> {
-    if pattern.is_empty()
-        || std::iter::once(pattern)
-            .chain(suffixes)
-            .any(|s| s.contains(['/', '\\']))
-    {
-        return Err(Error::Other(
-            "Enter file suffixes with no folder separators.".into(),
-        ));
-    }
-    Ok(())
 }
 
 pub(super) fn tree(
@@ -384,9 +346,17 @@ pub(super) fn patch(core: &AppState, doc: DiffDoc) -> Result<Reply> {
     .map(Reply::FilePatch)
 }
 
-pub(super) fn compare(core: &AppState, repo: &str, base: &str) -> Result<Reply> {
+pub(super) fn compare(
+    core: &AppState,
+    repo: &str,
+    base: &str,
+    target: Option<&str>,
+) -> Result<Reply> {
     absolute(Path::new(repo))?;
-    let info = api::compare_base(core, repo, Some(base).filter(|b| !b.is_empty()))?;
+    let info = match target {
+        Some(target) => api::compare_work(core, repo, target, base)?,
+        None => api::compare_base(core, repo, Some(base).filter(|b| !b.is_empty()))?,
+    };
     let from = Side::Rev {
         rev: info.merge_base.clone(),
     };
@@ -396,7 +366,9 @@ pub(super) fn compare(core: &AppState, repo: &str, base: &str) -> Result<Reply> 
 }
 
 pub(super) fn resolve(file: &Path, places: &[(String, String)]) -> Option<OpenedFile> {
-    let file = os::canonical(absolute(file).ok()?)
+    let home = file.strip_prefix("~").ok().zip(os::home_dir());
+    let file = home.map_or_else(|| file.to_owned(), |(rest, home)| home.join(rest));
+    let file = os::canonical(absolute(&file).ok()?)
         .ok()
         .filter(|f| f.is_file())?;
     let held = places.iter().filter_map(|(session, repo)| {
@@ -662,7 +634,7 @@ mod tests {
                     right: Side::Worktree,
                 },
             );
-            let compared = scope.compare_files(cx, repo.clone(), "main".into());
+            let compared = scope.compare_files(cx, repo.clone(), "main".into(), None);
             cx.spawn(async move |_| {
                 assert!(
                     tree.await

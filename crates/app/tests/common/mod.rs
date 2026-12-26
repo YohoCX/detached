@@ -4,9 +4,11 @@
 
 pub mod mission;
 
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -18,15 +20,18 @@ use detached_core::state::AppState;
 use detached_core::types::{AccountInput, Provider};
 use detached_forge_fake::{Forge, Job, Kind, Mr, MrState, Pipeline, Project, Seed, Status};
 use futures::channel::mpsc::UnboundedSender;
+use futures::{SinkExt, StreamExt};
 use gpui_kit::base::dock::{DockPlacement, PaneRef};
+use gpui_kit::base::test_support::texts;
 use gpui_kit::platform::{current_headless_renderer, current_platform};
 use gpui_kit::test::{ElementSnapshot, TestQueryExt, TestWindowExt};
 use gpui_kit::{
-    AnyWindowHandle, App, Context, ElementId, HeadlessAppContext, Role, ScrollDelta, SharedString,
-    TestAppContext, VisualTestContext, Window, point, px,
+    AnyWindowHandle, App, Context, ElementId, HeadlessAppContext, Modifiers, Role, ScrollDelta,
+    SharedString, Task, TestAppContext, VisualTestContext, Window, point, px,
 };
 use kernel::activity::{Activity, Level};
-use kernel::calls::Pipe;
+use kernel::calls::{Pipe, ScopeId};
+use kernel::remote::{LinkState, Remote};
 use kernel::repo::Repo;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
@@ -57,20 +62,117 @@ pub fn open_test_pipe(tx: &UnboundedSender<Pipe>) -> detached_core::error::Resul
         .map_err(|_| detached_core::error::Error::Other("Test host closed".into()))
 }
 
+/// The line from a client to `host`, which a test cuts and mends.
+pub struct Line {
+    up: Rc<Cell<bool>>,
+    /// The host names the level of its version as an older one does.
+    pub older: Rc<Cell<bool>>,
+    served: Rc<RefCell<Vec<Task<detached_core::error::Result<()>>>>>,
+    tx: UnboundedSender<Pipe>,
+    _accept: Task<()>,
+}
+
+impl Line {
+    pub fn to(host: &mut TestAppContext) -> Self {
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<Pipe>();
+        let served = Rc::new(RefCell::new(Vec::new()));
+        let all = served.clone();
+        let older = Rc::new(Cell::new(false));
+        let old = older.clone();
+        let accept = host.update(|cx| {
+            kernel::spawn(cx, async move |cx| {
+                while let Some(mut pipe) = rx.next().await {
+                    if old.get() {
+                        let (tx, mut said) = futures::channel::mpsc::channel::<Vec<u8>>(8);
+                        let mut out = std::mem::replace(&mut pipe.tx, tx);
+                        cx.spawn(async move |_| {
+                            let Some(mut first) = said.next().await else {
+                                return;
+                            };
+                            // The first frame of a feed is the host's version, of a call its answer.
+                            if let Ok(welcome) = str::from_utf8(&first) {
+                                first = welcome.replace(r#""level":1"#, r#""level":0"#).into();
+                            }
+                            _ = out.send(first).await;
+                            _ = said.map(Ok).forward(out).await;
+                        })
+                        .detach();
+                    }
+                    let task = cx.update(|cx| kernel::calls::serve_local(cx, pipe));
+                    all.borrow_mut().push(task);
+                }
+            })
+        });
+        Self {
+            up: Rc::new(Cell::new(true)),
+            older,
+            served,
+            tx,
+            _accept: accept,
+        }
+    }
+
+    pub fn dial(&self) -> impl Fn() -> detached_core::error::Result<Pipe> + 'static {
+        let (up, tx) = (self.up.clone(), self.tx.clone());
+        move || match up.get() {
+            true => open_test_pipe(&tx),
+            false => Err(detached_core::error::Error::Other(
+                "Test line is cut".into(),
+            )),
+        }
+    }
+
+    /// Pairs `client` with the host as "Home" and waits for the link to `workspace`.
+    pub fn pair(&self, client: &mut VisualTestContext, workspace: &str) -> ScopeId {
+        let dial = self.dial();
+        let scope = client.update(|_, cx| {
+            let open = move || std::future::ready(dial());
+            let remote = Remote::connect("home".into(), workspace.into(), open, cx);
+            detached_app::remote::register_host("Home".into(), remote.clone(), cx);
+            remote.read(cx).scope().id().clone()
+        });
+        wait_until(client, |cx| linked(cx, &scope));
+        scope
+    }
+
+    pub fn cut(&self) {
+        self.up.set(false);
+        self.served.borrow_mut().clear();
+    }
+
+    pub fn mend(&self, client: &mut VisualTestContext) {
+        self.up.set(true);
+        client.update(|_, cx| {
+            for remote in Remote::all(cx) {
+                remote.read(cx).retry();
+            }
+        });
+    }
+}
+
+pub fn linked(cx: &mut VisualTestContext, scope: &ScopeId) -> bool {
+    cx.update(|_, cx| {
+        Remote::get(scope, cx).is_some_and(|r| r.read(cx).state() == &LinkState::Online)
+    })
+}
+
+/// Makes `claude` the only agent there is: those of this computer are not found.
+fn agents(sb: &Sandbox, claude: &str) {
+    use detached_core::adapters::{BLOCK, Config, PROVIDERS};
+    let mut all = PROVIDERS.map(|p| (p.id.into(), "/nowhere/agent".into()));
+    all[0].1 = claude.into();
+    let config = Config {
+        cli: all.into(),
+        ..Config::default()
+    };
+    sb.state.set_block(BLOCK, config).unwrap();
+}
+
 /// Makes `cli` Claude's CLI, with its config dir `claude/` in the sandbox and every other name of
 /// its manifest empty, so nothing of the caller's login or cloud reaches it. Returns the config dir.
 pub fn claude(sb: &Sandbox, cli: &Path) -> PathBuf {
-    use detached_core::adapters::{BLOCK, CLAUDE, Config};
-    let cli = [(CLAUDE.id.into(), cli.display().to_string())].into();
-    sb.state
-        .set_block(
-            BLOCK,
-            Config {
-                cli,
-                ..Config::default()
-            },
-        )
-        .unwrap();
+    use detached_core::adapters::CLAUDE;
+    agents(sb, &cli.display().to_string());
     let dir = sb.path("claude");
     fs::create_dir_all(&dir).unwrap();
     let mut env = sb.state.env.write().unwrap();
@@ -586,23 +688,24 @@ pub fn open_app_with(cx: &mut TestAppContext, seed: impl FnOnce(&Sandbox)) -> Te
     let folder = sb.path("repos");
     std::fs::create_dir(&folder).unwrap();
     api::add_folder(&sb.state, None, folder.display().to_string()).unwrap();
+    agents(&sb, "/nowhere/agent");
     seed(&sb);
     let cx = boot_app(cx, &sb);
     TestApp { cx, sb }
 }
 
-#[track_caller]
-pub fn boot_app(cx: &mut TestAppContext, sb: &Sandbox) -> VisualTestContext {
+/// Starts the app over `sb`; `before` runs just before its windows open. Gives the one in front.
+pub fn launch(
+    cx: &mut TestAppContext,
+    sb: &Sandbox,
+    before: impl FnOnce(&mut App),
+) -> VisualTestContext {
     let s = &sb.state;
     let dir = s.config_dir.clone();
     let core = AppState::new(dir.clone(), Settings::load(&dir), s.env(), s.tokens.clone());
     let core = Arc::new(core);
     api::assign_ids(&core).unwrap();
-    let settings = api::get_settings(&core);
-    let text_size = settings.text_size();
-    let workspaces = settings.workspaces;
-    let first = workspaces.iter().find(|w| w.active).or(workspaces.first());
-    let repos = first.map_or(vec![], |w| api::list_repos(&core, &w.id));
+    let text_size = api::get_settings(&core).text_size();
     cx.executor().allow_parking();
     let (ui, ui_problem) = ui_state::load(&dir);
     let keys = cx.update(|cx| {
@@ -622,8 +725,18 @@ pub fn boot_app(cx: &mut TestAppContext, sb: &Sandbox) -> VisualTestContext {
         keys
     });
     cx.foreground_executor().block_test(keys);
+    cx.update(before);
     let window = cx.update(shell::open).expect("the window opens");
-    let mut cx = VisualTestContext::from_window(window, cx);
+    VisualTestContext::from_window(window, cx)
+}
+
+#[track_caller]
+pub fn boot_app(cx: &mut TestAppContext, sb: &Sandbox) -> VisualTestContext {
+    let mut cx = launch(cx, sb, |_| ());
+    let core = cx.update(|_, cx| kernel::core(cx).clone());
+    let workspaces = api::get_settings(&core).workspaces;
+    let first = workspaces.iter().find(|w| w.active).or(workspaces.first());
+    let repos = first.map_or(vec![], |w| api::list_repos(&core, &w.id));
     wait_until(&mut cx, |cx| {
         let settings = cx.settings(|s| s.workspaces == workspaces);
         cx.update(|_, cx| {
@@ -814,8 +927,12 @@ pub fn start_mission(cx: &mut VisualTestContext, message: &str, repos: &[&str]) 
     cx.input(message);
     cx.press("enter");
     wait_until(cx, |cx| {
-        cx.workspace(|w, _| {
-            let set = w.sessions().iter().find(|s| s.id == w.session_id());
+        cx.workspace(|w, cx| {
+            let set = w
+                .view(cx)
+                .sessions()
+                .iter()
+                .find(|s| s.id == w.view(cx).session_id());
             set.is_some_and(|s| {
                 s.members.len() == repos.len() && s.members.iter().all(|m| m.state.usable())
             })
@@ -949,6 +1066,18 @@ pub fn text_in(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<E
     })
 }
 
+/// Waits for the bar that finds words, with the keyboard in it, and closes it.
+pub fn find_opens(cx: &mut VisualTestContext) {
+    for _ in 0..4 {
+        cx.update(|w, cx| w.simulate_next_frame(cx));
+    }
+    wait_until(cx, |cx| {
+        text_in(cx, "find.words").is_some_and(|words| words.focused() == Some(true))
+    });
+    cx.press("escape");
+    assert!(cx.find("find.words").is_none());
+}
+
 /// The words that show inside `id`.
 pub fn row_texts(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Vec<String> {
     let id = id.into();
@@ -962,11 +1091,11 @@ pub fn row_texts(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Vec<St
     })
 }
 
-/// This machine in the list of workspaces.
+/// This computer among the machines.
 pub const HERE: &str = if cfg!(target_os = "macos") {
     "This Mac"
 } else {
-    "This machine"
+    "This computer"
 };
 
 /// The row of the open list `list` that reads `label`.
@@ -1049,6 +1178,14 @@ pub fn ready(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> bool {
     cx.find(id).is_some_and(|e| e.disabled() != Some(true))
 }
 
+/// Tells of what waits by the system's notification or, with `window`, in the window over other apps.
+pub fn start_alerts(cx: &mut VisualTestContext, window: bool) {
+    cx.update(|_, cx| {
+        kernel::ui_state::set("alerts.answerWindow", window, cx);
+        detached_app::shell::start_waiting_alerts(cx);
+    });
+}
+
 /// Runs the app and lets core's threads work until `done` holds; panics after 30 s of waiting, more
 /// on a loaded machine, whose load average shows a burst only a minute late.
 #[track_caller]
@@ -1080,6 +1217,14 @@ pub fn find_in(
     })
 }
 
+/// The notice whose title has `words`.
+pub fn notice(cx: &mut VisualTestContext, words: &str) -> Option<ElementId> {
+    cx.activity(|a, _| {
+        let told = a.notices.iter().find(|n| n.title.contains(words));
+        told.map(|n| ("notice", n.id as usize).into())
+    })
+}
+
 /// What is typed in the field `id`.
 pub fn field_value(cx: &mut VisualTestContext, id: &str) -> Option<String> {
     let id = ElementId::from(id.to_string());
@@ -1092,8 +1237,18 @@ pub fn field_value(cx: &mut VisualTestContext, id: &str) -> Option<String> {
     })
 }
 
-pub fn reveal_setting(cx: &mut VisualTestContext, id: &'static str) {
-    reveal(cx, "settings.body", id);
+pub fn reveal_setting(cx: &mut VisualTestContext, id: impl Into<ElementId>) {
+    let bodies = ["settings.body", "sharing.body", "worktrees.body"];
+    let body = bodies.into_iter().find(|body| cx.find(*body).is_some());
+    reveal(cx, body.expect("a page of settings is open"), id);
+}
+
+/// Opens the page of the repository at `path` with its tab `tab` in sight.
+pub fn open_repo_tab(cx: &mut VisualTestContext, path: &str, tab: &'static str) {
+    cx.update(|w, cx| {
+        detached_app::settings::close(cx);
+        detached_app::repos::open_tab(path, tab, w, cx);
+    });
 }
 
 /// Scrolls `id` into the middle of `body` when an edge hides a part of it.
@@ -1145,42 +1300,6 @@ pub fn assert_sharing_preview(cx: &mut VisualTestContext, expected: &str) {
             .is_some_and(|label| label.contains(expected)),
         "{content:?}"
     );
-}
-
-pub fn mission_fixture(acts: &[serde_json::Value]) -> detached_core::sessions::mission::Brief {
-    use detached_core::host::Act;
-
-    let mut brief = detached_core::sessions::mission::Brief {
-        goal: "Exercise the synthetic assignment".into(),
-        limits: "Only use the attached fixture checkout".into(),
-        acceptance: "The assignment produces a result".into(),
-        verification: "Inspect the synthetic result and owner decisions".into(),
-        ..Default::default()
-    };
-    for act in acts {
-        match serde_json::from_value(act.clone()).unwrap() {
-            Act::Work(work) => brief.workers.push(work),
-            Act::Loop(plan) => brief.loops.push(plan),
-            act => panic!("Expected a worker or plan launch, got {act:?}"),
-        }
-    }
-    brief
-}
-
-pub fn approve_mission_fixture(cx: &mut TestApp, acts: &[serde_json::Value]) {
-    use detached_core::sessions::mission;
-
-    let owner = cx.workspace(|w, _| (w.scope().id().workspace.clone(), w.session_id().into()));
-    let draft = mission::propose(&cx.sb.state, &owner, mission_fixture(acts)).unwrap();
-    let agreed = mission::approve(
-        &cx.sb.state,
-        &owner,
-        draft.revision,
-        "fixture-owner".into(),
-        1,
-    )
-    .unwrap();
-    assert!(agreed.approved());
 }
 
 /// `wait_until` for what the OS's file events deliver, which a loaded machine can hold back.
@@ -1310,6 +1429,20 @@ pub fn choose(cx: &mut VisualTestContext, id: &str, option: &str) {
     settle(cx);
 }
 
+/// The lines of the open list of branches.
+pub fn branches_offered(cx: &mut VisualTestContext) -> Vec<String> {
+    (0usize..)
+        .map_while(|n| label(cx, ("branch.pick.row", n)))
+        .collect()
+}
+
+pub fn pick_branch(cx: &mut VisualTestContext, name: &str) {
+    let row = |cx: &mut VisualTestContext| branches_offered(cx).iter().position(|b| b == name);
+    wait_until(cx, |cx| row(cx).is_some());
+    let n = row(cx).unwrap();
+    cx.click(("branch.pick.row", n));
+}
+
 /// Clicks the cross of the tab `id` in a strip of the kit.
 pub fn close_tab(cx: &mut VisualTestContext, id: impl Into<ElementId>) {
     let id = id.into();
@@ -1410,4 +1543,21 @@ pub fn enter_room(cx: &mut VisualTestContext, session: &str) {
         cx.click(row);
     }
     settle(cx);
+}
+
+/// Presses a link of the chat on screen.
+pub fn click_agent_link(cx: &mut VisualTestContext, label: &str) {
+    let link = |cx: &mut VisualTestContext| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            texts(w)
+                .into_iter()
+                .find(|t| t.visible() && t.text() == label)
+                .map(|t| t.bounds())
+        })
+    };
+    wait_until(cx, |cx| link(cx).is_some());
+    let b = link(cx).unwrap();
+    let at = point(b.left() + px(3.), b.center().y);
+    cx.simulate_click(at, Modifiers::none());
 }

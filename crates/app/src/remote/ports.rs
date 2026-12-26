@@ -27,9 +27,11 @@ use kit::controls::{button, dot};
 use super::{Hosts, host_addr, host_for, host_name, is_host_removed, set_host_forwards};
 use crate::{pages, util};
 
+mod address;
 mod line;
 mod page;
 
+use address::{at_port, own_port};
 pub use page::open_for;
 pub(super) use page::{open, register};
 
@@ -180,7 +182,7 @@ impl Forwards {
                 continue;
             };
             match &host.state {
-                LinkState::Refused(Access::Revoked | Access::Off | Access::Unknown) => {
+                LinkState::Refused(Access::Revoked | Access::Unknown) => {
                     self.entries.retain(|(id, _), _| id != &host_id);
                     changed = true;
                 }
@@ -202,6 +204,7 @@ impl Forwards {
                 LinkState::Connecting
                 | LinkState::Reconnecting
                 | LinkState::Down
+                | LinkState::Refused(Access::Off)
                 | LinkState::Incompatible { .. } => {
                     for ((id, _), entry) in &mut self.entries {
                         if id == &host_id
@@ -349,7 +352,7 @@ impl Forwards {
         host_id: String,
         remote: u16,
         local: u16,
-        open_after: bool,
+        open: Option<String>,
         persist: bool,
         cx: &mut Context<Self>,
     ) {
@@ -362,8 +365,8 @@ impl Forwards {
             && local != 0
             && existing.local == local
         {
-            if open_after {
-                util::open_link(&format!("http://localhost:{local}"), cx);
+            if let Some(url) = open {
+                util::open_link(&at_port(&url, local), cx);
             }
             return;
         }
@@ -521,8 +524,8 @@ impl Forwards {
                         if persist || fell_back {
                             this.persist_host(&host_id, cx);
                         }
-                        if open_after {
-                            util::open_link(&format!("http://localhost:{bound}"), cx);
+                        if let Some(url) = open {
+                            util::open_link(&at_port(&url, bound), cx);
                         }
                     }
                     Err(err) => {
@@ -570,8 +573,30 @@ pub fn set_forward_opener(
 pub fn start(host_id: String, remote: u16, local: u16, open_after: bool, cx: &mut App) {
     let forwards = Forwards::global(cx);
     forwards.update(cx, |f, cx| {
-        f.start_inner(host_id, remote, local, open_after, true, cx);
+        let open = open_after.then(|| "http://localhost".into());
+        f.start_inner(host_id, remote, local, open, true, cx);
     });
+}
+
+/// Opens an address of `host` itself, such as `http://localhost:5173/login`, through a forward;
+/// false for any other.
+pub(super) fn open_own(host: &str, url: &str, cx: &mut App) -> bool {
+    let Some(remote) = own_port(url) else {
+        return false;
+    };
+    if !Forwards::host_online(host, cx) {
+        let why = format!(
+            "{} is not connected, so {url} does not open.",
+            host_name(host, cx)
+        );
+        kernel::activity::say(why, true, cx);
+        return true;
+    }
+    let local = get(host, remote, cx).map_or(remote, |forward| forward.local);
+    Forwards::global(cx).update(cx, |f, cx| {
+        f.start_inner(host.into(), remote, local, Some(url.into()), true, cx);
+    });
+    true
 }
 
 pub fn stop(host_id: &str, remote: u16, cx: &mut App) {
@@ -593,7 +618,7 @@ pub(crate) fn restore_host(host_id: &str, saved: Vec<(u16, u16)>, cx: &mut App) 
     forwards.update(cx, |f, cx| {
         for (remote, local) in saved.into_iter().take(MAX_FORWARDS_PER_HOST) {
             if !f.entries.contains_key(&(host_id.to_owned(), remote)) {
-                f.start_inner(host_id.to_owned(), remote, local, false, false, cx);
+                f.start_inner(host_id.to_owned(), remote, local, None, false, cx);
             }
         }
     });

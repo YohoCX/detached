@@ -2,7 +2,7 @@
 
 use detached_core::processes::gate::Status;
 use detached_core::sessions::Workset;
-use detached_core::sessions::acceptance::{Action, Outcome, Row, Selection};
+use detached_core::sessions::acceptance::{Outcome, Row};
 use gpui_kit::{
     App, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     Styled, div,
@@ -15,18 +15,19 @@ use kit::patterns::{ListRow, list_row, section};
 use kit::tokens::space;
 
 use super::page::Today;
-use super::readiness::{can_merge, next_steps};
+use crate::forge;
+use crate::repos::branches::readiness::{needs_sharing, next_steps};
+use crate::repos::{land, lands};
 use crate::sessions::{self, Step, is_ready};
 
 fn repos(set: &Workset, cx: &App) -> String {
+    let there = set.members.iter().filter(|m| m.state.usable());
+    names(there.map(|m| m.repo.as_str()), cx)
+}
+
+fn names<'a>(repos: impl Iterator<Item = &'a str>, cx: &App) -> String {
     let w = Workspace::get(cx);
-    let names = set.members.iter().filter(|m| m.state.usable());
-    let names: Vec<_> = names
-        .map(|m| match w.name_of(&m.repo) {
-            name if name == m.repo => crate::util::folder_name(name),
-            name => name,
-        })
-        .collect();
+    let names: Vec<_> = repos.map(|repo| w.name_of(repo)).collect();
     names.join(", ")
 }
 
@@ -88,15 +89,14 @@ impl Today {
                 _ => None,
             });
         let rows = acceptance::loaded_preview(cx, set);
-        let go: Vec<Selection> = rows
-            .into_iter()
-            .flatten()
-            .filter(|r| can_merge(r))
-            .filter_map(Row::selection)
-            .collect();
+        let go: Vec<_> = rows.into_iter().flatten().filter_map(lands).collect();
         let asked = self.confirm.as_ref() == Some(&set.id) && !go.is_empty();
         let under = match (failed, asked) {
-            (_, true) => format!("Merge into the main branch of {}?", repos(set, cx)),
+            (_, true) => {
+                let go = rows.into_iter().flatten().filter(|r| lands(r).is_some());
+                let go = names(go.map(|r| r.repo.as_str()), cx);
+                format!("Merge into the main branch of {go}?")
+            }
             (Some(why), _) => why,
             _ => format!("{} · {}", repos(set, cx), how(rows)),
         };
@@ -109,12 +109,21 @@ impl Today {
                     this.confirm = Some(id.clone());
                 } else {
                     this.confirm = None;
-                    ship(&id, go.clone(), cx);
+                    land(&scope, &id, go.clone(), cx);
                 }
                 cx.notify();
             }));
+        let check = rows.into_iter().flatten().find(|r| needs_sharing(r));
+        let check = check.map(|row| {
+            let at = row.checkout.clone();
+            button(
+                SharedString::from(format!("today.check.{}", set.id)),
+                "Look at the check",
+            )
+            .on_click(move |_, window, cx| crate::settings::show_check(&at, window, cx))
+        });
         if !asked {
-            return (under, vec![merge]);
+            return (under, check.into_iter().chain([merge]).collect());
         }
         let back = button("today.merge.back", "Not now").quiet();
         let back = back.on_click(cx.listener(|this, _, _, cx| {
@@ -125,7 +134,8 @@ impl Today {
     }
 }
 
-/// The next step in the words of the mission's panel, which the button opens to take it there.
+/// The next step in the words of the mission's panel, which the button opens to take it there; a
+/// merge request is merged on its own page.
 fn next(set: &Workset, step: Option<Step>, cx: &App) -> (String, Vec<Button>) {
     let Some(step) = step else {
         return (repos(set, cx), vec![]);
@@ -139,16 +149,13 @@ fn next(set: &Workset, step: Option<Step>, cx: &App) -> (String, Vec<Button>) {
         })
     };
     let under = format!("{} · {}", repos(set, cx), step.words);
-    (under, step.button.map(open).into_iter().collect())
-}
-
-fn ship(id: &str, rows: Vec<Selection>, cx: &App) {
-    let scope = Workspace::get(cx).scope();
-    let done = scope.accept_session(cx, id.to_owned(), rows, Action::Merge);
-    kernel::spawn(cx, async move |cx| {
-        if let Err(error) = done.await {
-            cx.update(|cx| kernel::activity::say(error.to_string(), true, cx));
-        }
-    })
-    .detach();
+    let merge = step.request.map(|(repo, number)| {
+        button(
+            SharedString::from(format!("today.next.{}", set.id)),
+            "Merge",
+        )
+        .on_click(move |_, window, cx| forge::show_mr(cx, window, repo.clone(), number))
+    });
+    let buttons = step.button.map(open).into_iter().chain(merge);
+    (under, buttons.collect())
 }

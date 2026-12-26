@@ -1,15 +1,18 @@
 //! Closing tabs, windows and the app, with what is asked before.
 
 use gpui_kit::base::dock::{Panel, PanelState, PanelView};
-use gpui_kit::{AnyView, App, Entity, Task, Window};
+use gpui_kit::{AnyView, AnyWindowHandle, App, Entity, Task, Window};
 use kernel::doc::Doc;
+use kernel::own::{every, owned};
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 
 use super::chats::{self, all_tabs};
-use super::drafts::{confirm_and_discard, discard_tabs, unsaved_tabs};
+use super::drafts::{confirm_and_discard, discard_tabs, unsaved, unsaved_tabs};
 use super::saved::{saved_doc, session_layout};
-use super::{DocTab, Layouts, areas, current_area, docs, file_tabs, hooks, panes, session_key};
+use super::{
+    DocTab, Layouts, SavedChats, areas, current_area, docs, file_tabs, hooks, panes, session_key,
+};
 
 pub fn close_doc(tab: Entity<DocTab>, window: &mut Window, cx: &mut App) {
     if tab.read(cx).closable(cx)
@@ -22,10 +25,9 @@ pub fn close_doc(tab: Entity<DocTab>, window: &mut Window, cx: &mut App) {
 pub(crate) fn running(cx: &App) -> Vec<String> {
     let mut live = hooks::live_work(cx);
     live.extend(kernel::workset::running_work(cx));
-    let local = Workspace::get(cx).local_id();
     live.extend(
-        kernel::proc::all_in(cx, local)
-            .iter()
+        Workspace::all(cx)
+            .flat_map(|w| kernel::proc::all_in(cx, w.local_id()))
             .map(|process| process.read(cx))
             .filter(|process| process.running())
             .map(|process| format!("Process: {} · {}", process.name, process.repo)),
@@ -34,7 +36,8 @@ pub(crate) fn running(cx: &App) -> Vec<String> {
 }
 
 pub fn confirm_window_close(window: &mut Window, cx: &mut App) -> bool {
-    let tabs = unsaved_tabs(cx);
+    let tabs = owned::<Layouts>(cx).map_or(vec![], |layouts| layouts.tabs(cx));
+    let tabs = unsaved(tabs, cx);
     let other_shell = cx
         .windows()
         .into_iter()
@@ -126,7 +129,23 @@ pub fn confirm_restart(
     );
 }
 
+/// The other window that has the tab.
+fn elsewhere(tab: &Entity<DocTab>, window: &Window, cx: &App) -> Option<AnyWindowHandle> {
+    let mut all = every::<Layouts>(cx);
+    let id = all.find(|(_, layouts)| layouts.tabs(cx).contains(tab))?.0?;
+    let mut others = cx
+        .windows()
+        .into_iter()
+        .filter(|w| *w != window.window_handle());
+    others.find(|w| w.window_id() == id)
+}
+
 pub(crate) fn remove_doc(tab: Entity<DocTab>, window: &mut Window, cx: &mut App) {
+    if let Some(other) = elsewhere(&tab, window, cx) {
+        return cx.defer(move |cx| {
+            _ = other.update(cx, |_, window, cx| remove_doc(tab, window, cx));
+        });
+    }
     if chats::remove(&tab, window, cx)
         || file_tabs::remove(&tab, window, cx)
         || super::terminals::remove(&tab, window, cx)
@@ -160,8 +179,7 @@ pub(crate) fn close_docs_where(gone: fn(&AnyView, &App) -> bool, cx: &mut App) {
         .into_iter()
         .filter(|t| t.read(cx).view.as_ref().is_some_and(|v| gone(v, cx)))
         .collect();
-    let id = cx.try_global::<Layouts>().and_then(|l| l.window);
-    if let Some(window) = cx.windows().into_iter().find(|w| Some(w.window_id()) == id)
+    if let Some(window) = hooks::main_window(cx)
         && !tabs.is_empty()
     {
         _ = window.update(cx, |_, window, cx| {
@@ -183,21 +201,19 @@ pub(crate) fn close_chat(
         return close_docs(|d| d == doc, window, cx);
     };
     let key = session_key(workspace, session);
-    let Some(layouts) = cx.try_global::<Layouts>() else {
-        return;
-    };
-    if let Some(chats) = layouts.chats.get(&key) {
-        let tab = chats.tabs.iter().find(|t| t.read(cx).doc == *doc).cloned();
-        if let Some(tab) = tab {
-            chats::remove(&tab, window, cx);
+    let open = every::<Layouts>(cx).find_map(|(_, l)| l.chats.get(&key));
+    if let Some(chats) = open {
+        let mut tabs = chats.tabs.iter();
+        if let Some(tab) = tabs.find(|t| t.read(cx).doc == *doc).cloned() {
+            remove_doc(tab, window, cx);
         }
         return;
     }
-    if let Some(mut layout) = session_layout(workspace, session, cx) {
+    if let Some(mut layout) = session_layout(&key, cx) {
         layout.gather(workspace, session);
         let keep = |p: &PanelState| saved_doc(p, workspace, session).as_ref() != Some(doc);
         layout.chats.tabs.retain(keep);
-        layouts.saved_chats.borrow_mut().remove(&key);
+        cx.default_global::<SavedChats>().0.get_mut().remove(&key);
         ui_state::set(&key, layout, cx);
         cx.refresh_windows();
     }
@@ -205,8 +221,7 @@ pub(crate) fn close_chat(
 
 pub(crate) fn close_chat_later(workspace: String, session: String, doc: Doc, cx: &mut App) {
     cx.defer(move |cx| {
-        let id = cx.try_global::<Layouts>().and_then(|l| l.window);
-        if let Some(window) = cx.windows().into_iter().find(|w| Some(w.window_id()) == id) {
+        if let Some(window) = hooks::main_window(cx) {
             _ = window.update(cx, |_, window, cx| {
                 close_chat(Some(&(workspace, session)), &doc, window, cx);
             });

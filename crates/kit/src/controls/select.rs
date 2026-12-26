@@ -24,6 +24,7 @@ pub struct Select {
     picked: Option<usize>,
     disabled: bool,
     tip: Option<SharedString>,
+    shrinks: bool,
     on_pick: Pick,
 }
 
@@ -40,6 +41,7 @@ pub fn select<S: Into<SharedString>>(
         picked: None,
         disabled: false,
         tip: None,
+        shrinks: false,
         on_pick: Rc::new(|_, _, _| {}),
     }
 }
@@ -58,6 +60,12 @@ impl Select {
     /// Why it cannot be changed.
     pub fn tip(mut self, tip: impl Into<SharedString>) -> Self {
         self.tip = Some(tip.into());
+        self
+    }
+
+    /// Its words are cut where they have no room, for a name someone gave.
+    pub fn shrinks(mut self) -> Self {
+        self.shrinks = true;
         self
     }
 
@@ -84,9 +92,11 @@ impl RenderOnce for Select {
         });
         let focus = focus_of(&id, window, cx);
         let ring = ring(&focus, height::control() / 2., window, cx);
-        under(id, make, window, cx, move |open, show, cx| {
+        let (shrinks, own_tip) = (self.shrinks, self.tip.is_some());
+        let field = under(id, make, window, cx, move |open, show, cx| {
             let c = colors(cx);
             let words = chosen.clone().unwrap_or_else(|| self.label.clone());
+            let words = small(words).strong();
             let reached = (!off).then(|| target(None, Some(self.label.clone())));
             edged(Base::new(self.id), c.ring)
                 .role(Role::ComboBox)
@@ -107,11 +117,12 @@ impl RenderOnce for Select {
                 .when(!off, |b| b.cursor_pointer().hover(|s| s.bg(c.lift2)))
                 .children(ring)
                 .children(reached)
-                .child(small(words).strong())
+                .child(if own_tip { words } else { words.whole() })
                 .child(Icon::Down.size(CHEVRON))
                 .when_some(self.tip, |b, t| b.tooltip(tip(t)))
                 .on_click(show)
-        })
+        });
+        field.when(shrinks, |f| f.flex_initial().min_w_0())
     }
 }
 
@@ -120,10 +131,21 @@ mod tests {
     use std::cell::Cell;
 
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{TestAppContext, div};
+    use gpui_kit::{TestAppContext, div, px};
 
     use super::*;
     use crate::stage::{press, settle, stage};
+
+    #[gpui_kit::test]
+    fn a_long_name_is_cut_where_it_has_no_room(cx: &mut TestAppContext) {
+        let mut cx = stage(cx, |_, _| {
+            let names = ["The build machine of the platform and payments teams"];
+            let field = select("machine", "Machine", names).picked(0).shrinks();
+            div().flex().w(px(200.)).child(field)
+        });
+        let field = cx.update(|w, _| w.find("machine").bounds());
+        assert_eq!(field.size.width, px(200.));
+    }
 
     #[gpui_kit::test]
     fn it_marks_the_chosen_one_and_takes_another(cx: &mut TestAppContext) {

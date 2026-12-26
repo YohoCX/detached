@@ -2,30 +2,31 @@
 //! time and the watcher.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem;
 use std::path::Path;
-use std::rc::Rc;
-use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use detached_core::api;
 use detached_core::settings::FileProblem;
+use detached_core::state::AppState;
 use detached_core::types::RepoInfo;
-use detached_core::watch::{Batch, Watcher};
 use futures::StreamExt;
-use futures::channel::{mpsc, oneshot};
-use gpui::{
-    App, AppContext, BorrowAppContext, Context, Entity, EntityId, Global, Subscription, Task,
-};
+use futures::channel::oneshot;
+use gpui::{App, AppContext, BorrowAppContext, Entity, EntityId, Global, Subscription, Task};
 use serde::{Deserialize, Serialize};
 
-use crate::activity::{Activity, Level, Notice, OpEnded};
+use crate::activity::{Activity, OpEnded};
 use crate::blocking;
 use crate::calls::ScopeId;
 use crate::repo::Repo;
 use crate::resource::{self, Input, On};
 use crate::waiting;
-use crate::workspace::{ProjectionChanged, Workspace, pick};
+use crate::workspace::{self, Asked, Listed, Workspace};
+
+mod watching;
+use watching::{Watch, follow, watched};
+pub use watching::{watch, watch_dir, watching};
 
 struct Visible(bool);
 
@@ -61,24 +62,40 @@ pub(crate) fn accept_status(cx: &mut App, scope: &ScopeId, path: &str, seq: u64)
     true
 }
 
-/// How many times the window lost focus, and whether it is away now.
+/// How many times the window lost focus, and since when it is away now.
 #[derive(Default)]
-struct Away(u64, bool);
+struct Away(u64, Option<Instant>);
 
 impl Global for Away {}
 
-/// Each repo's `Away` count when its last status load began with the window active.
+/// An absence shorter than this leaves to the watcher what it watches.
+const SHORT: Duration = Duration::from_secs(5 * 60);
+
+/// Each repo's `Away` count when its last status load began; one less if the window was away then,
+/// as the load may miss what no watch sees.
 #[derive(Default)]
 struct Loaded(HashMap<StatusKey, u64>);
 
 impl Global for Loaded {}
 
+/// The statuses a pass loads.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Which {
+    /// Of those loaded before the window went away, the ones of the mission on screen and those the
+    /// watcher does not see whole.
+    #[default]
+    Unseen,
+    /// Those loaded before the window went away.
+    Old,
+    All,
+}
+
 #[derive(Default)]
 struct Rescan {
     running: bool,
     again: bool,
-    /// The next pass loads every status, not only those loaded before the window went away.
-    all: bool,
+    /// What the next pass loads.
+    which: Which,
     /// Bumped by each list a settings change applies, so a listing begun before it is dropped.
     listed: u64,
 }
@@ -133,17 +150,12 @@ pub fn status_in(cx: &mut App, scope: &ScopeId, repo: &str) -> Task<()> {
             loop {
                 let load = cx.update(|cx| {
                     let Away(n, away) = *cx.default_global::<Away>();
-                    let loaded = &mut cx.default_global::<Loaded>().0;
-                    // A load while away may miss what no watch sees, so it counts as old.
-                    if away {
-                        loaded.remove(&key);
-                    } else {
-                        loaded.insert(key.clone(), n);
-                    }
+                    let n = n - u64::from(away.is_some());
+                    cx.default_global::<Loaded>().0.insert(key.clone(), n);
                     if let Some(waiting) = cx.global_mut::<Loading>().waiters.get_mut(&key) {
                         pending.append(waiting);
                     }
-                    Workspace::global(cx).update(cx, |w, cx| w.refresh(&key.0, repo.clone(), cx))
+                    Workspace::sources(cx).update(cx, |s, cx| s.refresh(&key.0, repo.clone(), cx))
                 });
                 let applied = load.await;
                 let done = cx.update(|cx| {
@@ -166,6 +178,12 @@ pub fn status_in(cx: &mut App, scope: &ScopeId, repo: &str) -> Task<()> {
         .detach();
     }
     cx.spawn(async move |_| _ = rx.await)
+}
+
+/// `repo`'s status, read here or projected by its host, is not what it was.
+pub(crate) fn status_changed(cx: &mut App, scope: &ScopeId, repo: &str) {
+    let changed = [On::Changed(repo.into())].into();
+    resource::input(cx, Input::Scoped(scope, &changed));
 }
 
 /// `repo`'s status loaded; `moved` when its head or branch did.
@@ -200,7 +218,13 @@ pub(crate) fn mr_remote(cx: &mut App, repo: String) {
 }
 
 pub(crate) fn refs(cx: &mut App, scope: &ScopeId, repo: &str) {
+    refs_moved(cx, scope, repo, &[None].into());
+}
+
+fn refs_moved(cx: &mut App, scope: &ScopeId, repo: &str, moved: &BTreeSet<Option<String>>) {
     if scope.is_local() {
+        let each = moved.iter().map(|name| On::Ref(repo.into(), name.clone()));
+        resource::input(cx, Input::Scoped(scope, &each.collect()));
         resource::input(cx, Input::On(On::Refs(repo.into())));
         let path = Workspace::get(cx).path_key_in(scope, repo).to_owned();
         publish(cx, scope, [On::Refs(path)].into());
@@ -236,12 +260,7 @@ pub(crate) fn publish(cx: &mut App, scope: &ScopeId, inputs: BTreeSet<On>) {
             for input in &inputs {
                 if matches!(
                     input,
-                    On::Refs(_)
-                        | On::Tasks
-                        | On::Mission
-                        | On::Jira
-                        | On::JiraIssue(_)
-                        | On::PluginLog
+                    On::Refs(_) | On::Tasks | On::Jira | On::JiraIssue(_) | On::PluginLog
                 ) || input
                     .watch()
                     .is_some_and(|path| entry.paths.contains(&path))
@@ -329,13 +348,13 @@ impl RepoList {
 /// Rescans the folders, where repos and worktrees come and go, then loads every status, 8 at a
 /// time. Calls during a pass run one more pass after it.
 pub fn rescan(cx: &mut App) {
-    pass(cx, true);
+    pass(cx, Which::All);
 }
 
-/// A rescan; without `all`, only the statuses not loaded since the window last lost focus load.
-fn pass(cx: &mut App, all: bool) {
+/// A rescan that loads the statuses of `which`, and of what it finds new.
+fn pass(cx: &mut App, which: Which) {
     let r = cx.default_global::<Rescan>();
-    r.all |= all;
+    r.which = r.which.max(which);
     if r.running {
         r.again = true;
         return;
@@ -343,109 +362,24 @@ fn pass(cx: &mut App, all: bool) {
     r.running = true;
     crate::spawn(cx, async move |cx| {
         loop {
-            let (core, listed, all, asked) = cx.update(|cx| {
+            let (core, listed, which, asked) = cx.update(|cx| {
                 let r = cx.global_mut::<Rescan>();
                 r.again = false;
-                let (listed, all) = (r.listed, mem::take(&mut r.all));
-                let asked = Workspace::get(cx).wanted();
-                (crate::core(cx).clone(), listed, all, asked)
+                let (listed, which) = (r.listed, mem::take(&mut r.which));
+                (crate::core(cx).clone(), listed, which, workspace::asked(cx))
             });
-            let want = asked.clone();
-            let (id, list, sessions, others, checkouts) = cx
-                .update(|cx| {
-                    blocking::run(cx, move || {
-                        _ = api::assign_ids(&core);
-                        let settings = api::get_settings(&core);
-                        let id = pick(&settings.workspaces, want.as_deref());
-                        let list = RepoList::new(
-                            id.as_deref()
-                                .map_or_else(Vec::new, |id| api::list_repos(&core, id)),
-                        );
-                        let sessions = id.as_deref().map(|id| {
-                            detached_core::sessions::list_for(&core, id, &list.repos).map_err(
-                                |error| FileProblem {
-                                    file: core.data_dir.join("workspaces"),
-                                    error: error.to_string(),
-                                    backup: None,
-                                },
-                            )
-                        });
-                        let mut checkouts = Vec::new();
-                        let mut others = Vec::new();
-                        for w in &settings.workspaces {
-                            if Some(&w.id) == id.as_ref() {
-                                let sets = sessions.as_ref().and_then(|s| s.as_ref().ok());
-                                checkouts.extend(waiting::checkouts(
-                                    &w.id,
-                                    &list,
-                                    sets.map_or(&[], |s| s.sets.as_slice()),
-                                ));
-                            } else {
-                                let repos = RepoList::new(api::list_repos(&core, &w.id));
-                                let sets =
-                                    detached_core::sessions::list_for(&core, &w.id, &repos.repos);
-                                checkouts.extend(waiting::checkouts(
-                                    &w.id,
-                                    &repos,
-                                    sets.as_ref().map_or(&[], |s| s.sets.as_slice()),
-                                ));
-                                others.push((w.id.clone(), repos, sets.ok()));
-                            }
-                        }
-                        (id, list, sessions, others, checkouts)
-                    })
-                })
+            let (found, checkouts) = cx
+                .update(|cx| blocking::run(cx, move || find(&core, asked)))
                 .await;
             let repos = cx.update(|cx| {
-                let workspace = Workspace::global(cx);
                 if cx.global::<Rescan>().listed == listed {
-                    workspace.update(cx, |w, cx| {
-                        let ids = id
-                            .iter()
-                            .chain(others.iter().map(|(id, _, _)| id))
-                            .cloned()
-                            .collect();
-                        w.listed(asked, id, list, sessions, cx);
-                        for (id, list, sessions) in others {
-                            w.listed_backing(ScopeId::local(id), list, sessions, cx);
-                        }
-                        w.clear_removed(&ids, cx);
-                    });
+                    workspace::listed(found, cx);
                     waiting::set_checkouts(cx, checkouts);
                     if cx.has_global::<Watch>() {
                         follow(cx);
                     }
                 }
-                let away = cx.try_global::<Away>().map_or(0, |a| a.0);
-                let loaded = cx.try_global::<Loaded>().map(|l| &l.0);
-                let w = workspace.read(cx);
-                let mut scopes = crate::remote::subscribed(cx);
-                scopes.insert(w.local_id().clone());
-                let mut seen = HashSet::new();
-                let mut repos = Vec::new();
-                let mut push = |scope: &ScopeId, path: &str| {
-                    let key: StatusKey = (scope.clone(), w.path_key_in(scope, path).to_owned());
-                    if (all || loaded.and_then(|l| l.get(&key)).is_none_or(|n| *n < away))
-                        && seen.insert(key)
-                    {
-                        repos.push((scope.clone(), path.to_owned()));
-                    }
-                };
-                for scope in scopes {
-                    for repo in w.listed_repos_in(&scope) {
-                        push(&scope, &repo.path);
-                    }
-                }
-                for entry in interests(cx).filter(|entry| entry.scope.is_local()) {
-                    for path in &entry.paths {
-                        if let WatchPath::Repo(path) = path
-                            && Path::new(path).is_absolute()
-                        {
-                            push(&entry.scope, path);
-                        }
-                    }
-                }
-                repos
+                old_statuses(cx, which)
             });
             futures::stream::iter(repos)
                 .map(|(scope, repo)| cx.update(|cx| status_in(cx, &scope, &repo)))
@@ -465,13 +399,89 @@ fn pass(cx: &mut App, all: bool) {
     .detach();
 }
 
-/// The repos a settings change of workspace `ws` returned: they are listed at once when it is the
-/// current one, then rescanned.
+/// Reads every workspace of this computer.
+fn find(core: &AppState, asked: Vec<Asked>) -> (Listed, waiting::Checkouts) {
+    _ = api::assign_ids(core);
+    let all = api::get_settings(core).workspaces;
+    let mut checkouts = Vec::new();
+    let mut workspaces = Vec::new();
+    for w in &all {
+        let list = RepoList::new(api::list_repos(core, &w.id));
+        let sessions = detached_core::sessions::list_for(core, &w.id, &list.repos);
+        let sets = sessions.as_ref().map_or(&[][..], |s| &s.sets);
+        checkouts.extend(waiting::checkouts(&w.id, &list, sets));
+        let sessions = sessions.map_err(|error| FileProblem {
+            file: core.data_dir.join("workspaces"),
+            error: error.to_string(),
+            backup: None,
+        });
+        workspaces.push((w.id.clone(), list, sessions));
+    }
+    let windows = workspace::pick(&all, asked);
+    (
+        Listed {
+            windows,
+            workspaces,
+        },
+        checkouts,
+    )
+}
+
+/// The statuses that a pass for `which` loads.
+fn old_statuses(cx: &App, which: Which) -> Vec<(ScopeId, String)> {
+    let away = cx.try_global::<Away>().map_or(0, |a| a.0);
+    let loaded = cx.try_global::<Loaded>().map(|l| &l.0);
+    let w = Workspace::get(cx);
+    let mut scopes = crate::remote::subscribed(cx);
+    scopes.extend(Workspace::all(cx).map(|w| w.local_id().clone()));
+    let mut seen = HashSet::new();
+    let mut repos = Vec::new();
+    let mut push = |scope: &ScopeId, path: &str| {
+        let key: StatusKey = (scope.clone(), w.path_key_in(scope, path).to_owned());
+        let wanted = match (which, loaded.and_then(|l| l.get(&key))) {
+            (Which::All, _) | (_, None) => true,
+            (Which::Old, Some(n)) => *n < away,
+            (Which::Unseen, Some(n)) => {
+                *n < away && (on_screen(cx, scope, path) || !watched(cx, &key.1))
+            }
+        };
+        if wanted && seen.insert(key) {
+            repos.push((scope.clone(), path.to_owned()));
+        }
+    };
+    for scope in scopes {
+        for repo in w.listed_repos_in(&scope) {
+            push(&scope, &repo.path);
+        }
+    }
+    for entry in interests(cx).filter(|entry| entry.scope.is_local()) {
+        for path in &entry.paths {
+            if let WatchPath::Repo(path) = path
+                && Path::new(path).is_absolute()
+            {
+                push(&entry.scope, path);
+            }
+        }
+    }
+    repos
+}
+
+fn on_screen(cx: &App, scope: &ScopeId, path: &str) -> bool {
+    Workspace::all(cx).any(|w| {
+        let mission = w.session_id() != detached_core::sessions::MAIN && w.scope_id() == scope;
+        mission && w.session_repos().iter().any(|r| r.path == path)
+    })
+}
+
+/// The repos a settings change of workspace `ws` returned: they are listed at once when a window has
+/// it, then rescanned.
 pub fn listed(cx: &mut App, ws: Option<String>, list: RepoList) {
-    let w = Workspace::global(cx);
-    if w.read(cx).wanted() == ws {
+    let mut all = Workspace::entities(cx).into_iter();
+    if let Some(w) = all.find(|w| w.read(cx).view(cx).wanted() == ws) {
         cx.default_global::<Rescan>().listed += 1;
-        w.update(cx, |w, cx| w.listed(ws.clone(), ws, list, None, cx));
+        let scope = ScopeId::local(ws.clone().unwrap_or_default());
+        workspace::list(&scope, list, None, cx);
+        w.update(cx, |w, cx| w.listed(ws.clone(), ws, cx));
     }
     rescan(cx);
 }
@@ -487,14 +497,17 @@ pub fn rescanning(cx: &App) -> bool {
     cx.try_global::<Rescan>().is_some_and(|r| r.running)
 }
 
-/// The window came forward: the folders are rescanned with every status loaded before the window
-/// last lost focus or while it was away, a resource older than its policy allows reloads, and the
-/// watcher is set again, which brings back a watch the OS dropped and reads the excludes again.
+/// The window came forward: the folders are rescanned with the statuses loaded before the window
+/// last lost focus or while it was away, after a short absence only those the watcher may have
+/// missed; a resource older than its policy allows reloads, and the watcher is set again, which
+/// brings back a watch the OS dropped and reads the excludes again.
 pub fn activated(cx: &mut App) {
-    cx.default_global::<Away>().1 = false;
+    let now = cx.background_executor().now();
+    let since = cx.default_global::<Away>().1.take();
     cx.default_global::<Activations>();
     cx.update_global::<Activations, _>(|a, _| a.0 += 1);
-    pass(cx, false);
+    let long = since.is_some_and(|since| now - since >= SHORT);
+    pass(cx, if long { Which::Old } else { Which::Unseen });
     resource::input(cx, Input::Activated);
     if cx.has_global::<Watch>() {
         cx.global_mut::<Watch>().rearm = true;
@@ -507,26 +520,18 @@ struct Activations(u64);
 
 impl Global for Activations {}
 
-/// Calls `f` each time the window comes forward, for what no watcher sees.
-pub fn on_activated<V: 'static>(
-    cx: &mut Context<V>,
-    f: impl Fn(&mut V, &mut Context<V>) + 'static,
-) -> Subscription {
-    cx.default_global::<Activations>();
-    cx.observe_global::<Activations>(f)
-}
-
 /// Calls `f` each time the window comes forward, for app-level observers.
 pub fn on_activated_app(cx: &mut App, f: impl Fn(&mut App) + 'static) -> Subscription {
     cx.default_global::<Activations>();
     cx.observe_global::<Activations>(f)
 }
 
-/// The window lost focus: what changes until it comes back may escape the watcher, so activation
-/// reloads every status loaded before or meanwhile.
+/// The window lost focus: what changes until it comes back may escape the watcher.
 pub fn deactivated(cx: &mut App) {
+    let now = cx.background_executor().now();
     let away = cx.default_global::<Away>();
-    (away.0, away.1) = (away.0 + 1, true);
+    away.0 += 1;
+    away.1.get_or_insert(now);
 }
 
 /// Whether the window shows: polls tick only while it does.
@@ -628,683 +633,5 @@ pub(crate) fn held_watches(scope: &ScopeId, cx: &App) -> WatchSet {
         .collect()
 }
 
-type OnDir = Rc<dyn Fn(&mut App)>;
-
-#[derive(Default)]
-struct DirWatchers(Vec<(String, OnDir)>);
-
-impl Global for DirWatchers {}
-
-/// Watches `dir` through the shared file watcher; `on_change` runs on the UI thread when it changes.
-pub fn watch_dir(dir: &Path, on_change: impl Fn(&mut App) + 'static, cx: &mut App) {
-    cx.default_global::<DirWatchers>()
-        .0
-        .push((dir.to_string_lossy().into_owned(), Rc::new(on_change)));
-    if cx.has_global::<Watch>() {
-        follow(cx);
-    }
-}
-
-#[derive(Clone, Default, PartialEq)]
-struct Watched {
-    repos: BTreeMap<String, RepoInfo>,
-    targets: HashMap<String, HashSet<StatusKey>>,
-    worktrees: BTreeSet<String>,
-    files: BTreeMap<String, HashSet<ScopeId>>,
-    dirs: BTreeSet<String>,
-}
-
-impl Watched {
-    fn new(cx: &App) -> Self {
-        let w = Workspace::get(cx);
-        let mut plan = Self::default();
-        let mut repo = |scope: &ScopeId, info: &RepoInfo, worktree: bool| {
-            let path = w.path_key_in(scope, &info.path).to_owned();
-            plan.targets
-                .entry(path.clone())
-                .or_default()
-                .insert((scope.clone(), info.path.clone()));
-            plan.repos.entry(path.clone()).or_insert_with(|| RepoInfo {
-                path: path.clone(),
-                ..info.clone()
-            });
-            if worktree {
-                plan.worktrees.insert(path);
-            }
-        };
-        let local = w.local_id();
-        for info in w.listed_repos_in(local) {
-            repo(local, info, false);
-        }
-        for info in waiting::repos(cx) {
-            for (workspace, _) in waiting::Waiting::get(cx).places(&info.path) {
-                repo(&ScopeId::local(workspace.clone()), info, false);
-            }
-        }
-        for info in w.local_session_repos() {
-            repo(local, info, true);
-        }
-        for entry in interests(cx).filter(|entry| entry.scope.is_local()) {
-            if entry.feed.is_some() {
-                for info in w.listed_repos_in(&entry.scope) {
-                    repo(&entry.scope, info, false);
-                }
-            }
-            for path in &entry.paths {
-                match path {
-                    WatchPath::Repo(path) if Path::new(path).is_absolute() => {
-                        let info = w
-                            .listed_repos_in(&entry.scope)
-                            .chain(waiting::repos(cx))
-                            .find(|info| &info.path == path)
-                            .cloned()
-                            .unwrap_or_else(|| RepoInfo {
-                                path: path.clone(),
-                                name: String::new(),
-                                folder: path.clone(),
-                                worktree_of: None,
-                                read_only: false,
-                            });
-                        repo(&entry.scope, &info, true);
-                    }
-                    WatchPath::File(path) if Path::new(path).is_absolute() => {
-                        plan.files
-                            .entry(path.clone())
-                            .or_default()
-                            .insert(entry.scope.clone());
-                    }
-                    _ => {}
-                }
-            }
-        }
-        plan.dirs = crate::plugins::dev_dirs(cx);
-        if let Some(dirs) = cx.try_global::<DirWatchers>() {
-            plan.dirs.extend(dirs.0.iter().map(|(dir, _)| dir.clone()));
-        }
-        plan
-    }
-}
-
-struct Watch {
-    watcher: Arc<Watcher>,
-    applied: Option<Watched>,
-    rearm: bool,
-    busy: bool,
-    errors: HashSet<String>,
-    _subscriptions: [Subscription; 4],
-}
-
-impl Global for Watch {}
-
-/// Starts the watcher for the local workspace and connected clients.
-pub fn watch(cx: &mut App) {
-    if cx.has_global::<Watch>() {
-        return;
-    }
-    let (tx, mut rx) = mpsc::unbounded();
-    let watcher = match Watcher::new(move |b| _ = tx.unbounded_send(b)) {
-        Ok(watcher) => watcher,
-        Err(e) => return watch_notice(e.to_string(), cx),
-    };
-    let workspace = cx.observe(&Workspace::global(cx), |_, cx| follow(cx));
-    let projection = cx.subscribe(
-        &Workspace::global(cx),
-        |_, event: &ProjectionChanged, cx| {
-            if matches!(event, ProjectionChanged::Listing(_)) {
-                follow(cx);
-            }
-        },
-    );
-    let interests = cx.observe_global::<Interests>(follow);
-    cx.default_global::<crate::plugins::DevDirs>();
-    let dev_dirs = cx.observe_global::<crate::plugins::DevDirs>(follow);
-    cx.set_global(Watch {
-        watcher: Arc::new(watcher),
-        applied: None,
-        rearm: false,
-        busy: false,
-        errors: HashSet::new(),
-        _subscriptions: [workspace, projection, interests, dev_dirs],
-    });
-    follow(cx);
-    crate::spawn(cx, async move |cx| {
-        while let Some(b) = rx.next().await {
-            cx.update(|cx| changed(cx, b));
-        }
-    })
-    .detach();
-}
-
-/// Whether the watcher watches the workspace as it is now.
-pub fn watching(cx: &App) -> bool {
-    cx.try_global::<Watch>().is_some_and(|watch| {
-        !watch.busy && !watch.rearm && watch.applied.as_ref() == Some(&Watched::new(cx))
-    })
-}
-
-fn follow(cx: &mut App) {
-    let want = Watched::new(cx);
-    let watch = cx.global_mut::<Watch>();
-    if watch.busy {
-        return;
-    }
-    if !watch.rearm && watch.applied.as_ref() == Some(&want) {
-        watches_ready(cx);
-        return;
-    }
-    watch.busy = true;
-    watch.rearm = false;
-    let watcher = watch.watcher.clone();
-    let repos: Vec<_> = want.repos.values().cloned().collect();
-    let paths: Vec<_> = want.worktrees.iter().cloned().collect();
-    let files = want.files.keys().cloned().collect();
-    let dirs = want.dirs.clone();
-    let set = blocking::run(cx, move || watcher.set_all(&repos, &paths, &files, &dirs));
-    crate::spawn(cx, async move |cx| {
-        set.await;
-        cx.update(|cx| {
-            let current = Watched::new(cx);
-            let watch = cx.global_mut::<Watch>();
-            watch.busy = false;
-            let before = watch.applied.replace(want.clone());
-            if want == current {
-                for path in &want.worktrees {
-                    for target @ (scope, repo) in &want.targets[path] {
-                        if before.as_ref().is_none_or(|b| {
-                            !b.worktrees.contains(path) || !b.targets[path].contains(target)
-                        }) {
-                            status_in(cx, scope, repo).detach();
-                        }
-                    }
-                }
-                for (path, scopes) in &want.files {
-                    for scope in scopes {
-                        if before
-                            .as_ref()
-                            .and_then(|b| b.files.get(path))
-                            .is_none_or(|scopes| !scopes.contains(scope))
-                        {
-                            publish(cx, scope, [On::File(path.clone())].into());
-                        }
-                    }
-                }
-            }
-            follow(cx);
-        });
-    })
-    .detach();
-}
-
-fn watches_ready(cx: &App) {
-    for entry in interests(cx) {
-        if let Some(feed) = &entry.feed {
-            let mut ready = feed.ready.borrow_mut();
-            for path in entry.paths.difference(&ready) {
-                (feed.emit)(path.initial());
-            }
-            ready.clone_from(&entry.paths);
-        }
-    }
-}
-
-fn changed(cx: &mut App, b: Batch) {
-    let seen = &mut cx.global_mut::<Watch>().errors;
-    let mut errors = b.errors.into_iter().filter(|e| seen.insert(e.clone()));
-    if let Some(first) = errors.next() {
-        let more = errors.count();
-        let body = if more == 0 {
-            first
-        } else {
-            format!("{first}\n{more} more watch errors")
-        };
-        watch_notice(body, cx);
-    }
-    let want = Watched::new(cx);
-    let targets = |paths: BTreeSet<String>| {
-        paths
-            .into_iter()
-            .filter_map(|path| want.targets.get(&path))
-            .flatten()
-    };
-    for (scope, repo) in targets(b.repos) {
-        status_in(cx, scope, repo).detach();
-    }
-    for (scope, repo) in targets(b.refs) {
-        refs(cx, scope, repo);
-    }
-    for path in b.files {
-        if let Some(scopes) = want.files.get(&path) {
-            for scope in scopes {
-                publish(cx, scope, [On::File(path.clone())].into());
-            }
-        }
-    }
-    if !b.dirs.is_empty() {
-        let callbacks: Vec<_> = cx
-            .try_global::<DirWatchers>()
-            .into_iter()
-            .flat_map(|w| &w.0)
-            .filter(|(dir, _)| b.dirs.contains(dir))
-            .map(|(_, f)| f.clone())
-            .collect();
-        for f in callbacks {
-            f(cx);
-        }
-        if !crate::plugins::dev_dirs(cx).is_disjoint(&b.dirs) {
-            crate::plugins::dev_changed(cx, b.dirs);
-        }
-    }
-}
-
-fn watch_notice(body: String, cx: &mut App) {
-    let notice = Notice {
-        level: Level::Warn,
-        title: "File watching is incomplete".into(),
-        body: Some(body),
-        ..Notice::default()
-    };
-    crate::activity::notify(notice, cx);
-}
-
 #[cfg(test)]
-mod tests {
-    use gpui::TestAppContext;
-
-    use super::*;
-    use crate::wait_until;
-
-    #[cfg(unix)]
-    #[gpui::test]
-    fn waiting_and_council_share_rounds_for_a_checkout_alias(cx: &mut TestAppContext) {
-        use detached_core::git::testutil::Sandbox;
-
-        let sb = Sandbox::new();
-        sb.git(sb.dir.path(), &["init", "-q", "repo"]);
-        sb.commit(&sb.path("repo"), "f", "base\n", "initial");
-        let alias = sb.path("alias");
-        std::os::unix::fs::symlink(sb.path("repo"), &alias).unwrap();
-        let alias = alias.display().to_string();
-        sb.state.add_folder(None, alias.clone()).unwrap();
-        let other = sb.state.save_workspace("Other".into(), None).unwrap();
-        cx.update(|cx| crate::init(Arc::new(sb.state), cx));
-        wait_until(cx, |cx| crate::settings::loaded(cx) && !rescanning(cx));
-        let scope = cx.read(|cx| Workspace::get(cx).local_id().clone());
-        let rounds = cx.update(|cx| crate::council::rounds(cx, &alias));
-        wait_until(cx, |cx| {
-            waiting::Waiting::get(cx).rounds(&alias, cx).is_some()
-        });
-        cx.read(|cx| {
-            let indexed = waiting::Waiting::get(cx).rounds(&alias, cx).unwrap();
-            assert!(std::ptr::eq(
-                indexed,
-                rounds.read(cx).value.as_ref().unwrap()
-            ));
-        });
-        cx.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.switch(other.clone(), cx)));
-        wait_until(cx, |cx| {
-            Workspace::get(cx).id() == Some(&other) && !rescanning(cx)
-        });
-        let path = cx.read(|cx| Workspace::get(cx).path_key_in(&scope, &alias).to_owned());
-        cx.read(|cx| {
-            let watched = Watched::new(cx);
-            assert!(watched.targets[&path].contains(&(scope.clone(), alias.clone())));
-            assert!(watched.worktrees.is_empty());
-        });
-        let (tx, mut updates) = mpsc::unbounded();
-        let _client = cx.update(|cx| {
-            let client = watch_client(scope.clone(), move |on| _ = tx.unbounded_send(on), cx);
-            assert!(held_watches(&scope, cx).is_empty());
-            refs(cx, &scope, &alias);
-            assert!(rounds.read(cx).loading());
-            client
-        });
-        assert!(updates.try_recv().unwrap() == On::Refs(path));
-    }
-
-    #[cfg(unix)]
-    #[gpui::test]
-    fn host_edits_reload_two_clients_and_closing_one_preserves_the_other_watch(
-        cx: &mut TestAppContext,
-    ) {
-        use detached_core::git::testutil::Sandbox;
-
-        use crate::remote::{LinkState, Remote};
-        use crate::resource::{Interest, Policy};
-
-        let sb = Sandbox::new();
-        sb.git(sb.dir.path(), &["init", "-q", "repo"]);
-        let path = sb.path("repo");
-        sb.commit(&path, "f", "base\n", "initial");
-        let repo = path.display().to_string();
-        let file = path.join("f");
-        sb.state.add_folder(None, repo.clone()).unwrap();
-        let other = sb.state.save_workspace("Other".into(), None).unwrap();
-        let mut host = cx.new_app();
-        host.update(|cx| crate::init(Arc::new(sb.state), cx));
-        wait_until(&mut host, |cx| {
-            crate::settings::loaded(cx) && !rescanning(cx)
-        });
-        let local = host.read(|cx| Workspace::get(cx).local_id().clone());
-        host.update(|cx| {
-            Workspace::global(cx).update(cx, |w, cx| w.switch(other.clone(), cx));
-        });
-        wait_until(&mut host, |cx| {
-            Workspace::get(cx).local_id().workspace == other && !rescanning(cx)
-        });
-        let _first_dir = crate::boot(cx);
-        let mut second = cx.new_app();
-        let _second_dir = crate::boot(&mut second);
-        let connect = |host: &TestAppContext, app: &mut TestAppContext| {
-            let remote = host.read(|server| {
-                app.update(|cx| {
-                    Remote::loopback("host".into(), local.workspace.clone(), server, cx)
-                })
-            });
-            wait_until(app, |cx| remote.read(cx).state() == &LinkState::Online);
-            remote
-        };
-        let first = connect(&host, cx);
-        let last = connect(&host, &mut second);
-        let file_interest = cx.update(|cx| {
-            let scope = first.read(cx).scope().clone();
-            let repo = repo.clone();
-            let r = resource::named(
-                cx,
-                scope,
-                "file counts".into(),
-                Policy {
-                    fresh_for: None,
-                    poll: None,
-                },
-                vec![On::File(file.display().to_string())],
-                move |scope, cx| scope.working_line_counts(cx, repo.clone()),
-            );
-            Interest::new(r, cx)
-        });
-        let repo_interest = second.update(|cx| {
-            let scope = last.read(cx).scope().id().clone();
-            Workspace::global(cx).update(cx, |w, cx| w.switch_scope(&scope, cx));
-            let r = crate::repo::working_line_counts(cx, &repo);
-            Interest::new(r, cx)
-        });
-        let repo_watch = WatchPath::Repo(repo.clone());
-        let file_watch = WatchPath::File(file.display().to_string());
-        let _shared_repo = cx.update(|cx| {
-            let scope = first.read(cx).scope().id().clone();
-            hold(scope, [repo_watch.clone()].into(), cx)
-        });
-        wait_until(&mut host, |cx| {
-            held_watches(&local, cx) == [repo_watch.clone(), file_watch.clone()].into()
-                && watching(cx)
-        });
-        std::fs::write(&file, "base\none\n").unwrap();
-        let lines = |i: &Interest<detached_core::types::WorkingLineCounts>, cx: &App| {
-            i.read(cx)
-                .value
-                .as_ref()
-                .and_then(|counts| counts.get("f"))
-                .copied()
-                .flatten()
-        };
-        crate::wait_watched(cx, |cx| lines(&file_interest, cx) == Some((1, 0)));
-        crate::wait_watched(&mut second, |cx| lines(&repo_interest, cx) == Some((1, 0)));
-
-        drop(first);
-        cx.update(|_| {});
-        wait_until(&mut host, |cx| {
-            held_watches(&local, cx) == [repo_watch.clone()].into() && watching(cx)
-        });
-        let mirrored_status = |cx: &App| Repo::get(cx, &repo).and_then(|r| r.status.clone());
-        crate::wait_on(
-            &mut second,
-            std::time::Duration::from_secs(30),
-            |cx| {
-                (
-                    mirrored_status(cx),
-                    host.read(|cx| Repo::get_in(cx, &local, &repo).and_then(|r| r.status.clone())),
-                )
-            },
-            |(status, _)| {
-                status
-                    .as_ref()
-                    .and_then(|result| result.as_ref().ok())
-                    .is_some_and(|s| s.changes.len() == 1)
-            },
-        );
-        let before = second.read(mirrored_status);
-        std::fs::write(&file, "base\none\ntwo\n").unwrap();
-        crate::wait_watched(&mut second, |cx| lines(&repo_interest, cx) == Some((2, 0)));
-        assert_eq!(second.read(mirrored_status), before);
-        assert_eq!(cx.read(|cx| lines(&file_interest, cx)), Some((1, 0)));
-
-        let first = connect(&host, cx);
-        wait_until(cx, |cx| lines(&file_interest, cx) == Some((2, 0)));
-        wait_until(&mut host, |cx| {
-            held_watches(&local, cx).contains(&file_watch) && watching(cx)
-        });
-        drop(first);
-        cx.update(|_| {});
-        drop(last);
-        second.update(|_| {});
-        crate::wait_on(
-            &mut host,
-            std::time::Duration::from_secs(30),
-            |cx| (held_watches(&local, cx), watching(cx)),
-            |(paths, ready)| paths.is_empty() && *ready,
-        );
-        host.read(|cx| {
-            let watch = cx.global::<Watch>().applied.as_ref().unwrap();
-            assert!(watch.worktrees.is_empty());
-        });
-    }
-
-    #[gpui::test]
-    fn a_refused_watch_raises_one_warning(cx: &mut TestAppContext) {
-        let _dir = crate::boot(cx);
-        cx.update(|cx| {
-            watch(cx);
-            for _ in 0..2 {
-                changed(
-                    cx,
-                    Batch {
-                        errors: ["watch refused for settings".into()].into(),
-                        ..Batch::default()
-                    },
-                );
-            }
-            let notices = &Activity::global(cx).read(cx).notices;
-            assert_eq!(notices.len(), 1);
-            assert_eq!(notices[0].level, Level::Warn);
-            assert_eq!(notices[0].title, "File watching is incomplete");
-            assert_eq!(
-                notices[0].body.as_deref(),
-                Some("watch refused for settings")
-            );
-        });
-    }
-
-    #[gpui::test]
-    fn activation_loads_the_statuses_loaded_before_the_window_went_away_and_a_rescan_all(
-        cx: &mut TestAppContext,
-    ) {
-        let sb = detached_core::git::testutil::Sandbox::new();
-        let repo = sb.path("ws/a");
-        std::fs::create_dir_all(&repo).unwrap();
-        sb.git(&repo, &["init", "-q"]);
-        let detached_core::git::testutil::Sandbox { dir: _dir, state } = sb;
-        state
-            .add_folder(None, repo.parent().unwrap().display().to_string())
-            .unwrap();
-        cx.update(|cx| crate::init(std::sync::Arc::new(state), cx));
-        wait_until(cx, |cx| {
-            !rescanning(cx) && cx.try_global::<Loaded>().is_some()
-        });
-        let loads = std::rc::Rc::new(std::cell::Cell::new(0));
-        let n = loads.clone();
-        let _s = cx.update(|cx| {
-            cx.subscribe(&Workspace::global(cx), move |_, e, _| {
-                if matches!(e, crate::workspace::Event::Status(_)) {
-                    n.set(n.get() + 1)
-                }
-            })
-        });
-        let run = |cx: &mut TestAppContext, f: fn(&mut App)| {
-            cx.update(f);
-            wait_until(cx, |cx| !rescanning(cx));
-            loads.get()
-        };
-        assert_eq!(run(cx, activated), 0);
-        cx.update(deactivated);
-        assert_eq!(run(cx, activated), 1);
-        assert_eq!(run(cx, activated), 1);
-        cx.update(deactivated);
-        let repo = cx.read(|cx| Workspace::get(cx).repos()[0].path.clone());
-        let load = cx.update(|cx| status(cx, &repo));
-        cx.foreground_executor().block_test(load);
-        assert_eq!(run(cx, activated), 3, "a load while away counts as old");
-        assert_eq!(run(cx, rescan), 4);
-    }
-
-    #[gpui::test]
-    fn activated_with_watcher_reloads_watched_status_once_and_does_not_reemit_file_events(
-        cx: &mut TestAppContext,
-    ) {
-        let sb = detached_core::git::testutil::Sandbox::new();
-        let path = sb.path("ws/a");
-        std::fs::create_dir_all(&path).unwrap();
-        sb.git(&path, &["init", "-q"]);
-        sb.commit(&path, "f", "base\n", "initial");
-        let file = path.join("f").display().to_string();
-        let wt = sb.path("wt").display().to_string();
-        sb.git(&path, &["worktree", "add", "-qb", "topic", &wt]);
-        let detached_core::git::testutil::Sandbox { dir: _dir, state } = sb;
-        state
-            .add_folder(None, path.parent().unwrap().display().to_string())
-            .unwrap();
-        cx.update(|cx| crate::init(Arc::new(state), cx));
-        wait_until(cx, |cx| {
-            !rescanning(cx) && cx.try_global::<Loaded>().is_some()
-        });
-        let (scope, repo) = cx.read(|cx| {
-            let w = Workspace::get(cx);
-            (w.scope().clone(), w.repos()[0].path.clone())
-        });
-        let (_repo_watch, _file_interest, file_res) = cx.update(|cx| {
-            watch(cx);
-            let repo_watch = hold(
-                scope.id().clone(),
-                [WatchPath::Repo(repo.clone()), WatchPath::Repo(wt.clone())].into(),
-                cx,
-            );
-            let r = resource::named(
-                cx,
-                scope,
-                "watch-file-test".into(),
-                crate::resource::Policy {
-                    fresh_for: None,
-                    poll: None,
-                },
-                vec![On::File(file)],
-                |_, _| Task::ready(Ok(())),
-            );
-            let held = crate::resource::Interest::new(r.clone(), cx);
-            (repo_watch, held, r)
-        });
-        wait_until(cx, |cx| {
-            watching(cx)
-                && !rescanning(cx)
-                && !status_loading(cx, &repo)
-                && !status_loading(cx, &wt)
-                && !file_res.read(cx).loading()
-        });
-        cx.run_until_parked();
-        let file_before = cx.read(|cx| file_res.read(cx).loads());
-        let status_loads = std::rc::Rc::new(RefCell::new(Vec::<String>::new()));
-        let seen_status = status_loads.clone();
-        let _sub = cx.update(|cx| {
-            cx.subscribe(&Workspace::global(cx), move |_, e, _| {
-                if let crate::workspace::Event::Status(p) = e {
-                    seen_status.borrow_mut().push(p.clone());
-                }
-            })
-        });
-
-        cx.update(activated);
-        wait_until(cx, |cx| {
-            !rescanning(cx)
-                && watching(cx)
-                && !status_loading(cx, &repo)
-                && !status_loading(cx, &wt)
-        });
-        cx.run_until_parked();
-        assert!(status_loads.borrow().is_empty());
-        assert_eq!(cx.read(|cx| file_res.read(cx).loads()), file_before);
-
-        cx.update(deactivated);
-        cx.update(activated);
-        wait_until(cx, |cx| {
-            !rescanning(cx)
-                && watching(cx)
-                && !status_loading(cx, &repo)
-                && !status_loading(cx, &wt)
-        });
-        cx.run_until_parked();
-        let mut got = status_loads.borrow().clone();
-        got.sort();
-        let mut want = vec![repo, wt];
-        want.sort();
-        assert_eq!(got, want);
-        assert_eq!(cx.read(|cx| file_res.read(cx).loads()), file_before);
-    }
-
-    #[gpui::test]
-    fn rescans_called_before_a_pass_starts_fold_into_it(cx: &mut TestAppContext) {
-        let _dir = crate::boot(cx);
-        cx.update(|cx| {
-            (0..3).for_each(|_| rescan(cx));
-            let r = cx.global::<Rescan>();
-            assert!(r.running && r.again);
-        });
-        wait_until(cx, |cx| !rescanning(cx));
-        assert!(!cx.read(|cx| cx.global::<Rescan>().again));
-    }
-
-    #[gpui::test]
-    fn older_status_loads_are_rejected_and_other_repos_stay_independent(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            let scope = ScopeId::local("workspace".into());
-            let a1 = bump_status(cx, &scope, "/a");
-            let b1 = bump_status(cx, &scope, "/b");
-            let a2 = bump_status(cx, &scope, "/a");
-            assert!(!accept_status(cx, &scope, "/a", a1));
-            assert!(accept_status(cx, &scope, "/a", a2));
-            assert!(accept_status(cx, &scope, "/b", b1));
-            // An alias resolving to the canonical key supersedes older loads on it.
-            let alias = bump_status(cx, &scope, "/alias");
-            assert!(accept_status(cx, &scope, "/b", alias));
-            assert!(!accept_status(cx, &scope, "/b", b1));
-        });
-    }
-
-    #[gpui::test]
-    fn watch_dir_notifies_on_edits(cx: &mut TestAppContext) {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let dir = crate::boot(cx);
-        let watched = dir.path().join("themes");
-        std::fs::create_dir_all(&watched).unwrap();
-        let hits = Arc::new(AtomicUsize::new(0));
-        let count = hits.clone();
-        cx.update(|cx| {
-            watch_dir(
-                &watched,
-                move |_| _ = count.fetch_add(1, Ordering::SeqCst),
-                cx,
-            );
-            watch(cx);
-        });
-        wait_until(cx, watching);
-        std::fs::write(watched.join("a.json"), "{}").unwrap();
-        crate::wait_watched(cx, |_| hits.load(Ordering::SeqCst) >= 1);
-    }
-}
+mod tests;

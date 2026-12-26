@@ -34,6 +34,7 @@ fn scroll_down(cx: &mut VisualTestContext, id: impl Into<ElementId>, dy: f32) {
 fn show(cx: &mut VisualTestContext, name: &str) {
     cx.workspace(|w, cx| {
         let repo = w
+            .view(cx)
             .repos()
             .iter()
             .find(|r| r.name == name)
@@ -129,7 +130,7 @@ fn mr_list_virtualizes_and_supports_arrow_key_navigation(cx: &mut TestAppContext
     }
     assert_eq!(
         label(cx, "pipeline.explanation").as_deref(),
-        Some("The CI pipeline passed.")
+        Some("Pipeline passed")
     );
 
     for _ in 0..49 {
@@ -142,13 +143,13 @@ fn mr_list_virtualizes_and_supports_arrow_key_navigation(cx: &mut TestAppContext
     assert!(cx.find(("mr", 50u64)).is_none());
     assert_eq!(
         label(cx, "pipeline.explanation").as_deref(),
-        Some("The CI pipeline failed.")
+        Some("Pipeline failed")
     );
 
     cx.press("up");
     assert_eq!(
         label(cx, "pipeline.explanation").as_deref(),
-        Some("The CI pipeline passed.")
+        Some("Pipeline passed")
     );
 }
 

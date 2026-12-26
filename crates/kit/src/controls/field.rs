@@ -1,5 +1,6 @@
 //! Where a person types: a field of one line, an area that grows, a search.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::base::TestSupportExt;
@@ -18,7 +19,7 @@ pub use gpui_kit::base::input::{
 };
 
 use super::menu::ContextMenu;
-use super::{context_menu, icon_button, item, menu};
+use super::{Menu, context_menu, icon_button, item, menu};
 use crate::basis::{Icon, column, edged, small};
 use crate::caret::{GLIDE, around};
 use crate::theme::{Colors, Tone, colors};
@@ -119,10 +120,14 @@ impl<M: InputModeKind> Field<M> {
     }
 }
 
+/// Adds to a menu what its place alone can do.
+pub(crate) type More = Rc<dyn Fn(Menu, &mut App) -> Menu>;
+
 /// `text`, which shows `state`, with a menu for what can be done to a text.
 pub(crate) fn edits<M: InputModeKind>(
     state: &Entity<InputBaseState<M>>,
     text: impl IntoElement,
+    more: Option<More>,
     window: &mut Window,
     cx: &mut App,
 ) -> ContextMenu {
@@ -147,15 +152,19 @@ pub(crate) fn edits<M: InputModeKind>(
         };
         let copy = act("Copy", "secondary-c", Box::new(Copy)).disabled(!copyable);
         let all = act("Select all", "secondary-a", Box::new(SelectAll));
+        let more = |all: Menu, cx: &mut App| match &more {
+            Some(more) => more(all.line(), cx),
+            None => all,
+        };
         if !editable {
-            return menu().item(copy).item(all);
+            return more(menu().item(copy).item(all), cx);
         }
         let redo = if cfg!(target_os = "macos") {
             "secondary-shift-z"
         } else {
             "secondary-y"
         };
-        menu()
+        let all = menu()
             .item(act("Undo", "secondary-z", Box::new(Undo)))
             .item(act("Redo", redo, Box::new(Redo)))
             .line()
@@ -163,7 +172,8 @@ pub(crate) fn edits<M: InputModeKind>(
             .item(copy)
             .item(act("Paste", "secondary-v", Box::new(Paste)))
             .line()
-            .item(all)
+            .item(all);
+        more(all, cx)
     };
     context_menu(id, text, make).focus(focus.read(cx).clone())
 }
@@ -255,7 +265,7 @@ impl<M: InputModeKind> RenderOnce for Field<M> {
                 self.trail
                     .map(|t| div().flex_none().mr(-space::MD + space::XS / 2.).child(t)),
             );
-        let place = edits(&self.state, place, window, cx);
+        let place = edits(&self.state, place, None, window, cx);
         column()
             .gap(space::XS)
             .w_full()

@@ -126,7 +126,7 @@ fn one_suggestion_with_the_number_behind_it_and_none_from_few_findings() {
     cost.insert((By::Model, "sonnet".into()), model(2, 2_000_000));
     assert_eq!(
         suggest(&cost).unwrap(),
-        "Seat more roles on sonnet: opus spent 4.0 M per fixed finding, sonnet 1.0 M."
+        "Seat more roles on sonnet: opus spent 4.0M per fixed finding, sonnet 1.0M."
     );
     let role = Row {
         raised: 5,
@@ -173,6 +173,7 @@ fn find_stage_scouts_count_tokens_under_mode_only() {
             depth: Default::default(),
             lenses: vec![],
             session: None,
+            who: Default::default(),
         })),
     );
     s.apply(
@@ -183,6 +184,7 @@ fn find_stage_scouts_count_tokens_under_mode_only() {
             lenses: vec![SCOUT_ROLE.into()],
             stage: Stage::Find,
             model: "haiku".into(),
+            effort: "high".into(),
             actual: None,
             attempt: 1,
             session: None,

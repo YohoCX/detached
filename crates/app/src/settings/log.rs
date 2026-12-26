@@ -10,7 +10,7 @@ use kernel::activity::{Activity, Level, Logged};
 use kit::Tone;
 use kit::basis::{code, column, row};
 use kit::colors;
-use kit::controls::{copy, dot};
+use kit::controls::{button, copy, dot};
 use kit::patterns::{empty, list_row, sheet};
 use kit::tokens::{radius, space};
 
@@ -125,8 +125,9 @@ impl Render for LogSheet {
             .cloned()
             .collect();
         let close = self.close.clone();
-        let body = if entries.is_empty() {
-            empty("Nothing has gone wrong.").into_any_element()
+        let modal = sheet("settings.log.sheet", "Log", move |w, cx| close(w, cx)).wide();
+        let modal = if entries.is_empty() {
+            modal.child(empty("Nothing has gone wrong."))
         } else {
             let now = crate::util::now();
             let rows: Vec<_> = entries
@@ -134,11 +135,12 @@ impl Render for LogSheet {
                 .enumerate()
                 .map(|(ix, entry)| self.entry_rows(ix, entry, now, cx))
                 .collect();
-            column().w_full().gap_0().children(rows).into_any_element()
+            let clear = button("settings.log.clear", "Clear")
+                .on_click(|_, _, cx| Activity::global(cx).update(cx, |a, cx| a.clear_log(cx)));
+            modal
+                .child(column().w_full().gap_0().children(rows))
+                .act(clear)
         };
-        let modal = sheet("settings.log.sheet", "Log", move |w, cx| close(w, cx))
-            .wide()
-            .child(body);
         div()
             .on_key_down(|e: &KeyDownEvent, _, cx| {
                 if e.keystroke.key == "escape" {

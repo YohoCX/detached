@@ -16,8 +16,8 @@ Settings. The repository row shows auto-fetch errors.
 
 - `autofetch::set_manual_batch(running, cx)` — marks a manual bulk fetch or pull so ticks skip.
 - `pull::auto_fetch_seconds(settings)` — `git.autoFetchSeconds`, default 300; zero disables.
-- `pull::set_auto_fetch_seconds(state, seconds)` — saves it (`SettingsEdit::AutoFetchSeconds`).
-- `api::auto_fetch(state, repo, op_id)` — `Ok(false)` when it skipped a busy repo.
+- `api::auto_fetch(state, repo, op_id)` — `Ok(None)` when it skipped a busy repo, else whether it
+  moved a ref and how it ended.
 
 ## Flow
 
@@ -28,8 +28,8 @@ Settings. The repository row shows auto-fetch errors.
 3. A round fetches up to four repos at a time, one per Git common directory (linked worktrees
    share it), with `git fetch --all --no-write-fetch-head --no-recurse-submodules`. Each repo
    rechecks the skip conditions.
-4. A fetch that ran sets or clears `Repo::auto_fetch_error`, and `invalidate::fetched` refreshes
-   status and sends `On::Fetched` for every checkout of that family, locally and to mirror clients.
+4. A fetch that ran sets or clears `Repo::auto_fetch_error`. If it moved a remote branch or a tag,
+   `invalidate::fetched` refreshes status and sends `On::Fetched` for every checkout of that family, locally and to mirror clients.
 
 ## Gotchas
 

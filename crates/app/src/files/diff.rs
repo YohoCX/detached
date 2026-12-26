@@ -56,7 +56,6 @@ pub struct DiffView {
     at: Option<Line>,
     /// The next text that lands puts the cursor on its first change.
     reveal: bool,
-    target: Option<Line>,
     /// The dock viewer that requested keyboard focus when this diff is ready.
     pub(super) focus_viewer: Option<EntityId>,
     hovered: Option<Line>,
@@ -115,7 +114,6 @@ impl DiffView {
             goto: None,
             at: None,
             reveal: true,
-            target: None,
             focus_viewer: None,
             hovered: None,
             _numbers: None,
@@ -123,15 +121,6 @@ impl DiffView {
         };
         view.show(doc, cx);
         view
-    }
-
-    pub fn reveal_line(&mut self, line: u32, cx: &mut Context<Self>) {
-        let line = Line::new(Half::New, line as usize);
-        self.target = Some(line);
-        if self.is_diff(cx) && self.patch.read(cx).of.is_some() {
-            self.target = None;
-            self.move_to(line, cx);
-        }
     }
 
     pub fn raise(&self, cx: &App) {
@@ -149,7 +138,7 @@ impl DiffView {
         self.reveal = true;
         if doc != self.doc {
             self.focus_viewer = None;
-            (self.hovered, self.at, self.target) = (None, None, None);
+            (self.hovered, self.at) = (None, None);
             self.doc = doc.clone();
         }
         let fresh = self.patch.read(cx).doc.as_ref() != Some(&doc);
@@ -172,10 +161,9 @@ impl DiffView {
             return cx.notify();
         }
         let first = std::mem::take(&mut self.reveal);
-        match self.target.take() {
-            Some(line) => self.move_to(line, cx),
-            None if first || self.at.is_none() => self.start(cx),
-            None => cx.notify(),
+        match first || self.at.is_none() {
+            true => self.start(cx),
+            false => cx.notify(),
         }
     }
 
@@ -455,12 +443,8 @@ impl DiffView {
                 .get_or_insert_with(|| cx.new(|cx| Code::new(window, cx)))
                 .clone();
             let keep = !std::mem::take(&mut self.reveal);
-            let target = self.target.take();
             code.update(cx, |c, cx| {
                 c.set(&self.doc.path, Some(&text), keep, window, cx);
-                if let Some(line) = target {
-                    c.reveal(line.number as u32, 1, true, window, cx);
-                }
             });
         }
         if self._numbers.is_none() {

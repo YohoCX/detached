@@ -7,6 +7,7 @@ use detached_core::host::{Act, WorkAct};
 use detached_core::inbox::{Dispatch, GitSnapshot, ObservedActivity, WorkerOutcome};
 use detached_core::plugins::PluginFilter;
 use detached_core::run_record::{self, Estimate, Scope};
+use detached_core::said::Why;
 use detached_core::sessions;
 use detached_core::settings::WorkLimit;
 use detached_core::types::RepoInfo;
@@ -16,10 +17,8 @@ use gpui::{App, AsyncApp, Entity, Subscription, Task};
 use serde_json::{Value, json};
 
 use super::{End, Item, OpenOpts, Session, State, Worker};
-use crate::calls::ScopeId;
-use crate::resource::On;
 use crate::settings::Settings;
-use crate::{blocking, inbox, invalidate};
+use crate::{blocking, inbox};
 
 pub const KIND: &str = "work";
 const CANCELLED: &str = "The turn ended or was stopped before the worker started.";
@@ -33,35 +32,32 @@ pub(super) fn policy(cx: &App) -> Result<CouncilStart, String> {
 }
 
 pub(super) fn provider(id: &str, cx: &App) -> Result<&'static Provider, String> {
-    let mut known = adapters::PROVIDERS.iter();
-    let provider = known
-        .find(|p| p.id == id)
-        .ok_or_else(|| format!("No provider {id}."))?;
     let config: adapters::Config = Settings::get(cx).block(adapters::BLOCK).unwrap_or_default();
-    match config.shows(provider) {
-        true => Ok(provider),
-        false => Err(format!(
-            "{} is off in Settings › Installed agents.",
-            provider.name
-        )),
+    config.on(id).map_err(|e| e.to_string())
+}
+
+fn most(cx: &App) -> usize {
+    match WorkLimit::read(Settings::get(cx)) {
+        WorkLimit::Most(most) => most,
+        _ => usize::MAX,
     }
 }
 
-/// Whether one more worker may start under the owner's limit.
-fn room(cx: &App) -> Result<(), String> {
-    let WorkLimit::Most(most) = WorkLimit::read(Settings::get(cx)) else {
-        return Ok(());
-    };
+/// How many more workers and participants of Councils may start under the owner's limit, which
+/// counts them over the whole app.
+pub(crate) fn room(cx: &App) -> usize {
     let working = super::all(cx).filter(|s| {
         let s = s.read(cx);
-        s.is_worker() && matches!(s.state, State::Starting | State::Running)
+        let council = s.seat.as_ref().is_some_and(|s| s.who.council.is_some());
+        (council || matches!(s.worker, Some(Worker::Brief)))
+            && matches!(s.state, State::Starting | State::Running)
     });
-    if working.count() < most {
-        return Ok(());
-    }
-    Err(format!(
-        "The user lets {most} workers run at once; start this one when another finishes."
-    ))
+    most(cx).saturating_sub(working.count() + super::plan::places(cx))
+}
+
+/// What a task says while there is no room for its worker.
+pub(super) fn waits(cx: &App) -> Why {
+    format!("Waits: {} at work at once", most(cx)).into()
 }
 
 /// The worker's spec: `agent`'s choices, the rest from the conductor's chat. Another provider
@@ -250,19 +246,13 @@ pub(super) fn start(
         Err(e) => return Task::ready(Err(e)),
     };
     let model = model_of(s, &asked);
-    let reservation = super::mission::reserve(s, Act::Work(act.clone()), cx);
     crate::spawn_or(
         cx,
         || Err("The session closed.".into()),
         async move |cx| {
-            let (mission_revision, receipt) = match reservation.await? {
-                super::mission::Launch::Started(result) => return Ok(result),
-                super::mission::Launch::Start { revision, receipt } => (revision, receipt),
-            };
             let (checkout, estimate) =
                 prepare(&owner, &repo, act.scope.zip(model), &asked, cx).await?;
             let answer = cx.update(|cx| {
-                check_plan(cx, &repo)?;
                 if policy(&me, cx)? != CouncilStart::Ask {
                     return Ok::<_, String>(None);
                 }
@@ -286,15 +276,15 @@ pub(super) fn start(
                     blocking::run(cx, move || GitSnapshot::capture(&core, Path::new(&path)))
                 })
                 .await;
-            let workspace = owner.0.clone();
-            cx.update(|cx| {
-                policy(&me, cx)?;
-                check_plan(cx, &repo)
-            })?;
             let mut worker = cx.update(|cx| {
                 policy(&me, cx)?;
-                room(cx)?;
-                check_plan(cx, &repo)?;
+                if room(cx) == 0 {
+                    return Err(format!(
+                        "The user lets {} workers and participants of Councils work at once; \
+                         start this one when another finishes.",
+                        most(cx)
+                    ));
+                }
                 let spec = spec(me.read(cx), &repo, &act.agent, cx)?;
                 let plugins = me.read(cx).worker_plugins(act.plugins.as_deref());
                 Ok::<_, String>(Live::open(
@@ -319,7 +309,6 @@ pub(super) fn start(
                     conductor: conductor.clone(),
                     checkout: repo.clone(),
                     brief: act.brief.clone(),
-                    revision: mission_revision,
                     started_at: Some(detached_core::os::now()),
                     baseline: Some(baseline),
                     ..Dispatch::default()
@@ -339,13 +328,6 @@ pub(super) fn start(
                 let mut result = json!({"worker": id, "repo": repo});
                 if act.scope.is_some() {
                     result["estimate"] = json!(estimate);
-                }
-                if let Some(receipt) = receipt {
-                    if let Err(error) = receipt.save(result.clone()) {
-                        inbox::forget(cx, id).detach();
-                        return Err(error.to_string());
-                    }
-                    invalidate::publish(cx, &ScopeId::local(workspace), [On::Mission].into());
                 }
                 worker.begin(prompt(&act.brief), act.scope, cx);
                 me.update(cx, |s, cx| s.acted(Act::Work(act), cx));
@@ -477,10 +459,6 @@ fn follow(mut worker: Live, id: String, conductor: String, mut dispatch: Dispatc
         cx.update(|cx| worker.session.update(cx, Session::end));
     })
     .detach();
-}
-
-fn check_plan(cx: &App, repo: &str) -> Result<(), String> {
-    super::plan_loop::holder(cx, repo).map_or(Ok(()), Err)
 }
 
 fn last_action(session: &Session) -> Option<String> {

@@ -150,7 +150,7 @@ pub(crate) fn input(cx: &mut App, input: Input<'_>) {
                 }
                 Input::Reconnected(route) => scope.as_ref() == Some(route.id()),
                 Input::Activated => true,
-                Input::Reset(On::MrRemote(_)) | Input::On(On::ChatHistory) => {
+                Input::Reset(On::MrRemote(_)) | Input::On(On::ChatHistory | On::Turns) => {
                     scope.as_ref().is_none_or(ScopeId::is_local)
                 }
                 Input::On(_) | Input::Reset(_) => scope.is_none(),

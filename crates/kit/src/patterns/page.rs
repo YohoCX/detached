@@ -6,7 +6,7 @@ use gpui_kit::{
     RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
 
-use crate::basis::{column, row, scroll, title};
+use crate::basis::{Scroll, column, row, scroll, title};
 use crate::tokens::{space, width};
 
 #[derive(IntoElement)]
@@ -27,6 +27,13 @@ pub fn page(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Page {
         actions: Vec::new(),
         body: Vec::new(),
     }
+}
+
+/// The body of a page whose name stands elsewhere, as in a tab of it.
+pub fn page_body(id: impl Into<ElementId>, body: Div) -> Scroll {
+    let inner = body.w_full().max_w(width::page());
+    let place = row().items_start().justify_center().p(space::XL);
+    scroll(id, place.child(inner))
 }
 
 impl Page {

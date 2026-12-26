@@ -154,29 +154,6 @@ impl<'a> Node<'a> {
 }
 
 impl<'a> Ctx<'a> {
-    pub(super) fn mission(&self) -> Result<Option<&Value>, String> {
-        let Some(owner) = &self.snap.mission else {
-            return Ok(None);
-        };
-        self.mission.get_or_init(|| {
-            let core = self.snap.core.as_deref().ok_or("The mission store is unavailable.")?;
-            let mission = detached_core::sessions::mission::get(core, owner).map_err(|e| e.to_string())?;
-            let playbook = mission.brief.playbook.as_deref().unwrap_or({
-                if !mission.brief.decisions.is_empty() { "brainstorm" }
-                else if !mission.brief.loops.is_empty() { "loop" }
-                else { "work" }
-            });
-            Ok(json!({
-                "revision": mission.revision, "stage": mission.stage(), "goal": mission.brief.goal,
-                "limits": mission.brief.limits, "acceptance": mission.brief.acceptance,
-                "verification": mission.brief.verification, "missing": mission.missing(),
-                "decisions": mission.brief.decisions, "playbook": playbook, "nextStep": mission.next_step(),
-                "approvedBy": mission.approval.as_ref().map(|_| "owner"),
-                "approvedAt": mission.approval.as_ref().map(|approval| approval.at.to_string()),
-            }))
-        }).as_ref().map(Some).map_err(String::clone)
-    }
-
     pub(super) fn read_revision(
         &self,
         repo: &std::path::Path,

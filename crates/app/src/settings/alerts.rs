@@ -2,11 +2,12 @@
 
 use gpui_kit::{AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, Window};
 use kernel::ui_state;
-use kit::controls::segmented;
+use kit::controls::{segmented, toggle};
 use kit::patterns::{setting, settings, settings_page};
 use serde::{Deserialize, Serialize};
 
 const KEY: &str = "alerts.tell";
+const WINDOW: &str = "alerts.answerWindow";
 /// What 0.10 kept: whether a wait shows in the background.
 const BEFORE: &str = "waiting.desktopAlerts";
 
@@ -31,6 +32,17 @@ pub fn tell(cx: &App) -> Tell {
     })
 }
 
+/// Whether an ask is answered in a window of its own while Detached is behind.
+pub fn answers_over_apps(cx: &App) -> bool {
+    ui_state::get(WINDOW, cx).unwrap_or(cfg!(target_os = "macos"))
+}
+
+fn set(key: &str, to: impl Serialize, cx: &mut Context<Page>) {
+    ui_state::set(key, to, cx);
+    cx.defer(crate::shell::popups::alerts::refresh);
+    cx.notify();
+}
+
 struct Page;
 
 pub(super) fn page(_: &mut Window, cx: &mut App) -> AnyView {
@@ -43,16 +55,25 @@ impl Render for Page {
         let choice = segmented("settings.tell", "Tell me", TELLS.map(|t| t.1))
             .picked(TELLS.iter().position(|t| t.0 == now).unwrap_or(0))
             .on_pick(cx.processor(|_, n: usize, _, cx| {
-                ui_state::set(KEY, TELLS[n].0, cx);
-                cx.defer(crate::shell::popups::alerts::refresh);
-                cx.notify();
+                set(KEY, TELLS[n].0, cx);
             }));
+        let window = toggle("settings.answers", "Answer over other apps")
+            .on(answers_over_apps(cx))
+            .disabled(now == Tell::Never)
+            .on_change(cx.processor(|_, on: bool, _, cx| {
+                set(WINDOW, on, cx);
+            }));
+        let window = setting("settings.answer", "Answer over other apps")
+            .about("What an agent asks comes in a small window in the corner")
+            .control(window);
         settings_page("settings.alerts", "Alerts", []).child(
-            settings().child(
-                setting("settings.alert", "Tell me")
-                    .about("While Detached is in the background")
-                    .control(choice),
-            ),
+            settings()
+                .child(
+                    setting("settings.alert", "Tell me")
+                        .about("While Detached is in the background")
+                        .control(choice),
+                )
+                .children(cfg!(target_os = "macos").then_some(window)),
         )
     }
 }

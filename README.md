@@ -60,17 +60,19 @@ needs WSL, which is not built yet, so it refuses to start there.
 - **Home** starts work from one field: say what to do, pick repositories and the agent. Under it stands what
   needs you, answered in place, finished work with its next step, and the repositories with something to do.
 - **Repositories** lists every repository with its branch and changes. A repository opens on its files, the
-  tree at the left and the open file at the right, with its log, changes, processes and settings in tabs.
+  tree at the left and the open file at the right, with its log, changes, worktrees, processes, what it
+  shares and its settings in tabs.
 - **Changes, Terminal and New chat** on Home work on all repositories in their own folders. A mission works in
   worktrees of its own; `Adopt worktrees…` takes over existing ones.
 - **Files** open for reading from the tree, the file manager or `detached <file>`; `Edit` begins editing and
   Cmd+S saves. With the HTTP plugin a `.http` file is a form: fill in what is missing and press `Send`.
-  Auto-fetch refreshes the Git refs of the selected workspace every five
-  minutes; turn it off on a repository's page in Settings.
+  Auto-fetch refreshes the Git refs of the open workspaces every five
+  minutes; turn it off in Settings › Repositories, for all or for one.
 - **Merge requests, Pipelines and Issues** stand behind More, for GitHub, GitLab and Jira, self-hosted
   instances included.
 
 Cmd+K finds a mission or a tab, Cmd+Shift+P an action, Cmd+J the next thing that waits for you.
+Cmd+Shift+N opens another window, with a workspace of its own.
 Cmd+Shift+Space shows the next keys of the leader sequence, and `f` puts two-letter labels on visible
 controls when navigating. On Linux use Ctrl in place of Cmd, with Ctrl+Shift+K for the switcher. Change
 shortcuts in Settings › Keys or in `keymap.json`. [Default keymap](docs/KEYMAP.md)
@@ -84,9 +86,9 @@ Enable and check your installed CLI in Settings › Installed agents. Use Claude
 Codex 0.166.0 or later, or Antigravity 1.5.0 or later. Repository hooks, permissions and skills
 require per-repo trust.
 
-- **A mission is one chat** with its tools in a panel at the right: Mission, Changes, Checks, Team, Files and
-  more behind the plus. The foot of the panel holds the one next step: commit, open merge requests, wait for
-  checks, merge.
+- **A mission is one chat** with its tools in a panel at the right: Mission, Changes and Files, with Checks,
+  Agents and more behind the plus. A card over the panel says what comes next: open merge requests, fix a check,
+  finish. Agents merge; you can too, on the merge request's page, in a branch's menu or on Home.
 - **Tasks run themselves.** The lead writes a list of tasks. Those that do not depend on each other run at
   once, each in its own worktree. Detached verifies the commits, runs the repository's check and merges the
   task into the mission's branch. A task that fails is fixed up to five times, then says it is stuck while the
@@ -96,8 +98,10 @@ require per-repo trust.
 - **Council** has several agents review a change or argue over a question; a fix goes to a branch of its own.
 - **Finish and Archive** say what is still open. A mission that is gone keeps a line in History with its
   tokens and cost.
-- **Limits.** The menu's foot and the composer show the account limits each provider reports. When a limit is
-  out, the chat says when it goes on. **Keep awake** can hold off idle sleep while agents work.
+- **Limits.** The menu's foot shows the account limits each provider reports, the model's menu in the
+  message box what is left of its own. When a limit is out, the chat says until when and offers to try now
+  or go on with another agent; a chat that works on its own goes on by itself. **Keep awake** can hold off
+  idle sleep while agents work.
 
 ## Remote development
 
@@ -124,7 +128,7 @@ After a restart, paired hosts reappear in **Machines** and reconnect in the back
 Remove a host on the **Machines** page to forget it on this desktop.
 
 **Pairing grants full owner access.** A paired desktop can use host repos, files, merge requests
-and pipelines, chats, missions, Council, the plan loop, processes, plugins, Settings and terminals.
+and pipelines, chats, missions, Council, processes, plugins, Settings and terminals.
 This includes credentials, environment values and device management. In a host workspace, Cmd+T
 opens a host terminal and Cmd+Shift+T opens a local one. Host work and shells keep running through
 a dropped connection. The desktop keeps drafts and pauses new writes until it reconnects. Forward
@@ -143,7 +147,7 @@ Paired devices can manage access on the **Machines** page. If you lose all paire
 as the service user. The host can also check for signed Debian updates and restart after
 confirmation. [Host setup, updates and recovery](docs/crates/kernel/src/remote.md#flow)
 
-[What’s new in 0.11.2](docs/releases/0.11.2.md)
+[What’s new in 0.11.3](docs/releases/0.11.3.md)
 
 In a Detached terminal on macOS or Linux, `detached-cli events --follow` writes JSON pages from
 the Events log. Resume with `--after <epoch>:<seq>` using the last page’s cursor. A page marked

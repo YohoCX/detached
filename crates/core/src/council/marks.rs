@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use super::record::{Of, Subject};
 use crate::env::Env;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::git::runner::{self, Kind, Opts, out};
 use crate::settings::Workspace;
 use crate::settings::repo_defaults::{self, ExceptionEdit, TrustSetting};
@@ -202,7 +202,7 @@ pub fn covers(core: &AppState, repo: &str) -> bool {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Trust {
     pub trusted: bool,
-    /// "trusted by workspace Work", "its upstream is refs/pull/7/head".
+    /// "allowed in the workspace Work", "its upstream is refs/pull/7/head".
     pub why: String,
 }
 
@@ -231,7 +231,7 @@ pub fn classify(core: &AppState, p: &Council, s: &Subject) -> Result<Trust> {
     let repo = Path::new(&s.repo);
     if let Of::Mr { remote, fork, .. } = &s.of {
         let Some((m, why)) = whole(core, p, &s.repo) else {
-            return no("an MR of a repo not marked trusted".into());
+            return no("a merge request of a repository where agents may not work".into());
         };
         let own = m.remote.as_deref().unwrap_or("origin");
         return match (remote == own, *fork && !m.forks) {
@@ -244,7 +244,7 @@ pub fn classify(core: &AppState, p: &Council, s: &Subject) -> Result<Trust> {
         return local(core, p, repo, &[&s.repo], &s.branch);
     }
     let Some((m, why)) = whole(core, p, &s.repo) else {
-        return no("a remote branch of a repo not marked trusted".into());
+        return no("a remote branch of a repository where agents may not work".into());
     };
     let env = core.env();
     let own = m.remote.as_deref().unwrap_or("origin");
@@ -257,6 +257,17 @@ pub fn classify(core: &AppState, p: &Council, s: &Subject) -> Result<Trust> {
         false => no(format!(
             "{own}'s fetch refspecs map something other than branches to it"
         )),
+    }
+}
+
+/// Refuses where agents may not work.
+pub(crate) fn require(core: &AppState, repo: &Path) -> Result<()> {
+    match checkout(core, repo)? {
+        trust if trust.trusted => Ok(()),
+        trust => Err(Error::Other(format!(
+            "Agents may not work here: {}.",
+            trust.why
+        ))),
     }
 }
 
@@ -294,13 +305,13 @@ fn local(
         });
     let mark = |why: String| match marked {
         Some(m) => match holds(&env, p, repo, m) {
-            Ok(()) => yes("marked trusted by you".into()),
-            Err(dropped) => no(format!("your mark dropped: {dropped}")),
+            Ok(()) => yes("you allowed this branch".into()),
+            Err(dropped) => no(format!("you allowed this branch, but {dropped}")),
         },
         None => no(why),
     };
     let Some((m, why)) = owners.iter().find_map(|owner| whole(core, p, owner)) else {
-        return mark("not marked trusted".into());
+        return mark("the repository's settings do not allow it".into());
     };
     let own = m.remote.as_deref().unwrap_or("origin");
     match upstream(&env, repo, branch)? {
@@ -537,7 +548,7 @@ mod tests {
             ..Mark::default()
         };
         let marked = whole(core, &load(core), &repo);
-        assert_eq!(marked, Some((mark, "trusted by repo".into())));
+        assert_eq!(marked, Some((mark, "allowed in this repository".into())));
     }
 
     #[test]
@@ -596,7 +607,7 @@ mod tests {
             why,
             Trust {
                 trusted: true,
-                why: "trusted by workspace Work".into()
+                why: "allowed in the workspace Work".into()
             }
         );
     }
@@ -768,7 +779,7 @@ mod tests {
             trust,
             Trust {
                 trusted: true,
-                why: "trusted by workspace Client".into()
+                why: "allowed in the workspace Client".into()
             }
         );
 

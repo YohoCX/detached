@@ -2,6 +2,7 @@ mod api;
 mod archive;
 pub(crate) mod attention;
 mod away;
+mod base_pick;
 mod changed;
 mod changes;
 mod checks;
@@ -17,13 +18,14 @@ mod tell;
 
 pub(crate) use api::*;
 pub(crate) use away::bring_back;
+pub(crate) use mission::tasks::answer as answer_task;
 pub(crate) use mission::{await_first, open as open_mission};
 
 use gpui_kit::{App, Window};
 
 use crate::actions::{self, Group, Registration};
 use crate::dock;
-use crate::pages::{self, Page, PageSpec, Place};
+use crate::pages::{self, PageSpec, Place};
 use crate::window;
 use kernel::workspace::Workspace;
 
@@ -48,7 +50,7 @@ fn register_dock(cx: &mut App) {
             id: pages::USAGE.into(),
             title: "Usage".into(),
             icon: kit::basis::Icon::Chart,
-            place: Place::Hidden,
+            place: Place::Menu(50),
             badge: None,
             view: |_, w, cx| usage_view(w, cx),
             whole: false,
@@ -65,6 +67,7 @@ fn register_dock(cx: &mut App) {
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     kernel::workset::register_shell_blocker(cx, crate::terminal::running_in);
+    crate::settings::register_close_shells(cx, crate::terminal::close_in);
     crate::repos::register_workspace_activity(cx, state::workspace_activity);
     finish::watch(cx);
     register_dock(cx);
@@ -112,10 +115,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         ("panel.usage", "Usage", open_usage),
         ("work.finishAll", "Finish Every Mission…", |w, cx| {
             finish::open(None, w, cx)
-        }),
-        ("work.history", "Finished Work", finish::history),
-        ("room.processes", "Processes", |w, cx| {
-            pages::over(Page::new(pages::PROCESSES), w, cx)
         }),
     ]
     .into_iter()

@@ -1,7 +1,7 @@
 //! Architectural structure checks with shrinking baselines.
 //! Run with `BLESS=1` to regenerate `crates/core/tests/baseline/*.txt`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -36,6 +36,7 @@ const APP_ORDER: &[&str] = &[
     "search",
     "jira",
     "usage",
+    "who",
     "terminal",
     "events",
     "docs",
@@ -127,6 +128,8 @@ const LOCAL_FMT_FNS: &[&str] = &[
     "thousands",
     "human_bytes",
 ];
+/// What a duration or a size written by hand has in it.
+const HAND_FMT: &[&str] = &[":02}s", ":02}m", ":02}:", ":.1} ", "KiB", "MiB", "GiB"];
 const GRAB_BAG_FILES: &[&str] = &["util.rs", "helpers.rs", "common.rs", "misc.rs"];
 
 struct SourceFile {
@@ -1361,6 +1364,14 @@ fn patterns() {
                     bump("local_fmt", &file.key, 1);
                 }
             }
+            let by_hand = |s: &&String| HAND_FMT.iter().any(|part| s.contains(part));
+            if ui_side && !is_fmt_home {
+                bump(
+                    "local_fmt",
+                    &file.key,
+                    lex.strings.iter().filter(by_hand).count(),
+                );
+            }
             if file.key != "crates/kit/src/tokens.rs" {
                 bump("px_literal", &file.key, count_px_gt_one(&lex.code));
             }
@@ -1442,6 +1453,43 @@ fn dups() {
         |_, _| 0,
         &details,
         "extract one shared function; do not raise the baseline",
+    );
+}
+
+/// The tests of the app by the names cargo gives them; an ignored one guards nothing.
+fn screen_tests() -> HashSet<String> {
+    let mut tests = HashSet::new();
+    for file in collect_sources() {
+        let Some(path) = file.key.strip_prefix("crates/app/tests/") else {
+            continue;
+        };
+        let module = path.trim_end_matches(".rs").replace('/', "::");
+        let (mut marked, mut ignored) = (false, false);
+        for line in file.text.lines().map(str::trim) {
+            marked |= line.starts_with("#[gpui_kit::test") || line == "#[test]";
+            ignored |= line.starts_with("#[ignore");
+            if let Some(name) = fn_name_from_line(line) {
+                if marked && !ignored {
+                    tests.insert(format!("{module}::{name}"));
+                }
+                (marked, ignored) = (false, false);
+            }
+        }
+    }
+    tests
+}
+
+#[test]
+fn abilities() {
+    let tests = screen_tests();
+    let list = fs::read_to_string(repo_root().join("docs/ABILITIES.md")).unwrap();
+    let held = |line: &&str| (line.rsplit('`').nth(1)).is_some_and(|test| tests.contains(test));
+    let lines = list.lines().filter(|line| line.starts_with("- "));
+    let gone: Vec<_> = lines.filter(|line| !held(line)).collect();
+    assert!(
+        gone.is_empty(),
+        "docs/ABILITIES.md: no test holds these. Name the test that does it now; a line leaves only by the owner's word:\n{}",
+        gone.join("\n")
     );
 }
 

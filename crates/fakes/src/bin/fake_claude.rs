@@ -1,5 +1,5 @@
 //! A scripted `claude` on the stream-json frames, for the tests. A prompt is steps split by `;`:
-//! - `say <text>` streams the text in three chunks; `write <path> <text>` writes under the cwd;
+//! - `say <text>` streams the text in three chunks, `show <name>` that of `$CLAUDE_CONFIG_DIR/<name>`; `write <path> <text>` writes under the cwd;
 //!   `commit <message>` commits every change in the cwd with git, `merge <branch>` merges one, and `report-step <summary>` reports HEAD;
 //! - `stall` runs a command until `interrupt`; `hang` ignores `interrupt` and stdin's EOF;
 //! - `die` exits with code 3 mid-turn;
@@ -14,7 +14,7 @@
 //!   `deaf` one in this CLI's group that ignores SIGTERM;
 //! - `env [<text>]` says the names in its env, of the values with the text, `argv` its arguments, `model` its model and mode;
 //!   `initialize` lists the skills it loads among the commands, as the CLI does, and `fake.json`'s
-//!   `commands` by name;
+//!   `commands`, by name or whole, and its `models` in place of its own;
 //! - `parts` says the kinds of the prompt's content blocks: `text`, `image:<mime>`, comma separated,
 //!   empty for a plain string; `labels` the bracketed text blocks that name the parts;
 //! - `api` calls `$ANTHROPIC_BASE_URL/v1/messages` and says the status line;
@@ -448,10 +448,33 @@ fn initialize(s: &Shared) -> Value {
         Value::Null => json!({"apiProvider": "firstParty", "apiKeySource": "ANTHROPIC_API_KEY"}),
         a => a.clone(),
     };
-    let mut commands = vec![command("review", "Reviews a change", "<pr>")];
+    let mut commands = vec![
+        command(
+            "review",
+            "Reviews a change:\n- reads the whole of it\n- says what would break, with the line and a way to mend it",
+            "<pr>",
+        ),
+        command(
+            "release-notes-for-the-whole-workspace",
+            "Use when somebody asks what has changed since the last release. Reads the merged work of every repository and writes the notes in plain words",
+            "[since]",
+        ),
+        command(
+            "security-check",
+            "Looks for secrets, open doors and old packages in what has changed, and lists only what it can prove",
+            "",
+        ),
+    ];
     commands.extend(skills(s));
     let named = s.fake["commands"].as_array().into_iter().flatten();
-    commands.extend(named.filter_map(Value::as_str).map(|n| command(n, "", "")));
+    commands.extend(named.map(|n| match n.as_str() {
+        Some(n) => command(n, "", ""),
+        None => n.clone(),
+    }));
+    let models = match &s.fake["models"] {
+        Value::Null => json!(models),
+        m => m.clone(),
+    };
     json!({
         "models": models,
         "commands": commands,
@@ -821,6 +844,10 @@ impl Turn<'_> {
         let cwd = std::env::current_dir().map_err(err)?;
         match verb {
             "say" => self.say(rest),
+            "show" => {
+                let text = std::fs::read_to_string(config_dir().join(rest)).map_err(err)?;
+                self.say(&text);
+            }
             "write" | "config" => {
                 let (path, text) = rest.split_once(' ').unwrap_or((rest, ""));
                 let file = cwd.join(path);

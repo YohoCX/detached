@@ -28,6 +28,7 @@ use super::{
 use crate::activity::{Activity, Level};
 use crate::blocking;
 use crate::inbox::{self, Wake};
+use crate::workspace::Workspace;
 
 /// A session's stream, as jobs for its entity; `id` is a resume's until `Opened` says it.
 pub(super) fn events(
@@ -149,7 +150,8 @@ fn turn_changes(
 
 impl Session {
     pub(super) fn on(&mut self, e: Event, cx: &mut Context<Self>) {
-        if matches!(self.state, State::Ended(_)) {
+        let killed = self.state == State::Running && self.open.is_none();
+        if killed || matches!(self.state, State::Ended(_)) {
             return;
         }
         let mode = self.option("mode").map(String::from);
@@ -334,7 +336,8 @@ impl Session {
         }
         (self.state, self.cancelled, self.done) = (State::Running, false, false);
         self.reset_plugin_cancel();
-        (self.resume_at, self.retry_at, self.hibernation) = (None, None, None);
+        self.forget_waits();
+        self.hibernation = None;
         self.turn = Some(ActiveTurn {
             began: cx.background_executor().now(),
             began_ms: council_record::now(),
@@ -356,7 +359,7 @@ impl Session {
     }
 
     /// The turn's end: its snapshots, what it changed and the trust re-hash, then idle again.
-    fn turn_ended(
+    pub(super) fn turn_ended(
         &mut self,
         r: std::result::Result<Turn, Failure>,
         config: TurnConfig,
@@ -368,7 +371,7 @@ impl Session {
             let ran = &mut turn.metrics.model;
             *ran = ran.take().or_else(|| config.model.clone());
         }
-        let limited = (r.as_ref().err()).filter(|f| self.unattended() && limits::limited(f));
+        let limited = (r.as_ref().err()).filter(|f| self.sees_to_limits() && limits::limited(f));
         let reset = limited.map(|f| limits::reset_after(self, f, cx));
         let tokens = r.as_ref().ok().and_then(|t| t.tokens);
         let cache_read = r.as_ref().ok().and_then(|t| t.cache_read);
@@ -459,6 +462,7 @@ impl Session {
                     s.return_queue();
                 }
                 match s.ending.take() {
+                    Some(End::Hibernated) if s.goes_on() => s.swap(cx),
                     Some(end) => s.close(end, cx),
                     None if trust_moved && !s.finishing => s.close(End::Trust, cx),
                     None if s.state == State::Running => {
@@ -526,10 +530,8 @@ impl Session {
                     if self.who.can.contains(&"report_step") && repo == self.spec.repo {
                         self.step_tree = None;
                     }
-                    self.fail(format!(
-                        "No snapshot of {} after the turn: {e}",
-                        name(&repo)
-                    ));
+                    let name = Workspace::get(cx).name_of_in(&self.workspace, &repo);
+                    self.fail(format!("No snapshot of {name} after the turn: {e}"));
                 }
             }
         }
@@ -583,12 +585,17 @@ impl Session {
             self.wake_due
                 .get_or_insert(if report { Wake::Retry } else { Wake::Message });
         }
-        if let Some(at) = reset.filter(|_| !self.cancelled) {
+        if let Some(at) = reset {
+            self.limit_out(at, cx);
+        }
+        if let Some(at) = reset.filter(|_| !self.cancelled && self.unattended()) {
             self.wait_for_reset(at, retry_wake, cx);
         } else if transient && !exhausted && self.queue.is_empty() && self.steering.is_none() {
             self.retry_later(retry_wake, cx);
         } else {
+            // A stop has already given back what was queued before it.
             let keep_queue = transient
+                || self.cancelled
                 || stop == Some(StopReason::EndTurn)
                 || self.unattended()
                     && matches!(
@@ -602,7 +609,7 @@ impl Session {
         }
     }
 
-    pub(super) fn next_turn(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn next_turn(&mut self, cx: &mut Context<Self>) {
         if self.steering.is_some() || self.renew_if_free(cx) {
             return;
         }
@@ -685,11 +692,13 @@ impl Session {
             run_record::Store::open(&core, Path::new(&store_repo))?.save_turn(&to_save)
         });
         crate::spawn(cx, async move |cx| {
-            if let Err(e) = saved.await {
-                cx.update(|cx| {
+            let saved = saved.await;
+            cx.update(|cx| match saved {
+                Ok(()) => crate::usage::recorded(cx),
+                Err(e) => {
                     crate::activity::say(format!("Could not save the turn record: {e}"), true, cx);
-                });
-            }
+                }
+            });
         })
         .detach();
         (ms, Some(record))
@@ -763,10 +772,4 @@ pub(super) fn record(
         },
         _ => ItemChange::None,
     }
-}
-
-/// A repo's folder name.
-pub(super) fn name(repo: &str) -> String {
-    let name = Path::new(repo).file_name();
-    name.map_or(repo.into(), |n| n.to_string_lossy().into())
 }

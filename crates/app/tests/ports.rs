@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use crate::common::*;
 use detached_app::remote::ports::{self, ForwardState};
+use detached_app::terminal::Terminals;
 use detached_app::{actions, remote};
 use detached_core::api;
 use detached_core::error::Error;
@@ -14,9 +15,10 @@ use detached_remote::{EndpointAddr, Incoming, Link, Relays, SecretKey};
 use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{App, ElementId, Task, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{App, ElementId, Modifiers, Task, TestAppContext, VisualTestContext, px, size};
 use kernel::activity::Activity;
 use kernel::calls::{self, Pipe};
+use kernel::doc::Doc;
 use kernel::proc;
 use kernel::remote::devices::{self, Access, Command, Reply};
 use kernel::remote::{LinkState, Remote, knock};
@@ -146,8 +148,8 @@ fn ports_screen_forwards_bytes_shows_pill_and_survives_workspace_switch(cx: &mut
         )
         .unwrap();
     });
-    let ws1_id = home.workspace(|w, _| w.local_id().workspace.clone());
-    let api_path = home.workspace(|w, _| w.repos()[0].path.clone());
+    let ws1_id = home.workspace(|w, cx| w.view(cx).local_id().workspace.clone());
+    let api_path = home.workspace(|w, cx| w.view(cx).repos()[0].path.clone());
     let web_port = start_and_wait_web(&mut home, &api_path);
 
     let (host_link, client_link, host_addr) = loopback_links(cx);
@@ -199,6 +201,13 @@ fn ports_screen_forwards_bytes_shows_pill_and_survives_workspace_switch(cx: &mut
         })
     };
     wait_until(&mut client, |cx| row_at(cx).is_some());
+    client.click("ports.filter");
+    client.input(&format!("wb {web_port}"));
+    wait_until(&mut client, |cx| {
+        row_at(cx) == Some(0) && cx.find(("ports.row", 1usize)).is_none()
+    });
+    client.press("escape");
+    client.press("backspace");
     let row_idx = row_at(&mut client).unwrap();
 
     // Forward the port via Enter; pill appears and bytes flow through the tunnel.
@@ -295,14 +304,12 @@ fn saved_forward_comes_back_after_restart_and_falls_back_when_port_is_taken(
     cx: &mut TestAppContext,
 ) {
     let mut host_app = cx.new_app();
-    let mut ws2_id = String::new();
     let mut home = open_app_with(&mut host_app, |sb| {
         let api_repo = repo(sb, "api");
         seed_web_process(sb, &api_repo);
-        ws2_id = api::save_workspace(&sb.state, "Ops".into(), None).unwrap();
     });
-    let ws_id = home.workspace(|w, _| w.local_id().workspace.clone());
-    let api_path = home.workspace(|w, _| w.repos()[0].path.clone());
+    let ws_id = home.workspace(|w, cx| w.view(cx).local_id().workspace.clone());
+    let api_path = home.workspace(|w, cx| w.view(cx).repos()[0].path.clone());
     let web_port = start_and_wait_web(&mut home, &api_path);
 
     let (host_link, client_link, host_addr) = loopback_links(cx);
@@ -354,9 +361,15 @@ fn saved_forward_comes_back_after_restart_and_falls_back_when_port_is_taken(
     });
     let _blocker = blocker.expect("reclaimed desired_local");
     restarted.simulate_resize(size(px(1400.), px(900.)));
-    restarted.update(|_, cx| {
+    let line = Line::to(&mut host_app);
+    line.cut();
+    let _link = restarted.update(|_, cx| {
         install_loopback_forwarder(client_link.clone(), host_addr.clone(), cx);
+        let dial = line.dial();
+        let open = move || std::future::ready(dial());
+        let link = Remote::connect(host_id.clone(), ws_id.clone(), open, cx);
         remote::restore_hosts(cx);
+        link
     });
     wait_until(&mut restarted, |cx| {
         cx.find("ports.pill").is_some()
@@ -388,18 +401,10 @@ fn saved_forward_comes_back_after_restart_and_falls_back_when_port_is_taken(
     );
 
     // Once the host reconnects, the restored forward becomes Listening and carries bytes.
-    let reconnected = host_app.read(|server| {
-        restarted.update(|_, cx| {
-            let remote = Remote::loopback(host_id.clone(), ws2_id.clone(), server, cx);
-            remote::update_host_remote(remote.clone(), cx);
-            remote
-        })
-    });
+    line.mend(&mut restarted);
     wait_until(&mut restarted, |cx| {
         cx.update(|_, cx| {
-            reconnected.read(cx).state() == &LinkState::Online
-                && ports::get(&host_id, web_port, cx)
-                    .is_some_and(|f| f.state == ForwardState::Listening)
+            ports::get(&host_id, web_port, cx).is_some_and(|f| f.state == ForwardState::Listening)
         })
     });
     assert_eq!(
@@ -432,8 +437,8 @@ fn ready_toast_appears_when_host_process_becomes_ready_and_forwards_on_click(
         seed_web_process(sb, &api_repo);
         ws2_id = api::save_workspace(&sb.state, "Ops".into(), None).unwrap();
     });
-    let ws_id = home.workspace(|w, _| w.local_id().workspace.clone());
-    let api_path = home.workspace(|w, _| w.repos()[0].path.clone());
+    let ws_id = home.workspace(|w, cx| w.view(cx).local_id().workspace.clone());
+    let api_path = home.workspace(|w, cx| w.view(cx).repos()[0].path.clone());
 
     let (host_link, client_link, host_addr) = loopback_links(cx);
     let host_id = host_addr.id.to_string();
@@ -485,7 +490,7 @@ fn ready_toast_appears_when_host_process_becomes_ready_and_forwards_on_click(
     let local_port = client.update(|_, cx| ports::get(&host_id, web_port, cx).unwrap().local);
     assert_eq!(
         client.opened_url(),
-        Some(format!("http://localhost:{local_port}"))
+        Some(format!("http://localhost:{local_port}/"))
     );
     assert_eq!(echo_round_trip(local_port, "from toast"), "from toast");
 
@@ -520,12 +525,10 @@ fn manage(host: &TestAppContext, command: Command) -> Reply {
 }
 
 #[gpui_kit::test]
-fn refused_host_tears_down_forwards_rejects_new_ones_and_clears_saved_on_revoke(
-    cx: &mut TestAppContext,
-) {
+fn forwards_come_back_after_access_was_off_and_go_with_a_revoked_device(cx: &mut TestAppContext) {
     let mut host_app = cx.new_app();
     let mut home = open_app(&mut host_app);
-    let ws_id = home.workspace(|w, _| w.local_id().workspace.clone());
+    let ws_id = home.workspace(|w, cx| w.view(cx).local_id().workspace.clone());
     let dummy_remote = TcpListener::bind("127.0.0.1:0").unwrap();
     let remote_port = dummy_remote.local_addr().unwrap().port();
 
@@ -587,28 +590,18 @@ fn refused_host_tears_down_forwards_rejects_new_ones_and_clears_saved_on_revoke(
             .is_some_and(|v| v.to_string().contains(&desired_local.to_string()))
     });
 
-    // Turning remote access off drops active listeners and rejects new forwards.
     manage(&host_app, Command::SetEnabled(false));
     wait_until(&mut client, |cx| {
-        cx.find("ports.pill").is_none()
+        desc(cx, "ports.pill").as_deref() == Some("offline")
             && cx.update(|_, cx| remote.read(cx).state() == &LinkState::Refused(Access::Off))
     });
-    assert_eq!(client.update(|_, cx| ports::total_count(cx)), 0);
-    wait_until(&mut client, |_| {
-        TcpListener::bind(("127.0.0.1", desired_local)).is_ok()
-    });
-    client.update(|_, cx| ports::start(host_id.clone(), remote_port, desired_local, false, cx));
+    // A new one is refused; the one there is stays, on the disk too.
+    client.update(|_, cx| ports::start(host_id.clone(), remote_port + 1, 0, false, cx));
     settle(&client);
-    assert!(client.update(|_, cx| ports::get(&host_id, remote_port, cx).is_none()));
-    assert_eq!(client.update(|_, cx| ports::total_count(cx)), 0);
+    assert_eq!(client.update(|_, cx| ports::total_count(cx)), 1);
 
-    // Re-enabling access lets the host reconnect and start the forward again.
     manage(&host_app, Command::SetEnabled(true));
     client.update(|_, cx| remote.read(cx).retry());
-    wait_until(&mut client, |cx| {
-        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
-    });
-    client.update(|_, cx| ports::start(host_id.clone(), remote_port, 0, false, cx));
     wait_until(&mut client, |cx| {
         cx.find("ports.pill").is_some()
             && cx.update(|_, cx| {
@@ -617,6 +610,7 @@ fn refused_host_tears_down_forwards_rejects_new_ones_and_clears_saved_on_revoke(
             })
     });
     let rebound_local = client.update(|_, cx| ports::get(&host_id, remote_port, cx).unwrap().local);
+    assert_eq!(rebound_local, desired_local);
 
     // Revoking the device drops the listener, clears saved forwards on disk, and rejects new ones.
     manage(&host_app, Command::Revoke { endpoint });
@@ -638,6 +632,121 @@ fn refused_host_tears_down_forwards_rejects_new_ones_and_clears_saved_on_revoke(
     assert!(client.update(|_, cx| ports::get(&host_id, remote_port, cx).is_none()));
 
     drop(dummy_remote);
+    cx.foreground_executor().block_test(host_link.close());
+    cx.foreground_executor().block_test(client_link.close());
+}
+
+#[gpui_kit::test]
+fn a_link_of_a_machine_goes_through_a_forward_and_a_path_opens_its_file(cx: &mut TestAppContext) {
+    let mut host_app = cx.new_app();
+    let mut home = open_app_with(&mut host_app, |sb| {
+        repo(sb, "api");
+        sb.commit(&repo(sb, "web"), "NOTES.md", "notes\n", "Notes");
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    let [api, web] = home.workspace(|w, cx| [0, 1].map(|n| w.view(cx).repos()[n].path.clone()));
+    let workspace = home.workspace(|w, cx| w.view(cx).local_id().workspace.clone());
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let page = format!("http://localhost:{port}/login?to=a");
+    let says = format!(
+        "say [The page]({page});say [The file](README.md#L1);say [The other](web/NOTES.md)"
+    );
+    home.update(|_, cx| detached_app::chat::ask(api.clone(), says, cx));
+    let chat = home.workspace(|w, cx| w.view(cx).shown().cloned()).unwrap();
+
+    let (host_link, client_link, host_addr) = loopback_links(cx);
+    let mut client = open_app_with(cx, |sb| drop(repo(sb, "office")));
+    client.simulate_resize(size(px(1400.), px(900.)));
+    let line = Line::to(&mut host_app);
+    let scope = line.pair(&mut client, &workspace);
+    let asked = client.update(|_, cx| {
+        let remote = Remote::get(&scope, cx).unwrap();
+        remote::switch_to_host(remote, cx);
+        install_loopback_forwarder(client_link.clone(), host_addr.clone(), cx)
+    });
+    settle(&client);
+    let shows = |cx: &mut VisualTestContext, repo: &str, path: &str| {
+        cx.update(|_, cx| {
+            matches!(Workspace::get(cx).shown(), Some(Doc::File(loc))
+                if loc.repo == repo && loc.path == path)
+        })
+    };
+    let shows_readme = |cx: &mut VisualTestContext| shows(cx, &api, "README.md");
+    let show_chat = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| Workspace::global(cx).update(cx, |w, cx| w.show(chat.clone(), cx)));
+    };
+    show_chat(&mut client);
+    settle(&client);
+
+    client.press("secondary-t");
+    wait_until(&mut client, |cx| {
+        cx.find("terminal.link").is_some() && cx.find("terminal.host-status").is_none()
+    });
+    let press = |cx: &mut VisualTestContext, link: &str| {
+        let mut at = None;
+        wait_until(cx, |cx| {
+            cx.update(|w, cx| {
+                let session = Terminals::global(cx).read(cx).docked[0].clone();
+                session.update(cx, |s, cx| {
+                    let line = format!("\x1b[2J\x1b[H{link}\r\n");
+                    s.term.lock().unwrap().advance(line.as_bytes());
+                    cx.notify();
+                });
+                w.render_frame(cx);
+                let mut links = (0usize..).map_while(|i| w.try_find(("terminal.href", i)));
+                at = links
+                    .find(|e| e.label() == Some(link))
+                    .map(|e| e.bounds().center());
+            });
+            at.is_some()
+        });
+        let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+        cx.simulate_click(at.unwrap(), secondary);
+    };
+    press(&mut client, &format!("http://127.0.0.1:{port}/health"));
+    wait_until(&mut client, |cx| cx.opened_url().is_some());
+    let local = client.update(|_, cx| ports::get("home", port, cx).unwrap().local);
+    let through = |page: &str| Some(format!("http://localhost:{local}/{page}"));
+    assert_eq!(client.opened_url(), through("health"));
+
+    press(&mut client, &format!("{api}/nothing.md"));
+    wait_until(&mut client, |cx| {
+        cx.activity(|a, _| {
+            (a.notices.iter().filter_map(|n| n.body.as_deref()))
+                .any(|why| why.ends_with("nothing.md on that machine."))
+        })
+    });
+    press(&mut client, &format!("{api}/README.md:1:3"));
+    wait_until(&mut client, shows_readme);
+    let line_shown = client.update(|_, cx| match Workspace::get(cx).shown() {
+        Some(Doc::File(loc)) => loc.line,
+        _ => None,
+    });
+    assert_eq!(line_shown, Some(1));
+
+    show_chat(&mut client);
+    click_agent_link(&mut client, "The page");
+    wait_until(&mut client, |cx| cx.opened_url() == through("login?to=a"));
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [(port, port)],
+        "one forward serves both"
+    );
+    click_agent_link(&mut client, "The file");
+    wait_until(&mut client, shows_readme);
+    show_chat(&mut client);
+    click_agent_link(&mut client, "The other");
+    wait_until(&mut client, |cx| shows(cx, &web, "NOTES.md"));
+
+    show_chat(&mut client);
+    line.cut();
+    wait_until(&mut client, |cx| !linked(cx, &scope));
+    click_agent_link(&mut client, "The page");
+    wait_until(&mut client, |cx| {
+        let why = "Home is not connected, so";
+        cx.activity(|a, _| a.notices.iter().any(|n| n.title.starts_with(why)))
+    });
     cx.foreground_executor().block_test(host_link.close());
     cx.foreground_executor().block_test(client_link.close());
 }

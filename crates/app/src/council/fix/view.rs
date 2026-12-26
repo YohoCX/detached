@@ -1,16 +1,18 @@
 //! The card as it is drawn.
 
 use detached_core::council::record::Fixing;
-use gpui_kit::{AnyElement, ElementId, KeyDownEvent};
+use gpui_kit::{AnyElement, KeyDownEvent};
 use kernel::council::FixState;
 use kernel::doc::Location;
 use kit::basis::{small, tiny};
 use kit::controls::{dot, field};
+use kit::fmt::count;
 use kit::highlight::Language;
 use kit::input::Escape;
 use kit::patterns::list_row;
 
 use super::*;
+use crate::settings;
 
 /// How a Fix that was made stands.
 struct Stands {
@@ -52,7 +54,8 @@ impl FixCard {
             doc: None,
         };
         let mark = (!task.is_some_and(|t| t.marked)).then(|| {
-            button("council.fix.mark", "Trust the repository")
+            button("council.fix.mark", "Let agents work here")
+                .tip(settings::AGENTS_WORK)
                 .on_click(cx.listener(|v, _, _, cx| v.act(FixAction::Trust, cx)))
         });
         let yourself = button("council.fix.yourself", "Fix it yourself")
@@ -243,8 +246,10 @@ impl FixCard {
             _ if passed => ("re-check passed: fix ready".into(), Tone::Good),
             (_, Some(c)) if c.passed == Some(false) => match found().unwrap_or(0) {
                 0 => ("the re-check did not pass".into(), Tone::Bad),
-                1 => ("re-check failed: 1 finding".into(), Tone::Bad),
-                n => (format!("re-check failed: {n} findings"), Tone::Bad),
+                n => {
+                    let found = count(n, "finding", "findings");
+                    (format!("re-check failed: {found}"), Tone::Bad)
+                }
             },
             (_, Some(c)) if c.recorded => ("the re-check was interrupted".into(), Tone::Waits),
             (_, Some(_)) => ("the re-check did not start".into(), Tone::Waits),
@@ -312,37 +317,6 @@ impl FixCard {
             .collect()
     }
 
-    /// A button whose act takes a second click.
-    fn sure(
-        &self,
-        what: Sure,
-        first: Button,
-        second: (ElementId, &'static str),
-        act: FixAction,
-        cx: &Context<Self>,
-    ) -> Vec<Button> {
-        if self.confirm != Some(what) {
-            return vec![first.on_click(cx.listener(move |v, _, _, cx| {
-                v.confirm = Some(what);
-                cx.notify();
-            }))];
-        }
-        super::super::confirm(
-            second.0,
-            second.1,
-            cx.listener(|v, _, _, cx| {
-                v.confirm = None;
-                cx.notify();
-            }),
-            cx.listener(move |v, _, _, cx| {
-                v.confirm = None;
-                v.act(act.clone(), cx);
-                cx.notify();
-            }),
-        )
-        .into()
-    }
-
     /// Take it, open or run the re-check, and Throw away.
     fn choices(
         &self,
@@ -369,8 +343,8 @@ impl FixCard {
         };
         let local = subject.is_some_and(|s| !s.remote) && !fix.merged;
         let settled = !stands.checking && !stands.passed && !matches!(phase, Some(Phase::Checking));
-        let take = (local && stands.passed)
-            .then(|| does(button("council.fix.merge", "Take it").main(), merge(false)));
+        let take =
+            (local && stands.passed).then(|| does(take_it("council.fix.merge"), merge(false)));
         let open = check.map(|c| Doc::Council {
             repo: self.repo.clone(),
             task: c.task.clone(),
@@ -397,24 +371,32 @@ impl FixCard {
             };
             does(button("council.fix.recheck", words), act)
         });
+        let sure = |act: FixAction| {
+            let this = cx.weak_entity();
+            move |_: &mut Window, cx: &mut App| {
+                _ = this.update(cx, |v, cx| v.act(act.clone(), cx));
+            }
+        };
         let force = (local && settled && check.is_some()).then(|| {
-            let first = button("council.fix.force", "Take it anyway").quiet();
-            let second = ("council.fix.force".into(), "Take it anyway");
-            self.sure(Sure::Merge, first, second, merge(true), cx)
+            let says = "Its re-check did not pass.".into();
+            asks_first(
+                "council.fix.force",
+                "Take it anyway",
+                ["Take this fix anyway?".into(), says],
+                sure(merge(true)),
+            )
         });
         let away = (!stands.checking).then(|| {
-            let first = button("council.fix.discard", "Throw away").quiet();
-            let second = ("council.fix.discard".into(), "Throw away");
-            let act = FixAction::Discard {
+            let discard = FixAction::Discard {
                 branch: branch.clone(),
             };
-            self.sure(Sure::Discard, first, second, act, cx)
+            throw_away("council.fix.discard", branch, sure(discard))
         });
         let kept = subject.filter(|s| s.remote).map(|_| {
             div()
                 .id("council.fix.kept")
                 .test_support()
-                .child(tiny("Its branch is kept for you to push.").dim().wraps())
+                .child(tiny(KEPT).dim().wraps())
         });
         column()
             .gap(space::SM)
@@ -424,8 +406,8 @@ impl FixCard {
                     .children(take)
                     .children(again)
                     .children(open)
-                    .children(force.into_iter().flatten())
-                    .children(away.into_iter().flatten()),
+                    .children(force)
+                    .children(away),
             )
             .into_any_element()
     }
@@ -434,7 +416,7 @@ impl FixCard {
 fn untrusted_note() -> AnyElement {
     note(
         "council.fix.untrusted",
-        "Its author is not trusted, so no agent may fix it.",
+        "Agents may not work on its branch, so none may fix it.",
         Tone::Waits,
     )
 }

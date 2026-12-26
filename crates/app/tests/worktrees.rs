@@ -1,16 +1,23 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::common::mission::{Topic, topic};
 use crate::common::*;
-use detached_app::settings;
+use crate::sessions::session_menu;
 use detached_core::api;
 use detached_core::git::worktree::RECIPE;
+use detached_core::sessions::{self, Stage};
 use detached_core::store::{Files, Kind, RepoStore};
-use gpui_kit::{TestAppContext, VisualTestContext};
+use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext};
+use kernel::workset;
 use kernel::workspace::Workspace;
 
 fn listed_worktree(cx: &mut VisualTestContext) -> Option<PathBuf> {
     cx.find("worktrees.path.0")?.label().map(PathBuf::from)
+}
+
+fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
+    cx.find(id.into())?.label().map(String::from)
 }
 
 fn real(p: impl AsRef<Path>) -> PathBuf {
@@ -32,8 +39,7 @@ fn the_worktrees_page_creates_a_worktree_with_its_recipe_and_removes_it(cx: &mut
     });
     let main = cx.sb.path("repos/main").display().to_string();
     let tree = cx.sb.path("repos/worktrees/main/feat");
-    cx.workspace(|w, cx| w.set_current(Some(main.clone()), cx));
-    cx.update(|_, cx| settings::open(cx, "worktrees"));
+    open_repo_tab(cx, &main, "worktrees");
     wait_until(cx, |cx| {
         cx.find("worktrees.recipe")
             .is_some_and(|e| e.label().is_some_and(|l| l.starts_with("Recipe:")))
@@ -43,6 +49,9 @@ fn the_worktrees_page_creates_a_worktree_with_its_recipe_and_removes_it(cx: &mut
     cx.click("worktrees.create");
     wait_until(cx, |cx| cx.find("worktrees.tree.0").is_some());
     assert!(cx.find("worktrees.error").is_none());
+    wait_until(cx, |cx| {
+        text_in(cx, "worktrees.branch").is_some_and(|f| f.value() == Some(""))
+    });
     assert_eq!(fs::read_to_string(tree.join(".env")).unwrap(), "KEY=1\n");
     assert!(tree.join("install.log").exists());
     let listed = cx.update(|_, cx| Workspace::get(cx).repos().to_vec());
@@ -52,59 +61,57 @@ fn the_worktrees_page_creates_a_worktree_with_its_recipe_and_removes_it(cx: &mut
         .unwrap();
     assert_eq!(wt.worktree_of.as_deref(), Some(main.as_str()));
     assert_eq!(wt.name, "feat");
-    cx.press("escape");
     assert_eq!(
-        cx.workspace(|w, _| w
+        cx.workspace(|w, cx| w
+            .view(cx)
             .session_repos()
             .iter()
             .map(|r| r.path.clone())
             .collect::<Vec<_>>()),
         std::slice::from_ref(&main)
     );
-    cx.update(|_, cx| settings::open(cx, "worktrees"));
     assert_eq!(real(listed_worktree(cx).unwrap()), real(&tree));
     assert!(cx.find("worktrees.path.1").is_none());
     wait_until(cx, |cx| cx.find("worktrees.remove.0").is_some());
-    assert!(cx.find("worktrees.force.0").is_none());
+    let ask = |cx: &mut VisualTestContext| {
+        cx.click("worktrees.remove.0");
+        wait_until(cx, |cx| cx.find(("trees.row", 0usize)).is_some());
+    };
     let tree_arg = tree.to_str().unwrap();
     cx.sb.git(Path::new(&main), &["worktree", "lock", tree_arg]);
-    cx.click("worktrees.remove.0");
-    wait_until(cx, |cx| {
-        cx.find("worktrees.remove.0")
-            .is_some_and(|button| button.label() == Some("Retry"))
-    });
-    assert!(
-        cx.find("worktrees.error")
-            .unwrap()
-            .label()
-            .unwrap()
-            .contains("is locked")
-    );
-    assert!(cx.find("worktrees.force.0").is_none());
+    ask(cx);
+    let why = label(cx, ("trees.blocked", 0usize)).unwrap();
+    assert!(why.starts_with("Locked."), "{why}");
+    assert!(cx.find("trees.go").is_none() && cx.find(("trees.force", 0usize)).is_none());
+    cx.click("trees.cancel");
     cx.sb
         .git(Path::new(&main), &["worktree", "unlock", tree_arg]);
 
     fs::write(tree.join("draft.txt"), "wip").unwrap();
-    cx.click("worktrees.remove.0");
-    wait_until(cx, |cx| cx.find("worktrees.force.0").is_some());
+    ask(cx);
+    let says = label(cx, ("trees.row", 0usize)).unwrap();
     assert!(
-        cx.find("worktrees.error")
-            .unwrap()
-            .label()
-            .unwrap()
-            .contains("has changes")
+        says.starts_with("main · feat, by hand: 1 untracked file"),
+        "{says}"
     );
+    assert!(
+        cx.find("trees.go").is_none(),
+        "it does not go without a loss"
+    );
+    cx.click(("trees.force", 0usize));
+    let question = label(cx, "trees.sure.says").unwrap();
+    assert!(question.contains("1 untracked file"), "{question}");
+    assert!(
+        question.ends_with("(by hand). This cannot be undone."),
+        "{question}"
+    );
+    cx.click("trees.sure.cancel");
+    assert!(cx.find("trees.sure").is_none() && cx.find(("trees.row", 0usize)).is_some());
     assert_eq!(fs::read_to_string(tree.join("draft.txt")).unwrap(), "wip");
-    cx.click("worktrees.force.0");
-    wait_until(cx, |cx| cx.find("worktrees.confirm.0").is_some());
-    cx.click("worktrees.cancel.0");
-    assert!(cx.find("worktrees.confirm.0").is_none());
-    assert_eq!(fs::read_to_string(tree.join("draft.txt")).unwrap(), "wip");
-    cx.click("worktrees.force.0");
-    wait_until(cx, |cx| cx.find("worktrees.confirm.0").is_some());
-    assert!(tree.join("draft.txt").exists());
-    cx.click("worktrees.confirm.0");
+    cx.click(("trees.force", 0usize));
+    cx.click("trees.sure.go");
     wait_until(cx, |cx| cx.find("worktrees.tree.0").is_none());
+    wait_until(cx, |cx| cx.find("trees.sheet").is_none());
     assert!(!tree.exists());
     let branches = cx.sb.git(Path::new(&main), &["branch", "--list", "feat"]);
     assert_eq!(branches, "feat");
@@ -133,14 +140,16 @@ fn two_repo_folder_workspaces_with_one_basename_each_show_their_own_worktrees(
         let all = cx.settings(|s| s.workspaces.clone());
         let id = all.into_iter().find(|w| w.name == ws).unwrap().id;
         cx.workspace(|w, cx| w.switch(id.clone(), cx));
-        wait_until(cx, |cx| cx.workspace(|w, _| w.id() == Some(id.as_str())));
-        assert_eq!(cx.workspace(|w, _| w.session_repos().len()), 1);
+        wait_until(cx, |cx| {
+            cx.workspace(|w, cx| w.view(cx).id() == Some(id.as_str()))
+        });
+        assert_eq!(cx.workspace(|w, cx| w.view(cx).session_repos().len()), 1);
         assert_eq!(
-            cx.workspace(|w, _| w.current().map(String::from))
+            cx.workspace(|w, cx| w.view(cx).current().map(String::from))
                 .as_deref(),
             Some(main.as_str())
         );
-        cx.update(|_, cx| settings::open(cx, "worktrees"));
+        open_repo_tab(cx, &main, "worktrees");
         wait_until(cx, |cx| listed_worktree(cx).is_some());
         let tree = real(listed_worktree(cx).unwrap());
         assert!(cx.find("worktrees.path.1").is_none());
@@ -158,7 +167,7 @@ fn two_repo_folder_workspaces_with_one_basename_each_show_their_own_worktrees(
 
 #[cfg(unix)]
 #[gpui_kit::test]
-fn host_worktrees_use_the_host_recipe_and_the_menu_stops_teardown(cx: &mut TestAppContext) {
+fn host_worktrees_use_the_host_recipe_and_the_sheet_stops_teardown(cx: &mut TestAppContext) {
     use std::sync::Arc;
 
     use kernel::activity::Activity;
@@ -206,11 +215,8 @@ fn host_worktrees_use_the_host_recipe_and_the_menu_stops_teardown(cx: &mut TestA
         cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
     });
     let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
-    cx.workspace(|w, cx| {
-        w.switch_scope(&scope, cx);
-        w.set_current(Some(main.display().to_string()), cx);
-    });
-    cx.update(|_, cx| settings::open(cx, "worktrees"));
+    cx.workspace(|w, cx| w.switch_scope(&scope, cx));
+    open_repo_tab(cx, &main.display().to_string(), "worktrees");
     wait_until(cx, |cx| {
         cx.find("worktrees.recipe")
             .is_some_and(|e| e.label().is_some_and(|l| l.starts_with("Recipe:")))
@@ -236,9 +242,9 @@ fn host_worktrees_use_the_host_recipe_and_the_menu_stops_teardown(cx: &mut TestA
 
     let force_remove = |cx: &mut VisualTestContext| {
         cx.click("worktrees.remove.0");
-        wait_until(cx, |cx| cx.find("worktrees.force.0").is_some());
-        cx.click("worktrees.force.0");
-        cx.click("worktrees.confirm.0");
+        wait_until(cx, |cx| cx.find(("trees.force", 0usize)).is_some());
+        cx.click(("trees.force", 0usize));
+        cx.click("trees.sure.go");
     };
     force_remove(cx);
     let waiting = |cx: &mut VisualTestContext| {
@@ -250,22 +256,17 @@ fn host_worktrees_use_the_host_recipe_and_the_menu_stops_teardown(cx: &mut TestA
         })
     };
     wait_until(cx, |cx| waiting(cx).is_some());
-    let id = waiting(cx).unwrap();
-    let cancel = core.ops.start(id as u64);
-    cx.click("settings.close");
+    assert_eq!(label(cx, "trees.cancel").as_deref(), Some("Stop"));
+    cx.click("trees.cancel");
     wait_until(cx, |cx| {
-        cx.find("settings").is_none() && cx.find(("op.cancel", id)).is_some()
+        label(cx, "trees.cancel").as_deref() == Some("Cancel")
     });
-    cx.click(("op.cancel", id));
-    wait_until(cx, |cx| {
-        cx.activity(|a, _| a.ops_in(&scope).all(|op| op.id != id as u64))
-    });
-    assert!(cancel.load(std::sync::atomic::Ordering::SeqCst));
+    wait_until(cx, |cx| waiting(cx).is_none());
+    cx.click("trees.cancel");
     assert_eq!(fs::read_to_string(tree.join("draft")).unwrap(), "keep me");
     host.read(|cx| assert!(Activity::global(cx).read(cx).ops.is_empty()));
 
     fs::remove_file(fifo).unwrap();
-    cx.update(|_, cx| settings::open(cx, "worktrees"));
     wait_until(cx, |cx| listed_worktree(cx).is_some());
     force_remove(cx);
     wait_until(cx, |cx| listed_worktree(cx).is_none());
@@ -277,16 +278,129 @@ fn host_worktrees_use_the_host_recipe_and_the_menu_stops_teardown(cx: &mut TestA
     );
 }
 
+/// The mission "Retry payments" over worktrees of `names`, on screen.
+fn on_mission(cx: &mut TestAppContext, names: &[&str]) -> (TestApp, Topic) {
+    let mut of = None;
+    let mut app = open_app_with(cx, |sb| of = Some(topic(sb, names)));
+    let topic = of.unwrap();
+    let id = topic.set.id.clone();
+    app.workspace(|w, cx| w.switch_session(&id, cx));
+    settle(&app);
+    (app, topic)
+}
+
+/// What the mission has, each with whether its worktree was removed.
+fn members(app: &TestApp, topic: &Topic) -> Vec<(String, bool)> {
+    let set = sessions::get(&app.sb.state, &topic.ws, &topic.set.id).unwrap();
+    let members = set.members.iter();
+    members
+        .map(|m| (base_name(&m.repo), m.stage == Stage::Removed))
+        .collect()
+}
+
+fn base_name(path: &str) -> String {
+    let name = Path::new(path).file_name().unwrap();
+    name.to_str().unwrap().to_owned()
+}
+
 #[gpui_kit::test]
-fn worktree_confirm_row_and_long_branch_stay_within_page_at_130_percent(cx: &mut TestAppContext) {
+fn a_worktree_of_a_mission_goes_from_the_page_of_its_repository_and_its_mission_knows(
+    cx: &mut TestAppContext,
+) {
+    let (mut app, topic) = on_mission(cx, &["api", "web"]);
+    let app = &mut app;
+    let api = topic.repos[0].display().to_string();
+    open_repo_tab(app, &api, "worktrees");
+    wait_until(app, |cx| cx.find("worktrees.remove.0").is_some());
+    app.click("worktrees.remove.0");
+    wait_until(app, |cx| ready(cx, "trees.go"));
+    let says = label(app, ("trees.row", 0usize)).unwrap();
+    assert_eq!(says, "api, the mission Retry payments: clean");
+
+    app.update(|_, cx| workset::register_shell_blocker(cx, |_, _| Some("make".into())));
+    app.click("trees.go");
+    wait_until(app, |cx| cx.find(("trees.error", 0usize)).is_some());
+    let why = label(app, ("trees.error", 0usize)).unwrap();
+    assert_eq!(why, "Still at work: make is running in the terminal.");
+    assert!(topic.trees[0].exists());
+
+    app.update(|_, cx| workset::register_shell_blocker(cx, |_, _| None));
+    app.click("trees.go");
+    wait_until(app, |cx| cx.find("trees.sheet").is_none());
+    assert!(!topic.trees[0].exists() && topic.trees[1].exists());
+    let left = [("api".into(), true), ("web".into(), false)];
+    assert_eq!(members(app, &topic), left);
+    let branch = app.sb.git(&topic.repos[0], &["branch", "--list", "retry"]);
+    assert_eq!(branch, "retry");
+}
+
+#[gpui_kit::test]
+fn a_worktree_of_a_mission_in_another_workspace_says_whose_it_is_and_stays(
+    cx: &mut TestAppContext,
+) {
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| {
+        let topic = topic(sb, &["api"]);
+        let other = api::save_workspace(&sb.state, "Other".into(), None).unwrap();
+        let repo = topic.repos[0].display().to_string();
+        api::add_folder(&sb.state, Some(other.clone()), repo).unwrap();
+        of = Some((topic, other));
+    });
+    let (topic, other) = of.unwrap();
+    app.workspace(|w, cx| w.switch(other.clone(), cx));
+    wait_until(app, |cx| {
+        cx.workspace(|w, cx| w.view(cx).id() == Some(other.as_str()))
+    });
+    open_repo_tab(app, &topic.repos[0].display().to_string(), "worktrees");
+    wait_until(app, |cx| cx.find("worktrees.remove.0").is_some());
+    app.click("worktrees.remove.0");
+    wait_until(app, |cx| cx.find(("trees.unknown", 0usize)).is_some());
+    let why = label(app, ("trees.unknown", 0usize)).unwrap();
+    assert!(
+        why.ends_with("belongs to the mission Retry payments."),
+        "{why}"
+    );
+    assert!(app.find(("trees.owner", 0usize)).is_none(), "not by hand");
+    assert!(app.find("trees.go").is_none() && app.find(("trees.force", 0usize)).is_none());
+    assert!(topic.trees[0].exists());
+}
+
+#[gpui_kit::test]
+fn a_repository_leaves_its_mission_with_its_worktree_or_without(cx: &mut TestAppContext) {
+    let (mut app, topic) = on_mission(cx, &["api", "web", "ui"]);
+    let app = &mut app;
+    let ask = |app: &mut TestApp, repo: &Path| {
+        let without = SharedString::from(format!("without-{}", repo.display()));
+        session_menu(app, "without");
+        app.click(without);
+        wait_until(app, |cx| ready(cx, "trees.go"));
+        assert!(
+            app.find(("trees.row", 1usize)).is_none(),
+            "only what leaves"
+        );
+    };
+    ask(app, &topic.repos[0]);
+    app.click("trees.keep");
+    wait_until(app, |cx| cx.find("trees.sheet").is_none());
+    assert_eq!(members(app, &topic).len(), 2);
+    assert!(topic.trees[0].exists());
+
+    ask(app, &topic.repos[1]);
+    app.click("trees.go");
+    wait_until(app, |cx| cx.find("trees.sheet").is_none());
+    assert_eq!(members(app, &topic), [("ui".into(), false)]);
+    assert!(!topic.trees[1].exists() && topic.trees[2].exists());
+}
+
+#[gpui_kit::test]
+fn a_long_branch_stays_within_its_page_and_the_sheet_at_130_percent(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         repo(sb, "main");
         sb.state.change_text_size(|_| 130).unwrap();
     });
     cx.simulate_resize(gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(768.)));
     let main = cx.sb.path("repos/main").display().to_string();
-    cx.workspace(|w, cx| w.set_current(Some(main), cx));
-    cx.update(|_, cx| settings::open(cx, "worktrees"));
+    open_repo_tab(cx, &main, "worktrees");
     wait_until(cx, |cx| cx.find("worktrees.branch").is_some());
 
     cx.click("worktrees.branch");
@@ -297,30 +411,22 @@ fn worktree_confirm_row_and_long_branch_stay_within_page_at_130_percent(cx: &mut
     fs::write(tree.join("dirty"), "change").unwrap();
 
     cx.click("worktrees.remove.0");
-    wait_until(cx, |cx| cx.find("worktrees.force.0").is_some());
-    cx.click("worktrees.force.0");
-    wait_until(cx, |cx| cx.find("worktrees.confirm.0").is_some());
-
-    let page = cx.find("settings.worktrees").unwrap().bounds();
-    let path_b = cx.find("worktrees.path.0").unwrap().bounds();
-    let cancel_b = cx.find("worktrees.cancel.0").unwrap().bounds();
-    let confirm_b = cx.find("worktrees.confirm.0").unwrap().bounds();
-    assert!(
-        cancel_b.left() >= path_b.right() - gpui_kit::px(1.),
-        "confirm sits beside the worktree: {cancel_b:?} vs {path_b:?}"
-    );
-    assert!(
-        confirm_b.right() <= page.right() + gpui_kit::px(1.),
-        "confirm stays inside page: {confirm_b:?} vs {page:?}"
-    );
-    assert!(
-        path_b.right() <= page.right() + gpui_kit::px(1.),
-        "path stays inside page: {path_b:?} vs {page:?}"
-    );
+    wait_until(cx, |cx| cx.find(("trees.force", 0usize)).is_some());
+    let bounds = |cx: &mut VisualTestContext, id: ElementId| cx.find(id).unwrap().bounds();
+    let page = bounds(cx, "settings.worktrees".into());
+    let path = bounds(cx, "worktrees.path.0".into());
+    assert!(path.right() <= page.right() + gpui_kit::px(1.));
+    let sheet = bounds(cx, "trees.sheet".into());
+    let force = bounds(cx, ("trees.force", 0usize).into());
+    assert!(force.right() <= sheet.right(), "{force:?} in {sheet:?}");
+    cx.click(("trees.force", 0usize));
+    let sheet = bounds(cx, "trees.sure".into());
+    let discard = bounds(cx, "trees.sure.go".into());
+    assert!(discard.right() <= sheet.right() && discard.bottom() <= sheet.bottom());
 }
 
 #[gpui_kit::test]
-fn worktrees_repo_picker_switches_to_other_repo_and_creates_worktree(cx: &mut TestAppContext) {
+fn a_worktree_is_made_in_the_repository_whose_page_is_open(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
         repo(sb, "web");
@@ -328,11 +434,10 @@ fn worktrees_repo_picker_switches_to_other_repo_and_creates_worktree(cx: &mut Te
     let api = cx.sb.path("repos/api").display().to_string();
     let web = cx.sb.path("repos/web");
     let web_path = web.display().to_string();
-    cx.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
-    cx.update(|_, cx| settings::open(cx, "worktrees"));
+    open_repo_tab(cx, &api, "worktrees");
     wait_until(cx, |cx| cx.find("worktrees.branch").is_some());
 
-    cx.update(|_, cx| settings::open_repo(cx, "worktrees", web_path));
+    open_repo_tab(cx, &web_path, "worktrees");
     wait_until(cx, |cx| cx.find("worktrees.branch").is_some());
 
     reveal_setting(cx, "worktrees.branch");
@@ -351,10 +456,6 @@ fn worktrees_repo_picker_switches_to_other_repo_and_creates_worktree(cx: &mut Te
             .is_empty(),
         "api must not get web's worktree"
     );
-    assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
-        Some(api)
-    );
 }
 
 #[gpui_kit::test]
@@ -363,8 +464,7 @@ fn absent_worktree_recipe_folds_into_caption_under_branch_input(cx: &mut TestApp
         repo(sb, "main");
     });
     let main = cx.sb.path("repos/main").display().to_string();
-    cx.workspace(|w, cx| w.set_current(Some(main), cx));
-    cx.update(|_, cx| settings::open(cx, "worktrees"));
+    open_repo_tab(cx, &main, "worktrees");
     wait_until(cx, |cx| {
         cx.find("worktrees.branch").is_some() && cx.find("worktrees.recipe").is_some()
     });
@@ -467,7 +567,7 @@ fn a_folder_that_is_no_repository_any_more_says_what_can_be_done(cx: &mut TestAp
     assert!(cx.find("repository.tabs").is_none() && cx.find("repository.mission").is_none());
     cx.click("repository.remove");
     wait_until(cx, |cx| {
-        cx.workspace(|w, _| w.repos().iter().all(|r| r.path != web))
+        cx.workspace(|w, cx| w.view(cx).repos().iter().all(|r| r.path != web))
     });
     assert!(cx.find("repositories.page").is_some());
 }

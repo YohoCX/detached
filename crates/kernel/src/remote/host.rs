@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::rc::Rc;
@@ -8,7 +8,7 @@ use detached_core::error::{Error, Result};
 use futures::channel::{mpsc, oneshot};
 use futures::future::{Either, select};
 use futures::{StreamExt, pin_mut};
-use gpui::{App, AsyncApp, Global, Task};
+use gpui::{App, AsyncApp, Entity, Global, Task};
 
 use crate::activity::Activity;
 use crate::agents::Agents;
@@ -22,6 +22,7 @@ use crate::proc;
 use crate::resource::On;
 use crate::session::{HistoryRevision, Transcripts, resources::Resources};
 use crate::settings::Settings;
+use crate::usage::Recorded;
 use crate::waiting::Waiting;
 use crate::workset::acceptance;
 use crate::workspace::{ProjectionChanged, Workspace};
@@ -124,7 +125,12 @@ pub(super) struct Subscription {
 }
 
 impl Subscription {
-    pub(super) fn new(scope: ScopeId, peer: Option<String>, cx: &mut App) -> (Self, Lost) {
+    pub(super) fn new(
+        scope: ScopeId,
+        peer: Option<String>,
+        version: Version,
+        cx: &mut App,
+    ) -> (Self, Lost) {
         if let Some(peer) = &peer {
             devices::peer_connected(cx, peer);
         }
@@ -134,7 +140,7 @@ impl Subscription {
             boot: host.boot.clone(),
             stream: host.next,
         };
-        let (connection, stop) = Connection::new(ticket.clone(), true);
+        let (connection, stop) = Connection::new(ticket.clone(), version);
         let lost = connection.lost.clone();
         host.subscribers.borrow_mut().insert(
             ticket.stream,
@@ -248,6 +254,65 @@ pub(crate) fn subscribed(cx: &App) -> HashSet<ScopeId> {
     })
 }
 
+/// Whether someone older reads what this machine sends.
+pub(crate) fn feeds_older(cx: &App) -> bool {
+    cx.try_global::<Host>().is_some_and(|host| {
+        let subscribers = host.subscribers.borrow();
+        let mut versions = subscribers.values().map(|sub| &sub.connection.version);
+        versions.any(|version| version.level < Version::current().level)
+    })
+}
+
+/// Rings on whatever a snapshot of `scope` holds; `moved` tells that it was the listing or a status.
+fn observe(
+    scope: &ScopeId,
+    moved: Rc<Cell<bool>>,
+    pending: Rc<RefCell<BTreeSet<On>>>,
+    cx: &mut App,
+) -> (mpsc::Receiver<()>, Entity<()>, Vec<gpui::Subscription>) {
+    let (tx, dirty) = mpsc::channel(0);
+    let tx = Rc::new(RefCell::new(tx));
+    let ring = move || _ = tx.borrow_mut().try_send(());
+    let on = || ring.clone();
+    let (listing, id) = (on(), scope.clone());
+    let (settings, agents, ops, devices) = (on(), on(), on(), on());
+    let (councils, waiting, history, recorded) = (on(), on(), on(), on());
+    let (resources, runs, fixes, messages) = (on(), on(), on(), on());
+    let observed = vec![
+        cx.subscribe(
+            &Workspace::sources(cx),
+            move |_, event: &ProjectionChanged, _| {
+                let (ProjectionChanged::Listing(at) | ProjectionChanged::Status(at)) = event;
+                if at == &id {
+                    moved.set(true);
+                    listing();
+                }
+            },
+        ),
+        cx.observe(&Settings::global(cx), move |_, _| settings()),
+        cx.observe(&Agents::global(cx), move |_, _| agents()),
+        cx.observe(&Activity::global(cx), move |_, _| ops()),
+        proc::observe_host(cx, on()),
+        devices::observe(cx, move |_| devices()),
+        chat::observe_host(cx, on()),
+        cx.observe_global::<Councils>(move |_| councils()),
+        cx.observe(&Waiting::global(cx), move |_, _| waiting()),
+        cx.observe_global::<HistoryRevision>(move |_| history()),
+        cx.observe_global::<Recorded>(move |_| recorded()),
+        cx.observe(&Resources::global(cx), move |_, _| resources()),
+        cx.observe_global::<acceptance::Runs>(move |_| runs()),
+        cx.observe_global::<fixes::Fixes>(move |_| fixes()),
+        cx.observe(&Messages::global(cx), move |_, _| messages()),
+    ];
+    let emit = move |on| {
+        if pending.borrow_mut().insert(on) {
+            ring();
+        }
+    };
+    let watch = invalidate::watch_client(scope.clone(), emit, cx);
+    (dirty, watch, observed)
+}
+
 pub(crate) async fn subscribe(
     mut pipe: Pipe,
     workspace: String,
@@ -261,96 +326,12 @@ pub(crate) async fn subscribe(
     }
     let scope = ScopeId::local(workspace);
     let peer_id = peer.clone();
+    let moved = Rc::new(Cell::new(true));
     let pending = Rc::new(RefCell::new(BTreeSet::<On>::new()));
-    let ((sub, lost), mut dirty, watch_client, _watch) = cx.update(|cx| {
-        let (tx, dirty) = mpsc::channel(0);
-        let tx = Rc::new(RefCell::new(tx));
-        let changed = {
-            let tx = tx.clone();
-            let scope = scope.clone();
-            cx.subscribe(
-                &Workspace::global(cx),
-                move |_, event: &ProjectionChanged, _| {
-                    let (ProjectionChanged::Listing(id) | ProjectionChanged::Status(id)) = event;
-                    if id == &scope {
-                        let _ = tx.borrow_mut().try_send(());
-                    }
-                },
-            )
-        };
-        let settings = {
-            let tx = tx.clone();
-            cx.observe(&Settings::global(cx), move |_, _| {
-                let _ = tx.borrow_mut().try_send(());
-            })
-        };
-        let signal = tx.clone();
-        let agents = cx.observe(&Agents::global(cx), move |_, _| {
-            let _ = signal.borrow_mut().try_send(());
-        });
-        let signal = tx.clone();
-        let ops = cx.observe(&Activity::global(cx), move |_, _| {
-            let _ = signal.borrow_mut().try_send(());
-        });
-        let signal = tx.clone();
-        let processes = proc::observe_host(cx, move || {
-            let _ = signal.borrow_mut().try_send(());
-        });
-        let signal = tx.clone();
-        let devices = devices::observe(cx, move |_| {
-            let _ = signal.borrow_mut().try_send(());
-        });
-        let signal = tx.clone();
-        let chats = chat::observe_host(cx, move || {
-            let _ = signal.borrow_mut().try_send(());
-        });
-        let signal = tx.clone();
-        let councils = cx.observe_global::<Councils>(move |_| {
-            let _ = signal.borrow_mut().try_send(());
-        });
-        let signal = tx.clone();
-        let waiting = cx.observe(&Waiting::global(cx), move |_, _| {
-            let _ = signal.borrow_mut().try_send(());
-        });
-        let signal = tx.clone();
-        let history = cx.observe_global::<HistoryRevision>(move |_| {
-            let _ = signal.borrow_mut().try_send(());
-        });
-        let signal = tx.clone();
-        let resources = cx.observe(&Resources::global(cx), move |_, _| {
-            let _ = signal.borrow_mut().try_send(());
-        });
-        let signal = tx.clone();
-        let acceptance = cx.observe_global::<acceptance::Runs>(move |_| {
-            let _ = signal.borrow_mut().try_send(());
-        });
-        let signal = tx.clone();
-        let fixes = cx.observe_global::<fixes::Fixes>(move |_| {
-            let _ = signal.borrow_mut().try_send(());
-        });
-        let signal = tx.clone();
-        let messages = cx.observe(&Messages::global(cx), move |_, _| {
-            let _ = signal.borrow_mut().try_send(());
-        });
-        let queue = pending.clone();
-        let watch_client = invalidate::watch_client(
-            scope.clone(),
-            move |on| {
-                if queue.borrow_mut().insert(on) {
-                    let _ = tx.borrow_mut().try_send(());
-                }
-            },
-            cx,
-        );
-        (
-            Subscription::new(scope.clone(), peer, cx),
-            dirty,
-            watch_client,
-            (
-                changed, settings, agents, ops, processes, devices, chats, councils, waiting,
-                history, acceptance, fixes, messages, resources,
-            ),
-        )
+    let ((sub, lost), (mut dirty, watch_client, _observed)) = cx.update(|cx| {
+        let sub = Subscription::new(scope.clone(), peer, version, cx);
+        crate::session::resources::watch(cx);
+        (sub, observe(&scope, moved.clone(), pending.clone(), cx))
     });
 
     let watch = |watches: WatchSet| {
@@ -376,7 +357,7 @@ pub(crate) async fn subscribe(
         .await?;
         cx.update(|cx| {
             let workspace = Workspace::get(cx);
-            if workspace.local_id() != &scope {
+            if Workspace::all(cx).all(|w| w.local_id() != &scope) {
                 let repos: Vec<_> = workspace
                     .listed_repos_in(&scope)
                     .map(|r| r.path.clone())
@@ -388,8 +369,9 @@ pub(crate) async fn subscribe(
             invalidate::watch(cx);
         });
         let mut transcripts = Transcripts::default();
-        let capture = || {
-            cx.update(|cx| Snapshot::capture(&scope, &mut transcripts, cx))
+        let capture = |last: Option<&Snapshot>| {
+            let moved = moved.take();
+            cx.update(|cx| Snapshot::capture(&scope, &mut transcripts, last, moved, cx))
                 .ok_or_else(protocol)
         };
         feed(&mut pipe, &sub, &mut dirty, &pending, capture, watch, cx).await
@@ -431,19 +413,19 @@ async fn feed(
     sub: &Subscription,
     dirty: &mut mpsc::Receiver<()>,
     pending: &RefCell<BTreeSet<On>>,
-    mut capture: impl FnMut() -> Result<Snapshot>,
+    mut capture: impl FnMut(Option<&Snapshot>) -> Result<Snapshot>,
     watch: impl Fn(WatchSet),
     cx: &AsyncApp,
 ) -> Result<()> {
-    let mut last = capture()?;
+    let mut last = capture(None)?;
     let mut seq = 0;
-    let mut body = Body::Snapshot(last.clone());
+    let mut body = Body::Snapshot(Box::new(last.clone()));
     let mut device_changes = Vec::new();
-    let peer = sub
-        .subscribers
-        .borrow()
+    let (peer, mail) = (sub.subscribers.borrow())
         .get(&sub.ticket.stream)
-        .and_then(|s| s.peer.clone());
+        .map_or((None, false), |s| {
+            (s.peer.clone(), s.connection.version.level >= 1)
+        });
     loop {
         let frame = Frame {
             ticket: sub.ticket.clone(),
@@ -453,8 +435,7 @@ async fn feed(
             device_changes,
         };
         last.transcripts.clear();
-        pages::send(&mut pipe.tx, &frame, cx).await?;
-        drop(frame);
+        pages::send(&mut pipe.tx, frame, cx).await?;
         within(cx, SILENCE, async {
             loop {
                 match pipe.recv().await? {
@@ -478,8 +459,8 @@ async fn feed(
                     return Ok::<_, Error>(Body::Pulse);
                 }
                 cx.background_executor().timer(crate::blocking::FRAME).await;
-                let current = capture()?;
-                let patch = current.patch(&last);
+                let current = capture(Some(&last))?;
+                let patch = current.patch(&last, mail);
                 if patch.is_empty() {
                     if !pending.borrow().is_empty() {
                         return Ok(Body::Pulse);
@@ -487,11 +468,7 @@ async fn feed(
                     continue;
                 }
                 last = current;
-                return Ok(if lagged && patch.transcripts.is_empty() {
-                    Body::Snapshot(last.clone())
-                } else {
-                    Body::Update(patch)
-                });
+                return Ok(Body::Update(Box::new(patch)));
             }
         };
         pin_mut!(next);

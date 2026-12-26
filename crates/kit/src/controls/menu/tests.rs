@@ -1,6 +1,8 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
+use gpui_kit::base::test_support::texts;
 use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
@@ -11,7 +13,9 @@ use gpui_kit::{
 use super::*;
 use crate::basis::{column, list};
 use crate::controls::button;
+use crate::patterns::sheet;
 use crate::stage::{click_held, press, settle, stage};
+use crate::tokens::space;
 
 type Ran = Rc<RefCell<Vec<&'static str>>>;
 
@@ -23,7 +27,7 @@ fn sample(ran: &Ran) -> Menu {
     menu()
         .group("Branch")
         .item(does("rename"))
-        .item(does("merge").disabled(true).tip("Checks are running"))
+        .item(does("merge").off(Some("Checks are running")))
         .line()
         .item(item("move", "Move to").inside(menu().item(does("up")).item(does("down"))))
         .item(does("delete").danger())
@@ -61,6 +65,22 @@ fn arrows_pass_what_is_off_and_enter_acts(cx: &mut TestAppContext) {
     assert!(back_at_the_button(&mut cx));
 }
 
+#[test]
+fn a_line_parts_only_what_is_there() {
+    let lines = |m: Menu| m.rows.iter().filter(|r| matches!(r, Row::Line)).count();
+    assert_eq!(lines(menu().line().item(item("a", "A"))), 0);
+    assert_eq!(
+        lines(
+            menu()
+                .item(item("a", "A"))
+                .line()
+                .line()
+                .item(item("b", "B"))
+        ),
+        1
+    );
+}
+
 #[gpui_kit::test]
 fn what_an_item_names_is_closed_from_the_menu(cx: &mut TestAppContext) {
     let ran = Ran::default();
@@ -94,7 +114,13 @@ fn it_opens_from_the_keyboard_and_walks_around(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn an_item_that_is_off_does_nothing_and_says_it_is_off(cx: &mut TestAppContext) {
     let (mut cx, ran) = opened(cx);
-    assert_eq!(cx.update(|w, _| w.find("merge").disabled()), Some(true));
+    cx.update(|w, _| {
+        let merge = w.find("merge");
+        assert_eq!(merge.disabled(), Some(true));
+        assert_eq!(merge.description(), Some("Checks are running"));
+        let one = w.find("rename").bounds().size.height;
+        assert!(merge.bounds().size.height > one, "the reason has a line");
+    });
     cx.update(|w, cx| w.click("merge", cx));
     settle(&mut cx);
     assert!(ran.borrow().is_empty() && shown(&mut cx, "merge"));
@@ -238,6 +264,23 @@ fn at_the_pointer_it_stays_in_the_window_too(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn in_a_sheet_after_its_page_it_stays_at_its_button(cx: &mut TestAppContext) {
+    let mut cx = stage(cx, move |_, _| {
+        let more = menu_button(button("more", "More"), |_| sample(&Ran::default()));
+        div()
+            .child(div().h(px(700.)))
+            .child(sheet("sheet", "Sheet", |_, _| {}).child(more))
+    });
+    cx.update(|w, cx| w.click("more", cx));
+    settle(&mut cx);
+    let [button, menu] = cx.update(|w, _| {
+        let menu = w.find(("menu", 0_usize)).bounds();
+        [w.find("more").bounds(), menu]
+    });
+    assert_eq!(menu.top() - button.bottom(), space::XS);
+}
+
+#[gpui_kit::test]
 fn the_keyboard_comes_back_past_a_sheet_the_menu_opened(cx: &mut TestAppContext) {
     let open = Rc::new(Cell::new(false));
     let shown = open.clone();
@@ -248,7 +291,7 @@ fn the_keyboard_comes_back_past_a_sheet_the_menu_opened(cx: &mut TestAppContext)
             menu().item(item("finish", "Finish").on_click(move |_, _| show.set(true)))
         };
         (div().child(menu_button(button("more", "More"), make))).children(shown.get().then(|| {
-            crate::patterns::sheet("sheet", "Finish", move |window, _| {
+            sheet("sheet", "Finish", move |window, _| {
                 hide.set(false);
                 window.refresh();
             })
@@ -447,30 +490,65 @@ fn a_submenu_searches_when_it_has_more_than_its_limit(cx: &mut TestAppContext) {
     assert!(back_at_the_button(&mut cx));
 }
 
+#[test]
+fn a_search_keeps_the_groups_of_what_it_finds() {
+    let menu = menu()
+        .item(item("all", "All repositories"))
+        .group("shop")
+        .item(item("shop-api", "api").place("main"))
+        .item(item("shop-web", "web"))
+        .line()
+        .group("billing")
+        .item(item("billing-api", "api"));
+    let found = |typed: &str| {
+        let name = |n: usize| match &menu.rows[n] {
+            Row::Item(i) => i.id.to_string(),
+            Row::Group(name) => name.to_string(),
+            Row::Line => "-".into(),
+        };
+        menu.found(typed).into_iter().map(name).collect::<Vec<_>>()
+    };
+    assert_eq!(found("api"), ["shop", "shop-api", "billing", "billing-api"]);
+    assert_eq!(found("shop/api"), ["shop", "shop-api"]);
+    assert_eq!(found("main"), ["shop", "shop-api"]);
+    assert_eq!(found("all"), ["all"]);
+    assert_eq!(found("api shp"), ["shop", "shop-api"]);
+    assert_eq!(found("").len(), 7);
+}
+
 #[gpui_kit::test]
-fn search_only_items_appear_only_when_typing(cx: &mut TestAppContext) {
-    let picked = Rc::new(RefCell::new(String::new()));
-    let log = picked.clone();
+fn a_long_place_gives_way_to_the_name_and_says_itself_in_a_tip(cx: &mut TestAppContext) {
+    let branch = "feature/".to_owned() + &"payment-provider-".repeat(6);
+    let place = branch.clone();
     let mut cx = stage(cx, move |_, _| {
-        let log = log.clone();
+        let place = place.clone();
         menu_button(button("more", "More"), move |_| {
-            let (a, b) = (log.clone(), log.clone());
-            menu()
-                .item(item("api", "api").on_click(move |_, _| *a.borrow_mut() = "api".into()))
-                .item(
-                    item("wt", "fix-login")
-                        .place("api")
-                        .on_find()
-                        .on_click(move |_, _| *b.borrow_mut() = "fix-login".into()),
-                )
+            menu().item(item("repo", "billing-gateway").place(place.clone()))
         })
     });
     click_held(&mut cx, "more");
-    assert!(shown(&mut cx, "api"));
-    assert!(!shown(&mut cx, "wt"));
-    cx.update(|w, cx| w.input("fix", cx));
+    let drawn = |cx: &mut VisualTestContext, words: &str| {
+        cx.update(|w, _| {
+            let all = texts(w).into_iter();
+            all.filter(|t| t.visible() && t.text() == words)
+                .map(|t| t.bounds())
+                .collect::<Vec<_>>()
+        })
+    };
+    let name = drawn(&mut cx, "billing-gateway")[0].size.width;
+    let whole = cx.update(|w, _| {
+        let style = w.text_style();
+        crate::basis::long("billing-gateway", crate::tokens::text::small(), &style, w)
+    });
+    assert!(name >= whole.floor(), "{name:?} of {whole:?}");
+
+    let cut = drawn(&mut cx, &branch)[0].center();
+    cx.simulate_mouse_move(cut, None, Default::default());
+    cx.executor().advance_clock(Duration::from_secs(1));
     settle(&mut cx);
-    assert!(shown(&mut cx, "wt"));
-    press(&mut cx, &["enter"]);
-    assert_eq!(*picked.borrow(), "fix-login");
+    assert_eq!(
+        drawn(&mut cx, &branch).len(),
+        2,
+        "in the row and in the tip"
+    );
 }

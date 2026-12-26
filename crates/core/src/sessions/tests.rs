@@ -106,7 +106,7 @@ fn work_requires_an_active_member_with_a_trusted_branch() {
         check(&member.path)
             .unwrap_err()
             .to_string()
-            .contains("trusted checkout")
+            .contains("Agents may not work here")
     );
     marks::mark_repo(&sb.state, &member.repo).unwrap();
     assert_eq!(check(&member.path).unwrap().path, member.path);
@@ -247,6 +247,7 @@ fn assembly_previews_without_writes_and_keeps_ready_worktrees_on_cancel() {
     assert_eq!(manifest(&file).unwrap(), Some(set.clone()));
     sb.git(&repo, &["branch", "-D", "mission/topic"]);
 
+    rename(&sb.state, &ws, &set.id, "Named meanwhile").unwrap();
     let partial = apply(&act, &plan, &|line| {
         if line == "Ready" {
             cancel.store(true, Ordering::SeqCst);
@@ -254,6 +255,7 @@ fn assembly_previews_without_writes_and_keeps_ready_worktrees_on_cancel() {
     })
     .unwrap();
     assert!(partial.listed());
+    assert_eq!(partial.name, "Named meanwhile");
     assert_eq!(partial.members[0].stage, Stage::Ready);
     assert_eq!(partial.members[1].stage, Stage::Pending);
     assert!(Path::new(&partial.members[0].path).is_dir());
@@ -306,7 +308,11 @@ fn an_adopted_member_keeps_its_base_after_origin_moves() {
     assert_eq!(base.reference, "origin/HEAD");
     let cmp = base.comparison.unwrap();
     assert_eq!(cmp.merge_base, original);
-    assert_eq!((cmp.ahead, cmp.behind), (1, 0));
+    assert_eq!(
+        (cmp.ahead, cmp.behind),
+        (1, 1),
+        "by the target as it is now"
+    );
 
     let empty = drop_member(&sb.state, &ws, &set.id, &set.members[0].repo).unwrap();
     assert!(empty.listed());
@@ -360,11 +366,11 @@ fn a_pending_member_keeps_its_override_when_the_remote_ref_and_branch_change() {
         .unwrap()
         .comparison
         .unwrap();
-    assert_eq!((cmp.ahead, cmp.behind), (1, 0));
+    assert_eq!((cmp.ahead, cmp.behind), (0, 0), "the target has the work");
 }
 
 #[test]
-fn an_unresolved_base_keeps_its_label_when_the_ref_appears_later() {
+fn without_the_server_s_default_branch_the_base_is_one_that_is_there() {
     let (sb, ws, repo, path) = setup();
     sb.git(
         &repo,
@@ -382,8 +388,8 @@ fn an_unresolved_base_keeps_its_label_when_the_ref_appears_later() {
     );
 
     let base = crate::api::compare_session_base(&sb.state, &set.members[0]).unwrap();
-    assert_eq!(base.reference, "origin/HEAD");
-    assert!(base.comparison.is_err());
+    assert_eq!(base.reference, "origin/main");
+    assert_eq!(base.comparison.unwrap().ahead, 0);
 }
 
 #[test]
@@ -707,12 +713,33 @@ fn preview_uses_local_refs_and_create_tracks_a_branch_found_during_fetch() {
         member
             .steps
             .iter()
-            .any(|line| line == "Tracks origin/feature/arriving")
+            .any(|line| **line == *"Tracks origin/feature/arriving")
     );
 
     request.branch = "renewal".into();
     let error = preview(&sb.state, &ws, &request).unwrap_err().to_string();
     assert!(error.contains("already checked out"), "{error}");
+}
+
+#[test]
+fn a_worktree_made_while_its_server_is_away_says_that_the_fetch_failed() {
+    let (sb, ws, repo, _) = setup();
+    sb.git(&repo, &["remote", "set-url", "origin", "gone"]);
+    let request = request(&repo, "offline", Some("HEAD"));
+    let set = begin(
+        &sb.state,
+        &ws,
+        "Offline",
+        "offline",
+        std::slice::from_ref(&request),
+    )
+    .unwrap();
+    let cancel = crate::state::Cancel::default();
+    let set = provision(&sb.state, job(&ws, &set.id, &request.repo, &cancel), None).unwrap();
+    let member = &set.members[0];
+    assert_eq!(member.stage, Stage::Ready);
+    let failed = |step: &Step| matches!(step, Step::FetchFailed(_));
+    assert!(member.steps.iter().any(failed), "{:?}", member.steps);
 }
 
 #[test]
@@ -1397,7 +1424,7 @@ fn mission_assembly_uses_the_approved_provider_and_keeps_it_for_removal() {
         "{:?}",
         result.members[0].error
     );
-    assert!(result.members[0].has_provider());
+    assert!(result.members[0].provider.is_some());
     let path = Path::new(&result.members[0].path);
     assert_eq!(
         secrets::values_for(&sb.state, "dev", path).unwrap(),
@@ -1576,23 +1603,6 @@ fn deleting_checkouts_honours_cancel_and_leaves_the_worktree() {
     let err = delete_checkouts(&sb.state, &ws, &set.id, &cancel).unwrap_err();
     assert!(matches!(err, Error::Cancelled), "{err}");
     assert!(Path::new(&path).exists());
-}
-
-#[test]
-fn bulk_cleanup_picks_sessions_archived_at_least_n_days_ago() {
-    let (sb, ws, _, path) = setup();
-    let mut set = adopt(&sb.state, &ws, "Renewal", &[path]).unwrap();
-    let day = 86_400;
-    let now = 100 * day;
-    let at = |age: i64| Workset {
-        id: format!("s{age}"),
-        archived: Some(now - age),
-        ..set.clone()
-    };
-    let sets = [at(31 * day), at(30 * day), at(29 * day)];
-    assert_eq!(older_than(&sets, 30, now), ["s2678400", "s2592000"]);
-    set.archived = None;
-    assert!(older_than(&[set], 0, now).is_empty());
 }
 
 #[test]

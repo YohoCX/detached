@@ -2,13 +2,14 @@
 
 use detached_core::limits::reset_time;
 use detached_core::usage::{Totals, WindowShare};
-use kit::fmt::tokens;
+use kit::fmt::{thousands, tokens};
 
 const PERIODS_MOST: usize = 10;
 
 fn usd(v: f64) -> String {
     if v >= 0.01 || v == 0.0 {
-        format!("${v:.2}")
+        let cents = (v * 100.).round() as usize;
+        format!("${}.{:02}", thousands(cents / 100), cents % 100)
     } else {
         format!("${v:.4}")
     }
@@ -84,19 +85,6 @@ pub fn cost_source(t: &Totals) -> String {
         parts.push(format!("not counted: {}", t.unpriced_models.join(", ")));
     }
     parts.join(" · ")
-}
-
-/// Local date and 24-hour time, e.g. `21 Dec, 18:40`.
-pub(super) fn as_of_date(ms: i64) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let tm = detached_core::os::local(ms.div_euclid(1_000));
-    let month = MONTHS[tm.tm_mon.clamp(0, 11) as usize];
-    format!(
-        "{} {}, {:02}:{:02}",
-        tm.tm_mday, month, tm.tm_hour, tm.tm_min
-    )
 }
 
 pub(super) fn cache(t: &Totals) -> u64 {
@@ -209,18 +197,16 @@ pub(super) fn share_tip(s: &WindowShare) -> String {
     lines.join("\n")
 }
 
-pub(super) fn time(ms: u64) -> String {
-    let secs = ms / 1_000;
-    match (secs / 3_600, secs % 3_600 / 60, secs % 60) {
-        (0, 0, s) => format!("{s}s"),
-        (0, m, s) => format!("{m}m {s}s"),
-        (h, m, _) => format!("{h}h {m}m"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_large_sum_is_grouped_by_thousands() {
+        assert_eq!(usd(74_643.6), "$74,643.60");
+        assert_eq!(usd(9.999), "$10.00");
+        assert_eq!(usd(0.0012), "$0.0012");
+    }
 
     #[test]
     fn partial_cost_marks_the_sum_with_plus_and_names_what_is_missing() {

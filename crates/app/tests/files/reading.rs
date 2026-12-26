@@ -40,7 +40,7 @@ fn typed_at(cx: &mut VisualTestContext) -> usize {
 #[gpui_kit::test]
 fn a_space_and_its_undo_leave_nothing_to_save(cx: &mut TestAppContext) {
     let (mut app, file) = with_file(cx, "notes.txt", "one\r\n");
-    let draft = app.workspace(|w, _| w.scope().id().draft_key(file.clone()));
+    let draft = app.workspace(|w, cx| w.view(cx).scope().id().draft_key(file.clone()));
     let data = app.sb.state.data_dir.clone();
     let cx = &mut app;
     open(cx, file.parent().unwrap(), None, "notes.txt", None);
@@ -130,7 +130,7 @@ fn a_draft_and_an_empty_file_open_in_edit_and_a_revision_has_no_switch(cx: &mut 
     let (mut app, file) = with_file(cx, "notes.txt", "one\n");
     let (root, empty) = (file.parent().unwrap(), app.sb.path("empty.txt"));
     std::fs::write(&empty, "").unwrap();
-    let draft = app.workspace(|w, _| w.scope().id().draft_key(file.clone()));
+    let draft = app.workspace(|w, cx| w.view(cx).scope().id().draft_key(file.clone()));
     let kept = detached_core::drafts::Draft {
         text: "two\n".into(),
         base: Some("one\n".into()),

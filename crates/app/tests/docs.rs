@@ -217,7 +217,7 @@ fn docs_repo_picker_switches_docs_and_create_index_without_changing_current(
     });
     assert!(cx.find("docs.doc.docs/api.md").is_none());
     assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
+        cx.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(api_path.clone())
     );
     assert_eq!(
@@ -236,7 +236,7 @@ fn docs_repo_picker_switches_docs_and_create_index_without_changing_current(
             })
     });
     assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
+        cx.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(api_path)
     );
 }
@@ -291,7 +291,7 @@ fn docs_search_filters_rows_and_page_fits_wide_and_narrow(cx: &mut gpui_kit::Tes
     assert!(cx.find("docs.search").unwrap().bounds().size.width <= px(741.));
 
     cx.click("docs.search");
-    cx.input("Plan");
+    cx.input("Plan plansa");
     wait_until(cx, |cx| cx.find("docs.doc.docs/KEYMAP.md").is_none());
     assert!(cx.find("docs.doc.docs/plans/A.md").is_some());
 

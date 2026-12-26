@@ -4,6 +4,7 @@ use detached_core::asks::{Danger, Rules};
 use detached_core::backend::{self, Ask, Mode, Model, Reply, Setting, Tool};
 use detached_core::error::{Error, Result};
 use detached_core::host::Act;
+use detached_core::said::Rule;
 use gpui::Context;
 
 use super::access::Worker;
@@ -148,7 +149,7 @@ impl Session {
     pub(crate) fn ask_action(
         &mut self,
         tool: Tool,
-        always: Option<String>,
+        always: Option<Rule>,
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
@@ -163,7 +164,7 @@ impl Session {
     pub(crate) fn ask_user(
         &mut self,
         tool: Tool,
-        always: Option<String>,
+        always: Option<Rule>,
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
@@ -234,7 +235,9 @@ impl Session {
         if matches!(self.worker, Some(Worker::Step(_)))
             && matches!(&setting, Setting::Mode(mode) if self.spec.provider.parse_mode(mode) != Some(Mode::Full))
         {
-            return Err(Error::Other("Plan steps run in orchestrator mode.".into()));
+            return Err(Error::Other(
+                "The worker of a task runs in orchestrator mode.".into(),
+            ));
         }
         if self.state == State::Starting || self.woken {
             self.picked.push(setting);

@@ -7,6 +7,7 @@ use kit::controls::{context_menu, item, menu, row_button};
 use kit::patterns::{ListRow, list_row};
 use kit::tokens::space;
 
+use super::order::Shelf;
 use super::{action_row, customize, order};
 use crate::pages::{self, Badge, PageSpec};
 use crate::shell::Shell;
@@ -30,6 +31,7 @@ pub(super) struct Entries {
     pub home: Option<Entry>,
     pub shown: Vec<Entry>,
     pub behind: Vec<Entry>,
+    pub off: Vec<Entry>,
 }
 
 impl Entry {
@@ -76,18 +78,18 @@ impl Entry {
         let row = row.on_click(move |_, w, cx| open(&page, w, cx));
         let menu_id = SharedString::from(format!("page.menu.{id}"));
         let row = context_menu(menu_id, row, move |_| {
-            let put = kept.map(|kept| {
-                let word = if kept {
-                    "Move to More"
-                } else {
-                    "Keep in the menu"
-                };
+            let put = |name: &'static str, word: &'static str, shelf| {
                 let id = id.clone();
-                item("keep", word).on_click(move |_, cx| order::put(&id, !kept, cx))
+                item(name, word).on_click(move |_, cx| order::put(&id, shelf, cx))
+            };
+            let kept = kept.map(|kept| match kept {
+                true => put("keep", "Move to More", Shelf::More),
+                false => put("keep", "Keep in the menu", Shelf::Menu),
             });
+            let hide = kept.is_some().then(|| put("hide", "Hide", Shelf::Off));
             let customize = item("customize", "Customize menu")
                 .on_click(|w, cx| actions::dispatch(w, cx, "menu.customize"));
-            put.into_iter()
+            (kept.into_iter().chain(hide))
                 .chain([customize])
                 .fold(menu(), kit::controls::Menu::item)
         });
@@ -131,10 +133,14 @@ impl Shell {
             let at = all.iter().position(|entry| entry.id == id)?;
             Some(all.remove(at))
         };
+        let home = take(pages::TODAY);
+        let shown = order.iter().filter_map(|id| take(id)).collect();
+        let (off, behind) = all.into_iter().partition(|e| order::is_off(&e.id, cx));
         Entries {
-            home: take(pages::TODAY),
-            shown: order.iter().filter_map(|id| take(id)).collect(),
-            behind: all,
+            home,
+            shown,
+            behind,
+            off,
         }
     }
 
@@ -144,9 +150,8 @@ impl Shell {
         if let Some(focus) = &self.customizing {
             return customize::draw(entries, focus, cx).into_any_element();
         }
-        let behind = entries.behind;
-        let unfolded = kernel::ui_state::get(MORE, cx).unwrap_or(false)
-            || behind.iter().any(|entry| entry.picked);
+        let mut behind = entries.behind;
+        let unfolded = kernel::ui_state::get(MORE, cx).unwrap_or(false);
         let word = if unfolded { "Less" } else { "More" };
         let fold = (!behind.is_empty()).then(|| {
             let fold = list_row("menu.more", word)
@@ -159,21 +164,22 @@ impl Shell {
             let anchor = kit::basis::anchor("menu.more");
             div().relative().child(fold).child(anchor)
         });
-        let rest = (unfolded && fold.is_some()).then(|| {
-            let customize = action_row(
+        let customize = (unfolded && fold.is_some()).then(|| {
+            action_row(
                 "menu.customize",
                 "Customize menu",
                 Icon::Sliders,
                 |w, cx| actions::dispatch(w, cx, "menu.customize"),
-            );
-            let behind = behind.into_iter().map(|entry| entry.opens(Some(false)));
-            column().gap_0().children(behind).child(customize)
+            )
         });
+        // The open page stays in sight behind a folded More.
+        behind.retain(|entry| unfolded || entry.picked);
         column()
             .gap_0()
             .children(entries.home.map(|home| home.opens(None)))
             .children(entries.shown.into_iter().map(|e| e.opens(Some(true))))
-            .children(rest)
+            .children(behind.into_iter().map(|e| e.opens(Some(false))))
+            .children(customize)
             .children(fold)
             .children(self.offer(&order, cx))
             .into_any_element()
@@ -197,7 +203,7 @@ impl Shell {
         let words = format!("{} added {}", plugin.manifest.name, titles.join(", "));
         let kept = tabs.clone();
         let keep = move |_: &mut Window, cx: &mut App| {
-            kept.iter().for_each(|tab| order::put(tab, true, cx));
+            kept.iter().for_each(|tab| order::put(tab, Shelf::Menu, cx));
         };
         let close = move |_: &mut Window, cx: &mut App| order::meet(&tabs, cx);
         let ends = row()

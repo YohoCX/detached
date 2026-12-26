@@ -2,6 +2,7 @@
 //! (`make drive`) seeds a sandbox with n repos (3), each with a diff, and the fake Claude, or with
 //! nothing for `REPOS=0`, as a new user has it, opens the app over it in a headless window, and
 //! answers one command per connection on `<dir>/sock` with one JSON line; shots go to `<dir>`.
+//! `REAL=1` seeds data like a person's in their place (`real`).
 //! `PLUGIN=<dir>` is installed and allowed, as the system's prompt cannot be answered here.
 //! Without DRIVE it drives itself once, as the test.
 //! macOS and Linux, on the main thread macOS's platform needs.
@@ -12,6 +13,8 @@ mod council_shots;
 mod issues_shots;
 mod mission_shots;
 mod mr_shots;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod real;
 mod shots;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -39,16 +42,18 @@ mod drive {
     use std::thread;
     use std::time::Duration;
 
-    use crate::common;
+    use crate::{common, real};
     use detached_app::appearance::{self, Mode};
     use detached_core::api;
     use detached_core::git::testutil::Sandbox;
     use detached_core::plugins;
+    use gpui_kit::base::Root;
     use gpui_kit::test::{ElementSnapshot, TestEventExt, TestQueryExt, TestWindowExt};
     use gpui_kit::{
         AnyWindowHandle, App, ElementId, HeadlessAppContext, InputEvent, Keystroke, MouseButton,
         PinchEvent, ScrollDelta, ScrollEvent, Window, point, px, size,
     };
+    use kit::frame::{Chrome, set_chrome};
     use serde_json::{Value, json};
 
     pub fn main() {
@@ -90,14 +95,26 @@ mod drive {
             }
         });
         let sb = Sandbox::new();
-        seed(&sb, repos);
+        let forge = std::env::var_os("REAL").map(|_| real::seed(&sb));
+        if forge.is_none() {
+            seed(&sb, repos);
+        }
         let (mut cx, window) = common::headless(&sb, |_| {});
+        if forge.is_some() {
+            cx.update(real::machines);
+        }
         // As the app does, so edits in the repos show without a Fetch.
         cx.update(kernel::invalidate::watch);
+        cx.update(detached_app::shell::start_waiting_alerts);
         if repos == 0 {
             cx.update(detached_app::today::welcome);
         }
-        let mut d = Driver { cx, window, dir };
+        let mut d = Driver {
+            cx,
+            window,
+            main: window,
+            dir,
+        };
         loop {
             let Ok(stream) = rx.try_recv() else {
                 common::tick(&mut d.cx);
@@ -159,6 +176,7 @@ mod drive {
     struct Driver<'a> {
         cx: HeadlessAppContext,
         window: AnyWindowHandle,
+        main: AnyWindowHandle,
         dir: &'a Path,
     }
 
@@ -166,6 +184,7 @@ mod drive {
         /// Runs `f` on a fresh frame, then lets the app run until it is idle.
         fn with<R>(&mut self, f: impl FnOnce(&mut Window, &mut App) -> R) -> Result<R, String> {
             let r = self.cx.update_window(self.window, |_, w, cx| {
+                w.simulate_next_frame(cx);
                 w.render_frame(cx);
                 f(w, cx)
             });
@@ -265,6 +284,17 @@ mod drive {
                     })?;
                     Ok(Value::Null)
                 }
+                "act" => self
+                    .with(|w, cx| detached_app::actions::dispatch(w, cx, arg))
+                    .map(|_| Value::Null),
+                "hover" => {
+                    let at = self.with(|w, _| find(w, arg))??.bounds().center();
+                    self.with(|w, cx| w.pointer_move(at, None, cx))?;
+                    for _ in 0..80 {
+                        common::tick(&mut self.cx);
+                    }
+                    Ok(Value::Null)
+                }
                 "mode" => {
                     let mode = match arg {
                         "light" => Mode::Light,
@@ -272,6 +302,28 @@ mod drive {
                         _ => return Err("mode light|dark".into()),
                     };
                     self.with(|_, cx| appearance::set_mode(mode, cx))?;
+                    Ok(Value::Null)
+                }
+                "frame" => {
+                    let kind = match arg {
+                        "macos" => Chrome::Mac,
+                        "windows" => Chrome::Controls,
+                        "bare" => Chrome::None,
+                        _ => return Err("frame macos|windows|bare".into()),
+                    };
+                    self.with(|_, cx| set_chrome(Some(kind), cx))?;
+                    Ok(Value::Null)
+                }
+                "window" => {
+                    let mut all = self.cx.update(|cx| cx.windows()).into_iter();
+                    let main = |w: &AnyWindowHandle| w.downcast::<Root>().is_some();
+                    self.window = match (arg, arg.parse::<usize>()) {
+                        ("main", _) => Some(self.main),
+                        ("over", _) => all.find(|w| !main(w)),
+                        (_, Ok(n @ 1..)) => all.filter(main).nth(n - 1),
+                        _ => return Err("window main|<n>|over".into()),
+                    }
+                    .ok_or("there is no such window")?;
                     Ok(Value::Null)
                 }
                 "quit" => Ok(Value::Null),

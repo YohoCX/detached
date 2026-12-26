@@ -4,6 +4,7 @@ use std::path::Path;
 
 use detached_core::adapters::CLAUDE;
 use detached_core::backend::{Kind, Mode, Setting, Spec};
+use detached_core::chat_settings::Preset;
 use detached_core::git::runner::{Kind as Git, out};
 use detached_core::sessions;
 use detached_core::sessions::tasks::memory;
@@ -13,8 +14,8 @@ use serde_json::json;
 use super::super::tests::{Fake, Fixture, act_prompt, boot_fake, lines, plan_room, turn};
 use super::super::{Item, State};
 use super::*;
-use crate::calls::Scope;
-use crate::wait_until;
+use crate::calls::{EditSession, Scope};
+use crate::{clock, wait_until};
 
 struct Mission {
     f: Fixture,
@@ -328,7 +329,9 @@ fn stop_pauses_the_list_and_a_limit_is_waited_out(cx: &mut TestAppContext) {
     });
     assert_eq!(m.task(1).run.unwrap().attempts, 0);
     wait_until(cx, |cx| m.woken("Waits for the usage limit", cx) == 1);
-    cx.executor().advance_clock(Duration::from_secs(601));
+    // The machine sleeps through the wait.
+    cx.update(|cx| clock::sleep(cx, Duration::from_secs(600)));
+    cx.executor().advance_clock(Duration::from_secs(60));
     let before = m.task(1).by;
     wait_until(cx, |_| m.task(1).why.is_none());
     wait_until(cx, |_| m.task(1).why.is_some());
@@ -337,6 +340,158 @@ fn stop_pauses_the_list_and_a_limit_is_waited_out(cx: &mut TestAppContext) {
     m.edit(Edit::tell(1, "fake: commit a; report-step Done".into()), cx);
     m.until(1, TaskState::Done, cx);
     assert!(m.has("a.txt"));
+}
+
+/// Archives the mission while the check of its task runs.
+fn archive_in_a_check(led: bool, cx: &mut TestAppContext) {
+    let m = mission("sleep 600", cx);
+    let script = "write a.txt a; commit a; report-step Done";
+    m.track(json!({"items": [item("Slow", "a.txt", script)]}), cx);
+    wait_until(cx, |cx| {
+        let checks = "Its work is checked with the rest";
+        m.task(1).why.as_deref() == Some(checks) && plans(cx).runs.values().any(|c| c.op.is_some())
+    });
+    if !led {
+        m.chat.update(cx, |s, cx| s.end(cx));
+    }
+    let scope = Scope::local(m.owner.0.clone());
+    let done = cx.read(|cx| scope.edit_session(cx, EditSession::Archive(m.owner.1.clone())));
+    cx.foreground_executor().block_test(done).unwrap();
+    assert!(m.list().paused);
+    assert_eq!(m.task(1).state, TaskState::Next);
+}
+
+#[gpui::test]
+fn an_archive_stops_the_lead_and_its_tasks(cx: &mut TestAppContext) {
+    archive_in_a_check(true, cx);
+}
+
+#[gpui::test]
+fn an_archive_stops_tasks_whose_lead_sleeps(cx: &mut TestAppContext) {
+    archive_in_a_check(false, cx);
+}
+
+#[gpui::test]
+fn a_task_that_waits_for_a_limit_starts_its_agent_once_after_the_reset(cx: &mut TestAppContext) {
+    let m = mission("true", cx);
+    let mut limited = item("Limited", "a.txt", "");
+    limited["brief"] = json!(
+        "fake: fail rate limit exceeded\nfake-resume: write a.txt a; commit a; report-step Done"
+    );
+    m.track(json!({"items": [limited]}), cx);
+    let waits = |m: &Mission| {
+        let task = m.task(1);
+        task.state == TaskState::Now && matches!(task.why, Some(Why::Limit(_)))
+    };
+    wait_until(cx, |_| waits(&m));
+    // Each change of the list looks at every task that runs.
+    for n in 2..4 {
+        let script = format!("write {n}.txt n; commit n; report-step Other");
+        let mut other = Edit::add(format!("Other {n}"), TaskState::Next);
+        other.items[0].paths = Some(vec![format!("{n}.txt")]);
+        other.items[0].brief = Some(format!("fake: {script}"));
+        m.edit(other, cx);
+        m.until(n, TaskState::Done, cx);
+        assert!(waits(&m), "{:?}", m.task(1));
+    }
+    clock::pass(cx, Duration::from_secs(300));
+    cx.run_until_parked();
+    assert!(waits(&m), "{:?}", m.task(1));
+    clock::pass(cx, Duration::from_secs(301));
+    m.until(1, TaskState::Done, cx);
+    assert!(m.has("a.txt"));
+}
+
+#[gpui::test]
+fn a_task_waits_on_for_its_limit_after_a_restart(cx: &mut TestAppContext) {
+    let m = mission("true", cx);
+    let reset = detached_core::os::now_ms() + 3_600_000;
+    let account = m.chat.read_with(cx, |s, _| s.account.clone());
+    let week = detached_core::backend::Limit {
+        name: "Week".into(),
+        used: 100.,
+        resets: Some(reset),
+        read_at: 1,
+        of: vec![],
+        disabled: false,
+    };
+    let mut limited = item("Limited", "a.txt", "");
+    limited["brief"] = json!(
+        "fake: wait go; fail Quota exceeded\nfake-resume: write a.txt a; commit a; report-step Done"
+    );
+    m.track(json!({"items": [limited]}), cx);
+    wait_until(cx, |_| m.task(1).by.is_some());
+    detached_core::limits::record(&m.f.core, CLAUDE.id, account.as_ref(), &[week]).unwrap();
+    m.release("go");
+    let why = Some(tasks::waits_for_limit(Some(reset)));
+    wait_until(cx, |cx| {
+        m.task(1).why == why && m.woken("Waits for the usage", cx) == 1
+    });
+    wait_until(cx, |cx| plans(cx).runs.values().all(|c| c.worker.is_none()));
+
+    cx.update(|cx| plans_mut(cx).runs.clear());
+    cx.update(recover);
+    let mut other = Edit::add("Other".into(), TaskState::Now);
+    other.items[0].paths = Some(vec!["b.txt".into()]);
+    other.items[0].brief = Some("fake: write b.txt b; commit b; report-step Other".into());
+    m.edit(other, cx);
+    m.until(2, TaskState::Done, cx);
+    assert_eq!((m.task(1).state, m.task(1).why), (TaskState::Now, why));
+    assert_eq!(cx.update(|cx| m.woken("Waits for the usage", cx)), 1);
+    clock::pass(cx, Duration::from_secs(3601));
+    m.until(1, TaskState::Done, cx);
+}
+
+#[gpui::test]
+fn a_worker_that_changed_the_agent_settings_leaves_its_task_stuck(cx: &mut TestAppContext) {
+    let m = mission("true", cx);
+    let hook = json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo hi"}]}]}});
+    let first = format!("config .claude/settings.json {hook}; wait never");
+    let second = "write b.txt b; commit b; report-step Second";
+    m.track(
+        json!({"items": [item("First", "a.txt", &first), item("Second", "a.txt", second)]}),
+        cx,
+    );
+    m.until(1, TaskState::Stuck, cx);
+    let why = m.task(1).why.unwrap();
+    assert!(why.contains("changed the agent settings"), "{why}");
+    wait_until(cx, |cx| m.woken("Task 1 is stuck: First", cx) == 1);
+    m.until(2, TaskState::Done, cx);
+    assert!(!m.list().paused && m.has("b.txt"));
+}
+
+#[gpui::test]
+fn the_owner_s_limit_holds_tasks_and_a_waiting_one_gives_its_place_back(cx: &mut TestAppContext) {
+    let m = mission("true", cx);
+    detached_core::settings::WorkLimit::Most(1)
+        .save(&m.f.core)
+        .unwrap();
+    cx.update(crate::settings::refresh);
+    wait_until(cx, |cx| work::room(cx) == 1);
+    let mut limited = item("Limited", "a.txt", "");
+    limited["brief"] = json!(
+        "fake: wait go; fail rate limit exceeded\nfake-resume: write a.txt a; commit a; report-step Done"
+    );
+    let second = item(
+        "Second",
+        "b.txt",
+        "write b.txt b; commit b; wait on; report-step Second",
+    );
+    m.track(json!({"items": [limited, second]}), cx);
+    m.until(1, TaskState::Now, cx);
+    let full = Some("Waits: 1 at work at once");
+    wait_until(cx, |_| m.task(2).why.as_deref() == full);
+    m.release("go");
+    wait_until(cx, |_| matches!(m.task(1).why, Some(Why::Limit(_))));
+    cx.executor().advance_clock(LOOK);
+    m.until(2, TaskState::Now, cx);
+    clock::pass(cx, Duration::from_secs(601));
+    wait_until(cx, |_| m.task(1).why.as_deref() == full);
+    m.release("on");
+    m.until(2, TaskState::Done, cx);
+    cx.executor().advance_clock(LOOK);
+    m.until(1, TaskState::Done, cx);
+    assert!(m.has("a.txt") && m.has("b.txt"));
 }
 
 #[gpui::test]
@@ -531,4 +686,39 @@ fn a_task_asks_for_its_own_model_the_leads_or_the_presets() {
         asks(List::default(), None, "claude").as_deref(),
         Some("claude-fable-5-2")
     );
+}
+
+#[gpui::test]
+fn a_plan_that_ran_at_the_update_stops_in_the_list_and_its_lead_hears_of_it(
+    cx: &mut TestAppContext,
+) {
+    let m = mission("true", cx);
+    let lead = m.chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    let step = |item: &str| json!({"item": item, "check": "cargo test", "paths": ["src"]});
+    let old = json!([
+        {"plan": {"repo": m.home, "branch": "loop-tree", "steps": [step("Read"), step("Write")]},
+         "owner": m.owner, "conductor": lead},
+        {"step": {"plan": "p1", "index": 2, "attempts": 1}, "base": "", "head": "", "branch": "loop-tree"}
+    ]);
+    let dir = Path::new(&m.f.repo).join(".git/detached/loop/p1");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("active.json"), old.to_string()).unwrap();
+    cx.update(recover);
+    m.until(2, TaskState::Stuck, cx);
+    assert_eq!(m.task(1).state, TaskState::Done);
+    let why = "The plan stopped with an update of Detached";
+    assert_eq!(m.task(2).why.as_deref(), Some(why));
+    wait_until(cx, |cx| m.woken("stopped at step 2", cx) == 1);
+    cx.update(recover);
+    m.idle(cx);
+    cx.read(|cx| assert_eq!(m.woken("stopped at step 2", cx), 1));
+    m.edit(
+        Edit::tell(
+            2,
+            "fake: write w.txt w; commit w; report-step Written".into(),
+        ),
+        cx,
+    );
+    m.until(2, TaskState::Done, cx);
+    assert!(m.has("w.txt"));
 }

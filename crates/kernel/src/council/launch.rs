@@ -1,5 +1,5 @@
 //! An agent's call to start a Council: the person's setting says whether it asks first. The call
-//! waits for the answer; a run on the same head, mode, depth and lenses is reused, and the result
+//! waits for the answer; a run on the same head, with the same people, is reused, and the result
 //! goes to the asker's inbox when the run ends.
 
 use std::path::Path;
@@ -8,8 +8,9 @@ use std::time::Duration;
 use detached_core::adapters::{self, Config, CouncilStart};
 use detached_core::backend::{self, Tool};
 use detached_core::council::mode::{self, Depth};
-use detached_core::council::record::{End, Gate, Of, State, Status as RecStatus, Subject};
+use detached_core::council::record::{Ending, Of, Started, State, Status as RecStatus, Subject};
 use detached_core::council::run::{self, Ask, Over, Start};
+use detached_core::council::seats::{self, Choice};
 use detached_core::council::track;
 use detached_core::host::CouncilAct;
 use futures::channel::oneshot;
@@ -70,28 +71,33 @@ fn degraded(st: &State) -> bool {
 
 fn healthy_done(st: &State) -> bool {
     matches!(
-        st.ended,
-        Some(End::Done {
-            gate: None | Some(Gate::Ship | Gate::Block)
-        })
-    ) && !degraded(st)
+        st.ending(),
+        Some(Ending::Done | Ending::Ship | Ending::Block)
+    )
 }
 
 fn same(
     w: &Want<'_>,
-    mode: &str,
-    depth: Depth,
-    seats: &[String],
+    (mode, depth): (&str, Depth),
+    (seats, who): (&[String], &Choice),
     ask: Option<&Ask>,
     subject: &Subject,
 ) -> bool {
     w.start.mode == mode
         && w.start.depth == depth
         && w.seats == seats
+        && w.start.who == *who
         && w.start.ask.as_ref() == ask
         && w.subject.base_sha == subject.base_sha
         && w.subject.head_sha == subject.head_sha
         && same_of(&w.subject.of, &subject.of)
+}
+
+/// Whether the run that began with `x` answers `w`.
+fn same_run(w: &Want<'_>, x: &Started) -> bool {
+    let seats: Vec<_> = x.seats.iter().map(|s| s.role.clone()).collect();
+    let (how, who) = ((&*x.mode, x.depth), (&*seats, &x.who));
+    same(w, how, who, x.ask.as_ref(), &x.subject)
 }
 
 /// Newest healthy live run matching `w`, attaching `asker` and wake when still running; errors on
@@ -124,24 +130,15 @@ fn reuse_live(
             if !paused && !healthy {
                 return false;
             }
-            let (subject, seats) = match &p.state.started {
-                Some(x) => (
-                    &x.subject,
-                    x.seats.iter().map(|s| s.role.clone()).collect::<Vec<_>>(),
-                ),
-                None => match &p.preview {
-                    Some(sub) => (sub, p.seats.clone()),
-                    None => return false,
-                },
-            };
-            same(
-                w,
-                &p.start.mode,
-                p.start.depth,
-                &seats,
-                p.start.ask.as_ref(),
-                subject,
-            )
+            let s = &p.start;
+            match (&p.state.started, &p.preview) {
+                (Some(x), _) => same_run(w, x),
+                (None, Some(subject)) => {
+                    let (how, who) = ((&*s.mode, s.depth), (&*p.seats, &s.who));
+                    same(w, how, who, s.ask.as_ref(), subject)
+                }
+                _ => false,
+            }
         })
         .cloned()
     else {
@@ -151,7 +148,7 @@ fn reuse_live(
         let p = p.read(cx);
         let reason = p.state.paused.as_deref().unwrap_or("");
         return Err(format!(
-            "Council {} is paused, waiting for owner to resume ({reason}).",
+            "Council {} is paused until the owner presses Go on ({reason}).",
             p.run
         ));
     }
@@ -163,12 +160,12 @@ fn reuse_live(
         }
     }
     let p = p.read(cx);
-    let summary = ended.then(|| live::summary(&p.run, &p.title(), &p.state, None, true));
+    let summary = ended.then(|| p.summary());
     Ok(Some((p.run.clone(), summary)))
 }
 
 fn reused_reply(s: &Start, id: String, result: Option<String>, is_live: bool) -> Value {
-    let alike = format!("Same head, mode, depth and lenses as run {id}");
+    let alike = format!("Same head, mode, depth and participants as run {id}");
     let next = match (&result, is_live) {
         (Some(_), true) => format!(
             "{alike}, which ended: its result is in `result`, with details in councils(run: \"{id}\")."
@@ -213,7 +210,8 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
     let at_repo = repo.clone();
     let made = blocking::run(cx, move || {
         let s = run::start_of(&core, &act, &at_repo)?;
-        let seats = run::seats(&core, &s)?;
+        let roster = seats::seated(&core, &s)?.roster;
+        let seats: Vec<String> = roster.into_iter().map(|seat| seat.role).collect();
         Ok::<_, detached_core::error::Error>((s, seats))
     });
     let rounds = super::rounds_in(
@@ -239,7 +237,7 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
             s.codex = codex;
             s.session = cx.update(|cx| me.read(cx).who.workset.as_ref().map(|(_, id)| id.clone()));
             let pv = cx.update(|cx| live::preview_in(scope.clone(), s.clone(), cx));
-            let pv = pv.await.map_err(|e| e.to_string())?;
+            let pv = pv.await.map_err(|e| e.to_string())?.sound()?;
             s.head = Some(pv.subject.head_sha.clone());
             let task = run::task_of(&s);
             if let Some((id, result)) = cx.update(|cx| {
@@ -268,11 +266,7 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
                     seats: &seats,
                 };
                 if let Some((run, st)) = recorded.iter().rev().find(|(_, st)| {
-                    healthy_done(st)
-                        && st.started.as_ref().is_some_and(|x| {
-                            let got: Vec<String> = x.seats.iter().map(|s| s.role.clone()).collect();
-                            same(&want, &x.mode, x.depth, &got, x.ask.as_ref(), &x.subject)
-                        })
+                    healthy_done(st) && st.started.as_ref().is_some_and(|x| same_run(&want, x))
                 }) {
                     cx.update(&check)?;
                     let result = live::summary(run, &live::title(&s), st, None, false);
@@ -298,7 +292,7 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
                     title: Some(live::title(&s)),
                     input: Some(
                         json!({"repo": name, "subject": subject(&s), "budget": s.budget,
-                    "estimate": estimate, "trusted": pv.trust.trusted, "why": pv.trust.why,
+                    "who": s.who, "estimate": estimate, "trusted": pv.trust.trusted, "why": pv.trust.why,
                     "unaccepted": unaccepted, "blocked": blocked}),
                     ),
                     ..Default::default()

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use detached_core::git::runner::{Kind, out};
 use detached_core::git::testutil::Sandbox;
 use detached_core::sessions::MAIN;
-use gpui::{App, Entity, Subscription, TestAppContext};
+use gpui::{App, Entity, Subscription, TestAppContext, WindowId};
 use tempfile::TempDir;
 
 use super::*;
@@ -140,11 +140,11 @@ fn a_host_with_equal_ids_has_its_own_selection_and_late_status(cx: &mut TestAppC
         w.set_shown(Some(Doc::Log { repo: b.clone() }), cx);
         w.project(scope, repos, HashMap::new(), vec![remote_set], cx);
         w.switch_scope(&remote, cx);
-        assert_eq!(w.id(), Some(local.workspace.as_str()));
-        assert_eq!(w.current(), Some(a.as_str()));
-        assert_eq!(w.shown(), None);
+        assert_eq!(w.view(cx).id(), Some(local.workspace.as_str()));
+        assert_eq!(w.view(cx).current(), Some(a.as_str()));
+        assert_eq!(w.view(cx).shown(), None);
         w.switch_session(&local_set.id, cx);
-        assert_eq!(w.session_name(), "Host session");
+        assert_eq!(w.view(cx).session_name(), "Host session");
         w.set_shown(Some(Doc::NewTab), cx);
     });
     let load = cx.update(|cx| crate::invalidate::status_in(cx, &remote, &a));
@@ -171,8 +171,8 @@ fn a_host_with_equal_ids_has_its_own_selection_and_late_status(cx: &mut TestAppC
     });
     workspace.update(cx, |w, cx| {
         w.switch_scope(&remote, cx);
-        assert_eq!(w.session_id(), local_set.id);
-        assert_eq!(w.shown(), Some(&Doc::NewTab));
+        assert_eq!(w.view(cx).session_id(), local_set.id);
+        assert_eq!(w.view(cx).shown(), Some(&Doc::NewTab));
     });
     assert_eq!(events.get(), (3, 0));
 }
@@ -182,8 +182,8 @@ fn a_new_projection_supersedes_an_in_flight_status(cx: &mut TestAppContext) {
     let (_dir, a, _) = boot(cx);
     let workspace = cx.read(Workspace::global);
     let task = workspace.update(cx, |w, cx| {
-        let id = w.local_id().clone();
-        let load = w.refresh(&id, a.clone(), cx);
+        let id = w.view(cx).local_id().clone();
+        let load = w.sources.update(cx, |s, cx| s.refresh(&id, a.clone(), cx));
         w.project_status(&id, &a, Err("newer".into()), cx);
         load
     });
@@ -216,7 +216,7 @@ fn an_empty_mission_is_selectable_and_survives_a_rescan(cx: &mut TestAppContext)
     cx.update(|cx| {
         Workspace::global(cx).update(cx, |w, cx| {
             w.session_saved(&ws, set, false, cx);
-            w.show_in_session(ws, id.clone(), doc.clone(), cx);
+            w.show_in_scope(ScopeId::local(ws), id.clone(), doc.clone(), false, cx);
         });
     });
     rescan(cx);
@@ -385,10 +385,14 @@ fn a_status_change_notifies_its_repo_and_no_other(cx: &mut TestAppContext) {
             Event::Shown { .. } => seen.borrow_mut().push("shown".into()),
             Event::Switched => seen.borrow_mut().push("switched".into()),
             Event::SessionChanged => seen.borrow_mut().push("session changed".into()),
+            Event::Raised | Event::Homeless => unreachable!("one window"),
         })
     });
     std::fs::write(Path::new(&a).join("f"), "y\n").unwrap();
-    let task = workspace.update(cx, |w, cx| w.refresh(&w.active.clone(), a.clone(), cx));
+    let task = workspace.update(cx, |w, cx| {
+        w.sources
+            .update(cx, |s, cx| s.refresh(&w.active.clone(), a.clone(), cx))
+    });
     assert!(cx.foreground_executor().block_test(task));
     wait_until(cx, |cx| held.read(cx).value == Some(1));
     let changes = cx.read(|cx| Repo::get(cx, &a).unwrap().status().unwrap().changes.len());
@@ -577,14 +581,16 @@ fn a_held_repo_keeps_its_entity_off_the_list_until_released(cx: &mut TestAppCont
     let workspace = cx.read(Workspace::global);
     let kept = entity(cx, &a);
     workspace.update(cx, |w, cx| {
-        w.hold_in(&w.active.clone(), &a, cx);
-        let rb = w.repos()[1].clone();
+        w.sources
+            .update(cx, |s, cx| s.hold_in(&w.active.clone(), &a, cx));
+        let rb = w.view(cx).repos()[1].clone();
         w.set_repos(vec![rb.clone()], cx);
-        assert!(w.repo(&a).is_some_and(|e| *e == kept));
-        assert!(w.repos().iter().all(|r| r.path != a));
-        w.release_in(&w.active.clone(), &a);
-        assert!(w.repo(&a).is_none());
-        assert_eq!(w.current(), Some(b.as_str()));
+        assert!(w.view(cx).repo(&a).is_some_and(|e| *e == kept));
+        assert!(w.view(cx).repos().iter().all(|r| r.path != a));
+        w.sources
+            .update(cx, |s, _| s.release_in(&w.active.clone(), &a));
+        assert!(w.view(cx).repo(&a).is_none());
+        assert_eq!(w.view(cx).current(), Some(b.as_str()));
     });
 }
 
@@ -593,15 +599,19 @@ fn a_listing_moves_current_off_a_repo_gone(cx: &mut TestAppContext) {
     let (_dir, a, b) = boot(cx);
     let workspace = cx.read(Workspace::global);
     workspace.update(cx, |w, cx| {
-        let (ra, rb) = (w.repos()[0].clone(), w.repos()[1].clone());
+        let (ra, rb) = (w.view(cx).repos()[0].clone(), w.view(cx).repos()[1].clone());
         w.set_current(Some(b.clone()), cx);
         w.set_repos(vec![ra.clone()], cx);
-        assert_eq!(w.current(), Some(a.as_str()));
+        assert_eq!(w.view(cx).current(), Some(a.as_str()));
         w.set_repos(vec![rb, ra], cx);
-        assert_eq!(w.current(), Some(a.as_str()), "a listed current stays");
+        assert_eq!(
+            w.view(cx).current(),
+            Some(a.as_str()),
+            "a listed current stays"
+        );
         w.set_repos(vec![], cx);
-        assert_eq!(w.current(), None);
-        assert!(w.source().entities.is_empty());
+        assert_eq!(w.view(cx).current(), None);
+        assert!(w.view(cx).source().entities.is_empty());
     });
 }
 
@@ -755,6 +765,23 @@ fn open_scope_switches_before_projection_and_remove_scope_returns_to_local(
 }
 
 #[gpui::test]
+fn the_windows_of_the_last_quit_are_known_after_the_first_has_a_workspace_here(
+    cx: &mut TestAppContext,
+) {
+    let away = Scope::remote("home".into(), "ws".into(), || async {
+        Err(detached_core::error::Error::Other("offline".into()))
+    });
+    let away = away.id().clone();
+    cx.update(|cx| {
+        ui_state::set("window.open", [1, 0], cx);
+        ui_state::set("workspace.away@2", &away, cx);
+    });
+    let _boot = boot(cx);
+    assert_eq!(cx.update(last), [(1, Some(away)), (0, None)]);
+    assert!(cx.update(last).is_empty(), "they come back once");
+}
+
+#[gpui::test]
 fn switch_session_refreshes_all_session_repos_and_set_current_clamps(cx: &mut TestAppContext) {
     let (dir, a, b) = boot(cx);
     let env = cx.read(|cx| crate::core(cx).env());
@@ -804,17 +831,17 @@ fn switch_session_refreshes_all_session_repos_and_set_current_clamps(cx: &mut Te
 
     // set_current clamps out-of-session paths and None in named sessions.
     workspace.update(cx, |w, cx| {
-        assert_eq!(w.current(), Some(wt_a_str.as_str()));
-        assert_eq!(w.session_current(), Some(wt_a_str.as_str()));
+        assert_eq!(w.view(cx).current(), Some(wt_a_str.as_str()));
+        assert_eq!(w.view(cx).session_current(), Some(wt_a_str.as_str()));
         w.set_current(Some(a.clone()), cx);
-        assert_eq!(w.current(), Some(wt_a_str.as_str()));
-        assert_eq!(w.session_current(), Some(wt_a_str.as_str()));
+        assert_eq!(w.view(cx).current(), Some(wt_a_str.as_str()));
+        assert_eq!(w.view(cx).session_current(), Some(wt_a_str.as_str()));
         w.set_current(None, cx);
-        assert_eq!(w.current(), Some(wt_a_str.as_str()));
-        assert_eq!(w.session_current(), Some(wt_a_str.as_str()));
+        assert_eq!(w.view(cx).current(), Some(wt_a_str.as_str()));
+        assert_eq!(w.view(cx).session_current(), Some(wt_a_str.as_str()));
         w.set_current(Some(wt_b_str.clone()), cx);
-        assert_eq!(w.current(), Some(wt_b_str.as_str()));
-        assert_eq!(w.session_current(), Some(wt_b_str.as_str()));
+        assert_eq!(w.view(cx).current(), Some(wt_b_str.as_str()));
+        assert_eq!(w.view(cx).session_current(), Some(wt_b_str.as_str()));
     });
 
     // Switch away so worktrees are unwatched, dirty both, then switch back.
@@ -865,7 +892,7 @@ fn vanished_worktree_skips_status_and_branch_errors_while_existing_repo_errors_s
     cx.update(|cx| {
         Workspace::global(cx).update(cx, |w, cx| {
             w.session_saved(&ws, set, true, cx);
-            w.hold_in(&scope, &wt_str, cx);
+            w.sources.update(cx, |s, cx| s.hold_in(&scope, &wt_str, cx));
         });
     });
     wait_until(cx, |cx| status(cx, &wt_str));
@@ -933,5 +960,125 @@ fn vanished_worktree_skips_status_and_branch_errors_while_existing_repo_errors_s
             Repo::get_in(cx, &scope, &b).is_some_and(|r| matches!(r.status, Some(Err(_)))),
             "existing directory with broken git must still report a status error"
         );
+    });
+}
+
+/// Two windows over workspaces One and Two, and a third workspace that neither has.
+fn boot_two(cx: &mut TestAppContext) -> (TempDir, [ScopeId; 3], [Entity<Workspace>; 2]) {
+    let sb = Sandbox::new();
+    let ids = ["One", "Two", "Three"].map(|name| {
+        let id = sb.state.save_workspace(name.into(), None).unwrap();
+        let folder = sb.clone_pair(&name.to_lowercase()).display().to_string();
+        sb.state.add_folder(Some(id.clone()), folder).unwrap();
+        ScopeId::local(id)
+    });
+    let Sandbox { dir, state } = sb;
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+    wait_until(cx, |cx| !crate::invalidate::rescanning(cx));
+    let windows = cx.update(|cx| {
+        attach(WindowId::from(1), cx);
+        prepare(
+            free_slot(cx),
+            Some(Scope::local(ids[1].workspace.clone())),
+            cx,
+        );
+        attach(WindowId::from(2), cx);
+        [1, 2].map(|n| cx.at_window(Some(WindowId::from(n)), |cx| Workspace::global(cx)))
+    });
+    (dir, ids, windows)
+}
+
+fn active(cx: &mut TestAppContext, windows: &[Entity<Workspace>; 2]) -> [ScopeId; 2] {
+    windows
+        .each_ref()
+        .map(|w| cx.read(|cx| w.read(cx).active.clone()))
+}
+
+#[gpui::test]
+fn each_window_has_its_own_workspace_and_keeps_it_for_the_next_start(cx: &mut TestAppContext) {
+    let (_dir, [one, two, _], windows) = boot_two(cx);
+    assert_eq!(active(cx, &windows), [one.clone(), two.clone()]);
+    cx.update(|cx| {
+        let names = [1, 2].map(|n| {
+            let name = |cx: &mut App| Workspace::get(cx).repos()[0].name.clone();
+            cx.at_window(Some(WindowId::from(n)), name)
+        });
+        assert_eq!(names, ["one", "two"]);
+        assert_eq!(Workspace::get(cx).scope_id(), &two, "the last one in front");
+        came_forward(WindowId::from(1), cx);
+        assert_eq!(Workspace::get(cx).scope_id(), &one);
+        let kept = |key: &str, cx: &App| ui_state::get::<String>(key, cx);
+        assert_eq!(kept("workspace.current", cx), Some(one.workspace.clone()));
+        assert_eq!(kept("workspace.current@2", cx), Some(two.workspace.clone()));
+        assert_eq!(
+            ui_state::get::<Vec<usize>>("window.open", cx).unwrap(),
+            [0, 1]
+        );
+    });
+    rescan(cx);
+    assert_eq!(active(cx, &windows), [one, two]);
+}
+
+#[gpui::test]
+fn what_is_open_in_another_window_is_shown_there(cx: &mut TestAppContext) {
+    let (_dir, [one, two, _], windows) = boot_two(cx);
+    let raised = Rc::new(Cell::new(0));
+    let shown = Rc::new(RefCell::new(vec![]));
+    let _subs = cx.update(|cx| {
+        let (raised, shown) = (raised.clone(), shown.clone());
+        let first = cx.subscribe(&windows[0], |_, _: &Event, _| {
+            panic!("nothing happens here")
+        });
+        let second = cx.subscribe(&windows[1], move |_, e: &Event, _| match e {
+            Event::Raised => raised.set(raised.get() + 1),
+            Event::Shown { doc, .. } => shown.borrow_mut().push(doc.as_ref().clone()),
+            _ => {}
+        });
+        (first, second)
+    });
+    windows[0].update(cx, |w, cx| {
+        w.switch_scope(&two, cx);
+        w.show_in_scope(two.clone(), MAIN.into(), Doc::NewTab, false, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(active(cx, &windows), [one, two]);
+    assert_eq!(raised.get(), 2);
+    assert_eq!(*shown.borrow(), [Doc::NewTab]);
+}
+
+#[gpui::test]
+fn a_window_whose_workspace_is_gone_takes_a_free_one_or_closes(cx: &mut TestAppContext) {
+    let (_dir, [one, two, three], windows) = boot_two(cx);
+    let homeless = Rc::new(Cell::new(false));
+    let seen = homeless.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&windows[1], move |_, e: &Event, _| {
+            seen.set(seen.get() || matches!(e, Event::Homeless));
+        })
+    });
+    let delete = |cx: &mut TestAppContext, scope: &ScopeId| {
+        let core = cx.read(|cx| crate::core(cx).clone());
+        core.remove_workspace(scope.workspace.clone()).unwrap();
+        rescan(cx);
+    };
+    delete(cx, &two);
+    assert_eq!(active(cx, &windows), [one, three.clone()]);
+    assert!(!homeless.get());
+    delete(cx, &three);
+    assert!(homeless.get());
+}
+
+#[gpui::test]
+fn the_last_window_that_closes_leaves_its_workspace_to_the_next(cx: &mut TestAppContext) {
+    let (_dir, [_, two, _], windows) = boot_two(cx);
+    cx.update(|cx| {
+        closed(WindowId::from(1), cx);
+        assert_eq!(ui_state::get::<Vec<usize>>("window.open", cx).unwrap(), [1]);
+        closed(WindowId::from(2), cx);
+        assert_eq!(ui_state::get::<Vec<usize>>("window.open", cx).unwrap(), [1]);
+        assert_eq!(Workspace::get(cx).scope_id(), &two);
+        attach(WindowId::from(3), cx);
+        assert_eq!(Workspace::global(cx), windows[1]);
+        assert_eq!(Workspace::window_of(&two, cx), Some(WindowId::from(3)));
     });
 }

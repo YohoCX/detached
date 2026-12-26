@@ -24,10 +24,13 @@ laid out; built on `feat/quiet-ui`, the base of 0.11.0.
 
 - **The panel** of a new mission is hidden until there is something in it, and stands beside the chat while the chat keeps
   420 px and the panel 320.
-- **The next step** is one button for all repositories of the mission: `Open merge request`, `Fix it`, `Resolve`, `Merge`,
-  `Finish`, or `Push` where work goes to `main`.
-- **The limit is out:** the chat says until when, and `Go on with …` names another agent only when one is on, logged in and
-  not used up; it goes on in the same chat with the mission's memory.
+- **The next step** is one button for all repositories of the mission: `Open merge request`, `Fix it`, `Resolve`,
+  `Finish`, or `Push` where work goes to `main`. It never merges (2026-12-25): the agent does, and a person where git
+  is, on the merge request's page, in the branch's menu or on Home. While agents work it is there only for a conflict,
+  a failed check or a review.
+- **The limit is out:** the chat says until when in every way of working; only one that works on its own goes on by
+  itself then. `Try now` goes on at once, and so does a picked model whose limit is free. `Go on with …` names another
+  agent only when one is on, logged in and not used up; it goes on in the same chat with the mission's memory.
 - **Finish** shows what is left and what will happen to each thing; with nothing left it just finishes.
 
 Rejected: the room as a mission's first screen (it says little before the first prompt); copy buttons

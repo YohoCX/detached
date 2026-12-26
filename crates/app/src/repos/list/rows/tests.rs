@@ -1,5 +1,4 @@
-use detached_core::sessions::Workset;
-use detached_core::types::FileChange;
+use detached_core::types::{FileChange, InProgress};
 
 use super::*;
 
@@ -77,7 +76,7 @@ fn state_words_and_tones_follow_the_rules() {
         "web",
         false,
     );
-    assert_eq!(changed.state.unwrap().text, "1 change");
+    assert_eq!(changed.state.unwrap().text, "1 file not committed");
 
     let conflict = desc(
         RepoStatus {
@@ -94,7 +93,10 @@ fn state_words_and_tones_follow_the_rules() {
         "api",
         false,
     );
-    assert_eq!(conflict.state.as_ref().unwrap().text, "conflicts");
+    assert_eq!(
+        conflict.state.as_ref().unwrap().text,
+        "1 file has conflicts"
+    );
     assert_eq!(conflict.state.unwrap().tone, Tone::Bad);
     assert!(conflict.needs_hand);
 
@@ -107,7 +109,10 @@ fn state_words_and_tones_follow_the_rules() {
         "wt",
         false,
     );
-    assert_eq!(rebase.state.as_ref().unwrap().text, "rebase stopped");
+    assert_eq!(
+        rebase.state.as_ref().unwrap().text,
+        "a rebase is not finished"
+    );
     assert!(rebase.needs_hand);
 
     let main_detached = desc(
@@ -183,47 +188,6 @@ fn merged_into_detects_main_and_upstream_without_counting_self() {
         Some("release"),
         Some("origin/release")
     ));
-}
-
-#[test]
-fn detects_worktree_owners() {
-    let set: Workset = serde_json::from_value(serde_json::json!({
-        "id": "s1",
-        "name": "Login by link",
-        "created": 1,
-        "members": [{
-            "repo": "/ws/web",
-            "path": "/wt/fix-login",
-            "branch": "fix-login",
-            "base_sha": "abc",
-            "state": "ready",
-        }],
-    }))
-    .unwrap();
-    assert_eq!(
-        worktree_owner("/wt/fix-login", Some("fix-login"), &[set], None, |a, b| a
-            == b),
-        Owner::Mission("Login by link".into())
-    );
-    assert_eq!(
-        worktree_owner("/wt/fix", Some("detached-task/s/1"), &[], None, |a, b| a
-            == b),
-        Owner::Agent
-    );
-    assert_eq!(
-        worktree_owner("/wt/fix", Some("detached-fix/r/f1"), &[], None, |a, b| a
-            == b),
-        Owner::Agent
-    );
-    assert_eq!(
-        worktree_owner("/data/trees/trusted/r/pinned", None, &[], None, |a, b| a
-            == b),
-        Owner::Agent
-    );
-    assert_eq!(
-        worktree_owner("/wt/try-forms", Some("try-forms"), &[], None, |a, b| a == b),
-        Owner::Hand
-    );
 }
 
 #[test]

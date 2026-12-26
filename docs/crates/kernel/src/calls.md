@@ -69,8 +69,13 @@ local workspace, over a byte pipe for a host. Both sides share one dispatcher on
   host: worktrees and branches, then chats, then the record. They do not bump the protocol: a host
   that predates them drops the pipe on the request, and `Scope::preview_delete` turns that into
   "update the host" (the preview is always the first call, so no delete is sent to it).
-- Session archive and removal refuse while live chats, tasks, Councils, plan loops, processes,
-  terminals or ops use the session.
+- Session archive and the removal of any worktree refuse while live chats, tasks, Councils,
+  processes, terminals or ops use it.
+- `WorksetQuery::InspectTree` tells what goes with a worktree outside a mission. A host whose
+  `Version.level` is lower is not asked: `Scope::inspect_worktree` gives `None`.
+- What the core says and the app tells apart is a type of `core::said`. It crosses the link as its words,
+  so the words of an older machine become the type there and nowhere else.
+- `Scope::call_machine` tells the name of the machine; a request that cannot reach it says that name.
 - Env values travel in write requests only; replies, snapshots and refusals never carry them.
 
 ## Tests
@@ -79,6 +84,8 @@ local workspace, over a byte pipe for a host. Both sides share one dispatcher on
   `dropping_a_started_query_sends_its_request_id`, `frames_require_one_complete_payload`,
   `an_accepted_write_survives_a_lost_ack_and_reconnect_without_replay`,
   `a_host_pty_keeps_its_shell_and_size_when_the_client_leaves`.
+- `calls/tests.rs`: `a_refusal_an_older_host_says_in_words_is_told_apart`; `crates/app/tests/remote_links.rs`:
+  `a_machine_that_is_away_is_named_in_what_it_could_not_do`.
 - `calls/repos.rs`, `calls/git.rs`: inactive host workspace edits, checkout, confirmed sync.
 - `calls/worksets.rs`: provisioning progress, `remote_assembly_rechecks_the_preview_and_publishes_in_its_own_workspace`.
 - `calls/history.rs`: `history_and_search_use_the_host_when_git_at_the_same_path_differs`.

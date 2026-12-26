@@ -6,6 +6,7 @@ use detached_core::council::{Event, Run};
 use gpui_kit::{AvailableSpace, Hsla, Pixels, TextRun, canvas, font, px, size};
 use kit::basis::{small, tiny};
 use kit::controls::tip;
+use kit::fmt::took_ms;
 use kit::patterns::empty;
 use kit::tokens::{HAIR, height, text};
 
@@ -219,13 +220,7 @@ pub fn layout(run: &Run, width: f32, measure: impl Fn(&str) -> f32) -> Layout {
 }
 
 fn elapsed_text(ms: i64) -> String {
-    if ms == 0 {
-        "0".into()
-    } else if ms % 60_000 == 0 {
-        format!("{}m", ms / 60_000)
-    } else {
-        format!("{}s", ms / 1000)
-    }
+    took_ms(ms.max(0) as u64)
 }
 
 fn active_end(time: i64, next: i64) -> i64 {
@@ -233,7 +228,7 @@ fn active_end(time: i64, next: i64) -> i64 {
 }
 
 /// The times under the lanes, and the stages over them.
-fn grid(run: &Run, data: &Layout, cx: &App) -> Vec<AnyElement> {
+fn grid(data: &Layout, cx: &App) -> Vec<AnyElement> {
     let top = line() * 2.;
     let bottom = top + data.lanes.len() as f32 * lane_height();
     let upright = |x: f32, strength: f32| {
@@ -256,12 +251,10 @@ fn grid(run: &Run, data: &Layout, cx: &App) -> Vec<AnyElement> {
         [upright(tick.x, 0.06), time.into_any_element()]
     });
     let stages = data.stages.iter().enumerate().flat_map(|(i, stage)| {
-        let began = |e: &&Event| e.kind == "stage" && e.time() == Some(stage.start);
-        let at = run.timeline.iter().find(began).map(|e| e.at.as_str());
         let words = format!(
             "{}\nStart: {} (+{})\nDuration: {}",
             stage.name,
-            at.unwrap_or_default(),
+            crate::util::when(stage.start / 1000),
             elapsed_text(stage.start - data.start),
             elapsed_text(stage.duration)
         );
@@ -331,7 +324,7 @@ fn lane_items(run: &Run, data: &Layout, i: usize, cx: &App) -> Vec<AnyElement> {
             if to <= from {
                 continue;
             }
-            let quiet = quiet.then(|| format!("quiet {}s", (to - from) / 1000));
+            let quiet = quiet.then(|| format!("quiet {}", elapsed_text(to - from)));
             let words = format!(
                 "{} · {}–{}{} · {}",
                 of.name,
@@ -392,7 +385,7 @@ fn chart(run: &Run, data: &Layout, cx: &App) -> AnyElement {
     div()
         .relative()
         .size_full()
-        .children(grid(run, data, cx))
+        .children(grid(data, cx))
         .children(lanes)
         .into_any_element()
 }
@@ -408,7 +401,7 @@ fn events(run: &Run, start: i64) -> Vec<AnyElement> {
         let agent = lane(e).to_owned();
         let quiet = before.insert(agent.clone(), time).and_then(|before| {
             let after = active_end(before, time);
-            (time > after).then(|| format!(" · quiet {}s", (time - after) / 1000))
+            (time > after).then(|| format!(" · quiet {}", elapsed_text(time - after)))
         });
         let quiet = quiet.unwrap_or_default();
         let at = elapsed_text(time - start);

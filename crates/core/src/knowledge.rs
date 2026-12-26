@@ -512,7 +512,8 @@ mod tests {
         sb.git(&other, &["push", "-q"]);
         pull::fetch(&sb.state, &work, &cancel, &noop).unwrap();
         assert_eq!(sb.git(&work, &["rev-parse", "origin/main"]), next);
-        assert!(pull::auto_fetch(&sb.state, &work, &cancel).unwrap());
+        let fetched = pull::auto_fetch(&sb.state, &work, &cancel).unwrap();
+        assert!(fetched.is_some_and(|f| f.result.is_ok()));
         let pulled = pull::pull(&sb.state, &work, &cancel, &noop).unwrap();
         assert_eq!(
             pulled,

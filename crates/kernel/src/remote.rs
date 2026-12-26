@@ -27,8 +27,8 @@ use devices::Access;
 pub use client::Remote;
 use host::disconnect;
 pub use host::{TcpAdmission, admit_tcp, wait_for_settings};
-pub(crate) use host::{host_connection, subscribe, subscribed};
-pub(crate) use projection::{Listing, Statuses};
+pub(crate) use host::{feeds_older, host_connection, subscribe, subscribed};
+pub(crate) use projection::{Listing, Statuses, changes};
 
 const DIAL: Duration = Duration::from_secs(5);
 const SILENCE: Duration = Duration::from_secs(12);
@@ -39,6 +39,9 @@ pub struct Version {
     pub build: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plugin_files: bool,
+    /// Rises when the link learns something an older side would misread.
+    #[serde(default)]
+    pub level: u32,
 }
 
 impl Version {
@@ -47,6 +50,7 @@ impl Version {
             protocol: 18,
             build: env!("CARGO_PKG_VERSION").into(),
             plugin_files: true,
+            level: 1,
         }
     }
 
@@ -168,17 +172,18 @@ type Lost = Shared<LocalBoxFuture<'static, Option<Access>>>;
 pub(crate) struct Connection {
     pub(crate) ticket: Ticket,
     pub(crate) lost: Lost,
-    pub(crate) plugin_files: bool,
+    /// Of the other side.
+    pub(crate) version: Version,
 }
 
 impl Connection {
-    fn new(ticket: Ticket, plugin_files: bool) -> (Self, oneshot::Sender<Access>) {
+    fn new(ticket: Ticket, version: Version) -> (Self, oneshot::Sender<Access>) {
         let (keep, lost) = oneshot::channel();
         (
             Self {
                 ticket,
                 lost: lost.map(std::result::Result::ok).boxed_local().shared(),
-                plugin_files,
+                version,
             },
             keep,
         )
@@ -290,7 +295,9 @@ pub(crate) async fn within<T>(
     let timer = cx.background_executor().timer(duration);
     pin_mut!(future);
     match select(timer, future).await {
-        Either::Left(_) => Err(Error::Other("host connection timed out".into())),
+        Either::Left(_) => Err(Error::Other(
+            "The other machine did not answer in time".into(),
+        )),
         Either::Right((result, _)) => result,
     }
 }

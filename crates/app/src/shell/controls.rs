@@ -2,7 +2,7 @@
 
 use gpui_kit::base::Root;
 use gpui_kit::{App, Entity, Window};
-use kernel::ui_state;
+use kernel::workspace;
 
 use super::{Shell, ShellView};
 use crate::dock::{self, Fill, set_place};
@@ -60,7 +60,7 @@ fn menu_covered(window: &Window, cx: &App) -> bool {
 
 /// Until the person says otherwise, it leaves the first start alone in the window.
 fn menu_hidden(window: &Window, cx: &App) -> bool {
-    ui_state::get(MENU_HIDDEN, cx).unwrap_or_else(|| pages::is_open(pages::FIRST, window, cx))
+    workspace::kept(MENU_HIDDEN, cx).unwrap_or_else(|| pages::is_open(pages::FIRST, window, cx))
 }
 
 /// Whether the menu is on screen: beside the page, or over it in a narrow window.
@@ -86,7 +86,7 @@ pub(crate) fn set_menu(shown: bool, window: &mut Window, cx: &mut App) {
     }
     let narrow = kit::frame::narrow(window);
     if !narrow {
-        ui_state::set(MENU_HIDDEN, !shown, cx);
+        workspace::keep(MENU_HIDDEN, !shown, cx);
     }
     if let Some(shell) = shell(window, cx) {
         let over = shown.then(|| pages::current(window, cx));

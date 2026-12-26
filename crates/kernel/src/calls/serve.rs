@@ -9,7 +9,7 @@ use super::dispatch::{dispatch, dispatch_write};
 use super::pages;
 use super::{
     Call, OPEN_TIMEOUT, Pipe, Reply, Request, Response, ScopeId, closed, decode, encode, invalid,
-    offline, until_disconnect,
+    until_disconnect,
 };
 use crate::pty;
 use crate::remote::devices;
@@ -32,15 +32,31 @@ fn serve_peer(cx: &App, pipe: Pipe, peer: Option<String>) -> Task<Result<()>> {
     )
 }
 
+/// What a call begins with; one that this version does not know is refused in words.
+async fn opening(cx: &AsyncApp, pipe: &mut Pipe) -> Result<Option<Request>> {
+    let frame = within(cx, OPEN_TIMEOUT, async {
+        pipe.rx.next().await.ok_or_else(closed)
+    })
+    .await?;
+    let error = match decode(&frame) {
+        Ok(first) => return Ok(Some(first)),
+        Err(error) => error,
+    };
+    let id = started(&frame).ok_or(error)?;
+    let reply = Reply::Refused("This version of Detached does not do that.".into());
+    within(cx, OPEN_TIMEOUT, pipe.send(&Response { id, reply })).await?;
+    Ok(None)
+}
+
 async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> Result<()> {
-    let first = within(cx, OPEN_TIMEOUT, pipe.recv()).await?;
-    let first = match first {
-        Request::Knock {
+    let first = match opening(cx, &mut pipe).await? {
+        None => return Ok(()),
+        Some(Request::Knock {
             version,
             code,
             name,
             both,
-        } => {
+        }) => {
             let asks = remote::Asks {
                 version,
                 code,
@@ -49,7 +65,7 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
             };
             return remote::serve_knock(pipe, peer, asks, cx).await;
         }
-        Request::Devices { version, command } => {
+        Some(Request::Devices { version, command }) => {
             let reply = if version.compatible() {
                 cx.update(|cx| devices::execute(cx, peer, command)).await
             } else {
@@ -58,7 +74,7 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
             let reply = reply.map_err(|error| error.to_string());
             return within(cx, OPEN_TIMEOUT, pipe.send(&reply)).await;
         }
-        first => first,
+        Some(first) => first,
     };
     if peer.is_some() {
         devices::ready(cx).await?;
@@ -149,7 +165,7 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
         pin_mut!(replies);
         while let Some(reply) = replies.next().await {
             if matches!(reply, Reply::ChatTranscript(_)) {
-                pages::send(&mut tx, &Response { id, reply }, cx).await?;
+                pages::send(&mut tx, Response { id, reply }, cx).await?;
                 continue;
             }
             let frame = match encode(&Response { id, reply }) {
@@ -172,6 +188,11 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
     until_disconnect(connection.as_ref(), run).await?
 }
 
+/// The id of a call this version does not know.
+fn started(frame: &[u8]) -> Option<u64> {
+    decode::<serde_json::Value>(frame).ok()?["start"]["id"].as_u64()
+}
+
 /// Why `call` is refused of a caller let in: a `local` one needs no subscription to read.
 fn refused(
     call: &Call,
@@ -182,7 +203,7 @@ fn refused(
 ) -> Option<String> {
     let reports = matches!(call, Call::ReportManifest(_) | Call::ReportChunk { .. });
     if !subscribed && (!local || call.is_write() || reports) {
-        return Some("host workspace subscription expired".into());
+        return Some("The link between the machines was renewed. Try again.".into());
     }
     match call {
         Call::CouncilHistory { repo, .. } | Call::PreviewSharing { repo, .. }
@@ -254,7 +275,7 @@ async fn attach_pty(
         Some(connection) if compatible => {
             until_disconnect(Some(&connection), pty::serve(pipe, attach, cx)).await?
         }
-        _ => Err(offline()),
+        _ => Err(closed()),
     }
 }
 

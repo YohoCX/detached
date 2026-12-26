@@ -147,7 +147,7 @@ impl Log {
             None => RepoScope::Follow,
         };
         let mut log = Log {
-            scope: workspace.read(cx).scope().clone(),
+            scope: workspace.read(cx).view(cx).scope().clone(),
             rows: vec![],
             lanes: 0,
             graph: true,

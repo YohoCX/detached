@@ -1,0 +1,133 @@
+//! How a paired machine is doing, in the words shown everywhere.
+
+use detached_remote::PathKind;
+use gpui_kit::Entity;
+use kernel::calls::ScopeId;
+use kernel::remote::devices::Access;
+use kernel::remote::{LinkState, Remote};
+use kit::Tone;
+
+use crate::util::{ago_text, now};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathInfo {
+    pub kind: PathKind,
+    pub latency_ms: Option<u32>,
+}
+
+impl PathInfo {
+    pub fn line(&self) -> String {
+        let way = match self.kind {
+            PathKind::Relayed => "Through a relay",
+            _ => "Direct",
+        };
+        match self.latency_ms {
+            Some(ms) => format!("{way}, {ms} ms"),
+            None => way.into(),
+        }
+    }
+
+    pub fn short(&self) -> String {
+        let way = match self.kind {
+            PathKind::Relayed => "via relay",
+            _ => "direct",
+        };
+        match self.latency_ms {
+            Some(ms) => format!("{way} {ms} ms"),
+            None => way.into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastWork {
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct HostView {
+    pub id: String,
+    pub name: String,
+    pub scope: ScopeId,
+    pub remote: Entity<Remote>,
+    pub state: LinkState,
+    pub attempt: u32,
+    pub path: Option<PathInfo>,
+    pub last_seen_at: Option<i64>,
+    pub last_work: Vec<LastWork>,
+    pub revoked_at: Option<i64>,
+    pub fingerprint: [String; 4],
+    pub browse_cached: bool,
+    pub workspaces: Vec<(String, String)>,
+}
+
+impl HostView {
+    /// How the link is, such as `Online · via relay 48 ms`: for a row, a line, a tip.
+    pub fn link_line(&self) -> String {
+        match &self.state {
+            LinkState::Online => match &self.path {
+                Some(path) => format!("Online · {}", path.short()),
+                None => "Online".into(),
+            },
+            LinkState::Connecting => "Connecting…".into(),
+            LinkState::Reconnecting => match self.attempt {
+                0 | 1 => "Reconnecting…".into(),
+                n => format!("Reconnecting, try {n}…"),
+            },
+            LinkState::Down => match self.last_seen_at {
+                Some(ts) => format!("Offline · seen {}", ago_text(ts, now())),
+                None => "Offline".into(),
+            },
+            LinkState::Refused(Access::Revoked) => "Revoked".into(),
+            LinkState::Refused(Access::Off) => "Remote off".into(),
+            LinkState::Refused(Access::Unknown) => "Not paired".into(),
+            LinkState::Incompatible { .. } => "Version mismatch".into(),
+        }
+    }
+
+    /// `link_line` said in full, with what to do about it.
+    pub fn link_says(&self) -> String {
+        match &self.state {
+            LinkState::Online => (self.path.as_ref()).map_or("Online".into(), PathInfo::line),
+            LinkState::Connecting => "Connecting".into(),
+            LinkState::Reconnecting => match self.attempt {
+                0 | 1 => "The link broke. Connecting again".into(),
+                n => format!("The link broke. Connecting again, try {n}"),
+            },
+            LinkState::Down => match self.last_seen_at {
+                Some(at) => format!("Does not answer. It was here {}", ago_text(at, now())),
+                None => "Does not answer. Check that it is on and online".into(),
+            },
+            LinkState::Refused(Access::Revoked) => "It has shut this computer out".into(),
+            LinkState::Refused(Access::Off) => {
+                "It lets nobody in now. Turn that on in its Settings, Network".into()
+            }
+            LinkState::Refused(Access::Unknown) => "It does not know this computer".into(),
+            LinkState::Incompatible { .. } => {
+                "It has another version of Detached. Update both".into()
+            }
+        }
+    }
+
+    pub fn tone(&self) -> Tone {
+        match self.state {
+            LinkState::Online => Tone::Good,
+            LinkState::Connecting => Tone::Runs,
+            LinkState::Reconnecting => Tone::Waits,
+            _ => Tone::Bad,
+        }
+    }
+
+    pub fn shows_banner(&self) -> bool {
+        matches!(self.state, LinkState::Connecting | LinkState::Reconnecting)
+            || (self.state == LinkState::Down && self.browse_cached)
+    }
+
+    pub fn blocks_workspace(&self) -> bool {
+        matches!(
+            self.state,
+            LinkState::Refused(_) | LinkState::Incompatible { .. }
+        ) || (self.state == LinkState::Down && !self.browse_cached)
+    }
+}

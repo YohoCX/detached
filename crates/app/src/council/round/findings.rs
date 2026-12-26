@@ -69,13 +69,13 @@ impl RunView {
         let beside = self.beside(cx).is_some();
         let shows_place = !f.file.is_empty() && !picked && !self.narrow() && !beside;
         let facts = row()
-            .flex_none()
             .children(works.then(|| kit::basis::spinner(Tone::Runs.color(cx))))
             .children(shows_place.then(|| {
                 div()
                     .id(id("location", f))
                     .test_support()
                     .aria_label(place)
+                    .min_w_0()
                     .child(tiny(short_place(f)).faint())
             }))
             .children((!word.is_empty()).then(|| {

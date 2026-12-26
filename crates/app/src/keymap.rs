@@ -22,6 +22,7 @@ use gpui_kit::{
 use crate::actions::{self, Run};
 use chord::format_key;
 use kernel::blocking;
+use kit::controls::{Item, item};
 use kit::frame::KeyGroup;
 use terminal::{action_allowed_in_terminal, is_navigation_only, shifted_for_terminal};
 
@@ -139,6 +140,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("pane.focusDown", "Cmd+Alt+Down"),
     ("pane.resizeDown", "Ctrl+Cmd+Down"),
     ("workspace.switch", "Cmd+O"),
+    ("window.new", "Cmd+Shift+N"),
     ("hints.open", "F"),
     ("keymap.sheet", "Cmd+/"),
     ("keymap.sheet", "?"),
@@ -154,6 +156,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("terminal.find", "Cmd+F"),
     ("terminal.findNext", "Cmd+G"),
     ("terminal.findPrev", "Cmd+Shift+G"),
+    ("find.here", "Cmd+F"),
 ];
 
 const LEADER: &str = "Cmd+Shift+Space";
@@ -196,7 +199,14 @@ const LEADER_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("panel.usage", "Q"),
         ],
     ),
-    ("Window", &[("hints.open", "F"), ("keymap.sheet", "?")]),
+    (
+        "Window",
+        &[
+            ("window.new", "W"),
+            ("hints.open", "F"),
+            ("keymap.sheet", "?"),
+        ],
+    ),
 ];
 
 fn leader_defaults() -> impl Iterator<Item = (&'static str, &'static str)> {
@@ -334,6 +344,20 @@ fn format_for(id: &str, bound: &Bound, terminal: bool, mac: bool) -> String {
 /// The chord shown next to an action's name; empty when unbound.
 pub fn chord_for(id: &str, cx: &App) -> String {
     chord_for_context(id, false, cx)
+}
+
+/// The same for the kit's `keys`: in GPUI's syntax, a space between keys pressed in turn.
+pub fn keys_for(id: &str, cx: &App) -> String {
+    let bound = cx.try_global::<Bound>();
+    let own = bound.and_then(|b| b.visible.iter().find(|(i, _)| *i == id));
+    own.map_or_else(String::new, |(_, chord)| chord::strokes(chord).join(" "))
+}
+
+/// An item of a menu that runs the action, with its keys.
+pub(crate) fn act_item(id: &'static str, name: &'static str, cx: &App) -> Item {
+    item(id, name)
+        .keys(keys_for(id, cx))
+        .on_click(move |window, cx| actions::dispatch(window, cx, id))
 }
 
 pub fn chord_for_context(id: &str, terminal: bool, cx: &App) -> String {

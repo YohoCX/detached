@@ -16,14 +16,14 @@ use detached_core::types::RepoInfo;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder,
+    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, prelude::FluentBuilder,
 };
 use kernel::calls::{Scope, SettingsEdit};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::{Icon, column, heading, row, tiny};
+use kit::basis::{Icon, brings, column, heading, row, tiny};
 use kit::controls::{icon_button, segmented, tip, toggle};
 use kit::patterns::{Setting, said, setting, settings, settings_page};
 use kit::tokens::{ICON_SMALL, space};
@@ -32,6 +32,8 @@ use super::check::{Check, CheckTarget};
 use super::{env, notice_failure, on_host, skills};
 use crate::util::{GroupedRepo, group_repos};
 use exceptions::Bucket;
+pub(super) use trust::NAME;
+pub(crate) use trust::{ABOUT, agents_may_work, let_agents_work};
 use trust::{RemoteSlot, TrustIds, sync_remote_field, trust_detail_rows};
 
 const PLACES: [Goes; 2] = [Goes::MergeRequest, Goes::Main];
@@ -39,11 +41,8 @@ const PLACES: [Goes; 2] = [Goes::MergeRequest, Goes::Main];
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
         Workspace::observe(cx, |page: &mut Page, cx| page.follow(cx)).detach();
-        cx.observe(&Settings::global(cx), |page: &mut Page, _, cx| {
-            page.prune_drafts(cx);
-            cx.notify();
-        })
-        .detach();
+        cx.observe(&Settings::global(cx), |_, _, cx| cx.notify())
+            .detach();
         let scope = Workspace::get(cx).scope().clone();
         let check = cx.new(|cx| Check::new(scope.clone(), CheckTarget::Default, cx));
         Page {
@@ -54,8 +53,8 @@ pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
             default_skills: None,
             default_env: None,
             drafts: Vec::new(),
-            asked: None,
             expanded: HashSet::new(),
+            reveal: None,
             exception_views: HashMap::new(),
         }
     })
@@ -77,10 +76,11 @@ pub(super) struct Page {
     open_defaults: HashSet<&'static str>,
     default_skills: Option<AnyView>,
     default_env: Option<AnyView>,
+    /// The repositories opened here: they stay in the list also with nothing of their own.
     drafts: Vec<String>,
-    /// The repository and the button that wait for a yes.
-    asked: Option<(String, SharedString)>,
     expanded: HashSet<String>,
+    /// The repository to bring to the top of what scrolls, once it is laid out.
+    reveal: Option<(String, ScrollHandle)>,
     exception_views: HashMap<String, ExceptionViews>,
 }
 
@@ -112,31 +112,21 @@ impl Page {
             self.default_skills = None;
             self.default_env = None;
             self.drafts.clear();
-            self.asked = None;
             self.expanded.clear();
+            self.reveal = None;
             self.exception_views.clear();
         }
         cx.notify();
     }
 
-    fn prune_drafts(&mut self, cx: &App) {
-        let Some(saved) = Settings::in_scope(cx, self.scope.id()) else {
-            return;
-        };
-        let saved = Resolver::new(saved, &self.scope.id().workspace);
-        self.drafts.retain(|repo| !saved.of(repo).has_own());
-    }
-
-    pub(super) fn open_exception(&mut self, repo: String, cx: &mut Context<Self>) {
-        let has_own = Settings::in_scope(cx, self.scope.id()).is_some_and(|s| {
-            repo_defaults::effective(s, &self.scope.id().workspace, &repo).has_own()
-        });
-        if has_own {
-            self.expanded.insert(repo);
-            cx.notify();
-        } else {
-            self.add_draft(repo, cx);
-        }
+    pub(super) fn open_exception(
+        &mut self,
+        repo: String,
+        scroll: ScrollHandle,
+        cx: &mut Context<Self>,
+    ) {
+        self.reveal = Some((repo.clone(), scroll));
+        self.add_draft(repo, cx);
     }
 
     fn add_draft(&mut self, repo: String, cx: &mut Context<Self>) {
@@ -262,7 +252,7 @@ impl Page {
             page.edit_default(DefaultEdit::WorkGoes(PLACES[n]), cx);
         }));
         let cur_trust = defaults.trust.clone();
-        let trust = toggle("repos.default.trust", "Council trust")
+        let trust = toggle("repos.default.trust", trust::NAME)
             .on(cur_trust.trusted)
             .on_change(cx.processor(move |page, on, _, cx| {
                 page.edit_default(
@@ -273,43 +263,36 @@ impl Page {
                     cx,
                 );
             }));
-        let (forks, remote_row) = if defaults.trust.trusted {
-            let remote_state = sync_remote_field(
-                &mut self.default_remote,
-                &defaults.trust.remote,
-                |page: &mut Self, remote, cx| page.save_default_remote(remote, cx),
-                window,
-                cx,
-            );
-            let cur_trust = defaults.trust.clone();
-            let (forks, remote) = trust_detail_rows(
-                TrustIds {
-                    forks_row: "repos.default.forks.row".into(),
-                    forks: "repos.default.forks".into(),
-                    remote_row: "repos.default.remote.row".into(),
-                    remote: "repos.default.remote".into(),
-                    remote_save: "repos.default.remote.save".into(),
-                },
-                &defaults.trust,
-                &remote_state,
-                Some("Merge requests from forks too"),
-                move |page, on, cx| {
-                    page.edit_default(
-                        DefaultEdit::Trust(TrustSetting {
-                            forks: on,
-                            ..cur_trust.clone()
-                        }),
-                        cx,
-                    );
-                },
-                |page, remote, cx| page.save_default_remote(remote, cx),
-                cx,
-            );
-            (Some(forks), Some(remote))
-        } else {
-            self.default_remote = None;
-            (None, None)
-        };
+        let remote_state = sync_remote_field(
+            &mut self.default_remote,
+            &defaults.trust.remote,
+            |page: &mut Self, remote, cx| page.save_default_remote(remote, cx),
+            window,
+            cx,
+        );
+        let cur_trust = defaults.trust.clone();
+        let trust_details = trust_detail_rows(
+            TrustIds {
+                forks_row: "repos.default.forks.row".into(),
+                forks: "repos.default.forks".into(),
+                remote_row: "repos.default.remote.row".into(),
+                remote: "repos.default.remote".into(),
+                remote_save: "repos.default.remote.save".into(),
+            },
+            &defaults.trust,
+            &remote_state,
+            move |page, on, cx| {
+                page.edit_default(
+                    DefaultEdit::Trust(TrustSetting {
+                        forks: on,
+                        ..cur_trust.clone()
+                    }),
+                    cx,
+                );
+            },
+            |page, remote, cx| page.save_default_remote(remote, cx),
+            cx,
+        );
         let skills_row =
             self.default_expandable("skills", "Skills", skills_summary(&defaults.skills), cx);
         let env_row = self.default_expandable(
@@ -335,12 +318,11 @@ impl Page {
             )
             .child(self.check.clone())
             .child(
-                setting("repos.default.trust.row", "Council trust")
-                    .about("Workers, checks and Councils run here, without a sandbox")
+                setting("repos.default.trust.row", trust::NAME)
+                    .about(trust::ABOUT)
                     .control(trust),
             )
-            .children(forks)
-            .children(remote_row)
+            .children(trust_details)
             .child(skills_row)
             .child(env_row)
     }
@@ -381,8 +363,10 @@ impl Page {
                 .py(space::SM)
                 .child(self.exception_settings(index, &path, &eff, window, cx))
         });
+        let reveal = self.reveal.take_if(|(repo, _)| *repo == path);
         div()
             .id(("repos.exception.wrap", index))
+            .relative()
             .w_full()
             .tooltip(tip(path))
             .child(
@@ -391,6 +375,9 @@ impl Page {
                     .when_some(same, Setting::control)
                     .control(toggle_btn)
                     .when_some(body, Setting::under),
+            )
+            .children(
+                reveal.map(|(_, scroll)| brings(scroll, |place, view| place.top() - view.top())),
             )
             .into_any_element()
     }

@@ -1293,7 +1293,7 @@ fn shell() -> CommandBuilder {
 }
 
 fn missing() -> Error {
-    Error::Other("PTY has ended or belongs to another workspace".into())
+    Error::Other("The shell of this tab has ended.".into())
 }
 
 fn thread(name: &str, f: impl FnOnce() + Send + 'static) -> io::Result<()> {

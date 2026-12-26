@@ -1,6 +1,7 @@
 # Agents stop a plan and accept a finished step
 
-Decision for 0.8.9, recorded 2026-12-11.
+Decision for 0.8.9, recorded 2026-12-11. The plan loop is gone since 0.11.3: see
+[the plan that runs itself](2026-12-22-plan-runs-itself.md).
 
 A step worker started `make check` in the background and ended its turn to wait. That ended the
 step and killed the command; the conductor then finished and committed the step itself, but

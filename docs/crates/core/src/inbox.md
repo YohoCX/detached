@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-07
+checked: 2026-12-25
 covers:
   - crates/core/src/inbox.rs
 ---
@@ -9,7 +9,8 @@ covers:
 Persists `kernel::inbox`'s state in `messages.json` in the host's data directory.
 
 ## Public API
-- `Saved`: `inboxes` by conversation id, `groups`, `wake` ids and pending worker `dispatches`.
+- `Saved`: `inboxes` by conversation id, `groups`, `wake` ids, pending worker `dispatches`, and the
+  `watches` (`Watched`) that have not said their word.
 - `Message`: id, sender, text, reply id, `read`, `read_bytes` (delivered bytes) and `report`.
 - `Store::open(core)`, `load()` (missing file is empty) and `save(&saved)` (atomic replace).
 

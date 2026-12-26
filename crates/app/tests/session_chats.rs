@@ -1,6 +1,9 @@
 use std::path::Path;
+use std::time::Duration;
 
+use crate::archive::{bulk, history};
 use crate::common::*;
+use crate::sessions::{label, session_menu};
 use detached_app::{actions, chat, dock};
 use detached_core::chat_settings::Preset;
 use detached_core::sessions;
@@ -62,13 +65,13 @@ fn the_menu_of_all_repositories_starts_a_chat_and_a_mission(cx: &mut TestAppCont
         settle(app);
     };
     pick(app, "chat");
-    let Some(doc @ Doc::Chat { .. }) = app.workspace(|w, _| w.shown().cloned()) else {
+    let Some(doc @ Doc::Chat { .. }) = app.workspace(|w, cx| w.view(cx).shown().cloned()) else {
         panic!("New chat opens without asking for a repository");
     };
-    assert!(app.workspace(|w, _| w.session_id() == sessions::MAIN));
+    assert!(app.workspace(|w, cx| w.view(cx).session_id() == sessions::MAIN));
     app.click("page.today");
     pick(app, "chat");
-    assert!(app.workspace(|w, _| w.shown() == Some(&doc)));
+    assert!(app.workspace(|w, cx| w.view(cx).shown() == Some(&doc)));
     assert_eq!(app.update(|_, cx| chat::open(cx).len()), 1, "the blank one");
     pick(app, "repo");
     assert!(app.find("today.start").is_some());
@@ -79,7 +82,7 @@ fn search_reopens_a_closed_chat_in_its_owner(cx: &mut TestAppContext) {
     let mut session = String::new();
     let app = &mut open_app_with(cx, |sb| session = adopted(sb).id);
     enter_room(app, &session);
-    let repo = app.workspace(|w, _| w.session_current().unwrap().to_owned());
+    let repo = app.workspace(|w, cx| w.view(cx).session_current().unwrap().to_owned());
     app.update(|_, cx| chat::ask(repo.clone(), "say needle in closed chat".into(), cx));
     wait_until(app, |app| {
         app.update(|_, cx| {
@@ -96,21 +99,21 @@ fn search_reopens_a_closed_chat_in_its_owner(cx: &mut TestAppContext) {
     });
     app.press("enter");
     wait_until(app, |app| {
-        app.workspace(|w, _| {
-            w.session_id() == session
-                && matches!(w.shown(), Some(Doc::Chat { repo: shown, .. }) if *shown == repo)
+        app.workspace(|w, cx| {
+            w.view(cx).session_id() == session
+                && matches!(w.view(cx).shown(), Some(Doc::Chat { repo: shown, .. }) if *shown == repo)
         })
     });
 }
 
 #[gpui_kit::test]
-fn a_working_chat_is_ended_from_the_switcher_but_neither_archived_nor_deleted(
+fn a_chat_is_ended_from_the_switcher_and_enter_on_the_question_deletes_nothing(
     cx: &mut TestAppContext,
 ) {
     let mut session = String::new();
     let app = &mut open_app_with(cx, |sb| session = adopted(sb).id);
     enter_room(app, &session);
-    let repo = app.workspace(|w, _| w.session_current().unwrap().to_owned());
+    let repo = app.workspace(|w, cx| w.view(cx).session_current().unwrap().to_owned());
     let chat = answered(app, &repo, "history target");
     let pick = |app: &mut VisualTestContext, act: &'static str| {
         chat_menu(app, "history target");
@@ -118,14 +121,6 @@ fn a_working_chat_is_ended_from_the_switcher_but_neither_archived_nor_deleted(
         app.click(act);
         can
     };
-    app.update(|_, cx| chat.update(cx, |c, cx| c.send("wait history-test", cx)));
-    wait_until(app, |app| app.update(|_, cx| chat.read(cx).busy(cx)));
-    assert!(!pick(app, "chat.archive"));
-    app.press("escape");
-    assert!(!pick(app, "chat.delete"));
-    app.press("escape");
-    std::fs::write(app.sb.path("claude/history-test"), "").unwrap();
-    wait_until(app, |app| app.update(|_, cx| !chat.read(cx).busy(cx)));
     let id = app.update(|_, cx| chat.read(cx).conversation(cx).unwrap().to_owned());
     assert!(pick(app, "chat.delete"));
     let cancel = app.find("chat.delete.confirm.cancel").unwrap();
@@ -137,6 +132,189 @@ fn a_working_chat_is_ended_from_the_switcher_but_neither_archived_nor_deleted(
     wait_until(app, |app| {
         app.update(|_, cx| chat::find(&repo, 0, cx).is_none())
     });
+    let index = app.sb.state.data_dir.join("sessions.json");
+    wait_until(app, |_| archived(&index, &id));
+}
+
+#[gpui_kit::test]
+fn an_ended_chat_stands_in_history_and_undo_opens_it_again(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| _ = adopted(sb));
+    open_all(app);
+    let repo = app.sb.solo().display().to_string();
+    let chat = answered(app, &repo, "say hello there zebra");
+    let id = app.update(|_, cx| chat.read(cx).conversation(cx).unwrap().to_owned());
+    drop(chat);
+    app.click("chat.input");
+    app.input("half an answer");
+    chat_menu(app, "zebra");
+    app.click("chat.end");
+    let index = app.sb.state.data_dir.join("sessions.json");
+    wait_until(app, |_| archived(&index, &id));
+    wait_until(app, |app| notice(app, " is in History").is_some());
+
+    history(app);
+    bulk(app, None, "history.chats");
+    let listed = |app: &mut VisualTestContext| {
+        let rows =
+            (0usize..).map_while(|n| app.find(("archive.pastChat", n))?.label().map(String::from));
+        rows.collect::<Vec<_>>()
+    };
+    wait_until(app, |app| {
+        listed(app).iter().any(|row| row.contains("zebra"))
+    });
+
+    let undo = notice(app, " is in History").unwrap();
+    app.update(|w, cx| w.within(undo).click("notice.act", cx));
+    wait_until(app, |_| !archived(&index, &id));
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            let chats = chat::open(cx);
+            chats
+                .iter()
+                .any(|(.., chat)| chat.read(cx).conversation(cx) == Some(&id))
+        })
+    });
+    assert!(app.workspace(|w, cx| matches!(w.view(cx).shown(), Some(Doc::Chat { .. }))));
+    wait_until(app, |app| {
+        find_in(app, "chat.input", "input-state")
+            .is_some_and(|input| input.value() == Some("half an answer"))
+    });
+}
+
+#[gpui_kit::test]
+fn history_and_usage_count_a_turn_as_it_ends(cx: &mut TestAppContext) {
+    let mut session = String::new();
+    let app = &mut open_app_with(cx, |sb| session = adopted(sb).id);
+    enter_room(app, &session);
+    let repo = app.workspace(|w, cx| w.view(cx).session_current().unwrap().to_owned());
+    let chat = answered(app, &repo, "pong");
+    history(app);
+    let total = |app: &mut VisualTestContext| label(app, "history.total").unwrap_or_default();
+    wait_until(app, |app| total(app).contains(" 110 tokens"));
+    app.update(|_, cx| chat.update(cx, |c, cx| c.send("pong", cx)));
+    wait_until_or(app, |app| total(app).contains(" 220 tokens"), total);
+
+    app.click("page.usage");
+    let turns = |app: &mut VisualTestContext| label(app, "usage.total.turns").unwrap_or_default();
+    wait_until(app, |app| turns(app) == "Turns: 2");
+    app.update(|_, cx| chat.update(cx, |c, cx| c.send("pong", cx)));
+    wait_until_or(app, |app| turns(app) == "Turns: 3", turns);
+}
+
+/// Gives the mission's agent a turn no interrupt ends.
+fn hang(app: &mut VisualTestContext) {
+    wait_until(app, |app| app.find("chat.composer").is_some());
+    app.click("chat.composer");
+    app.input("hang");
+    app.press("enter");
+    wait_until(app, |app| {
+        label(app, "chat.working").as_deref() == Some("Thinking")
+    });
+}
+
+#[gpui_kit::test]
+fn archive_and_delete_stop_a_mission_s_agent_even_a_deaf_one(cx: &mut TestAppContext) {
+    let mut session = String::new();
+    let app = &mut open_app_with(cx, |sb| session = adopted(sb).id);
+    let workspace = app.sb.state.get_settings().workspaces[0].id.clone();
+    let archived = |app: &TestApp| {
+        let set = sessions::get(&app.sb.state, &workspace, &session);
+        set.ok().map(|set| set.archived.is_some())
+    };
+    enter_room(app, &session);
+    hang(app);
+    app.input("half a thought");
+    session_menu(app, "archive");
+    assert!(app.find("sessions.provision").is_none(), "it asks nothing");
+    assert_eq!(label(app, "chat.working").as_deref(), Some("Stopping…"));
+    assert_eq!(archived(app), Some(false));
+    app.executor().advance_clock(Duration::from_secs(6));
+    wait_until(app, |app| app.find("notice.act").is_some());
+    assert_eq!(archived(app), Some(true));
+
+    app.click("notice.act");
+    wait_until(app, |app| {
+        app.workspace(|w, cx| w.view(cx).session_id() == session)
+    });
+    assert_eq!(archived(app), Some(false));
+    wait_until(app, |app| {
+        let composer = super::chat::try_composer(app);
+        composer.is_some_and(|c| c.value() == Some("half a thought"))
+    });
+    assert!(app.find("chat.cut").is_none());
+    app.click("chat.composer");
+    app.press("secondary-a");
+    hang(app);
+    session_menu(app, "delete");
+    let line = ("sessions.delete.line", 0usize);
+    wait_until(app, |app| app.find(line).is_some());
+    let lines: Vec<_> = (0usize..)
+        .map_while(|n| label(app, ("sessions.delete.line", n)))
+        .collect();
+    assert!(
+        lines.iter().any(|l| l.contains("is stopped first")),
+        "{lines:?}"
+    );
+    app.click("sessions.delete.confirm");
+    app.executor().advance_clock(Duration::from_secs(6));
+    wait_until(app, |app| app.find("sessions.delete").is_none());
+    assert_eq!(archived(app), None);
+}
+
+#[gpui_kit::test]
+fn archive_and_delete_stop_the_agent_of_a_conversation_even_a_deaf_one(cx: &mut TestAppContext) {
+    let mut session = String::new();
+    let app = &mut open_app_with(cx, |sb| session = adopted(sb).id);
+    enter_room(app, &session);
+    let repo = app.workspace(|w, cx| w.view(cx).session_current().unwrap().to_owned());
+    let index = app.sb.state.data_dir.join("sessions.json");
+    let deaf = |app: &mut VisualTestContext, name: &str| {
+        let chat = answered(app, &repo, name);
+        app.update(|_, cx| chat.update(cx, |c, cx| c.send("hang", cx)));
+        wait_until(app, |app| app.update(|_, cx| chat.read(cx).busy(cx)));
+        chat_menu(app, name);
+        app.update(|_, cx| chat.read(cx).conversation(cx).unwrap().to_owned())
+    };
+    let ended = |app: &mut VisualTestContext| {
+        app.executor().advance_clock(Duration::from_secs(6));
+        wait_until(app, |app| {
+            app.update(|_, cx| chat::find(&repo, 0, cx).is_none())
+        });
+    };
+    let id = deaf(app, "keep me aside");
+    app.click("chat.archive");
+    ended(app);
+    assert!(archived(&index, &id));
+
+    let id = deaf(app, "forget me");
+    app.click("chat.delete");
+    let says = label(app, "chat.delete.confirm.says").unwrap();
+    assert!(says.contains("is stopped first"), "{says}");
+    app.click("chat.delete.confirm.go");
+    ended(app);
+    let core = app.update(|_, cx| kernel::core(cx).clone());
+    wait_until(app, |_| {
+        detached_core::chat_index::index(&core)[&id].deleted_by == ["claude"]
+    });
+}
+
+#[gpui_kit::test]
+fn finish_waits_for_a_deaf_agent_to_be_ended(cx: &mut TestAppContext) {
+    let mut session = String::new();
+    let app = &mut open_app_with(cx, |sb| session = adopted(sb).id);
+    let workspace = app.sb.state.get_settings().workspaces[0].id.clone();
+    enter_room(app, &session);
+    hang(app);
+    session_menu(app, "finish");
+    wait_until(app, |app| ready(app, "work.finish.start"));
+    app.click("work.finish.start");
+    wait_until(app, |app| {
+        app.executor().advance_clock(Duration::from_millis(250));
+        assert_eq!(label(app, "work.finish.error"), None);
+        app.find("work.finish.sheet").is_none()
+    });
+    let set = sessions::get(&app.sb.state, &workspace, &session).unwrap();
+    assert!(set.archived.is_some());
 }
 
 #[gpui_kit::test]
@@ -144,7 +322,7 @@ fn a_chat_is_archived_and_another_deleted_from_the_switcher(cx: &mut TestAppCont
     let mut session = String::new();
     let app = &mut open_app_with(cx, |sb| session = adopted(sb).id);
     enter_room(app, &session);
-    let repo = app.workspace(|w, _| w.session_current().unwrap().to_owned());
+    let repo = app.workspace(|w, cx| w.view(cx).session_current().unwrap().to_owned());
     let index = app.sb.state.data_dir.join("sessions.json");
     let ended = |app: &mut VisualTestContext| {
         wait_until(app, |app| {
@@ -246,7 +424,7 @@ fn a_long_first_message_is_found_by_its_last_word(cx: &mut TestAppContext) {
         .unwrap();
     });
     enter_room(cx, &session);
-    let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
+    let repo = cx.workspace(|w, cx| w.view(cx).session_current().unwrap().to_string());
     let title = format!("{} last-token", "界".repeat(4096));
     let prompt = format!("{title}\nfake: hi");
     cx.update(|_, cx| chat::ask(repo, prompt, cx));
@@ -268,7 +446,7 @@ fn resumed_chats_skip_replay_and_are_found_by_the_queued_prompt(cx: &mut TestApp
         std::fs::write(sb.path("claude/fake.json"), r#"{"init_wait":"hold"}"#).unwrap();
     });
     enter_room(cx, &session);
-    let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
+    let repo = cx.workspace(|w, cx| w.view(cx).session_current().unwrap().to_string());
     cx.update(|_, cx| {
         chat::new_chat(repo.clone(), cx);
         let chat = chat::find(&repo, 0, cx).unwrap();
@@ -287,7 +465,7 @@ fn resumed_chats_skip_replay_and_are_found_by_the_queued_prompt(cx: &mut TestApp
         let reply = Item::Text("new reply".into());
         let run = chat.read(cx).current().unwrap().clone();
         run.update(cx, |run, _| {
-            run.items = vec![
+            *run.items = vec![
                 Item::User("replay-only".into()),
                 note.clone(),
                 reply.clone(),
@@ -326,7 +504,7 @@ fn a_mission_says_what_its_chats_need_first(cx: &mut TestAppContext) {
         Preset::save(&sb.state, |p| p.choices("claude").mode = Some("ask".into())).unwrap();
     });
     enter_room(cx, &session);
-    let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
+    let repo = cx.workspace(|w, cx| w.view(cx).session_current().unwrap().to_string());
     let about = SharedString::from(format!("sessions.about.{session}"));
     let says = |cx: &mut VisualTestContext, words: &str| {
         wait_until(cx, |cx| {
@@ -404,7 +582,7 @@ fn restored_chats_start_nothing_until_their_mission_is_opened(cx: &mut TestAppCo
     cx.update(|_, cx| chat::new_chat(main.clone(), cx));
     assert!(cx.update(|_, cx| chat::find(&main, 0, cx).is_some()));
     assert_eq!(
-        cx.workspace(|w, _| w.shown().cloned()),
+        cx.workspace(|w, cx| w.view(cx).shown().cloned()),
         Some(Doc::Chat { repo: main, n: 0 }),
         "the blank one is taken"
     );
@@ -414,7 +592,10 @@ fn restored_chats_start_nothing_until_their_mission_is_opened(cx: &mut TestAppCo
         cx.find("chat.composer").is_some_and(|e| e.visible())
             && cx.update(|_, cx| chat::find(&checkout, 0, cx).is_some())
     });
-    assert_eq!(cx.workspace(|w, _| w.session_id().to_string()), session);
+    assert_eq!(
+        cx.workspace(|w, cx| w.view(cx).session_id().to_string()),
+        session
+    );
 }
 
 #[gpui_kit::test]
@@ -495,7 +676,12 @@ fn a_mission_laid_out_in_0_10_keeps_its_chat_files_and_tools(cx: &mut TestAppCon
     assert_eq!(app.find("doc.log").unwrap().selected(), Some(true));
     act(app, "panel.project");
     wait_until(app, |app| app.find("doc.file.README.md").is_some());
-    let key = app.workspace(|w, _| w.scope().id().ui_key("session", &[&session, "layout"]));
+    let key = app.workspace(|w, cx| {
+        w.view(cx)
+            .scope()
+            .id()
+            .ui_key("session", &[&session, "layout"])
+    });
     let saved = app.update(|_, cx| ui_state::get::<Value>(&key, cx).unwrap());
     assert_eq!(saved["files"]["tabs"].as_array().unwrap().len(), 1);
 }
@@ -602,7 +788,7 @@ fn switcher_reopens_host_history_in_the_host_workset(cx: &mut TestAppContext) {
             "session":mission,"provider":"claude","title":"host history needle"}}});
         write(&sb.state.data_dir, [("sessions.json", index.to_string())]);
     });
-    let workspace = home.workspace(|w, _| w.local_id().workspace.clone());
+    let workspace = home.workspace(|w, cx| w.view(cx).local_id().workspace.clone());
     let mut client = open_app(cx);
     let host = server.read(|server| {
         client.update(|_, cx| {
@@ -650,7 +836,7 @@ fn a_new_chat_in_main_checkouts_knows_every_repository(cx: &mut TestAppContext) 
     act(app, "agent.chat");
     assert!(app.find("palette").is_none());
     assert_eq!(
-        app.workspace(|w, _| w.shown().cloned()),
+        app.workspace(|w, cx| w.view(cx).shown().cloned()),
         Some(Doc::Chat {
             repo: root.clone(),
             n: 0,
@@ -735,16 +921,17 @@ fn multi_folder_main_new_chat_scopes_sibling_repos_in_ui_and_prompt(cx: &mut Tes
         .display()
         .to_string();
     wait_until(app, |cx| {
-        cx.workspace(|w, _| {
-            w.session_repos().iter().any(|r| r.path == api_str)
-                && w.session_repos().iter().any(|r| r.path == web_str)
+        cx.workspace(|w, cx| {
+            w.view(cx).session_repos().iter().any(|r| r.path == api_str)
+                && w.view(cx).session_repos().iter().any(|r| r.path == web_str)
         })
     });
 
     open_all(app);
     act(app, "agent.chat");
     assert!(app.find("palette").is_none());
-    let Some(Doc::Chat { repo: cwd, n }) = app.workspace(|w, _| w.shown().cloned()) else {
+    let Some(Doc::Chat { repo: cwd, n }) = app.workspace(|w, cx| w.view(cx).shown().cloned())
+    else {
         panic!("expected a chat tab");
     };
     let sibling = if cwd == api_str { &web_str } else { &api_str };
@@ -823,7 +1010,7 @@ fn resuming_a_past_repo_chat_reuses_a_blank_main_chat_and_clears_all_repos(
     app.update(|w, cx| actions::dispatch(w, cx, "agent.chat"));
     settle(app);
     assert_eq!(
-        app.workspace(|w, _| w.shown().cloned()),
+        app.workspace(|w, cx| w.view(cx).shown().cloned()),
         Some(Doc::Chat {
             repo: solo.clone(),
             n: 0,

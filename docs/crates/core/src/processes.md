@@ -2,6 +2,7 @@
 checked: 2026-12-07
 covers:
   - crates/core/src/processes.rs
+  - crates/core/src/processes/lines.rs
 ---
 # core::processes
 
@@ -9,7 +10,7 @@ covers:
 A repo's defined processes (a dev server, a watcher): definitions as one TOML file each in the
 `processes` store kind, and their runs on a PTY with the login env and an env profile, the log
 plain and redacted. Why: docs/decisions/2026-11-10-processes-and-env.md. Callers: `kernel::proc`
-(runs, see [kernel::proc](../../kernel/src/proc.md)), `kernel::calls` (`list`), the plan loop
+(runs, see [kernel::proc](../../kernel/src/proc.md)), `kernel::calls` (`list`), the task list
 (`get`) and the gate, covered in [core::processes::gate](processes/gate.md). Callees: `store`,
 `secrets::values_for`, `proc::pty`, `council::marks::checkout`.
 
@@ -17,11 +18,12 @@ plain and redacted. Why: docs/decisions/2026-11-10-processes-and-env.md. Callers
 - `Definition { name, command, folder, profile, ready, agents }`: `name` is the file name without
   `.toml`; `ready` a regex; unknown keys are refused.
 - `Agents`: `Off`, `Read` (its log), `Start` (also start, stop, restart); ordered.
-- `Entry { name, item, def }`: a listed definition; `def` is the reason when it does not load.
+- `Entry { name, item, def }`: a listed definition; `def` is `Unusable` when it does not load:
+  not accepted yet, or broken and why, in one line.
 - `list(state, repo)`, `get(state, repo, name)`, `save(state, repo, def)`, `remove(state, repo, name)`.
 - `check(def)`: name of letters, digits, `.`, `_`, `-` not starting with `.`; a command; a folder
   inside the repo; a valid `ready`.
-- `start(state, repo, def, out)` runs it; `start_local` is a plan step's run: no Git transports, a
+- `start(state, repo, def, out)` runs it; `start_local` is a task's run: no Git transports, a
   trusted checkout.
 - `Output`: `Line(text)`, `Ready` (once), `Exit(code)` (`None` after a signal).
 - `Run`: derefs to its `Stopper`; dropping it hangs up on the PTY.
@@ -54,7 +56,7 @@ plain and redacted. Why: docs/decisions/2026-11-10-processes-and-env.md. Callers
 - `Exit` waits for the whole process group, not just the leader; a process that left the group
   only gets 1 s for its output.
 - Dropping a `Run` sends `SIGHUP` to the PTY's foreground group; to stop it, call `stop`.
-- A shared definition must be accepted on the Sharing page before it lists, saves or runs.
+- A shared definition must be accepted in the repository's Sharing before it lists, saves or runs.
 - `remove` deletes the file whether or not it was accepted.
 
 ## Tests

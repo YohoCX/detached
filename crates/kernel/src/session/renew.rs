@@ -15,6 +15,9 @@ pub(super) struct Renewal {
     newer: Option<String>,
     /// Asked for; it comes once the session is free.
     asked: bool,
+    /// It comes at once, whatever it cuts off.
+    #[serde(default)]
+    now: bool,
     /// This process takes another one's place and is not ready yet.
     pub(super) replaces: bool,
     /// The version already tried, which is not offered again when the agent still reports the old.
@@ -51,6 +54,15 @@ impl Session {
         cx.notify();
     }
 
+    /// Swaps the process at once: a turn that runs is stopped, what waits goes on in the new one.
+    pub fn renew_now(&mut self, cx: &mut Context<Self>) {
+        self.renewal.now = !self.is_mirror() && self.can_renew();
+        if self.renewal.now {
+            self.stop_turn(cx);
+        }
+        self.renew(cx);
+    }
+
     /// Compares its version with the installed one; left to run by itself, it moves on by itself.
     pub(crate) fn find_newer(&mut self, cx: &mut Context<Self>) {
         let config: Config = Settings::get(cx).block(BLOCK).unwrap_or_default();
@@ -84,15 +96,19 @@ impl Session {
         free
     }
 
-    /// Nothing runs that a new process would cut off.
+    /// Nothing runs that a new process would cut off, or it is asked for at once.
     pub(super) fn can_swap(&self) -> bool {
         self.state == State::Idle
             && self.open.is_some()
-            && self.tasks.is_empty()
             && self.steering.is_none()
-            && self.replies.is_empty()
-            && !self.recovering()
             && !self.finishing
+            && (self.renewal.now
+                || self.tasks.is_empty() && self.replies.is_empty() && !self.recovering())
+    }
+
+    /// Whether another process follows this one at once when it is ended.
+    pub(super) fn goes_on(&self) -> bool {
+        self.can_renew() && (self.renewal.asked || !self.queue.is_empty())
     }
 
     /// Ends this process for its chat to open another in its place.
@@ -104,12 +120,15 @@ impl Session {
             ..Renewal::default()
         };
         self.restart_at = Some(cx.background_executor().now());
-        self.close(End::Hibernated, cx);
+        match self.state {
+            State::Ended(_) => cx.notify(),
+            _ => self.close(End::Hibernated, cx),
+        }
     }
 
-    /// A new process that did not start keeps the queue for the next try.
+    /// What waits in an ended session waits for the owner.
     pub(super) fn holds_queue(&self) -> bool {
-        self.renewal.replaces && matches!(self.state, State::Ended(_))
+        matches!(self.state, State::Ended(_))
     }
 
     pub(super) fn renewed(&mut self) {

@@ -1,7 +1,6 @@
 //! Exactly what would be done: a command, a change of a file, the terms of a proposal.
 
 use detached_core::backend::Tool;
-use detached_core::sessions::mission::Brief;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -43,11 +42,6 @@ impl ChatView {
         title: &str,
         cx: &App,
     ) -> Vec<AnyElement> {
-        let brief = asked.tool.input.as_ref().filter(|_| *kind == Kind::Mission);
-        let brief = brief.and_then(|i| serde_json::from_value::<Brief>(i["brief"].clone()).ok());
-        if let Some(brief) = brief {
-            return vec![self.ask_mission((i, asked.id), &brief)];
-        }
         let lines = self.ask_lines(asked.tool, kind, cx);
         if !lines.is_empty() {
             let lines = lines.into_iter().map(|l| small(l).dim().wraps());
@@ -114,7 +108,7 @@ impl ChatView {
         [Some(drawn), more].into_iter().flatten().collect()
     }
 
-    pub(super) fn ask_more(&self, (i, id): (usize, &str), open: bool) -> AnyElement {
+    fn ask_more(&self, (i, id): (usize, &str), open: bool) -> AnyElement {
         let (me, id) = (self.me.clone(), id.to_owned());
         let more = button(
             ("chat.ask.more", i),
@@ -148,7 +142,7 @@ fn detail(i: usize, title: &str) -> AnyElement {
 }
 
 /// `drawn`, which shows `text`, in as much room as there may be for it.
-pub(super) fn exactly(i: usize, text: String, drawn: AnyElement) -> AnyElement {
+fn exactly(i: usize, text: String, drawn: AnyElement) -> AnyElement {
     div()
         .id(("chat.ask.input", i))
         .test_support()

@@ -1,11 +1,15 @@
 //! What is done to a branch from the list of them.
 
+use std::collections::BTreeSet;
+
 use detached_core::error::Result;
+use detached_core::sessions::acceptance::{Action, Outcome, Row, Selection};
 use detached_core::types::{DeleteResult, RemoteBranch};
 use gpui_kit::{App, Entity, Window};
 use kernel::activity::{Activity, Level, Notice};
-use kernel::calls::{BranchEdit, BranchResult};
+use kernel::calls::{BranchEdit, BranchResult, Scope};
 use kernel::invalidate;
+use kernel::workset::acceptance;
 
 use super::state::{Branch, BranchState};
 use super::{LIST, list, sheets};
@@ -31,6 +35,65 @@ pub(super) fn checkout_branch(state: &Entity<BranchState>, b: &Branch, cx: &mut 
         },
     };
     checkout_in(cx, &scope, &repo, target).detach();
+}
+
+/// How the work of `row` goes into its local target branch, where it can: forward, or on top of
+/// it where that has moved.
+pub(crate) fn lands(row: &Row) -> Option<(Selection, Action)> {
+    let action = match (row.can_merge(), row.can_rebase()) {
+        (true, _) => Action::Merge,
+        (_, true) => Action::Rebase,
+        _ => return None,
+    };
+    Some((row.selection()?, action))
+}
+
+/// Sends that work of the mission `id` on its way and says how it went; the kernel itself tells
+/// what failed.
+pub(crate) fn land(scope: &Scope, id: &str, work: Vec<(Selection, Action)>, cx: &App) {
+    let (scope, id) = (scope.clone(), id.to_owned());
+    let batches = [Action::Merge, Action::Rebase].map(|action| {
+        let of = work.iter().filter(|(_, how)| *how == action);
+        let rows: Vec<_> = of.map(|(picked, _)| picked.clone()).collect();
+        (rows, action)
+    });
+    kernel::spawn(cx, async move |cx| {
+        let mut said = BTreeSet::new();
+        // One after the other: a mission runs one batch at a time.
+        for (rows, action) in batches {
+            if rows.is_empty() {
+                continue;
+            }
+            let done = cx.update(|cx| scope.accept_session(cx, id.clone(), rows.clone(), action));
+            if let Err(e) = done.await {
+                cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
+                break;
+            }
+            cx.update(|cx| {
+                let run = acceptance::peek(cx, scope.id(), &id).into_iter();
+                let ended = run.flat_map(|run| &run.results);
+                let ended = ended.filter(|(of, ..)| rows.contains(of));
+                said.extend(ended.filter_map(|(of, _, out)| landed(of, out)));
+            });
+        }
+        cx.update(|cx| {
+            for words in said {
+                kernel::activity::say(words, false, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+fn landed(picked: &Selection, out: &Outcome) -> Option<String> {
+    let (name, into) = (&picked.commit.branch, picked.target.as_deref()?);
+    match out {
+        Outcome::Merged => Some(format!("Merged {name} into {into}")),
+        Outcome::Rebased { .. } => Some(format!(
+            "{name} is on top of {into} now. Run its check again, then merge it"
+        )),
+        _ => None,
+    }
 }
 
 pub(super) fn run_edit(

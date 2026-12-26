@@ -15,8 +15,7 @@ testutil = ["detached-core/testutil"]
 
 [dependencies]
 detached-core.workspace = true
-# The fields of the unstable features read here would vanish from the typed values without them.
-agent-client-protocol = { version = "=5.2.0", features = ["unstable_session_options", "unstable_end_turn_token_usage"] }
+agent-client-protocol = "=5.10.0"
 futures = { version = "0.3", default-features = false, features = ["std", "executor", "async-await"] }
 serde.workspace = true
 serde_json.workspace = true

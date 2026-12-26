@@ -1,6 +1,7 @@
 //! The Council tool: a repository's tasks.
 
 use detached_core::council::Run;
+use detached_core::council::record::Ending;
 use kit::basis::{scroll, small, tiny};
 use kit::controls::{dot, icon_button};
 use kit::patterns::{ListRow, banner, empty, list_row, section};
@@ -73,14 +74,16 @@ impl List {
 }
 
 /// How the latest round of a task stands.
-fn stands(run: &Run) -> (Tone, &'static str) {
+pub(crate) fn stands(run: &Run, ending: Option<Ending>) -> (&'static str, Tone) {
     let counts = run.counts();
-    if run.participants.iter().any(|p| p.degraded) || !run.warnings.is_empty() {
-        (Tone::Waits, "An agent failed or gave a warning")
-    } else if counts.critical + counts.major > 0 {
-        (Tone::Bad, "Critical or major findings")
-    } else {
-        (Tone::Good, "No critical or major findings")
+    match ending {
+        None => ("Running", Tone::Runs),
+        Some(ending @ (Ending::Failed | Ending::Cancelled | Ending::Interrupted)) => {
+            finding::ended(ending)
+        }
+        _ if finding::troubled(run) => ("An agent failed or gave a warning", Tone::Waits),
+        _ if counts.critical + counts.major > 0 => ("Critical or major findings", Tone::Bad),
+        _ => ("No critical or major findings", Tone::Good),
     }
 }
 
@@ -105,7 +108,7 @@ impl List {
         tasks
     }
 
-    fn task_row(&self, run: &Run, n: usize, now: i64, cx: &App) -> ListRow {
+    fn task_row(&self, rounds: &Rounds, run: &Run, n: usize, now: i64, cx: &App) -> ListRow {
         let repo = self.repo.clone().unwrap_or_default();
         let shown = match Workspace::get(cx).shown() {
             Some(Doc::CouncilTask { repo: r, task } | Doc::Council { repo: r, task, .. }) => {
@@ -117,9 +120,13 @@ impl List {
             0 => String::new(),
             t => format!(" · {}", crate::util::ago_text(t / 1000, now)),
         };
-        let found = format!("{}{ago}", finding::counted(run.counts()));
+        let at = (run.task.clone(), run.round.clone());
+        let scope = Workspace::get(cx).scope().id();
+        let live = kernel::council::live::find_in(scope, cx, &repo, &run.task, &run.round);
+        let ending = finding::ending(run, rounds.records.get(&at), live.is_some());
+        let found = format!("{}{ago}", finding::result(run.counts(), ending));
         let rounds = kit::fmt::count(n, "round", "rounds");
-        let (tone, state) = stands(run);
+        let (state, tone) = stands(run, ending);
         let task = run.task.clone();
         list_row(
             SharedString::from(format!("council.task.{task}")),
@@ -146,7 +153,9 @@ impl List {
             let of = tasks
                 .iter()
                 .filter(|(run, _)| day(run.started_at, now) == name);
-            let rows: Vec<_> = of.map(|(run, n)| self.task_row(run, *n, now, cx)).collect();
+            let rows: Vec<_> = of
+                .map(|(run, n)| self.task_row(rounds, run, *n, now, cx))
+                .collect();
             let id = SharedString::from(format!("council.day.{name}"));
             (!rows.is_empty()).then(|| section(id, name).rows(rows))
         });
@@ -268,5 +277,37 @@ fn day(ms: i64, now: i64) -> &'static str {
         t if date(t) == date(now) => "Today",
         t if date(t) == date(now - 86_400) => "Yesterday",
         _ => "Earlier",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_round_that_came_to_its_end_is_good() {
+        let run = Run::default();
+        let stands = |ending| stands(&run, ending);
+        assert_eq!(stands(None), ("Running", Tone::Runs));
+        assert_eq!(stands(Some(Ending::Failed)), ("Failed", Tone::Bad));
+        assert_eq!(stands(Some(Ending::Cancelled)), ("Cancelled", Tone::Dim));
+        assert_eq!(stands(Some(Ending::Done)).1, Tone::Good);
+    }
+
+    #[test]
+    fn how_its_agents_work_is_no_warning() {
+        let tone = |warning: &str| {
+            let run = Run {
+                warnings: vec![warning.into()],
+                ..Run::default()
+            };
+            stands(&run, Some(Ending::Done)).1
+        };
+        let note = "Agents may work here (marked): they run without a sandbox";
+        assert_eq!(tone(note), Tone::Good);
+        assert_eq!(
+            tone("Codex does not run here: no CLI was found"),
+            Tone::Waits
+        );
     }
 }

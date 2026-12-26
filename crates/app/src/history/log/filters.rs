@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use detached_core::types::LogRefs;
-use gpui_kit::{Global, SharedString};
+use gpui_kit::Global;
 use kernel::calls::ScopeId;
 
 pub(super) const PATH: usize = 2;
@@ -53,15 +53,3 @@ impl Filters {
 pub(super) struct LogFilters(pub(super) HashMap<ScopeId, Filters>);
 
 impl Global for LogFilters {}
-
-/// The revisions to pick from: `lines` too, while the log shows the history of some.
-pub(super) fn choices(names: &[String], lines: Option<&LogRefs>) -> Vec<(SharedString, LogRefs)> {
-    let fixed = [("All branches", LogRefs::All), ("HEAD", LogRefs::Head)];
-    let fixed = fixed.map(|(title, refs)| (title.into(), refs));
-    let branches = names.iter().map(|name| {
-        let refs = LogRefs::Branch { name: name.clone() };
-        (name.clone().into(), refs)
-    });
-    let lines = lines.map(|refs| ("Selected lines".into(), refs.clone()));
-    fixed.into_iter().chain(branches).chain(lines).collect()
-}

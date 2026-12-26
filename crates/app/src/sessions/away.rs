@@ -4,7 +4,7 @@ use detached_core::sessions::{MAIN, Member, Workset};
 use gpui_kit::{App, Window};
 use kernel::activity::{Notice, ToastAction};
 use kernel::calls::{EditSession, Scope, ScopeId};
-use kernel::workset;
+use kernel::workset::{self, Except};
 use kernel::workspace::Workspace;
 
 use super::provision;
@@ -16,7 +16,7 @@ pub fn archive(window: &mut Window, cx: &mut App) {
         return;
     };
     let scope = Workspace::get(cx).scope().clone();
-    match at_work(&scope, &set, None, cx) {
+    match at_work(&scope, &set, cx) {
         None => archive_now(set, window, cx),
         Some(why) => provision::ask_to_stop(scope, set, why, cx),
     }
@@ -60,7 +60,7 @@ pub(super) fn in_sight(id: &str, window: &Window, cx: &App) -> bool {
 /// Goes from a mission that is no longer there; to Home when it was `seen`.
 pub(super) fn leave(scope: &Scope, id: &str, seen: bool, window: &mut Window, cx: &mut App) {
     Workspace::global(cx).update(cx, |w, cx| {
-        if w.scope().id() == scope.id() && w.session_id() == id {
+        if w.view(cx).scope().id() == scope.id() && w.view(cx).session_id() == id {
             w.switch_session(MAIN, cx);
         }
     });
@@ -82,14 +82,9 @@ pub(super) fn close_shells(scope: &Scope, trees: &[Member], window: &mut Window,
     }
 }
 
-/// What still works in `repos` of the mission, or in all of it; a host answers for its own.
-pub(super) fn at_work(
-    scope: &Scope,
-    set: &Workset,
-    repos: Option<&[String]>,
-    cx: &App,
-) -> Option<String> {
-    let why = workset::blocker(scope.id(), set, repos, cx);
+/// What goes on in the mission once its agents are stopped; a host answers for its own.
+pub(super) fn at_work(scope: &Scope, set: &Workset, cx: &App) -> Option<String> {
+    let why = workset::blocker(scope.id(), set, None, Except::Agents, cx);
     why.filter(|_| scope.id().is_local())
         .map(|why| format!("Still at work: {why}"))
 }

@@ -9,11 +9,13 @@ use gpui_kit::{
     AnyElement, App, ClickEvent, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
     Size, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
+use kernel::calls::Scope;
 use kit::basis::{Press, target, tiny};
 use kit::colors;
 use kit::tokens::{HAIR, radius, space};
 
 use super::ghostty::ViewportLinkMeta;
+use crate::files;
 
 const SCHEMES: [&str; 4] = ["https://", "http://", "mailto:", "file://"];
 
@@ -38,7 +40,7 @@ impl LinkSpan {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct TerminalLink {
-    /// Address or clean file path passed to `crate::util::open_link_as`.
+    /// Address or clean file path.
     pub target: String,
     /// Label shown on the hover plate (preserves `:line(:col)` for paths).
     pub display: String,
@@ -59,9 +61,19 @@ impl TerminalLink {
     }
 }
 
-/// Opens a terminal link through the shared policy; refused links show a notice.
-pub(super) fn open(link: &TerminalLink, cx: &mut App) {
-    crate::util::open_link_as(&link.target, link.kind, cx);
+/// Opens a link of a terminal, `away` being its place on another machine; a refused one shows a
+/// notice.
+pub(super) fn open(link: &TerminalLink, away: Option<&Scope>, cx: &mut App) {
+    let Some(scope) = away else {
+        return crate::util::open_link_as(&link.target, link.kind, cx);
+    };
+    if path_prefix_len(&link.target).is_none() {
+        return files::open_link_in(scope, &link.target, cx);
+    }
+    let mut place = link.display.strip_prefix(&link.target).unwrap_or_default();
+    place = place.trim_start_matches(':');
+    let line = place.split(':').next().and_then(|n| n.parse().ok());
+    files::open_file_in(scope, link.target.clone().into(), line, cx);
 }
 
 /// Returns the link covering viewport cell `(row, col)`, if any.
@@ -347,6 +359,7 @@ fn cell_width(ch: char) -> usize {
 pub(super) fn render_overlays(
     links: &[TerminalLink],
     hovered: Option<&TerminalLink>,
+    away: Option<&Scope>,
     cell: Size<Pixels>,
     line: Pixels,
     fg: Hsla,
@@ -357,11 +370,11 @@ pub(super) fn render_overlays(
             continue;
         };
         let is_hovered = hovered == Some(link);
-        let pinned = link.clone();
+        let (pinned, away) = (link.clone(), away.cloned());
         // Mouse Mod+click is handled by the terminal surface; hints fire keyboard clicks.
         let press: Press = Rc::new(move |e, _, cx| {
             if matches!(e, ClickEvent::Keyboard(_)) {
-                open(&pinned, cx);
+                open(&pinned, away.as_ref(), cx);
             }
         });
         let click = press.clone();

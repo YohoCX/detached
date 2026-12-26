@@ -6,9 +6,9 @@ use std::rc::Rc;
 use gpui_kit::base::actions::{SelectLeft, SelectRight};
 use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, ElementId, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, Render, RenderOnce, Role, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, prelude::FluentBuilder,
+    App, AppContext, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Render, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder,
 };
 
 use super::lines::Lines;
@@ -26,7 +26,7 @@ pub struct Node {
     tone: Tone,
     open: Option<bool>,
     picks: bool,
-    trailing: Option<AnyElement>,
+    aside: Option<(SharedString, Tone)>,
     tip: Option<SharedString>,
     take: Option<Take>,
 }
@@ -39,7 +39,7 @@ pub fn node(name: impl Into<SharedString>) -> Node {
         tone: Tone::Ink,
         open: None,
         picks: false,
-        trailing: None,
+        aside: None,
         tip: None,
         take: None,
     }
@@ -74,8 +74,9 @@ impl Node {
         self
     }
 
-    pub fn trailing(mut self, end: impl IntoElement) -> Self {
-        self.trailing = Some(end.into_any_element());
+    /// Words at the end; long ones are cut at half of the line.
+    pub fn aside(mut self, words: impl Into<SharedString>, tone: Tone) -> Self {
+        self.aside = Some((words.into(), tone));
         self
     }
 
@@ -199,6 +200,7 @@ impl RenderOnce for Tree {
                 let spot = (lines.read(cx).at() == ix).then(|| lines.read(cx).spot.clone());
                 let (lines, act) = (lines.clone(), act.clone());
                 let row = list_row(("line", ix), line.name)
+                    .file()
                     .branch(line.depth, line.open)
                     .when(line.open.is_some() && line.picks, |r| {
                         let folds = folds.clone();
@@ -208,7 +210,9 @@ impl RenderOnce for Tree {
                     .picked(self.picked == Some(ix))
                     .ringed(ringed)
                     .when_some(line.icon, |r, icon| r.leading(icon))
-                    .when_some(line.trailing, |r, end| r.trailing(end))
+                    .when_some(line.aside, |r, (words, tone)| {
+                        r.aside(words).aside_tone(tone)
+                    })
                     .when_some(line.tip, |r, tip| r.tip(tip))
                     .take(line.take)
                     .when_some(menu.clone(), |r, menu| {
@@ -262,6 +266,7 @@ impl RenderOnce for Tree {
 mod tests {
     use std::cell::{Cell, RefCell};
 
+    use gpui_kit::base::test_support::texts;
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{TestAppContext, px};
 
@@ -332,6 +337,24 @@ mod tests {
         cx.update(|w, cx| w.click(("line", 0_usize), cx));
         cx.update(|w, cx| w.within(("line", 0_usize)).click("fold", cx));
         assert_eq!(*did.borrow(), ["pick", "fold"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_long_aside_leaves_the_name_half_of_the_line(cx: &mut TestAppContext) {
+        let branch = "feature/customer-notification-preferences-and-delivery";
+        let mut cx = stage(cx, move |_, _| {
+            let files = tree("files", "Files", 1, move |_, _| {
+                node("billing-api").open(true).aside(branch, Tone::Dim)
+            });
+            div().w(px(240.)).child(files)
+        });
+        cx.update(|w, _| {
+            let texts = texts(w);
+            let of = |s: &str| texts.iter().find(|t| t.text() == s).unwrap().bounds();
+            let (name, aside) = (of("billing-api"), of(branch));
+            assert!(name.size.width > px(60.), "{name:?}");
+            assert!(aside.right() <= px(240.), "{aside:?}");
+        });
     }
 
     #[gpui_kit::test]

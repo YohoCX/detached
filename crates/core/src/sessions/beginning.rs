@@ -1,5 +1,7 @@
 //! The worktrees of a mission that starts with its repositories chosen.
 
+use std::collections::BTreeMap;
+
 use super::*;
 use crate::git::runner::{Kind, out};
 use crate::host::{AssembleAct, AssembleRepo};
@@ -14,6 +16,71 @@ pub struct Beginning {
     /// None names a new branch after `name`.
     pub branch: Option<String>,
     pub name: String,
+    /// What the branch goes from in a repository, where that is not the usual place.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bases: BTreeMap<String, String>,
+}
+
+/// What a mission would start with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Planned {
+    /// Its branch, or what is wrong with the chosen name.
+    pub branch: std::result::Result<String, String>,
+    /// By repository: what the branch goes from, none where it is there already, or why it cannot.
+    pub from: Vec<std::result::Result<Option<String>, String>>,
+}
+
+/// What `start` would make.
+pub fn plan_beginning(core: &AppState, ws: &str, start: &Beginning) -> Result<Planned> {
+    let branch = match (&start.branch, start.repos.first()) {
+        (Some(branch), Some(repo)) => {
+            let good = worktree::check_branch(core, Path::new(repo), branch);
+            good.map(|()| branch.clone()).map_err(|e| e.to_string())
+        }
+        _ => Ok(free_branch(core, &start.repos, &start.name)?),
+    };
+    let named = match &branch {
+        Ok(branch) => branch.clone(),
+        Err(_) => free_branch(core, &start.repos, "")?,
+    };
+    let from = |repo: &String| {
+        let from = goes_from(core, ws, repo, &named, start.bases.get(repo));
+        from.map_err(|e| e.to_string())
+    };
+    Ok(Planned {
+        from: start.repos.iter().map(from).collect(),
+        branch,
+    })
+}
+
+fn goes_from(
+    core: &AppState,
+    ws: &str,
+    repo: &str,
+    branch: &str,
+    base: Option<&String>,
+) -> Result<Option<String>> {
+    let (env, at) = (core.env(), Path::new(repo));
+    if let Some(base) = base.filter(|base| worktree::sha(&env, at, base).is_err()) {
+        let base = base.trim_start_matches("refs/remotes/");
+        return Err(Error::Other(format!("There is no {base} here")));
+    }
+    let request = Request {
+        repo: repo.into(),
+        branch: branch.into(),
+        base: base.cloned(),
+    };
+    let made = preview(core, ws, &request)?;
+    let from = match made.from() {
+        Some("HEAD") => {
+            let read = |args: &[&str]| out(&env, at, args, Kind::Read);
+            read(&["symbolic-ref", "-q", "--short", "HEAD"])
+                .or_else(|_| read(&["rev-parse", "--short", "HEAD"]))?
+        }
+        Some(from) => from.into(),
+        None => return Ok(None),
+    };
+    Ok(Some(from.trim().into()))
 }
 
 /// Makes the worktrees, or goes on with those the last try left unready.
@@ -53,7 +120,7 @@ pub fn begin_worktrees(
         let repos = new.into_iter().map(|repo| AssembleRepo {
             repo: repo.clone(),
             branch: None,
-            base: None,
+            base: start.bases.get(repo).cloned(),
         });
         let act = AssembleAct {
             branch: Some(branch),
@@ -63,10 +130,10 @@ pub fn begin_worktrees(
         let plan = preview_assembly(core, ws, id, &act)?;
         set = assemble(core, ws, id, &act, &plan, cancel, progress)?;
     }
+    let names = ledger::repo_names(set.members.iter().map(|m| &m.repo));
     let failed = set.members.iter().find_map(|m| {
         let error = m.error.as_deref()?;
-        let name = m.repo.rsplit(['/', '\\']).next().unwrap_or(&m.repo);
-        Some(Error::Other(format!("{name}: {error}")))
+        Some(Error::Other(format!("{}: {error}", names[&m.repo])))
     });
     failed.map_or(Ok(set), Err)
 }
@@ -110,7 +177,7 @@ fn free_branch(core: &AppState, repos: &[String], name: &str) -> Result<String> 
 }
 
 /// `feature/` and the first words of a title.
-fn branch_for(title: &str) -> String {
+pub fn branch_for(title: &str) -> String {
     let lower = title.to_lowercase();
     let words: Vec<_> = lower
         .split(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_' | '.'))
@@ -170,6 +237,7 @@ mod tests {
             repos: repos.into_iter().map(|r| r.path).collect(),
             branch: None,
             name: "Faster search".into(),
+            bases: BTreeMap::new(),
         };
         let begin =
             || begin_worktrees(&sb.state, &ws, &set.id, &start, &Cancel::default(), &|_| {});
@@ -185,6 +253,64 @@ mod tests {
             assert_eq!((m.stage, m.error.as_deref()), (Stage::Ready, None));
             assert!(Path::new(&m.path).is_dir());
         }
+    }
+
+    #[test]
+    fn a_plan_says_the_branch_and_where_it_goes_from_and_the_mission_starts_so() {
+        let sb = Sandbox::new();
+        let repos = ["api", "web"].map(|name| sb.clone_pair(name));
+        let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+        for repo in &repos {
+            let folder = repo.display().to_string();
+            sb.state.add_folder(Some(ws.clone()), folder).unwrap();
+        }
+        let [api, web] = &repos;
+        sb.git(api, &["push", "-q", "origin", "main:develop"]);
+        sb.git(api, &["fetch", "-q"]);
+        sb.git(web, &["switch", "-qc", "try"]);
+        let paths = repos.each_ref().map(|r| r.display().to_string());
+        let mut start = Beginning {
+            repos: paths.to_vec(),
+            branch: None,
+            name: "Faster search".into(),
+            bases: BTreeMap::new(),
+        };
+        let plan = |start: &Beginning| plan_beginning(&sb.state, &ws, start).unwrap();
+        let from = |name: &str| Ok(Some(name.to_owned()));
+        let first = plan(&start);
+        assert_eq!(first.branch.as_deref(), Ok("feature/faster-search"));
+        assert_eq!(first.from, [from("main"), from("try")]);
+
+        let develop = "refs/remotes/origin/develop";
+        start.bases.insert(paths[0].clone(), develop.into());
+        assert_eq!(plan(&start).from, [from("origin/develop"), from("try")]);
+        start.bases.insert(paths[1].clone(), "nowhere".into());
+        assert_eq!(plan(&start).from[1], Err("There is no nowhere here".into()));
+        start.bases.remove(&paths[1]);
+
+        start.branch = Some("two words".into());
+        let wrong = plan(&start);
+        let why = wrong.branch.unwrap_err();
+        assert!(why.starts_with("Invalid branch name: two words. "), "{why}");
+        assert_eq!(wrong.from, [from("origin/develop"), from("try")]);
+        start.branch = Some("try".into());
+        assert_eq!(plan(&start).from[0], from("origin/develop"));
+        assert!(
+            plan(&start).from[1]
+                .as_ref()
+                .unwrap_err()
+                .contains("already")
+        );
+
+        start.branch = None;
+        let (_, set) = new_mission(&sb.state, Some(&ws)).unwrap();
+        let cancel = Cancel::default();
+        let made = begin_worktrees(&sb.state, &ws, &set.id, &start, &cancel, &|_| {}).unwrap();
+        let of = |n: usize| match made.members[n].base_ref() {
+            ComparisonBase::Selected { reference, .. } => reference,
+            ComparisonBase::Unavailable(why) => why,
+        };
+        assert_eq!([of(0), of(1)], ["origin/develop", "origin/HEAD"]);
     }
 
     #[test]
@@ -206,6 +332,7 @@ mod tests {
             repos: vec![repo.clone()],
             branch: None,
             name: "Faster search".into(),
+            bases: BTreeMap::new(),
         };
         let quiet = |_: &str| {};
         let cancel = Cancel::default();

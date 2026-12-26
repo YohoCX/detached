@@ -141,7 +141,7 @@ impl MrPage {
             .min_h_0()
             .gap_0()
             .child(
-                div()
+                column()
                     .id("mr.body")
                     .test_support()
                     .flex_1()

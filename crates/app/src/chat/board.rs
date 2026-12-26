@@ -1,16 +1,15 @@
 use std::collections::{BTreeMap, HashSet};
 
-use detached_core::council::record::End as CouncilEnd;
+use detached_core::council::record::Ending;
 use detached_core::inbox::WorkerOutcome;
 use detached_core::sessions::Workset;
 use gpui_kit::App;
 use kernel::calls::ScopeId;
+use kernel::chat::State as ChatState;
 use kernel::council::live as council;
 use kernel::council::owner::council_mission;
 use kernel::inbox::View as InboxView;
-use kernel::session::plan_loop::{StepState, plans};
 use kernel::session::{Answer, Item, Session, State};
-use kernel::workset::{self, AssignmentKind, MissionStage};
 use kernel::workspace::Workspace;
 
 use super::SessionChat;
@@ -18,7 +17,6 @@ use crate::council::{council_paused, council_progress};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lane {
-    Planned,
     Working,
     NeedsYou,
     Done,
@@ -26,11 +24,8 @@ pub enum Lane {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CardKind {
+    Lead,
     Worker,
-    Loop {
-        step: usize,
-        total: usize,
-    },
     Council {
         repo: String,
         task: String,
@@ -38,7 +33,6 @@ pub enum CardKind {
         active: usize,
         total: usize,
     },
-    Planned(AssignmentKind),
 }
 
 #[derive(Clone)]
@@ -48,6 +42,8 @@ pub struct Card {
     pub lane: Lane,
     pub title: String,
     pub status: String,
+    /// How it ended, once it is done.
+    pub ended: Option<Ending>,
     pub repo: Option<String>,
     pub step: Option<String>,
     pub ask: Option<String>,
@@ -57,7 +53,6 @@ pub struct Card {
     pub tokens: u64,
     pub usage: Option<(u64, u64)>,
     pub report: Option<String>,
-    pub outcome: Option<WorkerOutcome>,
     pub(crate) conversation: Option<SessionChat>,
     pub conductor: Option<String>,
 }
@@ -76,6 +71,14 @@ pub fn outcome_label(outcome: WorkerOutcome) -> &'static str {
     }
 }
 
+fn ending(outcome: WorkerOutcome) -> Ending {
+    match outcome {
+        WorkerOutcome::Completed => Ending::Done,
+        WorkerOutcome::Failed => Ending::Failed,
+        WorkerOutcome::Cancelled => Ending::Cancelled,
+    }
+}
+
 fn to_ms(t: i64) -> i64 {
     if t < 100_000_000_000 {
         t.saturating_mul(1000)
@@ -88,14 +91,7 @@ fn repo_label(path: &str, scope: &ScopeId, set: Option<&Workset>, cx: &App) -> S
     let w = Workspace::get(cx);
     let member = set.and_then(|s| s.members.iter().find(|m| m.path == path || m.repo == path));
     let origin = member.map_or(path, |m| m.repo.as_str());
-    let name = w
-        .repos_in(scope)
-        .iter()
-        .find(|r| r.path == origin || r.path == path)
-        .map_or_else(
-            || crate::util::folder_name(origin).to_owned(),
-            |r| r.name.clone(),
-        );
+    let name = w.name_of_in(scope, origin).to_owned();
     let branch = member.and_then(|m| m.branch.as_deref()).or_else(|| {
         w.repo_in(scope, path).and_then(|r| {
             r.read(cx)
@@ -176,27 +172,50 @@ struct BoardCtx<'a> {
     set: Option<&'a Workset>,
 }
 
+impl<'a> BoardCtx<'a> {
+    fn new(scope: &'a ScopeId, workset: &str, cx: &'a App) -> Self {
+        let mut sets = Workspace::get(cx).sessions_in(scope).iter();
+        let set = sets.find(|s| s.id == workset);
+        Self { scope, set }
+    }
+}
+
+/// The mission's own chats that an agent is open in.
+pub fn leads(scope: &ScopeId, workset: &str, cx: &App) -> Vec<Card> {
+    let ctx = BoardCtx::new(scope, workset, cx);
+    let messages = kernel::inbox::Messages::in_scope(scope, cx);
+    let chats = super::chats_of(scope, workset, cx);
+    let leads = chats.iter().filter(|chat| chat.conductor);
+    let leads = leads.filter_map(|chat| {
+        let own = chat.tab.chat.as_ref()?.read(cx);
+        let card = agent_card(&ctx, chat, own.current()?.read(cx), messages, cx);
+        let (status, ended) = match card.lane {
+            Lane::Done if own.state(cx) == ChatState::Failed => {
+                ("Failed".into(), Some(Ending::Failed))
+            }
+            Lane::Done => ("Idle".into(), None),
+            _ => (card.status, None),
+        };
+        Some(Card {
+            kind: CardKind::Lead,
+            repo: None,
+            status,
+            ended,
+            ..card
+        })
+    });
+    leads.collect()
+}
+
 pub fn cards(scope: &ScopeId, workset: &str, cx: &App) -> Vec<Card> {
-    let w = Workspace::get(cx);
-    let ctx = BoardCtx {
-        scope,
-        set: w.sessions_in(scope).iter().find(|s| s.id == workset),
-    };
+    let ctx = BoardCtx::new(scope, workset, cx);
     let chats = super::chats_of(scope, workset, cx);
     let messages = kernel::inbox::Messages::in_scope(scope, cx);
     let chat_keys: HashSet<String> = chats.iter().map(|c| c.key(cx)).collect();
-    let primary_conductor = chats.iter().find(|c| c.conductor).map(|c| c.key(cx));
     let mut cards = worker_cards(&ctx, &chats, messages, cx);
-    apply_plan_cards(&ctx, &mut cards, workset, cx);
     apply_report_cards(&ctx, &mut cards, &chats, messages, cx);
     let mut out: Vec<Card> = cards.into_values().collect();
     out.extend(council_cards(&ctx, workset, &chat_keys, cx));
-    out.extend(planned_cards(
-        &ctx,
-        workset,
-        primary_conductor.as_deref(),
-        cx,
-    ));
     out
 }
 
@@ -206,165 +225,84 @@ fn worker_cards(
     messages: Option<&InboxView>,
     cx: &App,
 ) -> BTreeMap<String, Card> {
-    let mut cards = BTreeMap::new();
-    for chat in chats {
-        let id = chat.key(cx);
-        let Some(worker_entity) = &chat.worker else {
-            continue;
-        };
-        let worker = worker_entity.read(cx);
-        let dispatch = messages.and_then(|m| m.saved.dispatches.get(&id));
-        let repo_path = dispatch.map_or(worker.spec.repo.as_str(), |d| d.checkout.as_str());
-        let (lane, status, ask, why_shown, outcome) = if worker.is_waiting() {
-            let (full, shown) = waiting_reason(worker, repo_path);
-            (
-                Lane::NeedsYou,
-                full.clone(),
-                Some(full),
-                Some(format!("\"{shown}\"")),
-                None,
-            )
-        } else if worker.state == State::Starting {
-            (Lane::Working, "Starting".into(), None, None, None)
-        } else if worker.busy() && worker.state != State::Running {
-            let raw = worker
-                .failure
-                .as_ref()
-                .map_or("Goes on by itself", |failure| failure.text.as_str());
-            let (full, shown) = shorten_pair(raw, repo_path);
-            (Lane::Working, full, None, Some(shown), None)
-        } else if worker.busy() {
-            (Lane::Working, "Working".into(), None, None, None)
-        } else {
-            let out = worker.worker_outcome();
-            (Lane::Done, outcome_label(out).into(), None, None, Some(out))
-        };
-        let held = why_shown.clone().filter(|_| lane == Lane::Working);
-        let held = held.map(|shown| (status.clone(), shown));
-        let did = || last_tool_title(worker, repo_path);
-        let (step, step_shown) = match held.or_else(did).or_else(|| {
-            dispatch
-                .and_then(|d| d.activity.as_ref().map(|a| a.title.trim()))
-                .filter(|t| !t.is_empty())
-                .map(|t| shorten_pair(t, repo_path))
-        }) {
-            Some((full, shown)) => (Some(full), Some(shown)),
-            None => (None, None),
-        };
-        let detail_shown = match lane {
-            Lane::NeedsYou => why_shown,
-            Lane::Working => step_shown,
-            Lane::Planned | Lane::Done => None,
-        };
-        let started = dispatch
-            .and_then(|d| d.started_at)
-            .map(to_ms)
-            .or_else(|| worker.turn_began_ms());
-        cards.insert(
-            id.clone(),
-            Card {
-                key: id,
-                kind: CardKind::Worker,
-                lane,
-                title: chat.title(cx),
-                status,
-                repo: Some(repo_label(repo_path, ctx.scope, ctx.set, cx)),
-                step,
-                ask,
-                detail_shown,
-                started,
-                tokens: worker.tokens,
-                usage: worker.usage,
-                report: None,
-                outcome,
-                conversation: Some(chat.clone()),
-                conductor: dispatch.map(|d| d.conductor.clone()),
-            },
-        );
-    }
-    cards
+    let workers = chats.iter().filter_map(|chat| {
+        let worker = chat.worker.as_ref()?.read(cx);
+        Some((chat.key(cx), agent_card(ctx, chat, worker, messages, cx)))
+    });
+    workers.collect()
 }
 
-fn apply_plan_cards(
+fn agent_card(
     ctx: &BoardCtx<'_>,
-    cards: &mut BTreeMap<String, Card>,
-    workset: &str,
+    chat: &SessionChat,
+    worker: &Session,
+    messages: Option<&InboxView>,
     cx: &App,
-) {
-    for plan in plans(ctx.scope, cx).filter(|plan| plan.workset == workset) {
-        let Some(id) = &plan.step.worker else {
-            continue;
-        };
-        let kind = CardKind::Loop {
-            step: plan.step.index,
-            total: plan.total,
-        };
-        let update = match &plan.state {
-            StepState::Paused(reason) => {
-                let (full, shown) = shorten_pair(reason, &plan.repo);
-                Some((Lane::NeedsYou, full.clone(), Some(full), Some(shown)))
-            }
-            StepState::Sleeping(_) => Some((
-                Lane::Working,
-                "Waits for a limit".into(),
-                Some("Waits for a limit".into()),
-                None,
-            )),
-            StepState::Checking => Some((
-                Lane::Working,
-                "Checking changes".into(),
-                Some("Checking changes".into()),
-                None,
-            )),
-            StepState::Stopping => Some((
-                Lane::Working,
-                "Stopping".into(),
-                Some("Stopping".into()),
-                None,
-            )),
-            StepState::Settled(_) => continue,
-            _ if cards.contains_key(id) => None,
-            _ => Some((Lane::Working, "Working".into(), None, None)),
-        };
-        let card = cards.entry(id.clone()).or_insert_with(|| Card {
-            key: id.clone(),
-            kind: kind.clone(),
-            lane: Lane::Working,
-            title: crate::util::short_text_paths(&plan.step.item, Some(&plan.repo), None),
-            status: String::new(),
-            repo: Some(repo_label(&plan.repo, ctx.scope, ctx.set, cx)),
-            step: None,
-            ask: None,
-            detail_shown: None,
-            started: None,
-            tokens: 0,
-            usage: None,
-            report: None,
-            outcome: None,
-            conversation: None,
-            conductor: Some(plan.conductor.clone()),
-        });
-        card.kind = kind;
-        if card.conductor.is_none() {
-            card.conductor = Some(plan.conductor.clone());
-        }
-        if card.repo.is_none() {
-            card.repo = Some(repo_label(&plan.repo, ctx.scope, ctx.set, cx));
-        }
-        if let Some((lane, status, step, detail_shown)) = update {
-            card.lane = lane;
-            card.status = status;
-            if let Some(step) = step {
-                card.step = Some(step);
-            }
-            card.detail_shown = detail_shown;
-            if lane != Lane::Done {
-                card.outcome = None;
-            }
-            if lane != Lane::NeedsYou {
-                card.ask = None;
-            }
-        }
+) -> Card {
+    let id = chat.key(cx);
+    let dispatch = messages.and_then(|m| m.saved.dispatches.get(&id));
+    let repo_path = dispatch.map_or(worker.spec.repo.as_str(), |d| d.checkout.as_str());
+    let (lane, status, ask, why_shown) = if worker.is_waiting() {
+        let (full, shown) = waiting_reason(worker, repo_path);
+        (
+            Lane::NeedsYou,
+            full.clone(),
+            Some(full),
+            Some(format!("\"{shown}\"")),
+        )
+    } else if worker.state == State::Starting {
+        (Lane::Working, "Starting".into(), None, None)
+    } else if worker.busy() && worker.state != State::Running {
+        let raw = worker
+            .failure
+            .as_ref()
+            .map_or("Goes on by itself", |failure| failure.text.as_str());
+        let (full, shown) = shorten_pair(raw, repo_path);
+        (Lane::Working, full, None, Some(shown))
+    } else if worker.busy() {
+        (Lane::Working, "Working".into(), None, None)
+    } else {
+        let how = outcome_label(worker.worker_outcome());
+        (Lane::Done, how.into(), None, None)
+    };
+    let held = why_shown.clone().filter(|_| lane == Lane::Working);
+    let held = held.map(|shown| (status.clone(), shown));
+    let did = || last_tool_title(worker, repo_path);
+    let (step, step_shown) = match held.or_else(did).or_else(|| {
+        dispatch
+            .and_then(|d| d.activity.as_ref().map(|a| a.title.trim()))
+            .filter(|t| !t.is_empty())
+            .map(|t| shorten_pair(t, repo_path))
+    }) {
+        Some((full, shown)) => (Some(full), Some(shown)),
+        None => (None, None),
+    };
+    let detail_shown = match lane {
+        Lane::NeedsYou => why_shown,
+        Lane::Working => step_shown,
+        Lane::Done => None,
+    };
+    let started = dispatch
+        .and_then(|d| d.started_at)
+        .map(to_ms)
+        .or_else(|| worker.turn_began_ms());
+    Card {
+        key: id,
+        kind: CardKind::Worker,
+        lane,
+        title: chat.title(cx),
+        status,
+        ended: (lane == Lane::Done).then(|| ending(worker.worker_outcome())),
+        repo: Some(repo_label(repo_path, ctx.scope, ctx.set, cx)),
+        step,
+        ask,
+        detail_shown,
+        started,
+        tokens: worker.tokens,
+        usage: worker.usage,
+        report: None,
+        conversation: Some(chat.clone()),
+        conductor: dispatch.map(|d| d.conductor.clone()),
     }
 }
 
@@ -417,6 +355,7 @@ fn apply_report_cards(
                 lane: Lane::Done,
                 title,
                 status: String::new(),
+                ended: None,
                 repo,
                 step: None,
                 ask: None,
@@ -425,7 +364,6 @@ fn apply_report_cards(
                 tokens: 0,
                 usage: None,
                 report: None,
-                outcome: None,
                 conversation,
                 conductor: report_conductor(id),
             }
@@ -438,11 +376,11 @@ fn apply_report_cards(
                 card.title = worker.brief.clone();
             }
             card.status = outcome_label(worker.outcome).into();
-            card.outcome = Some(worker.outcome);
+            card.ended = Some(ending(worker.outcome));
             card.lane = Lane::Done;
             card.ask = None;
             card.detail_shown = None;
-        } else if !matches!(card.kind, CardKind::Loop { .. }) {
+        } else {
             if card.lane != Lane::Done || card.status.is_empty() {
                 card.status = "Report ready".into();
             }
@@ -473,7 +411,7 @@ fn council_cards(
                 .iter()
                 .filter(|l| matches!(l.status, council::Status::Running))
                 .count();
-            let (lane, status, ask, detail_shown, outcome) =
+            let (lane, status, ask, detail_shown, report) =
                 if let Some(reason) = c.state.paused.as_ref().filter(|_| council_paused(c)) {
                     let (full, shown) = shorten_pair(reason, &c.repo);
                     (
@@ -484,28 +422,12 @@ fn council_cards(
                         None,
                     )
                 } else if let council::Phase::Failed(err) = &c.phase {
-                    (
-                        Lane::Done,
-                        err.clone(),
-                        None,
-                        None,
-                        Some(WorkerOutcome::Failed),
-                    )
+                    let failed = Ending::Failed.word().into();
+                    (Lane::Done, failed, None, None, Some(err.clone()))
                 } else if matches!(c.phase, council::Phase::Ended) {
-                    let status = c
-                        .state
-                        .ended
-                        .as_ref()
-                        .map(council::ended)
-                        .unwrap_or_else(|| "Ended".into());
-                    let outcome = match c.state.ended.as_ref() {
-                        Some(CouncilEnd::Done { .. }) => WorkerOutcome::Completed,
-                        Some(CouncilEnd::Cancelled) => WorkerOutcome::Cancelled,
-                        Some(CouncilEnd::Failed { .. } | CouncilEnd::Interrupted) | None => {
-                            WorkerOutcome::Failed
-                        }
-                    };
-                    (Lane::Done, status, None, None, Some(outcome))
+                    let status = c.state.ending().map_or("Ended", Ending::word).into();
+                    let words = council::ended(&c.state);
+                    (Lane::Done, status, None, None, Some(words))
                 } else {
                     let status = c.state.paused.clone();
                     let status = status.unwrap_or_else(|| "Running".into());
@@ -534,6 +456,10 @@ fn council_cards(
                 lane,
                 title: c.title(),
                 status,
+                ended: match c.phase {
+                    council::Phase::Failed(_) => Some(Ending::Failed),
+                    _ => c.state.ending(),
+                },
                 repo: Some(repo_label(&c.repo, ctx.scope, ctx.set, cx)),
                 step: Some(step),
                 ask,
@@ -541,8 +467,7 @@ fn council_cards(
                 started: (c.state.at > 0).then_some(c.state.at),
                 tokens: c.tokens(cx),
                 usage: None,
-                report: None,
-                outcome,
+                report,
                 conversation: None,
                 conductor,
             })
@@ -550,43 +475,6 @@ fn council_cards(
         .collect();
     councils.sort_by(|a, b| a.key.cmp(&b.key));
     councils
-}
-
-fn planned_cards(
-    ctx: &BoardCtx<'_>,
-    workset: &str,
-    primary_conductor: Option<&str>,
-    cx: &App,
-) -> Vec<Card> {
-    let mut out = Vec::new();
-    if let Some(mission) = workset::mission_view(cx, ctx.scope, workset)
-        && matches!(mission.stage, MissionStage::Approved(_))
-    {
-        for (idx, assignment) in mission.planned.iter().enumerate() {
-            out.push(Card {
-                key: format!("planned:{idx}"),
-                kind: CardKind::Planned(assignment.kind.clone()),
-                lane: Lane::Planned,
-                title: assignment.title.clone(),
-                status: "Approved".into(),
-                repo: assignment
-                    .repo
-                    .as_deref()
-                    .map(|r| repo_label(r, ctx.scope, ctx.set, cx)),
-                step: None,
-                ask: None,
-                detail_shown: None,
-                started: None,
-                tokens: 0,
-                usage: None,
-                report: None,
-                outcome: None,
-                conversation: None,
-                conductor: primary_conductor.map(str::to_owned),
-            });
-        }
-    }
-    out
 }
 
 #[cfg(test)]

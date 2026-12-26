@@ -159,9 +159,11 @@ fn claude_steering_sends_one_message_at_a_time_and_skips_edited_and_removed_ones
     chat.update(cx, |s, cx| {
         assert!(s.is_steering());
         assert_eq!(s.queued_text(), ["say a", "say b", "say c"]);
-        assert!(s.unqueue(0, cx).is_none());
-        assert!(s.take_queued(keys[1], true, cx).is_some());
-        let mut edited = s.take_queued(keys[2], false, cx).unwrap();
+        assert!(s.edit_queue(keys[1], QueueEdit::Remove, cx));
+        assert!(!s.edit_queue(keys[1], QueueEdit::Send, cx), "it is gone");
+        assert_eq!(s.take_removed(keys[1]).unwrap().prompt.text, "say b");
+        assert!(s.take_removed(keys[1]).is_none());
+        let mut edited = s.take_queued(keys[2], cx).unwrap();
         edited.prompt.text = "say edited".into();
         s.reinsert_queued(edited, cx);
         assert_eq!(s.queued_text(), ["say a", "say edited"]);
@@ -376,6 +378,45 @@ fn switching_antigravity_to_full_mid_session_is_refused_with_a_note(cx: &mut Tes
 }
 
 #[gpui::test]
+fn a_mirror_has_the_keys_of_its_hosts_queue_and_none_of_an_older_host(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let host = cx.new(|_| {
+        let mut s = Session::new(
+            Spec::new(&CODEX, ".", Kind::Chat),
+            None,
+            Identity::owner(),
+            None,
+            ScopeId::local("ws".into()),
+            backend::Name::Direct,
+        );
+        let queue = ["say a", "say b"].map(|t| Submission::from(Prompt::from(t)));
+        s.queue.extend(queue);
+        s
+    });
+    let keys: Vec<_> = host.read_with(cx, |s, _| {
+        s.queue.iter().map(|s| Some(s.queue_key)).collect()
+    });
+    let snap = cx.read(|cx| Snapshot::capture(host.read(cx), None, cx));
+    let new = serde_json::to_value(&snap).unwrap();
+    let mut old = new.clone();
+    old.as_object_mut().unwrap().remove("queue_keys").unwrap();
+    for (snap, keys) in [(new, keys), (old, vec![None, None])] {
+        let snap: Snapshot = serde_json::from_value(snap).unwrap();
+        let remote = ScopeId {
+            machine: crate::calls::Machine::Host("host".into()),
+            workspace: "ws".into(),
+        };
+        let mirror = cx.update(|cx| snap.project(&remote, None, cx)).unwrap();
+        mirror.read_with(cx, |s, _| {
+            let shown = s.queue_shown();
+            assert_eq!(shown.iter().map(|q| q.key).collect::<Vec<_>>(), keys);
+            assert_eq!([&shown[0].text, &shown[1].text], ["say a", "say b"]);
+            assert!(!s.is_steering());
+        });
+    }
+}
+
+#[gpui::test]
 fn a_remote_mirror_uses_the_hosts_backend_and_caps_from_the_snapshot(cx: &mut TestAppContext) {
     let _dir = crate::boot(cx);
     let remote = ScopeId {
@@ -436,7 +477,7 @@ fn a_queued_message_waits_for_the_next_turn_until_it_is_given_now(cx: &mut TestA
         s.move_queued(c, 0, cx);
         assert_eq!(s.queued_text(), ["say c", "say a", "say b"]);
         let a = s.queue[1].queue_key;
-        let edited = s.take_queued(a, false, cx).unwrap();
+        let edited = s.take_queued(a, cx).unwrap();
         s.reinsert_queued(edited, cx);
         assert_eq!(s.queued_text(), ["say c", "say a", "say b"]);
         assert!(!s.is_steering());

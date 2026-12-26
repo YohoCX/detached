@@ -10,12 +10,13 @@ use gpui_kit::{
 use kit::Tone;
 use kit::basis::{column, small};
 use kit::controls::{context_menu, item, menu};
+use kit::fmt::human_bytes;
 use kit::patterns::held;
 use kit::tokens::{height, space};
 
 use super::super::ChatView;
 use super::super::transcript::keyed_focus;
-use crate::chat::state::{Attached, byte_size};
+use crate::chat::state::Attached;
 use crate::files::{self, RevealTarget};
 
 /// How many lines of a paste its tip shows.
@@ -28,21 +29,21 @@ struct About {
 }
 
 fn about(a: &Attached, name: &str, no_images: bool) -> About {
+    let size = match a.size {
+        0 => String::new(),
+        n => format!(", {}", human_bytes(n as u64)),
+    };
     let (label, tip, bad) = match &a.part {
         _ if a.reading => (format!("{name}, reading"), "Reading".to_string(), false),
         _ if a.note.is_some() => (name.into(), a.note.clone().unwrap_or_default(), true),
         Part::Image { .. } if no_images => (name.into(), "This agent takes no images".into(), true),
-        Part::Image { .. } => (name.into(), format!("Image, {}", byte_size(a.size)), false),
+        Part::Image { .. } => (name.into(), format!("Image{size}"), false),
         Part::File { text, .. } => {
             let how = match text {
                 Some(_) => "Sent with its contents",
                 None => "Sent as a link",
             };
             let outside = if a.outside { ", outside the repo" } else { "" };
-            let size = match byte_size(a.size) {
-                s if s.is_empty() => s,
-                s => format!(", {s}"),
-            };
             (name.into(), format!("{how}{outside}{size}"), false)
         }
     };

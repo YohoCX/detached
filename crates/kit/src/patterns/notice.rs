@@ -11,7 +11,7 @@ use gpui_kit::{
 
 use crate::Tone;
 use crate::basis::{Icon, column, panel, row, small};
-use crate::controls::{Button, icon_button, signal, tip};
+use crate::controls::{Button, button, icon_button, signal, tip};
 use crate::theme::{theme, within};
 use crate::tokens::{ICON_SMALL, height, space, width};
 
@@ -141,6 +141,26 @@ impl RenderOnce for Notice {
             .children(foot);
         within(theme(cx).colors.panel(), face)
     }
+}
+
+/// Stands over the cards when there are `n` more of them, with a press that takes all away.
+pub fn more_notices(
+    n: usize,
+    dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    let all = button("notices.dismiss", "Dismiss all").quiet();
+    let line = panel(cx)
+        .occlude()
+        .flex_none()
+        .p(space::XS)
+        .pl(space::MD)
+        .child(
+            row()
+                .child(div().flex_1().child(small(format!("{n} more")).dim()))
+                .child(all.on_click(move |_, window, cx| dismiss(window, cx))),
+        );
+    within(theme(cx).colors.panel(), line)
 }
 
 /// Cards at the bottom right of the window, over what is open, and higher when they would cover one

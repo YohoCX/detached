@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-07
+checked: 2026-12-25
 covers:
   - crates/app/src/repos
   - crates/kernel/src/calls/repos.rs
@@ -9,8 +9,8 @@ covers:
 
 ## Purpose
 
-The workspace switcher, the Repositories sidebar, the branches popup, fetch/pull/prune and the
-Accounts, Repository and Git settings pages. Every write goes through a named kernel call on the
+The workspace switcher, the Repositories page, a repository's page with its tabs, the branches popup
+and fetch/pull/prune. Every write goes through a named kernel call on the
 scope it captured, so local and host workspaces share one path.
 
 ## Public API
@@ -21,6 +21,9 @@ scope it captured, so local and host workspaces share one path.
   folder menu, opening the native picker locally or the host folder sheet on a host.
 - `sync::sync_one`, `sync_repos`, `prune` and `pull(scope, repo, expected, cx)` run fetch, pull and prune.
 - `branches::open(intent, cx)` opens the branches popup.
+- `branch_pick(title, scope, repo, names).open(on_pick, window, cx)` asks for a branch, over a sheet
+  too; `.own` puts lines before the branches, `.other` takes what is typed as a tag or a commit,
+  `.revision` offers it only once it is checked and says why it cannot be.
 
 ## Flow
 

@@ -145,6 +145,7 @@ pub struct Choice {
     id: ElementId,
     label: SharedString,
     note: Option<SharedString>,
+    digit: Option<usize>,
     many: bool,
     picked: bool,
     on_click: Option<Click>,
@@ -156,6 +157,7 @@ pub fn choice(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Choic
         id: id.into(),
         label: label.into(),
         note: None,
+        digit: None,
         many: false,
         picked: false,
         on_click: None,
@@ -165,6 +167,12 @@ pub fn choice(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Choic
 impl Choice {
     pub fn note(mut self, note: impl Into<SharedString>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+
+    /// The key that picks it.
+    pub fn digit(mut self, digit: usize) -> Self {
+        self.digit = Some(digit);
         self
     }
 
@@ -225,6 +233,10 @@ impl RenderOnce for Choice {
             .child(target(None, Some(self.label.clone())))
             .child(mark)
             .child(words)
+            .children(
+                self.digit
+                    .map(|n| div().flex_none().child(tiny(n.to_string()).faint())),
+            )
             .when_some(self.on_click, |b, f| b.on_click(f))
     }
 }

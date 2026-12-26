@@ -1,29 +1,32 @@
-//! The sheet that adds a repository to a mission, puts it away, brings it back and takes its trees.
+//! The sheet that adds a repository to a mission, puts it away and brings it back.
 
 mod form;
+mod manage;
 mod result;
-mod trees;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, Context, Div, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    App, Context, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
 use kernel::activity::{Activity, Op};
 use kit::Tone;
-use kit::basis::{code, column, small, tiny};
-use kit::controls::{Button, FieldState, button, field};
+use kit::basis::{code, column, small};
+use kit::controls::{Button, button};
 use kit::patterns::{Banner, banner, sheet};
 use kit::tokens::{BOX, space};
 
 use super::{Dialog, Manage, Sheet};
-
-pub(in crate::sessions) use trees::cleanup_text;
+use crate::pages;
 
 type Act = fn(&mut Sheet, &mut Window, &mut Context<Sheet>);
 
 impl Render for Sheet {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.looks_away &= pages::is_floating(window, cx);
+        if self.looks_away {
+            return div().into_any_element();
+        }
         let Some(dialog) = self.dialog.as_ref().filter(|_| self.in_scope(cx)) else {
             return div().into_any_element();
         };
@@ -32,8 +35,6 @@ impl Render for Sheet {
             Dialog::Manage(m) => match m.mode {
                 Manage::Archive => format!("Archive {}?", m.set.name),
                 Manage::Resume(_) => format!("Bring back {}?", m.set.name),
-                Manage::Cleanup(Some(_)) => "Take out of the mission".into(),
-                Manage::Cleanup(None) => "Remove worktrees".into(),
             },
             Dialog::Result(_, set) if self.busy => format!("Preparing {}", set.name),
             Dialog::Result(_, set) => set.name.clone(),
@@ -45,7 +46,7 @@ impl Render for Sheet {
         };
         let main = match dialog {
             Dialog::Form(form) => Some(self.add_button(form, cx)),
-            Dialog::Manage(m) => self.manage_button(m, cx),
+            Dialog::Manage(m) => Some(self.manage_button(m, cx)),
             Dialog::Result(_, set) => self.archive_button(set, cx),
         };
         let error = self.error.clone();
@@ -119,13 +120,4 @@ fn warning(id: impl Into<ElementId>, words: impl Into<SharedString>) -> Banner {
 
 fn quiet(words: impl Into<SharedString>) -> impl IntoElement {
     small(words).dim().wraps()
-}
-
-fn named(id: impl Into<ElementId>, name: &'static str, state: &Entity<FieldState>) -> Div {
-    let name_over = tiny(name).dim();
-    column()
-        .w_full()
-        .gap(space::XS)
-        .child(name_over)
-        .child(field(id, state, name))
 }

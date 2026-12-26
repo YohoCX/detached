@@ -105,17 +105,17 @@ the popover offers Snow once; nothing turns on by itself.
 
 ## The mission's screen
 
-As drawn: the menu, the chat with its head, the panel. It settles these points of
+As drawn: the menu, the chat, the panel, one line over them. It settles these points of
 [the mission](decisions/2026-12-22-mission-chat.md):
 
 - **The panel starts with Mission, Changes and Files**; `+` adds Terminal, Team, Checks, Processes, Log, Docs and the rest.
-- **Mission** is everything about it in one place, from the top: the next step as a card with its button (`!482 Checks
-  passed`, `Merge` with its arrow), changed files by repository, Checks, Tasks, Team, Services. Each group is there only
+- **Mission** is everything about it in one place, from the top: the next step as a card, with a button when there is
+  something to press (`!482 lint failed`, `Fix it` with its arrow) and never `Merge`, changed files by repository, Checks, Tasks, Team, Services. Each group is there only
   when it has something. The card stands in place of a foot of the panel.
-- **The head:** the name, its repositories dim, then on the right `…`, `Terminal` as an ordinary button, and an icon
-  that hides the panel.
-- **The menu:** the window's buttons and an icon that hides the menu; the workspace, search, a new mission; Today,
-  Repositories, Machines, History, More; the missions under Needs you, Working, Ready, Quiet; in the foot the machine,
+- **The line over the window**, [one on every system](decisions/2026-12-26-one-line-over-the-window.md): the icon that
+  hides the menu, the workspace, the mission's name, its repositories dim, `…`; in the middle the search; at the right
+  `New`, `Terminal` as an ordinary button, and an icon that hides the panel.
+- **The menu**, under that line: Today, Repositories, Machines, History, More; the missions in one list, two lines each; in the foot the machine,
   the background and Settings as icons.
 - **The message box:** `+` for a file, the model with its effort, how it works (`On its own`), Send as a circle.
 - An ask: a question in weight 500, one dim line why, the exact command in mono, then `Allow once`, `Always allow`,

@@ -100,10 +100,6 @@ fn wait_for_rows(cx: &mut VisualTestContext, want: &[&str]) {
     });
 }
 
-fn value(cx: &mut VisualTestContext, id: &'static str) -> Option<String> {
-    cx.find(id).and_then(|e| e.value().map(String::from))
-}
-
 /// The input inside the field `id`.
 fn input(cx: &mut VisualTestContext, id: &'static str) -> ElementSnapshot {
     cx.update(|w, cx| {
@@ -138,25 +134,16 @@ fn filter(cx: &mut VisualTestContext, id: &'static str, text: &str) {
     settle(cx);
 }
 
-/// Picks `title` in the refs select with the keyboard, its menu listing the current repo's
-/// branches after "All branches" and "HEAD".
+/// Finds `title` among the revisions by its name.
 fn pick(cx: &mut VisualTestContext, title: &str) {
-    let repo = cx.workspace(|w, _| w.current().unwrap().to_string());
-    wait_until(cx, |cx| cx.repo(&repo, |r, _| r.branch_names.is_some()));
-    let names = cx.repo(&repo, |r, _| r.branch_names.clone().unwrap());
-    let titles: Vec<&str> = ["All branches", "HEAD"]
-        .into_iter()
-        .chain(names.iter().map(String::as_str))
-        .collect();
-    let at = |t: &str| titles.iter().position(|x| *x == t).unwrap();
     cx.click("log.refs");
-    // Without a lit row the first key goes to the top.
-    for _ in 0..=at(title) {
-        cx.press("down");
-    }
+    cx.input(title);
+    wait_until(cx, |cx| {
+        branches_offered(cx).first().is_some_and(|b| b == title)
+    });
     cx.press("enter");
     settle(cx);
-    assert_eq!(value(cx, "log.refs").as_deref(), Some(title));
+    assert_eq!(label(cx, "log.refs").as_deref(), Some(title));
 }
 
 fn set_current(cx: &mut VisualTestContext, repo: &Path) {
@@ -495,7 +482,7 @@ fn a_repo_change_resets_refs_and_path_and_keeps_text(cx: &mut TestAppContext) {
     wait_for_rows(cx, &[]);
     set_current(cx, &lib);
     wait_for_rows(cx, &["add feature"]);
-    assert_eq!(value(cx, "log.refs").as_deref(), Some("All branches"));
+    assert_eq!(label(cx, "log.refs").as_deref(), Some("All branches"));
     assert_eq!(typed(cx, "log.path").as_deref(), Some(""));
     assert_eq!(typed(cx, "log.text").as_deref(), Some("feature"));
 }
@@ -513,7 +500,7 @@ fn filters_survive_closing_and_opening_the_log(cx: &mut TestAppContext) {
     assert!(cx.find("log.status").is_none());
     toggle_log(cx);
     wait_for_rows(cx, &["upstream change"]);
-    assert_eq!(value(cx, "log.refs").as_deref(), Some("HEAD"));
+    assert_eq!(label(cx, "log.refs").as_deref(), Some("HEAD"));
     assert_eq!(typed(cx, "log.path").as_deref(), Some("CHANGELOG.md"));
     assert_eq!(typed(cx, "log.text").as_deref(), Some("upstream"));
 }
@@ -579,7 +566,8 @@ fn line_history_from_the_editor_omits_changes_to_other_lines(cx: &mut TestAppCon
         })
     });
     cx.press("shift-end");
-    assert!(cx.update(|w, cx| actions::run(w, cx, "vcs.lineHistory")));
+    cx.press("shift-f10");
+    cx.click("vcs.lineHistory");
     wait_for_rows(cx, &["change second", "add lines"]);
     assert_eq!(typed(cx, "log.path").as_deref(), Some("lines.txt"));
     assert_eq!(label(cx, "log.lineRange").as_deref(), Some("Lines 2–2"));
@@ -601,13 +589,13 @@ fn file_history_of_a_diff_opens_repo_bound_log_without_changing_current_repo(
     };
     file_history(cx, Doc::Diff(diff));
     assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
+        cx.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(solo)
     );
     assert!(cx.find("doc.log").is_some_and(|e| e.visible()));
     wait_for_rows(cx, &["other readme", "initial"]);
     assert_eq!(typed(cx, "log.path").as_deref(), Some("README.md"));
-    assert_eq!(value(cx, "log.refs").as_deref(), Some("All branches"));
+    assert_eq!(label(cx, "log.refs").as_deref(), Some("All branches"));
 }
 
 #[gpui_kit::test]
@@ -654,7 +642,8 @@ fn details_tooltip(cx: &mut VisualTestContext, id: &'static str) -> Option<Strin
     settle(cx);
     cx.executor().advance_clock(Duration::from_secs(1));
     settle(cx);
-    said(cx).into_iter().find(|t| !before.contains(t))
+    // The tip is drawn last; an age in the log may turn meanwhile.
+    said(cx).into_iter().rfind(|t| !before.contains(t))
 }
 
 /// What the side panel shows once loaded: one commit's full SHA, or
@@ -916,23 +905,25 @@ fn open_tall(cx: &mut VisualTestContext) {
     toggle_log(cx);
 }
 
-/// A file row as the side panel shows it: letter, path and tooltip.
-fn file(letter: &str, path: &str, tip: &str) -> (String, String, String) {
-    (letter.into(), path.into(), tip.into())
+/// A file row as the side panel shows it: what became of it, path and tooltip.
+fn file(became: &str, path: &str, tip: &str) -> (String, String, String) {
+    (became.into(), path.into(), tip.into())
 }
 
 fn files(cx: &mut VisualTestContext) -> Vec<(String, String, String)> {
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        (0usize..)
-            .map_while(|i| {
-                let row = w.try_find(("details.file", i))?;
-                let letter = w.within(("details.file", i)).find("letter");
-                let letter = letter.label()?;
-                Some(file(letter, row.label()?, row.description()?))
-            })
-            .collect()
-    })
+    (0usize..)
+        .map_while(|i| {
+            let row = cx.find(("details.file", i))?;
+            let words = row_texts(cx, ("details.file", i));
+            let became = ["new", "deleted", "renamed"].into_iter();
+            let became = became.filter(|w| words.iter().any(|t| t == w));
+            Some(file(
+                &became.collect::<String>(),
+                row.label()?,
+                row.description()?,
+            ))
+        })
+        .collect()
 }
 
 fn rev(sha: &str) -> Side {
@@ -940,7 +931,7 @@ fn rev(sha: &str) -> Side {
 }
 
 fn shown(cx: &mut VisualTestContext) -> Option<Doc> {
-    cx.workspace(|w, _| w.shown().cloned())
+    cx.workspace(|w, cx| w.view(cx).shown().cloned())
 }
 
 /// The diff of `path` in the current repo.
@@ -951,7 +942,7 @@ fn diff(
     left: Side,
     right: Side,
 ) -> Option<Doc> {
-    let repo = cx.workspace(|w, _| w.current().unwrap().to_string());
+    let repo = cx.workspace(|w, cx| w.view(cx).current().unwrap().to_string());
     Some(Doc::Diff(DiffDoc {
         repo,
         path: path.into(),
@@ -985,10 +976,10 @@ fn one_commit_shows_its_message_fields_and_files(cx: &mut TestAppContext) {
     assert_eq!(field(cx, "Parent"), Some(parent[..10].to_string()));
     assert_eq!(label(cx, "details.head").as_deref(), Some("4 files"));
     let want = [
-        file("D", "gone.txt", "gone.txt"),
-        file("A", "new.txt", "new.txt"),
-        file("M", "README.md", "README.md"),
-        file("R", "src/renamed.ts", "src/old.ts → src/renamed.ts"),
+        file("deleted", "gone.txt", "gone.txt"),
+        file("new", "new.txt", "new.txt"),
+        file("", "README.md", "README.md"),
+        file("renamed", "src/renamed.ts", "src/old.ts → src/renamed.ts"),
     ];
     assert_eq!(files(cx), want);
 
@@ -1018,7 +1009,7 @@ fn a_root_commit_is_diffed_against_the_empty_tree(cx: &mut TestAppContext) {
     click_row(cx, 0, Modifiers::none());
     assert_eq!(side(cx), head);
     assert_eq!(field(cx, "Parent"), None);
-    assert_eq!(files(cx), [file("A", "README.md", "README.md")]);
+    assert_eq!(files(cx), [file("new", "README.md", "README.md")]);
     cx.click(("details.file", 0usize));
     let want = diff(cx, "README.md", None, rev(EMPTY_TREE), rev(&head));
     assert_eq!(shown(cx), want);
@@ -1045,7 +1036,7 @@ fn a_merge_shows_its_parents_and_its_first_parent_changes(cx: &mut TestAppContex
     side(cx);
     assert_eq!(field(cx, "Parents"), Some(parents));
     assert_eq!(field(cx, "Parent"), None);
-    assert_eq!(files(cx), [file("A", "f.txt", "f.txt")]);
+    assert_eq!(files(cx), [file("new", "f.txt", "f.txt")]);
 }
 
 #[gpui_kit::test]
@@ -1063,10 +1054,10 @@ fn a_range_shows_its_count_its_ends_and_the_combined_files(cx: &mut TestAppConte
     assert_eq!(field(cx, "Commit"), None);
     assert_eq!(label(cx, "details.head").as_deref(), Some("4 files"));
     let want = [
-        file("A", "new.txt", "new.txt"),
-        file("A", "notes.txt", "notes.txt"),
-        file("M", "README.md", "README.md"),
-        file("A", "src/renamed.ts", "src/renamed.ts"),
+        file("new", "new.txt", "new.txt"),
+        file("new", "notes.txt", "notes.txt"),
+        file("", "README.md", "README.md"),
+        file("new", "src/renamed.ts", "src/renamed.ts"),
     ];
     assert_eq!(files(cx), want);
     cx.click(("details.file", 2usize));
@@ -1240,7 +1231,7 @@ fn a_new_selection_while_one_loads_shows_only_the_latest(cx: &mut TestAppContext
     });
     assert_eq!(side(cx), notes);
     settle(cx);
-    assert_eq!(files(cx), [file("A", "notes.txt", "notes.txt")]);
+    assert_eq!(files(cx), [file("new", "notes.txt", "notes.txt")]);
     assert_eq!(field(cx, "Commit"), Some(notes));
 }
 
@@ -1276,7 +1267,7 @@ fn worktree_mode_compares_the_commit_with_the_working_tree(cx: &mut TestAppConte
     let r = cx.sb.path("repos/details");
     write(&r, [("README.md", "local\n")]);
     let sha = cx.sb.git(&r, &["rev-parse", "HEAD"]);
-    let repo = cx.workspace(|w, _| w.current().unwrap().to_string());
+    let repo = cx.workspace(|w, cx| w.view(cx).current().unwrap().to_string());
     let (r, s) = (repo.clone(), sha.clone());
     let window = cx.update(|_, cx| {
         let view =
@@ -1292,7 +1283,7 @@ fn worktree_mode_compares_the_commit_with_the_working_tree(cx: &mut TestAppConte
         head.as_deref(),
         Some("1 file changed since, in the working tree")
     );
-    assert_eq!(files(w), [file("M", "README.md", "README.md")]);
+    assert_eq!(files(w), [file("", "README.md", "README.md")]);
     w.click(("details.file", 0usize));
     let want = DiffDoc {
         repo,
@@ -1526,8 +1517,8 @@ fn compare_with_local_shows_the_working_tree_changes_since_the_commit(cx: &mut T
     );
     // Untracked notes.txt is not in `git diff <sha>`.
     let want = [
-        file("M", "README.md", "README.md"),
-        file("R", "src/new.ts", "src/old.ts → src/new.ts"),
+        file("", "README.md", "README.md"),
+        file("renamed", "src/new.ts", "src/old.ts → src/new.ts"),
     ];
     assert_eq!(files(cx), want);
 
@@ -1620,7 +1611,7 @@ fn loopback_history_opens_host_details_and_links_and_creates_a_host_branch(
     assert_eq!(subjects(cx), ["host change", "initial"]);
     click_row(cx, 0, Modifiers::none());
     assert_eq!(side(cx), sha);
-    assert_eq!(files(cx), [file("A", "host.txt", "host.txt")]);
+    assert_eq!(files(cx), [file("new", "host.txt", "host.txt")]);
     cx.click(("details.file", 0usize));
     assert!(matches!(shown(cx), Some(Doc::Diff(d)) if d.repo == repo && d.path == "host.txt"));
 
@@ -1693,7 +1684,7 @@ fn log_repo_picker_and_file_history_keep_current_repo(cx: &mut TestAppContext) {
     assert_eq!(cx.find("log.repo").unwrap().label(), Some("web"));
     wait_for_rows(cx, &["web commit", "initial"]);
     assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
+        cx.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(api.clone())
     );
     assert_eq!(
@@ -1715,7 +1706,7 @@ fn log_repo_picker_and_file_history_keep_current_repo(cx: &mut TestAppContext) {
     wait_for_rows(cx, &["web commit"]);
     assert_eq!(typed(cx, "log.path").as_deref(), Some("web.txt"));
     assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
+        cx.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(api)
     );
 }

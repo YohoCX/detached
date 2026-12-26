@@ -8,13 +8,13 @@ covers:
 # core::processes::gate
 
 ## Purpose
-Runs a checkout's defined `check` process for an agent (`gate`), a plan step or Review, and saves
+Runs a checkout's defined `check` process for an agent (`gate`), a task or Review, and saves
 its failure summary, a failing-set fingerprint and the redacted log.
 
 ## Public API
 - `NAME` — `"check"`, the defined process the gate runs.
 - `run(state, repo, op)` — an agent's check under an op id; needs `agents = "start"`.
-- `run_on(…, branch, head, cancel)` — a plan step's check; the checkout must be clean at that
+- `run_on(…, branch, head, cancel)` — a task's check; the checkout must be clean at that
   branch and head at start and end, with the definition unchanged.
 - `run_once_on(…, dispatch, cancel)` — `run_on` that reuses the dispatch's saved result, and runs
   with Git transports disabled.
@@ -38,7 +38,7 @@ its failure summary, a failing-set fingerprint and the redacted log.
 5. The log is persisted as `gate-<16 chars>`; that name is the `log_id`.
 6. When the tree was clean on the same branch and head at start and end and the definition is
    unchanged, the result goes to `latest.json` (and `dispatch-<id>.json` for a plan dispatch).
-7. The kernel's callers (an agent's `gate`, a plan step, Review's Check) publish
+7. The kernel's callers (an agent's `gate`, a task, Review's Check) publish
    `On::Status(checkout)` when the run ends, so Review's preview rereads the result.
 
 ## Gotchas

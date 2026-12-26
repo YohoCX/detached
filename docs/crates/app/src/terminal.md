@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-07
+checked: 2026-12-25
 ---
 # crates/app/src/terminal
 
@@ -18,10 +18,12 @@ view keeps its emulator and scrollback across link drops.
 ## Flow
 
 1. Cmd+T in a local workspace opens or focuses the bottom terminal; in a host workspace it starts
-   a host shell in the current checkout, the first folder or the host home. Cmd+Shift+T starts a
-   local shell in the bound repo, the last local workspace's folder or home.
-2. A host workspace's `+` menu offers both in one tab strip. A local tab shows the shell's
-   basename until the shell sets a title.
+   a host shell. Both open in the nearest folder that holds the mission's checkouts, or the
+   workspace's main ones on Home (`terminal/place.rs`). Cmd+Shift+T starts a local shell there, from
+   a host workspace in the last local workspace's folder or home.
+2. The strip's `+` is a menu of that folder and each repository, on a host workspace with the local
+   terminal too; one repository opens at once. A local tab shows the shell's basename until the
+   shell sets a title.
 3. The host's own Ghostty instance applies output and resizes as they happen and answers VT
    queries to the PTY, window or not.
 4. The viewer attaches at an offset, applies events in order and keeps the next offset. Input is
@@ -34,8 +36,10 @@ view keeps its emulator and scrollback across link drops.
 
 ## Gotchas
 
-- A replay gap or changed host boot stops reattaching and keeps the last screen with the reason.
-  See [Host terminals](../../kernel/src/pty.md).
+- A replay gap or changed host boot stops reattaching and keeps the last screen with the reason and
+  `New terminal`. See [Host terminals](../../kernel/src/pty.md).
+- A tab of a host saves the `HostedPty` in its document, so after a restart it attaches to the same
+  shell, from its first kept output.
 - The hosted viewer has no VT reply callback: the host is the only responder.
 - Only the chords in `PASS` leave a terminal; every other key goes to the shell.
 

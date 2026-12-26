@@ -1,114 +1,5 @@
 use super::*;
 use crate::git::testutil::Sandbox;
-use crate::sessions::plan_loop::Step;
-
-#[test]
-fn plan_state_projects_saved_attempts_into_the_common_git_dir() {
-    let sb = Sandbox::new();
-    let repo = sb.clone_pair("repo");
-    let linked = sb.path("linked");
-    sb.git(
-        &repo,
-        &["worktree", "add", "-qb", "stage", linked.to_str().unwrap()],
-    );
-    let plan = Plan {
-        agent: Default::default(),
-        repo: linked.display().to_string(),
-        branch: "stage".into(),
-        request_id: None,
-        budget: Some(500),
-        plugins: None,
-        steps: ["First change", "Second change"]
-            .map(|item| Step {
-                item: item.into(),
-                check: "Check the change".into(),
-                paths: vec![],
-            })
-            .into(),
-    };
-    let store = Store::open(&sb.state, &linked).unwrap();
-    let main = Store::open(&sb.state, &repo).unwrap();
-    let start = sb.git(&linked, &["rev-parse", "HEAD"]);
-    let path = repo.join(".git/detached/loop/plan/STATE");
-    let initial = store.write_plan_state("plan", &plan, &start).unwrap();
-    assert_eq!(fs::read_to_string(&path).unwrap(), initial);
-    assert!(initial.contains("Completed 0 of 2 steps"));
-    assert!(initial.contains("Token budget — 0 of 500 reported tokens used"));
-    assert!(initial.contains("Next step 1 — First change"));
-
-    let mut record = StepRecord {
-        id: PlanStep::record_id("plan", 1),
-        finished_at_ms: 1,
-        metrics: Metrics {
-            tokens: Some((100, 10)),
-            limit_share: vec![LimitShare {
-                window: "5h".into(),
-                percent: 1.5,
-                resets_at_ms: 42,
-            }],
-            ..Metrics::default()
-        },
-        gate: Some(GateResult::Failed),
-        step: Some(PlanStep {
-            plan: "plan".into(),
-            index: 1,
-            item: "First change".into(),
-            branch: plan.branch.clone(),
-            base_sha: start.clone(),
-            worker: None,
-            attempts: 1,
-            report: Some(StepReport {
-                sha: "1".repeat(40),
-                summary: "Changed the code".into(),
-            }),
-            failure: Some("The check failed.\nFull output".into()),
-            log_id: None,
-        }),
-    };
-    store.save_step(&record).unwrap();
-    let failed = main.write_plan_state("plan", &plan, &start).unwrap();
-    assert!(failed.contains(&format!("Verified HEAD {start}")));
-    assert!(failed.contains("Completed 0 of 2 steps"));
-    assert!(failed.contains("Token budget — 110 of 500 reported tokens used"));
-    assert!(failed.contains("Step 1 (attempt 1) — First change\nThe check failed."));
-    assert!(!failed.contains(&"1".repeat(40)));
-    assert!(!failed.contains("Full output"));
-    assert_eq!(
-        store
-            .write_plan_state("another-plan", &plan, &start)
-            .unwrap(),
-        initial.replacen("Plan plan", "Plan another-plan", 1)
-    );
-
-    let step = record.step.as_mut().unwrap();
-    step.failure = None;
-    step.attempts = 2;
-    let sha = "2".repeat(40);
-    step.report.as_mut().unwrap().sha = sha.clone();
-    record.gate = Some(GateResult::Passed);
-    record.metrics.limit_share[0].percent = 2.5;
-    store.save_step(&record).unwrap();
-    let passed = main.write_plan_state("plan", &plan, &start).unwrap();
-    assert_eq!(fs::read_to_string(&path).unwrap(), passed);
-    assert!(passed.contains(&format!("Verified HEAD {sha}")));
-    assert!(passed.contains("Completed 1 of 2 steps"));
-    assert!(passed.contains("Next step 2 — Second change"));
-    assert!(passed.contains("5h — 2.50%"));
-    assert!(!passed.contains("The check failed"));
-    fs::remove_file(&path).unwrap();
-    assert_eq!(
-        main.write_plan_state("plan", &plan, &start).unwrap(),
-        passed
-    );
-    assert!(store.write_plan_state("../escape", &plan, &start).is_err());
-    store.save_plan("plan", &plan).unwrap();
-    let active = main.active_plans::<Plan>().unwrap().pop().unwrap().unwrap();
-    assert_eq!(active, ("plan".into(), plan));
-    main.finish_plan("plan").unwrap();
-    assert!(store.active_plans::<Plan>().unwrap().is_empty());
-    assert_eq!(fs::read_to_string(&path).unwrap(), passed);
-    assert_eq!(sb.git(&linked, &["status", "--porcelain"]), "");
-}
 
 #[test]
 fn shares_require_both_samples_in_the_same_window() {
@@ -231,7 +122,7 @@ fn estimates_use_five_matching_completed_runs_per_measurement() {
 }
 
 #[test]
-fn turns_and_steps_follow_the_common_git_dir_and_a_step_can_be_updated() {
+fn turns_follow_the_common_git_dir() {
     let sb = Sandbox::new();
     let repo = sb.clone_pair("repo");
     let linked = sb.path("linked");
@@ -241,7 +132,7 @@ fn turns_and_steps_follow_the_common_git_dir_and_a_step_can_be_updated() {
     );
     let store = Store::open(&sb.state, &linked).unwrap();
     let main = Store::open(&sb.state, &repo).unwrap();
-    assert!(main.steps().unwrap().is_empty());
+    assert!(main.turns().unwrap().is_empty());
     let metrics = Metrics {
         model: Some("actual-model".into()),
         tokens: Some((100, 10)),
@@ -254,7 +145,7 @@ fn turns_and_steps_follow_the_common_git_dir_and_a_step_can_be_updated() {
             resets_at_ms: 42,
         }],
     };
-    let turn = TurnRecord {
+    let mut turn = TurnRecord {
         id: "turn-1".into(),
         session: "session-1".into(),
         provider: "claude".into(),
@@ -269,19 +160,8 @@ fn turns_and_steps_follow_the_common_git_dir_and_a_step_can_be_updated() {
         mission: None,
     };
     store.save_turn(&turn).unwrap();
-    let mut step = StepRecord {
-        id: "plan-1-step-1".into(),
-        finished_at_ms: 8,
-        metrics,
-        gate: None,
-        step: None,
-    };
-    store.save_step(&step).unwrap();
-    step.gate = Some(GateResult::Failed);
-    store.save_step(&step).unwrap();
-    assert_eq!(main.turns().unwrap(), [turn]);
-    assert_eq!(main.steps().unwrap(), [step.clone()]);
-    step.id = "../outside".into();
-    assert!(store.save_step(&step).is_err());
+    assert_eq!(main.turns().unwrap(), [turn.clone()]);
+    turn.id = "../outside".into();
+    assert!(store.save_turn(&turn).is_err());
     assert!(!linked.join(".detached").exists());
 }

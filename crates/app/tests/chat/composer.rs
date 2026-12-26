@@ -26,9 +26,13 @@ fn the_agent_menu_tells_the_plan_and_the_limits(cx: &mut TestAppContext) {
     std::fs::write(cx.sb.path("claude/go"), "").unwrap();
     wait_for_item(cx, "said hello");
     idle(cx);
-    wait_until(cx, |cx| tip_of(cx, "chat.agent").contains("Claude Max"));
+    let left = "5-hour, 66% left";
+    wait_until(cx, |cx| {
+        let tip = tip_of(cx, "chat.agent");
+        tip.contains("Claude Max") && tip.contains(left)
+    });
     cx.click("chat.agent");
-    assert!(cx.find("chat.limits").is_none());
+    assert!(within(cx, ("menu", 0usize)).contains(left));
     cx.press("escape");
 }
 
@@ -101,9 +105,14 @@ fn the_box_keeps_its_buttons_in_one_line_at_any_width(cx: &mut TestAppContext) {
     say(cx, "hello");
     wait_for_item(cx, "said hello");
     idle(cx);
+    let whole = ["chat.effort", "chat.context"];
+    let whole =
+        |cx: &mut VisualTestContext| whole.map(|id| cx.find(id).unwrap().bounds().size.width);
+    let wide = whole(cx);
     for width in [1400., 700., 480., 412.] {
         cx.simulate_resize(size(px(width), px(900.)));
         settle(cx);
+        assert_eq!(whole(cx), wide, "{width}");
         let mut bounds = |id: &'static str| cx.find(id).unwrap().bounds();
         let (field, agent, effort, mode) = (
             bounds("chat.composer"),
@@ -161,7 +170,7 @@ fn the_composer_stays_with_its_content_in_empty_and_active_chats(cx: &mut TestAp
     idle(cx);
     let row = items(cx).iter().position(|item| item == &reply).unwrap();
 
-    let check_widths = |cx: &mut VisualTestContext| {
+    let check_widths = |cx: &mut VisualTestContext, fits: bool| {
         cx.update(|w, cx| {
             w.render_frame(cx);
             let composer = w.find("chat.composer").bounds();
@@ -191,10 +200,11 @@ fn the_composer_stays_with_its_content_in_empty_and_active_chats(cx: &mut TestAp
                 head.bounds.left(),
                 composer.left() + beside().scale(scale) + edge
             );
-            assert_eq!(
-                head.bounds.right(),
-                composer.right() - beside().scale(scale) - edge
-            );
+            let end = composer.right() - beside().scale(scale) - edge;
+            match fits {
+                true => assert_eq!(head.bounds.right(), end),
+                false => assert!(head.bounds.right() > end, "it scrolls sideways"),
+            }
         })
     };
     let composer = cx.find("chat.composer").unwrap().bounds();
@@ -215,7 +225,7 @@ fn the_composer_stays_with_its_content_in_empty_and_active_chats(cx: &mut TestAp
         outgoing.top() - pane.top() < px(40.),
         "a conversation starts at the top: {outgoing:?} in {pane:?}"
     );
-    check_widths(cx);
+    check_widths(cx, true);
 
     cx.simulate_resize(size(px(600.), px(900.)));
     wait_until(cx, |cx| {
@@ -227,7 +237,7 @@ fn the_composer_stays_with_its_content_in_empty_and_active_chats(cx: &mut TestAp
         cx.find(("chat.item", last_ix))
             .is_some_and(|e| e.bounds().bottom() <= composer.top())
     });
-    check_widths(cx);
+    check_widths(cx, false);
     for id in ["chat.agent", "chat.mode", "chat.send"] {
         let button = cx.find(id).unwrap();
         assert!(button.visible(), "{id}");
@@ -331,7 +341,7 @@ fn new_chat_entries_use_the_preset_without_copying_the_current_chat(cx: &mut Tes
         idle(cx);
     };
     new_chat(cx);
-    let shown = cx.workspace(|w, _| w.shown().cloned());
+    let shown = cx.workspace(|w, cx| w.view(cx).shown().cloned());
     assert!(matches!(shown, Some(Doc::Chat { n: 0, .. })), "{shown:?}");
     say(cx, "model; effort");
     check(cx);
@@ -348,7 +358,7 @@ fn new_chat_entries_use_the_preset_without_copying_the_current_chat(cx: &mut Tes
     cx.update(|_, cx| chat::ask(repo.clone(), "model; effort".into(), cx));
     check(cx);
     assert_eq!(
-        cx.workspace(|w, _| w.shown().cloned()),
+        cx.workspace(|w, cx| w.view(cx).shown().cloned()),
         Some(Doc::Chat { repo, n: 3 })
     );
 }
@@ -592,6 +602,37 @@ fn slash_suggests_commands_and_at_suggests_files(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_suggestion_shows_its_whole_name_and_its_words_in_one_line(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    say(cx, "hello");
+    wait_for_item(cx, "said hello");
+    idle(cx);
+    cx.simulate_resize(gpui_kit::size(px(800.), px(600.)));
+    cx.input("/re");
+    let name = "/release-notes-for-the-whole-workspace";
+    let rows: Vec<_> = (0..2)
+        .map(|i| cx.find(("chat.suggest", i as usize)).unwrap())
+        .collect();
+    assert_eq!(rows[1].label(), Some(name));
+    assert_eq!(rows[0].bounds().size.height, rows[1].bounds().size.height);
+    let about = "<pr> Reviews a change: - reads the whole of it - says what would break, with the line and a way to mend it";
+    let drawn = cx.update(|w, _| {
+        let all = texts(w);
+        [name, about].map(|text| all.iter().find(|t| t.text() == text).unwrap().bounds())
+    });
+    assert!(drawn[0].size.width > px(200.), "the name is whole");
+    assert!(
+        drawn[1].right() <= rows[0].bounds().right(),
+        "cut inside the row"
+    );
+    cx.input("lno");
+    assert_eq!(
+        cx.find(("chat.suggest", 0usize)).unwrap().label(),
+        Some(name)
+    );
+}
+
+#[gpui_kit::test]
 fn stopping_a_chat_during_start_puts_its_message_before_new_text(cx: &mut TestAppContext) {
     let cx = &mut open_seeded(cx, |sb| fake(sb, json!({"init_wait": "go"})));
     say(cx, "hello");
@@ -682,6 +723,29 @@ fn queued_edits_and_removal_undo_preserve_the_composer(cx: &mut TestAppContext) 
     let two = index_of(cx, "said two");
     assert!(two < index_of(cx, "said edited three"));
     assert_eq!(composer(cx).value(), Some("the next draft"));
+}
+
+#[gpui_kit::test]
+fn stop_says_so_at_once_and_a_deaf_agent_loses_its_process_not_its_chat(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    say(cx, "hang");
+    wait_until(cx, |cx| {
+        label(cx, "chat.working").as_deref() == Some("Thinking")
+    });
+    cx.click("chat.stop");
+    assert_eq!(label(cx, "chat.working").as_deref(), Some("Stopping…"));
+    let stop = cx.find("chat.stop").unwrap();
+    assert_eq!(
+        (stop.label(), stop.disabled()),
+        (Some("Stopping…"), Some(true))
+    );
+    cx.executor().advance_clock(Duration::from_secs(5));
+    idle(cx);
+    assert!(cx.find("chat.working").is_none());
+    index_of(cx, "did not stop, so its process was ended");
+    assert!(cx.find("chat.cut").is_none());
+    say(cx, "pong");
+    index_of(cx, "said pong");
 }
 
 #[gpui_kit::test]
@@ -781,11 +845,14 @@ fn opening_past_conversations_keeps_the_recovered_draft_in_its_chat(cx: &mut Tes
     cx.press("backspace");
     assert_eq!(composer(cx).value(), Some(""));
     new_chat(cx);
-    assert_eq!(cx.workspace(|w, _| w.shown().cloned()), Some(original));
+    assert_eq!(
+        cx.workspace(|w, cx| w.view(cx).shown().cloned()),
+        Some(original)
+    );
 }
 
 #[gpui_kit::test]
-fn the_context_is_named_once_it_is_mostly_used(cx: &mut TestAppContext) {
+fn how_full_the_context_is_always_stands_in_the_box(cx: &mut TestAppContext) {
     let context = |used| {
         json!({"context": {
             "totalTokens": used,
@@ -793,15 +860,25 @@ fn the_context_is_named_once_it_is_mostly_used(cx: &mut TestAppContext) {
             "categories": [{"name": "Messages", "tokens": used}]
         }})
     };
-    let cx = &mut open_seeded(cx, |sb| fake(sb, context(130000)));
+    let cx = &mut open_seeded(cx, |sb| fake(sb, context(30000)));
+    assert_eq!(label(cx, "chat.context").as_deref(), Some("Context"));
     say(cx, "hello");
-    wait_for_item(cx, "said hello");
-    idle(cx);
-    assert!(!within(cx, "chat.composer").contains("Context"));
+    wait_until(cx, |cx| within(cx, "chat.context") == "15%");
     fake(&cx.sb, context(164000));
     new_chat(cx);
     say(cx, "hello");
-    wait_until(cx, |cx| within(cx, "chat.composer").contains("Context 82%"));
+    wait_until(cx, |cx| within(cx, "chat.context") == "82%");
+    idle(cx);
+
+    let conversation = id(cx, 1);
+    let repo = cx.sb.solo().display().to_string();
+    cx.update(|_, cx| {
+        let chat = chat::find(&repo, 1, cx).unwrap();
+        chat.update(cx, |c, cx| c.end(cx));
+        chat::resume(repo, &CLAUDE, conversation, cx);
+    });
+    // Before a new agent has said anything.
+    wait_until(cx, |cx| within(cx, "chat.context") == "82%");
 }
 
 #[gpui_kit::test]

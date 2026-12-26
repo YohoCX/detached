@@ -4,8 +4,7 @@ use std::path::PathBuf;
 
 use detached_core::drafts::Draft;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, Global, IntoElement, Render, SharedString, Task,
-    Window, div,
+    AnyView, App, AppContext, Context, Entity, IntoElement, Render, SharedString, Task, Window, div,
 };
 
 use super::api::{DiffDoc, DiffOptions, DiffView, Side, show_diff};
@@ -16,13 +15,12 @@ use crate::dock::{DocKind, ViewPosition};
 use crate::util::base_name;
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
+use kernel::own::take_own;
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
 
 /// Set by `show_diff`, read by the next show.
 pub(super) struct FocusDiff(pub(super) bool);
-
-impl Global for FocusDiff {}
 
 enum Shown {
     File(Entity<FileView>),
@@ -88,8 +86,7 @@ impl Viewer {
     }
 
     pub fn show(&mut self, shown: Option<Doc>, window: &mut Window, cx: &mut Context<Self>) {
-        let focus = cx.try_global::<FocusDiff>().is_some_and(|f| f.0);
-        cx.set_global(FocusDiff(false));
+        let focus = take_own::<FocusDiff>(cx).is_some_and(|f| f.0);
         match shown {
             Some(Doc::File(loc)) => {
                 if let Some(Shown::File(view)) = &self.shown {

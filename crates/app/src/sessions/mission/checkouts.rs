@@ -13,8 +13,7 @@ use kit::tokens::ICON_SMALL;
 
 use super::super::changes;
 use super::super::tell::tell;
-use super::next::plural;
-use super::trouble::unfinished;
+use crate::repos::status::stands;
 use crate::{repos, sessions};
 
 type Open = fn(String, &mut Window, &mut App);
@@ -40,18 +39,11 @@ pub(crate) fn has_work(status: &RepoStatus) -> bool {
     status.in_progress.is_some() || step(status).is_some()
 }
 
-/// Where it stands: `main, 2 files not committed, 1 commit to push`.
+/// Where it stands: `main, 1 to push, 2 files not committed`.
 fn words(status: &RepoStatus) -> String {
-    let mut words = vec![status.branch.clone().unwrap_or_else(|| "no branch".into())];
-    words.extend(status.in_progress.as_ref().map(|op| unfinished(op).into()));
-    let mut say = |n: usize, one: &str, what: &str| {
-        if n > 0 {
-            words.push(format!("{} {what}", plural(n, one)));
-        }
-    };
-    say(status.changes.len(), "file", "not committed");
-    say(status.ahead as usize, "commit", "to push");
-    say(status.behind as usize, "commit", "to pull");
+    let branch = status.branch.as_deref().unwrap_or("no branch");
+    let (_, stands) = stands(status);
+    let words: Vec<_> = std::iter::once(branch.to_owned()).chain(stands).collect();
     words.join(", ")
 }
 
@@ -135,7 +127,7 @@ mod tests {
         };
         RepoStatus {
             branch: Some("main".into()),
-            head: None,
+            head: Some("0123456789".into()),
             upstream: Some("origin/main".into()),
             upstream_gone: false,
             ahead,
@@ -164,7 +156,7 @@ mod tests {
         );
         assert!(has_work(&status(0, 0, 1)));
         assert!(!has_work(&status(0, 0, 0)));
-        let said = "main, 2 files not committed, 1 commit to push, 3 commits to pull";
+        let said = "main, 3 to pull, 1 to push, 2 files not committed";
         assert_eq!(words(&status(2, 1, 3)), said);
         assert_eq!(words(&status(0, 0, 0)), "main");
     }

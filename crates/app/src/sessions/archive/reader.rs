@@ -18,6 +18,7 @@ use kit::tokens::space;
 use super::bulk::has_trees;
 use super::chats::{Chats, earlier};
 use super::missions::{Entry, State, enter};
+use super::note::{Notes, note, notes};
 use super::{Archive, reach, transcript};
 use crate::dock;
 use crate::usage::{cost, cost_source};
@@ -29,6 +30,8 @@ pub(super) struct Open {
     pub(super) mission: Option<String>,
     chats: Option<Chats>,
     past: Option<Entity<transcript::Past>>,
+    /// None where the workspace cannot be read.
+    notes: Option<Notes>,
 }
 
 impl Archive {
@@ -37,8 +40,9 @@ impl Archive {
             Some(scope) if entry.state() != State::Deleted => {
                 self.read_mission(scope, &entry.line.id, cx);
             }
-            _ => {
+            scope => {
                 self.open = Some(Open {
+                    notes: scope.map(|scope| notes(&scope, cx)),
                     scope: entry.scope,
                     mission: Some(entry.line.id),
                     chats: None,
@@ -55,6 +59,7 @@ impl Archive {
             scope: scope.id().clone(),
             mission: Some(id.to_owned()),
             past: None,
+            notes: Some(notes(&scope, cx)),
         });
         cx.notify();
     }
@@ -66,6 +71,7 @@ impl Archive {
             scope: scope.id().clone(),
             mission: None,
             past: None,
+            notes: None,
         });
         cx.notify();
     }
@@ -88,6 +94,7 @@ impl Archive {
                     mission: None,
                     chats: None,
                     past: Some(past),
+                    notes: None,
                 });
             }
         }
@@ -179,7 +186,7 @@ impl Archive {
     ) -> Vec<AnyElement> {
         let head = row().flex_none().child(back).child(div().flex_1());
         let Some(entry) = entry else {
-            let words = match self.shelves.iter().any(|s| s.lines.read(cx).loading()) {
+            let words = match self.shelves.iter().any(|s| s.record.read(cx).loading()) {
                 true => "Reading the mission…",
                 false => "This mission is no longer there.",
             };
@@ -189,8 +196,10 @@ impl Archive {
             head.children(self.main_acts(&entry, cx)).into_any_element(),
             facts(&entry, cx),
         ];
+        let notes = open.notes.as_ref();
+        parts.extend(notes.and_then(|notes| note(notes, &entry.line.id, cx)));
         if entry.state() == State::Deleted {
-            parts.push(empty("It was deleted. Only this line is left.").into_any_element());
+            parts.push(empty("It was deleted. This is all that is left.").into_any_element());
             return parts;
         }
         let Some(chats) = &open.chats else {
@@ -206,6 +215,13 @@ impl Archive {
             );
             return parts;
         };
+        let away = reach(&entry.scope, cx).is_some_and(|scope| !scope.is_connected());
+        if away && open.past.is_none() {
+            let machine = &entry.machine;
+            let words = format!("{machine} is not connected, so its chats cannot be read now.");
+            parts.push(empty(words).id("history.away").into_any_element());
+            return parts;
+        }
         let all = chats.all(cx);
         if all.len() > 1 {
             parts.push(pick_chat(all.clone(), open, cx));
@@ -242,7 +258,9 @@ impl Archive {
                     .disabled(!has_trees(entry, cx))
                     .on_click(cx.listener({
                         let entry = entry.clone();
-                        move |this, _, window, cx| this.remove_trees(entry.clone(), window, cx)
+                        move |this, _, window, cx| {
+                            this.remove_trees(vec![entry.clone()], window, cx)
+                        }
                     })),
                 act("history.delete", "Delete…").on_click(cx.listener(move |this, _, _, cx| {
                     this.ask_delete(vec![second.clone()], cx);
@@ -253,10 +271,13 @@ impl Archive {
                         this.bring_back(&first, window, cx);
                     })),
             ],
-            State::Deleted => vec![
-                act("history.erase", "Erase this line…")
-                    .on_click(cx.listener(move |this, _, _, cx| this.ask_erase(first.clone(), cx))),
-            ],
+            State::Deleted => {
+                vec![
+                    act("history.erase", "Erase this line…").on_click(cx.listener(
+                        move |this, _, window, cx| this.ask_erase(first.clone(), window, cx),
+                    )),
+                ]
+            }
         }
     }
 
@@ -270,8 +291,8 @@ impl Archive {
         let all = chats.all(cx);
         let old = chats.left_over(cx);
         let clear = (!old.is_empty()).then(|| {
-            button("archive.clear", "Clear…").on_click(cx.listener(move |this, _, _, cx| {
-                this.ask_clear(old.clone(), cx);
+            button("archive.clear", "Clear…").on_click(cx.listener(move |this, _, window, cx| {
+                this.ask_clear(old.clone(), window, cx);
             }))
         });
         let tabs = dock::archived_tabs(cx).into_iter().enumerate();

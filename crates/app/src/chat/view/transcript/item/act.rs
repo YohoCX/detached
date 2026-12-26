@@ -21,7 +21,10 @@ pub(super) fn act_text(act: &Act, cx: &App) -> String {
                 work.repo.as_deref().unwrap_or_default()
             )
         }
-        Act::Loop(plan) => format!("Started a plan loop on {}", plan.branch),
+        Act::Gone(args) => match args["branch"].as_str() {
+            Some(branch) => format!("Started a plan on {branch}"),
+            None => "An action of an older version".into(),
+        },
         Act::Track(edit) => (edit.summary()).unwrap_or_else(|| "Updated the task list".into()),
         Act::Name(n) => format!("Named the mission {}", n.name),
         Act::Title(t) => format!("Titled the chat {}", t.title),

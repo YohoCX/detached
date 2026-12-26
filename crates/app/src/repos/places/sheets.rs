@@ -12,12 +12,20 @@ use kit::controls::{FieldState, button, field};
 use kit::input::Enter;
 use kit::patterns::sheet;
 
-use super::super::{State, workspace_then};
+use super::super::workspace_then;
 use super::{host_by_id, list, machine_name, open, remote};
 use crate::window::{self, confirm};
 use crate::{dock, terminal};
 
 const NAME: &str = "places.name";
+
+/// To what it was asked from: Settings, or the list.
+fn back(window: &mut Window, cx: &mut App) {
+    match window::covered(window, cx) {
+        true => window::sink(window, cx),
+        false => list::show("", None, window, cx),
+    }
+}
 
 enum Target {
     Workspace {
@@ -37,7 +45,7 @@ struct Name {
     _seen: Subscription,
 }
 
-pub(super) fn new_workspace(machine: Machine, window: &mut Window, cx: &mut App) {
+pub(crate) fn new_workspace(machine: Machine, window: &mut Window, cx: &mut App) {
     let title = format!("New workspace on {}", machine_name(&machine, cx));
     ask_name(
         Target::Workspace { machine, of: None },
@@ -49,7 +57,7 @@ pub(super) fn new_workspace(machine: Machine, window: &mut Window, cx: &mut App)
     );
 }
 
-pub(super) fn rename_workspace(
+pub(crate) fn rename_workspace(
     machine: Machine,
     id: String,
     name: &str,
@@ -159,10 +167,7 @@ impl Render for Name {
         let face = sheet(NAME, self.title.clone(), |w, cx| window::sink(w, cx))
             .first(&self.name.focus_handle(cx))
             .child(field("places.name.field", &self.name, self.placeholder))
-            .act(
-                button("places.name.cancel", "Cancel")
-                    .on_click(|_, window, cx| list::show("", None, window, cx)),
-            )
+            .act(button("places.name.cancel", "Cancel").on_click(|_, window, cx| back(window, cx)))
             .act(
                 button("places.name.go", go)
                     .main()
@@ -188,7 +193,7 @@ fn edit_scope(machine: &Machine, cx: &App) -> Option<Scope> {
     }
 }
 
-pub(super) fn delete_workspace(
+pub(crate) fn delete_workspace(
     machine: Machine,
     id: String,
     name: &str,
@@ -207,7 +212,7 @@ pub(super) fn delete_workspace(
         says,
         ("Delete", go),
     )
-    .on_cancel(|window, cx| list::show("", None, window, cx))
+    .on_cancel(back)
     .show(window, cx);
 }
 
@@ -249,7 +254,6 @@ fn delete(target: ScopeId, window: &mut Window, cx: &mut App) {
                 }
             })
             .ok();
-        State::global(cx).update(cx, |state, _| state.hosts.remove(&target));
     })
     .detach();
 }
@@ -267,6 +271,6 @@ pub(super) fn remove_host(id: String, name: String, window: &mut Window, cx: &mu
         ("Disconnect", go),
     )
     .below(move |_, _| code(shown.clone()).dim().wraps().into_any_element())
-    .on_cancel(|window, cx| list::show("", None, window, cx))
+    .on_cancel(back)
     .show(window, cx);
 }

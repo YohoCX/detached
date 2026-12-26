@@ -1,6 +1,7 @@
 //! The CLI's control requests to its host.
 
 use super::*;
+use crate::said::Rule;
 
 /// The tools whose acts may be on the list of those that always ask.
 const GUARDED: &str = "Bash|Monitor|PowerShell|Read|Write|Edit|MultiEdit|NotebookEdit";
@@ -152,19 +153,19 @@ impl Client {
     }
 }
 
-pub(super) fn always_rule(name: &str, input: &Value) -> (Option<String>, Option<String>) {
+pub(super) fn always_rule(name: &str, input: &Value) -> (Option<String>, Option<Rule>) {
     match name {
         "AskUserQuestion" => (None, None),
         "Bash" if input["command"].is_string() => (
             Some(json!([name, input["command"]]).to_string()),
-            Some("this exact command in this session".into()),
+            Some(Rule::Exact("this exact command in this session".into())),
         ),
         _ => (
             Some(canonical(json!([name, input]))),
-            Some(format!(
+            Some(Rule::Exact(format!(
                 "this exact {} call with the same input in this session",
                 tool::label(name)
-            )),
+            ))),
         ),
     }
 }

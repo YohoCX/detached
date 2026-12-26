@@ -51,7 +51,7 @@ pub fn ensure(root: &Path) -> Result<()> {
             || m.mode() & 0o777 != 0o700
         {
             return Err(Error::Other(format!(
-                "{} must be a folder of yours with mode 0700, not a link: remove it to run untrusted councils",
+                "{} must be a folder of yours with mode 0700, not a link: remove it to run read-only Councils",
                 d.display()
             )));
         }
@@ -62,7 +62,7 @@ pub fn ensure(root: &Path) -> Result<()> {
 #[cfg(not(unix))]
 pub fn ensure(_: &Path) -> Result<()> {
     Err(Error::Other(
-        "An untrusted run needs WSL here, which this build does not run yet".into(),
+        "A read-only run needs WSL here, which this build does not run yet".into(),
     ))
 }
 
@@ -189,7 +189,7 @@ pub fn denied(core: &crate::state::AppState) -> Result<Vec<PathBuf>> {
         if f == home || tiers.iter().any(|t| holds(t)) || holds(&root(core)) {
             return Err(Error::Other(format!(
                 "The workspace folder {} holds your home, Detached's data or the untrusted root, \
-                 which an untrusted run would read: narrow it to the folders that hold repos",
+                 which a read-only run would read: narrow it to the folders that hold repos",
                 f.display()
             )));
         }

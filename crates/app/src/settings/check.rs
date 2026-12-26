@@ -262,7 +262,7 @@ impl Render for Check {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(entry) = self.committed(cx) {
             let (line, tone) = match &entry.def {
-                Err(why) => (why.clone(), Tone::Waits),
+                Err(why) => (why.to_string(), Tone::Waits),
                 Ok(def) => (
                     format!("{} (from .detached/processes/check.toml)", def.command),
                     Tone::Dim,

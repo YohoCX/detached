@@ -28,11 +28,15 @@ impl Write for MessageWriter<'_> {
 
 pub(crate) async fn send(
     pipe: &mut futures::channel::mpsc::Sender<Vec<u8>>,
-    value: &impl Serialize,
+    value: impl Serialize + Send + 'static,
     cx: &AsyncApp,
 ) -> Result<()> {
-    let mut bytes = vec![0; 4];
-    serde_json::to_writer(MessageWriter(&mut bytes), value)?;
+    let encode = cx.background_executor().spawn(async move {
+        let mut bytes = vec![0; 4];
+        serde_json::to_writer(MessageWriter(&mut bytes), &value)?;
+        Ok::<_, serde_json::Error>(bytes)
+    });
+    let mut bytes = encode.await?;
     let len = bytes.len() - 4;
     if len <= PAGE {
         bytes[..4].copy_from_slice(&(len as u32).to_be_bytes());
@@ -93,21 +97,22 @@ mod tests {
     use crate::calls::Pipe;
     use futures::FutureExt;
     use gpui::TestAppContext;
+    use std::sync::Arc;
 
     #[gpui::test]
     fn send_caps_the_encoded_json_before_sending_any_pages(cx: &mut TestAppContext) {
         let (mut writer, mut reader) = Pipe::pair();
         let app = cx.read(|cx| cx.to_async());
-        let chunk = "x".repeat(MAX_MESSAGE / 128 - 3);
-        let mut rows = vec![chunk.as_str(); 128];
+        let chunk: Arc<str> = "x".repeat(MAX_MESSAGE / 128 - 3).into();
+        let mut rows = vec![chunk.clone(); 128];
         cx.foreground_executor().block_test(async {
-            let error = send(&mut writer.tx, &rows, &app).await.unwrap_err();
+            let error = send(&mut writer.tx, rows.clone(), &app).await.unwrap_err();
             assert!(error.to_string().contains("paged message is too large"));
             assert!(reader.rx.next().now_or_never().is_none());
 
-            rows[0] = &chunk[1..];
+            rows[0] = chunk[1..].into();
             let tx = async {
-                send(&mut writer.tx, &rows, &app).await.unwrap();
+                send(&mut writer.tx, rows, &app).await.unwrap();
                 drop(writer);
             };
             let rx = reader
@@ -138,7 +143,10 @@ mod tests {
         assert!(read.as_mut().now_or_never().is_none());
         cx.executor().advance_clock(IDLE);
         let error = cx.foreground_executor().block_test(read).unwrap_err();
-        assert_eq!(error.to_string(), "host connection timed out");
+        assert_eq!(
+            error.to_string(),
+            "The other machine did not answer in time"
+        );
     }
 
     #[gpui::test]
@@ -147,7 +155,7 @@ mod tests {
         let app = cx.read(|cx| cx.to_async());
         let value = "💬".repeat(PAGE);
         cx.foreground_executor().block_test(async {
-            let tx = send(&mut writer.tx, &value, &app);
+            let tx = send(&mut writer.tx, value.clone(), &app);
             let rx = async {
                 let mut frames = Vec::new();
                 while let Some(frame) = reader.rx.next().await {

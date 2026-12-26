@@ -1,5 +1,5 @@
 use detached_core::council::debate;
-use detached_core::council::record::{self, End, Found, Gate, Of, State};
+use detached_core::council::record::{self, End, Ending, Found, Of, State};
 use detached_core::council::run::{Over, Start};
 use detached_core::host::{Judged, Severity};
 
@@ -8,7 +8,8 @@ pub fn title(s: &Start) -> String {
     title_parts(&s.mode, &s.branch, &s.over)
 }
 
-pub(super) fn title_of(mode: &str, s: &record::Subject) -> String {
+/// The same of a recorded one.
+pub fn title_of(mode: &str, s: &record::Subject) -> String {
     let over = match &s.of {
         Of::Branch => Over::Branch,
         Of::Mr { number, .. } => Over::Mr(*number),
@@ -47,21 +48,7 @@ pub(crate) fn summary(
     failed: Option<&str>,
     live: bool,
 ) -> String {
-    let degraded = (s.participants.iter()).any(|p| p.status == record::Status::Degraded);
-    let outcome = match (failed, &s.ended) {
-        (Some(why), _) => format!("stopped: {why}"),
-        (_, Some(End::Done { gate: None })) if degraded => "degraded".into(),
-        (_, Some(End::Done { gate: None })) => "done".into(),
-        (_, Some(end @ End::Done { gate: Some(g) })) => {
-            let how = match degraded || *g == Gate::Incomplete {
-                true => "degraded",
-                false => "done",
-            };
-            format!("{how}: {}", ended(end))
-        }
-        (_, Some(end)) => format!("stopped: {}", ended(end)),
-        (_, None) => "stopped".into(),
-    };
+    let outcome = failed.map_or_else(|| ended(s), |why| format!("Failed: {why}"));
     let mut text = format!("Council {run} ({title}): {outcome}.\n");
     let details = match live {
         true => format!("Details: councils(run: \"{run}\")"),
@@ -216,20 +203,15 @@ fn cut(t: &str, n: usize) -> String {
 }
 
 /// How a run ended, in words.
-pub fn ended(end: &End) -> String {
-    match end {
-        End::Done { gate: None } => "done".into(),
-        End::Done {
-            gate: Some(Gate::Ship),
-        } => "ship".into(),
-        End::Done {
-            gate: Some(Gate::Block),
-        } => "do not ship".into(),
-        End::Done {
-            gate: Some(Gate::Incomplete),
-        } => "incomplete: not every participant reported".into(),
-        End::Cancelled => "cancelled".into(),
-        End::Failed { reason } => format!("failed: {reason}"),
-        End::Interrupted => "interrupted".into(),
-    }
+pub fn ended(s: &State) -> String {
+    let Some(ending) = s.ending() else {
+        return "Ended".into();
+    };
+    let why = match (ending, &s.ended) {
+        (_, Some(End::Failed { reason })) => reason,
+        (Ending::Failed, _) => "no reviewer reported",
+        (Ending::Incomplete, _) => "not every reviewer reported",
+        _ => return ending.word().into(),
+    };
+    format!("{}: {why}", ending.word())
 }

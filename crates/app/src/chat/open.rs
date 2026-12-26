@@ -1,4 +1,5 @@
 mod control;
+mod ended;
 pub(super) mod history;
 mod rename;
 
@@ -17,7 +18,8 @@ use super::tabs::{find, next_owned_number, open, owned_here, registered, session
 use crate::dock;
 use crate::pages::{self, Work};
 pub(super) use control::active_stoppable;
-pub(crate) use control::{answer, command, connected, route, stop};
+pub(crate) use control::{answer, command, connected, route, stop, try_command};
+pub(super) use ended::bring_back;
 
 /// The local chat on `repo` numbered `n`, made for its owner by `owner_of` when there is none.
 pub fn session(repo: &str, n: u32, cx: &mut App) -> Entity<Chat> {
@@ -614,28 +616,4 @@ fn fresh_for(repo: &str, all_repos: Option<bool>, cx: &mut App) -> u32 {
         )
         .max()
         .map_or(0, |n| n + 1)
-}
-
-pub(super) fn end(
-    repo: &str,
-    n: u32,
-    owner: Option<&(String, String)>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let scope = Workspace::get(cx).scope().id().clone();
-    if !scope.is_local() {
-        return;
-    }
-    let chat = match owner {
-        Some((workspace, workset)) => {
-            model::find(&ScopeId::local(workspace.clone()), workset, repo, n, cx)
-        }
-        None => find(repo, n, cx),
-    };
-    if let Some(chat) = chat {
-        model::close(&chat, cx);
-    }
-    let repo = repo.into();
-    dock::close_chat(owner, &Doc::Chat { repo, n }, window, cx);
 }

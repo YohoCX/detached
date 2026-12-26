@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::Path;
 
+use crate::archive::{history, row};
 use crate::common::*;
 use detached_app::{dock, files, panel};
 use detached_core::adapters::{self, CLAUDE, CouncilStart};
@@ -24,7 +25,9 @@ const DRAFT_TEXT: &str = "Unsaved draft: Tracked local change\n";
 
 fn switch_workspace(app: &mut VisualTestContext, name: &str, id: &str) {
     pick_place(app, name);
-    wait_until(app, |app| app.workspace(|w, _| w.id() == Some(id)));
+    wait_until(app, |app| {
+        app.workspace(|w, cx| w.view(cx).id() == Some(id))
+    });
 }
 
 fn label(app: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
@@ -143,27 +146,12 @@ fn workspace_finish_keeps_the_other_workspace_running_and_preserves_its_own_repo
     switch_workspace(&mut app, "Default", &ws);
     app.click(format!("sessions.row.{}", busy.id));
     wait_until(&mut app, |app| {
-        app.workspace(|w, _| w.session_id() == busy.id)
+        app.workspace(|w, cx| w.view(cx).session_id() == busy.id)
     });
     start_process(&mut app, checkout_path);
 
     let brief = "fake: wait finish-workspace; say Worker should stay stopped";
     let request = json!({"action": "work", "args": {"repo": checkout_path, "brief": brief}});
-    let owner = (ws.clone(), busy.id.clone());
-    let approved = sessions::mission::propose(
-        &app.sb.state,
-        &owner,
-        mission_fixture(std::slice::from_ref(&request)),
-    )
-    .unwrap();
-    sessions::mission::approve(
-        &app.sb.state,
-        &owner,
-        approved.revision,
-        "Test owner".into(),
-        1,
-    )
-    .unwrap();
     let scratch = sessions::chat_root(&app.sb.state, &ws, &busy.id)
         .unwrap()
         .join("conductor");
@@ -230,6 +218,9 @@ fn workspace_finish_keeps_the_other_workspace_running_and_preserves_its_own_repo
         assert!(left.iter().any(|row| row.contains(expected)), "{left:?}");
     }
     assert!(left.iter().all(|row| !row.contains("neighbor")), "{left:?}");
+    app.click("work.finish.words");
+    app.click(("work.finish.summary", 0usize));
+    app.input("Finish this workspace");
     app.click("work.finish.back");
     assert!(app.find("work.finish.sheet").is_none());
     assert!(finish::list(&app.sb.state, &ws).unwrap().is_empty());
@@ -238,10 +229,10 @@ fn workspace_finish_keeps_the_other_workspace_running_and_preserves_its_own_repo
     assert!(running(&mut app, &neighbor_scope, neighbor_path));
 
     act(&mut app, "work.finishAll");
-    wait_until(&mut app, |app| app.find("work.finish.words").is_some());
-    app.click("work.finish.words");
-    app.click(("work.finish.summary", 0usize));
-    app.input("Finish this workspace");
+    wait_until(&mut app, |app| {
+        summary_fields(app)[0] == "Finish this workspace"
+    });
+    wait_until(&mut app, |app| ready(app, "work.finish.start"));
     app.click("work.finish.start");
     let store = Store::open(&app.sb.state).unwrap();
     let report = || -> Option<Message> {
@@ -265,6 +256,8 @@ fn workspace_finish_keeps_the_other_workspace_running_and_preserves_its_own_repo
     assert_eq!(record.target, Target::Workspace);
     assert!(record.completed.is_some() && record.stopped_work);
     assert_eq!(record.summary.goal, "Finish this workspace");
+    let note = scope.ui_key("finish.note", &[sessions::MAIN]);
+    assert!(app.update(|_, cx| kernel::ui_state::value(&note, cx).is_none()));
     for id in [&busy.id, &empty.id] {
         assert!(sessions::get(&core, &ws, id).unwrap().archived.is_some());
     }
@@ -346,28 +339,16 @@ fn workspace_finish_keeps_the_other_workspace_running_and_preserves_its_own_repo
     drop(window);
     let mut next = cx.new_app();
     let mut app = boot_app(&mut next, &sb);
-    act(&mut app, "work.history");
-    let link = format!(
-        "work.history.job.{}.{}",
-        record.id,
-        record
-            .jobs
-            .iter()
-            .position(|job| matches!(job, Job::Archive { session, .. } if *session == busy.id))
-            .unwrap()
-    );
-    wait_until(&mut app, |app| app.find(link.clone()).is_some());
-    let worker_index = record
-        .jobs
-        .iter()
-        .position(|job| matches!(job, Job::Agent { entry: id, .. } if id == &entry))
-        .unwrap();
-    let worker_job = format!("work.history.job.{}.{worker_index}", record.id);
-    assert!(label(&mut app, worker_job).is_some_and(|row| row.ends_with(" works")));
-    app.click(link);
+    history(&mut app);
+    wait_until(&mut app, |app| row(app, &busy.name).is_some());
+    let at = row(&mut app, &busy.name).unwrap();
+    app.click(("history.mission", at));
     wait_until(&mut app, |app| {
         label(app, "history.reader").as_deref() == Some(busy.name.as_str())
             && app.find("history.bringBack").is_some()
+    });
+    wait_until(&mut app, |app| {
+        label(app, "history.note").is_some_and(|note| note.contains("Finish this workspace"))
     });
     assert_eq!(report(), Some(before_restart));
 
@@ -403,18 +384,13 @@ fn a_conductor_s_finish_fills_the_form_and_waits_for_the_owner(cx: &mut TestAppC
     let mut app = open_app_with(cx, |sb| {
         let ws = sb.state.get_settings().workspaces[0].id.clone();
         let (_, session) = sessions::new_mission(&sb.state, Some(&ws)).unwrap();
-        let owner = (ws.clone(), session.id.clone());
-        let brief = sessions::mission::Brief {
-            goal: "Faster search".into(),
-            ..Default::default()
-        };
-        sessions::mission::propose(&sb.state, &owner, brief).unwrap();
         let item = |title: &str| sessions::tasks::Item {
             title: Some(title.into()),
             ..Default::default()
         };
         let items = vec![item("Parse"), item("Test")];
         let edit = sessions::tasks::Edit {
+            goal: Some("Faster search".into()),
             items,
             ..Default::default()
         };
@@ -470,6 +446,9 @@ fn a_conductor_s_finish_fills_the_form_and_waits_for_the_owner(cx: &mut TestAppC
     wait_until(&mut app, |app| {
         summary_fields(app) == ["Faster search", "Index built", "make check", "- Test"]
     });
+    app.click(("work.finish.summary", 2usize));
+    app.press("secondary-a");
+    app.input("Tried by hand");
     app.click("work.finish.back");
     wait_until(&mut app, |app| {
         app.update(|_, cx| conductor.read(cx).state == State::Idle)
@@ -485,7 +464,10 @@ fn a_conductor_s_finish_fills_the_form_and_waits_for_the_owner(cx: &mut TestAppC
 
     app.update(|_, cx| conductor.update(cx, |run, cx| run.prompt(prompt.clone(), cx)));
     wait_until(&mut app, |app| app.find("work.finish.start").is_some());
-    wait_until(&mut app, |app| summary_fields(app)[1] == "Index built");
+    wait_until(&mut app, |app| {
+        summary_fields(app) == ["Faster search", "Index built", "Tried by hand", "- Test"]
+    });
+    wait_until(&mut app, |app| ready(app, "work.finish.start"));
     app.click("work.finish.start");
     wait_until(&mut app, |app| {
         assert_eq!(label(app, "work.finish.error"), None);
@@ -506,39 +488,26 @@ fn a_conductor_s_finish_fills_the_form_and_waits_for_the_owner(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn finish_sheet_scrolls_long_history_and_pins_actions_in_short_viewport(cx: &mut TestAppContext) {
+fn a_workspace_without_missions_has_nothing_to_finish(cx: &mut TestAppContext) {
+    let app = &mut open_app(cx);
+    app.click("page.history");
+    app.click("history.more");
+    app.click("work.finishAll");
+    let says = "There are no missions to finish.".to_owned();
+    wait_until(app, |app| {
+        row_texts(app, "work.finish.sheet").contains(&says)
+    });
+    assert!(!ready(app, "work.finish.start"));
+    assert!(app.find("work.finish.words").is_none());
+}
+
+#[gpui_kit::test]
+fn finish_sheet_pins_its_actions_in_a_short_window(cx: &mut TestAppContext) {
     let mut app = open_app_with(cx, |sb| {
         sb.state.change_text_size(|_| 130).unwrap();
         let ws = sb.state.get_settings().workspaces[0].id.clone();
-        for i in 0..6 {
-            let set = sessions::new_mission(&sb.state, Some(&ws)).unwrap().1;
-            let record = finish::edit(
-                &sb.state,
-                &ws,
-                finish::Edit::Begin {
-                    target: Target::Session(set.id.clone()),
-                    summary: finish::Summary {
-                        goal: format!("Goal {i} with a long summary line"),
-                        outcome: format!("Outcome {i} completed cleanly"),
-                        checks: "cargo test -p detached-app".into(),
-                        remaining: String::new(),
-                    },
-                    jobs: vec![Job::Tabs {
-                        session: set.id.clone(),
-                    }],
-                },
-            )
-            .unwrap();
-            finish::edit(
-                &sb.state,
-                &ws,
-                finish::Edit::Record {
-                    id: record.id,
-                    key: format!("tabs:{}", set.id),
-                    outcome: Outcome::Confirmed("Tabs closed".into()),
-                },
-            )
-            .unwrap();
+        for _ in 0..6 {
+            sessions::new_mission(&sb.state, Some(&ws)).unwrap();
         }
     });
     app.simulate_resize(size(px(900.), px(460.)));
@@ -563,14 +532,45 @@ fn finish_sheet_scrolls_long_history_and_pins_actions_in_short_viewport(cx: &mut
 
     app.click("work.finish.back");
     assert!(app.find("work.finish.sheet").is_none());
+}
 
-    act(&mut app, "work.history");
-    wait_until(&mut app, |app| app.find("work.finish.sheet").is_some());
-    let panel = app.find("work.finish.sheet").unwrap().bounds();
-    assert!(
-        panel.size.height <= px(460.),
-        "history sheet clamped to viewport: {panel:?}"
-    );
+#[gpui_kit::test]
+fn cancel_lets_a_stopped_finish_go(cx: &mut TestAppContext) {
+    let mut fixture = None;
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let set = sessions::new_mission(&sb.state, Some(&ws)).unwrap().1;
+        let begin = finish::Edit::Begin {
+            target: Target::Session(set.id.clone()),
+            summary: finish::Summary::default(),
+            jobs: vec![Job::Tabs {
+                session: set.id.clone(),
+            }],
+        };
+        let record = finish::edit(&sb.state, &ws, begin).unwrap();
+        let failed = finish::Edit::Record {
+            id: record.id,
+            key: record.jobs[0].key(),
+            outcome: Outcome::Failed("The tabs did not close".into()),
+        };
+        finish::edit(&sb.state, &ws, failed).unwrap();
+        fixture = Some((ws, set.id));
+    });
+    let (ws, set) = fixture.unwrap();
+    app.workspace(|w, cx| w.switch_session(&set, cx));
+    settle(app);
+    let core = app.update(|_, cx| kernel::core(cx).clone());
+    act(app, "work.finish");
+    wait_until(app, |app| {
+        label(app, "work.finish.start").as_deref() == Some("Go on")
+    });
+    app.click("work.finish.back");
+    wait_until(app, |app| app.find("work.finish.sheet").is_none());
+    wait_until(app, |_| finish::list(&core, &ws).unwrap().is_empty());
+    act(app, "work.finish");
+    wait_until(app, |_| {
+        sessions::get(&core, &ws, &set).unwrap().archived.is_some()
+    });
 }
 
 #[gpui_kit::test]
@@ -617,7 +617,7 @@ fn a_mission_whose_worktree_is_gone_says_so_and_is_archived_or_finished(cx: &mut
     removed(&mut app, &set.id, &wt);
     app.click("mission.archive");
     wait_until(&mut app, |app| {
-        archived(&set.id) && app.workspace(|w, _| w.session_id() == sessions::MAIN)
+        archived(&set.id) && app.workspace(|w, cx| w.view(cx).session_id() == sessions::MAIN)
     });
 
     removed(&mut app, &set2.id, &wt2);
@@ -689,7 +689,7 @@ fn agent_finish_session_action_removes_worktree_and_archives(cx: &mut TestAppCon
             .is_some()
     );
     assert_eq!(
-        app.workspace(|w, _| w.session_id().to_owned()),
+        app.workspace(|w, cx| w.view(cx).session_id().to_owned()),
         sessions::MAIN
     );
     assert!(app.update(|_, cx| {

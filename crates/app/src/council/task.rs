@@ -1,9 +1,10 @@
 //! A task of Council: its rounds, the newest first, each with what became of its findings.
 
+use detached_core::council::record::Ending;
 use detached_core::council::track::Track;
 use detached_core::council::{Counts, Run, ThreadMark};
 use gpui_kit::relative;
-use kernel::calls::Scope;
+use kernel::calls::{CouncilAction, CouncilRef, Scope};
 use kit::basis::{heading, scroll, small, tiny};
 use kit::controls::dot;
 use kit::patterns::{ListRow, banner, empty, list_row};
@@ -56,6 +57,20 @@ pub(crate) fn open(repo: &str, task: &str, round: &str, finding: Option<&str>, c
     let scope = Workspace::get(cx).scope().id().clone();
     let doc = round_doc(&scope, repo, task, round, finding, cx);
     Workspace::global(cx).update(cx, |w, cx| w.show(doc, cx));
+}
+
+/// Takes the findings of a run off what waits, on the machine that has it; an older one keeps them.
+pub(crate) fn read(scope: &Scope, [repo, task, run]: [&str; 3], cx: &mut App) {
+    if scope.is_older() {
+        return;
+    }
+    let run = CouncilRef {
+        repo: repo.into(),
+        task: task.into(),
+        run: run.into(),
+    };
+    let route = super::live::current_route(scope, cx);
+    super::live::report(route.council_action(cx, run, CouncilAction::Seen), cx);
 }
 
 pub(crate) fn round_doc(
@@ -186,7 +201,7 @@ impl TaskView {
         let start = rounds.next(&self.task).filter(|_| next && !self.read_only);
         let start = start.map(|s| {
             let once = if s.untrusted {
-                "untrusted this once, "
+                "read-only this once, "
             } else {
                 ""
             };
@@ -264,7 +279,14 @@ impl TaskView {
         kernel::ui_state::get(&self.fold_key(round), cx).unwrap_or(false)
     }
 
-    fn round_row(&self, run: &Run, counts: Counts, most: usize, cx: &Context<Self>) -> ListRow {
+    fn round_row(
+        &self,
+        run: &Run,
+        counts: Counts,
+        ending: Option<Ending>,
+        most: usize,
+        cx: &Context<Self>,
+    ) -> ListRow {
         let name = &run.round;
         let key = self.fold_key(name);
         let expanded = self.expanded(name, cx);
@@ -272,11 +294,14 @@ impl TaskView {
             0 => "–".into(),
             at => crate::util::ago_text(at / 1000, crate::util::now()),
         };
-        let found = finding::counted(counts);
+        let found = finding::result(counts, ending);
         let who = who(run);
         let label = format!("{name} · {who} · {found} · {time}");
-        let degraded = run.participants.iter().any(|p| p.degraded) || !run.warnings.is_empty();
-        let degraded = degraded.then(|| dot(Tone::Waits, "An agent failed or gave a warning"));
+        let mark = match ending {
+            Some(Ending::Failed) => Some(dot(Tone::Bad, "Failed")),
+            _ => finding::troubled(run)
+                .then(|| dot(Tone::Waits, "An agent failed or gave a warning")),
+        };
         let bar = column()
             .id(SharedString::from(format!("council.task.bar.{name}")))
             .test_support()
@@ -300,7 +325,7 @@ impl TaskView {
         .tip(label.clone())
         .says(label)
         .leading(fold.size(CHEVRON))
-        .facts(row().flex_none().children(degraded).child(bar))
+        .facts(row().flex_none().children(mark).child(bar))
         .action(open)
         .on_click(cx.listener(move |view, e: &ClickEvent, w, cx| {
             if e.click_count() > 1 {
@@ -315,6 +340,7 @@ impl TaskView {
     /// A round, with what became of its findings while it is unfolded, and the fixes after it.
     fn round(
         &self,
+        rounds: &Rounds,
         task: &kernel::council::Task,
         i: usize,
         run: &Run,
@@ -322,6 +348,10 @@ impl TaskView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let name = &run.round;
+        let at = (run.task.clone(), name.clone());
+        let scope = self.scope.id();
+        let live = kernel::council::live::find_in(scope, cx, &self.repo, &self.task, name);
+        let ending = finding::ending(run, rounds.records.get(&at), live.is_some());
         let findings = run.findings.iter().filter(|_| self.expanded(name, cx));
         let findings = findings.map(|f| {
             let fate = fate(task, i, &f.id);
@@ -347,7 +377,7 @@ impl TaskView {
         column()
             .min_w_0()
             .gap_0()
-            .child(self.round_row(run, task.counts[i], most, cx))
+            .child(self.round_row(run, task.counts[i], ending, most, cx))
             .child(
                 column()
                     .gap_0()
@@ -374,7 +404,7 @@ impl Render for TaskView {
                 let shown = shown.filter_map(|(i, name)| {
                     let of = |r: &&Run| r.task == self.task && &r.round == name;
                     let run = rounds.runs.iter().find(of)?;
-                    Some(self.round(task, i, run, most, cx))
+                    Some(self.round(rounds, task, i, run, most, cx))
                 });
                 let shown: Vec<_> = shown.collect();
                 column()

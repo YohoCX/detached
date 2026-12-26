@@ -1,22 +1,146 @@
-//! What Councils found in the mission's repositories and nobody closed yet.
+//! The mission's Councils, and what they found and nobody closed yet.
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 
+use detached_core::council::Run;
+use detached_core::council::record::{Ending, State};
 use gpui_kit::{App, Context, SharedString};
+use kernel::calls::{CouncilAction, CouncilRef};
+use kernel::council::live::{self, Council, Phase};
+use kernel::council::owner::council_mission;
 use kernel::council::{self as rounds, Rounds};
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
-use kit::patterns::ListRow;
+use kit::Tone;
+use kit::basis::Icon;
+use kit::controls::{Button, dot, icon_button};
+use kit::patterns::{ListRow, Section, list_row, section};
 
-use super::Team;
-use crate::council;
+use super::super::mission::facts::{Facts, set};
+use super::super::mission::{LIMIT, acts, folded, set_folded};
+use crate::council::{self, Prefill};
+use crate::panel;
 
 #[derive(Default)]
-pub(super) struct Councils(HashMap<String, Interest<Rounds>>);
+pub(in crate::sessions) struct Councils(HashMap<String, Interest<Rounds>>);
+
+struct Row {
+    id: CouncilRef,
+    title: String,
+    /// When it began, in Unix milliseconds.
+    at: i64,
+    runs: bool,
+    aside: String,
+    stands: (&'static str, Tone),
+}
+
+pub(super) fn stop(id: CouncilRef, cx: &mut App) {
+    let scope = Workspace::get(cx).scope().clone();
+    acts::report(scope.council_action(cx, id, CouncilAction::Stop), cx);
+}
+
+fn far(c: &Council) -> String {
+    match council::council_progress(c) {
+        _ if council::council_paused(c) => "paused".into(),
+        (_, 0) => "preparing".into(),
+        (done, all) => format!("{done} of {all} done"),
+    }
+}
+
+fn live_row(c: &Council) -> Row {
+    let runs = council::council_active(c) || council::council_paused(c);
+    let ending = match c.phase {
+        Phase::Failed(_) => Some(Ending::Failed),
+        _ => c.state.ending(),
+    };
+    let run = c.state.run(&c.task, &c.run);
+    Row {
+        id: c.id(),
+        title: c.title(),
+        at: Some(c.state.at).filter(|at| *at > 0).unwrap_or(c.asked),
+        runs,
+        aside: if runs {
+            far(c)
+        } else {
+            council::told(&run, ending)
+        },
+        stands: council::stands(&run, ending),
+    }
+}
+
+fn recorded_row(repo: &str, run: &Run, state: &State) -> Option<Row> {
+    let started = state.started.as_ref()?;
+    let ending = Some(state.ending().unwrap_or(Ending::Interrupted));
+    Some(Row {
+        id: CouncilRef {
+            repo: repo.into(),
+            task: run.task.clone(),
+            run: run.round.clone(),
+        },
+        title: live::title_of(&started.mode, &started.subject),
+        at: run.started_at,
+        runs: false,
+        aside: council::told(run, ending),
+        stands: council::stands(run, ending),
+    })
+}
+
+/// `repo` names its repository where the mission has several.
+fn draw(at: usize, row: Row, repo: Option<String>) -> ListRow {
+    let title = row.title.replace('`', "");
+    let (word, tone) = row.stands;
+    let (id, stopped) = (row.id.clone(), row.id);
+    let line = list_row(("mission.council", at), title.clone())
+        .says(format!("{title} · {}", row.aside))
+        .tip(format!("{title}\n{word}"))
+        .leading(dot(tone, word))
+        .aside(row.aside)
+        .on_click(move |_, _, cx| {
+            council::show_finding(&id.repo, &id.task, &id.run, None, cx);
+        });
+    let line = match repo {
+        Some(repo) => line.beside(repo),
+        None => line,
+    };
+    match row.runs {
+        true => line.action(
+            icon_button("stop", Icon::Stop, "Stop")
+                .on_click(move |_, _, cx| stop(stopped.clone(), cx)),
+        ),
+        false => line,
+    }
+}
+
+/// Starts a Council over the mission's branch, in the first repository that it changed.
+fn plus(facts: &Facts, cx: &App) -> Button {
+    let w = Workspace::get(cx);
+    let scope = w.scope().clone();
+    let repos = facts.repos.iter().filter(|r| !w.is_read_only(&r.path));
+    let repo = repos.min_by_key(|r| r.files(cx).is_none_or(|files| files.is_empty()));
+    let at = repo.map(|r| {
+        let target = facts
+            .row(&r.path, cx)
+            .and_then(|row| row.target.clone().ok());
+        let base = target.unwrap_or_else(|| "main".into());
+        (r.path.clone(), Prefill::Branch(base))
+    });
+    let label = match at {
+        Some(_) => "Start a Council",
+        None => "A Council needs a repository in the mission",
+    };
+    icon_button("mission.councils.add", Icon::Plus, label)
+        .disabled(at.is_none())
+        .on_click(move |_, w, cx| {
+            if let Some((repo, over)) = at.clone() {
+                council::open_form(scope.clone(), repo, over, w, cx);
+            }
+        })
+}
 
 impl Councils {
-    pub fn follow(&mut self, cx: &mut Context<Team>) {
+    pub fn follow<V: 'static>(&mut self, cx: &mut Context<V>) {
         let repos: Vec<_> = (Workspace::get(cx).session_repos().iter())
             .map(|r| r.path.clone())
             .collect();
@@ -29,12 +153,79 @@ impl Councils {
         }
     }
 
+    fn loaded<'a>(&self, repo: &str, cx: &'a App) -> Option<&'a Rounds> {
+        self.0.get(repo)?.loaded(cx)?.value.as_ref()
+    }
+
+    /// All that run, then the latest round of each other task, the newest first.
+    fn rows(&self, cx: &App) -> Vec<Row> {
+        let w = Workspace::get(cx);
+        let (scope, id) = (w.scope().id(), w.session_id());
+        let recorded = w.session_checkouts().filter_map(|repo| {
+            let all = self.loaded(&repo.path, cx)?;
+            let ours = |r: &&Run| all.belongs_to(&r.task, &r.round, &repo.path, Some(id), cx);
+            Some(all.runs.iter().filter(ours).filter_map(|r| {
+                let state = all.records.get(&(r.task.clone(), r.round.clone()))?;
+                Some((state.ended.is_some(), recorded_row(&repo.path, r, state)?))
+            }))
+        });
+        let recorded: Vec<_> = recorded.flatten().collect();
+        let ended = |run: &str| recorded.iter().any(|(ended, r)| *ended && r.id.run == run);
+        let mut rows: Vec<_> = (live::all_in(scope, cx).iter())
+            .map(|c| c.read(cx))
+            .filter(|c| council_mission(scope, c, cx).0 == id && !ended(&c.run))
+            .map(live_row)
+            .collect();
+        for (_, row) in recorded {
+            if rows.iter().all(|r| r.id.run != row.id.run) {
+                rows.push(row);
+            }
+        }
+        rows.sort_by_key(|r| Reverse((r.runs, r.at)));
+        let mut seen = HashSet::new();
+        rows.retain(|r| seen.insert((r.id.repo.clone(), r.id.task.clone())) || r.runs);
+        rows
+    }
+
+    pub fn any(&self, cx: &App) -> bool {
+        !self.rows(cx).is_empty()
+    }
+
+    /// None in the plain checkouts.
+    pub fn group(&self, facts: &Facts, cx: &App) -> Option<Section> {
+        set(cx)?;
+        let head = section("mission.councils", "Councils").action(plus(facts, cx));
+        let mut rows = self.rows(cx);
+        if rows.is_empty() {
+            return Some(head);
+        }
+        let (all, run) = (rows.len(), rows.iter().filter(|r| r.runs).count());
+        rows.truncate(LIMIT);
+        let several = facts.repos.len() > 1;
+        let rows = rows.into_iter().enumerate().map(|(at, row)| {
+            let repo = several.then(|| Workspace::get(cx).name_of(&row.id.repo).to_owned());
+            draw(at, row, repo)
+        });
+        let more = (all > LIMIT).then(|| {
+            list_row("mission.councils.all", "All Councils")
+                .on_click(|_, w, cx| panel::open_tool("council", w, cx))
+        });
+        let said = [(run, "running"), (all - run, "ended")];
+        let said = said.iter().filter(|(n, _)| *n > 0);
+        let said: Vec<_> = said.map(|(n, word)| format!("{n} {word}")).collect();
+        Some(
+            head.summary(said.join(", "))
+                .folded(folded("councils", false, cx))
+                .on_fold(|to, w, cx| set_folded("councils", to, w, cx))
+                .rows(rows.chain(more)),
+        )
+    }
+
     pub fn findings(&self, cx: &App) -> Vec<ListRow> {
         let w = Workspace::get(cx);
         let mut rows = Vec::new();
         for repo in w.session_repos() {
-            let all = self.0.get(&repo.path).and_then(|i| i.loaded(cx));
-            let Some(all) = all.and_then(|r| r.value.as_ref()) else {
+            let Some(all) = self.loaded(&repo.path, cx) else {
                 continue;
             };
             for (task, entry) in &all.tasks {

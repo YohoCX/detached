@@ -37,6 +37,7 @@ pub struct Composer {
     state: Entity<AreaState>,
     sign: Sign,
     works: bool,
+    stopping: bool,
     holds: bool,
     off: bool,
     buttons: [ElementId; 2],
@@ -58,6 +59,7 @@ pub fn composer(
         state: state.clone(),
         sign: Rc::new(sign),
         works: false,
+        stopping: false,
         holds: false,
         off: false,
         buttons: ["send".into(), "stop".into()],
@@ -74,6 +76,12 @@ impl Composer {
     /// The agent works: a message waits its turn or goes at once, and no message stops it.
     pub fn works(mut self, works: bool) -> Self {
         self.works = works;
+        self
+    }
+
+    /// The agent was told to stop and has not yet.
+    pub fn stopping(mut self, stopping: bool) -> Self {
+        self.stopping = stopping;
         self
     }
 
@@ -165,7 +173,7 @@ impl RenderOnce for Composer {
             .w_full()
             .text_size(text::body())
             .line_height(height::message());
-        let written = edits(&self.state, written, window, cx);
+        let written = edits(&self.state, written, None, window, cx);
         let typed = self.state.clone();
         let written = div()
             .w_full()
@@ -182,6 +190,9 @@ impl RenderOnce for Composer {
                 .disabled(empty || self.off)
                 .on_click(move |_, window, cx| act(Sent::Next, window, cx))
                 .into_any_element(),
+            (None, true, true) if self.stopping => {
+                stop(stop_id, "Stopping…").disabled(true).into_any_element()
+            }
             (None, true, true) => stop(stop_id, "Stop")
                 .on_click(move |_, window, cx| act(Sent::Stop, window, cx))
                 .into_any_element(),

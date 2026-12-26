@@ -25,10 +25,10 @@ use kernel::forge;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::ui_state;
-use kernel::workspace::Workspace;
+use kernel::workspace::{self, Workspace};
 use kit::Tone;
 use kit::basis::{Icon, column, list_keys, scroll};
-use kit::controls::{AreaState, FieldEvent, button};
+use kit::controls::{AreaState, FieldEvent, FieldState, button};
 use kit::diff::Line;
 use kit::frame::split;
 use kit::markdown::Markdown;
@@ -106,13 +106,15 @@ pub struct MrPage {
     draft: Option<(Line, Entity<Thread>)>,
     pub(super) discussion_drafts: HashMap<DraftKey, String>,
     jira: crate::jira::JiraKeyCache,
+    /// Narrows the list of files.
+    find: Entity<FieldState>,
     /// Of the list of commits or files, whose arrows pick the next one.
     list: FocusHandle,
     list_scroll: ScrollHandle,
     /// Of the page: a narrow one has the list over what is picked.
     width: Pixels,
     _hunks: Task<()>,
-    _review: Subscription,
+    _typed: [Subscription; 2],
 }
 
 /// Picks a row by its place.
@@ -165,6 +167,8 @@ impl MrPage {
             text
         });
         let typed = cx.subscribe(&review, |_, _, _: &FieldEvent, cx| cx.notify());
+        let find = cx.new(|cx| FieldState::new(window, cx).placeholder(crate::files::FIND));
+        let found = cx.subscribe(&find, |_, _, _: &FieldEvent, cx| cx.notify());
         let remote = Settings::in_scope(cx, scope.id())
             .and_then(|s| s.mr_remotes.get(&repo))
             .cloned();
@@ -221,11 +225,12 @@ impl MrPage {
             draft: None,
             discussion_drafts: HashMap::new(),
             jira: crate::jira::JiraKeyCache::default(),
+            find,
             list: cx.focus_handle().tab_stop(true),
             list_scroll: ScrollHandle::new(),
             width: Pixels::ZERO,
             _hunks: Task::ready(()),
-            _review: typed,
+            _typed: [typed, found],
         }
     }
 
@@ -434,10 +439,10 @@ impl MrPage {
                 .child(div().flex_1().min_h_0().child(picked))
                 .into_any_element();
         }
-        let size = ui_state::get::<f32>(LIST, cx).map_or(width::letters(34), px);
+        let size = workspace::kept::<f32>(LIST, cx).map_or(width::letters(34), px);
         let page = cx.weak_entity();
         split("mr.split", size, picked, list, move |size, _, cx| {
-            ui_state::set(LIST, f32::from(size), cx);
+            workspace::keep(LIST, f32::from(size), cx);
             page.update(cx, |_, cx| cx.notify()).ok();
         })
         .first()

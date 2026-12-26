@@ -7,23 +7,26 @@ use gpui_kit::{App, Context, Global, Subscription, Task, Window};
 
 pub use detached_core::types::CheckoutTarget;
 
+pub(crate) use super::branches::{
+    Chosen, all_names, branch_button, branch_pick, land, lands, remote_names, short_names,
+};
 pub(crate) use super::list::{behind, open_add};
 pub use super::picker::{RepoScope, apply_repo_scope, repo_controls, repo_menu};
-pub(crate) use super::places::LOCAL_NAME;
 pub use super::repository::{RepoTab, open, open_tab, register_tab, shown};
 
 use super::sync::{Kind, pull_button, sync_one};
-use super::{GlobalState, State, places};
+use super::{Selection, State, places};
 use kernel::activity::{Activity, Level, Notice, ToastAction};
 use kernel::calls::{BranchEdit, BranchResult, Scope, ScopeId, WorkspaceEdit};
 use kernel::invalidate;
+use kernel::own::own;
 use kernel::repo::Repo;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::controls::Button;
 
 use crate::pages::{self, Work};
-use crate::util::{folder_name, in_folder};
+use crate::util::in_folder;
 
 /// Moves the branch of `repo` forward to what its server has, and says how it went.
 pub(crate) fn pull(repo: String, cx: &mut App) {
@@ -247,7 +250,7 @@ pub(super) fn take_off(scope: &Scope, path: String, cx: &mut App) {
         edits: undo,
     };
     let said = Notice {
-        title: format!("{} is off the list", folder_name(&path)),
+        title: format!("{} is off the list", w.name_of_in(scope.id(), &path)),
         action: Some(("Undo".into(), undo)),
         duration_ms: Some(10_000),
         ..Notice::default()
@@ -280,20 +283,7 @@ fn off(path: String, folder: bool) -> WorkspaceEdit {
 }
 
 pub(crate) fn cancel_selection(cx: &mut App) {
-    if let Some(g) = cx.try_global::<GlobalState>() {
-        g.0.clone().update(cx, |s, _| s.selection.clear());
-    }
-}
-
-pub(crate) fn remove_host_scopes(host: &str, cx: &mut App) {
-    if let Some(g) = cx.try_global::<GlobalState>() {
-        g.0.clone().update(cx, |s, _| {
-            s.selection.clear();
-            s.hosts.retain(
-                |id, _| !matches!(&id.machine, kernel::calls::Machine::Host(h) if h == host),
-            );
-        });
-    }
+    own::<Selection>(cx).0.clear();
 }
 
 pub(crate) fn open_places_sessions(query: String, window: &mut Window, cx: &mut App) {

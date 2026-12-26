@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-07
+checked: 2026-12-25
 covers:
   - crates/kernel/src/remote.rs
   - crates/kernel/src/remote
@@ -17,12 +17,13 @@ covers:
 
 ## Purpose
 `Remote` subscribes a client workspace to a host kernel and projects its state: repos, worksets, chats,
-waiting rows, Council and Fix runs, plan steps, messages, settings, processes and operations. The host
+waiting rows, Council and Fix runs, messages, settings, processes and operations. The host
 authorizes endpoints, manages paired devices, runs as a service and updates itself.
 
 ## Public API
 - `Remote::connect` (over a pipe), `Remote::loopback` (in-process host), `Remote::workspace` (another
-  workspace on the same host); `Remote::get(id, cx)`, `Remote::all(cx)`.
+  workspace on the same host); `Remote::get(id, cx)`, `Remote::all(cx)`. Each workspace of a host has its own;
+  `Remote::forget(id, cx)` drops what is mirrored from one the host no longer has.
 - `Remote::scope()` is the route for calls; `state()`, `attempt()`, `retry()`, `last_seen()` and
   `LinkState` expose the link, including version mismatch and refused access.
 - `Remote::devices()` is the host's roster and pending knocks; `Remote::manage(command, cx)` sends a
@@ -42,8 +43,10 @@ authorizes endpoints, manages paired devices, runs as a service and updates itse
 2. The client checks the protocol (`Version::compatible`; a different build still links, and on a
    protocol mismatch `LinkState::Incompatible` shows both builds), applies the snapshot (reusing
    repo, chat, session and Council entities by identity), then enables calls. Client sessions are passive mirrors.
-3. The host batches changes per frame and waits for each state frame's ack. A reader that falls
-   behind gets one fresh snapshot after it acks. Resource invalidations ride the same feed.
+   `Version::level` names what a build knows within one protocol: a call above the host's level is refused here in
+   words, and a client of level 0 gets what older builds read.
+3. The host batches changes per frame, sends only the parts that changed and waits for each state frame's ack.
+   A reader that falls behind gets all that changed in one update after it acks. Resource invalidations ride the same feed.
 4. The client ignores older boot, subscription and sequence IDs; a sequence gap ends the
    subscription and the next connection starts with a full snapshot.
 5. An idle host sends a heartbeat every 3 s. After 12 s of silence the client closes calls and

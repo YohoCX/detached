@@ -8,6 +8,7 @@ use kernel::calls::ScopeId;
 use kernel::chat::when_indexed;
 use kernel::workspace::Workspace;
 
+pub(crate) use super::base_pick::{pick_base, short};
 pub(crate) use super::changes::show_all as show_changes;
 pub(crate) use super::mission::checkouts::{checkout, has_work};
 use super::mission::facts::Facts;
@@ -73,7 +74,8 @@ pub(crate) fn open_finish(id: &str, window: &mut Window, cx: &mut App) {
 
 /// Asks before the mission is deleted.
 pub(crate) fn ask_delete(set: &Workset, cx: &mut App) {
-    super::delete::ask(set, cx);
+    let scope = Workspace::get(cx).scope().clone();
+    super::delete::ask(vec![(scope, set.id.clone(), set.name.clone())], |_| (), cx);
 }
 
 /// Opens a mission on its chat and the tools it had.
@@ -161,8 +163,10 @@ pub(crate) struct NextStep {
 pub(crate) struct Step {
     pub words: SharedString,
     pub button: Option<&'static str>,
-    /// It is the merge into local main branches, where its repositories' settings send all of it.
+    /// It can be merged into local main branches, and no merge request is meant for it.
     pub local: bool,
+    /// The merge request to merge first, by its repository and number.
+    pub request: Option<(String, u64)>,
 }
 
 impl NextStep {
@@ -178,9 +182,13 @@ impl NextStep {
     pub fn get(&self, cx: &App) -> Option<Step> {
         let facts = self.facts.read(cx);
         let next = facts.next(cx).filter(|_| facts.looked(cx))?;
+        let ready = next.act == Act::Ready;
+        let mut of = next.of.iter().map(|&i| &facts.repos[i]);
+        let request = of.find_map(|r| Some((r.path.clone(), r.mr(cx)?.number)));
         Some(Step {
             button: next.act.button().map(|(_, name, _)| name),
-            local: next.act == Act::Join && facts.goes_to_main(cx),
+            local: ready && request.is_none(),
+            request: request.filter(|_| ready),
             words: next.words,
         })
     }

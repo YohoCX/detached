@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use detached_core::error::{Error, Result};
+use detached_core::said::Setup;
 use detached_core::state::AppState;
 use detached_core::types::{
     CommitSummary, CreateMr, FileChange, Hunk, JobAction, JobLogChunk, MergeRequest, MrAction,
@@ -54,6 +55,17 @@ pub enum ForgeRead {
     Hunks(DiffDoc),
 }
 
+impl ForgeRead {
+    /// Whether the forge answers it, and not the repository on disk.
+    pub(super) fn asks(&self) -> bool {
+        match self {
+            Self::PipelineHosts | Self::NeedsMrFetch { .. } | Self::Hunks(_) => false,
+            Self::Comparison { mr, head } => *head != mr.head_sha,
+            _ => true,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ForgeView {
@@ -102,7 +114,7 @@ pub struct MrDetail {
 #[derive(Serialize, Deserialize)]
 pub struct PipelineHosts {
     pub github: HashSet<String>,
-    pub setup: Option<String>,
+    pub setup: Option<Setup>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -296,7 +308,7 @@ pub(super) fn read(core: &AppState, repo: &str, read: ForgeRead) -> Result<Reply
             offset,
         } => ForgeView::Log(api::job_log_page(core, repo, &project, job, offset)?),
         ForgeRead::NewMr => ForgeView::NewMr(match setup_problem(&api::forge_hosts(core, repo)?) {
-            Some(hint) => Err(hint),
+            Some(hint) => Err(hint.into()),
             None => Ok(api::new_mr(core, repo)?),
         }),
         ForgeRead::RunOptions(project) => ForgeView::RunOptions(run_options(core, repo, project)?),

@@ -60,7 +60,9 @@ fn a_late_read_of_the_same_file_in_another_workspace_leaves_focus_in_the_shown_t
             .clone()
     });
     cx.workspace(|w, cx| w.switch(other.clone(), cx));
-    wait_until(cx, |cx| cx.workspace(|w, _| w.id() == Some(other.as_str())));
+    wait_until(cx, |cx| {
+        cx.workspace(|w, cx| w.view(cx).id() == Some(other.as_str()))
+    });
     open(cx, &repo, None, "README.md", None);
     wait_until(cx, |cx| cx.find("markdown").is_some());
     let focus = cx.update(|w, cx| w.focused(cx).unwrap());
@@ -497,10 +499,11 @@ fn visible(cx: &mut VisualTestContext, text: &str) -> bool {
 
 /// Clicks the start of `text` in the markdown view, `down` of the way down its lines.
 fn click_text(cx: &mut VisualTestContext, text: &str, down: f32) {
-    let t = painted(cx, text).into_iter().find(|t| t.visible()).unwrap();
-    let root = cx.find("markdown").unwrap().bounds().origin;
-    let b = t.bounds();
-    let at = point(b.left() + px(3.), b.top() + b.size.height * down) - root;
+    let page = cx.find("markdown").unwrap().bounds();
+    let mut texts = painted(cx, text).into_iter();
+    let t = texts.find(|t| t.visible() && page.contains(&t.bounds().origin));
+    let b = t.unwrap().bounds();
+    let at = point(b.left() + px(3.), b.top() + b.size.height * down) - page.origin;
     cx.update(|w, cx| w.click_at("markdown", at, cx));
     settle(cx);
 }
@@ -575,6 +578,28 @@ fn markdown_previews_code_diagrams_anchors_and_links_and_source_sticks(cx: &mut 
     open(cx, &lib, None, "docs/guide.md", None);
     shown(cx, "# Guide");
     assert!(cx.find("markdown").is_none(), "Source sticks");
+}
+
+#[gpui_kit::test]
+fn find_stands_in_the_menu_of_a_file_and_of_its_text(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, layout);
+    let app = cx.sb.repo("app");
+    for (path, view) in [("README.md", "markdown"), ("src/index.ts", "viewer.code")] {
+        open(cx, &app, None, path, None);
+        wait_until(cx, |cx| cx.find(view).is_some());
+        let tab = format!("doc.file.{path}");
+        cx.update(|w, cx| w.right_click(tab, cx));
+        settle(cx);
+        cx.click("find.here");
+        find_opens(cx);
+        cx.update(|w, cx| w.blur(cx));
+        act(cx, "find.here");
+        find_opens(cx);
+    }
+    cx.update(|w, cx| w.right_click("viewer.code", cx));
+    settle(cx);
+    cx.click("find.here");
+    find_opens(cx);
 }
 
 #[gpui_kit::test]
@@ -787,7 +812,7 @@ fn host_files_follow_links_and_reload_in_the_host_workspace(cx: &mut TestAppCont
     let local = cx.sb.path("repos/client/local.txt");
     cx.update(|_, cx| files::open_paths(cx, vec![local]));
     wait_until(cx, |cx| editor_text(cx).as_deref() == Some("client only"));
-    assert!(cx.workspace(|w, _| w.scope().id().is_local()));
+    assert!(cx.workspace(|w, cx| w.view(cx).scope().id().is_local()));
 }
 
 type FeedTask = gpui_kit::Task<detached_core::error::Result<()>>;

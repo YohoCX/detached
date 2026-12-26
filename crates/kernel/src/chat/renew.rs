@@ -72,7 +72,8 @@ impl Chat {
 
     /// Goes on in a new conversation with `p`, as its own agent's limit is out.
     pub(crate) fn go_on_with(&mut self, p: &'static Provider, cx: &mut Context<Self>) -> bool {
-        let limited = self.live(cx).filter(|s| s.read(cx).can_hand_over(cx));
+        let limited = self.current().cloned();
+        let limited = limited.filter(|s| s.read(cx).can_hand_over(cx));
         let Some(s) = limited.filter(|_| {
             !self.is_mirror() && p.id != self.provider.id && provider_config(cx).shows(p)
         }) else {

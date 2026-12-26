@@ -11,17 +11,18 @@ use std::time::{Duration, Instant};
 use detached_core::adapters::Provider;
 use detached_core::council::marks;
 use detached_core::council::mode::Stage;
-use detached_core::council::record::{self, End, Event, State};
+use detached_core::council::record::{self, Ending, Event, State};
 use detached_core::council::run::{Prepared, Start};
 use detached_core::error::Result;
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
 use gpui::{App, AppContext, Context, Entity, EntityId, Global, Subscription, Task, WeakEntity};
 
+use crate::activity::{Activity, Level};
 use crate::blocking;
 use crate::calls::{CouncilRef, ScopeId};
+use crate::session::Session;
 use crate::session::resources::Usage;
-use crate::session::{self, Session};
 use crate::workspace::Workspace;
 
 mod debate;
@@ -33,7 +34,7 @@ mod reach;
 mod stages;
 mod summary;
 pub(crate) use mirror::{Patch, Projection};
-pub use ops::{accept, change, close_interrupted, discard, dispose, merge, preview};
+pub use ops::{accept, change, discard, dispose, merge, preview};
 pub(crate) use ops::{append_in, close_in, preview_in, recover_in};
 #[cfg(test)]
 pub(crate) use participant::last_sentence;
@@ -43,7 +44,7 @@ pub(crate) use reach::{set_reach, set_reach_for};
 pub use stages::start;
 pub(crate) use stages::start_in;
 pub(crate) use summary::summary;
-pub use summary::{ended, title};
+pub use summary::{ended, title, title_of};
 
 const TICK: Duration = Duration::from_secs(5);
 
@@ -53,7 +54,6 @@ pub(crate) struct Councils {
     mirrors: HashMap<ScopeId, BTreeMap<String, Entity<Council>>>,
     history: HashMap<ScopeId, BTreeMap<String, u64>>,
     reach: Reach,
-    wall: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
 impl Global for Councils {}
@@ -65,17 +65,11 @@ pub(crate) fn init(cx: &mut App) {
         mirrors: HashMap::new(),
         history: HashMap::new(),
         reach: default_reach(core.clone()),
-        wall: Arc::new(record::now),
     });
     blocking::run(cx, move || {
         detached_core::council::root::clean_if_free(&detached_core::council::root::root(&core))
     })
     .detach();
-}
-
-#[cfg(test)]
-pub(crate) fn set_wall(cx: &mut App, wall: impl Fn() -> i64 + Send + Sync + 'static) {
-    cx.global_mut::<Councils>().wall = Arc::new(wall);
 }
 
 #[cfg(test)]
@@ -89,6 +83,13 @@ pub(crate) fn owners(cx: &App) -> &[Entity<Council>] {
 
 pub fn all(cx: &App) -> Vec<Entity<Council>> {
     all_in(Workspace::get(cx).scope().id(), cx)
+}
+
+/// Those of every workspace, here and on hosts.
+pub(crate) fn everywhere(cx: &App) -> impl Iterator<Item = &Entity<Council>> {
+    let councils = cx.global::<Councils>();
+    let mirrors = councils.mirrors.values().flat_map(BTreeMap::values);
+    councils.all.iter().chain(mirrors)
 }
 
 pub fn all_in(scope: &ScopeId, cx: &App) -> Vec<Entity<Council>> {
@@ -267,7 +268,7 @@ pub struct Live {
     pulse: (usize, usize),
     /// Items of the current session read.
     read: usize,
-    prompted: bool,
+    pub(super) prompted: bool,
     /// The resume failed: the next attempt starts over with its brief.
     restart: bool,
     /// This attempt's session resumed an earlier one and already has the brief.
@@ -275,6 +276,8 @@ pub struct Live {
     /// Why the previous attempt failed, sent on the resumed retry prompt.
     retry_cause: Option<String>,
     reported: bool,
+    /// Whether one of its commands was let through in the attempts before; None when it ran none.
+    ran: Option<bool>,
     raised: usize,
     counted: u64,
     recorded: Option<String>,
@@ -305,11 +308,15 @@ pub struct Council {
     events: Vec<Recorded>,
     record: Option<record::Record>,
     mirror_tokens: u64,
+    /// What its host last told of it.
+    mirrored: Option<mirror::Snapshot>,
     views: usize,
     _observe: Option<Subscription>,
     pub repo: String,
     pub task: String,
     pub run: String,
+    /// When it was asked for, in Unix milliseconds.
+    pub asked: i64,
     pub start: Start,
     /// Subject and effective finder roles from launch preview, before `RunStarted` is emitted.
     pub(crate) preview: Option<record::Subject>,
@@ -318,6 +325,8 @@ pub struct Council {
     pub askers: Vec<String>,
     told_paused: bool,
     pauses: u32,
+    /// Lines of the change at its last rounds, when every round of fixes made it bigger.
+    grew: Vec<u32>,
     pub phase: Phase,
     /// The mode's stages.
     pub graph: Vec<Stage>,
@@ -338,9 +347,10 @@ pub struct Council {
     checking: usize,
     budget: Option<u64>,
     backoffs: usize,
-    until: Option<(Instant, i64)>,
+    /// When it goes on by itself, in ms on the wall clock.
+    until: Option<u64>,
     /// The wall clock at the last tick.
-    walled: i64,
+    walled: u64,
     probed: Instant,
     queue: Vec<WriteEvent>,
     flushing: bool,
@@ -360,6 +370,7 @@ impl Council {
             repo: start.repo.clone(),
             task,
             run,
+            asked: record::now(),
             budget: start.budget,
             start,
             preview: None,
@@ -367,6 +378,7 @@ impl Council {
             askers: vec![],
             told_paused: false,
             pauses: 0,
+            grew: vec![],
             phase: Phase::Preparing,
             graph: vec![],
             state: State::default(),
@@ -374,6 +386,7 @@ impl Council {
             events: vec![],
             record: None,
             mirror_tokens: 0,
+            mirrored: None,
             views: 0,
             _observe: None,
             offline: None,
@@ -424,7 +437,7 @@ impl Council {
 
     /// When a run that waits for a limit goes on by itself, in ms; a host does not say.
     pub fn resumes_at(&self) -> Option<i64> {
-        self.until.map(|(_, at)| at).filter(|at| *at > 0)
+        self.until.filter(|at| *at > 0).map(|at| at as i64)
     }
 
     pub(crate) fn add_asker(&mut self, session: String, cx: &mut Context<Self>) {
@@ -465,26 +478,22 @@ impl Council {
     }
 
     fn emit(&mut self, e: Event, cx: &mut Context<Self>) {
-        let agent_asked = !self.askers.is_empty() || self.start.ask.is_some();
-        let said = match &e {
-            Event::Paused { reason } => Some(format!("{} paused: {reason}", self.title())),
-            Event::RunEnded(end @ End::Failed { .. }) => {
-                Some(format!("{} ended: {}", self.title(), ended(end)))
-            }
-            Event::RunEnded(end) if !agent_asked => {
-                Some(format!("{} ended: {}", self.title(), ended(end)))
-            }
+        let paused = match &e {
+            Event::Paused { reason } => Some(reason.clone()),
             _ => None,
         };
-        if let Some(text) = said {
-            let level = match &e {
-                Event::RunEnded(End::Failed { .. }) => crate::activity::Level::Error,
-                Event::Paused { .. } => crate::activity::Level::Warn,
-                _ => crate::activity::Level::Info,
-            };
-            crate::activity::Activity::global(cx).update(cx, |a, cx| a.record(level, text, cx));
-        }
+        let over = matches!(e, Event::RunEnded(_));
         self.record_event(e, None, cx);
+        let ending = self.state.ending().filter(|_| over);
+        let agent_asked = !self.askers.is_empty() || self.start.ask.is_some();
+        let (level, how) = match (paused, ending) {
+            (Some(reason), _) => (Level::Warn, format!("paused: {reason}")),
+            (_, Some(Ending::Failed)) => (Level::Error, format!("ended. {}", ended(&self.state))),
+            (_, Some(_)) if !agent_asked => (Level::Info, format!("ended. {}", ended(&self.state))),
+            _ => return,
+        };
+        let text = format!("{} {how}", self.title());
+        Activity::global(cx).update(cx, |a, cx| a.record(level, text, cx));
     }
 
     fn record_event(
@@ -663,6 +672,7 @@ fn live(
         resumed: false,
         retry_cause: None,
         reported: false,
+        ran: None,
         raised: 0,
         counted: 0,
         recorded: None,
@@ -675,31 +685,6 @@ pub fn limits(cx: &App) -> marks::Council {
     crate::settings::Settings::get(cx)
         .block(marks::BLOCK)
         .unwrap_or_default()
-}
-
-/// Room under the cap, if one is set: live participants of every council, `mine` of the one asking, and running
-/// chat and Fix turns count.
-fn room(cx: &App, me: gpui::EntityId, mine: usize) -> usize {
-    let Some(cap) = limits(cx).cap else {
-        return usize::MAX;
-    };
-    let others = owners(cx).iter().filter(|p| p.entity_id() != me);
-    let councils: usize = mine
-        + others
-            .map(|p| {
-                p.read(cx)
-                    .live
-                    .iter()
-                    .filter(|l| l.session.is_some())
-                    .count()
-            })
-            .sum::<usize>();
-    let chats = session::all(cx).filter(|s| {
-        let s = s.read(cx);
-        s.seat.as_ref().is_none_or(|s| s.who.council.is_none())
-            && s.state == session::State::Running
-    });
-    cap.saturating_sub(councils + chats.count())
 }
 
 /// Lets every other council take the room a finished participant left.

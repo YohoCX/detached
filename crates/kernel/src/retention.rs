@@ -77,12 +77,15 @@ mod tests {
         add_pair(ended_prefix);
         add_pair(legacy_prefix);
 
-        let store = Store::open(&sb.state, &repo).unwrap();
-        store.save_plan("active", &serde_json::json!({})).unwrap();
-        store.record_plan_ref("active", active_prefix).unwrap();
-        store.save_plan("ended", &serde_json::json!({})).unwrap();
-        store.record_plan_ref("ended", ended_prefix).unwrap();
-        store.finish_plan("ended").unwrap();
+        let plan = |id: &str| repo.join(".git/detached/loop").join(id);
+        for (id, prefix, file) in [
+            ("active", active_prefix, "active.json"),
+            ("ended", ended_prefix, "ended"),
+        ] {
+            std::fs::create_dir_all(plan(id)).unwrap();
+            std::fs::write(plan(id).join("refs"), format!("{prefix}\n")).unwrap();
+            std::fs::write(plan(id).join(file), "").unwrap();
+        }
 
         let folder = repo.parent().unwrap().display().to_string();
         sb.state.add_folder(None, folder).unwrap();
@@ -112,10 +115,8 @@ mod tests {
         assert!(remaining.iter().any(|r| r.starts_with(legacy_prefix)));
 
         // Once the active plan finishes, its refs survive for 7 days and then prune with legacy refs.
-        Store::open(&core, &repo)
-            .unwrap()
-            .finish_plan("active")
-            .unwrap();
+        std::fs::remove_file(plan("active").join("active.json")).unwrap();
+        std::fs::write(plan("active").join("ended"), "").unwrap();
         let t1 = SystemTime::now();
         let recent = finish(
             cx,

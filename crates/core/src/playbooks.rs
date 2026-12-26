@@ -18,20 +18,12 @@ const SCOPE: &str = "Estimate scope in work items, files and repositories likely
 
 pub const COMMON: &str = include_str!("playbooks/common.md");
 pub const STEP: &str = include_str!("playbooks/step.md");
-pub const BUILTIN_NAMES: [&str; 6] = [
-    "work",
-    "brainstorm",
-    "plan-review",
-    "loop",
-    "cookbook",
-    "conductor",
-];
+pub const BUILTIN_NAMES: [&str; 5] = ["work", "brainstorm", "plan-review", "cookbook", "conductor"];
 
-const BUILTINS: [(&str, &str); 6] = [
+const BUILTINS: [(&str, &str); 5] = [
     ("work", include_str!("playbooks/work.md")),
     ("brainstorm", include_str!("playbooks/brainstorm.md")),
     ("plan-review", include_str!("playbooks/plan-review.md")),
-    ("loop", include_str!("playbooks/loop.md")),
     ("cookbook", include_str!("playbooks/cookbook.md")),
     ("conductor", include_str!("playbooks/conductor.md")),
 ];
@@ -360,7 +352,6 @@ mod tests {
             ("work", "`work` fits"),
             ("brainstorm", "\"mode\": \"brainstorm\""),
             ("plan-review", "\"mode\": \"plan-review\""),
-            ("loop", "`resume_loop`"),
         ] {
             let text = load(name, None).unwrap();
             assert!(text.contains(expected), "{text}");
@@ -373,7 +364,7 @@ mod tests {
 
     #[test]
     fn built_in_playbooks_drop_budget_and_stay_within_size_limits() {
-        let texts: [(&str, &str, usize); 9] = [
+        let texts: [(&str, &str, usize); 8] = [
             ("common", COMMON, 220),
             (
                 "session_chat",
@@ -381,12 +372,11 @@ mod tests {
                 220,
             ),
             ("step", STEP, 170),
-            ("conductor", BUILTINS[5].1, 1000),
+            ("conductor", BUILTINS[4].1, 1000),
             ("work", BUILTINS[0].1, 200),
-            ("loop", BUILTINS[3].1, 200),
             ("brainstorm", BUILTINS[1].1, 130),
             ("plan-review", BUILTINS[2].1, 130),
-            ("cookbook", BUILTINS[4].1, 2900),
+            ("cookbook", BUILTINS[3].1, 2900),
         ];
         for (name, text, max_words) in texts {
             assert!(

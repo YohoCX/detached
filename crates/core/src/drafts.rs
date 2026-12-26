@@ -42,13 +42,16 @@ impl Key {
         Self { scope, path, local }
     }
 
+    /// The file under the path that finds its draft once its folder is gone.
+    pub fn file(&self) -> PathBuf {
+        match self.local {
+            true => normalize(&self.path),
+            false => self.path.clone(),
+        }
+    }
+
     fn slot(&self, data_dir: &Path) -> PathBuf {
-        let path = if self.local {
-            normalize(&self.path)
-        } else {
-            self.path.clone()
-        };
-        let key = format!("{}\0{}", self.scope, path.display());
+        let key = format!("{}\0{}", self.scope, self.file().display());
         slot(data_dir, &key)
     }
 

@@ -1,6 +1,7 @@
 use crate::common::*;
 use detached_app::settings;
-use detached_core::settings::repo_defaults::defaults_of;
+use detached_core::settings::Settings;
+use detached_core::settings::repo_defaults::{defaults_of, effective};
 use detached_core::skills::{BLOCK, Config};
 use detached_core::store::{Kind, RepoStore};
 use gpui_kit::TestAppContext;
@@ -13,6 +14,14 @@ fn skill(dir: &Path, text: &str) {
 
 fn label(cx: &mut TestApp, id: &'static str) -> String {
     cx.find(id).unwrap().label().unwrap().to_string()
+}
+
+/// Unfolds the skills of `repo`, the one exception, in Settings › Repositories.
+fn open_skills(cx: &mut TestApp, repo: &str) {
+    cx.update(|_, cx| settings::open_repositories(cx, Some(repo.to_owned())));
+    let toggle = ("repos.exception.skills.toggle", 0usize);
+    reveal_setting(cx, toggle);
+    cx.click(toggle);
 }
 
 #[gpui_kit::test]
@@ -37,26 +46,31 @@ fn the_skills_page_lists_each_skill_with_its_source_and_stops_reading_agents(
         );
     });
     let main = cx.sb.path("repos/main").display().to_string();
-    cx.workspace(|w, cx| w.set_current(Some(main.clone()), cx));
-    cx.update(|_, cx| settings::open(cx, "skills"));
-    wait_until(cx, |cx| cx.find("skills.Agents.lint").is_some());
-    assert_eq!(label(cx, "skills.state.Local.lint"), "local");
+    open_skills(cx, &main);
+    wait_until(cx, |cx| cx.find("ex.0.skills.Agents.lint").is_some());
+    assert_eq!(label(cx, "ex.0.skills.state.Local.lint"), "local");
     assert_eq!(
-        label(cx, "skills.state.Shared.team"),
+        label(cx, "ex.0.skills.state.Shared.team"),
         "shared, waits for your yes"
     );
     assert_eq!(
-        label(cx, "skills.state.Agents.lint"),
+        label(cx, "ex.0.skills.state.Agents.lint"),
         "~/.agents, the one of local is used"
     );
     let agents = cx.sb.path("home/.agents/skills").display().to_string();
-    assert_eq!(label(cx, "skills.folder.Agents.path"), agents);
-    assert_eq!(cx.find("skills.agents").unwrap().checked(), Some(true));
-    cx.click("skills.agents");
-    wait_until(cx, |cx| cx.find("skills.Agents.lint").is_none());
-    assert_eq!(cx.find("skills.agents").unwrap().checked(), Some(false));
-    let shared = cx.settings(|s| defaults_of(s, &s.workspaces[0].id).skills);
-    assert!(!shared.agents && shared.disabled.is_empty());
+    assert_eq!(label(cx, "ex.0.skills.folder.Agents.path"), agents);
+    assert_eq!(cx.find("ex.0.skills.agents").unwrap().checked(), Some(true));
+    reveal_setting(cx, "ex.0.skills.agents");
+    cx.click("ex.0.skills.agents");
+    wait_until(cx, |cx| cx.find("ex.0.skills.Agents.lint").is_none());
+    assert_eq!(
+        cx.find("ex.0.skills.agents").unwrap().checked(),
+        Some(false)
+    );
+    let own = |s: &Settings| effective(s, &s.workspaces[0].id, &main).skills;
+    let own = cx.settings(own);
+    assert!(own.is_own() && !own.value.agents && own.value.disabled.is_empty());
+    assert!(cx.settings(|s| defaults_of(s, &s.workspaces[0].id).skills.agents));
 }
 
 #[gpui_kit::test]
@@ -83,14 +97,18 @@ fn the_skills_page_reads_and_edits_the_selected_host(cx: &mut TestAppContext) {
     });
     let scope = app.update(|_, cx| remote.read(cx).scope().id().clone());
     app.workspace(|w, cx| w.switch_scope(&scope, cx));
-    app.update(|_, cx| settings::open(cx, "skills"));
-    wait_until(app, |cx| cx.find("skills.Agents.host").is_some());
-    assert!(app.find("skills.Agents.client").is_none());
-    app.click("skills.agents");
+    app.update(|_, cx| settings::open_repositories(cx, None));
+    reveal_setting(app, "repos.default.skills.toggle");
+    app.click("repos.default.skills.toggle");
+    wait_until(app, |cx| cx.find("ws.skills.Agents.host").is_some());
+    assert!(app.find("ws.skills.Agents.client").is_none());
+    app.click("ws.skills.agents");
     wait_until(app, |cx| {
-        cx.find("skills.agents").and_then(|toggle| toggle.checked()) == Some(false)
+        cx.find("ws.skills.agents")
+            .and_then(|toggle| toggle.checked())
+            == Some(false)
     });
-    assert!(app.find("skills.Agents.host").is_none());
+    assert!(app.find("ws.skills.Agents.host").is_none());
     assert!(!host.read(|cx| {
         kernel::core(cx)
             .get_settings()
@@ -117,13 +135,13 @@ fn retry_recovers_a_shared_skill_and_returns_to_an_empty_list(cx: &mut TestAppCo
     let state = |cx: &mut gpui_kit::VisualTestContext| {
         format!(
             "error={:?}, loading={}, retry={:?}, team={:?}, empty={:?}, sharing={}, confirm={}",
-            cx.find("skills.error")
+            cx.find("ex.0.skills.error")
                 .and_then(|e| e.label().map(str::to_owned)),
-            cx.find("skills.loading").is_some(),
-            cx.find("skills.retry").map(|e| e.disabled()),
-            cx.find("skills.Shared.team")
+            cx.find("ex.0.skills.loading").is_some(),
+            cx.find("ex.0.skills.retry").map(|e| e.disabled()),
+            cx.find("ex.0.skills.Shared.team")
                 .and_then(|e| e.label().map(str::to_owned)),
-            cx.find("skills.empty")
+            cx.find("ex.0.skills.empty")
                 .and_then(|e| e.label().map(str::to_owned)),
             cx.find("settings.sharing").is_some(),
             cx.find("sharing.focus.team.Shared.confirm").is_some(),
@@ -133,23 +151,26 @@ fn retry_recovers_a_shared_skill_and_returns_to_an_empty_list(cx: &mut TestAppCo
     let store = root.join(".git");
     let saved = app.sb.path("parked-git");
     let name = root.display().to_string();
-    app.workspace(|w, cx| w.set_current(Some(name), cx));
     std::fs::rename(&store, &saved).unwrap();
-    app.update(|_, cx| settings::open(cx, "skills"));
-    wait_until_or(app, |cx| cx.find("skills.error").is_some(), state);
-    assert!(app.find("skills.loading").is_none());
-    assert!(app.find("skills.retry").is_some());
-    assert!(app.find("skills.Shared.team").is_none());
+    open_skills(app, &name);
+    wait_until_or(app, |cx| cx.find("ex.0.skills.error").is_some(), state);
+    assert!(app.find("ex.0.skills.loading").is_none());
+    assert!(app.find("ex.0.skills.retry").is_some());
+    assert!(app.find("ex.0.skills.Shared.team").is_none());
     std::fs::rename(&saved, &store).unwrap();
-    app.click("skills.retry");
-    wait_until_or(app, |cx| cx.find("skills.Shared.team").is_some(), state);
-    assert!(app.find("skills.error").is_none());
+    app.click("ex.0.skills.retry");
+    wait_until_or(
+        app,
+        |cx| cx.find("ex.0.skills.Shared.team").is_some(),
+        state,
+    );
+    assert!(app.find("ex.0.skills.error").is_none());
     assert_eq!(
-        label(app, "skills.state.Shared.team"),
+        label(app, "ex.0.skills.state.Shared.team"),
         "shared, waits for your yes"
     );
-    reveal_setting(app, "skills.review.Shared.team");
-    app.click("skills.review.Shared.team");
+    reveal_setting(app, "ex.0.skills.review.Shared.team");
+    app.click("ex.0.skills.review.Shared.team");
     wait_until_or(app, |cx| cx.find("settings.sharing").is_some(), state);
     reveal_setting(app, "sharing.focus.review");
     app.click("sharing.focus.review");
@@ -160,16 +181,24 @@ fn retry_recovers_a_shared_skill_and_returns_to_an_empty_list(cx: &mut TestAppCo
     );
     reveal_setting(app, "sharing.backToSkills");
     app.click("sharing.backToSkills");
-    wait_until_or(app, |cx| cx.find("skills.Shared.team").is_some(), state);
+    wait_until_or(
+        app,
+        |cx| cx.find("ex.0.skills.Shared.team").is_some(),
+        state,
+    );
     std::fs::rename(
         root.join(".detached/skills/team"),
         app.sb.path("parked-team"),
     )
     .unwrap();
-    app.click("skills.refresh");
-    wait_until_or(app, |cx| cx.find("skills.empty").is_some(), state);
-    assert_eq!(label(app, "skills.empty"), "No skills yet");
-    for stale in ["skills.error", "skills.loading", "skills.Shared.team"] {
+    app.click("ex.0.skills.refresh");
+    wait_until_or(app, |cx| cx.find("ex.0.skills.empty").is_some(), state);
+    assert_eq!(label(app, "ex.0.skills.empty"), "No skills yet");
+    for stale in [
+        "ex.0.skills.error",
+        "ex.0.skills.loading",
+        "ex.0.skills.Shared.team",
+    ] {
         assert!(app.find(stale).is_none());
     }
 }
@@ -186,14 +215,13 @@ fn skills_untrusted_review_subrow_and_long_name_hold_layout_at_130_percent(
     });
     cx.simulate_resize(gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(768.)));
     let main = cx.sb.path("repos/main").display().to_string();
-    cx.workspace(|w, cx| w.set_current(Some(main), cx));
-    cx.update(|_, cx| settings::open(cx, "skills"));
+    open_skills(cx, &main);
 
-    let row_id = format!("skills.Shared.{long}");
-    let review_id = format!("skills.review.Shared.{long}");
+    let row_id = format!("ex.0.skills.Shared.{long}");
+    let review_id = format!("ex.0.skills.review.Shared.{long}");
     wait_until(cx, |cx| cx.find(review_id.clone()).is_some());
 
-    let page = cx.find("settings.skills").unwrap().bounds();
+    let page = cx.find("ex.0.settings.skills").unwrap().bounds();
     let row_b = cx.find(row_id).unwrap().bounds();
     let review_b = cx.find(review_id).unwrap().bounds();
     assert!(
@@ -207,31 +235,6 @@ fn skills_untrusted_review_subrow_and_long_name_hold_layout_at_130_percent(
     assert!(
         review_b.right() <= page.right() + gpui_kit::px(1.),
         "The way to Sharing stays inside page: {review_b:?} vs {page:?}"
-    );
-}
-
-#[gpui_kit::test]
-fn skills_repo_picker_switches_to_other_repo_without_changing_current(cx: &mut TestAppContext) {
-    let cx = &mut open_app_with(cx, |sb| {
-        let a = repo(sb, "api");
-        let w = repo(sb, "web");
-        skill(&a.join(".detached/skills/api-only"), "api skill");
-        skill(&w.join(".detached/skills/web-only"), "web skill");
-    });
-    let api = cx.sb.path("repos/api").display().to_string();
-    let web = cx.sb.path("repos/web").display().to_string();
-    cx.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
-    cx.update(|_, cx| settings::open(cx, "skills"));
-    wait_until(cx, |cx| cx.find("skills.Shared.api-only").is_some());
-    assert!(cx.find("skills.Shared.web-only").is_none());
-
-    cx.update(|_, cx| settings::open_repo(cx, "skills", web));
-    wait_until(cx, |cx| {
-        cx.find("skills.Shared.web-only").is_some() && cx.find("skills.Shared.api-only").is_none()
-    });
-    assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
-        Some(api)
     );
 }
 
@@ -265,25 +268,26 @@ fn the_skills_page_lists_a_plugin_skill_and_its_toggle_hides_it_from_agent_read(
         plugins::accept(&sb.state, &p).unwrap();
     });
     let main = app.sb.path("repos/main").display().to_string();
-    app.workspace(|w, cx| w.set_current(Some(main), cx));
-    app.update(|_, cx| settings::open(cx, "skills"));
+    open_skills(app, &main);
     wait_until(app, |cx| {
-        cx.find("skills.Plugin.outline.find-docs").is_some()
-            && cx.find("skills.toggle.Plugin.outline.find-docs").is_some()
+        cx.find("ex.0.skills.Plugin.outline.find-docs").is_some()
+            && cx
+                .find("ex.0.skills.toggle.Plugin.outline.find-docs")
+                .is_some()
     });
     assert_eq!(
-        label(app, "skills.state.Plugin.outline.find-docs"),
+        label(app, "ex.0.skills.state.Plugin.outline.find-docs"),
         "Outline"
     );
-    assert_eq!(label(app, "skills.folder.Plugin.outline"), "Outline");
-    let folder = label(app, "skills.folder.Plugin.outline.path");
+    assert_eq!(label(app, "ex.0.skills.folder.Plugin.outline"), "Outline");
+    let folder = label(app, "ex.0.skills.folder.Plugin.outline.path");
     assert!(folder.ends_with("skills"), "{folder}");
     assert_eq!(
-        label(app, "skills.state.User.find-docs"),
+        label(app, "ex.0.skills.state.User.find-docs"),
         "~/.claude, the one of plugin is used"
     );
     assert_eq!(
-        app.find("skills.toggle.Plugin.outline.find-docs")
+        app.find("ex.0.skills.toggle.Plugin.outline.find-docs")
             .unwrap()
             .checked(),
         Some(true)
@@ -303,14 +307,14 @@ fn the_skills_page_lists_a_plugin_skill_and_its_toggle_hides_it_from_agent_read(
     let before = read_skills(app);
     assert_eq!(before["data"]["skills"][0]["name"], "find-docs");
 
-    app.click("skills.toggle.Plugin.outline.find-docs");
+    app.click("ex.0.skills.toggle.Plugin.outline.find-docs");
     wait_until(app, |cx| {
-        cx.find("skills.toggle.Plugin.outline.find-docs")
+        cx.find("ex.0.skills.toggle.Plugin.outline.find-docs")
             .and_then(|t| t.checked())
             == Some(false)
     });
     assert_eq!(
-        label(app, "skills.state.Plugin.outline.find-docs"),
+        label(app, "ex.0.skills.state.Plugin.outline.find-docs"),
         "Outline, off"
     );
 

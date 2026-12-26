@@ -15,7 +15,6 @@ use kit::controls::{Menu, icon_button, item, menu, menu_button};
 
 use super::{DocKind, DocTab, hooks};
 use crate::actions::{self, Group, Registration};
-use crate::panel::Shelf;
 
 mod close;
 mod split;
@@ -30,17 +29,14 @@ use split::{other_half, split};
 struct Panes {
     focus: HashMap<String, NodeId>,
     bounds: HashMap<NodeId, Bounds<Pixels>>,
-    asking: bool,
     history: HashMap<String, Vec<(Doc, NodeId)>>,
 }
 
 impl Global for Panes {}
 
-pub(super) fn reset_asking(cx: &mut App) {
-    if cx.try_global::<Panes>().is_some() {
-        cx.global_mut::<Panes>().asking = false;
-    }
-}
+/// Whether the window waits for an answer to one of the questions here.
+#[derive(Default)]
+struct Asking(bool);
 
 fn tree(area: &DockArea) -> Option<&PaneNode> {
     area.layout(DockPlacement::Center).map(|l| l.root())
@@ -440,6 +436,9 @@ pub(super) fn focused_tabs(a: &DockArea, cx: &App) -> (Vec<(PanelId, String)>, u
 
 /// Moves the tab in front one place along its strip.
 fn shift_tab(by: isize, w: &mut Window, cx: &mut App) {
+    if super::terminals::shift(by, w, cx) || super::file_tabs::shift(by, w, cx) {
+        return;
+    }
     super::with(cx, |a, cx| {
         let Some((node, tabs, ix)) = groups(a).into_iter().find(|g| is_focused(a, g.0, cx)) else {
             return;
@@ -553,7 +552,7 @@ fn menu_items(menu: Menu, node: NodeId, cx: &App) -> Menu {
             click(node, w, cx);
             actions::dispatch(w, cx, id);
         });
-        menu.item(act.keys(crate::keymap::chord_for(id, cx)))
+        menu.item(act.keys(crate::keymap::keys_for(id, cx)))
     })
 }
 
@@ -581,7 +580,7 @@ fn tool_items(menu: Menu, target: hooks::PaneTarget, cx: &mut App) -> Menu {
     };
     let mut tools: Vec<_> = crate::panel::tools(cx)
         .into_iter()
-        .filter(|tool| tool.shelf != Shelf::Hidden && !is_held(tool.name))
+        .filter(|tool| !is_held(tool.name))
         .collect();
     tools.sort_by_key(|tool| tool.shelf);
     tools.into_iter().fold(menu, |menu, tool| {
@@ -589,7 +588,7 @@ fn tool_items(menu: Menu, target: hooks::PaneTarget, cx: &mut App) -> Menu {
             target.focus(w, cx);
             super::open(tool.name, w, cx);
         });
-        let keys = tool.action.map(|id| crate::keymap::chord_for(id, cx));
+        let keys = tool.action.map(|id| crate::keymap::keys_for(id, cx));
         let open = open.icon(tool.icon);
         menu.item(match keys.filter(|keys| !keys.is_empty()) {
             Some(keys) => open.keys(keys),

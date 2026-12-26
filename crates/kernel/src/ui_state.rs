@@ -2,6 +2,7 @@
 //! (`sidebar.`, `size.`, `tree.`, `viewer.`, ...); ranges are the owner's to clamp.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use detached_core::settings::{FileProblem, read_json};
@@ -9,7 +10,7 @@ use detached_core::store;
 use gpui::{App, Global, Subscription, Task};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::blocking;
 use crate::doc::Doc;
@@ -20,6 +21,9 @@ const DEBOUNCE: Duration = Duration::from_millis(500);
 pub struct UiState {
     file: Option<PathBuf>,
     values: Map<String, Value>,
+    /// Grows with each change.
+    version: u64,
+    on_disk: Arc<Mutex<u64>>,
     dirty: bool,
     pending: Option<Task<()>>,
     quitting: bool,
@@ -28,13 +32,30 @@ pub struct UiState {
 
 impl Global for UiState {}
 
+impl UiState {
+    /// Writes the values as they are now, unless newer ones are on disk by the time it runs.
+    fn write(&self) -> impl FnOnce() + use<> {
+        let (file, values) = (self.file.clone(), self.values.clone());
+        let (version, on_disk) = (self.version, self.on_disk.clone());
+        move || {
+            let mut on_disk = on_disk.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(file) = file
+                && *on_disk < version
+                && write(&file, &values).is_ok()
+            {
+                *on_disk = version;
+            }
+        }
+    }
+}
+
 pub fn load(dir: &Path) -> (UiState, Option<FileProblem>) {
     let file = dir.join("ui.json");
     match read_json(&file, true) {
         Ok(values) => {
             let mut values = values.unwrap_or_default();
             let renamed = council(&mut values);
-            let dirty = archive(&mut values) || renamed;
+            let dirty = archive(&mut values) | queues(&mut values) || renamed;
             (
                 UiState {
                     file: Some(file),
@@ -90,6 +111,12 @@ pub fn value<'a>(key: &str, cx: &'a App) -> Option<&'a Value> {
     cx.try_global::<UiState>()?.values.get(key)
 }
 
+pub fn values(cx: &App) -> impl Iterator<Item = (&String, &Value)> {
+    cx.try_global::<UiState>()
+        .into_iter()
+        .flat_map(|s| &s.values)
+}
+
 /// Whether the list of names under `key` has `name`.
 pub fn has(key: &str, name: &str, cx: &App) -> bool {
     value(key, cx)
@@ -122,7 +149,8 @@ pub fn set(key: &str, value: impl Serialize, cx: &mut App) {
 
 /// Forgets `key` in memory and writes `ui.json` off the UI thread after a short debounce.
 pub fn remove(key: &str, cx: &mut App) {
-    if cx.has_global::<UiState>() && cx.global_mut::<UiState>().values.remove(key).is_some() {
+    if value(key, cx).is_some() {
+        cx.global_mut::<UiState>().values.remove(key);
         schedule_write(cx);
     }
 }
@@ -132,22 +160,16 @@ fn schedule_write(cx: &mut App) {
     if s.file.is_none() {
         return;
     }
+    s.version += 1;
     if s.quitting {
         s.pending = None;
-        if let Some(file) = &s.file {
-            let _ = write(file, &s.values);
-        }
-        return;
+        return s.write()();
     }
     let task = crate::spawn(cx, async move |cx| {
         cx.background_executor().timer(DEBOUNCE).await;
         let done = cx.update(|cx| {
-            let s = cx.try_global::<UiState>()?;
-            let file = s.file.clone()?;
-            let values = s.values.clone();
-            Some(blocking::run(cx, move || {
-                let _ = write(&file, &values);
-            }))
+            let write = cx.try_global::<UiState>()?.write();
+            Some(blocking::run(cx, write))
         });
         if let Some(done) = done {
             done.await;
@@ -167,11 +189,8 @@ pub fn flush(cx: &mut App) {
         return;
     }
     let s = cx.global_mut::<UiState>();
-    if s.pending.take().is_none() {
-        return;
-    }
-    if let Some(file) = &s.file {
-        let _ = write(file, &s.values);
+    if s.pending.take().is_some() {
+        s.write()();
     }
 }
 
@@ -277,6 +296,26 @@ fn council(values: &mut Map<String, Value>) -> bool {
     moved
 }
 
+/// A chat's queue was kept as texts beside the draft.
+fn queues(values: &mut Map<String, Value>) -> bool {
+    let mut moved = vec![];
+    for (key, value) in values.iter_mut() {
+        if let Some(chat) = key.strip_prefix("chat.kept.")
+            && let Some(Value::Array(texts)) = value.as_object_mut().and_then(|v| v.remove("queue"))
+            && !texts.is_empty()
+        {
+            let queue = texts
+                .iter()
+                .map(|text| json!({"text": text, "waits": true}));
+            let queue = json!({"queue": queue.collect::<Vec<_>>()});
+            moved.push((format!("chat.queue.{chat}"), queue));
+        }
+    }
+    let any = !moved.is_empty();
+    values.extend(moved);
+    any
+}
+
 fn renamed(key: &str) -> Option<String> {
     [("panels.", "council."), ("size.panel.", "size.council.")]
         .into_iter()
@@ -319,6 +358,21 @@ mod tests {
             flush(cx);
             init(dir.path(), cx);
             assert_eq!(get::<f64>("size.repos", cx), None);
+        });
+    }
+
+    #[gpui::test]
+    fn a_slow_write_puts_nothing_older_over_what_the_quit_wrote(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            init(dir.path(), cx);
+            set("size.repos", 320.0, cx);
+            let slow = cx.global::<UiState>().write();
+            set("size.repos", 400.0, cx);
+            flush(cx);
+            slow();
+            init(dir.path(), cx);
+            assert_eq!(get::<f64>("size.repos", cx), Some(400.0));
         });
     }
 
@@ -381,6 +435,27 @@ mod tests {
         let saved: Value =
             serde_json::from_slice(&std::fs::read(dir.path().join("ui.json")).unwrap()).unwrap();
         assert!(saved.get("council.mode").is_some(), "written back");
+    }
+
+    #[gpui::test]
+    fn the_texts_of_an_old_queue_move_to_the_queue_of_their_chat(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let old = json!({
+            "chat.kept.ws.main./r.0": {"text": "a draft", "files": ["/r/a.txt"], "queue": ["one", "two"]},
+            "chat.kept.ws.main./r.1": {"text": "", "queue": [], "cut": true},
+        });
+        std::fs::write(dir.path().join("ui.json"), old.to_string()).unwrap();
+        cx.update(|cx| {
+            init(dir.path(), cx);
+            let kept = json!({"text": "a draft", "files": ["/r/a.txt"]});
+            assert_eq!(value("chat.kept.ws.main./r.0", cx), Some(&kept));
+            let queue = json!({"queue": [
+                {"text": "one", "waits": true},
+                {"text": "two", "waits": true},
+            ]});
+            assert_eq!(value("chat.queue.ws.main./r.0", cx), Some(&queue));
+            assert_eq!(value("chat.queue.ws.main./r.1", cx), None);
+        });
     }
 
     #[gpui::test]

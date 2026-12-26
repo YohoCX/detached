@@ -123,10 +123,10 @@ pub(super) fn read_graphs(path: &Path, run: &mut Run, has_report: bool) {
                         }));
                     }
                 }
-                Err(e) => run.warnings.push(format!("{name}: {e}")),
+                Err(e) => run.warnings.push(format!("{name}: {e}").into()),
             },
             Ok(None) => {}
-            Err(e) => run.warnings.push(format!("{name}: {e}")),
+            Err(e) => run.warnings.push(format!("{name}: {e}").into()),
         }
     }
     if !has_report && run.stages.verified_available {
@@ -207,12 +207,12 @@ pub(super) fn read_graphs(path: &Path, run: &mut Run, has_report: bool) {
                     Ok(e) if e.time().is_some() => run.timeline.push(e),
                     _ => run
                         .warnings
-                        .push(format!("events line {}: invalid event or timestamp", i + 1)),
+                        .push(format!("events line {}: invalid event or timestamp", i + 1).into()),
                 }
             }
         }
         Ok(None) => {}
-        Err(e) => run.warnings.push(format!("events: {e}")),
+        Err(e) => run.warnings.push(format!("events: {e}").into()),
     }
     run.timeline.sort_by_key(Event::time);
     if run.started_at == 0 {

@@ -124,7 +124,9 @@ fn main_folder_chat_lists_repos_snapshots_touched_repos_and_skips_non_repo_folde
     let plain = f.dir.path().join("plain");
     std::fs::create_dir_all(&plain).unwrap();
     let plain_spec = Spec::new(&CLAUDE, &plain.display().to_string(), Kind::Chat);
-    let plain_session = cx.update(|cx| Session::open_scoped(plain_spec, None, vec![], cx));
+    let plain_session = cx.update(|cx| {
+        Session::open_scoped_with_plugins(plain_spec, None, vec![], PluginFilter::default(), cx)
+    });
     wait_until(cx, |cx| plain_session.read(cx).state == State::Idle);
     turn(&plain_session, "say ok", cx);
     plain_session.read_with(cx, |s, _| {

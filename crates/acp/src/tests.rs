@@ -199,7 +199,7 @@ fn closing_stdin_ends_the_adapter_quietly_and_its_own_group_child() {
     let dir = tempfile::tempdir().unwrap();
     let (adapter, rx, id) = start(dir.path());
     let [_, child] = spawn_child(&adapter, &rx, &id);
-    let pid = adapter.pid;
+    let pid = adapter.proc.pid();
     assert!(alive(child));
     drop(adapter);
     let (x, asked) = exit(&rx);
@@ -228,7 +228,7 @@ fn host() {
     let (adapter, rx, id) = start(&std::env::temp_dir());
     let [_, child] = spawn_child(&adapter, &rx, &id);
     let tmp = PathBuf::from(&file).with_extension("tmp");
-    std::fs::write(&tmp, format!("{} {child}", adapter.pid)).unwrap();
+    std::fs::write(&tmp, format!("{} {child}", adapter.proc.pid())).unwrap();
     std::fs::rename(tmp, file).unwrap();
     loop {
         std::thread::park();
@@ -354,8 +354,8 @@ fn a_tracked_session_waits_for_its_adapter_to_exit_while_the_other_adapter_stays
     spec.exit_guard = Some(Arc::new(guard));
     let tracked = acp.start(&sb.state, &spec, None, Box::new(|_| {})).unwrap();
     drop(spec);
-    let pid = tracked.live.adapter.pid;
-    assert_ne!(pid, other.live.adapter.pid);
+    let pid = tracked.live.adapter.proc.pid();
+    assert_ne!(pid, other.live.adapter.proc.pid());
     assert_eq!(exit.try_recv(), Err(mpsc::TryRecvError::Empty));
     drop(tracked);
     assert_eq!(
@@ -397,7 +397,7 @@ fn a_start_answered_after_its_adapter_exited_ends_crashed_and_the_next_starts_an
     assert!(late.try_recv().is_err());
     // `s` pins the dead adapter, as a start still on it would.
     let (next, rx) = open(&acp, &sb, None);
-    assert_ne!(next.live.adapter.pid, s.live.adapter.pid);
+    assert_ne!(next.live.adapter.proc.pid(), s.live.adapter.proc.pid());
     next.prompt(&"say anew".into()).unwrap();
     assert_eq!(said(&rx), "anew");
 }
@@ -408,7 +408,7 @@ fn an_adapter_s_exit_ends_only_its_own_sessions_and_a_shutdown_quietly() {
     let (old, old_rx) = open(&acp, &sb, None);
     testutil::install(&sb.state, "2.0.0");
     let (new, new_rx) = open(&acp, &sb, None);
-    assert_ne!(old.live.adapter.pid, new.live.adapter.pid);
+    assert_ne!(old.live.adapter.proc.pid(), new.live.adapter.proc.pid());
     old.prompt(&"die".into()).unwrap();
     until(&old_rx, |e| {
         matches!(e, backend::Event::Exited(_)).then_some(())
@@ -434,7 +434,10 @@ fn trusted_chats_have_separate_adapters_and_scratch() {
     let (acp, sb) = (Acp::default(), sandbox());
     let (first, _rx) = open(&acp, &sb, None);
     let (second, _rx) = open(&acp, &sb, None);
-    assert_ne!(first.live.adapter.pid, second.live.adapter.pid);
+    assert_ne!(
+        first.live.adapter.proc.pid(),
+        second.live.adapter.proc.pid()
+    );
     assert!(acp.adapters.lock().unwrap().is_empty());
     let scratches = std::fs::read_dir(sb.state.data_dir.join("agent-tmp"))
         .unwrap()
@@ -1280,7 +1283,10 @@ fn antigravity_chat_and_council_full_use_separate_processes_and_refuse_live_full
         _ => None,
     });
     assert_eq!(option(&council_opened.config, "mode"), Mode::Full.as_str());
-    assert_ne!(chat.live.adapter.pid, council.live.adapter.pid);
+    assert_ne!(
+        chat.live.adapter.proc.pid(),
+        council.live.adapter.proc.pid()
+    );
 
     chat.prompt(&"skip-perms".into()).unwrap();
     assert_eq!(said(&chat_rx), "false");
@@ -1320,7 +1326,10 @@ fn antigravity_chat_and_council_full_use_separate_processes_and_refuse_live_full
     assert_eq!(option(&untrusted_opened.config, "mode"), Mode::Ask.as_str());
     untrusted.prompt(&"skip-perms".into()).unwrap();
     assert_eq!(said(&untrusted_rx), "false");
-    assert_ne!(untrusted.live.adapter.pid, chat.live.adapter.pid);
+    assert_ne!(
+        untrusted.live.adapter.proc.pid(),
+        chat.live.adapter.proc.pid()
+    );
 }
 
 #[test]
@@ -1606,22 +1615,28 @@ fn a_setting_the_agent_never_acknowledges_fails_and_the_prompt_goes_on() {
 }
 
 #[test]
-fn a_stop_the_agent_ignores_ends_the_session() {
-    let (acp, sb) = (Acp::default(), codex());
-    let (open, rx, _) = codex_chat(&acp, &sb);
-    open.live.stop_ms.store(300, Ordering::SeqCst);
+fn a_kill_ends_an_adapter_deaf_to_cancel_unless_another_session_runs_on_it() {
+    let (acp, sb) = (Acp::default(), sandbox());
+    let (one, rx) = open_kind(&acp, &sb, None, Kind::Verifier);
+    let (other, other_rx) = open_kind(&acp, &sb, None, Kind::Verifier);
+    let pid = one.live.adapter.proc.pid();
+    assert_eq!(pid, other.live.adapter.proc.pid());
+    one.kill();
+    closed(&rx);
+    other.prompt(&"say still here".into()).unwrap();
+    assert_eq!(said(&other_rx), "still here");
+
     std::fs::write(sb.path("deaf-cancel"), "").unwrap();
-    open.prompt(&"stall".into()).unwrap();
-    until(&rx, |e| {
+    other.prompt(&"stall".into()).unwrap();
+    until(&other_rx, |e| {
         matches!(e, backend::Event::Update(Update::Tool(_))).then_some(())
     });
-    open.cancel();
-    let text = until(&rx, |e| match e {
-        backend::Event::Ended(Err(f), _) => Some(f.text),
-        _ => None,
-    });
-    assert!(text.contains("did not stop"), "{text}");
-    closed(&rx);
+    other.cancel();
+    other.kill();
+    closed(&other_rx);
+    assert!(!alive(pid));
+    let (next, _rx) = open_kind(&acp, &sb, None, Kind::Verifier);
+    assert_ne!(next.live.adapter.proc.pid(), pid);
 }
 
 #[test]

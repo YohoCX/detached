@@ -157,7 +157,7 @@ fn recover(request: Recovery, cx: &mut App) -> Task<Result<Value>> {
     let command = match request {
         Recovery::Devices => Command::List,
         Recovery::Invite => {
-            use crate::remote::pair::{default_host_name, local_invitation};
+            use crate::remote::pair::{local_invitation, own_name};
 
             let workspace = kernel::workspace::Workspace::get(cx)
                 .local_id()
@@ -167,8 +167,7 @@ fn recover(request: Recovery, cx: &mut App) -> Task<Result<Value>> {
                 cx,
                 || Err(kernel::app_closed()),
                 async move |cx| {
-                    let (_, invitation) =
-                        local_invitation(default_host_name(), None, workspace, cx).await?;
+                    let (_, invitation) = local_invitation(own_name(), None, workspace, cx).await?;
                     Ok(Value::String(invitation.encode()?))
                 },
             );
@@ -340,7 +339,7 @@ pub fn watch_window_close(keep_running: bool, cx: &mut App) {
             } else {
                 cx.quit();
             }
-        } else if crate::shell::main_window(cx).is_none() {
+        } else if kernel::workspace::windows(cx).is_empty() {
             crate::shell::dismiss_alerts(cx);
         } else {
             cx.global_mut::<Closing>().stay = false;

@@ -275,7 +275,10 @@ fn main() {
                     let commands = if report.as_deref() == Some("empty") {
                         json!([])
                     } else {
-                        json!([{"name": "compact", "description": "Compact the conversation"}])
+                        json!([
+                            {"name": "compact", "description": "Compact the conversation:\nkeeps what was decided and what is left to do, drops the rest"},
+                            {"name": "explain-the-last-failure", "description": "Use when a test or a build has just failed. Reads its output from the end and says what broke first, and why"},
+                        ])
                     };
                     update(
                         &out,

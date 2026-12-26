@@ -63,9 +63,10 @@ fn repo_picker_follows_current_until_pinned_and_reports_active_repo(cx: &mut Tes
         repo(sb, "api");
         repo(sb, "web");
     });
-    let (api, web) = app.workspace(|w, _| {
+    let (api, web) = app.workspace(|w, cx| {
         let find = |name| {
-            w.repos()
+            w.view(cx)
+                .repos()
                 .iter()
                 .find(|r| r.name == name)
                 .unwrap()
@@ -85,7 +86,7 @@ fn repo_picker_follows_current_until_pinned_and_reports_active_repo(cx: &mut Tes
                 id: "tab.repoProbe",
                 title: "Repo Probe",
                 icon: kit::basis::Icon::Repo,
-                shelf: Shelf::Hidden,
+                shelf: Shelf::Add(99),
                 action: None,
                 badge: None,
                 view: |_, cx| {
@@ -138,7 +139,7 @@ fn repo_picker_follows_current_until_pinned_and_reports_active_repo(cx: &mut Tes
     assert_eq!(app.find("probe.repo").unwrap().label(), Some("web"));
     assert_eq!(app.find("probe.shown").unwrap().label(), Some("web"));
     assert_eq!(
-        app.workspace(|w, _| w.current().map(String::from)),
+        app.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(api.clone())
     );
     assert_eq!(app.update(|_, cx| dock::active_repo(cx)), Some(web.clone()));
@@ -164,11 +165,11 @@ fn repo_picker_follows_current_until_pinned_and_reports_active_repo(cx: &mut Tes
     pick_item(app, "api");
     assert_eq!(app.find("probe.repo").unwrap().label(), Some("api"));
     assert_eq!(app.update(|_, cx| dock::active_repo(cx)), Some(api.clone()));
-    let probe_doc = app.workspace(|w, _| w.shown().cloned());
+    let probe_doc = app.workspace(|w, cx| w.view(cx).shown().cloned());
     app.workspace(|w, cx| {
         w.set_shown(
             Some(Doc::Plugin {
-                workspace: w.id().unwrap_or_default().into(),
+                workspace: w.view(cx).id().unwrap_or_default().into(),
                 plugin: "p".into(),
                 tab: "t".into(),
                 cwd: web.clone(),
@@ -184,7 +185,7 @@ fn repo_picker_follows_current_until_pinned_and_reports_active_repo(cx: &mut Tes
     assert_eq!(app.find("probe.repo").unwrap().label(), Some("All repos"));
     assert_eq!(app.find("probe.shown").unwrap().label(), Some("All"));
     assert_eq!(
-        app.workspace(|w, _| w.current().map(String::from)),
+        app.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(api.clone())
     );
     let chip_texts: Vec<String> = app.update(|w, cx| {
@@ -216,9 +217,10 @@ fn settings_open_repo_targets_other_repo_without_changing_current(cx: &mut TestA
             "recipe",
         );
     });
-    let (api, web) = app.workspace(|w, _| {
+    let (api, web) = app.workspace(|w, cx| {
         let find = |name| {
-            w.repos()
+            w.view(cx)
+                .repos()
                 .iter()
                 .find(|r| r.name == name)
                 .unwrap()
@@ -236,8 +238,8 @@ fn settings_open_repo_targets_other_repo_without_changing_current(cx: &mut TestA
         .display()
         .to_string();
 
-    // Open Worktrees on `web`, follow the internal link to Sharing, and accept `web`'s recipe.
-    app.update(|_, cx| settings::open_repo(cx, "worktrees", web.clone()));
+    // Open Worktrees of `web`, follow the link to Sharing, and accept `web`'s recipe.
+    open_repo_tab(app, &web, "worktrees");
     wait_until(app, |cx| cx.find("worktrees.sharing").is_some());
     app.click("worktrees.sharing");
     wait_until(app, |cx| {
@@ -255,11 +257,6 @@ fn settings_open_repo_targets_other_repo_without_changing_current(cx: &mut TestA
         cx.find("sharing.recipes.worktree.toml.Shared.accept")
             .is_none()
     });
-    assert_eq!(
-        app.workspace(|w, _| w.current().map(String::from)),
-        Some(api.clone())
-    );
-
     // Unsaved Env draft on `web` survives close, opening `api`, and swapping back to `web`.
     app.update(|_, cx| settings::open_repo(cx, "env", web.clone()));
     wait_until(app, |cx| cx.find("env.scope.row").is_some());
@@ -276,6 +273,7 @@ fn settings_open_repo_targets_other_repo_without_changing_current(cx: &mut TestA
     app.update(|_, cx| settings::close(cx));
     wait_until(app, |cx| cx.find("settings").is_none());
 
+    app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
     app.update(|_, cx| settings::open(cx, "env"));
     wait_until(app, |cx| cx.find("env.new").is_some());
     assert!(app.find("env.name").is_none());
@@ -297,7 +295,7 @@ fn settings_open_repo_targets_other_repo_without_changing_current(cx: &mut TestA
             .contains_key("web-dev")
     );
     assert_eq!(
-        app.workspace(|w, _| w.current().map(String::from)),
+        app.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(api)
     );
 }

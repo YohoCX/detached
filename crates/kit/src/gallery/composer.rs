@@ -4,8 +4,8 @@ use gpui_kit::{AnyElement, App, IntoElement, ParentElement, Styled, Window, div}
 use super::{Cell, Section};
 use crate::Tone;
 use crate::basis::{Icon, column, row, small};
-use crate::controls::{AreaState, button, icon_button};
-use crate::patterns::{Composer, agent, composer, list_row, pick};
+use crate::controls::{AreaState, button, icon_button, item, menu};
+use crate::patterns::{Composer, agent, composer, gauge, list_row, pick};
 use crate::tokens::{ICON, ICON_SMALL, space, width};
 
 fn sign(id: &str) -> AnyElement {
@@ -55,7 +55,7 @@ pub(super) fn write(
     let field = composer(id, &state, sign)
         .lead(icon_button((id, 1usize), Icon::Plus, "Add files"))
         .lead(agent((id, 2usize), "Opus 5.6", ""))
-        .lead(pick((id, 3usize), "High"))
+        .lead(pick((id, 3usize), "High").firm())
         .lead(pick((id, 4usize), "On its own"));
     column()
         .w(width::input())
@@ -79,6 +79,13 @@ pub(super) fn queue() -> impl IntoElement {
         .gap_0()
         .child(waits(1, "Then write the release notes for both repos"))
         .child(waits(2, "And check that the old index is deleted on start"))
+}
+
+fn full(n: usize, part: u64, tone: Tone) -> impl IntoElement {
+    gauge(("m.full", n), Some(part), tone)
+        .says(format!("Context {part}%"))
+        .tip(format!("{part}% of the context is full"))
+        .menu(|_| menu().item(item("m.full.files", "Files").place("48.0k")))
 }
 
 /// Where new work goes.
@@ -107,15 +114,26 @@ pub const SECTIONS: &[Section] = &[Section {
         },
         Cell {
             state: "Empty, the context is nearly full",
-            draw: |w, cx| {
-                write("m.empty", "", w, cx, |m| {
-                    m.trail(small("Context 82%").tone(Tone::Waits))
-                })
+            draw: |w, cx| write("m.empty", "", w, cx, |m| m.trail(full(1, 91, Tone::Bad))),
+        },
+        Cell {
+            state: "How full the context is",
+            draw: |_, _| {
+                row()
+                    .child(gauge("m.unknown", None, Tone::Dim).says("Context"))
+                    .child(full(2, 34, Tone::Dim))
+                    .child(full(3, 74, Tone::Waits))
+                    .child(full(4, 91, Tone::Bad))
+                    .into_any_element()
             },
         },
         Cell {
             state: "The agent works",
             draw: |w, cx| write("m.works", "", w, cx, |m| m.works(true)),
+        },
+        Cell {
+            state: "The agent stops",
+            draw: |w, cx| write("m.stops", "", w, cx, |m| m.works(true).stopping(true)),
         },
         Cell {
             state: "The agent works, messages wait",

@@ -2,18 +2,17 @@
 
 use detached_core::error::Result;
 use detached_core::sessions::acceptance::{Action, Row, Selection};
-use detached_core::types::{MergeMethod, MergeRequest, MrAction, PipelineAction, PipelineStatus};
-use futures::future::join_all;
-use gpui_kit::{App, Context, Task, Window};
+use detached_core::types::{PipelineAction, PipelineStatus};
+use gpui_kit::{App, Task, Window};
 use kernel::activity;
 use kernel::calls::ForgeEdit;
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
 use super::super::tell::tell;
+use super::facts;
 use super::facts::{Facts, RepoFacts, set};
-use super::{Mission, facts};
-use crate::panel;
+use crate::{panel, settings};
 
 /// What of a failed check's log the agent gets.
 const LOG_TAIL: usize = 12_000;
@@ -67,6 +66,11 @@ pub(in crate::sessions) fn accept(
     }
 }
 
+/// Whether the repository's check can run: there is one, and agents may work there.
+pub(in crate::sessions) fn can_run_check(row: &Row, cx: &App) -> bool {
+    row.can_check() && settings::agents_may_work(&row.repo, cx)
+}
+
 /// Gives the agent the log of the check that failed in `repo`.
 pub(super) fn fix(repo: &RepoFacts, cx: &App) {
     let checks = repo.checks(cx);
@@ -107,73 +111,6 @@ pub(super) fn resolve_prompt(repos: &[&RepoFacts], cx: &App) -> String {
     let lines: Vec<_> = lines.collect();
     let ask = "Bring the target branch in, resolve the conflicts, check the result and push.";
     format!("{ask}\n\n{}", lines.join("\n"))
-}
-
-/// How an open merge request is merged.
-#[derive(Clone, Default)]
-pub(super) struct How {
-    pub method: Option<MergeMethod>,
-    pub delete: bool,
-    /// When its checks pass.
-    pub later: bool,
-}
-
-impl How {
-    fn action(&self, mr: &MergeRequest) -> MrAction {
-        let method = self.method.clone().filter(|m| mr.merge_methods.contains(m));
-        let method = method.or_else(|| mr.merge_methods.first().cloned());
-        MrAction::Merge {
-            method: method.unwrap_or(MergeMethod::Merge),
-            delete_source_branch: self.delete && mr.can_delete_source_branch,
-            auto_merge: self.later,
-            head_sha: mr.head_sha.clone(),
-        }
-    }
-}
-
-impl Mission {
-    /// Merges the open merge requests of `repos` on their servers.
-    pub(super) fn merge(&mut self, repos: &[String], how: &How, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        let scope = Workspace::get(cx).scope().clone();
-        let facts = self.facts.read(cx);
-        let merges: Vec<_> = facts
-            .repos
-            .iter()
-            .filter(|r| repos.contains(&r.path))
-            .filter_map(|r| {
-                let mr = r.mr(cx)?;
-                let edit = ForgeEdit::Review {
-                    project: mr.target_project.clone(),
-                    number: mr.number,
-                    action: how.action(mr),
-                };
-                let done = scope.edit_forge(cx, r.path.clone(), edit);
-                let name = r.name.clone();
-                Some(async move { (name, done.await) })
-            })
-            .collect();
-        self.busy = true;
-        cx.notify();
-        kernel::spawn_entity(cx, async move |this, cx| {
-            let done = join_all(merges).await;
-            this.update(cx, |this, cx| {
-                for (name, result) in done {
-                    if let Err(error) = result {
-                        let words = format!("{name} was not merged: {error}");
-                        activity::say(words, true, cx);
-                    }
-                }
-                this.busy = false;
-                this.facts.clone().update(cx, |facts, cx| facts.refresh(cx));
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
 }
 
 /// Runs the failed checks of `repo` again, or its whole last run.

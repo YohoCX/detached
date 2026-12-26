@@ -17,10 +17,11 @@ impl Session {
         let mut shown = menu();
         if let Some(link) = self.link_at(at) {
             let target = link.target.clone();
+            let away = self.away().cloned();
             shown = shown
                 .item(
                     item("terminal.menu.open", "Open link")
-                        .on_click(move |_, cx| links::open(&link, cx)),
+                        .on_click(move |_, cx| links::open(&link, away.as_ref(), cx)),
                 )
                 .item(
                     item("terminal.menu.link", "Copy link").on_click(move |_, cx| {

@@ -19,13 +19,14 @@ pub(crate) fn upgrade(core: &AppState) -> Result<()> {
 }
 
 /// An action that is gone, and the one that does its work now.
-const MOVED: [(&str, &str); 6] = [
+const MOVED: [(&str, &str); 7] = [
     ("panel.panels", "chat.workers"),
     ("room.council", "chat.workers"),
     ("panel.council", "chat.workers"),
     ("session.new", "mission.new"),
     ("panel.overview", "waiting.show"),
     ("pane.splitRight", "pane.splitDown"),
+    ("panel.processes", "room.processes"),
 ];
 
 /// Own chords go on with what their actions became; true when `keymap.json` changed.

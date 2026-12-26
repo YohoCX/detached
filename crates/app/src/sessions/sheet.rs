@@ -4,20 +4,18 @@ use std::collections::HashMap;
 
 use detached_core::sessions::Candidate;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Div, Entity, Focusable, Global, InteractiveElement,
-    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Task, WeakEntity,
-    Window, div, prelude::FluentBuilder,
+    AnyView, App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Task, WeakEntity, Window, div,
+    prelude::FluentBuilder,
 };
 use kernel::calls::{EditSession, Scope};
+use kernel::own::{owned, set_own};
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{column, row, small, spinner_in, tiny};
 use kit::controls::{FieldEvent, FieldState, button, checkbox, field, tip};
 use kit::patterns::{banner, sheet};
 use kit::tokens::{BOX, ICON_SMALL, space};
-
-struct Controller(WeakEntity<Sheet>);
-impl Global for Controller {}
 
 pub(super) fn overlay(window: &mut Window, cx: &mut App) -> AnyView {
     let sheet = cx.new(|cx: &mut Context<Sheet>| {
@@ -33,7 +31,7 @@ pub(super) fn overlay(window: &mut Window, cx: &mut App) -> AnyView {
         .detach();
         Sheet { name, form: None }
     });
-    cx.set_global(Controller(sheet.downgrade()));
+    set_own(sheet.downgrade(), cx);
     sheet.into()
 }
 
@@ -43,7 +41,7 @@ pub(super) fn adopt(window: &mut Window, cx: &mut App) {
         return;
     }
     let scope = w.scope().clone();
-    if let Some(sheet) = cx.try_global::<Controller>().and_then(|c| c.0.upgrade()) {
+    if let Some(sheet) = owned::<WeakEntity<Sheet>>(cx).and_then(WeakEntity::upgrade) {
         sheet.update(cx, |s, cx| s.open(scope, window, cx));
     }
 }
@@ -167,12 +165,20 @@ impl Render for Sheet {
         let close = move |_: &mut Window, cx: &mut App| {
             _ = this.update(cx, |s, cx| s.close(cx));
         };
-        sheet("sessions.sheet", "Make a mission of worktrees", close)
+        sheet("sessions.sheet", "Adopt worktrees", close)
             .first(&self.name.focus_handle(cx))
             .child(field("sessions.name", &self.name, "Mission name"))
-            .child(small("Each repository keeps its branch. The mission takes the picked worktrees as its own.").dim().wraps())
+            .child(
+                small("Makes a mission of worktrees you already have. Each keeps its branch.")
+                    .dim()
+                    .wraps(),
+            )
             .child(self.found(form, cx))
-            .children(form.error.clone().map(|e| banner("sessions.error", e).tone(Tone::Bad)))
+            .children(
+                form.error
+                    .clone()
+                    .map(|e| banner("sessions.error", e).tone(Tone::Bad)),
+            )
             .act(
                 button("sessions.cancel", "Cancel")
                     .quiet()
@@ -214,10 +220,9 @@ impl Sheet {
                     .child(spinner_in(ICON_SMALL, Tone::Runs.color(cx)))
                     .child(small("Looking for worktrees…").dim()),
             ),
-            false if none => {
-                let words = "Every worktree of this workspace belongs to a mission already.";
-                d.child(small(words).dim().wraps())
-            }
+            false if none => d
+                .child(small("No worktrees here to adopt.").dim())
+                .children(rest),
             false => {
                 let rows = free.into_iter().enumerate();
                 d.children(rows.map(|(i, tree)| candidate(i, tree, form, cx)))
@@ -247,7 +252,7 @@ fn candidate(i: usize, tree: &Candidate, form: &Form, cx: &Context<Sheet>) -> Di
     let state = match tree.changes {
         None => "Its state cannot be read".into(),
         Some(0) => "No changes".into(),
-        Some(n) => kit::fmt::count(n, "changed file", "changed files"),
+        Some(n) => crate::repos::status::not_committed(n),
     };
     let (repo, path) = (tree.repo.clone(), tree.path.clone());
     let sheet = cx.entity();

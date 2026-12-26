@@ -127,11 +127,12 @@ impl<'a, T: 'static> Context<'a, T> {
     where
         T: 'static,
     {
+        let window = self.window_at_hand();
         self.app.release_listeners.insert(
             self.entity_state.entity_id,
             Box::new(move |this, cx| {
                 let this = this.downcast_mut().expect("invalid entity type");
-                on_release(this, cx);
+                cx.at_window(window, |cx| on_release(this, cx));
             }),
         )
     }
@@ -148,12 +149,15 @@ impl<'a, T: 'static> Context<'a, T> {
     {
         let entity_id = entity.entity_id();
         let this = self.weak_entity();
+        let window = self.window_at_hand();
         self.app.release_listeners.insert(
             entity_id,
             Box::new(move |entity, cx| {
                 let entity = entity.downcast_mut().expect("invalid entity type");
                 if let Some(this) = this.upgrade() {
-                    this.update(cx, |this, cx| on_release(this, entity, cx));
+                    cx.at_window(window, |cx| {
+                        this.update(cx, |this, cx| on_release(this, entity, cx))
+                    });
                 }
             }),
         )
@@ -168,9 +172,14 @@ impl<'a, T: 'static> Context<'a, T> {
         T: 'static,
     {
         let handle = self.weak_entity();
+        let window = self.window_at_hand();
         let (subscription, activate) = self.global_observers.insert_pending(
             TypeId::of::<G>(),
-            Box::new(move |cx| handle.update(cx, |view, cx| f(view, cx)).is_ok()),
+            Box::new(move |cx| {
+                cx.at_window(window, |cx| {
+                    handle.update(cx, |view, cx| f(view, cx)).is_ok()
+                })
+            }),
         );
         self.defer(move |_| activate());
         subscription

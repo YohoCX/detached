@@ -4,6 +4,8 @@ mod acts;
 mod edits;
 mod list;
 mod own_commits;
+mod pick;
+pub(crate) mod readiness;
 mod sheets;
 mod state;
 pub(super) mod tab;
@@ -18,10 +20,12 @@ use kit::tokens::width;
 use state::BranchState;
 
 use crate::window;
+pub(crate) use edits::{land, lands};
+pub(crate) use pick::{Chosen, all_names, branch_button, branch_pick, remote_names, short_names};
 
 const LIST: &str = "branches.picker";
-/// Letters of a branch the foot has room for.
-const MOST: usize = 28;
+/// Letters of a branch in the foot, where there is room for them.
+const MOST: usize = 48;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Intent {
@@ -100,12 +104,9 @@ impl Render for Widget {
             true => format!("{} · {label}", w.name_of(current)),
             false => label,
         };
-        let counts = st.map_or(vec![], |st| vec![("↑", st.ahead), ("↓", st.behind)]);
-        let counts = counts.into_iter().filter(|(_, n)| *n > 0);
-        let mut aside: Vec<_> = counts.map(|(way, n)| format!("{way}{n}")).collect();
-        if read_only {
-            aside.insert(0, "Read only".into());
-        }
+        let counts = st.and_then(|st| list::ahead_behind(st.ahead, st.behind));
+        let read = read_only.then(|| "Read only".into());
+        let aside: Vec<_> = read.into_iter().chain(counts).collect();
         let tip = format!("{label} — Branches");
         let pill = button("branches", label)
             .quiet()

@@ -2,6 +2,7 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use detached_core::said::Setup;
 use detached_core::types::{MergeRequest, MrFilter, MrState, PipelineStatus};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -19,13 +20,14 @@ use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, column, divider, filter_keys, list, list_keys, row, scroll, tiny, title};
 use kit::controls::{
-    Button, FieldEvent, FieldState, button, dot, icon_button, search, select, tag, tip,
+    Button, FieldEvent, FieldState, button, icon_button, search, select, tag, tip,
 };
 use kit::patterns::{Empty, ListRow, banner, empty, list_row};
 use kit::tokens::{height, space, width};
 
+use super::api::mark_said;
 use super::mr::{bare_title, beside_chat, location, look_at, number, page};
-use super::{framed, name, now, pipeline_tone, setup_empty};
+use super::{framed, name, now, setup_empty, to_mend};
 use crate::actions;
 use crate::pages;
 use crate::repos::{self, RepoScope};
@@ -55,16 +57,10 @@ fn create(window: &mut Window, cx: &mut App) {
     actions::dispatch(window, cx, "mr.create");
 }
 
-fn pipeline_explanation(status: Option<&PipelineStatus>) -> &'static str {
+fn pipeline_words(status: Option<&PipelineStatus>) -> SharedString {
     match status {
-        Some(PipelineStatus::Pending) => "The CI pipeline is waiting to start.",
-        Some(PipelineStatus::Running) => "The CI pipeline is running.",
-        Some(PipelineStatus::Success) => "The CI pipeline passed.",
-        Some(PipelineStatus::Failed) => "The CI pipeline failed.",
-        Some(PipelineStatus::Canceled) => "The CI pipeline was canceled.",
-        Some(PipelineStatus::Skipped) => "The CI pipeline was skipped.",
-        Some(PipelineStatus::Manual) => "The CI pipeline needs manual action.",
-        None => "No CI pipeline is reported for this merge request.",
+        Some(status) => format!("Pipeline {}", name(status)).into(),
+        None => "No pipeline for this merge request".into(),
     }
 }
 
@@ -76,11 +72,11 @@ fn nothing(why: Empty) -> AnyElement {
     scroll("mrs.empty", framed(why).pb(space::XL)).into_any_element()
 }
 
-fn mr_footer(text: &'static str, cx: &App) -> impl IntoElement + use<> {
+fn mr_footer(text: SharedString, cx: &App) -> impl IntoElement + use<> {
     let inner = div()
         .id("pipeline.explanation")
         .test_support()
-        .aria_label(text)
+        .aria_label(text.clone())
         .w_full()
         .max_w(width::page())
         .min_w_0()
@@ -122,7 +118,8 @@ impl CachedMr {
 enum MrItems {
     NoRepo,
     Loading,
-    Setup(String, String),
+    /// The repository that keeps the list empty, and why.
+    Setup((String, Setup)),
     Error(String),
     Empty,
     NoMatch,
@@ -313,7 +310,7 @@ impl MrList {
             .child(filter)
     }
 
-    fn row(item: &CachedMr, jira_chip: Option<AnyElement>, shown: bool) -> ListRow {
+    fn row(item: &CachedMr, jira_chip: Option<AnyElement>, shown: bool, cx: &App) -> ListRow {
         let m = &item.mr;
         let branch = format!("{} → {}", m.source_branch, m.target_branch);
         let author = (!m.author.is_empty()).then(|| m.author.clone());
@@ -336,7 +333,7 @@ impl MrList {
                 .test_support()
                 .aria_label(label.clone())
                 .flex_none()
-                .child(dot(pipeline_tone(s), label))
+                .child(mark_said(s, label.into(), cx))
         });
         let approvals = (!m.approved_by.is_empty()).then(|| {
             let count = format!("✓{}", m.approved_by.len());
@@ -384,7 +381,7 @@ impl MrList {
     /// a refresh that left the older ones.
     fn collect_mrs(&self, cx: &App) -> (Result<Vec<RepoMr<'_>>, MrItems>, Option<String>) {
         let (mut mrs, mut listed, mut loading) = (vec![], false, false);
-        let (mut setup, mut stale, mut error) = (None, None, None);
+        let (mut setups, mut stale, mut error) = (vec![], None, None);
         for (repo, state) in self
             .repos
             .iter()
@@ -397,7 +394,7 @@ impl MrList {
                     mrs.extend(list.iter().map(|mr| (repo.as_str(), mr.clone())));
                 }
                 Some(Listed::Setup(problem)) => {
-                    setup = setup.or_else(|| Some(MrItems::Setup(repo.clone(), problem.clone())));
+                    setups.push((repo.clone(), problem.clone()));
                 }
                 None if state.at.is_none() => loading = true,
                 None => error = error.or_else(|| state.error.clone()),
@@ -414,7 +411,8 @@ impl MrList {
         }
         let why = match loading {
             true => MrItems::Loading,
-            false => setup
+            false => to_mend(setups.into_iter())
+                .map(MrItems::Setup)
                 .or_else(|| error.map(MrItems::Error))
                 .unwrap_or(MrItems::Empty),
         };
@@ -558,7 +556,7 @@ impl MrList {
             .then(|| self.focused_index(&rows));
         let explanation = focused
             .and_then(|at| rows.get(at))
-            .map(|row| pipeline_explanation(row.mr.pipeline.as_ref()));
+            .map(|row| pipeline_words(row.mr.pipeline.as_ref()));
         let count = rows.len();
         let this = cx.weak_entity();
         let rows = list("mrs.rows", count, move |ix, window, cx| {
@@ -583,7 +581,7 @@ impl MrList {
                             )
                             .into_any_element()
                         });
-                    let row = Self::row(item, jira_chip, item.is(&shown));
+                    let row = Self::row(item, jira_chip, item.is(&shown), cx);
                     Some(row.ringed(focused == Some(ix)))
                 })
                 .ok()
@@ -654,8 +652,10 @@ impl Render for MrList {
                 nothing(empty("No repository").id("mrs.note").button(add))
             }
             MrItems::Loading => nothing(empty("Loading…").id("mrs.note")),
-            MrItems::Setup(repo, problem) => {
-                nothing(setup_empty(repo, problem, "merge requests", true).id("mrs.setup"))
+            MrItems::Setup(setup) => {
+                let name = Workspace::get(cx).name_of(&setup.0).to_owned();
+                let name = (self.repos.len() > 1).then_some(name.as_str());
+                nothing(setup_empty(setup, name, "merge requests", true).id("mrs.setup"))
             }
             MrItems::Error(error) => nothing(empty(error).id("mrs.note").button(Self::retry(cx))),
             MrItems::Empty => nothing(empty("No merge requests").id("mrs.note")),

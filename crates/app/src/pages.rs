@@ -1,7 +1,9 @@
 //! The pages of the window. A feature registers its own; the menu opens them.
 
+use kernel::own::{set_own, take_own};
 use std::collections::HashMap;
 
+use detached_core::types::RepoInfo;
 use gpui_kit::{
     AnyView, App, Entity, FocusHandle, Focusable, Global, SharedString, Window, WindowId,
 };
@@ -19,6 +21,8 @@ pub const HISTORY: &str = "history";
 pub const AGENTS: &str = "agents";
 pub const ISSUES: &str = "issues";
 pub const MERGE_REQUESTS: &str = "merge-requests";
+/// One merge request; `Page::of` is its number and the path of its repository.
+pub const MERGE_REQUEST: &str = "merge-request";
 pub const PIPELINES: &str = "pipelines";
 pub const DOCS: &str = "docs";
 pub const PROCESSES: &str = "processes";
@@ -66,6 +70,16 @@ impl Page {
             of: Some(what.into()),
         }
     }
+
+    /// The path of the repository it shows.
+    fn repo(&self) -> Option<&str> {
+        let of = self.of.as_deref()?;
+        match &*self.id {
+            REPOSITORY => Some(of),
+            MERGE_REQUEST => of.split_once(' ').map(|(_, repo)| repo),
+            _ => None,
+        }
+    }
 }
 
 /// New work as another place words it: a branch for an issue, a repository, a first message.
@@ -76,11 +90,6 @@ pub struct Work {
     pub repos: Vec<String>,
     pub branch: Option<String>,
 }
-
-#[derive(Default)]
-pub struct NewWork(Option<Work>);
-
-impl Global for NewWork {}
 
 #[derive(Clone)]
 pub struct PageSpec {
@@ -233,14 +242,6 @@ pub fn open(id: &str, window: &mut Window, cx: &mut App) {
     open_page(Page::new(id.to_owned()), window, cx);
 }
 
-/// Opens the page `id` with the keyboard in it.
-pub fn open_focused<V: Focusable>(id: &'static str, window: &mut Window, cx: &mut App) {
-    open(id, window, cx);
-    if let Some(Ok(list)) = view(window, cx).map(|v| v.downcast::<V>()) {
-        window.focus(&list.focus_handle(cx), cx);
-    }
-}
-
 fn resolve(page: Page, cx: &App) -> Page {
     if page.id == "events" {
         return Page::new(TODAY);
@@ -388,22 +389,14 @@ pub fn floating_view<V: 'static>(id: &str, window: &Window, cx: &App) -> Option<
 
 /// Opens Home with `work` in its field.
 pub fn new_work(work: Work, window: &mut Window, cx: &mut App) {
-    cx.set_global(NewWork(Some(work)));
+    set_own(work, cx);
     open(TODAY, window, cx);
     window.refresh();
 }
 
 /// The work Home was opened for, once.
 pub fn take_work(cx: &mut App) -> Option<Work> {
-    // To take tells the observers, and one of them is who asks.
-    cx.try_global::<NewWork>()?.0.as_ref()?;
-    cx.global_mut::<NewWork>().0.take()
-}
-
-pub fn can_step(forward: bool, window: &Window, cx: &App) -> bool {
-    cx.try_global::<Pages>()
-        .and_then(|pages| pages.windows.get(&window.window_handle().window_id()))
-        .is_some_and(|open| !if forward { &open.forward } else { &open.back }.is_empty())
+    take_own(cx)
 }
 
 /// Goes one page back or forward; false when there is none.
@@ -437,10 +430,28 @@ pub fn view(window: &mut Window, cx: &mut App) -> Option<AnyView> {
     view_for(&page, window, cx)
 }
 
-/// Forgets the built views, as they show what another workspace had.
-pub fn reset(window: &mut Window, cx: &mut App) {
+/// Forgets the built views, as they show what another workspace had, and the pages of repositories
+/// that are not among `repos`.
+pub fn reset(repos: Vec<RepoInfo>, window: &mut Window, cx: &mut App) {
     close_over(window, cx);
-    opened(window, cx).views.clear();
+    let open = opened(window, cx);
+    open.views.clear();
+    let is_here =
+        |page: &Page| (page.repo()).is_none_or(|repo| repos.iter().any(|r| r.path == repo));
+    open.back.retain(is_here);
+    open.forward.retain(is_here);
+    if !is_here(&open.now) {
+        let of_requests = open.now.id == MERGE_REQUEST;
+        open.now = Page::new(if of_requests {
+            MERGE_REQUESTS
+        } else {
+            REPOSITORIES
+        });
+    }
+}
+
+pub(crate) fn window_closed(window: WindowId, cx: &mut App) {
+    cx.default_global::<Pages>().windows.remove(&window);
 }
 
 /// Lets go of what a page has built and loaded.
@@ -511,7 +522,7 @@ mod tests {
             assert_eq!(current(w, cx), Page::new(HISTORY));
             assert!(step(true, w, cx));
             assert_eq!(current(w, cx), Page::of(REPOSITORY, "/r"));
-            assert!(!can_step(true, w, cx));
+            assert!(!step(true, w, cx));
             step(false, w, cx);
             open(TODAY, w, cx);
             assert!(!step(true, w, cx), "a new page drops what was ahead");
@@ -524,7 +535,7 @@ mod tests {
         window(cx).update(|w, cx| {
             let first = view(w, cx).unwrap().entity_id();
             assert_eq!(view(w, cx).unwrap().entity_id(), first);
-            reset(w, cx);
+            reset(vec![], w, cx);
             assert_ne!(view(w, cx).unwrap().entity_id(), first);
         });
     }

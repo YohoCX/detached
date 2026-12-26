@@ -3,159 +3,81 @@
 use detached_core::settings::Workspace as Saved;
 use detached_core::types::RepoInfo;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window,
-    div, prelude::FluentBuilder,
+    AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, Window,
+    prelude::FluentBuilder,
 };
 use kernel::calls::{Scope, ScopeId, WorkspaceEdit};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::controls::{FieldEvent, FieldState, Menu, button, field, item, menu, menu_button};
+use kit::controls::{Menu, button, item, menu, menu_button};
+use kit::fmt::count;
 use kit::patterns::{said, setting, settings, settings_page};
-use kit::tokens::width;
 
 use super::on_host;
+use crate::actions;
 use crate::repos::{self, workspace_then};
-use crate::util::{repo_folders, shorten_home};
+use crate::util::shorten_home;
+
+struct Page;
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
         Workspace::observe(cx, |_, cx| cx.notify()).detach();
         cx.observe(&Settings::global(cx), |_, _, cx| cx.notify())
             .detach();
-        Page {
-            naming: None,
-            deleting: None,
-        }
+        Page
     })
     .into()
-}
-
-struct Page {
-    /// The name being written, of the workspace with this id or of a new one.
-    naming: Option<(Option<String>, Entity<FieldState>)>,
-    /// The workspace that waits for a yes.
-    deleting: Option<String>,
 }
 
 fn edit(scope: &Scope, edit: WorkspaceEdit, cx: &App) {
     workspace_then(scope, edit, cx, |_, _| {}).detach();
 }
 
-fn count(n: usize) -> String {
+fn folders(n: usize) -> String {
     match n {
         0 => "No folders".into(),
-        1 => "1 folder".into(),
-        n => format!("{n} folders"),
+        n => count(n, "folder", "folders"),
     }
 }
 
-impl Page {
-    fn name(&mut self, of: Option<&Saved>, window: &mut Window, cx: &mut Context<Self>) {
-        let name = of.map(|w| w.name.clone()).unwrap_or_default();
-        let field = cx.new(|cx| {
-            FieldState::new(window, cx)
-                .placeholder("Name")
-                .default_value(name)
-        });
-        cx.subscribe(&field, |page, _, e: &FieldEvent, cx| {
-            if matches!(e, FieldEvent::PressEnter { .. }) {
-                page.save_name(cx);
-            }
-        })
-        .detach();
-        field.update(cx, |f, cx| f.focus(window, cx));
-        self.naming = Some((of.map(|w| w.id.clone()), field));
-        cx.notify();
-    }
-
-    fn save_name(&mut self, cx: &mut Context<Self>) {
-        let Some((from, field)) = self.naming.take() else {
-            return;
+/// The workspaces of the machine of `scope`, the one in use marked.
+fn list(all: &[Saved], scope: &Scope) -> impl IntoElement + use<> {
+    let rows = all.iter().enumerate().map(|(n, w)| {
+        let current = w.id == scope.id().workspace;
+        let about = match current {
+            true => format!("{} · In use", folders(w.folders.len())),
+            false => folders(w.folders.len()),
         };
-        let name = field.read(cx).value().trim().to_string();
-        if !name.is_empty() {
-            let scope = Workspace::get(cx).scope().clone();
-            edit(&scope, WorkspaceEdit::Save { name, from }, cx);
-        }
-        cx.notify();
-    }
-
-    fn name_row(&self, field_: &Entity<FieldState>, cx: &Context<Self>) -> impl IntoElement {
-        let new = self.naming.as_ref().is_some_and(|n| n.0.is_none());
-        let name = if new { "New workspace" } else { "New name" };
-        setting("settings.workspace.naming", name)
-            .control(div().w(width::letters(30)).child(field(
-                "settings.workspace.name",
-                field_,
-                "Name",
-            )))
+        let of = || (scope.id().machine.clone(), w.id.clone(), w.name.clone());
+        let (renamed, used, deleted) = (of(), of(), of());
+        setting(("settings.workspace.row", n), w.name.clone())
+            .about(about)
             .control(
-                button("cancel", "Cancel")
+                button("rename", "Rename")
                     .quiet()
-                    .on_click(cx.listener(|page, _, _, cx| {
-                        page.naming = None;
-                        cx.notify();
-                    })),
+                    .on_click(move |_, window, cx| {
+                        let (machine, id, name) = renamed.clone();
+                        repos::rename_workspace(machine, id, &name, window, cx);
+                    }),
             )
-            .control(
-                button("save", if new { "Create" } else { "Rename" })
-                    .main()
-                    .on_click(cx.listener(|page, _, _, cx| page.save_name(cx))),
-            )
-    }
-
-    fn all(&self, all: &[Saved], scope: &Scope, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let now = scope.id().workspace.clone();
-        let rows = all.iter().enumerate().map(|(n, w)| {
-            let (open, gone, named) = (w.id.clone(), w.id.clone(), w.clone());
-            let current = w.id == now;
-            let about = match current {
-                true => format!("{} · In use", count(w.folders.len())),
-                false => count(w.folders.len()),
-            };
-            let row = setting(("settings.workspace.row", n), w.name.clone()).about(about);
-            if self.deleting.as_ref() == Some(&w.id) {
-                let scope = scope.clone();
-                return row
-                    .about("Its folders stay on the disk")
-                    .control(
-                        button("keep", "Keep it").on_click(cx.listener(|page, _, _, cx| {
-                            page.deleting = None;
-                            cx.notify();
-                        })),
-                    )
-                    .control(button("confirm", "Delete").bad().on_click(cx.listener(
-                        move |page, _, _, cx| {
-                            page.deleting = None;
-                            edit(&scope, WorkspaceEdit::Remove(gone.clone()), cx);
-                            cx.notify();
-                        },
-                    )));
-            }
-            let rename = button("rename", "Rename").quiet().on_click(cx.listener(
-                move |page, _, window, cx| {
-                    page.name(Some(&named), window, cx);
-                },
-            ));
-            let machine = scope.id().machine.clone();
-            row.control(rename).when(!current, |row| {
+            .when(!current, |row| {
                 row.control(button("use", "Use").on_click(move |_, _, cx| {
-                    let (machine, workspace) = (machine.clone(), open.clone());
+                    let (machine, workspace, _) = used.clone();
                     repos::switch_only(ScopeId { machine, workspace }, cx)
                 }))
-                .control(button("delete", "Delete").quiet().on_click(cx.listener(
-                    move |page, _, _, cx| {
-                        page.deleting = Some(gone.clone());
-                        cx.notify();
-                    },
-                )))
+                .control(
+                    button("delete", "Delete")
+                        .quiet()
+                        .on_click(move |_, window, cx| {
+                            let (machine, id, name) = deleted.clone();
+                            repos::delete_workspace(machine, id, &name, window, cx);
+                        }),
+                )
             })
-        });
-        settings()
-            .children((self.naming.as_ref()).map(|(_, field)| self.name_row(field, cx)))
-            .children(rows.collect::<Vec<_>>())
-    }
+    });
+    settings().children(rows.collect::<Vec<_>>())
 }
 
 /// The repositories that are only read, and a menu that adds one of the others.
@@ -178,15 +100,10 @@ fn bases(mains: &[&RepoInfo], scope: &Scope) -> impl IntoElement + use<> {
         .opens()
         .disabled(others.is_empty());
     let add = menu_button(add, move |_| {
-        let folders = repo_folders(&others);
         let items = others.iter().enumerate().map(|(n, r)| {
             let (scope, path) = (scope.clone(), r.path.clone());
-            let row = item(("settings.workspace.base.pick", n), r.name.clone())
-                .on_click(move |_, cx| set(&scope, &path, true, cx));
-            match folders.get(&r.path) {
-                Some(folder) => row.place(folder.clone()),
-                None => row,
-            }
+            item(("settings.workspace.base.pick", n), r.name.clone())
+                .on_click(move |_, cx| set(&scope, &path, true, cx))
         });
         items.fold(menu().search_over(8), Menu::item)
     });
@@ -225,11 +142,20 @@ impl Render for Page {
             super::close(cx);
             repos::open_add(window, cx);
         });
+        let adopt =
+            button("settings.workspace.adopt.go", "Adopt worktrees…").on_click(|_, window, cx| {
+                super::close(cx);
+                actions::dispatch(window, cx, "session.adopt");
+            });
+        let adopt = setting("settings.workspace.adopt", "Worktrees you already have")
+            .about("Makes a mission of them, each on its branch")
+            .control(adopt);
         let repositories = settings()
             .title(format!("Repositories of {name}"))
             .action(add)
             .children(none)
-            .children(repos);
+            .children(repos)
+            .child(adopt);
 
         let removed: Vec<_> = (all.iter())
             .flat_map(|ws| ws.excluded_repos.iter().map(move |path| (ws, path)))
@@ -247,12 +173,12 @@ impl Render for Page {
             })
             .collect();
 
+        let machine = scope.id().machine.clone();
         let new = button("settings.workspace.new", "New workspace")
-            .disabled(self.naming.is_some())
-            .on_click(cx.listener(|page, _, window, cx| page.name(None, window, cx)));
+            .on_click(move |_, window, cx| repos::new_workspace(machine.clone(), window, cx));
         settings_page("settings.workspace", "Workspaces", [new])
             .children(host)
-            .child(self.all(&all, &scope, cx))
+            .child(list(&all, &scope))
             .child(repositories)
             .children((!mains.is_empty()).then(|| bases(&mains, &scope)))
             .when(!removed.is_empty(), |page| {

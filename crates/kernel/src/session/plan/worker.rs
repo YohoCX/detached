@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
 use detached_core::adapters::Provider;
-use detached_core::backend::{Cause, Kind, Mode, Spec, StopReason};
+use detached_core::backend::{Kind, Mode, Spec, StopReason};
 use detached_core::chat_settings::Preset;
 use detached_core::host::Act;
 use detached_core::plugins::PluginFilter;
 use detached_core::run_record::TurnOutcome;
-use detached_core::sessions::plan_loop::StepReport;
+use detached_core::sessions::tasks::StepReport;
 use detached_core::sessions::tasks::{List, Task as Entry, tree};
 use detached_core::state::AppState;
 use futures::channel::oneshot;
@@ -36,10 +36,19 @@ pub(super) enum Turn {
 }
 
 /// The agent a task runs on: its own, the lead's, or the one new chats start with.
-pub(super) fn provider_of(core: &AppState, list: &List, task: &Entry) -> String {
+fn provider_of(core: &AppState, list: &List, task: &Entry) -> String {
     let own = task.agent.provider.clone();
     own.or_else(|| Some(list.lead.as_ref()?.provider.clone()))
         .unwrap_or_else(|| Preset::read(&core.get_settings()).provider)
+}
+
+/// The agent a task runs on and its model by its full name.
+pub(super) fn runs_on(core: &AppState, list: &List, task: &Entry) -> (String, Option<String>) {
+    let provider = provider_of(core, list, task);
+    let preset = Preset::read(&core.get_settings());
+    let model = model_of(list, task, &provider, &preset);
+    let model = preset.resolve(&provider, model.as_deref()).map(Into::into);
+    (provider, model)
 }
 
 /// The model a task asks for: its own, the lead's when the agent is the same, else the preset's.
@@ -120,7 +129,7 @@ impl Run {
                 (list.lead.as_ref()).map_or_else(PluginFilter::default, |l| l.plugins.clone());
             let step = Step {
                 trust,
-                home: Some(run.home.clone()),
+                home: run.home.clone(),
             };
             let worker = work::Live::open(
                 spec,
@@ -192,10 +201,7 @@ impl Run {
         let reset = cx.update(|cx| {
             let s = worker.session.read(cx);
             let failure = s.failure.as_ref().filter(|f| limits::limited(f))?;
-            Some(match failure.cause {
-                Some(Cause::RateLimited { resets }) => gpui::Task::ready(Some(resets)),
-                _ => limits::reset_after(s, failure, cx),
-            })
+            Some(limits::reset_after(s, failure, cx))
         });
         if let Some(reset) = reset {
             return Ok(Turn::Limited(reset.await));
@@ -208,14 +214,19 @@ impl Run {
 }
 
 fn ended(s: &Session, halted: bool) -> Turn {
-    if halted || s.cancelled {
+    if halted {
         return Turn::Halted;
     }
+    // The end over changed settings cancels the turn too.
     if s.state == State::Ended(End::Trust) {
         return Turn::Hopeless(
-            "Its worker changed the agent settings of the repository, which only you accept."
+            "Its worker changed the agent settings of the repository, and a person has to accept \
+             them."
                 .into(),
         );
+    }
+    if s.cancelled {
+        return Turn::Halted;
     }
     let ended = Some(TurnOutcome::Stopped(StopReason::EndTurn));
     if s.state != State::Idle || s.last_run().map(|t| t.outcome) != ended {

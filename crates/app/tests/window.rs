@@ -85,6 +85,9 @@ fn in_a_narrow_window_the_menu_slides_over_the_page_and_a_page_closes_it(cx: &mu
     app.click("menu.show");
     assert!(app.find("rail").is_some_and(|menu| menu.visible()));
     assert_eq!(app.find("shell.page").unwrap().bounds(), page);
+    app.click("menu.hide");
+    assert!(app.find("rail").is_none());
+    app.click("menu.show");
     app.click("page.history");
     assert!(app.find("history.page").is_some());
     assert!(app.find("rail").is_none());
@@ -261,6 +264,21 @@ fn the_panel_is_dragged_and_keeps_its_width(cx: &mut TestAppContext) {
     open_all(app);
     app.click(row(&id));
     assert_eq!(width(app, "mission.panel.sheet"), dragged);
+}
+
+#[gpui_kit::test]
+fn the_panel_is_dragged_narrow_in_a_wide_window(cx: &mut TestAppContext) {
+    let (mut app, id) = with_mission(cx, false);
+    let app = &mut app;
+    app.simulate_resize(size(px(1900.), px(900.)));
+    open_panel(app, &id);
+    let edge = app.find("mission.panel.sheet").unwrap().bounds();
+    assert!(edge.size.width > px(700.), "takes the chat's empty sides");
+    let from = point(edge.left(), edge.center().y);
+    app.update(|w, cx| w.drag(from, point(edge.right() - px(400.), from.y), cx));
+    settle(app);
+    let dragged = width(app, "mission.panel.sheet");
+    assert!((dragged - px(400.)).abs() <= px(2.), "{dragged:?}");
 }
 
 #[gpui_kit::test]
@@ -633,82 +651,87 @@ fn opening_and_closing_menu_panel_and_fullscreen_moves_no_text_vertically(cx: &m
 }
 
 #[gpui_kit::test]
-fn window_buttons_and_traffic_light_room_follow_the_system(cx: &mut TestAppContext) {
+fn one_line_stands_over_the_whole_window_on_every_system(cx: &mut TestAppContext) {
     use kit::frame::{Chrome, set_chrome, top_line_center};
-    use kit::tokens::window as win_tokens;
 
     let (mut app, id) = with_mission(cx, false);
     let app = &mut app;
     open_panel(app, &id);
+    let at = |app: &mut VisualTestContext, id: &'static str| app.find(id).unwrap().bounds();
+    let line = |app: &mut VisualTestContext| {
+        let controls = [
+            "menu.hide",
+            "workspaces",
+            "title.session",
+            "mission.more",
+            "menu.search",
+            "menu.new",
+            "mission.terminal",
+            "mission.panel.hide",
+        ];
+        controls.map(|id| at(app, id))
+    };
+    for kind in [Chrome::Mac, Chrome::Controls, Chrome::None] {
+        app.update(|_, cx| set_chrome(Some(kind), cx));
+        settle(app);
+        let bar = at(app, "bar");
+        let controls = line(app);
+        assert!(
+            controls
+                .windows(2)
+                .all(|two| two[0].right() <= two[1].left()),
+            "{kind:?}: {controls:?}"
+        );
+        for control in &controls {
+            let off = control.center().y - top_line_center();
+            assert!(off.abs() <= px(1.), "{kind:?}: {controls:?}");
+        }
+        for part in ["rail", "mission.page", "mission.panel.sheet"] {
+            assert!(at(app, part).top() >= bar.bottom(), "{kind:?}: {part}");
+        }
+        let (lights, close) = (app.find("bar.lights"), app.find("close"));
+        assert_eq!(lights.is_some(), kind == Chrome::Mac);
+        assert_eq!(close.is_some(), kind == Chrome::Controls);
+        assert!(lights.is_none_or(|l| l.bounds().right() <= controls[0].left()));
+        assert!(close.is_none_or(|c| c.bounds().left() >= controls[7].right()));
 
-    // macOS: traffic light room at top-left when menu is closed, no right window buttons, none in fullscreen.
-    app.update(|_, cx| set_chrome(Some(Chrome::Mac), cx));
+        act(app, "pane.maximize");
+        assert!(app.find("rail").is_none());
+        app.find("menu.show").expect("the menu can come back");
+        for (id, was) in [("menu.search", 4), ("mission.panel.hide", 7)] {
+            assert_eq!(at(app, id), controls[was], "{kind:?}: the panel moved {id}");
+        }
+        act(app, "pane.maximize");
+    }
+
+    app.update(|w, cx| {
+        set_chrome(Some(Chrome::Mac), cx);
+        w.toggle_fullscreen();
+    });
     settle(app);
-    assert!(app.find("close").is_none());
-    assert_eq!(
-        app.find("menu.hide").unwrap().bounds().center().y,
-        top_line_center()
-    );
-    assert!(app.find("mission.head.lights").is_none());
-
-    app.click("menu.hide");
-    let lights = app.find("mission.head.lights").unwrap().bounds();
-    let show = app.find("menu.show").unwrap().bounds();
-    let title = app.find("title.session").unwrap().bounds();
-    assert_eq!(lights.size.width, win_tokens::LIGHTS);
-    assert!(show.left() >= lights.right());
-    assert_eq!(show.center().y, top_line_center());
-    assert!(title.left() >= show.right());
-
-    // Panel fills window on macOS: lights room and menu button move to the panel's strip.
-    act(app, "pane.maximize");
-    let panel = app.find("mission.panel.sheet").unwrap().bounds();
-    let show = app.find("menu.show").unwrap().bounds();
-    let tab = app.find("doc.session-overview").unwrap().bounds();
-    assert!(show.left() >= panel.left() + win_tokens::LIGHTS);
-    assert!(tab.left() >= show.right());
-
-    // Full screen on macOS: no lights and no room for them.
-    app.update(|w, _| w.toggle_fullscreen());
-    settle(app);
-    let show_fs = app.find("menu.show").unwrap().bounds();
-    assert!(show_fs.left() < panel.left() + win_tokens::LIGHTS);
-    assert!(app.find("close").is_none());
-    app.update(|w, _| w.toggle_fullscreen());
-    settle(app);
-    act(app, "pane.maximize");
-    app.click("menu.show");
-
-    // Linux (floating) and Windows: buttons at top-right of panel when open, else page; no left lights room.
-    app.update(|_, cx| set_chrome(Some(Chrome::Controls), cx));
-    settle(app);
-    let panel = app.find("mission.panel.sheet").unwrap().bounds();
-    let close = app.find("close").unwrap().bounds();
-    assert!(close.left() >= panel.left() && close.right() <= panel.right());
-    assert_eq!(close.center().y, top_line_center());
-
-    app.click("menu.hide");
-    assert!(app.find("mission.head.lights").is_none());
-    assert!(app.find("menu.show").unwrap().bounds().left() < win_tokens::LIGHTS);
-    app.click("menu.show");
-
-    app.click("mission.panel.hide");
-    let head = app.find("mission.head").unwrap().bounds();
-    let close = app.find("close").unwrap().bounds();
-    assert!(close.left() >= head.left() && close.right() <= head.right());
-    app.click("mission.panel.hide");
-
-    // Tiling manager / server decorations: no window buttons and no left lights room.
-    app.update(|_, cx| set_chrome(Some(Chrome::None), cx));
-    settle(app);
-    assert!(app.find("close").is_none());
-    assert!(app.find("minimize").is_none());
-    assert!(app.find("zoom").is_none());
-    app.click("menu.hide");
-    assert!(app.find("mission.head.lights").is_none());
-    assert!(app.find("close").is_none());
-
+    assert!(app.find("bar.lights").is_none(), "no lights in full screen");
     app.update(|_, cx| set_chrome(None, cx));
+}
+
+#[gpui_kit::test]
+fn in_a_narrow_window_the_search_and_new_are_icons_and_the_name_keeps_its_place(
+    cx: &mut TestAppContext,
+) {
+    let (mut app, id) = with_mission(cx, false);
+    let app = &mut app;
+    app.click(row(&id));
+    let wide_name = width(app, "title.session");
+    for wide in [1000., 800., 700.] {
+        app.simulate_resize(size(px(wide), px(640.)));
+        settle(app);
+        assert_eq!(width(app, "title.session"), wide_name, "{wide}");
+        let icon = kit::tokens::height::control();
+        for id in ["menu.search", "menu.new", "mission.terminal"] {
+            assert_eq!(width(app, id), icon, "{wide}: {id}");
+        }
+        let last = app.find("mission.panel.hide").unwrap().bounds();
+        assert!(last.right() <= px(wide), "{wide}: {last:?}");
+    }
 }
 
 #[gpui_kit::test]

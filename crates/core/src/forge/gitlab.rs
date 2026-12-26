@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::http::Api;
 use super::log::chunk_reply;
 use super::*;
+use crate::said::Hold;
 
 pub struct GitLab {
     api: Api,
@@ -159,7 +160,7 @@ impl GitLab {
             approved_by,
             approvals_required,
             has_conflicts,
-            blocking,
+            blocking: blocking.map(Hold::from),
             merge_methods: match project["squash_option"].as_str() {
                 Some("always") => vec![Squash],
                 Some("never") => vec![Merge],

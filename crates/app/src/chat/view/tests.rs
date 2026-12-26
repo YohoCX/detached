@@ -68,7 +68,7 @@ fn opened(
         crate::appearance::init(cx);
         let chat = kernel::chat::local(String::new(), MAIN.into(), repo.clone(), 0, vec![], cx);
         let session = Session::test_session(Spec::new(&CLAUDE, &repo, Kind::Chat), cx);
-        session.update(cx, |s, _| s.items = items);
+        session.update(cx, |s, _| *s.items = items);
         chat.update(cx, |c, cx| c.attach_worker(session.clone(), cx));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(size(px(800.), px(600.)), cx)),

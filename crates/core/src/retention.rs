@@ -1,4 +1,4 @@
-//! Startup retention pruning for plan-loop recovery refs, ended Council runs, and expired disk caches.
+//! Startup retention pruning for the refs an older Detached's plans left, ended Council runs, and expired disk caches.
 
 use std::collections::HashSet;
 use std::fs;
@@ -30,7 +30,7 @@ fn expired(mtime: SystemTime, now: SystemTime, ttl: Duration) -> bool {
     now.duration_since(mtime).is_ok_and(|age| age >= ttl)
 }
 
-/// Prunes expired local caches, plan-loop recovery refs, and ended Council run folders as of `now`.
+/// Prunes expired local caches, the refs of old plans, and ended Council run folders as of `now`.
 pub fn prune_at(core: &AppState, now: SystemTime) -> Report {
     let mut report = Report {
         avatars: prune_avatars(&core.cache_dir, now),

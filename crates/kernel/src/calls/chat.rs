@@ -1,3 +1,4 @@
+mod history;
 mod open;
 
 use std::collections::BTreeMap;
@@ -8,16 +9,18 @@ use detached_core::backend::{History, Kind, Part, Past, Prompt, Setting, Spec, U
 use detached_core::error::{Error, Result};
 use detached_core::sessions::{self, Beginning, MAIN};
 use detached_core::state::AppState;
+use futures::channel::oneshot;
 use gpui::{App, Entity, Task};
 use serde::{Deserialize, Serialize};
 
 use super::{Call, Reply, Scope, ScopeId, WriteOutcome, invalid, written};
 use crate::chat::{self, Chat};
 use crate::inbox::{self, MessageAction};
-use crate::session::{self, Answer, Item, PromptState, RestoreAction, Submission};
+use crate::session::{self, Answer, Item, PromptState, QueueEdit, RestoreAction, Submission};
 use crate::waiting::{self, Waiting};
 use crate::workspace::Workspace;
 
+pub(super) use history::history_edit;
 pub use open::EARLIER;
 pub(super) use open::open;
 
@@ -26,10 +29,6 @@ pub enum ChatQuery {
     Past {
         provider: String,
         repo: String,
-    },
-    Workset {
-        provider: String,
-        workset: String,
     },
     Archive {
         provider: String,
@@ -105,6 +104,12 @@ pub enum OpenChat {
         provider: String,
         id: String,
     },
+    /// The chat of a tab that a restart left without one.
+    Tab {
+        workset: String,
+        repo: String,
+        n: u32,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -114,6 +119,12 @@ pub enum ChatAction {
         prompt: Prompt,
         #[serde(default)]
         waits: bool,
+    },
+    /// Changes a message that waits; only for a machine that gave its key.
+    Queue {
+        entry: String,
+        key: u64,
+        edit: QueueEdit,
     },
     Stop {
         entry: String,
@@ -126,8 +137,15 @@ pub enum ChatAction {
         entry: String,
         task: String,
     },
+    /// Goes on with the turn a limit stopped, before its reset.
+    TryNow {
+        entry: String,
+    },
     Restart {
         entry: String,
+        /// Does not wait for what the agent does now.
+        #[serde(default)]
+        now: bool,
     },
     Setting(Setting),
     TogglePlugin(String),
@@ -155,7 +173,7 @@ pub enum AskAnswer {
     Questions(BTreeMap<String, String>),
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HistoryEdit {
     pub provider: String,
     pub repo: String,
@@ -252,6 +270,30 @@ impl Scope {
         })
     }
 
+    /// The chat of tab `n` on `repo`, opened again if need be; none when it has ended.
+    pub fn open_tab(
+        &self,
+        cx: &App,
+        workset: String,
+        repo: String,
+        n: u32,
+    ) -> Task<Result<Option<ChatRef>>> {
+        // An older host knows only the one chat of a mission.
+        let open = match self.is_older() && workset != MAIN {
+            true => OpenChat::New {
+                workset,
+                repo: None,
+                prompt: None,
+            },
+            false => OpenChat::Tab { workset, repo, n },
+        };
+        self.edit(cx, Call::OpenChat(open), |r| match r {
+            Reply::ChatOpened(chat) => Ok(Some(chat)),
+            Reply::Written => Ok(None),
+            _ => Err(invalid()),
+        })
+    }
+
     pub fn chat_action(
         &self,
         cx: &App,
@@ -259,6 +301,20 @@ impl Scope {
         action: ChatAction,
     ) -> Task<WriteOutcome<()>> {
         self.write_call(cx, None, Call::ChatAction { chat, action }, written)
+    }
+
+    /// Ends the chat; `said` in it goes to History.
+    pub fn end_chat(&self, cx: &App, chat: String, said: Option<HistoryEdit>) -> Task<Result<()>> {
+        let action = ChatAction::End;
+        let ended = self.edit(cx, Call::ChatAction { chat, action }, written);
+        let Some(said) = said.filter(|_| self.is_older()) else {
+            return ended;
+        };
+        let scope = self.clone();
+        cx.spawn(async move |cx| {
+            ended.await?;
+            cx.update(|cx| scope.edit_chat_history(cx, said)).await
+        })
     }
 
     pub fn prompt_receipt(
@@ -374,15 +430,6 @@ pub(super) fn query(core: &AppState, workspace: &str, query: ChatQuery) -> Resul
             let spec = Spec::new(provider(&p)?, &repo, Kind::Chat);
             session::listed(core, &spec).map(Reply::ChatHistory)
         }
-        ChatQuery::Workset {
-            provider: p,
-            workset,
-        } => {
-            let folders = session::chat_folders(core, workspace, Some(&workset));
-            Ok(Reply::ChatHistory(
-                session::history(core, provider(&p)?, &folders).chats,
-            ))
-        }
         ChatQuery::Archive {
             provider: p,
             mut folders,
@@ -480,9 +527,8 @@ pub(super) fn action(
         return Task::ready(Err(error("The chat is no longer open")));
     };
     if matches!(action, ChatAction::End) {
-        chat::close(&chat, cx);
-        session::history_changed(cx);
-        return Task::ready(Ok(Reply::Written));
+        let done = chat::end(&chat, cx);
+        return cx.spawn(async move |_| done.await.map(|()| Reply::Written));
     }
     let done = chat.update(cx, |chat, cx| match action {
         ChatAction::Trust {
@@ -539,9 +585,20 @@ fn apply(chat: &mut Chat, action: ChatAction, cx: &mut gpui::Context<Chat>) -> R
                 )?;
             }
         }
+        ChatAction::Queue { entry, key, edit } if current(&entry, cx) => {
+            chat.edit_queue(key, edit, cx)?;
+        }
         ChatAction::Stop { entry } if current(&entry, cx) => chat.stop(cx),
-        ChatAction::Restart { entry } if current(&entry, cx) && chat.restartable(cx) => {
-            chat.restart(cx)
+        ChatAction::TryNow { entry } if current(&entry, cx) => {
+            if let Some(s) = chat.current().cloned() {
+                s.update(cx, session::Session::try_now);
+            }
+        }
+        ChatAction::Restart { entry, now } if current(&entry, cx) && chat.restartable(cx) => {
+            match now {
+                true => chat.restart_now(cx),
+                false => chat.restart(cx),
+            }
         }
         ChatAction::StopTask { entry, task } if current(&entry, cx) => {
             let s = chat
@@ -610,7 +667,9 @@ fn check(chat: &Chat, prompt: &Prompt, cx: &App) -> Result<()> {
     Ok(())
 }
 
-fn send(chat: &mut Chat, submission: Submission, cx: &mut gpui::Context<Chat>) -> Result<()> {
+fn send(chat: &mut Chat, mut submission: Submission, cx: &mut gpui::Context<Chat>) -> Result<()> {
+    // The chat numbers and copies the parts itself.
+    submission.prompt.chips.clear();
     check(chat, &submission.prompt, cx)?;
     chat.submit(submission, cx)
         .then_some(())
@@ -664,79 +723,4 @@ pub(super) fn answer(
         Ok(Reply::Written)
     })();
     Task::ready(result)
-}
-
-pub(super) fn history_edit(
-    edit: HistoryEdit,
-    scope: &ScopeId,
-    cx: &mut App,
-) -> Task<Result<Reply>> {
-    let HistoryEdit {
-        provider: p,
-        repo,
-        id,
-        archived,
-    } = edit;
-    let provider = match provider(&p) {
-        Ok(p) => p,
-        Err(e) => return Task::ready(Err(e)),
-    };
-    let open: Vec<_> = chat::all(scope, cx)
-        .filter(|c| c.read(cx).provider.id == provider.id && c.read(cx).shows(&id, cx))
-        .cloned()
-        .collect();
-    if open
-        .iter()
-        .any(|c| c.read(cx).busy(cx) || c.read(cx).terminal)
-    {
-        return Task::ready(Err(error("Stop the chat before changing its history")));
-    }
-    let core = crate::core(cx).clone();
-    let checked = crate::blocking::run(cx, {
-        let id = id.clone();
-        let repo = repo.clone();
-        move || {
-            let spec = Spec::new(provider, &repo, Kind::Chat);
-            session::listed(&core, &spec).map(|past| past.iter().any(|p| p.id == id && p.owned))
-        }
-    });
-    crate::spawn_or(
-        cx,
-        || Err(crate::app_closed()),
-        async move |cx| {
-            if !checked.await? {
-                return Err(error(
-                    "The conversation is no longer available in this folder",
-                ));
-            }
-            let done = cx.update(|cx| {
-                if open
-                    .iter()
-                    .any(|c| c.read(cx).busy(cx) || c.read(cx).terminal)
-                {
-                    return Task::ready(Err(error("Stop the chat before changing its history")));
-                }
-                match archived {
-                    Some(archived) => session::archive(id, archived, cx),
-                    None => {
-                        for chat in &open {
-                            chat::close(chat, cx);
-                        }
-                        session::delete(Spec::new(provider, &repo, Kind::Chat), id, cx)
-                    }
-                }
-            });
-            done.await?;
-            if archived == Some(true) {
-                cx.update(|cx| {
-                    for chat in &open {
-                        if !chat.read(cx).busy(cx) && !chat.read(cx).terminal {
-                            chat::close(chat, cx);
-                        }
-                    }
-                });
-            }
-            Ok(Reply::Written)
-        },
-    )
 }

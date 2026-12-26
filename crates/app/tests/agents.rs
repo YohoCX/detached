@@ -90,6 +90,27 @@ fn the_agents_page_installs_updates_and_rolls_back_codexs_adapter(cx: &mut TestA
     assert!(adapters::exe(&data, adapter, &"0.1.0".parse().unwrap()).is_file());
 }
 
+#[gpui_kit::test]
+fn an_agent_that_is_not_there_says_how_to_install_it(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let on = Config {
+            codex: true,
+            antigravity: true,
+            ..Config::default()
+        };
+        sb.state.set_block(adapters::BLOCK, on).unwrap();
+        sb.state.env.write().unwrap().path.clear();
+    });
+    cx.update(|_, cx| settings::open(cx, "agents"));
+    for id in ["claude", "codex", "antigravity"] {
+        wait_for(cx, &format!("agents.{id}.state"), "Not installed");
+        assert_eq!(
+            label(cx, &format!("agents.{id}.installer")).as_deref(),
+            Some("Install")
+        );
+    }
+}
+
 /// Every Rust file under `dir`, but the test folders.
 fn sources(dir: &Path, out: &mut Vec<(String, String)>) {
     for e in fs::read_dir(dir).unwrap().flatten() {
@@ -240,7 +261,7 @@ fn the_agents_page_scans_and_edits_the_selected_host(cx: &mut TestAppContext) {
     wait_for(app, "agents.claude.found", "Your own path");
 
     app.click("agents.claude.enabled");
-    wait_for(app, "agents.claude.state", "Off");
+    wait_for(app, "agents.claude.state", "Installed, turned off");
     assert!(!host.read(|cx| {
         kernel::core(cx)
             .get_settings()

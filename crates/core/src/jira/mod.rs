@@ -21,7 +21,7 @@ pub(crate) use avatar::AVATAR_TTL;
 pub use avatar::fetch_avatar;
 #[cfg(test)]
 use avatar::{avatar_cache_key, resolve_url, sniff_image_mime, under_base};
-pub use board::{board_columns, board_issues, boards, fallback_board, load_board};
+pub use board::{board_issues, boards, fallback_board, load_board};
 pub(crate) use issues::add_comment_id;
 pub use issues::{
     add_comment, all_known_projects, all_projects, assign, create_issue, get_issue, issue_types,
@@ -361,7 +361,7 @@ pub fn sign_in(state: &AppState, input: JiraAccountInput) -> Result<JiraAccount>
             label: String::new(),
         };
         if let VerifyResult::Failed { status, error } = issues::check(account, token) {
-            return Err(crate::accounts::refused(status, error));
+            return Err(crate::accounts::refused(status, error.into()));
         }
     }
     save_account(state, input)

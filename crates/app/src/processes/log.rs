@@ -8,6 +8,7 @@ use kit::Tone;
 use kit::basis::{Icon, column, row, tiny};
 use kit::code::log;
 use kit::controls::button;
+use kit::fmt::count;
 use kit::patterns::banner;
 use kit::tokens::{height, space};
 
@@ -119,10 +120,9 @@ impl Processes {
                 d.child(tiny("No process output yet.").dim())
             })
             .when(line_count > SHOWN, |d| {
-                let note = format!(
-                    "Last {SHOWN} lines · {} earlier lines are available",
-                    line_count - SHOWN,
-                );
+                let earlier = line_count - SHOWN;
+                let earlier = count(earlier, "earlier line is", "earlier lines are");
+                let note = format!("Last {SHOWN} lines · {earlier} available");
                 let copy_btn = button("processes.log.older", "Copy available log")
                     .quiet()
                     .icon(Icon::Copy)

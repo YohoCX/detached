@@ -3,11 +3,12 @@
 mod bulk;
 mod chats;
 mod missions;
+mod note;
 mod reader;
 mod transcript;
 
 use detached_core::adapters::PROVIDERS;
-use detached_core::sessions::ledger::Line;
+use detached_core::sessions::ledger::Record;
 use detached_core::usage::SessionRow;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -29,7 +30,6 @@ use kit::tokens::{space, width};
 use crate::dock::DocKind;
 use crate::pages;
 use crate::usage::{Machine, Picked, UsageView};
-pub(super) use bulk::{deletion, goes, remove_trees, said};
 use transcript::Past;
 
 pub(super) struct PastChats;
@@ -96,10 +96,10 @@ fn middle(inner: impl IntoElement) -> gpui_kit::Div {
         .child(inner)
 }
 
-/// A machine and the lines of its missions.
+/// A machine and its missions, as it gave them last.
 struct Shelf {
     machine: Machine,
-    lines: Interest<Vec<Line>>,
+    record: Interest<Record>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -119,7 +119,6 @@ pub(super) struct Archive {
     words: Entity<FieldState>,
     filter: missions::Filter,
     open: Option<reader::Open>,
-    sheet: Option<bulk::Sheet>,
     /// The missions of the active workspace as last seen; a change reads the lines again.
     seen: Vec<(String, String, Option<i64>)>,
     usage: Option<(Entity<UsageView>, Subscription)>,
@@ -146,7 +145,6 @@ impl Archive {
             words,
             filter: missions::Filter::default(),
             open: None,
-            sheet: None,
             seen: vec![],
             usage: None,
         };
@@ -166,17 +164,17 @@ impl Archive {
             self.shelves = machines
                 .iter()
                 .map(|machine| {
-                    let lines = resource::named_for_view(
+                    let record = resource::named_for_view(
                         cx,
                         machine.scope.clone(),
                         "ledger".into(),
                         kernel::session::history_policy(),
-                        vec![On::ChatHistory],
-                        |scope, cx| scope.ledger(cx),
+                        vec![On::ChatHistory, On::Turns],
+                        kernel::session::missions_of,
                     );
                     Shelf {
                         machine: machine.clone(),
-                        lines: Interest::view(lines, cx),
+                        record: Interest::view(record, cx),
                     }
                 })
                 .collect();
@@ -215,7 +213,7 @@ impl Archive {
 
     fn reload(&self, cx: &mut App) {
         for shelf in &self.shelves {
-            shelf.lines.refresh(cx);
+            shelf.record.refresh(cx);
         }
     }
 
@@ -265,7 +263,7 @@ impl Archive {
 fn machines(cx: &App) -> Vec<Machine> {
     let own = Workspace::get(cx).local_id().workspace.clone();
     let own = Machine {
-        name: crate::remote::pair::this_device_label().into(),
+        name: crate::util::LOCAL_NAME.into(),
         scope: Scope::local(own),
     };
     let hosts = crate::remote::hosts(cx).into_iter().map(|h| Machine {
@@ -427,8 +425,7 @@ impl Render for Archive {
             .size_full()
             .min_h_0()
             .gap(space::MD)
-            .pt(space::XL)
-            .children(self.sheet(cx));
+            .pt(space::XL);
         if self.tab == Tab::Missions && self.open.is_some() {
             return page.child(middle(self.reader(cx)).flex_1().min_h_0().pb(space::XL));
         }

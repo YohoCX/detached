@@ -21,7 +21,7 @@ use kernel::jira as kernel_jira;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::ui_state;
-use kernel::workspace::Workspace;
+use kernel::workspace::{self, Workspace};
 use kit::basis::{Icon, column, filter_keys, list_keys, row, scroll, title};
 use kit::controls::{
     FieldEvent, FieldState, button, icon_button, item, menu, menu_button, search, segmented,
@@ -502,7 +502,7 @@ impl JiraView {
         let list_w = self
             .list_width
             .unwrap_or_else(|| {
-                ui_state::get::<f32>("size.jira.list", cx)
+                workspace::kept::<f32>("size.jira.list", cx)
                     .map(px)
                     .unwrap_or_else(kit::tokens::window::panel)
             })
@@ -528,7 +528,7 @@ impl JiraView {
             .child(
                 split("jira.split", list_w, detail, list, move |next, _, cx| {
                     let next = next.clamp(min_w, max_w);
-                    ui_state::set("size.jira.list", f32::from(next), cx);
+                    workspace::keep("size.jira.list", f32::from(next), cx);
                     view.update(cx, |this, cx| {
                         this.list_width = Some(next);
                         cx.notify();

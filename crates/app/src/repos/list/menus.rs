@@ -10,6 +10,7 @@ use kit::controls::{Item, Menu, item, menu};
 
 use super::can_pull;
 use super::rows::Row;
+use crate::keymap::act_item;
 use crate::repos::branches::{self, Intent};
 use crate::repos::sync::{Kind, prune_in, prune_repos_in, sync_one_in, sync_repos_in};
 use crate::repos::{State, repository, start_mission, take_off, workspace_then};
@@ -118,10 +119,10 @@ pub(in crate::repos) fn repository(row: &Row, cx: &mut App) -> Menu {
 fn compare(repo: String) -> Item {
     item("compare", "Compare with the main branch").on_click(move |w, cx| {
         Repo::update(cx, &repo, |r, cx| {
-            r.compare.get_or_insert_default();
+            r.compare = Some(String::new());
             cx.notify();
         });
-        repository::open_tab(&repo, "changes", w, cx);
+        repository::open_tab_anew(&repo, "changes", w, cx);
     })
 }
 
@@ -136,8 +137,8 @@ fn branches(scope: &Scope, repo: &str) -> Menu {
     menu()
         .item(item("branches", "Switch…").on_click(open(Intent::Checkout)))
         .item(item("new-branch", "New branch…").on_click(open(Intent::New)))
-        .item(item("worktrees", "Worktrees…").on_click(move |_, cx| {
-            settings::open_repo(cx, "worktrees", trees.clone());
+        .item(item("worktrees", "Worktrees").on_click(move |w, cx| {
+            repository::open_tab(&trees, "worktrees", w, cx);
         }))
         .line()
         .item(compare(repo.to_owned()))
@@ -218,4 +219,6 @@ pub(super) fn all(cx: &mut App) -> Menu {
             item("look-again", "Look for repositories again")
                 .on_click(move |_, cx| edit(&again, WorkspaceEdit::Refresh, cx)),
         )
+        .line()
+        .item(act_item("session.adopt", "Adopt worktrees…", cx))
 }

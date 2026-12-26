@@ -12,7 +12,8 @@ covers:
 ## Purpose
 
 One observable queue of pending asks and ready Council fixes, local and from paired hosts. Home
-(Cmd+J), the menu's missions, the switcher and the macOS Dock badge read it.
+(Cmd+J), the menu's missions and the switcher read it. `today::needs` adds what is stuck to it: failed chats,
+paused Councils and waiting tasks; Home, the Dock badge, notifications and Machines count that one list.
 Stale docs stay on the Docs page ([decision](../../../decisions/2026-12-03-stale-docs-off-needs-you.md)).
 
 ## Public API
@@ -36,11 +37,11 @@ Stale docs stay on the Docs page ([decision](../../../decisions/2026-12-03-stale
    re-check passed and that await merge or discard.
 4. For each host subscription, `capture` sends rows by workspace and entry id, plus snapshots of
    asking sessions no chat projects; the client's `project` rebuilds them, and `clear_scope` drops them.
-5. Home answers permissions (Deny, Always allow, Allow once) and questions in place, merges
-   or dismisses a ready fix, or opens the entry in its owning workspace and session through
+5. Home answers permissions (Deny, Always allow, Allow once) and questions in place, takes a ready fix or
+   throws it away with the buttons of its page, or opens the entry in its owning workspace and session through
    `Workspace::show_in_scope`. Fix actions go to the serving workspace, which rechecks the record.
-6. `alerts::refresh` runs on every queue change: it updates the Dock badge (waiting items
-   plus unseen chat completions and failures) and, while Detached is inactive, alerts new rows.
+6. `alerts::refresh` runs on every change of the queue, the chats, the Councils and the tasks: the Dock badge is
+   the number on Home and, while Detached is inactive, new rows are told.
 7. A new chat ask posts a system notification naming host and chat; clicking opens that chat.
    Rows without a chat post one "Needs you" notification that opens Home.
 
@@ -53,8 +54,6 @@ Stale docs stay on the Docs page ([decision](../../../decisions/2026-12-03-stale
   before consuming the reply; one answer wins across clients.
 - An older host still sends stale-doc rows; they decode and are dropped.
 - Background alerts follow the `waiting.desktopAlerts` UI state, toggled in Appearance.
-- Agent exit, failed start, lost trust and failed turns mark a chat failed for the badge; Stop
-  does not. A visible chat tab in the active main window marks it seen.
 
 ## Tests
 

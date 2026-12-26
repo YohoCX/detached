@@ -21,6 +21,7 @@ use crate::tokens::{CHEVRON, HAIR, height, radius, space, width};
 pub struct Column {
     name: SharedString,
     letters: Option<usize>,
+    share: f32,
     right: bool,
     yields: Option<u8>,
 }
@@ -33,6 +34,7 @@ pub fn col(name: impl Into<SharedString>) -> Column {
     Column {
         name: name.into(),
         letters: None,
+        share: 1.,
         right: false,
         yields: None,
     }
@@ -42,6 +44,12 @@ impl Column {
     /// As wide as so many letters.
     pub fn letters(mut self, n: usize) -> Self {
         self.letters = Some(n);
+        self
+    }
+
+    /// Takes so many times more of the room that is left than another.
+    pub fn share(mut self, times: f32) -> Self {
+        self.share = times;
         self
     }
 
@@ -61,7 +69,7 @@ impl Column {
         let cell = cell.flex().items_center().min_w_0().px(space::SM);
         let cell = match self.letters {
             Some(n) => cell.flex_none().w(width::letters(n)),
-            None => cell.flex_1(),
+            None => cell.flex_1().flex_grow(self.share),
         };
         if self.right { cell.justify_end() } else { cell }
     }

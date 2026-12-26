@@ -1,83 +1,158 @@
-//! What of a chat outlives the app: the draft, the queue, and that a turn was cut off.
+//! What of the box outlives the app: the draft, and how the last turn was cut off.
 
 use std::path::PathBuf;
 
-use detached_core::sessions::MAIN;
+use detached_core::backend::{Part, StopReason};
 use gpui_kit::{App, Context, Entity};
-use kernel::chat::Chat;
-use kernel::session::State;
-use kernel::ui_state;
+use kernel::chat::{Chat, DRAFT, KeptPart, delete_copies, draft_file, save_part};
+use kernel::session::{End, Item, State};
+use kernel::{blocking, ui_state};
 use serde::{Deserialize, Serialize};
 
 use super::ChatView;
+use crate::chat::state::Attached;
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Kept {
     pub(super) text: String,
     pub(super) pasted: Vec<String>,
-    pub(super) files: Vec<PathBuf>,
-    queue: Vec<String>,
+    pub(super) files: Vec<KeptFile>,
     /// The agent worked when the app closed.
-    pub(super) cut: bool,
+    cut: bool,
+    /// Why the last answer is not whole.
+    pub(super) stop: Option<StopReason>,
 }
 
-fn key(chat: &Chat) -> String {
-    let mission = chat.owner().map_or(MAIN, |(_, session)| session);
-    let number = chat.number.to_string();
-    chat.scope()
-        .ui_key("chat.kept", &[mission, &chat.repo, &number])
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum KeptFile {
+    /// Read again from where it is.
+    At(PathBuf),
+    Copied(KeptPart),
 }
 
-/// What was kept of `chat`, unless its agent lives and has the queue itself.
-pub(super) fn kept(chat: &Entity<Chat>, cx: &App) -> Kept {
-    let chat = chat.read(cx);
-    let mut kept: Kept = ui_state::get(&key(chat), cx).unwrap_or_default();
-    let queue = std::mem::take(&mut kept.queue);
-    if chat.live(cx).is_none() {
-        let text = std::mem::take(&mut kept.text);
-        let all = queue.into_iter().chain([text]);
-        let all: Vec<_> = all.filter(|t| !t.trim().is_empty()).collect();
-        kept.text = all.join("\n\n");
+impl Kept {
+    /// What `chat` was left with, by the last run or when it went to History.
+    pub(super) fn of(chat: &Entity<Chat>, cx: &mut App) -> Self {
+        let ended = chat.update(cx, |chat, cx| chat.take_down(DRAFT, cx));
+        let key = chat.read(cx).ui_key(DRAFT);
+        let mut kept: Self = ui_state::get(&key, cx).unwrap_or_default();
+        if ended {
+            kept.cut = false;
+            ui_state::set(&key, &kept, cx);
+        }
+        kept
     }
-    kept
+
+    fn copies(&self) -> impl Iterator<Item = &PathBuf> {
+        self.files.iter().filter_map(|file| match file {
+            KeptFile::At(_) => None,
+            KeptFile::Copied(part) => part.saved.as_ref(),
+        })
+    }
 }
 
-pub(super) fn forget(chat: &Entity<Chat>, cx: &mut App) {
-    let key = key(chat.read(cx));
-    if ui_state::value(&key, cx).is_some() {
-        ui_state::set(&key, Kept::default(), cx);
+/// Keeps `a`, as a copy when no file here has it.
+fn keep_file(a: &mut Attached, local: bool, cx: &mut App) -> Option<KeptFile> {
+    let (image, whole) = match &a.part {
+        Part::Image { .. } => (true, true),
+        Part::File { text, .. } => (false, text.is_some()),
+    };
+    let here = a.source.as_ref().filter(|p| local && p.is_absolute());
+    if let Some(path) = here.filter(|_| !image) {
+        return Some(KeptFile::At(path.clone()));
     }
+    if a.saved.is_none() {
+        if a.reading || a.note.is_some() {
+            return None;
+        }
+        if whole {
+            let (part, to) = (a.part.clone(), draft_file(cx));
+            a.saved = Some(to.clone());
+            let saved = blocking::run(cx, move || save_part(part, &to));
+            kernel::spawn(cx, async move |cx| {
+                if let Err(e) = saved.await {
+                    let e = format!("Could not keep a file of your draft: {e}");
+                    cx.update(|cx| kernel::activity::say(e, true, cx));
+                }
+            })
+            .detach();
+        }
+    }
+    let mut part = KeptPart::new(&a.part, a.saved.clone());
+    part.path = part.path.or(a.source.clone());
+    Some(KeptFile::Copied(part))
 }
 
 impl ChatView {
     pub(super) fn keep(&mut self, cx: &mut Context<Self>) {
+        let local = !self.session.read(cx).is_mirror();
+        let files = self.attached.iter_mut();
+        let files = files.filter_map(|a| keep_file(a, local, cx)).collect();
         let chat = self.session.read(cx);
         let run = chat.current().map(|s| s.read(cx));
-        match run.map(|s| &s.state) {
-            Some(State::Running) => self.cut = true,
-            Some(State::Idle) => self.cut = false,
-            _ => {}
-        }
-        let queue = run.into_iter().flat_map(|s| &s.queue);
-        let files = self.attached.iter().filter_map(|a| a.source.clone());
+        let (cut, stop) = match run {
+            // What was cut off goes on there.
+            _ if chat.terminal => (false, None),
+            None => (self.kept.cut, self.kept.stop),
+            Some(s) if s.state == State::Running => (!s.stopping(), None),
+            Some(s) => {
+                let ends = s.items.iter().rev().find_map(|item| match item {
+                    Item::End { stop, .. } => Some(*stop),
+                    Item::PastTurn(_) => Some(self.kept.stop),
+                    _ => None,
+                });
+                let whole = matches!(s.state, State::Idle | State::Ended(End::Trust));
+                (self.kept.cut && !whole, ends.unwrap_or(self.kept.stop))
+            }
+        };
+        let whole = [StopReason::EndTurn, StopReason::Cancelled];
         let kept = Kept {
             text: self.input.read(cx).value().to_string(),
             pasted: self.pasted.clone(),
-            files: files.collect(),
-            queue: queue.map(|s| s.prompt.text.clone()).collect(),
-            cut: self.cut,
+            files,
+            cut,
+            stop: stop.filter(|stop| !whole.contains(stop)),
         };
-        let key = key(chat);
-        if kept != Kept::default() || ui_state::value(&key, cx).is_some() {
-            ui_state::set(&key, kept, cx);
+        if kept == self.kept {
+            return;
+        }
+        let key = chat.ui_key(DRAFT);
+        let gone = |file: &&PathBuf| !kept.copies().any(|f| f == *file);
+        delete_copies(self.kept.copies().filter(gone).cloned(), cx);
+        match kept == Kept::default() {
+            true => ui_state::remove(&key, cx),
+            false => ui_state::set(&key, &kept, cx),
+        }
+        self.kept = kept;
+    }
+
+    /// Holds again what the draft held, in its order.
+    pub(super) fn hold_again(&mut self, files: Vec<KeptFile>, cx: &mut Context<Self>) {
+        for file in files {
+            let part = match file {
+                KeptFile::At(path) => {
+                    self.attach(vec![path], false, cx);
+                    continue;
+                }
+                KeptFile::Copied(part) => part,
+            };
+            let slot = Attached::kept(&part);
+            let id = slot.id;
+            self.attached.push(slot);
+            let read = blocking::run(cx, move || {
+                let gone = |_| "Its copy is gone. Attach it again.".to_string();
+                Ok(vec![part.read().map_err(gone)])
+            });
+            self.fill(vec![id], read, Attached::restored, cx);
         }
     }
 
     /// The last turn was cut off as the app closed, and nothing was said since.
     pub(super) fn was_cut(&self, cx: &App) -> bool {
         let chat = self.session.read(cx);
-        self.cut
+        self.kept.cut
             && chat.live(cx).is_none()
             && chat.sessions.iter().any(|s| !s.read(cx).items.is_empty())
     }

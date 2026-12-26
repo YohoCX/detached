@@ -256,7 +256,6 @@ fn aliases_stop_the_build_once_past_the_limit() {
         needs: RefCell::default(),
         env: OnceCell::new(),
         available: OnceCell::new(),
-        mission: OnceCell::new(),
         limits: OnceCell::new(),
         full_mrs: RefCell::default(),
         errors: RefCell::default(),

@@ -1097,7 +1097,7 @@ always_confirm = ["read_item"]
         assert_eq!(tested.len(), 2);
 
         // Stop the running server and delete its stderr log to detect any respawn.
-        sb.state.stop_plugin_mcp();
+        sb.state.stop_plugins();
         let log = log_path(&sb.state, &p.scope, &p.manifest.id);
         let _ = fs::remove_file(&log);
 
@@ -1141,7 +1141,7 @@ always_confirm = ["read_item"]
         assert!(cached.is_file());
 
         // Stopping and tampering with the cached binary refuses the next spawn.
-        sb.state.stop_plugin_mcp();
+        sb.state.stop_plugins();
         fs::write(&cached, b"tampered").unwrap();
         let err = test(&sb.state, &p, &cancel).unwrap_err();
         assert!(err.to_string().contains("verification"), "{err}");
@@ -1227,6 +1227,6 @@ always_confirm = ["read_item"]
                 .unwrap_or(false)
         });
         assert_eq!(pid(), pid1);
-        state.stop_plugin_mcp();
+        state.stop_plugins();
     }
 }

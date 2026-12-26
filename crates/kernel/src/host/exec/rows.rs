@@ -49,42 +49,6 @@ pub(super) const RESOLVERS: &[(&str, &str, Resolve)] = &[
     ("AgentLimit", "of", |_, n, _| {
         Ok(Out::Value(n.row()["of"].clone()))
     }),
-    ("Mission", "revision", |_, n, _| {
-        Ok(Out::Value(n.row()["revision"].clone()))
-    }),
-    ("Mission", "stage", |_, n, _| {
-        Ok(Out::Value(n.row()["stage"].clone()))
-    }),
-    ("Mission", "goal", |_, n, _| {
-        Ok(Out::Value(n.row()["goal"].clone()))
-    }),
-    ("Mission", "limits", |_, n, _| {
-        Ok(Out::Value(n.row()["limits"].clone()))
-    }),
-    ("Mission", "acceptance", |_, n, _| {
-        Ok(Out::Value(n.row()["acceptance"].clone()))
-    }),
-    ("Mission", "verification", |_, n, _| {
-        Ok(Out::Value(n.row()["verification"].clone()))
-    }),
-    ("Mission", "missing", |_, n, _| {
-        Ok(Out::Value(n.row()["missing"].clone()))
-    }),
-    ("Mission", "decisions", |_, n, _| {
-        Ok(Out::Value(n.row()["decisions"].clone()))
-    }),
-    ("Mission", "playbook", |_, n, _| {
-        Ok(Out::Value(n.row()["playbook"].clone()))
-    }),
-    ("Mission", "nextStep", |_, n, _| {
-        Ok(Out::Value(n.row()["nextStep"].clone()))
-    }),
-    ("Mission", "approvedBy", |_, n, _| {
-        Ok(Out::Value(n.row()["approvedBy"].clone()))
-    }),
-    ("Mission", "approvedAt", |_, n, _| {
-        Ok(Out::Value(n.row()["approvedAt"].clone()))
-    }),
     ("PlaybookInfo", "name", |_, n, _| {
         Ok(Out::Value(n.row()["name"].clone()))
     }),

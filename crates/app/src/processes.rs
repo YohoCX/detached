@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use detached_core::error::Error;
 use detached_core::host::Op;
-use detached_core::processes::{Definition, Entry, gate, scripts::Candidate};
+use detached_core::processes::{Definition, Entry, Unusable, gate, scripts::Candidate};
 use detached_core::secrets::{self, Profiles};
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
@@ -53,7 +53,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         title: "Processes",
         icon: Icon::Terminal,
         shelf: Shelf::Add(50),
-        action: Some("panel.processes"),
+        action: Some("room.processes"),
         badge: None,
         view: |w, cx| cx.new(|cx| Processes::new(w, None, cx)).into(),
         shown: None,
@@ -75,7 +75,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_doc(cx, "process", ProcessDoc);
     vec![actions::register(
         cx,
-        "panel.processes",
+        "room.processes",
         "Processes",
         Group::View,
         |w, cx| pages::over(pages::Page::new(pages::PROCESSES), w, cx),
@@ -155,7 +155,7 @@ fn middle(inner: impl IntoElement) -> Div {
 /// A definition, or a run whose definition no longer loads.
 struct Row {
     name: String,
-    def: std::result::Result<Definition, String>,
+    def: std::result::Result<Definition, Unusable>,
 }
 
 struct Processes {
@@ -298,7 +298,7 @@ impl Processes {
             if p.running() && !rows.iter().any(|r| r.name == p.name) {
                 rows.push(Row {
                     name: p.name.clone(),
-                    def: Err("Its definition is gone.".to_string()),
+                    def: Err(Unusable::Broken("Its definition is gone.".into())),
                 });
             }
         }

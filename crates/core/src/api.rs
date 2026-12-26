@@ -9,7 +9,8 @@ use crate::git::patch::{self, FilePatch};
 use crate::git::runner::{self, Kind};
 use crate::git::snapshot::{self, Restore};
 use crate::git::{
-    branches, checkout as smart, clone, diff, log as logs, pull as pulls, remotes, worktree,
+    branches, checkout as smart, clone, compare, diff, log as logs, pull as pulls, remotes,
+    worktree,
 };
 use crate::search::{find, quick};
 use crate::sessions::Workset;
@@ -283,6 +284,13 @@ pub fn create_worktree(
     Ok(path.display().to_string())
 }
 
+/// What goes with a worktree that no mission has.
+pub fn inspect_worktree(s: &AppState, repo: &str, path: &str) -> Result<worktree::Cleanup> {
+    let (repo, path) = (Path::new(repo), Path::new(path));
+    crate::sessions::require_free(s, path)?;
+    worktree::cleanup(s, repo, path)
+}
+
 pub fn remove_worktree(
     s: &AppState,
     repo: &str,
@@ -318,24 +326,12 @@ pub fn fetch(s: &AppState, repo: &str, op_id: u64, progress: Progress) -> Result
     s.op(op_id, |c| pulls::fetch(s, Path::new(repo), c, progress))
 }
 
-pub fn auto_fetch(s: &AppState, repo: &str, op_id: u64) -> Result<bool> {
+pub fn auto_fetch(s: &AppState, repo: &str, op_id: u64) -> Result<Option<pulls::AutoFetch>> {
     s.op(op_id, |c| pulls::auto_fetch(s, Path::new(repo), c))
 }
 
 pub fn pull(s: &AppState, repo: &str, op_id: u64, progress: Progress) -> Result<PullResult> {
     s.op(op_id, |c| pulls::pull(s, Path::new(repo), c, progress))
-}
-
-pub fn pull_confirmed(
-    s: &AppState,
-    repo: &str,
-    expected: &RepoStatus,
-    op_id: u64,
-    progress: Progress,
-) -> Result<PullResult> {
-    s.op(op_id, |c| {
-        pulls::pull_with_status(s, Path::new(repo), Some(expected), c, progress)
-    })
 }
 
 pub fn list_changes(s: &AppState, repo: &str, from: &Side, to: &Side) -> Result<Vec<FileChange>> {
@@ -351,7 +347,11 @@ pub fn compare_line_counts(s: &AppState, repo: &str, base: &str) -> Result<Worki
 }
 
 pub fn compare_base(s: &AppState, repo: &str, base: Option<&str>) -> Result<CompareBase> {
-    diff::compare_base(&s.env(), Path::new(repo), base)
+    compare::with_base(&s.env(), Path::new(repo), base)
+}
+
+pub fn compare_work(s: &AppState, repo: &str, target: &str, began: &str) -> Result<CompareBase> {
+    compare::with_target(&s.env(), Path::new(repo), target, began)
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -365,17 +365,14 @@ pub struct SessionBase {
 pub fn compare_session_base(s: &AppState, member: &crate::sessions::Member) -> Result<SessionBase> {
     use crate::sessions::ComparisonBase;
 
-    let (reference, sha) = match member.base_ref() {
+    let env = s.env();
+    let (reference, sha) = match member.base_here(&env) {
         ComparisonBase::Selected { reference, sha } => (reference, sha),
         ComparisonBase::Unavailable(error) => return Err(Error::Other(error)),
     };
     let comparison = sha
         .map_err(Error::Other)
-        .and_then(|sha| diff::compare_base(&s.env(), Path::new(&member.path), Some(&sha)))
-        .map(|mut comparison| {
-            comparison.base.clone_from(&reference);
-            comparison
-        });
+        .and_then(|sha| compare::with_target(&env, Path::new(&member.path), &reference, &sha));
     Ok(SessionBase {
         reference,
         comparison,

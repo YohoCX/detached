@@ -93,42 +93,6 @@ pub fn snapshot_if_present(state: &AppState, repo: &Path) -> Result<Option<Strin
     super::if_present(repo, || snapshot(state, repo))
 }
 
-pub(crate) fn back_up_dirty(env: &Env, repo: &Path, head: &str, prefix: &str) -> Result<String> {
-    let index = TempIndex::new(env, repo, true)?;
-    let staged = index.run(env, repo, &["write-tree"])?;
-    index.run(env, repo, &["add", "-A"])?;
-    let tree = index.run(env, repo, &["write-tree"])?;
-    let backup = format!("{prefix}{}/", crate::backend::random());
-    for (name, oid) in [("index", staged.trim()), ("tree", tree.trim())] {
-        out(
-            env,
-            repo,
-            &["update-ref", &format!("{backup}{name}"), oid],
-            Kind::Write,
-        )?;
-    }
-    // A two-tree merge checks for untracked paths that would be overwritten.
-    index.run(
-        env,
-        repo,
-        &[
-            "read-tree",
-            "--no-recurse-submodules",
-            "-m",
-            "-u",
-            tree.trim(),
-            arg(head)?,
-        ],
-    )?;
-    out(
-        env,
-        repo,
-        &["read-tree", "--reset", arg(head)?],
-        Kind::Write,
-    )?;
-    Ok(backup)
-}
-
 fn take(state: &AppState, env: &Env, repo: &Path) -> Result<String> {
     take_with(state, env, repo, || {})
 }
@@ -314,43 +278,6 @@ mod tests {
 
     fn read(r: &Path, p: &str) -> Option<String> {
         fs::read_to_string(r.join(p)).ok()
-    }
-
-    #[test]
-    fn recovery_backs_up_staged_and_working_contents_before_cleaning() {
-        let sb = Sandbox::new();
-        let repo = repo(&sb);
-        let head = sb.commit(&repo, ".gitignore", "*.log\n", "Track ignore rules");
-        fs::write(repo.join("a.txt"), "staged\n").unwrap();
-        sb.git(&repo, &["add", "a.txt"]);
-        fs::write(repo.join("a.txt"), "working\n").unwrap();
-        fs::write(repo.join("new.txt"), "untracked\n").unwrap();
-        fs::write(repo.join("ignored.log"), "keep here\n").unwrap();
-        let backup = locked(&sb.state, &repo, || {
-            back_up_dirty(
-                &sb.state.env(),
-                &repo,
-                &head,
-                "refs/detached/loop/dispatch/",
-            )
-        })
-        .unwrap();
-        assert_eq!(
-            sb.git(&repo, &["show", &format!("{backup}index:a.txt")]),
-            "staged"
-        );
-        assert_eq!(
-            sb.git(&repo, &["show", &format!("{backup}tree:a.txt")]),
-            "working"
-        );
-        assert_eq!(
-            sb.git(&repo, &["show", &format!("{backup}tree:new.txt")]),
-            "untracked"
-        );
-        assert_eq!(sb.git(&repo, &["rev-parse", "HEAD"]), head);
-        assert_eq!(sb.git(&repo, &["status", "--porcelain"]), "");
-        assert_eq!(read(&repo, "a.txt").as_deref(), Some("a\n"));
-        assert_eq!(read(&repo, "ignored.log").as_deref(), Some("keep here\n"));
     }
 
     /// A turn: a snapshot, `edit`, a snapshot.

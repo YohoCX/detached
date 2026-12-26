@@ -11,7 +11,7 @@ use crate::controls::{
 };
 use crate::patterns::*;
 use crate::theme::{theme, within};
-use crate::tokens::{TIP, height, sheet as width, space, width as size};
+use crate::tokens::{TIP, height, sheet as width, space, width as size, window};
 
 fn usual(inner: impl IntoElement) -> AnyElement {
     column().w(TIP).child(inner).into_any_element()
@@ -67,6 +67,33 @@ pub(super) const SECTIONS: &[Section] = &[
                             .leading(works())
                             .aside("2m")
                             .on_click(|_, _, _| {}),
+                    )
+                },
+            },
+            Cell {
+                state: "With a long aside",
+                draw: |_, _| {
+                    usual(
+                        list_row("r.aside", "Export the invoices")
+                            .aside("Writes every invoice of the last year to one file")
+                            .on_click(|_, _, _| {}),
+                    )
+                },
+            },
+            Cell {
+                state: "With more at its end than there is room for",
+                draw: |_, _| {
+                    let branch = || tiny("feature/customer-notification-preferences");
+                    usual(
+                        column()
+                            .gap_0()
+                            .child(list_row("r.ends", "customer-notifications").trailing(branch()))
+                            .child(list_row("r.facts", "customer-notifications").facts(branch()))
+                            .child(
+                                list_row("r.both", "customer-notifications")
+                                    .aside("feature/customer-notification-preferences")
+                                    .trailing(button("r.open", "Open").quiet()),
+                            ),
                     )
                 },
             },
@@ -127,18 +154,25 @@ pub(super) const SECTIONS: &[Section] = &[
                 draw: |_, _| {
                     let file = |id: &'static str, name, added, removed| {
                         list_row(id, name)
-                            .folder("crates/search/src/")
+                            .file()
+                            .beside("crates/search/src")
                             .trailing(counts(added, removed).columns())
                             .on_click(|_, _, _| {})
                     };
                     usual(
                         section("r.files", "billing-api")
                             .icon(Icon::Repo)
-                            .count(3)
+                            .count(4)
                             .rows([
                                 file("r.f1", "index.rs", 128, 41).picked(true),
                                 file("r.f2", "query_of_everything.rs", 3, 9),
-                                file("r.f3", "watch.rs", 56, 0),
+                                file("r.f3", "watch.rs", 56, 0)
+                                    .aside("new")
+                                    .aside_tone(Tone::Good),
+                                file("r.f4", "poll.rs", 0, 48)
+                                    .gone(true)
+                                    .aside("deleted")
+                                    .aside_tone(Tone::Bad),
                             ]),
                     )
                 },
@@ -360,10 +394,15 @@ pub(super) const SECTIONS: &[Section] = &[
                     let files = |n, _: &mut App| match n {
                         0 => node("crates").icon(Icon::Folder).open(true),
                         1 => node("kit").depth(1).icon(Icon::Folder).open(true),
-                        2 => (node("lib.rs").depth(2).icon(Icon::File))
-                            .trailing(tiny("Changed").tone(Tone::Waits)),
+                        2 => {
+                            (node("lib.rs").depth(2).icon(Icon::File)).aside("Changed", Tone::Waits)
+                        }
                         3 => node("tokens.rs").depth(2).icon(Icon::File),
-                        4 => node("ui").depth(1).icon(Icon::Folder).open(false),
+                        4 => node("ui-of-the-whole-window")
+                            .depth(1)
+                            .icon(Icon::Folder)
+                            .open(false)
+                            .aside("feature/customer-notification-preferences", Tone::Dim),
                         _ => node("Cargo.toml").icon(Icon::File),
                     };
                     usual(tree("tr.files", "Files", 6, files).picked(Some(3)))
@@ -514,12 +553,20 @@ pub(super) const SECTIONS: &[Section] = &[
                         .into_any_element()
                 },
             },
+            Cell {
+                state: "At the end of a narrow row",
+                draw: |_, _| {
+                    let bar = meter("mt.narrow", "31% of a week", 0.31);
+                    let row = list_row("mt.row", "Old invoices").trailing(bar);
+                    div().w(window::rail()).child(row).into_any_element()
+                },
+            },
         ],
     },
     Section {
         name: "Notice",
         cells: &[Cell {
-            state: "What was done, a failure",
+            state: "What was done, a failure, and more of them",
             draw: |_, cx| {
                 let done = notice(
                     "nt.done",
@@ -537,7 +584,13 @@ pub(super) const SECTIONS: &[Section] = &[
                 )
                 .act(Some(button("nt.look", "Look at it")))
                 .child(small("2 tests failed").dim());
-                let cards = column().w(size::notice()).child(done).child(failed);
+                let more = more_notices(4, |_, _| {}, cx);
+                let cards = [
+                    more.into_any_element(),
+                    done.into_any_element(),
+                    failed.into_any_element(),
+                ];
+                let cards = column().w(size::notice()).children(cards);
                 within(theme(cx).colors.panel(), cards).into_any_element()
             },
         }],
@@ -550,7 +603,7 @@ pub(super) const SECTIONS: &[Section] = &[
                 draw: |window, cx| {
                     let state = find("pl.found", "inv", window, cx);
                     let rows = |n: usize, _: &mut Window, _: &mut App| match n {
-                        0 => found_group("pl.do", "Actions", None).into_any_element(),
+                        0 => found_group("pl.do", "Actions").into_any_element(),
                         1 => found("pl.new", "New invoice", &[4, 5, 6])
                             .lead(Icon::Plus)
                             .keys("⌘N")
@@ -559,7 +612,7 @@ pub(super) const SECTIONS: &[Section] = &[
                         2 => found("pl.void", "Void an invoice", &[8, 9, 10])
                             .off(Some("Open an invoice first"))
                             .into_any_element(),
-                        3 => found_group("pl.open", "Files", None).into_any_element(),
+                        3 => found_group("pl.open", "Files").into_any_element(),
                         _ => found("pl.b", "invoice.rs", &[0, 1, 2])
                             .lead(Icon::File)
                             .place("crates/billing/src", &[])
@@ -572,6 +625,22 @@ pub(super) const SECTIONS: &[Section] = &[
                         .hint(Some("Enter to open"))
                         .face(cx);
                     within(theme(cx).colors.panel(), face).into_any_element()
+                },
+            },
+            Cell {
+                state: "With a long note, under the actions of a row too",
+                draw: |_, cx| {
+                    let of = |id: &'static str| {
+                        found(id, "customer-notifications", &[])
+                            .aside("feature/customer-notification-preferences")
+                    };
+                    let go = row_more("pl.go", "More", |_, _, _| {}, cx);
+                    usual(
+                        column()
+                            .gap_0()
+                            .child(of("pl.note"))
+                            .child(of("pl.over").hover_end(true, go)),
+                    )
                 },
             },
             Cell {

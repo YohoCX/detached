@@ -347,11 +347,15 @@ fn a_mission_opens_after_its_database_is_provisioned(cx: &mut TestAppContext) {
         plugins::set_on(&sb.state, &p, true).unwrap();
     });
     start_mission(app, "Database checkout", &["api"]);
-    let opened = app.workspace(|w, _| {
-        let set = w.sessions().iter().find(|s| s.id == w.session_id());
+    let opened = app.workspace(|w, cx| {
+        let set = w
+            .view(cx)
+            .sessions()
+            .iter()
+            .find(|s| s.id == w.view(cx).session_id());
         set.is_some_and(|s| s.members[0].path.ends_with("feature/database-checkout"))
-            && w.session_name() == "Database checkout"
-            && matches!(w.shown(), Some(Doc::Chat { .. }))
+            && w.view(cx).session_name() == "Database checkout"
+            && matches!(w.view(cx).shown(), Some(Doc::Chat { .. }))
     });
     assert!(opened);
     assert!(
@@ -571,7 +575,7 @@ tui = ["definitely-missing-tui-bin"]
                 .is_some_and(|e| e.label() == Some("Repo web · Status ok"))
     });
     assert_eq!(
-        app.workspace(|w, _| w.current().map(String::from)),
+        app.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(api.clone())
     );
 
@@ -622,7 +626,7 @@ tui = ["definitely-missing-tui-bin"]
             .is_some_and(|e| e.label() == Some("web"))
     });
     assert_eq!(
-        app.workspace(|w, _| w.current().map(String::from)),
+        app.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(api)
     );
 }
@@ -1734,7 +1738,7 @@ fn plugin_catalog_browses_installs_and_updates_with_consent(cx: &mut TestAppCont
     });
     app.click("plugins.catalog.install.demo");
     allow(&mut app);
-    let ws = app.workspace(|w, _| w.scope().id().workspace.clone());
+    let ws = app.workspace(|w, cx| w.view(cx).scope().id().workspace.clone());
     let all = app.update(|_, cx| plugins::list(kernel::core(cx), Some(&ws)).unwrap());
     assert!(
         all.iter()

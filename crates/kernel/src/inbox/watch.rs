@@ -1,0 +1,255 @@
+//! `watch`: one message once a process is ready or a pipeline ended.
+
+use std::any::Any;
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::Duration;
+
+use detached_core::error::{Error, Result};
+use detached_core::host::WatchAct;
+use detached_core::inbox::{Message, Saved, Watched};
+use gpui::{App, Entity, Task};
+use serde::{Deserialize, Serialize};
+
+use super::{DETACHED, Messages, Wake, deliver, save_in_background, set_wake, write};
+use crate::calls::ScopeId;
+use crate::host::Identity;
+use crate::resource::Interest;
+use crate::{clock, forge, proc};
+
+/// How often a pipeline watch reloads the branch's pipelines.
+const POLL: Duration = Duration::from_secs(10);
+/// How long a watch waits for a pipeline to come, in ms.
+const PATIENCE: u64 = 60 * 60 * 1000;
+/// How the ID of its message starts.
+pub(super) const WATCH: &str = "watch:";
+
+/// An active `watch` registered by an agent session.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Watch {
+    pub id: u64,
+    pub watcher: String,
+    pub repo: String,
+    pub target: String,
+}
+
+/// `watcher`'s `watch`: one message into its inbox once the process is ready or the pipeline
+/// ended.
+pub fn watch(cx: &mut App, watcher: &str, who: &Identity, w: &WatchAct) -> Result<String> {
+    let scope = who.scope(cx);
+    watch_in(cx, watcher, &scope, who, None, &mut w.clone())
+}
+
+pub(crate) fn watch_in(
+    cx: &mut App,
+    watcher: &str,
+    scope: &ScopeId,
+    who: &Identity,
+    defaults: Option<&[String]>,
+    w: &mut WatchAct,
+) -> Result<String> {
+    let found = who
+        .resolve_repo(scope, defaults, w.repo.as_deref(), cx)
+        .map_err(Error::Other)?;
+    w.repo = Some(found.path.clone());
+    let since = clock::now(cx);
+    let n = Messages::global(cx).update(cx, |m, _| {
+        m.next = (m.next + 1).max(since);
+        m.next
+    });
+    let watched = Watched {
+        watcher: watcher.into(),
+        workspace: scope.workspace.clone(),
+        repo: found.path,
+        name: found.name,
+        process: w.process.clone(),
+        pipeline: w.pipeline.clone(),
+        since,
+        from: None,
+    };
+    match watched.process.clone() {
+        Some(process) => watch_process(cx, n, watched, process),
+        None => watch_pipeline(cx, n, watched),
+    }
+}
+
+/// Goes on with the watches of the run before; a process of it is gone.
+pub(super) fn restore(cx: &mut App, saved: HashMap<u64, Watched>) {
+    for (n, w) in saved {
+        let Some(process) = &w.process else {
+            let watcher = w.watcher.clone();
+            if let Err(e) = watch_pipeline(cx, n, w) {
+                tell(cx, n, watcher, e.to_string());
+            }
+            continue;
+        };
+        let text = format!(
+            "Detached was started again, so the process {process} in {} is no longer watched. See whether it runs, then call `watch` again if you still need it.",
+            w.name
+        );
+        tell(cx, n, w.watcher, text);
+    }
+}
+
+fn watch_process(cx: &mut App, n: u64, w: Watched, name: String) -> Result<String> {
+    let repo = &w.name;
+    let p = proc::get(cx, &w.repo, &name).filter(|p| p.read(cx).running());
+    let p = p.ok_or_else(|| Error::Other(format!("{name} does not run in {repo}.")))?;
+    let reply = format!("Watching {name} in {repo}: one message once it is ready or ends.");
+    let said = format!("The process {name} in {repo}");
+    let run = p.clone();
+    let check = move |cx: &App| match &run.read(cx).state {
+        _ if run.read(cx).ready => Some(format!("{said} is ready.")),
+        proc::State::Exited(code) => {
+            let code = code.map_or("a signal".into(), |c| format!("code {c}"));
+            Some(format!("{said} exited with {code}."))
+        }
+        proc::State::Failed(e) => Some(format!("{said} did not start: {e}")),
+        _ => None,
+    };
+    on_change(cx, n, w, format!("process: {name}"), &p, (), check);
+    Ok(reply)
+}
+
+fn watch_pipeline(cx: &mut App, n: u64, w: Watched) -> Result<String> {
+    let given = (w.pipeline.as_ref())
+        .map(|p| {
+            p.parse::<u64>()
+                .map_err(|_| Error::Other(format!("No pipeline {p}.")))
+        })
+        .transpose()?;
+    let which = given.map_or("its next pipeline to end".into(), |p| {
+        format!("pipeline {p}")
+    });
+    let target = given.map_or_else(|| "pipeline".into(), |p| format!("pipeline #{p}"));
+    let repo = w.name.clone();
+    let reply = format!(
+        "Watching {which} in {repo}: one message once it ends, or after an hour if none came."
+    );
+    let scope = crate::calls::Scope::local(w.workspace.clone());
+    let r = forge::pipelines(cx, scope, &w.repo, None, false);
+    let held = Rc::new(Interest::new(r.clone(), cx));
+    // A new pipeline appears only on a reload, which nothing else asks for while none runs.
+    let reload = held.clone();
+    let poll = crate::spawn(cx, async move |cx| {
+        loop {
+            cx.background_executor().timer(POLL).await;
+            cx.update(|cx| reload.refresh(cx));
+        }
+    });
+    let start = Cell::new(w.from);
+    let last_load = Cell::new(None);
+    let failures = Cell::new(0);
+    let until = w.since + PATIENCE;
+    let check = move |cx: &App| {
+        let r = held.loaded(cx)?;
+        if last_load.replace(r.at) == r.at {
+            return None;
+        }
+        if let Some(e) = &r.error {
+            failures.set(failures.get() + 1);
+            return (failures.get() >= 3).then(|| format!("{repo}'s pipelines did not load: {e}"));
+        }
+        failures.set(0);
+        let list = r.value.as_ref()?;
+        let from = start.get().unwrap_or_else(|| {
+            let newest = list.iter().max_by_key(|p| p.id);
+            newest.map_or(0, |p| p.id + u64::from(!forge::active(&p.status)))
+        });
+        if start.replace(Some(from)).is_none() {
+            let keep = move |saved: &mut Saved| {
+                let w = saved.watches.get_mut(&n);
+                Ok(w.map(|w| w.from = Some(from)).is_some())
+            };
+            save_in_background(cx, write(cx, keep, None));
+        }
+        let mut wanted: Vec<_> = (list.iter())
+            .filter(|p| given.map_or(p.id >= from, |id| p.id == id))
+            .collect();
+        if wanted.is_empty() && clock::now(cx) >= until {
+            let what = given.map_or("No new pipeline".into(), |id| format!("No pipeline {id}"));
+            return Some(format!(
+                "{what} came in {repo} within an hour, so it is no longer watched."
+            ));
+        }
+        wanted.retain(|p| !forge::active(&p.status));
+        let p = wanted.into_iter().max_by_key(|p| p.id)?;
+        let status = format!("{:?}", p.status).to_lowercase();
+        let (id, on) = (p.id, &p.ref_);
+        Some(format!("Pipeline {id} on {on} in {repo}: {status}."))
+    };
+    on_change(cx, n, w, target, &r, poll, check);
+    Ok(reply)
+}
+
+/// Delivers what `check` says, now or at a later change of `e`, once.
+fn on_change<T: 'static>(
+    cx: &mut App,
+    n: u64,
+    w: Watched,
+    target: String,
+    e: &Entity<T>,
+    keep: impl Any,
+    check: impl Fn(&App) -> Option<String> + 'static,
+) {
+    set_wake(cx, &w.watcher, true);
+    let (to, fired) = (w.watcher.clone(), Rc::new(Cell::new(false)));
+    let watch = Watch {
+        id: n,
+        watcher: w.watcher.clone(),
+        repo: w.repo.clone(),
+        target,
+    };
+    let kept = write(
+        cx,
+        move |saved| Ok(saved.watches.insert(n, w.clone()) != Some(w)),
+        None,
+    );
+    save_in_background(cx, kept);
+    let fire = Rc::new(move |cx: &mut App| {
+        let Some(text) = check(cx).filter(|_| !fired.get()) else {
+            return;
+        };
+        fired.set(true);
+        tell(cx, n, to.clone(), text);
+        cx.defer(move |cx| {
+            Messages::global(cx).update(cx, |m, cx| {
+                m.watches.remove(&n);
+                m.local.watches.retain(|w| w.id != n);
+                cx.notify();
+            })
+        });
+    });
+    let on = fire.clone();
+    let sub = cx.observe(e, move |_, cx| on(cx));
+    Messages::global(cx).update(cx, |m, cx| {
+        m.watches.insert(n, Box::new((sub, keep)));
+        m.local.watches.push(watch);
+        cx.notify();
+    });
+    fire(cx);
+}
+
+/// The word of watch `n`, which ends with it, to `watcher`, whose chat may be closed by now.
+fn tell(cx: &App, n: u64, watcher: String, text: String) {
+    let message = Message {
+        id: format!("{WATCH}{n}"),
+        from: DETACHED.into(),
+        text,
+        reply_to: None,
+        read: false,
+        read_bytes: 0,
+        report: false,
+        worker: None,
+    };
+    let done = deliver(cx, watcher.clone(), Wake::Watch, message);
+    crate::spawn(cx, async move |cx| {
+        let done = done.await;
+        cx.update(|cx| {
+            save_in_background(cx, Task::ready(done));
+            crate::chat::open_conductor(cx, watcher);
+        });
+    })
+    .detach();
+}

@@ -1,11 +1,14 @@
 //! The branches of a repository, for a list of them.
 
+use detached_core::sessions::Member;
+use detached_core::sessions::acceptance::{Merge, Row};
 use detached_core::types::{Branches, CommitSummary, LocalBranch, RemoteBranch};
 use gpui_kit::{App, Context, Subscription};
 use kernel::calls::Scope;
 use kernel::repo::{self, Repo};
 use kernel::resource::Interest;
-use kernel::workspace::Workspace;
+use kernel::workset::{acceptance, has_commits_ahead};
+use kernel::workspace::{View, Workspace};
 
 use super::Intent;
 use super::own_commits::BranchCommits;
@@ -59,6 +62,8 @@ pub(super) struct BranchState {
     source: Option<Interest<Branches>>,
     pub(super) jira: JiraKeyCache,
     pub(super) commits: BranchCommits,
+    /// How the work of the missions here could go to its target branches.
+    missions: Vec<(String, Interest<Vec<Row>>)>,
     pub(super) busy: bool,
     /// Its list was shown, to come back to.
     pub(super) listed: bool,
@@ -87,11 +92,11 @@ impl BranchState {
                 this.forget();
                 this.repo = None;
                 this.commits.clear();
-                cx.notify();
             } else {
                 this.head = head_branch(&this.scope, this.repo.as_deref(), cx);
-                cx.notify();
+                this.follow_missions(cx);
             }
+            cx.notify();
         });
         let _settings = cx.observe(
             &kernel::settings::Settings::global(cx),
@@ -113,6 +118,7 @@ impl BranchState {
             source: None,
             jira: JiraKeyCache::default(),
             commits: BranchCommits::default(),
+            missions: Vec::new(),
             busy: false,
             listed: false,
             _workspace,
@@ -145,6 +151,52 @@ impl BranchState {
     fn forget(&mut self) {
         (self.branches, self.error, self.read, self.source) = (None, None, None, None);
         self.commits.clear();
+        self.missions.clear();
+    }
+
+    /// The repository's own checkout where these branches are seen from a mission's.
+    fn main<'a>(&'a self, w: View<'a>) -> Option<&'a str> {
+        let repo = self.repo.as_deref()?;
+        let mut members = w.sessions().iter().flat_map(|set| &set.members);
+        Some(members.find(|m| m.path == repo).map_or(repo, |m| &m.repo))
+    }
+
+    fn follow_missions(&mut self, cx: &mut Context<Self>) {
+        let w = Workspace::get(cx);
+        let Some(main) = self.main(w) else {
+            return;
+        };
+        let sets = w.sessions().iter().filter(|set| {
+            let here = |m: &Member| m.repo == main && m.state.usable() && has_commits_ahead(cx, m);
+            set.visible() && set.members.iter().any(here)
+        });
+        let sets: Vec<_> = sets.cloned().collect();
+        let mut old = std::mem::take(&mut self.missions);
+        for set in sets {
+            let rows = acceptance::preview(cx, self.scope.clone(), &set);
+            let had = old.iter().position(|(_, had)| *had.resource() == rows);
+            self.missions.push(match had {
+                Some(at) => old.swap_remove(at),
+                None => (set.id, Interest::shared_view(rows, cx)),
+            });
+        }
+    }
+
+    /// The mission whose branch `name` has work for its local target branch, and its row.
+    pub(super) fn work<'a>(&self, name: &str, cx: &'a App) -> Option<(&'a str, &'a Row)> {
+        let w = Workspace::get(cx);
+        let main = self.main(w)?;
+        let sets = w.sessions().iter();
+        sets.filter(|set| self.missions.iter().any(|(id, _)| *id == set.id))
+            .find_map(|set| {
+                let mut rows = acceptance::loaded_preview(cx, set)?.iter();
+                let row = rows.find(|r| {
+                    r.repo == main && r.commit.as_ref().is_ok_and(|c| c.branch == name)
+                })?;
+                let there = matches!(row.merge, Ok(Merge::NoCommits | Merge::AlreadyMerged));
+                let other = row.target.as_ref().is_ok_and(|target| target != name);
+                (other && !there).then_some((set.id.as_str(), row))
+            })
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
@@ -153,6 +205,7 @@ impl BranchState {
             let source = repo::branches(cx, &self.scope, repo);
             self.source = Some(Interest::observe_view(source, true, Self::take, cx));
         }
+        self.follow_missions(cx);
     }
 
     pub(super) fn refresh(&self, cx: &mut Context<Self>) {

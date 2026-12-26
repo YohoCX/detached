@@ -43,7 +43,7 @@ pub(super) fn plan(
     let repo = Path::new(&member.repo);
     worktree::sha(&env, repo, arg(base)?)?;
     let mut steps = member.steps.clone();
-    steps.push(format!("Starts again from {base}"));
+    steps.push(format!("Starts again from {base}").into());
     Ok(Member {
         steps,
         base: Some(base.into()),

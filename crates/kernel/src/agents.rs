@@ -150,18 +150,23 @@ pub fn start(cx: &mut App) {
 
 type Scan = Vec<(Installed, Option<CliInfo>)>;
 
-/// What is installed and which CLI each listed provider has, probed in parallel.
+/// What is installed and which CLI each provider has, probed in parallel; one that is off is only
+/// looked for, never run.
 fn scan(core: &AppState, fresh: bool) -> (Scan, bool) {
     let settings = core.get_settings();
     let config: Config = settings.block(BLOCK).unwrap_or_default();
     let env = core.env();
     let probe = |p: &'static Provider| {
         let setting = config.cli.get(p.id).map(String::as_str);
-        let cli = config
-            .shows(p)
-            .then(|| adapters::find_cli(p, setting, &env));
         let mut limits_updated = false;
-        let cli = cli.flatten().map(|path| {
+        let cli = adapters::find_cli(p, setting, &env).map(|path| {
+            if !config.shows(p) {
+                return CliInfo {
+                    path,
+                    version: None,
+                    login: LoginStatus::Unknown,
+                };
+            }
             let version = core.cli_version(p, &path, &env, None, fresh).ok();
             let login = version.as_ref().map_or(LoginStatus::Unknown, |_| {
                 let (status, limits) = adapters::login_probe(p, &path, &env);
@@ -263,6 +268,14 @@ impl Agents {
         self.loaded
             && config.shows(provider)
             && self.row(provider.id).is_some_and(|r| r.cli.is_none())
+    }
+
+    /// The agents found here that are off.
+    pub fn off(&self, config: &Config) -> Vec<&'static Provider> {
+        let found = self.rows.iter().filter(|r| r.cli.is_some());
+        (found.map(|r| r.provider))
+            .filter(|p| !config.shows(p))
+            .collect()
     }
 
     pub fn logged_out(&self, provider: &Provider) -> bool {
@@ -535,7 +548,6 @@ pub enum Edit {
     Cli(String, String),
     Enabled(String, bool),
     AltAdapter(String, bool),
-    Council(CouncilStart),
     KeepAwake(detached_core::os::KeepAwake),
 }
 
@@ -590,9 +602,6 @@ pub(crate) fn edit(edit: Edit, cx: &mut App) -> Task<Result<Reply>> {
                     let provider = provider(&id)?;
                     return Ok(agents.save(cx, move |config| config.set_alt_adapter(provider, on)));
                 }
-                Edit::Council(start) => {
-                    return Ok(save_council(cx, start));
-                }
                 Edit::KeepAwake(mode) => {
                     let core = crate::core(cx).clone();
                     return Ok(blocking::run(cx, move || {
@@ -642,7 +651,7 @@ pub(crate) fn open_terminal(
         let env = core.env();
         let setting = config.cli.get(p.id).map(String::as_str);
         let line = if install {
-            adapters::installer(p).map(str::to_owned)
+            Some(adapters::installer(p).to_owned())
         } else {
             adapters::find_cli(p, setting, &env).map(|path| adapters::login(p, &path))
         }

@@ -5,147 +5,28 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use detached_core::error::Result;
-use detached_remote::{EndpointAddr, EndpointId, Link, PathKind, RelayUrl, Relays, TransportAddr};
+use detached_remote::{EndpointAddr, EndpointId, Link, RelayUrl, Relays, TransportAddr};
 use gpui_kit::{App, AppContext, Entity, Task, Window};
 use kernel::calls::{Machine, Pipe, ScopeId};
-use kernel::remote::devices::Access;
 use kernel::remote::{LinkState, NetEndpoint, Remote};
-use kernel::settings::Settings;
-use kernel::waiting::Waiting;
 use kernel::workspace::Workspace;
 use kernel::{blocking, core};
 
+pub(crate) use super::machines::{register_waits, work_on};
 pub use detached_core::remote::fingerprint_for;
 
+pub use super::state::{HostView, LastWork, PathInfo};
+
+use super::hosts::{
+    HOSTS_BLOCK, HostRecord, HostSaves, SavedHost, SavedHosts, build_view, host_workspaces,
+    register_inner,
+};
 use super::{
-    GlobalHosts, HOSTS_BLOCK, HostRecord, HostSaves, RemoteHooks, SavedHost, SavedHosts, Transport,
-    build_view, check_network, endpoint, host_key, host_workspaces, net_endpoint, other, pair,
-    pipe, ports, register_inner, transport_path, update_relays,
+    GlobalHosts, RemoteHooks, Transport, check_network, endpoint, host_key, net_endpoint, other,
+    pair, pipe, ports, transport_path, update_relays,
 };
 
 pub const RELAY_BLOCK: &str = "remote_relays";
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PathInfo {
-    pub kind: PathKind,
-    pub latency_ms: Option<u32>,
-}
-
-impl PathInfo {
-    pub fn line(&self) -> String {
-        let way = match self.kind {
-            PathKind::Relayed => "Through a relay",
-            _ => "Direct",
-        };
-        match self.latency_ms {
-            Some(ms) => format!("{way}, {ms} ms"),
-            None => way.into(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LastWork {
-    pub title: String,
-    pub detail: String,
-}
-
-#[derive(Clone, Debug)]
-pub struct HostView {
-    pub id: String,
-    pub name: String,
-    pub scope: ScopeId,
-    pub remote: Entity<Remote>,
-    pub state: LinkState,
-    pub attempt: u32,
-    pub path: Option<PathInfo>,
-    pub last_seen_at: Option<i64>,
-    pub last_work: Vec<LastWork>,
-    pub revoked_at: Option<i64>,
-    pub fingerprint: [String; 4],
-    pub browse_cached: bool,
-    pub workspaces: Vec<(String, String)>,
-}
-
-impl HostView {
-    pub fn chip_meta(&self) -> String {
-        match &self.state {
-            LinkState::Online => match &self.path {
-                Some(PathInfo {
-                    kind: PathKind::Relayed,
-                    latency_ms: Some(ms),
-                }) => format!("relay · {ms} ms"),
-                Some(PathInfo {
-                    kind: PathKind::Relayed,
-                    latency_ms: None,
-                }) => "relay".into(),
-                Some(PathInfo {
-                    latency_ms: Some(ms),
-                    ..
-                }) => format!("{ms} ms"),
-                _ => "direct".into(),
-            },
-            LinkState::Connecting => "connecting…".into(),
-            LinkState::Reconnecting => "reconnecting…".into(),
-            LinkState::Down => "down".into(),
-            LinkState::Refused(Access::Revoked) => "revoked".into(),
-            LinkState::Refused(Access::Off) => "remote off".into(),
-            LinkState::Refused(Access::Unknown) => "not paired".into(),
-            LinkState::Incompatible { .. } => "version mismatch".into(),
-        }
-    }
-
-    pub fn path_label(&self) -> Option<String> {
-        match &self.path {
-            Some(PathInfo {
-                kind: PathKind::Relayed,
-                latency_ms: Some(ms),
-            }) => Some(format!("via relay {ms} ms")),
-            Some(PathInfo {
-                kind: PathKind::Relayed,
-                latency_ms: None,
-            }) => Some("via relay".into()),
-            Some(PathInfo {
-                latency_ms: Some(ms),
-                ..
-            }) => Some(format!("direct {ms} ms")),
-            Some(_) => Some("direct".into()),
-            None => None,
-        }
-    }
-
-    /// How the link is, such as `Online · via relay 48 ms`.
-    pub fn link_line(&self, now: i64) -> String {
-        match &self.state {
-            LinkState::Online => match self.path_label() {
-                Some(path) => format!("Online · {path}"),
-                None => "Online".into(),
-            },
-            LinkState::Connecting => "Connecting…".into(),
-            LinkState::Reconnecting => "Reconnecting…".into(),
-            LinkState::Down => match self.last_seen_at {
-                Some(ts) => format!("Offline · seen {}", crate::util::ago_text(ts, now)),
-                None => "Offline".into(),
-            },
-            LinkState::Refused(Access::Revoked) => "Revoked".into(),
-            LinkState::Refused(Access::Off) => "Remote off".into(),
-            LinkState::Refused(Access::Unknown) => "Not paired".into(),
-            LinkState::Incompatible { .. } => "Version mismatch".into(),
-        }
-    }
-
-    pub fn shows_banner(&self) -> bool {
-        matches!(self.state, LinkState::Connecting | LinkState::Reconnecting)
-            || (self.state == LinkState::Down && self.browse_cached)
-    }
-
-    pub fn blocks_workspace(&self) -> bool {
-        matches!(
-            self.state,
-            LinkState::Refused(_) | LinkState::Incompatible { .. }
-        ) || (self.state == LinkState::Down && !self.browse_cached)
-    }
-}
 
 #[derive(Default)]
 pub struct Hosts {
@@ -154,7 +35,6 @@ pub struct Hosts {
     pub(super) browse_cached: HashSet<String>,
     pub(super) removed: HashSet<String>,
     pub(super) client_id: Option<String>,
-    pub(super) connect_opener: Option<fn(&mut Window, &mut App)>,
     pub(super) saves: HostSaves,
 }
 
@@ -248,6 +128,7 @@ pub fn rename_host(host_id: &str, name: String, cx: &mut App) {
         }
         let previous = rec.saved(cx);
         rec.name = name;
+        rec.tell_name(cx);
         let next = rec.saved(cx);
         if next != previous {
             hosts.save(host_id.to_owned(), next, cx);
@@ -260,12 +141,7 @@ pub fn update_host_remote(remote: Entity<Remote>, cx: &mut App) {
     let Machine::Host(host_id) = remote.read(cx).scope().id().machine.clone() else {
         return;
     };
-    let Some(name) = cx
-        .try_global::<GlobalHosts>()
-        .and_then(|g| g.0.read(cx).entries.get(&host_id).map(|r| r.name.clone()))
-    else {
-        return;
-    };
+    let name = host_name(&host_id, cx).to_owned();
     register_host(name, remote, cx);
 }
 
@@ -306,11 +182,6 @@ pub fn client_id(cx: &App) -> Option<String> {
     }
     cx.try_global::<Transport>()
         .and_then(|t| t.client.try_lock()?.as_ref().map(|l| l.id().to_string()))
-}
-
-pub fn set_connect_opener(opener: fn(&mut Window, &mut App), cx: &mut App) {
-    let hosts = Hosts::global(cx);
-    hosts.update(cx, |hosts, _| hosts.connect_opener = Some(opener));
 }
 
 pub fn set_browse_cached(host_id: &str, on: bool, cx: &mut App) {
@@ -430,13 +301,16 @@ pub fn hosts(cx: &App) -> Vec<HostView> {
     out
 }
 
+/// The machine of `scope`; a workspace without a link of its own reads as down.
 pub fn host_for(scope: &ScopeId, cx: &App) -> Option<HostView> {
     let Machine::Host(host_id) = &scope.machine else {
         return None;
     };
     let rec = cx.try_global::<GlobalHosts>().map(|g| g.0.read(cx));
     let record = rec.as_ref().and_then(|h| h.entries.get(host_id));
-    let remote = Remote::get(scope, cx)
+    let own = Remote::get(scope, cx);
+    let linked = own.is_some() || scope.workspace.is_empty();
+    let remote = own
         .or_else(|| record.map(|r| r.remote.clone()))
         .or_else(|| {
             Remote::all(cx)
@@ -446,30 +320,11 @@ pub fn host_for(scope: &ScopeId, cx: &App) -> Option<HostView> {
     let name = record
         .map(|r| r.name.clone())
         .unwrap_or_else(|| host_id.clone());
-    Some(build_view(host_id, name, remote, record, cx))
-}
-
-/// What is on a machine and what waits there, in a few words.
-pub(crate) fn work_on(scope: &ScopeId, cx: &App) -> String {
-    let ws = Workspace::get(cx);
-    let (repos, _) = crate::util::repo_counts(ws.repos_in(scope));
-    let missions = ws.sessions_in(scope).len();
-    let waits = (Waiting::get(cx).entries())
-        .filter(|e| e.scope.as_ref() == Some(scope))
-        .count();
-    let parts: Vec<_> = [
-        (missions, "mission", "missions"),
-        (waits, "waits for you", "wait for you"),
-        (repos, "repository", "repositories"),
-    ]
-    .into_iter()
-    .filter(|(n, ..)| *n > 0)
-    .map(|(n, one, many)| kit::fmt::count(n, one, many))
-    .collect();
-    match parts.is_empty() {
-        true => "Nothing on it yet".into(),
-        false => parts.join(", "),
+    let mut view = build_view(host_id, name, remote, record, cx);
+    if !linked {
+        view.state = LinkState::Down;
     }
+    Some(view)
 }
 
 pub fn active_host(cx: &App) -> Option<HostView> {
@@ -486,6 +341,14 @@ pub(crate) fn host_name<'a>(host: &'a str, cx: &'a App) -> &'a str {
         .map_or(host, |record| &record.name)
 }
 
+/// What a machine is called, this one too.
+pub(crate) fn machine_name<'a>(machine: &'a Machine, cx: &'a App) -> &'a str {
+    match machine {
+        Machine::Local => crate::util::LOCAL_NAME,
+        Machine::Host(id) => host_name(id, cx),
+    }
+}
+
 pub fn switch_to_host(remote: Entity<Remote>, cx: &mut App) {
     crate::repos::cancel_selection(cx);
     let scope = remote.read(cx).scope().clone();
@@ -494,15 +357,30 @@ pub fn switch_to_host(remote: Entity<Remote>, cx: &mut App) {
 
 pub fn switch_to_local(cx: &mut App) {
     crate::repos::cancel_selection(cx);
-    let local = Workspace::get(cx).local_id().clone();
-    if !local.workspace.is_empty() {
-        Workspace::global(cx).update(cx, |w, cx| w.switch_scope(&local, cx));
-    } else if let Some(first) = Settings::get(cx).workspaces.first() {
-        let id = first.id.clone();
-        Workspace::global(cx).update(cx, |w, cx| w.switch(id, cx));
-    } else {
-        Workspace::global(cx).update(cx, |w, cx| w.switch_scope(&local, cx));
+    let home = Workspace::home(cx);
+    Workspace::global(cx).update(cx, |w, cx| w.switch_scope(&home, cx));
+}
+
+/// Shows the workspace of `host`, or without one of this computer, and does `act` in the window that
+/// has it.
+pub(crate) fn go_to_machine(
+    host: Option<Entity<Remote>>,
+    act: impl FnOnce(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let scope = match &host {
+        Some(remote) => remote.read(cx).scope().id().clone(),
+        None => Workspace::home(cx),
+    };
+    if let Some(other) = crate::window::elsewhere(&scope, cx) {
+        return crate::window::go_to(other, act, cx);
     }
+    match host {
+        Some(remote) => switch_to_host(remote, cx),
+        None => switch_to_local(cx),
+    }
+    act(window, cx);
 }
 
 /// Asks before [`remove_host`].
@@ -523,6 +401,7 @@ pub(crate) fn ask_to_remove(id: String, name: &str, window: &mut Window, cx: &mu
 pub fn remove_host(host_id: &str, window: &mut Window, cx: &mut App) {
     ports::drop_host(host_id, cx);
     forget_saved_host(host_id, cx);
+    kernel::session::forget_missions_of(host_id.to_owned(), cx);
     let mut scopes = Vec::new();
     let entity = Hosts::global(cx);
     entity.update(cx, |hosts, cx| {
@@ -530,7 +409,8 @@ pub fn remove_host(host_id: &str, window: &mut Window, cx: &mut App) {
         hosts.browse_cached.remove(host_id);
         hosts.removed.insert(host_id.to_owned());
         if let Some(rec) = hosts.entries.remove(host_id) {
-            scopes.push(rec.remote.read(cx).scope().id().clone());
+            let links = rec.links.iter();
+            scopes.extend(links.map(|(link, _)| link.read(cx).scope().id().clone()));
         }
         cx.notify();
     });
@@ -541,9 +421,10 @@ pub fn remove_host(host_id: &str, window: &mut Window, cx: &mut App) {
             scopes.push(scope);
         }
     }
-    crate::repos::remove_host_scopes(host_id, cx);
+    crate::repos::cancel_selection(cx);
     for scope in &scopes {
         crate::dock::forget_workspace_in(scope, window, cx);
+        Remote::forget(scope, cx);
         Workspace::global(cx).update(cx, |w, cx| w.remove_scope(scope, cx));
     }
     let active = Workspace::get(cx).scope().id().clone();
@@ -554,12 +435,6 @@ pub fn remove_host(host_id: &str, window: &mut Window, cx: &mut App) {
 }
 
 pub fn open_connect(window: &mut Window, cx: &mut App) {
-    if let Some(opener) = cx
-        .try_global::<GlobalHosts>()
-        .and_then(|g| g.0.read(cx).connect_opener)
-    {
-        return opener(window, cx);
-    }
     pair::open_connect(window, cx);
 }
 
@@ -699,12 +574,23 @@ pub fn install(service: bool, cx: &mut App) {
     super::install_inner(service, cx);
 }
 
+/// Before the windows open, as one of them may come back to a workspace there.
 pub fn restore_hosts(cx: &mut App) {
-    let state = core(cx).clone();
-    let saved = blocking::run(cx, move || {
-        state.get_settings().block::<SavedHosts>(HOSTS_BLOCK)
-    });
+    let saved = core(cx).get_settings().block::<SavedHosts>(HOSTS_BLOCK);
     let hosts = Hosts::global(cx);
+    for (id, host) in saved.unwrap_or_default() {
+        let current = hosts.read(cx);
+        if host.addr.id.to_string() != id
+            || current.entries.contains_key(&id)
+            || current.removed.contains(&id)
+        {
+            continue;
+        }
+        let forwards = host.forwards.clone();
+        let remote = connect(host.addr.clone(), host.workspace.clone(), cx);
+        register_inner(host.name.clone(), remote, Some(host), false, cx);
+        ports::restore_host(&id, forwards, cx);
+    }
     let on_quit = hosts.clone();
     cx.on_app_quit(move |cx| {
         let done = on_quit.update(cx, |hosts, cx| {
@@ -719,21 +605,6 @@ pub fn restore_hosts(cx: &mut App) {
     })
     .detach();
     kernel::spawn(cx, async move |cx| {
-        for (id, host) in saved.await.unwrap_or_default() {
-            cx.update(|cx| {
-                let current = hosts.read(cx);
-                if host.addr.id.to_string() != id
-                    || current.entries.contains_key(&id)
-                    || current.removed.contains(&id)
-                {
-                    return;
-                }
-                let forwards = host.forwards.clone();
-                let remote = connect(host.addr.clone(), host.workspace.clone(), cx);
-                register_inner(host.name.clone(), remote, Some(host), false, cx);
-                ports::restore_host(&id, forwards, cx);
-            });
-        }
         loop {
             cx.background_executor()
                 .timer(Duration::from_secs(60))

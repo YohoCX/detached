@@ -11,7 +11,9 @@ use gpui_kit::{
 use super::tip;
 use crate::basis::{Icon, edged, focus_of, ring, small, spinner_in, target, tiny, unfocused};
 use crate::theme::{Colors, colors};
-use crate::tokens::{CHEVRON, HAIR, ICON, ICON_SMALL, height, radius, space};
+use crate::tokens::{
+    CHEVRON, HAIR, ICON, ICON_SMALL, height, radius, space, window as window_width,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Look {
@@ -19,6 +21,7 @@ enum Look {
     Plain,
     Quiet,
     Bad,
+    Search,
 }
 
 impl Look {
@@ -29,6 +32,7 @@ impl Look {
             Look::Plain => (c.lift, c.lift2, c.t1),
             Look::Quiet => (transparent_black(), c.hov, c.t2),
             Look::Bad => (c.lift, c.lift2, c.bad),
+            Look::Search => (c.lift, c.lift2, c.t2),
         }
     }
 }
@@ -99,6 +103,21 @@ pub fn icon_button(id: impl Into<ElementId>, icon: Icon, name: impl Into<SharedS
         tip: Some(name.clone()),
         ..button(id, name)
     }
+}
+
+/// Looks like a field and opens the search over everything, as `chord` does.
+pub fn search_button(
+    id: impl Into<ElementId>,
+    words: impl Into<SharedString>,
+    chord: &str,
+    cx: &App,
+) -> Button {
+    Button {
+        icon: Some(Icon::Search),
+        look: Look::Search,
+        ..button(id, words)
+    }
+    .aside(super::keys::chord(chord, cx))
 }
 
 impl Button {
@@ -238,11 +257,12 @@ impl RenderOnce for Button {
         let off = self.disabled || self.busy;
         let (rest, over, ink) = self.look.colors(c);
         let quiet = self.look == Look::Quiet;
+        let search = self.look == Look::Search;
         let (rest, over, ink) = match self.picked {
             true => (c.sel, c.sel, c.t1),
             false => (rest, over, ink),
         };
-        let edge = matches!(self.look, Look::Plain | Look::Bad) && !self.picked;
+        let edge = matches!(self.look, Look::Plain | Look::Bad | Look::Search) && !self.picked;
         let pressed = if self.look == Look::Main {
             c.pri
         } else {
@@ -271,6 +291,7 @@ impl RenderOnce for Button {
             .when_some(self.expanded, |b, open| b.aria_expanded(open))
             .when_some(self.toggled, |b, on| b.aria_toggled(on))
             .map(|b| match (self.wide, self.most) {
+                _ if search => b.w(window_width::search(window.viewport_size().width)),
                 (true, _) => b.flex_1().min_w_0().justify_center(),
                 (false, Some(most)) => b.flex_initial().min_w_0().max_w(most),
                 (false, None) => b.flex_none(),
@@ -298,7 +319,17 @@ impl RenderOnce for Button {
             .children(ring)
             .children(reached)
             .children(lead)
-            .when(!self.bare, |b| b.child(small(self.label).strong()))
+            .map(|b| match (self.bare, search) {
+                (true, _) => b,
+                (_, true) => b.child(div().flex_1().min_w_0().child(small(self.label))),
+                _ => {
+                    let label = small(self.label).strong();
+                    b.child(match self.most.is_some() && self.tip.is_none() {
+                        true => label.whole(),
+                        false => label,
+                    })
+                }
+            })
             .children(
                 self.aside
                     .map(|word| div().flex_none().child(tiny(word).faint())),

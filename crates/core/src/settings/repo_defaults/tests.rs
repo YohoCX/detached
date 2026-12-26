@@ -68,7 +68,7 @@ fn set_env(sb: &Sandbox, repo: &Path, profile: &str, pairs: &[(&str, &str)]) {
 struct InForce {
     fetch: bool,
     goes: Goes,
-    check: Option<std::result::Result<Definition, String>>,
+    check: Option<std::result::Result<Definition, processes::Unusable>>,
     trust: Option<(bool, Option<String>)>,
     values: Vec<Option<Vec<(String, String)>>>,
     skills: skills::Config,
@@ -160,7 +160,7 @@ fn forty_customized_repositories_become_defaults_and_a_few_exceptions() {
     let summary = |n| shared.of(&path(n)).summary().unwrap();
     assert_eq!(summary(3), "Fetch on");
     assert_eq!(summary(4), "Check: cargo test");
-    assert_eq!(summary(5), "Council trust off");
+    assert_eq!(summary(5), "Agents may not work here");
     assert_eq!(summary(6), "Environments: dev, prod");
 
     let backup = sb.state.config_dir.join("settings.json.before-0.11.1");
@@ -407,7 +407,7 @@ fn trust_summary_names_remote_and_normalizes_origin() {
         effective(&sb.state.get_settings(), &ws, &a)
             .summary()
             .as_deref(),
-        Some("Council trust on (upstream)")
+        Some("Agents may work here (upstream)")
     );
 
     edit_exception(
@@ -425,6 +425,6 @@ fn trust_summary_names_remote_and_normalizes_origin() {
         effective(&sb.state.get_settings(), &ws, &a)
             .summary()
             .as_deref(),
-        Some("Council trust on (upstream, with forks)")
+        Some("Agents may work here (upstream, with forks)")
     );
 }

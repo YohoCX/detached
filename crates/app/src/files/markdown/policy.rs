@@ -2,6 +2,7 @@
 
 use detached_core::links::{self, LinkTarget, Refusal};
 use gpui_kit::App;
+use kernel::calls::Scope;
 use kit::markdown::{has_scheme, is_web};
 
 use super::super::api::Links;
@@ -56,15 +57,15 @@ pub(super) fn is_agent_file_candidate(url: &str) -> bool {
     !is_web(url) && !url.starts_with('#') && !agent_uses_policy(url)
 }
 
-/// Routes a markdown link through `crate::util::open_link` when the link policy owns it.
-pub(super) fn open_policy_link(links: &Links, url: &str, cx: &mut App) -> bool {
+/// Opens a markdown link when the link policy owns it.
+pub(super) fn open_policy_link(scope: &Scope, links: &Links, url: &str, cx: &mut App) -> bool {
     let routed = match links {
         Links::Agent { .. } => agent_uses_policy(url),
         Links::Loose { .. } | Links::Repo { .. } => is_policy_link(url),
         Links::Forge { .. } => true,
     };
     if routed {
-        crate::util::open_link(url, cx);
+        super::super::open::open_link_in(scope, url, cx);
     }
     routed
 }

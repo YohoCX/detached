@@ -162,7 +162,6 @@ pub trait Backend: Send + Sync {
             "This agent cannot read a past transcript.".into(),
         ))
     }
-    /// Removes the past session `id`.
     fn delete(&self, _core: &AppState, _spec: &Spec, _id: &str) -> Result<()> {
         Err(Error::Other("This agent deletes no past sessions.".into()))
     }
@@ -208,6 +207,8 @@ pub trait Session: Send {
     }
     /// Ends the running turn and its foreground command.
     fn cancel(&self);
+    /// Ends the agent's process and its children at once; `Event::Closed` follows.
+    fn kill(&self);
     /// Switches the model, effort or mode; a model the agent does not offer is refused.
     fn set(&self, setting: Setting) -> Result<()> {
         self.set_with_ack(setting, None)
@@ -216,7 +217,6 @@ pub trait Session: Send {
     fn set_with_ack(&self, setting: Setting, ack: Option<SettingAck>) -> Result<()>;
     /// Releases a timed-out acknowledged setting so later requests can proceed.
     fn abandon_setting_ack(&self) {}
-    /// Stops a running task.
     fn stop_task(&self, id: &str);
 }
 

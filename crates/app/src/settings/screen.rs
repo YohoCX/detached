@@ -20,7 +20,7 @@ use kit::patterns::Sought;
 use kit::tokens::{space, width};
 
 use super::host::{AgentPageKey, DraftContext, Drafts};
-use super::{Open, OpenTarget, Page, Pages, REPOSITORIES_PAGE, agents, nav, project, sharing};
+use super::{Open, OpenTarget, Page, Pages, REPOSITORIES_PAGE, agents, nav, project};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum NavTarget {
@@ -150,7 +150,8 @@ impl Screen {
                 self.selected_exception = Some(repo.clone());
                 self.show(REPOSITORIES_PAGE, cx);
                 if let Some(page) = self.repositories() {
-                    page.update(cx, |p, cx| p.open_exception(repo, cx));
+                    let scroll = self.scroll.clone();
+                    page.update(cx, |p, cx| p.open_exception(repo, scroll, cx));
                 }
             }
         }
@@ -189,11 +190,6 @@ impl Screen {
         self.pages.iter().map(|(_, v)| v.entity_id()).collect()
     }
 
-    pub(super) fn sharing(&self) -> Option<Entity<sharing::Page>> {
-        let (_, view) = self.pages.iter().find(|(p, _)| p.id == "sharing")?;
-        view.clone().downcast().ok()
-    }
-
     fn repositories(&self) -> Option<Entity<project::Page>> {
         let (_, view) = self.pages.iter().find(|(p, _)| p.id == REPOSITORIES_PAGE)?;
         view.clone().downcast().ok()
@@ -204,10 +200,16 @@ impl Screen {
         self.selected_exception = None;
         self.show(request.0, cx);
         if request.0 == REPOSITORIES_PAGE
-            && let Some(OpenTarget::Repo(repo)) = &request.2
+            && let Some(target @ (OpenTarget::Repo(repo) | OpenTarget::Skills(repo))) = &request.2
             && let Some(page) = self.repositories()
         {
-            page.update(cx, |p, cx| p.open_exception(repo.clone(), cx));
+            let scroll = self.scroll.clone();
+            page.update(cx, |p, cx| {
+                if matches!(target, OpenTarget::Skills(_)) {
+                    p.unfold_skills(repo, cx);
+                }
+                p.open_exception(repo.clone(), scroll, cx);
+            });
         }
         match &request.2 {
             Some(OpenTarget::Agent {
@@ -224,22 +226,10 @@ impl Screen {
                 });
                 self.agent_target = Some(key);
             }
-            Some(OpenTarget::SharingCheck(check)) => {
-                if let Some(page) = self.sharing() {
-                    page.update(cx, |p, cx| p.focus_check(check.clone(), cx));
-                }
-            }
-            Some(OpenTarget::SharedSkill(item)) => {
-                if let Some(page) = self.sharing() {
-                    page.update(cx, |p, cx| p.focus_item(item.clone(), cx));
-                }
-            }
-            Some(OpenTarget::Repo(_) | OpenTarget::KeepRepo) | None if request.0 == "agents" => {
-                self.agent_target = None
-            }
-            Some(OpenTarget::Repo(_) | OpenTarget::KeepRepo) | None => {}
+            _ if request.0 == "agents" => self.agent_target = None,
+            _ => {}
         }
-        if request.2.is_some() && !matches!(request.2, Some(OpenTarget::KeepRepo)) {
+        if request.2.is_some() {
             self.scroll.set_offset(point(px(0.), px(0.)));
         }
         cx.notify();
@@ -273,6 +263,11 @@ impl Screen {
                     this.menu = false;
                     window.focus(&this.focus, cx);
                     cx.stop_propagation();
+                    if this.visible_nav(cx).is_empty()
+                        && let Some((repo, tabs)) = this.found_tabs(cx)
+                    {
+                        super::open_repository_tab(&repo, tabs[0].0, window, cx);
+                    }
                 }
             }))
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
@@ -302,16 +297,13 @@ impl Render for Screen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let vp = window.viewport_size();
         let small = narrow(window);
-        let show = cx.listener(|this, _, _, cx| {
-            this.menu = true;
+        let turn = cx.listener(|this, _, _, cx| {
+            this.menu = !this.menu;
             cx.notify();
         });
-        let menu = (small && !self.menu).then(|| {
-            icon_button("settings.menu", Icon::PanelLeft, "Settings menu")
-                .on_click(show)
-                .into_any_element()
-        });
-        let head = self.head(menu, window, cx);
+        let menu = small
+            .then(|| icon_button("settings.menu", Icon::PanelLeft, "Settings menu").on_click(turn));
+        let head = self.head(menu, cx);
         let inner = column()
             .w_full()
             .max_w(width::page())
@@ -333,7 +325,7 @@ impl Render for Screen {
                     .pb(space::XL)
                     .child(inner),
             );
-        let page = frame(column().size_full().gap_0().child(head).child(body));
+        let page = frame(head, column().size_full().gap_0().child(body));
         let page = if !small || self.menu {
             let this = cx.weak_entity();
             page.rail(self.nav(cx), move |_, cx| {

@@ -4,15 +4,13 @@ use detached_core::error::Result;
 use gpui::{App, Task};
 
 use super::{Messages, leave, write};
-use crate::session::plan_loop;
 
-/// Whether a worker, a Council, a plan or a watch still reports to `id`.
+/// Whether a worker, a Council or a watch still reports to `id`.
 pub(crate) fn awaited(cx: &App, id: &str) -> bool {
     let view = Messages::get(cx);
     let saved = &view.saved;
     saved.dispatches.values().any(|d| d.conductor == id)
         || (saved.councils.values()).any(|c| c.askers.iter().any(|a| a == id))
-        || plan_loop::local_plans(cx).any(|p| p.conductor == id)
         || view.watches().any(|w| w.watcher == id)
 }
 

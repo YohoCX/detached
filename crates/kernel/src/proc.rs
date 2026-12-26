@@ -20,7 +20,7 @@ use crate::blocking::{self, FRAME};
 use crate::calls::{Scope, ScopeId};
 use crate::host::Identity;
 use crate::resource::{self, On, Policy, Resource};
-use crate::workspace::Workspace;
+use crate::workspace::{View, Workspace};
 
 mod define;
 pub(crate) use define::define;
@@ -329,7 +329,7 @@ pub(crate) struct RunView {
     log_revision: u64,
 }
 
-fn paths<'a>(scope: &'a ScopeId, w: &'a Workspace) -> impl Iterator<Item = &'a str> {
+fn paths<'a>(scope: &'a ScopeId, w: View<'a>) -> impl Iterator<Item = &'a str> {
     w.repos_in(scope)
         .iter()
         .map(|r| r.path.as_str())

@@ -7,6 +7,7 @@ use super::{active_host, machines, network, ports};
 
 pub(super) fn register(cx: &mut App) -> Vec<crate::actions::Registration> {
     let _ = ports::Forwards::global(cx);
+    crate::util::register_forwarded(cx, ports::open_own);
     machines::register(cx);
     ports::register(cx);
     crate::settings::register_page_after(cx, "accounts", "remote", "Network", network::page);
@@ -16,7 +17,7 @@ pub(super) fn register(cx: &mut App) -> Vec<crate::actions::Registration> {
     });
     crate::dock::register_new_tab(cx, "ports", 40, |menu, target, cx| {
         let ports = item("ports", "Ports").icon(Icon::Share);
-        let keys = crate::keymap::chord_for("ports.open", cx);
+        let keys = crate::keymap::keys_for("ports.open", cx);
         menu.item(ports.keys(keys).on_click(move |w, cx| {
             target.focus(w, cx);
             crate::actions::dispatch(w, cx, "ports.open");

@@ -46,10 +46,11 @@ assembly and `gate`. The session's tools and `detached-cli q` share this path; `
    and triggers `invalidate::status_in` once per repo for `Need::Status`, polling every `FRAME`
    until `ready` or 10 s.
 4. A second snapshot reads the held resources and the query runs again; its needs are ignored.
+   Only this run may ask a forge (`Need::Forge`), in the lane of such jobs.
 5. Inbox messages the answer returned are marked read once it is final.
-6. Named sessions (set in `session.rs`): their chats add `assemble`, `work`, `loop`, `resume_loop`, `stop_loop`;
-   the mission's chat is offered `track`, `name` and `finish` in place of `work` and `loop`. Workers get `fix()`, the
-   workers of tasks and plan steps only `proc`, `report_step` and `ask_lead`.
+6. Named sessions (set in `session.rs`): their chats add `assemble`, `work`;
+   the mission's chat is offered `track`, `name` and `finish` in place of `work`. Workers get `fix()`, the
+   workers of tasks only `proc`, `report_step` and `ask_lead`.
    `finish` queues a `kernel::finish::Proposal`; the app opens the Finish work form from it, and the
    call answers `finished` once the owner's Finish has begun (the agent waits on it, so it must be free
    before its own stop), or a decline once the form closes without that
@@ -102,12 +103,10 @@ mission playbooks ([playbooks](../../core/src/playbooks.md)).
   entire checkout and trust change.
 - Read scope binds the host tools only; provider file and shell access follow the chat's mode.
   `detached_act` refuses write/execution actions (`proc`, `define`, `gate`, `council`, `assemble`,
-  `work`, `loop`, `mission`, `forge`) targeting read-only knowledge base repositories.
+  `work`, `forge`) targeting read-only knowledge base repositories.
   `ask_action` allows at once in Auto or Full mode
   ([decision](../../../decisions/2026-12-03-agents-in-auto-mode.md)); `forge` `approve` and `merge`
   always wait via `ask_user` ([decision](../../../decisions/2026-12-17-agent-forge.md)).
-  The [mission decision](../../../decisions/2026-12-09-conductor-scope.md) adds a separate
-  owner approval for the brief and exact assignments.
 
 ## Tests
 - `crates/kernel/src/host/exec.rs`: `every_sdl_field_has_a_resolver_and_every_resolver_a_field`,

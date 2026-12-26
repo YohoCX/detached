@@ -10,7 +10,6 @@ use gpui_kit::App;
 use kernel::council::owner::{council_mission, fix_mission};
 use kernel::council::{fixes, live};
 use kernel::repo::Repo;
-use kernel::session::plan_loop::{self, StepState};
 use kernel::waiting::{Kind, waits_in};
 use kernel::workspace::Workspace;
 use kit::Tone;
@@ -75,18 +74,14 @@ struct Work {
     /// Of Councils that the person started.
     findings: usize,
     councils_paused: usize,
-    plans_paused: usize,
     tasks_waiting: usize,
     chats_failed: usize,
     /// How many have reported, of how many.
     councils: Vec<(usize, usize)>,
     fixes: usize,
-    plans: usize,
     agents: usize,
     tasks: usize,
     pipelines: usize,
-    /// Plans that go on by themselves once a limit is over.
-    plans_asleep: usize,
     /// Tasks that are to be done and do not run.
     tasks_left: usize,
 }
@@ -116,7 +111,6 @@ impl Work {
                 format!("Council: {}", count(self.findings, "finding", "findings"))
             }
             _ if self.councils_paused > 0 => "Council paused".into(),
-            _ if self.plans_paused > 0 => "Plan paused".into(),
             _ if self.tasks_waiting > 0 => {
                 count(self.tasks_waiting, "task waits", "tasks wait") + " for you"
             }
@@ -131,11 +125,9 @@ impl Work {
             ([_, ..], _) => format!("{} Councils", self.councils.len()),
             ([], 1) => "Fix".into(),
             ([], n) if n > 0 => format!("{n} fixes"),
-            _ if self.plans > 0 => "Plan".into(),
             _ if self.agents > 0 => count(self.agents, "agent", "agents"),
             _ if self.tasks > 0 => count(self.tasks, "task", "tasks"),
             _ if self.pipelines > 0 => "Pipeline".into(),
-            _ if self.plans_asleep > 0 => "Waits for a limit".into(),
             _ => return None,
         })
     }
@@ -163,14 +155,6 @@ fn work(set: Option<&Workset>, id: &str, cx: &App) -> Work {
             work.councils_paused += 1;
         } else if council_active(c) {
             work.councils.push(council_progress(c));
-        }
-    }
-    for plan in plan_loop::plans(scope, cx).filter(|p| p.workset == id) {
-        match plan.state {
-            StepState::Paused(_) => work.plans_paused += 1,
-            StepState::Sleeping(_) => work.plans_asleep += 1,
-            StepState::Settled(_) => {}
-            _ => work.plans += 1,
         }
     }
     let mut chats = HashSet::new();
@@ -233,6 +217,12 @@ fn finished(set: &Workset, cx: &App) -> bool {
 /// What `id` is at in the current workspace, in order: waiting, failed, working, ready, quiet.
 pub(crate) fn mission_state(set: Option<&Workset>, id: &str, cx: &App) -> MissionState {
     work(set, id, cx).state(|| set.is_some_and(|set| finished(set, cx)))
+}
+
+/// Whether an agent of the mission works or waits for an answer in the middle of it.
+pub(super) fn agents_work(set: Option<&Workset>, id: &str, cx: &App) -> bool {
+    let work = work(set, id, cx);
+    work.asks + work.agents + work.tasks + work.fixes + work.councils.len() > 0
 }
 
 /// Its work is committed and nothing of it runs, waits or is broken.
@@ -357,22 +347,6 @@ mod tests {
                 "a fix can be taken",
                 at!(fixes_ready: 1),
                 waits("Fix ready"),
-            ),
-            ("a plan runs", at!(plans: 1, agents: 1), works("Plan")),
-            (
-                "a plan is paused",
-                at!(plans_paused: 1),
-                waits("Plan paused"),
-            ),
-            (
-                "a plan sleeps",
-                at!(plans_asleep: 1),
-                works("Waits for a limit"),
-            ),
-            (
-                "a plan sleeps, the lead runs",
-                at!(plans_asleep: 1, agents: 1),
-                works("1 agent"),
             ),
             ("an MR pipeline runs", at!(pipelines: 1), works("Pipeline")),
             (

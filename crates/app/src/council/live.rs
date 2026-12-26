@@ -7,13 +7,14 @@ pub(super) use form::{Form, show};
 pub use form::{Prefill, open_form};
 
 use detached_core::council::mode::Stage;
-use detached_core::council::record::{End, Gate, Participant, State};
+use detached_core::council::record::{End, Ending, Participant, State};
 use detached_core::council::run::Start;
-use gpui_kit::{Task, WeakEntity};
+use gpui_kit::Task;
 use kernel::calls::{CouncilAction, CouncilRef, Scope};
 use kernel::council::live::{self, Council, Live, Phase, Status};
 use kit::basis::{small, tiny};
 use kit::controls::dot;
+use kit::fmt::count;
 use kit::patterns::{ListRow, banner, list_row, section};
 
 use super::*;
@@ -33,7 +34,7 @@ pub(super) fn start(
             let CouncilRef { repo, task, run } = started.await?;
             cx.update(|cx| {
                 Workspace::global(cx).update(cx, |w, cx| {
-                    if w.scope().id() == &id && w.session_id() == session {
+                    if w.view(cx).scope().id() == &id && w.view(cx).session_id() == session {
                         w.show(
                             Doc::Council {
                                 repo,
@@ -62,6 +63,17 @@ fn act(run: &Entity<Council>, action: CouncilAction, cx: &mut App) {
     }
 }
 
+/// Lets a paused Council go on.
+pub(crate) fn go_on(id: impl Into<ElementId>, run: &Entity<Council>, cx: &App) -> Button {
+    let scope = Workspace::get(cx).scope_in(run.read(cx).scope());
+    let button = button(id, "Go on");
+    if !scope.is_some_and(|s| s.is_connected()) {
+        return button.disabled(true).tip("The machine is not connected");
+    }
+    let run = run.clone();
+    button.on_click(move |_, _, cx| act(&run, CouncilAction::Resume, cx))
+}
+
 pub(crate) fn stage_counts(p: &Council, s: Stage) -> (usize, usize) {
     let (done, all) = p.state.reported(s);
     let queued = p.live.iter().filter(|l| l.stage == s).count();
@@ -79,17 +91,12 @@ fn over(p: &Council) -> bool {
 }
 
 /// What a run is at, in words.
-pub(super) fn rail(p: &Council) -> String {
+fn rail(p: &Council) -> String {
     match &p.phase {
         Phase::Preparing => "Preparing…".into(),
         Phase::Running => at_work(p),
         Phase::Ending => "Finishing…".into(),
-        Phase::Ended => p
-            .state
-            .ended
-            .as_ref()
-            .map(live::ended)
-            .unwrap_or_else(|| "Ended".into()),
+        Phase::Ended => live::ended(&p.state),
         Phase::Failed(_) => "Failed".into(),
     }
 }
@@ -97,7 +104,7 @@ pub(super) fn rail(p: &Council) -> String {
 /// Who works in a running Council, who waits, and what comes after.
 fn at_work(p: &Council) -> String {
     if council_paused(p) {
-        return "Paused until you resume it".into();
+        return "Paused until you press Go on".into();
     }
     if p.state.paused.is_some() {
         return match p.resumes_at() {
@@ -105,16 +112,15 @@ fn at_work(p: &Council) -> String {
             None => "Goes on by itself".into(),
         };
     }
-    let count = |of: fn(&Status) -> bool| p.live.iter().filter(|l| of(&l.status)).count();
-    let works = count(|s| *s == Status::Running);
-    let waits = count(|s| matches!(s, Status::Queued | Status::Retrying));
-    let turn = |n| if n == 1 { "waits" } else { "wait" };
-    let reviewers = |n| kit::fmt::count(n, "reviewer", "reviewers");
+    let those = |of: fn(&Status) -> bool| p.live.iter().filter(|l| of(&l.status)).count();
+    let works = those(|s| *s == Status::Running);
+    let waits = those(|s| matches!(s, Status::Queued | Status::Retrying));
+    let working = || count(works, "reviewer at work", "reviewers at work");
     let mut words = match (works, waits) {
         (0, 0) => return "Putting the results together".into(),
-        (0, n) => format!("{} {} for a turn", reviewers(n), turn(n)),
-        (n, 0) => format!("{} at work", reviewers(n)),
-        (n, m) => format!("{} at work, {m} {} for a turn", reviewers(n), turn(m)),
+        (0, n) => count(n, "reviewer waits", "reviewers wait") + " for a turn",
+        (_, 0) => working(),
+        (_, n) => format!("{}, {} for a turn", working(), count(n, "waits", "wait")),
     };
     if p.state.stage == Some(Stage::Find) && p.graph.contains(&Stage::Verify) {
         words.push_str(", then others check what they found");
@@ -122,7 +128,7 @@ fn at_work(p: &Council) -> String {
     words
 }
 
-/// A live run's stages with Cancel, its limits, and Resume or why it ended without a result.
+/// A live run's stages with Cancel, its limits, and Go on or why it ended without a result.
 pub(super) fn header(council: &Entity<Council>, cx: &App) -> AnyElement {
     let p = council.read(cx);
     let mut stages = rail(p);
@@ -164,18 +170,14 @@ pub(super) fn header(council: &Entity<Council>, cx: &App) -> AnyElement {
         let asks = banner("council.paused", reason.clone()).tone(Tone::Waits);
         match p.offline {
             Some(_) => asks,
-            None => asks.button(does(
-                button("council.resume", "Resume").main(),
-                CouncilAction::Resume,
-            )),
+            None => asks.button(go_on("council.resume", council, cx).main()),
         }
     });
-    let ended = p.state.ended.as_ref().filter(|_| p.phase == Phase::Ended);
-    let ended = ended.and_then(|end| match end {
-        End::Failed { reason } => Some((reason.clone(), Tone::Bad)),
-        End::Done {
-            gate: Some(Gate::Incomplete),
-        } => Some(("Not every agent reported.".into(), Tone::Waits)),
+    let ended = p.state.ending().filter(|_| p.phase == Phase::Ended);
+    let ended = ended.and_then(|ending| match (ending, &p.state.ended) {
+        (_, Some(End::Failed { reason })) => Some((reason.clone(), Tone::Bad)),
+        (Ending::Failed, _) => Some(("No reviewer reported.".into(), Tone::Bad)),
+        (Ending::Incomplete, _) => Some(("Not every reviewer reported.".into(), Tone::Waits)),
         _ => None,
     });
     let ended = ended.map(|(why, tone)| banner("council.ended", why).tone(tone));
@@ -195,7 +197,7 @@ fn standing(l: &Live, recorded: Option<&Participant>, quiet: u64) -> (String, To
     match l.status {
         Status::Queued => ("queued".into(), Tone::Dim),
         Status::Running if quiet >= 60 => (
-            format!("quiet {}:{:02}", quiet / 60, quiet % 60),
+            format!("quiet {}", kit::fmt::took(Some(quiet))),
             Tone::Waits,
         ),
         Status::Running if l.attempt > 1 => (format!("attempt {}, resumed", l.attempt), Tone::Runs),
@@ -227,8 +229,8 @@ fn participant(council: &Entity<Council>, i: usize, l: &Live, cx: &App) -> ListR
         .filter(|m| *m != l.model.as_str())
         .map(|m| format!("{m} (requested {})", l.model));
     let label = format!(
-        "{} · {} · {state} · {raised} found · {} · attempt {}",
-        l.name,
+        "{} · {} · {state} · {raised} found · {} tokens · attempt {}",
+        mode_name(&l.name),
         actual.as_deref().unwrap_or(&l.model),
         kit::fmt::tokens(tokens),
         l.attempt
@@ -254,12 +256,9 @@ fn participant(council: &Entity<Council>, i: usize, l: &Live, cx: &App) -> ListR
     let cause = cause.filter(|c| l.status == Status::Degraded && !c.is_empty());
     let did = cause.or(activity).map_or(did, String::from);
     let facts = row()
-        .flex_1()
-        .min_w_0()
-        .justify_end()
         .child(div().flex_none().child(word))
-        .child(div().min_w_0().child(tiny(did).faint()));
-    let line = list_row(("council.participant.live", i), l.name.clone())
+        .child(tiny(did).faint());
+    let line = list_row(("council.participant.live", i), mode_name(&l.name))
         .says(label)
         .tip(tip)
         .leading(dot(tone, state))
@@ -269,9 +268,11 @@ fn participant(council: &Entity<Council>, i: usize, l: &Live, cx: &App) -> ListR
     }
     let (council, name) = (council.clone(), l.name.clone());
     line.trailing(
-        button(("council.retry", i), "Retry").on_click(move |_, _, cx| {
-            act(&council, CouncilAction::Retry(name.clone()), cx);
-        }),
+        button(("council.retry", i), "Retry")
+            .quiet()
+            .on_click(move |_, _, cx| {
+                act(&council, CouncilAction::Retry(name.clone()), cx);
+            }),
     )
 }
 
@@ -296,13 +297,11 @@ pub(super) fn participants(
 }
 
 /// Kept finder branches with Take it and Throw away, and Close for a run its app left mid-way.
-pub(super) fn record_actions<V: 'static>(
+pub(super) fn record_actions(
     [repo, task, round]: [&str; 3],
     state: &State,
     live: bool,
-    confirm: Option<&str>,
-    edit: Option<(&Scope, WeakEntity<V>)>,
-    set_confirm: fn(&mut V, Option<String>),
+    edit: Option<&Scope>,
 ) -> Option<AnyElement> {
     let id = CouncilRef {
         repo: repo.into(),
@@ -311,8 +310,8 @@ pub(super) fn record_actions<V: 'static>(
     };
     let subject = state.started.as_ref().map(|s| &s.subject);
     let left = subject.is_some() && state.ended.is_none() && !live;
-    let left = edit.as_ref().filter(|_| left).map(|(scope, _)| {
-        let (scope, id) = ((*scope).clone(), id.clone());
+    let left = edit.filter(|_| left).map(|scope| {
+        let (scope, id) = (scope.clone(), id.clone());
         let close = button("council.close", "Close").on_click(move |_, _, cx| {
             let route = current_route(&scope, cx);
             let closed = route.council_action(cx, id.clone(), CouncilAction::CloseInterrupted);
@@ -342,10 +341,9 @@ pub(super) fn record_actions<V: 'static>(
                 .gap(space::XS)
                 .px(space::SM)
                 .child(small(label).wraps());
-            let here = edit.as_ref().filter(|(s, _)| s.id().is_local());
-            let Some((_, view)) = here else {
+            if !edit.is_some_and(|scope| scope.id().is_local()) {
                 return line;
-            };
+            }
             let into = subject.filter(|s| !s.remote).map(|s| s.branch.clone());
             let note = into.is_none().then(|| tiny("Kept for you to push.").dim());
             let take = into.map(|into| {
@@ -355,35 +353,23 @@ pub(super) fn record_actions<V: 'static>(
                     report(live::merge(repo, task, run, &into, &branch, cx), cx);
                 })
             });
-            let view = view.clone();
-            let set = move |to: Option<String>| {
-                let view = view.clone();
-                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                    _ = view.update(cx, |v, cx| {
-                        set_confirm(v, to.clone());
-                        cx.notify();
-                    });
-                }
+            let what = if *dirty {
+                "commits and edits"
+            } else {
+                "commits"
             };
-            let away = ("council.discard", i);
-            let away = match confirm == Some(branch.as_str()) {
-                true => {
-                    let (id, branch, done) = (id.clone(), branch.clone(), set(None));
-                    let sure = move |e: &ClickEvent, window: &mut Window, cx: &mut App| {
-                        let CouncilRef { repo, task, run } = &id;
-                        report(live::discard(repo, task, run, &branch, cx), cx);
-                        done(e, window, cx);
-                    };
-                    super::confirm(away, "Throw away", set(None), sure).into()
-                }
-                false => vec![
-                    button(away, "Throw away")
-                        .quiet()
-                        .on_click(set(Some(branch.clone()))),
-                ],
+            let asks = [
+                format!("Throw away {branch}?"),
+                format!("The branch and its {what} are deleted for good."),
+            ];
+            let (id, branch) = (id.clone(), branch.clone());
+            let away = move |_: &mut Window, cx: &mut App| {
+                let CouncilRef { repo, task, run } = &id;
+                report(live::discard(repo, task, run, &branch, cx), cx);
             };
+            let away = asks_first(("council.discard", i), "Throw away", asks, away);
             line.children(note)
-                .child(row().gap(space::XS).children(take).children(away))
+                .child(row().gap(space::XS).children(take).child(away))
         });
     Some(
         column()

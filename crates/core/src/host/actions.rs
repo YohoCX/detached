@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::AgentChoice;
 use crate::run_record::Scope;
-use crate::sessions::plan_loop::{Plan, StepReport};
 use crate::sessions::tasks::Edit;
+use crate::sessions::tasks::StepReport;
 
 /// A tool call: a read's query, or an action.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,15 +34,20 @@ pub enum Act {
     Assemble(AssembleAct),
     Work(WorkAct),
     Answer(AnswerAct),
-    Loop(Plan),
-    ResumeLoop(ResumeLoop),
-    StopLoop(StopLoop),
+    /// A plan apart from the task list, or a brief to approve: old conversations still call it, and
+    /// the chats of an older host still show it.
+    #[serde(
+        rename = "loop",
+        alias = "resume_loop",
+        alias = "stop_loop",
+        alias = "mission"
+    )]
+    Gone(serde_json::Value),
     ReportStep(StepReport),
     AskLead(AskLeadAct),
     Track(Edit),
     Name(NameAct),
     Title(TitleAct),
-    Mission(crate::sessions::mission::Proposal),
     Finish(FinishAct),
     FinishSession(FinishSessionAct),
     Jira(JiraAct),
@@ -70,15 +75,12 @@ impl Act {
             Act::Assemble(_) => "assemble",
             Act::Work(_) => "work",
             Act::Answer(_) => "answer",
-            Act::Loop(_) => "loop",
-            Act::ResumeLoop(_) => "resume_loop",
-            Act::StopLoop(_) => "stop_loop",
+            Act::Gone(_) => "loop",
             Act::ReportStep(_) => "report_step",
             Act::AskLead(_) => "ask_lead",
             Act::Track(_) => "track",
             Act::Name(_) => "name",
             Act::Title(_) => "title",
-            Act::Mission(_) => "mission",
             Act::Finish(_) => "finish",
             Act::FinishSession(_) => "finish_session",
             Act::Jira(_) => "jira",
@@ -292,7 +294,8 @@ pub struct WorkAct {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
     pub brief: String,
-    #[serde(default, rename = "requestId", skip_serializing_if = "Option::is_none")]
+    /// 0.11.2 and older conversations send it.
+    #[serde(default, rename = "requestId", skip_serializing)]
     pub request_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Scope>,
@@ -411,20 +414,6 @@ pub struct TitleAct {
     pub title: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ResumeLoop {
-    pub plan: String,
-    pub hint: Option<String>,
-    pub commit: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StopLoop {
-    pub plan: String,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Op {
@@ -469,6 +458,9 @@ pub struct CouncilAct {
     pub depth: Option<crate::council::mode::Depth>,
     #[serde(default)]
     pub lenses: Vec<String>,
+    /// Who takes part, for all and by role; the mode's when left out.
+    #[serde(flatten)]
+    pub who: crate::council::seats::Choice,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

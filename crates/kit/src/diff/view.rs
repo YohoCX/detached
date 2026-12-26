@@ -26,6 +26,7 @@ use super::{
     selection::{LineText, Selectable, selected_bytes},
 };
 use crate::find::{Find, findable, mark};
+use crate::fmt;
 use crate::highlight::{self, Styles};
 use crate::theme::{Colors, colors, theme};
 use crate::tokens::{height, space, text};
@@ -252,12 +253,12 @@ impl Frame {
         let base = div().id(("row", row)).w_full().flex();
         let pair = match content {
             Row::Hidden(count) => {
-                let lines = if count == 1 { "line" } else { "lines" };
+                let lines = fmt::count(count, "line", "lines");
                 return base
                     .px(space::SM)
                     .bg(self.colors.sel.opacity(0.45))
                     .text_color(self.colors.t2)
-                    .child(format!("{count} {lines} not in the patch"))
+                    .child(format!("{lines} not in the patch"))
                     .into_any_element();
             }
             Row::Code(pair) => pair,

@@ -1,37 +1,24 @@
-//! The Skills page: the folder list and every skill in it, with its source and what overrides it.
+//! The skills agents get: the folders they are read from and every skill, with what overrides it.
 
-use detached_core::settings::repo_defaults::{DefaultEdit, ExceptionEdit, effective};
+use detached_core::settings::repo_defaults::{DefaultEdit, ExceptionEdit};
 use detached_core::skills::{Folder, Skill, Skills, Source};
 use detached_core::store::Scope as StoreScope;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyView, App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, prelude::FluentBuilder,
+    SharedString, StatefulInteractiveElement, Styled, Window, prelude::FluentBuilder,
 };
 use kernel::calls::{Scope, SettingsEdit};
 use kernel::resource::Interest;
-use kernel::settings::Settings;
-use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{column, small};
 use kit::controls::{button, toggle};
 use kit::patterns::{Setting, said, setting, settings};
 use kit::tokens::space;
 
-#[derive(Clone, PartialEq, Eq)]
-enum Mode {
-    Standalone,
-    WorkspaceDefault,
-    RepoException(String),
-}
-
-pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
-    let scope = Workspace::get(cx).scope().clone();
-    page_in(scope, Mode::Standalone, String::new(), cx)
-}
-
+/// The skills every repository of the workspace gets.
 pub(super) fn workspace_default_page(scope: Scope, cx: &mut App) -> AnyView {
-    page_in(scope, Mode::WorkspaceDefault, "ws.".into(), cx)
+    page_in(scope, None, "ws.".into(), cx)
 }
 
 pub(super) fn repo_exception_page(
@@ -40,60 +27,35 @@ pub(super) fn repo_exception_page(
     index: usize,
     cx: &mut App,
 ) -> AnyView {
-    page_in(scope, Mode::RepoException(repo), format!("ex.{index}."), cx)
+    page_in(scope, Some(repo), format!("ex.{index}."), cx)
 }
 
-fn page_in(scope: Scope, mode: Mode, prefix: String, cx: &mut App) -> AnyView {
-    cx.new(|cx| {
-        let mut page = Page {
-            scope,
-            mode,
-            prefix,
-            repo: None,
-            data: None,
-            busy: false,
-            error: None,
-            _workspace: super::observe_repo(cx, |this: &mut Page, cx| this.follow(cx)),
-        };
-        page.follow(cx);
-        page
+fn page_in(scope: Scope, repo: Option<String>, prefix: String, cx: &mut App) -> AnyView {
+    let data = kernel::skills::get(cx, scope.clone(), repo.clone());
+    cx.new(|cx| Page {
+        data: Interest::view(data, cx),
+        scope,
+        repo,
+        prefix,
+        busy: false,
+        error: None,
     })
     .into()
 }
 
 struct Page {
     scope: Scope,
-    mode: Mode,
-    prefix: String,
+    /// The one repository whose own skills these are.
     repo: Option<String>,
-    data: Option<Interest<Skills>>,
+    prefix: String,
+    data: Interest<Skills>,
     busy: bool,
     error: Option<String>,
-    _workspace: Subscription,
 }
 
 impl Page {
     fn id(&self, name: &str) -> SharedString {
         super::prefixed(&self.prefix, name)
-    }
-
-    fn follow(&mut self, cx: &mut Context<Self>) {
-        let repo = match &self.mode {
-            Mode::Standalone => {
-                if Workspace::get(cx).scope().id() != self.scope.id() {
-                    return;
-                }
-                super::target_repo(cx)
-            }
-            Mode::WorkspaceDefault => None,
-            Mode::RepoException(repo) => Some(repo.clone()),
-        };
-        if self.data.is_none() || self.repo != repo {
-            let skills = kernel::skills::get(cx, self.scope.clone(), repo.clone());
-            (self.repo, self.error) = (repo, None);
-            self.data = Some(Interest::view(skills, cx));
-            cx.notify();
-        }
     }
 
     fn edit(&mut self, edit: SettingsEdit, cx: &mut Context<Self>) {
@@ -104,9 +66,7 @@ impl Page {
             this.update(cx, |this, cx| {
                 this.busy = false;
                 this.error = result.err().map(|e| e.to_string());
-                if let Some(data) = &this.data {
-                    data.refresh(cx);
-                }
+                this.data.refresh(cx);
                 cx.notify();
             })
             .ok();
@@ -118,16 +78,7 @@ impl Page {
     /// Changes what the repository shown has of its own, or what all share.
     fn change(&mut self, shared: DefaultEdit, own: ExceptionEdit, cx: &mut Context<Self>) {
         let workspace = self.scope.id().workspace.clone();
-        let own_skills = |repo: &String| {
-            Settings::in_scope(cx, self.scope.id())
-                .is_some_and(|s| effective(s, &workspace, repo).skills.is_own())
-        };
-        let alone = match &self.mode {
-            Mode::Standalone => self.repo.clone().filter(own_skills),
-            Mode::WorkspaceDefault => None,
-            Mode::RepoException(repo) => Some(repo.clone()),
-        };
-        let edit = match alone {
+        let edit = match self.repo.clone() {
             Some(repo) => SettingsEdit::RepoException {
                 workspace,
                 repo,
@@ -173,7 +124,10 @@ fn state(s: &Skill) -> (String, Tone) {
         (Some(e), ..) => (format!("agents do not get it: {e}"), Tone::Bad),
         (_, true, ..) => ("off".into(), Tone::Dim),
         (_, _, Some(by), ..) => (format!("the one of {} is used", by.title()), Tone::Dim),
-        (_, _, _, false, Source::Project) => ("the repository is not trusted".into(), Tone::Waits),
+        (_, _, _, false, Source::Project) => (
+            "you have not accepted the agent settings of this repository".into(),
+            Tone::Waits,
+        ),
         (_, _, _, false, _) => ("waits for your yes".into(), Tone::Waits),
         _ => return (from.to_owned(), Tone::Dim),
     };
@@ -201,11 +155,11 @@ impl Page {
             _ => None,
         };
         let waits = !s.trusted && s.error.is_none() && s.overridden.is_none();
-        let review = kept.filter(|_| waits).map(|kept| {
-            let repo = self.repo.clone();
+        let kept = kept.filter(|_| waits).zip(self.repo.clone());
+        let review = kept.map(|(kept, repo)| {
             let name = s.name.clone();
-            button(id("review."), "Look").on_click(move |_, _, cx| {
-                super::open_shared_skill(repo.clone(), name.clone(), kept, cx)
+            button(id("review."), "Look").on_click(move |_, window, cx| {
+                super::open_shared_skill(&repo, name.clone(), kept, window, cx)
             })
         });
         let about = s.description.clone().filter(|d| !d.is_empty());
@@ -241,19 +195,12 @@ impl Render for Page {
             .aria_label("Skills")
             .w_full()
             .gap(space::MD);
-        let Some(data) = &self.data else {
-            return page;
-        };
-        let resource = data.read(cx);
+        let resource = self.data.read(cx);
         let read = |id: &str, label: &'static str| {
             button(self.id(id), label)
                 .quiet()
                 .disabled(self.busy)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(data) = &this.data {
-                        data.refresh(cx);
-                    }
-                }))
+                .on_click(cx.listener(|this, _, _, cx| this.data.refresh(cx)))
         };
         if let Some(e) = &resource.error {
             let line = said(self.id("skills.error"), e.clone(), Tone::Bad);

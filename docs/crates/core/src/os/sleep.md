@@ -8,7 +8,7 @@ covers:
 # crates/core/src/os/sleep.rs
 
 ## Purpose
-Keeps the host from idle-sleeping through a running turn, a pending ask or a local plan loop, even
+Keeps the host from idle-sleeping through a running turn, a pending ask or a running task, even
 when the host is windowless. Settings › Limits and prices sets the policy.
 
 ## Public API
@@ -20,9 +20,9 @@ when the host is windowless. Settings › Limits and prices sets the policy.
 
 ## Flow
 1. A session observer marks it active while it is busy or has pending replies and has not ended;
-   a plan loop's start and end call `refresh`.
+   a task's start and end call `refresh`.
 2. `refresh` wants the inhibitor when the mode is On, or Auto with an active session or a running
-   local plan loop (between turns, at its gate, waiting for a quota reset); Off never.
+   running task (between turns, at its check, waiting for a limit); Off never.
 3. A change of want reconciles on the blocking pool: acquire or drop the one shared inhibitor.
 4. macOS holds an IOKit `PreventUserIdleSystemSleep` assertion; Linux holds the fd returned by
    logind's `Inhibit("idle", …, "block")` on the system bus.

@@ -1,6 +1,8 @@
 //! Live councils on `fake_claude`: each role's file carries its participants' script.
 
+use std::cell::Cell;
 use std::path::Path;
+use std::rc::Rc;
 use std::time::Duration;
 
 use detached_core::adapters::{BLOCK, CLAUDE, CODEX, Config};
@@ -13,8 +15,10 @@ use gpui::{Entity, TestAppContext};
 use serde_json::json;
 
 use super::live::{self, Council, Phase};
+use crate::calls::{Reply, WorksetReply};
 use crate::session::tests::{Fixture, boot_on};
-use crate::wait_for;
+use crate::session::{Item, Session};
+use crate::{clock, wait_for};
 
 mod debate;
 mod fixes;
@@ -22,6 +26,7 @@ mod launch;
 mod modes;
 mod real;
 mod triage;
+mod who;
 
 const LONG: Duration = Duration::from_secs(90);
 const LINE: &str = "let x = 1";
@@ -53,6 +58,24 @@ fn boot(cx: &mut TestAppContext) -> Fixture {
     detached_core::git::testutil::Sandbox::copy_tree(&tpl.path().join("repo"), repo);
     cx.update(|cx| live::set_reach(cx, || true));
     f
+}
+
+/// Whether `G` woke when `s` began to write, and when it wrote one word more.
+fn woke<G: gpui::Global>(s: &Entity<Session>, cx: &mut TestAppContext) -> [bool; 2] {
+    let woken = Rc::new(Cell::new(false));
+    let seen = woken.clone();
+    let _watch = cx.update(|cx| cx.observe_global::<G>(move |_| seen.set(true)));
+    ["It", " reads"].map(|word| {
+        woken.set(false);
+        s.update(cx, |s, cx| {
+            match s.items.last_mut() {
+                Some(Item::Text(was)) if word != "It" => was.push_str(word),
+                _ => s.items.push(Item::Text(word.into())),
+            }
+            cx.notify();
+        });
+        woken.get()
+    })
 }
 
 fn git(f: &Fixture, args: &[&str]) -> String {
@@ -310,7 +333,7 @@ fn on_a_subject_whose_settings_are_not_accepted_claude_stands_in_for_codex(
     assert!(
         limits
             .iter()
-            .any(|l| l.starts_with("cross-provider verification unavailable")),
+            .any(|l| l.starts_with("Codex does not run here: ")),
         "{limits:?}"
     );
     let head = s.heads().next().unwrap();
@@ -453,7 +476,11 @@ fn a_turn_without_done_fails_its_attempt_and_the_third_degrades_without_going_of
     let s = ended(&p, cx);
     let talker = s.participants.iter().find(|p| p.name == "talker").unwrap();
     assert_eq!((talker.status, talker.attempt), (Status::Degraded, 3));
-    assert!(talker.cause.contains("without `done`"), "{}", talker.cause);
+    assert!(
+        talker.cause.contains("without a report"),
+        "{}",
+        talker.cause
+    );
     let fine = s.participants.iter().find(|p| p.name == "fine").unwrap();
     assert_eq!(
         (fine.status, fine.attempt),
@@ -588,9 +615,6 @@ fn a_stalled_participant_retries_and_a_sleep_gap_does_not_stall_it(cx: &mut Test
         "f1",
         &format!("fake: say stuck;first stuck hang\nfake-resume: {}", done()),
     );
-    let wall = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(record::now()));
-    let clock = wall.clone();
-    cx.update(|cx| live::set_wall(cx, move || clock.load(std::sync::atomic::Ordering::SeqCst)));
     let p = start(&f, "review", cx);
     let running = |cx: &gpui::App| {
         let s = p.read(cx).live.first().and_then(|l| l.session.clone());
@@ -603,9 +627,11 @@ fn a_stalled_participant_retries_and_a_sleep_gap_does_not_stall_it(cx: &mut Test
         s.is_some_and(|s| s.read(cx).state == crate::session::State::Running && said(s.read(cx)))
     };
     wait_for(cx, LONG, running);
+    let session = p.read_with(cx, |p, _| p.live[0].session.clone().unwrap());
+    assert_eq!(woke::<live::Councils>(&session, cx), [true, false]);
     cx.executor().advance_clock(Duration::from_secs(100));
     // The machine slept ten minutes: past the stall on the monotonic clock, unless the gap restarts it.
-    wall.fetch_add(600_000, std::sync::atomic::Ordering::SeqCst);
+    cx.update(|cx| clock::sleep(cx, Duration::from_secs(600)));
     cx.executor().advance_clock(Duration::from_secs(30));
     cx.run_until_parked();
     p.read_with(cx, |p, _| {
@@ -622,7 +648,7 @@ fn a_stalled_participant_retries_and_a_sleep_gap_does_not_stall_it(cx: &mut Test
     assert!(
         s.timeline
             .iter()
-            .any(|e| e.text.starts_with("Stalled: no update for 2:"))
+            .any(|e| e.text.starts_with("Stalled: no update for 2 min"))
     );
 }
 
@@ -657,7 +683,7 @@ fn cancel_waits_for_running_and_retired_participants_before_teardown(cx: &mut Te
 }
 
 #[gpui::test]
-fn the_cap_holds_with_a_chat_turn_first(cx: &mut TestAppContext) {
+fn a_chat_at_work_takes_no_place_of_a_council(cx: &mut TestAppContext) {
     let f = boot(cx);
     trust(&f);
     let mut p = marks::load(&f.core);
@@ -682,23 +708,55 @@ fn the_cap_holds_with_a_chat_turn_first(cx: &mut TestAppContext) {
         chat.read(cx).state == crate::session::State::Running
     });
     let p = start(&f, "review", cx);
-    wait_for(cx, LONG, |cx| p.read(cx).phase == Phase::Running);
-    for _ in 0..3 {
-        cx.executor().advance_clock(Duration::from_secs(5));
-        cx.run_until_parked();
-    }
-    p.read_with(cx, |p, _| {
-        assert!(
-            p.live[0].session.is_none(),
-            "the chat's turn holds the only room"
-        )
-    });
-    std::fs::write(f.dir.path().join("claude-config/go"), "").unwrap();
-    wait_for(cx, LONG, |cx| {
-        chat.read(cx).state == crate::session::State::Idle
-    });
-    cx.executor().advance_clock(Duration::from_secs(5));
     assert_eq!(ended(&p, cx).participants[0].status, Status::Done);
+    chat.read_with(cx, |s, _| {
+        assert_eq!(s.state, crate::session::State::Running)
+    });
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_council_and_the_tasks_of_missions_share_the_owner_s_limit(cx: &mut TestAppContext) {
+    use detached_core::sessions::tasks::{self, Edit, State as TaskState};
+
+    let f = boot(cx);
+    let ((ws, session), _) = crate::session::tests::plan_room(&f, "true", cx);
+    marks::change(&f.core, |c| c.cap = Some(1)).unwrap();
+    cx.update(crate::settings::refresh);
+    wait_for(cx, LONG, |cx| live::limits(cx).cap == Some(1));
+    let add = |title: &str, script: &str, cx: &mut TestAppContext| {
+        let mut edit = Edit::add(title.into(), TaskState::Next);
+        edit.items[0].paths = Some(vec![format!("{title}.txt")]);
+        let steps = format!("fake: write {title}.txt x;commit {title};{script}report-step Done");
+        edit.items[0].brief = Some(steps);
+        let scope = crate::calls::Scope::local(ws.clone());
+        let done = cx.update(|cx| crate::workset::tasks::edit(cx, scope, session.clone(), edit));
+        cx.foreground_executor().block_test(done).unwrap();
+    };
+    let task = |id: u32| {
+        let list = tasks::list(&f.core, &ws, &session).unwrap();
+        list.task(id).unwrap().clone()
+    };
+    add("one", "wait go;", cx);
+    wait_for(cx, LONG, |_| task(1).by.is_some());
+    mode(&f, "review", &["find"], &["f1"]);
+    role(&f, "f1", &format!("fake: wait on;{}", done()));
+    let p = start(&f, "review", cx);
+    wait_for(cx, LONG, |cx| p.read(cx).phase == Phase::Running);
+    p.read_with(cx, |p, _| assert!(p.live[0].session.is_none()));
+    let config = f.dir.path().join("claude-config");
+    std::fs::write(config.join("go"), "").unwrap();
+    wait_for(cx, LONG, |_| task(1).state == TaskState::Done);
+    cx.executor().advance_clock(Duration::from_secs(5));
+    wait_for(cx, LONG, |cx| p.read(cx).live[0].session.is_some());
+    add("two", "", cx);
+    wait_for(cx, LONG, |_| {
+        task(2).why.as_deref() == Some("Waits: 1 at work at once")
+    });
+    std::fs::write(config.join("on"), "").unwrap();
+    assert_eq!(ended(&p, cx).participants[0].status, Status::Done);
+    cx.executor().advance_clock(Duration::from_secs(20));
+    wait_for(cx, LONG, |_| task(2).state == TaskState::Done);
 }
 
 #[gpui::test]
@@ -1051,12 +1109,11 @@ fn a_rate_limit_backs_off_without_an_attempt_and_out_of_extra_usage_waits_for_yo
     p.read_with(cx, |p, _| {
         assert_eq!(
             p.state.paused.as_deref(),
-            Some("Rate limited: backing off 5 minutes")
+            Some("Rate limited: backing off 5 min")
         );
         assert_eq!(p.live[0].attempt, 1);
     });
-    cx.executor()
-        .advance_clock(Duration::from_secs(5 * 60 + 10));
+    clock::pass(cx, Duration::from_secs(5 * 60 + 10));
     let s = ended(&p, cx);
     assert_eq!(
         (s.participants[0].status, s.participants[0].attempt),
@@ -1077,7 +1134,7 @@ fn a_rate_limit_backs_off_without_an_attempt_and_out_of_extra_usage_waits_for_yo
             .unwrap()
             .contains("out of extra usage")
     }));
-    cx.executor().advance_clock(Duration::from_secs(3600));
+    clock::pass(cx, Duration::from_secs(3600));
     cx.run_until_parked();
     assert!(
         p.read_with(cx, |p, _| p.state.paused.is_some()),
@@ -1090,24 +1147,171 @@ fn a_rate_limit_backs_off_without_an_attempt_and_out_of_extra_usage_waits_for_yo
 #[gpui::test]
 fn a_rate_limit_with_a_reset_resumes_at_the_reported_time(cx: &mut TestAppContext) {
     let f = boot(cx);
-    cx.update(|cx| live::set_wall(cx, || 1_800_000_000_000));
     trust(&f);
     mode(&f, "review", &["find"], &["f1"]);
+    let reset = record::now() / 1000 + 600;
     role(
         &f,
         "f1",
-        &format!("fake: first limited limited-until 1800000060;{}", done()),
+        &format!("fake: first limited limited-until {reset};{}", done()),
     );
     let p = start(&f, "review", cx);
     wait_for(cx, LONG, |cx| p.read(cx).state.paused.is_some());
-    cx.executor().advance_clock(Duration::from_secs(30));
+    clock::pass(cx, Duration::from_secs(300));
     cx.run_until_parked();
     assert_eq!(
         p.read_with(cx, |p, _| p.state.paused.clone()).as_deref(),
         Some("Rate limited: waiting for the reset")
     );
-    cx.executor().advance_clock(Duration::from_secs(35));
+    clock::pass(cx, Duration::from_secs(360));
     assert_eq!(ended(&p, cx).participants[0].attempt, 1);
+}
+
+#[gpui::test]
+fn a_participant_without_quota_waits_for_the_reset_its_account_tells(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    trust(&f);
+    mode(&f, "review", &["find"], &["f1"]);
+    role(
+        &f,
+        "f1",
+        &format!(
+            "fake: wait go;first limited fail Quota exceeded for this model;{}",
+            done()
+        ),
+    );
+    let window = detached_core::backend::Limit {
+        name: "Month".into(),
+        used: 100.,
+        resets: Some(record::now() as u64 + 7_200_000),
+        read_at: record::now() as u64,
+        of: vec![],
+        disabled: false,
+    };
+    let p = start(&f, "review", cx);
+    wait_for(cx, LONG, |cx| {
+        let live = &p.read(cx).live;
+        let session = live.first().and_then(|l| l.session.as_ref());
+        session.is_some_and(|s| s.read(cx).state == crate::session::State::Running)
+    });
+    let account = p.read_with(cx, |p, cx| {
+        p.live[0].session.as_ref().unwrap().read(cx).account.clone()
+    });
+    detached_core::limits::record(&f.core, CLAUDE.id, account.as_ref(), &[window]).unwrap();
+    std::fs::write(f.dir.path().join("claude-config/go"), "").unwrap();
+    let waits = |cx: &gpui::App| {
+        p.read(cx).state.paused.as_deref() == Some("Rate limited: waiting for the reset")
+    };
+    wait_for(cx, LONG, waits);
+    clock::pass(cx, Duration::from_secs(3600));
+    cx.run_until_parked();
+    assert!(cx.read(waits));
+    assert_eq!(p.read_with(cx, |p, _| p.live[0].attempt), 1);
+    clock::pass(cx, Duration::from_secs(3700));
+    assert_eq!(ended(&p, cx).participants[0].status, Status::Done);
+    let paused = |e: &&(i64, record::Event)| matches!(e.1, record::Event::Paused { .. });
+    assert_eq!(
+        p.read_with(cx, |p, _| p.events().iter().filter(paused).count()),
+        1
+    );
+}
+
+#[gpui::test]
+fn a_participant_whose_commands_were_all_refused_and_who_found_nothing_has_failed(
+    cx: &mut TestAppContext,
+) {
+    let f = boot(cx);
+    trust(&f);
+    mode(&f, "review", &["find"], &["f1", "f2", "f3", "f4"]);
+    let act = done();
+    role(
+        &f,
+        "f1",
+        &format!("fake: deny;{act}\nfake-resume: deny;{act}"),
+    );
+    // Asked again, it only says that it is done.
+    role(&f, "f4", &format!("fake: deny;{act}\nfake-resume: {act}"));
+    role(&f, "f2", &format!("fake: deny;{};{act}", finding(1, LINE)));
+    role(&f, "f3", &format!("fake: deny;tools;{act}"));
+    let p = start(&f, "review", cx);
+    let s = ended(&p, cx);
+    let how = |name: &str| {
+        let p = s.participants.iter().find(|p| p.name == name).unwrap();
+        (p.status, p.cause.clone())
+    };
+    let why = "Every command it ran was refused.".to_string();
+    assert_eq!(how("f1"), (Status::Degraded, why.clone()));
+    assert_eq!(how("f4"), (Status::Degraded, why));
+    assert_eq!(how("f2").0, Status::Done);
+    assert_eq!(how("f3").0, Status::Done);
+    assert_eq!(live::ended(&s), "Incomplete: not every reviewer reported");
+}
+
+#[gpui::test]
+fn a_participant_s_agent_keeps_its_prompt_cache_for_five_minutes(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    trust(&f);
+    mode(&f, "review", &["find"], &["f1"]);
+    role(&f, "f1", &format!("fake: env;wait go;{}", done()));
+    let p = start(&f, "review", cx);
+    let told = |cx: &gpui::App| {
+        let live = &p.read(cx).live;
+        let session = live.first().and_then(|l| l.session.as_ref())?;
+        session.read(cx).items.iter().find_map(|i| match i {
+            crate::session::Item::Text(t) if t.contains("PATH") => Some(t.clone()),
+            _ => None,
+        })
+    };
+    wait_for(cx, LONG, |cx| told(cx).is_some());
+    let names = cx.read(told).unwrap();
+    assert!(names.contains("FORCE_PROMPT_CACHING_5M"), "{names}");
+    std::fs::write(f.dir.path().join("claude-config/go"), "").unwrap();
+    ended(&p, cx);
+}
+
+#[gpui::test]
+fn an_asker_hears_that_the_fixes_make_the_change_grow(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    trust(&f);
+    mode(&f, "review", &["find", "verify"], &["f1"]);
+    role(&f, "f1", &format!("fake: {};{}", finding(1, LINE), done()));
+    let confirmed = verdict("f1-1", "confirmed");
+    role(&f, "verifier", &format!("fake: {confirmed};{}", done()));
+    let mut told = vec![];
+    for round in 1..=4 {
+        if round == 4 {
+            role(&f, "f1", &format!("fake: {}", done()));
+        }
+        let p = start(&f, "review", cx);
+        ended(&p, cx);
+        told.push(p.read_with(cx, |p, _| p.summary()));
+        git(&f, &["switch", "-q", "feat"]);
+        let text = format!("{LINE}\n{}", "more\n".repeat(round * 10));
+        std::fs::write(Path::new(&f.repo).join("a.txt"), text).unwrap();
+        git(&f, &["commit", "-qam", "fix"]);
+        git(&f, &["switch", "-q", "main"]);
+    }
+    let grew = "The change grew with every round of fixes: 2, 12, 22 lines.";
+    assert!(
+        !told[1].contains("grew") && told[2].contains(grew) && !told[3].contains("grew"),
+        "{told:?}"
+    );
+}
+
+#[gpui::test]
+fn a_council_where_nobody_reported_has_failed(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    trust(&f);
+    mode(&f, "review", &["find", "gate"], &["f1"]);
+    role(&f, "f1", "fake: say gone\nfake-resume: say gone");
+    let p = start(&f, "review", cx);
+    let s = ended(&p, cx);
+    assert_eq!(live::ended(&s), "Failed: no reviewer reported");
+    let told = live::summary("r", "Review", &s, None, true);
+    assert!(
+        told.starts_with("Council r (Review): Failed: no reviewer reported."),
+        "{told}"
+    );
 }
 
 #[gpui::test]
@@ -1148,6 +1352,7 @@ fn a_run_left_without_an_end_closes_as_interrupted_and_its_trees_go(cx: &mut Tes
         depth: Default::default(),
         lenses: vec![],
         session: None,
+        who: Default::default(),
     };
     r.append(
         record::now(),
@@ -1161,7 +1366,10 @@ fn a_run_left_without_an_end_closes_as_interrupted_and_its_trees_go(cx: &mut Tes
     let pinned = tree::pinned(&f.core, repo, "run1", &head).unwrap();
     let (work, branch) = tree::finder(&f.core, repo, "run1", "f1", &head).unwrap();
     std::fs::write(work.join("b.txt"), "left").unwrap();
-    let done = cx.update(|cx| live::close_interrupted(&f.repo, "feat", "run1", cx));
+    let done = cx.update(|cx| {
+        let scope = crate::workspace::Workspace::get(cx).local_id().clone();
+        live::close_in(scope, &f.repo, "feat", "run1", cx)
+    });
     cx.executor().allow_parking();
     cx.foreground_executor().block_test(done).unwrap();
     let s = State::replay(&record::read(&r.dir).unwrap());
@@ -1184,7 +1392,7 @@ fn a_run_left_without_an_end_closes_as_interrupted_and_its_trees_go(cx: &mut Tes
             .clone()
     });
     assert!(
-        note.contains("stopped: interrupted") && note.contains("whole result"),
+        note.contains("Interrupted") && note.contains("whole result"),
         "{note}"
     );
 }
@@ -1237,6 +1445,7 @@ fn an_interrupted_agent_council_closes_and_notifies_on_startup(cx: &mut TestAppC
             depth: Default::default(),
             lenses: vec![],
             session: None,
+            who: Default::default(),
         };
         // 1. Interrupted mid-run (RunStarted without RunEnded).
         let r1 = Record::create(&base_dir.join("run-boot")).unwrap();
@@ -1357,19 +1566,19 @@ fn an_interrupted_agent_council_closes_and_notifies_on_startup(cx: &mut TestAppC
     };
     let boot = text("boot-asker", "council:run-boot");
     assert!(
-        boot.contains("stopped: interrupted") && boot.contains("whole result"),
+        boot.contains("Interrupted") && boot.contains("whole result"),
         "{boot}"
     );
     let ended = text("ended-new", "council:run-ended");
     assert!(
-        ended.contains(": done.") && ended.contains("whole result"),
+        ended.contains(": Done.") && ended.contains("whole result"),
         "{ended}"
     );
     assert_eq!(text("ended-kept", "council:run-ended"), "already kept");
     let prep = text("prep-asker", "council:run-prep");
     assert!(
         prep.contains("Review `main`")
-            && prep.contains("stopped: interrupted")
+            && prep.contains("Interrupted")
             && prep.contains("whole result"),
         "{prep}"
     );
@@ -1666,6 +1875,7 @@ fn the_next_round_keeps_the_owner_s_trust_choice_budget_and_codex() {
             depth: Default::default(),
             lenses: vec![],
             session: None,
+            who: Default::default(),
         }));
         State::replay(&[(1, e)])
     };
@@ -1800,13 +2010,21 @@ fn a_host_council_ticks_without_clients_and_replays_its_record_on_reconnect(
     });
     let entry = host.read(|cx| owner.read(cx).live[0].activity(cx).unwrap().0.to_owned());
     wait_for(cx, LONG, |cx| {
-        first.read(cx).live.first().is_some_and(|live| {
-            live.activity(cx).is_some_and(|(id, sample)| {
-                id == entry
-                    && (sample.is_some() || !cfg!(any(target_os = "linux", target_os = "macos")))
-            })
-        })
+        first
+            .read(cx)
+            .live
+            .first()
+            .is_some_and(|live| live.activity(cx).is_some_and(|(id, _)| id == entry))
     });
+    let load = host.read(|cx| {
+        let council = owner.read(cx);
+        let mission = super::owner::council_mission(council.scope(), council, cx).0;
+        crate::workset::load::read(cx, council.scope(), &mission)
+    });
+    let Reply::Workset(WorksetReply::Load(load)) = load().unwrap() else {
+        panic!("the load of the mission");
+    };
+    assert!(load.of.contains_key(&entry));
     drop(remote);
     wait_for(&mut host, LONG, |cx| {
         crate::remote::subscribed(cx).is_empty()
@@ -1966,25 +2184,19 @@ fn concurrent_429s_take_one_backoff_step_and_completion_resets_it(cx: &mut TestA
             })
     });
     std::fs::write(f.dir.path().join("claude-config/go"), "").unwrap();
+    // An idle session's 429 may still be on its way to the council, which then asks for a new prompt.
     wait_for(cx, LONG, |cx| {
         let p = p.read(cx);
-        p.state.paused.is_some()
-            && p.live.len() == 4
-            && p.live.iter().all(|l| {
-                l.session
-                    .as_ref()
-                    .is_some_and(|s| s.read(cx).state == crate::session::State::Idle)
-            })
+        p.state.paused.is_some() && p.live.len() == 4 && p.live.iter().all(|l| !l.prompted)
     });
     p.read_with(cx, |p, _| {
         assert_eq!(
             p.state.paused.as_deref(),
-            Some("Rate limited: backing off 5 minutes")
+            Some("Rate limited: backing off 5 min")
         );
         assert!(!p.paused_for_owner());
     });
-    cx.executor()
-        .advance_clock(Duration::from_secs(5 * 60 + 10));
+    clock::pass(cx, Duration::from_secs(5 * 60 + 10));
     // Finders finish and reset backoffs, so the verifier's 429 starts at 5 minutes again.
     wait_for(cx, LONG, |cx| {
         let p = p.read(cx);
@@ -1993,11 +2205,10 @@ fn concurrent_429s_take_one_backoff_step_and_completion_resets_it(cx: &mut TestA
     p.read_with(cx, |p, _| {
         assert_eq!(
             p.state.paused.as_deref(),
-            Some("Rate limited: backing off 5 minutes")
+            Some("Rate limited: backing off 5 min")
         );
     });
-    cx.executor()
-        .advance_clock(Duration::from_secs(5 * 60 + 10));
+    clock::pass(cx, Duration::from_secs(5 * 60 + 10));
     let s = ended(&p, cx);
     assert_eq!(s.participants.len(), 5);
     assert!(
@@ -2008,14 +2219,8 @@ fn concurrent_429s_take_one_backoff_step_and_completion_resets_it(cx: &mut TestA
 }
 
 #[gpui::test]
-fn a_wall_clock_jump_expires_backoff_until(cx: &mut TestAppContext) {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicI64, Ordering};
-
+fn a_back_off_does_not_last_longer_when_the_machine_sleeps(cx: &mut TestAppContext) {
     let f = boot(cx);
-    let wall = Arc::new(AtomicI64::new(1_800_000_000_000));
-    let w = wall.clone();
-    cx.update(|cx| live::set_wall(cx, move || w.load(Ordering::SeqCst)));
     trust(&f);
     mode(&f, "review", &["find"], &["f1"]);
     role(
@@ -2025,10 +2230,10 @@ fn a_wall_clock_jump_expires_backoff_until(cx: &mut TestAppContext) {
     );
     let p = start(&f, "review", cx);
     wait_for(cx, LONG, |cx| p.read(cx).state.paused.is_some());
-    // Jump wall clock past the 5-minute backoff while monotonic time advances only one tick.
-    wall.fetch_add(6 * 60 * 1000, Ordering::SeqCst);
-    cx.executor().advance_clock(Duration::from_secs(10));
-    wait_for(cx, LONG, |cx| p.read(cx).state.paused.is_none());
+    cx.update(|cx| clock::sleep(cx, Duration::from_secs(6 * 60)));
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    p.read_with(cx, |p, _| assert_eq!(p.state.paused, None));
     let s = ended(&p, cx);
     assert_eq!(
         (s.participants[0].status, s.participants[0].attempt),
@@ -2167,9 +2372,6 @@ fn offline_recovery_refreshes_and_prompts_idle_sibling_without_stalling(cx: &mut
 
 #[gpui::test]
 fn ticking_runs_only_while_a_council_is_live(cx: &mut TestAppContext) {
-    use std::cell::Cell;
-    use std::rc::Rc;
-
     use gpui::AppContext;
 
     struct Probe {

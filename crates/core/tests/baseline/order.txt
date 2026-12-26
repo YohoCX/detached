@@ -1,7 +1,6 @@
 actions files 1
 actions shell 1
-chat shell 10
-chat waiting 1
+chat shell 6
 docs chat 1
 files chat 1
 files history 2
@@ -17,7 +16,7 @@ notices sessions 1
 notices shell 1
 owner files 1
 owner remote 1
-owner shell 5
+owner shell 4
 plugins chat 3
 plugins shell 3
 plugins terminal 1
@@ -34,6 +33,6 @@ settings repos 1
 settings sessions 1
 settings shell 1
 settings terminal 2
-terminal remote 4
+terminal remote 2
 tour settings 2
 tour shell 2

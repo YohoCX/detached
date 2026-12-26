@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use detached_core::capped::CapMap;
-use detached_core::council::record::{self as council_record, End as CouncilEnd, Gate};
+use detached_core::council::record::{self as council_record, Ending};
 use detached_core::error::Error;
 use detached_core::host::Judged;
 use detached_core::os;
@@ -608,18 +608,10 @@ pub(crate) fn council_finished(
         .as_ref()
         .map(|s| s.subject.head_sha.as_str())
         .filter(|s| !s.is_empty());
-    let degraded = state
-        .participants
-        .iter()
-        .any(|p| p.status == council_record::Status::Degraded);
-    let outcome = match &state.ended {
-        Some(CouncilEnd::Done { gate: None }) if degraded => "degraded",
-        Some(CouncilEnd::Done { gate: None }) => "done",
-        Some(CouncilEnd::Done { gate: Some(g) }) if degraded || *g == Gate::Incomplete => {
-            "degraded"
-        }
-        Some(CouncilEnd::Done { gate: Some(_) }) => "done",
-        Some(_) | None => "stopped",
+    let outcome = match state.ending() {
+        Some(Ending::Done | Ending::Ship | Ending::Block) => "done",
+        Some(Ending::Incomplete) => "degraded",
+        _ => "stopped",
     };
     let heads: Vec<_> = state.heads().collect();
     let count = |of: &[Judged]| {

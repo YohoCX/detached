@@ -6,6 +6,8 @@ use super::{List, State, Task, change};
 use crate::error::Result;
 use crate::limits::{self, Snapshot};
 use crate::os::{self, Memory};
+use crate::said::{LIMIT, Why};
+use crate::sessions::ledger::repo_names;
 use crate::sessions::{Member, Stage, get};
 use crate::state::AppState;
 
@@ -16,24 +18,28 @@ pub fn short(
     model: Option<&str>,
     running: bool,
     machine: bool,
-) -> Option<String> {
+) -> Option<Why> {
     match os::memory() {
         _ if !machine => {}
         Memory::Out => return Some("Waits for memory".into()),
         Memory::Low if running => return Some("Waits for memory".into()),
         _ => {}
     }
-    let now = u64::try_from(crate::council::record::now()).ok()?;
-    let limits = Snapshot::load(core).ok()?;
-    let at = limits::reset(limits.current(provider), model, now)?;
-    Some(waits_for_limit(at))
+    limit(core, provider, model, os::now_ms()).map(|at| waits_for_limit(Some(at)))
 }
 
-/// How the words of a task that waits for a limit begin.
-pub const LIMIT: &str = "Waits for the usage limit";
+/// When the used up limit that `provider` on `model` counts against resets, as far as it is known.
+pub fn limit(core: &AppState, provider: &str, model: Option<&str>, now: u64) -> Option<u64> {
+    let limits = Snapshot::load(core).ok()?;
+    limits::reset(limits.current(provider), model, now)
+}
 
-pub fn waits_for_limit(at: u64) -> String {
-    format!("{LIMIT}, until {}", limits::reset_time(at))
+/// Waits for the usage limit, which resets at `resets` when that is known.
+pub fn waits_for_limit(resets: Option<u64>) -> Why {
+    Why::Limit(match resets {
+        Some(at) => format!("{LIMIT}, until {}", limits::reset_time(at)),
+        None => LIMIT.into(),
+    })
 }
 
 /// Moves every task that can start to `Now` and returns those; the rest of `Next` says what it
@@ -42,7 +48,7 @@ pub fn claim(
     core: &AppState,
     workspace: &str,
     session: &str,
-    held: impl Fn(&List, &Task) -> Option<String>,
+    held: impl Fn(&List, &Task) -> Option<Why>,
 ) -> Result<(List, Vec<Task>)> {
     let set = get(core, workspace, session)?;
     if set.archived.is_some() {
@@ -80,7 +86,7 @@ fn ready<'a>(
     list: &List,
     task: &Task,
     members: &'a [Member],
-) -> std::result::Result<&'a Member, Option<String>> {
+) -> std::result::Result<&'a Member, Option<Why>> {
     if !task.at_once {
         if list.paused {
             return Err(None);
@@ -90,39 +96,41 @@ fn ready<'a>(
             .map(u32::to_string)
             .collect();
         if !left.is_empty() {
-            return Err(Some(format!("After {}", left.join(", "))));
+            return Err(Some(format!("After {}", left.join(", ")).into()));
         }
     }
-    let member = member(task, members).map_err(Some)?;
+    let member = member(task, members).map_err(|why| Some(why.into()))?;
     let same = |t: &&Task| t.repo.as_ref() == Some(&member.repo);
     match list
         .running()
         .filter(same)
         .find_map(|t| Some((t, meets(task, t)?)))
     {
-        Some((other, path)) if !task.at_once => {
-            Err(Some(format!("After {}: both change {path}", other.id)))
-        }
+        Some((other, path)) if !task.at_once => Err(Some(
+            format!("After {}: both change {path}", other.id).into(),
+        )),
         _ => Ok(member),
     }
 }
 
 fn member<'a>(task: &Task, members: &'a [Member]) -> std::result::Result<&'a Member, String> {
-    let name = |m: &Member| {
-        let name = Path::new(&m.repo).file_name().unwrap_or_default();
-        name.to_string_lossy().into_owned()
-    };
     let member = match (&task.repo, members) {
-        (Some(repo), _) => members
-            .iter()
-            .find(|m| m.repo == *repo || m.path == *repo || name(m) == *repo)
-            .ok_or_else(|| format!("{repo} is not a repository of this mission")),
+        (Some(repo), _) => {
+            let called = |m: &&Member| m.path == *repo || Path::new(&m.repo).ends_with(repo);
+            let mut called = members.iter().filter(called);
+            match (called.next(), called.next()) {
+                (Some(one), None) => Ok(one),
+                (None, _) => Err(format!("{repo} is not a repository of this mission")),
+                _ => Err(format!("Say which {repo}, with its folder")),
+            }
+        }
         (None, [one]) => Ok(one),
         (None, []) => Err("The mission has no repository yet".into()),
         (None, _) => Err("Say in which repository".into()),
     }?;
     if !member.state.usable() || member.stage != Stage::Ready {
-        return Err(format!("Waits for the worktree of {}", name(member)));
+        let name = &repo_names(members.iter().map(|m| &m.repo))[&member.repo];
+        return Err(format!("Waits for the worktree of {name}"));
     }
     Ok(member)
 }

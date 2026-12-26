@@ -14,7 +14,7 @@ use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, column, row, small};
 use kit::controls::{
-    Button, FieldEvent, FieldState, button, checkbox, field, icon_button, segmented, toggle,
+    Button, FieldEvent, FieldState, button, checkbox, field, icon_button, search, segmented, toggle,
 };
 use kit::patterns::{list_row, setting, sheet};
 use kit::tokens::space;
@@ -22,7 +22,10 @@ use kit::tokens::space;
 use super::Repositories;
 use crate::pages;
 use crate::repos::{repository, select_workspace};
-use crate::util::folder_name;
+use crate::util::{MANY, folder_name, fuzzy};
+
+const FIND: &str = "Find a repository";
+pub(super) const NOT_FOUND: &str = "No repository has this in its name.";
 
 /// The folders inside the one that is written, to walk through a host's disk.
 #[derive(Default)]
@@ -38,6 +41,8 @@ pub(super) struct Add {
     folder: Entity<FieldState>,
     link: Entity<FieldState>,
     parent: Entity<FieldState>,
+    /// Narrows `found`.
+    find: Entity<FieldState>,
     /// The folder `found` is about.
     looked: String,
     found: Vec<RepoInfo>,
@@ -68,6 +73,7 @@ impl Add {
         let scope = Workspace::get(cx).scope().clone();
         let folder = input("/path/to/folder", String::new(), cx);
         let link = input("https://… or git@…", String::new(), cx);
+        let find = input(FIND, String::new(), cx);
         let parent = input("/path/to/folder", beside_the_others(&scope, cx), cx);
         folder.read(cx).focus_handle(cx).focus(window, cx);
         let on_folder = |this: &mut Self, _, e: &FieldEvent, cx: &mut Context<Self>| match e {
@@ -90,12 +96,14 @@ impl Add {
                 cx.subscribe(&folder, on_folder),
                 cx.subscribe(&link, |_, _, _: &FieldEvent, cx| cx.notify()),
                 cx.subscribe(&parent, |_, _, _: &FieldEvent, cx| cx.notify()),
+                cx.subscribe(&find, |_, _, _: &FieldEvent, cx| cx.notify()),
                 cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
             ],
             scope,
             folder,
             link,
             parent,
+            find,
         };
         if !this.scope.id().is_local() {
             this.walk_to(None, cx);
@@ -283,6 +291,18 @@ impl Add {
             .collect()
     }
 
+    /// The places in `found` that the search leaves, with their names in the folder.
+    fn in_sight(&self, cx: &Context<Self>) -> Vec<(usize, String)> {
+        let folder = format!("{}/", self.looked);
+        let named = self.found.iter().enumerate().map(|(n, repo)| {
+            let inside = repo.path.strip_prefix(&folder);
+            (n, inside.unwrap_or(&repo.name).to_owned())
+        });
+        let named: Vec<_> = named.collect();
+        let found = fuzzy::filter(&named, &Self::written(&self.find, cx), |(_, name)| name);
+        found.into_iter().map(|hit| hit.item.clone()).collect()
+    }
+
     fn folder_part(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
         let local = self.scope.id().is_local();
         let choose = cx.listener(|this, _, w, cx| this.choose(this.folder.clone(), w, cx));
@@ -302,15 +322,12 @@ impl Add {
                         .on_click(cx.listener(|this, _, _, cx| this.look(cx))),
                 },
             );
-        let folder = format!("{}/", self.looked);
-        let found = self.found.iter().enumerate().map(|(n, repo)| {
-            let path = repo.path.clone();
-            let name = match repo.path.strip_prefix(&folder) {
-                Some(inside) => inside.to_owned(),
-                None => repo.name.clone(),
-            };
+        let found = self.in_sight(cx);
+        let none = found.is_empty();
+        let found = found.into_iter().map(|(n, name)| {
+            let path = self.found[n].path.clone();
             checkbox(("found", n), name)
-                .checked(!self.left.contains(&repo.path))
+                .checked(!self.left.contains(&path))
                 .on_change(cx.processor(move |this, on, _, cx| {
                     match on {
                         true => this.left.remove(&path),
@@ -319,17 +336,22 @@ impl Add {
                     cx.notify();
                 }))
         });
-        let found = (!self.found.is_empty()).then(|| column().gap(space::SM).children(found));
+        let found = column().gap(space::SM).children(found);
+        let found = (!none).then_some(found);
+        let many = self.found.len() > MANY || !Self::written(&self.find, cx).is_empty();
+        let find = many.then(|| search("add.find", &self.find, FIND, cx));
         let said = match (self.looking.is_some(), self.looked.is_empty()) {
             (true, _) => Some("Looking for repositories…"),
             (_, true) => None,
             _ if self.found.is_empty() => Some("No repositories in this folder yet."),
+            _ if none => Some(NOT_FOUND),
             _ => None,
         };
         column()
             .gap(space::MD)
             .child(written)
             .when(!local, |d| d.children(self.places(cx)))
+            .children(find)
             .children(said.map(|s| small(s).dim()))
             .children(found)
             .child(
@@ -395,10 +417,14 @@ impl Add {
                 self.is_read(cx) && !self.looked.is_empty() && !all_left
             }
         };
-        let label = match (self.by_link, self.found.len() - self.left.len()) {
-            (true, _) => "Clone".into(),
-            (_, 0) => "Add".into(),
-            (_, n) => format!("Add {n}"),
+        let ticked = self.found.len() - self.left.len();
+        let seen = self.in_sight(cx).into_iter();
+        let seen = seen.filter(|(n, _)| !self.left.contains(&self.found[*n].path));
+        let label = match (self.by_link, ticked, ticked - seen.count()) {
+            (true, ..) => "Clone".into(),
+            (_, 0, _) => "Add".into(),
+            (_, n, 0) => format!("Add {n}"),
+            (_, n, hidden) => format!("Add {n}, {hidden} not in sight"),
         };
         button("add.go", label)
             .main()

@@ -22,8 +22,8 @@ covers:
 ## Purpose
 Every git process core starts goes through `runner`; the modules on top read status, branches,
 history, diffs and files, and make the repo writes CLAUDE.md allows (switch, stash, fetch, pull,
-prune, branches, turn snapshots and restores, plan-loop backups). Callers: `core::api` (each long
-op runs in `s.op(op_id, …)` for its `Cancel`), sessions, Council, forge and the plan loop; the
+prune, branches, turn snapshots and restores). Callers: `core::api` (each long
+op runs in `s.op(op_id, …)` for its `Cancel`), sessions, Council, forge and the task list; the
 kernel reaches them only through `kernel::blocking`. Managed worktrees: [git/worktree.md](git/worktree.md);
 auto-fetch: [autofetch.md](../../kernel/src/autofetch.md); `patch::file_patch`:
 [notes.md](../../app/src/sessions/changes/notes.md). Refs and files under the git dir:
@@ -88,8 +88,6 @@ auto-fetch: [autofetch.md](../../kernel/src/autofetch.md); `patch::file_patch`:
     `apply` does nothing (None) when the worktree tree is no longer `undo`.
 13. Otherwise `apply` checks out the written paths from `to` through a temp index, 500 per
     `checkout-index -f`, deletes the removed ones and returns the new tree.
-14. `back_up_dirty` (plan-loop recovery, under the caller's lock): staged and working trees under
-    `<prefix><random>/index` and `/tree`, then `read-tree -m -u` and `--reset` to HEAD.
 
 ## Gotchas
 - On Unix a write requests graceful shutdown after five minutes or on cancellation. The checkout

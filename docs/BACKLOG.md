@@ -9,15 +9,15 @@ Features after milestone 1, newest first.
 | Suggestions in a merge request are applied | A `suggestion` block is shown as code; the forge's write is missing in core. |
 | Issues: a comment, a new one, a move that asks for fields | People can read, assign and move; the rest is open to agents alone. |
 | Replace in files | Find in Files finds only. |
-| Undo after a relay of one's own is removed | Its key would have to be kept for ten seconds. |
 | Agents of any mission, workspace and machine find each other | Addresses, tags, `@` and `Link a mission`, the page Agents, a workspace closed to others ([decision](decisions/2026-12-22-agents-find-each-other.md)). |
 | Machines paired with each other | One pairing gives the way back too: both ways, one way, access taken back ([decision](decisions/2026-12-22-settings-five-groups.md)). |
 | Ports both ways, databases for missions, Docker of another machine | After the machines paired with each other ([decision](decisions/2026-12-22-ports-both-ways.md)). |
-| Several windows | A workspace in each; the current one belongs to its window already ([decision](decisions/2026-12-22-several-windows.md)). |
 | A plugin for `.sql`; JavaScript, gRPC and WebSocket in the HTTP one | The next for files ([decision](decisions/2026-12-23-plugins-take-files.md)). |
 | Old and new instructions of the agents compared | The same small missions on both: finished or not, questions, Councils, tokens. It spends limits and waits for the owner's yes. |
 | Failed pipelines reach the agent by themselves | Now only an agent that called `watch` for the merge request hears of it. |
-| A plugin's private files in Settings › Sharing | Share and Make local stand in the menu of the Files tree alone. |
+| A plugin's private files in a repository's Sharing | Share and Make local stand in the menu of the Files tree alone. |
+| Missions of a laptop that is off reach another through a host | A device keeps the last record it read itself; two laptops never online together do not see each other's. |
+| The phone gets messages in parts | It names no level in its `Version`, so a host sends it whole inboxes; it must read the parts and name level 1. |
 | Usage of a machine that is off for every period | It keeps what the last period in sight had. |
 | Needs you on a phone from a Mac host | A Mac host cannot send Needs you notifications to a phone; revisit when Detached has a mobile app. |
 | Build profile knobs | `codegen-units`, `opt-level`, `lld-link` and `ruzstd` were proposed during the 0.10.0 maintenance; the owner has not chosen ([decision](decisions/2026-12-20-release-0.10.0.md)). |
@@ -37,7 +37,7 @@ Features after milestone 1, newest first.
 | Per-model effort lists and context breakdown | ACP `configOptions` reports one session-level `thought_level` rather than per-model effort options, and `UsageUpdate` carries no category breakdown (`parts`). |
 | External CLI history, model metadata and remote delete | `crates/acp/src/history.rs` lists only Detached-owned chats (no `agy conversations list`), leaves `Past.model` empty, and `agy acp` has no `session/delete` (`DeletePolicy::KeepExternal`). |
 | Disabling agy's own skills | Detached's skills reach Antigravity sessions, but ACP has no skills override, so skills in `~/.agents/skills` stay on when disabled in Detached. |
-| Untrusted Council isolation and default verifier/Fixes | Isolate untrusted Antigravity Council participants (separate home/`--settings` sandbox) and allow Antigravity as an automatic cross-provider verifier and Fixer. |
+| Untrusted Council isolation and default verifier/Fixes | Isolate untrusted Antigravity Council participants (separate home/`--settings` sandbox); until then Antigravity is kept out of an untrusted subject, chosen or not. Allow Antigravity as an automatic cross-provider verifier and Fixer. |
 
 ## Plugin system v2
 
@@ -48,3 +48,15 @@ Gaps between the v2 design and the 0.9.4 implementation ([decision](decisions/20
 | Shared `[tracker]` + `[mcp]` daemon and crash backoff | `[tracker]` currently requires its own `run` and uses `plugins::rpc::Pool` without sharing `[mcp]`'s process, crash backoff, or ring-log stderr wiring. |
 | `min_app` in `plugin.toml` | `min_app` is checked on catalog entries in `plugins/plugins.json`, not in `plugin.toml` manifests (which reject unknown keys). |
 | Optional `[ci]` external provider & Outline `find-docs` skill | Phase 3 read-only `[ci]` fallback and a bundled `skills/find-docs/SKILL.md` in `docs/plugins/outline/` are not shipped yet. |
+
+## Lost when screens were built anew
+
+What 0.10.1 could do and the owner [put off](decisions/2026-12-25-what-comes-back.md). The rest comes back in
+[section K of 0.11.3](plans/0.11.3.md).
+
+| Item | Notes |
+| --- | --- |
+| The commits of a mission in one list | The log and the merge request show them for one repository. |
+| What a pull brings, before it runs | Only the number of commits. |
+| Ready commands to install a relay of one's own | They stand in the docs, without the domain filled in. |
+| A chat over a folder of repositories from its menu | `New chat` on Home is over all repositories of the workspace. |

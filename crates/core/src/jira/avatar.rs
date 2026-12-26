@@ -6,7 +6,7 @@ use ureq::http::Request;
 
 use super::JiraAvatar;
 use super::client::Client;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, unread};
 use crate::forge;
 use crate::hash::Sha256;
 use crate::state::AppState;
@@ -56,7 +56,7 @@ impl Client {
             let req = req
                 .body(Vec::<u8>::new())
                 .map_err(|e| Error::Other(e.to_string()))?;
-            let fail = |e: ureq::Error| Error::Other(format!("{current}: {e}"));
+            let fail = |e: ureq::Error| unread(&current, &e);
             let mut resp = agent.run(req).map_err(fail)?;
             let status = resp.status().as_u16();
             if (300..400).contains(&status) {

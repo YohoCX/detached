@@ -1,10 +1,13 @@
-//! Updates: the running version and what the updater does, the command line, first start, the tour.
+//! Updates: the running version and what the updater does, git, the command line, first start, the tour.
 
+use detached_core::api;
+use detached_core::types::EnvInfo;
 use detached_core::update::{Install, RELEASES};
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Subscription,
-    Window, prelude::FluentBuilder,
+    WeakEntity, Window, prelude::FluentBuilder,
 };
+use kernel::blocking;
 use kernel::update::{self, State, Update};
 use kit::Tone;
 use kit::controls::{Button, button};
@@ -15,11 +18,25 @@ use crate::window::confirm;
 use crate::{actions, dock, pages, terminal};
 
 pub(super) fn page(_: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|cx| Updates {
-        warning: None,
-        cli: cli(cx),
-        log: None,
-        _update: cx.observe(&Update::global(cx), |_, _, cx| cx.notify()),
+    let core = kernel::core(cx).clone();
+    let git = blocking::run(cx, move || api::env_info(&core));
+    cx.new(|cx| {
+        kernel::spawn_entity(cx, async move |this: WeakEntity<Updates>, cx| {
+            let git = git.await;
+            this.update(cx, |this, cx| {
+                this.git = Some(git);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        Updates {
+            warning: None,
+            cli: cli(cx),
+            git: None,
+            log: None,
+            _update: cx.observe(&Update::global(cx), |_, _, cx| cx.notify()),
+        }
     })
     .into()
 }
@@ -51,6 +68,7 @@ struct Updates {
     /// What a restart would end, once it was asked for.
     warning: Option<Vec<String>>,
     cli: Entity<Cli>,
+    git: Option<EnvInfo>,
     log: Option<Entity<super::log::LogSheet>>,
     _update: Subscription,
 }
@@ -104,7 +122,7 @@ impl Updates {
         if deb {
             acts.push(
                 button("settings.update.releases", "Open releases page")
-                    .on_click(|_, _, cx| crate::util::open_link(RELEASES, cx)),
+                    .on_click(|_, _, cx| crate::util::open_link(&format!("{RELEASES}/latest"), cx)),
             );
         }
         if u.install.is_some() {
@@ -141,6 +159,23 @@ impl Updates {
     }
 }
 
+/// The git that Detached runs.
+fn git(env: Option<&EnvInfo>) -> Setting {
+    let Some(env) = env else {
+        return setting("settings.git", "Git").says("settings.git.path", "Looking…");
+    };
+    match env.git_version.strip_prefix("git version ") {
+        Some(version) => setting("settings.git", format!("Git {version}"))
+            .says("settings.git.path", env.git_path.clone()),
+        None => setting("settings.git", "Git")
+            .says(
+                "settings.git.path",
+                format!("Does not run: {}", env.git_path),
+            )
+            .tone(Tone::Bad),
+    }
+}
+
 /// A service is updated where the other machines are.
 fn machines() -> Setting {
     setting("settings.update.service", "Detached runs here as a service")
@@ -168,7 +203,7 @@ fn status(u: &Update) -> String {
         (_, State::Offered) => format!("Detached {v} is available."),
         (_, s @ State::Downloading { received, .. }) => match s.percent() {
             Some(p) => format!("Downloading {v}: {p}%"),
-            None => format!("Downloading {v}: {:.1} MB", *received as f64 / 1e6),
+            None => format!("Downloading {v}: {}", kit::fmt::human_bytes(*received)),
         },
         (_, State::Verifying) => format!("Verifying {v}…"),
         (_, State::Ready) => format!("Detached {v} is ready and installs on Restart now."),
@@ -215,6 +250,7 @@ impl Render for Updates {
             })
             .child(
                 settings()
+                    .child(git(self.git.as_ref()))
                     .child(self.cli.clone())
                     .child(first)
                     .child(tour)

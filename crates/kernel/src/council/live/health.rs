@@ -4,13 +4,14 @@ use detached_core::adapters::Provider;
 use detached_core::backend::{self, Probe};
 use detached_core::council::mode;
 use detached_core::council::record::{self, End, Event};
+use detached_core::utc::span;
 use gpui::{Context, Entity};
 
 use super::participant::in_tool;
 use super::reach::{offline_since, probe_providers};
 use super::{Council, Councils, Phase, Status, TICK, limits};
-use crate::blocking;
 use crate::session::{self, Session};
+use crate::{blocking, clock};
 
 const REPROBE: Duration = Duration::from_secs(30);
 const ATTEMPTS: u32 = 3;
@@ -113,7 +114,7 @@ impl Council {
                 }
                 _ => p.end(
                     End::Failed {
-                        reason: "The sandbox failed, so the untrusted run stopped".into(),
+                        reason: "The sandbox failed, so the read-only run stopped".into(),
                     },
                     cx,
                 ),
@@ -135,7 +136,7 @@ impl Council {
             self.told_paused = true;
             self.pauses += 1;
             let text = format!(
-                "Council {} ({}) paused: {reason}. The owner must resume it in Council.",
+                "Council {} ({}) paused: {reason}. It goes on once the owner presses Go on.",
                 self.run,
                 self.title()
             );
@@ -168,27 +169,31 @@ impl Council {
             .filter(|l| l.status == Status::Running)
             .filter_map(|l| Some((l.name.clone(), l.session.clone()?)))
             .collect();
+        let mut room = session::room(cx);
         for (name, s) in idle {
+            if s.read(cx).state == session::State::Idle {
+                if room == 0 {
+                    if let Some(i) = self.find(&name) {
+                        self.close(i, cx);
+                        self.live[i].status = Status::Queued;
+                    }
+                    continue;
+                }
+                room -= 1;
+            }
             self.watch(&name, s, cx);
         }
         self.schedule(cx);
     }
 
     pub(super) fn back_off(&mut self, resets: Option<u64>, cx: &mut Context<Self>) {
-        if self.state.paused.is_some() && self.until.is_none() {
+        let held = self.state.paused.is_some() && self.until.is_none();
+        if held || self.phase != Phase::Running {
             return;
         }
-        let now = Self::now(cx);
-        let wall = (cx.global::<Councils>().wall)();
-        if let Some((mono, at)) = resets
-            .and_then(|at| i64::try_from(at).ok())
-            .and_then(|at| at.checked_sub(wall).filter(|&ms| ms > 0).map(|ms| (ms, at)))
-            .and_then(|(ms, at)| Some((now.checked_add(Duration::from_millis(ms as u64))?, at)))
-        {
-            self.until = Some(
-                self.until
-                    .map_or((mono, at), |(m, w)| (m.max(mono), w.max(at))),
-            );
+        let now = clock::now(cx);
+        if let Some(at) = resets.filter(|at| *at > now) {
+            self.wait_until(at.max(self.until.unwrap_or(0)), cx);
             return self.pause("Rate limited: waiting for the reset".into(), cx);
         }
         // Concurrent 429s share the active back-off window instead of stepping it multiple times.
@@ -197,19 +202,27 @@ impl Council {
         }
         let Some(secs) = BACKOFF.get(self.backoffs) else {
             self.until = None;
-            return self.pause(
-                "Rate limited after three back-offs: resume when you want it to go on".into(),
-                cx,
-            );
+            return self.pause("Still rate limited after three waits".into(), cx);
         };
         self.backoffs += 1;
-        let mono = now + Duration::from_secs(*secs);
-        let at = wall.saturating_add(i64::try_from(secs.saturating_mul(1000)).unwrap_or(i64::MAX));
-        self.until = Some((mono, at));
+        self.wait_until(now + secs * 1000, cx);
         self.pause(
-            format!("Rate limited: backing off {} minutes", secs / 60),
+            format!("Rate limited: backing off {}", span(*secs as i64)),
             cx,
         );
+    }
+
+    fn wait_until(&mut self, at: u64, cx: &mut Context<Self>) {
+        self.until = Some(at);
+        self.task(cx, async move |this, cx| {
+            clock::until(at, cx).await;
+            this.update(cx, |p, cx| {
+                if p.until == Some(at) {
+                    p.resume(cx);
+                }
+            })
+            .ok();
+        });
     }
 
     /// Retries a degraded participant while its stage runs.
@@ -240,8 +253,8 @@ impl Council {
             Duration::from_secs(limits.tool),
         );
         // A wall-clock gap longer than a stall is a sleep: the clocks start again.
-        let wall = (cx.global::<Councils>().wall)();
-        let gap = i64::try_from(stall.saturating_add(TICK).as_millis()).unwrap_or(i64::MAX);
+        let wall = clock::now(cx);
+        let gap = stall.saturating_add(TICK).as_millis() as u64;
         if wall.saturating_sub(self.walled) > gap {
             self.live.iter_mut().for_each(|l| l.last = now);
             cx.notify();
@@ -263,12 +276,6 @@ impl Council {
                     .ok();
                 }
             });
-        }
-        if self
-            .until
-            .is_some_and(|(mono, at)| now >= mono || wall >= at)
-        {
-            self.resume(cx);
         }
         let paused = self.state.paused.is_some();
         let stalled: Vec<(String, Duration)> = (self.live.iter())
@@ -293,15 +300,11 @@ impl Council {
         for (name, quiet) in stalled {
             self.fail(
                 &name,
-                format!("Stalled: no update for {}", clock(quiet)),
+                format!("Stalled: no update for {}", span(quiet.as_secs() as i64)),
                 cx,
             );
         }
         self.schedule(cx);
         true
     }
-}
-
-fn clock(d: Duration) -> String {
-    format!("{}:{:02}", d.as_secs() / 60, d.as_secs() % 60)
 }

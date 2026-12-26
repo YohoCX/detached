@@ -31,11 +31,10 @@ pub struct Item {
     keys: Option<SharedString>,
     about: Option<SharedString>,
     place: Option<SharedString>,
-    tip: Option<SharedString>,
     checked: Option<bool>,
     danger: bool,
     disabled: bool,
-    search_only: bool,
+    why: Option<SharedString>,
     indent: bool,
     inside: Option<Rc<Menu>>,
     on_click: Option<Act>,
@@ -50,11 +49,10 @@ pub fn item(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Item {
         keys: None,
         about: None,
         place: None,
-        tip: None,
         checked: None,
         danger: false,
         disabled: false,
-        search_only: false,
+        why: None,
         indent: false,
         inside: None,
         on_click: None,
@@ -103,19 +101,15 @@ impl Item {
         self
     }
 
-    pub fn on_find(mut self) -> Self {
-        self.search_only = true;
+    /// Off for a reason, which stands on a second line.
+    pub fn off(mut self, why: Option<impl Into<SharedString>>) -> Self {
+        self.why = why.map(Into::into);
+        self.disabled = self.why.is_some();
         self
     }
 
     pub fn indent(mut self) -> Self {
         self.indent = true;
-        self
-    }
-
-    /// Why it is off.
-    pub fn tip(mut self, tip: impl Into<SharedString>) -> Self {
-        self.tip = Some(tip.into());
         self
     }
 
@@ -165,8 +159,11 @@ impl Menu {
         self
     }
 
+    /// Parts what comes from what is above, if anything is.
     pub fn line(mut self) -> Self {
-        self.rows.push(Row::Line);
+        if !matches!(self.rows.last(), None | Some(Row::Line)) {
+            self.rows.push(Row::Line);
+        }
         self
     }
 
@@ -362,6 +359,10 @@ impl Shared {
     /// The menu when it is open, for a place that is no `context_menu`.
     pub fn drawn(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         Opener::drawn(&self.opener, window, cx).map(IntoElement::into_any_element)
+    }
+
+    pub fn is_open(&self, cx: &App) -> bool {
+        self.opener.read(cx).depth() > 0
     }
 
     pub fn at(&self, at: Point<Pixels>, window: &mut Window, cx: &mut App) {

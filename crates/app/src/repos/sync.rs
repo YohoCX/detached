@@ -133,7 +133,7 @@ pub(super) fn sync_one_in(scope: Scope, kind: Kind, repo: String, cx: &mut App) 
 }
 
 fn sync(scope: Scope, kind: Kind, repo: String, cx: &mut App) {
-    let name = super::feedback_name(Workspace::get(cx), scope.id(), &repo).to_owned();
+    let name = Workspace::get(cx).name_of_in(scope.id(), &repo).to_owned();
     let done = run(&scope, kind, repo.clone(), cx);
     kernel::spawn(cx, async move |cx| {
         let o = outcome(done.await);
@@ -218,7 +218,7 @@ pub(super) fn sync_repos_in(scope: Scope, kind: Kind, repos: Vec<String>, cx: &m
             let mut summaries = Vec::new();
             let mut details = Vec::new();
             for (repo, o) in failed {
-                let name = super::feedback_name(w, scope.id(), repo);
+                let name = w.name_of_in(scope.id(), repo);
                 let summary = error_summary(&o.text);
                 summaries.push(format!("{name}: {summary}"));
                 if summary != o.text {
@@ -248,7 +248,7 @@ pub fn prune(repo: String, cx: &mut App) {
 }
 
 pub(super) fn prune_in(scope: Scope, repo: String, cx: &mut App) {
-    let name = super::feedback_name(Workspace::get(cx), scope.id(), &repo).to_owned();
+    let name = Workspace::get(cx).name_of_in(scope.id(), &repo).to_owned();
     let done = scope.sync(cx, repo, SyncOp::Prune);
     kernel::spawn(cx, async move |cx| {
         let pruned = done.await;
@@ -296,7 +296,7 @@ pub(super) fn prune_repos_in(scope: Scope, repos: Vec<String>, cx: &mut App) {
             let mut summaries = Vec::new();
             let mut details = Vec::new();
             for (repo, err) in failed {
-                let name = super::feedback_name(w, scope.id(), repo);
+                let name = w.name_of_in(scope.id(), repo);
                 let text = err.to_string();
                 let summary = error_summary(&text);
                 summaries.push(format!("{name}: {summary}"));

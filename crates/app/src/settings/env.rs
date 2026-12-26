@@ -4,8 +4,8 @@
 use detached_core::secrets::{self, Profiles, Scope};
 use detached_core::settings::repo_defaults::{self, ExceptionEdit};
 use gpui_kit::{
-    AnyView, App, AppContext, ClickEvent, Context, Div, ElementId, Entity, IntoElement,
-    ParentElement, Render, SharedString, Styled, Subscription, Window, div, prelude::FluentBuilder,
+    AnyView, App, AppContext, Context, ElementId, Entity, IntoElement, ParentElement, Render,
+    SharedString, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::{Scope as Route, ScopeId, SettingsEdit};
 use kernel::resource::Interest;
@@ -17,6 +17,8 @@ use kit::basis::{column, row, small};
 use kit::controls::{Button, FieldState, button, field, segmented};
 use kit::patterns::{Empty, Setting, banner, empty, said, setting, settings, settings_page};
 use kit::tokens::{space, width};
+
+use crate::window::confirm;
 
 #[derive(Clone, PartialEq, Eq)]
 enum Mode {
@@ -47,31 +49,43 @@ pub(super) fn repo_exception_page(
     )
 }
 
-/// Whether `edit` deletes values that `repo` alone has.
-pub(super) fn clears(route: &Route, repo: &str, edit: &ExceptionEdit, cx: &App) -> bool {
+/// The environments `edit` deletes with their values, those that `repo` alone has.
+fn cleared(route: &Route, repo: &str, edit: &ExceptionEdit, cx: &App) -> Option<String> {
     use ExceptionEdit::{EnvironmentsDefault, EnvironmentsOff, ResetAll};
-    let own = Settings::in_scope(cx, route.id())
-        .map(|s| repo_defaults::effective(s, &route.id().workspace, repo).environments);
-    matches!(edit, EnvironmentsOff | EnvironmentsDefault | ResetAll)
-        && own.is_some_and(|own| own.is_own() && !own.value.is_empty())
+    let settings = Settings::in_scope(cx, route.id())?;
+    let own = repo_defaults::effective(settings, &route.id().workspace, repo).environments;
+    let clears = matches!(edit, EnvironmentsOff | EnvironmentsDefault | ResetAll);
+    let names: Vec<_> = own.value.keys().map(String::as_str).collect();
+    (clears && own.is_own() && !names.is_empty()).then(|| names.join(", "))
 }
 
-/// Asks in the place of the button `id`; a double click on it keeps the values.
-pub(super) fn sure(
-    id: &str,
-    remove: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    keep: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Div {
-    let id = |what| SharedString::from(format!("{id}.{what}"));
-    row()
-        .flex_none()
-        .gap(space::SM)
-        .child(
-            button(id("confirm"), "Remove its environments")
-                .bad()
-                .on_click(remove),
-        )
-        .child(button(id("keep"), "Keep them").on_click(keep))
+/// `button` makes the `edit` of `repo`, and `with` goes with it; it asks first when values are deleted.
+pub(super) fn asks_first(
+    button: Button,
+    (route, repo): (Route, String),
+    edit: ExceptionEdit,
+    with: impl Fn(&mut App) + Clone + 'static,
+) -> Button {
+    let (to, of, does) = (route.clone(), repo.clone(), edit.clone());
+    let act = move |_: &mut Window, cx: &mut App| {
+        let edit = SettingsEdit::RepoException {
+            workspace: to.id().workspace.clone(),
+            repo: of.clone(),
+            edit: does.clone(),
+        };
+        super::notice_failure(to.edit_settings(cx, edit), cx);
+        with(cx);
+    };
+    button.on_click(move |_, window, cx| {
+        let Some(names) = cleared(&route, &repo, &edit, cx) else {
+            return act(window, cx);
+        };
+        let says = format!("The values of {names} are deleted for good.");
+        let go = ("Remove its environments", act.clone());
+        let name = Workspace::get(cx).name_of_in(route.id(), &repo);
+        let title = format!("Remove the environments of {name}?");
+        confirm("env.clear", title, says, go).show(window, cx);
+    })
 }
 
 fn page_in(mode: Mode, prefix: String, fixed_route: Option<Route>, cx: &mut App) -> AnyView {
@@ -90,8 +104,6 @@ fn page_in(mode: Mode, prefix: String, fixed_route: Option<Route>, cx: &mut App)
             target: (route.id().clone(), fixed_repo),
             route,
             pending: None,
-            removing: None,
-            clearing: false,
             layers: None,
             scope: None,
             form: None,
@@ -126,9 +138,6 @@ struct Page {
     observed: Option<(ScopeId, Option<String>)>,
     route: Route,
     pending: Option<Destination>,
-    removing: Option<String>,
-    /// Whether "No environments" waits for a yes.
-    clearing: bool,
     target: (ScopeId, Option<String>),
     scope: Option<Scope>,
     layers: Option<Interest<[Profiles; 2]>>,
@@ -226,7 +235,6 @@ impl Page {
         self.form = None;
         self.error = None;
         self.pending = None;
-        self.removing = None;
         if let Some(layers) = &self.layers {
             layers.refresh(cx);
         }
@@ -341,12 +349,12 @@ impl Page {
                 None => EnvEdit::SaveProfile { profile, vars },
             },
         };
-        self.run(cx, edit);
+        self.run(self.route.clone(), edit, cx);
     }
 
-    fn remove(&mut self, profile: String, cx: &mut Context<Self>) {
+    fn removal(&self, profile: String) -> EnvEdit {
         let ws = self.target.0.workspace.clone();
-        let edit = match &self.mode {
+        match &self.mode {
             Mode::WorkspaceDefault => EnvEdit::SaveShared {
                 workspace: ws,
                 profile,
@@ -367,15 +375,14 @@ impl Page {
                 },
                 None => EnvEdit::RemoveProfile(profile),
             },
-        };
-        self.run(cx, edit);
+        }
     }
 
-    fn run(&mut self, cx: &mut Context<Self>, edit: EnvEdit) {
+    fn run(&mut self, route: Route, edit: EnvEdit, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
-        let done = self.route.edit_env(cx, edit);
+        let done = route.edit_env(cx, edit);
         let target = self.target.clone();
         let layers = self.layers.as_ref().map(|i| i.resource().clone());
         self.busy = true;
@@ -389,7 +396,7 @@ impl Page {
                 if this.target == target {
                     match done {
                         Ok(()) => {
-                            (this.form, this.error, this.removing) = (None, None, None);
+                            (this.form, this.error) = (None, None);
                             if let Some(destination) = this.pending.take() {
                                 this.apply_destination(destination, cx);
                             }
@@ -481,20 +488,20 @@ impl Page {
     /// What stops being so when `name` goes.
     fn effect(&self, name: &str, cx: &App) -> String {
         if self.mode != Mode::Global {
-            return format!("Nothing will be named {name} here");
+            return format!("Nothing will be named {name} here.");
         }
         let layers = (self.layers.as_ref()).and_then(|l| l.read(cx).value.as_ref());
         let shared = Settings::in_scope(cx, &self.target.0)
             .and_then(|s| s.block::<Profiles>(secrets::BLOCK));
         match self.scope {
-            None => "Its variables and values go for good".into(),
+            None => "Its variables and values go for good.".into(),
             Some(Scope::Worktree) if layers.is_some_and(|l| l[0].contains_key(name)) => {
-                format!("This checkout will use {name} of the repository")
+                format!("This checkout will use {name} of the repository.")
             }
             Some(_) if shared.is_some_and(|all| all.contains_key(name)) => {
-                format!("The shared {name} will be used here")
+                format!("The shared {name} will be used here.")
             }
-            Some(_) => format!("Nothing will be named {name} here"),
+            Some(_) => format!("Nothing will be named {name} here."),
         }
     }
 
@@ -502,28 +509,10 @@ impl Page {
         let id = |what| self.id(&format!("env.{what}.{name}"));
         let of = name.to_owned();
         let row = setting(id("profile"), name.to_owned());
-        if self.removing.as_deref() == Some(name) {
-            let keep = |p: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
-                p.removing = None;
-                cx.notify();
-            };
-            return row
-                .says(id("remove.effect"), self.effect(name, cx))
-                .tone(Tone::Waits)
-                .control(self.button(id("remove.cancel"), "Keep it", keep, cx))
-                .control(
-                    self.button(
-                        id("remove.confirm"),
-                        "Remove",
-                        move |p, _, cx| p.remove(of.clone(), cx),
-                        cx,
-                    )
-                    .bad(),
-                );
-        }
         let editing = self.busy || self.form.is_some();
         let edit = of.clone();
-        row.says(id("vars"), vars.join(", "))
+        row.says(id("vars"), kit::fmt::named(vars))
+            .tip(vars.join("\n"))
             .control(
                 self.button(
                     id("edit"),
@@ -538,9 +527,15 @@ impl Page {
                 self.button(
                     id("remove"),
                     "Remove",
-                    move |p, _, cx| {
-                        p.removing = Some(of.clone());
-                        cx.notify();
+                    move |p, window, cx| {
+                        // The page may go to another checkout while the sheet asks.
+                        let (this, route) = (cx.weak_entity(), p.route.clone());
+                        let edit = p.removal(of.clone());
+                        let (title, says) = (format!("Remove {of}?"), p.effect(&of, cx));
+                        let go = move |_: &mut Window, cx: &mut App| {
+                            _ = this.update(cx, |p, cx| p.run(route.clone(), edit.clone(), cx));
+                        };
+                        confirm("env.sure", title, says, ("Remove", go)).show(window, cx);
                     },
                     cx,
                 )
@@ -651,29 +646,10 @@ impl Render for Page {
                 });
                 let cur_empty = self.profiles(cx).is_empty();
                 (has_default && !cur_empty).then(|| {
-                    let (id, repo) = (self.id("env.off"), repo.clone());
-                    let clear = cx.listener(move |p, _, _, cx| {
-                        let off = ExceptionEdit::EnvironmentsOff;
-                        p.clearing = !p.clearing && clears(&p.route, &repo, &off, cx);
-                        if !p.clearing {
-                            let edit = SettingsEdit::RepoException {
-                                workspace: p.target.0.workspace.clone(),
-                                repo: repo.clone(),
-                                edit: off,
-                            };
-                            super::notice_failure(p.route.edit_settings(cx, edit), cx);
-                        }
-                        cx.notify();
-                    });
-                    if self.clearing {
-                        let keep = cx.listener(|p, _, _, cx| {
-                            p.clearing = false;
-                            cx.notify();
-                        });
-                        return sure(&id, clear, keep);
-                    }
-                    let off = button(id, "No environments").quiet();
-                    row().child(off.disabled(self.busy).on_click(clear))
+                    let of = (self.route.clone(), repo.clone());
+                    let off = button(self.id("env.off"), "No environments").quiet();
+                    let off = off.disabled(self.busy);
+                    row().child(asks_first(off, of, ExceptionEdit::EnvironmentsOff, |_| ()))
                 })
             }
             _ => None,
@@ -713,7 +689,10 @@ impl Render for Page {
             .child(list)
             .child(small(note).faint().wraps());
         match head {
-            Some(page) => page.child(body).into_any_element(),
+            Some(page) => page
+                .children(super::on_host("settings.env.host", &self.target.0, cx))
+                .child(body)
+                .into_any_element(),
             None => body.into_any_element(),
         }
     }

@@ -13,6 +13,7 @@ use kit::Tone;
 use kit::basis::{Icon, code, column, divider, heading, raised, ring_inside, row, small};
 use kit::code::{card as code_card, lines};
 use kit::controls::{button, chip, dot, icon_button, tip};
+use kit::fmt::{count, took};
 use kit::highlight::Language;
 use kit::patterns::list_row;
 use kit::tokens::{height, space, width};
@@ -188,9 +189,9 @@ impl Form {
     fn code(&self, card: usize, n: usize, code: &Code, cx: &mut Context<Self>) -> AnyElement {
         let id = ElementId::from(SharedString::from(format!("code.{n}")));
         let all = code.text.trim_end();
-        let count = all.lines().count();
+        let long = all.lines().count();
         let open = self.unfolded.contains(&(card, n));
-        let cut = count > SHORT && !open;
+        let cut = long > SHORT && !open;
         let shown = match cut {
             true => all.lines().take(SHORT).collect::<Vec<_>>().join("\n"),
             false => all.to_owned(),
@@ -200,9 +201,9 @@ impl Form {
             "" => language.name.to_owned(),
             title => title.to_owned(),
         };
-        let fold = (count > SHORT).then(|| {
+        let fold = (long > SHORT).then(|| {
             let words = match cut {
-                true => format!("Show all {count} lines"),
+                true => format!("Show all {}", count(long, "line", "lines")),
                 false => "Show less".into(),
             };
             let fold = SharedString::from(format!("plugin.fold.{card}.{n}"));
@@ -293,7 +294,7 @@ impl Running {
 
     fn seconds(&self, cx: &App) -> SharedString {
         let now: Instant = cx.background_executor().now();
-        format!("{} s", now.duration_since(self.since).as_secs()).into()
+        took(Some(now.duration_since(self.since).as_secs())).into()
     }
 }
 

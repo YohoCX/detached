@@ -13,8 +13,7 @@ use kit::input::{InputEvent, InputState};
 
 use super::super::{client, client_fingerprint, client_id, connect, open, remember_host};
 use super::{
-    Invitation, PairConfig, PipeOpener, deadline_from, default_device_name, endpoint_addr,
-    pipe_opener,
+    Invitation, PairConfig, PipeOpener, deadline_from, endpoint_addr, own_name, pipe_opener,
 };
 
 enum ConnectStep {
@@ -134,7 +133,7 @@ impl ConnectSheet {
         let name_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Device name")
-                .default_value(default_device_name())
+                .default_value(own_name())
         });
         let code_sub = cx.subscribe(&code_input, |this, _, e: &InputEvent, cx| match e {
             InputEvent::PressEnter { .. } => this.decode_and_continue(cx),

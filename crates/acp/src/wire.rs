@@ -7,6 +7,7 @@ use detached_core::backend::{
     self, Account, Answer, Chip, ChipKind, Config, Model, Part, SlashCommand, StopReason, Tool,
     Update,
 };
+use detached_core::said::Rule;
 use serde_json::{Value, json};
 
 use crate::ACP_PLAN_ID;
@@ -147,14 +148,14 @@ pub(super) fn stop(s: agent_client_protocol::v1::schema::StopReason) -> StopReas
 }
 
 /// An ask's rule key and card description; an ask without raw input takes none.
-pub(super) fn always_rule(t: &Tool) -> (Option<String>, Option<String>) {
+pub(super) fn always_rule(t: &Tool) -> (Option<String>, Option<Rule>) {
     let Some(input) = t.input.as_ref() else {
         return (None, None);
     };
     let key = json!([t.kind, t.title, input]).to_string();
     let label = t.kind.as_deref().map_or("tool", backend::tool_label);
     let always = format!("this exact {label} call with the same input in this session");
-    (Some(key), Some(always))
+    (Some(key), Some(Rule::Exact(always)))
 }
 
 /// A JSON enum value's name.

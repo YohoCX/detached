@@ -197,8 +197,12 @@ fn replies_and_resolves_a_gitlab_thread(cx: &mut TestAppContext) {
     let (mut app, forge, seed) = open_forge(cx);
     let cx = &mut app;
     show(cx, "gitlab");
-    let (core, repo) =
-        cx.workspace(|w, cx| (kernel::core(cx).clone(), w.current().unwrap().to_string()));
+    let (core, repo) = cx.workspace(|w, cx| {
+        (
+            kernel::core(cx).clone(),
+            w.view(cx).current().unwrap().to_string(),
+        )
+    });
     let comment = MrAction::LineComment {
         body: "Why?".into(),
         path: "README.md".into(),
@@ -332,8 +336,12 @@ fn a_failed_action_shows_until_dismissed(cx: &mut TestAppContext) {
     let (mut app, _forge, _) = open_forge(cx);
     let cx = &mut app;
     open_mr(cx, "gitlab");
-    let (core, repo) =
-        cx.workspace(|w, cx| (kernel::core(cx).clone(), w.current().unwrap().to_string()));
+    let (core, repo) = cx.workspace(|w, cx| {
+        (
+            kernel::core(cx).clone(),
+            w.view(cx).current().unwrap().to_string(),
+        )
+    });
     api::mr_action(&core, &repo, 1, &MrAction::Close).unwrap();
     cx.click("merge.open");
     cx.click("merge.submit");
@@ -347,18 +355,18 @@ fn a_failed_action_shows_until_dismissed(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_pipelines_tab_lists_the_mr_heads_pipelines(cx: &mut TestAppContext) {
-    let (mut app, forge, mut seed) = open_forge(cx);
-    let cx = &mut app;
-    let base = seed.projects[0].mrs[0].base_sha.clone();
-    seed.projects[0].pipelines.push(Pipeline {
-        id: 150,
-        r#ref: "main".into(),
-        sha: base,
-        status: Status::Success,
-        jobs: vec![],
-        source: None,
+    let (mut app, forge, _) = open_forge_setup(cx, |_, _, seed| {
+        let base = seed.projects[0].mrs[0].base_sha.clone();
+        seed.projects[0].pipelines.push(Pipeline {
+            id: 150,
+            r#ref: "main".into(),
+            sha: base,
+            status: Status::Success,
+            jobs: vec![],
+            source: None,
+        });
     });
-    forge.reset(seed);
+    let cx = &mut app;
     open_mr(cx, "gitlab");
     // The header's pipeline opens the tab, and the header stays on it.
     cx.click("mr.pipeline");
@@ -373,7 +381,8 @@ fn the_pipelines_tab_lists_the_mr_heads_pipelines(cx: &mut TestAppContext) {
     assert_eq!(requests(), 1);
     wait_until(cx, |cx| cx.find(("job", 101u64)).is_some());
     open_tab(cx, "bottom.Pipelines");
-    choose(cx, "pipelines.branch", "All branches");
+    cx.click("pipelines.branch");
+    pick_branch(cx, "All branches");
     let gitlab = repo_path(cx, "gitlab");
     cx.click(mr_tab_id(&gitlab, 1));
     assert!(cx.find(("job", 101u64)).is_some());
@@ -388,8 +397,12 @@ fn the_changes_tab_lists_files_by_path_with_thread_badges(cx: &mut TestAppContex
     let (mut app, _forge, seed) = open_forge(cx);
     let cx = &mut app;
     show(cx, "gitlab");
-    let (core, repo) =
-        cx.workspace(|w, cx| (kernel::core(cx).clone(), w.current().unwrap().to_string()));
+    let (core, repo) = cx.workspace(|w, cx| {
+        (
+            kernel::core(cx).clone(),
+            w.view(cx).current().unwrap().to_string(),
+        )
+    });
     let head = &seed.projects[0].mrs[0].head_sha;
     let comment = |old_line, new_line| MrAction::LineComment {
         body: "Hm".into(),
@@ -649,8 +662,12 @@ fn a_closed_mr_takes_no_line_comments(cx: &mut TestAppContext) {
     open_mr(cx, "gitlab");
     open_file(cx, 1);
     assert!(plus_at(cx, "new", 3));
-    let (core, repo) =
-        cx.workspace(|w, cx| (kernel::core(cx).clone(), w.current().unwrap().to_string()));
+    let (core, repo) = cx.workspace(|w, cx| {
+        (
+            kernel::core(cx).clone(),
+            w.view(cx).current().unwrap().to_string(),
+        )
+    });
     api::mr_action(&core, &repo, 1, &MrAction::Close).unwrap();
     cx.click("mr.refresh");
     wait_until(cx, |cx| label(cx, "mr.state").as_deref() == Some("closed"));
@@ -663,7 +680,7 @@ fn the_mr_diff_takes_f7_and_go_to_line_from_the_viewer_while_shown(cx: &mut Test
     let (mut app, _forge, _) = open_forge(cx);
     let cx = &mut app;
     show(cx, "gitlab");
-    let repo = cx.workspace(|w, _| w.current().unwrap().to_string());
+    let repo = cx.workspace(|w, cx| w.view(cx).current().unwrap().to_string());
     let readme: String = (1..=30)
         .map(|i| match i {
             3 => "line 3 changed\n".into(),

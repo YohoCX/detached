@@ -21,7 +21,7 @@ use crate::activity::Activity;
 use crate::blocking;
 use crate::calls::{FindingRef, FixAction, ScopeId};
 use crate::host::Identity;
-use crate::session::{self, Item, Seat, Session};
+use crate::session::{self, Item, Seat, Session, Told};
 use crate::workspace::Workspace;
 
 type Progress<'a> = &'a (dyn Fn(&str) + Sync);
@@ -53,7 +53,7 @@ pub struct Fix {
     role: String,
     base: String,
     branch: String,
-    scope: ScopeId,
+    pub(super) scope: ScopeId,
     exit: Option<oneshot::Receiver<()>>,
     _watch: Option<Subscription>,
     tasks: Vec<Task<()>>,
@@ -67,10 +67,13 @@ pub(crate) struct Fixes {
 
 impl Global for Fixes {}
 
+/// Those of every workspace, here and on hosts.
+pub(crate) fn everywhere(cx: &App) -> impl Iterator<Item = &Entity<Fix>> {
+    cx.try_global::<Fixes>().into_iter().flat_map(|f| &f.runs)
+}
+
 pub fn all(cx: &App) -> impl Iterator<Item = Entity<Fix>> + '_ {
-    cx.try_global::<Fixes>()
-        .into_iter()
-        .flat_map(|f| &f.runs)
+    everywhere(cx)
         .filter(|f| {
             let active = Workspace::get(cx).scope().id();
             let scope = &f.read(cx).scope;
@@ -173,6 +176,13 @@ pub(crate) fn project(scope: &ScopeId, snapshot: Snapshot, cx: &mut App) -> Resu
         .filter(|f| f.read(cx).scope == *scope)
         .cloned()
         .collect::<Vec<_>>();
+    let told = |runs: &[Entity<Fix>], cx: &App| -> Vec<_> {
+        let summary = |f: &Fix| f.session.as_ref().map(|s| s.read(cx).summary());
+        let runs = runs.iter().map(|run| (run, run.read(cx)));
+        runs.map(|(run, f)| (run.entity_id(), f.phase.clone(), summary(f)))
+            .collect()
+    };
+    let before = told(&old, cx);
     let mut runs = Vec::new();
     for View { id, phase, session } in snapshot {
         let existing = old.iter().find(|f| f.read(cx).matches(&id));
@@ -191,6 +201,9 @@ pub(crate) fn project(scope: &ScopeId, snapshot: Snapshot, cx: &mut App) -> Resu
             }
         });
         runs.push(f);
+    }
+    if told(&runs, cx) == before {
+        return Ok(());
     }
     let fixes = cx.default_global::<Fixes>();
     fixes.runs.retain(|f| !old.contains(f));
@@ -376,7 +389,13 @@ impl Fix {
         self.exit = Some(exit);
         let s = Session::open_council(spec, None, seat, &self.scope, cx);
         s.update(cx, |s, cx| s.prompt(brief, cx));
-        self._watch = Some(cx.observe(&s, |f, s, cx| f.watch(s, cx)));
+        let mut told = Told::default();
+        self._watch = Some(cx.observe(&s, move |f, s, cx| {
+            if told.news(s.read(cx)) {
+                cx.global_mut::<Fixes>();
+            }
+            f.watch(s, cx)
+        }));
         (self.session, self.phase) = (Some(s), Phase::Working);
         cx.notify();
     }
@@ -439,11 +458,7 @@ impl Fix {
         let s = s.read(cx);
         let ended = matches!(s.state, session::State::Ended(_))
             || s.items.iter().any(|i| matches!(i, Item::End { .. }));
-        if self.phase != Phase::Working {
-            return;
-        }
-        if !ended {
-            cx.global_mut::<Fixes>();
+        if self.phase != Phase::Working || !ended {
             return;
         }
         let failure = s.failure.as_ref().map(|f| f.text.clone());

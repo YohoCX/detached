@@ -279,8 +279,13 @@ pub(crate) fn query_in(
                 {
                     cx.background_executor().timer(FRAME).await;
                 }
-                let snap = cx.update(|cx| snapshot(cx, &scope, &who, &held));
-                let done = cx.update(|cx| blocking::run(cx, move || exec::run(&snap, &query)));
+                let asks = |n: &Need| matches!(n, Need::Forge | Need::Mrs(..));
+                let asks = needs.iter().any(asks);
+                let done = cx.update(|cx| {
+                    let mut snap = snapshot(cx, &scope, &who, &held);
+                    snap.asks = true;
+                    blocking::run_as(cx, asks, move || exec::run(&snap, &query))
+                });
                 (value, _, read) = done.await.map_err(Error::Other)?;
             }
             if let Some(id) = who.session.as_ref().filter(|_| !read.is_empty()) {
@@ -551,7 +556,6 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
         repos,
         knowledge,
         catalog,
-        mission: who.workset.clone().filter(|_| who.can.contains(&"mission")),
         awaiting_repos,
         session_needs_repos,
         current,
@@ -567,6 +571,7 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
         council_disk,
         env: None,
         core: Some(crate::core(cx).clone()),
+        asks: false,
         workspace: (!scope.workspace.is_empty()).then(|| scope.workspace.clone()),
         allow_plugins: allow_plugin_skills && allow_plugins,
         gate_logs: who.subject.is_none(),
@@ -757,7 +762,7 @@ fn listed(
     let mrs = match (&r.error, &r.value) {
         (Some(e), _) => return Err(e.clone()),
         (None, Some(Listed::Mrs(l))) => l.clone(),
-        (None, Some(Listed::Setup(s))) => return Err(s.clone()),
+        (None, Some(Listed::Setup(s))) => return Err(s.to_string()),
         (None, None) => return Err("not loaded".into()),
     };
     let mine = |m: &MergeRequest| who.subject.as_ref().is_none_or(|s| s.mr == Some(m.number));

@@ -51,19 +51,13 @@ fn multi_repo_provisioning_progress_uses_names_and_branches() {
 
 #[test]
 fn a_dropped_pipe_on_a_remote_delete_preview_says_to_update_the_host() {
-    for text in ["call pipe closed", "invalid call frame"] {
-        let error = older_host(Error::Other(text.into()), true, "update it");
-        assert!(error.to_string() == "update it");
-        assert_eq!(
-            older_host(Error::Other(text.into()), false, "update it").to_string(),
-            text
-        );
+    for error in [crate::calls::closed, crate::calls::invalid] {
+        let says = |remote| older_host(error(), remote, "update it").to_string();
+        assert_eq!(says(true), "update it");
+        assert_eq!(says(false), error().to_string());
     }
-    let other = older_host(
-        Error::Other("Only an archived session can be deleted".into()),
-        true,
-        "update it",
-    );
+    let other = Error::Other("Only an archived session can be deleted".into());
+    let other = older_host(other, true, "update it");
     assert!(other.to_string().starts_with("Only an archived"));
 }
 
@@ -206,7 +200,11 @@ fn remote_assembly_rechecks_the_preview_and_publishes_in_its_own_workspace(
             )
         }))
     };
-    let original = preview(cx);
+    let mut stale = preview(cx);
+    stale.branch = "feature/other".into();
+    let refused = assemble(cx, stale).unwrap_err().to_string();
+    assert!(refused.contains("plan changed"), "{refused}");
+    let approved = preview(cx);
     executor
         .block_test(cx.read(|cx| {
             scope.edit_session(
@@ -218,13 +216,7 @@ fn remote_assembly_rechecks_the_preview_and_publishes_in_its_own_workspace(
             )
         }))
         .unwrap();
-    assert!(
-        assemble(cx, original)
-            .unwrap_err()
-            .to_string()
-            .contains("plan changed")
-    );
-    let assembled = assemble(cx, preview(cx)).unwrap().unwrap();
+    let assembled = assemble(cx, approved).unwrap().unwrap();
     assert_eq!(assembled.name, "Named on host");
     assert!(assembled.members[0].state.usable());
     assert!(Path::new(&assembled.members[0].path).is_dir());

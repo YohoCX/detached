@@ -1,14 +1,15 @@
 //! One port as a machine and its forwards know it, in words.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 
 use kernel::ports::{Owner, Port};
+use kernel::proc::State;
 use kit::Tone;
 
 use super::page::Act;
 use super::{ForwardState, ForwardView};
-use crate::util;
+use crate::processes::stands;
 
 #[derive(Clone, Default)]
 pub(super) struct Line {
@@ -16,16 +17,26 @@ pub(super) struct Line {
     /// It is on another machine, so it opens here only when forwarded.
     pub far: bool,
     pub info: Option<Port>,
+    /// The name of the repository whose process listens.
+    pub repo: String,
     pub forward: Option<ForwardView>,
 }
 
 /// The ports of a machine; `forwards` are none on this one, where nothing needs them. The forwarded
-/// come first, then those of processes, of terminals and the rest.
-pub(super) fn combined(ports: Vec<Port>, forwards: Option<Vec<ForwardView>>) -> Vec<Line> {
+/// come first, then those of processes, of terminals and the rest. `names` are of repositories, by
+/// their paths.
+pub(super) fn combined(
+    ports: Vec<Port>,
+    forwards: Option<Vec<ForwardView>>,
+    names: &HashMap<String, String>,
+) -> Vec<Line> {
     let mut lines: BTreeMap<u16, Line> = BTreeMap::new();
     let far = forwards.is_some();
     for info in ports {
         let line = lines.entry(info.port).or_default();
+        if let Owner::Process { repo, .. } = &info.owner {
+            line.repo = names.get(repo).unwrap_or(repo).clone();
+        }
         line.info = Some(info);
     }
     for forward in forwards.into_iter().flatten() {
@@ -88,13 +99,9 @@ impl Line {
         };
         match &info.owner {
             Owner::Process {
-                workspace,
-                repo,
-                name,
-                ..
+                workspace, name, ..
             } => {
-                let repo = util::folder_name(repo);
-                let place = [repo, workspace.as_str()];
+                let place = [&self.repo, workspace].map(String::as_str);
                 let place = place.into_iter().filter(|p| !p.is_empty());
                 let words: Vec<_> = std::iter::once(name.as_str()).chain(place).collect();
                 words.join(" · ")
@@ -158,8 +165,7 @@ impl Line {
         };
         match &info.owner {
             _ if self.shut() => (Tone::Dim, "Cannot be forwarded".into()),
-            Owner::Process { ready: true, .. } => (Tone::Good, "Ready".into()),
-            Owner::Process { ready: false, .. } => (Tone::Runs, "Running".into()),
+            Owner::Process { ready, .. } => stands(&State::Running, *ready),
             _ => (Tone::Dim, String::new()),
         }
     }
@@ -194,15 +200,14 @@ impl Line {
     }
 
     /// What the filter looks in, in small letters.
-    pub fn words(&self) -> String {
-        let command = self.info.as_ref().and_then(|p| p.command.as_deref());
-        let words = [
+    pub fn words(&self) -> [String; 4] {
+        let command = self.info.as_ref().and_then(|p| p.command.clone());
+        [
             self.title(),
             self.owner(),
             self.state().1,
-            command.unwrap_or_default().to_owned(),
-        ];
-        words.join(" ").to_lowercase()
+            command.unwrap_or_default(),
+        ]
     }
 }
 
@@ -240,7 +245,7 @@ mod tests {
             active: 0,
             last_error: None,
         };
-        let lines = combined(ports.clone(), Some(vec![forward]));
+        let lines = combined(ports.clone(), Some(vec![forward]), &HashMap::new());
         let shown: Vec<_> = lines
             .iter()
             .map(|l| (l.port, l.url(), l.main().map(|(_, words)| words)))
@@ -259,7 +264,7 @@ mod tests {
             [8080, 3000],
             "another program's port once it is forwarded"
         );
-        let here = combined(ports, None);
+        let here = combined(ports, None, &HashMap::new());
         let shut = here.iter().find(|l| l.port == 5432).unwrap();
         assert_eq!(shut.url().unwrap(), "http://192.168.1.5:5432");
     }

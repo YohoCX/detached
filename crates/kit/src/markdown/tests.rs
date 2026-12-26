@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use ::markdown::ParseOptions;
 use gpui_kit::base::markdown_ast::Node;
+use gpui_kit::base::test_support::texts;
 use gpui_kit::base::text::CodeBlock;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ImageFormat, TestAppContext, VisualTestContext};
@@ -560,4 +561,50 @@ fn a_page_not_drawn_yet_opens_at_a_line(cx: &mut TestAppContext) {
     settle(&mut window);
     let top = |m: &Markdown, cx: &App| m.state.read(cx).list_state().logical_scroll_top().item_ix;
     assert_eq!(md.read_with(&window, top), 100);
+}
+
+#[gpui_kit::test]
+fn a_wide_table_keeps_its_words_whole_and_scrolls_sideways(cx: &mut TestAppContext) {
+    let words =
+        "service | customer_notification_preferences | 2026-12-26 | international_settlement";
+    let wide = format!("| {words} |\n|{}\n| {words} |", " --- |".repeat(4));
+    let small = "| a | b |\n| --- | --- |\n| c | d |";
+    let text = format!("{wide}\n\n{small}");
+    let mut window = {
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let md = cx.new(|cx| Markdown::new(text, Options::default(), cx));
+        stage(cx, move |_, _| div().w(px(320.)).child(md.clone()))
+    };
+    for size in [13., 17.] {
+        window.update(|_, cx| {
+            let theme = crate::theme::Theme {
+                text: size,
+                ..theme(cx).clone()
+            };
+            theme.install(cx);
+        });
+        settle(&mut window);
+        window.update(|w, _| {
+            assert_eq!(w.find(("md.table", 0usize)).bounds().size.width, px(320.));
+            let drawn = texts(w);
+            let place = |cell: &str| drawn.iter().find(|t| t.text() == cell).unwrap().bounds();
+            let line = place("a").size.height;
+            for word in words.split(" | ") {
+                assert_eq!(place(word).size.height, line, "{word} at {size}");
+            }
+            assert!(place("international_settlement").left() > px(320.));
+        });
+    }
+    window.update(|w, cx| {
+        let along = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(-2000.), px(0.)));
+        w.scroll(("md.table", 0usize), along, cx);
+    });
+    settle(&mut window);
+    window.update(|w, _| {
+        let last = texts(w)
+            .into_iter()
+            .find(|t| t.text() == "international_settlement");
+        assert!(last.unwrap().bounds().right() <= px(320.));
+    });
 }

@@ -31,7 +31,7 @@ Press Cmd+Shift+Space (Ctrl+Shift+Space on Linux and Windows) to see the which-k
 - Mission: N New mission, C Changes, I Checks, K Agents, X Processes, B Branches, P Ports, Down for a second
   tool, Z for the panel over the whole window.
 - Tools: T Terminal, M Merge requests, G Pipelines, L Issues, D Docs, Q Usage.
-- Window: F navigation labels, ? Keyboard shortcuts.
+- Window: W new window, F navigation labels, ? Keyboard shortcuts.
 
 Esc dismisses the hint.
 An override can be a sequence of chords separated by spaces, such as `"panel.repositories": "Ctrl+G R"`.
@@ -67,11 +67,9 @@ scrolling or a focus change dismisses the labels.
 | `session.rename` | Rename the mission in its head | — | Sessions | F |
 | `work.finish` | Finish the mission: what is left first | — | Sessions | F |
 | `work.finishAll` | Finish every mission of the workspace | — | Sessions | F |
-| `work.history` | What was finished before | — | Sessions | F |
 | `session.archive` | The History page | Cmd+Shift+Space A | Sessions | F |
 | `panel.log` | Log for the focused repository | Cmd+9 | M2 | F |
 | `panel.docs` | Docs (over a mission, or page) | Cmd+Shift+Space D | H7 | H7 |
-| `panel.processes` | Processes (over a mission, or page) | — | H9 | H9 |
 | `vcs.update` | Update project (pull) | — | M1 | V1 |
 | `vcs.fetch` | Fetch the current repo | — | M1 | V1 |
 | `vcs.fetchAll` / `vcs.pullAll` | Fetch / pull all repos | — | M1 | V1 |
@@ -92,7 +90,7 @@ scrolling or a focus change dismisses the labels.
 | `markdown.preview` | Toggle the preview of an open markdown file | — | M2 | V2 |
 | `panel.terminal` | Show or hide the terminal strip under the chat; on its host in a host workspace. On Linux and Windows a focused terminal keeps Ctrl+T, and the leader's T hides the strip | Cmd+T, Cmd+Shift+Space T | M2 | V7, RM35 |
 | `panel.terminalLocal` | A terminal on this machine, in the terminal strip | Cmd+Shift+T | 0.8.0 | RM35 |
-| `agent.chat` | Another chat among the main checkouts; a mission has one | — | M2 | H11 |
+| `agent.chat` | New chat in All repositories; a mission has one | — | M2 | H11 |
 | `agent.chatInRepo` | A new mission, the repository in view picked | — | 0.9.3 | H11 |
 | `chat.stop` | Stop the running agent in the active chat | Cmd+. | 0.9.0 | H11 |
 | `tabs.next` / `tabs.prev` | Next / previous tab in the focused pane | Cmd+Shift+] / Cmd+Shift+[ (Ctrl+PgDn / Ctrl+PgUp on Linux) | W4 | F |
@@ -102,6 +100,7 @@ scrolling or a focus change dismisses the labels.
 | `room.ci` | Checks | Cmd+I, Cmd+Shift+Space I | Sessions | F |
 | `room.processes` | Processes (over a mission, or page) | Cmd+6, Cmd+Shift+Space X | Sessions | F |
 | `chat.workers` | Agents of the mission | Cmd+5, Cmd+Shift+Space K | Sessions | F |
+| `panel.council` | Councils: start one, and the earlier ones | — | 0.11.3 | F |
 | `text.increase` | Increase text size | Cmd+= / Cmd+Shift+= / Cmd++ | 0.8.0 | F1 |
 | `text.decrease` | Decrease text size | Cmd+- | 0.8.0 | F1 |
 | `text.reset` | Reset text size | Cmd+0 | 0.8.0 | F1 |
@@ -131,11 +130,12 @@ scrolling or a focus change dismisses the labels.
 | `pane.resizeUp` | Higher lower half | Ctrl+Cmd+Up / Alt+Shift+Up on Linux | Sessions | F |
 | `pane.focusDown` | Focus the panel's lower half | Cmd+Alt+Down / Ctrl+Shift+Down on Linux | Sessions | F |
 | `pane.resizeDown` | Shorter lower half | Ctrl+Cmd+Down / Alt+Shift+Down on Linux | Sessions | F |
+| `window.new` | New window, on a workspace that no window has | Cmd+Shift+N, Cmd+Shift+Space W | 0.11.3 | F |
 | `workspace.switch` | Workspaces of every machine, what is in them | Cmd+O, Cmd+Shift+Space H | 0.8.0 | RM31 |
 | `remote.connect` | Connect to a host… | — | 0.8.0 | RM31 |
 | `ports.open` | Ports (over a mission, or page) | Cmd+Shift+Space P | 0.9.0 | RM31 |
 | `tour.welcome` | Show welcome tour | — | 0.9.3 | tour |
-| `tour.whatsNew` | What's new | — | 0.9.3 | tour |
+| `tour.whatsNew` | What is new: the release notes of this version | — | 0.9.3 | tour |
 | `panel.jira` | Issues (over a mission, or page) | Cmd+Shift+Space L | 0.9.3 | Jira |
 | `jira.board.up` / `jira.board.down` | Previous / next card on Jira board | Up / Down | 0.9.4 | Jira |
 | `jira.board.left` / `jira.board.right` | Previous / next column on Jira board | Left / Right | 0.9.4 | Jira |
@@ -152,11 +152,12 @@ scrolling or a focus change dismisses the labels.
 | `terminal.findNext` | Find next (older) match in the focused terminal | Cmd+G | 0.10.0 | V7 |
 | `terminal.findPrev` | Find previous (newer) match in the focused terminal | Cmd+Shift+G | 0.10.0 | V7 |
 | `terminal.rename` | Rename the active terminal tab | — | 0.10.0 | V7 |
+| `find.here` | Find in the chat, file or diff with the keyboard, else in the one in sight | Cmd+F | 0.11.3 | Files |
 
 Chords are bound in the window's context, so a focused text field or editor keeps its own binding of
 a chord: Cmd+[ and Cmd+] (outdent, indent) in an editable multi-line field, and on macOS Cmd+Shift+F
 (replace) in an editor. A file in Read is the exception: there the app's chords win,
-while Cmd+F (its search) and Cmd+C stay its own. The `jira.board.*` keys work only on the Jira board, and
+while Cmd+C stays its own. The `jira.board.*` keys work only on the Jira board, and
 N / P for `diff.next` / `diff.prev` work only in a diff, outside text fields.
 
 On macOS, a focused terminal passes every app-bound Cmd chord (except Cmd+C and Cmd+V; unbound Cmd+A
@@ -195,8 +196,12 @@ button. Opening a mission or a file closes it.
 | ←, Mod+[ | Back inside a drilled-in view |
 | Esc, opening chord, outside click, × | Close the pop-up and return focus (inner filter text, menu or form takes Esc first) |
 
+A digit picks an answer to an agent's question while the message box is empty; one answer to each question is
+sent at once. In the window over other apps it does so once that window has been clicked, and Escape closes the
+window. A permission is given by no single key.
+
 Chats have no list among the tools. Mod+K finds a chat by its words, and the menu of its row renames,
-archives, deletes or ends it. Past chats are in History, and a new chat of the main checkouts is in
+archives, deletes or ends it. Past chats are in History, and a new chat of All repositories is in
 their row's menu.
 
 ## Ports

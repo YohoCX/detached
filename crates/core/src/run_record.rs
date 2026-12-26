@@ -2,7 +2,6 @@ mod retention;
 pub(crate) mod summary;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -11,7 +10,6 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::backend::{Limit, StopReason};
 use crate::error::{Error, Result};
-use crate::sessions::plan_loop::{Plan, StepReport};
 use crate::state::AppState;
 use crate::store::{self, RepoStore};
 
@@ -151,7 +149,7 @@ impl TurnKind {
             Self::Chat => "Chat",
             Self::Mission => "Mission",
             Self::Worker => "Worker",
-            Self::Step => "Plan step",
+            Self::Step => "Task",
             Self::Council => "Council",
             Self::Draft => "Draft",
         }
@@ -188,46 +186,8 @@ pub enum TurnOutcome {
     Interrupted,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct StepRecord {
-    pub id: String,
-    pub finished_at_ms: i64,
-    pub metrics: Metrics,
-    pub gate: Option<GateResult>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub step: Option<PlanStep>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PlanStep {
-    pub plan: String,
-    pub index: usize,
-    pub item: String,
-    pub branch: String,
-    pub base_sha: String,
-    pub worker: Option<String>,
-    pub attempts: usize,
-    pub report: Option<StepReport>,
-    pub failure: Option<String>,
-    pub log_id: Option<String>,
-}
-
-impl PlanStep {
-    pub fn record_id(plan: &str, index: usize) -> String {
-        format!("{plan}-{index}")
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GateResult {
-    Passed,
-    Failed,
-}
-
 pub struct Store {
     runs: PathBuf,
-    loops: Option<PathBuf>,
     usage: Option<summary::Mirror>,
 }
 
@@ -235,7 +195,6 @@ impl Store {
     pub fn open_global(core: &AppState) -> Result<Self> {
         Ok(Self {
             runs: store::real_root(&core.data_dir)?.join("runs"),
-            loops: None,
             usage: None,
         })
     }
@@ -244,7 +203,6 @@ impl Store {
         let usage = Some(summary::Mirror::for_repo(core, &repo)?);
         Ok(Self {
             runs: repo.local.join("runs"),
-            loops: Some(repo.local.join("loop")),
             usage,
         })
     }
@@ -269,162 +227,10 @@ impl Store {
         Ok(())
     }
 
-    pub fn save_step(&self, step: &StepRecord) -> Result<()> {
-        self.save("steps", &step.id, step)
-    }
-
     pub fn turns(&self) -> Result<Vec<TurnRecord>> {
         let mut records: Vec<TurnRecord> = self.read("turns")?;
         records.sort_by(|a, b| (a.finished_at_ms, &a.id).cmp(&(b.finished_at_ms, &b.id)));
         Ok(records)
-    }
-
-    pub fn steps(&self) -> Result<Vec<StepRecord>> {
-        let mut records: Vec<StepRecord> = self.read("steps")?;
-        records.sort_by(|a, b| (a.finished_at_ms, &a.id).cmp(&(b.finished_at_ms, &b.id)));
-        Ok(records)
-    }
-
-    pub fn plan_store(&self) -> Option<&Path> {
-        self.loops.as_deref()
-    }
-
-    pub fn save_plan(&self, id: &str, checkpoint: &impl Serialize) -> Result<()> {
-        let path = self.plan_path(id, "active.json")?;
-        fs::create_dir_all(path.parent().unwrap())?;
-        let _ = fs::remove_file(self.plan_path(id, "ended")?);
-        store::atomic(&path, &serde_json::to_vec(checkpoint)?)
-    }
-
-    pub fn finish_plan(&self, id: &str) -> Result<()> {
-        let active = self.plan_path(id, "active.json")?;
-        match fs::remove_file(&active) {
-            Ok(()) => {}
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
-        if active.parent().is_some_and(Path::is_dir) {
-            store::atomic(&self.plan_path(id, "ended")?, b"")?;
-        }
-        Ok(())
-    }
-
-    pub fn active_plans<T: DeserializeOwned>(&self) -> Result<Vec<Result<(String, T)>>> {
-        let Some(dir) = &self.loops else {
-            return Ok(vec![]);
-        };
-        store::no_links(dir)?;
-        let entries = match fs::read_dir(dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(vec![]),
-            Err(e) => return Err(e.into()),
-        };
-        let mut active = vec![];
-        for entry in entries {
-            let entry = entry?;
-            if !entry.file_type()?.is_dir() {
-                continue;
-            }
-            let id = entry.file_name().to_string_lossy().into_owned();
-            let record = self
-                .plan_path(&id, "active.json")
-                .and_then(|path| match fs::read(path) {
-                    Ok(bytes) => Ok(Some((id, serde_json::from_slice(&bytes)?))),
-                    Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-                    Err(e) => Err(e.into()),
-                });
-            active.extend(record.transpose());
-        }
-        Ok(active)
-    }
-
-    pub fn write_plan_state(&self, id: &str, plan: &Plan, start: &str) -> Result<String> {
-        let path = self.plan_path(id, "STATE")?;
-
-        let mut head = start.to_owned();
-        let mut completed = 0;
-        let mut progress = String::new();
-        let mut usage = Metrics::default();
-        for (offset, step) in plan.steps.iter().enumerate() {
-            let index = offset + 1;
-            let record = self.record_path("steps", &PlanStep::record_id(id, index))?;
-            let record: StepRecord = match fs::read(record) {
-                Ok(bytes) => serde_json::from_slice(&bytes)?,
-                Err(e) if e.kind() == ErrorKind::NotFound => {
-                    let item = step.item.trim().lines().next().unwrap_or_default();
-                    let _ = writeln!(progress, "Next step {index} — {item}");
-                    break;
-                }
-                Err(e) => return Err(e.into()),
-            };
-            let details = record
-                .step
-                .filter(|s| s.plan == id && s.index == index)
-                .ok_or_else(|| {
-                    Error::Other(format!("Invalid record for plan {id} step {index}."))
-                })?;
-            usage.add_turn(&record.metrics);
-            let item = details.item.trim().lines().next().unwrap_or_default();
-            let attempts = details.attempts;
-            if let (Some(GateResult::Passed), Some(report), None) =
-                (record.gate, details.report, &details.failure)
-            {
-                head = report.sha;
-                completed += 1;
-                let _ = writeln!(
-                    progress,
-                    "Step {index} passed at {head} (attempt {attempts}) — {item}"
-                );
-            } else {
-                let reason = details
-                    .failure
-                    .as_deref()
-                    .and_then(|text| text.lines().next())
-                    .unwrap_or("Awaiting verification");
-                let _ = writeln!(
-                    progress,
-                    "Step {index} (attempt {attempts}) — {item}\n{reason}"
-                );
-                break;
-            }
-        }
-        let total = plan.steps.len();
-        let mut state = format!(
-            "Plan {id}\nStage branch {}\nVerified HEAD {head}\nCompleted {completed} of {total} steps\n\n{progress}",
-            plan.branch,
-        );
-        if let Some(budget) = plan.budget {
-            let _ = writeln!(
-                state,
-                "\nToken budget — {} of {budget} reported tokens used",
-                usage.total_tokens()
-            );
-        }
-        if !usage.limit_share.is_empty() {
-            state.push_str("\nObserved limit share\n");
-            for share in usage.limit_share {
-                let _ = writeln!(
-                    state,
-                    "{} — {:.2}% (reset at {} ms)",
-                    share.window, share.percent, share.resets_at_ms
-                );
-            }
-        }
-        fs::create_dir_all(path.parent().unwrap())?;
-        store::atomic(&path, state.as_bytes())?;
-        Ok(state)
-    }
-
-    fn plan_path(&self, id: &str, file: &str) -> Result<PathBuf> {
-        check_id(id)?;
-        let path = self
-            .loops
-            .as_ref()
-            .ok_or_else(|| Error::Other("Plan progress requires a repository store.".into()))?
-            .join(id)
-            .join(file);
-        store::no_links(&path)?;
-        Ok(path)
     }
 
     pub fn estimate(

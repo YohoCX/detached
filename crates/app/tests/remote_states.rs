@@ -3,6 +3,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::archive::{self, history};
 use crate::common::*;
 use detached_app::remote::{self, PathInfo};
 use detached_core::api;
@@ -10,7 +11,8 @@ use detached_core::error::Error;
 use detached_remote::{PathKind, RelayIdentity, SecretKey};
 use futures::channel::mpsc;
 use futures::{SinkExt, StreamExt};
-use gpui_kit::{ElementId, Task, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{ElementId, Entity, Task, TestAppContext, VisualTestContext, px, size};
 use kernel::calls::{self, Pipe};
 use kernel::remote::devices::{self, Access, Command, Reply};
 use kernel::remote::{LinkState, Remote, Version, knock};
@@ -33,12 +35,6 @@ fn machine(cx: &mut VisualTestContext) -> (String, String) {
 fn linked(name: &str, link: &str) -> (String, String) {
     (name.into(), link.into())
 }
-
-const LOCAL: &str = if cfg!(target_os = "macos") {
-    "This Mac"
-} else {
-    "This machine"
-};
 
 fn frame(value: &impl serde::Serialize) -> Vec<u8> {
     let mut bytes = vec![0; 4];
@@ -104,17 +100,17 @@ fn retry_after_a_lost_final_finish_reply_only_reads_the_completed_journal(cx: &m
 fn check_lost_finish_reply(cx: &mut TestAppContext, final_reply: bool) {
     use detached_core::sessions::{self, finish};
 
-    let mut session = String::new();
+    let (mut session, mut name) = Default::default();
     let (host, _profile, ws) = boot_host(cx, |sb| {
         let workspace = sb.state.get_settings().workspaces[0].id.clone();
-        session = sessions::new_mission(&sb.state, Some(&workspace))
+        let set = sessions::new_mission(&sb.state, Some(&workspace))
             .unwrap()
-            .1
-            .id;
+            .1;
+        (session, name) = (set.id, set.name);
     });
     let host_core = host.read(|cx| kernel::core(cx).clone());
     let mut app = open_app(cx);
-    let local_workspace = app.workspace(|w, _| w.scope().id().workspace.clone());
+    let local_workspace = app.workspace(|w, cx| w.view(cx).scope().id().workspace.clone());
     let interrupt = Rc::new(Cell::new(false));
     let armed = interrupt.clone();
     let write_count = Rc::new(Cell::new(0));
@@ -186,15 +182,20 @@ fn check_lost_finish_reply(cx: &mut TestAppContext, final_reply: bool) {
     });
     app.update(|_, cx| remote::switch_to_host(remote.clone(), cx));
     wait_until(&mut app, |app| {
-        app.workspace(|w, _| {
-            w.sessions_in(w.scope().id())
+        app.workspace(|w, cx| {
+            w.view(cx)
+                .sessions_in(w.view(cx).scope().id())
                 .iter()
                 .any(|s| s.id == session)
         })
     });
     app.update(|w, cx| detached_app::actions::dispatch(w, cx, "work.finishAll"));
     wait_until(&mut app, |app| app.find("work.finish.start").is_some());
+    app.click("work.finish.words");
+    app.click(("work.finish.summary", 0usize));
+    app.input("Kept over a restart");
     interrupt.set(true);
+    wait_until(&mut app, |app| ready(app, "work.finish.start"));
     app.click("work.finish.start");
     wait_until(&mut app, |app| app.find("work.finish.error").is_some());
     let before = finish::list(&host_core, &ws).unwrap().remove(0);
@@ -250,14 +251,16 @@ fn check_lost_finish_reply(cx: &mut TestAppContext, final_reply: bool) {
         app.update(|_, cx| online.read(cx).state() == &LinkState::Online)
     });
     app.update(|_, cx| remote::switch_to_host(online.clone(), cx));
-    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "work.history"));
-    let resume = format!("work.history.resume.{}", before.id);
-    wait_until(&mut app, |app| app.find(resume.clone()).is_some());
-    app.click(resume);
-    assert_eq!(
-        label(&mut app, "work.finish.start").as_deref(),
-        Some("Go on")
-    );
+    history(&mut app);
+    archive::act(&mut app, &name, "history.read");
+    wait_until(&mut app, |app| {
+        label(app, "history.note").is_some_and(|note| note.contains("Kept over a restart"))
+    });
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "work.finishAll"));
+    wait_until(&mut app, |app| {
+        label(app, "work.finish.start").as_deref() == Some("Go on")
+    });
+    wait_until(&mut app, |app| ready(app, "work.finish.start"));
     app.click("work.finish.start");
     wait_until(&mut app, |_| {
         finish::list(&host_core, &ws)
@@ -286,7 +289,7 @@ fn local_has_no_host_chip_and_switcher_groups_hosts_and_opens_connect_sheet(
     let cx = &mut open_app_with(cx, |sb| {
         repo(sb, "local-app");
     });
-    assert_eq!(machine(cx), linked(LOCAL, ""));
+    assert_eq!(machine(cx), linked(HERE, ""));
     assert!(cx.find("shell.linkBanner").is_none());
 
     cx.press("secondary-o");
@@ -427,7 +430,7 @@ fn host_chip_and_banner_cover_connecting_direct_and_relayed_states(cx: &mut Test
     wait_until(&mut cx, |cx| {
         cx.update(|_, cx| Workspace::get(cx).scope().id().is_local())
     });
-    assert_eq!(machine(&mut cx), linked(LOCAL, ""));
+    assert_eq!(machine(&mut cx), linked(HERE, ""));
     assert!(cx.find("shell.linkBanner").is_none());
 }
 
@@ -518,7 +521,20 @@ fn reconnecting_down_cached_read_and_retry_show_last_seen_and_live_work(cx: &mut
     wait_until(&mut cx, |cx| {
         cx.update(|_, cx| remote.read(cx).state() == &LinkState::Reconnecting)
     });
-    assert_eq!(machine(&mut cx), linked("Home · linux", "Reconnecting…"));
+    let tries = |cx: &mut VisualTestContext| machine(cx).1 == "Reconnecting, try 2…";
+    wait_until(&mut cx, |cx| {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        tries(cx)
+    });
+    cx.press("secondary-o");
+    let row = cx.update(|w, cx| {
+        w.render_frame(cx);
+        let rows = (0usize..).map_while(|n| w.try_find(("places.row", n)));
+        let mut said = rows.filter_map(|e| e.description().map(String::from));
+        said.find(|d| d.contains("Reconnecting"))
+    });
+    assert!(row.is_some_and(|r| r.contains("Reconnecting, try 2…")));
+    cx.press("escape");
     let banner = label(&mut cx, "shell.linkBanner").unwrap_or_default();
     assert!(banner.contains("Reconnecting to Home · linux"), "{banner}");
     assert!(banner.contains("Chats and changes can be read"), "{banner}");
@@ -641,7 +657,7 @@ fn revoked_device_shows_fingerprint_and_supports_pair_switch_and_remove(cx: &mut
     wait_until(&mut cx, |cx| {
         cx.update(|_, cx| Workspace::get(cx).scope().id().is_local())
     });
-    assert_eq!(machine(&mut cx), linked(LOCAL, ""));
+    assert_eq!(machine(&mut cx), linked(HERE, ""));
     assert!(cx.find("shell.hostRevoked").is_none());
 
     cx.click("workspaces");
@@ -677,12 +693,13 @@ fn protocol_mismatch_and_remote_off_render_clear_states(cx: &mut TestAppContext)
     wait_until(&mut cx, |cx| {
         cx.update(|_, cx| Workspace::get(cx).scope().id().is_local())
     });
-    assert_eq!(machine(&mut cx), linked(LOCAL, ""));
+    assert_eq!(machine(&mut cx), linked(HERE, ""));
 
     let old_version = Version {
         protocol: Version::current().protocol - 1,
         build: "0.7.0".into(),
         plugin_files: false,
+        level: 0,
     };
     let (tx, mut rx) = mpsc::unbounded::<Pipe>();
     let reply = old_version.clone();
@@ -714,6 +731,133 @@ fn protocol_mismatch_and_remote_off_render_clear_states(cx: &mut TestAppContext)
     let versions = label(&mut cx, "shell.hostIncompatible.versions").unwrap_or_default();
     assert!(versions.contains(&Version::current().build), "{versions}");
     assert!(versions.contains("0.7.0"), "{versions}");
+}
+
+/// A machine that does not say it can tell what goes with a worktree.
+pub(crate) fn older_host_pipe(
+    host: &TestAppContext,
+) -> (
+    Task<()>,
+    impl Fn() -> std::future::Ready<detached_core::error::Result<Pipe>> + Clone + use<>,
+) {
+    let older = |sent: Vec<u8>| {
+        let value = serde_json::from_slice::<serde_json::Value>(&sent[4.min(sent.len())..]);
+        match value {
+            Ok(serde_json::Value::Object(mut version)) if version.contains_key("level") => {
+                version.remove("level");
+                frame(&version)
+            }
+            _ => sent,
+        }
+    };
+    let (tx, mut rx) = mpsc::unbounded::<Pipe>();
+    let accept = host.update(|cx| {
+        kernel::spawn(cx, async move |cx| {
+            while let Some(client) = rx.next().await {
+                let (near, server) = Pipe::pair();
+                cx.update(|cx| {
+                    calls::serve_local(cx, server).detach();
+                    kernel::spawn(cx, async move |_| {
+                        let asks = client.rx.map(Ok).forward(near.tx);
+                        let answers = near.rx.map(|sent| Ok(older(sent))).forward(client.tx);
+                        _ = futures::join!(asks, answers);
+                    })
+                    .detach();
+                });
+            }
+        })
+    });
+    (accept, move || std::future::ready(open_test_pipe(&tx)))
+}
+
+#[gpui_kit::test]
+fn an_older_machine_removes_only_a_worktree_without_changes(cx: &mut TestAppContext) {
+    let mut at = None;
+    let (host, _dir, workspace) = boot_host(cx, |sb| {
+        let main = repo(sb, "main");
+        let trees = ["clean", "draft"].map(|name| {
+            let tree = sb.path(name);
+            let path = tree.display().to_string();
+            sb.git(&main, &["worktree", "add", "-qb", name, &path]);
+            tree
+        });
+        std::fs::write(trees[1].join("notes.txt"), "wip").unwrap();
+        at = Some((main, trees));
+    });
+    let (main, trees) = at.unwrap();
+    let (_accept, pipe) = older_host_pipe(&host);
+    let cx = &mut open_app(cx);
+    let remote = cx.update(|_, cx| Remote::connect("host".into(), workspace, pipe, cx));
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+    let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
+    cx.workspace(|w, cx| {
+        w.switch_scope(&scope, cx);
+        w.set_current(Some(main.display().to_string()), cx);
+    });
+    open_repo_tab(cx, &main.display().to_string(), "worktrees");
+
+    let ask = |cx: &mut VisualTestContext, at: &'static str| {
+        wait_until(cx, |cx| cx.find(at).is_some());
+        cx.click(at);
+        wait_until(cx, |cx| ready(cx, "trees.go"));
+        let says = label(cx, ("trees.row", 0usize)).unwrap();
+        assert!(says.contains("Update Detached on that machine"), "{says}");
+        assert!(cx.find(("trees.force", 0usize)).is_none());
+        cx.click("trees.go");
+    };
+    ask(cx, "worktrees.remove.1");
+    wait_until(cx, |cx| cx.find(("trees.error", 0usize)).is_some());
+    let why = label(cx, ("trees.error", 0usize)).unwrap();
+    assert!(why.contains("has changes"), "{why}");
+    assert!(cx.find(("trees.force", 0usize)).is_none());
+    assert!(trees[1].join("notes.txt").exists());
+    cx.click("trees.cancel");
+
+    ask(cx, "worktrees.remove.0");
+    wait_until(cx, |cx| cx.find("trees.sheet").is_none());
+    assert!(!trees[0].exists());
+}
+
+#[gpui_kit::test]
+fn the_branch_of_a_new_mission_is_chosen_on_a_host_and_off_on_an_older_one(
+    cx: &mut TestAppContext,
+) {
+    let (host, _dir, workspace) = boot_host(cx, |sb| {
+        let api = repo(sb, "api");
+        sb.git(&api, &["branch", "develop"]);
+    });
+    let cx = &mut open_app(cx);
+    let show = |cx: &mut VisualTestContext, remote: &Entity<Remote>| {
+        wait_until(cx, |cx| {
+            cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+        });
+        cx.update(|_, cx| remote::switch_to_host(remote.clone(), cx));
+        cx.press("secondary-n");
+        wait_until(cx, |cx| cx.find("today.repo.api").is_some());
+    };
+    let line = |cx: &mut VisualTestContext| label(cx, "today.branch");
+    let new = host.read(|server| {
+        cx.update(|_, cx| Remote::loopback("new".into(), workspace.clone(), server, cx))
+    });
+    show(cx, &new);
+    wait_until(cx, |cx| line(cx).as_deref() == Some("New branch from main"));
+    cx.click("today.branch");
+    cx.click(("today.base", 0usize));
+    pick_branch(cx, "develop");
+    cx.press("escape");
+    let chosen = Some("New branch from develop");
+    wait_until(cx, |cx| line(cx).as_deref() == chosen);
+
+    let (_accept, pipe) = older_host_pipe(&host);
+    let old = cx.update(|_, cx| Remote::connect("old".into(), workspace, pipe, cx));
+    show(cx, &old);
+    wait_until(cx, |cx| line(cx).as_deref() == Some("New branch"));
+    let button = cx.find("today.branch").unwrap();
+    assert_eq!(button.disabled(), Some(true));
+    let why = desc(cx, "today.branch").unwrap();
+    assert!(why.contains("Update Detached on that machine"), "{why}");
 }
 
 #[gpui_kit::test]

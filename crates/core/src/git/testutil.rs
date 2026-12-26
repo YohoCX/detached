@@ -168,18 +168,22 @@ impl Sandbox {
             .truncate(false)
             .open(root.join(format!("{key}.lock")))
             .unwrap();
+        let ready = || dir.join(".ready").is_file();
         loop {
             // Polls: a blocking `flock` on macOS can miss its wakeup and hang the test.
             eventually("the template lock", || lock.try_lock_shared().is_ok());
-            if dir.join(".ready").is_file() {
+            if ready() {
                 return Template {
                     path: dir,
                     _lock: lock,
                 };
             }
             lock.unlock().unwrap();
-            eventually("the template lock to build", || lock.try_lock().is_ok());
-            if !dir.join(".ready").is_file() {
+            // Once it is built, the tests that use it keep the lock from this one.
+            eventually("the template lock to build", || {
+                ready() || lock.try_lock().is_ok()
+            });
+            if !ready() {
                 _ = std::fs::remove_dir_all(&dir);
                 let built = {
                     let sb = Self::in_dir(&root);
@@ -190,7 +194,7 @@ impl Sandbox {
                 std::fs::rename(&built, &dir).unwrap();
                 prune_old_templates(&root, name, &key);
             }
-            lock.unlock().unwrap();
+            _ = lock.unlock();
         }
     }
 

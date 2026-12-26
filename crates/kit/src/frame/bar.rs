@@ -1,15 +1,16 @@
-//! The window's top line: drag, zoom, traffic-light room, and minimize/maximize/close buttons.
+//! The line over the window: drag, zoom, traffic-light room, and minimize/maximize/close buttons.
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Decorations, Div, ElementId, Global, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, Point, Stateful, StatefulInteractiveElement,
-    Styled, Tiling, Window, WindowControlArea, point, prelude::FluentBuilder,
+    IntoElement, MouseButton, ParentElement, Pixels, Point, RenderOnce, Stateful,
+    StatefulInteractiveElement, Styled, Tiling, Window, WindowControlArea, point,
+    prelude::FluentBuilder,
 };
 
 use crate::basis::{Icon, row};
-use crate::theme::colors;
-use crate::tokens::{HAIR, ICON_SMALL, height, space, window as width};
+use crate::theme::{colors, within};
+use crate::tokens::{ICON_SMALL, height, space, window as width};
 
 const MAC: bool = cfg!(target_os = "macos");
 const LINUX: bool = cfg!(target_os = "linux");
@@ -76,7 +77,7 @@ pub fn chrome(window: &Window, cx: &App) -> Chrome {
 
 /// Center Y of the window's top line from the window's top edge.
 pub fn top_line_center() -> Pixels {
-    space::SM + HAIR + height::head() / 2.
+    height::head() / 2.
 }
 
 /// macOS traffic-light origin that puts the lights on `top_line_center()`.
@@ -88,7 +89,7 @@ pub fn traffic_light_position() -> Point<Pixels> {
 }
 
 /// An empty part of the top line that moves the window on drag and zooms on double click.
-pub fn grab(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+fn grab(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let id = id.into();
     let held = window.use_keyed_state(id.clone(), cx, |_, _| false);
     let set = |to: bool| {
@@ -126,91 +127,89 @@ pub fn grab(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> Stat
         })
 }
 
-/// Space for the macOS traffic lights at the left of a top line.
-pub fn lights(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    lights_for(id, chrome(window, cx), window, cx)
+/// The line over the whole window, the same on every system: the app's parts between the buttons of
+/// the system. Its empty places move the window.
+#[derive(IntoElement, Default)]
+pub struct Bar {
+    lead: Vec<AnyElement>,
+    middle: Option<AnyElement>,
+    trail: Vec<AnyElement>,
+    kind: Option<Chrome>,
 }
 
-pub(crate) fn lights_for(
-    id: impl Into<ElementId>,
-    kind: Chrome,
-    window: &mut Window,
-    cx: &mut App,
-) -> Option<AnyElement> {
-    (kind == Chrome::Mac).then(|| {
-        grab(id, window, cx)
+pub fn bar() -> Bar {
+    Bar::default()
+}
+
+impl Bar {
+    /// At the left; gives way before the rest.
+    pub fn lead(mut self, part: impl IntoElement) -> Self {
+        self.lead.push(part.into_any_element());
+        self
+    }
+
+    /// In the middle of the window while both sides have room.
+    pub fn middle(mut self, part: impl IntoElement) -> Self {
+        self.middle = Some(part.into_any_element());
+        self
+    }
+
+    /// At the right.
+    pub fn trail(mut self, part: impl IntoElement) -> Self {
+        self.trail.push(part.into_any_element());
+        self
+    }
+
+    /// As on another system, for the gallery.
+    pub(crate) fn on(mut self, kind: Chrome) -> Self {
+        self.kind = Some(kind);
+        self
+    }
+}
+
+impl RenderOnce for Bar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let kind = self.kind.unwrap_or_else(|| chrome(window, cx));
+        let lights = (kind == Chrome::Mac).then(|| {
+            grab("bar.lights", window, cx)
+                .test_support()
+                .flex_none()
+                .ml(-space::MD)
+                .w(width::LIGHTS)
+                .h_full()
+        });
+        let before = grab("bar.before", window, cx).test_support();
+        let after = grab("bar.after", window, cx).test_support();
+        let left = row()
+            .flex_1()
+            .h_full()
+            .children(lights)
+            .children(self.lead)
+            .child(before.flex_1().h_full());
+        let right = row()
+            .h_full()
+            .map(|d| match self.middle {
+                Some(_) => d.flex_1(),
+                None => d.flex_none(),
+            })
+            .child(after.flex_1().h_full())
+            .children(self.trail)
+            .children((kind == Chrome::Controls).then(|| buttons(window, cx)));
+        let line = row()
+            .id("bar")
             .test_support()
             .flex_none()
-            .w(width::LIGHTS)
-            .h_full()
-            .into_any_element()
-    })
+            .w_full()
+            .h(height::head())
+            .px(space::MD)
+            .child(left)
+            .children(self.middle)
+            .child(right);
+        within(colors(cx).menu(), line)
+    }
 }
 
-/// Minimize, maximize and close buttons at the right of a top line, when drawn by the app.
-pub fn window_buttons(window: &Window, cx: &App) -> Option<Div> {
-    window_buttons_for(chrome(window, cx), window, cx)
-}
-
-pub(crate) fn window_buttons_for(kind: Chrome, window: &Window, cx: &App) -> Option<Div> {
-    (kind == Chrome::Controls).then(|| buttons(window, cx))
-}
-
-/// An empty top line for a page that has none of its own.
-pub fn top_bar(
-    id: impl Into<ElementId>,
-    corner: Option<AnyElement>,
-    top_left: bool,
-    top_right: bool,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    top_bar_for(
-        id.into(),
-        chrome(window, cx),
-        corner,
-        (top_left, top_right),
-        window,
-        cx,
-    )
-}
-
-fn top_bar_for(
-    id: ElementId,
-    kind: Chrome,
-    corner: Option<AnyElement>,
-    (top_left, top_right): (bool, bool),
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let lead = top_left
-        .then(|| lights_for((id.clone(), "lights"), kind, window, cx))
-        .flatten();
-    let has_lights = lead.is_some();
-    let trail = top_right
-        .then(|| window_buttons_for(kind, window, cx))
-        .flatten();
-    row()
-        .id(id.clone())
-        .test_support()
-        .flex_none()
-        .w_full()
-        .h(height::head())
-        .when(!has_lights, |d| d.pl(space::MD))
-        .pr(space::MD)
-        .children(lead)
-        .children(corner.filter(|_| top_left))
-        .child(
-            grab((id, "grab"), window, cx)
-                .test_support()
-                .flex_1()
-                .h_full(),
-        )
-        .children(trail)
-        .into_any_element()
-}
-
-pub(crate) fn buttons(window: &Window, cx: &App) -> Div {
+fn buttons(window: &Window, cx: &App) -> Div {
     let c = colors(cx);
     let can = window.window_controls();
     let size = height::control();

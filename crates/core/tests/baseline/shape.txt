@@ -3,4 +3,3 @@ pub_item crates/app/src/council/mod.rs 3
 pub_item crates/app/src/remote.rs 2
 pub_item crates/app/src/repos/mod.rs 2
 pub_item crates/app/src/sessions/mod.rs 2
-pub_item crates/app/src/today/mod.rs 1

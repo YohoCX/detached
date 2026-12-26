@@ -4,11 +4,14 @@ mod tests;
 
 use std::path::Path;
 
+use detached_core::adapters::PROVIDERS;
 pub(super) use detached_core::backend::model_label;
-use detached_core::backend::{AgentChoice, Model, Tool, TurnConfig, effort_label};
+use detached_core::backend::{Model, Tool, TurnConfig, effort_label};
+use detached_core::council::seats::Choice;
 use detached_core::run_record::{Estimate, Scope};
-use detached_core::sessions::mission::Brief;
 use kernel::doc::Location;
+use kit::fmt::{capitalize, count, tokens};
+use serde::Deserialize;
 use serde_json::Value;
 
 #[cfg(test)]
@@ -16,14 +19,7 @@ use diff::ask_diff;
 pub(super) use diff::fold_diff;
 pub(crate) use diff::{DiffLine, ask_diff_in, diff_text, render_diff};
 
-use crate::util::{folder_name, span};
-
-/// What a picker calls the model an agent would answer with.
-pub(crate) fn model_name(model: Option<&str>, models: &[Model]) -> String {
-    model
-        .filter(|m| *m != "default")
-        .map_or("Default model".into(), |m| model_label(m, models))
-}
+use crate::util::span;
 
 pub(super) fn turn_labels(
     config: &TurnConfig,
@@ -94,39 +90,6 @@ const ASK_FOLD_CHARS: usize = 480;
 pub(crate) fn ask_input(tool: &Tool) -> Option<(String, bool)> {
     let input = tool.input.as_ref().filter(|v| !v.is_null())?;
     let work = tool.kind.as_deref() == Some(kernel::session::work::KIND);
-    if tool.kind.as_deref() == Some(kernel::session::plan_loop::KIND) {
-        if let Some(reason) = input["resume_reason"].as_str() {
-            let plan = format_field("Plan", &input["plan"]);
-            return Some((format!("{plan}\n{reason}"), true));
-        }
-        let mut lines = [
-            ("Folder", "checkout"),
-            ("Branch", "stage_branch"),
-            ("From", "head"),
-        ]
-        .map(|(name, key)| format_field(name, &input[key]))
-        .to_vec();
-        if let Some(budget) = input["budget"].as_u64() {
-            lines.push(format!("Budget: {} tokens", kit::fmt::tokens(budget)));
-        }
-        for (i, step) in input["steps"].as_array().into_iter().flatten().enumerate() {
-            lines.push(format!(
-                "\n{}. {}",
-                i + 1,
-                step["item"].as_str().unwrap_or_default()
-            ));
-            lines.push(format_field("Check", &step["check"]));
-            if let Some(paths) = step["paths"].as_array().filter(|paths| !paths.is_empty()) {
-                let paths = paths
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                lines.push(format!("Files: {paths}"));
-            }
-        }
-        return Some((lines.join("\n"), true));
-    }
     if tool.kind.as_deref() == Some(kernel::workset::assembly::KIND) {
         return Some((assembly_lines(tool).join("\n"), true));
     }
@@ -276,7 +239,7 @@ fn estimate_lines(input: &Value) -> Vec<String> {
     let Ok(scope) = serde_json::from_value::<Scope>(input["scope"].clone()) else {
         return vec![];
     };
-    let count = |n, one, many| format!("{n} {}", if n == 1 { one } else { many });
+    let count = |n: u32, one, many| count(n as usize, one, many);
     let mut size = format!(
         "{}, about {} in {}",
         count(scope.items, "item", "items"),
@@ -319,112 +282,6 @@ fn format_field(k: &str, v: &Value) -> String {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct MissionItem {
-    pub(super) label: String,
-    pub(super) tip: Option<String>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct MissionLayout {
-    pub(super) primary: Vec<(String, String)>,
-    pub(super) workers: Vec<MissionItem>,
-    pub(super) loops: Vec<MissionItem>,
-    pub(super) secondary: Vec<(String, String)>,
-}
-
-pub(super) fn mission_layout(b: &Brief) -> MissionLayout {
-    let count = |n: usize, unit| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
-    let agent = |a: &AgentChoice| {
-        [&a.provider, &a.model, &a.effort]
-            .into_iter()
-            .flatten()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    let workers = b
-        .workers
-        .iter()
-        .map(|w| {
-            let first = w.brief.lines().next().unwrap_or_default();
-            let label = match w.repo.as_deref() {
-                Some(repo) => format!("{} — {first}", folder_name(repo)),
-                None => first.to_string(),
-            };
-            let mut details = Vec::new();
-            if !w.brief.is_empty() {
-                details.push(w.brief.clone());
-            }
-            let a = agent(&w.agent);
-            if !a.is_empty() {
-                details.push(format!("Agent: {a}"));
-            }
-            if let Some(repo) = w.repo.as_deref().filter(|r| !r.is_empty()) {
-                details.push(repo.to_string());
-            }
-            MissionItem {
-                label,
-                tip: (!details.is_empty()).then(|| details.join(" · ")),
-            }
-        })
-        .collect();
-    let loops = b
-        .loops
-        .iter()
-        .map(|p| {
-            let label = format!(
-                "{} · {} — {}",
-                folder_name(&p.repo),
-                p.branch,
-                count(p.steps.len(), "step")
-            );
-            let mut details = vec![label.clone()];
-            if let Some(budget) = p.budget {
-                details.push(format!("Budget: {} tokens", kit::fmt::tokens(budget)));
-            }
-            let a = agent(&p.agent);
-            if !a.is_empty() {
-                details.push(format!("Agent: {a}"));
-            }
-            if p.repo != folder_name(&p.repo) {
-                details.push(p.repo.clone());
-            }
-            MissionItem {
-                label,
-                tip: Some(details.join(" · ")),
-            }
-        })
-        .collect();
-    let primary = if b.goal.trim().is_empty() {
-        Vec::new()
-    } else {
-        vec![("Goal".into(), b.goal.clone())]
-    };
-    let decisions = b
-        .decisions
-        .iter()
-        .map(|d| format!("• {d}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let secondary = [
-        ("Limits".into(), b.limits.clone()),
-        ("Done when".into(), b.acceptance.clone()),
-        ("Checked by".into(), b.verification.clone()),
-        ("Playbook".into(), b.playbook.clone().unwrap_or_default()),
-        ("Decisions".into(), decisions),
-    ]
-    .into_iter()
-    .filter(|(_, value)| !value.trim().is_empty())
-    .collect();
-    MissionLayout {
-        primary,
-        workers,
-        loops,
-        secondary,
-    }
-}
-
 /// Folds long non-command ask inputs into a preview and expand label.
 pub(super) fn fold_input(text: &str) -> Option<(String, String)> {
     let lines: Vec<&str> = text.lines().collect();
@@ -434,7 +291,10 @@ pub(super) fn fold_input(text: &str) -> Option<(String, String)> {
             Some((cut, _)) => format!("{}…", &preview[..cut]),
             None => preview,
         };
-        return Some((preview, format!("Show all {} lines", lines.len())));
+        return Some((
+            preview,
+            format!("Show all {}", count(lines.len(), "line", "lines")),
+        ));
     }
     if let Some((cut, _)) = text.char_indices().nth(ASK_FOLD_CHARS) {
         return Some((format!("{}…", &text[..cut]), "Show full input".into()));
@@ -445,6 +305,25 @@ pub(super) fn fold_input(text: &str) -> Option<(String, String)> {
 /// The end of what a call printed, or why it was denied.
 pub(super) fn output(t: &Tool) -> String {
     t.output_text()
+}
+
+/// Who takes part in a Council where the agent chose it.
+fn chosen(who: &Choice) -> impl Iterator<Item = String> {
+    let all = (!who.all.is_empty()).then_some(("Everyone", &who.all));
+    let each = who.each.iter().map(|(name, one)| (name.as_str(), one));
+    all.into_iter().chain(each).map(|(name, one)| {
+        let agent = one.provider.as_ref().map(|id| {
+            let known = PROVIDERS.into_iter().find(|p| p.id == id);
+            known.map_or(id.clone(), |p| p.short_name.into())
+        });
+        let effort = one
+            .effort
+            .as_deref()
+            .map(|e| format!("{} effort", effort_label(e)));
+        let parts = [agent, one.model.clone(), effort];
+        let parts: Vec<_> = parts.into_iter().flatten().collect();
+        format!("{}: {}", capitalize(name), parts.join(", "))
+    })
 }
 
 pub(super) fn council_lines(t: &Tool, shown_repo: Option<&str>) -> Vec<String> {
@@ -459,21 +338,22 @@ pub(super) fn council_lines(t: &Tool, shown_repo: Option<&str>) -> Vec<String> {
     if !subject.is_empty() {
         lines.push(subject.into());
     }
-    lines.extend(get("budget").and_then(|b| b.as_u64()).map(|b| {
-        format!(
-            "Budget: {} tokens, then it pauses and asks",
-            kit::fmt::tokens(b)
-        )
-    }));
+    let who = get("who").and_then(|who| Choice::deserialize(who).ok());
+    lines.extend(who.iter().flat_map(chosen));
+    lines.extend(
+        get("budget")
+            .and_then(|b| b.as_u64())
+            .map(|b| format!("Budget: {} tokens, then it pauses and asks", tokens(b))),
+    );
     lines.extend(
         get("estimate")
             .and_then(|e| e.as_u64())
-            .map(|e| format!("About {} tokens, from earlier runs", kit::fmt::tokens(e))),
+            .map(|e| format!("About {} tokens, from earlier runs", tokens(e))),
     );
     let why = text("why");
     lines.push(match get("trusted").and_then(|w| w.as_bool()) {
-        Some(true) => format!("Trusted: {why}"),
-        _ => format!("Untrusted: {why}. It runs sandboxed and read-only."),
+        Some(true) => format!("Agents may work here: {why}"),
+        _ => format!("Agents may not work here: {why}. They read in a sandbox and change nothing."),
     });
     let on = |k: &str| get(k).and_then(|w| w.as_bool()) == Some(true);
     if on("blocked") {
@@ -484,14 +364,4 @@ pub(super) fn council_lines(t: &Tool, shown_repo: Option<&str>) -> Vec<String> {
         lines.push(detached_core::council::mode::UNACCEPTED_STANDIN.into());
     }
     lines
-}
-
-/// A time as "41s", "2m 14s" or "1h 5m".
-pub(super) fn duration(ms: u64) -> String {
-    let s = ms.div_ceil(1000);
-    match s {
-        ..60 => format!("{s}s"),
-        60..3600 => format!("{}m {}s", s / 60, s % 60),
-        _ => format!("{}h {}m", s / 3600, s % 3600 / 60),
-    }
 }

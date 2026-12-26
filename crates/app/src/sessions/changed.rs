@@ -12,17 +12,20 @@ use kernel::workspace::Workspace;
 
 use crate::files::{Compared, compared};
 
-/// Where the work of a checkout began.
+/// What the work of a checkout is compared with.
 #[derive(Clone, PartialEq)]
 struct Base {
     /// None is the default branch, which the comparison names.
     reference: Option<String>,
     sha: String,
+    /// It is a mission's, which began at `sha` and goes to `reference`.
+    mission: bool,
 }
 
 const DEFAULT: Base = Base {
     reference: None,
     sha: String::new(),
+    mission: false,
 };
 
 #[derive(Default)]
@@ -47,6 +50,7 @@ fn base(repo: &str, cx: &App) -> Option<Base> {
         return Some(Base {
             reference: Some(branch.clone()),
             sha: branch,
+            mission: false,
         });
     }
     let w = Workspace::get(cx);
@@ -63,6 +67,7 @@ fn base(repo: &str, cx: &App) -> Option<Base> {
         } => Some(Base {
             reference: Some(reference),
             sha,
+            mission: true,
         }),
         _ => Some(DEFAULT),
     }
@@ -80,9 +85,11 @@ impl Changed {
     ) {
         let base = since.then(|| base(repo, cx)).flatten();
         if self.base != base || (self.since.is_none() && base.is_some()) {
-            self.since = base
-                .as_ref()
-                .map(|b| Interest::observe_view(compared(cx, repo, &b.sha), true, then, cx));
+            self.since = base.as_ref().map(|b| {
+                let target = b.reference.as_deref().filter(|_| b.mission);
+                let since = compared(cx, repo, &b.sha, target);
+                Interest::observe_view(since, true, then, cx)
+            });
             self.base = base;
             self.lines = None;
         }
@@ -101,13 +108,12 @@ impl Changed {
         Some(base.merge_base.clone())
     }
 
-    /// The branch the work is compared with, by its short name.
+    /// The branch or the commit the work is compared with.
     pub fn against<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
-        let reference = match &self.base.as_ref()?.reference {
+        Some(match &self.base.as_ref()?.reference {
             Some(reference) => reference,
             None => &self.since.as_ref()?.loaded(cx)?.value.as_ref()?.0.base,
-        };
-        Some(reference.strip_prefix("origin/").unwrap_or(reference))
+        })
     }
 
     pub fn error<'a>(&self, cx: &'a App) -> Option<&'a str> {

@@ -11,7 +11,7 @@ use gpui_kit::{
 
 use super::ListRow;
 use super::list_row::Hold;
-use crate::basis::{Icon, column, ring_inside, row, small, target, tiny, walks};
+use crate::basis::{Icon, Text, column, ring_inside, row, small, target, tiny, walks};
 use crate::controls::tip;
 use crate::theme::colors;
 use crate::tokens::{CHEVRON, ICON_SMALL, height, radius, space};
@@ -28,6 +28,7 @@ pub struct Section {
     tip: Option<SharedString>,
     action: Option<AnyElement>,
     rows: Vec<ListRow>,
+    below: Option<(usize, AnyElement)>,
     extra: Vec<AnyElement>,
     folded: bool,
     on_fold: Option<Fold>,
@@ -43,6 +44,7 @@ pub fn section(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Sect
         tip: None,
         action: None,
         rows: Vec::new(),
+        below: None,
         extra: Vec::new(),
         folded: false,
         on_fold: None,
@@ -80,6 +82,12 @@ impl Section {
 
     pub fn rows(mut self, rows: impl IntoIterator<Item = ListRow>) -> Self {
         self.rows.extend(rows);
+        self
+    }
+
+    /// Something of the caller's own under the row `at`.
+    pub fn below(mut self, at: usize, el: impl IntoElement) -> Self {
+        self.below = Some((at, el.into_any_element()));
         self
     }
 
@@ -122,6 +130,10 @@ impl Walk {
 impl Section {
     fn head(&mut self, cx: &App) -> AnyElement {
         let c = colors(cx);
+        let title = |words: Text| match self.tip.is_some() {
+            true => words,
+            false => words.whole(),
+        };
         let name = match self.icon {
             Some(icon) => row()
                 .gap(space::ROW)
@@ -131,10 +143,13 @@ impl Section {
                         .text_color(c.t3)
                         .child(icon.size(ICON_SMALL)),
                 )
-                .child(small(self.title.clone()).strong().dim()),
-            None => row().child(tiny(self.title.clone()).faint()),
+                .child(title(small(self.title.clone())).strong().dim()),
+            None => row().child(title(tiny(self.title.clone())).faint()),
         };
-        let words = name.children(self.count.map(|n| tiny(n.to_string()).faint()));
+        let words = name.children(
+            self.count
+                .map(|n| div().flex_none().child(tiny(n.to_string()).faint())),
+        );
         let summary = self.summary.take();
         let has_summary = summary.is_some();
         let action = self.action.take();
@@ -174,7 +189,10 @@ impl Section {
                     .into_any_element()
             }
             None => row()
+                .id("head")
                 .when(has_summary, |r| r.flex_1())
+                .when_some(self.tip.take(), |r, t| r.tooltip(tip(t)))
+                .min_w_0()
                 .px(space::SM)
                 .gap(space::XS)
                 .child(
@@ -217,14 +235,17 @@ impl RenderOnce for Section {
         walk.update(cx, |w, _| w.at = at);
 
         let head = self.head(cx);
+        let mut below = self.below;
         let rows = self.rows.into_iter().enumerate().map(|(ix, r)| {
             let walk = walk.clone();
-            div()
+            let row = div()
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     walk.update(cx, |w, cx| w.go(ix, window, cx));
                     window.prevent_default();
                 })
-                .child(r.hold(Hold::Group((ix == at).then(|| focus.clone()))))
+                .child(r.hold(Hold::Group((ix == at).then(|| focus.clone()))));
+            let below = below.take_if(|(at, _)| *at == ix);
+            div().child(row).children(below.map(|(_, el)| el))
         });
         let body = (!self.folded && (n > 0 || !self.extra.is_empty())).then(|| {
             let content = column().gap_0().children(rows).children(self.extra);
@@ -254,8 +275,9 @@ impl RenderOnce for Section {
 mod tests {
     use std::cell::{Cell, RefCell};
 
-    use gpui_kit::TestAppContext;
+    use gpui_kit::base::test_support::texts;
     use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{TestAppContext, px};
 
     use super::*;
     use crate::controls::{icon_button, item, menu};
@@ -299,6 +321,21 @@ mod tests {
                 ("open", 2)
             ]
         );
+    }
+
+    #[gpui_kit::test]
+    fn a_long_title_leaves_the_count_whole(cx: &mut TestAppContext) {
+        let long = "platform/services/customer-notification-preferences-and-delivery";
+        let mut cx = stage(cx, move |_, _| {
+            let heading = |id, title| section(id, title).count(1234).on_fold(|_, _, _| {});
+            let headings = [heading("short", "web"), heading("long", long)];
+            column().w(px(240.)).children(headings)
+        });
+        let widths: Vec<_> = cx.update(|w, _| {
+            let counts = texts(w).into_iter().filter(|t| t.text() == "1234");
+            counts.map(|t| t.bounds().size.width).collect()
+        });
+        assert!(matches!(widths[..], [a, b] if a == b), "{widths:?}");
     }
 
     #[gpui_kit::test]

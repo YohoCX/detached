@@ -1,6 +1,7 @@
 //! What other verticals call on `search`.
 
 use gpui_kit::{App, Global, Window};
+use kernel::own::{own, owned};
 use kernel::workspace::Workspace;
 use kit::controls::State;
 
@@ -34,7 +35,7 @@ pub(crate) fn choose_checkout_in(
         _ => {}
     }
     let owner = (w.id().map(str::to_owned), w.session_id().to_owned());
-    let s = cx.global_mut::<Search>();
+    let s = own::<Search>(cx);
     s.mode = Some(Mode::Checkout(title, writable));
     s.checkout = Some(Box::new(move |repo, window, cx| {
         let w = Workspace::get(cx);
@@ -64,6 +65,5 @@ pub(super) fn mission_mark(id: &str, cx: &App) -> State {
 }
 
 pub(crate) fn overlay_open(cx: &App) -> bool {
-    cx.try_global::<Search>()
-        .is_some_and(|s| s.mode.is_some() || s.find)
+    owned::<Search>(cx).is_some_and(|s| s.mode.is_some() || s.find)
 }

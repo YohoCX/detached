@@ -1,6 +1,7 @@
 pub mod branches;
 pub mod checkout;
 pub mod clone;
+pub mod compare;
 #[cfg(test)]
 mod cred_tests;
 pub mod diff;
@@ -23,7 +24,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::env::Env;
-use crate::error::Result;
+use crate::error::{Error, Result};
+use crate::said::Refusal;
 use crate::state::{AppState, RepoLocks};
 
 pub const ALLOW_PROTOCOL: &str = "GIT_ALLOW_PROTOCOL";
@@ -31,7 +33,9 @@ pub const ALLOW_PROTOCOL: &str = "GIT_ALLOW_PROTOCOL";
 /// Rejects a leading `-`, which git would read as an option (`git branch -D`).
 pub fn arg(s: &str) -> Result<&str> {
     if s.is_empty() || s.starts_with('-') {
-        return Err(crate::error::Error::Other(format!("invalid name: {s:?}")));
+        return Err(Error::Refused(Refusal::BadName(format!(
+            "invalid name: {s:?}"
+        ))));
     }
     Ok(s)
 }
@@ -145,6 +149,26 @@ pub fn git_common_dir(env: &Env, repo: &Path) -> Result<PathBuf> {
     ))
 }
 
+/// What Git said besides the counters it draws for `--progress`.
+fn without_counters(stderr: &str) -> String {
+    const COUNTERS: [&str; 8] = [
+        "Enumerating objects:",
+        "Counting objects:",
+        "Compressing objects:",
+        "Writing objects:",
+        "Receiving objects:",
+        "Resolving deltas:",
+        "Delta compression using",
+        "Total ",
+    ];
+    let counts = |line: &str| {
+        let line = line.strip_prefix("remote: ").unwrap_or(line);
+        COUNTERS.iter().any(|counter| line.starts_with(counter))
+    };
+    let lines = stderr.split_inclusive(['\r', '\n']);
+    lines.filter(|line| !counts(line)).collect()
+}
+
 pub fn error_summary(stderr: &str) -> String {
     for line in stderr.lines().map(str::trim) {
         let line = ["fatal: ", "error: "]
@@ -187,6 +211,24 @@ pub fn error_summary(stderr: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::error_summary;
+    use super::runner::{Kind, Opts, run};
+
+    #[test]
+    fn a_refused_push_says_why_and_not_how_far_it_counted() {
+        let sb = super::testutil::Sandbox::new();
+        let work = sb.clone_pair("work");
+        let origin = sb.path("origin.git");
+        sb.git(&origin, &["config", "receive.denyNonFastForwards", "true"]);
+        sb.git(&work, &["commit", "-q", "--amend", "-m", "another"]);
+        let push = ["push", "--force", "origin", "main"];
+        let env = sb.state.env();
+        let said = run(&env, &work, &push, Kind::Network, Opts::default()).unwrap();
+        assert!(!said.stderr.contains("objects"), "{}", said.stderr);
+        assert_eq!(
+            error_summary(&said.stderr),
+            "! [remote rejected] main -> main (non-fast-forward)"
+        );
+    }
 
     #[test]
     fn git_error_summaries_skip_paths_and_keep_the_reason() {

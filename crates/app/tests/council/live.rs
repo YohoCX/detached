@@ -58,10 +58,9 @@ fn a_live_review_starts_from_the_council_app_and_ends_with_a_verified_card_whose
         .label()
         .unwrap()
         .to_string();
-    assert!(trust.starts_with("Trusted (trusted by repo"), "{trust}");
     assert!(
-        app.find("council.form.verifier").is_none(),
-        "Codex verifies only once it is on"
+        trust.starts_with("Agents may work here (allowed in this repository"),
+        "{trust}"
     );
     app.click("council.form.start");
     wait_until(&mut app, |cx| cx.find("council.live").is_some());
@@ -77,7 +76,7 @@ fn a_live_review_starts_from_the_council_app_and_ends_with_a_verified_card_whose
         .unwrap()
         .to_string();
     assert!(
-        row.starts_with("f1 · claude-opus-9 (requested opus) · done · 1 found"),
+        row.starts_with("F1 · claude-opus-9 (requested opus) · done · 1 found"),
         "{row}"
     );
     wait_until(&mut app, |cx| cx.find("council.finding.f1-1").is_some());
@@ -428,9 +427,19 @@ fn the_who_step_follows_the_mode_and_a_budget_is_checked_without_a_recheck(
     open_tab(&mut app, "tab.council");
     app.click("council.new");
     wait_until(&mut app, |cx| cx.find("council.form.trust").is_some());
-    let who = |app: &mut TestApp| label(app, "council.form.who").unwrap();
-    assert_eq!(who(&mut app), "Claude finds and verifies");
-    app.click("council.form.change");
+    let sits = |app: &mut TestApp, name: &str| {
+        app.find(format!("council.form.who.{name}.agent")).is_some()
+    };
+    for name in [
+        "bugs",
+        "architecture",
+        "docs",
+        "adversarial",
+        "merge",
+        "verifier",
+    ] {
+        assert!(sits(&mut app, name), "{name}");
+    }
     app.click("council.form.budget");
     app.input("lots");
     wait_until(&mut app, |cx| {
@@ -442,7 +451,140 @@ fn the_who_step_follows_the_mode_and_a_budget_is_checked_without_a_recheck(
     );
 
     subject(&mut app, 4);
-    assert_eq!(who(&mut app), "Claude takes part");
+    wait_until(&mut app, |cx| {
+        cx.find("council.form.who.judge.agent").is_some()
+    });
+    assert!(sits(&mut app, "thesis") && !sits(&mut app, "verifier"));
+    assert_eq!(
+        label(&mut app, "council.form.error").as_deref(),
+        Some("Enter your question"),
+        "who takes part shows before there is a question"
+    );
+}
+
+#[gpui_kit::test]
+fn who_takes_part_is_chosen_for_all_and_for_one_and_the_next_form_remembers_it(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::adapters::{ANTIGRAVITY, BLOCK, Config};
+    use detached_core::chat_settings;
+    use detached_core::council::run::Start;
+    use serde_json::json;
+    let mut app = open_app_with(cx, |sb| {
+        claude(sb, &detached_core::testutil::claude::fake());
+        let agy = detached_core::testutil::bin("detached-fakes", "fake_acp");
+        sb.state
+            .change_block(BLOCK, |c: &mut Config| {
+                c.antigravity = true;
+                c.cli
+                    .insert(ANTIGRAVITY.id.into(), agy.display().to_string());
+            })
+            .unwrap();
+        let model = |value: &str, label: &str, efforts: &[&str]| json!({"value": value, "label": label, "efforts": efforts});
+        let models = json!({"providers": {
+            "claude": {"models": [model("opus", "Opus", &["low", "high"]), model("sonnet", "Sonnet", &["high"])]},
+            "antigravity": {"models": [model("gemini-4-neon", "Neon", &["low", "high", "xhigh"])],
+                "model": "gemini-4-neon"},
+        }});
+        sb.state.set_block(chat_settings::BLOCK, models).unwrap();
+        live_mode(sb, &format!("act {DONE}"), &format!("act {DONE}"));
+        let repo = repo(sb, "reviewed");
+        mark_trusted(sb, &repo);
+    });
+    let who = |app: &mut VisualTestContext, name: &str| {
+        ["agent", "effort"].map(|part| {
+            let id = format!("council.form.who.{name}.{part}");
+            label(app, id).unwrap_or_default()
+        })
+    };
+    let is = |a: &str, b: &str| [a.to_string(), b.to_string()];
+    let choose = |app: &mut TestApp, name: &str, steps: &[&str]| {
+        for step in steps {
+            app.click(ElementId::from(gpui_kit::SharedString::from(format!(
+                "council.form.who.{name}.{step}"
+            ))));
+        }
+        settle(app);
+    };
+    open_tab(&mut app, "tab.council");
+    app.click("council.new");
+    wait_until(&mut app, |cx| {
+        cx.find("council.form.who.verifier.agent").is_some()
+    });
+    assert_eq!(who(&mut app, "all"), is("As usual", "Effort"));
+    assert_eq!(who(&mut app, "f1"), is("Opus", "High"));
+    assert_eq!(who(&mut app, "verifier"), is("Sonnet", "High"));
+    assert!(app.find("council.form.who.usual").is_none());
+
+    choose(&mut app, "f1", &["effort", "effort.low"]);
+    assert_eq!(who(&mut app, "f1"), is("Opus", "Low"));
+    choose(
+        &mut app,
+        "all",
+        &["agent", "provider", "provider.antigravity"],
+    );
+    assert_eq!(who(&mut app, "all"), is("Neon", "Effort"));
+    // The effort chosen for Opus goes with it, once the check has come back.
+    wait_until(&mut app, |app| who(app, "f1") == is("Neon", "High"));
+    assert_eq!(who(&mut app, "verifier"), is("Neon", "High"));
+    choose(&mut app, "all", &["effort", "effort.xhigh"]);
+    assert_eq!(who(&mut app, "f1"), is("Neon", "Extra"));
+    choose(
+        &mut app,
+        "verifier",
+        &["agent", "provider", "provider.claude"],
+    );
+    choose(&mut app, "verifier", &["agent", "model.opus"]);
+    // Opus has no such effort.
+    wait_until(&mut app, |app| who(app, "verifier") == is("Opus", "High"));
+
+    app.click("council.form.cancel");
+    app.click("council.new");
+    wait_until(&mut app, |cx| ready(cx, "council.form.start"));
+    assert_eq!(who(&mut app, "f1"), is("Neon", "Extra"));
+    app.click("council.form.start");
+    wait_until(&mut app, |cx| cx.find("council.live").is_some());
+    let start: Start = app.update(|_, cx| {
+        let all = kernel::council::live::all(cx);
+        all[0].read(cx).start.clone()
+    });
+    assert_eq!(
+        json!(start.who),
+        json!({"agent": {"provider": "antigravity", "model": "gemini-4-neon", "effort": "xhigh"},
+            "agents": {"verifier": {"provider": "claude", "model": "opus"}}})
+    );
+
+    open_tab(&mut app, "tab.council");
+    app.click("council.new");
+    wait_until(&mut app, |cx| cx.find("council.form.who.usual").is_some());
+    app.click("council.form.who.usual");
+    wait_until(&mut app, |cx| {
+        label(cx, "council.form.who.f1.agent").as_deref() == Some("Opus")
+    });
+    assert_eq!(who(&mut app, "all"), is("As usual", "Effort"));
+
+    let f1 = ["agent", "provider", "provider.antigravity"];
+    choose(&mut app, "f1", &f1);
+    choose(&mut app, "f1", &["effort", "effort.xhigh"]);
+    let all = ["agent", "provider", "provider.claude"];
+    choose(&mut app, "all", &all);
+    wait_until(&mut app, |app| who(app, "f1") == is("Opus", "High"));
+    wait_until(&mut app, |cx| ready(cx, "council.form.start"));
+
+    choose(&mut app, "f1", &f1);
+    let core = app.update(|_, cx| kernel::core(cx).clone());
+    let gone = |c: &mut Config| drop(c.cli.insert(ANTIGRAVITY.id.into(), "/nowhere/agy".into()));
+    core.change_block(BLOCK, gone).unwrap();
+    app.click("council.form.cancel");
+    app.click("council.new");
+    wait_until(&mut app, |cx| cx.find("council.form.who.fault").is_some());
+    assert_eq!(
+        label(&mut app, "council.form.who.fault").as_deref(),
+        Some("Antigravity is not installed: see Installed agents in Settings")
+    );
+    assert!(!ready(&mut app, "council.form.start"));
+    choose(&mut app, "f1", &["agent", "provider", "provider.claude"]);
+    wait_until(&mut app, |cx| ready(cx, "council.form.start"));
 }
 
 #[gpui_kit::test]
@@ -547,6 +689,7 @@ fn council_live_participants_and_stats_toggle_keep_stable_bounds(cx: &mut TestAp
                 depth: Default::default(),
                 lenses: vec![],
                 session: None,
+                who: Default::default(),
             })),
         )
         .unwrap();
@@ -693,7 +836,7 @@ fn council_repo_picker_switches_rounds_stats_form_and_status_prefix(cx: &mut Tes
     });
     assert!(app.find("council.task.agent-host-plan").is_none());
     assert_eq!(
-        app.workspace(|w, _| w.current().map(String::from)),
+        app.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(api.clone())
     );
     assert_eq!(
@@ -706,7 +849,7 @@ fn council_repo_picker_switches_rounds_stats_form_and_status_prefix(cx: &mut Tes
         label(cx, "usage.council.repo").as_deref() == Some("web")
     });
     assert_eq!(
-        app.workspace(|w, _| w.current().map(String::from)),
+        app.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(api.clone())
     );
 
@@ -731,7 +874,7 @@ fn council_repo_picker_switches_rounds_stats_form_and_status_prefix(cx: &mut Tes
     app.click("council.form.start");
     wait_until(&mut app, |cx| cx.find("council.live").is_some());
     assert_eq!(
-        app.workspace(|w, _| w.current().map(String::from)),
+        app.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(api)
     );
     let council = app.update(|_, cx| live::all(cx).into_iter().next().unwrap());
@@ -865,6 +1008,44 @@ fn a_row_of_the_statistics_folds_out_what_stands_behind_it(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn a_kept_branch_is_thrown_away_after_a_yes(cx: &mut TestAppContext) {
+    use detached_core::council::record::{Event, Record};
+
+    let mut app = open_app_with(cx, |sb| {
+        let r = repo(sb, "reviewed");
+        sb.commit(&r, "a.txt", "one\n", "init");
+        sb.git(&r, &["branch", "kept"]);
+        let dir = detached_core::council::run::dir(&sb.state, &r, "main", "01-review").unwrap();
+        let kept = Event::Kept {
+            participant: "f1".into(),
+            branch: "kept".into(),
+            dirty: false,
+        };
+        Record::create(&dir).unwrap().append(0, &kept).unwrap();
+    });
+    let repo = app.sb.path("repos/reviewed");
+    open_tab(&mut app, "tab.council");
+    open_round(&mut app, "main", "01-review");
+
+    for answer in ["council.sure.cancel", "council.sure.go"] {
+        wait_until(&mut app, |cx| {
+            cx.find(("council.discard", 0usize)).is_some()
+        });
+        app.click(("council.discard", 0usize));
+        let says = label(&mut app, "council.sure.says");
+        assert_eq!(
+            says.as_deref(),
+            Some("The branch and its commits are deleted for good.")
+        );
+        assert_eq!(app.sb.git(&repo, &["branch", "--list", "kept"]), "kept");
+        app.click(answer);
+        settle(&app);
+    }
+    wait_until(&mut app, |cx| cx.find(("council.kept", 0usize)).is_none());
+    assert_eq!(app.sb.git(&repo, &["branch", "--list", "kept"]), "");
+}
+
+#[gpui_kit::test]
 fn status_pill_clears_when_the_last_run_ends_between_ticks(cx: &mut TestAppContext) {
     use std::cell::Cell;
     use std::rc::Rc;
@@ -954,6 +1135,7 @@ fn status_pill_clears_when_the_last_run_ends_between_ticks(cx: &mut TestAppConte
 fn status_pill_shows_full_verifier_total_paused_and_offline_states(cx: &mut TestAppContext) {
     use detached_core::council::marks::{BLOCK, Council as Limits, Mark};
     use detached_core::council::mode::Stage;
+    use detached_core::council::record::{End, Status as RecordStatus};
     use kernel::council::live::{self, Phase, Status};
     use serde_json::json;
 
@@ -1017,29 +1199,31 @@ fn status_pill_shows_full_verifier_total_paused_and_offline_states(cx: &mut Test
     let rail = label(&mut app, "council.rail").unwrap();
     assert_eq!(rail, "3 reviewers at work, 1 waits for a turn");
     assert!(!rail.contains("verify") && !rail.contains("find") && !rail.contains("merge"));
-    let board_step = |app: &mut TestApp| {
+    let board = |app: &mut TestApp| {
         app.update(|_, cx| {
             let scope = kernel::workspace::Workspace::get(cx).scope().id().clone();
             detached_app::chat::board::cards(&scope, detached_core::sessions::MAIN, cx)
                 .into_iter()
                 .find(|c| matches!(c.kind, detached_app::chat::board::CardKind::Council { .. }))
-                .and_then(|c| c.step)
         })
     };
+    let board_step = |app: &mut TestApp| board(app).and_then(|c| c.step);
     assert_eq!(board_step(&mut app).as_deref(), Some("0 of 4 done"));
 
     app.update(|w, cx| {
         council.update(cx, |c, cx| {
-            c.state.paused = Some("The budget of 50 tokens is reached: resume to go on".into());
+            c.state.paused = Some("The budget of 50 tokens is reached".into());
             cx.notify();
         });
         w.render_frame(cx);
     });
     let paused = label(&mut app, "council.paused").unwrap();
     assert!(paused.contains("The budget of 50 tokens"), "{paused}");
-    assert!(app.find("council.resume").is_some());
+    let twice = app.update(|w, _| texts(w).iter().any(|t| t.text().starts_with("Paused: ")));
+    assert!(!twice, "the header says it already");
+    assert_eq!(label(&mut app, "council.resume").as_deref(), Some("Go on"));
     let rail = label(&mut app, "council.rail");
-    assert_eq!(rail.as_deref(), Some("Paused until you resume it"));
+    assert_eq!(rail.as_deref(), Some("Paused until you press Go on"));
     assert_eq!(label(&mut app, "council.state").as_deref(), Some("Paused"));
 
     app.update(|w, cx| {
@@ -1075,6 +1259,19 @@ fn status_pill_shows_full_verifier_total_paused_and_offline_states(cx: &mut Test
     wait_until(&mut app, |cx| {
         cx.update(|_, cx| council.read(cx).phase == Phase::Ended)
     });
+
+    app.update(|_, cx| {
+        council.update(cx, |c, _| {
+            c.state.ended = Some(End::Done { gate: None });
+            for p in &mut c.state.participants {
+                p.status = RecordStatus::Degraded;
+            }
+        })
+    });
+    let card = board(&mut app).unwrap();
+    assert_eq!(card.status, "Failed");
+    let why = "Failed: no reviewer reported";
+    assert_eq!(card.report.as_deref(), Some(why));
 }
 
 #[gpui_kit::test]
@@ -1302,6 +1499,7 @@ fn dialectic_summary_shows_changed_mind_open_disagreements_and_stats_compare(
                 depth: Default::default(),
                 lenses: vec![],
                 session: None,
+                who: Default::default(),
             })),
         )
         .unwrap();
@@ -1313,6 +1511,7 @@ fn dialectic_summary_shows_changed_mind_open_disagreements_and_stats_compare(
                 lenses: vec![],
                 stage: Stage::Find,
                 model: "opus".into(),
+                effort: "high".into(),
                 actual: None,
                 attempt: 1,
                 session: None,
@@ -1407,6 +1606,7 @@ fn dialectic_summary_shows_changed_mind_open_disagreements_and_stats_compare(
                 depth: Default::default(),
                 lenses: vec![],
                 session: None,
+                who: Default::default(),
             })),
         )
         .unwrap();
@@ -1418,6 +1618,7 @@ fn dialectic_summary_shows_changed_mind_open_disagreements_and_stats_compare(
                 lenses: vec![],
                 stage: Stage::Find,
                 model: "opus".into(),
+                effort: "high".into(),
                 actual: None,
                 attempt: 1,
                 session: None,
@@ -1528,7 +1729,7 @@ fn agent_council_keeps_picked_tab_while_person_council_opens_and_shows_truthful_
         })
     };
     let stood = tabs(&mut app);
-    let before = app.workspace(|w, _| w.shown().cloned());
+    let before = app.workspace(|w, cx| w.view(cx).shown().cloned());
     assert!(matches!(before, Some(Doc::Tool { ref name, .. }) if name == "changes"));
 
     let session =
@@ -1549,6 +1750,7 @@ fn agent_council_keeps_picked_tab_while_person_council_opens_and_shows_truthful_
         paths: vec![],
         depth: None,
         lenses: vec![],
+        who: Default::default(),
     };
     let started = app.update(|_, cx| launch::start(cx, session.clone(), act));
     app.foreground_executor().block_test(started).unwrap();
@@ -1559,7 +1761,7 @@ fn agent_council_keeps_picked_tab_while_person_council_opens_and_shows_truthful_
                 .any(|c| c.read(cx).phase == Phase::Running)
         })
     });
-    assert_eq!(app.workspace(|w, _| w.shown().cloned()), before);
+    assert_eq!(app.workspace(|w, cx| w.view(cx).shown().cloned()), before);
     assert_eq!(tabs(&mut app), stood);
 
     let agent_run = app.update(|_, cx| live::all(cx).into_iter().next().unwrap());
@@ -1583,11 +1785,11 @@ fn agent_council_keeps_picked_tab_while_person_council_opens_and_shows_truthful_
     wait_until_or(
         &mut app,
         |cx| {
-            cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Council { .. })))
+            cx.workspace(|w, cx| matches!(w.view(cx).shown(), Some(Doc::Council { .. })))
                 && label(cx, "council.reported").as_deref() == Some("0/2 reported")
         },
         |cx| {
-            let shown = cx.workspace(|w, _| w.shown().cloned());
+            let shown = cx.workspace(|w, cx| w.view(cx).shown().cloned());
             let reported = label(cx, "council.reported");
             let rail = label(cx, "council.rail");
             let failed = label(cx, "council.failed");
@@ -1620,21 +1822,22 @@ fn agent_council_keeps_picked_tab_while_person_council_opens_and_shows_truthful_
     };
     assert!(has_text(&mut app, "2 reviewers at work"));
     assert!(!has_text(&mut app, "Nothing found in this round."));
-    assert!(!has_text(
-        &mut app,
-        "participants run unsandboxed in orchestrator mode"
-    ));
+    assert!(!has_text(&mut app, "they run without a sandbox"));
 
     app.click("council.more");
-    wait_until(&mut app, |cx| cx.find("council.more.trust").is_some());
+    wait_until(&mut app, |cx| {
+        cx.find(("council.more.trust", 0usize)).is_some()
+    });
     assert!(
-        label(&mut app, "council.more.trust")
+        label(&mut app, ("council.more.trust", 0usize))
             .unwrap()
-            .contains("participants run unsandboxed in orchestrator mode")
+            .contains("they run without a sandbox")
     );
     app.press("escape");
 
-    let Some(Doc::Council { repo, task, round }) = app.workspace(|w, _| w.shown().cloned()) else {
+    let Some(Doc::Council { repo, task, round }) =
+        app.workspace(|w, cx| w.view(cx).shown().cloned())
+    else {
         panic!("expected Doc::Council")
     };
     let tab = app
@@ -1692,6 +1895,7 @@ fn a_round_the_app_left_in_the_middle_does_not_run_on(cx: &mut TestAppContext) {
             depth: Default::default(),
             lenses: vec![],
             session: None,
+            who: Default::default(),
         };
         rec.append(hour_ago, &Event::RunStarted(Box::new(started)))
             .unwrap();
@@ -1701,6 +1905,7 @@ fn a_round_the_app_left_in_the_middle_does_not_run_on(cx: &mut TestAppContext) {
             lenses: vec![],
             stage: Stage::Find,
             model: "opus".into(),
+            effort: "high".into(),
             actual: None,
             attempt: 1,
             session: None,
@@ -1727,7 +1932,7 @@ fn a_round_the_app_left_in_the_middle_does_not_run_on(cx: &mut TestAppContext) {
     assert!(has(&words, "1m 30s"), "{words:?}");
 
     app.workspace(|w, cx| {
-        let repo = w.repos()[0].path.clone();
+        let repo = w.view(cx).repos()[0].path.clone();
         let task = "main".into();
         w.show(Doc::CouncilTask { repo, task }, cx)
     });
@@ -1736,25 +1941,61 @@ fn a_round_the_app_left_in_the_middle_does_not_run_on(cx: &mut TestAppContext) {
         label(&mut app, "council.task.loop").as_deref(),
         Some("The latest round did not finish")
     );
+    let found = label(&mut app, "council.task.bar.01-review");
+    assert_eq!(found.as_deref(), Some("interrupted"));
+    app.click("tab.council");
+    wait_until(&mut app, |cx| cx.find("council.task.main").is_some());
+    let row = label(&mut app, "council.task.main").unwrap();
+    assert!(row.contains("interrupted"), "{row}");
 }
 
 #[gpui_kit::test]
 fn the_start_form_keeps_its_words_through_escape(cx: &mut TestAppContext) {
     let mut app = open_app_with(cx, |sb| {
         claude(sb, &detached_core::testutil::claude::fake());
-        repo(sb, "reviewed");
+        let reviewed = repo(sb, "reviewed");
+        sb.git(&reviewed, &["branch", "some-branch"]);
+        sb.git(&reviewed, &["branch", "old-main"]);
     });
     open_tab(&mut app, "tab.council");
     app.click("council.new");
     wait_until(&mut app, |cx| cx.find("council.form.branch").is_some());
     app.click("council.form.branch");
-    app.press("secondary-a");
-    app.input("some-branch");
+    pick_branch(&mut app, "some-branch");
+    app.click("council.form.base");
+    pick_branch(&mut app, "old-main");
     app.press("escape");
     wait_until(&mut app, |cx| cx.find("council.form").is_none());
     app.click("council.new");
-    assert_eq!(
-        field_value(&mut app, "council.form.branch").as_deref(),
-        Some("some-branch")
-    );
+    let names = ["council.form.branch", "council.form.base"].map(|id| label(&mut app, id));
+    assert_eq!(names, [Some("some-branch".into()), Some("old-main".into())]);
+}
+
+#[gpui_kit::test]
+fn long_names_leave_the_role_and_the_base_whole(cx: &mut TestAppContext) {
+    let mut app = open_app_with(cx, |sb| {
+        let long = "Opus with one million tokens of context, for long work on large code";
+        let models = serde_json::json!({"providers": {"claude": {"models": [
+            {"value": "opus", "label": long, "efforts": ["high"]}
+        ]}}});
+        claude(sb, &detached_core::testutil::claude::fake());
+        sb.state
+            .set_block(detached_core::chat_settings::BLOCK, models)
+            .unwrap();
+        let repo = repo(sb, "reviewed");
+        let branch = "feature/retry-failed-payments-and-tell-the-customer-what-happened";
+        sb.git(&repo, &["checkout", "-qb", branch]);
+    });
+    open_tab(&mut app, "tab.council");
+    app.click("council.new");
+    let role = "council.form.who.architecture";
+    wait_until(&mut app, |cx| cx.find(role).is_some());
+    let row = app.find(role).unwrap().bounds();
+    let title = crate::room::words(&mut app, role, "Architecture");
+    let effort = app.find(format!("{role}.effort")).unwrap().bounds();
+    assert!(title.left() >= row.left() && effort.right() <= row.right());
+    let agent = app.find(format!("{role}.agent")).unwrap().bounds();
+    assert!(title.size.width > px(60.) && title.right() < agent.left());
+    let base = crate::room::words(&mut app, "council.form.base", "main");
+    assert!(base.size.width > px(20.), "{base:?}");
 }

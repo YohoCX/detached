@@ -1,9 +1,11 @@
+use std::cell::Cell;
 use std::path::Path;
+use std::rc::Rc;
 use std::time::Duration;
 
 use detached_core::adapters::CLAUDE;
 use detached_core::backend::{Kind, Mode, Setting, Spec, StopReason};
-use detached_core::host::Act;
+use detached_core::host::{Act, WatchAct};
 use detached_core::inbox::Store;
 use detached_core::testutil::claude;
 use detached_forge_fake::{Kind as Forge, Pipeline as Seeded, Project, Seed, Status};
@@ -13,9 +15,10 @@ use serde_json::{Value, json};
 use super::store::ACTIVITY_DEBOUNCE;
 use super::*;
 use crate::activity::Activity;
+use crate::host::Identity;
 use crate::session::tests::{Fixture, boot_on, turn};
 use crate::session::{Answer, Item};
-use crate::{wait_for, wait_until};
+use crate::{clock, forge, proc, wait_for, wait_until};
 
 fn boot(cx: &mut TestAppContext) -> Fixture {
     boot_on(cx, &claude::fake(), &[], &CLAUDE, |_| {})
@@ -95,8 +98,8 @@ fn finish<T: 'static>(cx: &TestAppContext, task: Task<T>) -> T {
 fn reloading_messages_keeps_groups_wake_and_ordered_inboxes(cx: &mut TestAppContext) {
     let _dir = crate::boot(cx);
     cx.update(|cx| {
-        new_group(cx, "sender");
-        new_group(cx, "other");
+        join(cx, "sender", Some("First".into()));
+        join(cx, "other", Some("Second".into()));
     });
     group(&["sender", "receiver"], &["receiver"], cx);
     let (one, two) = cx.update(|cx| {
@@ -131,7 +134,7 @@ fn reloading_messages_keeps_groups_wake_and_ordered_inboxes(cx: &mut TestAppCont
             messages.group("sender").unwrap().members,
             ["sender", "receiver"]
         );
-        assert_eq!(messages.group("other").unwrap().name, "Group 2");
+        assert_eq!(messages.group("other").unwrap().name, "Second");
         assert!(messages.saved.wake.contains("receiver"));
     });
 }
@@ -838,6 +841,42 @@ fn a_process_becoming_ready_puts_one_message_into_the_watcher_s_inbox(cx: &mut T
 }
 
 #[gpui::test]
+fn an_agent_hears_after_a_restart_that_its_process_is_no_longer_watched(cx: &mut TestAppContext) {
+    let f = boot_on(cx, &claude::fake(), &[], &CLAUDE, |core| {
+        let watched = detached_core::inbox::Watched {
+            watcher: "w".into(),
+            workspace: String::new(),
+            repo: "/gone/app".into(),
+            name: "app".into(),
+            process: Some("dev".into()),
+            pipeline: None,
+            since: 1,
+            from: None,
+        };
+        let saved = Saved {
+            watches: [(5, watched)].into(),
+            ..Saved::default()
+        };
+        Store::open(core).unwrap().save(&saved).unwrap();
+    });
+    wait_until(cx, |cx| !Messages::get(cx).inbox("w").is_empty());
+    let got = inbox_of("w", cx);
+    assert!(
+        got[0].text.contains("dev in app is no longer watched"),
+        "{got:?}"
+    );
+    assert_eq!(got.len(), 1);
+    assert!(
+        Store::open(&f.core)
+            .unwrap()
+            .load()
+            .unwrap()
+            .watches
+            .is_empty()
+    );
+}
+
+#[gpui::test]
 fn a_pipeline_ending_after_the_watch_puts_one_message_into_the_watcher_s_inbox(
     cx: &mut TestAppContext,
 ) {
@@ -893,6 +932,24 @@ fn a_pipeline_ending_after_the_watch_puts_one_message_into_the_watcher_s_inbox(
     });
     tick(cx);
     assert!(inbox_of("w", cx).is_empty(), "the pipeline that had ended");
+    // The app quits, and the new pipeline comes and ends before it starts again.
+    let store = Store::open(&cx.read(|cx| crate::core(cx).clone())).unwrap();
+    wait_until(cx, |_| {
+        let watches = store.load().unwrap().watches;
+        watches.values().any(|w| w.from == Some(7))
+    });
+    let restart = |cx: &mut TestAppContext| {
+        let saved = store.load().unwrap().watches;
+        cx.update(|cx| {
+            Messages::global(cx).update(cx, |m, _| {
+                m.watches.clear();
+                m.local.watches.clear();
+            });
+            super::watch::restore(cx, saved);
+        });
+    };
+    restart(cx);
+    cx.read(|cx| assert_eq!(Messages::get(cx).watches().count(), 1));
     forge.reset(seed(vec![
         pipeline(7, Status::Running),
         pipeline(6, Status::Success),
@@ -929,6 +986,12 @@ fn a_pipeline_ending_after_the_watch_puts_one_message_into_the_watcher_s_inbox(
         "Pipeline 8 on main in a: success."
     );
     assert!(inbox_of("exact", cx).is_empty());
+    wait_until(cx, |_| store.load().unwrap().watches.len() == 1);
+    // One that runs is waited for however long it takes.
+    cx.update(|cx| clock::sleep(cx, Duration::from_secs(3 * 3600)));
+    tick(cx);
+    assert!(inbox_of("exact", cx).is_empty());
+    restart(cx);
     forge.reset(seed(vec![
         pipeline(8, Status::Success),
         pipeline(7, Status::Success),
@@ -938,6 +1001,21 @@ fn a_pipeline_ending_after_the_watch_puts_one_message_into_the_watcher_s_inbox(
     let got = inbox_of("exact", cx);
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].text, "Pipeline 7 on main in a: success.");
+
+    cx.update(|cx| watch(cx, "late", &Identity::owner(), &w))
+        .unwrap();
+    tick(cx);
+    cx.update(|cx| clock::sleep(cx, Duration::from_secs(3500)));
+    tick(cx);
+    assert!(inbox_of("late", cx).is_empty());
+    cx.update(|cx| clock::sleep(cx, Duration::from_secs(101)));
+    tick(cx);
+    wait_until(cx, |cx| !Messages::get(cx).inbox("late").is_empty());
+    assert_eq!(
+        inbox_of("late", cx)[0].text,
+        "No new pipeline came in a within an hour, so it is no longer watched."
+    );
+    wait_until(cx, |_| store.load().unwrap().watches.is_empty());
 
     outage();
     cx.update(|cx| watch(cx, "failed", &Identity::owner(), &exact))
@@ -1294,7 +1372,7 @@ fn a_woken_turn_failed_by_the_api_gives_its_wake_back_and_is_woken_again(cx: &mu
     });
     assert_eq!((cx.read(|cx| woken(&b, cx)), cx.read(spent)), (1, 0));
     assert!(!inbox_of(&y, cx)[0].read);
-    cx.executor().advance_clock(Duration::from_secs(30));
+    crate::clock::pass(cx, Duration::from_secs(30));
     wait_until(cx, |cx| {
         Messages::get(cx).inbox(&y).first().is_some_and(|m| m.read)
     });
@@ -1740,4 +1818,50 @@ fn wake_prefers_the_open_session_over_a_starting_or_ended_duplicate(cx: &mut Tes
     drop(waiter);
     drop(decoy);
     drop(closed_decoy);
+}
+
+#[gpui::test]
+fn a_workers_words_reach_a_mirror_without_the_inboxes(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    let (worker, id) = open(&f, "default", "fake: say ready", cx);
+    group(&[&id, "lead"], &[], cx);
+    let sent = cx.update(|cx| report(cx, "lead", &id, "read this".into()));
+    finish(cx, sent).unwrap();
+    let mut transcripts = session::Transcripts::default();
+    let mut look = |cx: &App| {
+        let s = worker.read(cx);
+        let mut view = Messages::get(cx).clone();
+        view.working = [(s.entry_id().into(), transcripts.capture("worker", s, cx))].into();
+        view
+    };
+    let far = ScopeId {
+        machine: crate::calls::Machine::Host("home".into()),
+        workspace: "ws".into(),
+    };
+    let first = cx.read(&mut look);
+    cx.update(|cx| project(&far, first.clone(), cx)).unwrap();
+
+    worker.update(cx, |s, cx| {
+        s.record_test_update(backend::Update::Text(" and working".into()), cx);
+    });
+    let next = cx.read(&mut look);
+    let patch = next.patch(&first);
+    assert!(patch.rest.is_none() && patch.inboxes.is_empty() && patch.working.is_empty());
+    assert_eq!(patch.words.len(), 1);
+    cx.update(|cx| apply(&far, patch, cx)).unwrap();
+    cx.read(|cx| {
+        let mirror = workers(&far, cx).next().unwrap();
+        assert_eq!(*mirror.read(cx).items, *worker.read(cx).items);
+        let inbox = Messages::in_scope(&far, cx).unwrap().inbox(&id);
+        assert_eq!(inbox[0].text, "read this");
+    });
+
+    let mut gone = next.clone();
+    gone.working.clear();
+    gone.saved.inboxes.clear();
+    cx.update(|cx| apply(&far, gone.patch(&next), cx)).unwrap();
+    cx.read(|cx| {
+        assert_eq!(workers(&far, cx).count(), 0);
+        assert!(Messages::in_scope(&far, cx).unwrap().inbox(&id).is_empty());
+    });
 }

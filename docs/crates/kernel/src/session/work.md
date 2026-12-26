@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-22
+checked: 2026-12-25
 covers:
   - crates/kernel/src/session/work.rs
   - crates/kernel/src/session/worker_asks.rs
@@ -10,7 +10,7 @@ covers:
 
 Run a brief from any chat of a named session in a fresh agent session on one of the session's
 worktrees, and deliver the worker's final reply to that chat (the conductor). Also holds the
-worker plumbing (`Live`, `policy`, `spec`, `report`) the plan loop reuses.
+worker plumbing (`Live`, `policy`, `spec`, `report`) the task list reuses.
 
 ## Public API
 
@@ -18,13 +18,15 @@ worker plumbing (`Live`, `policy`, `spec`, `report`) the plan loop reuses.
   `agent` (`provider`, `model`, `effort`). Returns
   `worker` (conversation id), `repo` and, with a scope, the historical `estimate`.
 - `answer` host action: `ask`, `allow` and an optional `reason`: a chat in Auto or Full answers a
-  permission ask of its worker or plan step, once.
+  permission ask of its worker, once.
 - The report reaches the conductor through `detached_read` as an inbox message with `report: true`.
 
 ## Flow
 
 1. `start` needs an active turn of a session chat. `sessions::worker_checkout` resolves a usable,
    trusted worktree in the conductor's mission; with a scope, the run-record store gives an estimate.
+   `room` counts the workers of missions and the participants of Councils that are at work in the whole app
+   against the owner's "Up to N"; a full house refuses `work`.
 2. The Council launch setting (`CouncilStart`) decides: Never refuses, Without asking goes on, Ask
    shows a card with checkout, brief, scope and estimate through `Session::ask_action` (allowed at
    once in the chat's Auto or Full mode, where the card stays as a record).
@@ -44,7 +46,7 @@ worker plumbing (`Live`, `policy`, `spec`, `report`) the plan loop reuses.
 
 ## Gotchas
 
-- Policy, turn and plan-loop ownership (`plan_loop::busy`) are rechecked after the card and
+- Policy and turn are rechecked after the card and
   before the brief. Worktree membership and branch trust are checked again at worker start.
 - A worker that crashes in Auto or Full restarts on the same conversation (`Live::finish`).
 - A provider that reopens the conductor or reuses an earlier worker conversation is refused.
@@ -65,8 +67,7 @@ worker plumbing (`Live`, `policy`, `spec`, `report`) the plan loop reuses.
   `auto_mode_starts_a_worker_from_any_session_chat_and_ask_mode_waits`.
 - `crates/kernel/src/session/tests/resilience.rs`: `workers_run_at_once_without_a_limit`,
   `a_conductor_in_auto_answers_its_worker_and_the_owner_is_not_asked`,
-  `a_worker_s_ask_goes_to_the_owner_when_the_conductor_is_silent_or_not_in_auto`; for a plan step
-  `a_plan_step_s_ask_goes_to_the_chat_that_started_the_plan` in `plans.rs`.
+  `a_worker_s_ask_goes_to_the_owner_when_the_conductor_is_silent_or_not_in_auto`.
 - `crates/kernel/src/inbox/tests.rs`: `a_worker_report_survives_a_failed_write_and_wakes_off_the_cap`,
   `startup_reports_an_interrupted_worker_once`.
 - `crates/app/tests/chat.rs`: `a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox`.

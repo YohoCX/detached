@@ -15,9 +15,10 @@ use kernel::workspace::Workspace;
 use kit::controls::{State as Mark, mark};
 
 use super::open::{fresh_session_chat, tab_session};
-use super::{session, view};
+use super::view;
 use crate::dock::{self, DocKind};
 use crate::util::first_line;
+use crate::window;
 
 /// The current session's chat on `repo` numbered `n`.
 pub fn find(repo: &str, n: u32, cx: &App) -> Option<Entity<Chat>> {
@@ -45,25 +46,6 @@ pub(crate) fn visibility(shown: &[(String, u32)], cx: &mut App) {
             chat.update(cx, |chat, cx| chat.set_visible(*visible, cx));
         }
     }
-    cx.defer(move |cx| {
-        if !crate::shell::main_active(cx) {
-            return;
-        }
-        let mut seen = false;
-        for (chat, _) in chats {
-            if chat.read(cx).visible() {
-                seen |= session::mark_seen(&chat, cx);
-            }
-        }
-        if seen {
-            crate::shell::popups::alerts::refresh(cx);
-        }
-    });
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn unseen_count(cx: &App) -> usize {
-    session::unseen_count(cx)
 }
 
 /// A chat's place by name: the repo's, or the folder's with a slash.
@@ -326,12 +308,15 @@ fn repo_label(repo: &str, path: &str, cx: &App) -> String {
 }
 
 pub(crate) fn chat_place(chat: &Chat, cx: &App) -> String {
-    if let Some(name) = session_place(&chat.repo, cx) {
+    if !chat.is_mirror()
+        && let Some(name) = session_place(&chat.repo, cx)
+    {
         return name;
     }
+    let sets = Workspace::get(cx).sessions_in(chat.scope());
     if chat.is_mirror()
         && let Some((_, id)) = chat.owner()
-        && let Some(set) = Workspace::get(cx).sessions().iter().find(|s| s.id == id)
+        && let Some(set) = sets.iter().find(|s| s.id == id)
         && !chat.checkouts.iter().any(|r| r.path == chat.repo)
     {
         return set.name.clone();
@@ -446,7 +431,7 @@ impl DocKind for ChatDocs {
         };
         match tab_session(repo, *n, cx) {
             Some(chat) => cx.new(|cx| view::ChatView::new(chat, window, cx)).into(),
-            None => cx.new(|_| view::Unavailable).into(),
+            None => cx.new(|cx| view::Late::new(repo.clone(), *n, cx)).into(),
         }
     }
 
@@ -481,13 +466,7 @@ impl DocKind for ChatDocs {
         // The tab clips its topic, and two workers' briefs often start alike.
         let topic = chat
             .as_ref()
-            .and_then(|s| {
-                s.read(cx)
-                    .topic(cx)?
-                    .lines()
-                    .next()
-                    .map(|l| crate::util::clip(l, 200))
-            })
+            .and_then(|s| s.read(cx).topic(cx).map(crate::util::row_line))
             .filter(|line| first_line(line) != *line);
         Some(match topic {
             Some(line) => format!("{line}\n{name} · {place}").into(),
@@ -570,17 +549,20 @@ impl DocKind for ChatDocs {
 
 pub(crate) fn alert_waiting(chat: &Entity<Chat>, summary: &str, cx: &App) -> String {
     let chat = chat.read(cx);
-    let topic = first_line(chat.topic(cx).unwrap_or("New chat"));
-    let (title, body) = if chat.scope().is_local() {
-        (
-            format!("{} is waiting for you", chat.provider.name),
-            format!("{} · {topic}", chat_place(chat, cx)),
-        )
-    } else {
-        let host = crate::waiting::machine_name(Some(chat.scope()), cx);
-        (format!("{host} — {topic}"), summary.into())
-    };
+    let here = format!("{} is waiting for you", chat.provider.name);
+    let (title, body) = notice(chat, here, summary.into(), cx);
     notify_chat("waiting-chat", chat, title, body, cx)
+}
+
+/// The title and body of a chat's notice: `here` on this machine; `there`, under the machine's
+/// name, on another.
+fn notice(chat: &Chat, here: String, there: String, cx: &App) -> (String, String) {
+    let topic = first_line(chat.topic(cx).unwrap_or("New chat"));
+    if chat.scope().is_local() {
+        return (here, format!("{} · {topic}", chat_place(chat, cx)));
+    }
+    let host = crate::remote::machine_name(&chat.scope().machine, cx);
+    (format!("{host} — {topic}"), there)
 }
 
 fn notify_chat(kind: &str, chat: &Chat, title: String, body: String, cx: &App) -> String {
@@ -598,19 +580,17 @@ fn notify_chat(kind: &str, chat: &Chat, title: String, body: String, cx: &App) -
     tag
 }
 
-pub(super) fn alert_completion(chat: &Entity<Chat>, failed: bool, cx: &mut App) {
+/// Tells that a chat's work ended, and `how`.
+pub(crate) fn alert_ended(chat: &Entity<Chat>, how: &str, cx: &mut App) -> String {
     let chat = chat.read(cx);
-    let name = chat.provider.name;
-    let body = format!(
-        "{} · {}",
-        chat_place(chat, cx),
-        chat.topic(cx).unwrap_or("New chat")
-    );
-    let title = if failed { "failed" } else { "is done" };
-    notify_chat("chat", chat, format!("{name} {title}"), body, cx);
-    if let Some(w) = crate::shell::main_window(cx) {
+    let says = format!("{} {how}", chat.provider.name);
+    let (title, body) = notice(chat, says.clone(), says, cx);
+    let tag = notify_chat("chat", chat, title, body, cx);
+    let window = window::elsewhere(chat.scope(), cx).or_else(|| window::main_window(cx));
+    if let Some(w) = window {
         w.update(cx, |_, w, _| w.request_attention()).ok();
     }
+    tag
 }
 
 #[cfg(test)]

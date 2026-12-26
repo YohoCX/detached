@@ -147,7 +147,7 @@ impl Remote {
 
     pub fn manage(&self, command: Command, cx: &App) -> Task<WriteOutcome<devices::Reply>> {
         if self.gate.borrow().is_none() {
-            return Task::ready(WriteOutcome::Refused(closed()));
+            return Task::ready(WriteOutcome::Refused(self.scope.away()));
         }
         let scope = self.scope.clone();
         crate::spawn_or(
@@ -191,21 +191,25 @@ impl Remote {
         self.set_devices(None, cx);
         let state = LinkState::Refused(access);
         if access == Access::Revoked && self.state != state {
-            let id = self.scope.id();
-            Workspace::global(cx).update(cx, |workspace, cx| workspace.clear_projection(id, cx));
-            Settings::clear_remote(cx, &id.machine);
-            Agents::clear(id, cx);
-            Activity::global(cx).update(cx, |activity, cx| activity.clear_host_ops(id, cx));
-            proc::project(id, Vec::new(), cx);
-            let _ = chat::project(id, BTreeMap::new(), true, cx);
-            council::Patch::default().apply(id, true, cx);
-            let _ = fixes::project(id, Vec::new(), cx);
-            acceptance::project(id, BTreeMap::new(), cx);
-            let _ = inbox::project(id, inbox::View::default(), cx);
-            waiting::clear_scope(id, cx);
-            resource::input(cx, Input::Revoked(id));
+            Settings::clear_remote(cx, &self.scope.id().machine);
+            Self::forget(self.scope.id(), cx);
         }
         self.set_state(state, cx);
+    }
+
+    /// Drops what is mirrored from a workspace.
+    pub fn forget(id: &ScopeId, cx: &mut App) {
+        Workspace::global(cx).update(cx, |workspace, cx| workspace.clear_projection(id, cx));
+        Agents::clear(id, cx);
+        Activity::global(cx).update(cx, |activity, cx| activity.clear_host_ops(id, cx));
+        proc::project(id, Vec::new(), cx);
+        let _ = chat::project(id, BTreeMap::new(), true, cx);
+        council::Patch::default().apply(id, true, cx);
+        let _ = fixes::project(id, Vec::new(), cx);
+        acceptance::project(id, BTreeMap::new(), cx);
+        let _ = inbox::project(id, inbox::View::default(), cx);
+        waiting::clear_scope(id, cx);
+        resource::input(cx, Input::Revoked(id));
     }
 
     fn set_state(&mut self, state: LinkState, cx: &mut Context<Self>) {
@@ -213,11 +217,7 @@ impl Remote {
             self.state = state;
             cx.notify();
             let scope = self.scope.id().clone();
-            cx.defer(move |cx| {
-                if Workspace::get(cx).scope_in(&scope).is_some() {
-                    Workspace::global(cx).update(cx, |_, cx| cx.notify());
-                }
-            });
+            cx.defer(move |cx| Workspace::redraw(cx, |w| w.scope_in(&scope).is_some()));
         }
     }
 }
@@ -346,7 +346,7 @@ async fn follow(
             },
             None => None,
         };
-        let (host_plugin_files, ticket, snapshot) = match (welcome, snapshot) {
+        let (version, ticket, snapshot) = match (welcome, snapshot) {
             (
                 Welcome::Version(host),
                 Some(Frame {
@@ -355,7 +355,7 @@ async fn follow(
                     body: snapshot @ Body::Snapshot(_),
                     ..
                 }),
-            ) => (host.plugin_files, ticket, snapshot),
+            ) => (host, ticket, snapshot),
             (
                 _,
                 Some(Frame {
@@ -397,7 +397,7 @@ async fn follow(
             let devices = apply(&scope, &ticket, snapshot, true, cx)?;
             remote.snapshot_gen = remote.snapshot_gen.saturating_add(1);
             remote.set_devices(devices, cx);
-            *remote.gate.borrow_mut() = Some(Connection::new(ticket.clone(), host_plugin_files));
+            *remote.gate.borrow_mut() = Some(Connection::new(ticket.clone(), version));
             resource::input(cx, Input::Reconnected(&scope));
             remote.attempt = 0;
             remote.last_seen = Some(cx.background_executor().now());

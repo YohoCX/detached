@@ -3,20 +3,18 @@
 use gpui_kit::{
     AnyElement, App, Context, Entity, IntoElement, ParentElement, SharedString, Styled, Window, div,
 };
-use kernel::calls::{ChatAction, CouncilAction};
+use kernel::calls::{FindingRef, FixAction};
 use kernel::council::live;
-use kernel::session::plan_loop::{StepState, StepView};
 use kernel::waiting::{Entry, Kind};
-use kernel::workspace::Workspace;
 use kit::basis::row;
 use kit::controls::{Button, State, button, mark};
 use kit::patterns::{Ask, ask};
-use kit::tokens::space;
+use kit::tokens::{space, width};
 
-use super::needs::{Need, What, lead, mission, restart};
+use super::needs::{Need, What, mission};
 use super::page::Today;
 use crate::sessions::attention::Attention;
-use crate::{chat, util, waiting};
+use crate::{chat, council, util, waiting};
 
 fn id(name: &str, i: usize) -> SharedString {
     format!("today.{name}.{i}").into()
@@ -35,15 +33,16 @@ impl Today {
             let key = need.key.clone();
             button(id(name, i), label)
                 .quiet()
-                .on_click(cx.listener(move |_, _, window, cx| open(&key, window, cx)))
+                .on_click(cx.listener(move |_, _, _, cx| open(&key, cx)))
         };
         let head = named.then(|| {
-            let name = open("mission", mission(need.of.as_ref(), cx));
+            let name = mission(need.of.as_ref(), cx);
+            let name = open("mission", name.clone()).tip(name);
             row()
                 .gap(space::XS)
                 .pt(space::SM)
                 .child(div().pl(space::XS).child(mark(State::Waiting)))
-                .child(name.plain())
+                .child(name.plain().shrinks(width::page()))
                 .into_any_element()
         });
         let card = match &need.what {
@@ -51,18 +50,13 @@ impl Today {
             What::Stuck(Attention::Failed(chat)) => {
                 Some(failed(i, chat, open("open", "Open".into()), cx))
             }
-            What::Stuck(Attention::Plan(step)) => {
-                let of = need.of.as_ref();
-                let lead = of.and_then(|(scope, _)| lead(scope, &step.conductor, cx));
-                Some(paused(i, step, lead, open("open", "Open".into())))
-            }
             What::Stuck(Attention::Council(council)) => {
                 Some(paused_council(i, council, open("open", "Open".into()), cx))
             }
             What::Stuck(Attention::Task(task)) => {
                 let card = ask(id("task", i), task.title.clone());
                 let card = match &task.why {
-                    Some(why) => card.why(why.clone()),
+                    Some(why) => card.why(why.to_string()),
                     None => card,
                 };
                 Some(card.answer(open("open", "Answer".into()).main()))
@@ -87,19 +81,48 @@ impl Today {
                 )?;
                 Some(if online { card } else { card.answer(open) })
             }
-            Kind::Fix { title, review, .. } => {
-                let act = |name, label, merge| {
+            Kind::Fix {
+                task,
+                round,
+                finding,
+                title,
+                review,
+            } => {
+                let finding = FindingRef::from([&*entry.repo, task, round, finding]);
+                let act = {
                     let entry = entry.clone();
-                    button(id(name, i), label)
-                        .on_click(move |_, _, cx| waiting::act_on_fix(&entry, merge, cx))
+                    move |action: FixAction, cx: &mut App| {
+                        if let Some(scope) = waiting::route(&entry, cx) {
+                            council::act_on_fix(&scope, finding.clone(), action, cx);
+                        }
+                    }
+                };
+                let branch = review.branch.clone();
+                let why = match review.mergeable {
+                    true => title.clone(),
+                    false => format!("{title}. {}", council::KEPT_FIX),
                 };
                 let card = ask(card_id, "Take this fix?")
-                    .why(title.clone())
-                    .exactly(review.branch.clone());
-                let merge = act("fix.merge", "Merge", true).main();
-                let merge = merge.disabled(!online || !review.mergeable);
-                let drop = act("fix.drop", "Drop", false).disabled(!online);
-                Some(card.answer(merge).answer(drop).answer(open))
+                    .why(why)
+                    .exactly(branch.clone());
+                let take = review.mergeable.then(|| {
+                    let act = act.clone();
+                    let take = FixAction::Merge {
+                        branch: branch.clone(),
+                        head: review.head.clone(),
+                        force: false,
+                    };
+                    council::take_it(id("fix.take", i))
+                        .on_click(move |_, _, cx| act(take.clone(), cx))
+                });
+                let discard = FixAction::Discard {
+                    branch: branch.clone(),
+                };
+                let away = move |_: &mut Window, cx: &mut App| act(discard.clone(), cx);
+                let away = council::throw_away(id("fix.away", i), &branch, away);
+                let answers = take.into_iter().chain([away]);
+                let answers = answers.map(|b| b.disabled(!online));
+                Some(answers.fold(card, Ask::answer).answer(open))
             }
             Kind::Council { count, .. } => {
                 let what = kit::fmt::count(*count, "finding", "findings");
@@ -111,10 +134,10 @@ impl Today {
     }
 }
 
-fn open(key: &str, window: &mut Window, cx: &mut App) {
+fn open(key: &str, cx: &mut App) {
     let needs = super::needs::needs(cx);
     if let Some(need) = needs.iter().find(|need| need.key == key) {
-        need.open(window, cx);
+        need.open(cx);
     }
 }
 
@@ -126,7 +149,7 @@ fn failed(i: usize, entity: &Entity<chat::Chat>, open: Button, cx: &App) -> Ask 
         }
         _ => None,
     });
-    let topic = || chat.topic(cx).map(util::first_line);
+    let topic = || chat.topic(cx).map(util::row_line);
     let key = chat.scope().ui_key("needs.failed", &[chat.id()]);
     let card = ask(SharedString::from(key), "The agent stopped");
     let card = match why.filter(|w| !w.is_empty()).or_else(topic) {
@@ -139,41 +162,9 @@ fn failed(i: usize, entity: &Entity<chat::Chat>, open: Button, cx: &App) -> Ask 
         button(id("restart", i), "Restart")
             .main()
             .disabled(!can)
-            .on_click(move |_, _, cx| restart(&again, cx)),
+            .on_click(move |_, _, cx| chat::restart(&again, cx)),
     )
     .answer(open)
-}
-
-fn paused(i: usize, step: &StepView, lead: Option<Entity<chat::Chat>>, open: Button) -> Ask {
-    let why = match &step.state {
-        StepState::Paused(why) => why.clone(),
-        _ => String::new(),
-    };
-    let item = util::short_text_paths(&step.step.item, Some(&step.repo), Some(160));
-    let card = ask(
-        SharedString::from(format!("today.plan.{}", step.step.plan)),
-        format!("Step {} of {} is paused", step.step.index, step.total),
-    )
-    .why(why)
-    .exactly(item);
-    let Some(lead) = lead else {
-        return card.answer(open);
-    };
-    let (go, stop, plan) = (lead.clone(), lead, step.step.plan.clone());
-    let go = button(id("plan.go", i), "Go on")
-        .main()
-        .on_click(move |_, _, cx| {
-            let prompt = format!("Resume the paused plan {plan} using resume_loop.");
-            let action = ChatAction::Prompt {
-                receipt: detached_core::backend::random(),
-                prompt: prompt.into(),
-                waits: false,
-            };
-            chat::command(&go, action, cx);
-        });
-    let stop = button(id("plan.stop", i), "Stop")
-        .on_click(move |_, window, cx| chat::stop(&stop, window, cx));
-    card.answer(go).answer(stop).answer(open)
 }
 
 fn paused_council(i: usize, council: &Entity<live::Council>, open: Button, cx: &App) -> Ask {
@@ -184,24 +175,6 @@ fn paused_council(i: usize, council: &Entity<live::Council>, open: Button, cx: &
         format!("{} is paused", c.title()),
     )
     .why(reason);
-    let scope = c.scope().clone();
-    let target = c.id();
-    let online = Workspace::get(cx)
-        .scope_in(&scope)
-        .is_some_and(|s| s.is_connected());
-    let go = button(id("council.go", i), "Go on")
-        .main()
-        .disabled(!online)
-        .on_click(move |_, _, cx| {
-            if let Some(scope) = Workspace::get(cx).scope_in(&scope) {
-                let done = scope.council_action(cx, target.clone(), CouncilAction::Resume);
-                kernel::spawn(cx, async move |cx| {
-                    if let Err(e) = done.await {
-                        cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
-                    }
-                })
-                .detach();
-            }
-        });
+    let go = crate::council::go_on(id("council.go", i), council, cx).main();
     card.answer(go).answer(open)
 }

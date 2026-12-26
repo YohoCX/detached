@@ -327,7 +327,7 @@ mod tests {
             timed_out.unwrap_err().to_string().contains("timed out"),
             "subsequent request should keep request timeout"
         );
-        state.stop_plugin_mcp();
+        state.stop_plugins();
     }
 
     #[test]
@@ -380,6 +380,6 @@ mod tests {
         drop(release_dl);
         let listed = h2.join().unwrap().unwrap();
         assert_eq!(listed.len(), 2);
-        state.stop_plugin_mcp();
+        state.stop_plugins();
     }
 }

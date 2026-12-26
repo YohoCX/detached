@@ -206,7 +206,7 @@ fn connected(
         )
         .child(
             setting("remote.connect.there", format!("On {name}"))
-                .says("remote.connect.synced", work_on(&scope, cx)),
+                .says("remote.connect.synced", work_on(&scope, true, cx)),
         )
         .child(
             setting("remote.connect.mine", "This computer can")

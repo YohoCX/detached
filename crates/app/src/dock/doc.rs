@@ -66,6 +66,8 @@ pub trait DocKind {
         None
     }
     fn closing(&self, _: &Doc, _: &ScopeId, _: &str, _: &mut App) {}
+    /// As `closing`, for a tab that has no view: it was not looked at since the start.
+    fn closing_unseen(&self, _: &Doc, _: &ScopeId, _: &mut App) {}
     fn position(&self, _: &AnyView, _: &App) -> Option<ViewPosition> {
         None
     }
@@ -321,12 +323,7 @@ pub fn load(state: &PanelState, cx: &mut App) -> Option<Arc<dyn PanelView>> {
     let PanelInfo::Panel(v) = &state.info else {
         return None;
     };
-    let mut s: Saved = serde_json::from_value(v.clone()).ok()?;
-    if let Doc::Terminal { id, .. } = &mut s.doc
-        && kernel::pty::Id::from_durable_id(*id).is_none()
-    {
-        *id = 0;
-    }
+    let s: Saved = serde_json::from_value(v.clone()).ok()?;
     let kind = doc_kind(s.doc.kind(), cx)?;
     let open = if s.archived {
         super::panes::Open::Archived
@@ -334,7 +331,13 @@ pub fn load(state: &PanelState, cx: &mut App) -> Option<Arc<dyn PanelView>> {
         super::panes::Open::live(s.keep)
     };
     let tab = DocTab::new(s.doc, kind, open, cx);
-    tab.update(cx, |t, _| {
+    tab.update(cx, |t, cx| {
+        // The tabs of ended or remote shells still need ids apart from each other.
+        if let Doc::Terminal { id, .. } = &mut t.doc
+            && kernel::pty::Id::from_durable_id(*id).is_none()
+        {
+            *id = cx.entity_id().as_u64();
+        }
         t.workspace = s.workspace;
         t.machine = s.machine;
         t.session = s.session;
@@ -409,6 +412,9 @@ impl Panel for DocTab {
                 .as_deref()
                 .unwrap_or(detached_core::sessions::MAIN);
             self.kind.closing(&self.doc, &scope, workset, cx);
+            if self.view.is_none() {
+                self.kind.closing_unseen(&self.doc, &scope, cx);
+            }
         }
         if let Some(v) = &self.view {
             if !self.archived {
@@ -418,10 +424,10 @@ impl Panel for DocTab {
         }
         let doc = self.doc.clone();
         Workspace::global(cx).update(cx, |w, cx| {
-            if self.machine == w.scope().id().machine
-                && self.workspace.as_deref() == w.id()
-                && self.session.as_deref() == Some(w.session_id())
-                && w.shown() == Some(&doc)
+            if self.machine == w.view(cx).scope().id().machine
+                && self.workspace.as_deref() == w.view(cx).id()
+                && self.session.as_deref() == Some(w.view(cx).session_id())
+                && w.view(cx).shown() == Some(&doc)
             {
                 w.set_shown(None, cx);
             }
@@ -431,15 +437,17 @@ impl Panel for DocTab {
     fn dump(&self, cx: &App) -> PanelState {
         let saved = Saved {
             doc: match &self.doc {
-                Doc::Terminal { id, cwd, title }
-                    if kernel::pty::Id::from_durable_id(*id).is_none() =>
-                {
-                    Doc::Terminal {
-                        id: 0,
-                        cwd: cwd.clone(),
-                        title: title.clone(),
-                    }
-                }
+                Doc::Terminal {
+                    id,
+                    cwd,
+                    title,
+                    hosted,
+                } if kernel::pty::Id::from_durable_id(*id).is_none() => Doc::Terminal {
+                    id: 0,
+                    cwd: cwd.clone(),
+                    title: title.clone(),
+                    hosted: hosted.clone(),
+                },
                 doc => doc.clone(),
             },
             keep: self.keep,

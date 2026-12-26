@@ -190,7 +190,7 @@ pub(super) fn strokes(chord: &Chord) -> Vec<String> {
     match chord {
         Chord::Keys(key) => vec![key.keystroke()],
         Chord::Sequence(keys) => keys.iter().map(Keys::keystroke).collect(),
-        Chord::DoubleShift => vec!["Double Shift".into()],
+        Chord::DoubleShift => vec!["shift".into(); 2],
     }
 }
 

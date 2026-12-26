@@ -29,6 +29,8 @@ pub enum CouncilAction {
         reason: Option<String>,
     },
     CloseInterrupted,
+    /// Its findings were read.
+    Seen,
 }
 
 impl Scope {
@@ -78,7 +80,8 @@ pub(super) fn edit(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> T
         Call::MarkCouncilBranch(b) => Some(&b.repo),
         Call::CouncilAction {
             run,
-            action: CouncilAction::Dispose { .. } | CouncilAction::CloseInterrupted,
+            action:
+                CouncilAction::Dispose { .. } | CouncilAction::CloseInterrupted | CouncilAction::Seen,
         } => Some(&run.repo),
         Call::CouncilAction { .. } => None,
         _ => unreachable!(),
@@ -148,6 +151,10 @@ fn act(id: CouncilRef, action: CouncilAction, scope: &ScopeId, cx: &mut App) -> 
             live::append_in(scope, [&repo, &task, &run], cx, move |_, _| event)
         }
         CouncilAction::CloseInterrupted => live::close_in(scope.clone(), &repo, &task, &run, cx),
+        CouncilAction::Seen => {
+            crate::waiting::mark_council_seen(&repo, &task, &run, cx);
+            Task::ready(Ok(()))
+        }
         _ => {
             let Some(p) = live::find_in(scope, cx, &repo, &task, &run) else {
                 return Task::ready(Err(Error::Other("Council run no longer exists".into())));

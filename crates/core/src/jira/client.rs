@@ -6,7 +6,7 @@ use super::{
     JiraAccount, JiraComment, JiraFlavor, JiraIssue, JiraPerson, JiraUser, JiraUserField,
     StatusCategory, api_base, auth_header, list_accounts, markup,
 };
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, unread};
 use crate::forge;
 use crate::state::AppState;
 
@@ -91,7 +91,7 @@ impl Client {
             None => vec![],
         };
         let req = req.body(bytes).map_err(|e| Error::Other(e.to_string()))?;
-        let fail = |e: ureq::Error| Error::Other(format!("{url}: {e}"));
+        let fail = |e: ureq::Error| unread(&url, &e);
         let mut resp = forge::http::agent(false).run(req).map_err(fail)?;
         let status = resp.status().as_u16();
         let raw = resp.body_mut().read_to_vec().map_err(fail)?;

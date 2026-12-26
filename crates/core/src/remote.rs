@@ -140,21 +140,6 @@ impl Invitation {
     pub fn fingerprint(&self) -> [String; 4] {
         fingerprint_for(&self.host)
     }
-
-    pub fn route_label(&self) -> String {
-        if let Some(url) = self.relays.first() {
-            return url
-                .strip_prefix("https://")
-                .or_else(|| url.strip_prefix("http://"))
-                .unwrap_or(url)
-                .trim_end_matches('/')
-                .to_owned();
-        }
-        if let Some(addr) = self.addrs.first() {
-            return addr.clone();
-        }
-        "Direct / local".into()
-    }
 }
 
 pub fn fingerprint(bytes: &[u8]) -> [String; 4] {
@@ -323,7 +308,6 @@ mod tests {
         let decoded = Invitation::decode(&format!(" {encoded}\n")).unwrap();
         assert_eq!(decoded, inv);
         assert_eq!(decoded.fingerprint(), fingerprint(&[0x01; 32]));
-        assert_eq!(decoded.route_label(), "relay.example.dev");
         assert!(Invitation::decode("").is_err());
         assert!(Invitation::decode("not-an-invite").is_err());
     }

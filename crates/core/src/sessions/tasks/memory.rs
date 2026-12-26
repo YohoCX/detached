@@ -37,8 +37,8 @@ pub fn text(list: &List) -> String {
     ] {
         let tasks = list.tasks.iter().filter(|t| t.state == state).map(|t| {
             let more = match state {
-                State::Done => t.report.as_ref(),
-                _ => t.why.as_ref(),
+                State::Done => t.report.as_deref(),
+                _ => t.why.as_deref(),
             };
             let more = more.map(|m| format!(". {}", m.replace('\n', " ")));
             format!("- {}: {}{}", t.id, t.title, more.unwrap_or_default())

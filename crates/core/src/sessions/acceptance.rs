@@ -1,18 +1,25 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use super::base::target_branch;
 use super::{ComparisonBase, Member, MemberState, Stage, Workset, provision};
 use crate::env::Env;
 use crate::error::{Error, Result};
-use crate::git::runner::{Kind, Opts, out, run};
-use crate::git::{self, diff, status, worktree};
-use crate::processes::gate;
-use crate::state::{AppState, Cancel};
+use crate::git::runner::{Kind, Opts, run};
+use crate::git::{self, compare, status, worktree};
+use crate::processes::{Unusable, gate};
+use crate::state::AppState;
 use crate::types::{CreateMr, MergeRequest, RepoStatus};
 
 pub mod draft;
+mod merge;
 mod publish;
+mod rebase;
+mod stray;
+
+pub use merge::Merge;
+use merge::{merge_preview, require_clean_target};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Row {
@@ -20,10 +27,19 @@ pub struct Row {
     pub checkout: String,
     pub base: ComparisonBase,
     pub commit: std::result::Result<Commit, String>,
-    pub gate: std::result::Result<gate::Status, String>,
+    pub gate: std::result::Result<gate::Status, Unusable>,
     pub target: std::result::Result<String, String>,
+    /// How many commits of the target it does not have; none from an older host, which did not count.
+    #[serde(default)]
+    pub behind: Option<std::result::Result<u32, String>>,
     pub merge: std::result::Result<Merge, String>,
     pub staged: std::result::Result<Option<draft::Staged>, String>,
+    /// The commits are in the target branch, here or as its server last had it.
+    #[serde(default)]
+    pub merged: bool,
+    /// It stands on no branch, with files or commits that are nowhere else.
+    #[serde(default)]
+    pub loose: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,14 +48,6 @@ pub struct Commit {
     pub sha: String,
     pub ahead: std::result::Result<u32, String>,
     pub clean: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Merge {
-    NoCommits,
-    AlreadyMerged,
-    FastForward { head: String, tree: Option<PathBuf> },
-    Rebase { head: String, tree: Option<PathBuf> },
 }
 
 impl Row {
@@ -96,12 +104,12 @@ pub fn review(core: &AppState, set: &Workset) -> Vec<Row> {
 fn row(core: &AppState, member: &Member) -> Row {
     let env = core.env();
     let (repo, checkout) = (Path::new(&member.repo), Path::new(&member.path));
-    let base = match member.base_ref() {
+    let base = match member.base_here(&env) {
         ComparisonBase::Selected {
             reference,
             sha: Err(_),
         } => ComparisonBase::Unavailable(if reference.starts_with("origin/") {
-            "No base: the repo has no upstream".into()
+            "No base: the repo has no default branch".into()
         } else {
             format!("No base: {reference} is missing")
         }),
@@ -125,7 +133,7 @@ fn row(core: &AppState, member: &Member) -> Row {
             .filter(|h| h == &tree.head)
             .ok_or_else(|| Error::Other("The checkout's head changed.".into()))?;
         let ahead = base_sha(&base)
-            .and_then(|sha| diff::compare_base(&env, checkout, Some(sha)))
+            .and_then(|sha| compare::with_base(&env, checkout, Some(sha)))
             .map(|c| c.ahead)
             .map_err(|e| e.to_string());
         if worktree::sha(&env, checkout, "HEAD")? != sha {
@@ -141,17 +149,51 @@ fn row(core: &AppState, member: &Member) -> Row {
     };
     let commit = committed().map_err(|e| e.to_string());
     let target = target_branch(&env, repo, &base).map_err(|e| e.to_string());
-    let gate = commit
-        .as_ref()
-        .map_err(Clone::clone)
-        .and_then(|c| gate::status(core, checkout, &c.branch, &c.sha).map_err(|e| e.to_string()));
-    let merge = commit.as_ref().map_err(Clone::clone).and_then(|c| {
-        if *c.ahead.as_ref()? == 0 && c.clean {
-            return Ok(Merge::NoCommits);
+    let stray = match &commit {
+        Err(_) if member.state == MemberState::Ready => stray::on_no_branch(&env, checkout),
+        _ => None,
+    };
+    let server = match &base {
+        ComparisonBase::Selected { reference, .. } => Some(reference.clone()),
+        ComparisonBase::Unavailable(_) => None,
+    };
+    let behind = match (member.state, &target, &server) {
+        (MemberState::Ready, Ok(target), Some(from)) => {
+            compare::behind(&env, checkout, from, target).map_err(|e| e.to_string())
         }
-        let target = target.as_ref()?;
-        merge_preview(&env, repo, c, &base, target).map_err(|e| e.to_string())
-    });
+        (MemberState::Ready, Err(why), _) => Err(why.clone()),
+        (state, ..) => Err(state.label().to_lowercase()),
+    };
+    let here = target.iter().map(|target| format!("refs/heads/{target}"));
+    let at = commit.as_ref().map(|c| &c.sha).ok();
+    let merged = at
+        .or(stray.as_ref().map(|(sha, _)| sha))
+        .is_some_and(|sha| {
+            (here.chain(server)).any(|into| ancestor(&env, repo, sha, &into).unwrap_or(false))
+        });
+    let bare = || merged && !stray::worked(&env, checkout, target.as_deref().ok());
+    let loose = (stray.as_ref())
+        .is_some_and(|(sha, clean)| !clean || !merged && !stray::on_a_branch(&env, repo, sha));
+    let gate = match &commit {
+        Ok(c) => gate::status(core, checkout, &c.branch, &c.sha),
+        Err(why) => Err(why.clone().into()),
+    };
+    let merge = match (&commit, &stray) {
+        (Ok(c), _) if c.clean && (c.ahead == Ok(0) || bare()) => Ok(Merge::NoCommits),
+        (Ok(c), _) => c
+            .ahead
+            .as_ref()
+            .and(target.as_ref())
+            .map_err(Clone::clone)
+            .and_then(|target| {
+                merge_preview(&env, repo, c, &base, target).map_err(|e| e.to_string())
+            }),
+        (Err(_), Some((_, true))) if merged => Ok(match bare() {
+            true => Merge::NoCommits,
+            false => Merge::AlreadyMerged,
+        }),
+        (Err(why), _) => Err(why.clone()),
+    };
     Row {
         repo: member.repo.clone(),
         checkout: member.path.clone(),
@@ -159,8 +201,11 @@ fn row(core: &AppState, member: &Member) -> Row {
         commit,
         gate,
         target,
+        behind: Some(behind),
         merge,
         staged,
+        merged,
+        loose,
     }
 }
 
@@ -171,48 +216,6 @@ fn base_sha(base: &ComparisonBase) -> Result<&str> {
     }
 }
 
-fn target_branch(env: &Env, repo: &Path, base: &ComparisonBase) -> Result<String> {
-    let reference = match base {
-        ComparisonBase::Selected { reference, .. } => reference,
-        ComparisonBase::Unavailable(e) => return Err(Error::Other(e.clone())),
-    };
-    let resolve = |reference: &str| {
-        out(
-            env,
-            repo,
-            &[
-                "rev-parse",
-                "--symbolic-full-name",
-                "--verify",
-                "--end-of-options",
-                reference,
-            ],
-            Kind::Read,
-        )
-    };
-    let resolved = resolve(&format!("refs/remotes/{reference}")).or_else(|_| resolve(reference))?;
-    let full = if resolved.trim_end().ends_with("/HEAD") {
-        out(
-            env,
-            repo,
-            &["symbolic-ref", "-q", resolved.trim()],
-            Kind::Read,
-        )?
-    } else {
-        resolved
-    };
-    let name = full.trim();
-    let branch = name.strip_prefix("refs/heads/").or_else(|| {
-        name.strip_prefix("refs/remotes/")?
-            .split_once('/')
-            .map(|(_, branch)| branch)
-    });
-    branch
-        .filter(|b| !b.is_empty() && *b != "HEAD")
-        .map(String::from)
-        .ok_or_else(|| Error::Other("The saved base does not name a target branch.".into()))
-}
-
 pub(super) fn ancestor(env: &Env, repo: &Path, first: &str, second: &str) -> Result<bool> {
     let found = run(
         env,
@@ -221,61 +224,10 @@ pub(super) fn ancestor(env: &Env, repo: &Path, first: &str, second: &str) -> Res
         Kind::Read,
         Opts::default(),
     )?;
-    if found.code == 1 {
-        Ok(false)
-    } else {
-        found.ok().map(|_| true)
+    match found.code {
+        1 => Ok(false),
+        _ => found.ok().map(|_| true),
     }
-}
-
-fn merge_preview(
-    env: &Env,
-    repo: &Path,
-    commit: &Commit,
-    base: &ComparisonBase,
-    target: &str,
-) -> Result<Merge> {
-    if !commit.clean {
-        return Err(Error::Other(
-            "Commit or stash the session worktree's changes first.".into(),
-        ));
-    }
-    if target == commit.branch {
-        return Err(Error::Other("The worktree is on the target branch.".into()));
-    }
-    let head = worktree::sha(env, repo, &format!("refs/heads/{target}"))?;
-    if ancestor(env, repo, &commit.sha, &head)? {
-        return Ok(Merge::AlreadyMerged);
-    }
-    let base = base_sha(base)?;
-    let ff = ancestor(env, repo, &head, &commit.sha)?;
-    if !ancestor(env, repo, base, &head)? || (!ff && !ancestor(env, repo, base, &commit.sha)?) {
-        return Err(Error::Other(format!(
-            "{target} cannot fast-forward to this commit."
-        )));
-    }
-    let tree = worktree::all_linked(env, repo)?
-        .into_iter()
-        .find(|t| t.branch.as_deref() == Some(target))
-        .map(|t| t.path);
-    if let Some(tree) = &tree {
-        require_clean_target(env, tree, target, &head)?;
-    }
-    Ok(if ff {
-        Merge::FastForward { head, tree }
-    } else {
-        Merge::Rebase { head, tree }
-    })
-}
-
-fn require_clean_target(env: &Env, tree: &Path, branch: &str, head: &str) -> Result<()> {
-    let st = status::status(env, tree)?;
-    if !clean(&st) || st.branch.as_deref() != Some(branch) || st.head.as_deref() != Some(head) {
-        return Err(Error::Other(format!(
-            "{branch}'s checkout has changes or has moved."
-        )));
-    }
-    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -373,7 +325,8 @@ fn apply_row(
             .ok_or_else(|| Error::Other(row.commit.as_ref().err().cloned().unwrap_or_default()))?;
         if current.base != expected.base
             || current.commit != expected.commit
-            || current.target != expected.target
+            // A request may go into another branch than the one the work began at.
+            || current.target != expected.target && !matches!(action, Action::Publish { .. })
         {
             return Err(Error::Other(
                 "The reviewed checkout or base changed. Review it again.".into(),
@@ -404,7 +357,7 @@ fn apply_row(
                 let mr = CreateMr {
                     title: title.clone(),
                     description: text.clone(),
-                    target_branch: (current.target)
+                    target_branch: (expected.target.clone())
                         .ok_or_else(|| Error::Other("No MR target.".into()))?,
                     draft: *draft,
                 };
@@ -416,9 +369,11 @@ fn apply_row(
                     .ok_or_else(|| Error::Other("No target branch.".into()))?;
                 publish::push(core, Path::new(&member.repo), target, &job)
             }
-            _ => Err(Error::Other(row.gate.err().unwrap_or_else(|| {
-                "The gate or checkout readiness changed. Review this repository again.".into()
-            }))),
+            _ => Err(Error::Other(
+                row.gate.err().map(String::from).unwrap_or_else(|| {
+                    "The gate or checkout readiness changed. Review this repository again.".into()
+                }),
+            )),
         }
     })
 }
@@ -444,7 +399,7 @@ fn accept(
         (Action::Merge, Merge::FastForward { head, tree }) => (head, tree, source.sha.clone()),
         (Action::Rebase, Merge::Rebase { head, tree }) => {
             (job.progress)("Rebasing session commits");
-            let sha = prepare_rebase(&env, repo, &source.sha, &head, job.cancel)?;
+            let sha = rebase::prepare(&env, repo, &source.sha, &head, job.cancel)?;
             (job.progress)("Rebase prepared");
             (head, tree, sha)
         }
@@ -549,80 +504,18 @@ fn accept(
     }
 }
 
-fn prepare_rebase(
-    env: &Env,
-    repo: &Path,
-    source: &str,
-    head: &str,
-    cancel: &Cancel,
-) -> Result<String> {
-    let tmp = tempfile::tempdir()?;
-    let path = tmp
-        .path()
-        .to_str()
-        .ok_or_else(|| Error::Other("Invalid temporary worktree path.".into()))?;
-    worktree::hookless(
-        env,
-        repo,
-        &["worktree", "add", "--detach", "-q", "--", path, source],
-    )?;
-    let result = (|| {
-        worktree::cancelled(cancel)?;
-        if let Err(error) = worktree::hookless(
-            env,
-            tmp.path(),
-            &[
-                "-c",
-                "rerere.enabled=false",
-                "-c",
-                "notes.rewrite.rebase=false",
-                "rebase",
-                "--no-update-refs",
-                "--no-autosquash",
-                "--no-autostash",
-                "--no-gpg-sign",
-                "--rebase-merges",
-                "--no-fork-point",
-                head,
-            ],
-        ) {
-            let conflicts = out(
-                env,
-                tmp.path(),
-                &["diff", "--name-only", "--diff-filter=U"],
-                Kind::Read,
-            )?;
-            if conflicts.is_empty() {
-                return Err(error);
-            }
-            return Err(Error::Other(format!(
-                "Rebase conflict in {}. Resolve it on the session branch and review again.",
-                conflicts.lines().collect::<Vec<_>>().join(", ")
-            )));
-        }
-        let sha = worktree::sha(env, tmp.path(), "HEAD")?;
-        if !ancestor(env, repo, head, &sha)? {
-            return Err(Error::Other(
-                "Rebased commits do not extend the reviewed target.".into(),
-            ));
-        }
-        Ok(sha)
-    })();
-    worktree::hookless(env, repo, &["worktree", "remove", "--force", "--", path])?;
-    result
-}
-
 #[cfg(test)]
 mod tests {
+    use crate::state::Cancel;
     use std::fs;
+    use std::path::PathBuf;
 
     use super::*;
     use crate::git::testutil::Sandbox;
     use crate::processes::{self, Definition};
-    use crate::sessions;
-    use crate::sessions::Job;
+    use crate::sessions::{self, Job};
 
-    fn fixture() -> (Sandbox, String, Workset, PathBuf, PathBuf) {
+    pub(super) fn fixture() -> (Sandbox, String, Workset, PathBuf, PathBuf) {
         let sb = Sandbox::new();
         let repo = sb.clone_pair("api").canonicalize().unwrap();
         let ws = sb.state.save_workspace("Office".into(), None).unwrap();
@@ -650,25 +543,55 @@ mod tests {
     }
 
     #[test]
-    fn a_repo_without_an_upstream_has_no_base() {
+    fn without_a_server_work_goes_to_the_local_default_branch() {
         let sb = Sandbox::new();
-        let repo = sb.clone_pair("api").canonicalize().unwrap();
-        sb.git(&repo, &["remote", "remove", "origin"]);
         let ws = sb.state.save_workspace("Office".into(), None).unwrap();
-        sb.state
-            .add_folder(Some(ws.clone()), repo.display().to_string())
-            .unwrap();
-        let tree = sb.path("topic");
-        sb.git(
-            &repo,
-            &["worktree", "add", "-qb", "topic", tree.to_str().unwrap()],
-        );
-        let set = sessions::adopt(&sb.state, &ws, "Topic", &[tree.display().to_string()]).unwrap();
-        let row = review(&sb.state, &set).pop().unwrap();
-        let no_base = "No base: the repo has no upstream";
-        assert!(matches!(&row.base, ComparisonBase::Unavailable(e) if e == no_base));
-        assert_eq!(row.target, Err(no_base.into()));
-        assert_eq!(row.merge, Err(no_base.into()));
+        for (name, target) in [("api", "main"), ("web", "trunk")] {
+            let repo = sb.clone_pair(name).canonicalize().unwrap();
+            sb.git(&repo, &["remote", "remove", "origin"]);
+            sb.git(&repo, &["branch", "-qM", target]);
+            let folder = repo.display().to_string();
+            sb.state.add_folder(Some(ws.clone()), folder).unwrap();
+            let start = |branch: &str| {
+                let tree = sb.path(&format!("{name}-{branch}"));
+                sb.git(
+                    &repo,
+                    &["worktree", "add", "-qb", branch, tree.to_str().unwrap()],
+                );
+                let paths = [tree.display().to_string()];
+                let set = sessions::adopt(&sb.state, &ws, branch, &paths).unwrap();
+                sb.commit(&tree, branch, "one", "first");
+                (set, tree)
+            };
+            let (set, tree) = start("topic");
+            let (mut old, old_tree) = start("old");
+            // A mission of 0.11.2 kept no base it could use.
+            old.members[0].comparison_base = Some(ComparisonBase::Selected {
+                reference: "origin/HEAD".into(),
+                sha: Err("unknown revision".into()),
+            });
+
+            let row = review(&sb.state, &set).pop().unwrap();
+            assert_eq!(row.target.as_deref(), Ok(target));
+            assert_eq!(row.commit.as_ref().unwrap().ahead, Ok(1));
+            assert!(row.can_merge() && !row.merged, "{row:?}");
+            let selected = row.selection().unwrap();
+            let merged = perform(&sb, &ws, &set.id, &selected, Action::Merge);
+            assert_eq!(merged, Outcome::Merged);
+            let sha = sb.git(&tree, &["rev-parse", "HEAD"]);
+            assert_eq!(sb.git(&repo, &["rev-parse", target]), sha);
+            assert_eq!(review(&sb.state, &set)[0].merge, Ok(Merge::AlreadyMerged));
+            std::fs::write(tree.join("notes"), "later").unwrap();
+            assert!(review(&sb.state, &set)[0].merged);
+
+            let row = review(&sb.state, &old).pop().unwrap();
+            assert_eq!(row.target.as_deref(), Ok(target));
+            assert!(row.can_rebase(), "{row:?}");
+            sb.git(&old_tree, &["rebase", "-q", target]);
+            let head = sb.git(&old_tree, &["rev-parse", "HEAD"]);
+            sb.git(&repo, &["merge", "-q", "--ff-only", &head]);
+            assert_eq!(review(&sb.state, &old)[0].merge, Ok(Merge::AlreadyMerged));
+        }
     }
 
     #[test]
@@ -691,6 +614,7 @@ mod tests {
 
         sb.git(&repo, &["update-ref", "refs/remotes/origin/main", &second]);
         let preview = review(&sb.state, &set).pop().unwrap();
+        assert!(preview.merged, "its server has it");
         assert_eq!(preview.commit.as_ref().unwrap().ahead, Ok(2));
         assert!(matches!(
             perform(

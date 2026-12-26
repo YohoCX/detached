@@ -15,7 +15,7 @@ use kernel::blocking;
 use kernel::calls::{CommitComparison, CommitView, FileData, FileSource, Scope};
 use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::workspace::Workspace;
-use kit::basis::{Icon, code, row, tiny};
+use kit::basis::{Icon, row, tiny};
 use kit::code::EditorState;
 use kit::controls::{Button, button, icon_button};
 use kit::highlight::Language;
@@ -347,10 +347,10 @@ impl QuickLook {
             Loaded::Loading => "Loading…".into(),
             Loaded::Diff(_) => "Diff".into(),
             Loaded::Code { lang, bytes, .. } => {
-                format!("{lang} · {}", kit::fmt::human_bytes(*bytes))
+                format!("{lang} · {}", kit::fmt::human_bytes(*bytes as u64))
             }
             Loaded::Markdown { bytes, .. } => {
-                format!("Markdown · {}", kit::fmt::human_bytes(*bytes))
+                format!("Markdown · {}", kit::fmt::human_bytes(*bytes as u64))
             }
             Loaded::Image { ext, .. } => format!("Image · {}", ext.to_ascii_uppercase()),
             Loaded::Commit(preview) => {
@@ -380,7 +380,7 @@ impl QuickLook {
                 .child(step("ql.next", Icon::Next, "Next", 1))
         });
         row()
-            .children(status.map(|s| code(util::letter(s)).tone(util::tone(s))))
+            .children(status.map(|s| tiny(util::word(s)).tone(util::tone(s))))
             .child(tiny(self.meta()).faint())
             .children(steps)
     }
@@ -506,7 +506,7 @@ fn load_file(scope: &Scope, cx: &App, source: FileSource) -> Task<RawLoaded> {
                 Ok(FileData::Content(Content::TooLarge { size })) => {
                     RawLoaded::Placeholder(format!(
                         "File too large to preview ({}).",
-                        kit::fmt::human_bytes(size as usize)
+                        kit::fmt::human_bytes(size)
                     ))
                 }
                 Ok(FileData::Content(Content::Missing)) => {

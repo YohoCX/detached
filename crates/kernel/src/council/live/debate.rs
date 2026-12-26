@@ -160,20 +160,11 @@ impl Council {
                 };
                 let brief = brief::rebut(&p.rebuttal, &f.role, &ctx);
                 let name = debate::rebut_name(round, &f.name);
-                (name, f.role.name.clone(), f.seat.model(), brief)
+                (name, f.seat.clone(), brief)
             })
             .collect();
-        for (name, role, model, brief) in add {
-            self.add(
-                p,
-                &name,
-                &role,
-                Stage::Rebut,
-                &model,
-                brief,
-                (None, vec![]),
-                cx,
-            );
+        for (name, seat, brief) in add {
+            self.add(&name, Stage::Rebut, &seat, brief, (None, vec![]), cx);
         }
         self.schedule(cx);
     }
@@ -220,14 +211,11 @@ impl Council {
             &self.state.facts,
             &changes,
         );
-        let model = p.mode.synthesizer.clone().unwrap_or_else(|| "opus".into());
-        let role = p.synthesizer.name.clone();
+        let seat = p.mode.after(&p.synthesizer.name);
         self.add(
-            p,
             "synthesize",
-            &role,
             Stage::Synthesize,
-            &model,
+            seat,
             brief,
             (None, vec![]),
             cx,

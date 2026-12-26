@@ -294,6 +294,10 @@ fn letting_others_in_starting_at_login_and_relays_change_at_once(cx: &mut TestAp
 
     wait_until(app, |cx| ready(cx, "network.public"));
     app.update(|w, cx| w.within(("network.relay", 0usize)).click("remove", cx));
+    app.click("network.sure.cancel");
+    assert_eq!(relays().owned.len(), 1);
+    app.update(|w, cx| w.within(("network.relay", 0usize)).click("remove", cx));
+    app.click("network.sure.go");
     wait_until(app, |_| relays().owned.is_empty());
 }
 
@@ -419,6 +423,23 @@ fn a_machine_shuts_others_out_and_forgets_this_one(cx: &mut TestAppContext) {
         cx.find(("machines.machine", 1usize)).is_none()
             && cx.update(|_, cx| remote::hosts(cx).is_empty())
     });
+}
+
+#[gpui_kit::test]
+fn a_machine_that_never_answered_is_not_called_empty(cx: &mut TestAppContext) {
+    let app = &mut open_app(cx);
+    app.update(|_, cx| {
+        let silent = || std::future::ready(Err(Error::Other("Refused".into())));
+        let host = Remote::connect("machine-1".into(), "ws".into(), silent, cx);
+        remote::register_host("Studio".into(), host, cx);
+    });
+    open_machines(app);
+    let work = app.update(|w, _| {
+        let row = w.within(there()).try_find("machine.row");
+        row.and_then(|r| r.label().map(String::from))
+    });
+    let shows = "What is on it shows once it answers";
+    assert_eq!(work.as_deref(), Some(shows));
 }
 
 #[gpui_kit::test]

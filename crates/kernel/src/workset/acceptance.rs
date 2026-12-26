@@ -328,11 +328,6 @@ pub(crate) fn start(
                     }
                     if let Outcome::Failed(e) | Outcome::Published(Err(e)) = outcome {
                         let name = Workspace::get(cx).name_of_in(&scope, &row.repo);
-                        let name = if name == row.repo {
-                            name.rsplit(['/', '\\']).next().unwrap_or(name)
-                        } else {
-                            name
-                        };
                         let title = format!("{failed} {name}");
                         Activity::global(cx).update(cx, |a, cx| {
                             a.notify_with_details(
@@ -489,16 +484,20 @@ mod tests {
             loads,
             "activation without changes does not reload"
         );
-        cx.update(invalidate::deactivated);
-        cx.update(invalidate::activated);
-        wait_until(cx, settled);
-        cx.run_until_parked();
-        wait_until(cx, settled);
-        assert_eq!(
-            cx.read(|cx| interest.read(cx).loads()),
-            loads + 2,
-            "deactivated + activated reloads once per subscribed repo status"
-        );
+        for (minutes, more) in [(1, 0), (10, 2)] {
+            cx.update(invalidate::deactivated);
+            cx.executor()
+                .advance_clock(Duration::from_secs(minutes * 60));
+            cx.update(invalidate::activated);
+            wait_until(cx, settled);
+            cx.run_until_parked();
+            wait_until(cx, settled);
+            assert_eq!(
+                cx.read(|cx| interest.read(cx).loads()),
+                loads + more,
+                "a long absence alone reloads what is watched, once per repo"
+            );
+        }
 
         let git = |dir: &std::path::Path, args: &[&str]| {
             // A CI runner has no git identity.

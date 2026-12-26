@@ -162,7 +162,7 @@ impl Rounds {
     }
 
     /// The next round of a live task: a gate on its subject, carrying the owner's trust choice,
-    /// person-set budget and "Codex verifies" from the round before.
+    /// person-set budget and who was chosen from the round before.
     pub fn next(&self, task: &str) -> Option<Start> {
         let runs = self.records.iter().filter(|((t, _), _)| t == task);
         let last = runs.max_by_key(|((_, run), s)| (s.at, run.clone()))?.1;
@@ -179,6 +179,7 @@ impl Rounds {
             untrusted: started.untrusted,
             budget: started.budget.filter(|_| started.ask.is_none()),
             codex: started.codex,
+            who: started.who.clone(),
             ..run::again(s)
         })
     }
@@ -227,39 +228,6 @@ impl Rounds {
         }
         norm(&started.subject.repo) == norm(checkout)
     }
-
-    pub fn open_finding_count(
-        &self,
-        checkout: &str,
-        session: Option<&str>,
-        include_running: bool,
-        cx: &App,
-    ) -> usize {
-        self.tasks
-            .iter()
-            .filter_map(|(task, e)| {
-                Some((
-                    task,
-                    e.track.as_ref().filter(|t| include_running || !t.running)?,
-                ))
-            })
-            .flat_map(|(task, track)| {
-                track.threads.iter().filter_map(move |th| {
-                    if !matches!(th.fate, Fate::Open | Fate::FixReady) {
-                        return None;
-                    }
-                    let round = track
-                        .rounds
-                        .iter()
-                        .zip(&th.marks)
-                        .rev()
-                        .find_map(|(r, mark)| mark.as_ref()?.finding().map(|_| r))?;
-                    self.belongs_to(task, round, checkout, session, cx)
-                        .then_some(())
-                })
-            })
-            .count()
-    }
 }
 
 pub fn rounds(cx: &mut App, repo: &str) -> Entity<Resource<Rounds>> {
@@ -271,9 +239,11 @@ pub fn rounds_view(cx: &mut App, repo: &str, read_only: bool) -> Entity<Resource
 }
 
 pub fn loaded_rounds<'a>(cx: &'a App, repo: &str) -> Option<&'a Rounds> {
-    let workspace = Workspace::get(cx);
-    let scope = workspace.scope().id();
-    let repo = workspace.path_key_in(scope, repo);
+    loaded_rounds_in(cx, Workspace::get(cx).scope_id(), repo)
+}
+
+pub(crate) fn loaded_rounds_in<'a>(cx: &'a App, scope: &ScopeId, repo: &str) -> Option<&'a Rounds> {
+    let repo = Workspace::get(cx).path_key_in(scope, repo);
     let rounds = resource::find_named::<Rounds>(cx, scope, &format!("council.false\0{repo}"))?;
     let value = rounds.read(cx);
     value.value.as_ref().filter(|_| value.error.is_none())
@@ -491,6 +461,7 @@ mod scoping_tests {
             depth: Default::default(),
             lenses: vec![],
             session: session.map(str::to_owned),
+            who: Default::default(),
         };
         let state = State::replay(&[(1, Event::RunStarted(Box::new(started)))]);
         Rounds {

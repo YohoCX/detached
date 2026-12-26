@@ -92,9 +92,12 @@ impl RenderOnce for Segmented {
                 .rounded_full()
                 .text_color(if picked { c.t1 } else { c.t2 })
                 .when(picked, |o| o.bg(c.sel).tab_stop(true).track_focus(&held))
-                .when(!picked && !off, |o| {
-                    o.cursor_pointer().hover(|s| s.bg(c.hov).text_color(c.t1))
+                // The picked one too, or its text stays bright once another is picked.
+                .when(!off, |o| {
+                    let ground = if picked { c.sel } else { c.hov };
+                    o.hover(|s| s.bg(ground).text_color(c.t1))
                 })
+                .when(!picked && !off, |o| o.cursor_pointer())
                 .children(picked.then(|| ring(&held, corner, window, cx)).flatten())
                 .children(reached)
                 .child(small(option).strong())

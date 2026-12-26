@@ -4,9 +4,32 @@ use detached_core::error::Result;
 use gpui::App;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 pub(crate) type ChatDeltas = BTreeMap<String, BTreeMap<String, Transcript>>;
+
+/// A session's rows; whoever takes them to write counts as having changed them.
+#[derive(Debug, Default)]
+pub struct Rows {
+    items: Vec<Item>,
+    writes: u64,
+}
+
+impl Deref for Rows {
+    type Target = Vec<Item>;
+
+    fn deref(&self) -> &Vec<Item> {
+        &self.items
+    }
+}
+
+impl DerefMut for Rows {
+    fn deref_mut(&mut self) -> &mut Vec<Item> {
+        self.writes += 1;
+        &mut self.items
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Transcripts {
@@ -18,6 +41,8 @@ pub(crate) struct Transcripts {
 struct Baseline {
     items: Vec<Item>,
     revision: u64,
+    /// The writes to the rows and, of them, the appends to the last one, as of `items`.
+    read: (u64, u64),
     seen: bool,
 }
 
@@ -28,7 +53,7 @@ impl Transcripts {
             .entry((owner.into(), s.entry_id.clone()))
             .or_default();
         previous.seen = true;
-        let items = previous.diff(&s.items);
+        let items = previous.follow(&s.items, s.last_item_rev);
         Snapshot::capture(s, Some(items), cx)
     }
 
@@ -83,10 +108,22 @@ fn text(item: &mut Item) -> Option<&mut String> {
 }
 
 impl Baseline {
-    fn diff(&mut self, items: &[Item]) -> Transcript {
+    fn follow(&mut self, rows: &Rows, appends: u64) -> Transcript {
+        let before = std::mem::replace(&mut self.read, (rows.writes, appends));
+        let from = match rows.writes - before.0 {
+            0 => rows.len(),
+            writes if writes == appends - before.1 => rows.len().saturating_sub(1),
+            _ => 0,
+        };
+        self.diff(rows, from)
+    }
+
+    /// Rows before `from` did not change.
+    fn diff(&mut self, items: &[Item], from: usize) -> Transcript {
         let keep = self.items.len().min(items.len());
         let mut edits = Vec::new();
-        for (index, (old, new)) in self.items.iter_mut().zip(items).enumerate() {
+        let pairs = self.items.iter_mut().zip(items).enumerate();
+        for (index, (old, new)) in pairs.skip(from) {
             if old == new {
                 continue;
             }
@@ -221,12 +258,12 @@ mod tests {
             let mut before = Baseline::default();
             let (mut mirror, mut revision) = (Vec::new(), 0);
             before
-                .diff(&host)
+                .diff(&host, 0)
                 .apply(&mut mirror, &mut revision)
                 .unwrap();
             text(&mut host[1]).unwrap().push_str(" 🐈");
             host.push(Item::Note("done".into()));
-            let bytes = crate::calls::encode(&before.diff(&host)).unwrap();
+            let bytes = crate::calls::encode(&before.diff(&host, 0)).unwrap();
             assert!(
                 bytes.len() < 200,
                 "{} bytes for a {size}-byte row",
@@ -241,6 +278,26 @@ mod tests {
     }
 
     #[test]
+    fn only_the_rows_written_since_the_last_look_are_compared() {
+        let mut rows = Rows::default();
+        rows.extend([Item::Note("first".into()), Item::Text("tail".into())]);
+        let mut before = Baseline::default();
+        before.follow(&rows, 0);
+        // What a full comparison would find and send.
+        before.items[0] = Item::Note("other".into());
+        assert!(before.follow(&rows, 0).delta.is_none());
+
+        text(rows.last_mut().unwrap()).unwrap().push_str(" more");
+        let tail = before.follow(&rows, 1).delta.unwrap();
+        assert_eq!(tail.edits.len(), 1);
+        assert!(matches!(&tail.edits[0], (1, Edit::Append { text, .. }) if text == " more"));
+
+        rows[1] = Item::Note("written".into());
+        let all = before.follow(&rows, 1).delta.unwrap();
+        assert_eq!(all.edits.len(), 2);
+    }
+
+    #[test]
     fn skipped_edit_requires_a_reset_that_preserves_old_rows() {
         let mut host = vec![
             Item::Note("earlier".into()),
@@ -250,21 +307,21 @@ mod tests {
         let mut before = Baseline::default();
         let (mut mirror, mut revision) = (Vec::new(), 0);
         before
-            .diff(&host)
+            .diff(&host, 0)
             .apply(&mut mirror, &mut revision)
             .unwrap();
         host[0] = Item::Error("edited".into());
         host.truncate(2);
-        let missed = before.diff(&host);
+        let missed = before.diff(&host, 0);
         host.push(Item::Text("new".into()));
-        let next = before.diff(&host);
+        let next = before.diff(&host, 0);
         assert!(next.clone().apply(&mut mirror, &mut revision).is_err());
         missed.apply(&mut mirror, &mut revision).unwrap();
         next.apply(&mut mirror, &mut revision).unwrap();
         assert_eq!(mirror, host);
         host.remove(0);
         Baseline::default()
-            .diff(&host)
+            .diff(&host, 0)
             .apply(&mut mirror, &mut revision)
             .unwrap();
         assert_eq!(mirror, host);
@@ -277,7 +334,7 @@ mod tests {
         let (mut mirror, mut revision) = (Vec::new(), 0);
         assert_eq!(
             before
-                .diff(&host)
+                .diff(&host, 0)
                 .apply(&mut mirror, &mut revision)
                 .unwrap(),
             ItemChange::Structural
@@ -285,7 +342,7 @@ mod tests {
         // No-op diff.
         assert_eq!(
             before
-                .diff(&host)
+                .diff(&host, 0)
                 .apply(&mut mirror, &mut revision)
                 .unwrap(),
             ItemChange::None
@@ -294,7 +351,7 @@ mod tests {
         text(&mut host[1]).unwrap().push_str("hello");
         assert_eq!(
             before
-                .diff(&host)
+                .diff(&host, 0)
                 .apply(&mut mirror, &mut revision)
                 .unwrap(),
             ItemChange::Structural
@@ -303,7 +360,7 @@ mod tests {
         text(&mut host[1]).unwrap().push_str(" world");
         assert_eq!(
             before
-                .diff(&host)
+                .diff(&host, 0)
                 .apply(&mut mirror, &mut revision)
                 .unwrap(),
             ItemChange::LastDelta
@@ -312,7 +369,7 @@ mod tests {
         host.push(Item::Thought("step".into()));
         assert_eq!(
             before
-                .diff(&host)
+                .diff(&host, 0)
                 .apply(&mut mirror, &mut revision)
                 .unwrap(),
             ItemChange::Structural
@@ -321,7 +378,7 @@ mod tests {
         text(&mut host[2]).unwrap().push_str(" 2");
         assert_eq!(
             before
-                .diff(&host)
+                .diff(&host, 0)
                 .apply(&mut mirror, &mut revision)
                 .unwrap(),
             ItemChange::LastDelta
@@ -330,7 +387,7 @@ mod tests {
         text(&mut host[1]).unwrap().push('!');
         assert_eq!(
             before
-                .diff(&host)
+                .diff(&host, 0)
                 .apply(&mut mirror, &mut revision)
                 .unwrap(),
             ItemChange::Structural

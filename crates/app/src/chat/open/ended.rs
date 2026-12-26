@@ -1,0 +1,103 @@
+//! Ending a chat: what was said in it goes to History, and Undo takes it back.
+
+use gpui_kit::{App, Task, Window};
+use kernel::activity::{self, Notice, ToastAction};
+use kernel::calls::{HistoryEdit, ScopeId};
+use kernel::chat::provider;
+use kernel::doc::Doc;
+use kernel::workspace::Workspace;
+
+use super::history::SessionChat;
+use crate::chat::tabs::Tab;
+use crate::dock;
+
+impl SessionChat {
+    pub fn end(&self, window: &mut Window, cx: &mut App) {
+        let scope = Workspace::get(cx).scope().clone();
+        let said = self.history(cx).map(|h| h.edit);
+        let title = self.title(cx);
+        let done = match (&self.tab.chat, &said) {
+            (Some(chat), _) => scope.end_chat(cx, chat.read(cx).id().into(), said.clone()),
+            (None, Some(said)) => scope.edit_chat_history(cx, said.clone()),
+            (None, None) => Task::ready(Ok(())),
+        };
+        let Tab {
+            owner,
+            repo,
+            n,
+            chat,
+            ..
+        } = self.tab.clone();
+        crate::spawn_window(window, cx, async move |cx| {
+            let done = done.await;
+            _ = cx.update(|window, cx| {
+                if let Err(e) = done {
+                    return activity::say(e.to_string(), true, cx);
+                }
+                // A draft over another machine's chat is kept here.
+                if let (Some(chat), Some(said)) = (chat, &said) {
+                    chat.update(cx, |chat, cx| chat.put_by(&said.id, cx));
+                }
+                if scope.id().is_local() {
+                    dock::close_chat(owner.as_ref(), &Doc::Chat { repo, n }, window, cx);
+                }
+                if let Some(edit) = said {
+                    let back = ToastAction::BringBackChat {
+                        scope: scope.id().clone(),
+                        owner,
+                        edit,
+                    };
+                    let notice = Notice {
+                        title: format!("{title} is in History"),
+                        action: Some(("Undo".into(), back)),
+                        duration_ms: Some(10_000),
+                        ..Default::default()
+                    };
+                    activity::notify(notice, cx);
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+/// Takes the chat of `edit` back out of History and shows it.
+pub(in crate::chat) fn bring_back(
+    id: &ScopeId,
+    owner: Option<(String, String)>,
+    mut edit: HistoryEdit,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(scope) = Workspace::get(cx).scope_in(id).cloned() else {
+        return;
+    };
+    edit.archived = Some(false);
+    let done = scope.edit_chat_history(cx, edit.clone());
+    crate::spawn_window(window, cx, async move |cx| {
+        let done = done.await;
+        _ = cx.update(|_, cx| {
+            if let Err(e) = done {
+                return activity::say(e.to_string(), true, cx);
+            }
+            if Workspace::get(cx).scope().id() != scope.id() {
+                return;
+            }
+            let chat = SessionChat {
+                past: Some((provider(&edit.provider), edit.id, None)),
+                tab: Tab {
+                    owner,
+                    repo: edit.repo,
+                    n: 0,
+                    place: String::new(),
+                    chat: None,
+                },
+                past_only: true,
+                worker: None,
+                conductor: false,
+            };
+            chat.open(cx);
+        });
+    })
+    .detach();
+}

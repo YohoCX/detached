@@ -7,7 +7,7 @@ covers:
 
 ## Purpose
 `settings.json` in the config directory: workspaces, per-repo accounts and MR remotes, the git path,
-file nesting, and every module's block under its own top-level key. `AppState::update` is its only
+and every module's block under its own top-level key. `AppState::update` is its only
 writer; the kernel reads it through a snapshot that reloads when `revision()` moved
 (docs/decisions/2026-12-07-kernel.md, [kernel::workspace](../../kernel/src/workspace.md)).
 Text size is read here too; see [appearance](../../app/src/appearance.md).
@@ -22,7 +22,7 @@ Text size is read here too; see [appearance](../../app/src/appearance.md).
 - `AppState::set_block(name, value)`, `change_block::<T>(name, edit)`: a module's block.
 - Workspaces: `add_folder`, `remove_folder`, `exclude_repo`, `include_repo`, `save_workspace`,
   `remove_workspace`, `assign_ids`, `list_repos(id)`, `all_repos()` (one repo listed once).
-- `set_repo_account`, `set_forge_account`, `set_mr_remote`, `set_file_nesting`: `None` removes.
+- `set_repo_account`, `set_forge_account`, `set_mr_remote`: `None` removes.
 - `set_git_path(path)`: saves and swaps the live `Env`; returns its `EnvInfo`.
 - `keymap_overrides()`, `read_keymap()`: `keymap.json`, read only.
 

@@ -60,12 +60,6 @@ pub fn set_pipe_opener(opener: impl Fn(&Invitation) -> Result<Pipe> + 'static, c
     cx.default_global::<PairConfig>().pipe_opener = Some(Rc::new(opener));
 }
 
-pub fn clear_pipe_opener(cx: &mut App) {
-    if cx.has_global::<PairConfig>() {
-        cx.global_mut::<PairConfig>().pipe_opener = None;
-    }
-}
-
 fn pipe_opener(cx: &App) -> Option<PipeOpener> {
     cx.try_global::<PairConfig>()?.pipe_opener.clone()
 }
@@ -126,7 +120,7 @@ pub fn open_invite(window: &mut Window, cx: &mut App) {
             remote: host.remote,
         },
         None => InviteTarget::Local {
-            name: default_host_name(),
+            name: own_name(),
             host_id: None,
             workspace: Workspace::get(cx).local_id().workspace.clone(),
         },
@@ -359,27 +353,9 @@ pub(crate) fn countdown(remaining: Duration) -> String {
     format!("The code works for {left}")
 }
 
-pub(crate) fn this_device_label() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "This Mac"
-    } else {
-        "This device"
-    }
-}
-
-pub(crate) fn default_device_name() -> String {
-    detached_core::os::host_name().unwrap_or_else(|| {
-        if cfg!(target_os = "macos") {
-            "My Mac"
-        } else {
-            "This computer"
-        }
-        .into()
-    })
-}
-
-pub(crate) fn default_host_name() -> String {
-    detached_core::os::host_name().unwrap_or_else(|| "This computer".into())
+/// What this computer is called on others.
+pub(crate) fn own_name() -> String {
+    detached_core::os::host_name().unwrap_or_else(|| "My computer".into())
 }
 
 pub fn qr_matrix(data: &[u8]) -> Result<QrMatrix> {
@@ -422,7 +398,6 @@ mod tests {
         let decoded = Invitation::decode(&wrapped).unwrap();
         assert_eq!(decoded, inv);
         assert_eq!(decoded.fingerprint(), fingerprint_for(&key.to_string()));
-        assert_eq!(decoded.route_label(), "relay.example.dev");
         assert!(endpoint_addr(&decoded).is_some());
 
         assert!(Invitation::decode("").is_err());

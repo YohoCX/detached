@@ -38,6 +38,20 @@ fn find_goes_through_what_was_said_and_opens_folded_work(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn find_stands_in_the_menu_of_the_mission_and_opens_from_anywhere(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    say(cx, "say We echo a word");
+    wait_for_item(cx, "We echo a word");
+    idle(cx);
+    cx.click("mission.more");
+    cx.click("find.here");
+    find_opens(cx);
+    cx.update(|w, cx| w.blur(cx));
+    act(cx, "find.here");
+    find_opens(cx);
+}
+
+#[gpui_kit::test]
 fn find_goes_to_what_was_refused_and_not_to_its_hidden_step(cx: &mut TestAppContext) {
     let cx = &mut open_seeded(cx, step_by_step);
     say(cx, ASK);

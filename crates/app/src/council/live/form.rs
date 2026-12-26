@@ -2,11 +2,14 @@
 
 mod modes;
 mod steps;
+mod who;
 
 use std::time::Duration;
 
-use detached_core::council::mode;
+use detached_core::council::mode::{self, Seat};
 use detached_core::council::run::{Over, Preview, Start};
+use detached_core::council::seats::Choice;
+use detached_core::limits::Snapshot;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
@@ -24,6 +27,7 @@ use kit::patterns::sheet;
 use kit::tokens::space;
 
 use super::current_route;
+use crate::repos::{Chosen, all_names, branch_pick};
 use crate::window;
 
 use modes::SUBJECTS;
@@ -34,6 +38,8 @@ const DEBOUNCE: Duration = Duration::from_millis(300);
 /// Subject prefilled when opening Council's start form from another view.
 #[derive(Clone, Debug)]
 pub enum Prefill {
+    /// The branch checked out in the repository, against this base.
+    Branch(String),
     Mr(u64),
     Document(String),
 }
@@ -62,28 +68,29 @@ pub(in crate::council) struct Form {
     /// Its index in `SUBJECTS`.
     kind: usize,
     mode: &'static str,
-    branch: Entity<FieldState>,
-    base: Entity<FieldState>,
+    branch: String,
+    base: String,
     /// An MR's or an issue's number, a document's path or the question.
     item: Entity<FieldState>,
     budget: Entity<FieldState>,
     untrusted: bool,
-    /// Codex verifies first.
-    codex: bool,
-    /// Step 3 shows the verifier and the budget.
-    change: bool,
+    who: Choice,
+    /// Who a mode seats, as last heard; empty from a machine that lets nobody choose.
+    seats: Option<(&'static str, Vec<Seat>)>,
+    quota: Interest<Snapshot>,
     preview: Option<Result<Preview, String>>,
+    /// The machine has answered for what the form says now.
+    checked: bool,
     rounds: Interest<Rounds>,
     busy: bool,
     /// Bumped by each check and edit; a preview lands only if it is still the latest.
     generation: u32,
-    synced_branch: Option<String>,
     typing: Option<Task<()>>,
     /// Holds words of the owner that no run has taken yet.
     pub(in crate::council) typed: bool,
     _repo: Option<Subscription>,
     _settings: Subscription,
-    _inputs: Vec<Subscription>,
+    _item: Subscription,
     _tasks: Vec<Task<()>>,
 }
 
@@ -95,9 +102,13 @@ impl Form {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let branch_val = repo_branch(cx, scope.id(), &repo);
+        let branch = repo_branch(cx, scope.id(), &repo);
+        let base = match &prefill {
+            Some(Prefill::Branch(base)) => base.clone(),
+            _ => "main".into(),
+        };
         let (kind, item_val) = match prefill {
-            None => (0, String::new()),
+            None | Some(Prefill::Branch(_)) => (0, String::new()),
             Some(Prefill::Mr(number)) => (1, number.to_string()),
             Some(Prefill::Document(path)) => (3, path),
         };
@@ -109,10 +120,6 @@ impl Form {
                     .default_value(text)
             })
         };
-        let (branch, base) = (
-            input(&branch_val, "Branch", window, cx),
-            input("main", "Base", window, cx),
-        );
         let item = input(
             &item_val,
             "MR or issue number, the document's path, or your question",
@@ -120,48 +127,33 @@ impl Form {
             cx,
         );
         let budget = input("", "Budget in tokens (optional)", window, cx);
-        let _inputs = [&branch, &base, &item]
-            .into_iter()
-            .map(|i| {
-                cx.subscribe(i, |f: &mut Form, input, e: &FieldEvent, cx| {
-                    if matches!(e, FieldEvent::Change) {
-                        if input == f.branch
-                            && f.synced_branch.take().as_deref()
-                                == Some(input.read(cx).value().as_str())
-                        {
-                            return;
-                        }
-                        f.typed = true;
-                        f.edited(cx)
-                    }
-                })
-            })
-            .collect();
-        let waiting_status = branch_val.is_empty()
+        let _item = cx.subscribe(&item, |f: &mut Form, _, e: &FieldEvent, cx| {
+            if matches!(e, FieldEvent::Change) {
+                f.typed = true;
+                f.edited(cx)
+            }
+        });
+        let waiting_status = branch.is_empty()
             && Repo::get_in(cx, scope.id(), &repo).is_some_and(|r| r.status().is_none());
         let _repo = waiting_status
             .then(|| Workspace::get(cx).repo_in(scope.id(), &repo).cloned())
             .flatten()
             .map(|entity| {
-                cx.observe_in(&entity, window, |f: &mut Form, repo, window, cx| {
+                cx.observe(&entity, |f: &mut Form, repo, cx| {
                     let Some(current) = repo.read(cx).status().map(|s| s.branch.clone()) else {
                         return;
                     };
                     f._repo = None;
-                    let (empty, waiting) = {
-                        let branch = f.branch.read(cx).value();
-                        (branch.is_empty(), branch.trim().is_empty())
-                    };
-                    if empty && let Some(current) = current {
-                        f.synced_branch = Some(current.clone());
-                        f.branch
-                            .update(cx, |i, cx| i.set_value(current, window, cx));
+                    if !f.branch.is_empty() {
+                        return;
                     }
-                    if f.kind != 1 && f.typing.is_none() && waiting {
+                    f.branch = current.unwrap_or_default();
+                    if f.kind != 1 && f.typing.is_none() {
                         f.check(cx);
                     }
                 })
             });
+        let quota = kernel::session::limits::get(cx, scope.clone());
         let mut f = Form {
             branch,
             base,
@@ -173,43 +165,54 @@ impl Form {
             kind,
             mode: SUBJECTS[kind].1[0].0,
             untrusted: false,
-            codex: false,
-            change: false,
+            who: Choice::default(),
+            seats: None,
+            quota: Interest::shared_view(quota, cx),
             preview: None,
+            checked: false,
             busy: false,
             generation: 0,
-            synced_branch: None,
             typing: None,
             typed: false,
             _repo,
             _settings: cx.observe(&Settings::global(cx), |this: &mut Form, _, cx| {
                 this.check(cx)
             }),
-            _inputs,
+            _item,
             _tasks: vec![],
         };
+        f.recall(cx);
         f.check(cx);
         f
     }
 
-    fn start(&self, cx: &App) -> Result<Start, String> {
+    /// Another way for the same subject, with who was chosen for it the last time.
+    fn go(&mut self, mode: &'static str, cx: &mut Context<Self>) {
+        self.mode = mode;
+        self.recall(cx);
+        self.look(cx);
+    }
+
+    /// What it would start, over the branch while `item` is missing, and what is missing.
+    fn start(&self, cx: &App) -> (Start, Option<String>) {
         let text = |i: &Entity<FieldState>| i.read(cx).value().trim().to_string();
-        let (item, branch) = (text(&self.item), text(&self.branch));
+        let (item, branch) = (text(&self.item), self.branch.clone());
         let number = || item.trim_start_matches(['!', '#']).parse::<u64>();
         let over = match self.kind {
-            0 => Over::Branch,
-            1 => Over::Mr(number().map_err(|_| "Enter the MR's number")?),
-            2 => Over::Issue(number().map_err(|_| "Enter the issue's number")?),
-            3 if item.is_empty() => return Err("Enter the document's path".into()),
-            3 => Over::Document(item),
-            _ if item.is_empty() => return Err("Enter your question".into()),
-            _ => Over::Question(item),
+            0 => Ok(Over::Branch),
+            1 => number().map(Over::Mr).map_err(|_| "Enter the MR's number"),
+            2 => (number().map(Over::Issue)).map_err(|_| "Enter the issue's number"),
+            3 if item.is_empty() => Err("Enter the document's path"),
+            3 => Ok(Over::Document(item)),
+            _ if item.is_empty() => Err("Enter your question"),
+            _ => Ok(Over::Question(item)),
         };
+        let missing = over.as_ref().err().map(|e| e.to_string());
         let providers = kernel::chat::provider_config_in(self.scope.id(), cx);
-        Ok(Start {
+        let start = Start {
             repo: self.repo.clone(),
             base: match self.kind {
-                0 => text(&self.base),
+                0 => self.base.clone(),
                 _ => branch.clone(),
             },
             branch,
@@ -217,12 +220,12 @@ impl Form {
             mode: self.mode.into(),
             untrusted: self.untrusted,
             budget: budget(&text(&self.budget)).ok().flatten(),
-            codex: mode::use_secondary(&providers, self.codex, self.verifies()),
-            roles: vec![],
-            over,
-            head: None,
+            codex: mode::default_secondary(&providers),
+            over: over.unwrap_or_default(),
+            who: self.chosen(cx),
             ..Default::default()
-        })
+        };
+        (start, missing)
     }
 
     /// An input changed: the preview is stale until the typing pauses.
@@ -237,30 +240,39 @@ impl Form {
     }
 
     fn check(&mut self, cx: &mut Context<Self>) {
-        self.typing = None;
+        self.preview = None;
+        self.look(cx);
+    }
+
+    /// Asks again what would start; the last answer stays to see until the next one.
+    fn look(&mut self, cx: &mut Context<Self>) {
+        (self.typing, self.checked) = (None, false);
         self.generation += 1;
         let generation = self.generation;
-        if self.kind != 1 && self.branch.read(cx).value().trim().is_empty() && self._repo.is_some()
-        {
+        if self.kind != 1 && self.branch.is_empty() && self._repo.is_some() {
             self.preview = None;
             return cx.notify();
         }
-        let t = match self.start(cx) {
-            Ok(s) => current_route(&self.scope, cx).preview_council(cx, s),
-            Err(e) => {
-                self.preview = Some(Err(e));
-                return cx.notify();
-            }
-        };
-        self.preview = None;
+        let (start, missing) = self.start(cx);
+        let t = current_route(&self.scope, cx).preview_council(cx, start);
+        if let Some(missing) = &missing {
+            self.preview = Some(Err(missing.clone()));
+        }
         // A dropped preview would leave its "Check !n" operation unfinished, so a stale one runs out.
         self._tasks.push(cx.spawn(async move |this, cx| {
             let p = t.await.map_err(|e| e.to_string());
             this.update(cx, |f, cx| {
-                if f.generation == generation {
-                    f.preview = Some(p);
-                    cx.notify();
+                if f.generation != generation {
+                    return;
                 }
+                f.checked = true;
+                if let Ok(p) = &p {
+                    f.seats = Some((f.mode, p.seats.clone()));
+                }
+                if missing.is_none() {
+                    f.preview = Some(p);
+                }
+                cx.notify();
             })
             .ok();
         }));
@@ -287,29 +299,43 @@ impl Form {
         budget(&self.budget.read(cx).value())
     }
 
-    /// Whether the mode has a verify stage.
-    fn verifies(&self) -> bool {
-        matches!(self.mode, "review" | "gate" | "plan-review" | "self-check")
-    }
-
     fn estimate(&self, cx: &App) -> Option<u64> {
         self.rounds.read(cx).value.as_ref()?.estimate(self.mode)
     }
 
-    fn switch_repo(&mut self, repo: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn switch_repo(&mut self, repo: String, cx: &mut Context<Self>) {
         if self.busy || self.repo == repo {
             return;
         }
         self._repo = None;
         self.repo = repo;
         self.rounds = Interest::view(kernel::council::rounds(cx, &self.repo), cx);
-        let branch = repo_branch(cx, self.scope.id(), &self.repo);
-        if self.branch.read(cx).value().as_str() != branch {
-            self.synced_branch = Some(branch.clone());
-            self.branch
-                .update(cx, |i, cx| i.set_value(branch, window, cx));
-        }
+        self.branch = repo_branch(cx, self.scope.id(), &self.repo);
         self.check(cx);
+    }
+
+    /// Asks for the branch the run is over, or for the one it is compared with.
+    fn choose_branch(&self, base: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (title, now) = match base {
+            true => ("Compare with", &self.base),
+            false => ("Branch", &self.branch),
+        };
+        let form = cx.entity();
+        let on_pick = move |to: Chosen, _: &mut Window, cx: &mut App| {
+            form.update(cx, |f, cx| {
+                let name = if base { &mut f.base } else { &mut f.branch };
+                *name = to.name();
+                f.typed = true;
+                f.check(cx);
+            });
+        };
+        let pick = branch_pick(title, &self.scope, Some(&self.repo), all_names)
+            .here(Chosen::Branch(now.clone()));
+        let pick = match base {
+            true => pick.other("Find a branch, or write a tag or a commit"),
+            false => pick,
+        };
+        pick.open(on_pick, window, cx);
     }
 }
 
@@ -321,7 +347,7 @@ impl Render for Form {
             .gap(space::LG)
             .child(self.subject(cx))
             .child(self.modes(cx))
-            .child(self.who(cx))
+            .child(self.people(cx))
             .child(self.access(cx));
         let cancel = button("council.form.cancel", "Cancel").quiet();
         let face = sheet(SHEET, "Start a Council", |w, cx| window::sink(w, cx))

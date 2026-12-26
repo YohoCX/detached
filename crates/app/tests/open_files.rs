@@ -21,14 +21,14 @@ fn editor(cx: &mut VisualTestContext) -> Option<ElementSnapshot> {
     })
 }
 
-fn editor_text(cx: &mut VisualTestContext) -> Option<String> {
+pub fn editor_text(cx: &mut VisualTestContext) -> Option<String> {
     editor(cx)?.value().map(String::from)
 }
 
 /// What a focus wait saw: the editor's (value, focused), the shown document, the focused element.
 fn focus(cx: &mut VisualTestContext) -> String {
     let editor = editor(cx).map(|e| (e.value().map(String::from), e.focused()));
-    let shown = cx.workspace(|w, _| format!("{:?}", w.shown()));
+    let shown = cx.workspace(|w, cx| format!("{:?}", w.view(cx).shown()));
     let focused = cx.update(|w, _| {
         (snapshots(w).into_iter())
             // `focused` panics on a control with an untracked focus handle, such as an icon button.
@@ -68,7 +68,12 @@ fn a_repo_file_opens_in_the_session_that_holds_it(cx: &mut TestAppContext) {
         id = sessions::adopt(&sb.state, &ws, "Topic", &[to]).unwrap().id;
     });
     let shown = |cx: &mut VisualTestContext| {
-        cx.workspace(|w, _| (w.session_id().to_string(), w.shown().cloned()))
+        cx.workspace(|w, cx| {
+            (
+                w.view(cx).session_id().to_string(),
+                w.view(cx).shown().cloned(),
+            )
+        })
     };
 
     open(cx, &linked.join("topic.txt"));
@@ -139,6 +144,21 @@ fn loose_markdown_previews_edits_and_reloads_from_disk(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn a_link_of_loose_markdown_to_no_file_says_so(cx: &mut TestAppContext) {
+    let cx = &mut open_app(cx);
+    let file = cx.sb.path("notes.md");
+    std::fs::write(&file, "[Gone](gone.md)").unwrap();
+    open(cx, &file);
+    click_agent_link(cx, "Gone");
+    wait_until(cx, |cx| {
+        cx.activity(|a, _| {
+            (a.notices.iter().filter_map(|n| n.body.as_deref()))
+                .any(|why| why.starts_with("There is no file") && why.ends_with("gone.md."))
+        })
+    });
+}
+
+#[gpui_kit::test]
 fn images_open_in_loose_and_repo_tabs(cx: &mut TestAppContext) {
     let mut rev = String::new();
     let cx = &mut open_app_with(cx, |sb| {
@@ -181,7 +201,9 @@ fn images_open_in_loose_and_repo_tabs(cx: &mut TestAppContext) {
         )
     });
     wait_until(cx, |cx| cx.find("file.image").is_some());
-    assert!(cx.workspace(|w, _| matches!(w.shown(), Some(Doc::File(l)) if l.rev.is_some())));
+    assert!(
+        cx.workspace(|w, cx| matches!(w.view(cx).shown(), Some(Doc::File(l)) if l.rev.is_some()))
+    );
 }
 
 #[gpui_kit::test]
@@ -197,7 +219,7 @@ fn a_loose_file_in_a_git_repo_offers_to_add_it_to_the_workspace(cx: &mut TestApp
 
     cx.click("loose.add");
     wait_until(cx, |cx| cx.find("doc.file.f.txt").is_some());
-    let listed = cx.workspace(|w, _| w.repos().iter().any(|r| r.name == "outside"));
+    let listed = cx.workspace(|w, cx| w.view(cx).repos().iter().any(|r| r.name == "outside"));
     assert!(listed);
 }
 
@@ -548,7 +570,7 @@ fn an_unprompted_quit_keeps_drafts_across_restarts_and_save_or_discard_clears_th
     cx.input("L");
     wait_until(&mut cx, |cx| changed(cx, &loose));
 
-    let scope = cx.workspace(|w, _| w.scope().id().clone());
+    let scope = cx.workspace(|w, cx| w.view(cx).scope().id().clone());
     let loose_draft = scope.draft_key(loose.clone());
     let repo_draft = scope.draft_key(repo_file.clone());
     let data = &sb.state.data_dir;

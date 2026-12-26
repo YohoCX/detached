@@ -4,15 +4,15 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::base::markdown_ast::{List, Node};
-use gpui_kit::base::{MarkdownNode, MarkdownParseContext, TestSupportExt, TextView, TextViewState};
+use gpui_kit::base::{MarkdownNode, MarkdownParseContext, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, ClipboardItem, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, Styled, WeakEntity, Window, div, relative,
+    SharedString, Styled, WeakEntity, Window, div,
 };
 use markdown::ParseOptions;
 
-use super::prepare::{Def, visit};
-use super::{Markdown, style};
+use super::Markdown;
+use super::prepare::visit;
 use crate::basis::row;
 use crate::controls::{Menu, Shared, copy, item, menu};
 use crate::theme::colors;
@@ -61,36 +61,11 @@ pub(super) fn quote(
     let (Some(quoted), Some(md)) = (node.data::<Quoted>(), this.upgrade()) else {
         return div().into_any_element();
     };
-    let m = md.read(cx);
-    let painter = m.paint.as_ref().map(|p| p.painter.clone());
-    let image_source = m.image_source();
-    let defs = m.defs.iter().filter_map(|d| match d {
-        Def::Link(id, url, _) => Some(format!("\n\n[{id}]: {url}")),
-        _ => None,
-    });
-    let text = inside(&quoted.source) + &defs.collect::<String>();
-    let id = |what: &str| format!("md.quote.{what}.{:?}.{}", this.entity_id(), quoted.start);
-
-    let state = window.use_keyed_state(SharedString::from(id("text")), cx, |_, cx| {
-        TextViewState::markdown(&text, cx)
-    });
-    if state.read(cx).rendered_text().source() != text.as_str() {
-        state.update(cx, |s, cx| s.set_text(&text, cx));
-    }
-    let click = this.clone();
-    let mut body = TextView::new(&state)
-        .style(style(false, cx))
-        .text_size(prose::body())
-        .line_height(relative(prose::LEADING))
-        .image_source(image_source)
-        .on_link_click(move |url, event, window, cx| {
-            click
-                .update(cx, |m, cx| m.click(url, event, window, cx))
-                .ok();
-        });
-    if let Some(painter) = painter {
-        body = body.shared_code_block_highlighter(painter);
-    }
+    let text = md.read(cx).defined(&inside(&quoted.source));
+    let id = |what: &str| -> SharedString {
+        format!("md.quote.{what}.{:?}.{}", this.entity_id(), quoted.start).into()
+    };
+    let body = Markdown::part(&md, id("text"), &text, window, cx);
 
     let raw = quoted.source.clone();
     let make: Rc<dyn Fn(&mut App) -> Menu> = Rc::new(move |_| {
@@ -101,7 +76,7 @@ pub(super) fn quote(
             }),
         )
     });
-    let shared = Shared::of(SharedString::from(id("menu")).into(), make, window, cx);
+    let shared = Shared::of(id("menu").into(), make, window, cx);
     let drawn_menu = shared.drawn(window, cx);
     let owner = this.clone();
     let copy = copy("md.copy", "Copy the quote", clean_quote(&text));
@@ -143,13 +118,13 @@ pub fn clean_quote(source: &str) -> String {
     clean_blocks(inner(&root), &defs)
 }
 
-fn inner(node: &Node) -> &[Node] {
+pub(super) fn inner(node: &Node) -> &[Node] {
     node.children().map_or(&[], Vec::as_slice)
 }
 
-type Defs = HashMap<String, String>;
+pub(super) type Defs = HashMap<String, String>;
 
-fn clean_blocks(nodes: &[Node], defs: &Defs) -> String {
+pub(super) fn clean_blocks(nodes: &[Node], defs: &Defs) -> String {
     let cells = |row: &Node| {
         let cells = inner(row).iter().map(|c| clean_inline(inner(c), defs));
         cells.collect::<Vec<_>>().join(" | ")
@@ -189,7 +164,7 @@ fn clean_list(list: &List, defs: &Defs) -> String {
     items.collect::<Vec<_>>().join("\n")
 }
 
-fn clean_inline(nodes: &[Node], defs: &Defs) -> String {
+pub(super) fn clean_inline(nodes: &[Node], defs: &Defs) -> String {
     let words = nodes.iter().map(|node| match node {
         Node::Text(t) => t.value.clone(),
         Node::InlineCode(c) => c.value.clone(),

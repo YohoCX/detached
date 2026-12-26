@@ -3,6 +3,7 @@
 use detached_core::tracker::{
     BoardColumn, Issue, Sprint, StatusCategory, TrackerSource, Transition,
 };
+use detached_core::utc::month_day;
 
 pub(in super::super) const VIEW_STATE_KEY: &str = "jira.view";
 
@@ -105,24 +106,11 @@ pub(in super::super) fn initials(name: &str) -> String {
 
 pub(super) fn format_sprint_header(sprint: &Sprint) -> String {
     match (
-        sprint.start_date.as_deref().and_then(short_date),
-        sprint.end_date.as_deref().and_then(short_date),
+        sprint.start_date.as_deref().and_then(month_day),
+        sprint.end_date.as_deref().and_then(month_day),
     ) {
         (Some(start), Some(end)) => format!("{} · {start} – {end}", sprint.name),
         (Some(start), None) => format!("{} · {start}", sprint.name),
         _ => sprint.name.clone(),
     }
-}
-
-fn short_date(iso: &str) -> Option<String> {
-    let date = iso.get(..10)?;
-    let mut parts = date.split('-');
-    let _y = parts.next()?;
-    let m: usize = parts.next()?.parse().ok()?;
-    let d: u32 = parts.next()?.parse().ok()?;
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let mon = MONTHS.get(m.checked_sub(1)?)?;
-    Some(format!("{mon} {d}"))
 }

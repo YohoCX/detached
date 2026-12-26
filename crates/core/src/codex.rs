@@ -13,8 +13,9 @@ use crate::backend::{
 use crate::chat_index;
 use crate::error::{Error, Result};
 use crate::host::http::Route;
+use crate::os;
+use crate::proc::{self, Proc};
 use crate::state::AppState;
-use crate::{os, proc};
 
 pub(crate) mod history;
 pub(crate) mod isolation;
@@ -359,7 +360,7 @@ fn start(
     };
     let open = Open {
         send: client.send.clone(),
-        tree: client.process_tree(),
+        proc: client.proc.clone(),
     };
     let kind = spec.kind;
     let probe = spec.open_deadline.is_some();
@@ -461,7 +462,7 @@ fn account(v: &Value) -> Option<Account> {
 
 struct Open {
     send: mpsc::Sender<Input>,
-    tree: Option<os::ProcessTree>,
+    proc: Arc<Proc>,
 }
 
 impl Open {
@@ -472,7 +473,7 @@ impl Open {
 
 impl backend::Session for Open {
     fn process_tree(&self) -> Option<os::ProcessTree> {
-        self.tree
+        self.proc.process_tree()
     }
 
     fn prompt(&self, prompt: &Prompt) -> Result<()> {
@@ -496,6 +497,11 @@ impl backend::Session for Open {
 
     fn cancel(&self) {
         let _ = self.send(Input::Cancel);
+    }
+
+    fn kill(&self) {
+        let _ = self.send(Input::Close);
+        self.proc.kill();
     }
 
     fn set_with_ack(&self, setting: Setting, ack: Option<backend::SettingAck>) -> Result<()> {

@@ -49,17 +49,17 @@ impl Session {
         true
     }
 
-    /// Whether another agent can take the turn that waits for the limit's reset.
+    /// Whether another agent can take the turn that the limit stopped.
     pub fn can_hand_over(&self, cx: &App) -> bool {
-        self.resume_at.is_some()
-            && self.state == State::Idle
+        self.limited_until().is_some()
+            && matches!(self.state, State::Idle | State::Ended(_))
             && !self.is_worker()
             && self.id.as_ref().is_some_and(|id| !inbox::awaited(cx, id))
     }
 
     /// Ends the conversation for another agent to go on with its turn in a new one.
     pub(crate) fn hand_over(&mut self, cx: &mut Context<Self>) {
-        self.resume_at = None;
+        self.forget_waits();
         self.resume = self.wake_due.is_none();
         self.renewal.fresh = Some(Fresh {
             from: self.id.clone(),

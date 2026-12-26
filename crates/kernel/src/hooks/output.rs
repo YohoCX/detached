@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use crate::activity::{Level, Notice, ToastAction, ToastSignal};
 use crate::inbox;
-use crate::workspace::Workspace;
+use crate::workspace::{View, Workspace};
 
 const DETAIL_CAP: usize = 240;
 
@@ -126,8 +126,10 @@ pub(crate) fn route_inbox(
 }
 
 fn current_session_id(workspace: &str, repo: Option<&str>, cx: &App) -> Option<String> {
-    if let Some(w) = Workspace::try_get(cx)
-        && w.scope().id().is_local()
+    let has = |w: &View| w.scope_id().is_local() && w.id() == Some(workspace);
+    if let Some(here) = Workspace::try_get(cx)
+        && let w = Workspace::all(cx).find(has).unwrap_or(here)
+        && w.scope_id().is_local()
         && let Some(crate::doc::Doc::Chat { repo: chat_repo, n }) = w.shown()
         && let Some(chat) = crate::chat::find(w.scope().id(), w.session_id(), chat_repo, *n, cx)
         && let Some(id) = chat.read(cx).current().and_then(|s| s.read(cx).id.clone())

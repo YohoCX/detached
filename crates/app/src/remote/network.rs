@@ -21,6 +21,7 @@ use kit::patterns::{banner, said, setting, settings, settings_page};
 use self::check::Check;
 use self::relay::Adding;
 use crate::remote::{self, HostView, relay_display_name};
+use crate::window::confirm;
 
 pub(super) fn page(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| Network::new(window, cx)).into()
@@ -255,17 +256,25 @@ impl Network {
         let relays = self.relays(cx);
         let rows = relays.owned.iter().enumerate().map(|(n, relay)| {
             let name = relay_display_name(relay.url.as_str());
-            let url = relay.url.clone();
+            let (url, title) = (relay.url.clone(), format!("Remove {name}?"));
             setting(("network.relay", n), name)
                 .about(remote::fingerprint_for(&relay.id.to_string()).join(" · "))
                 .control(
                     button("remove", "Remove")
                         .quiet()
                         .disabled(!writes)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let mut relays = this.relays(cx);
-                            relays.owned.retain(|r| r.url != url);
-                            this.save_relays(&relays, cx);
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            let (this, url) = (cx.weak_entity(), url.clone());
+                            let go = move |_: &mut Window, cx: &mut App| {
+                                _ = this.update(cx, |this, cx| {
+                                    let mut relays = this.relays(cx);
+                                    relays.owned.retain(|r| r.url != url);
+                                    this.save_relays(&relays, cx);
+                                });
+                            };
+                            let says = "To add it again you need a new code from its server.";
+                            confirm("network.sure", title.clone(), says, ("Remove", go))
+                                .show(window, cx);
                         })),
                 )
         });
@@ -325,7 +334,7 @@ impl Render for Network {
         let host = self.host(cx);
         let name = host
             .as_ref()
-            .map_or_else(remote::pair::default_host_name, |h| h.name.clone());
+            .map_or_else(remote::pair::own_name, |h| h.name.clone());
         let online = (host.as_ref()).is_none_or(|h| h.state == LinkState::Online);
         let writes = online && !self.busy;
         let title = match &host {

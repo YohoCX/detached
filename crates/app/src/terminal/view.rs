@@ -10,8 +10,6 @@ use gpui_kit::{
     StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText, TextRun, UnderlineStyle,
     Window, accesskit, canvas, div, font, prelude::FluentBuilder, px, rgb, size, transparent_black,
 };
-use kernel::calls::Machine;
-use kernel::remote::LinkState;
 use kernel::workspace::Workspace;
 use kit::basis::{panel, row, small, tiny};
 use kit::colors;
@@ -23,7 +21,7 @@ use kit::tokens::{HAIR, height, space, width};
 use super::ghostty::{self, Cell, Cursor, Gesture, MatchSpan, Rgb, Shape, Term};
 use super::links;
 use super::session::{Grid, Session};
-use crate::util;
+use crate::{remote, util};
 
 pub const CONTEXT: &str = "Terminal";
 /// The characters of a folder's path that the bar shows.
@@ -85,8 +83,14 @@ impl Render for Session {
         {
             self.hovered_link = None;
         }
-        let link_overlays =
-            links::render_overlays(&self.links, self.hovered_link.as_ref(), cell, line, c.t1);
+        let link_overlays = links::render_overlays(
+            &self.links,
+            self.hovered_link.as_ref(),
+            self.away(),
+            cell,
+            line,
+            c.t1,
+        );
         let row_count = rows.len();
         let hover_plate = self
             .hovered_link
@@ -184,24 +188,7 @@ impl Render for Session {
                         )
                     })
                     .children(hover_plate)
-                    .children(self.host_status().map(|status| {
-                        let status = format!("{status} Terminal input is paused.");
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                panel(cx)
-                                    .id("terminal.host-status")
-                                    .test_support()
-                                    .aria_label(status.clone())
-                                    .px(space::LG)
-                                    .py(space::MD)
-                                    .child(small(status)),
-                            )
-                    }))
+                    .children(self.paused_plate(cx))
                     .children(self.render_find_bar(cx)),
             )
     }
@@ -318,23 +305,33 @@ impl Session {
         )
     }
 
-    fn host_link(&self, cx: &App) -> Option<(String, String)> {
-        let (scope, _) = self.host_target()?;
-        let Machine::Host(id) = &scope.id().machine else {
-            return None;
+    /// Over the screen while its shell does not answer.
+    fn paused_plate(&self, cx: &App) -> Option<gpui_kit::AnyElement> {
+        let status = match (self.host_status()?, self.ended) {
+            (status, true) => status.to_owned(),
+            (status, false) => format!("{status} Terminal input is paused."),
         };
-        let name = crate::remote::host_name(id, cx);
-        let link = crate::remote::host_for(scope.id(), cx).map_or_else(
-            || "Disconnected".into(),
-            |host| {
-                if host.state == LinkState::Online {
-                    host.path_label().unwrap_or_else(|| "Connected".into())
-                } else {
-                    host.chip_meta()
-                }
-            },
-        );
-        Some((format!("On {name}"), link))
+        let plate = panel(cx)
+            .id("terminal.host-status")
+            .test_support()
+            .aria_label(status.clone())
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(space::MD)
+            .px(space::LG)
+            .py(space::MD)
+            .child(small(status))
+            .children(self.ended.then(super::new_terminal));
+        let center = div().flex().items_center().justify_center();
+        Some(center.absolute().inset_0().child(plate).into_any_element())
+    }
+
+    fn host_link(&self, cx: &App) -> Option<(String, String)> {
+        let scope = self.away()?;
+        let name = remote::machine_name(&scope.id().machine, cx);
+        let link = remote::host_for(scope.id(), cx).map(|host| host.link_line());
+        Some((format!("On {name}"), link.unwrap_or("Not connected".into())))
     }
 
     /// The viewport row and column of the cell under `pos`.
@@ -460,7 +457,7 @@ impl Session {
         }
         if let Some(link) = self.pressed_link.take() {
             if e.button == MouseButton::Left && self.link_at(e.position).as_ref() == Some(&link) {
-                links::open(&link, cx);
+                links::open(&link, self.away(), cx);
             }
             return;
         }

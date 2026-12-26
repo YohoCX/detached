@@ -1,4 +1,4 @@
-//! The top of a mission: its name, its repositories, what is done with it, the panel.
+//! The mission in the line over the window: its name, its repositories, what is done with it.
 
 use detached_core::sessions::MAIN;
 use gpui_kit::base::TestSupportExt;
@@ -9,24 +9,16 @@ use gpui_kit::{
 use kernel::calls::ChatAction;
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
-use kit::Tone;
 use kit::basis::{Icon, row, small, target};
 use kit::controls::{Menu, icon_button, item, menu, menu_button, tip};
-use kit::frame::{grab, lights, window_buttons};
-use kit::tokens::{DOT, height, space};
 
 use super::Shell;
-use super::menu::{marked, menu_button as show_menu};
+use super::menu::marked;
 use super::missions::{Spot, acts};
-use crate::{actions, chat, dock, pages, repos, sessions, util};
+use crate::keymap::act_item;
+use crate::{chat, dock, pages, repos, sessions};
 
-pub(super) fn head(
-    shell: &Shell,
-    panel_shown: bool,
-    (top_left, top_right): (bool, bool),
-    window: &mut Window,
-    cx: &mut Context<Shell>,
-) -> impl IntoElement + use<> {
+pub(super) fn head(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
     let w = Workspace::get(cx);
     let (id, name) = (w.session_id().to_string(), w.session_name().to_string());
     let repos = repositories(cx);
@@ -69,74 +61,17 @@ pub(super) fn head(
     let more = menu_button(icon_button("mission.more", Icon::More, "More"), move |cx| {
         mission_menu(this.clone(), cx)
     });
-    let word = if panel_shown {
-        "Hide the panel"
-    } else {
-        "Show the panel"
-    };
-    let panel = icon_button("mission.panel.hide", Icon::PanelRight, word)
-        .plain()
-        .on_click(|_, w, cx| actions::dispatch(w, cx, "panel.rightRail"));
-    let lead = top_left
-        .then(|| lights("mission.head.lights", window, cx))
-        .flatten();
-    let has_lights = lead.is_some();
-    let controls = top_right.then(|| window_buttons(window, cx)).flatten();
-    let drag = grab("mission.head.grab", window, cx)
-        .test_support()
-        .flex_1()
-        .h_full();
-    let term_btn = kit::controls::button("mission.terminal", "Terminal")
-        .icon(Icon::Terminal)
-        .toggles(crate::terminal::is_open(cx))
-        .on_click(|_, w, cx| actions::dispatch(w, cx, "panel.terminal"));
-    let term = if crate::terminal::running_hidden(cx) {
-        div()
-            .relative()
-            .flex_none()
-            .child(term_btn)
-            .child(
-                div()
-                    .id("mission.terminal.running")
-                    .test_support()
-                    .aria_label("Running in terminal")
-                    .absolute()
-                    .top(space::XS)
-                    .right(space::XS)
-                    .size(DOT)
-                    .rounded_full()
-                    .bg(Tone::Runs.color(cx)),
-            )
-            .into_any_element()
-    } else {
-        term_btn.into_any_element()
-    };
     row()
         .id("mission.head")
         .test_support()
-        .flex_none()
-        .h(height::head())
-        .when(!has_lights, |d| {
-            d.pl(if top_left {
-                space::MD
-            } else {
-                space::LG + space::XS
-            })
-        })
-        .pr(space::MD)
-        .children(lead)
-        .children(top_left.then(show_menu))
+        .when(renames, |d| d.flex_1().flex_grow(1e6))
+        .child(div().flex_none().child(small("/").faint()))
         .children(back)
         .child(title)
         .when(!renames, |d| {
-            d.children(repos.filter(|_| named || panel_shown))
-                .children(shell.head.iter().cloned())
-                .child(drag)
+            d.children(repos).children(shell.head.iter().cloned())
         })
         .child(marked(more, "mission.more"))
-        .child(term)
-        .child(marked(panel, "mission.panel.hide"))
-        .children(controls)
 }
 
 fn name_of(name: String, id: &str, cx: &mut Context<Shell>) -> AnyElement {
@@ -147,6 +82,7 @@ fn name_of(name: String, id: &str, cx: &mut Context<Shell>) -> AnyElement {
         .test_support()
         .aria_label(SharedString::from(name.clone()))
         .min_w_0()
+        .tooltip(tip(name.clone()))
         .child(small(name).strong())
         .when(named, |d| {
             d.cursor_text()
@@ -165,10 +101,7 @@ fn repositories(cx: &App) -> SharedString {
         let names: Vec<_> = w.session_repos().iter().map(|r| r.name.as_str()).collect();
         return names.join(", ").into();
     };
-    let names = set
-        .members
-        .iter()
-        .map(|m| util::folder_name(w.name_of(&m.repo)));
+    let names = set.members.iter().map(|m| w.name_of(&m.repo));
     let names = names.collect::<Vec<_>>().join(", ");
     let branch = set.members.first().and_then(|m| m.branch.as_ref());
     match branch.filter(|b| set.members.iter().all(|m| m.branch.as_ref() == Some(*b))) {
@@ -193,64 +126,39 @@ fn mission_menu(shell: gpui_kit::WeakEntity<Shell>, cx: &mut App) -> Menu {
         .cloned();
     let mut menu = match &set {
         Some(set) => acts(set, Spot::Head, shell, cx),
-        None => main_acts(),
+        None => main_acts(cx),
     };
     let Some(chat) = shown_chat(cx) else {
         return menu;
     };
-    let extra = chat::chat_items(&chat, cx);
-    if !extra.is_empty() {
-        menu = extra.into_iter().fold(menu.line(), Menu::item);
-    }
-    let (entry, continues) = {
-        let chat = chat.read(cx);
-        let entry = chat.current().map(|s| s.read(cx).entry_id().to_string());
-        let entry = entry.filter(|_| chat.can_restart(cx));
-        (entry, chat.can_continue_in_terminal(cx))
-    };
-    let (restart, terminal, save) = (chat.clone(), chat.clone(), chat);
-    menu = menu.line().item(
-        item("restart", "Restart the agent")
-            .disabled(entry.is_none())
-            .on_click(move |_, cx| {
-                if let Some(entry) = entry.clone() {
-                    chat::command(&restart, ChatAction::Restart { entry }, cx);
-                }
-            }),
-    );
+    let find = act_item("find.here", "Find in the chat", cx).on_click(dock::find_in_chat);
+    menu = chat::chat_items(&chat, cx)
+        .into_iter()
+        .fold(menu.line().item(find), Menu::item);
+    let agent = chat::agent_items(&chat, cx);
+    let menu = agent.into_iter().fold(menu.line(), Menu::item);
     menu.item(
-        item("terminal", "Continue in a terminal")
-            .disabled(!continues)
-            .on_click(move |window, cx| chat::continue_in_terminal(&terminal, window, cx)),
-    )
-    .item(
         item("save", "Use these settings for new missions")
-            .on_click(move |_, cx| chat::command(&save, ChatAction::SaveDefaults, cx)),
+            .on_click(move |_, cx| chat::command(&chat, ChatAction::SaveDefaults, cx)),
     )
 }
 
 /// What is done with all repositories.
-fn main_acts() -> Menu {
+fn main_acts(cx: &App) -> Menu {
     menu()
         .item(item("chat", "New chat").on_click(|_, cx| chat::new_session_chat(cx)))
         .item(item("repo", "New mission here").on_click(chat::new_mission_here))
         .line()
         .item(item("room", "Repositories").on_click(sessions::open_mission))
         .item(item("add-repositories", "Add repositories…").on_click(repos::open_add))
-        .item(
-            item("adopt", "Make a mission of worktrees…")
-                .on_click(|window, cx| actions::dispatch(window, cx, "session.adopt")),
-        )
+        .item(act_item("session.adopt", "Adopt worktrees…", cx))
 }
 
 /// The first of the panel's strip while the chat has no place beside it.
 pub(super) fn back_to_chat() -> impl IntoElement {
     kit::controls::button("mission.toChat", "Back to the chat")
         .icon(Icon::Chat)
-        .on_click(|_, w, cx| {
-            dock::set_place(|place| place.fill = dock::Fill::Beside, w, cx);
-            dock::focus_chat(w, cx);
-        })
+        .on_click(|_, w, cx| dock::to_chat(w, cx))
 }
 
 /// Gives the panel the whole page, and back.

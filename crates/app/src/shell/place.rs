@@ -1,4 +1,4 @@
-//! Where the main window was: its display, bounds and mode, saved once it rests.
+//! Where a window was: its display, bounds and mode, saved once it rests.
 
 use std::time::Duration;
 
@@ -6,10 +6,12 @@ use gpui_kit::{
     App, Bounds, Context, DisplayId, Pixels, Size, Subscription, Task, Window, WindowBounds, point,
     px,
 };
-use kernel::ui_state;
+use kernel::{ui_state, workspace};
+use kit::tokens::height;
 use serde::{Deserialize, Serialize};
 
 use super::{MIN_SIZE, SIZE};
+use crate::window;
 
 const KEY: &str = "window.place";
 /// Window systems count in 16 bits.
@@ -104,9 +106,9 @@ fn displays(cx: &App) -> Vec<Display> {
     all
 }
 
-fn opening(cx: &App) -> (Place, Option<DisplayId>) {
+fn opening(key: &str, cx: &App) -> (Place, Option<DisplayId>) {
     let displays = displays(cx);
-    let saved = ui_state::get::<Place>(KEY, cx).filter(Place::sane);
+    let saved = ui_state::get::<Place>(key, cx).filter(Place::sane);
     if let Some((place, id)) = saved.and_then(|p| fit(p, &displays, MIN_SIZE)) {
         return (place, Some(id));
     }
@@ -120,9 +122,30 @@ fn opening(cx: &App) -> (Place, Option<DisplayId>) {
     (place, None)
 }
 
-/// The bounds and the display to open the main window with.
-pub(super) fn window_bounds(cx: &App) -> (WindowBounds, Option<DisplayId>) {
-    let (place, display) = opening(cx);
+/// Beside the window in front, so that a new one does not hide it.
+fn beside(cx: &mut App) -> Option<(WindowBounds, Option<DisplayId>)> {
+    let front = window::mains(cx).into_iter().next()?;
+    front
+        .update(cx, |_, window, cx| {
+            let screen = window.display(cx)?;
+            let mut bounds = window.window_bounds().get_bounds();
+            bounds.origin += point(height::bar(), height::bar());
+            let last = screen.visible_bounds().bottom_right() - bounds.size.into();
+            bounds.origin = bounds.origin.min(&last);
+            Some((WindowBounds::Windowed(bounds), Some(screen.id())))
+        })
+        .ok()?
+}
+
+/// The bounds and the display to open the next window with.
+pub(super) fn window_bounds(cx: &mut App) -> (WindowBounds, Option<DisplayId>) {
+    let key = workspace::key_of_next(KEY, cx);
+    if ui_state::value(&key, cx).is_none()
+        && let Some(beside) = beside(cx)
+    {
+        return beside;
+    }
+    let (place, display) = opening(&key, cx);
     let bounds = match place.mode {
         Mode::Windowed => WindowBounds::Windowed(place.bounds),
         Mode::Maximized => WindowBounds::Maximized(place.bounds),
@@ -133,6 +156,7 @@ pub(super) fn window_bounds(cx: &App) -> (WindowBounds, Option<DisplayId>) {
 
 /// Saves the window's place half a second after its last move, and when it closes.
 pub(super) struct Keeper {
+    key: String,
     last: Place,
     now: Option<Place>,
     opened: bool,
@@ -142,8 +166,10 @@ pub(super) struct Keeper {
 
 impl Keeper {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let key = workspace::own_key(KEY, cx);
         Self {
-            last: opening(cx).0,
+            last: opening(&key, cx).0,
+            key,
             now: None,
             opened: false,
             rest: Self::rest(OPENING, window, cx),
@@ -213,7 +239,7 @@ impl Keeper {
         };
         // The system moves a window off a display that is gone; the saved place waits for it.
         if displays(cx).iter().any(|d| d.uuid == self.last.display) {
-            ui_state::set(KEY, &now, cx);
+            ui_state::set(&self.key, &now, cx);
         }
         self.last = now;
     }

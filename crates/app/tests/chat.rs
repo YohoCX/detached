@@ -10,6 +10,8 @@ mod delivery;
 mod find;
 #[path = "chat/history.rs"]
 mod history;
+#[path = "chat/keys.rs"]
+mod keys;
 #[path = "chat/standing.rs"]
 mod standing;
 #[path = "chat/transcript.rs"]
@@ -33,7 +35,7 @@ use gpui_kit::{
 use kernel::doc::Doc;
 use kernel::repo::Repo;
 use kernel::session::{Answer, Item, State as Run};
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// A turn that runs until it is stopped.
 const HANG: &str = "say Working; wait never";
@@ -271,7 +273,7 @@ fn warm(sb: &Sandbox) {
 }
 
 /// `fake_claude`'s settings: its account, limits, context and what it lacks.
-fn fake(sb: &Sandbox, v: serde_json::Value) {
+fn fake(sb: &Sandbox, v: Value) {
     std::fs::write(sb.path("claude/fake.json"), v.to_string()).unwrap();
 }
 
@@ -510,10 +512,10 @@ fn pick(cx: &mut VisualTestContext, trigger: &'static str, label: &str) {
 }
 
 fn new_chat(cx: &mut VisualTestContext) {
-    if cx.workspace(|w, _| w.session_id() != detached_core::sessions::MAIN) {
+    if cx.workspace(|w, cx| w.view(cx).session_id() != detached_core::sessions::MAIN) {
         return act(cx, "agent.chat");
     }
-    let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
+    let repo = cx.workspace(|w, cx| w.view(cx).session_current().unwrap().to_string());
     cx.update(|_, cx| chat::new_chat(repo, cx));
     settle(cx);
 }
@@ -586,23 +588,6 @@ fn queued_two(cx: &mut VisualTestContext) {
     say(cx, "two");
     say(cx, "three");
     wait_until(cx, |cx| cx.find("chat.queue.1").is_some());
-}
-
-fn click_agent_link(cx: &mut VisualTestContext, label: &str) {
-    let link = |cx: &mut VisualTestContext| {
-        cx.update(|w, cx| {
-            w.render_frame(cx);
-            texts(w)
-                .into_iter()
-                .find(|t| t.visible() && t.text() == label)
-                .map(|t| t.bounds())
-        })
-    };
-    wait_until(cx, |cx| link(cx).is_some());
-    let b = link(cx).unwrap();
-    let origin = cx.find("markdown").unwrap().bounds().origin;
-    let at = point(b.left() + px(3.), b.center().y) - origin;
-    cx.update(|w, cx| w.click_at("markdown", at, cx));
 }
 
 fn back_to_chat(cx: &mut TestApp) {
@@ -812,14 +797,9 @@ fn a_message_is_answered_and_the_turn_ends(cx: &mut TestAppContext) {
     assert_eq!(got.len(), 3);
     // Usage comes after the turn's end.
     wait_until(cx, |cx| {
-        cx.click("mission.more");
-        let found = cx.find("chat.context").is_some();
-        if !found {
-            cx.press("escape");
-        }
-        found
+        label(cx, "chat.context").as_deref() == Some("Context 25%")
     });
-    assert!(within(cx, "chat.context").contains("25% of 200.0k"));
+    assert!(tip_of(cx, "chat.context").contains("50.0k of 200.0k"));
 }
 
 #[gpui_kit::test]
@@ -1010,11 +990,49 @@ fn restart_reopens_an_exited_agent_without_sending_a_prompt(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn a_living_agent_restarts_from_the_menu_or_the_menu_says_why_not(cx: &mut TestAppContext) {
+    let cx = &mut open_seeded(cx, step_by_step);
+    let off = |cx: &mut VisualTestContext, id: &'static str| {
+        let item = cx.find(id).unwrap();
+        let why = item.description().map(|why| why.to_string());
+        (item.disabled() == Some(true)).then_some(why.unwrap_or_default())
+    };
+    let unstarted = Some("It starts with your first message".into());
+    cx.click("mission.more");
+    assert_eq!(
+        (off(cx, "restart"), off(cx, "terminal")),
+        (unstarted.clone(), unstarted)
+    );
+    cx.simulate_keystrokes("escape");
+
+    say(cx, "hello");
+    wait_for_item(cx, "said hello");
+    idle(cx);
+    let conversation = id(cx, 0);
+    say(cx, "stall");
+    wait_until(cx, |cx| cx.find("chat.stop").is_some());
+    cx.click("mission.more");
+    assert_eq!(
+        off(cx, "terminal"),
+        Some("Wait until the agent is done".into())
+    );
+    assert_eq!(off(cx, "restart"), None);
+    cx.click("restart");
+    wait_for_item(cx, "Restarted on Claude");
+    idle(cx);
+    say(cx, "session; after");
+    wait_for_item(cx, &format!("resumed {conversation}"));
+}
+
+#[gpui_kit::test]
 fn the_hidden_idle_chat_hibernates_and_resumes_when_its_tab_is_shown(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     say(cx, "hello");
     wait_for_item(cx, "said hello");
     idle(cx);
+    let full = |cx: &mut VisualTestContext| label(cx, "chat.context").unwrap();
+    wait_until(cx, |cx| full(cx) != "Context");
+    let was = full(cx);
     let conversation = id(cx, 0);
     let cwd = cx.sb.solo().display().to_string();
     new_chat(cx);
@@ -1029,6 +1047,7 @@ fn the_hidden_idle_chat_hibernates_and_resumes_when_its_tab_is_shown(cx: &mut Te
     assert_eq!(state(cx), Run::Ended(kernel::session::End::Hibernated));
     show_chat(cx, 0);
     wait_until(cx, |cx| state(cx) == Run::Idle);
+    assert_eq!(full(cx), was);
     say(cx, "session; again");
     wait_for_item(cx, &format!("resumed {conversation}"));
     wait_for_item(cx, "said again");
@@ -1047,6 +1066,13 @@ fn continuing_in_a_terminal_uses_the_chat_folder_and_imports_new_turns(cx: &mut 
     let cwd = cx.sb.solo();
     cx.update(|_, cx| chat::resume(cwd.display().to_string(), &CLAUDE, conversation.into(), cx));
     wait_for_item(cx, "fixed");
+    say(cx, "say half;max-tokens");
+    idle(cx);
+    let short = |cx: &mut VisualTestContext| {
+        let end = items(cx).len() - 1;
+        cx.find(("chat.short", end)).is_some()
+    };
+    wait_until(cx, short);
     cx.click("mission.more");
     cx.click("terminal");
     wait_until(cx, |cx| cx.find("terminal").is_some());
@@ -1055,13 +1081,23 @@ fn continuing_in_a_terminal_uses_the_chat_folder_and_imports_new_turns(cx: &mut 
         assert_eq!(terminals.read(cx).docked[0].read(cx).cwd, cwd);
     });
     let path = project(&cx.sb, &cwd).join(format!("{conversation}.jsonl"));
+    let rows = std::fs::read_to_string(&path).unwrap();
+    let rows = rows
+        .lines()
+        .map(|row| serde_json::from_str::<Value>(row).unwrap());
+    let mut last = rows.map(|row| row["uuid"].clone()).rfind(Value::is_string);
     let mut transcript = std::fs::OpenOptions::new().append(true).open(path).unwrap();
-    let row = json!({
-        "type": "user", "uuid": format!("{conversation}-3"),
-        "parentUuid": format!("{conversation}-2"), "sessionId": conversation,
-        "message": {"role": "user", "content": "Typed in the terminal"}
-    });
-    writeln!(transcript, "{row}").unwrap();
+    for (role, text) in [
+        ("user", "Typed in the terminal"),
+        ("assistant", "Said in the terminal"),
+    ] {
+        let row = json!({
+            "type": role, "uuid": text, "parentUuid": last, "sessionId": conversation,
+            "message": {"role": role, "content": [{"type": "text", "text": text}]}
+        });
+        writeln!(transcript, "{row}").unwrap();
+        last = Some(text.into());
+    }
     drop(transcript);
     cx.update(|window, cx| {
         let terminals = Terminals::global(cx);
@@ -1069,8 +1105,9 @@ fn continuing_in_a_terminal_uses_the_chat_folder_and_imports_new_turns(cx: &mut 
         terminals.update(cx, |t, cx| t.close(&terminal, window, cx));
     });
     show_chat(cx, 0);
-    wait_for_item(cx, "Typed in the terminal");
+    wait_for_item(cx, "Said in the terminal");
     assert_eq!(items(cx).iter().filter(|i| i.contains("fix it")).count(), 1);
+    assert!(!short(cx), "{:?}", items(cx));
 }
 
 #[gpui_kit::test]
@@ -1287,7 +1324,7 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
         .unwrap()
         .display()
         .to_string();
-    let Some(Doc::Chat { repo: cwd, n }) = cx.workspace(|w, _| w.shown().cloned()) else {
+    let Some(Doc::Chat { repo: cwd, n }) = cx.workspace(|w, cx| w.view(cx).shown().cloned()) else {
         panic!("Expected a session chat");
     };
     let owner = detached_core::sessions::chat_owner(&cx.sb.state, &cwd).unwrap();
@@ -1305,7 +1342,7 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     idle(cx);
     open_all(cx);
     assert_eq!(
-        cx.workspace(|w, _| w.session_id().to_owned()),
+        cx.workspace(|w, cx| w.view(cx).session_id().to_owned()),
         detached_core::sessions::MAIN
     );
     let chat = cx.update(|_, cx| {
@@ -1330,7 +1367,7 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     let answer = json!({"workspace": {"repos": [{"path": repo}]}});
     assert!(
         replies.iter().any(|reply| {
-            serde_json::from_str::<serde_json::Value>(reply)
+            serde_json::from_str::<Value>(reply)
                 .is_ok_and(|got| got["data"] == answer && got.get("errors").is_none())
         }),
         "background chat replies: {replies:?}"
@@ -1338,7 +1375,7 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     cx.click(row);
     settle(cx);
     assert_eq!(
-        cx.workspace(|w, _| w.shown().cloned()),
+        cx.workspace(|w, cx| w.view(cx).shown().cloned()),
         Some(Doc::Chat {
             repo: cwd.clone(),
             n
@@ -1349,7 +1386,8 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     new_chat(cx);
     say(cx, "write second.md Other scratch; hi");
     wait_for_item(cx, "said hi");
-    let Some(Doc::Chat { repo: next, .. }) = cx.workspace(|w, _| w.shown().cloned()) else {
+    let Some(Doc::Chat { repo: next, .. }) = cx.workspace(|w, cx| w.view(cx).shown().cloned())
+    else {
         panic!("Expected another session chat");
     };
     assert_ne!(next, cwd);

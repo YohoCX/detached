@@ -286,7 +286,8 @@ mod tests {
                 .unwrap()
             });
             started.recv().unwrap();
-            assert!(!crate::git::pull::auto_fetch(&sb.state, &work, &Cancel::default()).unwrap());
+            let busy = crate::git::pull::auto_fetch(&sb.state, &work, &Cancel::default());
+            assert!(busy.unwrap().is_none());
             assert!(
                 crate::git::pull::sync_lock(&sb.state, &work)
                     .unwrap()

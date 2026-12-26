@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-23
+checked: 2026-12-25
 covers:
   - crates/kernel/src/inbox.rs
   - crates/kernel/src/inbox
@@ -22,7 +22,8 @@ messages through `detached_read`'s `inbox` or `inboxPage`; the wake prompt `WAKE
   conductor; the same text again is a no-op, a different one an error.
 - `watch(cx, watcher, &Identity, &WatchAct)`: one message once a running process is ready (or exits or
   fails first), or once a pipeline ends. `Watch { id, watcher, repo, target }` describes one.
-- `workers(scope, cx)` lists the local worker sessions or the scope's mirrored ones.
+- `workers(scope, cx)` lists the local worker sessions or the scope's mirrored ones. `Messages` wakes
+  when a worker's `session::Summary` moves; its words wake its own session and the host's feed alone.
 - `stop(cx, &session)` cancels the running turns of the session's group and holds its wakes.
 - `WAKE`, `CAP` (5), `HELD` (the note of a refused wake), `DETACHED` (sender of watch results).
 
@@ -46,14 +47,19 @@ messages through `detached_read`'s `inbox` or `inboxPage`; the wake prompt `WAKE
    A wake whose conductor has no unread message left when it is about to start is skipped.
    A wake for a chat that ended on a trust change waits and says so; the owner's next message reopens it.
 6. Once idle with no wake due, `unwake` restores the owner's mode and applies settings picked meanwhile.
-7. `stop` marks the group's budget stopped and cancels or ends its members and their plan-loop
-   workers. A user turn in any member (`user_turn`) clears the count and the hold.
+7. `stop` marks the group's budget stopped and cancels or ends its members, and pauses
+   the list they lead or work for. A user turn in any member (`user_turn`) clears the count and the hold.
 8. `watch` turns wake on for the watcher. A process watch observes the `Proc` entity. A pipeline watch
    holds an `Interest` in `forge::pipelines`, refreshes it every 10 s and reads only fresh loads.
 9. Without a pipeline id, the first fresh list fixes the lowest eligible id: the newest if running,
-   else the one after. Three load failures in a row deliver the error. Each watch fires once.
-10. Remote: `capture` sends a scope its groups, the inboxes and wake of its conversations, plans and
-    groupmates, its watches and working workers; `project` installs that as the mirror.
+   else the one after. Three load failures in a row deliver the error, and an hour in which no
+   pipeline came ends the watch with a word. Each watch fires once.
+10. Each watch is in `Saved::watches` until its message is written. At startup `watch::restore` goes on
+   with the pipelines; for a process, which ended with the app, it tells the watcher so. Its message
+   opens a closed conversation, as a report does.
+11. Remote: `capture` sends a scope its groups, the inboxes and wake of its conversations and
+    groupmates, its watches and working workers; `project` installs that as the mirror. Later updates carry
+    the inboxes and workers that changed, of a worker who only speaks its new words (`mirror::Patch`).
 
 - The owner socket delegates shell sends to the same message store. The sender must be active
   in the authenticated terminal’s workspace and checkout. An optional generation checks the
@@ -61,7 +67,7 @@ messages through `detached_read`'s `inbox` or `inboxPage`; the wake prompt `WAKE
 
 ## Gotchas
 - Inboxes, groups and wake follow conversation IDs across tab closes and restarts; deleting a
-  conversation (`forget`) clears its inbox, membership, wake and dispatch. Counts and watches are memory only.
+  conversation (`forget`) clears its inbox, membership, wake, dispatch and watches. Counts are memory only.
 - Groups span workspaces on one host; the budget key is the group name (or the id when ungrouped).
 - A report follows its dispatch, not the group: moving the worker elsewhere still reaches the conductor.
 - `inboxPage` (in `host/exec.rs`): up to 32 KiB and `limit` rows (default 50, 1–100). A cursor is

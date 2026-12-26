@@ -6,12 +6,6 @@ fn desc(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> 
     cx.find(id)?.description().map(String::from)
 }
 
-fn branches_offered(cx: &mut VisualTestContext) -> Vec<String> {
-    (0usize..)
-        .map_while(|n| label(cx, ("run.branches.row", n)))
-        .collect()
-}
-
 #[gpui_kit::test]
 fn gitlab_pipelines_jobs_retry_and_run_with_variables(cx: &mut TestAppContext) {
     let (mut app, forge, _) = open_forge(cx);
@@ -93,7 +87,7 @@ fn github_runs_jobs_rerun_and_dispatch(cx: &mut TestAppContext) {
         wrote(&forge, &format!("{api}/jobs/201/rerun"), None)
     });
     wait_until(cx, |cx| {
-        label_in(cx, job, "status").as_deref() == Some("Pending")
+        label_in(cx, job, "status").as_deref() == Some("Waiting")
     });
 
     cx.click("pipelines.run");
@@ -197,6 +191,21 @@ fn pipeline_run_opens_the_panel_with_the_form(cx: &mut TestAppContext) {
     });
     cx.click("run.cancel");
     assert!(cx.find("run.branch").is_none());
+}
+
+#[gpui_kit::test]
+fn the_branch_of_a_run_is_picked_while_pipelines_float_over_the_mission(cx: &mut TestAppContext) {
+    let (mut app, _forge, _) = open_forge(cx);
+    let cx = &mut app;
+    open_all(cx);
+    cx.leader("g");
+    assert!(cx.update(|w, cx| pages::is_floating(w, cx)));
+    wait_until(cx, |cx| ready(cx, "pipelines.run"));
+    cx.click("pipelines.run");
+    wait_until(cx, |cx| label(cx, "run.branch").is_some());
+    cx.click("run.branch");
+    pick_branch(cx, "main");
+    assert_eq!(label(cx, "run.branch").as_deref(), Some("main"));
 }
 
 #[gpui_kit::test]
@@ -324,7 +333,9 @@ fn a_running_pipeline_polls_every_5_s_while_shown(cx: &mut TestAppContext) {
     let count = || requested(&forge, "/gitlab/api/v4/projects/group/app/pipelines");
     assert_eq!(count(), 1);
     let state = |cx: &mut VisualTestContext| tab_state(cx, "doc.session-overview");
-    assert!(state(cx).is_some_and(|s| s.contains("#100: running")));
+    wait_until(cx, |cx| {
+        state(cx).is_some_and(|s| s.contains("#100: running"))
+    });
     // The clock follows real time while the request runs; the next tick, at 10 s, would be a second request.
     let tick = |cx: &mut VisualTestContext| {
         let (n, start) = (count(), cx.executor().now());
@@ -429,7 +440,7 @@ fn github_job_log_via_the_blob_redirect_and_steps_while_running(cx: &mut TestApp
     act(cx, "panel.pipelines");
     click_action(cx, job, "retry");
     wait_until(cx, |cx| {
-        label_in(cx, job, "status").as_deref() == Some("Pending")
+        label_in(cx, job, "status").as_deref() == Some("Waiting")
     });
     let refresh = "/ghe/api/v3/repos/owner/app/actions/runs/200/jobs";
     let n = requested(&forge, refresh);
@@ -441,7 +452,7 @@ fn github_job_log_via_the_blob_redirect_and_steps_while_running(cx: &mut TestApp
     );
     let step = ("step", 0usize);
     assert_eq!(label_in(cx, "page.over", step).as_deref(), Some("Run"));
-    assert_eq!(label_in(cx, step, "status").as_deref(), Some("Pending"));
+    assert_eq!(label_in(cx, step, "status").as_deref(), Some("Waiting"));
     click_in(cx, "page.over", "job.open");
     let url = format!("{}/ghe/owner/app/actions/runs/200/job/201", forge.url());
     assert_eq!(cx.opened_url(), Some(url));
@@ -484,6 +495,30 @@ fn clicking_a_section_head_folds_it(cx: &mut TestAppContext) {
     assert_eq!(shown(cx), [all[0].clone(), None, all[2].clone()]);
     cx.click(line(0));
     assert_eq!(shown(cx), all);
+}
+
+#[gpui_kit::test]
+fn the_log_of_a_failed_job_shows_only_what_failed(cx: &mut TestAppContext) {
+    let (mut app, forge, mut seed) = open_forge(cx);
+    let cx = &mut app;
+    let job = &mut seed.projects[0].pipelines[0].jobs[0];
+    job.log = "building\nok 1; 0 failed\nerror: no such file\n  --> src/a.rs:3\nbye\n".into();
+    job.status = Status::Failed;
+    forge.reset(seed);
+    show(cx, "gitlab");
+    open_pipeline(cx, 100);
+    cx.click(("job", 101u64));
+    wait_until(cx, |cx| cx.find("job.failures").is_some());
+    let shown = |cx: &mut VisualTestContext| {
+        let lines = (0..5).filter(|i| cx.find(line(*i)).is_some());
+        lines.collect::<Vec<_>>()
+    };
+    wait_until(cx, |cx| shown(cx) == [0, 1, 2, 3, 4]);
+
+    cx.click("job.failures");
+    assert_eq!(shown(cx), [2, 3]);
+    cx.click("job.failures");
+    assert_eq!(shown(cx), [0, 1, 2, 3, 4]);
 }
 
 #[gpui_kit::test]
@@ -545,7 +580,7 @@ fn pipelines_projects_column_all_projects_manual_job_filters_and_run(cx: &mut Te
     });
     let cx = &mut app;
     show(cx, "gitlab");
-    let gitlab_path = cx.workspace(|w, _| w.current().unwrap().to_string());
+    let gitlab_path = cx.workspace(|w, cx| w.view(cx).current().unwrap().to_string());
 
     act(cx, "panel.pipelines");
     wait_until(cx, |cx| {
@@ -576,7 +611,7 @@ fn pipelines_projects_column_all_projects_manual_job_filters_and_run(cx: &mut Te
     wait_until(cx, |cx| label(cx, ("pipeline", 200u64)).is_some());
     assert!(cx.find(("pipeline", 100u64)).is_none());
     assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
+        cx.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(gitlab_path.clone())
     );
 
@@ -596,7 +631,7 @@ fn pipelines_projects_column_all_projects_manual_job_filters_and_run(cx: &mut Te
     });
     wait_until(cx, |cx| cx.find("run.form").is_none());
     assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
+        cx.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(gitlab_path.clone())
     );
 
@@ -608,7 +643,7 @@ fn pipelines_projects_column_all_projects_manual_job_filters_and_run(cx: &mut Te
             && label(cx, ("pipeline", 200u64)).as_deref() == Some("github · feature")
     });
     assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
+        cx.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(gitlab_path.clone())
     );
 
@@ -633,22 +668,25 @@ fn pipelines_projects_column_all_projects_manual_job_filters_and_run(cx: &mut Te
         )
     });
     assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
+        cx.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(gitlab_path.clone())
     );
 
     // Pick gitlab and test branch filter (All branches + pick specific branch "main").
     cx.click("pipelines.repo");
     pick_menu_item(cx, "gitlab");
-    choose(cx, "pipelines.branch", "All branches");
+    cx.click("pipelines.branch");
+    pick_branch(cx, "All branches");
     wait_until(cx, |cx| {
         cx.find(("pipeline", 100u64)).is_some() && cx.find(("pipeline", 150u64)).is_some()
     });
-    choose(cx, "pipelines.branch", "main");
+    cx.click("pipelines.branch");
+    pick_branch(cx, "main");
     wait_until(cx, |cx| {
         cx.find(("pipeline", 150u64)).is_some() && cx.find(("pipeline", 100u64)).is_none()
     });
-    choose(cx, "pipelines.branch", "Current branch");
+    cx.click("pipelines.branch");
+    pick_branch(cx, "Current branch");
     wait_until(cx, |cx| {
         cx.find(("pipeline", 100u64)).is_some() && cx.find(("pipeline", 150u64)).is_none()
     });
@@ -670,7 +708,7 @@ fn pipelines_projects_column_all_projects_manual_job_filters_and_run(cx: &mut Te
     wait_until(cx, |cx| {
         branches_offered(cx).first().is_some_and(|b| b == "main")
     });
-    cx.click(("run.branches.row", 0usize));
+    cx.click(("branch.pick.row", 0usize));
     assert_eq!(label(cx, "run.branch").as_deref(), Some("main"));
     cx.click("run.add");
     type_into(cx, ("run.key", 0usize), "SECRET_KEY");
@@ -698,7 +736,7 @@ fn pipelines_projects_column_all_projects_manual_job_filters_and_run(cx: &mut Te
     assert!(ui_json.contains("SECRET_KEY"), "{ui_json}");
     assert!(!ui_json.contains("topsecret-val"), "{ui_json}");
     assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
+        cx.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(gitlab_path)
     );
 }
@@ -742,10 +780,8 @@ fn pipelines_branch_filter_reset_run_dropdown_nav_and_manual_job_unlock(cx: &mut
     });
 
     // Pick a specific branch, then verify switching repos resets it back to Current.
-    wait_until(cx, |cx| {
-        choices(cx, "pipelines.branch").iter().any(|b| b == "main")
-    });
-    choose(cx, "pipelines.branch", "main");
+    cx.click("pipelines.branch");
+    pick_branch(cx, "main");
     wait_until(cx, |cx| {
         cx.find(("pipeline", 150u64)).is_some() && cx.find(("pipeline", 100u64)).is_none()
     });
@@ -778,18 +814,19 @@ fn pipelines_branch_filter_reset_run_dropdown_nav_and_manual_job_unlock(cx: &mut
 
     // Escape leaves the form as it was.
     cx.press("escape");
-    assert!(cx.find("run.branches").is_none());
+    assert!(cx.find("branch.pick").is_none());
     assert_eq!(label(cx, "run.branch").as_deref(), Some("feature"));
 
     // The list opens at the branch of the form; an arrow and Enter pick another.
     let at = |name: &str| offered.iter().position(|b| b == name).unwrap();
     let (from, to) = (at("feature"), at("main"));
     cx.click("run.branch");
+    wait_until(cx, |cx| branches_offered(cx) == offered);
     for _ in 0..from.abs_diff(to) {
         cx.press(if from < to { "down" } else { "up" });
     }
     cx.press("enter");
-    assert!(cx.find("run.branches").is_none());
+    assert!(cx.find("branch.pick").is_none());
     assert_eq!(label(cx, "run.branch").as_deref(), Some("main"));
 
     // A tag is not in the list, but can be typed.
@@ -847,6 +884,22 @@ fn the_checks_tab_says_the_worst_across_repositories_and_opens_its_runs(cx: &mut
     wait_until(cx, |cx| {
         tab_state(cx, "tab.checks").as_deref() == Some(both)
     });
+    // A newer run of another workflow that passed does not hide the one that failed.
+    let github = repo_path(cx, "github");
+    cx.update(|_, cx| {
+        let scope = kernel::workspace::Workspace::get(cx).scope().id();
+        let list = kernel::forge::loaded_pipelines_in(cx, scope, &github, Some(1)).unwrap();
+        list.update(cx, |list, cx| {
+            let runs = list.value.as_mut().unwrap();
+            let mut other = runs[0].clone();
+            (other.id, other.workflow_id) = (201, Some(2));
+            other.status = detached_core::types::PipelineStatus::Success;
+            runs.insert(0, other);
+            cx.notify();
+        });
+    });
+    settle(cx);
+    assert_eq!(tab_state(cx, "tab.checks").as_deref(), Some(both));
 
     cx.click("doc.session-overview");
     show_runs(cx, "github");
@@ -863,9 +916,29 @@ fn the_checks_tab_says_the_worst_across_repositories_and_opens_its_runs(cx: &mut
     click_action(cx, ("pipeline", 200u64), "pipeline.log");
     wait_until(cx, |cx| cx.find("job.header").is_some());
     assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
+        cx.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(gitlab)
     );
+}
+
+#[gpui_kit::test]
+fn the_checks_tab_reads_the_runs_of_the_open_merge_request(cx: &mut TestAppContext) {
+    let (mut app, _forge, _) = open_forge_setup(cx, |_, _, seed| {
+        // GitLab does not list the runs of a merge request under its branch.
+        let runs = &mut seed.projects[0].pipelines;
+        let mut asked = runs[0].clone();
+        (asked.id, asked.status) = (150, Status::Failed);
+        asked.r#ref = "refs/merge-requests/1/head".into();
+        asked.jobs.clear();
+        runs.insert(0, asked);
+    });
+    let cx = &mut app;
+    enter_room(cx, "main");
+    show(cx, "gitlab");
+    open_tab(cx, "tab.checks");
+    wait_until(cx, |cx| {
+        tab_state(cx, "tab.checks").is_some_and(|s| s.contains("gitlab: Pipeline #150: failed"))
+    });
 }
 
 #[gpui_kit::test]
@@ -989,7 +1062,7 @@ fn pipelines_projects_collapse_fold_empty_and_rows_inline_single_job_stages(
         assert!(
             texts(w)
                 .iter()
-                .any(|t| { t.visible() && t.text() == "build · pending" })
+                .any(|t| { t.visible() && t.text() == "build · waiting" })
         );
     });
 }
@@ -1039,9 +1112,9 @@ fn pipelines_page_fits_wide_and_narrow_skips_dot_clears_filter_and_retries_error
         label_in(cx, ("pipeline", 100u64), "status").as_deref(),
         Some("Passed")
     );
-    assert!(
-        find_in(cx, ("pipeline", 105u64), "status").is_none(),
-        "skipped pipeline must not draw a status dot"
+    assert_eq!(
+        label_in(cx, ("pipeline", 105u64), "status").as_deref(),
+        Some("Skipped")
     );
 
     // Filter to Failed -> calm empty state with "Show all" button restores rows.
@@ -1078,7 +1151,8 @@ fn pipelines_page_fits_wide_and_narrow_skips_dot_clears_filter_and_retries_error
     cx.click("pipelines.repo");
     pick_menu_item(cx, "github");
     // Runs already caches github's current-branch feed; All branches forces a fresh failing load.
-    choose(cx, "pipelines.branch", "All branches");
+    cx.click("pipelines.branch");
+    pick_branch(cx, "All branches");
     wait_until(cx, |cx| cx.find("pipelines.retry").is_some());
     assert_eq!(label(cx, "pipelines.retry").as_deref(), Some("Try again"));
     assert!(label(cx, "pipelines.error").is_some_and(|e| !e.is_empty()));

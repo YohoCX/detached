@@ -13,6 +13,7 @@ mod input;
 mod keys;
 mod links;
 mod menu;
+mod place;
 mod resize;
 mod session;
 mod shell;
@@ -21,8 +22,9 @@ mod view;
 pub use api::*;
 pub(crate) use beside::{Said, beside, beside_for_agent};
 pub(crate) use console::{Closed, Console, console};
+pub(crate) use place::{checkouts, common_folder, folder_of};
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -33,12 +35,13 @@ use gpui_kit::{
 
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, DocKind, enter_session, has_terminals, hide_terminal, show_terminal};
-use kernel::calls::{HostedPty, Machine};
+use crate::remote;
+use kernel::calls::{HostedPty, Machine, ScopeId};
 use kernel::doc::Doc;
 use kernel::pty::Ptys;
 use kernel::workspace::Workspace;
 use kit::basis::{row, tiny};
-use kit::controls::{button, dot};
+use kit::controls::{Button, button, dot};
 use kit::patterns::empty;
 use kit::tokens::{space, width};
 use kit::{Tone, colors};
@@ -47,11 +50,11 @@ struct Global_(Entity<Terminals>);
 
 impl Global for Global_ {}
 
-pub(super) fn folder_title(cwd: &Path) -> String {
-    cwd.file_name()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty())
-        .map_or_else(|| "Terminal".into(), str::to_owned)
+pub(super) fn folder_title(cwd: &str, cx: &App) -> String {
+    match Workspace::get(cx).name_of(cwd) {
+        "" => "Terminal".into(),
+        name => name.into(),
+    }
 }
 
 fn toggle_default(window: &mut Window, cx: &mut App) {
@@ -66,16 +69,7 @@ fn toggle_default(window: &mut Window, cx: &mut App) {
         return;
     }
     if Workspace::get(cx).scope().id().is_local() {
-        if dock::repo_ambiguous(cx) {
-            crate::search::choose_checkout(
-                "Open a terminal in",
-                |repo, w, cx| dock::terminal_below_in(Some(repo), w, cx),
-                window,
-                cx,
-            );
-        } else {
-            dock::terminal_below(window, cx);
-        }
+        dock::terminal_below_in(folder_of(&checkouts(cx)), window, cx);
     } else {
         open_new(window, cx);
     }
@@ -89,12 +83,14 @@ fn document_id(session: &Entity<Session>, cx: &App) -> u64 {
 }
 
 fn show_tab(session: &Entity<Session>, cwd: String, window: &mut Window, cx: &mut App) {
-    dock::open_doc(
-        Doc::terminal(document_id(session, cx), cwd),
-        true,
-        window,
-        cx,
-    );
+    let there = (session.read(cx).host_target()).filter(|(scope, _)| !scope.id().is_local());
+    let doc = Doc::Terminal {
+        id: document_id(session, cx),
+        cwd,
+        title: None,
+        hosted: there.map(|(_, pty)| pty.clone()),
+    };
+    dock::open_doc(doc, true, window, cx);
 }
 
 fn docked_session(id: u64, cx: &App) -> Option<&Entity<Session>> {
@@ -180,35 +176,41 @@ impl DocKind for TerminalDocs {
     fn category(&self, _: &Doc) -> &'static str {
         "code"
     }
-    fn view(&self, doc: &mut Doc, _: bool, window: &mut Window, cx: &mut App) -> AnyView {
-        let Doc::Terminal { id, cwd, .. } = doc else {
+    fn view(&self, doc: &mut Doc, _: bool, _: &mut Window, cx: &mut App) -> AnyView {
+        let Doc::Terminal {
+            id, cwd, hosted, ..
+        } = doc
+        else {
             unreachable!()
         };
         let scope = Workspace::get(cx).scope().clone();
+        let local = scope.id().is_local();
         let cwd = PathBuf::from(&*cwd);
-        let session = match docked_session(*id, cx) {
-            Some(s) => Some(s.clone()),
-            None if scope.id().is_local() => {
-                let durable = kernel::pty::Id::from_durable_id(*id)
-                    .filter(|&id| Ptys::get(cx).can_restore(&scope.id().workspace, id));
-                if let Some(id) = durable {
-                    let session = Session::attach_hosted(cwd, scope, HostedPty::local(id), cx).ok();
-                    if let Some(session) = &session {
-                        Terminals::global(cx).update(cx, |t, cx| t.track(session, window, cx));
-                    }
-                    session
-                } else {
-                    Terminals::global(cx).update(cx, |t, cx| t.open_docked(cwd, window, cx))
-                }
+        let lives = match local {
+            true => kernel::pty::Id::from_durable_id(*id)
+                .filter(|&id| Ptys::get(cx).can_restore(&scope.id().workspace, id))
+                .map(HostedPty::local),
+            false => hosted.clone(),
+        };
+        let session = if let Some(s) = docked_session(*id, cx) {
+            Some(s.clone())
+        } else if let Some(pty) = lives {
+            let session = Session::attach_hosted(cwd, scope, pty, cx).ok();
+            if let Some(session) = &session {
+                Terminals::global(cx).update(cx, |t, cx| t.track(session, cx));
             }
-            None => None,
+            session
+        } else if local {
+            Terminals::global(cx).update(cx, |t, cx| t.open_docked(cwd, cx))
+        } else {
+            None
         };
         match session {
             Some(s) => {
                 *id = document_id(&s, cx);
                 s.into()
             }
-            None => cx.new(|_| UnavailableTerminal).into(),
+            None => cx.new(|_| UnavailableTerminal { local }).into(),
         }
     }
 
@@ -236,13 +238,13 @@ impl DocKind for TerminalDocs {
             return custom.clone().into();
         }
         if let Some(s) = view.and_then(|v| v.clone().downcast::<Session>().ok()) {
-            return s.read(cx).tab_title().into();
+            return s.read(cx).tab_title(cx).into();
         }
         if let Doc::Terminal { id, cwd, .. } = doc {
             if let Some(s) = docked_session(*id, cx) {
-                return s.read(cx).tab_title().into();
+                return s.read(cx).tab_title(cx).into();
             }
-            return folder_title(Path::new(cwd)).into();
+            return folder_title(cwd, cx).into();
         }
         "Terminal".into()
     }
@@ -258,10 +260,11 @@ impl DocKind for TerminalDocs {
             .filter(|p| !p.is_empty())
             .or_else(|| (!cwd.is_empty()).then(|| cwd.clone()));
         let memory = session.as_ref().and_then(|s| s.memory);
+        let memory = memory.map(|mb| kit::fmt::human_bytes(mb << 20));
         match (path, memory) {
-            (Some(path), Some(mb)) => Some(format!("{path} · {mb} MB").into()),
+            (Some(path), Some(memory)) => Some(format!("{path} · {memory}").into()),
             (Some(path), None) => Some(path.into()),
-            (None, Some(mb)) => Some(format!("Terminal · {mb} MB").into()),
+            (None, Some(memory)) => Some(format!("Terminal · {memory}").into()),
             (None, None) => None,
         }
     }
@@ -279,30 +282,17 @@ impl DocKind for TerminalDocs {
         if term_machine == mission_machine {
             return None;
         }
-        let (name, signal) = match session
-            .host_target()
-            .filter(|(scope, _)| !scope.id().is_local())
-        {
-            Some((scope, _)) => {
-                let Machine::Host(host) = &scope.id().machine else {
-                    return None;
-                };
-                let name = crate::remote::host_name(host, cx);
-                let slow = session.host_status().is_none()
-                    && crate::remote::live_path(host, cx)
-                        .and_then(|path| path.latency_ms)
-                        .is_some_and(|ms| ms > 250);
-                let signal = if session.host_status().is_some() {
-                    dot(Tone::Faint, "Not connected")
-                } else if slow {
-                    dot(Tone::Waits, "Slow connection")
-                } else {
-                    dot(Tone::Good, "Connected")
-                };
-                (name, Some(signal))
-            }
-            None => ("Local", None),
-        };
+        let name = remote::machine_name(term_machine, cx);
+        let host = (session.host_target()).and_then(|(scope, _)| remote::host_for(scope.id(), cx));
+        let signal = host.map(|host| {
+            let slow = host.path.as_ref().and_then(|path| path.latency_ms);
+            let tone = match session.host_status() {
+                Some(_) => Tone::Faint,
+                None if slow.is_some_and(|ms| ms > 250) => Tone::Waits,
+                None => host.tone(),
+            };
+            dot(tone, host.link_line())
+        });
         Some(
             row()
                 .id("terminal.scope")
@@ -345,7 +335,19 @@ impl DocKind for TerminalDocs {
             })?;
         let s = s.read(cx);
         s.running()
-            .then(|| format!("A foreground command is running in {}.", s.tab_title()))
+            .then(|| format!("A foreground command is running in {}.", s.tab_title(cx)))
+    }
+
+    fn closing_unseen(&self, doc: &Doc, scope: &ScopeId, cx: &mut App) {
+        let Doc::Terminal { id, hosted, .. } = doc else {
+            unreachable!()
+        };
+        let own = kernel::pty::Id::from_durable_id(*id).map(HostedPty::local);
+        if let Some(pty) = hosted.clone().or(own)
+            && let Some(scope) = Workspace::get(cx).scope_in(scope)
+        {
+            scope.close_pty(cx, &pty).detach();
+        }
     }
 
     /// Closing the tab ends its shell, once the dock is done removing it.
@@ -359,15 +361,25 @@ impl DocKind for TerminalDocs {
     }
 }
 
-struct UnavailableTerminal;
+struct UnavailableTerminal {
+    local: bool,
+}
 
 impl Render for UnavailableTerminal {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        empty("The shell of this tab could not start.").button(
-            button("terminal.unavailable.new", "New terminal")
-                .on_click(|_, window, cx| open_new(window, cx)),
-        )
+        empty(match self.local {
+            true => "The shell of this tab could not start.",
+            false => ENDED,
+        })
+        .button(new_terminal())
     }
+}
+
+const ENDED: &str = "The shell of this tab has ended.";
+
+fn new_terminal() -> Button {
+    button("terminal.unavailable.new", "New terminal")
+        .on_click(|_, window, cx| open_new(window, cx))
 }
 
 /// None without a reading; a small shell reads as 1 MB.

@@ -1,6 +1,7 @@
 //! What the mission's next step is, from how each of its repositories stands.
 
 use gpui_kit::SharedString;
+use kit::fmt::{capitalize, count};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in crate::sessions) enum Checks {
@@ -31,7 +32,7 @@ pub(in crate::sessions) enum At {
         conflict: bool,
         /// Someone's approval is missing.
         review: bool,
-        /// Why else it cannot be merged.
+        /// Why else it cannot be merged, in the words of its page.
         blocked: Option<String>,
     },
     /// Its commits are in the local target branch and not on the server.
@@ -54,14 +55,20 @@ pub(in crate::sessions) enum Act {
     Resolve,
     Fix,
     Open,
-    /// Into the local target branch, where there is no server for merge requests.
-    Join,
     Push,
     Run,
     Review,
     Blocked,
-    Merge,
+    /// It can be merged, which is not done here.
+    Ready,
     Finish,
+}
+
+impl Act {
+    /// Whether it waits for a person even while agents work.
+    pub fn urgent(self) -> bool {
+        matches!(self, Act::Resolve | Act::Fix | Act::Review)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,7 +83,7 @@ fn act(at: &At) -> Option<Act> {
     Some(match at {
         At::Unchanged => return None,
         At::Changed { hosted: true, .. } => Act::Open,
-        At::Changed { .. } => Act::Join,
+        At::Changed { .. } => Act::Ready,
         At::Open { conflict: true, .. } => Act::Resolve,
         At::Open {
             checks: Checks::Failed(_),
@@ -90,7 +97,7 @@ fn act(at: &At) -> Option<Act> {
         At::Open {
             blocked: Some(_), ..
         } => Act::Blocked,
-        At::Open { .. } => Act::Merge,
+        At::Open { .. } => Act::Ready,
         At::Unpushed { .. } => Act::Push,
         At::Merged => Act::Finish,
     })
@@ -99,17 +106,6 @@ fn act(at: &At) -> Option<Act> {
 fn names<'a>(of: impl IntoIterator<Item = &'a Stand>) -> String {
     let names: Vec<_> = of.into_iter().map(|s| s.name.as_str()).collect();
     names.join(", ")
-}
-
-pub(in crate::sessions) fn plural(n: usize, one: &str) -> String {
-    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
-}
-
-fn sentence(words: &str) -> String {
-    let mut letters = words.chars();
-    letters.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(letters).collect()
-    })
 }
 
 pub(in crate::sessions) fn next(stands: &[Stand]) -> Option<Next> {
@@ -125,6 +121,7 @@ pub(in crate::sessions) fn next(stands: &[Stand]) -> Option<Next> {
         false => format!("{words} in {}", names(on().take(1))),
     };
     let merged: Vec<_> = stands.iter().filter(|s| s.at == At::Merged).collect();
+    let changed = on().all(|s| matches!(s.at, At::Changed { .. }));
     let words = match (first, &stands[of[0]].at) {
         (Act::Resolve, _) => format!("Conflict in {}", names(on())),
         (
@@ -134,27 +131,24 @@ pub(in crate::sessions) fn next(stands: &[Stand]) -> Option<Next> {
                 ..
             },
         ) => place(format!("{job} failed")),
-        (Act::Open | Act::Join | Act::Merge, _) if !merged.is_empty() => {
+        (Act::Open | Act::Ready, _) if !merged.is_empty() => {
             let wait = if of.len() == 1 { "waits" } else { "wait" };
             format!("Merged in {}, {} {wait}", names(merged), names(on()))
         }
-        (Act::Open | Act::Join, _) => {
+        (Act::Open | Act::Ready, _) if changed => {
             let files = on().map(|s| match s.at {
                 At::Changed { files, .. } => files,
                 _ => 0,
             });
-            let files = plural(files.sum(), "file");
+            let files = count(files.sum(), "file", "files");
             match (alone, of.len()) {
                 (true, _) => format!("{files} changed"),
                 (false, 1..=3) => format!("{files} in {}", names(on())),
-                (false, n) => format!(
-                    "{}, {files}",
-                    kit::fmt::count(n, "repository", "repositories")
-                ),
+                (false, n) => format!("{}, {files}", count(n, "repository", "repositories")),
             }
         }
         (Act::Push, At::Unpushed { target, commits }) => {
-            let commits = plural(*commits as usize, "commit");
+            let commits = count(*commits as usize, "commit", "commits");
             place(format!("In {target}, {commits} not pushed"))
         }
         (
@@ -187,14 +181,14 @@ pub(in crate::sessions) fn next(stands: &[Stand]) -> Option<Next> {
             At::Open {
                 blocked: Some(why), ..
             },
-        ) => place(sentence(why)),
+        ) => place(capitalize(why)),
         (
-            Act::Merge,
+            Act::Ready,
             At::Open {
                 checks: Checks::Passed,
                 ..
             },
-        ) if alone => "Checks passed".into(),
+        ) if alone => "Checks passed, ready to merge".into(),
         (Act::Finish, _) => "Merged".into(),
         _ => "Ready to merge".into(),
     };
@@ -265,9 +259,12 @@ mod tests {
             checks: Checks::Passed,
             conflict: false,
             review: false,
-            blocked: Some("discussions not resolved".into()),
+            blocked: Some("some threads are not resolved".into()),
         };
-        assert_eq!(one(blocked), is("Discussions not resolved", Act::Blocked));
+        assert_eq!(
+            one(blocked),
+            is("Some threads are not resolved", Act::Blocked)
+        );
         let conflict = At::Open {
             checks: Checks::Failed("lint".into()),
             conflict: true,
@@ -275,8 +272,11 @@ mod tests {
             blocked: None,
         };
         assert_eq!(one(conflict), is("Conflict in api", Act::Resolve));
-        assert_eq!(one(open(Checks::Passed)), is("Checks passed", Act::Merge));
-        assert_eq!(one(open(Checks::None)), is("Ready to merge", Act::Merge));
+        assert_eq!(
+            one(open(Checks::Passed)),
+            is("Checks passed, ready to merge", Act::Ready)
+        );
+        assert_eq!(one(open(Checks::None)), is("Ready to merge", Act::Ready));
         assert_eq!(
             one(open(Checks::Unread)),
             is("Reading the checks", Act::Run)
@@ -314,11 +314,11 @@ mod tests {
         );
         assert_eq!(
             step(&[("api", open(Checks::Passed)), ("web", open(Checks::Passed))]),
-            is("Ready to merge", Act::Merge)
+            is("Ready to merge", Act::Ready)
         );
         assert_eq!(
             step(&[("api", At::Merged), ("web", open(Checks::Passed))]),
-            is("Merged in api, web waits", Act::Merge)
+            is("Merged in api, web waits", Act::Ready)
         );
         assert_eq!(
             step(&[("api", At::Merged), ("web", At::Unchanged)]),
@@ -334,15 +334,24 @@ mod tests {
             ("r7", changed(103)),
             ("r8", changed(100)),
         ];
-        assert_eq!(step(&eight), is("8 repositories, 1353 files", Act::Open));
+        assert_eq!(step(&eight), is("8 repositories, 1,353 files", Act::Open));
     }
 
     #[test]
-    fn work_without_a_server_joins_the_local_branch() {
-        let local = At::Changed {
+    fn work_without_a_server_is_ready_after_what_needs_a_person() {
+        let local = || At::Changed {
             files: 2,
             hosted: false,
         };
-        assert_eq!(step(&[("api", local)]), is("2 files changed", Act::Join));
+        assert_eq!(step(&[("api", local())]), is("2 files changed", Act::Ready));
+        assert_eq!(
+            step(&[("api", local()), ("web", open(Checks::Passed))]),
+            is("Ready to merge", Act::Ready)
+        );
+        let running = open(Checks::Running { done: 0, total: 4 });
+        assert_eq!(
+            step(&[("api", local()), ("web", running)]),
+            is("Checks are running, 0 of 4", Act::Run)
+        );
     }
 }

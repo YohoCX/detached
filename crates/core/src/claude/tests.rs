@@ -595,6 +595,20 @@ fn a_close_kills_a_command_deaf_to_term_once_the_grace_is_over() {
 
 #[cfg(unix)]
 #[test]
+fn a_kill_ends_a_turn_deaf_to_interrupt_and_its_command_at_once() {
+    let run = boot();
+    let ((s, rx), id, [_, child]) = busy(&run, "deaf");
+    s.cancel();
+    let began = Instant::now();
+    s.kill();
+    let (_, events) = until(&rx, |_, e| matches!(e, Event::Closed | Event::Exited(_)));
+    assert!(matches!(events.last(), Some(Event::Closed)));
+    assert!(began.elapsed() < GRACE);
+    assert!(!left(&id, child));
+}
+
+#[cfg(unix)]
+#[test]
 fn closing_stdin_cleans_up_a_new_child_in_its_own_session() {
     let run = boot();
     let open = open(&run, &chat(&run)).unwrap();
@@ -837,6 +851,24 @@ fn a_wsl_place_runs_wsl_exe_before_the_leash_and_names_the_env_through_wslenv() 
 }
 
 #[test]
+fn a_council_s_participant_keeps_its_prompt_cache_for_five_minutes_and_a_chat_does_not() {
+    let run = boot();
+    let mut spec = chat(&run);
+    let has = |spec: &Spec| {
+        let vars = env(&run.sb.state, spec);
+        vars.contains(&("FORCE_PROMPT_CACHING_5M".into(), "1".into()))
+    };
+    assert!(!has(&spec));
+    spec.council = true;
+    assert!(has(&spec));
+    spec.wsl = Some("Ubuntu".into());
+    let vars = env(&run.sb.state, &spec);
+    let passed = vars.iter().find(|(k, _)| k == "WSLENV").unwrap();
+    let passed = passed.1.to_str().unwrap();
+    assert!(passed.contains("FORCE_PROMPT_CACHING_5M/u"), "{passed}");
+}
+
+#[test]
 fn a_distro_gets_the_user_s_skills_through_the_plugin_unless_its_cli_reads_their_folder() {
     let run = boot();
     let mut spec = chat(&run);
@@ -1039,7 +1071,7 @@ fn an_act_on_the_list_waits_for_the_owner_in_every_mode() {
             match s.1.recv_timeout(WAIT).unwrap() {
                 Event::Ask(ask, reply) => {
                     assert_eq!(ask.danger.unwrap().what, "make deploy");
-                    assert_eq!(ask.always.unwrap(), "deploy");
+                    assert_eq!(ask.always.as_deref(), Some("deploy"));
                     reply.send(answer.clone());
                 }
                 Event::Update(Update::Text(t)) => said.push_str(&t),

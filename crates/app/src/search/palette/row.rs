@@ -12,6 +12,7 @@ use kit::patterns::{Found, found, found_group};
 use super::super::api::mission_mark;
 use super::items::{action_icon, session_name};
 use super::{Item, Mode, Palette, Row, at_rev, close};
+use crate::actions::ACTIONS;
 use crate::chat::SessionChat;
 use crate::keymap;
 
@@ -33,6 +34,7 @@ fn icon(item: &Item) -> Option<Icon> {
             _ => Icon::File,
         },
         Item::DockApp { icon, .. } | Item::Page { icon, .. } => *icon,
+        Item::Settings { .. } => Icon::Gear,
         Item::Action(a, _) => action_icon(a),
         Item::Waiting(..) | Item::Group(_) => return None,
     })
@@ -41,17 +43,9 @@ fn icon(item: &Item) -> Option<Icon> {
 /// The repository's name when there is another it could be.
 fn of_repo(repo: &str, cx: &App) -> String {
     let w = Workspace::get(cx);
-    let repos = w.session_repos();
-    match repos.len() {
+    match w.session_repos().len() {
         0 | 1 => String::new(),
-        _ => {
-            let name = w.name_of(repo);
-            let dup = repos.iter().filter(|r| r.name == name).count() > 1;
-            if dup && let Some(folder) = crate::util::repo_folders(repos).get(repo) {
-                return format!("{folder}/{name}");
-            }
-            name.to_owned()
-        }
+        _ => w.name_of(repo).to_owned(),
     }
 }
 
@@ -76,6 +70,7 @@ impl Palette {
             Item::Chat(_, owner, _) => owner.clone(),
             Item::Recent(tab) => session_name(&tab.session, w).into(),
             Item::ExternalDoc(hit) => hit.collection.clone().unwrap_or_default(),
+            Item::Settings { group, .. } => format!("Settings › {group}"),
             _ => String::new(),
         }
     }
@@ -84,6 +79,10 @@ impl Palette {
         let action = match item {
             Item::Action(a, _) => Some(a.id),
             Item::DockApp { action, .. } => *action,
+            Item::Page { title, .. } => {
+                let own = ACTIONS.iter().find(|a| title == a.title);
+                own.map(|a| a.id)
+            }
             _ => None,
         };
         if let Some(id) = action {
@@ -171,7 +170,7 @@ impl Palette {
     ) -> gpui_kit::AnyElement {
         let item = &row.item;
         if let Item::Group(name) = item {
-            return found_group(("palette.group", number), name.clone(), None).into_any_element();
+            return found_group(("palette.group", number), name.clone()).into_any_element();
         }
         let id = match item.selectable() {
             true => ("palette.row", number),

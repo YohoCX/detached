@@ -54,10 +54,6 @@ pub enum LoginStatus {
     Unknown,
 }
 
-pub fn login_status(provider: &Provider, cli: &Path, env: &Env) -> LoginStatus {
-    login_probe(provider, cli, env).0
-}
-
 pub fn login_probe(
     provider: &Provider,
     cli: &Path,
@@ -400,8 +396,8 @@ pub fn login(provider: &Provider, cli: &Path) -> String {
 }
 
 /// The provider's installer as a line for this OS's shell.
-pub fn installer(provider: &Provider) -> Option<&'static str> {
-    provider.installer.map(|i| i[usize::from(cfg!(windows))])
+pub fn installer(provider: &Provider) -> &'static str {
+    provider.installer[usize::from(cfg!(windows))]
 }
 
 #[cfg(test)]

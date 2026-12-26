@@ -46,7 +46,7 @@ fn mission(sb: &Sandbox) -> (PathBuf, String, Workset) {
     (repo, ws, set)
 }
 
-fn free(_: &List, _: &Task) -> Option<String> {
+fn free(_: &List, _: &Task) -> Option<Why> {
     None
 }
 
@@ -273,7 +273,6 @@ fn what_can_start_starts_and_the_rest_says_why() {
     edit_as_lead(core, &ws, &set.id, &plan, lead()).unwrap();
     let held = |_: &List, t: &Task| (t.title == "Site").then(|| "Memory is short".into());
     let (list, started) = claim(core, &ws, &set.id, held).unwrap();
-    let ids = |tasks: &[Task]| tasks.iter().map(|t| t.id).collect::<Vec<_>>();
     assert_eq!(ids(&started), [1, 2]);
     assert_eq!(started[0].run.as_ref().unwrap().home, set.members[0].path);
     let why: Vec<_> = list.tasks.iter().map(|t| t.why.as_deref()).collect();
@@ -309,6 +308,38 @@ fn what_can_start_starts_and_the_rest_says_why() {
     }
     assert!(idle_news(core, &ws, &set.id).unwrap().is_some());
     assert!(idle_news(core, &ws, &set.id).unwrap().is_none());
+}
+
+fn ids(tasks: &[Task]) -> Vec<u32> {
+    tasks.iter().map(|t| t.id).collect()
+}
+
+#[test]
+fn a_task_says_which_of_two_repositories_of_one_name_it_is_in() {
+    let sb = Sandbox::new();
+    let core = &sb.state;
+    let ws = core.save_workspace("Work".into(), None).unwrap();
+    let trees = ["billing", "shop"].map(|folder| {
+        let repo = crate::os::canonical(&sb.clone_pair(&format!("{folder}/api"))).unwrap();
+        let path = repo.display().to_string();
+        core.add_folder(Some(ws.clone()), path.clone()).unwrap();
+        marks::mark_repo(core, &path).unwrap();
+        let tree = sb.path(&format!("{folder}-tree")).display().to_string();
+        sb.git(&repo, &["worktree", "add", "-qb", "topic", &tree]);
+        tree
+    });
+    let set = adopt(core, &ws, "Topic", &trees).unwrap();
+    let on = |repo: &str| Item {
+        repo: Some(repo.into()),
+        ..add(repo)
+    };
+    let plan = items(vec![on("api"), on("shop/api")]);
+    edit_as_lead(core, &ws, &set.id, &plan, lead()).unwrap();
+    let (list, started) = claim(core, &ws, &set.id, free).unwrap();
+    assert_eq!(ids(&started), [2]);
+    assert_eq!(started[0].run.as_ref().unwrap().home, set.members[1].path);
+    let why = list.tasks[0].why.as_deref();
+    assert_eq!(why, Some("Say which api, with its folder"));
 }
 
 /// Task `id` with its worktree open and `file` committed in it.
@@ -537,4 +568,88 @@ fn antigravity_1_6_3_and_claude_fable_only_hold_their_own_models() {
         None
     );
     assert!(short(core, "claude", Some("claude-fable-5-2"), false, false).is_some());
+}
+
+/// What 0.11.2 left of a plan that ran when it was updated: three steps, the first one done.
+fn old_plan(sb: &Sandbox, repo: &Path, owner: (&str, &str), id: &str, tasks: Option<&[u32]>) {
+    let dir = repo.join(".git/detached/loop").join(id);
+    fs::create_dir_all(&dir).unwrap();
+    let step = |item: &str| serde_json::json!({"item": item, "check": "make", "paths": ["src"]});
+    let tree = sb.path("topic").display().to_string();
+    let saved = serde_json::json!([
+        {"plan": {"repo": tree, "branch": "topic", "budget": 900,
+            "steps": [step("Parse"), step("Print"), step("Document")]},
+         "owner": owner, "conductor": "lead", "provider": "claude", "start": "1".repeat(40)},
+        {"step": {"plan": id, "index": 2, "item": "Print", "attempts": 1}, "spent": 5,
+         "phase": {"Ready": {"hint": null, "reset": null}}, "tasks": tasks},
+    ]);
+    fs::write(dir.join("active.json"), saved.to_string()).unwrap();
+}
+
+#[test]
+fn a_plan_that_ran_at_the_update_stops_in_the_list_and_says_so_once() {
+    let sb = Sandbox::new();
+    let (repo, ws, set) = mission(&sb);
+    let core = &sb.state;
+    let by = |title: &str, done: bool| Item {
+        by: Some("loop:p1".into()),
+        done: Some(done),
+        ..add(title)
+    };
+    let steps = vec![by("Parse", true), by("Print", false), by("Document", false)];
+    edit(core, &ws, &set.id, &items(steps)).unwrap();
+    old_plan(&sb, &repo, (&ws, &set.id), "p1", Some(&[1, 2, 3]));
+    old_plan(&sb, &repo, (&ws, "gone"), "p2", None);
+
+    let stopped = stop_old_plans(core);
+    assert_eq!(stopped.len(), 1);
+    assert_eq!(
+        (stopped[0].lead.as_str(), &stopped[0].owner.1),
+        ("lead", &set.id)
+    );
+    assert!(stopped[0].text.contains("on topic stopped at step 2"));
+    let said = |list: &List| -> Vec<(State, Option<String>, Vec<u32>, String)> {
+        let row = |t: &Task| {
+            (
+                t.state,
+                t.why.clone().map(String::from),
+                t.after.clone(),
+                t.check.clone(),
+            )
+        };
+        list.tasks.iter().map(row).collect()
+    };
+    let why = Some("The plan stopped with an update of Detached".to_owned());
+    let left = [
+        (State::Stuck, why, vec![], "make".to_owned()),
+        (State::Later, None, vec![2], "make".to_owned()),
+    ];
+    let after = list(core, &ws, &set.id).unwrap();
+    assert_eq!(said(&after)[0].0, State::Done);
+    assert_eq!(said(&after)[1..], left);
+
+    assert!(stop_old_plans(core).is_empty());
+    assert!(repo.join(".git/detached/loop/p1/ended").is_file());
+    assert!(repo.join(".git/detached/loop/p2/ended").is_file());
+}
+
+#[test]
+fn a_plan_the_list_never_had_is_written_into_it() {
+    let sb = Sandbox::new();
+    let (repo, ws, set) = mission(&sb);
+    old_plan(&sb, &repo, (&ws, &set.id), "p1", None);
+    // A list that cannot be changed keeps the plan for the next start.
+    let file = file(&sb.state, &ws, &set.id).unwrap();
+    fs::write(&file, "{").unwrap();
+    assert!(stop_old_plans(&sb.state).is_empty());
+    fs::remove_file(&file).unwrap();
+    assert_eq!(stop_old_plans(&sb.state).len(), 1);
+    let list = list(&sb.state, &ws, &set.id).unwrap();
+    let rows: Vec<_> = list.tasks.iter().map(|t| (&*t.title, t.state)).collect();
+    let want = [
+        ("Parse", State::Done),
+        ("Print", State::Stuck),
+        ("Document", State::Later),
+    ];
+    assert_eq!(rows, want);
 }

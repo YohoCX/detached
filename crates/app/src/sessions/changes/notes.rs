@@ -15,6 +15,7 @@ use kit::theme::colors;
 use kit::tokens::{height, space};
 
 use super::super::tell::tell;
+use crate::window::confirm;
 use detached_core::types::DiffSide;
 
 fn review(cx: &App) -> Option<Review> {
@@ -115,8 +116,7 @@ pub(super) fn foot(cx: &App) -> Option<impl IntoElement + use<>> {
     let notes = all(cx);
     let words = match notes.len() {
         0 => return None,
-        1 => "Send 1 note".to_owned(),
-        n => format!("Send {n} notes"),
+        n => format!("Send {}", kit::fmt::count(n, "note", "notes")),
     };
     let send = button("changes.send", SharedString::from(words))
         .main()
@@ -124,13 +124,21 @@ pub(super) fn foot(cx: &App) -> Option<impl IntoElement + use<>> {
     let more = split_button(send, "The notes", move |_| {
         let list = notes.iter().enumerate();
         let list = list.fold(menu(), |menu, (i, note)| menu.item(go(i, note)));
-        list.line()
-            .item(item("clear", "Remove them all").danger().on_click(|_, cx| {
-                if let Some(review) = review(cx) {
-                    review.clear(cx);
-                    cx.refresh_windows();
-                }
-            }))
+        list.line().item(
+            item("clear", "Remove them all…")
+                .danger()
+                .on_click(|window, cx| {
+                    let says = "What is written in them is gone for good.";
+                    let go = |_: &mut Window, cx: &mut App| {
+                        if let Some(review) = review(cx) {
+                            review.clear(cx);
+                            cx.refresh_windows();
+                        }
+                    };
+                    confirm("notes.sure", "Remove all notes?", says, ("Remove", go))
+                        .show(window, cx);
+                }),
+        )
     });
     Some(
         column()

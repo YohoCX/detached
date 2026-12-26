@@ -56,7 +56,7 @@ pub struct Choices {
 }
 
 /// How a new mission goes about its work, over the modes of every agent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Works {
     OnItsOwn,
     StepByStep,
@@ -115,6 +115,39 @@ impl SecondOpinion {
     }
 }
 
+/// One choice on the page of new missions.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum PresetEdit {
+    Provider(String),
+    Works(Works),
+    SecondOpinion(SecondOpinion),
+    Model {
+        provider: String,
+        model: Option<String>,
+    },
+    Effort {
+        provider: String,
+        effort: Option<String>,
+    },
+}
+
+impl PresetEdit {
+    pub fn save(self, core: &AppState) -> Result<()> {
+        let edit = |preset: &mut Preset| match self {
+            Self::Provider(id) => preset.provider = id,
+            Self::Works(works) => preset.set_works(works),
+            Self::SecondOpinion(when) => preset.second_opinion = when,
+            Self::Model { provider, model } => {
+                let effort = preset.usual_effort(&provider, model.as_deref());
+                let choices = preset.choices(&provider);
+                (choices.model, choices.effort) = (model, effort);
+            }
+            Self::Effort { provider, effort } => preset.choices(&provider).effort = effort,
+        };
+        Preset::save(core, edit).map(drop)
+    }
+}
+
 impl Preset {
     pub fn works(&self, provider: &str) -> Works {
         Works::of(self.providers.get(provider).and_then(|c| c.mode.as_deref()))
@@ -166,6 +199,27 @@ impl Preset {
 
     pub fn efforts(&self, provider: &str) -> &[String] {
         self.providers.get(provider).map_or(&[], |c| &c.efforts)
+    }
+
+    /// The efforts of `model`, or the agent's when its models name none; None when it is not known.
+    pub fn efforts_of(&self, provider: &str, model: Option<&str>) -> Option<&[String]> {
+        let models = self.models(provider);
+        let efforts = self.efforts(provider);
+        if !efforts.is_empty() && models.iter().all(|m| m.efforts.is_empty()) {
+            return Some(efforts);
+        }
+        Model::find(models, model.unwrap_or("default")).map(|m| &m.efforts[..])
+    }
+
+    pub fn takes_effort(&self, provider: &str, model: Option<&str>, effort: &str) -> bool {
+        self.efforts_of(provider, model)
+            .is_none_or(|all| all.iter().any(|e| e == effort))
+    }
+
+    /// The effort a chat on `model` starts with: the one chosen in Settings, where the model has it.
+    pub fn usual_effort(&self, provider: &str, model: Option<&str>) -> Option<String> {
+        let effort = self.providers.get(provider)?.effort.clone();
+        effort.filter(|e| self.takes_effort(provider, model, e))
     }
 
     /// Nonempty models replace models and efforts. For account-only updates, pass empty models and `None` for efforts.

@@ -61,6 +61,24 @@ fn type_in(cx: &mut VisualTestContext, id: &str, text: &str) {
 }
 
 #[gpui_kit::test]
+fn a_saved_process_stands_on_the_sharing_tab_that_was_open_before(cx: &mut TestAppContext) {
+    let cx = &mut open(cx, |_, _| {});
+    let repo = cx.sb.path("repos/main").display().to_string();
+    open_repo_tab(cx, &repo, "sharing");
+    wait_until(cx, |cx| cx.find("sharing.local").is_some());
+    cx.click("repository.tab.processes");
+    open_form(cx);
+    type_in(cx, "processes.name", "dev");
+    type_in(cx, "processes.command", "make watch");
+    cx.click("processes.save");
+    wait_until(cx, |cx| cx.find("processes.row.dev").is_some());
+    cx.click("repository.tab.sharing");
+    wait_until(cx, |cx| {
+        cx.find("sharing.processes.dev.toml.Local").is_some()
+    });
+}
+
+#[gpui_kit::test]
 fn previewing_and_cancelling_a_check_leaves_its_definition_for_explicit_save_and_sharing(
     cx: &mut TestAppContext,
 ) {
@@ -119,6 +137,7 @@ fn previewing_and_cancelling_a_check_leaves_its_definition_for_explicit_save_and
         cx.find("sharing.processes.check.toml.Shared.accept")
             .is_some()
     });
+    assert!(row_texts(cx, "sharing.body").contains(&"Sharing of main".into()));
     cx.click("sharing.processes.check.toml.Shared.accept");
     reveal_setting(cx, "sharing.processes.check.toml.Shared.confirm");
     assert_sharing_preview(cx, "pnpm run lint");
@@ -131,6 +150,20 @@ fn previewing_and_cancelling_a_check_leaves_its_definition_for_explicit_save_and
         ("pnpm run lint", "web", Agents::Start)
     );
     assert!(!repo.join("web/ran").exists());
+
+    // The check runs only where agents may work, and its row lets them.
+    cx.press("escape");
+    let main = repo.display().to_string();
+    assert!(!detached_core::council::marks::covers(&core(cx), &main));
+    wait_until(cx, |cx| cx.find("processes.start.check").is_some());
+    if cx.find("processes.allow").is_none() {
+        cx.click("processes.row.check");
+    }
+    cx.click("processes.allow");
+    wait_until(cx, |cx| {
+        detached_core::council::marks::covers(&core(cx), &main)
+            && cx.find("processes.allow").is_none()
+    });
 }
 
 #[gpui_kit::test]
@@ -372,7 +405,7 @@ fn a_defined_process_runs_to_ready_stops_and_another_shows_its_exit_and_error(
     assert!(cx.find("processes.dot.web").is_none());
     cx.click("processes.start.web");
     wait_label(cx, "processes.state.web", "Running · ready");
-    assert_eq!(label(cx, "processes.dot.web"), "Running");
+    assert_eq!(label(cx, "processes.dot.web"), "Running · ready");
     assert_eq!(label(cx, "processes.log").trim(), "listening on 3000");
     cx.click("processes.stop.web");
     wait_until(cx, |cx| !row_has(cx, "processes.row.web", "Running"));
@@ -388,7 +421,7 @@ fn a_defined_process_runs_to_ready_stops_and_another_shows_its_exit_and_error(
     wait_row(cx, "fail", "Stopped");
     cx.click("processes.start.fail");
     wait_label(cx, "processes.state.fail", "Failed with code 3");
-    assert_eq!(label(cx, "processes.dot.fail"), "Failed");
+    assert_eq!(label(cx, "processes.dot.fail"), "Failed with code 3");
     assert_eq!(label(cx, "processes.log").trim(), "Error: port 3000 in use");
     let def = processes::get(&core(cx), &cx.sb.path("repos/main"), "fail").unwrap();
     assert_eq!((def.agents, def.profile), (Agents::Off, None));
@@ -566,7 +599,7 @@ fn the_env_profiles_page_keeps_values_in_the_store_and_names_in_settings(cx: &mu
     let settings = std::fs::read_to_string(cx.sb.state.config_dir.join("settings.json")).unwrap();
     assert!(!settings.contains("not-a-real-secret"), "{settings}");
     cx.click("env.remove.dev");
-    cx.click("env.remove.confirm.dev");
+    cx.click("env.sure.go");
     wait_until(cx, |cx| cx.find("env.profile.dev").is_none());
 }
 
@@ -747,7 +780,7 @@ fn processes_repo_picker_doc_ids_and_sharing_link_keep_current_repo(cx: &mut Tes
     wait_until(&mut app, |cx| cx.find("processes.row.web-srv").is_some());
     assert!(app.find("processes.row.api-srv").is_none());
     assert_eq!(
-        app.workspace(|w, _| w.current().map(String::from)),
+        app.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(api.clone())
     );
     assert_eq!(
@@ -776,7 +809,7 @@ fn processes_repo_picker_doc_ids_and_sharing_link_keep_current_repo(cx: &mut Tes
             .is_some()
     });
     assert_eq!(
-        app.workspace(|w, _| w.current().map(String::from)),
+        app.workspace(|w, cx| w.view(cx).current().map(String::from)),
         Some(api)
     );
 }

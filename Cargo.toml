@@ -4,9 +4,9 @@ members = ["crates/*"]
 exclude = ["vendor"]
 
 [workspace.package]
-version = "0.11.2"
+version = "0.11.3"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.101"
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
@@ -43,6 +43,6 @@ codegen-units = 16
 strip = false
 split-debuginfo = "unpacked"
 
-# GPUI with one addition, `Window::magnify`; see vendor/README.md.
+# GPUI with two additions, `Window::magnify` and `App::window_at_hand`; see vendor/README.md.
 [patch.crates-io]
 gpui-pre = { path = "vendor/gpui-pre" }

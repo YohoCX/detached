@@ -6,17 +6,33 @@ mod view;
 use detached_core::council::record::{self, State};
 use detached_core::council::run::Preview;
 use gpui_kit::{FocusHandle, Focusable, Task};
-use kernel::calls::{FixAction, Scope};
+use kernel::calls::{FindingRef, FixAction, Scope};
 use kernel::council::fixes::{self, Phase};
 use kernel::council::live;
 use kit::controls::AreaState;
 
 use super::*;
 
-#[derive(Clone, Copy, PartialEq)]
-enum Sure {
-    Merge,
-    Discard,
+/// What stands in place of Take it where the branch belongs to a merge request.
+pub(crate) const KEPT: &str = "Its branch is kept for you to push.";
+
+pub(crate) fn take_it(id: impl Into<ElementId>) -> Button {
+    button(id, "Take it").main()
+}
+
+pub(crate) fn throw_away(
+    id: impl Into<ElementId>,
+    branch: &str,
+    act: impl Fn(&mut Window, &mut App) + Clone + 'static,
+) -> Button {
+    let says =
+        format!("Its worktree goes with what is not committed in it. The branch {branch} stays.");
+    asks_first(id, "Throw away", ["Throw away this fix?".into(), says], act)
+}
+
+pub(crate) fn act_on_fix(scope: &Scope, finding: FindingRef, action: FixAction, cx: &mut App) {
+    let route = super::live::current_route(scope, cx);
+    super::live::report(route.fix_action(cx, finding, action), cx);
 }
 
 #[derive(Clone, Copy)]
@@ -59,8 +75,6 @@ pub(super) struct FixCard {
     focus: FocusHandle,
     /// Gets the keyboard back when the form closes.
     back: FocusHandle,
-    /// The action waiting for its confirm.
-    confirm: Option<Sure>,
     pending: Option<Step>,
     /// The live Fix it redraws with.
     watched: Option<(Entity<fixes::Fix>, Subscription)>,
@@ -89,7 +103,6 @@ impl FixCard {
             error: None,
             focus: cx.focus_handle().tab_stop(true),
             back,
-            confirm: None,
             pending: None,
             watched: None,
             _tasks: vec![],
@@ -213,7 +226,6 @@ impl FixCard {
     }
 
     fn act(&self, action: FixAction, cx: &mut App) {
-        let route = super::live::current_route(&self.scope, cx);
-        super::live::report(route.fix_action(cx, self.ids().into(), action), cx);
+        act_on_fix(&self.scope, self.ids().into(), action, cx);
     }
 }

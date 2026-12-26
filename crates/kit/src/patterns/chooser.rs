@@ -335,6 +335,7 @@ struct Left {
 }
 
 type End = Box<dyn Fn(&mut Window, &mut App) -> Option<AnyElement>>;
+type Typed = Rc<dyn Fn(&str, &mut App)>;
 
 pub struct Chooser {
     id: SharedString,
@@ -348,6 +349,7 @@ pub struct Chooser {
     pointer: Option<Point<Pixels>>,
     width: Option<Pixels>,
     end: Option<End>,
+    typed: Option<Typed>,
     close: Act,
     _typed: Subscription,
 }
@@ -367,8 +369,12 @@ impl Chooser {
                 .placeholder(level.find.clone())
                 .default_value(typed.to_owned())
         });
-        let _typed = cx.subscribe(&field, |this, _, e: &FieldEvent, cx| {
+        let _typed = cx.subscribe(&field, |this, field, e: &FieldEvent, cx| {
             if matches!(e, FieldEvent::Change) {
+                if let Some(typed) = this.typed.clone() {
+                    let words = field.read(cx).value();
+                    typed(&words, cx);
+                }
                 this.light(None, cx);
             }
         });
@@ -383,6 +389,7 @@ impl Chooser {
             pointer: Some(window.mouse_position()),
             width: None,
             end: None,
+            typed: None,
             close: Rc::new(close),
             _typed,
         }
@@ -399,6 +406,12 @@ impl Chooser {
         end: impl Fn(&mut Window, &mut App) -> Option<AnyElement> + 'static,
     ) -> Self {
         self.end = Some(Box::new(end));
+        self
+    }
+
+    /// Runs with the words of the field as they change, for lines that have to be looked up.
+    pub fn on_typed(mut self, f: impl Fn(&str, &mut App) + 'static) -> Self {
+        self.typed = Some(Rc::new(f));
         self
     }
 
@@ -555,10 +568,7 @@ impl Chooser {
     ) -> AnyElement {
         let id = |part: &str| (SharedString::from(format!("{}.{part}", self.id)), rank);
         match line.kind {
-            Kind::Group => {
-                let aside = line.aside.clone();
-                return found_group(id("group"), line.label.clone(), aside).into_any_element();
-            }
+            Kind::Group => return found_group(id("group"), line.label.clone()).into_any_element(),
             Kind::Separator => return found_separator(id("sep"), cx).into_any_element(),
             Kind::Row => {}
         }

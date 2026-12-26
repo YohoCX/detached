@@ -8,18 +8,32 @@ use detached_core::error::Result;
 use detached_core::links;
 use gpui_kit::base::SelectableText;
 use gpui_kit::{
-    App, ClipboardItem, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Render, Styled, Subscription, SystemNotification, Task, Window, div,
+    App, ClipboardItem, Context, FocusHandle, Global, InteractiveElement, IntoElement,
+    ParentElement, Render, Styled, Subscription, SystemNotification, Task, Window, div,
 };
 use kernel::activity::{Activity, Level, Notice, NoticeTick, ToastAction, ToastSignal};
 use kernel::blocking;
+use kernel::calls::{HistoryEdit, ScopeId};
+use kernel::workspace;
 use kit::Tone;
 use kit::basis::{appear, code};
 use kit::controls::{Button, button};
-use kit::patterns::{notice, notices};
+use kit::fmt::took_ms;
+use kit::patterns::{more_notices, notice, notices};
 use kit::tokens::{space, text};
 
 use crate::{actions, dock, sessions, shell};
+
+/// The last ones, which have their cards.
+const SHOWN: usize = 3;
+
+type BringBack = fn(&ScopeId, Option<(String, String)>, HistoryEdit, &mut Window, &mut App);
+
+/// How an ended chat comes back out of History; the chats fill it in.
+pub(crate) struct ChatBack(pub BringBack);
+
+impl Global for ChatBack {}
+
 pub struct Notices {
     notified: HashSet<u64>,
     focus: HashMap<u64, (FocusHandle, [Subscription; 2])>,
@@ -40,7 +54,7 @@ impl Notices {
     }
 
     fn mirror_unfocused(&mut self, notices: &[Notice], window: &Window, cx: &mut Context<Self>) {
-        if window.is_window_active() {
+        if window.is_window_active() || shell::main_active(cx) {
             for n in notices {
                 self.notified.insert(n.id);
             }
@@ -65,7 +79,13 @@ impl Notices {
 impl Render for Notices {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let activity = Activity::global(cx);
-        let shown = activity.read(cx).notices.clone();
+        let mut shown = activity.read(cx).notices.clone();
+        let (open, front) = (workspace::windows(cx), workspace::in_front(cx));
+        let here = Some(window.window_handle().window_id());
+        shown.retain(|n| match n.window.filter(|id| open.contains(id)) {
+            None => front,
+            its => its == here,
+        });
         self.mirror_unfocused(&shown, window, cx);
         self.focus.retain(|id, _| shown.iter().any(|n| n.id == *id));
         for notice in &shown {
@@ -86,13 +106,18 @@ impl Render for Notices {
         if shown.is_empty() {
             return div().into_any_element();
         }
-        let items: Vec<_> = shown
-            .into_iter()
-            .map(|n| {
-                let focus = &self.focus[&n.id].0;
-                card(n, focus, cx)
-            })
-            .collect();
+        let more = shown.len().saturating_sub(SHOWN);
+        let cards = shown.into_iter().skip(more).map(|n| {
+            let focus = &self.focus[&n.id].0;
+            card(n, focus, cx).into_any_element()
+        });
+        let line = (more > 0).then(|| {
+            let dismiss = |_: &mut Window, cx: &mut App| {
+                Activity::global(cx).update(cx, |a, cx| a.dismiss_all(cx));
+            };
+            more_notices(more, dismiss, cx).into_any_element()
+        });
+        let items: Vec<_> = line.into_iter().chain(cards).collect();
         let spare = ["chat.composer", "mission.foot"];
         let spare = spare.map(|of| kit::basis::anchors::bounds(of, window, cx));
         notices("notices", items, spare.into_iter().flatten(), window).into_any_element()
@@ -111,8 +136,8 @@ fn tone(n: &Notice) -> Tone {
 fn notice_status(remaining: Option<(u64, u64)>, paused: bool) -> String {
     match remaining {
         None => "Stays until dismissed".to_string(),
-        Some((rem, _)) if paused => format!("{}s · Paused", rem.div_ceil(1000)),
-        Some((rem, _)) => format!("{}s", rem.div_ceil(1000)),
+        Some((rem, _)) if paused => format!("{} · Paused", took_ms(rem)),
+        Some((rem, _)) => took_ms(rem),
     }
 }
 
@@ -196,6 +221,10 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
         }
         ToastAction::BringBack { scope, id } => {
             sessions::bring_back(&scope, &id, window, cx);
+        }
+        ToastAction::BringBackChat { scope, owner, edit } => {
+            let back = cx.global::<ChatBack>().0;
+            back(&scope, owner, edit, window, cx);
         }
         ToastAction::ShowHiddenFile { scope, name } => {
             crate::files::restore_hidden(&scope, name, cx);

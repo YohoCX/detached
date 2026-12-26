@@ -335,6 +335,8 @@ mod mac {
     use detached_app::actions::{self, Group, Run};
     use gpui_kit::{App, KeyBinding, Menu, MenuItem, Task};
 
+    const NEW: &str = "window.new";
+
     gpui_kit::actions!(detached, [Quit, Hide, HideOthers, ShowAll, Minimize, Zoom]);
 
     pub fn init(keys: Task<()>, cx: &mut App) {
@@ -362,10 +364,7 @@ mod mac {
             }
         };
         actions::observe_plugins(cx, refresh.clone()).detach();
-        cx.observe(&kernel::workspace::Workspace::global(cx), move |_, cx| {
-            refresh(cx)
-        })
-        .detach();
+        kernel::workspace::observe_all(cx, refresh).detach();
         // Menus show the chords bound when they are built.
         kernel::spawn(cx, async move |cx| {
             keys.await;
@@ -399,7 +398,7 @@ mod mac {
         let group = |name: &'static str, g: Group| {
             let items = all
                 .iter()
-                .filter(|(a, _)| a.group == g && a.id != "app.quit");
+                .filter(|(a, _)| a.group == g && !["app.quit", NEW].contains(&a.id));
             Menu::new(name).items(items.map(|(a, available)| {
                 MenuItem::action(a.title, Run(a.id))
                     .disabled(a.group == Group::Plugins && !available)
@@ -423,6 +422,8 @@ mod mac {
             list.push(group("Plugins", Group::Plugins));
         }
         list.push(Menu::new("Window").items([
+            MenuItem::action("New Window", Run(NEW)),
+            MenuItem::separator(),
             MenuItem::action("Minimize", Minimize),
             MenuItem::action("Zoom", Zoom),
         ]));

@@ -21,6 +21,7 @@ pub(in crate::calls) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> T
         OpenChat::Mission => return mission(scope, None, cx),
         OpenChat::Start(start) => return begin(scope, *start, cx),
         OpenChat::GoOn(earlier) => return mission(scope, Some(earlier), cx),
+        OpenChat::Tab { workset, repo, n } => return tab(scope, workset, repo, n, cx),
         _ => {}
     }
     let mut past = None;
@@ -183,7 +184,8 @@ fn begin(scope: ScopeId, start: Start, cx: &mut App) -> Task<Result<Reply>> {
                     if let Some(effort) = start.effort {
                         chat.set(Setting::Effort(effort), cx)?;
                     }
-                    let first = Submission::from(start.prompt);
+                    let mut first = Submission::from(start.prompt);
+                    first.prompt.chips.clear();
                     check(chat, &first.prompt, cx)?;
                     chat.begin(start.begin, first, cx);
                     Ok::<_, Error>(())
@@ -251,25 +253,61 @@ fn find(core: &AppState, ws: &str, open: OpenChat) -> Result<Option<Place>> {
                 .map_or(workset, |(_, id)| id.to_owned());
             Ok(Some((workset, Some(repo), Some((provider, id)), None)))
         }
-        OpenChat::Mission | OpenChat::Start(_) | OpenChat::GoOn(_) | OpenChat::Worker { .. } => {
-            unreachable!()
-        }
+        OpenChat::Mission
+        | OpenChat::Start(_)
+        | OpenChat::GoOn(_)
+        | OpenChat::Worker { .. }
+        | OpenChat::Tab { .. } => unreachable!(),
     }
+}
+
+/// Refuses a chat in `workset` where none can open.
+fn may_open(workset: &str, scope: &ScopeId, cx: &mut App) -> Result<()> {
+    if !chat::can_start(cx) {
+        return Err(error("Enable an agent to open a chat"));
+    }
+    let mut sets = Workspace::get(cx).sessions_in(scope).iter();
+    if workset != MAIN && !sets.any(|s| s.id == workset && s.visible()) {
+        return Err(error("The workset is no longer available"));
+    }
+    Ok(())
+}
+
+/// Opens the chat of a tab as a restart of this machine does; `Written` when it has ended.
+fn tab(scope: ScopeId, workset: String, repo: String, n: u32, cx: &mut App) -> Task<Result<Reply>> {
+    let (tx, rx) = oneshot::channel();
+    chat::when_indexed(cx, move |cx| {
+        let open = |cx: &mut App| {
+            if let Some(chat) = chat::find(&scope, &workset, &repo, n, cx) {
+                return Ok(opened(&chat, &scope, workset, cx));
+            }
+            let ws = scope.workspace.clone();
+            let past = chat::archived_at_cached(&ws, &workset, &repo, n, cx);
+            if past.is_some_and(|past| past.archived) {
+                return Ok(Reply::Written);
+            }
+            may_open(&workset, &scope, cx)?;
+            let checkouts: Vec<_> = Waiting::get(cx).checkouts(&ws, &workset).cloned().collect();
+            if !belongs(&repo, &workset, &checkouts, &scope, cx) {
+                return Err(error("The chat folder is outside this workset"));
+            }
+            let chat = chat::local(ws, workset.clone(), repo, n, checkouts, cx);
+            chat::restore(&chat, cx);
+            chat.update(cx, |chat, cx| chat.check_trust(cx));
+            Ok(opened(&chat, &scope, workset, cx))
+        };
+        let _ = tx.send(open(cx));
+    });
+    crate::spawn_or(
+        cx,
+        || Err(crate::app_closed()),
+        async move |_| rx.await.unwrap_or_else(|_| Err(crate::app_closed())),
+    )
 }
 
 fn show(place: Place, scope: &ScopeId, cx: &mut App) -> Result<Reply> {
     let (workset, repo, past, prompt) = place;
-    if !chat::can_start(cx) {
-        return Err(error("Enable an agent to open a chat"));
-    }
-    if workset != MAIN
-        && !Workspace::get(cx)
-            .sessions_in(scope)
-            .iter()
-            .any(|s| s.id == workset && s.visible())
-    {
-        return Err(error("The workset is no longer available"));
-    }
+    may_open(&workset, scope, cx)?;
     if let Some((provider, id)) = &past {
         if !chat::provider_config(cx).shows(provider) {
             return Err(error("This agent is disabled on the host"));
@@ -302,7 +340,8 @@ fn show(place: Place, scope: &ScopeId, cx: &mut App) -> Result<Reply> {
     if !belongs(&repo, &workset, &checkouts, scope, cx) {
         return Err(error("The chat folder is outside this workset"));
     }
-    let n = chat::next_number(scope, &repo, cx);
+    let had = (past.as_ref()).and_then(|(_, id)| chat::number_of(id, scope, &workset, &repo, cx));
+    let n = had.unwrap_or_else(|| chat::next_number(scope, &repo, cx));
     let chat = chat::local(
         scope.workspace.clone(),
         workset.clone(),

@@ -3,6 +3,8 @@
 use detached_core::types::{Project, Side};
 use serde::{Deserialize, Serialize};
 
+use crate::calls::HostedPty;
+
 /// A file at `rev` (None is the working tree), or with `doc` set an MR page or job log.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Location {
@@ -133,6 +135,9 @@ pub enum Doc {
         cwd: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
+        /// The shell on another machine, which goes on without this app.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hosted: Option<HostedPty>,
     },
 }
 
@@ -208,6 +213,7 @@ impl Doc {
             id,
             cwd,
             title: None,
+            hosted: None,
         }
     }
 
@@ -298,6 +304,7 @@ mod tests {
                 id: 7,
                 cwd: "/repo".into(),
                 title: Some("a".repeat(TERMINAL_TITLE_MAX)),
+                hosted: None,
             }
         );
 
@@ -309,6 +316,7 @@ mod tests {
                 id: 7,
                 cwd: "/repo".into(),
                 title: Some("b".repeat(TERMINAL_TITLE_MAX - 2)),
+                hosted: None,
             }
         );
 
@@ -322,6 +330,7 @@ mod tests {
                 id: 7,
                 cwd: "/repo".into(),
                 title: None,
+                hosted: None,
             }
         );
         assert!(!doc.set_terminal_title(""));

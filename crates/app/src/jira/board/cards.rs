@@ -1,5 +1,6 @@
 //! Kanban board columns, draggable cards, hover actions, context menu and transition picker.
 
+use kernel::workspace;
 use std::collections::{BTreeMap, HashMap};
 
 use detached_core::tracker::{BoardData, Issue};
@@ -9,7 +10,6 @@ use gpui_kit::{
     ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window,
     div, point, prelude::FluentBuilder, px,
 };
-use kernel::ui_state;
 use kit::basis::{code, column, panel, raised, row, small, tiny};
 use kit::controls::{button, context_menu, dot, tag};
 use kit::frame::stretch;
@@ -171,7 +171,7 @@ impl JiraView {
             .collect();
 
         let name = vc.column.name.clone();
-        let sizes: Sizes = ui_state::get(SIZES, cx).unwrap_or_default();
+        let sizes: Sizes = workspace::kept(SIZES, cx).unwrap_or_default();
         let (least, most) = (width::letters(20), width::letters(100));
         let usual = self.usual_column(col_names.len());
         let size = sizes.get(&name).map_or(usual, |w| px(*w));
@@ -220,9 +220,9 @@ impl JiraView {
             );
         let id = ("jira.board.col.size", col_ix);
         stretch(id, size.clamp(least, most), all, move |to, _, cx| {
-            let mut sizes: Sizes = ui_state::get(SIZES, cx).unwrap_or_default();
+            let mut sizes: Sizes = workspace::kept(SIZES, cx).unwrap_or_default();
             sizes.insert(name.clone(), f32::from(to.min(most)));
-            ui_state::set(SIZES, sizes, cx);
+            workspace::keep(SIZES, sizes, cx);
             cx.refresh_windows();
         })
         .least(Pixels::ZERO, least)

@@ -1,18 +1,17 @@
-//! The page of a mission: its chat with the head over it, and the panel beside it.
+//! The page of a mission: its chat and the panel beside it.
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Styled,
     Window, div, prelude::FluentBuilder, px,
 };
-use kernel::ui_state;
-use kernel::workspace::Workspace;
+use kernel::workspace::{self, Workspace};
 use kit::basis::{column, divider, row};
 use kit::frame::{Over, split};
 use kit::theme::colors;
 use kit::tokens::{HAIR, height, space, terminal as term_size, window as size};
 
-use super::{Shell, head, terminal_strip};
+use super::{Shell, terminal_strip};
 use crate::dock::{
     self, bring_panel, columns, place, shrink_terminal, terminal_expanded, terminal_focused,
 };
@@ -57,16 +56,6 @@ pub(super) fn parts(
     });
     let alone = !cols.chat;
     let has_beside = !alone && cols.panel.is_some();
-    let has_head = cols.chat || chat.is_none();
-    let head = has_head.then(|| {
-        head::head(
-            shell,
-            cols.panel.is_some(),
-            (!menu, !has_beside),
-            window,
-            cx,
-        )
-    });
     // What takes the whole page comes out from under the strip.
     if alone && tools.is_some() && (chat.is_some() || !terminal_focused(cx)) {
         shrink_terminal(cx);
@@ -84,13 +73,12 @@ pub(super) fn parts(
     let (inside, beside) = if alone { (tools, None) } else { (None, tools) };
     let taken = cols.panel.filter(|_| has_beside).unwrap_or_default();
     let term = terminal_strip::strip(room - taken, window, cx);
-    let center = center_body(chat_el, inside, term, expanded, has_head, window, cx);
+    let center = center_body(chat_el, inside, term, expanded, window, cx);
     let page = column()
         .id("mission.page")
         .test_support()
         .size_full()
         .gap_0()
-        .children(head)
         .children(band)
         .child(center);
     Parts {
@@ -105,7 +93,6 @@ fn center_body(
     inside: Option<impl IntoElement>,
     term: Option<AnyElement>,
     expanded: bool,
-    has_head: bool,
     window: &Window,
     cx: &App,
 ) -> AnyElement {
@@ -139,16 +126,11 @@ fn center_body(
         (None, Some(tools)) => div().size_full().min_h_0().child(tools).into_any_element(),
         (None, None) => return div().flex_1().min_h_0().child(strip).into_any_element(),
     };
-    let head_h = if has_head {
-        height::head()
-    } else {
-        Pixels::ZERO
-    };
     let least = term_size::HEIGHT_LEAST;
-    let avail = (window.viewport_size().height - space::SM * 2. - HAIR * 2. - head_h)
+    let avail = (window.viewport_size().height - height::head() - space::SM - HAIR * 2.)
         .max(least + term_size::HEIGHT_START_LEAST);
     let third = (avail / 3.).max(term_size::HEIGHT_START_LEAST);
-    let saved = ui_state::get::<f32>(TERMINAL_HEIGHT, cx).map(px);
+    let saved = workspace::kept::<f32>(TERMINAL_HEIGHT, cx).map(px);
     let most = (avail - least).max(least);
     let height = saved.unwrap_or(third).clamp(least, most);
     div()
@@ -156,7 +138,7 @@ fn center_body(
         .min_h_0()
         .child(
             split("terminal.split", height, upper, strip, |to, window, cx| {
-                ui_state::set(TERMINAL_HEIGHT, to.as_f32(), cx);
+                workspace::keep(TERMINAL_HEIGHT, to.as_f32(), cx);
                 window.refresh();
             })
             .below()
@@ -168,16 +150,6 @@ fn center_body(
 
 pub(super) fn resize(to: Pixels, window: &mut Window, cx: &mut App) {
     dock::set_panel_width(to, window, cx);
-}
-
-/// Which window corners the panel's top tab strip touches: `(top_left, top_right)`.
-pub(super) fn panel_corners(window: &Window, cx: &App) -> (bool, bool) {
-    let beside = super::menu_beside(window, cx);
-    let cols = columns(room(beside, window), cx);
-    if dock::chat(cx).is_none() || cols.panel.is_none() {
-        return (false, false);
-    }
-    (!cols.chat && !beside, true)
 }
 
 /// Whether the panel stands without the chat although there is one.

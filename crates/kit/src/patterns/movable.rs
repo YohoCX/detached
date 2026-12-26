@@ -1,8 +1,10 @@
-//! Rows a person puts in another order by hand.
+//! Rows and tabs a person puts in another order by hand.
+
+use std::cmp::Ordering;
 
 use gpui_kit::{
-    App, AppContext, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Window, div,
+    App, AppContext, Axis, Context, Div, ElementId, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
 };
 
 use crate::basis::{panel, small};
@@ -27,16 +29,17 @@ impl<T: 'static> Render for Carried<T> {
     }
 }
 
-/// `row` as the one at `at` in its list, which can be dragged to the place of another. `on_drop`
-/// gets the one that comes to stand here; it comes after this row from above and before it from
-/// below, as the line says.
+/// `row` as the one at `at` in its list along `axis`, which can be dragged to the place of another.
+/// `on_drop` gets the one that comes to stand here; it comes after this row from before it and
+/// before it from after it, as the line says.
 pub fn movable<T: Clone + 'static>(
     id: impl Into<ElementId>,
+    axis: Axis,
     at: usize,
     (what, title): (T, SharedString),
     row: impl IntoElement,
     on_drop: impl Fn(&T, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
+) -> Stateful<Div> {
     let carried = Carried {
         what,
         from: at,
@@ -47,10 +50,12 @@ pub fn movable<T: Clone + 'static>(
         .on_drag(carried, |row, _, _, cx| cx.new(|_| row.clone()))
         .drag_over::<Carried<T>>(move |s, row, _, cx| {
             let s = s.border_color(colors(cx).run);
-            match row.from.cmp(&at) {
-                std::cmp::Ordering::Less => s.border_b_1(),
-                std::cmp::Ordering::Equal => s,
-                std::cmp::Ordering::Greater => s.border_t_1(),
+            match (axis, row.from.cmp(&at)) {
+                (_, Ordering::Equal) => s,
+                (Axis::Vertical, Ordering::Less) => s.border_b_1(),
+                (Axis::Vertical, Ordering::Greater) => s.border_t_1(),
+                (Axis::Horizontal, Ordering::Less) => s.border_r_1(),
+                (Axis::Horizontal, Ordering::Greater) => s.border_l_1(),
             }
         })
         .on_drop(move |row: &Carried<T>, window, cx| {

@@ -16,15 +16,17 @@ use gpui::{App, Task};
 #[cfg(test)]
 use super::tests;
 use super::{
-    BUFFER, Call, Reply, ScopeId, chat, council, files, forge, git, history, invalid, jira, repos,
-    review, settings, worksets,
+    BUFFER, Call, Reply, ScopeId, WorksetQuery, chat, council, files, forge, git, history, invalid,
+    jira, repos, review, settings, worksets,
 };
 use crate::activity::Activity;
 use crate::blocking::{self, QueryId};
+use crate::places::{self, Counts};
 use crate::proc;
 use crate::pty::Ptys;
 use crate::remote;
 use crate::update;
+use crate::workset::load;
 use crate::workspace::Workspace;
 
 pub(super) fn dispatch_write(
@@ -296,16 +298,12 @@ fn edit_skills(edit: crate::skills::Edit, cx: &App) -> Task<Result<Reply>> {
     })
 }
 
-type HostStatusFn = Box<dyn FnOnce() -> Result<update::HostStatus> + Send>;
+type Job = Box<dyn FnOnce() -> Result<Reply> + Send>;
 type ForgeObs = (String, Option<MrFilter>);
 
 struct Captured {
-    host_status: Option<HostStatusFn>,
-    remote_info: Option<remote::HostInfo>,
+    job: Option<Job>,
     sessions: Vec<Workset>,
-    log: Vec<String>,
-    ports: Option<crate::ports::Snapshot>,
-    session_counts: Option<crate::places::Counts>,
     catalog_source: Option<crate::plugins::CatalogSource>,
 }
 
@@ -339,6 +337,35 @@ fn prompt_receipt(cx: &App, scope: &ScopeId, chat: &str, receipt: &str, cancelle
     }
 }
 
+/// What is read off the main thread by what the app knows now.
+fn job(cx: &App, scope: &ScopeId, call: &Call) -> Option<Job> {
+    Some(match call {
+        Call::HostUpdateStatus => {
+            let status = update::host_status(cx);
+            Box::new(move || status().map(Reply::HostUpdateStatus))
+        }
+        Call::Ports => {
+            let ports = crate::ports::Snapshot::capture(cx);
+            Box::new(move || ports.collect().map(Reply::Ports))
+        }
+        Call::ProcessLog { repo, name } => {
+            let log = proc::log_tail(cx, scope, repo, name);
+            Box::new(move || Ok(Reply::ProcessLog(log)))
+        }
+        Call::RemoteInfo => {
+            let info = remote::host_info(cx);
+            Box::new(move || Ok(Reply::RemoteInfo(info)))
+        }
+        Call::Sessions { workspace } => {
+            let (core, workspace) = (crate::core(cx).clone(), workspace.clone());
+            let counts = Counts::capture(&ScopeId::local(workspace.clone()), cx);
+            Box::new(move || places::list(&core, &workspace, counts).map(Reply::Sessions))
+        }
+        Call::WorksetQuery(WorksetQuery::Load(id)) => Box::new(load::read(cx, scope, id)),
+        _ => return None,
+    })
+}
+
 fn capture(
     cx: &App,
     scope: &ScopeId,
@@ -346,25 +373,10 @@ fn capture(
     cancelled: bool,
 ) -> (Captured, Option<ForgeObs>) {
     let captured = Captured {
-        host_status: matches!(call, Call::HostUpdateStatus)
-            .then(|| Box::new(update::host_status(cx)) as HostStatusFn),
-        remote_info: matches!(call, Call::RemoteInfo).then(|| remote::host_info(cx)),
+        job: job(cx, scope, call).filter(|_| !cancelled),
         sessions: match call {
             Call::SessionsForMr { .. } => Workspace::get(cx).sessions_in(scope).to_vec(),
             _ => vec![],
-        },
-        log: match call {
-            Call::ProcessLog { repo, name } if !cancelled => proc::log_tail(cx, scope, repo, name),
-            _ => vec![],
-        },
-        ports: (matches!(call, Call::Ports) && !cancelled)
-            .then(|| crate::ports::Snapshot::capture(cx)),
-        session_counts: match call {
-            Call::Sessions { workspace } if !cancelled => Some(crate::places::Counts::capture(
-                &ScopeId::local(workspace.clone()),
-                cx,
-            )),
-            _ => None,
         },
         catalog_source: matches!(call, Call::PluginCatalog { .. }).then(|| {
             cx.try_global::<crate::plugins::CatalogSource>()
@@ -443,7 +455,9 @@ fn dispatch_repo_read(
             files::inline_image(core, &root, rev.as_deref(), &path)
         }
         Call::FilePatch(doc) => files::patch(core, doc),
-        Call::CompareFiles { repo, base } => files::compare(core, &repo, &base),
+        Call::CompareFiles { repo, base, target } => {
+            files::compare(core, &repo, &base, target.as_deref())
+        }
         Call::ResolveFiles { paths, places } => Ok(Reply::OpenedFiles(
             paths
                 .iter()
@@ -462,6 +476,7 @@ fn dispatch_repo_read(
                 .ok_or(Error::Cancelled)
         }
         Call::WorktreeRecipe { repo } => git::worktree_recipe(core, &repo),
+        Call::OwnCommits { repo, of } => repos::own_commits(core, id, &repo, of),
         _ => unreachable!("repo read call was matched before dispatch"),
     }
 }
@@ -592,15 +607,6 @@ fn dispatch_workspace_read(ctx: &ReadCtx, captured: Captured, call: Call) -> Res
         Call::CheckScripts { repo } => {
             detached_core::processes::scripts::candidates(repo.as_ref()).map(Reply::CheckScripts)
         }
-        Call::ProcessLog { .. } => Ok(Reply::ProcessLog(captured.log)),
-        Call::Ports => match captured.ports {
-            Some(ports) => ports.collect().map(Reply::Ports),
-            None => Err(Error::Cancelled),
-        },
-        Call::Sessions { workspace } => match captured.session_counts {
-            Some(counts) => crate::places::list(core, &workspace, counts).map(Reply::Sessions),
-            None => Err(Error::Cancelled),
-        },
         Call::ReadSharing { repo } => crate::sharing::read(core, &repo).map(Reply::Sharing),
         Call::WorkHistory => {
             detached_core::sessions::finish::list(core, workspace).map(Reply::WorkHistory)
@@ -624,12 +630,6 @@ fn dispatch_workspace_read(ctx: &ReadCtx, captured: Captured, call: Call) -> Res
             }
         }
         Call::VerifyAccount(id) => api::verify_account(core, &id).map(Reply::AccountVerified),
-        Call::HostUpdateStatus => {
-            captured.host_status.expect("host status request")().map(Reply::HostUpdateStatus)
-        }
-        Call::RemoteInfo => Ok(Reply::RemoteInfo(
-            captured.remote_info.expect("remote info request"),
-        )),
         Call::PreviewAcceptance(id) => review::preview(core, workspace, &id),
         Call::ReadLimits => detached_core::limits::Snapshot::load(core).map(Reply::Limits),
         Call::WorksetQuery(query) => worksets::query(core, workspace, query),
@@ -668,6 +668,7 @@ fn run_read(
         | Call::Folders { .. }
         | Call::FindRepos { .. }
         | Call::Branches { .. }
+        | Call::OwnCommits { .. }
         | Call::WorktreeRecipe { .. }) => dispatch_repo_read(&ctx.core, ctx.id, call, tx, stop),
         call @ (Call::Plugins
         | Call::PluginCatalog { .. }
@@ -727,9 +728,12 @@ pub(super) fn dispatch(
         id,
         cancel,
     };
-    let done = blocking::run(cx, move || {
+    let ask = matches!(&call, Call::Forge { read, .. } if read.asks());
+    let done = blocking::run_as(cx, ask, move || {
         let result = if ctx.cancel.load(Ordering::SeqCst) {
             Err(Error::Cancelled)
+        } else if let Some(job) = captured.job {
+            job()
         } else {
             run_read(&ctx, call, captured, tx, stop)
         };

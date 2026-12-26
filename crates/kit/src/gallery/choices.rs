@@ -297,8 +297,7 @@ pub(super) const SECTIONS: &[Section] = &[
                         .item(
                             item("m.archive", "Archive")
                                 .icon(Icon::Archive)
-                                .disabled(true)
-                                .tip("It is still working"),
+                                .off(Some("It is still working")),
                         )
                         .item(item("m.delete", "Delete").icon(Icon::Trash).danger())
                         .face(1, cx)

@@ -16,7 +16,7 @@ use kit::tokens::space;
 
 use crate::remote::pair::words_shown;
 use crate::remote::{self, HostView};
-use crate::util;
+use crate::util::{self, LOCAL_NAME};
 
 const SWITCH_LOCAL: &str = if cfg!(target_os = "macos") {
     "Work on this Mac"
@@ -73,13 +73,11 @@ pub(super) fn blocking_view(host: &HostView, cx: &App) -> Option<AnyElement> {
 }
 
 fn down(host: &HostView) -> AnyElement {
-    let seen = match (host.last_seen_at, host.path_label()) {
-        (Some(ts), path) => {
-            let path = path.map(|path| format!(", {path}")).unwrap_or_default();
-            format!("Last seen {}{path}. ", util::ago_text(ts, util::now()))
-        }
-        (None, _) => String::new(),
-    };
+    let seen = host.last_seen_at.map_or(String::new(), |ts| {
+        let path = host.path.as_ref().map(|path| format!(", {}", path.short()));
+        let ago = util::ago_text(ts, util::now());
+        format!("Last seen {ago}{}. ", path.unwrap_or_default())
+    });
     let line = format!(
         "{seen}The link comes back by itself once {} is awake and online.",
         host.name
@@ -165,9 +163,9 @@ fn refused(host: &HostView, access: Access, cx: &App) -> AnyElement {
 fn incompatible(host: &HostView, client: &Version, its: &Version) -> AnyElement {
     let version = |v: &Version| format!("{}, protocol {}", v.build, v.protocol);
     let (ours, theirs) = (version(client), version(its));
-    let summary = format!("This computer: {ours}; {}: {theirs}", host.name);
+    let summary = format!("{LOCAL_NAME}: {ours}; {}: {theirs}", host.name);
     let rows = [
-        list_row("ours", "This computer").aside(ours),
+        list_row("ours", LOCAL_NAME).aside(ours),
         list_row("theirs", host.name.clone()).aside(theirs),
     ];
     state_page(

@@ -23,7 +23,7 @@ projection to clients: [kernel::remote](remote.md).
 - `Notice`: `level`, `signal`, `title`, `body`, `repo` and conflicted `files`, `open`, `reveal`,
   `action` (a label and a `ToastAction`), `duration_ms`.
 - `say(text, error)`: a notice of one line.
-- `record(level, text)`, `log`, `unread`, `read_log()`, `clear_log()`.
+- `record(level, text)`, `log`, `unread`, `read_log()`.
 - `background(text)`: a failure nobody waits for, a read warning without a notice.
 - `config_problem(problem, cx)`: a warning toast for a JSON file moved aside or unreadable.
 

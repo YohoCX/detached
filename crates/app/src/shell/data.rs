@@ -5,13 +5,14 @@ use std::collections::HashSet;
 use detached_core::sessions::{MAIN, MAIN_NAME, MemberState, Workset};
 use gpui_kit::App;
 use kernel::repo::Repo;
+use kernel::session::Session;
 use kernel::workspace::Workspace;
 use kit::Tone;
+use kit::fmt::capitalize;
 
 use crate::chat::{self, SessionChat};
-use crate::repos::status::{CheckoutStatus, listing_note};
+use crate::repos::status::{CheckoutStatus, listing_note, not_committed, unfinished};
 use crate::sessions::{self, MissionState, mission_state};
-use crate::util;
 
 pub(crate) fn workspace_repos(cx: &App) -> Vec<(String, String, String, String)> {
     let w = Workspace::get(cx);
@@ -20,12 +21,7 @@ pub(crate) fn workspace_repos(cx: &App) -> Vec<(String, String, String, String)>
     for set in w.sessions().iter().filter(|s| s.visible()) {
         for m in set.members.iter().filter(|m| m.state.usable()) {
             if seen.insert(m.path.clone()) {
-                let name = w.name_of(&m.repo);
-                let name = if name == m.repo {
-                    util::folder_name(name).to_string()
-                } else {
-                    name.to_string()
-                };
+                let name = w.name_of(&m.repo).to_owned();
                 out.push((m.path.clone(), name, set.name.clone(), set.id.clone()));
             }
         }
@@ -47,8 +43,8 @@ pub struct SessionRowMeta {
     pub signal: Tone,
     /// What its agents are at.
     pub work: Option<String>,
-    /// What the first of them asks.
-    pub asks: Option<String>,
+    /// What the first of them asks, what is wrong, what goes on now or was said last.
+    pub now: Option<String>,
     pub repositories: String,
 }
 
@@ -66,9 +62,11 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
         .flat_map(|s| s.members.iter().map(|m| (m.path.as_str(), m.state)));
     let mut seen = HashSet::new();
     let (mut checked, mut changed) = (0, 0);
-    let (mut problems, mut failed) = (false, false);
+    let (mut problem, mut failed) = (None, false);
     for (path, state) in main.chain(members) {
-        problems |= state != MemberState::Ready;
+        if state != MemberState::Ready {
+            problem.get_or_insert((state.label().into(), Tone::Bad));
+        }
         let key = Repo::get(cx, path).map_or(path, |r| r.path.as_str());
         if !seen.insert(key) || !state.usable() {
             continue;
@@ -77,7 +75,9 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
             CheckoutStatus::Checked(s) => {
                 checked += 1;
                 changed += s.changes.len();
-                problems |= set.is_some() && s.in_progress.is_some();
+                if let (Some(op), Some(_)) = (&s.in_progress, set) {
+                    problem.get_or_insert((capitalize(unfinished(op)), Tone::Waits));
+                }
             }
             CheckoutStatus::Failed => failed = true,
             _ => {}
@@ -87,18 +87,19 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
     let listing = (total == 0).then(|| listing_note(cx)).flatten();
     let repo_label = match total {
         0 => listing.unwrap_or("No repos").into(),
-        1 => "1 repo".into(),
-        n => format!("{n} repos"),
+        n => kit::fmt::count(n, "repo", "repos"),
     };
     let gone = set.is_some_and(Workset::worktrees_gone);
     let place = match set.and_then(|s| sessions::shared_branch(s).filter(|b| *b != s.name)) {
         Some(branch) => format!("{branch} · {repo_label}"),
         None => repo_label,
     };
-    let (state, repo_signal) = if gone {
-        ("Worktree removed".into(), Tone::Waits)
-    } else if problems {
-        ("Checkout problem".into(), Tone::Bad)
+    let trouble = match gone {
+        true => Some((MemberState::Removed.label().into(), Tone::Waits)),
+        false => problem,
+    };
+    let (state, repo_signal) = if let Some(trouble) = trouble.clone() {
+        trouble
     } else if total == 0 {
         (String::new(), Tone::Dim)
     } else if checked > 0 && checked < total {
@@ -110,28 +111,35 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
             false => (format!("{checked}/{total} checked"), Tone::Dim),
         }
     } else if !w.scope().is_connected() {
-        ("Host offline".into(), Tone::Dim)
+        ("Offline".into(), Tone::Dim)
     } else if failed {
         ("Status unavailable".into(), Tone::Bad)
     } else if checked < total {
-        ("Loading status…".into(), Tone::Dim)
+        ("Reading…".into(), Tone::Dim)
     } else if changed > 0 {
-        (format!("{changed} changed"), Tone::Dim)
+        (not_committed(changed), Tone::Dim)
     } else if at == MissionState::Ready {
         ("Ready for review".into(), Tone::Good)
     } else {
         ("clean".into(), Tone::Dim)
     };
-    let signal = if gone || problems || at == MissionState::Quiet {
+    let signal = if trouble.is_some() || at == MissionState::Quiet {
         repo_signal
     } else {
         at.signal()
     };
+    let chats: Vec<_> = (kernel::chat::all(w.scope().id(), cx))
+        .map(|chat| chat.read(cx))
+        .filter(|chat| chat.owned_by(&w.scope().id().workspace, id))
+        .collect();
     SessionRowMeta {
         // A broken checkout is said over what its agents are at.
         signal,
         work: at.words(),
-        asks: waiting_summary(id, cx),
+        now: waiting_summary(id, cx)
+            .or(trouble.map(|(words, _)| words))
+            .or_else(|| doing(id, &chats, cx))
+            .or_else(|| said(chats.into_iter(), cx)),
         repositories: [place, state]
             .into_iter()
             .filter(|part| !part.is_empty())
@@ -157,7 +165,10 @@ pub(super) fn chat_signal(chat: &SessionChat, cx: &App) -> SessionRowMeta {
     SessionRowMeta {
         signal,
         work: work.map(Into::into),
-        asks: ask.and_then(|entry| chat::entry_summary(entry, cx)),
+        now: ask
+            .and_then(|entry| chat::entry_summary(entry, cx))
+            .or_else(|| chat::doing_now(live?.read(cx).current()?.read(cx)))
+            .or_else(|| said(live.map(|chat| chat.read(cx)).into_iter(), cx)),
         repositories: chat.tab.place.clone(),
     }
 }
@@ -166,6 +177,26 @@ pub(super) fn chat_signal(chat: &SessionChat, cx: &App) -> SessionRowMeta {
 fn waiting_summary(session_id: &str, cx: &App) -> Option<String> {
     let ws = Workspace::get(cx).id()?;
     crate::waiting::asks_in(ws, session_id, cx).find_map(|entry| chat::entry_summary(entry, cx))
+}
+
+/// What the agent of a mission that began its turn last does this moment, a chat's or a worker.
+fn doing(id: &str, chats: &[&chat::Chat], cx: &App) -> Option<String> {
+    let scope = Workspace::get(cx).scope().id();
+    let mine = |s: &&Session| (s.who.workset.as_ref()).is_some_and(|(_, session)| session == id);
+    let workers = kernel::inbox::workers(scope, cx).map(|s| s.read(cx));
+    let workers = workers.filter(|s| s.workspace() == scope).filter(mine);
+    let chats = chats
+        .iter()
+        .filter_map(|chat| Some(chat.current()?.read(cx)));
+    let acts = chats
+        .chain(workers)
+        .filter_map(|s| Some((s.turn_began_ms(), chat::doing_now(s)?)));
+    acts.max_by_key(|(began, _)| *began).map(|(_, act)| act)
+}
+
+/// The last words of the chat that spoke last, or what it is about.
+fn said<'a>(chats: impl Iterator<Item = &'a chat::Chat>, cx: &'a App) -> Option<String> {
+    chat::last_words(chats.max_by_key(|chat| chat_touched(chat, cx))?, cx)
 }
 
 /// When anything last happened in a session's chats, in milliseconds.
@@ -230,7 +261,7 @@ mod tests {
             listing(vec![], cx);
             row(cx, "No repos");
             listing(repos, cx);
-            row(cx, "2 repos · Loading status…");
+            row(cx, "2 repos · Reading…");
             status(&a, Ok(dirty), cx);
             row(cx, "2 repos · 1/2 checked");
             status(&b, Err("Cannot read index".into()), cx);

@@ -150,12 +150,7 @@ impl Settings {
                 .insert(host.clone(), snapshot);
         }
         let machine = machine.clone();
-        cx.defer(move |cx| {
-            let workspace = Workspace::global(cx);
-            if workspace.read(cx).scope().id().machine == machine {
-                workspace.update(cx, |_, cx| cx.notify());
-            }
-        });
+        cx.defer(move |cx| Workspace::redraw(cx, |w| w.scope_id().machine == machine));
     }
 
     pub fn revision(&self) -> Option<u64> {
@@ -255,13 +250,12 @@ pub(crate) fn refresh(cx: &mut App) {
                 resource::input(cx, Input::Machine(&Machine::Local, on));
             }
             if checks_changed {
-                let w = Workspace::get(cx);
-                let scope = w.local_id().clone();
-                let paths: Vec<_> = (w.local_repos().iter())
-                    .filter(|r| r.worktree_of.is_none())
-                    .map(|r| r.path.clone())
+                let mains: Vec<_> = Workspace::all(cx)
+                    .flat_map(|w| w.repos_in(w.local_id()).iter().map(move |r| (w.local_id(), r)))
+                    .filter(|(_, r)| r.worktree_of.is_none())
+                    .map(|(scope, r)| (scope.clone(), r.path.clone()))
                     .collect();
-                for repo in paths {
+                for (scope, repo) in mains {
                     crate::invalidate::process_definitions_changed(cx, &scope, &repo);
                 }
             }
@@ -290,7 +284,7 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
-    use crate::calls::{Scope, SettingsEdit};
+    use crate::calls::SettingsEdit;
     use crate::remote::{LinkState, Remote};
     use crate::wait_until;
 
@@ -395,8 +389,11 @@ mod tests {
 
     #[gpui::test]
     fn host_account_and_git_edits_revise_only_the_serving_settings(cx: &mut TestAppContext) {
-        use detached_core::git::pull::auto_fetch_seconds;
+        use detached_core::git::pull::{auto_fetch_seconds, set_auto_fetch_seconds};
+        use detached_core::said::Denied;
         use detached_core::types::{AccountInput, Provider, VerifyResult};
+
+        const MISSING_GIT: &str = "/no/such/git";
 
         let _client = crate::boot(cx);
         let host = cx.new_app();
@@ -415,7 +412,6 @@ mod tests {
         )
         .unwrap();
         let repo = repo.display().to_string();
-        let binary = sandbox.path("unavailable-git").display().to_string();
         let workspace = sandbox.state.get_settings().workspaces[0].id.clone();
         let Sandbox { dir: _host, state } = sandbox;
         let core = Arc::new(state);
@@ -451,7 +447,10 @@ mod tests {
         let verify = cx.update(|cx| scope.verify_account(cx, account.id.clone()));
         assert!(matches!(
             foreground.block_test(verify).unwrap(),
-            VerifyResult::Failed { error, .. } if error == "no token stored"
+            VerifyResult::Failed {
+                error: Denied::NoToken(_),
+                ..
+            }
         ));
 
         for change in [
@@ -479,9 +478,11 @@ mod tests {
         assert_eq!(forge.mr_remote.as_deref(), Some("origin"));
         assert_eq!(forge.hosts[0].account_id.as_ref(), Some(&account.id));
 
-        let local = Scope::local(workspace);
-        let task = host.update(|cx| local.edit_settings(cx, SettingsEdit::AutoFetchSeconds(0)));
-        foreground.block_test(task).unwrap();
+        let on_host = |write: fn(&AppState)| {
+            let core = core.clone();
+            foreground.block_test(host.read(|cx| blocking::run(cx, move || write(&core))));
+        };
+        on_host(|core| drop(set_auto_fetch_seconds(core, 0).unwrap()));
         wait_until(cx, |cx| {
             Settings::in_scope(cx, scope.id()).is_some_and(|s| auto_fetch_seconds(s) == 0)
         });
@@ -491,14 +492,15 @@ mod tests {
                 .is_some_and(|s| s.repo_accounts.is_empty() && s.forge_accounts.is_empty())
         });
 
-        edit(cx, SettingsEdit::GitPath(Some(binary.clone())));
+        on_host(|core| drop(api::set_git_path(core, Some(MISSING_GIT.into())).unwrap()));
         wait_until(cx, |cx| {
-            Settings::in_scope(cx, scope.id()).is_some_and(|s| s.git_path.as_ref() == Some(&binary))
+            Settings::in_scope(cx, scope.id())
+                .is_some_and(|s| s.git_path.as_deref() == Some(MISSING_GIT))
         });
         let page = cx.update(|cx| scope.read_settings(cx, None));
         assert_eq!(
             foreground.block_test(page).unwrap().env.unwrap().git_path,
-            binary
+            MISSING_GIT
         );
         cx.read(|cx| {
             assert_eq!(Settings::global(cx).read(cx).revision(), local_revision);

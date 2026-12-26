@@ -1,6 +1,6 @@
 //! The list of a repository's branches, what can be done with one, and the ones it can track.
 
-use detached_core::types::LocalBranch;
+use detached_core::types::{Branches, LocalBranch};
 use gpui_kit::{AnyElement, App, AppContext, ElementId, Entity, IntoElement, SharedString, Window};
 use kit::Tone;
 use kit::basis::Icon;
@@ -9,13 +9,11 @@ use kit::patterns::{Chooser, Level, Line, group, level, line};
 
 use super::acts::{Act, acts};
 use super::edits::{checkout_branch, delete_local, set_upstream};
+use super::pick::{BranchPick, Chosen, branch_pick, remote_names};
 use super::state::{Branch, BranchState};
 use super::{Intent, LIST, sheets};
 use crate::repos::{repo_menu, sync};
 use crate::window;
-
-/// The most remote branches to choose a tracked one from without typing.
-const MOST: usize = 200;
 
 pub(super) fn open(state: Entity<BranchState>, window: &mut Window, cx: &mut App) {
     state.update(cx, |s, _| s.listed = true);
@@ -85,7 +83,9 @@ fn branch(b: &Branch, typed: Vec<usize>, state: &Entity<BranchState>, cx: &App) 
     let s = state.read(cx);
     let line = line(b.full().to_owned()).typed(typed);
     let line = match b {
-        Branch::Local(l) => line.place(tracked(l)).aside(ahead_behind(l)),
+        Branch::Local(l) => line
+            .place(tracked(l))
+            .aside(ahead_behind(l.ahead, l.behind)),
         Branch::Remote(..) => line,
     };
     let line = match b.current() {
@@ -125,8 +125,8 @@ pub(super) fn tracked(b: &LocalBranch) -> Option<String> {
     }
 }
 
-pub(super) fn ahead_behind(b: &LocalBranch) -> Option<String> {
-    let counts = [("↑", b.ahead), ("↓", b.behind)];
+pub(super) fn ahead_behind(ahead: u32, behind: u32) -> Option<String> {
+    let counts = [("↑", ahead), ("↓", behind)];
     let some = counts.into_iter().filter(|(_, n)| *n > 0);
     let words: Vec<_> = some.map(|(sign, n)| format!("{sign}{n}")).collect();
     (!words.is_empty()).then(|| words.join(" "))
@@ -195,53 +195,49 @@ fn inside(state: Entity<BranchState>, b: Branch) -> Level {
     let name = b.full().to_owned();
     let last = b.last();
     let commit = format!("{} {}", kit::fmt::short_sha(&last.sha, 8), last.subject);
-    level(name, "What to do with it", move |typed, _| {
-        let found = matching(acts_of(&b, &state), typed);
+    level(name, "What to do with it", move |typed, cx| {
+        let found = matching(acts_of(&b, &state, cx), typed);
         let head = (!found.is_empty()).then(|| group(commit.clone()));
         head.into_iter().chain(found).collect()
     })
 }
 
-fn acts_of(b: &Branch, state: &Entity<BranchState>) -> Vec<(&'static str, Line)> {
+fn acts_of(b: &Branch, state: &Entity<BranchState>, cx: &App) -> Vec<(SharedString, Line)> {
     let one = |act: Act| {
         let (state, b) = (state.clone(), b.clone());
-        let line = line(act.label());
+        let label = act.label();
+        let line = line(label.clone()).off(act.off());
         let line = match act {
-            Act::Track => line.inside(move |_| upstreams(state.clone(), b.full().to_owned())),
+            Act::Track => line.inside(move |cx| {
+                let track = track(state.clone(), b.full().to_owned());
+                upstreams(&state, b.full(), cx).level(track, cx)
+            }),
+            Act::Untrack | Act::Delete => line
+                .stays()
+                .on_pick(move |window, cx| act.run(&b, &state, window, cx)),
             _ => line.on_pick(move |window, cx| act.run(&b, &state, window, cx)),
         };
-        let line = match act {
-            Act::Untrack | Act::Delete => line.stays(),
-            _ => line,
-        };
-        (act.label(), line)
+        (label, line)
     };
-    acts(b).into_iter().map(one).collect()
+    acts(b, state.read(cx), cx).into_iter().map(one).collect()
 }
 
-pub(super) fn upstreams(state: Entity<BranchState>, name: String) -> Level {
+pub(super) fn upstreams(state: &Entity<BranchState>, name: &str, cx: &App) -> BranchPick {
+    let s = state.read(cx);
     let title = format!("Tracking branch for {name}");
-    level(title, "Find a remote branch", move |typed, cx| {
-        let listed = state.read(cx).listed;
-        let loaded = &state.read(cx).branches;
-        let remote = loaded.as_ref().map_or(&[][..], |(_, remote)| remote);
-        let found = fuzzy::filter(remote, typed.trim(), |b| b.full()).into_iter();
-        let one = |hit: fuzzy::Hit<'_, Branch>| {
-            let (state, name) = (state.clone(), name.clone());
-            let up = hit.item.full().to_owned();
-            let line = line(up.clone()).typed(hit.indices).icon(Icon::Branch);
-            let line = if listed { line.stays() } else { line };
-            line.on_pick(move |window, cx| {
-                set_upstream(&state, name.clone(), Some(up.clone()), window, cx);
-            })
-        };
-        found.take(MOST).map(one).collect()
-    })
-    .none("No remote branches")
+    let names = |b: &Branches, _: &App| remote_names(b).collect();
+    branch_pick(title, &s.scope, s.repo.as_deref(), names).stays(s.listed)
 }
 
-fn matching(lines: Vec<(&'static str, Line)>, typed: &str) -> Vec<Line> {
-    let found = fuzzy::filter(&lines, typed.trim(), |l| l.0).into_iter();
+pub(super) fn track(
+    state: Entity<BranchState>,
+    name: String,
+) -> impl Fn(Chosen, &mut Window, &mut App) {
+    move |up, window, cx| set_upstream(&state, name.clone(), Some(up.name()), window, cx)
+}
+
+fn matching(lines: Vec<(SharedString, Line)>, typed: &str) -> Vec<Line> {
+    let found = fuzzy::filter(&lines, typed.trim(), |l| &l.0).into_iter();
     found
         .map(|hit| hit.item.1.clone().typed(hit.indices))
         .collect()

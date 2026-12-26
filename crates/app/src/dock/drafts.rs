@@ -12,10 +12,12 @@ use gpui_kit::{App, Entity, Global, Task, Window};
 use super::{DocTab, all_tabs, panes};
 
 pub(super) fn unsaved_tabs(cx: &App) -> Vec<Entity<DocTab>> {
-    all_tabs(cx)
-        .into_iter()
-        .filter(|t| t.read(cx).unsaved(cx))
-        .collect()
+    unsaved(all_tabs(cx), cx)
+}
+
+pub(super) fn unsaved(mut tabs: Vec<Entity<DocTab>>, cx: &App) -> Vec<Entity<DocTab>> {
+    tabs.retain(|t| t.read(cx).unsaved(cx));
+    tabs
 }
 
 type DraftBatch = (

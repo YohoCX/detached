@@ -13,6 +13,7 @@ pub mod mode;
 pub mod record;
 pub mod root;
 pub mod run;
+pub mod seats;
 pub mod stats;
 pub mod track;
 pub mod tree;
@@ -20,6 +21,7 @@ pub use graphs::*;
 
 use crate::error::Result;
 use crate::git::runner::{self, Kind};
+use crate::said::Warning;
 use crate::state::AppState;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -55,7 +57,7 @@ pub struct Finding {
     pub verdict: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Run {
     pub task: String,
     pub round: String,
@@ -70,7 +72,7 @@ pub struct Run {
     pub started_at: i64,
     pub stages: Stages,
     pub timeline: Vec<Event>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Warning>,
 }
 
 #[derive(Default, Deserialize)]

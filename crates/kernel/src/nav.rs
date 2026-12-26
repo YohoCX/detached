@@ -255,7 +255,7 @@ mod tests {
             use detached_core::types::RepoInfo;
 
             let workspace = Workspace::global(cx);
-            let local = workspace.read(cx).local_id().clone();
+            let local = workspace.read(cx).view(cx).local_id().clone();
             let host = Scope::remote("home".into(), local.workspace.clone(), || async {
                 Ok(Pipe::pair().0)
             });

@@ -20,7 +20,7 @@ use super::chord::{conflict, disjoint_scopes, format_recorded, key_name, matches
 use super::terminal::{reaches_terminal, toggle_terminal_keys};
 use super::{
     Bound, Chord, DoubleShift, Keys, MAC, Platform, bind_config, bindings_for, chord_for, format,
-    parse,
+    keys_for, parse,
 };
 use crate::actions::{self, Action};
 use crate::util::shorten_home;
@@ -401,7 +401,7 @@ impl Page {
                 .disabled(self.saving)
                 .on_click(cx.listener(move |page, _, window, cx| page.reset(action, window, cx)))
         });
-        let shown = (!chord.is_empty()).then(|| keys(chord.clone()));
+        let shown = (!chord.is_empty()).then(|| keys(keys_for(action, cx)));
         let line = list_row(id("record", action), a.title).trailing(row().children(shown));
         let line = (reset.into_iter().chain(self.terminal(&a, cx)))
             .fold(line, ListRow::action)

@@ -5,6 +5,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use super::seats::names;
 use crate::adapters::{CLAUDE, CODEX, Config as AdapterConfig, PROVIDERS, Provider};
 use crate::error::{Error, Result};
 use crate::state::AppState;
@@ -87,51 +88,6 @@ impl Depth {
     }
 }
 
-/// `m`'s seats at `depth`: `lenses` replaces the roster when given (ignored on argument modes);
-/// without lenses, quick seats one and standard two. Quick switches Claude seats to Sonnet and
-/// keeps a cross-model verifier when one exists; argument modes change only effort and verifiers.
-pub fn sit(m: &mut Mode, depth: Depth, lenses: &[String]) {
-    let sides = m.sides();
-    if !sides && !lenses.is_empty() {
-        let seat = |r: &String| match m.roster.iter().find(|s| &s.role == r) {
-            Some(s) => s.clone(),
-            None => Seat {
-                role: r.clone(),
-                ..m.roster[0].clone()
-            },
-        };
-        m.roster = lenses.iter().map(seat).collect();
-    }
-    if !sides && lenses.is_empty() {
-        let keep = match depth {
-            Depth::Quick => 1,
-            Depth::Standard => 2,
-            Depth::Deep => m.roster.len(),
-        };
-        m.roster.truncate(keep);
-    }
-    if depth == Depth::Deep {
-        return;
-    }
-    for s in &mut m.roster {
-        s.effort = depth.effort().into();
-        if depth == Depth::Quick && !sides && s.provider == CLAUDE.id {
-            s.model = "sonnet".into();
-        }
-    }
-    let used: Vec<String> = (m.roster.iter())
-        .map(|s| super::record::family(&s.model()))
-        .collect();
-    if let Some(v) = m
-        .verifiers
-        .iter()
-        .find(|v| !used.contains(&super::record::family(v)))
-        .cloned()
-    {
-        m.verifiers = vec![v];
-    }
-}
-
 /// Whether `name` can sit as a finder of `m`; Err lists the names that can.
 pub fn lens(core: &AppState, repo: &Path, m: &Mode, name: &str) -> Result<()> {
     let seated = m.roster.iter().any(|s| s.role == name);
@@ -181,6 +137,17 @@ fn claude() -> String {
 }
 
 impl Seat {
+    /// `role` on a model as a run names it.
+    pub fn on(role: &str, model: &str, effort: &str) -> Self {
+        let (provider, model) = provider(model);
+        Self {
+            role: role.into(),
+            model: model.unwrap_or_default().into(),
+            provider: provider.id.into(),
+            effort: effort.into(),
+        }
+    }
+
     /// Its model as the run names it: `codex:<model>`, or `codex` for Codex's own default.
     pub fn model(&self) -> String {
         match (self.provider.as_str(), self.model.as_str()) {
@@ -202,6 +169,17 @@ pub fn provider(model: &str) -> (&'static Provider, Option<&str>) {
         }
     }
     (&CLAUDE, Some(model))
+}
+
+/// A model's family: `opus`, `sonnet` or `haiku` wherever its id names it, else the id without
+/// its provider; a provider's default model is the provider's.
+pub fn family(model: &str) -> String {
+    let (p, m) = provider(model);
+    let m = m.unwrap_or(p.id).to_lowercase();
+    let known = ["opus", "sonnet", "haiku"]
+        .into_iter()
+        .find(|f| m.contains(f));
+    known.map_or(m.clone(), String::from)
 }
 
 fn high() -> String {
@@ -237,6 +215,8 @@ pub struct Mode {
     pub rank: Option<String>,
     /// Verifier models, in order of preference.
     pub verifiers: Vec<String>,
+    /// Who works after the finders, once seated: the verifier, the merge, the judge.
+    pub later: Vec<Seat>,
     /// The severities a verified finding blocks the gate with.
     pub block: Vec<String>,
     pub text: String,
@@ -251,6 +231,19 @@ impl Mode {
     /// Its seats are sides of an argument (rebut or synthesize), not interchangeable lenses.
     pub fn sides(&self) -> bool {
         (self.graph.iter()).any(|s| matches!(s, Stage::Rebut | Stage::Synthesize))
+    }
+
+    /// Everyone who sits, by name.
+    pub fn people(&self) -> Vec<(String, &Seat)> {
+        let later = self.later.iter().map(|s| (s.role.clone(), s));
+        let finders = names(&self.roster).into_iter().zip(&self.roster);
+        finders.chain(later).collect()
+    }
+
+    /// The seat of a role that works after the finders.
+    pub fn after(&self, role: &str) -> &Seat {
+        let seat = self.later.iter().find(|s| s.role == role);
+        seat.expect("a seated mode has one for each later stage")
     }
 
     /// Its finders report ideas, not findings.
@@ -298,6 +291,7 @@ pub fn parse_mode(name: &str, text: &str) -> Result<Mode> {
         cluster: h.cluster,
         rank: h.rank,
         verifiers: h.verifiers,
+        later: vec![],
         block: h.block,
         text: text.into(),
     })
@@ -341,42 +335,9 @@ pub fn role(core: &AppState, repo: &Path, name: &str) -> Result<Role> {
 pub const UNACCEPTED_STANDIN: &str =
     "Its agent settings are not accepted: Claude stands in where Codex would load them.";
 
-pub const VERIFIER_OPTIONS: [(bool, &str); 2] =
-    [(false, "Claude verifies"), (true, "Codex verifies")];
-
+/// Codex verifies where Claude is off; a host before 0.11.3 has to be told.
 pub fn default_secondary(providers: &AdapterConfig) -> bool {
     providers.shows(&CODEX) && !providers.shows(&CLAUDE)
-}
-
-pub fn use_secondary(providers: &AdapterConfig, secondary: bool, verifies: bool) -> bool {
-    providers.shows(&CODEX) && (secondary && verifies || !providers.shows(&CLAUDE))
-}
-
-pub fn can_switch_verifier(providers: &AdapterConfig) -> bool {
-    providers.shows(&CLAUDE) && providers.shows(&CODEX)
-}
-
-pub fn who_summary(providers: &AdapterConfig, secondary: bool, verifies: bool) -> &'static str {
-    match (providers.shows(&CLAUDE), providers.shows(&CODEX), verifies) {
-        (true, true, true) if secondary => "Claude finds, Codex verifies",
-        (false, true, true) => "Codex finds and verifies",
-        (_, _, true) => "Claude finds and verifies",
-        (false, true, false) => "Codex takes part",
-        _ => "Claude takes part",
-    }
-}
-
-pub fn who_for(
-    providers: &AdapterConfig,
-    mode_name: &str,
-    secondary: bool,
-    verifies: bool,
-) -> String {
-    if mode_name == "dialectic" {
-        super::debate::who_summary(providers)
-    } else {
-        who_summary(providers, secondary, verifies).into()
-    }
 }
 
 #[cfg(test)]
@@ -412,74 +373,6 @@ mod tests {
         let brainstorm = parse_mode("brainstorm", BUILTIN[6].1).unwrap();
         assert!(brainstorm.ideas() && !brainstorm.debate());
         assert_eq!(brainstorm.graph.last(), Some(&Stage::Rank));
-    }
-
-    #[test]
-    fn a_depth_seats_its_finders_models_efforts_and_verifiers() {
-        let review = || parse_mode("review", BUILTIN[0].1).unwrap();
-        let seats = |m: &Mode| -> Vec<(String, String, String)> {
-            (m.roster.iter())
-                .map(|s| (s.role.clone(), s.model(), s.effort.clone()))
-                .collect()
-        };
-        let one = |r: &str, m: &str, e: &str| (r.to_string(), m.to_string(), e.to_string());
-        let mut quick = review();
-        sit(&mut quick, Depth::Quick, &[]);
-        assert_eq!(seats(&quick), [one("bugs", "sonnet", "medium")]);
-        assert_eq!(quick.verifiers, ["opus"]);
-        let mut standard = review();
-        sit(&mut standard, Depth::Standard, &[]);
-        let both = [
-            one("bugs", "opus", "medium"),
-            one("architecture", "opus", "medium"),
-        ];
-        assert_eq!(seats(&standard), both);
-        assert_eq!(standard.verifiers, ["sonnet"]);
-        let mut deep = review();
-        sit(&mut deep, Depth::Deep, &[]);
-        assert_eq!(deep, review());
-        let lenses = ["docs".to_string(), "risks".into(), "bugs".into()];
-        let mut picked = review();
-        sit(&mut picked, Depth::Standard, &lenses);
-        let roles: Vec<&str> = picked.roster.iter().map(|s| s.role.as_str()).collect();
-        assert_eq!(roles, ["docs", "risks", "bugs"]);
-        let mut one_lens = review();
-        sit(&mut one_lens, Depth::Quick, &["docs".into()]);
-        assert_eq!(seats(&one_lens), [one("docs", "sonnet", "medium")]);
-        assert_eq!(one_lens.verifiers, ["opus"]);
-        let mut codex = review();
-        codex.roster[0].provider = "codex".into();
-        codex.roster[0].model = "o3".into();
-        sit(&mut codex, Depth::Quick, &[]);
-        assert_eq!(seats(&codex), [one("bugs", "codex:o3", "medium")]);
-        assert_eq!(codex.verifiers, ["sonnet"]);
-        let mut dialectic = parse_mode("dialectic", BUILTIN[5].1).unwrap();
-        dialectic.verifiers = vec!["sonnet".into(), "opus".into()];
-        sit(&mut dialectic, Depth::Quick, &["bugs".into()]);
-        assert_eq!(
-            seats(&dialectic),
-            [
-                one("thesis", "opus", "medium"),
-                one("antithesis", "codex", "medium"),
-                one("challenger", "antigravity", "medium"),
-            ]
-        );
-        assert_eq!(dialectic.verifiers, ["sonnet"]);
-        let mut triage = parse_mode("triage", BUILTIN[3].1).unwrap();
-        sit(&mut triage, Depth::Standard, &[]);
-        assert_eq!(
-            seats(&triage),
-            [
-                one("facts", "opus", "medium"),
-                one("thesis", "opus", "medium"),
-                one("antithesis", "opus", "medium"),
-                one("cost", "opus", "medium"),
-            ]
-        );
-        assert_eq!(
-            (Depth::default(), Depth::Quick.effort()),
-            (Depth::Deep, "medium")
-        );
     }
 
     #[test]

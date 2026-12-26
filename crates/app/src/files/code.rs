@@ -21,7 +21,7 @@ use kernel::calls::{FileSource, Scope, TextWrite, WriteOutcome};
 use kernel::resource::Resource;
 use kit::Tone;
 use kit::code::{EditorState, code};
-use kit::controls::{Button, FieldEvent as InputEvent, button};
+use kit::controls::{Button, FieldEvent as InputEvent, Menu, button};
 use kit::diff::{File, Mode, State as DiffState, diff};
 use kit::highlight::Language;
 use kit::patterns::{Banner, banner};
@@ -53,6 +53,8 @@ pub(super) struct Code {
     compare: Option<Entity<DiffState>>,
     _compare: Task<()>,
     reload_requested: bool,
+    /// Whether the history of its lines can be shown.
+    history: bool,
     plugin: Entity<PluginFile>,
     _subs: [Subscription; 2],
 }
@@ -87,8 +89,16 @@ impl Code {
             compare: None,
             _compare: Task::ready(()),
             reload_requested: false,
+            history: false,
             plugin,
             _subs: [change, plugin_sub],
+        }
+    }
+
+    pub(super) fn with_history(self) -> Self {
+        Self {
+            history: true,
+            ..self
         }
     }
 
@@ -661,9 +671,16 @@ impl Code {
     fn text_view(&self, cx: &Context<Self>) -> AnyElement {
         let p = self.plugin.read(cx);
         let (run, press) = (self.plugin.clone(), self.plugin.clone());
+        let history = self.history;
         let mut editor = code("Text of the file", &self.editor)
             .editable(self.editing())
             .notes(p.notes())
+            .menu(move |menu, cx| {
+                let menu = menu.item(keymap::act_item("find.here", "Find", cx));
+                let lines = "Show history for selected lines";
+                let lines = history.then(|| keymap::act_item("vcs.lineHistory", lines, cx));
+                lines.into_iter().fold(menu, Menu::item)
+            })
             .on_run(move |line, window, cx| {
                 run.update(cx, |p, cx| p.run_mark(line, window, cx));
             });

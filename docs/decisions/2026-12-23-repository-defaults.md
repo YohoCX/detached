@@ -3,7 +3,7 @@
 2026-12-23, decided by the owner.
 
 - Settings › Repositories is one page. At its top are the settings of all repositories: fetch in the background,
-  finished work, the check, Council's trust, skills, environments.
+  finished work, the check, whether agents may work there, skills, environments.
 - A repository has its own value only as an exception. The page lists the repositories that differ, says what differs,
   and `Back to the default` removes the exception.
 - A new repository takes the defaults. What belongs to one repository alone (its folder, account, remote, taking it off

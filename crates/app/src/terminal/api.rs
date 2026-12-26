@@ -18,18 +18,19 @@ use kernel::workspace::Workspace;
 pub use super::ghostty::Rgb;
 pub use super::session::{Exited, Grid, Session};
 pub(crate) use super::session::{Started, start_plugin};
-use super::{Global_, docked_session, document_id, input, session, show_tab};
+use super::{Global_, checkouts, docked_session, document_id, folder_of, input, session, show_tab};
 use crate::dock;
 pub(crate) use crate::dock::{
     DocTab as StripTab, click_terminal as click_strip, close_doc as close_strip_tab,
     close_other_terminals as close_other_strip, close_terminal, commit_rename,
-    hide_terminal as hide_strip, pair_next_terminal, rename_input, render_rename_input,
-    repo_ambiguous, select_terminal as select_strip, split_existing_terminal, start_rename,
+    hide_terminal as hide_strip, move_terminal as move_strip_tab, pair_next_terminal, rename_input,
+    render_rename_input, select_terminal as select_strip, split_existing_terminal, start_rename,
     terminal_active, terminal_count, terminal_expanded as is_expanded,
     terminal_focused as strip_focused, terminal_open as is_open,
     terminal_running_hidden as running_hidden, terminal_split as is_split,
     terminal_tabs as strip_tabs, toggle_terminal_expanded as toggle_expanded, unsplit_terminal,
 };
+use crate::window::main_window;
 
 pub(crate) fn plugin(started: Started, cx: &mut App) -> Entity<Session> {
     let session = cx.new(|cx| Session::new(started, cx));
@@ -74,12 +75,7 @@ impl Terminals {
     }
 
     /// A shell in `cwd` for a tab of its own, as one restored after a restart.
-    pub fn open_docked(
-        &mut self,
-        cwd: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Entity<Session>> {
+    pub fn open_docked(&mut self, cwd: PathBuf, cx: &mut Context<Self>) -> Option<Entity<Session>> {
         let session = match Session::open(cwd, cx) {
             Ok(session) => session,
             Err(e) => {
@@ -87,21 +83,18 @@ impl Terminals {
                 return None;
             }
         };
-        self.track(&session, window, cx);
+        self.track(&session, cx);
         Some(session)
     }
 
-    pub(super) fn track(
-        &mut self,
-        session: &Entity<Session>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let sub = cx.subscribe_in(
-            session,
-            window,
-            |this, s, _: &session::Exited, window, cx| this.close(s, window, cx),
-        );
+    pub(super) fn track(&mut self, session: &Entity<Session>, cx: &mut Context<Self>) {
+        // Of no window: its tab may be in another one by then.
+        let sub = App::subscribe(cx, session, |s, _: &session::Exited, cx| {
+            let all = Terminals::global(cx);
+            if let Some(window) = main_window(cx) {
+                _ = window.update(cx, |_, w, cx| all.update(cx, |t, cx| t.close(&s, w, cx)));
+            }
+        });
         self.subscriptions.insert(session.entity_id(), sub);
         session.update(cx, |s, _| s.docked = true);
         self.docked.push(session.clone());
@@ -133,16 +126,6 @@ pub fn run(line: &str, window: &mut Window, cx: &mut App) {
 }
 
 fn open_hosted(scope: Scope, cwd: Option<String>, window: &mut Window, cx: &mut App) {
-    open_hosted_at(scope, cwd, window, cx, false);
-}
-
-fn open_hosted_at(
-    scope: Scope,
-    cwd: Option<String>,
-    window: &mut Window,
-    cx: &mut App,
-    below: bool,
-) {
     let workset = Workspace::get(cx).session_id().to_owned();
     let window = window.window_handle();
     kernel::spawn(cx, async move |cx| {
@@ -168,17 +151,8 @@ fn open_hosted_at(
                 }
                 let session =
                     Session::attach_hosted(PathBuf::from(&cwd), scope.clone(), pty.clone(), cx)?;
-                Terminals::global(cx).update(cx, |t, cx| t.track(&session, window, cx));
-                if below {
-                    dock::open_doc(
-                        Doc::terminal(document_id(&session, cx), cwd),
-                        true,
-                        window,
-                        cx,
-                    );
-                } else {
-                    show_tab(&session, cwd, window, cx);
-                }
+                Terminals::global(cx).update(cx, |t, cx| t.track(&session, cx));
+                show_tab(&session, cwd, window, cx);
                 Ok(())
             });
             match shown {
@@ -200,6 +174,7 @@ fn open_hosted_at(
 }
 
 pub(crate) fn open_tab(cwd: String, window: &mut Window, cx: &mut App) {
+    pair_next_terminal(false, cx);
     open_current(Some(cwd), window, cx);
 }
 
@@ -208,7 +183,7 @@ pub(crate) fn open_current(cwd: Option<String>, window: &mut Window, cx: &mut Ap
     let cwd = cwd
         .or_else(|| focused_cwd(Some(scope.id()), window, cx))
         .or_else(|| active_strip_cwd(Some(scope.id()), cx))
-        .or_else(|| dock::active_repo(cx));
+        .or_else(|| folder_of(&checkouts(cx)));
     if scope.id().is_local() {
         if let Some(cwd) = local_shell_folder(cwd, false, cx) {
             if Ptys::get(cx).broker_available() {
@@ -228,25 +203,16 @@ pub(crate) fn open_local(window: &mut Window, cx: &mut App) {
     if let Some(cwd) = focused_cwd(None, window, cx) {
         return open_local_in(Some(cwd), window, cx);
     }
-    let local = Workspace::get(cx).scope().id().is_local();
-    if local && dock::repo_ambiguous(cx) {
-        crate::search::choose_checkout(
-            "Open a terminal in",
-            |repo, w, cx| open_local_in(Some(repo), w, cx),
-            window,
-            cx,
-        );
-        return;
-    }
-    let repo = local.then(|| dock::active_repo(cx)).flatten();
-    open_local_in(repo, window, cx);
+    let remote = !Workspace::get(cx).scope().id().is_local();
+    let folder = (!remote).then(|| folder_of(&checkouts(cx))).flatten();
+    open_local_in(folder, window, cx);
 }
 
-fn open_local_in(repo: Option<String>, window: &mut Window, cx: &mut App) {
+fn open_local_in(folder: Option<String>, window: &mut Window, cx: &mut App) {
     let w = Workspace::get(cx);
     let remote = !w.scope().id().is_local();
     let scope = w.scope().clone();
-    if let Some(cwd) = local_shell_folder(repo, remote, cx) {
+    if let Some(cwd) = local_shell_folder(folder, remote, cx) {
         if !remote && Ptys::get(cx).broker_available() {
             open_hosted(scope, Some(cwd), window, cx);
         } else {
@@ -257,7 +223,7 @@ fn open_local_in(repo: Option<String>, window: &mut Window, cx: &mut App) {
 
 pub(crate) fn open_local_below(cwd: String, window: &mut Window, cx: &mut App) {
     let scope = Workspace::get(cx).scope().clone();
-    open_hosted_at(scope, Some(cwd), window, cx, true);
+    open_hosted(scope, Some(cwd), window, cx);
 }
 
 pub(crate) fn local_shell_folder(
@@ -301,7 +267,7 @@ pub(super) fn home() -> Option<String> {
 
 fn open_local_tab(cwd: String, window: &mut Window, cx: &mut App) -> Option<Entity<Session>> {
     let terminals = Terminals::global(cx);
-    let session = terminals.update(cx, |t, cx| t.open_docked(PathBuf::from(&cwd), window, cx))?;
+    let session = terminals.update(cx, |t, cx| t.open_docked(PathBuf::from(&cwd), cx))?;
     show_tab(&session, cwd, window, cx);
     Some(session)
 }
@@ -327,7 +293,7 @@ pub(crate) async fn run_command(
     let exited = started.exited.clone();
     let session = cx.update(|cx| cx.new(|cx| Session::new(started, cx)));
     let shown = window.update(cx, |_, window, cx| {
-        Terminals::global(cx).update(cx, |t, cx| t.track(&session, window, cx));
+        Terminals::global(cx).update(cx, |t, cx| t.track(&session, cx));
         show_tab(&session, cwd, window, cx);
     });
     drop(session);
@@ -382,12 +348,14 @@ pub(crate) fn docked(id: u64, cx: &App) -> bool {
     docked_session(id, cx).is_some()
 }
 
-pub(crate) fn is_hosted(id: u64, cx: &App) -> bool {
-    docked_session(id, cx).is_some_and(|s| {
-        s.read(cx)
-            .host_target()
-            .is_some_and(|(scope, _)| !scope.id().is_local())
-    })
+/// The names of the open terminals whose shells run on the machine of `scope`.
+pub(crate) fn hosted_titles(scope: &ScopeId, cx: &App) -> Vec<String> {
+    let there = |id| docked_session(id, cx).is_some_and(|s| s.read(cx).same_scope(Some(scope)));
+    let tabs = dock::tabs_in(scope, cx).into_iter();
+    let tabs = tabs
+        .map(|tab| tab.read(cx))
+        .filter(|tab| !tab.archived() && matches!(tab.doc, Doc::Terminal { id, .. } if there(id)));
+    tabs.map(|tab| tab.title(cx).to_string()).collect()
 }
 
 #[cfg(unix)]
@@ -411,26 +379,7 @@ pub fn run_broker(dir: PathBuf) {
 
 pub(crate) fn open_new(window: &mut Window, cx: &mut App) {
     pair_next_terminal(false, cx);
-    open_another(window, cx);
-}
-
-fn open_another(window: &mut Window, cx: &mut App) {
-    let scope = Workspace::get(cx).scope().id().clone();
-    if let Some(cwd) =
-        focused_cwd(Some(&scope), window, cx).or_else(|| active_strip_cwd(Some(&scope), cx))
-    {
-        return open_current(Some(cwd), window, cx);
-    }
-    if repo_ambiguous(cx) {
-        crate::search::choose_checkout(
-            "Open a terminal in",
-            |repo, w, cx| open_current(Some(repo), w, cx),
-            window,
-            cx,
-        );
-    } else {
-        open_current(None, window, cx);
-    }
+    open_current(None, window, cx);
 }
 
 pub(crate) fn open_split(window: &mut Window, cx: &mut App) {
@@ -440,7 +389,7 @@ pub(crate) fn open_split(window: &mut Window, cx: &mut App) {
         split_existing_terminal(window, cx);
     } else {
         pair_next_terminal(true, cx);
-        open_another(window, cx);
+        open_current(None, window, cx);
     }
 }
 

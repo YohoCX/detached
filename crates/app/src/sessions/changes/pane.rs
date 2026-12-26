@@ -4,9 +4,9 @@ use detached_core::git::patch::FilePatch;
 use detached_core::types::DiffSide;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, div,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div,
 };
 use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::workspace::Workspace;
@@ -63,6 +63,12 @@ impl Pane {
         let scope = Workspace::get(cx).scope().clone();
         self.pictures = read.and_then(|(doc, of)| Pictures::of(&scope, &doc, &of, cx));
         cx.notify();
+    }
+
+    /// What has the keyboard of the diff, unless there is none.
+    pub fn text(&self, cx: &App) -> Option<FocusHandle> {
+        let patch = self.patch.read(cx);
+        matches!(patch.shown, Shown::Diff).then(|| patch.state.focus_handle(cx))
     }
 
     /// Two sides, unless the file is new or gone and one of them would be empty.
@@ -173,7 +179,7 @@ impl Pane {
                     .flex_1()
                     .min_w_0()
                     .tooltip(tip(place.clone()))
-                    .child(small(place).dim()),
+                    .child(small(place).dim().elides_middle()),
             )
             .children(edit)
             .child(

@@ -1,59 +1,57 @@
+//! What a repository gives its agents, and what of it is shared.
+
 mod council;
 mod items;
 
 use detached_core::council::marks::{self, Council};
-use detached_core::store::{Item, ItemPreview, Kind, Scope};
+use detached_core::store::{Item, ItemPreview, Kind, Scope as StoreScope};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, ElementId, Entity, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    AnyView, App, AppContext, Context, ElementId, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
 };
-use kernel::calls::{Machine, ScopeId};
+use kernel::calls::{Scope, ScopeId};
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::sharing::{RepoEdit, Sharing, SharingEdit};
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::column;
-use kit::controls::{Button, FieldState, button};
-use kit::patterns::said;
+use kit::basis::{column, title};
+use kit::controls::{Button, button};
+use kit::patterns::{page_body, said};
 use kit::tokens::space;
 
-pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|cx| {
-        let scope = Workspace::get(cx).scope().id().clone();
-        let mut page = Page {
-            email: cx.new(|cx| FieldState::new(window, cx).placeholder("you@example.com")),
-            limits: limits(&council(cx, &scope))
-                .map(|value| cx.new(|cx| FieldState::new(window, cx).default_value(value))),
-            form_machine: scope.machine.clone(),
-            target: (scope, None),
-            data: None,
-            busy: false,
-            error: None,
-            removing: None,
-            preview: None,
-            focus: None,
-            check: None,
-            _workspace: super::observe_repo(cx, |this: &mut Page, cx| this.follow(cx)),
-            _settings: cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
-        };
-        page.follow(cx);
-        page
+pub fn tab(repo: &str, _: &mut Window, cx: &mut App) -> AnyView {
+    page(repo, None, None, cx)
+}
+
+/// `title` is for a place that does not name the repository, `look_at` is the item it is opened for.
+pub(super) fn page(
+    repo: &str,
+    title: Option<SharedString>,
+    look_at: Option<LookAt>,
+    cx: &mut App,
+) -> AnyView {
+    let scope = Workspace::get(cx).scope().clone();
+    let data = kernel::sharing::get(cx, scope.clone(), repo);
+    cx.new(|cx| Page {
+        data: Interest::view(data, cx),
+        scope,
+        repo: repo.to_owned(),
+        title,
+        busy: false,
+        error: None,
+        preview: None,
+        look_at,
+        _settings: cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
     })
     .into()
 }
 
 #[derive(Clone)]
-pub(super) struct CheckLink {
-    pub(super) scope: ScopeId,
-    pub(super) repo: String,
-}
-
-#[derive(Clone)]
-pub(super) struct ItemFocus {
-    pub(super) name: String,
-    pub(super) scope: Scope,
+pub(super) enum LookAt {
+    Check,
+    Skill { name: String, scope: StoreScope },
 }
 
 struct Preview {
@@ -62,18 +60,14 @@ struct Preview {
 }
 
 pub(super) struct Page {
-    email: Entity<FieldState>,
-    limits: [Entity<FieldState>; 3],
-    form_machine: Machine,
-    target: (ScopeId, Option<String>),
-    data: Option<Interest<Sharing>>,
+    scope: Scope,
+    repo: String,
+    title: Option<SharedString>,
+    data: Interest<Sharing>,
     busy: bool,
     error: Option<(&'static str, String)>,
-    removing: Option<String>,
     preview: Option<Preview>,
-    focus: Option<ItemFocus>,
-    check: Option<CheckLink>,
-    _workspace: Subscription,
+    look_at: Option<LookAt>,
     _settings: Subscription,
 }
 
@@ -83,82 +77,29 @@ fn council(cx: &App, scope: &ScopeId) -> Council {
         .unwrap_or_default()
 }
 
-fn limits(p: &Council) -> [String; 3] {
-    let cap = p.cap.map_or_else(String::new, |n| n.to_string());
-    [cap, p.stall.to_string(), p.tool.to_string()]
-}
-
 impl Page {
-    fn follow(&mut self, cx: &mut Context<Self>) {
-        let work = Workspace::get(cx);
-        let scope = work.scope().clone();
-        let target = (scope.id().clone(), super::target_repo(cx));
-        if self.target != target {
-            self.data = target
-                .1
-                .as_deref()
-                .map(|repo| Interest::view(kernel::sharing::get(cx, scope, repo), cx));
-            self.target = target;
-            (self.error, self.removing) = (None, None);
-            self.preview = None;
-            self.focus = None;
-            self.check = None;
-        }
-        cx.notify();
-    }
-
-    pub(super) fn focus_item(&mut self, focus: ItemFocus, cx: &mut Context<Self>) {
-        self.follow(cx);
-        if let Some(data) = &self.data {
-            data.refresh(cx);
-        }
-        self.check = None;
-        self.focus = Some(focus);
+    pub(super) fn look_at(&mut self, item: LookAt, cx: &mut Context<Self>) {
+        self.data.refresh(cx);
+        self.look_at = Some(item);
         self.preview = None;
         cx.notify();
     }
 
-    pub(super) fn focus_check(&mut self, check: CheckLink, cx: &mut Context<Self>) {
-        self.follow(cx);
-        if self.target.0 == check.scope && self.target.1.as_ref() == Some(&check.repo) {
-            self.focus = None;
-            self.preview = None;
-            self.check = Some(check);
-            cx.notify();
-        }
-    }
-
-    pub(super) fn clear_check(&mut self, cx: &mut Context<Self>) {
-        if self.check.take().is_some() {
-            cx.notify();
-        }
-    }
-
     fn review_item(&mut self, item: Item, cx: &mut Context<Self>) {
-        let workspace = Workspace::get(cx);
-        let scope = workspace.scope();
-        let Some(repo) = self.target.1.clone() else {
-            return;
-        };
-        if self.busy
-            || scope.id() != &self.target.0
-            || Some(repo.as_str()) != super::target_repo(cx).as_deref()
-        {
+        if self.busy {
             return;
         }
-        let task = scope.preview_sharing(cx, repo, item.clone());
+        let task = (self.scope).preview_sharing(cx, self.repo.clone(), item.clone());
         self.error = None;
         self.preview = Some(Preview {
             item: item.clone(),
             result: None,
         });
         cx.notify();
-        let target = self.target.clone();
         kernel::spawn_entity(cx, async move |this, cx| {
             let result = task.await.map_err(|e| e.to_string());
             this.update(cx, |this, cx| {
-                if this.target == target
-                    && let Some(preview) = &mut this.preview
+                if let Some(preview) = &mut this.preview
                     && preview.item.path == item.path
                     && preview.item.hash == item.hash
                 {
@@ -172,19 +113,12 @@ impl Page {
     }
 
     fn edit_repo(&mut self, at: &'static str, cx: &mut Context<Self>, edit: RepoEdit) {
-        let Some(repo) = self.target.1.clone() else {
-            return;
-        };
+        let repo = self.repo.clone();
         self.write(at, cx, SharingEdit::Repo { repo, edit });
     }
 
     fn write(&mut self, at: &'static str, cx: &mut Context<Self>, edit: SharingEdit) {
-        let work = Workspace::get(cx);
-        let scope = work.scope();
-        if self.busy
-            || scope.id() != &self.target.0
-            || super::target_repo(cx).as_deref() != self.target.1.as_deref()
-        {
+        if self.busy {
             return;
         }
         let accepted_recipe = matches!(
@@ -192,37 +126,24 @@ impl Page {
             SharingEdit::Repo { edit: RepoEdit::Accept(item), .. }
                 if item.kind == Kind::Recipes && item.name == detached_core::git::worktree::RECIPE
         );
-        let done = scope.edit_sharing(cx, edit);
-        let target = self.target.clone();
-        let data = self.data.as_ref().map(|i| i.resource().clone());
+        let done = self.scope.edit_sharing(cx, edit);
+        let data = self.data.resource().clone();
         self.busy = true;
         self.error = None;
         kernel::spawn_entity(cx, async move |this, cx| {
             let result = done.await;
-            if let Some(data) = data {
-                data.update(cx, |data, cx| data.refresh(cx));
-            }
+            data.update(cx, |data, cx| data.refresh(cx));
             this.update(cx, |this, cx| {
                 this.busy = false;
-                if result.is_ok()
-                    && accepted_recipe
-                    && let Some(repo) = target.1.as_deref()
-                {
-                    crate::sessions::provision::recipe_accepted(&target.0, repo, cx);
+                if result.is_ok() && accepted_recipe {
+                    crate::sessions::provision::recipe_accepted(this.scope.id(), &this.repo, cx);
                 }
-                if this.target == target {
-                    this.error = result.err().map(|e| (at, e.to_string()));
-                }
+                this.error = result.err().map(|e| (at, e.to_string()));
                 cx.notify();
             })
             .ok();
         })
         .detach();
-        cx.notify();
-    }
-
-    fn fail(&mut self, at: &'static str, why: &str, cx: &mut Context<Self>) {
-        self.error = Some((at, why.into()));
         cx.notify();
     }
 
@@ -245,53 +166,38 @@ impl Page {
     }
 
     fn read_again(&mut self, cx: &mut Context<Self>) {
-        if let Some(data) = &self.data {
-            data.refresh(cx);
-        }
+        self.data.refresh(cx);
     }
 }
 
 impl Render for Page {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let council = council(cx, &self.target.0);
-        if self.form_machine != self.target.0.machine {
-            self.form_machine = self.target.0.machine.clone();
-            (self.email).update(cx, |input, cx| input.set_value("", window, cx));
-            for (input, value) in self.limits.iter().zip(limits(&council)) {
-                input.update(cx, |input, cx| input.set_value(value, window, cx));
-            }
-        }
-        let resource = self.data.as_ref().map(|d| d.read(cx));
-        let value = resource.and_then(|r| r.value.as_ref());
-        let fault = resource.and_then(|r| r.error.clone());
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let council = council(cx, self.scope.id());
+        let resource = self.data.read(cx);
+        let value = resource.value.as_ref();
+        let fault = resource.error.clone();
         let failed = value.is_none() && fault.is_some();
-        let waits = match (value, &self.data) {
-            (Some(_), _) => None,
-            (None, None) => Some(said(
-                "sharing.empty",
-                "Choose a repository in the menu",
-                Tone::Dim,
-            )),
-            (None, Some(_)) => (!failed).then(|| said("sharing.loading", "Loading", Tone::Dim)),
-        };
-        let remotes = value.map_or(&[][..], |v| &v.remotes);
-        column()
-            .id("settings.sharing")
-            .test_support()
-            .aria_label("Sharing")
-            .w_full()
+        let loads = value.is_none() && fault.is_none();
+        let remotes = value.map(|v| &v.remotes[..]);
+        let inner = column()
             .gap(space::LG)
+            .children(self.title.clone().map(title))
             .children(fault.map(|e| said("sharing.error", e, Tone::Bad)))
             .children(
                 failed.then(|| self.button("sharing.retry", "Try again", Self::read_again, cx)),
             )
-            .children(waits)
-            .children(self.way_back(value, cx))
+            .children(loads.then(|| said("sharing.loading", "Loading", Tone::Dim)))
+            .children(self.looked_at(value, cx))
             .children(value.map(|v| self.kept(v, cx)))
             .children(value.map(|v| self.defaults(v, cx)))
             .children(self.trusted(&council, remotes, cx))
-            .child(self.identities(&council, cx))
-            .child(self.limits(cx))
-            .children(self.accepted(cx))
+            .children(self.accepted(cx));
+        column()
+            .id("settings.sharing")
+            .test_support()
+            .aria_label("Sharing")
+            .size_full()
+            .gap_0()
+            .child(page_body("sharing.body", inner))
     }
 }

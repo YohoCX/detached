@@ -47,6 +47,7 @@ fn seed_council(sb: &Sandbox, repo: &Path, task: &str, round: &str, asker: Optio
             depth: Default::default(),
             lenses: vec![],
             session: None,
+            who: Default::default(),
         })),
     )
     .unwrap();
@@ -114,7 +115,9 @@ fn seed_council(sb: &Sandbox, repo: &Path, task: &str, round: &str, asker: Optio
 }
 
 #[gpui_kit::test]
-fn an_error_lands_in_the_settings_log_survives_restart_and_copies(cx: &mut TestAppContext) {
+fn an_error_lands_in_the_settings_log_survives_restart_copies_and_is_cleared(
+    cx: &mut TestAppContext,
+) {
     let raw = "Push failed\nfatal: https://alice:hunter2@git.example/repo.git rejected";
     let clean = "Push failed\nfatal: https://alice:[redacted]@git.example/repo.git rejected";
 
@@ -182,6 +185,14 @@ fn an_error_lands_in_the_settings_log_survives_restart_and_copies(cx: &mut TestA
             .as_deref(),
         Some(clean)
     );
+    restarted.click("settings.log.clear");
+    wait_until(restarted, |cx| {
+        cx.find(("settings.log.row", 0usize)).is_none()
+    });
+    assert!(restarted.find("settings.log.clear").is_none());
+    wait_until(restarted, |cx| cx.activity(|a, _| a.log_saved()));
+    let disk = std::fs::read_to_string(app_log::path(&sb.state.data_dir)).unwrap();
+    assert!(!disk.contains("Push failed"), "{disk}");
 }
 
 #[gpui_kit::test]
@@ -241,9 +252,9 @@ fn person_started_council_findings_wait_until_looked_at_while_agent_asked_make_n
 
     app.click("today.open.0");
     wait_until(app, |cx| {
-        cx.workspace(|w, _| {
+        cx.workspace(|w, cx| {
             matches!(
-                w.shown(),
+                w.view(cx).shown(),
                 Some(Doc::Council { task, round, .. })
                     if task == "owner-review" && round == "01-review"
             )

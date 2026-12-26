@@ -166,7 +166,7 @@ impl DocsApp {
     }
 
     fn query(&self, cx: &App) -> String {
-        self.filter.read(cx).value().trim().to_lowercase()
+        self.filter.read(cx).value().trim().to_owned()
     }
 
     /// Opens the first doc that has the words of the filter.

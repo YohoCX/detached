@@ -157,7 +157,7 @@ fn a_fix_branches_from_the_head_into_a_managed_worktree_that_untrusted_runs_cann
 fn an_untrusted_subject_a_moved_head_or_unaccepted_trust_files_get_no_fix() {
     let (sb, repo) = sandbox();
     let e = made(&sb, &repo, "f1-1").err().unwrap().to_string();
-    assert!(e.contains("untrusted"), "{e}");
+    assert!(e.starts_with("Agents may not work on"), "{e}");
     trust(&sb, &repo);
     let at = subject(&sb, &repo, "feat");
     let (pv, brief) =

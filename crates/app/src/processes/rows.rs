@@ -16,35 +16,9 @@ use kit::patterns::list_row;
 use kit::tokens::{ICON_SMALL, space};
 use kit::{TestSupportExt, Tone};
 
+use super::api::stands;
 use super::{Processes, Row, tracked};
-use crate::repos;
-
-fn proc_failed(p: &Proc) -> bool {
-    matches!(p.state, State::Failed(_)) || matches!(p.state, State::Exited(Some(c)) if c != 0)
-}
-
-fn row_dot(run: Option<&Proc>) -> Option<(Tone, &'static str)> {
-    let p = run?;
-    if p.running() {
-        Some((Tone::Runs, "Running"))
-    } else if proc_failed(p) {
-        Some((Tone::Bad, "Failed"))
-    } else {
-        None
-    }
-}
-
-fn row_state(p: &Proc) -> String {
-    match &p.state {
-        State::Stopped | State::Exited(None) => "Stopped".into(),
-        State::Starting => "Starting".into(),
-        State::Running if p.ready => "Running · ready".into(),
-        State::Running => "Running".into(),
-        State::Exited(Some(0)) => "Finished".into(),
-        State::Exited(Some(c)) => format!("Failed with code {c}"),
-        State::Failed(_) => "Failed".into(),
-    }
-}
+use crate::{repos, settings};
 
 /// Why it is not running, where its state alone does not say it.
 fn why(p: &Proc) -> Option<String> {
@@ -141,21 +115,21 @@ impl Processes {
         let run = run.as_ref().map(|p| p.read(cx));
         let running = run.is_some_and(Proc::running);
         let port = running.then(|| self.port_for(&repo, &e.name, cx)).flatten();
-        let lead = match row_dot(run) {
-            Some((tone, word)) => tracked(SharedString::from(format!("processes.dot.{}", e.name)))
-                .aria_label(word)
-                .child(dot(tone, word))
+        let (tone, state) = match (run, &e.def) {
+            (Some(p), _) => stands(&p.state, p.ready),
+            (None, Ok(_)) => (Tone::Dim, "Stopped".into()),
+            (None, Err(_)) => (Tone::Dim, "Unavailable".into()),
+        };
+        let lead = match tone {
+            Tone::Dim => div().size(ICON_SMALL).into_any_element(),
+            tone => tracked(SharedString::from(format!("processes.dot.{}", e.name)))
+                .aria_label(state.clone())
+                .child(dot(tone, state.clone()))
                 .into_any_element(),
-            None => div().size(ICON_SMALL).into_any_element(),
         };
         let under = match &e.def {
             Ok(def) => def.command.clone(),
-            Err(why) => why.clone(),
-        };
-        let state = match (run, &e.def) {
-            (Some(p), _) => row_state(p),
-            (None, Ok(_)) => "Stopped".into(),
-            (None, Err(_)) => "Unavailable".into(),
+            Err(why) => why.to_string(),
         };
         let local = self.scope.id().is_local();
         let port_id = SharedString::from(format!("processes.port.{}", e.name));
@@ -298,7 +272,7 @@ impl Processes {
         let run = procs::get_in(cx, self.scope.id(), repo, &e.name).map(|p| p.read(cx));
         match &e.def {
             Ok(def) => self.defined_detail(e, def, run, window, cx),
-            Err(why) => self.untrusted_detail(e, why, run, window, cx),
+            Err(why) => self.untrusted_detail(e, &why.to_string(), run, window, cx),
         }
     }
 
@@ -314,7 +288,7 @@ impl Processes {
         let said = if e.name == gate::NAME {
             format!("The check cannot run. {why}")
         } else {
-            format!("{}: {why} Accept or fix it on the Sharing page.", e.name)
+            format!("{}: {why} Accept or fix it in Sharing.", e.name)
         };
         let can_share = self.scope.id() == Workspace::get(cx).scope().id();
         raised(cx)
@@ -330,8 +304,8 @@ impl Processes {
                 row().child(
                     button("processes.sharing", "Open Sharing")
                         .disabled(!can_share)
-                        .on_click(move |_, _, cx| {
-                            crate::settings::open_repo(cx, "sharing", repo.clone());
+                        .on_click(move |_, window, cx| {
+                            settings::show_sharing(&repo, window, cx);
                         }),
                 ),
             )
@@ -386,10 +360,31 @@ impl Processes {
                 run.and_then(why)
                     .map(|why| small(why).tone(Tone::Bad).wraps()),
             )
+            .children(self.allow(&def.name, cx))
             .child(buttons)
             .child(self.process_log(run, window, cx))
             .child(self.agent_rights(e, def, cx))
             .into_any_element()
+    }
+
+    /// The check runs only where agents may work.
+    fn allow(&self, name: &str, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let repo = (self.repo.as_ref()).filter(|_| name == gate::NAME)?;
+        let this = cx.weak_entity();
+        let allowed = move |cx: &mut App| {
+            _ = this.update(cx, |this, cx| {
+                this.error = None;
+                cx.notify();
+            });
+        };
+        let button = settings::let_agents_work("processes.allow", repo, allowed, cx)?;
+        let words = small("Agents may not work here yet").dim().wraps();
+        Some(
+            row()
+                .gap(space::MD)
+                .child(div().flex_1().min_w_0().child(words))
+                .child(button),
+        )
     }
 
     fn agent_rights(&self, e: &Row, def: &Definition, cx: &Context<Self>) -> AnyElement {

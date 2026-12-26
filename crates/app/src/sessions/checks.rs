@@ -2,25 +2,26 @@
 
 use std::collections::HashSet;
 
-use detached_core::processes::gate::Status;
+use detached_core::processes::{Unusable, gate::Status};
 use detached_core::sessions::acceptance::{Action, Merge, Row};
 use detached_core::types::PipelineStatus;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, Window, div, prelude::FluentBuilder,
+    SharedString, Styled, Subscription, Window, prelude::FluentBuilder,
 };
 use kit::Tone;
-use kit::basis::{Icon, column, row, scroll, spinner_in};
+use kit::basis::{Icon, column, row, scroll};
 use kit::controls::{button, dot, icon_button};
 use kit::patterns::{ListRow, Section, empty, list_row, section};
 use kit::tokens::{ICON_SMALL, space};
 
-use super::mission::acts::{accept, open_log, run_again};
+use super::mission::acts::{accept, can_run_check, open_log, run_again};
 use super::mission::facts::{Check, Facts, RepoFacts};
 use crate::forge;
 use crate::pages::Badge;
 use crate::panel::{self, Shelf, ToolSpec};
+use crate::settings;
 
 pub(super) const NAME: &str = "checks";
 
@@ -45,31 +46,11 @@ pub(super) fn badge(cx: &App) -> Option<Badge> {
     forge::runs(cx).map(|(tone, words)| Badge::State(tone, words))
 }
 
-fn mark(status: &PipelineStatus, cx: &App) -> gpui_kit::AnyElement {
-    use PipelineStatus::*;
-    let icon = |icon: Icon, tone: Tone| {
-        let color = tone.color(cx);
-        div()
-            .text_color(color)
-            .child(icon.size(ICON_SMALL))
-            .into_any_element()
-    };
-    match status {
-        Success => icon(Icon::Check, Tone::Good),
-        Failed => icon(Icon::Close, Tone::Bad),
-        Running => spinner_in(ICON_SMALL, Tone::Runs.color(cx)).into_any_element(),
-        Pending => dot(Tone::Waits, "Waits to run").into_any_element(),
-        Manual => dot(Tone::Waits, "Waits for a person").into_any_element(),
-        Canceled | Skipped => dot(Tone::Dim, "Did not run").into_any_element(),
-    }
-}
-
 fn aside(status: &PipelineStatus, took: Option<u64>) -> String {
     use PipelineStatus::*;
     match (status, took) {
         (Success | Failed | Running, Some(secs)) => kit::fmt::took(Some(secs)),
         (Success, None) => String::new(),
-        (Manual, _) => "by hand".into(),
         (status, _) => forge::name(status),
     }
 }
@@ -77,7 +58,7 @@ fn aside(status: &PipelineStatus, took: Option<u64>) -> String {
 fn job(id: String, repo: &str, check: &Check, cx: &App) -> ListRow {
     let open = open_log(repo, check);
     list_row(SharedString::from(id), check.job.name.clone())
-        .leading(mark(&check.job.status, cx))
+        .leading(forge::mark(&check.job.status, cx))
         .aside(aside(&check.job.status, check.job.duration))
         .on_click(move |_, w, cx| open(w, cx))
 }
@@ -93,15 +74,23 @@ fn own_check(id: String, facts: &Entity<Facts>, row: &Row, cx: &App) -> Option<L
             Tone::Dim,
             "not run",
         ),
-        Ok(Status::Passed) => (mark(&PipelineStatus::Success, cx), Tone::Ink, "here"),
-        Ok(Status::Failed(_)) => (mark(&PipelineStatus::Failed, cx), Tone::Ink, "here"),
-        Err(why) if why == "Accept it on the Sharing page first." => {
+        Ok(Status::Passed) => (forge::mark(&PipelineStatus::Success, cx), Tone::Ink, "here"),
+        Ok(Status::Failed(_)) => (forge::mark(&PipelineStatus::Failed, cx), Tone::Ink, "here"),
+        Err(Unusable::NotAccepted) => {
             let at = row.checkout.clone();
             let ask = list_row(SharedString::from(id), "Repository's check")
                 .leading(dot(Tone::Waits, "Waits for you"))
                 .under("Its command is new: look at it first")
-                .on_click(move |_, _, cx| crate::settings::open_sharing_check(at.clone(), cx));
+                .on_click(move |_, w, cx| settings::show_check(&at, w, cx));
             return Some(ask);
+        }
+        Err(Unusable::Broken(why)) if row.commit.is_ok() => {
+            let broken = list_row(SharedString::from(id), "Repository's check")
+                .leading(forge::mark(&PipelineStatus::Failed, cx))
+                .aside("cannot run")
+                .under(why.clone())
+                .on_click(|_, w, cx| panel::open_tool("processes", w, cx));
+            return Some(broken);
         }
         Ok(Status::Unconfigured) | Err(_) => return None,
     };
@@ -109,10 +98,17 @@ fn own_check(id: String, facts: &Entity<Facts>, row: &Row, cx: &App) -> Option<L
         .tone(tone)
         .leading(lead)
         .aside(words);
+    let id = SharedString::from(format!("checks.allow.{}", row.repo));
+    let allow = settings::let_agents_work(id, &row.repo, |cx| cx.refresh_windows(), cx);
+    let allow = allow.filter(|_| !matches!(row.gate, Ok(Status::Passed)));
     let own = match &row.gate {
         Ok(Status::Failed(why)) => own.under(why.clone()),
+        _ if allow.is_some() => own.under("Agents may not work here yet"),
         _ => own,
     };
+    if let Some(allow) = allow {
+        return Some(own.facts(allow));
+    }
     let (facts, checkout) = (facts.clone(), row.checkout.clone());
     Some(match row.can_check() {
         true => own.action(icon_button("run", Icon::Refresh, "Run it").on_click(
@@ -156,18 +152,24 @@ struct Collected {
     passed: Placed,
     skipped: Placed,
     not_run: usize,
+    /// Not run, and agents may not work there yet.
+    barred: Placed,
     can_run_all: bool,
     /// The repositories where a check failed or has not ended.
     open: HashSet<usize>,
 }
 
 impl Collected {
+    fn left(&self) -> usize {
+        self.not_run + self.barred.len()
+    }
+
     fn total(&self) -> usize {
         self.failed.len()
             + self.running.len()
             + self.unaccepted.len()
             + self.pending.len()
-            + self.not_run
+            + self.left()
             + self.passed.len()
             + self.skipped.len()
     }
@@ -178,7 +180,7 @@ impl Collected {
             && self.running.is_empty()
             && self.unaccepted.is_empty()
             && self.pending.is_empty()
-            && self.not_run == 0
+            && self.left() == 0
     }
 }
 
@@ -219,11 +221,16 @@ fn collect_checks(facts: &Entity<Facts>, cx: &App) -> Collected {
             continue;
         }
         match &row.gate {
-            Ok(Status::Needed) => {
+            Ok(Status::Needed) if settings::agents_may_work(&row.repo, cx) => {
                 out.not_run += 1;
                 out.can_run_all |= row.can_check();
             }
-            Ok(Status::Failed(_)) => {
+            Ok(Status::Needed) => {
+                if let Some(el) = own_check(format!("mission.check.own.{at}"), facts, row, cx) {
+                    out.barred.push((at, label_repo(el, repo)));
+                }
+            }
+            Ok(Status::Failed(_)) | Err(Unusable::Broken(_)) => {
                 if let Some(el) = own_check(format!("mission.check.own.{at}"), facts, row, cx) {
                     let key = ("repository's check".into(), repo.name.to_lowercase());
                     out.failed.push((key, label_repo(el, repo)));
@@ -235,13 +242,13 @@ fn collect_checks(facts: &Entity<Facts>, cx: &App) -> Collected {
                     out.passed.push((at, label_repo(el, repo)));
                 }
             }
-            Err(why) if why == "Accept it on the Sharing page first." => {
+            Err(Unusable::NotAccepted) => {
                 if let Some(el) = own_check(format!("mission.check.own.{at}"), facts, row, cx) {
                     out.unaccepted
                         .push((row.checkout.clone(), label_repo(el, repo)));
                 }
             }
-            Ok(Status::Unconfigured) | Err(_) => {}
+            Ok(Status::Unconfigured) => {}
         }
     }
     out.failed.sort_by(|(a, _), (b, _)| a.cmp(b));
@@ -269,19 +276,20 @@ pub(super) fn group(facts: &Entity<Facts>, cx: &App) -> Option<Section> {
     if c.total() == 0 {
         return None;
     }
+    let left = c.left();
     let summary = summary_text(&[
         ("failed", c.failed.len()),
         ("running", c.running.len()),
         ("to accept", c.unaccepted.len()),
-        ("pending", c.pending.len()),
-        ("not run", c.not_run),
+        ("waiting", c.pending.len()),
+        ("not run", left),
         ("passed", c.passed.len()),
         ("skipped", c.skipped.len()),
     ]);
     let all_done = c.all_done();
     let can_run_all = c.can_run_all;
     let mut list: Vec<ListRow> = c.failed.into_iter().map(|(_, r)| r).collect();
-    let spin = spinner_in(ICON_SMALL, Tone::Runs.color(cx));
+    let spin = forge::mark(&PipelineStatus::Running, cx);
     list.extend(grouped(c.running, "mission.check.running", "Running", spin));
     if c.unaccepted.len() > 1 {
         let first = c.unaccepted[0].0.clone();
@@ -291,15 +299,17 @@ pub(super) fn group(facts: &Entity<Facts>, cx: &App) -> Option<Section> {
                 format!("{} checks need approval", c.unaccepted.len()),
             )
             .leading(dot(Tone::Waits, "Waits for you"))
-            .on_click(move |_, _, cx| crate::settings::open_sharing_check(first.clone(), cx)),
+            .on_click(move |_, w, cx| settings::show_check(&first, w, cx)),
         );
     } else if let Some((_, row)) = c.unaccepted.into_iter().next() {
         list.push(row);
     }
-    let wait = dot(Tone::Waits, "Waits to run");
-    list.extend(grouped(c.pending, "mission.check.pending", "Pending", wait));
-    if c.not_run > 0 {
-        let label = kit::fmt::count(c.not_run, "check not run", "checks not run");
+    let wait = forge::mark(&PipelineStatus::Pending, cx);
+    list.extend(grouped(c.pending, "mission.check.pending", "Waiting", wait));
+    if left == 1 && c.not_run == 0 {
+        list.extend(c.barred.into_iter().map(|(_, row)| row));
+    } else if left > 0 {
+        let label = kit::fmt::count(left, "check not run", "checks not run");
         list.push(
             list_row("mission.check.notRun", label)
                 .tone(Tone::Dim)
@@ -309,10 +319,10 @@ pub(super) fn group(facts: &Entity<Facts>, cx: &App) -> Option<Section> {
     }
     let (part, whole): (Placed, Placed) =
         (c.passed.into_iter()).partition(|(at, _)| c.open.contains(at));
-    let tick = mark(&PipelineStatus::Success, cx);
+    let tick = forge::mark(&PipelineStatus::Success, cx);
     list.extend(grouped(whole, "mission.check.passed", "Passed", tick));
     list.extend(part.into_iter().map(|(_, row)| row));
-    let dim = dot(Tone::Dim, "Did not run");
+    let dim = forge::mark(&PipelineStatus::Skipped, cx);
     list.extend(grouped(c.skipped, "mission.check.skipped", "Skipped", dim));
     let more = list.len() > super::mission::LIMIT;
     list.truncate(super::mission::LIMIT);
@@ -331,7 +341,10 @@ pub(super) fn group(facts: &Entity<Facts>, cx: &App) -> Option<Section> {
         let facts = facts.clone();
         let run = button("mission.checks.runAll", "Run all")
             .quiet()
-            .on_click(move |_, _, cx| accept(facts.read(cx), Action::Check, Row::can_check, cx));
+            .on_click(move |_, _, cx| {
+                let may = |row: &Row| can_run_check(row, cx);
+                accept(facts.read(cx), Action::Check, may, cx);
+            });
         s = s.action(run);
     }
     Some(s)

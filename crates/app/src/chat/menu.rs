@@ -1,11 +1,12 @@
 //! What is done to a chat as a whole, for the `…` menu of the head over it.
 
+use detached_core::adapters::resume_arg;
 use detached_core::plugins::{Plugin, State as PluginState};
 use gpui_kit::{App, Entity, SharedString};
 use kernel::calls::ChatAction;
 use kernel::chat::Chat;
 use kernel::inbox::{MessageAction, Messages};
-use kernel::session::Session;
+use kernel::session::{Session, State};
 use kit::controls::{Item, item, menu};
 
 /// Starts the agent again after it stopped on an error.
@@ -13,15 +14,71 @@ pub(crate) fn restart(chat: &Entity<Chat>, cx: &mut App) {
     let run = chat.read(cx).current();
     let entry = run.map(|s| s.read(cx).entry_id().to_owned());
     if let Some(entry) = entry {
-        super::command(chat, ChatAction::Restart { entry }, cx);
+        super::command(chat, ChatAction::Restart { entry, now: false }, cx);
     }
 }
 
-/// How much of the context is used, in percent.
-pub(crate) fn context_percent(s: &Session) -> Option<u64> {
-    let (used, max) = s.usage.filter(|(_, max)| *max > 0)?;
-    Some(used * 100 / max)
+/// The agent's process anew, and the conversation in a terminal.
+pub(crate) fn agent_items(chat: &Entity<Chat>, cx: &App) -> [Item; 2] {
+    let c = chat.read(cx);
+    let s = c.current().map(|s| s.read(cx));
+    let (restarts, continues) = (chat.clone(), chat.clone());
+    let entry = s.map(|s| s.entry_id().to_owned());
+    let why = no_restart(c, cx);
+    let restart = item("restart", "Restart the agent")
+        .off(why)
+        .on_click(move |_, cx| {
+            if let Some(entry) = entry.clone() {
+                super::command(&restarts, ChatAction::Restart { entry, now: true }, cx);
+            }
+        });
+    let late = super::route(c.scope(), cx).is_some_and(|scope| scope.is_older());
+    let restart = match why.is_none() && s.is_some_and(Session::is_working) {
+        true if late => restart.about("once it is done"),
+        true => restart.about("stops what it does now"),
+        false => restart,
+    };
+    let terminal = item("terminal", "Continue in a terminal")
+        .off(no_terminal(c, cx))
+        .on_click(move |window, cx| super::session::continue_in_terminal(&continues, window, cx));
+    [restart, terminal]
 }
+
+fn no_restart(chat: &Chat, cx: &App) -> Option<&'static str> {
+    if !super::connected(chat, cx) {
+        return Some(AWAY);
+    }
+    if chat.restartable(cx) {
+        return None;
+    }
+    Some(match chat.current().map(|s| s.read(cx)) {
+        _ if chat.terminal => IN_TERMINAL,
+        _ if chat.agent_missing(cx) => "It is not installed",
+        None => UNSTARTED,
+        Some(s) if s.is_worker() => LED,
+        Some(s) if matches!(s.state, State::Ended(_)) => ASLEEP,
+        Some(_) => "It is starting",
+    })
+}
+
+fn no_terminal(chat: &Chat, cx: &App) -> Option<&'static str> {
+    if chat.can_continue_in_terminal(cx) {
+        return None;
+    }
+    Some(match chat.current().map(|s| s.read(cx)) {
+        _ if chat.is_mirror() => "Only on the machine where it runs",
+        _ if chat.terminal => IN_TERMINAL,
+        _ if resume_arg(chat.provider).is_none() => "This agent cannot be opened in one",
+        Some(s) if s.id.is_some() => "Wait until the agent is done",
+        _ => UNSTARTED,
+    })
+}
+
+const ASLEEP: &str = "It is not running, your next message starts it";
+pub(super) const AWAY: &str = "Its machine is not connected";
+pub(super) const IN_TERMINAL: &str = "The conversation is in a terminal now";
+pub(super) const LED: &str = "The agent that started it looks after it";
+const UNSTARTED: &str = "It starts with your first message";
 
 pub(crate) fn chat_items(chat: &Entity<Chat>, cx: &App) -> Vec<Item> {
     let c = chat.read(cx);
@@ -31,9 +88,6 @@ pub(crate) fn chat_items(chat: &Entity<Chat>, cx: &App) -> Vec<Item> {
         items.push(plugins);
     }
     items.push(wake_item(chat, s, cx));
-    if let Some(context) = s.and_then(context_item) {
-        items.push(context);
-    }
     items
 }
 
@@ -84,13 +138,18 @@ fn wake_item(chat: &Entity<Chat>, run: Option<&Session>, cx: &App) -> Item {
     let wake = id.is_some_and(|id| {
         Messages::in_scope(c.scope(), cx).is_some_and(|m| m.saved.wake.contains(id))
     });
-    let on = id.is_some() && super::connected(c, cx) && c.live(cx).is_some();
+    let why = match id {
+        None => Some(UNSTARTED),
+        _ if !super::connected(c, cx) => Some(AWAY),
+        _ if c.live(cx).is_none() => Some(ASLEEP),
+        _ => None,
+    };
     let entry = run.map(|s| s.entry_id().to_owned()).unwrap_or_default();
     let target = chat.clone();
     item("chat.wake", "Wake on messages")
         .checked(wake)
         .place(if wake { "On" } else { "Off" })
-        .disabled(!on)
+        .off(why)
         .on_click(move |_, cx| {
             super::command(
                 &target,
@@ -101,24 +160,4 @@ fn wake_item(chat: &Entity<Chat>, run: Option<&Session>, cx: &App) -> Item {
                 cx,
             );
         })
-}
-
-fn context_item(s: &Session) -> Option<Item> {
-    let (used, max) = s.usage?;
-    let count = kit::fmt::tokens;
-    let row = item("chat.context", "Context").place(format!(
-        "{}% of {}",
-        context_percent(s)?,
-        count(max)
-    ));
-    let all = item("chat.context.all", "All").place(count(used));
-    let inside = s
-        .parts
-        .iter()
-        .enumerate()
-        .fold(menu().item(all), |all, (i, p)| {
-            let id = SharedString::from(format!("chat.context.{i}"));
-            all.item(item(id, p.name.clone()).place(count(p.tokens)))
-        });
-    Some(row.inside(inside))
 }

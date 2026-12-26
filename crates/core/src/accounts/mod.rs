@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::error::{Error, Result};
 use crate::forge;
 use crate::git::runner::Cred;
+use crate::said::{Denied, NO_TOKEN};
 use crate::state::AppState;
 use crate::types::{Account, AccountInput, HostAccount, VerifyResult};
 
@@ -87,7 +88,7 @@ pub fn sign_in(state: &AppState, mut input: AccountInput) -> Result<Account> {
     if !token.is_empty() && valid_base_url(&input.base_url) {
         match forge::verify(&input.provider, input.base_url.trim(), token) {
             VerifyResult::Ok { user } => input.username = user,
-            VerifyResult::Failed { status, error } => return Err(refused(status, error)),
+            VerifyResult::Failed { status, error } => return Err(refused(status, error.into())),
         }
     }
     save(state, input)
@@ -131,7 +132,7 @@ pub fn verify(state: &AppState, id: &str) -> Result<VerifyResult> {
         Some(token) => forge::verify(&account.provider, &account.base_url, &token),
         None => VerifyResult::Failed {
             status: None,
-            error: "no token stored".into(),
+            error: Denied::NoToken(NO_TOKEN.into()),
         },
     })
 }

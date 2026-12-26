@@ -1,8 +1,8 @@
 //! The menu while the person arranges it: its rows move and leave, the other pages can come in.
 
 use gpui_kit::{
-    App, FocusHandle, InteractiveElement, IntoElement, KeyBinding, ParentElement, SharedString,
-    Styled, Window, div,
+    App, Axis, FocusHandle, InteractiveElement, IntoElement, KeyBinding, ParentElement,
+    SharedString, Styled, Window, div,
 };
 use kit::Tone;
 use kit::basis::{Icon, column, row};
@@ -10,7 +10,7 @@ use kit::controls::{button, row_button};
 use kit::patterns::movable;
 use kit::tokens::space;
 
-use super::order;
+use super::order::{self, Shelf};
 use super::places::{Entries, Entry};
 use crate::settings;
 use crate::shell::controls::{set_menu, shell};
@@ -63,8 +63,13 @@ pub(super) fn draw(entries: Entries, focus: &FocusHandle, cx: &App) -> impl Into
         in_menu(at, entry, near, focus, cx)
     });
     let behind = entries.behind.into_iter().map(|entry| {
-        let put = put_button(&entry.id, true, focus, cx);
+        let put = put_button(&entry.id, Shelf::Menu, focus, cx);
         entry.row().tone(Tone::Faint).trailing(put)
+    });
+    let off = entries.off.into_iter().map(|entry| {
+        let put = put_button(&entry.id, Shelf::Menu, focus, cx);
+        let row = entry.row().tone(Tone::Faint).aside("Hidden");
+        row.trailing(put)
     });
     let done = button("menu.done", "Done").on_click(|_, w, cx| finish(w, cx));
     let reset = button("menu.reset", "Reset").quiet();
@@ -76,6 +81,7 @@ pub(super) fn draw(entries: Entries, focus: &FocusHandle, cx: &App) -> impl Into
         .children(entries.home.map(Entry::row))
         .children(shown)
         .children(behind)
+        .children(off)
         .child(
             row()
                 .pt(space::XS)
@@ -106,11 +112,18 @@ fn in_menu(
     let place = SharedString::from(format!("page.place.{id}"));
     // A row takes the keyboard only when it can be pressed.
     let line = entry.row().on_click(|_, _, _| {});
-    let line = line.trailing(put_button(&id, false, focus, cx));
+    let line = line.trailing(put_button(&id, Shelf::More, focus, cx));
     let what = (Moved(id.clone()), title);
-    let line = movable(place, at, what, line, move |Moved(from), _, cx| {
-        order::move_to(from, &id, cx);
-    });
+    let line = movable(
+        place,
+        Axis::Vertical,
+        at,
+        what,
+        line,
+        move |Moved(from), _, cx| {
+            order::move_to(from, &id, cx);
+        },
+    );
     div()
         .on_action(move |_: &Up, _, cx| up(cx))
         .on_action(move |_: &Down, _, cx| down(cx))
@@ -120,17 +133,17 @@ fn in_menu(
 /// Puts the page in the menu, or behind More.
 fn put_button(
     id: &SharedString,
-    on: bool,
+    shelf: Shelf,
     focus: &FocusHandle,
     cx: &App,
 ) -> impl IntoElement + use<> {
-    let (icon, name) = match on {
-        true => (Icon::Plus, "Keep in the menu"),
-        false => (Icon::Close, "Put behind More"),
+    let (icon, name) = match shelf {
+        Shelf::Menu => (Icon::Plus, "Keep in the menu"),
+        Shelf::More | Shelf::Off => (Icon::Close, "Move to More"),
     };
     let (page, focus) = (id.clone(), focus.clone());
     let act = move |window: &mut Window, cx: &mut App| {
-        order::put(&page, on, cx);
+        order::put(&page, shelf, cx);
         // The pressed button is gone, and Escape still has to be heard here.
         window.focus(&focus, cx);
     };

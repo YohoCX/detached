@@ -29,6 +29,7 @@ use crate::skills::{self, Skill, Source};
 use crate::state::AppState;
 
 mod asks;
+mod env;
 mod error;
 pub(crate) mod history;
 mod limits;
@@ -36,6 +37,7 @@ mod probe;
 pub(crate) mod responder;
 pub(crate) mod tool;
 mod wsl;
+use env::env;
 use history::Place;
 use limits::limits;
 use tool::tool;
@@ -63,7 +65,6 @@ const DENIED: &[&str] = &[
 /// re-hash ends the session. Commands and agents reload through `skills`.
 const BLOCKED: &[&str] = &["project_settings", "local_settings", "skills"];
 const SERVER: &str = "detached-host";
-const CONNECTORS: &str = "ENABLE_CLAUDEAI_MCP_SERVERS";
 /// The per-session plugin's name; its skills are `detached:<name>`.
 const PLUGIN: &str = "detached";
 use crate::proc::leash::WSL_LEASH;
@@ -73,13 +74,6 @@ const REPLAY: Version = Version::new(2, 1, 322);
 const LIMITS_WAIT: Duration = Duration::from_secs(2);
 /// How long a turn's end waits for the context usage before it ends; a late reply only updates the usage.
 const CONTEXT_WAIT: Duration = Duration::from_secs(2);
-/// The manifest's names that hold a Windows path, which `WSLENV` translates for the distro.
-const PATHS: &[&str] = &[
-    "CLAUDE_CONFIG_DIR",
-    "CLAUDE_CODE_TMPDIR",
-    "NODE_EXTRA_CA_CERTS",
-];
-
 pub(crate) fn backend() -> &'static dyn Backend {
     &Direct
 }
@@ -144,38 +138,6 @@ impl Backend for Direct {
     fn reprobe(&self, core: &AppState, wsl: Option<&str>) -> Result<backend::Probe> {
         probe::run(core, wsl, true)
     }
-}
-
-/// The CLI's env: the allowlist and the manifest's names; a distro gets the manifest's alone, through
-/// `WSLENV`, and wsl.exe speaks UTF-8 instead of UTF-16.
-fn env(core: &AppState, spec: &Spec) -> Vec<(String, OsString)> {
-    let p = spec.provider;
-    let mut vars = proc::env(p.env, proc::parent(&core.env()));
-    if spec.local_git {
-        vars.push((crate::git::ALLOW_PROTOCOL.into(), OsString::new()));
-    }
-    spec.mark(&mut vars);
-    if let Some(tmp) = spec.sandbox.as_ref().and_then(|s| s.tmp.clone()) {
-        vars.retain(|(k, _)| k != "CLAUDE_CODE_TMPDIR");
-        vars.push(("CLAUDE_CODE_TMPDIR".into(), tmp.into()));
-    }
-    // The account's claude.ai connectors are MCP servers too.
-    vars.push((CONNECTORS.into(), "false".into()));
-    const ADDITIONAL_INSTRUCTIONS: &str = "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD";
-    if !spec.extra_dirs.is_empty() {
-        vars.retain(|(k, _)| k != ADDITIONAL_INSTRUCTIONS);
-        vars.push((ADDITIONAL_INSTRUCTIONS.into(), "1".into()));
-    }
-    if spec.wsl.is_some() {
-        let names = vars.iter().filter(|(k, _)| {
-            p.env.contains(&k.as_str()) || k == CONNECTORS || k == ADDITIONAL_INSTRUCTIONS
-        });
-        let flag = |k: &str| if PATHS.contains(&k) { "up" } else { "u" };
-        let names: Vec<String> = names.map(|(k, _)| format!("{k}/{}", flag(k))).collect();
-        vars.push(("WSLENV".into(), names.join(":").into()));
-        vars.push(("WSL_UTF8".into(), "1".into()));
-    }
-    vars
 }
 
 /// Where the session's transcripts are: the CLI's config dir in `env`, or the distro's.
@@ -457,19 +419,19 @@ fn unsupported(
         Cli::Old(v) => v,
         _ => p.min_cli.clone(),
     };
-    let install = adapters::installer(p).map(|i| match cfg!(windows) {
+    let installer = adapters::installer(p);
+    let install = match cfg!(windows) {
         // The piped form takes no version.
         true => format!(
             "& ([scriptblock]::Create(({}))) {floor}",
-            i.trim_end_matches(" | iex")
+            installer.trim_end_matches(" | iex")
         ),
-        false => format!("{i} -s {floor}"),
-    });
-    let install = install.map_or_else(String::new, |i| {
-        format!(" Or install {floor}, the version Detached is vetted on, with `{i}`, and keep it there with DISABLE_AUTOUPDATER=1.")
-    });
+        false => format!("{installer} -s {floor}"),
+    };
     Error::Other(format!(
-        "{} {has} is not supported yet ({e}). Run `{}` in a terminal tab until Detached supports it.{install}",
+        "{} {has} is not supported yet ({e}). Run `{}` in a terminal tab until Detached supports it. \
+         Or install {floor}, the version Detached is vetted on, with `{install}`, and keep it there \
+         with DISABLE_AUTOUPDATER=1.",
         p.cli, p.cli
     ))
 }
@@ -903,6 +865,11 @@ impl backend::Session for Live {
         drop(st);
         self.0.request(json!({"subtype": "interrupt"}), |_, _| {});
         tasks.iter().for_each(|t| self.0.stop(t));
+    }
+
+    fn kill(&self) {
+        self.0.closing.store(true, Ordering::SeqCst);
+        self.0.proc.kill();
     }
 
     fn set_with_ack(&self, setting: Setting, ack: Option<backend::SettingAck>) -> Result<()> {
@@ -1468,17 +1435,12 @@ impl Client {
             self.pending.lock().unwrap().remove(&id);
         }
         let (tokens, cache_read, cache_write) = result_usage(&v["usage"]);
-        let turn = if cancelled {
-            Ok(Turn {
-                stop: StopReason::Cancelled,
-                tokens,
-                cache_read,
-                cache_write,
-            })
-        } else if v["is_error"] == true && v["subtype"] != "error_max_turns" {
+        let failed = v["is_error"] == true && v["subtype"] != "error_max_turns";
+        let turn = if failed && !cancelled {
             Err(error::failure(v, limit_reset))
         } else {
             let stop = match (v["subtype"].as_str(), v["stop_reason"].as_str()) {
+                _ if cancelled => StopReason::Cancelled,
                 (Some("error_max_turns"), _) => StopReason::MaxTurnRequests,
                 (_, Some("max_tokens")) => StopReason::MaxTokens,
                 (_, Some("refusal")) => StopReason::Refusal,

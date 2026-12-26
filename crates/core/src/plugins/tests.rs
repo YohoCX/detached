@@ -360,7 +360,7 @@ run = ["pg-dev", "args", "ok"]
 fn parse_notice_reads_optional_json_notices_from_stdout() {
     let ok = br#"{"notice":{"level":"warn","title":"CI failed","body":"job test","url":"https://ci.example/1"}}"#;
     assert_eq!(
-        parse_notice(ok),
+        parse_output(ok).notice,
         Some(PluginNotice {
             level: NoticeLevel::Warn,
             title: "CI failed".into(),
@@ -368,10 +368,10 @@ fn parse_notice_reads_optional_json_notices_from_stdout() {
             url: Some("https://ci.example/1".into()),
         })
     );
-    assert_eq!(parse_notice(b""), None);
-    assert_eq!(parse_notice(b"plain output\n"), None);
-    assert_eq!(parse_notice(br#"{"other": 1}"#), None);
-    assert_eq!(parse_notice(br#"{"notice":{"title":"   "}}"#), None);
+    assert_eq!(parse_output(b"").notice, None);
+    assert_eq!(parse_output(b"plain output\n").notice, None);
+    assert_eq!(parse_output(br#"{"other": 1}"#).notice, None);
+    assert_eq!(parse_output(br#"{"notice":{"title":"   "}}"#).notice, None);
 }
 
 #[cfg(windows)]
@@ -1260,9 +1260,9 @@ run = ["pg-dev", "args", "{nope}"]
     );
 
     assert_eq!(
-        parse_notice(
+        parse_output(
             br#"{"notice":{"level":"warn","title":"Heads up","body":"2 items","url":"https://example.com"},"extra":1}"#
-        ),
+        ).notice,
         Some(PluginNotice {
             level: NoticeLevel::Warn,
             title: "Heads up".into(),
@@ -1271,7 +1271,7 @@ run = ["pg-dev", "args", "{nope}"]
         })
     );
     assert_eq!(
-        parse_notice(br#"{"notice":{"title":"Done"}}"#),
+        parse_output(br#"{"notice":{"title":"Done"}}"#).notice,
         Some(PluginNotice {
             level: NoticeLevel::Info,
             title: "Done".into(),
@@ -1280,7 +1280,7 @@ run = ["pg-dev", "args", "{nope}"]
         })
     );
     assert_eq!(
-        parse_notice(br#"{"notice":{"body":"Done"}}"#),
+        parse_output(br#"{"notice":{"body":"Done"}}"#).notice,
         Some(PluginNotice {
             level: NoticeLevel::Info,
             title: String::new(),
@@ -1288,8 +1288,8 @@ run = ["pg-dev", "args", "{nope}"]
             url: None,
         })
     );
-    assert_eq!(parse_notice(b"plain text"), None);
-    assert_eq!(parse_notice(br#"{"other":1}"#), None);
+    assert_eq!(parse_output(b"plain text").notice, None);
+    assert_eq!(parse_output(br#"{"other":1}"#).notice, None);
 }
 
 #[test]
@@ -1887,14 +1887,6 @@ source = ["pg-dev", "env", "--values"]
     assert_eq!(
         envs.get("PLUGIN_OPT_FORMAT").map(String::as_str),
         Some("json")
-    );
-    assert_eq!(
-        setting_env(&sb.state, &Scope::Global, &reloaded.manifest),
-        vec![
-            ("PLUGIN_OPT_DEFAULT_QUERY".into(), "state:open".into()),
-            ("PLUGIN_OPT_STRICT".into(), "true".into()),
-            ("PLUGIN_OPT_FORMAT".into(), "json".into()),
-        ]
     );
 
     // Stale or invalid persisted setting falls back to default.

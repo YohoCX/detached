@@ -212,6 +212,13 @@ impl Loose {
         cx.notify();
     }
 
+    /// Shows the source and finds words there.
+    fn find_in_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.preview = None;
+        cx.notify();
+        kit::find::open_at(self.code.read(cx).input_focus(cx), window, cx);
+    }
+
     fn is_markdown(&self) -> bool {
         matches!(self.body, Body::Text) && is_markdown(&self.path)
     }
@@ -256,7 +263,9 @@ impl Render for Loose {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match (&self.body, &self.preview) {
             (Body::Loading, _) => head::loading(),
-            (Body::Text, Some(preview)) => preview.clone().into_any_element(),
+            (Body::Text, Some(preview)) => {
+                reading::shown(preview, Self::find_in_source, window, cx)
+            }
             (Body::Text, None) => self.code.clone().into_any_element(),
             (Body::Image(image), _) => content::image(image, &self.path, cx).into_any_element(),
             (Body::Placeholder(words), _) => head::instead(words.clone()),

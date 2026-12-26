@@ -240,8 +240,9 @@ impl Opener {
         let list = within(theme(cx).colors.panel(), list);
         let list = afloat(place, list.into_any_element());
         let behind = behind(window, move |cx| out.update(cx, |s, cx| s.close(cx)));
-        let both = div().absolute().inset_0().child(behind).child(list);
-        Some(both.into_any_element())
+        // Over a text of code it would take the font of code.
+        let both = (div().absolute().inset_0()).font_family(theme(cx).font.clone());
+        Some(both.child(behind).child(list).into_any_element())
     }
 }
 
@@ -319,7 +320,8 @@ pub(in crate::controls) fn afloat(place: Place, content: AnyElement) -> impl Int
                 .into_any_element();
             let room = AvailableSpace::MaxContent;
             place.layout_as_root(size(room, room), window, cx);
-            window.defer_draw(place, window.element_offset(), POPUP_PRIORITY, None);
+            // `Positioner` takes a list drawn at a negative offset for a taller one.
+            window.defer_draw(place, Point::default(), POPUP_PRIORITY, None);
         },
         |_, _, _, _| {},
     )

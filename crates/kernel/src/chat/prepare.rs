@@ -9,6 +9,7 @@ use super::{Chat, name_mission};
 use crate::activity::Activity;
 use crate::calls::ScopeId;
 use crate::session::Submission;
+use crate::workspace::Workspace;
 
 /// What the chat shows until its worktrees are there.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -47,7 +48,12 @@ impl Chat {
     }
 
     /// Makes the mission's worktrees, then sends `first`.
-    pub(crate) fn begin(&mut self, begin: Beginning, first: Submission, cx: &mut Context<Self>) {
+    pub(crate) fn begin(
+        &mut self,
+        begin: Beginning,
+        mut first: Submission,
+        cx: &mut Context<Self>,
+    ) {
         let Some((ws, id)) = self.owner() else {
             return;
         };
@@ -57,7 +63,9 @@ impl Chat {
             self.submit(first, cx);
             return;
         }
-        let name = |path: &String| path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
+        self.keep_attachments(&mut first.prompt, cx);
+        let w = Workspace::get(cx);
+        let name = |path: &String| w.name_of_in(&self.scope, path).to_owned();
         self.preparing = Some(Preparing {
             repos: begin.repos.iter().map(name).collect(),
             messages: vec![(&first.prompt).into()],
@@ -67,6 +75,7 @@ impl Chat {
             begin,
             held: vec![first],
         });
+        self.keep(cx);
         self.prepare(cx);
     }
 

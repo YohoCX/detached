@@ -25,7 +25,7 @@ use kit::controls::{Menu, button, icon_button, item, menu, menu_button};
 use kit::patterns::{empty, tree};
 use kit::tokens::space;
 
-use crate::{actions, dock};
+use crate::dock;
 
 mod at;
 mod model;
@@ -104,7 +104,7 @@ impl Tree {
             only,
             focus: cx.focus_handle().tab_stop(true),
             roots: HashMap::new(),
-            scope: workspace.read(cx).scope().id().clone(),
+            scope: workspace.read(cx).view(cx).scope().id().clone(),
             hidden: None,
             lines: None,
             _subscriptions: subscriptions,
@@ -384,9 +384,7 @@ impl Tree {
 
     fn more(&self, repos: &[String], this: &WeakEntity<Self>, cx: &App) -> Menu {
         let nest = ui_state::get(NESTING, cx).unwrap_or(true);
-        let find = item("find", "Find in files…")
-            .keys(crate::keymap::chord_for("find.inFiles", cx))
-            .on_click(|w, cx| actions::dispatch(w, cx, "find.inFiles"));
+        let find = crate::keymap::act_item("find.inFiles", "Find in files…", cx);
         let nesting = item("nesting", "Related files under their main one")
             .checked(nest)
             .on_click(move |_, cx| {

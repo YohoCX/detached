@@ -1,5 +1,6 @@
 //! Payloads shared with the UI. Mirrored by `src/lib/api.ts`; change both together.
 
+use crate::said::{Denied, Hold};
 use serde::{Deserialize, Serialize};
 
 /// Tracked changes by destination path. Binary files have no line counts.
@@ -214,7 +215,7 @@ pub struct AccountInput {
 )]
 pub enum VerifyResult {
     Ok { user: String },
-    Failed { status: Option<u16>, error: String },
+    Failed { status: Option<u16>, error: Denied },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -533,8 +534,7 @@ pub struct MergeRequest {
     pub approvals_required: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_conflicts: bool,
-    /// Why it cannot be merged now; None when it can.
-    pub blocking: Option<String>,
+    pub blocking: Option<Hold>,
     pub merge_methods: Vec<MergeMethod>,
     /// Whether merge can delete the source branch.
     pub can_delete_source_branch: bool,

@@ -17,6 +17,7 @@ fn act(repo: Option<&str>) -> CouncilAct {
         paths: vec![],
         depth: None,
         lenses: vec![],
+        who: Default::default(),
     }
 }
 
@@ -70,6 +71,23 @@ fn a_council_starts_in_a_repo_of_the_asking_session_alone(cx: &mut TestAppContex
         "{said}"
     );
     assert!(said.contains(&f.repo), "{said}");
+}
+
+#[gpui::test]
+fn an_agent_that_asks_for_one_that_is_off_is_told_why_and_nothing_starts(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    let chat = chat(&f, cx);
+    free(&f, cx);
+    let who = serde_json::from_value(json!({"agents": {"judge": {"provider": "codex"}}}));
+    let act = CouncilAct {
+        who: who.unwrap(),
+        ..act(None)
+    };
+    let task = launched(&chat, act, cx);
+    cx.executor().allow_parking();
+    let said = cx.foreground_executor().block_test(task).unwrap_err();
+    assert_eq!(said, "Codex is off in Settings › Installed agents.");
+    assert!(cx.update(|cx| live::all(cx).is_empty()));
 }
 
 #[gpui::test]
@@ -136,7 +154,7 @@ fn a_council_s_result_reaches_its_asker_s_inbox_and_a_repeat_call_reuses_the_run
         all.into_iter().find(|m| m.id == key).unwrap().text
     });
     assert!(
-        text.starts_with(&format!("Council {run} (Review `feat`): done.")),
+        text.starts_with(&format!("Council {run} (Review `feat`): Done.")),
         "{text}"
     );
     assert!(text.contains("confirmed: 1 (1 major)\n"), "{text}");
@@ -314,6 +332,18 @@ fn reuse_checks_ask_subject_base_health_and_concurrent_calls_start_one_run(
     assert!(r["reused"].is_null() && r["run"] != json!(run1), "{r}");
     finish(r["run"].as_str().unwrap(), cx);
 
+    // Neither do other participants, whose run is then reused by the same call.
+    let who = serde_json::from_value(json!({"agents": {"f2": {"model": "haiku"}}})).unwrap();
+    let diff_who = CouncilAct {
+        who,
+        ..base_act.clone()
+    };
+    let r = call_launch(&chat, diff_who.clone(), cx);
+    assert!(r["reused"].is_null() && r["run"] != json!(run1), "{r}");
+    finish(r["run"].as_str().unwrap(), cx);
+    let again = call_launch(&chat, diff_who, cx);
+    assert_eq!((&again["reused"], &again["run"]), (&json!(true), &r["run"]));
+
     // Different base SHA does not reuse.
     let diff_base = CouncilAct {
         over: CouncilOver::Branch {
@@ -418,6 +448,7 @@ fn reuse_checks_ask_subject_base_health_and_concurrent_calls_start_one_run(
         depth: s_deg.depth,
         lenses: vec![],
         session: None,
+        who: Default::default(),
     };
     rec.append(1, &record::Event::RunStarted(Box::new(started_deg)))
         .unwrap();
@@ -595,7 +626,7 @@ fn a_paused_council_notifies_its_asker_once(cx: &mut TestAppContext) {
     let task = launched(&chat2, paused_act, cx);
     let err = cx.foreground_executor().block_test(task).unwrap_err();
     assert!(
-        err.contains(&run) && err.contains("paused, waiting for owner to resume"),
+        err.contains(&run) && err.contains("paused until the owner presses Go on"),
         "{err}"
     );
     assert_eq!(cx.read(|cx| live::all(cx).len()), runs_before);
@@ -629,7 +660,7 @@ fn a_paused_council_notifies_its_asker_once(cx: &mut TestAppContext) {
             .text
             .clone()
     });
-    assert!(final_text.contains("stopped: cancelled"), "{final_text}");
+    assert!(final_text.contains("Cancelled"), "{final_text}");
 }
 
 #[test]
@@ -664,6 +695,7 @@ fn summary_formats_brainstorm_dialectic_triage_pre_existing_and_truncation() {
             depth: Default::default(),
             lenses: vec![],
             session: None,
+            who: Default::default(),
         }))
     };
 

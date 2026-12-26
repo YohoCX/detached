@@ -7,11 +7,13 @@ mod float;
 use std::collections::HashSet;
 
 use gpui_kit::base::Root;
-use gpui_kit::{AnyView, AnyWindowHandle, App, Entity, Global, Window, WindowId};
-use kernel::workspace::Workspace;
+use gpui_kit::{AnyView, AnyWindowHandle, App, Global, Window, WindowId};
+use kernel::calls::ScopeId;
+use kernel::own::{owned, set_own};
+use kernel::workspace::{self, Workspace};
 
 pub(crate) use confirm::confirm;
-pub(crate) use float::{afloat, clear, float, gives_way, register, sink};
+pub(crate) use float::{afloat, clear, float, float_over, gives_way, register, sink, sink_over};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Foot {
@@ -43,10 +45,6 @@ pub(crate) struct Slots {
 }
 
 impl Global for Slots {}
-
-struct ActiveShellView(ShellView);
-
-impl Global for ActiveShellView {}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Controls {
@@ -100,33 +98,60 @@ pub(crate) fn covered(window: &Window, cx: &App) -> bool {
         .is_some_and(|c| c.0.contains(&id))
 }
 
-/// The workspace of `window`.
-pub(crate) fn workspace(_: &Window, cx: &App) -> Entity<Workspace> {
-    Workspace::global(cx)
+/// The windows with a workspace, the one last in front first.
+pub(crate) fn mains(cx: &App) -> Vec<AnyWindowHandle> {
+    let open = cx.windows();
+    let handle = |id| open.iter().find(|w| w.window_id() == id).copied();
+    let ids = workspace::windows(cx);
+    ids.into_iter().filter_map(handle).collect()
 }
 
+/// The window at hand, or without one the one last in front.
 pub fn main_window(cx: &App) -> Option<AnyWindowHandle> {
-    let windows = cx.windows();
-    cx.active_window()
-        .filter(|window| windows.contains(window))
-        .into_iter()
-        .chain(windows)
-        .find(|w| w.downcast::<Root>().is_some())
+    let (all, id) = (mains(cx), workspace::window(cx));
+    let here = all.iter().find(|w| Some(w.window_id()) == id);
+    let bare = || {
+        cx.windows()
+            .into_iter()
+            .find(|w| w.downcast::<Root>().is_some())
+    };
+    here.or(all.first()).copied().or_else(bare)
 }
 
+/// The window that has `scope`, when it is not the one at hand.
+pub(crate) fn elsewhere(scope: &ScopeId, cx: &App) -> Option<AnyWindowHandle> {
+    let id = Workspace::window_of(scope, cx).filter(|id| Some(*id) != workspace::window(cx))?;
+    mains(cx).into_iter().find(|w| w.window_id() == id)
+}
+
+/// Brings `to` forward and does `act` in it.
+pub(crate) fn go_to(
+    to: AnyWindowHandle,
+    act: impl FnOnce(&mut Window, &mut App) + 'static,
+    cx: &mut App,
+) {
+    cx.defer(move |cx| {
+        let go = |_, window: &mut Window, cx: &mut App| {
+            window.activate_window();
+            act(window, cx);
+        };
+        to.update(cx, go).ok();
+    });
+}
+
+/// Whether the person is in one of them.
 pub(crate) fn main_active(cx: &mut App) -> bool {
-    main_window(cx).is_some_and(|w| {
-        w.update(cx, |_, w, _| w.is_window_active() && w.is_visible())
-            .unwrap_or(false)
-    })
+    let active = |_, w: &mut Window, _: &mut App| w.is_window_active() && w.is_visible();
+    let mut all = mains(cx).into_iter();
+    all.any(|w| w.update(cx, active).unwrap_or(false))
 }
 
 pub(crate) fn active_view(cx: &App) -> Option<ShellView> {
-    cx.try_global::<ActiveShellView>().map(|v| v.0)
+    owned(cx).copied()
 }
 
 pub(crate) fn set_active_view(view: ShellView, cx: &mut App) {
-    cx.set_global(ActiveShellView(view));
+    set_own(view, cx);
 }
 
 pub(crate) fn enter_session(window: &mut Window, cx: &mut App) {

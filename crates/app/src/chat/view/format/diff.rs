@@ -2,6 +2,7 @@ use detached_core::backend::{EditBody, Tool};
 use gpui_kit::{App, Div, ParentElement, Styled, div};
 use kit::basis::column;
 use kit::colors;
+use kit::fmt::count;
 use kit::tokens::space;
 
 use super::{ASK_FOLD_CHARS, ASK_FOLD_LINES};
@@ -100,7 +101,10 @@ pub(in crate::chat::view) fn fold_diff(
         preview.push((*kind, text.clone()));
     }
     if lines.len() > ASK_FOLD_LINES {
-        Some((preview, format!("Show all {} lines", lines.len())))
+        Some((
+            preview,
+            format!("Show all {}", count(lines.len(), "line", "lines")),
+        ))
     } else if cut_chars {
         Some((preview, "Show full diff".into()))
     } else {

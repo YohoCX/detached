@@ -330,7 +330,7 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
     Ok(Output {
         code: exit.map_or(-1, |(c, _)| c),
         stdout,
-        stderr: String::from_utf8_lossy(stderr.make_contiguous()).into_owned(),
+        stderr: super::without_counters(&String::from_utf8_lossy(stderr.make_contiguous())),
     })
 }
 

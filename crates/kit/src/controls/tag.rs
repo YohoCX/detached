@@ -9,11 +9,10 @@ use gpui_kit::{
 };
 
 use super::menu::{Make, Menu, under};
-use super::tip::{tip, wider};
 use crate::Tone;
-use crate::basis::{focus_of, ring, target, tiny, unfocused};
+use crate::basis::{focus_of, ring, target, tiny, tip, unfocused};
 use crate::theme::colors;
-use crate::tokens::{height, space, text, width};
+use crate::tokens::{height, space, width};
 
 #[derive(IntoElement)]
 pub struct Tag {
@@ -36,9 +35,7 @@ impl Tag {
 }
 
 impl RenderOnce for Tag {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let most = width::tag();
-        let cut = wider(&self.word, text::tiny(), most - space::ROW * 2., window);
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = colors(cx);
         div()
             .id(self.word.clone())
@@ -47,15 +44,14 @@ impl RenderOnce for Tag {
             .flex_none()
             .items_center()
             .h(height::tag())
-            .max_w(most)
+            .max_w(width::tag())
             .px(space::ROW)
             .rounded_full()
             .bg(match self.tone {
                 Tone::Ink | Tone::Dim | Tone::Faint => c.at,
                 tone => tone.color(cx).opacity(0.12),
             })
-            .when(cut, |d| d.tooltip(tip(self.word.clone())))
-            .child(tiny(self.word).tone(self.tone))
+            .child(tiny(self.word).tone(self.tone).whole())
     }
 }
 

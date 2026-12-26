@@ -1,10 +1,11 @@
 //! Inline rename for terminal tabs (double-click, context menu, or `terminal.rename` action).
 
 use gpui_kit::{
-    AnyElement, App, AppContext, Entity, Focusable, Global, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Styled, Subscription, Window, div,
+    AnyElement, App, AppContext, Entity, Focusable, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Styled, Subscription, Window, div,
 };
 use kernel::doc::{Doc, TERMINAL_TITLE_MAX};
+use kernel::own::{owned, set_own, take_own};
 use kit::controls::{FieldEvent, FieldState, field};
 use kit::input::Escape;
 use kit::tokens::width;
@@ -17,11 +18,6 @@ struct RenameState {
     input: Entity<FieldState>,
     _sub: Subscription,
 }
-
-#[derive(Default)]
-struct ActiveRename(Option<RenameState>);
-
-impl Global for ActiveRename {}
 
 /// Registers `terminal.rename` with the dock's action registrations.
 pub(super) fn register(cx: &mut App) -> Registration {
@@ -62,7 +58,7 @@ pub(crate) fn start(tab: Entity<DocTab>, window: &mut Window, cx: &mut App) {
     if !is_terminal_tab(&tab, cx) {
         return;
     }
-    cx.default_global::<ActiveRename>().0 = None;
+    take_own::<RenameState>(cx);
     let initial = match &tab.read(cx).doc {
         Doc::Terminal {
             title: Some(custom),
@@ -92,11 +88,12 @@ pub(crate) fn start(tab: Entity<DocTab>, window: &mut Window, cx: &mut App) {
         }
         _ => {}
     });
-    cx.default_global::<ActiveRename>().0 = Some(RenameState {
+    let state = RenameState {
         tab,
         input: input.clone(),
         _sub: sub,
-    });
+    };
+    set_own(state, cx);
     input.update(cx, |s, cx| {
         s.focus(window, cx);
         s.select_all(window, cx);
@@ -105,7 +102,7 @@ pub(crate) fn start(tab: Entity<DocTab>, window: &mut Window, cx: &mut App) {
 }
 
 pub(crate) fn commit(window: &mut Window, cx: &mut App) -> Option<Entity<DocTab>> {
-    let state = cx.default_global::<ActiveRename>().0.take()?;
+    let state = take_own::<RenameState>(cx)?;
     let raw = state.input.read(cx).value().to_string();
     let changed = state.tab.update(cx, |t, cx| {
         let changed = t.doc.set_terminal_title(&raw);
@@ -125,7 +122,7 @@ pub(crate) fn commit(window: &mut Window, cx: &mut App) -> Option<Entity<DocTab>
 }
 
 fn cancel(window: &mut Window, cx: &mut App) {
-    let Some(state) = cx.default_global::<ActiveRename>().0.take() else {
+    let Some(state) = take_own::<RenameState>(cx) else {
         return;
     };
     restore_focus(&state.tab, window, cx);
@@ -140,7 +137,7 @@ fn restore_focus(tab: &Entity<DocTab>, window: &mut Window, cx: &mut App) {
 
 pub(crate) fn active_input(doc: Option<&Entity<DocTab>>, cx: &App) -> Option<Entity<FieldState>> {
     let doc = doc?;
-    let state = cx.try_global::<ActiveRename>()?.0.as_ref()?;
+    let state = owned::<RenameState>(cx)?;
     (state.tab == *doc).then(|| state.input.clone())
 }
 

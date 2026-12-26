@@ -49,6 +49,13 @@ pub(super) const SECTIONS: &[Section] = &[
                 draw: |_, _| button("b.quiet", "Later").quiet().into_any_element(),
             },
             Cell {
+                state: "Search",
+                draw: |_, cx| {
+                    search_button("b.search", "Search or run a command", "shift shift", cx)
+                        .into_any_element()
+                },
+            },
+            Cell {
                 state: "Harmful",
                 draw: |_, _| {
                     button("b.bad", "Delete")

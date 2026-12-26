@@ -1,0 +1,463 @@
+//! What a chat has yet to do, kept over a restart of the app: the messages that wait and the moment
+//! it goes on by itself.
+
+use std::collections::HashSet;
+use std::fs::DirEntry;
+use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
+
+use detached_core::backend::{Chip, Kind, Part, Prompt, Spec, random};
+use detached_core::error::Result;
+use detached_core::sessions::MAIN;
+use gpui::{App, Context};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::{Chat, topic_of};
+use crate::calls::ScopeId;
+use crate::session::{Retry, Session, Submission};
+use crate::workspace::Workspace;
+use crate::{blocking, ui_state};
+
+const QUEUE: &str = "chat.queue";
+/// Where the box of a chat keeps its draft.
+pub const DRAFT: &str = "chat.kept";
+
+/// A part of a message as it is kept: where to read it again.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KeptPart {
+    /// What kind of image it is; None for a file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mime: Option<String>,
+    /// The file it came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    /// Our copy of what goes in whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved: Option<PathBuf>,
+}
+
+impl KeptPart {
+    pub fn new(part: &Part, saved: Option<PathBuf>) -> Self {
+        let (mime, path, saved) = match part {
+            Part::Image { mime, .. } => (Some(mime.clone()), None, saved),
+            Part::File { path, text } => {
+                (None, Some(path.clone()), saved.filter(|_| text.is_some()))
+            }
+        };
+        Self { mime, path, saved }
+    }
+
+    /// The part before it is read.
+    pub fn unread(&self) -> Part {
+        match &self.mime {
+            Some(mime) => Part::Image {
+                mime: mime.clone(),
+                data: vec![],
+            },
+            None => Part::File {
+                path: self.path.clone().unwrap_or_default(),
+                text: self.saved.as_ref().map(|_| String::new()),
+            },
+        }
+    }
+
+    pub fn read(self) -> Result<Part> {
+        Ok(match (self.mime, self.saved) {
+            (Some(mime), saved) => Part::Image {
+                mime,
+                data: std::fs::read(saved.unwrap_or_default())?,
+            },
+            (None, saved) => Part::File {
+                path: self.path.unwrap_or_default(),
+                text: saved.map(std::fs::read_to_string).transpose()?,
+            },
+        })
+    }
+}
+
+/// Writes what of `part` goes in whole to `to`.
+pub fn save_part(part: Part, to: &Path) -> Result<()> {
+    if let Some(dir) = to.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    match part {
+        Part::Image { data, .. } => detached_core::store::atomic(to, &data)?,
+        Part::File { text: Some(t), .. } => detached_core::store::atomic(to, t.as_bytes())?,
+        Part::File { path, .. } => _ = std::fs::copy(path, to)?,
+    }
+    Ok(())
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Message {
+    text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parts: Vec<(KeptPart, Chip)>,
+    #[serde(default)]
+    waits: bool,
+}
+
+impl From<&Submission> for Message {
+    fn from(s: &Submission) -> Self {
+        let parts = s.prompt.parts.iter().zip(s.prompt.chips());
+        Self {
+            text: s.prompt.text.clone(),
+            parts: parts
+                .map(|(part, chip)| (KeptPart::new(part, chip.saved.clone()), chip))
+                .collect(),
+            waits: s.waits,
+        }
+    }
+}
+
+impl Message {
+    /// The message, and the names of its files that are gone.
+    fn read(self) -> (Submission, Vec<String>) {
+        let (mut prompt, mut gone) = (Prompt::from(self.text), vec![]);
+        for (part, chip) in self.parts {
+            match part.read() {
+                Ok(part) => {
+                    prompt.parts.push(part);
+                    prompt.chips.push(chip);
+                }
+                Err(_) => gone.push(chip.name),
+            }
+        }
+        (Submission::from(prompt).waits(self.waits), gone)
+    }
+}
+
+/// When it goes on by itself, in ms since the epoch.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct GoesOn {
+    at: u64,
+    /// How many times a turn was tried again; None while a limit is out.
+    #[serde(default)]
+    retries: Option<usize>,
+}
+
+#[derive(Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Kept {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    queue: Vec<Message>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    goes_on: Option<GoesOn>,
+    /// When the limit that is out resets, in ms since the epoch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    conversation: Option<String>,
+}
+
+/// What `Chat::keep` has to know besides the queue.
+#[derive(Default)]
+pub(super) struct Keeping {
+    /// The message out of the queue to be changed, by its place.
+    pub(super) edited: Option<(u64, Message)>,
+    /// What the last run left was read, and is on its way into the queue.
+    taken: bool,
+    reading: bool,
+    /// Tells the copies of its files apart; a removed message gives its numbers away again.
+    pub(super) copied: usize,
+}
+
+/// Opens the chats that were to go on by themselves, and deletes the copies of earlier runs that no
+/// kept message names.
+pub(super) fn init(started: SystemTime, cx: &mut App) {
+    let (mut waiting, mut named) = (vec![], HashSet::new());
+    for (key, value) in ui_state::values(cx) {
+        name_saved(value, &mut named);
+        if key.starts_with(QUEUE)
+            && let Ok(kept) = Kept::deserialize(value)
+        {
+            waiting.extend(kept.goes_on.and(kept.conversation));
+        }
+    }
+    for id in waiting {
+        super::reopen::open_waiting(cx, id);
+    }
+    let dir = copies(cx);
+    blocking::run(cx, move || sweep(&dir, started, &named)).detach();
+}
+
+/// Every path under a `saved` in `value`.
+fn name_saved(value: &Value, named: &mut HashSet<PathBuf>) {
+    match value {
+        Value::Object(all) => {
+            named.extend(all.get("saved").and_then(Value::as_str).map(PathBuf::from));
+            all.values().for_each(|v| name_saved(v, named));
+        }
+        Value::Array(all) => all.iter().for_each(|v| name_saved(v, named)),
+        _ => {}
+    }
+}
+
+fn sweep(dir: &Path, started: SystemTime, named: &HashSet<PathBuf>) {
+    let files = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let old = |f: &DirEntry| {
+        let modified = f.metadata().and_then(|m| m.modified());
+        modified.is_ok_and(|at| at < started) && !named.contains(&f.path())
+    };
+    for chat in files(dir) {
+        for file in files(&chat.path()).filter(old) {
+            _ = std::fs::remove_file(file.path());
+        }
+        // Stays while it has a file.
+        _ = std::fs::remove_dir(chat.path());
+    }
+}
+
+impl Chat {
+    /// The key of what `prefix` keeps of this chat in the UI state.
+    pub fn ui_key(&self, prefix: &str) -> String {
+        let mission = self.owner().map_or(MAIN, |(_, session)| session);
+        let tail = [mission, &self.repo, &self.number.to_string()];
+        self.scope.ui_key(prefix, &tail)
+    }
+
+    /// Its mission is in History, and what was written here waits until it comes back.
+    pub fn put_away(&self, cx: &App) -> bool {
+        let sets = Workspace::get(cx).sessions_in(&self.scope);
+        self.owner()
+            .is_some_and(|(_, id)| sets.iter().any(|s| s.id == id && s.archived.is_some()))
+    }
+
+    pub(super) fn keep(&mut self, cx: &mut App) {
+        let key = self.ui_key(QUEUE);
+        // What the last run left is not overwritten before it is read.
+        self.kept.taken |= ui_state::value(&key, cx).is_none();
+        if self.is_mirror() || self.kept.reading || !self.kept.taken {
+            return;
+        }
+        let run = self.current().map(|s| s.read(cx));
+        let held = self.start.iter().flat_map(|s| &s.held);
+        let queued = run.into_iter().flat_map(Session::pending_prompts);
+        let mut queue: Vec<_> = held.chain(queued).map(|s| (s.place, s.into())).collect();
+        queue.extend(self.kept.edited.clone());
+        queue.sort_by_key(|(place, _)| *place);
+        let goes_on = run.and_then(|s| match (s.resume_at, &s.retry_at) {
+            (Some(at), _) => Some(GoesOn { at, retries: None }),
+            (None, Some(retry)) => Some(GoesOn {
+                at: retry.due,
+                retries: Some(s.retries),
+            }),
+            _ => None,
+        });
+        let limit = run.and_then(|s| s.out_until);
+        let kept = Kept {
+            conversation: (run.filter(|_| goes_on.is_some() || limit.is_some()))
+                .and_then(|s| s.id.clone()),
+            limit,
+            queue: queue.into_iter().map(|(_, message)| message).collect(),
+            goes_on,
+        };
+        match kept == Kept::default() {
+            true => ui_state::remove(&key, cx),
+            false => ui_state::set(&key, kept, cx),
+        }
+    }
+
+    pub(super) fn forget_kept(&self, cx: &mut App) {
+        if !self.is_mirror() && !self.put_away(cx) {
+            forget(&self.ui_key(QUEUE), cx);
+        }
+    }
+
+    /// Where what `prefix` keeps waits while the conversation `id` is in History.
+    fn shelf(&self, prefix: &str, id: &str) -> String {
+        let mission = self.owner().map_or(MAIN, |(_, session)| session);
+        self.scope.ui_key(prefix, &[mission, id])
+    }
+
+    /// Puts by the draft and the queue of a chat whose conversation `id` goes to History.
+    pub fn put_by(&self, id: &str, cx: &mut App) {
+        for prefix in [QUEUE, DRAFT] {
+            let (own, shelf) = (self.ui_key(prefix), self.shelf(prefix, id));
+            if let Some(mut value) = ui_state::value(&own, cx).cloned() {
+                // It does not go on by itself there.
+                value.as_object_mut().map(|kept| kept.remove("goes_on"));
+                forget(&shelf, cx);
+                ui_state::remove(&own, cx);
+                ui_state::set(&shelf, value, cx);
+            }
+        }
+    }
+
+    /// Takes back what `put_by` left under `prefix`, unless something is there already.
+    pub fn take_down(&self, prefix: &str, cx: &mut App) -> bool {
+        let own = self.ui_key(prefix);
+        let shelf = self.conversation(cx).map(|id| self.shelf(prefix, id));
+        let Some(shelf) = shelf.filter(|_| ui_state::value(&own, cx).is_none()) else {
+            return false;
+        };
+        let Some(value) = ui_state::value(&shelf, cx).cloned() else {
+            return false;
+        };
+        ui_state::remove(&shelf, cx);
+        ui_state::set(&own, value, cx);
+        true
+    }
+
+    /// Brings back what waited when the app closed or the conversation went to History; a chat that
+    /// was to go on by itself opens.
+    pub(super) fn take_back(&mut self, cx: &mut Context<Self>) {
+        let back = self.take_down(QUEUE, cx);
+        if self.is_mirror() || (std::mem::replace(&mut self.kept.taken, true) && !back) {
+            return;
+        }
+        let Some(kept) = ui_state::get::<Kept>(&self.ui_key(QUEUE), cx) else {
+            return;
+        };
+        self.kept.reading = true;
+        let same = (self.current().cloned())
+            .filter(|s| kept.conversation.is_some() && s.read(cx).id == kept.conversation);
+        let goes_on = kept.goes_on.filter(|_| same.is_some());
+        if let (Some(s), Some(at)) = (same, kept.limit) {
+            s.update(cx, |s, cx| s.limit_out(at, cx));
+        }
+        let read = blocking::run(cx, move || {
+            kept.queue
+                .into_iter()
+                .map(Message::read)
+                .collect::<Vec<_>>()
+        });
+        self.work(cx, async move |this, cx| {
+            let (queue, gone): (Vec<_>, Vec<_>) = read.await.into_iter().unzip();
+            this.update(cx, |chat, cx| {
+                chat.kept.reading = false;
+                let gone = gone.concat();
+                if !gone.is_empty() {
+                    let gone = format!("A message that waits lost its files: {}", gone.join(", "));
+                    crate::activity::say(gone, true, cx);
+                }
+                let empty = |s: &Submission| s.prompt.text.is_empty() && s.prompt.parts.is_empty();
+                let queue = queue.into_iter().filter(|s| !empty(s)).collect();
+                chat.bring_back(queue, goes_on, cx);
+                chat.keep(cx);
+            })
+            .ok();
+        });
+    }
+
+    fn bring_back(
+        &mut self,
+        queue: Vec<Submission>,
+        goes_on: Option<GoesOn>,
+        cx: &mut Context<Self>,
+    ) {
+        if queue.is_empty() && goes_on.is_none() {
+            return;
+        }
+        if self.current().is_none() {
+            self.topic = queue.first().map(|s| topic_of(&s.prompt));
+            let spec = Spec::new(self.provider, &self.repo, Kind::Chat);
+            let s = Session::ended(spec, None, self.scope.clone(), cx);
+            self.track(s, cx);
+        }
+        let Some(s) = self.current().cloned() else {
+            return;
+        };
+        let live = self.live(cx).is_some();
+        s.update(cx, |s, cx| {
+            for (i, submission) in queue.into_iter().enumerate() {
+                let key = submission.queue_key;
+                s.queue.push_back(submission);
+                s.move_queued(key, i, cx);
+            }
+            match goes_on.filter(|_| !live) {
+                Some(GoesOn { at, retries: None }) => s.resume_at = Some(at),
+                Some(GoesOn {
+                    at,
+                    retries: Some(n),
+                }) => {
+                    s.retries = n;
+                    s.retry_at = Some(Retry {
+                        due: at,
+                        wake: false,
+                    });
+                }
+                // An agent woken before its page opened may be free.
+                None if live && !s.can_reinsert() && s.retry_at.is_none() => s.next_turn(cx),
+                None => {}
+            }
+            cx.notify();
+        });
+        if goes_on.is_some() && !live {
+            self.reopen(cx);
+        }
+    }
+
+    /// Takes a message that waits out of the queue to change it.
+    pub fn take_queued(&mut self, key: u64, cx: &mut Context<Self>) -> Option<Submission> {
+        let s = self.current()?.clone();
+        let taken = s.update(cx, |s, cx| s.take_queued(key, cx))?;
+        self.kept.edited = Some((taken.place, (&taken).into()));
+        Some(taken)
+    }
+
+    /// Keeps what is written over the message `take_queued` took.
+    pub fn keep_edit(&mut self, text: String, cx: &mut Context<Self>) {
+        if let Some((_, message)) = &mut self.kept.edited {
+            message.text = text;
+            self.keep(cx);
+        }
+    }
+
+    /// Where the copies of what goes with its messages are.
+    pub(super) fn files(&self, cx: &App) -> PathBuf {
+        copies(cx).join(&self.id)
+    }
+}
+
+/// A new file for what a draft holds and has no file of its own.
+pub fn draft_file(cx: &App) -> PathBuf {
+    copies(cx).join("drafts").join(random())
+}
+
+fn copies(cx: &App) -> PathBuf {
+    crate::core(cx).data_dir.join("chats")
+}
+
+/// Deletes those of `files` that are our copies.
+pub fn delete_copies(files: impl IntoIterator<Item = PathBuf>, cx: &App) {
+    let dir = copies(cx);
+    let ours = |file: &PathBuf| {
+        let inside = file.strip_prefix(&dir).map(Path::components);
+        inside.is_ok_and(|mut at| at.all(|c| matches!(c, Component::Normal(_))))
+    };
+    let files: Vec<_> = files.into_iter().filter(ours).collect();
+    if !files.is_empty() {
+        let delete = move || files.iter().for_each(|f| _ = std::fs::remove_file(f));
+        blocking::run(cx, delete).detach();
+    }
+}
+
+/// Removes what is kept under `key`, with its files.
+pub fn forget(key: &str, cx: &mut App) {
+    let mut files = HashSet::new();
+    if let Some(value) = ui_state::value(key, cx) {
+        name_saved(value, &mut files);
+        ui_state::remove(key, cx);
+        delete_copies(files, cx);
+    }
+}
+
+/// Removes what is kept of a mission's chats.
+pub(crate) fn forget_mission(scope: &ScopeId, id: &str, cx: &mut App) {
+    let under = [QUEUE, DRAFT].map(|prefix| scope.ui_key(prefix, &[id, ""]));
+    forget_all(|key| under.iter().any(|u| key.starts_with(u)), cx);
+}
+
+/// Removes what `put_by` left of a conversation that is deleted.
+pub fn forget_conversation(id: &str, cx: &mut App) {
+    let ours = |key: &str| [QUEUE, DRAFT].iter().any(|prefix| key.contains(prefix));
+    forget_all(|key| ours(key) && key.contains(id), cx);
+}
+
+fn forget_all(gone: impl Fn(&str) -> bool, cx: &mut App) {
+    let keys = ui_state::values(cx).map(|(key, _)| key);
+    let keys: Vec<_> = keys.filter(|key| gone(key)).cloned().collect();
+    keys.iter().for_each(|key| forget(key, cx));
+}

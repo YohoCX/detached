@@ -17,6 +17,7 @@ use detached_core::git::snapshot::Restore;
 use detached_core::host::Act;
 use detached_core::plugins::PluginFilter;
 use detached_core::run_record::{self, Metrics, TurnRecord};
+use detached_core::said::Rule;
 use detached_core::state::Cancel;
 use detached_core::trust;
 use detached_core::types::FileChange;
@@ -39,40 +40,43 @@ pub(crate) use backends::backend_for;
 use backends::{backend, backend_name_for, configured_name};
 mod chat_history;
 pub use chat_history::{
-    archive, archive_past, delete, history_policy, messages, owned, past, past_in_workset, past_of,
-    retitle, scoped_past, transcript,
+    archive, archive_past, delete, forget_missions_of, history_policy, messages, missions_of,
+    owned, past, past_of, retitle, scoped_past, transcript,
 };
-pub(crate) use chat_history::{chat_folders, history, listed, read_transcript, wait_closed};
+pub(crate) use chat_history::{history, listed, read_transcript, wait_closed};
 mod events;
 mod fresh;
 mod guard;
 use events::{record, wake};
 pub mod limits;
-mod mission;
 mod open;
 mod own;
 pub(crate) mod plan;
 pub use plan::task_title;
-pub mod plan_loop;
 pub mod probe;
 mod prompt_rows;
 use prompt_rows::PromptRows;
 mod queue;
 use queue::Steering;
-pub use queue::Submission;
+pub use queue::{QueueEdit, Queued, Submission};
 mod recovery;
-pub(crate) use recovery::wake_target;
+pub(crate) use recovery::{Retry, wake_target};
 mod renew;
 pub mod resources;
 mod snapshot;
 pub(crate) use snapshot::Snapshot;
+mod summary;
+pub(crate) use summary::Told;
+pub use summary::{Summary, observe_summary};
 mod tool_time;
 mod tools;
 #[cfg(test)]
 use tools::host_tools;
 mod transcript;
-pub(crate) use transcript::{ChatDeltas, Transcripts};
-use transcript::{ItemChange, Transcript};
+use transcript::ItemChange;
+pub use transcript::Rows;
+pub(crate) use transcript::{ChatDeltas, Transcript, Transcripts};
+pub(crate) use work::room;
 mod turns;
 mod wakes;
 pub mod work;
@@ -90,7 +94,7 @@ const CONTINUE_ASSEMBLY: &str = "The approved session assembly succeeded. Contin
 the session's current checkouts. Check what already completed before taking further actions. \
 Do not repeat the assembly or actions already performed.";
 
-pub const NO_DONE: &str = "The turn ended without `done`.";
+pub const NO_DONE: &str = "It ended its turn without a report.";
 
 pub const TRUST_STALE: &str = "The repo's agent settings changed mid-turn. The agent keeps the ones \
     it started with, and the session ends with this turn.";
@@ -140,6 +144,9 @@ pub enum Back {
     Planned {
         id: String,
         plan: Restore,
+        /// It undoes a restore.
+        #[serde(default)]
+        undoes: bool,
     },
     /// Restored; going back from `undo` to `after` undoes it.
     Done {
@@ -169,7 +176,7 @@ pub enum Item {
         tool: Tool,
         answer: Answer,
         /// What an "Always" answer would allow, for the card; None when Always takes no rule.
-        always: Option<String>,
+        always: Option<Rule>,
         /// Questions for the user, answered by `answer_questions`.
         questions: Vec<Question>,
         /// Why only the owner may answer.
@@ -254,6 +261,8 @@ pub struct Session {
     runtime_generation: Option<String>,
     mirrored_revision: u64,
     mirrored_queue: Vec<(String, Vec<Chip>)>,
+    /// None from a machine that gives no keys.
+    mirrored_keys: Option<Vec<u64>>,
     mirrored_worker: bool,
     mirrored_turn_began_ms: Option<i64>,
     mirrored_metrics: Option<Metrics>,
@@ -275,7 +284,7 @@ pub struct Session {
     /// How the last turn failed, if it did.
     pub failure: Option<Failure>,
     pub state: State,
-    pub items: Vec<Item>,
+    pub items: Rows,
     structure_rev: u64,
     last_item_rev: u64,
     /// The agent's id, which a resume takes.
@@ -303,6 +312,8 @@ pub struct Session {
     pub history: usize,
     /// Prompts given while the session starts or a turn runs, one turn each once it has ended well.
     pub queue: VecDeque<Submission>,
+    /// The last removed ones first.
+    removed: VecDeque<Submission>,
     steering: Option<Steering>,
     prompt_states: BTreeMap<String, PromptState>,
     /// The last transcript item of each remote prompt carries its delivery status.
@@ -363,11 +374,14 @@ pub struct Session {
     /// A crash cut its turn: the session that goes on continues it.
     resume: bool,
     /// When the limit that failed its turn resets, in ms since the epoch: the turn goes on then.
-    resume_at: Option<u64>,
-    /// When a turn that failed on a passing API error is tried again and whether as a wake, and
-    /// how many tries in a row.
-    retry_at: Option<(Instant, bool)>,
-    retries: usize,
+    pub(crate) resume_at: Option<u64>,
+    /// What goes on then is a wake.
+    resume_wakes: bool,
+    /// When the limit that failed its turn resets, also for a chat that does not go on by itself.
+    pub(crate) out_until: Option<u64>,
+    /// The next try of a turn that failed on a passing API error, and how many there were in a row.
+    pub(crate) retry_at: Option<Retry>,
+    pub(crate) retries: usize,
     /// The woken turn running counted against its group's cap.
     wake_counted: bool,
     /// Asks for a trust recheck, from the watcher or the agent's own report.
@@ -396,8 +410,6 @@ struct Sessions {
     waiting: Vec<WeakEntity<Session>>,
     terminal: HashMap<String, Option<oneshot::Sender<()>>>,
     all: Vec<WeakEntity<Session>>,
-    loops: HashMap<String, plan_loop::Control>,
-    recovering_plans: bool,
     plans: plan::Plans,
 }
 
@@ -413,8 +425,6 @@ pub(crate) fn init(cx: &mut App) {
         waiting: vec![],
         terminal: HashMap::new(),
         all: vec![],
-        loops: HashMap::new(),
-        recovering_plans: false,
         plans: plan::Plans::default(),
     });
     crate::spawn(cx, async move |cx| {
@@ -573,10 +583,13 @@ impl Session {
     }
 
     pub fn is_steering(&self) -> bool {
-        self.steering.is_some()
+        match &self.mirrored_keys {
+            Some(keys) if self.is_mirror() => keys.len() < self.mirrored_queue.len(),
+            _ => self.steering.is_some(),
+        }
     }
 
-    fn pending_prompts(&self) -> impl Iterator<Item = &Submission> {
+    pub(crate) fn pending_prompts(&self) -> impl Iterator<Item = &Submission> {
         self.steering
             .iter()
             .map(|pending| &pending.submission)
@@ -669,8 +682,7 @@ impl Session {
     pub fn busy(&self) -> bool {
         self.state == State::Running
             || self.steering.is_some()
-            || !self.queue.is_empty() && !self.holds_queue()
-            || !self.mirrored_queue.is_empty()
+            || !self.holds_queue() && !(self.queue.is_empty() && self.mirrored_queue.is_empty())
             || self.recovering()
             || self.mirrored_recovering
     }
@@ -689,18 +701,19 @@ impl Session {
             .is_some_and(|at| cx.background_executor().now() >= at)
     }
 
-    /// When the limit that stopped it resets, in ms since the epoch: it goes on by itself then.
-    pub fn limited_until(&self) -> Option<u64> {
-        self.resume_at
+    /// A chat or `work` worker the owner left to run by itself in Auto or Full: it goes on after
+    /// a crash or a limit.
+    fn unattended(&self) -> bool {
+        self.sees_to_limits()
+            && matches!(
+                self.spec.provider.parse_mode(&self.spec.mode),
+                Some(Mode::Auto | Mode::Full)
+            )
     }
 
-    /// A chat or `work` worker the owner left to run by itself in Auto or Full: it goes on after
-    /// a crash or a limit. A plan step's retries are the loop's.
-    fn unattended(&self) -> bool {
-        matches!(
-            self.spec.provider.parse_mode(&self.spec.mode),
-            Some(Mode::Auto | Mode::Full)
-        ) && self.seat.is_none()
+    /// A Council and a task list see to the limits of their agents.
+    fn sees_to_limits(&self) -> bool {
+        self.seat.is_none()
             && self.spec.kind == backend::Kind::Chat
             && !matches!(self.worker, Some(Worker::Step(_)))
     }

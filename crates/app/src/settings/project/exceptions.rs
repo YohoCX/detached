@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use detached_core::sessions::tasks::Goes;
 use detached_core::settings::repo_defaults::{Effective, ExceptionEdit, TrustSetting};
 use gpui_kit::{
-    AnyView, AppContext, Context, Div, Entity, IntoElement, ParentElement, SharedString, Styled,
-    Window, div, prelude::FluentBuilder,
+    AnyView, App, AppContext, Context, Div, Entity, IntoElement, ParentElement, SharedString,
+    Styled, Window, div, prelude::FluentBuilder,
 };
 use kit::basis::{Icon, row};
 use kit::controls::{button, icon_button, item, menu, menu_button, segmented, toggle};
@@ -15,7 +15,7 @@ use kit::tokens::space;
 
 use super::super::check::{Check, CheckTarget};
 use super::super::{env, skills};
-use super::trust::{TrustIds, sync_remote_field, trust_detail_rows};
+use super::trust::{self, TrustIds, sync_remote_field, trust_detail_rows};
 use super::{ExceptionViews, PLACES, Page, env_summary, skills_summary};
 use crate::util::GroupedRepo;
 
@@ -34,29 +34,47 @@ impl Page {
         edit: ExceptionEdit,
         cx: &Context<Self>,
     ) -> Div {
-        let repo = repo.to_owned();
         let id = SharedString::from(format!("repos.exception.{index}.{what}.reset"));
-        let asked = (repo.clone(), id.clone());
-        let asking = self.asked.as_ref() == Some(&asked);
-        let reset = cx.listener(move |page, _, _, cx| {
-            let ask = !asking && env::clears(&page.scope, &repo, &edit, cx);
-            page.asked = ask.then(|| asked.clone());
-            if !ask {
+        let of = (self.scope.clone(), repo.to_owned());
+        let (this, repo) = (cx.weak_entity(), repo.to_owned());
+        let with = move |cx: &mut App| {
+            _ = this.update(cx, |page, cx| {
                 page.drafts.retain(|r| *r != repo);
-                page.edit_exception(repo.clone(), edit.clone(), cx);
-            }
-            cx.notify();
-        });
-        if asking {
-            let keep = cx.listener(|page, _, _, cx| {
-                page.asked = None;
                 cx.notify();
             });
-            return env::sure(&id, reset, keep);
-        }
+        };
+        let reset = button(id, "Back to the default").quiet();
         row()
             .flex_none()
-            .child(button(id, "Back to the default").quiet().on_click(reset))
+            .child(env::asks_first(reset, of, edit, with))
+    }
+
+    fn exception_view(
+        &mut self,
+        index: usize,
+        repo: &str,
+        cx: &mut Context<Self>,
+    ) -> &mut ExceptionViews {
+        self.exception_views
+            .entry(repo.to_owned())
+            .or_insert_with(|| {
+                let target = CheckTarget::Exception {
+                    repo: repo.to_owned(),
+                    index,
+                };
+                ExceptionViews {
+                    check: cx.new(|cx| Check::new(self.scope.clone(), target, cx)),
+                    remote: None,
+                    open: HashSet::new(),
+                    skills: None,
+                    env: None,
+                }
+            })
+    }
+
+    pub(in crate::settings) fn unfold_skills(&mut self, repo: &str, cx: &mut Context<Self>) {
+        // The index is set when the row is drawn.
+        self.exception_view(0, repo, cx).open.insert("skills");
     }
 
     fn ensure_exception_views(
@@ -65,43 +83,21 @@ impl Page {
         repo: &str,
         cx: &mut Context<Self>,
     ) -> (Entity<Check>, bool, Option<AnyView>, bool, Option<AnyView>) {
-        let views = self
-            .exception_views
-            .entry(repo.to_owned())
-            .or_insert_with(|| ExceptionViews {
-                check: cx.new(|cx| {
-                    Check::new(
-                        self.scope.clone(),
-                        CheckTarget::Exception {
-                            repo: repo.to_owned(),
-                            index,
-                        },
-                        cx,
-                    )
-                }),
-                remote: None,
-                open: HashSet::new(),
-                skills: None,
-                env: None,
-            });
+        let scope = self.scope.clone();
+        let views = self.exception_view(index, repo, cx);
         views.check.update(cx, |c, _| c.set_index(index));
         let skills_open = views.open.contains("skills");
         let env_open = views.open.contains("env");
         if skills_open && views.skills.is_none() {
             views.skills = Some(skills::repo_exception_page(
-                self.scope.clone(),
+                scope.clone(),
                 repo.to_owned(),
                 index,
                 cx,
             ));
         }
         if env_open && views.env.is_none() {
-            views.env = Some(env::repo_exception_page(
-                self.scope.clone(),
-                repo.to_owned(),
-                index,
-                cx,
-            ));
+            views.env = Some(env::repo_exception_page(scope, repo.to_owned(), index, cx));
         }
         (
             views.check.clone(),
@@ -119,10 +115,10 @@ impl Page {
         eff: &Effective,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> (Setting, Option<Setting>, Option<Setting>) {
+    ) -> (Setting, [Setting; 2]) {
         let cur = eff.trust.value.clone();
         let r_trust = repo.to_owned();
-        let trust = toggle(("repos.exception.trust", index), "Council trust")
+        let trust = toggle(("repos.exception.trust", index), trust::NAME)
             .on(cur.trusted)
             .on_change(cx.processor(move |page, on, _, cx| {
                 page.edit_exception(
@@ -134,18 +130,13 @@ impl Page {
                     cx,
                 );
             }));
-        let trust_row = setting(("repos.exception.trust.row", index), "Council trust")
+        let trust_row = setting(("repos.exception.trust.row", index), trust::NAME)
+            .about(trust::ABOUT)
             .when(eff.trust.is_own(), |r| {
                 r.control(self.reset_button(index, "trust", repo, ExceptionEdit::Trust(None), cx))
             })
             .control(trust);
         let cur = eff.trust.value.clone();
-        if !cur.trusted {
-            if let Some(views) = self.exception_views.get_mut(repo) {
-                views.remote = None;
-            }
-            return (trust_row, None, None);
-        }
         let mut slot = self
             .exception_views
             .get_mut(repo)
@@ -165,7 +156,7 @@ impl Page {
         }
         let r_forks = repo.to_owned();
         let r_save = repo.to_owned();
-        let (forks_row, remote_row) = trust_detail_rows(
+        let details = trust_detail_rows(
             TrustIds {
                 forks_row: ("repos.exception.forks.row", index).into(),
                 forks: ("repos.exception.forks", index).into(),
@@ -175,7 +166,6 @@ impl Page {
             },
             &eff.trust.value,
             &remote_state,
-            None,
             move |page, on, cx| {
                 page.edit_exception(
                     r_forks.clone(),
@@ -189,7 +179,7 @@ impl Page {
             move |page, remote, cx| page.save_exception_remote(r_save.clone(), remote, cx),
             cx,
         );
-        (trust_row, Some(forks_row), Some(remote_row))
+        (trust_row, details)
     }
 
     fn exception_expandable(
@@ -310,8 +300,7 @@ impl Page {
             })
             .control(goes);
 
-        let (trust_row, forks_row, remote_row) =
-            self.exception_trust_rows(index, repo, eff, window, cx);
+        let (trust_row, trust_details) = self.exception_trust_rows(index, repo, eff, window, cx);
         let skills_row =
             self.exception_expandable(index, "skills", repo, eff, (skills_open, skills_view), cx);
         let env_row = self.exception_expandable(index, "env", repo, eff, (env_open, env_view), cx);
@@ -321,8 +310,7 @@ impl Page {
             .child(goes_row)
             .child(check_view)
             .child(trust_row)
-            .children(forks_row)
-            .children(remote_row)
+            .children(trust_details)
             .child(skills_row)
             .child(env_row)
     }

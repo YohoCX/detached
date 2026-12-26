@@ -15,14 +15,19 @@ use serde::Deserialize;
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::runner::{DRAIN, Kind, Opts, out, run};
-use crate::git::{arg, locked, pull};
+use crate::git::{arg, files, locked, pull};
 use crate::hash::sha256_hex;
+use crate::said::{FETCH_FAILED, Refusal};
 use crate::state::{AppState, Cancel};
 use crate::store::{self, RepoStore};
 use crate::types::RepoInfo;
 use crate::{os, plugins, secrets};
 
+mod preview;
 mod remove;
+use preview::NEW;
+pub(crate) use preview::preview_at;
+pub use preview::{Preview, preview};
 pub use remove::{Cleanup, cleanup, remove};
 pub(crate) use remove::{Remove, cleanup_with_provider, remove_with_provider};
 
@@ -99,8 +104,8 @@ pub(crate) fn all_linked(env: &Env, repo: &Path) -> Result<Vec<Linked>> {
         .collect())
 }
 
-/// Adds the linked worktrees of the main checkouts in `repos` that the folder scan missed, and
-/// points each worktree at its main; one under its main's root is named by its path below it.
+/// Adds the linked worktrees of the mains in `repos` that the folder scan missed, points each at
+/// its main and names it by its path below its main's root or, in a folder named alike, its branch.
 pub fn add_linked(state: &AppState, repos: &mut Vec<RepoInfo>, excluded: &[String]) {
     let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.into());
     let mains: Vec<_> = repos
@@ -123,8 +128,7 @@ pub fn add_linked(state: &AppState, repos: &mut Vec<RepoInfo>, excluded: &[Strin
             Path::new(&main.folder),
         ));
         for tree in trees.into_iter().filter(|t| t.prunable.is_none()) {
-            let tree = tree.path;
-            let real = canon(&tree);
+            let real = canon(&tree.path);
             let below = real.strip_prefix(&root).ok();
             let name = below.map(|p| p.to_string_lossy().into_owned());
             match known.iter().position(|k| *k == real) {
@@ -133,15 +137,16 @@ pub fn add_linked(state: &AppState, repos: &mut Vec<RepoInfo>, excluded: &[Strin
                     repos[i].name = name.unwrap_or(repos[i].name.clone());
                 }
                 None => {
-                    let path = tree.display().to_string();
+                    let path = tree.path.display().to_string();
                     if !excluded.contains(&path) {
-                        let base = tree.file_name().unwrap_or_default().to_string_lossy();
+                        let at = RepoInfo::at(&path);
+                        let alike = at.name == files::folder_name(&main.path);
+                        let own = tree.branch.filter(|_| alike);
                         repos.push(RepoInfo {
-                            name: name.unwrap_or(base.into()),
-                            path,
+                            name: name.or(own).unwrap_or(at.name),
                             folder: main.folder.clone(),
                             worktree_of: Some(main.path.clone()),
-                            read_only: false,
+                            ..at
                         });
                     }
                 }
@@ -162,10 +167,9 @@ fn repo_recipe(state: &AppState, repo: &Path) -> Result<Option<Recipe>> {
         return Ok(None);
     };
     if !item.trusted {
-        return Err(Error::Other(format!(
-            "Accept the worktree recipe {} on the Sharing page first",
-            item.path.display()
-        )));
+        let path = item.path.display();
+        let words = format!("Accept the worktree recipe {path} on the Sharing page first");
+        return Err(Error::Refused(Refusal::NotAccepted(words)));
     }
     let files = store.load(state, store::Kind::Recipes, RECIPE, None)?;
     let text = files.as_ref().and_then(|f| f.get(Path::new("")));
@@ -301,67 +305,6 @@ pub(crate) fn create_checked(
     Ok(path)
 }
 
-#[derive(Debug, serde::Serialize, Deserialize)]
-pub struct Preview {
-    pub path: PathBuf,
-    pub decision: String,
-    pub recipe: Recipe,
-    pub bases: Vec<String>,
-    pub new_branch: bool,
-}
-
-pub fn preview(
-    state: &AppState,
-    repo: &Path,
-    folder: &Path,
-    branch: &str,
-    base: Option<&str>,
-) -> Result<Preview> {
-    let (path, recipe) = prepare(state, repo, repo, folder, branch)?;
-    preview_at(state, repo, path, branch, base, recipe)
-}
-
-pub(crate) fn preview_at(
-    state: &AppState,
-    repo: &Path,
-    path: PathBuf,
-    branch: &str,
-    base: Option<&str>,
-    recipe: Recipe,
-) -> Result<Preview> {
-    let env = state.env();
-    let (start, new_branch, decision) = start(&env, repo, branch, base, &recipe)?;
-    if let Some(tree) = all_linked(&env, repo)?
-        .into_iter()
-        .find(|t| t.branch.as_deref() == Some(branch))
-    {
-        return Err(Error::Other(format!(
-            "{branch} is already checked out at {}. Pick another branch name.",
-            tree.path.display()
-        )));
-    }
-    if new_branch {
-        sha(&env, repo, &start)?;
-    }
-    let bases = out(
-        &env,
-        repo,
-        &["for-each-ref", "--format=%(refname)", "refs/remotes/origin"],
-        Kind::Read,
-    )?
-    .lines()
-    .filter(|r| *r != "refs/remotes/origin/HEAD")
-    .map(String::from)
-    .collect();
-    Ok(Preview {
-        path,
-        decision,
-        recipe,
-        bases,
-        new_branch,
-    })
-}
-
 pub(crate) fn prepare(
     state: &AppState,
     repo: &Path,
@@ -409,7 +352,10 @@ pub fn check_branch(state: &AppState, repo: &Path, branch: &str) -> Result<()> {
         .map(str::trim)
         != Some(branch)
     {
-        return Err(Error::Other(format!("Invalid branch name: {branch}")));
+        let why = "Git takes no spaces, no .. and none of ~^:?*[\\";
+        return Err(Error::Other(format!(
+            "Invalid branch name: {branch}. {why}"
+        )));
     }
     Ok(())
 }
@@ -477,10 +423,7 @@ fn start(
         (None, Some(b)) => recipe_base(env, repo, b)?,
         (None, None) => "HEAD".into(),
     };
-    let decision = format!(
-        "New branch from {}",
-        base.trim_start_matches("refs/remotes/")
-    );
+    let decision = format!("{NEW}{}", base.trim_start_matches("refs/remotes/"));
     Ok((base, true, decision))
 }
 
@@ -597,7 +540,7 @@ pub(crate) fn add(
     cancelled(steps.cancel)?;
     match pull::fetch(state, repo, steps.cancel, steps.progress) {
         Err(Error::Cancelled) => return Err(Error::Cancelled),
-        Err(e) => steps.report(&format!("Fetch failed, using the refs at hand: {e}"))?,
+        Err(e) => steps.report(&format!("{FETCH_FAILED}, using the refs at hand: {e}"))?,
         Ok(()) => steps.report("Fetched")?,
     }
     cancelled(steps.cancel)?;

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use detached_core::backend::Part;
 use gpui_kit::{Entity, Global};
 use kernel::calls::{Attachment, IMAGE_MAX, ScopeId};
+use kernel::chat::KeptPart;
 use kit::input::InputContent;
 
 use super::view::Outgoing;
@@ -22,6 +23,8 @@ pub(super) struct Attached {
     pub(super) id: usize,
     pub(super) part: Part,
     pub(super) source: Option<PathBuf>,
+    /// The copy that keeps it over a restart.
+    pub(super) saved: Option<PathBuf>,
     pub(super) size: usize,
     /// A file that is not under the session's repos.
     pub(super) outside: bool,
@@ -45,6 +48,7 @@ impl Attached {
             id: next_id(),
             part,
             source,
+            saved: None,
             size,
             outside: false,
             reading: false,
@@ -68,6 +72,16 @@ impl Attached {
         }
     }
 
+    /// The chip of a kept part while it is read.
+    pub(super) fn kept(part: &KeptPart) -> Self {
+        Attached {
+            reading: true,
+            source: part.path.clone(),
+            saved: part.saved.clone(),
+            ..Self::restored(part.unread())
+        }
+    }
+
     pub(super) fn loaded(file: Attachment) -> Self {
         let (part, size, outside) = (file.part, file.size, file.outside);
         let note = matches!(part, Part::Image { .. })
@@ -79,15 +93,6 @@ impl Attached {
             note,
             ..Self::restored(part)
         }
-    }
-}
-
-pub(super) fn byte_size(n: usize) -> String {
-    match n {
-        0 => String::new(),
-        1..1024 => format!("{n} B"),
-        1024..1_048_576 => format!("{} KB", n / 1024),
-        _ => format!("{:.1} MB", n as f64 / 1_048_576.),
     }
 }
 
@@ -113,7 +118,9 @@ pub(super) struct Composer {
     pub(super) outgoing: Vec<Entity<Outgoing>>,
 }
 
+/// What was typed for a chat of another machine, by its mission, folder and tab: they stay when
+/// that machine opens the chat again.
 #[derive(Default)]
-pub(super) struct HostDrafts(pub(super) HashMap<(ScopeId, String), Composer>);
+pub(super) struct HostDrafts(pub(super) HashMap<(ScopeId, String, String, u32), Composer>);
 
 impl Global for HostDrafts {}

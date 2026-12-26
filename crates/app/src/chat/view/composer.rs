@@ -7,10 +7,11 @@ mod suggest;
 use std::path::PathBuf;
 
 use detached_core::backend::Part;
+use detached_core::error::Result as CoreResult;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     App, ClipboardEntry, ClipboardItem, Context, Div, ExternalPaths, ImageFormat,
-    InteractiveElement, IntoElement, ParentElement, Styled, Window, deferred, div,
+    InteractiveElement, IntoElement, ParentElement, Styled, Task, Window, deferred, div,
 };
 use kernel::blocking;
 use kernel::calls::Attachment;
@@ -54,6 +55,11 @@ impl ChatView {
         chat.can_stop(cx) && crate::chat::connected(chat, cx)
     }
 
+    pub(super) fn stopping(&self, cx: &App) -> bool {
+        let session = self.session.read(cx).current();
+        session.is_some_and(|s| s.read(cx).stopping())
+    }
+
     /// Whether the open session's agent is known to take no images; before it opens, it is not.
     pub(super) fn takes_no_images(&self, cx: &App) -> bool {
         let session = self.session.read(cx).current();
@@ -87,6 +93,27 @@ impl ChatView {
                     .collect())
             })
         };
+        let held = move |file| {
+            let mut a = Attached::loaded(file);
+            if local_upload && let Part::File { path, text } = &mut a.part {
+                if text.is_none() {
+                    a.note = Some("Attach a text file or image from this computer".into());
+                }
+                *path = path.file_name().map(PathBuf::from).unwrap_or_default();
+            }
+            a
+        };
+        self.fill(ids, job, held, cx);
+    }
+
+    /// Fills the chips `ids` with what `job` read for them, wherever they are by then.
+    pub(super) fn fill<T: 'static>(
+        &mut self,
+        ids: Vec<usize>,
+        job: Task<CoreResult<Vec<Result<T, String>>>>,
+        held: impl Fn(T) -> Attached + 'static,
+        cx: &mut Context<Self>,
+    ) {
         kernel::spawn_entity(cx, async move |this, cx| {
             let found = match job.await {
                 Ok(found) => found,
@@ -96,18 +123,11 @@ impl ChatView {
                 for (id, found) in ids.into_iter().zip(found) {
                     let loaded = |slot: &mut Attached| match found {
                         Ok(file) => {
-                            let mut a = Attached::loaded(file);
-                            if local_upload && let Part::File { path, text } = &mut a.part {
-                                if text.is_none() {
-                                    a.note =
-                                        Some("Attach a text file or image from this device".into());
-                                }
-                                *path = path.file_name().map(PathBuf::from).unwrap_or_default();
-                            }
                             *slot = Attached {
                                 id,
                                 source: slot.source.clone(),
-                                ..a
+                                saved: slot.saved.clone(),
+                                ..held(file)
                             };
                         }
                         Err(e) => (slot.reading, slot.note) = (false, Some(e)),
@@ -115,13 +135,8 @@ impl ChatView {
                     if let Some(slot) = this.attached.iter_mut().find(|a| a.id == id) {
                         loaded(slot);
                     } else if let Some((entry, index)) = this.outgoing.iter().find_map(|entry| {
-                        let index = entry
-                            .read(cx)
-                            .draft
-                            .attached
-                            .iter()
-                            .position(|a| a.id == id)?;
-                        Some((entry, index))
+                        let attached = &entry.read(cx).draft.attached;
+                        Some((entry, attached.iter().position(|a| a.id == id)?))
                     }) {
                         entry.update(cx, |p, cx| {
                             loaded(&mut p.draft.attached[index]);
@@ -276,6 +291,7 @@ impl ChatView {
         let mut field = composer("chat.composer", &self.input, suggest::sign)
             .buttons("chat.send", "chat.stop")
             .works(works)
+            .stopping(self.stopping(cx))
             .holds(held.is_some())
             .disabled(off)
             .lead(self.attach_button(cx))
@@ -291,8 +307,9 @@ impl ChatView {
                 .ok();
             });
         if online {
-            field = field.lead(self.model_button(cx));
-            if let Some(effort) = self.effort_button(cx) {
+            let who = self.who(cx);
+            field = field.lead(who.model_button(cx));
+            if let Some(effort) = who.effort_button() {
                 field = field.lead(effort);
             }
             field = field.lead(self.how_button(cx));
@@ -302,9 +319,7 @@ impl ChatView {
         if chat.terminal {
             field = field.trail(small("In a terminal").dim());
         }
-        if let Some(context) = self.context_left(cx) {
-            field = field.trail(context);
-        }
+        field = field.trail(self.context_button(cx));
         for over in [self.queue_rows(cx).map(IntoElement::into_any_element), held]
             .into_iter()
             .flatten()

@@ -3,7 +3,7 @@
 use super::*;
 use crate::host::AssembleAct;
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Assembly {
     pub name: String,
     pub branch: String,
@@ -166,7 +166,8 @@ pub fn assemble(
         worktree::cancelled(cancel)?;
         let path = path(core, ws, id)?;
         let (set, plan) = plan_assembly(core, ws, load(&path)?, act)?;
-        if &plan != approved {
+        // The mission may have got its name meanwhile.
+        if (&plan.branch, &plan.worktrees) != (&approved.branch, &approved.worktrees) {
             return Err(Error::Other(
                 "The worktree plan changed. Ask for approval again.".into(),
             ));

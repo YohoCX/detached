@@ -6,6 +6,7 @@ mod image;
 mod paint;
 mod prepare;
 mod quote;
+mod table;
 #[cfg(test)]
 mod tests;
 
@@ -388,13 +389,12 @@ impl Markdown {
             }
             return;
         }
-        let own = !is_web(&url);
         if event.is_secondary() {
-            if let Some(menu) = self.options.on_link_menu.clone().filter(|_| own) {
+            if let Some(menu) = self.options.on_link_menu.clone().filter(|_| !is_web(&url)) {
                 self.link_menu_at = Some(event.position());
                 menu(&url, event.position(), window, cx);
             }
-        } else if let Some(open) = self.options.on_link.clone().filter(|_| own) {
+        } else if let Some(open) = self.options.on_link.clone() {
             open(&url, window, cx);
         } else if let Some(web) = cx.try_global::<Web>().cloned() {
             (web.open)(&url, cx);
@@ -436,6 +436,54 @@ impl Markdown {
         }
     }
 
+    /// `source` with the definitions its links may need.
+    fn defined(&self, source: &str) -> String {
+        let defs = self.defs.iter().filter_map(|d| match d {
+            Def::Link(id, url, _) => Some(format!("\n\n[{id}]: {url}")),
+            Def::Footnote(_) => None,
+        });
+        source.to_owned() + &defs.collect::<String>()
+    }
+
+    /// A part of the text that is drawn by itself.
+    fn part(
+        this: &Entity<Self>,
+        id: SharedString,
+        text: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> TextView {
+        let state = window.use_keyed_state(id, cx, |_, cx| TextViewState::markdown(text, cx));
+        if state.read(cx).rendered_text().source() != text {
+            state.update(cx, |s, cx| s.set_text(text, cx));
+        }
+        let m = this.read(cx);
+        let painter = m.paint.as_ref().map(|p| p.painter.clone());
+        let body = m.reads(&state, this.downgrade(), style(false, cx));
+        match painter {
+            Some(painter) => body.shared_code_block_highlighter(painter),
+            None => body,
+        }
+    }
+
+    /// How every text is read, with its images and links.
+    fn reads(
+        &self,
+        state: &Entity<TextViewState>,
+        this: WeakEntity<Self>,
+        style: TextViewStyle,
+    ) -> TextView {
+        TextView::new(state)
+            .style(style)
+            .text_size(prose::body())
+            .line_height(relative(prose::LEADING))
+            .image_source(self.image_source())
+            .on_link_click(move |url, event, window, cx| {
+                this.update(cx, |m, cx| m.click(url, event, window, cx))
+                    .ok();
+            })
+    }
+
     fn view(&mut self, cx: &mut Context<Self>) -> TextView {
         let colors = highlight::Colors::of(colors(cx));
         let paint = match self.paint.take() {
@@ -443,12 +491,9 @@ impl Markdown {
             _ => Paint::new(colors, self.want.clone()),
         };
         let painter = self.paint.insert(paint).painter.clone();
-        let (this, quote_owner, click) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
-        TextView::new(&self.state)
-            .style(style(self.options.page, cx))
-            .text_size(prose::body())
-            .line_height(relative(prose::LEADING))
-            .image_source(self.image_source())
+        let this = cx.weak_entity();
+        let [diagrams, quotes, tables] = [(); 3].map(|()| this.clone());
+        self.reads(&self.state, this, style(self.options.page, cx))
             .shared_code_block_highlighter(painter)
             .code_block_actions(|block, _, cx| {
                 acts(
@@ -461,19 +506,19 @@ impl Markdown {
                 let table = table.markdown.to_string();
                 acts(None, copy("md.copy", "Copy the table", table), cx)
             })
-            .on_link_click(move |url, event, window, cx| {
-                click
-                    .update(cx, |m, cx| m.click(url, event, window, cx))
-                    .ok();
-            })
             .markdown_block_parser(|node, cx| {
-                diagram::block(node).or_else(|| quote::block(node, cx))
+                diagram::block(node)
+                    .or_else(|| quote::block(node, cx))
+                    .or_else(|| table::block(node, cx))
             })
             .markdown_block_renderer("mermaid", move |node, _, cx| {
-                diagram::diagram(&this, node, cx)
+                diagram::diagram(&diagrams, node, cx)
             })
             .markdown_block_renderer("quote", move |node, window, cx| {
-                quote::quote(&quote_owner, node, window, cx)
+                quote::quote(&quotes, node, window, cx)
+            })
+            .markdown_block_renderer("table", move |node, window, cx| {
+                table::table(&tables, node, window, cx)
             })
     }
 }
@@ -551,7 +596,8 @@ fn style(page: bool, cx: &App) -> TextViewStyle {
         )
         // Lines between the rows and no others.
         .with_table(bare.clone())
-        .with_table_cell(bare)
+        // Said here, or the columns are measured without what larger text adds to it.
+        .with_table_cell(bare.px_3())
         .with_blockquote_style(
             StyleRefinement::default()
                 .border_l(prose::QUOTE)

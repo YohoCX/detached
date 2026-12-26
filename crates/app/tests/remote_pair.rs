@@ -250,7 +250,7 @@ fn cancelling_a_pending_pairing_withdraws_it_from_the_issuing_host(cx: &mut Test
     let mut client = open_app(cx);
     let host_key = SecretKey::generate().public().to_string();
     let peer = SecretKey::generate().public().to_string();
-    let workspace = home.workspace(|w, _| w.local_id().workspace.clone());
+    let workspace = home.workspace(|w, cx| w.view(cx).local_id().workspace.clone());
     let (_accept, pipe) = host_device_pipe(&host, &peer);
     client.update(|_, cx| {
         remote::set_client_id(peer.clone(), cx);
@@ -442,7 +442,7 @@ fn paired_host_reconnects_after_restart_and_remove_survives_it(cx: &mut TestAppC
             })
         })
     });
-    assert!(app.workspace(|w, _| w.scope().id().is_local()));
+    assert!(app.workspace(|w, cx| w.view(cx).scope().id().is_local()));
     pick_place(&mut app, "Home · linux");
     pick_place(&mut app, "Disconnect…");
     assert!(has_saved_host(&mut app, &host_id));
@@ -731,7 +731,7 @@ fn a_pair_broadcast_can_revoke_the_new_device_from_another_workspace(cx: &mut Te
                 .any(|n| n.title == "New device paired: Laptop")
         }) && label(app, "notice.act").as_deref() == Some("Revoke")
     });
-    assert!(office.workspace(|w, _| w.scope().id().is_local()));
+    assert!(office.workspace(|w, cx| w.view(cx).scope().id().is_local()));
     office.click("notice.act");
     wait_until(&mut laptop, |app| {
         app.update(|_, cx| laptop_remote.read(cx).state() == &LinkState::Refused(Access::Revoked))

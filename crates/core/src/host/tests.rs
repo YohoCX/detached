@@ -85,11 +85,6 @@ fn the_cookbook_s_actions_exist_with_their_required_args() {
             &[Role::Session],
         ),
         (
-            "loop",
-            crate::playbooks::load("loop", None).unwrap(),
-            &[Role::Session],
-        ),
-        (
             "brainstorm",
             crate::playbooks::load("brainstorm", None).unwrap(),
             &[Role::Chat],
@@ -225,8 +220,6 @@ fn work_is_advertised_to_session_chats_and_requires_a_checkout_and_brief() {
             .unwrap();
         assert_eq!(actions.contains(&json!("work")), work);
         assert_eq!(actions.contains(&json!("answer")), session);
-        assert_eq!(actions.contains(&json!("resume_loop")), session);
-        assert_eq!(actions.contains(&json!("stop_loop")), session);
         let description = tool["description"].as_str().unwrap();
         assert_eq!(
             description.contains("mission conductor"),
@@ -234,17 +227,9 @@ fn work_is_advertised_to_session_chats_and_requires_a_checkout_and_brief() {
         );
     }
     let tools = server(Role::Session);
-    let stop = |args| serde_json::from_value::<Act>(json!({"action": "stop_loop", "args": args}));
-    assert!(stop(json!({"plan": "p1"})).is_ok());
-    assert!(stop(json!({"plan": "p1", "hint": "x"})).is_err());
     let answer = |args| serde_json::from_value::<Act>(json!({"action": "answer", "args": args}));
     assert!(answer(json!({"ask": "a1", "allow": false, "reason": "Not in the brief"})).is_ok());
     assert!(answer(json!({"ask": "a1"})).is_err());
-    let accept =
-        json!({"action": "resume_loop", "args": {"plan": "p1", "commit": "ab", "hint": "h"}});
-    assert!(
-        matches!(serde_json::from_value(accept), Ok(Act::ResumeLoop(r)) if r.commit.as_deref() == Some("ab"))
-    );
     let args =
         json!({"action": "work", "args": {"repo": "/checkout", "brief": "Change it\nCheck it"}});
     let answer = call(&tools, ACT, args.clone());
@@ -373,7 +358,6 @@ fn only_the_step_worker_lists_the_typed_step_report() {
     let actions = schema["result"]["tools"][1]["inputSchema"]["properties"]["action"]["enum"]
         .as_array()
         .unwrap();
-    assert!(!actions.contains(&json!("loop")) && actions.contains(&json!("resume_loop")));
     assert!(!actions.contains(&json!("report_step")));
     let mut args = json!({"action": "report_step", "args": {
         "sha": "ab".repeat(20), "summary": "Step finished"
@@ -881,7 +865,7 @@ fn broker_enforces_direct_budget_searches_cached_and_dispatches_calls() {
 }
 
 #[test]
-fn work_and_loop_accept_optional_plugins() {
+fn work_accepts_optional_plugins() {
     let work: Act = serde_json::from_value(json!({
         "action": "work",
         "args": {"brief": "Do it", "plugins": ["outline", "sentry"]}
@@ -890,33 +874,48 @@ fn work_and_loop_accept_optional_plugins() {
     let Act::Work(w) = work else { panic!() };
     assert_eq!(w.plugins, Some(vec!["outline".into(), "sentry".into()]));
 
-    let plan: Act = serde_json::from_value(json!({
-        "action": "loop",
-        "args": {
-            "repo": "/stage",
-            "branch": "feat/x",
-            "steps": [{"item": "Step 1", "check": "cargo test"}],
-            "plugins": ["outline"]
-        }
-    }))
-    .unwrap();
-    let Act::Loop(p) = plan else { panic!() };
-    assert_eq!(p.plugins, Some(vec!["outline".into()]));
-
     let listed = tools(Role::Session);
-    let schemas = listed["tools"][1]["inputSchema"]["properties"]["args"]["anyOf"]
-        .as_array()
-        .unwrap();
-    let names = listed["tools"][1]["inputSchema"]["properties"]["action"]["enum"]
-        .as_array()
-        .unwrap();
-    for action in ["work", "loop"] {
-        let idx = names.iter().position(|n| n == action).unwrap();
-        assert!(
-            schemas[idx]["properties"].get("plugins").is_some(),
-            "{action} schema missing plugins"
-        );
+    let act = &listed["tools"][1]["inputSchema"]["properties"];
+    let names = act["action"]["enum"].as_array().unwrap();
+    let i = names.iter().position(|n| n == "work").unwrap();
+    assert!(
+        act["args"]["anyOf"][i]["properties"]
+            .get("plugins")
+            .is_some()
+    );
+}
+
+/// Calls of an old conversation, and what the chats of an older host show.
+#[test]
+fn plans_and_briefs_are_offered_to_nobody_and_still_read() {
+    let old = [
+        json!({"action": "loop", "args": {"repo": "/stage", "branch": "feat/x", "steps": []}}),
+        json!({"action": "resume_loop", "args": {"plan": "p1"}}),
+        json!({"action": "stop_loop", "args": {"plan": "p1"}}),
+        json!({"action": "mission", "args": {"brief": {"goal": "Ship"}}}),
+    ];
+    for act in &old {
+        let read: Act = serde_json::from_value(act.clone()).unwrap();
+        assert!(matches!(read, Act::Gone(args) if args == act["args"]));
     }
+    for role in [
+        Role::Chat,
+        Role::Session,
+        Role::Mission,
+        Role::Worker,
+        Role::Step,
+    ] {
+        let listed = tools(role).to_string();
+        for word in ["loop", "\"mission\"", "requestId", "brief to approve"] {
+            assert!(!listed.contains(word), "{role:?} hears of {word}");
+        }
+    }
+    for name in crate::playbooks::BUILTIN_NAMES {
+        let text = crate::playbooks::load(name, None).unwrap();
+        assert!(!text.contains("loop"), "{name} tells of the old plans");
+    }
+    let work = json!({"action": "work", "args": {"brief": "Do it", "requestId": "r1"}});
+    assert!(serde_json::from_value::<Act>(work).is_ok());
 }
 
 #[test]

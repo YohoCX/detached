@@ -1,15 +1,14 @@
 //! The head of a round: its mode, subject, state and counts, then what it shows.
 
+use detached_core::backend::effort_label;
 use detached_core::council::Participant;
-use detached_core::council::record::{End, Gate, Of, Participant as RecordParticipant, Status};
+use detached_core::council::record::{Ending, Of, Participant as RecordParticipant, Status};
+use detached_core::said::Warning;
 use kit::basis::{heading, tiny};
 use kit::controls::{dot, icon_button, item, menu, menu_button, segmented, select, tip};
 
+use super::super::finding::{ended, ending, found};
 use super::*;
-
-pub(super) fn is_trust_note(w: &str) -> bool {
-    w.contains("participants run unsandboxed in orchestrator mode")
-}
 
 fn record_participant_label(p: &RecordParticipant, runs: bool) -> String {
     let state = match p.status {
@@ -24,6 +23,9 @@ fn record_participant_label(p: &RecordParticipant, runs: bool) -> String {
         model => model,
     };
     let mut label = format!("{} · {state} · {model}", p.name);
+    if !p.effort.is_empty() {
+        label.push_str(&format!(" · {}", effort_label(&p.effort)));
+    }
     if let Some(actual) = &p.actual
         && actual != &p.model
         && !p.model.is_empty()
@@ -63,20 +65,6 @@ pub(super) fn participant_label(p: &Participant) -> String {
     label
 }
 
-fn ended(end: Option<&End>) -> (&'static str, Tone) {
-    match end {
-        None | Some(End::Interrupted) => ("Interrupted", Tone::Waits),
-        Some(End::Cancelled) => ("Cancelled", Tone::Dim),
-        Some(End::Failed { .. }) => ("Failed", Tone::Bad),
-        Some(End::Done { gate }) => match gate {
-            None => ("Done", Tone::Good),
-            Some(Gate::Ship) => ("Ship", Tone::Good),
-            Some(Gate::Block) => ("Do not ship", Tone::Bad),
-            Some(Gate::Incomplete) => ("Incomplete", Tone::Waits),
-        },
-    }
-}
-
 fn lasted(run: &Run, record: Option<&State>, runs: bool) -> Option<String> {
     let ms = match record.filter(|s| s.at > 0) {
         Some(s) => {
@@ -88,25 +76,24 @@ fn lasted(run: &Run, record: Option<&State>, runs: bool) -> Option<String> {
         }
         None => run.duration_ms,
     };
-    (ms > 0).then(|| kit::fmt::took(Some(ms / 1000)))
+    (ms > 0).then(|| kit::fmt::took_ms(ms))
 }
 
 impl RunView {
-    fn state(&self, record: Option<&State>, cx: &App) -> (&'static str, Tone) {
+    fn state(&self, run: &Run, record: Option<&State>, cx: &App) -> (&'static str, Tone) {
         use live::Phase;
         match (self.live.as_ref().map(|(p, ..)| &p.read(cx).phase), record) {
             (Some(Phase::Failed(_)), _) => ("Failed", Tone::Bad),
             (Some(Phase::Running), Some(s)) if s.paused.is_some() => ("Paused", Tone::Waits),
             (Some(Phase::Preparing | Phase::Running | Phase::Ending), _) => ("Running", Tone::Runs),
-            (_, Some(s)) => ended(s.ended.as_ref()),
-            (_, None) => ("Done", Tone::Good),
+            _ => ended(ending(run, record, false).unwrap_or(Ending::Interrupted)),
         }
     }
 
     pub(super) fn head(&self, run: &Run, record: Option<&State>, cx: &Context<Self>) -> AnyElement {
         let started = record.and_then(|s| s.started.as_ref());
         let title = started.map_or(run.task.clone(), |s| mode_name(&s.mode));
-        let (state, tone) = self.state(record, cx);
+        let (state, tone) = self.state(run, record, cx);
         let name = row()
             .min_w_0()
             .child(
@@ -173,7 +160,7 @@ impl RunView {
             facts.join(" · ")
         };
         let facts = join(&[
-            Some(super::super::finding::counted(run.counts())),
+            found(run.counts(), ending(run, record, runs)),
             lasted(run, record, runs),
             Some(format!("{} tokens", kit::fmt::tokens(tokens))),
         ]);
@@ -251,7 +238,11 @@ impl RunView {
     fn more(&self, run: &Run, cx: &Context<Self>) -> impl IntoElement + use<> {
         let view = cx.entity();
         let repo = self.repo.clone();
-        let trust = run.warnings.iter().find(|w| is_trust_note(w)).cloned();
+        let notes = run.warnings.iter().filter_map(|w| match w {
+            Warning::Note(words) => Some(words.clone()),
+            _ => None,
+        });
+        let notes: Vec<_> = notes.collect();
         let more = icon_button("council.more", Icon::More, "More of this Council");
         menu_button(more, move |_| {
             let (view, repo) = (view.clone(), repo.clone());
@@ -271,12 +262,12 @@ impl RunView {
                         crate::usage::open_council(repo.clone(), window, cx);
                     },
                 ));
-            if let Some(note) = &trust {
-                m = m
-                    .line()
-                    .item(item("council.more.trust", note.clone()).disabled(true));
+            if !notes.is_empty() {
+                m = m.line();
             }
-            m
+            (notes.iter().enumerate()).fold(m, |m, (n, note)| {
+                m.item(item(("council.more.trust", n), note.clone()).disabled(true))
+            })
         })
     }
 }

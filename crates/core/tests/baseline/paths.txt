@@ -1,7 +1,6 @@
 path_base crates/app/src/chat/tabs.rs 1
 path_base crates/app/src/chat/view.rs 1
 path_base crates/app/src/chat/view/ask.rs 1
-path_base crates/app/src/chat/view/ask/mission.rs 1
 path_base crates/app/src/chat/view/ask/review.rs 1
 path_base crates/app/src/chat/view/ask/shown.rs 1
 path_base crates/app/src/chat/view/composer.rs 1
@@ -40,7 +39,6 @@ path_base crates/app/src/files/head.rs 1
 path_base crates/app/src/files/report.rs 1
 path_base crates/app/src/files/tree.rs 1
 path_base crates/app/src/files/view.rs 1
-path_base crates/app/src/forge/chip/form.rs 1
 path_base crates/app/src/forge/job_log.rs 1
 path_base crates/app/src/forge/merge.rs 1
 path_base crates/app/src/forge/mr_list.rs 1
@@ -81,7 +79,6 @@ path_base crates/app/src/search/find.rs 1
 path_base crates/app/src/search/palette.rs 1
 path_base crates/app/src/search/palette/render.rs 1
 path_base crates/app/src/sessions/archive.rs 1
-path_base crates/app/src/sessions/archive/bulk.rs 1
 path_base crates/app/src/sessions/archive/missions.rs 1
 path_base crates/app/src/sessions/archive/reader.rs 1
 path_base crates/app/src/sessions/archive/transcript.rs 1
@@ -101,6 +98,7 @@ path_base crates/app/src/settings/sharing.rs 1
 path_base crates/app/src/settings/sharing/items.rs 1
 path_base crates/app/src/settings/skills.rs 1
 path_base crates/app/src/settings/worktrees.rs 1
+path_base crates/app/src/shell/bar.rs 1
 path_base crates/app/src/shell/controls.rs 1
 path_base crates/app/src/shell/head.rs 1
 path_base crates/app/src/shell/mission.rs 1
@@ -120,8 +118,9 @@ path_base crates/app/src/usage/table.rs 1
 path_base crates/app/src/usage/view.rs 1
 path_base crates/app/src/window.rs 1
 path_component crates/app/src/appearance.rs 1
-path_dock crates/app/src/chat/mod.rs 6
-path_dock crates/app/src/chat/open.rs 7
+path_dock crates/app/src/chat/mod.rs 4
+path_dock crates/app/src/chat/open.rs 6
+path_dock crates/app/src/chat/open/ended.rs 1
 path_dock crates/app/src/chat/open/history.rs 6
 path_dock crates/app/src/chat/tabs.rs 4
 path_dock crates/app/src/chat/view/changes.rs 3
@@ -149,7 +148,7 @@ path_dock crates/app/src/files/file.rs 4
 path_dock crates/app/src/files/loose.rs 2
 path_dock crates/app/src/files/mod.rs 6
 path_dock crates/app/src/files/tree.rs 1
-path_dock crates/app/src/files/view.rs 7
+path_dock crates/app/src/files/view.rs 5
 path_dock crates/app/src/files/viewer.rs 1
 path_dock crates/app/src/forge/api.rs 1
 path_dock crates/app/src/forge/chip.rs 2
@@ -168,7 +167,6 @@ path_dock crates/app/src/plugins/ext_doc.rs 1
 path_dock crates/app/src/plugins/mod.rs 8
 path_dock crates/app/src/plugins/tab.rs 2
 path_dock crates/app/src/processes.rs 2
-path_dock crates/app/src/remote.rs 1
 path_dock crates/app/src/remote/api.rs 2
 path_dock crates/app/src/remote/register.rs 1
 path_dock crates/app/src/repos/list/menus.rs 1
@@ -181,9 +179,8 @@ path_dock crates/app/src/sessions/api.rs 2
 path_dock crates/app/src/sessions/archive.rs 1
 path_dock crates/app/src/sessions/archive/bulk.rs 1
 path_dock crates/app/src/sessions/archive/reader.rs 3
-path_dock crates/app/src/sessions/finish/drafts.rs 2
-path_dock crates/app/src/sessions/finish/plan.rs 2
-path_dock crates/app/src/sessions/finish/steps.rs 3
+path_dock crates/app/src/sessions/delete.rs 1
+path_dock crates/app/src/sessions/finish/drafts.rs 4
 path_dock crates/app/src/sessions/mission.rs 4
 path_dock crates/app/src/sessions/mod.rs 1
 path_dock crates/app/src/settings/api.rs 1
@@ -191,15 +188,16 @@ path_dock crates/app/src/settings/host.rs 2
 path_dock crates/app/src/settings/mod.rs 2
 path_dock crates/app/src/settings/updates.rs 2
 path_dock crates/app/src/shell.rs 16
+path_dock crates/app/src/shell/bar.rs 1
 path_dock crates/app/src/shell/controls.rs 10
-path_dock crates/app/src/shell/head.rs 11
-path_dock crates/app/src/shell/mission.rs 7
+path_dock crates/app/src/shell/head.rs 10
+path_dock crates/app/src/shell/mission.rs 6
 path_dock crates/app/src/shell/missions.rs 1
 path_dock crates/app/src/shell/popups/quick_look.rs 1
 path_dock crates/app/src/shell/popups/quick_look/sections.rs 1
 path_dock crates/app/src/shell/view.rs 2
-path_dock crates/app/src/terminal/api.rs 6
-path_dock crates/app/src/terminal/mod.rs 11
+path_dock crates/app/src/terminal/api.rs 3
+path_dock crates/app/src/terminal/mod.rs 9
 path_dock crates/app/src/today/work.rs 1
 path_dock crates/app/src/usage/council.rs 1
 path_dock crates/app/src/usage/mod.rs 1

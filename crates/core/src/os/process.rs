@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ProcessTree {
@@ -114,9 +114,13 @@ impl ProcessSnapshot {
     }
 }
 
+/// A sample older than this says nothing about now.
+const STALE: Duration = Duration::from_secs(30);
+
 #[derive(Default)]
 pub struct ProcessSampler {
     previous: HashMap<ProcessTree, Sample>,
+    all: Option<Sample>,
 }
 
 struct Sample {
@@ -132,10 +136,14 @@ struct Process {
 }
 
 impl ProcessSampler {
-    pub fn sample(&mut self, roots: HashSet<ProcessTree>) -> HashMap<ProcessTree, ProcessUsage> {
+    /// What each of `roots` uses, and all of them together with each process counted once.
+    pub fn sample(
+        &mut self,
+        roots: HashSet<ProcessTree>,
+    ) -> (HashMap<ProcessTree, ProcessUsage>, Option<ProcessUsage>) {
+        let (mut previous, previous_all) = (std::mem::take(&mut self.previous), self.all.take());
         if roots.is_empty() {
-            self.previous.clear();
-            return HashMap::new();
+            return Default::default();
         }
         let at = Instant::now();
         #[cfg(target_os = "linux")]
@@ -151,46 +159,48 @@ impl ProcessSampler {
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let (tree, cpu_units) = (|_| (Vec::new(), false), 1.0);
 
-        let mut previous = std::mem::take(&mut self.previous);
-        roots
-            .into_iter()
-            .filter_map(|root| {
-                let (processes, partial) = tree(root);
-                if processes.is_empty() && !partial {
-                    return None;
-                }
-                let usage = self.record(
-                    root,
-                    at,
-                    (processes, partial),
-                    previous.remove(&root),
-                    cpu_units,
-                );
-                Some((root, usage))
-            })
-            .collect()
-    }
-
-    fn record(
-        &mut self,
-        root: ProcessTree,
-        at: Instant,
-        (processes, unavailable): (Vec<Process>, bool),
-        previous: Option<Sample>,
-        cpu_units: f64,
-    ) -> ProcessUsage {
-        let memory_bytes = processes.iter().map(|p| p.memory).sum();
-        let cpu = processes.into_iter().map(|p| (p.id, p.cpu)).collect();
-        let sample = Sample { at, cpu };
-        let (cpu_percent, incomplete_cpu) =
-            previous.map_or((None, false), |prev| sample.cpu_since(&prev, cpu_units));
-        self.previous.insert(root, sample);
-        ProcessUsage {
-            cpu_percent,
-            memory_bytes,
-            partial: unavailable || incomplete_cpu,
+        let mut each = HashMap::new();
+        let (mut all, mut all_partial) = (HashMap::new(), false);
+        for root in roots {
+            let (processes, partial) = tree(root);
+            if processes.is_empty() && !partial {
+                continue;
+            }
+            all.extend(processes.iter().map(|p| (p.id, *p)));
+            all_partial |= partial;
+            let (usage, sample) =
+                measure(at, (processes, partial), previous.remove(&root), cpu_units);
+            self.previous.insert(root, sample);
+            each.insert(root, usage);
         }
+        if each.is_empty() {
+            return Default::default();
+        }
+        let all = (all.into_values().collect(), all_partial);
+        let (usage, sample) = measure(at, all, previous_all, cpu_units);
+        self.all = Some(sample);
+        (each, Some(usage))
     }
+}
+
+fn measure(
+    at: Instant,
+    (processes, unavailable): (Vec<Process>, bool),
+    previous: Option<Sample>,
+    cpu_units: f64,
+) -> (ProcessUsage, Sample) {
+    let memory_bytes = processes.iter().map(|p| p.memory).sum();
+    let cpu = processes.into_iter().map(|p| (p.id, p.cpu)).collect();
+    let sample = Sample { at, cpu };
+    let previous = previous.filter(|prev| at.duration_since(prev.at) < STALE);
+    let (cpu_percent, incomplete_cpu) =
+        previous.map_or((None, false), |prev| sample.cpu_since(&prev, cpu_units));
+    let usage = ProcessUsage {
+        cpu_percent,
+        memory_bytes,
+        partial: unavailable || incomplete_cpu,
+    };
+    (usage, sample)
 }
 
 impl Sample {
@@ -612,7 +622,6 @@ mod mac {
 mod tests {
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;
-    use std::time::Duration;
 
     use super::*;
 
@@ -701,17 +710,15 @@ mod tests {
                 memory: 50,
             })
             .to_vec();
-        let mut sampler = ProcessSampler::default();
-        let usage = sampler.record(
-            root,
-            at + Duration::from_secs(1),
-            (processes, false),
-            Some(previous),
-            100.0,
-        );
+        let after = |secs, previous| {
+            let at = at + Duration::from_secs(secs);
+            measure(at, (processes.clone(), false), Some(previous), 100.0)
+        };
+        let (usage, sample) = after(1, previous);
         assert_eq!(usage.cpu_percent, Some(150));
         assert_eq!(usage.memory_bytes, 150);
         assert!(usage.partial);
+        assert_eq!(after(3600, sample).0.cpu_percent, None);
     }
 
     #[test]
@@ -729,7 +736,7 @@ mod tests {
         let orphan = ProcessTree::new(pid).unwrap();
         let was_descendant = root.descendants().any(|p| p == orphan);
         let mut sampler = ProcessSampler::default();
-        let usage = sampler.sample(HashSet::from([root]));
+        let (usage, _) = sampler.sample(HashSet::from([root]));
         orphan.signal(libc::SIGTERM);
         drop(child.stdin.take());
         child.wait().unwrap();
@@ -757,13 +764,16 @@ mod tests {
         assert!(pids.contains(&root.pid));
         assert!(pids.contains(&descendant.pid));
         let mut sampler = ProcessSampler::default();
-        let usage = sampler.sample(HashSet::from([root]));
+        let (usage, all) = sampler.sample(HashSet::from([root, descendant]));
         drop(child.stdin.take());
         child.wait().unwrap();
         assert_ne!(root, descendant);
         assert!(sampler.previous[&root].cpu.contains_key(&descendant));
         assert!(usage[&root].memory_bytes > 0);
         assert_eq!(usage[&root].cpu_percent, None);
-        assert!(sampler.sample(HashSet::from([root])).is_empty());
+        // The child is in both trees and counts once in the sum.
+        let twice = usage[&root].memory_bytes + usage[&descendant].memory_bytes;
+        assert!(all.unwrap().memory_bytes < twice);
+        assert!(sampler.sample(HashSet::from([root])).0.is_empty());
     }
 }

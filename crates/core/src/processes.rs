@@ -1,6 +1,7 @@
 //! Defined processes: a repo's definitions, a store kind, and their runs on a PTY with the login
 //! environment and their env profile, the log plain text with the profile's values redacted.
 
+use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -16,14 +17,14 @@ use crate::state::{AppState, Cancel};
 use crate::store::{self, Item, Kind, RepoStore, Scope};
 
 pub mod gate;
+mod lines;
 mod run;
 pub mod scripts;
 
 const EXT: &str = ".toml";
-/// A line longer than this keeps its start alone.
-const LINE: usize = 16 * 1024;
 pub use crate::redact::REDACTED;
 pub(crate) use crate::redact::{redact_str, redactions};
+use lines::Lines;
 
 /// What agents may do with a process.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -54,12 +55,52 @@ pub struct Definition {
     pub agents: Agents,
 }
 
+/// Why a definition cannot run. Other machines read it as its words.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum Unusable {
+    NotAccepted,
+    Broken(String),
+}
+
+const NOT_ACCEPTED: &str = "Accept it on the Sharing page first.";
+
+impl fmt::Display for Unusable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotAccepted => NOT_ACCEPTED,
+            Self::Broken(why) => why,
+        })
+    }
+}
+
+impl From<String> for Unusable {
+    fn from(why: String) -> Self {
+        match why == NOT_ACCEPTED {
+            true => Self::NotAccepted,
+            false => Self::Broken(why),
+        }
+    }
+}
+
+impl From<Error> for Unusable {
+    fn from(why: Error) -> Self {
+        Self::Broken(why.to_string())
+    }
+}
+
+impl From<Unusable> for String {
+    fn from(why: Unusable) -> Self {
+        why.to_string()
+    }
+}
+
 /// A definition as the repo's store lists it; one that does not load says why.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Entry {
     pub name: String,
     pub item: Item,
-    pub def: std::result::Result<Definition, String>,
+    pub def: std::result::Result<Definition, Unusable>,
 }
 
 /// `repo`'s definitions, each the one that overrides the others of its name.
@@ -80,18 +121,25 @@ pub fn list(state: &AppState, repo: &Path) -> Result<Vec<Entry>> {
     Ok(repo_defaults::with_check(state, repo, found))
 }
 
-pub(crate) fn load(item: &Item) -> std::result::Result<Definition, String> {
+pub(crate) fn load(item: &Item) -> std::result::Result<Definition, Unusable> {
     if !item.trusted {
-        return Err("Accept it on the Sharing page first.".into());
+        return Err(Unusable::NotAccepted);
     }
-    let (files, links) = store::read(&item.path, false).map_err(|e| e.to_string())?;
+    let (files, links) = store::read(&item.path, false)?;
     match files.get(Path::new("")) {
         Some(text) if store::hash(&files, &links) == item.hash => {
-            toml::from_slice(text).map_err(|e| e.to_string())
+            toml::from_slice(text).map_err(|e| Unusable::Broken(misread(&item.name, text, &e)))
         }
-        Some(_) => Err("It changed while loading.".into()),
-        None => Err("A definition is one file.".into()),
+        Some(_) => Err(Unusable::Broken("It changed while loading.".into())),
+        None => Err(Unusable::Broken("A definition is one file.".into())),
     }
+}
+
+/// The error in one line, without the drawing of the text it stands in.
+fn misread(name: &str, text: &[u8], e: &toml::de::Error) -> String {
+    let before = &text[..e.span().map_or(0, |at| at.start)];
+    let line = before.iter().filter(|b| **b == b'\n').count() + 1;
+    format!("{name}, line {line}: {}", e.message())
 }
 
 /// The definition `name` of `repo`, once it loads.
@@ -329,18 +377,7 @@ fn start_run(
         ..Default::default()
     };
     if local_git || def.name == gate::NAME {
-        let trust = crate::council::marks::checkout(state, repo)?;
-        if !trust.trusted {
-            let what = if def.name == gate::NAME {
-                "The check"
-            } else {
-                "The plan step"
-            };
-            return Err(Error::Other(format!(
-                "{what} needs a trusted checkout: {}.",
-                trust.why
-            )));
-        }
+        crate::council::marks::require(state, repo)?;
     }
     if let Some(cancel) = cancel {
         crate::git::worktree::cancelled(cancel)?;
@@ -413,118 +450,9 @@ impl Drop for Run {
     }
 }
 
-/// Output cut into lines, each plain and redacted. A line past `LINE` keeps its start, redacted
-/// over `LINE` and the longest value, so a value begun before the cut is redacted whole.
-struct Lines {
-    pending: Vec<u8>,
-    /// The rest of a cut line, dropped up to its newline.
-    skipping: bool,
-    redact: Vec<String>,
-    ready: Option<Regex>,
-}
-
-impl Lines {
-    fn feed(&mut self, bytes: &[u8], out: &dyn Fn(Output)) {
-        self.pending.extend_from_slice(bytes);
-        let window = LINE + self.redact.first().map_or(0, String::len);
-        loop {
-            match self.pending.iter().position(|&b| b == b'\n') {
-                Some(i) => {
-                    let line: Vec<u8> = self.pending.drain(..=i).collect();
-                    if !std::mem::take(&mut self.skipping) {
-                        self.emit(&line[..i], true, out);
-                    }
-                }
-                None if self.skipping => return self.pending.clear(),
-                None if self.pending.len() >= window => {
-                    let line = std::mem::take(&mut self.pending);
-                    self.emit(&line, false, out);
-                    self.skipping = true;
-                    return;
-                }
-                None => return,
-            }
-        }
-    }
-
-    fn flush(&mut self, out: &dyn Fn(Output)) {
-        let line = std::mem::take(&mut self.pending);
-        if !line.is_empty() && !self.skipping {
-            self.emit(&line, true, out);
-        }
-    }
-
-    /// `raw` redacted before and after its escapes go, since a value may hold an escape's place,
-    /// and only then trimmed. `whole` is false for a line's start, whose end may hold the start of
-    /// a value.
-    fn emit(&mut self, raw: &[u8], whole: bool, out: &dyn Fn(Output)) {
-        let text = String::from_utf8_lossy(raw);
-        let ready = (self.ready.as_ref()).is_some_and(|r| r.is_match(&tidy(&strip(&text))));
-        let mut line = self.redacted(&strip(&self.redacted(&text)));
-        if !whole {
-            self.mask_tail(&mut line);
-        }
-        let mut line = tidy(&line);
-        if !whole || line.len() > LINE {
-            let mut cut = LINE.min(line.len());
-            while !line.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            line.truncate(cut);
-            line.push_str(" … (line cut)");
-        }
-        out(Output::Line(line));
-        if ready {
-            self.ready = None;
-            out(Output::Ready);
-        }
-    }
-
-    fn redacted(&self, text: &str) -> String {
-        redact_str(text, &self.redact)
-    }
-
-    /// Redacts the longest end of `line` that a value starts with.
-    fn mask_tail(&self, line: &mut String) {
-        let starts = |v: &String| {
-            (1..v.len())
-                .rev()
-                .find(|&k| v.is_char_boundary(k) && line.ends_with(&v[..k]))
-        };
-        if let Some(k) = self.redact.iter().filter_map(starts).max() {
-            line.truncate(line.len() - k);
-            line.push_str(REDACTED);
-        }
-    }
-}
-
-/// `line` without terminal escapes and the control characters but tab and carriage return.
-fn strip(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut chars = line.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\x1b' => match chars.next() {
-                Some('[') => _ = chars.find(|c| ('@'..='~').contains(c)),
-                Some(']') => _ = chars.find(|&c| c == '\x07' || c == '\x1b'),
-                _ => {}
-            },
-            '\t' | '\r' => out.push(c),
-            c if c.is_control() => {}
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// `line` without what a carriage return overwrote and its trailing blanks.
-fn tidy(line: &str) -> String {
-    let line = line.trim_end_matches('\r').rsplit('\r').next();
-    line.unwrap_or_default().trim_end().to_string()
-}
-
 #[cfg(test)]
 mod tests {
+    use super::lines::{LINE, strip, tidy};
     use std::sync::mpsc;
 
     use super::*;

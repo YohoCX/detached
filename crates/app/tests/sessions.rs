@@ -1,13 +1,14 @@
 use crate::archive;
 use crate::common::*;
 use detached_app::{actions, panel};
-#[cfg(unix)]
 use detached_core::git::worktree::RECIPE;
 use detached_core::sessions;
 #[cfg(unix)]
 use detached_core::store::{Kind, RepoStore};
+use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext};
+use kernel::calls::ScopeId;
 use kernel::doc::{Doc, Location};
 use kernel::ui_state;
 use serde_json::json;
@@ -113,10 +114,13 @@ fn the_mission_names_others_that_conflict_with_it_and_the_order_to_merge(cx: &mu
     let row = app.find(first).unwrap();
     let words = format!("{:?} {:?}", row.label(), row.description());
     assert!(words.contains("SameFile, Alpha, Conflict"), "{words}");
+    assert!(words.contains("shared.txt:2"), "{words}");
     assert!(app.find(("mission.overlap", 1usize)).is_none());
 
     app.click(first);
-    wait_until(app, |app| app.workspace(|w, _| w.session_id() == sets[2]));
+    wait_until(app, |app| {
+        app.workspace(|w, cx| w.view(cx).session_id() == sets[2])
+    });
 
     mission(app, &sets[1]);
     wait_until(app, |app| {
@@ -287,7 +291,7 @@ fn the_list_switches_the_tree_go_to_file_and_find_to_the_session_members(cx: &mu
     let named = cx
         .find(SharedString::from(format!("sessions.row.{id}")))
         .unwrap();
-    assert_eq!(named.label(), Some("Renewal"));
+    assert!(named.label().is_some_and(|l| l.starts_with("Renewal")));
     open_all(cx);
     let title = label(cx, "title.session");
     assert_eq!(title.as_deref(), Some("All repositories"));
@@ -311,7 +315,7 @@ fn the_list_switches_the_tree_go_to_file_and_find_to_the_session_members(cx: &mu
     assert!(cx.find(("palette.row", 1usize)).is_none());
     cx.press("enter");
     let is_linked = cx.workspace(
-        |w, _| matches!(w.shown(), Some(Doc::File(loc)) if loc.repo.ends_with("api-topic")),
+        |w, cx| matches!(w.view(cx).shown(), Some(Doc::File(loc)) if loc.repo.ends_with("api-topic")),
     );
     assert!(is_linked);
     wait_until(cx, |cx| {
@@ -355,11 +359,31 @@ fn adopts_one_worktree_per_repo_and_keeps_the_name_editable(cx: &mut TestAppCont
                 &second.display().to_string(),
             ],
         );
+        std::fs::write(second.join("draft"), "").unwrap();
     });
     open_all(cx);
+    let asked = |cx: &mut VisualTestContext| {
+        wait_until(cx, |cx| cx.find(("sessions.candidate", 1usize)).is_some());
+    };
+    cx.click("page.repositories");
+    cx.click("repositories.more");
+    cx.click("session.adopt");
+    asked(cx);
+    cx.press("escape");
+    cx.update(|_, cx| detached_app::settings::open(cx, "workspace"));
+    wait_until(cx, |cx| cx.find("settings.workspace.adopt.go").is_some());
+    reveal_setting(cx, "settings.workspace.adopt.go");
+    cx.click("settings.workspace.adopt.go");
+    asked(cx);
+    cx.press("escape");
+    open_all(cx);
     cx.click("mission.more");
-    cx.click("adopt");
-    wait_until(cx, |cx| cx.find(("sessions.candidate", 1usize)).is_some());
+    cx.click("session.adopt");
+    asked(cx);
+    let says = |cx: &mut VisualTestContext, words: &str| {
+        cx.update(|w, _| texts(w).iter().any(|t| t.text() == words))
+    };
+    assert!(says(cx, "1 file not committed") && says(cx, "No changes"));
     let mut candidate = |name: &str| {
         (0usize..2)
             .map(|i| ("sessions.candidate", i))
@@ -374,7 +398,9 @@ fn adopts_one_worktree_per_repo_and_keeps_the_name_editable(cx: &mut TestAppCont
     assert_eq!(cx.find(topic).unwrap().checked(), Some(false));
     assert_eq!(cx.find(other).unwrap().checked(), Some(true));
     cx.click("sessions.submit");
-    wait_until(cx, |cx| cx.workspace(|w, _| w.session_name() == "Release"));
+    wait_until(cx, |cx| {
+        cx.workspace(|w, cx| w.view(cx).session_name() == "Release")
+    });
     assert!(cx.find("sessions.provision").is_none());
     assert!(cx.find("sessions.sheet").is_none());
     let ws = workspace(&cx.sb);
@@ -393,7 +419,7 @@ fn adopts_one_worktree_per_repo_and_keeps_the_name_editable(cx: &mut TestAppCont
     cx.input("Next release");
     cx.press("enter");
     wait_until(cx, |cx| {
-        cx.workspace(|w, _| w.session_name() == "Next release")
+        cx.workspace(|w, cx| w.view(cx).session_name() == "Next release")
     });
     let renamed = sessions::list(&cx.sb.state, &ws).unwrap().sets;
     assert_eq!(renamed.len(), 1);
@@ -434,7 +460,7 @@ fn the_worktree_picker_leaves_the_mission_or_opens_the_one_it_made(cx: &mut Test
     app.press("escape");
     assert!(app.find("sessions.sheet").is_none());
     assert!(app.find("sessions.provision").is_none());
-    assert!(app.workspace(|w, _| w.session_id() == original));
+    assert!(app.workspace(|w, cx| w.view(cx).session_id() == original));
 
     app.update(|w, cx| detached_app::actions::dispatch(w, cx, "session.adopt"));
     wait_until(app, |cx| cx.find(("sessions.candidate", 0usize)).is_some());
@@ -446,7 +472,7 @@ fn the_worktree_picker_leaves_the_mission_or_opens_the_one_it_made(cx: &mut Test
     app.click(api);
     app.click("sessions.submit");
     wait_until(app, |cx| {
-        cx.workspace(|w, _| w.session_name() == "Imported")
+        cx.workspace(|w, cx| w.view(cx).session_name() == "Imported")
     });
     assert!(app.find("sessions.sheet").is_none());
     assert!(app.find("sessions.provision").is_none());
@@ -489,14 +515,18 @@ fn mission_of_api(cx: &mut TestAppContext, more: impl FnOnce(&Sandbox)) -> (Test
     (app, id)
 }
 
-/// The sheet that adds a repository, with `web` picked.
-fn add_form(app: &mut VisualTestContext) {
+fn add_web(app: &mut VisualTestContext) {
     session_menu(app, "add");
     wait_until(app, |cx| cx.find(("sessions.repository", 0usize)).is_some());
     let web = (0usize..9)
         .map(|i| ("sessions.repository", i))
         .find(|id| label(app, *id).as_deref() == Some("web"));
     app.click(web.unwrap());
+}
+
+/// The sheet that adds a repository, with `web` picked.
+fn add_form(app: &mut VisualTestContext) {
+    add_web(app);
     wait_until(app, |cx| ready(cx, "sessions.create.submit"));
 }
 
@@ -512,17 +542,16 @@ fn the_base_picker_keeps_the_remote_ref_when_a_tag_has_the_same_name(cx: &mut Te
     });
     add_form(app);
     app.click(("sessions.customize", 0usize));
-    wait_until(app, |cx| cx.find(("sessions.basePicker", 0usize)).is_some());
-    app.click(("sessions.basePicker", 0usize));
-    let mut bases = (0usize..9).map(|n| ("sessions.base.pick", n));
-    wait_until(app, |cx| cx.find(("sessions.base.pick", 0usize)).is_some());
-    let pick = bases.find(|id| label(app, *id).as_deref() == Some("origin/release"));
-    app.click(pick.unwrap());
+    app.click(("sessions.base", 0usize));
+    pick_branch(app, "origin/release");
     wait_until(app, |cx| {
-        label(cx, ("sessions.basePicker", 0usize)).as_deref() == Some("origin/release")
+        label(cx, ("sessions.base", 0usize)).as_deref() == Some("origin/release")
+            && ready(cx, "sessions.create.submit")
     });
     app.click("sessions.create.submit");
-    wait_until(app, |cx| cx.workspace(|w, _| w.session_repos().len() == 2));
+    wait_until(app, |cx| {
+        cx.workspace(|w, cx| w.view(cx).session_repos().len() == 2)
+    });
     let set = sessions::get(&app.sb.state, &workspace(&app.sb), id).unwrap();
     let member = &set.members[1];
     assert_eq!(member.base.as_deref(), Some("refs/remotes/origin/release"));
@@ -569,7 +598,7 @@ fn a_mission_takes_a_repository_and_comes_back_from_history_with_its_file(cx: &m
     add_form(&mut app);
     app.click("sessions.create.submit");
     wait_until(&mut app, |cx| {
-        cx.workspace(|w, _| w.session_repos().len() == 2)
+        cx.workspace(|w, cx| w.view(cx).session_repos().len() == 2)
     });
     let set = sessions::list(&app.sb.state, &ws).unwrap().sets.remove(0);
     assert_eq!(set.members.len(), 2);
@@ -650,26 +679,30 @@ fn a_mission_takes_a_repository_and_comes_back_from_history_with_its_file(cx: &m
     let remove = |app: &mut VisualTestContext| {
         archive::act(app, "Banner copy", "history.removeTrees");
         wait_until(app, |cx| {
-            cx.find("sessions.remove.clean")
-                .is_some_and(|e| e.disabled().is_none())
+            cx.find("trees.go").is_some_and(|e| e.disabled().is_none())
         });
     };
     remove(&mut app);
     app.press("escape");
-    assert!(app.find("sessions.provision").is_none());
+    assert!(app.find("trees.sheet").is_none());
     remove(&mut app);
-    app.click("sessions.remove.clean");
+    app.click("trees.go");
     let web = PathBuf::from(&set.members[1].path);
-    wait_until(&mut app, |cx| {
-        cx.find(("sessions.cleanup.removed", 0usize)).is_some()
-    });
+    let gone = |cx: &mut VisualTestContext| {
+        let row = cx.find(("trees.row", 1usize));
+        row.is_some_and(|row| row.label().unwrap().ends_with(": Removed"))
+    };
+    wait_until(&mut app, gone);
     assert!(!web.exists());
+    // The one with a draft waits for its own answer.
+    assert!(app.find(("trees.force", 0usize)).is_some());
     assert!(PathBuf::from(api).join("draft.txt").exists());
-    app.click("sessions.provision.cancel");
-    wait_until(&mut app, |cx| cx.find("sessions.provision").is_none());
+    app.click("trees.cancel");
+    wait_until(&mut app, |cx| cx.find("trees.sheet").is_none());
     wait_until(&mut app, |cx| {
-        cx.workspace(|w, _| {
-            w.sessions()
+        cx.workspace(|w, cx| {
+            w.view(cx)
+                .sessions()
                 .iter()
                 .any(|s| s.id == set.id && !s.members[1].state.usable())
         })
@@ -693,7 +726,7 @@ fn a_terminal_moves_live_and_restarts_in_its_pane_and_worktree(cx: &mut TestAppC
     let app = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
     });
-    let cwd = app.workspace(|w, _| w.session_repos()[0].path.clone());
+    let cwd = app.workspace(|w, cx| w.view(cx).session_repos()[0].path.clone());
     app.update(|_, cx| {
         Workspace::global(cx).update(cx, |w, cx| {
             w.show_tab(
@@ -701,6 +734,7 @@ fn a_terminal_moves_live_and_restarts_in_its_pane_and_worktree(cx: &mut TestAppC
                     id: 0,
                     cwd: cwd.clone(),
                     title: None,
+                    hosted: None,
                 },
                 true,
                 cx,
@@ -828,7 +862,7 @@ fn the_tab_switcher_goes_between_the_tabs_of_the_panel(cx: &mut TestAppContext) 
     let app = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
     });
-    let repo = app.workspace(|w, _| w.session_repos()[0].path.clone());
+    let repo = app.workspace(|w, cx| w.view(cx).session_repos()[0].path.clone());
     app.update(|w, cx| panel::open_tool("mission", w, cx));
     app.workspace(|w, cx| {
         w.show_tab(
@@ -926,7 +960,7 @@ fn a_file_view_saves_its_cursor_and_scroll_in_its_session_layout(cx: &mut TestAp
             .collect();
         sb.commit_files(&path, "long file", [("long.txt", text)]);
     });
-    let repo = app.workspace(|w, _| w.session_repos()[0].path.clone());
+    let repo = app.workspace(|w, cx| w.view(cx).session_repos()[0].path.clone());
     app.workspace(|w, cx| {
         w.show_tab(
             Doc::File(Location {
@@ -1011,7 +1045,7 @@ fn archiving_refuses_a_live_chat_process_and_terminal_on_its_member(cx: &mut Tes
             label(app, "sessions.provision.error").is_some_and(|s| s.contains(reason)),
             "{reason}"
         );
-        assert!(app.workspace(|w, _| w.session_name() == "Active"));
+        assert!(app.workspace(|w, cx| w.view(cx).session_name() == "Active"));
         assert!(app.find("history.page").is_none());
         app.click("sessions.provision.cancel");
     };
@@ -1034,22 +1068,22 @@ fn archiving_refuses_a_live_chat_process_and_terminal_on_its_member(cx: &mut Tes
     wait_until(&mut app, running);
     app.update(|w, cx| panel::open_tool("mission", w, cx));
     let service = ("mission.service", 0usize);
-    wait_until(&mut app, |app| app.find(service).is_some());
+    wait_until(&mut app, |app| {
+        row_texts(app, service) == ["serve", "Running"]
+    });
     refused(&mut app, "serve is running");
     app.update(|_, cx| kernel::proc::stop(cx, &path, "serve", false).detach());
     wait_until(&mut app, |cx| !running(cx));
 
-    let shell = app.update(|window, cx| {
-        Terminals::global(cx).update(cx, |t, cx| {
-            t.open_docked(PathBuf::from(&path), window, cx).unwrap()
-        })
+    let shell = app.update(|_, cx| {
+        Terminals::global(cx).update(cx, |t, cx| t.open_docked(PathBuf::from(&path), cx).unwrap())
     });
     wait_until(&mut app, |cx| {
         cx.update(|_, cx| shell.read(cx).pty_id().is_some() && !shell.read(cx).running())
     });
     open_archive_menu(&mut app);
     wait_until(&mut app, |cx| {
-        cx.workspace(|w, _| w.session_id() == sessions::MAIN)
+        cx.workspace(|w, cx| w.view(cx).session_id() == sessions::MAIN)
     });
     assert!(app.find("sessions.provision").is_none());
     assert!(PathBuf::from(&path).is_dir());
@@ -1083,8 +1117,9 @@ fn session_rails_restore_each_sessions_active_tab(cx: &mut TestAppContext) {
     };
     let assert_active = |app: &mut TestApp, session: &str, doc: &Doc, tab| {
         wait_until(app, |app| {
-            app.workspace(|w, _| w.session_id() == session && w.shown() == Some(doc))
-                && app.find(tab).is_some_and(|e| e.selected() == Some(true))
+            app.workspace(|w, cx| {
+                w.view(cx).session_id() == session && w.view(cx).shown() == Some(doc)
+            }) && app.find(tab).is_some_and(|e| e.selected() == Some(true))
         });
     };
     open_all(app);
@@ -1094,7 +1129,9 @@ fn session_rails_restore_each_sessions_active_tab(cx: &mut TestAppContext) {
     let row = SharedString::from(format!("sessions.row.{named}"));
     app.click(row.clone());
     wait_until(app, |app| {
-        app.workspace(|w, _| w.session_id() == named && matches!(w.shown(), Some(Doc::Chat { .. })))
+        app.workspace(|w, cx| {
+            w.view(cx).session_id() == named && matches!(w.view(cx).shown(), Some(Doc::Chat { .. }))
+        })
     });
     let topic = show_file(app, "api-topic", "api-topic.txt");
     assert_active(app, &named, &topic, "doc.file.api-topic.txt");
@@ -1140,13 +1177,18 @@ fn revealing_a_background_document_restores_its_session_and_existing_tab(cx: &mu
     wait_until(&mut app, |cx| cx.find("doc.file.api-topic.txt").is_some());
     open_all(&mut app);
     assert!(app.find("doc.file.api-topic.txt").is_none());
-    app.workspace(|w, cx| w.show_in_session(ws, named.clone(), doc.clone(), cx));
+    app.workspace(|w, cx| {
+        w.show_in_scope(ScopeId::local(ws), named.clone(), doc.clone(), false, cx);
+    });
     wait_until(&mut app, |cx| {
         cx.find("doc.file.api-topic.txt")
             .is_some_and(|e| e.selected() == Some(true))
     });
     assert!(in_list(&mut app, &named));
-    assert_eq!(app.workspace(|w, _| w.shown().cloned()), Some(doc));
+    assert_eq!(
+        app.workspace(|w, cx| w.view(cx).shown().cloned()),
+        Some(doc)
+    );
 }
 
 #[gpui_kit::test]
@@ -1196,7 +1238,7 @@ fn the_switcher_finds_a_session_by_mr_and_prefills_an_unmatched_name(cx: &mut Te
         });
         app.press("enter");
         wait_until(app, |app| {
-            app.workspace(|w, _| w.session_id() == set.id)
+            app.workspace(|w, cx| w.view(cx).session_id() == set.id)
                 && app.find("chat.welcome").is_some_and(|e| e.visible())
         });
     }
@@ -1209,6 +1251,36 @@ fn the_switcher_finds_a_session_by_mr_and_prefills_an_unmatched_name(cx: &mut Te
     app.press("enter");
     wait_until(app, |app| {
         text_in(app, "today.field").is_some_and(|e| e.value() == Some("Unmatched draft"))
+    });
+}
+
+#[gpui_kit::test]
+fn a_recipe_is_looked_at_over_the_sheet_that_waits_for_it(cx: &mut TestAppContext) {
+    let mut set = None;
+    let app = &mut open_app_with(cx, |sb| {
+        let tree = checkout(sb, "api");
+        let web = repo(sb, "web");
+        let recipe = web.join(".detached/recipes");
+        std::fs::create_dir_all(&recipe).unwrap();
+        std::fs::write(recipe.join(RECIPE), "install = \"true\"\n").unwrap();
+        let trees = [tree.display().to_string()];
+        set = Some(sessions::adopt(&sb.state, &workspace(sb), "Topic", &trees).unwrap());
+    });
+    enter_room(app, &set.unwrap().id);
+    add_web(app);
+    let trust = ("sessions.trust", 0usize);
+    wait_until(app, |app| app.find(trust).is_some());
+    app.click(trust);
+    let accept = "sharing.recipes.worktree.toml.Shared.accept";
+    wait_until(app, |app| app.find(accept).is_some());
+    assert!(app.find("sessions.create.submit").is_none());
+    app.click(accept);
+    reveal_setting(app, "sharing.recipes.worktree.toml.Shared.confirm");
+    app.click("sharing.recipes.worktree.toml.Shared.confirm");
+    wait_until(app, |app| app.find(accept).is_none());
+    app.press("escape");
+    wait_until(app, |app| {
+        ready(app, "sessions.create.submit") && app.find(trust).is_none()
     });
 }
 
@@ -1277,7 +1349,7 @@ fn a_mission_on_a_host_takes_a_repository_is_renamed_and_archived_there(cx: &mut
     add_form(app);
     app.click("sessions.create.submit");
     wait_until(app, |app| {
-        app.workspace(|w, _| w.session_repos().len() == 2)
+        app.workspace(|w, cx| w.view(cx).session_repos().len() == 2)
     });
     let set = sessions::get(&core, &home, &id).unwrap();
     let tree = PathBuf::from(&set.members[1].path);
@@ -1288,7 +1360,7 @@ fn a_mission_on_a_host_takes_a_repository_is_renamed_and_archived_there(cx: &mut
     app.input("Remote fix renamed");
     app.press("enter");
     wait_until(app, |app| {
-        app.workspace(|w, _| w.session_name() == "Remote fix renamed")
+        app.workspace(|w, cx| w.view(cx).session_name() == "Remote fix renamed")
     });
     assert_eq!(
         sessions::get(&core, &home, &id).unwrap().name,
@@ -1298,7 +1370,7 @@ fn a_mission_on_a_host_takes_a_repository_is_renamed_and_archived_there(cx: &mut
     open_archive_menu(app);
     let name = "Remote fix renamed";
     wait_until(app, |app| {
-        app.workspace(|w, _| w.session_id() == sessions::MAIN)
+        app.workspace(|w, cx| w.view(cx).session_id() == sessions::MAIN)
     });
     archive::history(app);
     wait_until(app, |app| archive::row(app, name).is_some());
@@ -1315,19 +1387,16 @@ fn a_mission_on_a_host_takes_a_repository_is_renamed_and_archived_there(cx: &mut
     app.click(("history.mission", row));
     app.click("history.removeTrees");
     wait_until(app, |app| {
-        app.find("sessions.remove.clean")
-            .is_some_and(|e| e.disabled().is_none())
+        app.find("trees.go").is_some_and(|e| e.disabled().is_none())
     });
-    app.click("sessions.remove.clean");
-    wait_until(app, |app| {
-        app.find(("sessions.cleanup.removed", 0usize)).is_some()
-    });
+    app.click("trees.go");
+    wait_until(app, |app| app.find("trees.sheet").is_none());
     assert!(!tree.exists());
-    app.click("sessions.provision.cancel");
     // The host's session list lands after the cleanup's reply; a stale row resumes without the recreate step.
     wait_until(app, |app| {
-        app.workspace(|w, _| {
-            w.sessions()
+        app.workspace(|w, cx| {
+            w.view(cx)
+                .sessions()
                 .iter()
                 .any(|s| s.id == id && s.members.iter().any(|m| !m.state.usable()))
         })
@@ -1335,7 +1404,9 @@ fn a_mission_on_a_host_takes_a_repository_is_renamed_and_archived_there(cx: &mut
     app.click("history.bringBack");
     wait_until(app, |app| app.find("sessions.resume.confirm").is_some());
     app.click("sessions.resume.confirm");
-    wait_until(app, |app| app.workspace(|w, _| w.session_id() == id));
+    wait_until(app, |app| {
+        app.workspace(|w, cx| w.view(cx).session_id() == id)
+    });
     assert!(tree.is_dir());
     assert!(
         sessions::list(&app.sb.state, &workspace(&app.sb))
@@ -1377,7 +1448,7 @@ fn archive_and_rename_are_unavailable_in_main_checkouts(cx: &mut TestAppContext)
         assert!(app.find("palette.query").is_some());
         assert!(app.find("sessions.provision").is_none() && app.find("sessions.sheet").is_none());
         app.press("escape");
-        assert!(app.workspace(|w, _| w.session_id() == sessions::MAIN));
+        assert!(app.workspace(|w, cx| w.view(cx).session_id() == sessions::MAIN));
     }
 }
 
@@ -1534,8 +1605,9 @@ fn session_modals_and_archive_delete_sheet_pin_footers_at_the_smallest_size_with
     wait_until(app, |cx| cx.find("sessions.sheet").is_none());
 
     // 2. Non-New provision modal (Add repository with multiple repos) pins Cancel / Add.
-    let active_id = app.workspace(|w, _| {
-        w.sessions()
+    let active_id = app.workspace(|w, cx| {
+        w.view(cx)
+            .sessions()
             .iter()
             .find(|s| s.name == "Active session")
             .unwrap()
@@ -1556,7 +1628,7 @@ fn session_modals_and_archive_delete_sheet_pin_footers_at_the_smallest_size_with
     app.click("history.more");
     app.click("history.deleteOld");
     app.click("history.deleteAll");
-    wait_until(app, |cx| cx.find("history.sheet.delete").is_some());
-    assert_reachable(app, "history.sheet.cancel");
-    assert_reachable(app, "history.sheet.delete");
+    wait_until(app, |cx| ready(cx, "sessions.delete.confirm"));
+    assert_reachable(app, "sessions.delete.cancel");
+    assert_reachable(app, "sessions.delete.confirm");
 }

@@ -31,6 +31,8 @@ provisions, archives, resumes and removes members.
 - `new_mission(core, workspace)` saves a live empty session; with no workspace it takes the
   active or first one, or creates Default.
 - `begin`/`begin_add` record pending members from a `Request`; `preview` previews one worktree.
+- `plan_beginning` says the branch a `Beginning` would make and what it goes from in each repository,
+  or why it cannot; `begin_worktrees` makes them.
 - `preview_assembly`/`assemble`: a mission's worktrees from an `AssembleAct`; `assemble` replans
   under the lock, refuses a plan that differs from the approved `Assembly`, then provisions.
 - `provision(core, Job, override_branch)` creates, recreates or finishes one member's checkout.
@@ -41,13 +43,14 @@ provisions, archives, resumes and removes members.
   and whether its branch is merged, as `git branch -d` reads it). `delete_checkouts` removes the clean
   worktrees, then the merged branches whose worktree is gone, and returns the plan left; the kernel
   then deletes the session's own chats and `delete_record` removes the session folder. A kept worktree
-  keeps the record and chats. `work-history.json` is never touched.
+  keeps the record and chats. `work-history.json` keeps the note of the finish.
 - `chat_repos` lists a live session's usable members as repos; `worker_checkout` picks one only
   if its branch is trusted by Council's marks (`council::marks::checkout`).
 - `chat_root`, `chat_owner`, `prepare_chat`, `remove_chat_dir`: a session chat's scratch folder.
 - `member_paths` lists every claimed worktree path with its workspace and session.
 - `tasks::list`, `tasks::all`, `tasks::edit`: the session's checklist in `tasks.json`.
-- `overlaps` and `plan_loop` have their own docs.
+- `overlaps` has its own doc. `tasks::stop_old_plans` ends, once at start, the plans that 0.11.2 and older ran
+  apart from the list: the first step that is not done says so there.
 
 ## Flow
 
