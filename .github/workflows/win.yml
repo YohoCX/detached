@@ -41,11 +41,11 @@ jobs:
       - run: |
           T="cargo test --workspace --exclude detached-server --test all"; $T --no-run; mkdir -p out; r=0
           one() { t=$1; times=$2; n=0
-            for i in $(seq 1 $times); do ($T -- --nocapture $t > out/$i 2>&1) & [ $((i % 6)) = 0 ] && wait; done; wait
+            for i in $(seq 1 $times); do ($T -- --nocapture $t > out/$i 2>&1) & [ $((i % $3)) = 0 ] && wait; done; wait
             for i in $(seq 1 $times); do grep -q "test result: ok. [1-9]" out/$i || { n=$((n+1)); grep -A3 "panicked" out/$i || tail -5 out/$i; }; done
-            echo "RESULT $t: $n of $times failed"; [ $n = 0 ] || r=1; }
-          one archive_and_delete_stop_a_mission_s_agent_even_a_deaf_one 6
-          one archive_and_delete_stop_a_mission_s_agent_even_a_deaf_one 60
-          one session_chats:: 6
-          one pipelines_list_virtualizes_and_expands_scrolled_row 36
+            echo "RESULT $t, $3 at once: $n of $times failed"; [ $n = 0 ] || r=1; }
+          one even_a_deaf_one 24 4
+          one a_mission_archived_as_its_turn_begins 24 6
+          one session_chats:: 4 1
+          one session_chats:: 6 6
           exit $r

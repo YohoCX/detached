@@ -254,10 +254,7 @@ fn archive_and_delete_stop_a_mission_s_agent_even_a_deaf_one(cx: &mut TestAppCon
     assert_eq!(label(app, "chat.working").as_deref(), Some("Stopping…"));
     assert_eq!(archived(app), Some(false));
     app.executor().advance_clock(Duration::from_secs(6));
-    wait_until_or(app, |app| app.find("notice.act").is_some(), |app| {
-        let notices: Vec<_> = app.activity(|a, _| a.notices.iter().map(|n| (n.title.clone(), n.body.clone())).collect());
-        format!("DBG notices={notices:?} working={:?}", label(app, "chat.working"))
-    });
+    wait_until(app, |app| app.find("notice.act").is_some());
     assert_eq!(archived(app), Some(true));
 
     app.click("notice.act");
