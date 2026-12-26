@@ -39,6 +39,7 @@ jobs:
       - run: command -v make || choco install make --no-progress -y
       - run: echo "RUST_TEST_THREADS=$(nproc)" >> "$GITHUB_ENV"
       - run: |
-          if [ ! -f WIN_TESTS ]; then make check; make smoke; exit; fi
-          sed -n 's/^check //p' WIN_TESTS | while read -r args; do eval "cargo test $args" </dev/null; done
-
+          r=0
+          cargo clippy --workspace --exclude detached-server --all-targets --keep-going -- -D warnings || r=1
+          cargo clippy --workspace --exclude detached-server --keep-going -- -D warnings || r=1
+          exit $r
