@@ -1,10 +1,9 @@
 use std::sync::Arc;
 
 use detached_core::watch::Batch;
-use futures::channel::mpsc;
 use gpui::TestAppContext;
 
-use super::watching::{Watched, changed};
+use super::watching::changed;
 use super::*;
 use crate::activity::Level;
 use crate::wait_until;
@@ -13,6 +12,9 @@ use crate::wait_until;
 #[gpui::test]
 fn waiting_and_council_share_rounds_for_a_checkout_alias(cx: &mut TestAppContext) {
     use detached_core::git::testutil::Sandbox;
+    use futures::channel::mpsc;
+
+    use super::watching::Watched;
 
     let sb = Sandbox::new();
     sb.git(sb.dir.path(), &["init", "-q", "repo"]);

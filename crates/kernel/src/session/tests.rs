@@ -24,9 +24,8 @@ use serde_json::{Value, json};
 use super::access::{Tree, blocked};
 use super::events::deliver;
 use super::*;
-use crate::calls::{Pipe, Request, Scope, serve_local};
+use crate::calls::Scope;
 use crate::inbox;
-use crate::remote::Version;
 use crate::settings::Settings;
 use crate::waiting;
 use crate::workspace::Workspace;
@@ -93,6 +92,9 @@ fn what_agents_use_is_read_when_asked_for_and_told_only_to_an_older_detached(
     fake: Fake,
     cx: &mut TestAppContext,
 ) {
+    use crate::calls::{Pipe, Request, serve_local};
+    use crate::remote::Version;
+
     let f = boot_fake(cx, fake);
     let agents = [open(&f, Kind::Chat, cx), open(&f, Kind::Chat, cx)];
     let ask = |cx: &mut TestAppContext| {
