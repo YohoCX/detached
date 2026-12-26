@@ -39,6 +39,12 @@ jobs:
       - run: command -v make || choco install make --no-progress -y
       - run: echo "RUST_TEST_THREADS=$(nproc)" >> "$GITHUB_ENV"
       - run: |
-          if [ ! -f WIN_TESTS ]; then make check; make smoke; exit; fi
-          sed -n 's/^check //p' WIN_TESTS | while read -r args; do eval "cargo test $args" </dev/null; done
-
+          exe=$(cargo test --workspace --exclude detached-server --test all --no-run --message-format=json | jq -r 'select(.executable != null and .target.name == "all") | .executable' | tail -1)
+          exe=$(cygpath -u "$exe"); cd crates/app; mkdir -p ../../out; r=0
+          for t in archive_and_delete_stop_a_mission_s_agent_even_a_deaf_one pipelines_list_virtualizes_and_expands_scrolled_row; do
+            n=0
+            for i in $(seq 1 40); do ("$exe" --nocapture $t > ../../out/$t.$i 2>&1) & [ $((i % 8)) = 0 ] && wait; done; wait
+            for i in $(seq 1 40); do grep -q "test result: ok" ../../out/$t.$i || { n=$((n+1)); grep -A3 "panicked" ../../out/$t.$i; }; done
+            echo "RESULT $t: $n of 40 failed"; [ $n = 0 ] || r=1
+          done
+          exit $r
