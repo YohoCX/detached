@@ -306,12 +306,16 @@ fn the_pages_list_by_group_and_a_registered_one_shows_in_its_own(cx: &mut TestAp
 #[gpui_kit::test]
 fn hidden_names_round_trip_through_the_files_page(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
+    let written = |cx: &mut VisualTestContext| {
+        cx.find("files.hidden.remove.0")
+            .is_some_and(|e| e.disabled() != Some(true))
+    };
     cx.update(|_, cx| settings::open(cx, "files"));
     settle(cx);
     cx.click("files.hidden.input");
     cx.input(".claude");
     cx.click("files.hidden.add");
-    wait_until(cx, |cx| cx.find("files.hidden.remove.0").is_some());
+    wait_until(cx, written);
     let dir = cx.sb.state.config_dir.clone();
     let hidden = || {
         detached_core::settings::Settings::load(&dir)
@@ -336,7 +340,7 @@ fn hidden_names_round_trip_through_the_files_page(cx: &mut TestAppContext) {
     assert!(cx.find("files.hidden.error").is_none());
     cx.press("escape");
     cx.update(|_, cx| settings::open(cx, "files"));
-    wait_until(cx, |cx| cx.find("files.hidden.remove.0").is_some());
+    wait_until(cx, written);
     cx.click("files.hidden.remove.0");
     wait_until(cx, |cx| cx.find("files.hidden.remove.0").is_none());
     assert!(hidden().is_empty());
