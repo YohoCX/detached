@@ -157,7 +157,7 @@ impl ProcessSampler {
             (move |root| mac::accounting(root, &pids), mac::cpu_units())
         };
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        let (tree, cpu_units) = (|_| (Vec::new(), false), 1.0);
+        let (tree, cpu_units) = (|_: ProcessTree| (Vec::<Process>::new(), false), 1.0);
 
         let mut each = HashMap::new();
         let (mut all, mut all_partial) = (HashMap::new(), false);
