@@ -91,6 +91,8 @@ impl Output {
 }
 
 enum Chunk {
+    /// A reader has started.
+    Reads,
     Out(Vec<u8>),
     Err(Vec<u8>),
 }
@@ -192,6 +194,8 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
     let silence = opts.silence.unwrap_or(SILENCE);
     let write_limit = opts.write_limit.unwrap_or(WRITE_LIMIT);
     let mut exit: Option<(i32, Instant)> = None;
+    // On a loaded machine a reader may start long after git exits.
+    let (mut unread, mut reading) = (2, start);
     loop {
         if !write_wait_reported
             && write_stop
@@ -206,6 +210,7 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
         }
         let draining = exit.is_some() && !write_children.iter().any(|p| p.alive());
         match rx.recv_timeout(TICK) {
+            Ok(Chunk::Reads) => (unread, reading) = (unread - 1, Instant::now()),
             Ok(Chunk::Out(b)) => {
                 out_bytes = out_bytes.saturating_add(b.len());
                 if let Some(limit) = opts.max_stdout
@@ -242,14 +247,8 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
                         }
                     }
                 }
-                if b.len() >= MAX_STDERR {
-                    stderr.clear();
-                    stderr.extend(b[b.len() - MAX_STDERR..].iter().copied());
-                } else {
-                    let excess = (stderr.len() + b.len()).saturating_sub(MAX_STDERR);
-                    stderr.drain(..excess);
-                    stderr.extend(b);
-                }
+                stderr.extend(b);
+                stderr.drain(..stderr.len().saturating_sub(MAX_STDERR));
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) if draining => break,
@@ -271,7 +270,7 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
         }
         // A hook's background job can hold the pipes open long after git exits.
         if let Some((_, at)) = exit {
-            if draining && at.elapsed() >= DRAIN {
+            if draining && unread == 0 && at.max(reading).elapsed() >= DRAIN {
                 break;
             }
             continue;
@@ -338,7 +337,7 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
 fn drain(mut r: impl Read + Send + 'static, tx: SyncSender<Chunk>, wrap: fn(Vec<u8>) -> Chunk) {
     thread::spawn(move || {
         let mut buf = [0; 8192];
-        let mut open = true;
+        let mut open = tx.send(Chunk::Reads).is_ok();
         while let Ok(n @ 1..) = r.read(&mut buf) {
             if open && tx.send(wrap(buf[..n].to_vec())).is_err() {
                 open = false;

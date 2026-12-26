@@ -16,7 +16,7 @@ crates/core/src/council/run.rs prepare 158
 crates/core/src/forge/github.rs act 151
 crates/core/src/forge/gitlab.rs act 135
 crates/core/src/git/log.rs stream 173
-crates/core/src/git/runner.rs run 199
+crates/core/src/git/runner.rs run 196
 crates/core/src/plugins/mcp.rs ensure_server 141
 crates/core/src/plugins/validate.rs manifest 214
 crates/core/src/processes/gate.rs run_check 153

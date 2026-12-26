@@ -305,7 +305,7 @@ impl Session {
     }
 
     /// Cancels the running turn and ends the session once the turn has listed its changes; at
-    /// once when idle.
+    /// once when idle. What has not gone out comes back to its writer.
     pub fn cancel_and_end(&mut self, cx: &mut Context<Self>) {
         if self.is_mirror() {
             return;
@@ -313,6 +313,7 @@ impl Session {
         if self.is_worker() && (self.recovering() || self.state == State::Starting) {
             self.cancelled = true;
         }
+        self.gives_back = true;
         self.wind_up(End::Closed, cx);
     }
 
@@ -332,7 +333,7 @@ impl Session {
         }
     }
 
-    pub(super) fn wind_up(&mut self, end: End, cx: &mut Context<Self>) {
+    pub(crate) fn wind_up(&mut self, end: End, cx: &mut Context<Self>) {
         if self.state == State::Running {
             self.ending = Some(end);
             self.cancel(cx);
@@ -392,6 +393,7 @@ impl Session {
         }
         match end {
             End::Trust if self.assembly_resume.is_some() => {}
+            End::Closed | End::Trust if self.gives_back => self.return_queue(),
             End::Closed | End::Trust => {
                 if self.unsent.is_none() {
                     while let Some(p) = self.queue.pop_front() {

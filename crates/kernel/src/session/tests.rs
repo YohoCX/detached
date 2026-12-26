@@ -82,6 +82,7 @@ both!(
     a_reload_waits_for_a_load_ended_or_dropped_while_it_started,
     always_allow_stays_a_host_rule,
     a_trust_change_before_the_prompt_went_out_ends_the_session_unsent,
+    a_stop_before_the_prompt_went_out_gives_it_back,
 );
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1703,6 +1704,24 @@ fn a_trust_change_before_the_prompt_went_out_ends_the_session_unsent(
             Some("say not sent"),
             "kept for the next session"
         );
+    });
+}
+
+fn a_stop_before_the_prompt_went_out_gives_it_back(fake: Fake, cx: &mut TestAppContext) {
+    let f = boot_fake(cx, fake);
+    let s = open(&f, Kind::Chat, cx);
+    s.update(cx, |s, cx| {
+        s.prompt("say not sent".into(), cx);
+        s.cancel_and_end(cx);
+        s.prompt("say it waits".into(), cx);
+    });
+    wait_until(cx, |cx| matches!(s.read(cx).state, State::Ended(_)));
+    s.read_with(cx, |s, _| {
+        assert_eq!(s.state, State::Ended(End::Closed));
+        assert!(!s.items.iter().any(|i| matches!(i, Item::User(_))));
+        assert_eq!(s.unsent, None, "no session takes it up by itself");
+        let returned = s.returned.as_deref().unwrap();
+        assert!(returned.contains("say not sent") && returned.contains("say it waits"));
     });
 }
 
