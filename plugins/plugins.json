@@ -1,5 +1,5 @@
 {
-  "serial": 5,
+  "serial": 6,
   "plugins": [
     {
       "id": "linear",
@@ -40,6 +40,16 @@
       "url": "https://github.com/YohoCX/detached/releases/download/plugins/http-0.1.0.tar.gz",
       "sha256": "19d23557d1b98e1055dc0931773b010279560cea305aed76506cf40e41d81402",
       "size": 2213
+    },
+    {
+      "id": "team-conventions",
+      "name": "Team Conventions",
+      "description": "Shared Rust/API review skills and incident mission playbook.",
+      "version": "0.2.0",
+      "min_app": "0.10.1",
+      "url": "https://github.com/YohoCX/detached/releases/download/plugins/team-conventions-0.2.0.tar.gz",
+      "sha256": "0d5187ba3a6c4d65cfc8aa1cb644c4aaf3a9b714f52ed290400ded21fda240ae",
+      "size": 1352
     },
     {
       "id": "http",
@@ -85,11 +95,11 @@
       "id": "team-conventions",
       "name": "Team Conventions",
       "description": "Shared Rust/API review skills and incident mission playbook.",
-      "version": "0.2.0",
-      "min_app": "0.10.1",
-      "url": "https://github.com/YohoCX/detached/releases/download/plugins/team-conventions-0.2.0.tar.gz",
-      "sha256": "0d5187ba3a6c4d65cfc8aa1cb644c4aaf3a9b714f52ed290400ded21fda240ae",
-      "size": 1352
+      "version": "0.2.1",
+      "min_app": "0.11.3",
+      "url": "https://github.com/YohoCX/detached/releases/download/plugins/team-conventions-0.2.1.tar.gz",
+      "sha256": "52444fa7c977dc4ff50e24749018ab3bcf5321b1e1f9ca35787aabeb82045f82",
+      "size": 1328
     }
   ]
 }
