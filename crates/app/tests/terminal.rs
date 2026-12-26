@@ -4,8 +4,8 @@ use crate::common::*;
 use detached_app::terminal::{Rgb, Session, Terminals};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    Bounds, ElementId, Modifiers, MouseButton, Pixels, Role, ScrollDelta, TestAppContext,
-    VisualTestContext, point, px, size,
+    Bounds, Modifiers, MouseButton, Pixels, Role, ScrollDelta, TestAppContext, VisualTestContext,
+    point, px, size,
 };
 
 /// A plain shell, so no rc file slows the tests or changes the prompt.
@@ -1328,7 +1328,7 @@ fn terminals_open_at_once_in_the_folder_of_all_and_the_plus_names_each_repositor
                 .any(|t| t.text() == "On Home")
         })
     };
-    let open = |cx: &mut TestApp, id: ElementId| {
+    let open = |cx: &mut TestApp, id: gpui_kit::ElementId| {
         let before = sessions(cx);
         cx.click("terminal.new");
         wait_until(cx, there);

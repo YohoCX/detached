@@ -158,6 +158,7 @@ fn retry_recovers_a_shared_skill_and_returns_to_an_empty_list(cx: &mut TestAppCo
     assert!(app.find("ex.0.skills.retry").is_some());
     assert!(app.find("ex.0.skills.Shared.team").is_none());
     std::fs::rename(&saved, &store).unwrap();
+    reveal_setting(app, "ex.0.skills.retry");
     app.click("ex.0.skills.retry");
     wait_until_or(
         app,
@@ -191,6 +192,7 @@ fn retry_recovers_a_shared_skill_and_returns_to_an_empty_list(cx: &mut TestAppCo
         app.sb.path("parked-team"),
     )
     .unwrap();
+    reveal_setting(app, "ex.0.skills.refresh");
     app.click("ex.0.skills.refresh");
     wait_until_or(app, |cx| cx.find("ex.0.skills.empty").is_some(), state);
     assert_eq!(label(app, "ex.0.skills.empty"), "No skills yet");

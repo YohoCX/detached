@@ -13,7 +13,7 @@ use serde_json::Value;
 use super::Chat;
 use crate::blocking;
 use crate::calls::ScopeId;
-use crate::session::Session;
+use crate::session::{End, Session};
 use crate::settings::Settings;
 use crate::ui_state;
 use crate::workspace::Workspace;
@@ -278,7 +278,7 @@ impl Chat {
                                     "Trusted: the repo's settings load from the next message."
                                         .into(),
                                 );
-                                s.cancel_and_end(cx);
+                                s.wind_up(End::Closed, cx);
                             });
                         }
                     } else {

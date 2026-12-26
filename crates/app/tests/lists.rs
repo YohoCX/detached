@@ -192,16 +192,13 @@ fn pipelines_list_virtualizes_and_expands_scrolled_row(cx: &mut TestAppContext) 
     );
 
     let body = cx.find("pipelines.body").unwrap().bounds();
-    for _ in 0..15 {
-        if cx
-            .find(("pipeline", 100u64))
-            .is_some_and(|e| e.bounds().bottom() <= body.bottom())
-        {
-            break;
-        }
+    // A row grows when the subject of its commit comes.
+    wait_until(cx, |cx| {
         scroll_down(cx, "pipelines.body", 400.);
-    }
-    assert!(cx.find(("pipeline", 100u64)).is_some());
+        cx.find(("pipeline", 100u64)).is_some_and(|e| {
+            e.bounds().size.height > px(40.) && e.bounds().bottom() <= body.bottom()
+        })
+    });
     assert!(cx.find(("pipeline", 219u64)).is_none());
 
     cx.click(("pipeline", 100u64));

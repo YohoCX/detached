@@ -10,9 +10,9 @@ use detached_core::sessions;
 use gpui_kit::base::dock::{DockAreaState, PanelInfo, PanelState};
 use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Axis, Entity, SharedString, TestAppContext, VisualTestContext, px};
+use gpui_kit::{App, Axis, Entity, SharedString, TestAppContext, VisualTestContext, px};
 use kernel::doc::{Doc, Location};
-use kernel::session::Item;
+use kernel::session::{Item, Session, State};
 use kernel::ui_state;
 use serde_json::{Value, json};
 
@@ -207,9 +207,34 @@ fn hang(app: &mut VisualTestContext) {
     app.click("chat.composer");
     app.input("hang");
     app.press("enter");
+    // "Thinking" already stands while the turn is prepared.
+    let begun = |s: Entity<Session>, cx: &App| s.read(cx).turn_at().is_some();
+    wait_until(app, |app| {
+        app.update(|_, cx| kernel::session::all(cx).any(|s| begun(s, cx)))
+    });
     wait_until(app, |app| {
         label(app, "chat.working").as_deref() == Some("Thinking")
     });
+}
+
+/// Archived before the message went out to the agent: no new agent takes it up.
+#[gpui_kit::test]
+fn a_mission_archived_as_its_turn_begins_stays_archived(cx: &mut TestAppContext) {
+    let mut session = String::new();
+    let app = &mut open_app_with(cx, |sb| session = adopted(sb).id);
+    let workspace = app.sb.state.get_settings().workspaces[0].id.clone();
+    enter_room(app, &session);
+    wait_until(app, |app| app.find("chat.composer").is_some());
+    app.click("chat.composer");
+    app.input("hang");
+    app.press("enter");
+    session_menu(app, "archive");
+    app.executor().advance_clock(Duration::from_secs(6));
+    wait_until(app, |app| app.find("notice.act").is_some());
+    let set = sessions::get(&app.sb.state, &workspace, &session).unwrap();
+    assert!(set.archived.is_some());
+    let ended = |s: Entity<Session>, cx: &App| matches!(s.read(cx).state, State::Ended(_));
+    assert!(app.update(|_, cx| kernel::session::all(cx).all(|s| ended(s, cx))));
 }
 
 #[gpui_kit::test]

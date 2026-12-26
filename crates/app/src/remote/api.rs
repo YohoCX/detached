@@ -8,9 +8,9 @@ use detached_core::error::Result;
 use detached_remote::{EndpointAddr, EndpointId, Link, RelayUrl, Relays, TransportAddr};
 use gpui_kit::{App, AppContext, Entity, Task, Window};
 use kernel::calls::{Machine, Pipe, ScopeId};
+use kernel::core;
 use kernel::remote::{LinkState, NetEndpoint, Remote};
 use kernel::workspace::Workspace;
-use kernel::{blocking, core};
 
 pub(crate) use super::machines::{register_waits, work_on};
 pub use detached_core::remote::fingerprint_for;
@@ -547,13 +547,13 @@ pub fn set_start_at_login(enabled: bool, cx: &App) -> Task<Result<()>> {
                 "Missing launch agent test runner.".into(),
             )));
         }
-        blocking::run(cx, move || {
+        kernel::blocking::run(cx, move || {
             detached_core::launchd::set_start_at_login(enabled)
         })
     }
     #[cfg(target_os = "linux")]
     {
-        blocking::run(cx, move || {
+        kernel::blocking::run(cx, move || {
             crate::owner::service::set_start_at_login(enabled)
         })
     }

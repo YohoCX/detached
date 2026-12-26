@@ -24,11 +24,13 @@ fn diff_span<K: PartialEq>(prev: &[K], next: &[K]) -> (Range<usize>, usize) {
     (pre..old_end, added)
 }
 
-/// Syncs a variable-height `ListState` to `next`, splicing only the changed span so unchanged
-/// items keep their measured heights and scroll position.
+/// Syncs a variable-height `ListState` to `next`: only the changed span is measured again, and rows
+/// that changed one for one keep the list's place.
 pub fn sync_list<K: PartialEq>(list: &ListState, prev: &mut Vec<K>, next: Vec<K>) {
     let (range, added) = diff_span(prev, &next);
-    if !range.is_empty() || added != 0 {
+    if range.len() == added {
+        list.remeasure_items(range);
+    } else {
         list.splice(range, added);
     }
     *prev = next;
@@ -36,6 +38,8 @@ pub fn sync_list<K: PartialEq>(list: &ListState, prev: &mut Vec<K>, next: Vec<K>
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::{ListOffset, px};
+
     use super::*;
 
     #[test]
@@ -50,6 +54,21 @@ mod tests {
         assert_eq!(diff_span(&[1], &[1, 1]), (1..1, 1));
         assert_eq!(diff_span(&[1, 2, 1], &[1]), (1..3, 0));
         assert_eq!(diff_span(&[1, 2, 3], &[]), (0..3, 0));
+    }
+
+    #[test]
+    fn rows_that_only_change_keep_the_place_of_the_list() {
+        let list = top_list();
+        let mut keys = Vec::new();
+        sync_list(&list, &mut keys, (0..9).collect());
+        list.scroll_to(ListOffset {
+            item_ix: 5,
+            offset_in_item: px(7.),
+        });
+        sync_list(&list, &mut keys, (10..19).collect());
+        assert_eq!(list.logical_scroll_top().item_ix, 5);
+        sync_list(&list, &mut keys, (9..19).collect());
+        assert_eq!(list.logical_scroll_top().item_ix, 6);
     }
 
     #[test]
