@@ -324,6 +324,8 @@ pub struct Session {
     pub unsent: Option<String>,
     /// A prompt to put back in the composer.
     pub returned: Option<String>,
+    /// Stopped by its owner: what has not gone out goes to `returned`, not to the next session.
+    gives_back: bool,
     /// The agent refused a switch since this was last taken: what it kept is in `config`.
     pub refused: bool,
     /// Settings picked while the session starts or woken turns run, applied once it has or they

@@ -285,7 +285,9 @@ impl Session {
         };
         if !self.woken && self.worker.is_none() {
             self.retract(&submission);
-            if !assembly && let Some(prompt) = self.return_prompt(submission) {
+            if self.gives_back && !assembly {
+                self.queue.push_front(submission);
+            } else if !assembly && let Some(prompt) = self.return_prompt(submission) {
                 (self.unsent, self.kept) = (Some(prompt.text), prompt.parts);
             }
         }

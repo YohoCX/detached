@@ -429,6 +429,7 @@ impl Session {
             kept: vec![],
             images: false,
             unsent: None,
+            gives_back: false,
             returned: None,
             refused: false,
             picked: vec![],
