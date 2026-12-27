@@ -11,12 +11,13 @@ use gpui_kit::{
 use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, column, row, small};
-use kit::controls::{AreaState, FieldEvent, button, field, icon_button, tip};
+use kit::controls::{AreaState, FieldEvent, button, field, go_on, icon_button, tip};
 use kit::diff::{Line, Side, diff};
 use kit::patterns::empty;
 use kit::tokens::{height, space};
 
 use super::notes::{self, Anchor};
+use crate::actions::Run;
 use crate::files::{Landed, Patch, Pictures, Shown};
 use crate::panel;
 
@@ -30,6 +31,8 @@ struct Draft {
 pub(super) struct Pane {
     patch: Entity<Patch>,
     pictures: Option<Pictures>,
+    /// The change one walked to.
+    at: Option<Line>,
     hovered: Option<Line>,
     draft: Option<Draft>,
     _patch: [Subscription; 2],
@@ -45,6 +48,7 @@ impl Pane {
             ],
             patch,
             pictures: None,
+            at: None,
             hovered: None,
             draft: None,
         }
@@ -52,7 +56,7 @@ impl Pane {
 
     pub fn show(&mut self, doc: Option<DiffDoc>, cx: &mut Context<Self>) {
         if self.patch.read(cx).doc != doc {
-            (self.draft, self.pictures) = (None, None);
+            (self.draft, self.pictures, self.at) = (None, None, None);
             (self.patch).update(cx, |patch, cx| patch.show(doc, None, cx));
         }
     }
@@ -63,6 +67,25 @@ impl Pane {
         let scope = Workspace::get(cx).scope().clone();
         self.pictures = read.and_then(|(doc, of)| Pictures::of(&scope, &doc, &of, cx));
         cx.notify();
+    }
+
+    /// Goes to the next change of the file or to the one before.
+    pub fn walk(&mut self, run: &Run, cx: &mut Context<Self>) {
+        let forward = match run.0 {
+            "diff.next" => true,
+            "diff.prev" => false,
+            _ => return cx.propagate(),
+        };
+        let patch = self.patch.read(cx);
+        let picked = patch.state.read(cx).selected_lines().map(|(from, _)| from);
+        let at = picked.or(self.at).or_else(|| patch.first_change());
+        self.at = patch.change_from(at, forward);
+        if let Some(line) = self.at {
+            self.patch.update(cx, |patch, cx| {
+                (patch.state).update(cx, |state, cx| state.clear_selection(cx));
+                patch.scroll_to(line, cx);
+            });
+        }
     }
 
     /// What has the keyboard of the diff, unless there is none.
@@ -113,7 +136,7 @@ impl Pane {
                 .placeholder("What should change here?")
                 .default_value(before)
         });
-        words.update(cx, |words, cx| words.focus(window, cx));
+        go_on(&words, window, cx);
         let _events = cx.subscribe_in(&words, window, |this, _, e: &FieldEvent, window, cx| {
             if let FieldEvent::PressEnter {
                 secondary: true, ..

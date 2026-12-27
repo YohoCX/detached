@@ -43,6 +43,6 @@ the one sheet that removes worktrees, whoever asks for it.
 
 ## Tests
 
-`crates/app/tests/worktrees.rs`: recipe create and remove, same-named repos in two workspaces, and
-a host recipe whose teardown the sheet stops, a mission's worktree, a repository that leaves its
-mission. `crates/app/tests/repos.rs`, `sessions.rs` and `archive.rs` open the sheet from there. Run `make ui-test t=worktrees`.
+`crates/app/tests/person/trees.rs`: a worktree is made and removed with its recipe, one of another
+workspace, a repository that leaves with its worktree or without. `person/past.rs` opens the sheet
+from History. Run `cargo test -p detached-app --test person trees::`.

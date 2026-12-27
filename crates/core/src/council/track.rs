@@ -429,7 +429,7 @@ impl Track {
         }));
     }
 
-    /// "Against <round>: 1 new, 2 still open" for every round but the first, omitting zeroes.
+    /// "Against the round before: 1 new, 2 still open" for every round but the first, omitting zeroes.
     pub fn compare(&self, run: &str) -> Option<String> {
         let i = self
             .rounds
@@ -453,7 +453,7 @@ impl Track {
             (n > 0).then(|| format!("{n} {p}"))
         })
         .collect();
-        (!parts.is_empty()).then(|| format!("Against {}: {}", self.rounds[i - 1], parts.join(", ")))
+        (!parts.is_empty()).then(|| format!("Against the round before: {}", parts.join(", ")))
     }
 }
 

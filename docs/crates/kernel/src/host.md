@@ -49,13 +49,10 @@ assembly and `gate`. The session's tools and `detached-cli q` share this path; `
    Only this run may ask a forge (`Need::Forge`), in the lane of such jobs.
 5. Inbox messages the answer returned are marked read once it is final.
 6. Named sessions (set in `session.rs`): their chats add `assemble`, `work`;
-   the mission's chat is offered `track`, `name` and `finish` in place of `work`. Workers get `fix()`, the
+   the mission's chat is offered `track` and `name` in place of `work`. Workers get `fix()`, the
    workers of tasks only `proc`, `report_step` and `ask_lead`.
-   `finish` queues a `kernel::finish::Proposal`; the app opens the Finish work form from it, and the
-   call answers `finished` once the owner's Finish has begun (the agent waits on it, so it must be free
-   before its own stop), or a decline once the form closes without that
-   (also in Auto and Full). A proposal waits in the queue, with a chat note and an Activity notice,
-   while its workspace is not the open one, and opens when it is; one whose session ended is dropped.
+   `finish_session` ends the mission by itself, with a record of it in History (`kernel::finish`); `finish` is its
+   older name.
    Without a window (headless host) it is refused at once with an error, not a decline. The form starts
    empty fields from `finish::draft` (the mission's goal and open tasks) through `Scope::finish_draft`.
 7. Assembly: `preview_assembly` validates and plans worktrees on the pool; the card goes through
@@ -98,7 +95,8 @@ mission playbooks ([playbooks](../../core/src/playbooks.md)).
 - `core::host`'s tool descriptions are hand-written; keep them in line with the SDL.
 - Subjects cannot read gate logs. `inbox` and `group` are empty without a session or `send`.
 - The worktree flow fetches before creating each checkout, so refs may be newer than the preview.
-  Stop clears a pending approval and cancels assembly; finished worktrees stay.
+  Stop clears a pending approval and cancels assembly; finished worktrees stay. A turn that ends by
+  itself waits for the assembly.
   Automatic continuation requires a successful assembly whose approved paths account for the
   entire checkout and trust change.
 - Read scope binds the host tools only; provider file and shell access follow the chat's mode.
@@ -116,5 +114,5 @@ mission playbooks ([playbooks](../../core/src/playbooks.md)).
   `a_subject_reads_its_repo_alone_and_its_mr_alone`, skills, playbooks, docs, inbox paging,
   `only_a_chat_may_start_a_council`.
 - Assembly and session chats: `crates/core/src/sessions/tests.rs`, `crates/kernel/src/session/tests.rs`,
-  `crates/app/tests/chat.rs`; gate dispatch, Stop and log read in `crates/kernel/src/session/tests.rs`.
+  `crates/app/tests/person/chats.rs`; gate dispatch, Stop and log read in `crates/kernel/src/session/tests.rs`.
 - Run: `cargo test -p detached-kernel host`. Not covered: the 10 s timeout path.

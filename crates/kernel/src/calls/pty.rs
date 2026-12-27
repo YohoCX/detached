@@ -10,8 +10,32 @@ use super::{
     Call, OPEN_TIMEOUT, Pipe, Reply, Request, Scope, WriteOutcome, closed, encode, invalid,
     until_disconnect, written,
 };
-use crate::pty;
 use crate::remote::{Connection, Version, within};
+use crate::{blocking, pty};
+
+/// Does what another window asks of the shells of this machine.
+pub(super) fn serve(workspace: &str, call: Call, cx: &App) -> Task<Result<Reply>> {
+    let ptys = pty::Ptys::get(cx);
+    let workspace = workspace.to_owned();
+    match call {
+        Call::OpenPty { cwd, session } => {
+            let core = crate::core(cx).clone();
+            let place = pty::Place::new(workspace, cwd).of_session(session);
+            blocking::run(cx, move || {
+                let id = ptys.open_shell(place, None, core.display())?;
+                Ok(Reply::PtyOpened(id))
+            })
+        }
+        Call::NamePty { pty, name } => {
+            let named = ptys.rename(&workspace, pty, name);
+            Task::ready(named.map(|()| Reply::Written))
+        }
+        Call::ClosePty { pty } => blocking::run(cx, move || {
+            ptys.close(&workspace, pty).map(|()| Reply::Written)
+        }),
+        _ => unreachable!(),
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostedPty {
@@ -25,6 +49,22 @@ impl HostedPty {
             id,
             boot: String::new(),
         }
+    }
+
+    /// The shell `id` of another machine, whose app runs as `boot`.
+    pub(crate) fn away(id: pty::Id, boot: String) -> Self {
+        Self { id, boot }
+    }
+
+    pub fn is_local(&self) -> bool {
+        self.boot.is_empty()
+    }
+
+    /// One that outlives the app has the same number in its next run.
+    pub fn same(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.is_local() == other.is_local()
+            && (self.id.durable() || self.boot == other.boot)
     }
 }
 
@@ -171,8 +211,29 @@ impl PtyLink {
 }
 
 impl Scope {
-    pub fn open_pty(&self, cx: &App, cwd: PathBuf) -> Task<WriteOutcome<HostedPty>> {
-        self.open_hosted_pty(cx, Call::OpenPty { cwd })
+    /// Opens a shell for the strip of the mission `session`, or for a page without one.
+    pub fn open_pty(
+        &self,
+        cx: &App,
+        cwd: PathBuf,
+        session: Option<String>,
+    ) -> Task<WriteOutcome<HostedPty>> {
+        self.open_hosted_pty(cx, Call::OpenPty { cwd, session })
+    }
+
+    /// Names the shell for everyone who sees it.
+    pub fn name_pty(
+        &self,
+        cx: &App,
+        pty: &HostedPty,
+        name: Option<String>,
+    ) -> Task<WriteOutcome<()>> {
+        self.write_call(
+            cx,
+            (!pty.is_local() && !pty.id.durable()).then_some(&pty.boot),
+            Call::NamePty { pty: pty.id, name },
+            written,
+        )
     }
 
     pub(crate) fn open_hosted_pty(&self, cx: &App, call: Call) -> Task<WriteOutcome<HostedPty>> {

@@ -1,0 +1,147 @@
+//! The accounts of the places where code lives, in Settings.
+
+use detached_core::api;
+use detached_core::types::{AccountInput, Provider};
+use detached_forge_fake::{Forge, Seed};
+
+use crate::common;
+use crate::hand::{Look, Person, Place, everywhere};
+
+/// Settings › Accounts, with "Fake GitLab" and "Fake GitHub", whose tokens are `token`.
+fn accounts(place: Place, token: Option<&str>) -> (Person, Forge) {
+    let mut forge = None;
+    let mut me = Person::at(place, |sb| {
+        let user = "tester".into();
+        let projects = vec![];
+        forge = Some(common::forge(sb, Seed { user, projects }));
+        let all = api::list_accounts(&sb.state).unwrap();
+        if let Some(token) = token {
+            sb.state.tokens.set(&all[0].id, token).unwrap();
+        }
+    });
+    me.press("Settings");
+    me.press("Connections");
+    (me, forge.unwrap())
+}
+
+fn all_signed_in(me: &mut Person, n: usize) {
+    let is = |look: &Look| look.times("Signed in as tester") == n;
+    me.comes_to(&format!("not {n} signed in"), is);
+}
+
+everywhere!(an_account_is_added_once_its_token_works, |place| {
+    let (me, forge) = &mut accounts(place, None);
+    all_signed_in(me, 2);
+    me.press("Add account");
+    me.press("Service");
+    me.press("GitLab self-hosted");
+    me.goes_into("Address");
+    me.types("http://forge.example.com");
+    me.goes_into("Token");
+    me.types("nope");
+    me.press("Connect");
+    me.sees("The address starts with https://");
+    me.goes_into("Address");
+    me.key("secondary-a");
+    me.types(&forge.gitlab());
+    me.press("Connect");
+    me.sees("The service did not take this token");
+    all_signed_in(me, 2);
+    me.goes_into("Token");
+    me.key("secondary-a");
+    me.types("gitlab-token");
+    me.key("enter");
+    all_signed_in(me, 3);
+    me.sees_no("New account");
+});
+
+everywhere!(a_token_that_died_is_told_until_there_is_another, |place| {
+    let (me, _forge) = &mut accounts(place, Some("dead"));
+    me.sees("The token no longer works");
+    me.sees("A token no longer works");
+    me.press("New token");
+    me.goes_into("Token");
+    me.types("gitlab-token");
+    me.press("Save");
+    all_signed_in(me, 2);
+    me.sees_no("A token no longer works");
+});
+
+everywhere!(an_account_is_renamed_and_removed, |place| {
+    let (me, _forge) = &mut accounts(place, None);
+    all_signed_in(me, 2);
+    me.press_by("Fake GitHub", "Edit");
+    me.goes_into("Name");
+    me.types(" at work");
+    me.press("Save");
+    me.sees("Fake GitHub at work");
+    all_signed_in(me, 2);
+    me.press_by("Fake GitLab", "Remove");
+    me.sees("Remove Fake GitLab?");
+    me.press("Cancel");
+    me.sees("Fake GitLab");
+    me.press_by("Fake GitLab", "Remove");
+    me.press_by("Its token is deleted.", "Remove");
+    me.sees_no("Fake GitLab");
+    me.sees("Fake GitHub at work");
+});
+
+everywhere!(a_file_of_accounts_that_cannot_be_read_is_told_of, |place| {
+    let me = &mut Person::at(place, |sb| {
+        std::fs::write(sb.state.config_dir.join("accounts.json"), "{").unwrap();
+    });
+    me.press("Settings");
+    me.press("Connections");
+    me.sees("accounts.json");
+    me.press("Network");
+    me.sees("Let other computers in");
+});
+
+everywhere!(
+    an_account_added_elsewhere_is_there_when_one_comes_back,
+    |place| {
+        let (me, _forge) = &mut accounts(place, None);
+        all_signed_in(me, 2);
+        me.looks_away();
+        let input = AccountInput {
+            id: None,
+            provider: Provider::Github,
+            base_url: "https://github.com".into(),
+            username: "me".into(),
+            label: "Mine".into(),
+            token: None,
+        };
+        api::save_account(&me.sb.state, input).unwrap();
+        me.comes_back();
+        me.sees("Mine");
+    }
+);
+
+everywhere!(settings_are_read_when_git_cannot_be_run, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        let none = sb.path("no-git").display().to_string();
+        api::set_git_path(&sb.state, Some(none)).unwrap();
+    });
+    me.press("Settings");
+    me.press("Connections");
+    me.sees("Add account");
+    me.press("Repositories");
+    me.sees("Every repository uses these settings.");
+});
+
+#[test]
+fn accounts_are_read_once_the_line_is_back() {
+    let mut forge = None;
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        let user = "tester".into();
+        let projects = vec![];
+        forge = Some(common::forge(sb, Seed { user, projects }));
+    });
+    me.loses_the_line();
+    me.press("Settings");
+    me.press("Connections");
+    me.comes_to_rest();
+    me.has_the_line_again();
+    all_signed_in(me, 2);
+}

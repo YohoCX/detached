@@ -230,4 +230,49 @@ mod tests {
             Some("2 turns cost unknown · not counted: custom-x")
         );
     }
+    #[test]
+    fn what_is_not_known_of_the_cache_is_marked() {
+        let mut t = Totals {
+            input_tokens: 300,
+            cache_read_tokens: 9_000,
+            cache_write_tokens: 1_000,
+            ..Totals::default()
+        };
+        assert_eq!(
+            (input_cell(&t), cache_cell(&t)),
+            ("10.3k".into(), "10.0k".into())
+        );
+        assert_eq!(footnote(&t), None);
+
+        t.cache_unrecorded_turns = 2;
+        assert_eq!(
+            (input_cell(&t), cache_cell(&t)),
+            ("10.3k*".into(), "10.0k*".into())
+        );
+        t.input_includes_cache_turns = 1;
+        assert!(tokens_split(&t).contains("uncached*"));
+        assert_eq!(
+            footnote(&t).as_deref(),
+            Some(
+                "* Cache not recorded for 2 turns. Input includes cache for 1 older turn, not recorded separately."
+            )
+        );
+
+        t.cache_read_tokens = 0;
+        t.cache_write_tokens = 0;
+        assert_eq!(cache_cell(&t), "—");
+    }
+
+    #[test]
+    fn a_limit_of_several_periods_says_the_latest_and_the_most() {
+        let mut share = WindowShare {
+            periods: [(1, 100.), (2, 41.)].into(),
+        };
+        assert_eq!(
+            super::share(&share),
+            "41.0% latest · 100.0% max (2 periods)"
+        );
+        share.periods.remove(&1);
+        assert_eq!(super::share(&share), "41.0%");
+    }
 }

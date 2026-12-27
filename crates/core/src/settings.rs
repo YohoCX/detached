@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::env::Env;
 use crate::error::{Error, Result};
-use crate::git::{discovery, worktree};
+use crate::git::discovery;
 use crate::state::AppState;
 use crate::types::{EnvInfo, RepoInfo};
 
@@ -371,7 +371,7 @@ impl AppState {
 
     pub(crate) fn repos_of(&self, w: &Workspace) -> Vec<RepoInfo> {
         let mut repos = discovery::discover(&w.folders, &w.excluded_repos);
-        worktree::add_linked(self, &mut repos, &w.excluded_repos);
+        discovery::add_linked(self, &mut repos, &w.excluded_repos);
         discovery::tell_apart(&mut repos);
         let settings = self.get_settings();
         for repo in &mut repos {

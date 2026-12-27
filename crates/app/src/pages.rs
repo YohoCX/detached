@@ -111,6 +111,8 @@ struct Open {
     back: Vec<Page>,
     forward: Vec<Page>,
     views: HashMap<Page, AnyView>,
+    /// A page was gone to since the window is there.
+    gone_on: bool,
 }
 
 impl Default for Open {
@@ -120,6 +122,7 @@ impl Default for Open {
             back: vec![],
             forward: vec![],
             views: HashMap::new(),
+            gone_on: false,
         }
     }
 }
@@ -240,6 +243,17 @@ pub fn is_open(id: &str, window: &Window, cx: &App) -> bool {
 
 pub fn open(id: &str, window: &mut Window, cx: &mut App) {
     open_page(Page::new(id.to_owned()), window, cx);
+    to_page(window, cx);
+}
+
+/// Puts the keyboard in the open page.
+fn to_page(window: &mut Window, cx: &mut App) {
+    let page = current(window, cx);
+    if let Some(view) = view(window, cx)
+        && let Some(focus) = focus_of(&page.id, &view, cx)
+    {
+        window.focus(&focus, cx);
+    }
 }
 
 fn resolve(page: Page, cx: &App) -> Page {
@@ -261,6 +275,7 @@ pub fn open_page(page: Page, window: &mut Window, cx: &mut App) {
     close_over(window, cx);
     let page = resolve(page, cx);
     let open = opened(window, cx);
+    open.gone_on = true;
     if open.now == page {
         return;
     }
@@ -299,11 +314,7 @@ pub fn over(page: Page, window: &mut Window, cx: &mut App) {
         return;
     }
     open_page(page, window, cx);
-    if let Some(view) = view(window, cx)
-        && let Some(focus) = focus_of(&spec.id, &view, cx)
-    {
-        window.focus(&focus, cx);
-    }
+    to_page(window, cx);
 }
 
 /// Replaces the currently floating page without toggling it closed.
@@ -399,6 +410,12 @@ pub fn take_work(cx: &mut App) -> Option<Work> {
     take_own(cx)
 }
 
+pub(crate) fn gone_on(window: &Window, cx: &App) -> bool {
+    let windows = cx.try_global::<Pages>().map(|pages| &pages.windows);
+    let open = windows.and_then(|all| all.get(&window.window_handle().window_id()));
+    open.is_some_and(|open| open.gone_on)
+}
+
 /// Goes one page back or forward; false when there is none.
 pub fn step(forward: bool, window: &mut Window, cx: &mut App) -> bool {
     let open = opened(window, cx);
@@ -431,9 +448,13 @@ pub fn view(window: &mut Window, cx: &mut App) -> Option<AnyView> {
 }
 
 /// Forgets the built views, as they show what another workspace had, and the pages of repositories
-/// that are not among `repos`.
+/// that are not among `repos`. The page in front keeps the keyboard.
 pub fn reset(repos: Vec<RepoInfo>, window: &mut Window, cx: &mut App) {
     close_over(window, cx);
+    let page = current(window, cx);
+    let view = opened(window, cx).views.get(&page).cloned();
+    let focus = view.and_then(|view| focus_of(&page.id, &view, cx));
+    let had_keys = focus.is_some_and(|focus| focus.contains_focused(window, cx));
     let open = opened(window, cx);
     open.views.clear();
     let is_here =
@@ -447,6 +468,13 @@ pub fn reset(repos: Vec<RepoInfo>, window: &mut Window, cx: &mut App) {
         } else {
             REPOSITORIES
         });
+    }
+    let page = open.now.clone();
+    if had_keys
+        && let Some(view) = view_for(&page, window, cx)
+        && let Some(focus) = focus_of(&page.id, &view, cx)
+    {
+        window.focus(&focus, cx);
     }
 }
 
@@ -537,6 +565,23 @@ mod tests {
             assert_eq!(view(w, cx).unwrap().entity_id(), first);
             reset(vec![], w, cx);
             assert_ne!(view(w, cx).unwrap().entity_id(), first);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_workspace_without_the_repository_of_a_page_shows_the_list(cx: &mut TestAppContext) {
+        window(cx).update(|w, cx| {
+            for (id, of, list) in [
+                (REPOSITORY, "/r", REPOSITORIES),
+                (MERGE_REQUEST, "7 /r", MERGE_REQUESTS),
+            ] {
+                open_page(Page::of(id, of), w, cx);
+                reset(vec![], w, cx);
+                assert_eq!(current(w, cx), Page::new(list));
+            }
+            while step(false, w, cx) {
+                assert_eq!(current(w, cx).repo(), None);
+            }
         });
     }
 

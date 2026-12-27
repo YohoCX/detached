@@ -8,7 +8,7 @@ use gpui_kit::{
 
 use super::mr::show_mr;
 use super::request::{FORM, Form, NOT_PUSHED};
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 use crate::{dock, window};
 use kernel::activity;
 use kernel::calls::Scope;
@@ -81,29 +81,18 @@ impl MrChip {
         cx.default_global::<ActiveChips>()
             .0
             .insert(window.window_handle().window_id(), this.clone());
-        let create = actions::register(
-            cx,
-            "mr.create",
-            "Create Merge Request…",
-            Group::Vcs,
-            move |window, cx| {
-                if dock::repo_ambiguous(cx) {
-                    crate::search::choose_checkout(
-                        "Create Merge Request",
-                        create_mr_for,
-                        window,
-                        cx,
-                    );
-                    return;
-                }
-                let target = dock::active_repo(cx);
-                this.update(cx, |this, cx| {
-                    this.sync(cx);
-                    this.open_form_for(target, window, cx);
-                })
-                .ok();
-            },
-        );
+        let create = actions::register(cx, "mr.create", move |window, cx| {
+            if dock::repo_ambiguous(cx) {
+                crate::search::choose_checkout("Create Merge Request", create_mr_for, window, cx);
+                return;
+            }
+            let target = dock::active_repo(cx);
+            this.update(cx, |this, cx| {
+                this.sync(cx);
+                this.open_form_for(target, window, cx);
+            })
+            .ok();
+        });
         let subscriptions = vec![Workspace::observe(cx, |this, cx| {
             this.sync(cx);
             cx.notify();

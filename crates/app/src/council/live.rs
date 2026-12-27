@@ -3,7 +3,6 @@
 
 mod form;
 
-pub(super) use form::{Form, show};
 pub use form::{Prefill, open_form};
 
 use detached_core::council::mode::Stage;
@@ -193,6 +192,18 @@ pub(super) fn header(council: &Entity<Council>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// What `l` says while its agent rests in a paused run.
+pub(super) fn waits(p: &Council, l: &Live, cx: &App) -> Option<String> {
+    let rests = l.status == Status::Running && l.activity(cx).is_none();
+    (rests && p.state.paused.is_some()).then(|| match p.resumes_at() {
+        Some(at) => {
+            let at = crate::util::at(at / 1000, crate::util::now());
+            format!("waits until {at}")
+        }
+        None => "waits".into(),
+    })
+}
+
 fn standing(l: &Live, recorded: Option<&Participant>, quiet: u64) -> (String, Tone) {
     match l.status {
         Status::Queued => ("queued".into(), Tone::Dim),
@@ -220,7 +231,10 @@ fn participant(council: &Entity<Council>, i: usize, l: &Live, cx: &App) -> ListR
         Status::Queued | Status::Running | Status::Retrying if over(p) => {
             ("stopped".into(), Tone::Dim)
         }
-        _ => standing(l, recorded, quiet),
+        _ => match waits(p, l, cx) {
+            Some(words) => (words, Tone::Waits),
+            None => standing(l, recorded, quiet),
+        },
     };
     let raised = recorded.map_or(0, |r| r.raised);
     let tokens = recorded.map_or(0, |r| r.tokens);
@@ -263,7 +277,8 @@ fn participant(council: &Entity<Council>, i: usize, l: &Live, cx: &App) -> ListR
         .tip(tip)
         .leading(dot(tone, state))
         .facts(facts);
-    if l.status != Status::Degraded {
+    let past = over(p) || p.live.last().is_some_and(|new| new.stage != l.stage);
+    if l.status != Status::Degraded || past {
         return line;
     }
     let (council, name) = (council.clone(), l.name.clone());

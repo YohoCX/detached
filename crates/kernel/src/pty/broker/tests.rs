@@ -168,7 +168,7 @@ fn broker_wire_format_stays_compatible_with_older_brokers() {
     // Frozen `Launch`, `Metadata`, and control requests round-trip cleanly.
     let old_launch = br#"{"workspace":"w","cwd":"/tmp","argv":[],"env":[],"controlling_tty":true}"#;
     let launch: Launch = serde_json::from_slice(old_launch).unwrap();
-    assert_eq!(launch.workspace, "w");
+    assert_eq!(launch.place.workspace, "w");
     assert!(launch.palette.is_empty());
 
     let meta_json = br#"{"workspace":"w","cwd":"/tmp","pid":42}"#;

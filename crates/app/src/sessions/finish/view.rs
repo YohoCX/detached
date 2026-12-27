@@ -101,12 +101,12 @@ impl Sheet {
         };
         sheet("work.finish.sheet", self.title(cx), |_, cx| close(cx))
             .child(small(what).dim())
-            .child(column().gap_0().children(rows))
+            .child(column().gap_0().mx(-space::SM).children(rows))
             .when(self.stock.trees() > 0, |d| d.child(trees))
             .map(|d| match (&pending, self.says) {
                 _ if idle => d,
                 (Some(_), _) => d,
-                (None, false) => d.child(div().flex().child(words)),
+                (None, false) => d.child(div().flex().ml(-space::WORDS).child(words)),
                 (None, true) => {
                     let fields = self.words.iter().zip(FIELDS).enumerate();
                     d.child(column().children(
@@ -126,7 +126,8 @@ impl Sheet {
                 button("work.finish.start", name)
                     .main()
                     .busy(pending.is_none() && !self.stock.compared(cx))
-                    .disabled(idle || self.busy || self.history.is_none())
+                    .disabled(self.busy || self.history.is_none())
+                    .grey(idle.then_some("Nothing is picked"))
                     .on_click(cx.listener(|sheet, _, w, cx| sheet.run(w, cx))),
             )
     }

@@ -48,6 +48,6 @@ and one-turn drafts. One process owns one live thread.
 
 ## Tests
 
-`crates/core/src/codex/tests.rs` on `fake_codex`; `direct_codex_shows_command_output_and_stop_keeps_the_chat_open`
-in `crates/app/tests/chat.rs`. Run `cargo test -p detached-core codex::`; the owner's
+`crates/core/src/codex/tests.rs` on `fake_codex`; the app's side
+in `crates/app/tests/person/agents.rs`. Run `cargo test -p detached-core codex::`; the owner's
 `make codex-live` runs the real CLI.

@@ -43,7 +43,8 @@ to the rest.
 7. `Watched::new` builds the wanted set from the local listing, waiting checkouts, local session
    members (with worktree watches), client feeds' scopes and held paths.
 8. `follow` applies one set at a time; after it, newly watched worktrees load status and newly
-   watched files publish `On::File`, then it follows again in case the wish moved.
+   watched files that are still wanted publish `On::File`, then it follows again in case the wish
+   moved.
 9. When the applied set matches, `watches_ready` sends each feed's new paths their initial input
    (`On::RepoWatched` or `On::File`), so a client starts from a fresh value.
 

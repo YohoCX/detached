@@ -19,7 +19,7 @@ use futures::{FutureExt, SinkExt, StreamExt};
 use gpui::App;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use super::{Id, Ptys, thread};
+use super::{Id, Place, Ptys, thread};
 use crate::calls::{self, Pipe};
 
 mod fds;
@@ -82,8 +82,8 @@ pub(super) struct Broker {
 
 #[derive(Deserialize, Serialize)]
 struct Launch {
-    workspace: String,
-    cwd: PathBuf,
+    #[serde(flatten)]
+    place: Place,
     argv: Vec<OsString>,
     env: Vec<(OsString, OsString)>,
     controlling_tty: bool,
@@ -93,8 +93,8 @@ struct Launch {
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct Metadata {
-    pub(super) workspace: String,
-    pub(super) cwd: PathBuf,
+    #[serde(flatten)]
+    pub(super) place: Place,
     pub(super) pid: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) broker_pid: Option<u32>,
@@ -157,6 +157,13 @@ impl Broker {
         serde_json::from_slice(&fs::read(self.path(id).join("info.json")).ok()?).ok()
     }
 
+    pub(super) fn rename(&self, id: Id, name: Option<String>) -> Result<()> {
+        let mut info = self.metadata(id).ok_or_else(super::missing)?;
+        info.place.name = name;
+        fs::write(self.path(id).join("info.json"), serde_json::to_vec(&info)?)?;
+        Ok(())
+    }
+
     pub(super) fn entries(&self) -> impl Iterator<Item = (Id, Metadata)> + '_ {
         fs::read_dir(&self.root)
             .into_iter()
@@ -170,8 +177,7 @@ impl Broker {
 
     pub(super) fn open(
         &self,
-        workspace: String,
-        cwd: PathBuf,
+        place: Place,
         command: super::CommandBuilder,
     ) -> io::Result<(Id, Metadata)> {
         let mut random = [0u8; 8];
@@ -180,7 +186,7 @@ impl Broker {
         let dir = self.path(id);
         fs::DirBuilder::new().mode(0o700).create(&dir)?;
 
-        let launched = self.launch(&dir, workspace, cwd, command);
+        let launched = self.launch(&dir, place, command);
         if launched.is_err() {
             cleanup(&dir);
         }
@@ -190,8 +196,7 @@ impl Broker {
     fn launch(
         &self,
         dir: &Path,
-        workspace: String,
-        cwd: PathBuf,
+        place: Place,
         command: super::CommandBuilder,
     ) -> io::Result<Metadata> {
         let mut launch = if cfg!(target_os = "linux") && self.service {
@@ -236,8 +241,7 @@ impl Broker {
                 .then(|| (key.clone(), value.to_owned()))
         }));
         let frame = calls::encode(&Launch {
-            workspace,
-            cwd,
+            place,
             argv: command.get_argv().clone(),
             env,
             controlling_tty: command.get_controlling_tty(),
@@ -552,16 +556,9 @@ pub(super) fn run(dir: PathBuf, cx: &mut App, palette: impl Fn(&[u8]) + 'static)
         let listener = UnixListener::bind(&socket_path)?;
         listener.set_nonblocking(true)?;
         let socket_id = socket_id(&socket_path)?;
-        let (id, exited) = ptys.spawn_shell(
-            launch.workspace.clone(),
-            launch.cwd.clone(),
-            command,
-            None,
-            None,
-        )?;
+        let (id, exited) = ptys.spawn_shell(launch.place.clone(), command, None, None)?;
         let info = Metadata {
-            workspace: launch.workspace,
-            cwd: launch.cwd,
+            place: launch.place,
             pid: ptys.pid(id).ok_or_else(super::missing)?,
             broker_pid: Some(std::process::id()),
         };
@@ -578,7 +575,7 @@ pub(super) fn run(dir: PathBuf, cx: &mut App, palette: impl Fn(&[u8]) + 'static)
             return;
         }
     };
-    let workspace = info.workspace.clone();
+    let workspace = info.place.workspace.clone();
     let ready = (|| -> Result<()> {
         let data = serde_json::to_vec(&info)?;
         fs::write(dir.join("info.json"), data)?;

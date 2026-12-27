@@ -211,7 +211,7 @@ impl Processes {
                 let (entity, name) = (entity.clone(), name.clone());
                 item(id, label)
                     .icon(icon)
-                    .disabled(off)
+                    .grey(off.then_some("busy"))
                     .on_click(move |_, cx| {
                         entity.update(cx, |this, cx| this.control_op(name.clone(), op, cx));
                     })
@@ -255,7 +255,7 @@ impl Processes {
                         item("delete", "Delete…")
                             .icon(Icon::Trash)
                             .danger()
-                            .disabled(busy)
+                            .grey(busy.then_some("busy"))
                             .on_click(move |w, cx| {
                                 del_entity.update(cx, |this, cx| {
                                     this.confirm_delete(del_name.clone(), w, cx);

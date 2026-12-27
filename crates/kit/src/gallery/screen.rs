@@ -354,8 +354,13 @@ pub(super) fn mission(
         ground_picker(ground_tiles(now.clone(), change.clone(), |_, _| {}))
     });
     let page = frame(line(cx), chat(window, cx))
-        .rail(menu_rail(chooser.bare()), |_, _| {})
-        .panel(tools(cx), frame_width::panel(), |_, _, _| {});
+        .rail(
+            menu_rail(chooser.bare()),
+            frame_width::rail(),
+            |_, _, _| {},
+            |_, _| {},
+        )
+        .panel(tools(cx), frame_width::panel(), |_, _, _| {}, |_, _| {});
     let page = on_ground(page, gallery, c.dark());
     let bar = bar.map(|bar| column().gap_0().child(bar).child(divider(cx)));
     column()

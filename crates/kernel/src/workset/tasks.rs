@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use detached_core::error::Result;
-use detached_core::sessions::tasks::{Edit, List};
+use detached_core::sessions::tasks::{Edit, List, Task as Entry};
 use detached_core::state::AppState;
 use gpui::{App, Entity, Task};
 
@@ -53,15 +53,14 @@ pub fn progress(cx: &App, session: &str) -> Option<(usize, usize)> {
 
 /// The title of the task `by` is working on, once the list is loaded.
 pub fn title_for(cx: &App, scope: &ScopeId, session: &str, by: &str) -> Option<String> {
-    let list = resource::find_named::<Tasks>(cx, scope, KEY)?
-        .read(cx)
-        .value
-        .as_ref()?
-        .get(session)?;
-    let task = list.tasks.iter().find(|t| {
+    Some(of(loaded(cx, scope, session)?, by)?.title.clone())
+}
+
+/// The task that conversation `by` works on or did.
+pub fn of<'a>(list: &'a List, by: &str) -> Option<&'a Entry> {
+    list.tasks.iter().find(|t| {
         t.by.as_deref() == Some(by) || t.run.as_ref().and_then(|r| r.worker.as_deref()) == Some(by)
-    })?;
-    Some(task.title.clone())
+    })
 }
 
 /// The owner's edit; a remote scope's list reloads once the host wrote it.

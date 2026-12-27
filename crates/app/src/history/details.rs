@@ -15,6 +15,7 @@ use super::message;
 use crate::files::{self, DiffDoc, OnClose};
 use crate::util::{ago_text, now, status_of, when};
 use kernel::calls::{CommitComparison, CommitView, EMPTY_TREE, Scope};
+use kernel::resource::{self, Interest, On, Policy};
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, code, column, list, row, target, tiny};
 use kit::controls::{icon_button, tip};
@@ -82,48 +83,27 @@ pub struct CommitDetails {
     /// Newest first.
     shas: Vec<String>,
     comparison: CommitComparison,
-    /// None while loading.
-    data: Option<Result<Box<CommitView>, String>>,
+    data: Interest<Box<CommitView>>,
     /// None until asked for; an Err shows muted: "Searching…" or the error.
     branches: Option<Result<String, String>>,
-    sel: Option<usize>,
+    /// The path of the file picked: the files may change under it.
+    sel: Option<String>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     on_close: Option<OnClose>,
     on_open: Option<OnOpen>,
-    load: Task<()>,
+    search: Task<()>,
 }
 
 impl CommitDetails {
     /// Several commits show the changes from the oldest's first parent to the newest.
-    pub fn new(repo: String, shas: Vec<String>, cx: &mut Context<Self>) -> Self {
-        Self::in_scope(Workspace::get(cx).scope().clone(), repo, shas, false, cx)
-    }
-
-    /// One commit compared with the working tree, for Compare with Local.
-    pub fn worktree(repo: String, sha: String, cx: &mut Context<Self>) -> Self {
-        Self::in_scope(
-            Workspace::get(cx).scope().clone(),
-            repo,
-            vec![sha],
-            true,
-            cx,
-        )
-    }
-
     pub(crate) fn in_scope(
         scope: Scope,
         repo: String,
         shas: Vec<String>,
-        worktree: bool,
         cx: &mut Context<Self>,
     ) -> Self {
-        let comparison = if worktree {
-            CommitComparison::Worktree
-        } else {
-            CommitComparison::Range
-        };
-        Self::comparison(scope, repo, shas, comparison, cx)
+        Self::comparison(scope, repo, shas, CommitComparison::Range, cx)
     }
 
     pub(super) fn comparison(
@@ -133,28 +113,35 @@ impl CommitDetails {
         comparison: CommitComparison,
         cx: &mut Context<Self>,
     ) -> Self {
-        let job = scope.commit_details(cx, repo.clone(), shas.clone(), comparison);
-        let load = cx.spawn(async move |this, cx| {
-            let data = job.await;
-            this.update(cx, |this, cx| {
-                this.data = Some(data.map_err(|e| e.to_string()));
-                cx.notify();
-            })
-            .ok();
-        });
+        let on = match comparison {
+            CommitComparison::Worktree => vec![On::Status(repo.clone())],
+            _ => vec![],
+        };
+        let of = (repo.clone(), shas.clone());
+        let data = resource::named_for_view(
+            cx,
+            scope.clone(),
+            format!("commit.details\0{of:?}\0{comparison:?}"),
+            Policy {
+                fresh_for: None,
+                poll: None,
+            },
+            on,
+            move |scope, cx| scope.commit_details(cx, of.0.clone(), of.1.clone(), comparison),
+        );
         CommitDetails {
             scope,
             repo,
             shas,
             comparison,
-            data: None,
+            data: Interest::view(data, cx),
             branches: None,
             sel: None,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             on_close: None,
             on_open: None,
-            load,
+            search: Task::ready(()),
         }
     }
 
@@ -195,7 +182,7 @@ impl CommitDetails {
         self.branches = Some(Err("Searching…".into()));
         cx.notify();
         let job = self.scope.branches_containing(cx, self.repo.clone(), sha);
-        self.load = cx.spawn(async move |this, cx| {
+        self.search = cx.spawn(async move |this, cx| {
             let found = match job.await {
                 Ok(b) if b.is_empty() => Ok("No branches".into()),
                 Ok(b) => Ok(b.join(", ")),
@@ -214,7 +201,9 @@ impl CommitDetails {
         if Workspace::get(cx).scope().id() != self.scope.id() {
             return;
         }
-        let Some(Ok(d)) = &self.data else { return };
+        let Some(d) = &self.data.read(cx).value else {
+            return;
+        };
         let Some(c) = d.files.get(i) else { return };
         let doc = DiffDoc {
             repo: self.repo.clone(),
@@ -223,7 +212,7 @@ impl CommitDetails {
             left: d.left.clone(),
             right: d.right.clone(),
         };
-        self.sel = Some(i);
+        self.sel = Some(doc.path.clone());
         self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
         match self.on_open.clone() {
             Some(on_open) => on_open(doc, focus, w, cx),
@@ -239,13 +228,13 @@ impl CommitDetails {
             return false;
         }
         if key == "space" {
-            let Some(Ok(d)) = &self.data else {
+            let Some(d) = &self.data.read(cx).value else {
                 return false;
             };
             if d.files.is_empty() {
                 return false;
             }
-            let idx = self.sel.unwrap_or(0).min(d.files.len() - 1);
+            let idx = self.picked(cx).unwrap_or(0);
             let repo_name = Workspace::get(cx).name_of(&self.repo).to_string();
             let items: Vec<_> = d
                 .files
@@ -265,7 +254,8 @@ impl CommitDetails {
             let weak = cx.weak_entity();
             let on_select = std::rc::Rc::new(move |next: usize, _: &mut Window, cx: &mut App| {
                 weak.update(cx, |this, cx| {
-                    this.sel = Some(next);
+                    let files = this.data.read(cx).value.as_ref().map(|d| &d.files);
+                    this.sel = files.and_then(|files| Some(files.get(next)?.path.clone()));
                     this.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
                     cx.notify();
                 })
@@ -274,11 +264,13 @@ impl CommitDetails {
             crate::shell::popups::open_quick_look(items, idx, Some(on_select), w, cx);
             return true;
         }
-        let n = match &self.data {
-            Some(Ok(d)) => d.files.len(),
-            _ => 0,
-        };
-        let (i, focus) = match (key, self.sel) {
+        let n = self
+            .data
+            .read(cx)
+            .value
+            .as_ref()
+            .map_or(0, |d| d.files.len());
+        let (i, focus) = match (key, self.picked(cx)) {
             ("down", Some(i)) => (i + 1, false),
             ("up", Some(i)) => (i.saturating_sub(1), false),
             ("down" | "up", None) => (0, false),
@@ -287,6 +279,11 @@ impl CommitDetails {
         };
         self.open(i.min(n.saturating_sub(1)), focus, w, cx);
         true
+    }
+
+    fn picked(&self, cx: &App) -> Option<usize> {
+        let (d, path) = (self.data.read(cx).value.as_ref()?, self.sel.as_ref()?);
+        d.files.iter().position(|c| c.path == *path)
     }
 
     /// The selected range: its count, then the oldest's first parent to the newest.
@@ -403,11 +400,8 @@ impl CommitDetails {
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        let Some(Ok(d)) = &self.data else {
-            return None;
-        };
-        let c = d.files.get(i)?;
-        let picked = self.sel == Some(i);
+        let c = self.data.read(cx).value.as_ref()?.files.get(i)?;
+        let picked = self.sel.as_ref() == Some(&c.path);
         let ringed = picked && self.focus.is_focused(window) && window.last_input_was_keyboard();
         let row = files::changed_row(("details.file", i), c)
             .picked(picked)
@@ -429,12 +423,13 @@ impl Render for CommitDetails {
             .gap_0()
             .text_size(text::small())
             .line_height(height::words());
-        let d = match &self.data {
-            Some(Ok(d)) => d,
-            other => {
-                let (text, tone) = match other {
-                    Some(Err(e)) => (SharedString::from(e.clone()), Tone::Bad),
-                    _ => ("Loading…".into(), Tone::Faint),
+        let data = self.data.read(cx);
+        let d = match &data.value {
+            Some(d) => d,
+            None => {
+                let (text, tone) = match &data.error {
+                    Some(e) => (SharedString::from(e.clone()), Tone::Bad),
+                    None => ("Loading…".into(), Tone::Faint),
                 };
                 let close = self.close_button();
                 return root

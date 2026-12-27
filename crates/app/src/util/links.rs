@@ -1,10 +1,13 @@
 //! Single policy-checked entry point for opening external URLs and local file links.
 
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
+use detached_core::error::Result;
 use detached_core::links::{self, LinkKind, LinkTarget};
 use detached_core::os;
-use gpui_kit::{App, Global};
+use gpui_kit::{App, Global, Task};
 use kernel::activity::{self, Level, Notice};
 use kernel::blocking;
 use kernel::calls::Machine;
@@ -20,7 +23,7 @@ pub fn open_link_as(url: &str, kind: LinkKind, cx: &mut App) {
     match links::policy(url, home.as_deref()) {
         Ok(LinkTarget::Address(address)) => cx.open_url(&address),
         Ok(LinkTarget::File(path)) => {
-            let job = blocking::run(cx, move || links::open_file_as(&path, kind));
+            let job = outside(path, move |path| links::open_file_as(path, kind), cx);
             kernel::spawn(cx, async move |cx| {
                 if let Err(err) = job.await {
                     cx.update(|cx| refuse_notice(err.to_string(), cx));
@@ -30,6 +33,47 @@ pub fn open_link_as(url: &str, kind: LinkKind, cx: &mut App) {
         }
         Err(refusal) => refuse_notice(refusal.reason(), cx),
     }
+}
+
+type Runner = Arc<dyn Fn(&Path) -> Result<()> + Send + Sync>;
+
+struct RevealRunner(Runner);
+
+impl Global for RevealRunner {}
+
+/// Test hook that gets every file `outside` would give to another program.
+pub fn set_reveal_runner(
+    runner: impl Fn(&Path) -> Result<()> + Send + Sync + 'static,
+    cx: &mut App,
+) {
+    cx.set_global(RevealRunner(Arc::new(runner)));
+}
+
+/// Gives the file at `path` to another program with `open`, off the UI thread.
+pub(crate) fn outside(
+    path: PathBuf,
+    open: impl FnOnce(&Path) -> Result<()> + Send + 'static,
+    cx: &App,
+) -> Task<Result<()>> {
+    let runner = cx.try_global::<RevealRunner>().map(|r| r.0.clone());
+    blocking::run(cx, move || match runner {
+        Some(run) => run(&path),
+        None => open(&path),
+    })
+}
+
+/// Opens `folder` in the file manager.
+pub(crate) fn open_folder(folder: PathBuf, cx: &mut App) {
+    notice_failure(outside(folder, os::open_path, cx), cx);
+}
+
+pub(crate) fn notice_failure<T: 'static>(done: Task<Result<T>>, cx: &mut App) {
+    kernel::spawn(cx, async move |cx| {
+        if let Err(e) = done.await {
+            cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
+        }
+    })
+    .detach();
 }
 
 type Forwarder = Rc<dyn Fn(&str, &str, &mut App) -> bool>;

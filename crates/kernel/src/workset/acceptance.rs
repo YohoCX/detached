@@ -12,7 +12,7 @@ use gpui::{App, AppContext, Entity, Global, Task};
 
 use crate::activity::{Activity, Level, Notice};
 use crate::calls::{Scope, ScopeId};
-use crate::resource::{self, Input, On, Policy, Resource};
+use crate::resource::{self, On, Policy, Resource};
 use crate::workspace::Workspace;
 use crate::{blocking, invalidate, session};
 
@@ -265,11 +265,12 @@ pub(crate) fn start(
         cx.notify();
     });
     let (label, failed) = match action {
-        Action::Check => ("Run check", "Could not run the check of"),
-        Action::Merge => ("Merge", "Could not merge"),
-        Action::Rebase => ("Rebase and merge", "Could not rebase and merge"),
-        Action::Publish { .. } => ("Open merge requests", "Could not open a merge request for"),
-        Action::Push => ("Push", "Could not push"),
+        Action::Check => ("Run check", Some("Could not run the check of")),
+        Action::Merge => ("Merge", Some("Could not merge")),
+        Action::Rebase => ("Rebase and merge", Some("Could not rebase and merge")),
+        // The form that opens them says what went wrong.
+        Action::Publish { .. } => ("Open merge requests", None),
+        Action::Push => ("Push", Some("Could not push")),
     };
     let checkout = rows[0].checkout.clone();
     let done = Activity::global(cx).update(cx, |a, cx| {
@@ -318,15 +319,9 @@ pub(crate) fn start(
                         }
                     }
                     if matches!(outcome, Outcome::Published(_)) {
-                        resource::input(
-                            cx,
-                            Input::Scoped(
-                                &scope,
-                                &BTreeSet::from([On::MrRemote(row.checkout.clone())]),
-                            ),
-                        );
+                        invalidate::publish(cx, &scope, [On::Mrs(row.checkout.clone())].into());
                     }
-                    if let Outcome::Failed(e) | Outcome::Published(Err(e)) = outcome {
+                    if let (Some(failed), Outcome::Failed(e)) = (failed, outcome) {
                         let name = Workspace::get(cx).name_of_in(&scope, &row.repo);
                         let title = format!("{failed} {name}");
                         Activity::global(cx).update(cx, |a, cx| {

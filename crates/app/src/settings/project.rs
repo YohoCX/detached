@@ -29,7 +29,8 @@ use kit::patterns::{Setting, said, setting, settings, settings_page};
 use kit::tokens::{ICON_SMALL, space};
 
 use super::check::{Check, CheckTarget};
-use super::{env, notice_failure, on_host, skills};
+use super::{env, on_host, skills};
+use crate::util::notice_failure;
 use crate::util::{GroupedRepo, group_repos};
 use exceptions::Bucket;
 pub(super) use trust::NAME;

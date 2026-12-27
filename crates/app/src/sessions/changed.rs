@@ -32,6 +32,8 @@ const DEFAULT: Base = Base {
 pub(super) struct Changed {
     base: Option<Base>,
     since: Option<Interest<Compared>>,
+    /// The files git does not know, which a machine of an older version leaves out of `since`.
+    new: Vec<FileChange>,
     lines: Option<(Option<String>, Interest<WorkingLineCounts>)>,
 }
 
@@ -93,6 +95,14 @@ impl Changed {
             self.base = base;
             self.lines = None;
         }
+        // Not while it compares: a file just committed is in neither the status nor `since`.
+        let settled = |s: &Interest<Compared>| s.loaded(cx).is_some_and(|r| !r.loading());
+        if self.since.as_ref().is_some_and(settled) {
+            let status = Repo::get(cx, repo).and_then(Repo::status);
+            let changes = status.map(|s| &s.changes[..]).unwrap_or_default().iter();
+            let new = changes.filter(|c| c.conflicted || c.index == '?');
+            self.new = new.cloned().collect();
+        }
         let from = self.merge_base(cx);
         if (self.since.is_some() && from.is_none())
             || self.lines.as_ref().is_some_and(|(of, _)| *of == from)
@@ -122,16 +132,16 @@ impl Changed {
 
     /// None until it is known what changed.
     pub fn files(&self, repo: &str, cx: &App) -> Option<Vec<ChangedFile>> {
-        let working = Repo::get(cx, repo)?.status().map(|s| &s.changes[..]);
         let (left, changes): (_, Vec<&FileChange>) = match &self.since {
             Some(since) => {
                 let (base, files) = since.loaded(cx)?.value.as_ref()?;
                 let rev = base.merge_base.clone();
-                let new = working.unwrap_or_default().iter();
-                let new = new.filter(|c| c.conflicted || c.index == '?');
-                (Side::Rev { rev }, new.chain(files).collect())
+                (Side::Rev { rev }, self.new.iter().chain(files).collect())
             }
-            None => (Side::Head, working?.iter().collect()),
+            None => {
+                let status = Repo::get(cx, repo)?.status()?;
+                (Side::Head, status.changes.iter().collect())
+            }
         };
         let lines = (self.lines.as_ref()).and_then(|(_, counts)| counts.loaded(cx)?.value.as_ref());
         let mut seen = HashSet::new();

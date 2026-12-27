@@ -3,13 +3,13 @@
 use std::path::PathBuf;
 
 use detached_core::backend::{Part, StopReason};
-use gpui_kit::{App, Context, Entity};
+use gpui_kit::{App, AppContext, Context, Entity};
 use kernel::chat::{Chat, DRAFT, KeptPart, delete_copies, draft_file, save_part};
 use kernel::session::{End, Item, State};
 use kernel::{blocking, ui_state};
 use serde::{Deserialize, Serialize};
 
-use super::ChatView;
+use super::{ChatView, Outgoing};
 use crate::chat::state::Attached;
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -22,6 +22,17 @@ pub(super) struct Kept {
     cut: bool,
     /// Why the last answer is not whole.
     pub(super) stop: Option<StopReason>,
+    pub(super) sent: Vec<Sent>,
+}
+
+/// A message to another machine that is not known to be there.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Sent {
+    /// None for a draft that made room for a returned message.
+    pub(super) receipt: Option<String>,
+    pub(super) text: String,
+    pub(super) pasted: Vec<String>,
+    pub(super) files: Vec<KeptPart>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -46,23 +57,30 @@ impl Kept {
     }
 
     fn copies(&self) -> impl Iterator<Item = &PathBuf> {
-        self.files.iter().filter_map(|file| match file {
+        let own = self.files.iter().filter_map(|file| match file {
             KeptFile::At(_) => None,
-            KeptFile::Copied(part) => part.saved.as_ref(),
-        })
+            KeptFile::Copied(part) => Some(part),
+        });
+        let sent = self.sent.iter().flat_map(|sent| &sent.files);
+        own.chain(sent).filter_map(|part| part.saved.as_ref())
     }
 }
 
 /// Keeps `a`, as a copy when no file here has it.
 fn keep_file(a: &mut Attached, local: bool, cx: &mut App) -> Option<KeptFile> {
-    let (image, whole) = match &a.part {
-        Part::Image { .. } => (true, true),
-        Part::File { text, .. } => (false, text.is_some()),
-    };
+    let image = matches!(a.part, Part::Image { .. });
     let here = a.source.as_ref().filter(|p| local && p.is_absolute());
-    if let Some(path) = here.filter(|_| !image) {
-        return Some(KeptFile::At(path.clone()));
+    match here.filter(|_| !image) {
+        Some(path) => Some(KeptFile::At(path.clone())),
+        None => keep_copy(a, cx).map(KeptFile::Copied),
     }
+}
+
+pub(super) fn keep_copy(a: &mut Attached, cx: &mut App) -> Option<KeptPart> {
+    let whole = match &a.part {
+        Part::Image { .. } => true,
+        Part::File { text, .. } => text.is_some(),
+    };
     if a.saved.is_none() {
         if a.reading || a.note.is_some() {
             return None;
@@ -82,7 +100,7 @@ fn keep_file(a: &mut Attached, local: bool, cx: &mut App) -> Option<KeptFile> {
     }
     let mut part = KeptPart::new(&a.part, a.saved.clone());
     part.path = part.path.or(a.source.clone());
-    Some(KeptFile::Copied(part))
+    Some(part)
 }
 
 impl ChatView {
@@ -90,6 +108,9 @@ impl ChatView {
         let local = !self.session.read(cx).is_mirror();
         let files = self.attached.iter_mut();
         let files = files.filter_map(|a| keep_file(a, local, cx)).collect();
+        let sent = self.outgoing.iter();
+        let sent = sent.filter_map(|entry| entry.update(cx, |p, cx| p.keep(&self.session, cx)));
+        let sent = sent.collect();
         let chat = self.session.read(cx);
         let run = chat.current().map(|s| s.read(cx));
         let (cut, stop) = match run {
@@ -114,6 +135,7 @@ impl ChatView {
             files,
             cut,
             stop: stop.filter(|stop| !whole.contains(stop)),
+            sent,
         };
         if kept == self.kept {
             return;
@@ -141,12 +163,29 @@ impl ChatView {
             let slot = Attached::kept(&part);
             let id = slot.id;
             self.attached.push(slot);
-            let read = blocking::run(cx, move || {
-                let gone = |_| "Its copy is gone. Attach it again.".to_string();
-                Ok(vec![part.read().map_err(gone)])
-            });
-            self.fill(vec![id], read, Attached::restored, cx);
+            self.read_again(vec![id], vec![part], cx);
         }
+    }
+
+    /// Shows again what may not have reached its machine.
+    pub(super) fn send_again(&mut self, sent: Vec<Sent>, cx: &mut Context<Self>) {
+        for mut sent in sent {
+            let files = std::mem::take(&mut sent.files);
+            let attached: Vec<_> = files.iter().map(Attached::kept).collect();
+            let ids = attached.iter().map(|a| a.id).collect();
+            self.outgoing
+                .push(cx.new(|_| Outgoing::again(sent, attached)));
+            self.read_again(ids, files, cx);
+        }
+    }
+
+    fn read_again(&mut self, ids: Vec<usize>, files: Vec<KeptPart>, cx: &mut Context<Self>) {
+        let read = blocking::run(cx, move || {
+            let gone = |_| "Its copy is gone. Attach it again.".to_string();
+            let files = files.into_iter();
+            Ok(files.map(|part| part.read().map_err(gone)).collect())
+        });
+        self.fill(ids, read, Attached::restored, cx);
     }
 
     /// The last turn was cut off as the app closed, and nothing was said since.
@@ -154,6 +193,7 @@ impl ChatView {
         let chat = self.session.read(cx);
         self.kept.cut
             && chat.live(cx).is_none()
+            && !chat.busy(cx)
             && chat.sessions.iter().any(|s| !s.read(cx).items.is_empty())
     }
 }

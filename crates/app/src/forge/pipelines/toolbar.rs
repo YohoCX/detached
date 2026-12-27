@@ -90,11 +90,8 @@ impl Pipelines {
     }
 
     fn branch_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let current_branch = self.single_repo().and_then(|repo| {
-            Repo::get_in(cx, self.scope.id(), repo)
-                .and_then(Repo::status)
-                .and_then(|s| s.branch.clone())
-        });
+        let repo = self.single_repo();
+        let current_branch = repo.and_then(|r| Repo::get_in(cx, self.scope.id(), r)?.branch());
         let (label, tip): (SharedString, SharedString) = match &self.branch_filter {
             BranchFilter::Current => (
                 "Current branch".into(),

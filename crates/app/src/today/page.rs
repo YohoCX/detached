@@ -7,8 +7,8 @@ use detached_core::api::SessionBase;
 use detached_core::sessions::acceptance::Row;
 use detached_core::types::MrFilter;
 use gpui_kit::{
-    AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Task,
-    Window, div, prelude::FluentBuilder,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Render,
+    Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
 };
 use kernel::forge::Listed;
 use kernel::resource::Interest;
@@ -188,6 +188,12 @@ impl Today {
             .child(tiny("Needs you").faint())
             .child(tiny(needs.len().to_string()).faint());
         column().gap(space::SM).child(head).children(cards)
+    }
+}
+
+impl Focusable for Today {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.field.read(cx).text.focus_handle(cx)
     }
 }
 

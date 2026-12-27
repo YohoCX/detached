@@ -482,7 +482,6 @@ impl Council {
             | Act::Send(_)
             | Act::Watch(_)
             | Act::Council(_)
-            | Act::Finish(_)
             | Act::FinishSession(_)
             | Act::Assemble(_)
             | Act::Work(_)

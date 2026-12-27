@@ -255,6 +255,10 @@ fn summary(bytes: &[u8], named: Option<String>) -> Option<Past> {
         .or_else(|| last("summary"))
         .or_else(prompt)?;
     let title: String = title
+        .trim()
+        .lines()
+        .next()
+        .unwrap_or_default()
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
@@ -266,7 +270,7 @@ fn summary(bytes: &[u8], named: Option<String>) -> Option<Past> {
     let model = models.find_map(|l| l["message"]["model"].as_str());
     Some(Past {
         id: String::new(),
-        title: title.trim().chars().take(CUT).collect(),
+        title: title.trim_end().chars().take(CUT).collect(),
         modified: 0,
         cwd: None,
         tag: tag.map(String::from),

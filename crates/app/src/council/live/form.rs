@@ -4,6 +4,7 @@ mod modes;
 mod steps;
 mod who;
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use detached_core::council::mode::{self, Seat};
@@ -12,8 +13,8 @@ use detached_core::council::seats::Choice;
 use detached_core::limits::Snapshot;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    Styled, Subscription, Task, Window,
+    App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement, ParentElement,
+    Render, Styled, Subscription, Task, Window, WindowId,
 };
 use kernel::calls::{Scope, ScopeId};
 use kernel::council::Rounds;
@@ -36,7 +37,7 @@ const SHEET: &str = "council.form.sheet";
 const DEBOUNCE: Duration = Duration::from_millis(300);
 
 /// Subject prefilled when opening Council's start form from another view.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Prefill {
     /// The branch checked out in the repository, against this base.
     Branch(String),
@@ -44,25 +45,39 @@ pub enum Prefill {
     Document(String),
 }
 
-/// Opens Council's start form with `scope`, `repo` and `prefill` selected.
-pub fn open_form(scope: Scope, repo: String, prefill: Prefill, window: &mut Window, cx: &mut App) {
-    let form = cx.new(|cx| Form::new(scope, repo, Some(prefill), window, cx));
-    show(&form, window, cx);
-}
+/// The forms of each window as they were closed, kept for the words typed into them.
+#[derive(Default)]
+struct Left(HashMap<(WindowId, ScopeId, String, Option<Prefill>), Entity<Form>>);
 
-pub(in crate::council) fn show(form: &Entity<Form>, window: &mut Window, cx: &mut App) {
+impl Global for Left {}
+
+/// Opens Council's start form with `scope`, `repo` and `prefill` selected.
+pub fn open_form(
+    scope: Scope,
+    repo: String,
+    prefill: Option<Prefill>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let of = window.window_handle().window_id();
+    let key = (of, scope.id().clone(), repo.clone(), prefill.clone());
+    let mut left = std::mem::take(&mut cx.default_global::<Left>().0);
+    left.retain(|_, form| form.read(cx).typed);
+    let form = left
+        .entry(key)
+        .or_insert_with(|| cx.new(|cx| Form::new(scope, repo, prefill, window, cx)));
     window::float(SHEET, form.clone(), window, cx);
+    cx.set_global(Left(left));
 }
 
 fn repo_branch(cx: &App, scope: &ScopeId, repo: &str) -> String {
     Repo::get_in(cx, scope, repo)
-        .and_then(|r| r.status())
-        .and_then(|s| s.branch.clone())
+        .and_then(Repo::branch)
         .unwrap_or_default()
 }
 
 /// The start form: the subject, the mode, who works, the trust; the estimate and Start below.
-pub(in crate::council) struct Form {
+struct Form {
     repo: String,
     scope: Scope,
     /// Its index in `SUBJECTS`.
@@ -87,7 +102,7 @@ pub(in crate::council) struct Form {
     generation: u32,
     typing: Option<Task<()>>,
     /// Holds words of the owner that no run has taken yet.
-    pub(in crate::council) typed: bool,
+    typed: bool,
     _repo: Option<Subscription>,
     _settings: Subscription,
     _item: Subscription,
@@ -95,7 +110,7 @@ pub(in crate::council) struct Form {
 }
 
 impl Form {
-    pub(in crate::council) fn new(
+    fn new(
         scope: Scope,
         repo: String,
         prefill: Option<Prefill>,
@@ -154,6 +169,7 @@ impl Form {
                 })
             });
         let quota = kernel::session::limits::get(cx, scope.clone());
+        let settings = Settings::entity_in(cx, scope.id()).unwrap_or(Settings::global(cx));
         let mut f = Form {
             branch,
             base,
@@ -175,9 +191,7 @@ impl Form {
             typing: None,
             typed: false,
             _repo,
-            _settings: cx.observe(&Settings::global(cx), |this: &mut Form, _, cx| {
-                this.check(cx)
-            }),
+            _settings: cx.observe(&settings, |this: &mut Form, _, cx| this.check(cx)),
             _item,
             _tasks: vec![],
         };

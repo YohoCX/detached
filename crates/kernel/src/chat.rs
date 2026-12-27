@@ -37,7 +37,7 @@ use feed::has_messages;
 pub(crate) use kept::forget_mission;
 pub use kept::{
     DRAFT, KeptPart, delete_copies, draft_file, forget as forget_kept, forget_conversation,
-    save_part,
+    keep_said, said, save_part,
 };
 pub use prepare::{Held, Preparing};
 
@@ -51,8 +51,8 @@ pub use registry::{
     mirrors,
 };
 pub(crate) use registry::{close_under_task, end, next_number, observe_host, wake_host};
-pub use renew::outdated;
 pub(crate) use renew::renew_all;
+pub use renew::{Next, outdated};
 pub(crate) use reopen::open_conductor;
 use settings::{COMMANDS, defaults, prune_commands};
 pub use settings::{
@@ -93,7 +93,10 @@ pub struct Chat {
     pub checkouts: Vec<RepoInfo>,
     pub all_repos: bool,
     pub provider: &'static Provider,
+    next: Option<Next>,
     pub sessions: Vec<Entity<Session>>,
+    /// How many of `sessions`, the first ones, are earlier conversations, brought back to read.
+    earlier: usize,
     pub topic: Option<String>,
     /// A mirror's title, from its host's index.
     title: Option<String>,
@@ -115,6 +118,8 @@ pub struct Chat {
     resumed: bool,
     visible: bool,
     pub terminal: bool,
+    /// A window here has a box for it, where messages come back to.
+    pub has_box: bool,
     was_busy: bool,
     /// The conversation and home last written to the index.
     home: Option<(String, Home)>,
@@ -164,7 +169,9 @@ impl Chat {
             checkouts,
             all_repos: false,
             provider,
+            next: None,
             sessions: vec![],
+            earlier: 0,
             topic: None,
             title: None,
             mode: choices.mode,
@@ -181,6 +188,7 @@ impl Chat {
             resumed: false,
             visible: false,
             terminal: false,
+            has_box: false,
             was_busy: false,
             home: None,
             preparing: None,
@@ -236,6 +244,7 @@ impl Chat {
     }
 
     fn open(&mut self, past: Option<String>, cx: &mut Context<Self>) -> Entity<Session> {
+        let past = if self.turn_over(cx) { None } else { past };
         let previous = self.current().cloned();
         self.remembered = None;
         let mut spec = Spec::new(self.provider, &self.repo, Kind::Chat);
@@ -278,7 +287,8 @@ impl Chat {
         }
         self.visible = visible;
         if let Some(s) = self.current() {
-            if visible && !self.terminal && s.read(cx).state == Run::Ended(End::Hibernated) {
+            let sleeps = s.read(cx).state == Run::Ended(End::Hibernated);
+            if visible && !self.terminal && sleeps && self.next.is_none() {
                 self.reopen(cx);
             } else {
                 s.update(cx, |s, cx| s.set_visible(visible, cx));
@@ -308,9 +318,10 @@ impl Chat {
         if self.current().is_none() || self.current().is_some_and(|s| s.read(cx).is_passive()) {
             self.provider = provider;
             self.resumed = true;
+            // One that never was in a chat of ours asks before it acts.
             self.mode = Some(detached_core::backend::Mode::Ask.as_str().into());
             if let Some(home) = home {
-                self.mode = home.mode.or(self.mode.take());
+                self.mode = home.mode;
                 self.model = home.model;
                 self.effort = home.effort;
                 self.all_repos = home.all_repos;
@@ -547,21 +558,22 @@ impl Chat {
                 s.move_queued(key, 0, cx);
             }
         });
+        self.keep(cx);
         cx.notify();
         true
     }
 
     /// How many attachments the chat's messages and queue carry, which numbers the next ones.
     pub fn attachments(&self, cx: &App) -> usize {
-        let run = self.current().map(|s| s.read(cx));
         let held = self.start.iter().flat_map(|s| &s.held);
-        let queued = run.into_iter().flat_map(Session::pending_prompts);
-        let queued = held.chain(queued).map(|s| s.prompt.parts.len());
+        let held = held.map(|s| s.prompt.parts.len());
+        let queued = self.current().map(|s| s.read(cx).queued());
+        let queued = queued.into_iter().flatten().map(|(_, chips)| chips.len());
         let sent = self.feed(cx).map(|(_, it)| match it {
             Item::Attached(chips) => chips.len(),
             _ => 0,
         });
-        sent.chain(queued).sum()
+        sent.chain(held).chain(queued).sum()
     }
 
     /// Numbers the prompt's parts and copies each into the chat's folder.
@@ -611,21 +623,21 @@ impl Chat {
                 return;
             }
             if !run.is_passive()
-                && self.sessions[0].read(cx).is_passive()
+                && self.sessions[self.earlier].read(cx).is_passive()
                 && has_messages(&run.items[..run.history])
-                && self.sessions[1..self.sessions.len() - 1]
+                && self.sessions[self.earlier + 1..self.sessions.len() - 1]
                     .iter()
                     .all(|s| !has_messages(&s.read(cx).items))
             {
-                drop(self._watch.remove(0));
-                self.sessions.remove(0);
+                drop(self._watch.remove(self.earlier));
+                self.sessions.remove(self.earlier);
             }
             let replayed = !run.is_passive()
                 && run.history != 0
-                && self.sessions[..self.sessions.len() - 1]
+                && self.sessions[self.earlier..self.sessions.len() - 1]
                     .iter()
                     .any(|s| has_messages(&s.read(cx).items));
-            let (commands, returned, unsent, mut back, ended, kept) = s.update(cx, |s, _| {
+            let (commands, returned, unsent, back, ended, kept) = s.update(cx, |s, _| {
                 if replayed {
                     s.discard_replayed();
                 }
@@ -637,20 +649,25 @@ impl Chat {
                     .as_ref()
                     .filter(|c| Some(*c) != self.remembered.as_ref());
                 let (returned, unsent) = (s.returned.take(), s.unsent.take());
-                let back = match returned.is_some() || unsent.is_some() {
+                let back = match returned.is_some() {
                     true => std::mem::take(&mut s.kept),
                     false => vec![],
                 };
                 (commands.cloned(), returned, unsent, back, ended, kept)
             });
             if let Some(text) = returned {
-                cx.emit(Returned(Prompt {
+                let prompt = Prompt {
                     text,
-                    parts: std::mem::take(&mut back),
+                    parts: back,
                     ..Prompt::default()
-                }));
-                if self.first_user(cx).is_none() {
-                    self.topic = None;
+                };
+                if self.has_box || self.live(cx).is_some() {
+                    cx.emit(Returned(prompt));
+                    if self.first_user(cx).is_none() {
+                        self.topic = None;
+                    }
+                } else {
+                    s.update(cx, |s, _| s.queue.push_back(prompt.into()));
                 }
             }
             if let Some([mode, model, effort]) = kept {
@@ -676,18 +693,14 @@ impl Chat {
                 }
                 self.remembered = Some(commands);
             }
-            if let Some(text) = unsent {
+            if let Some(first) = unsent {
                 let queued = s.update(cx, |s, _| std::mem::take(&mut s.queue));
-                self.send(
-                    Prompt {
-                        text,
-                        parts: back,
-                        ..Prompt::default()
-                    },
-                    cx,
-                );
-                for p in queued {
-                    self.submit(p, cx);
+                for p in std::iter::once(first).chain(queued) {
+                    if !self.submit(p.clone(), cx)
+                        && let Some(prompt) = s.update(cx, |s, _| s.return_prompt(p))
+                    {
+                        cx.emit(Returned(prompt));
+                    }
                 }
             }
             let busy = s.read(cx).busy();
@@ -722,6 +735,7 @@ impl Chat {
             s.update(cx, |s, cx| s.end(cx));
         }
         self._watch.clear();
+        (self.next, self.earlier) = (None, 0);
         (self.topic, self.resumed) = (None, false);
         self.configured = false;
         self.was_busy = false;

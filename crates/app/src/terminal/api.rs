@@ -3,13 +3,12 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use detached_core::error::Error;
 use detached_core::proc::pty::CommandBuilder;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, AsyncApp, Context, Entity, EntityId, Global, Subscription,
     WeakEntity, Window,
 };
-use kernel::calls::{HostedPty, Scope, ScopeId, WriteOutcome};
+use kernel::calls::{HostedPty, Scope, ScopeId};
 use kernel::doc::Doc;
 use kernel::pty::Ptys;
 use kernel::settings::Settings;
@@ -18,7 +17,9 @@ use kernel::workspace::Workspace;
 pub use super::ghostty::Rgb;
 pub use super::session::{Exited, Grid, Session};
 pub(crate) use super::session::{Started, start_plugin};
-use super::{Global_, checkouts, docked_session, document_id, folder_of, input, session, show_tab};
+use super::{
+    Global_, checkouts, docked_session, document_id, folder_of, input, session, shared, show_tab,
+};
 use crate::dock;
 pub(crate) use crate::dock::{
     DocTab as StripTab, click_terminal as click_strip, close_doc as close_strip_tab,
@@ -60,7 +61,7 @@ pub(super) fn track_plugin(session: &Entity<Session>, cx: &mut App) {
 pub struct Terminals {
     pub docked: Vec<Entity<Session>>,
     pub(super) plugins: Vec<WeakEntity<Session>>,
-    subscriptions: HashMap<EntityId, Subscription>,
+    subscriptions: HashMap<EntityId, [Subscription; 2]>,
 }
 
 impl Terminals {
@@ -74,9 +75,22 @@ impl Terminals {
         this
     }
 
-    /// A shell in `cwd` for a tab of its own, as one restored after a restart.
+    /// A shell of this machine in `cwd` for a tab of the mission at hand.
     pub fn open_docked(&mut self, cwd: PathBuf, cx: &mut Context<Self>) -> Option<Entity<Session>> {
-        let session = match Session::open(cwd, cx) {
+        let scope = Scope::local(Workspace::get(cx).local_id().workspace.clone());
+        self.open_in(Some(cwd), scope, cx)
+    }
+
+    pub(super) fn open_in(
+        &mut self,
+        cwd: Option<PathBuf>,
+        scope: Scope,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Session>> {
+        let w = Workspace::get(cx);
+        // A shell of this machine beside the work on another belongs to no mission here.
+        let mission = (w.scope().id() == scope.id()).then(|| w.session_id().to_owned());
+        let session = match Session::open(cwd, scope, mission, cx) {
             Ok(session) => session,
             Err(e) => {
                 kernel::activity::say(format!("Cannot start the shell: {e}"), true, cx);
@@ -95,7 +109,11 @@ impl Terminals {
                 _ = window.update(cx, |_, w, cx| all.update(cx, |t, cx| t.close(&s, w, cx)));
             }
         });
-        self.subscriptions.insert(session.entity_id(), sub);
+        let opened = App::subscribe(cx, session, |s, _: &session::Opened, cx| {
+            shared::opened(&s, cx);
+        });
+        let subs = [sub, opened];
+        self.subscriptions.insert(session.entity_id(), subs);
         session.update(cx, |s, _| s.docked = true);
         self.docked.push(session.clone());
     }
@@ -125,54 +143,6 @@ pub fn run(line: &str, window: &mut Window, cx: &mut App) {
     }
 }
 
-fn open_hosted(scope: Scope, cwd: Option<String>, window: &mut Window, cx: &mut App) {
-    let workset = Workspace::get(cx).session_id().to_owned();
-    let window = window.window_handle();
-    kernel::spawn(cx, async move |cx| {
-        let result = async {
-            let cwd = match cwd {
-                Some(cwd) => cwd,
-                None => cx.update(|cx| scope.folders(cx, None)).await?.path,
-            };
-            let done = cx.update(|cx| scope.open_pty(cx, PathBuf::from(&cwd)));
-            let pty = match done.await {
-                WriteOutcome::Confirmed(pty) => pty,
-                WriteOutcome::Refused(error) => return Err(error),
-                WriteOutcome::Unknown => {
-                    return Err(Error::Other(
-                        "The host did not confirm whether the terminal opened".into(),
-                    ));
-                }
-            };
-            let shown = window.update(cx, |_, window, cx| {
-                let w = Workspace::get(cx);
-                if w.scope().id() != scope.id() || w.session_id() != workset {
-                    return Err(Error::Cancelled);
-                }
-                let session =
-                    Session::attach_hosted(PathBuf::from(&cwd), scope.clone(), pty.clone(), cx)?;
-                Terminals::global(cx).update(cx, |t, cx| t.track(&session, cx));
-                show_tab(&session, cwd, window, cx);
-                Ok(())
-            });
-            match shown {
-                Ok(Ok(())) => Ok(()),
-                _ => {
-                    cx.update(|cx| scope.close_pty(cx, &pty)).await;
-                    shown.map_err(|_| Error::Cancelled)?
-                }
-            }
-        }
-        .await;
-        if let Err(error) = result
-            && !matches!(error, Error::Cancelled)
-        {
-            cx.update(|cx| kernel::activity::say(error.to_string(), true, cx));
-        }
-    })
-    .detach();
-}
-
 pub(crate) fn open_tab(cwd: String, window: &mut Window, cx: &mut App) {
     pair_next_terminal(false, cx);
     open_current(Some(cwd), window, cx);
@@ -186,15 +156,11 @@ pub(crate) fn open_current(cwd: Option<String>, window: &mut Window, cx: &mut Ap
         .or_else(|| folder_of(&checkouts(cx)));
     if scope.id().is_local() {
         if let Some(cwd) = local_shell_folder(cwd, false, cx) {
-            if Ptys::get(cx).broker_available() {
-                open_hosted(scope, Some(cwd), window, cx);
-            } else {
-                open_local_tab(cwd, window, cx);
-            }
+            open_beside_chat(Some(cwd), scope, window, cx);
         }
     } else {
         let cwd = cwd.or_else(|| workspace_folders(scope.id(), cx).first().cloned());
-        open_hosted(scope, cwd, window, cx);
+        open_beside_chat(cwd, scope, window, cx);
     }
 }
 
@@ -209,21 +175,14 @@ pub(crate) fn open_local(window: &mut Window, cx: &mut App) {
 }
 
 fn open_local_in(folder: Option<String>, window: &mut Window, cx: &mut App) {
-    let w = Workspace::get(cx);
-    let remote = !w.scope().id().is_local();
-    let scope = w.scope().clone();
+    let remote = !Workspace::get(cx).scope().id().is_local();
     if let Some(cwd) = local_shell_folder(folder, remote, cx) {
-        if !remote && Ptys::get(cx).broker_available() {
-            open_hosted(scope, Some(cwd), window, cx);
-        } else {
-            open_local_tab(cwd, window, cx);
-        }
+        open_local_tab(cwd, window, cx);
     }
 }
 
 pub(crate) fn open_local_below(cwd: String, window: &mut Window, cx: &mut App) {
-    let scope = Workspace::get(cx).scope().clone();
-    open_hosted(scope, Some(cwd), window, cx);
+    open_local_tab(cwd, window, cx);
 }
 
 pub(crate) fn local_shell_folder(
@@ -266,9 +225,19 @@ pub(super) fn home() -> Option<String> {
 }
 
 fn open_local_tab(cwd: String, window: &mut Window, cx: &mut App) -> Option<Entity<Session>> {
-    let terminals = Terminals::global(cx);
-    let session = terminals.update(cx, |t, cx| t.open_docked(PathBuf::from(&cwd), cx))?;
-    show_tab(&session, cwd, window, cx);
+    let scope = Scope::local(Workspace::get(cx).local_id().workspace.clone());
+    open_beside_chat(Some(cwd), scope, window, cx)
+}
+
+fn open_beside_chat(
+    cwd: Option<String>,
+    scope: Scope,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Entity<Session>> {
+    let folder = cwd.clone().map(PathBuf::from);
+    let session = Terminals::global(cx).update(cx, |t, cx| t.open_in(folder, scope, cx))?;
+    show_tab(&session, cwd.unwrap_or_default(), window, cx);
     Some(session)
 }
 

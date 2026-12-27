@@ -14,9 +14,9 @@ use gpui_kit::{
     anchored, canvas, deferred, div, point, prelude::FluentBuilder, px, size,
 };
 
-use super::Menu;
 use super::rows::reveal;
-use crate::basis::{KEYS, divider, hold, panel};
+use super::{Make, Menu};
+use crate::basis::{KEYS, brought, divider, hold, panel};
 use crate::controls::{FieldEvent, FieldState, cross, search};
 use crate::theme::{theme, within};
 use crate::tokens::{MENU, height, radius, space, width};
@@ -39,6 +39,8 @@ struct Level {
     lit: Option<usize>,
     scroll: ScrollHandle,
     find: Option<(Entity<FieldState>, Subscription)>,
+    /// Where it was drawn last.
+    drawn: Spot,
 }
 
 impl Level {
@@ -58,6 +60,7 @@ impl Level {
             lit: None,
             scroll: ScrollHandle::new(),
             find,
+            drawn: Rc::default(),
         }
     }
 
@@ -116,6 +119,21 @@ impl Opener {
             focus: None,
         });
         cx.notify();
+    }
+
+    /// Makes the open menu anew: what its rows offer goes with the app, the rows stay in place.
+    pub fn renew(this: &Entity<Self>, make: &Make, cx: &mut App) {
+        if this.read(cx).depth() == 0 {
+            return;
+        }
+        let mut now = Some(Rc::new(make(cx)));
+        this.update(cx, |s, _| {
+            for level in s.0.iter_mut().flat_map(|o| &mut o.levels) {
+                let Some(made) = now else { break };
+                level.menu = Rc::new(level.menu.renewed(&made));
+                now = level.inside();
+            }
+        });
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
@@ -358,6 +376,8 @@ fn level(
                 .child(search(id, f, "Find", cx).bare())
         });
     let searchable = find.is_some();
+    let in_sight = open.and_then(|o| o.levels.get(depth));
+    let in_sight = in_sight.map(|l| brought(l.drawn.clone()));
     let rows = open.and_then(|o| o.levels.get(depth)).map(|l| {
         l.menu
             .drawn(&l.shown, l.lit, &l.scroll, cx, |n, item, line| {
@@ -403,4 +423,5 @@ fn level(
         .max_h(most)
         .when_some(find, |d, find| d.child(find).child(divider(cx)))
         .children(rows)
+        .children(in_sight)
 }

@@ -93,7 +93,9 @@ impl RenderOnce for Chip {
             .child(target(None, Some(name)))
             .children(lead.map(|icon| icon.size(CHEVRON)))
             .child(code(self.word))
-            .when_some(self.tip, |b, t| b.tooltip(tip(t)))
+            .when_some(self.tip, |b, t| {
+                b.aria_description(t.clone()).tooltip(tip(t))
+            })
             .on_prepaint(move |bounds, _, _| seen.set(bounds))
             .when_some(self.on_press, |b, press| {
                 b.on_click(move |_, window, cx| press(spot.get(), window, cx))

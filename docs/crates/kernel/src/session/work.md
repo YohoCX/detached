@@ -70,5 +70,5 @@ worker plumbing (`Live`, `policy`, `spec`, `report`) the task list reuses.
   `a_worker_s_ask_goes_to_the_owner_when_the_conductor_is_silent_or_not_in_auto`.
 - `crates/kernel/src/inbox/tests.rs`: `a_worker_report_survives_a_failed_write_and_wakes_off_the_cap`,
   `startup_reports_an_interrupted_worker_once`.
-- `crates/app/tests/chat.rs`: `a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox`.
+- `crates/app/tests/person/workers.rs`: a worker is started, watched, answered and read through the screen.
 - Run: `make check`, or `cargo test -p detached-kernel worker`.

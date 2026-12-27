@@ -427,6 +427,30 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn escape_closes_it_when_the_button_that_had_the_keyboard_is_gone(cx: &mut TestAppContext) {
+        let (next, closed) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        let (step, close) = (next.clone(), closed.clone());
+        let mut cx = stage(cx, move |_, _| {
+            let close = close.clone();
+            let sheet = sheet("sheet", "Connect", move |_, _| close.set(true));
+            match step.get() {
+                true => sheet,
+                false => sheet.act(button("next", "Next")),
+            }
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            while w.find("next").focused() != Some(true) {
+                w.press("tab", cx);
+            }
+        });
+        next.set(true);
+        settle(&mut cx);
+        cx.simulate_keystrokes("escape");
+        assert!(closed.get());
+    }
+
+    #[gpui_kit::test]
     fn enter_presses_the_button_that_has_the_keyboard(cx: &mut TestAppContext) {
         let pressed = Rc::new(Cell::new(0));
         let count = pressed.clone();

@@ -315,13 +315,15 @@ pub struct Session {
     /// The last removed ones first.
     removed: VecDeque<Submission>,
     steering: Option<Steering>,
+    /// The message of this turn, while the agent has shown no sign that it has it.
+    given: Option<Submission>,
     prompt_states: BTreeMap<String, PromptState>,
     /// The last transcript item of each remote prompt carries its delivery status.
     prompt_rows: PromptRows,
-    /// The attachments of `unsent` or `returned`, which come back with their text.
+    /// The attachments of `returned`, which come back with its text.
     pub kept: Vec<Part>,
     /// A prompt to send in the next session, with `queue` behind it.
-    pub unsent: Option<String>,
+    pub unsent: Option<Submission>,
     /// A prompt to put back in the composer.
     pub returned: Option<String>,
     /// Stopped by its owner: what has not gone out goes to `returned`, not to the next session.
@@ -596,6 +598,11 @@ impl Session {
             .iter()
             .map(|pending| &pending.submission)
             .chain(&self.queue)
+    }
+
+    /// What to keep over a restart of the app.
+    pub(crate) fn unheard(&self) -> impl Iterator<Item = &Submission> {
+        self.given.iter().chain(self.pending_prompts())
     }
 
     pub fn is_passive(&self) -> bool {

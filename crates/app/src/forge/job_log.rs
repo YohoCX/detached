@@ -4,8 +4,8 @@ use detached_core::types::{Job, JobLogChunk, PipelineStatus, Project, Step};
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Task, UniformListScrollHandle, Window, div, prelude::FluentBuilder, rgb,
+    ParentElement, Pixels, Render, Role, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, Task, UniformListScrollHandle, Window, div, prelude::FluentBuilder, rgb,
 };
 use kernel::calls::Scope;
 use kernel::doc::Doc;
@@ -368,7 +368,8 @@ impl JobLog {
             .pl(space::LG * (line.depth + 1))
             .when_some(line.head, |d, head| {
                 let chevron = if head.open { Icon::Down } else { Icon::Chevron };
-                d.aria_expanded(head.open)
+                d.role(Role::Button)
+                    .aria_expanded(head.open)
                     .cursor_pointer()
                     .hover(|s| s.bg(c.hov))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(i, cx)))

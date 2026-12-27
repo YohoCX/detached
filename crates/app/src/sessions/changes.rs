@@ -15,7 +15,7 @@ use gpui_kit::base::{
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Pixels, Render, SharedString, Styled, Subscription, Window, div,
-    prelude::FluentBuilder, px,
+    prelude::FluentBuilder, px, relative,
 };
 use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::invalidate;
@@ -35,10 +35,12 @@ use kit::tokens::{ICON_SMALL, files as file_size, space};
 
 use super::changed::{Changed, ChangedFile};
 use super::mission;
+use crate::actions::Run;
 use crate::keymap::act_item;
 use crate::pages::Badge;
 use crate::panel::{self, Shelf, ToolSpec};
 use crate::repos::{self, RepoTab};
+use crate::sizes;
 use crate::util::{MANY, fuzzy};
 use crate::{chat, files};
 use pane::Pane;
@@ -266,6 +268,7 @@ impl Changes {
             }
             self.repos.push(repo);
         }
+        self.count_seen(cx);
         cx.notify();
     }
 
@@ -372,7 +375,7 @@ impl Changes {
     }
 
     fn narrow(&self) -> bool {
-        self.width > px(0.) && self.width < file_size::tree(0.) + file_size::code_least()
+        self.width > px(0.) && self.width < file_size::tree() + file_size::code_least()
     }
 
     fn strip(&self, list_shown: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -453,19 +456,6 @@ impl Changes {
             false => all.remove(&place(file)),
         };
         ui_state::set(&self.of, all, cx);
-    }
-
-    /// Goes `by` files up or down the list.
-    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let all = self.repos.iter().filter(|repo| self.shows(repo));
-        let all: Vec<_> = all.filter_map(|r| self.found(r, cx)).flatten().collect();
-        let at = all
-            .iter()
-            .position(|f| Some(&f.doc) == self.picked.as_ref());
-        let to = at.map_or(0, |at| at.saturating_add_signed(by));
-        if let Some(file) = all.get(to) {
-            self.pick(Some(file.doc.clone()), cx);
-        }
     }
 
     /// With a file open the arrows go through the files, not only through their rows.
@@ -632,27 +622,24 @@ impl Changes {
             .min_w_0()
             .pl(space::SM)
             .child(self.pane.clone());
-        let avail =
-            (self.width - space::WORDS * 2. + space::XS).max(list_w + file_size::code_least());
-        let diff_w = (avail - list_w).max(file_size::code_least());
         let list_col = div()
             .size_full()
             .min_h_0()
             .when(has_diff && !narrow, |d| d.pr(space::SM))
             .child(list_pane);
+        // The diff is at the side, so that the list stays as it is when there is none.
+        let diff_w = relative(1. - list_w / self.width.max(px(1.)));
+        let keep = sizes::keep(LIST_WIDTH);
         split(
             "changes.split",
             diff_w,
             list_col,
             diff_pane,
-            move |to, _, cx| {
-                let list = (avail - to).max(file_size::tree(0.));
-                workspace::keep(LIST_WIDTH, file_size::tree_at(list), cx);
-                cx.refresh_windows();
+            move |diff, w, cx| {
+                keep(diff.map(|part| 1. - part), w, cx);
             },
         )
         .closed(!has_diff || narrow)
-        .least(file_size::tree(0.), file_size::code_least())
         .into_any_element()
     }
 }
@@ -745,7 +732,7 @@ impl Render for Changes {
                     .child(list);
                 d.child(list.flex_1().min_h_0())
             });
-        let list_w = file_size::tree(workspace::kept(LIST_WIDTH, cx).unwrap_or(file_size::TREE));
+        let list_w = sizes::share(LIST_WIDTH, cx).map_or(file_size::tree(), |s| self.width * s);
         let own = match beside {
             true => self.width - list_w,
             false => self.width,
@@ -759,6 +746,9 @@ impl Render for Changes {
             .id("changes")
             .test_support()
             .key_context("Changes")
+            .on_action(cx.listener(|this, run: &Run, _, cx| {
+                this.pane.update(cx, |pane, cx| pane.walk(run, cx));
+            }))
             .size_full()
             .gap_0()
             .px(space::WORDS - space::XS / 2.)

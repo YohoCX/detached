@@ -126,7 +126,7 @@ struct Floats {
 impl Global for Floats {}
 
 pub(crate) fn register(cx: &mut App) {
-    crate::dock::register_focus_blocker(cx, "window.float", any_afloat);
+    crate::dock::register_focus_blocker(cx, "window.float", is_covered);
     pages::set_over_host(
         cx,
         OverHost {
@@ -337,15 +337,12 @@ pub(crate) fn afloat(window: &Window, cx: &App) -> Option<&'static str> {
     Some(of(window, cx)?.read(cx).shown.as_ref()?.0)
 }
 
-fn any_afloat(cx: &App) -> bool {
+fn is_covered(cx: &App) -> bool {
     let floats = cx.try_global::<Floats>();
-    floats.is_some_and(|f| {
-        f.windows
-            .values()
-            .filter_map(WeakEntity::upgrade)
-            .any(|float| {
-                let float = float.read(cx);
-                float.shown.is_some() || float.over.is_some() || float.peek.is_some()
-            })
+    let window = kernel::workspace::window(cx);
+    let float = floats.and_then(|f| f.windows.get(&window?)?.upgrade());
+    float.is_some_and(|float| {
+        let float = float.read(cx);
+        float.shown.is_some() || float.over.is_some() || float.peek.is_some()
     })
 }

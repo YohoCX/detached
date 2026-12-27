@@ -165,9 +165,8 @@ impl Pipelines {
         let (state, setup_off) = if !any_list && any_loading {
             (empty("Loading…").id("pipelines.note"), false)
         } else if !any_list && let Some(setup) = setup {
-            let can_setup = !self.read_only && self.scope.id().is_local();
             let name = Workspace::get(cx).name_of(&setup.0).to_owned();
-            let empty = setup_empty(setup, Some(&name), "pipelines", can_setup);
+            let empty = setup_empty(setup, Some(&name), "pipelines");
             (empty.id("pipelines.setup"), true)
         } else if !any_list && let Some(err) = first_error.take() {
             (self.error_empty(err, cx), false)
@@ -210,11 +209,10 @@ impl Pipelines {
             return (self.render_list(rows, ringed, cx), bar_note, false);
         }
         super::runs::sync_list(&self.list, &mut self.list_keys, Vec::new());
-        let can_setup = !self.read_only && self.scope.id().is_local();
         let setup_off = setup.is_some();
         let state = match (has_list, list_empty, error.clone(), setup) {
             (false, _, _, Some(problem)) => {
-                setup_empty((repo, problem), None, "pipelines", can_setup).id("pipelines.setup")
+                setup_empty((repo, problem), None, "pipelines").id("pipelines.setup")
             }
             (false, _, Some(err), None) => self.error_empty(err, cx),
             (false, _, None, None) => empty("Loading…").id("pipelines.note"),

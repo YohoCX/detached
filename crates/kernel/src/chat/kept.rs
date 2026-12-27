@@ -8,20 +8,22 @@ use std::time::SystemTime;
 
 use detached_core::backend::{Chip, Kind, Part, Prompt, Spec, random};
 use detached_core::error::Result;
-use detached_core::sessions::MAIN;
+use detached_core::sessions::{Beginning, MAIN};
 use gpui::{App, Context};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::settings::provider;
 use super::{Chat, topic_of};
 use crate::calls::ScopeId;
-use crate::session::{Retry, Session, Submission};
+use crate::session::{Item, Retry, Session, State, Submission};
 use crate::workspace::Workspace;
 use crate::{blocking, ui_state};
 
 const QUEUE: &str = "chat.queue";
 /// Where the box of a chat keeps its draft.
 pub const DRAFT: &str = "chat.kept";
+const SAID: &str = "chat.said";
 
 /// A part of a message as it is kept: where to read it again.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -96,6 +98,11 @@ pub(super) struct Message {
     parts: Vec<(KeptPart, Chip)>,
     #[serde(default)]
     waits: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    given: Option<usize>,
+    /// By what the window that sent it knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt: Option<String>,
 }
 
 impl From<&Submission> for Message {
@@ -107,6 +114,8 @@ impl From<&Submission> for Message {
                 .map(|(part, chip)| (KeptPart::new(part, chip.saved.clone()), chip))
                 .collect(),
             waits: s.waits,
+            given: s.given,
+            receipt: s.receipt.clone(),
         }
     }
 }
@@ -124,7 +133,9 @@ impl Message {
                 Err(_) => gone.push(chip.name),
             }
         }
-        (Submission::from(prompt).waits(self.waits), gone)
+        let mut message = Submission::new(prompt, self.receipt).waits(self.waits);
+        message.given = self.given;
+        (message, gone)
     }
 }
 
@@ -149,6 +160,22 @@ struct Kept {
     limit: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     conversation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    begun: Option<Begun>,
+}
+
+/// A mission whose agent has yet to take its first message; no conversation leads to its chat.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Begun {
+    begin: Beginning,
+    workspace: String,
+    mission: String,
+    repo: String,
+    number: u32,
+    provider: String,
+    mode: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
 }
 
 /// What `Chat::keep` has to know besides the queue.
@@ -166,13 +193,20 @@ pub(super) struct Keeping {
 /// Opens the chats that were to go on by themselves, and deletes the copies of earlier runs that no
 /// kept message names.
 pub(super) fn init(started: SystemTime, cx: &mut App) {
-    let (mut waiting, mut named) = (vec![], HashSet::new());
+    let (mut waiting, mut begun, mut named) = (vec![], vec![], HashSet::new());
     for (key, value) in ui_state::values(cx) {
         name_saved(value, &mut named);
         if key.starts_with(QUEUE)
             && let Ok(kept) = Kept::deserialize(value)
         {
             waiting.extend(kept.goes_on.and(kept.conversation));
+            begun.extend(kept.begun);
+        }
+    }
+    for b in begun {
+        let chat = super::local(b.workspace, b.mission, b.repo, b.number, vec![], cx);
+        if !chat.read(cx).put_away(cx) {
+            chat.update(cx, |chat, cx| chat.take_back(cx));
         }
     }
     for id in waiting {
@@ -233,10 +267,17 @@ impl Chat {
         }
         let run = self.current().map(|s| s.read(cx));
         let held = self.start.iter().flat_map(|s| &s.held);
-        let queued = run.into_iter().flat_map(Session::pending_prompts);
+        let queued = run.into_iter().flat_map(Session::unheard);
         let mut queue: Vec<_> = held.chain(queued).map(|s| (s.place, s.into())).collect();
         queue.extend(self.kept.edited.clone());
         queue.sort_by_key(|(place, _)| *place);
+        let waits = run.is_some_and(|s| {
+            let said = s.items.iter().any(|i| matches!(i, Item::User(_)));
+            !said && !matches!(s.state, State::Ended(_))
+        });
+        if self.preparing.is_none() && !waits {
+            self.start = None;
+        }
         let goes_on = run.and_then(|s| match (s.resume_at, &s.retry_at) {
             (Some(at), _) => Some(GoesOn { at, retries: None }),
             (None, Some(retry)) => Some(GoesOn {
@@ -250,6 +291,7 @@ impl Chat {
             conversation: (run.filter(|_| goes_on.is_some() || limit.is_some()))
                 .and_then(|s| s.id.clone()),
             limit,
+            begun: self.begun(),
             queue: queue.into_iter().map(|(_, message)| message).collect(),
             goes_on,
         };
@@ -317,6 +359,7 @@ impl Chat {
         if let (Some(s), Some(at)) = (same, kept.limit) {
             s.update(cx, |s, cx| s.limit_out(at, cx));
         }
+        let begun = kept.begun;
         let read = blocking::run(cx, move || {
             kept.queue
                 .into_iter()
@@ -334,11 +377,36 @@ impl Chat {
                 }
                 let empty = |s: &Submission| s.prompt.text.is_empty() && s.prompt.parts.is_empty();
                 let queue = queue.into_iter().filter(|s| !empty(s)).collect();
-                chat.bring_back(queue, goes_on, cx);
+                match begun {
+                    Some(begun) => chat.begin_again(begun, queue, cx),
+                    None => chat.bring_back(queue, goes_on, cx),
+                }
                 chat.keep(cx);
             })
             .ok();
         });
+    }
+
+    fn begun(&self) -> Option<Begun> {
+        let (workspace, mission) = self.owner.clone()?;
+        Some(Begun {
+            begin: self.start.as_ref()?.begin.clone(),
+            workspace,
+            mission,
+            repo: self.repo.clone(),
+            number: self.number,
+            provider: self.provider.id.to_owned(),
+            mode: self.mode.clone(),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+        })
+    }
+
+    /// Goes on with the worktrees the app was making when it closed.
+    fn begin_again(&mut self, begun: Begun, held: Vec<Submission>, cx: &mut Context<Self>) {
+        self.provider = provider(&begun.provider);
+        (self.mode, self.model, self.effort) = (begun.mode, begun.model, begun.effort);
+        self.prepare_with(begun.begin, held, cx);
     }
 
     fn bring_back(
@@ -361,11 +429,10 @@ impl Chat {
         };
         let live = self.live(cx).is_some();
         s.update(cx, |s, cx| {
-            for (i, submission) in queue.into_iter().enumerate() {
-                let key = submission.queue_key;
-                s.queue.push_back(submission);
-                s.move_queued(key, i, cx);
+            for (at, waits) in queue.into_iter().enumerate() {
+                s.bring_back(at, waits, cx);
             }
+            s.forget_heard();
             match goes_on.filter(|_| !live) {
                 Some(GoesOn { at, retries: None }) => s.resume_at = Some(at),
                 Some(GoesOn {
@@ -444,9 +511,22 @@ pub fn forget(key: &str, cx: &mut App) {
     }
 }
 
+fn said_key(scope: &ScopeId, mission: &str) -> String {
+    scope.ui_key(SAID, &[mission, "last"])
+}
+
+/// Keeps the last words of a mission, which its row says until its chats are open again.
+pub fn keep_said(scope: &ScopeId, mission: &str, words: &str, cx: &mut App) {
+    ui_state::set(&said_key(scope, mission), words, cx);
+}
+
+pub fn said(scope: &ScopeId, mission: &str, cx: &App) -> Option<String> {
+    ui_state::get(&said_key(scope, mission), cx)
+}
+
 /// Removes what is kept of a mission's chats.
 pub(crate) fn forget_mission(scope: &ScopeId, id: &str, cx: &mut App) {
-    let under = [QUEUE, DRAFT].map(|prefix| scope.ui_key(prefix, &[id, ""]));
+    let under = [QUEUE, DRAFT, SAID].map(|prefix| scope.ui_key(prefix, &[id, ""]));
     forget_all(|key| under.iter().any(|u| key.starts_with(u)), cx);
 }
 

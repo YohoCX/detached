@@ -443,7 +443,7 @@ mod tests {
         let (alive, closed) = oneshot::channel();
         cx.update(|cx| {
             cx.set_global(crate::AppLifetime {
-                _alive: alive,
+                _alive: Some(alive),
                 closed: closed.shared(),
             });
         });
@@ -466,7 +466,7 @@ mod tests {
         ready_rx
             .recv_timeout(detached_core::testutil::scaled(Duration::from_secs(10)))
             .unwrap();
-        cx.update(|cx| cx.remove_global::<crate::AppLifetime>());
+        cx.update(crate::end);
         go_tx.send(()).unwrap();
         assert_eq!(finish(cx, task), "done");
         assert_eq!(*seen.borrow(), 0);

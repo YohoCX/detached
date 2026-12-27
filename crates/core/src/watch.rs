@@ -27,8 +27,12 @@ const CAP: usize = if cfg!(test) { 50 } else { 10_000 };
 #[derive(Debug, Default)]
 pub struct Batch {
     pub repos: BTreeSet<String>,
+    /// The repos whose folder is no longer there.
+    pub gone: BTreeSet<String>,
     /// By repo, the refs that moved; None when it is not known which.
     pub refs: BTreeMap<String, BTreeSet<Option<String>>>,
+    /// The repos whose remotes are not what they were.
+    pub remotes: BTreeSet<String>,
     pub files: BTreeSet<String>,
     pub dirs: BTreeSet<String>,
     pub errors: BTreeSet<String>,
@@ -49,12 +53,16 @@ type Watches = HashMap<PathBuf, RecursiveMode>;
 #[derive(Default)]
 struct State {
     repos: Vec<Dirs>,
+    /// What git's config says, by common directory.
+    configs: HashMap<PathBuf, String>,
     current: Vec<Current>,
     git: Watches,
     work: Watches,
     files: Vec<(String, PathBuf)>,
     dirs: Vec<(String, PathBuf)>,
     watched: Watches,
+    /// The repos whose folder went before the watches were set again, so that no event tells of it.
+    went: Vec<String>,
     /// A walk of the worktrees is queued.
     walking: bool,
 }
@@ -174,7 +182,24 @@ impl Watcher {
                 Some((dir.clone(), real.join(path.strip_prefix(anchor).ok()?)))
             })
             .collect();
+        let common = dirs_repos.iter().map(|d| &d.common);
+        let mut kept: HashMap<_, _> = common.map(|at| (at.clone(), config(at))).collect();
         let mut s = inner.state.lock().unwrap();
+        // An event of a change made meanwhile is still to come.
+        kept.extend(
+            s.configs
+                .drain()
+                .filter(|(at, _)| dirs_repos.iter().any(|d| d.common == *at)),
+        );
+        s.configs = kept;
+        let has = |all: &[Dirs], repo: &str| all.iter().any(|d| d.repo == repo);
+        let went = repos.iter().map(|r| &r.path);
+        let went = went.filter(|r| has(&s.repos, r) && !has(&dirs_repos, r));
+        let went: Vec<_> = went.cloned().collect();
+        if !went.is_empty() {
+            s.went.extend(went);
+            _ = inner.events.send(Ok(Event::default()));
+        }
         let changed = s.current.len() != current.len()
             || s.current.iter().zip(&current).any(|(before, after)| {
                 before.root != after.root || before.exclude != after.exclude
@@ -315,6 +340,7 @@ impl Inner {
             }
         }
         s.move_head(&mut b);
+        b.repos.extend(s.went.drain(..));
         if cfg!(target_os = "linux") && again && !s.walking {
             s.walking = true;
             let inner = self.clone();
@@ -330,7 +356,10 @@ impl Inner {
             self.subscribe(&mut self.state.lock().unwrap());
         }
         // A removed worktree still shares common refs; drop missing directories before dispatch.
-        b.repos.retain(|p| Path::new(p).is_dir());
+        let (there, gone) = std::mem::take(&mut b.repos)
+            .into_iter()
+            .partition(|p| Path::new(p).is_dir());
+        (b.repos, b.gone) = (there, gone);
         b.refs.retain(|p, _| Path::new(p).is_dir());
         b
     }
@@ -446,8 +475,23 @@ impl State {
             return false;
         }
         let mut hit = false;
+        let parent = p.parent();
+        if name == "config"
+            && let Some((common, was)) = parent.and_then(|at| Some((at, self.configs.get_mut(at)?)))
+        {
+            let now = config(common);
+            if *was != now {
+                let of = self.repos.iter().filter(|d| d.common == common);
+                let of = of.map(|d| d.repo.clone());
+                if remotes(was) != remotes(&now) {
+                    b.remotes.extend(of.clone());
+                }
+                b.repos.extend(of);
+                *was = now;
+            }
+            return false;
+        }
         for d in &self.repos {
-            let parent = p.parent();
             if parent == Some(d.git.as_path()) && (name == "HEAD" || name == "index") {
                 b.repos.insert(d.repo.clone());
                 hit = true;
@@ -484,6 +528,22 @@ impl State {
         b.repos.insert(c.repo.clone());
         ignores || (dir && !self.watched.contains_key(p))
     }
+}
+
+fn config(common: &Path) -> String {
+    std::fs::read_to_string(common.join("config")).unwrap_or_default()
+}
+
+/// The lines of a git config on its remotes.
+fn remotes(config: &str) -> Vec<&str> {
+    let mut within = false;
+    let of_remote = |line: &&str| {
+        if line.starts_with('[') {
+            within = line.starts_with("[remote ");
+        }
+        within
+    };
+    config.lines().filter(of_remote).collect()
 }
 
 impl Dirs {
@@ -580,6 +640,7 @@ fn run(rx: Receiver<notify::Result<Event>>, inner: Weak<Inner>, on_batch: impl F
         let batch = inner.mark(events);
         drop(inner);
         if !batch.repos.is_empty()
+            || !batch.gone.is_empty()
             || !batch.files.is_empty()
             || !batch.dirs.is_empty()
             || !batch.errors.is_empty()

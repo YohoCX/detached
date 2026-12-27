@@ -6,6 +6,7 @@ mod edit;
 mod goes;
 pub mod memory;
 mod stopped;
+mod stuck;
 pub mod tree;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,6 +20,7 @@ pub use claim::{claim, idle_news, limit, short, waits_for_limit};
 pub use edit::{Edit, Item, edit, edit_as_lead};
 pub use goes::Goes;
 pub use stopped::{Stopped, stop_old_plans};
+pub use stuck::Stuck;
 
 use super::{beside, require_workspace, root, segment};
 use crate::backend::AgentChoice;

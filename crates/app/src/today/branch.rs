@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use detached_core::sessions::{Beginning, Planned, branch_for};
+use detached_core::sessions::{Beginning, Planned};
 use detached_core::types::RepoInfo;
 use gpui_kit::{
     App, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render, Styled,
@@ -53,10 +53,6 @@ impl Plan {
     }
 }
 
-fn plain(branch: &str) -> &str {
-    branch.trim_start_matches("feature/")
-}
-
 impl Field {
     /// What it would start with, as `name`.
     pub(super) fn beginning(&self, name: String, cx: &App) -> Beginning {
@@ -74,16 +70,7 @@ impl Field {
         Workspace::get(cx).scope().is_older()
     }
 
-    /// The name the branch gets by itself; without a number until it is known to be taken.
-    fn usual(&self, cx: &App) -> String {
-        let usual = branch_for(&self.text.read(cx).value());
-        let known = self.plan.known.as_ref();
-        let known = known.filter(|(of, _)| of.branch.is_none() && of.name == plain(&usual));
-        let free = known.and_then(|(_, plan)| plan.branch.clone().ok());
-        free.filter(|_| !usual.is_empty()).unwrap_or(usual)
-    }
-
-    /// None for the usual name.
+    /// None leaves its name to the agent.
     pub(super) fn name_branch(&mut self, branch: Option<String>, cx: &mut Context<Self>) {
         let own = self.plan.own.clone();
         self.set_own(Own { branch, ..own }, cx);
@@ -107,11 +94,7 @@ impl Field {
     /// Asks what a start would make now, once the typing rests.
     pub(super) fn replan(&mut self, cx: &mut Context<Self>) {
         cx.notify();
-        let name = match self.plan.own.branch {
-            Some(_) => String::new(),
-            None => plain(&branch_for(&self.text.read(cx).value())).to_owned(),
-        };
-        let start = self.beginning(name, cx);
+        let start = self.beginning(String::new(), cx);
         if start.repos.is_empty() || self.older(cx) {
             (self.plan.asked, self.plan.waits) = (None, None);
             return;
@@ -145,8 +128,7 @@ impl Field {
     /// The last answer, while it is still about what is chosen.
     fn known(&self, cx: &App) -> Option<&Planned> {
         let (of, plan) = self.plan.known.as_ref()?;
-        let now = self.beginning(of.name.clone(), cx);
-        (*of == now).then_some(plan)
+        (*of == self.beginning(String::new(), cx)).then_some(plan)
     }
 
     /// Why it cannot start with what was chosen.
@@ -157,13 +139,10 @@ impl Field {
         why.map(String::as_str)
     }
 
-    /// `feature/faster-search from main`.
+    /// `New branch from main`.
     fn words(&self, cx: &App) -> String {
         let name = self.plan.own.branch.clone();
-        let name = match name.unwrap_or_else(|| self.usual(cx)) {
-            name if name.is_empty() => "New branch".into(),
-            name => name,
-        };
+        let name = name.unwrap_or_else(|| "New branch".into());
         let from = self.known(cx).into_iter().flat_map(|plan| &plan.from);
         let from: BTreeSet<_> = from.flatten().flatten().collect();
         match &from.into_iter().collect::<Vec<_>>()[..] {
@@ -214,11 +193,10 @@ struct Sheet {
 impl Sheet {
     fn new(field: Entity<Field>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let of = field.read(cx);
-        let usual = of.usual(cx);
-        let now = of.plan.own.branch.clone().unwrap_or_else(|| usual.clone());
+        let now = of.plan.own.branch.clone().unwrap_or_default();
         let name = cx.new(|cx| {
             FieldState::new(window, cx)
-                .placeholder("Named after the task")
+                .placeholder("The agent names it")
                 .default_value(now)
         });
         let typed = cx.subscribe(&name, move |this, name, event: &FieldEvent, cx| {
@@ -227,7 +205,7 @@ impl Sheet {
             }
             let name = name.read(cx).value().trim().to_owned();
             this.field.update(cx, |field, cx| {
-                let branch = (!name.is_empty() && name != usual).then_some(name);
+                let branch = (!name.is_empty()).then_some(name);
                 field.name_branch(branch, cx);
             });
         });

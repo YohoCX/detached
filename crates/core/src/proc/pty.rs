@@ -44,13 +44,6 @@ impl Pty {
         self.master.resize(size).map_err(io::Error::other)
     }
 
-    #[cfg(unix)]
-    pub fn foreground_job(&self, shell: u32) -> bool {
-        self.master
-            .process_group_leader()
-            .is_some_and(|pg| pg as u32 != shell)
-    }
-
     pub fn hangup(&self) {
         #[cfg(unix)]
         self.signal_foreground(libc::SIGHUP);

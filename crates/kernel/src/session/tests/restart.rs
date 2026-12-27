@@ -40,15 +40,17 @@ fn queue(chat: &Entity<Chat>, cx: &App) -> Vec<Prompt> {
 }
 
 fn said(chat: &Entity<Chat>, text: &str, cx: &App) -> bool {
-    let run = chat.read(cx).current().unwrap().read(cx);
-    lines(&run.items).iter().any(|line| line == text)
+    let run = chat.read(cx).current();
+    run.is_some_and(|run| lines(&run.read(cx).items).iter().any(|line| line == text))
 }
 
 fn copies(f: &Fixture) -> usize {
     let files = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten();
     files(&f.core.data_dir.join("chats"))
-        .map(|chat| files(&chat.path()).count())
-        .sum()
+        .flat_map(|chat| files(&chat.path()))
+        // One that is still being written has a name of its own.
+        .filter(|file| !file.file_name().to_string_lossy().starts_with('.'))
+        .count()
 }
 
 #[gpui::test]
@@ -57,11 +59,7 @@ fn what_waits_comes_back_as_a_queue_with_its_files_and_goes_only_when_told(
 ) {
     let f = boot_fake(cx, Fake::Claude);
     let chat = chat_in(&f, Mode::Ask, cx);
-    send(&chat, "wait never", cx);
-    wait_until(cx, |cx| {
-        let s = chat.read(cx).current().unwrap().read(cx);
-        s.turn_at().is_some() && s.id.is_some()
-    });
+    is_at_work(&chat, cx);
     let picture = Part::Image {
         mime: "image/png".into(),
         data: vec![1, 2, 3],
@@ -110,11 +108,17 @@ fn what_waits_comes_back_as_a_queue_with_its_files_and_goes_only_when_told(
     wait_until(cx, |_| copies(&f) == 0);
 }
 
+/// The agent has the message and works on it.
+fn is_at_work(chat: &Entity<Chat>, cx: &mut TestAppContext) {
+    send(chat, "say begun; wait never", cx);
+    wait_until(cx, |cx| said(chat, "begun", cx));
+}
+
 /// A chat that was closed with the app while "say later" waited in it, and its conversation.
 fn closed_with_a_queue(f: &Fixture, chat: &Entity<Chat>, cx: &mut TestAppContext) -> String {
     send(chat, "say first", cx);
     done(chat, cx);
-    send(chat, "wait never", cx);
+    is_at_work(chat, cx);
     assert!(chat.update(cx, |c, cx| c.queue("say later", cx)));
     let id = current(chat, cx).read_with(cx, |s, _| s.id.clone().unwrap());
     wait_until(cx, |_| {
@@ -205,7 +209,9 @@ fn what_waits_stays_with_a_conversation_in_history_and_goes_with_a_deleted_one(
     let shown = chat_in(&f, Mode::Ask, cx);
     send(&shown, "say first", cx);
     done(&shown, cx);
-    send(&shown, "wait never", cx);
+    send(&shown, "say Begun; wait never", cx);
+    // One it has not heard comes back too.
+    wait_until(cx, |cx| said(&shown, "Begun", cx));
     let picture = Prompt {
         text: "say later".into(),
         parts: vec![Part::Image {

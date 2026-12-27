@@ -146,10 +146,6 @@ pub fn keymap_overrides(s: &AppState) -> BTreeMap<String, String> {
     s.keymap_overrides()
 }
 
-pub fn open_folder(path: &str) -> Result<()> {
-    os::open_path(Path::new(path))
-}
-
 pub fn browse_folders(s: &AppState, path: Option<String>) -> Result<Folders> {
     let path = path.map(PathBuf::from).or_else(|| {
         s.env()
@@ -266,7 +262,7 @@ pub fn create_worktree(
             let _guard = crate::sessions::lock(s)?;
             crate::sessions::require_free(s, target)
         };
-        check_free(&worktree::root(&s.data_dir, main, folder).join(branch))?;
+        check_free(&worktree::place(&s.data_dir, main, folder, branch))?;
         worktree::create_checked(
             s,
             worktree::Create {

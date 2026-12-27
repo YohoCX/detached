@@ -4,17 +4,19 @@ use std::path::PathBuf;
 
 use detached_core::drafts::Draft;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, IntoElement, Render, SharedString, Task, Window, div,
+    AnyView, App, AppContext, AsyncApp, Context, Entity, IntoElement, Render, SharedString, Task,
+    Window, div,
 };
 
 use super::api::{DiffDoc, DiffOptions, DiffView, Side, show_diff};
 use super::changes;
 use super::file::FileView;
-use crate::actions::{Group, Registration, register};
+use crate::actions::{Registration, register};
 use crate::dock::{DocKind, ViewPosition};
 use crate::util::base_name;
 use kernel::calls::ScopeId;
-use kernel::doc::Doc;
+use kernel::doc::{Doc, Location};
+use kernel::invalidate;
 use kernel::own::take_own;
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
@@ -39,34 +41,13 @@ impl Viewer {
         let none = |_: &mut Window, _: &mut App| {};
         let actions = vec![
             // The views register their own; these keep the keys quiet when nothing takes them.
-            register(cx, "diff.next", "Next Change", Group::Diff, none),
-            register(cx, "diff.prev", "Previous Change", Group::Diff, none),
-            register(cx, "editor.gotoLine", "Go to Line", Group::Navigate, none),
-            crate::actions::register_when(
-                cx,
-                "markdown.preview",
-                "Toggle Markdown Preview",
-                Group::View,
-                |_| false,
-                none,
-            ),
-            register(cx, "file.save", "Save", Group::View, none),
-            crate::actions::register_when(
-                cx,
-                "file.edit",
-                "Edit File",
-                Group::View,
-                |_| false,
-                none,
-            ),
-            crate::actions::register_when(
-                cx,
-                "file.run",
-                "Run Mark at Caret",
-                Group::View,
-                |_| false,
-                none,
-            ),
+            register(cx, "diff.next", none),
+            register(cx, "diff.prev", none),
+            register(cx, "editor.gotoLine", none),
+            crate::actions::register_when(cx, "markdown.preview", |_| false, none),
+            register(cx, "file.save", none),
+            crate::actions::register_when(cx, "file.edit", |_| false, none),
+            crate::actions::register_when(cx, "file.run", |_| false, none),
         ];
         Viewer {
             shown: None,
@@ -149,9 +130,27 @@ pub(super) fn diff_shown(window: &mut Window, cx: &mut App) {
         }
         return show_diff(cx, doc, false);
     }
-    let Some(Doc::File(loc)) = Workspace::get(cx).shown() else {
+    let Some(Doc::File(loc)) = Workspace::get(cx).shown().cloned() else {
         return;
     };
+    let unread = Repo::get(cx, &loc.repo).is_some_and(|r| r.status.is_none());
+    if loc.rev.is_some() || !unread {
+        return diff_of(&loc, cx);
+    }
+    let scope = Workspace::get(cx).scope().id().clone();
+    let read = invalidate::status_in(cx, &scope, &loc.repo);
+    let show = async move |cx: &mut AsyncApp| {
+        read.await;
+        cx.update(|cx| {
+            if matches!(Workspace::get(cx).shown(), Some(Doc::File(now)) if *now == loc) {
+                diff_of(&loc, cx);
+            }
+        });
+    };
+    kernel::spawn(cx, show).detach();
+}
+
+fn diff_of(loc: &Location, cx: &mut App) {
     let (left, orig_path) = match &loc.rev {
         Some(rev) => (Side::Rev { rev: rev.clone() }, None),
         None => {
@@ -180,18 +179,6 @@ pub struct ViewerDocs;
 
 impl DocKind for ViewerDocs {
     /// Markdown files are Docs; other files and diffs are Code.
-    fn category(&self, doc: &Doc) -> &'static str {
-        let md = |p: &str| {
-            [".md", ".mdx", ".markdown"]
-                .iter()
-                .any(|x| p.to_lowercase().ends_with(x))
-        };
-        match doc {
-            Doc::File(l) if md(&l.path) => "docs",
-            _ => "code",
-        }
-    }
-
     fn view(&self, doc: &mut Doc, read_only: bool, window: &mut Window, cx: &mut App) -> AnyView {
         let v = cx.new(Viewer::new);
         v.update(cx, |v, cx| {
