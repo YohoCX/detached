@@ -1,0 +1,364 @@
+//! A merge request is read, talked over and merged, on GitLab and on GitHub.
+
+use detached_core::api;
+use detached_forge_fake::{Forge, MrState, Seed};
+use serde_json::{Value, json};
+
+use crate::common;
+use crate::hand::{Person, Place, everywhere};
+
+/// Two repositories on `feature`, one on each kind of server, each with a request of its own.
+pub fn servers(place: Place, change: impl FnOnce(&mut Seed)) -> (Person, Forge, Seed) {
+    let mut of = None;
+    let me = Person::at(place, |sb| {
+        let (forge, mut seed) = common::make_forge(sb, &sb.path("repos"));
+        change(&mut seed);
+        forge.reset(seed.clone());
+        of = Some((forge, seed));
+    });
+    let (forge, seed) = of.unwrap();
+    (me, forge, seed)
+}
+
+/// Goes to the requests of both repositories; they have the same number and title.
+fn lists(me: &mut Person) {
+    me.goes_to("More");
+    me.goes_to("Merge requests");
+    me.press("github");
+    me.press("All repos");
+}
+
+/// What was sent to the server at the address that ends with `path`.
+pub fn sent(forge: &Forge, path: &str) -> Vec<Value> {
+    let writes = forge.writes().into_iter();
+    let writes = writes.filter(|w| w.path.ends_with(path));
+    writes.map(|w| w.body).collect()
+}
+
+everywhere!(a_request_is_merged_the_way_one_chooses, |place| {
+    let (me, forge, _) = &mut servers(place, |_| ());
+    lists(me);
+    me.press("gitlab · !1");
+    me.press("Approve");
+    me.sees("Approved by");
+    me.press("Unapprove");
+    me.sees_no("Approved by");
+    me.press("Merge…");
+    me.press("Squash");
+    me.press("Delete source branch");
+    me.press("Merge");
+    me.sees("Merged");
+    me.sees_no("Ready to merge");
+    me.goes_to("Merge requests");
+    me.sees_no("gitlab · !1");
+    me.press("github · #1");
+    me.press("Merge…");
+    me.press("Squash");
+    me.press("Cancel");
+    me.press("Merge…");
+    me.press("Merge");
+    me.sees("Merged");
+    me.goes_to("Merge requests");
+    me.sees("No merge requests");
+    me.press("State");
+    me.press("All states");
+    me.comes_to("both are merged", |look| look.times("Merged") == 2);
+    let how = sent(forge, "/merge");
+    assert_eq!(how[0]["squash"], true);
+    assert_eq!(how[0]["should_remove_source_branch"], true);
+    assert_eq!(how[1]["merge_method"], "merge");
+});
+
+everywhere!(words_under_a_line_are_answered_and_settled, |place| {
+    let (me, forge, _) = &mut servers(place, |_| ());
+    lists(me);
+    me.press("gitlab · !1");
+    me.press("Changes");
+    me.press("README.md");
+    me.press("Select old line 5");
+    me.types("Why this");
+    me.key("escape");
+    me.press("Select old line 5");
+    me.finds_written("Why this");
+    me.press("Comment");
+    me.press("Reply");
+    me.types("Because");
+    me.key("escape");
+    me.press("Resume reply");
+    me.press("Reply");
+    me.sees("Because");
+    me.press("Overview");
+    me.sees("README.md:5");
+    me.press("Resolve");
+    me.sees_no("Because");
+    me.press("Why this");
+    me.press("Unresolve");
+    me.sees("Resolve");
+    me.goes_into("The comment");
+    me.types("All in all, good");
+    me.press("Comment");
+    me.comes_to("the comment stands without a line", |look| {
+        look.answers("All in all, good")
+    });
+    let line = &sent(forge, "/discussions")[0]["position"];
+    let line = [&line["new_path"], &line["old_line"], &line["new_line"]];
+    assert_eq!(line, [&json!("README.md"), &json!(5), &json!(5)]);
+    let last = &sent(forge, "/notes")[1];
+    assert_eq!(last, &json!({ "body": "All in all, good" }));
+});
+
+everywhere!(comments_on_lines_wait_to_go_as_one_review, |place| {
+    let (me, forge, _) = &mut servers(place, |_| ());
+    lists(me);
+    me.press("github · #1");
+    me.cannot("Request changes");
+    me.press("Changes");
+    me.press("README.md");
+    for (line, words) in [("new line 3", "Name it well"), ("old line 6", "And this")] {
+        me.press(&format!("Select {line}"));
+        me.types(words);
+        me.press("Add to review");
+    }
+    me.sees("Review (2)");
+    me.press("Select new line 20");
+    me.sees_no("Add to review");
+    me.restarts();
+    me.goes_to("Merge requests");
+    me.press("Add feature");
+    me.sees("Inline comments in this review (2)");
+    me.cannot("Submit review");
+    me.goes_into("Review summary");
+    me.types("Two things");
+    me.press("Submit review");
+    me.sees_no("Inline comments in this review");
+    me.sees("README.md:3");
+    me.goes_into("Review summary");
+    me.types("Not yet");
+    me.press("Request changes");
+    me.sees("Not yet");
+    let reviews = sent(forge, "/reviews");
+    let on = |at: usize| {
+        let c = &reviews[0]["comments"][at];
+        (c["body"].clone(), c["line"].clone(), c["side"].clone())
+    };
+    assert_eq!(
+        reviews.len(),
+        2,
+        "one for both comments, one for the words after"
+    );
+    assert_eq!(on(0), (json!("Name it well"), json!(3), json!("RIGHT")));
+    assert_eq!(on(1), (json!("And this"), json!(6), json!("LEFT")));
+});
+
+everywhere!(a_request_closed_by_another_is_opened_again, |place| {
+    let (me, forge, seed) = &mut servers(place, |_| ());
+    lists(me);
+    me.press("gitlab · !1");
+    me.sees("Ready to merge");
+    seed.projects[0].mrs[0].state = MrState::Closed;
+    forge.reset(seed.clone());
+    me.press("Merge…");
+    me.press("Merge");
+    me.sees("405");
+    me.press("Dismiss");
+    me.sees_no("405");
+    me.sees("Closed");
+    me.press("Changes");
+    me.press("README.md");
+    me.press("Select new line 3");
+    me.sees_no("Cancel");
+    me.press("Overview");
+    me.press("Reopen");
+    me.press("More");
+    me.press("Mark as draft");
+    me.sees("Cannot merge: it is a draft");
+    me.cannot("Merge…");
+    me.press("More");
+    me.press("Mark as ready");
+    me.sees("Ready to merge");
+    me.goes_to("Merge requests");
+    me.sees("gitlab · !1");
+});
+
+everywhere!(the_list_shows_the_requests_one_looks_for, |place| {
+    let more = |seed: &mut Seed, number, title: &str, author: &str, state| {
+        let mut mr = seed.projects[0].mrs[0].clone();
+        (mr.number, mr.title, mr.author, mr.state) = (number, title.into(), author.into(), state);
+        seed.projects[0].mrs.push(mr);
+    };
+    let (me, forge, seed) = &mut servers(place, |seed| {
+        more(seed, 2, "Refund twice", "maria", MrState::Open);
+        more(seed, 3, "Round the total", "maria", MrState::Closed);
+    });
+    lists(me);
+    me.sees("Refund twice");
+    me.goes_into("Search merge requests");
+    me.types("refund");
+    me.sees_no("Add feature");
+    me.types("zzz");
+    me.sees("No merge requests match");
+    me.press("Clear search");
+    me.sees("Add feature");
+    me.press("State");
+    me.press("Mine");
+    me.sees_no("Refund twice");
+    me.sees("github · #1");
+    me.press("State");
+    me.press("All states");
+    me.sees("Closed");
+    me.press("All repos");
+    me.press("github");
+    me.sees_no("Round the total");
+    me.press("github");
+    me.press("gitlab");
+    more(seed, 4, "Count the days", "maria", MrState::Open);
+    forge.reset(seed.clone());
+    me.waits(60);
+    me.sees("Count the days");
+    me.press("Refund twice");
+    me.sees("!2");
+});
+
+everywhere!(one_form_opens_a_request_in_each_repository, |place| {
+    let (me, forge, seed) = &mut servers(place, |seed| {
+        seed.projects.iter_mut().for_each(|p| p.mrs.clear());
+    });
+    let create = |me: &mut Person| me.press_by("Cancel", "Create");
+    me.key("secondary-shift-space");
+    me.key("m");
+    me.sees("No merge requests");
+    me.key("c");
+    me.sees("owner/app:feature");
+    me.press("Cancel");
+    me.press("github");
+    me.press("gitlab");
+    me.sees("No merge requests");
+    me.press("Create");
+    me.sees("group/app:feature");
+    me.finds_written("feature work");
+    me.goes_into("Description");
+    me.types("Half a thought");
+    me.key("escape");
+    me.press("Create");
+    me.finds_written("Half a thought");
+    me.press("Cancel");
+    me.press("Create");
+    me.sees("group/app:feature");
+    me.goes_into("Description");
+    me.types("Why");
+    me.press("Draft");
+    me.press_by("Cancel", "github");
+    me.sees("New merge requests");
+    me.sees("owner/app:feature into");
+    let gone = seed.projects.remove(0);
+    forge.reset(seed.clone());
+    create(me);
+    me.sees("404");
+    me.sees_no("owner/app:feature");
+    let first = sent(forge, "owner/app/pulls");
+    seed.projects.insert(0, gone);
+    forge.reset(seed.clone());
+    create(me);
+    me.sees_no("New merge request");
+    me.sees("!1");
+    let second = sent(forge, "group/app/merge_requests");
+    assert_eq!(first.len(), 1);
+    assert_eq!(
+        (&first[0]["body"], &first[0]["draft"]),
+        (&json!("Why"), &json!(true))
+    );
+    let gitlab = json!({
+        "source_branch": "feature", "target_branch": "main",
+        "title": "Draft: feature work", "description": "Why",
+    });
+    assert_eq!(second, [gitlab]);
+    let repo = me.sb.path("repos/gitlab");
+    me.sb.git(&repo, &["switch", "-qc", "topic"]);
+    me.sb.commit(&repo, "topic.txt", "topic\n", "topic work");
+    me.key("escape");
+    me.goes_to("Repositories");
+    me.sees("topic");
+    me.goes_to("More");
+    me.goes_to("Merge requests");
+    me.press("Create");
+    me.sees("Push this branch first");
+});
+
+everywhere!(what_another_pushed_is_fetched_to_be_read, |place| {
+    let (me, forge, seed) = &mut servers(place, |_| ());
+    let (work, bare) = (me.sb.path("work"), me.sb.path("app.git"));
+    let path = |p: &std::path::Path| p.display().to_string();
+    let from = path(&me.sb.path("repos/gitlab"));
+    (me.sb).git(
+        me.sb.dir.path(),
+        &["clone", "-q", "--bare", &from, &path(&bare)],
+    );
+    (me.sb).git(
+        me.sb.dir.path(),
+        &["clone", "-q", &path(&bare), &path(&work)],
+    );
+    let head = me.sb.commit(&work, "late.txt", "late\n", "one more thing");
+    let to = "HEAD:refs/merge-requests/1/head";
+    me.sb.git(&work, &["push", "-q", "origin", to]);
+    me.sb.git(&bare, &["update-server-info"]);
+    seed.projects[0].mrs[0].head_sha = head;
+    forge.reset(seed.clone());
+    lists(me);
+    me.press("gitlab · !1");
+    me.press("Commits");
+    me.sees("the remote is unreachable");
+    seed.projects[0].git = Some(path(&bare));
+    forge.reset(seed.clone());
+    me.press("Refresh");
+    me.sees("one more thing");
+    me.press("feature work");
+    me.sees("src/new.ts");
+    me.press("Changes");
+    me.press("late.txt");
+    me.sees("4 files");
+});
+
+everywhere!(an_account_is_connected_where_it_is_missed, |place| {
+    let mut of = None;
+    let mut me = Person::at(place, |sb| {
+        of = Some(common::make_forge(sb, &sb.path("repos")).0);
+        for account in api::list_accounts(&sb.state).unwrap() {
+            api::remove_account(&sb.state, &account.id).unwrap();
+        }
+    });
+    let (me, forge) = (&mut me, of.unwrap());
+    let connects = |me: &mut Person, name: &str| {
+        me.press("Add account");
+        me.press("Service");
+        me.press("GitLab self-hosted");
+        me.goes_into("Address");
+        me.types(&forge.gitlab());
+        me.goes_into("Token");
+        me.types("gitlab-token");
+        me.goes_into("Name");
+        me.types(name);
+        me.press("Connect");
+        me.sees("Signed in as tester");
+        me.sees_no("New account");
+    };
+    me.goes_to("More");
+    me.goes_to("Merge requests");
+    me.press("github");
+    me.press("gitlab");
+    me.press("Connect…");
+    connects(me, "Mine");
+    me.press("Back");
+    me.sees("!1");
+    me.press("Settings");
+    me.press("Connections");
+    connects(me, "Second");
+    me.press("Back");
+    me.goes_to("Pipelines");
+    me.press("github");
+    me.press("gitlab");
+    me.press("Settings…");
+    me.press_by("Remove", "Account");
+    me.press("Second");
+    me.goes_to("Merge requests");
+    me.sees("!1");
+});

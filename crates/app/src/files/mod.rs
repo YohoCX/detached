@@ -26,17 +26,15 @@ mod viewer;
 
 pub use api::*;
 
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::PathBuf;
 
 use detached_core::error::Result as CoreResult;
 use gpui_kit::{App, AppContext, Global, Task, WeakFocusHandle, Window};
 use kernel::activity::{Level, Notice};
-use kernel::blocking;
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 use crate::dock;
 use crate::pages::{self, PageSpec, Place};
 use crate::panel::{self, Shelf, ToolSpec};
@@ -45,19 +43,8 @@ use loose::LooseDocs;
 use view::{Files, Of};
 use viewer::ViewerDocs;
 
-type RevealFn = Arc<dyn Fn(&Path) -> CoreResult<()> + Send + Sync>;
-
-#[derive(Clone)]
-struct RevealRunner(RevealFn);
-
-impl Global for RevealRunner {}
-
 fn run_reveal(path: PathBuf, cx: &App) -> Task<CoreResult<()>> {
-    let runner = cx.try_global::<RevealRunner>().map(|r| r.0.clone());
-    blocking::run(cx, move || match runner {
-        Some(run) => run(&path),
-        None => detached_core::os::reveal_path(&path),
-    })
+    crate::util::outside(path, detached_core::os::reveal_path, cx)
 }
 
 fn reveal_error(err: detached_core::error::Error, cx: &mut App) {
@@ -202,21 +189,13 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         },
     );
     vec![
-        actions::register(cx, "panel.project", "Files", Group::View, |w, cx| {
+        actions::register(cx, "panel.project", |w, cx| {
             show_tree(w, cx);
         }),
-        actions::register(
-            cx,
-            "diff.show",
-            "Show Diff",
-            Group::Diff,
-            viewer::diff_shown,
-        ),
+        actions::register(cx, "diff.show", viewer::diff_shown),
         actions::register_with_context(
             cx,
             "file.reveal",
-            REVEAL_LABEL,
-            Group::Navigate,
             |window, cx| resolve_reveal(window, cx).is_some(),
             |window, cx| {
                 let Some(target) = resolve_reveal(Some(window), cx) else {

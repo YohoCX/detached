@@ -1,3 +1,5 @@
+mod own;
+
 use serde_json::Value;
 
 use super::{Model, Tool};
@@ -119,6 +121,9 @@ impl Tool {
     }
 
     pub fn label(&self) -> &str {
+        if let Some(own) = self.own() {
+            return own.verb;
+        }
         self.tool_kind()
             .map_or_else(|| self.kind.as_deref().unwrap_or(""), |k| k.label())
     }

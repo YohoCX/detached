@@ -43,7 +43,7 @@ impl ChatView {
                     .justify_center()
                     .px(space::MD)
                     .pb(space::SM)
-                    .child(title(words)),
+                    .child(div().min_w_0().max_w(width::chat()).child(title(words))),
             )
             .child(foot)
             .child(
@@ -228,6 +228,8 @@ impl ChatView {
                 column()
                     .flex_1()
                     .max_w(width::input())
+                    .relative()
+                    .child(kit::basis::anchor("chat.foot"))
                     .children(review)
                     .children(tasks)
                     .children(standing)

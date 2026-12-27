@@ -1,9 +1,9 @@
 //! The panel's two halves, one under the other.
 
-use gpui_kit::base::Placement;
 use gpui_kit::base::dock::{
     DockArea, DockPlacement, InsertTarget, NodeId, PaneRef, PanelId, PanelView,
 };
+use gpui_kit::base::{PANEL_MIN_SIZE, Placement};
 use gpui_kit::{App, Axis, Context, Entity, Window, px};
 use kernel::doc::Doc;
 
@@ -126,7 +126,6 @@ pub(in crate::dock) fn stack(a: &mut DockArea, w: &mut Window, cx: &mut Context<
 
 /// Moves the line between the halves by `delta`, or to the middle.
 pub(in crate::dock) fn adjust_split(delta: Option<f32>, w: &mut Window, cx: &mut App) -> bool {
-    const LEAST: f32 = 160.;
     let mut moved = false;
     dock::with(cx, |a, cx| {
         let halves: Vec<_> = groups(a)
@@ -139,11 +138,12 @@ pub(in crate::dock) fn adjust_split(delta: Option<f32>, w: &mut Window, cx: &mut
             return;
         };
         let whole = upper + lower;
-        if whole < LEAST * 2. {
+        let least = PANEL_MIN_SIZE.as_f32();
+        if whole < least * 2. {
             return;
         }
         let upper = delta.map_or(whole / 2., |by| upper + by);
-        let upper = upper.clamp(LEAST, whole - LEAST);
+        let upper = upper.clamp(least, whole - least);
         a.set_split_sizes(root, vec![px(upper), px(whole - upper)], w, cx);
         moved = true;
     });

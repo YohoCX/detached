@@ -198,7 +198,7 @@ pub fn manifest(core: &AppState, workspace: &str, source: &Source) -> Result<Man
     let html = part(root, Path::new(name))?;
     if html.length > MAX_HTML {
         return Err(Error::Other(
-            "This HTML file exceeds the 12 MiB preview limit.".into(),
+            "This HTML file exceeds the 12 MB preview limit.".into(),
         ));
     }
     let mut text = String::new();
@@ -207,7 +207,7 @@ pub fn manifest(core: &AppState, workspace: &str, source: &Source) -> Result<Man
         .read_to_string(&mut text)?;
     if text.len() as u64 > MAX_HTML {
         return Err(Error::Other(
-            "This HTML file exceeds the 12 MiB preview limit.".into(),
+            "This HTML file exceeds the 12 MB preview limit.".into(),
         ));
     }
     let mut parts = vec![html];

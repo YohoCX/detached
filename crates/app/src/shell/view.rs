@@ -4,8 +4,8 @@ use std::collections::HashSet;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, AnyView, AppContext, Context, Entity, EntityId, InteractiveElement, IntoElement,
-    ParentElement, Render, StyleRefinement, Styled, WeakEntity, Window, div,
+    AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, InteractiveElement,
+    IntoElement, ParentElement, Render, StyleRefinement, Styled, WeakEntity, Window, div,
     prelude::FluentBuilder,
 };
 use kernel::activity::Activity;
@@ -18,7 +18,9 @@ use kit::frame::{Over, frame, next_keys};
 use kit::tokens::{space, window as size};
 
 use super::{Shell, bar, current_view, data, ground, mission, remote_state};
-use crate::{actions, appearance, chat, dock, keymap, pages, settings, window};
+use crate::dock::{columns, focus_chat, hide_panel, set_on_mission, set_panel_width};
+use crate::sizes;
+use crate::{actions, appearance, chat, keymap, pages, settings, window};
 
 /// All but the ground, so that a ground that moves draws nothing else again.
 pub(super) struct Content(WeakEntity<Shell>);
@@ -55,7 +57,7 @@ impl Shell {
             if let Some(view) = current_view(window, cx) {
                 window::set_active_view(view, cx);
             }
-            cx.defer(move |cx| dock::set_on_mission(on, cx));
+            cx.defer(move |cx| set_on_mission(on, cx));
         });
     }
 
@@ -217,7 +219,15 @@ impl Shell {
         let host = crate::remote::active_host(cx);
         let band = host.as_ref().and_then(remote_state::link_banner);
         let blocking = host.and_then(|host| remote_state::blocking_view(&host, cx));
-        self.blocked = blocking.is_some();
+        let was = std::mem::replace(&mut self.blocked, blocking.is_some());
+        if was && !self.blocked && self.page.id == pages::MISSION {
+            // The page of the machine took the keyboard from the chat.
+            cx.defer_in(window, |shell, window, cx| {
+                if shell.focus.is_focused(window) {
+                    window.defer(cx, |window, cx| _ = focus_chat(window, cx));
+                }
+            });
+        }
         let beside = super::menu_beside(window, cx);
         let alone = |page: gpui_kit::Div| mission::Parts {
             page: page.into_any_element(),
@@ -244,10 +254,11 @@ impl Shell {
             parts.page,
         )
         .when_some(menu, |frame, menu| {
-            frame.rail(menu, |window, cx| super::set_menu(false, window, cx))
+            let hide = |window: &mut Window, cx: &mut App| super::set_menu(false, window, cx);
+            frame.rail(menu, sizes::menu(window, cx), sizes::keep_menu(), hide)
         })
         .when_some(parts.panel, |frame, (view, width)| {
-            frame.panel(view, width, mission::resize)
+            frame.panel(view, width, set_panel_width, hide_panel)
         });
         settings::on_ground(framed, parts.over, has_panel, cx)
     }
@@ -333,9 +344,10 @@ impl Render for Shell {
             false => super::menu_beside(window, cx),
         };
         let on_mission = !settings && pages::is_open(pages::MISSION, window, cx);
-        let columns = on_mission.then(|| dock::columns(mission::room(menu, window), cx));
+        let columns = on_mission.then(|| columns(mission::room(menu, window, cx), cx));
         let panel = columns.filter(|c| c.chat).and_then(|c| c.panel);
         let c = kit::theme(cx).colors;
+        let menu = menu.then(|| sizes::menu(window, cx));
         let filled = StyleRefinement::default().size_full();
         let text = appearance::pinch_text(cx).then_some(appearance::pinched as _);
         div()
@@ -344,7 +356,7 @@ impl Render for Shell {
             .bg(c.bg)
             .child(kit::frame::closer(text, window, cx))
             .child(div().absolute().inset_0().child(ground::behind(
-                menu,
+                menu.unwrap_or_default(),
                 panel.unwrap_or_default(),
                 c,
                 cx,

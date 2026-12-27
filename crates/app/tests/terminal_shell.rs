@@ -9,7 +9,7 @@ use detached_app::terminal::{Grid, Session, Terminals};
 use detached_core::proc::pty::CommandBuilder;
 use gpui_kit::TestAppContext;
 use kernel::calls::{HostedPty, Scope, WriteOutcome};
-use kernel::pty::{Change, Control, Event, Ptys, Size};
+use kernel::pty::{Change, Control, Event, Place, Ptys, Size};
 use kernel::workspace::Workspace;
 
 fn find_shell(name: &str) -> Option<PathBuf> {
@@ -80,7 +80,9 @@ fn exercise_shell(
     let ws = workspace.clone();
     let cwd = start_dir.clone();
     let launch = app.update(|_, cx| {
-        kernel::blocking::run(cx, move || ptys.open_shell(ws, cwd, Some(cmd), None))
+        kernel::blocking::run(cx, move || {
+            ptys.open_shell(Place::new(ws, cwd), Some(cmd), None)
+        })
     });
     let id = app.foreground_executor().block_test(launch).unwrap();
 
@@ -267,7 +269,9 @@ fn attach_size_applies_before_snapshot_and_on_leader_promotion(cx: &mut TestAppC
     let ws = workspace.clone();
     let launch_cwd = cwd.clone();
     let launch = app.update(|_, cx| {
-        kernel::blocking::run(cx, move || ptys.open_shell(ws, launch_cwd, Some(cmd), None))
+        kernel::blocking::run(cx, move || {
+            ptys.open_shell(Place::new(ws, launch_cwd), Some(cmd), None)
+        })
     });
     let id = app.foreground_executor().block_test(launch).unwrap();
     let scope = Scope::local(workspace);
@@ -486,7 +490,7 @@ fn attach_hosted_sends_initial_size_and_resizes_older_host(cx: &mut TestAppConte
     });
     let scope = client.update(|_, cx| remote.read(cx).scope().clone());
     let exec = client.foreground_executor().clone();
-    let opened = client.update(|_, cx| scope.open_pty(cx, cwd.clone()));
+    let opened = client.update(|_, cx| scope.open_pty(cx, cwd.clone(), None));
     let pty = match exec.block_test(opened) {
         WriteOutcome::Confirmed(pty) => pty,
         other => panic!("Cannot open hosted PTY: {other:?}"),

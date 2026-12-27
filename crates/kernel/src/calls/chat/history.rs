@@ -1,6 +1,7 @@
 //! Archiving, unarchiving and deleting a conversation.
 
 use detached_core::backend::{Kind, Spec};
+use detached_core::chat_index;
 use detached_core::error::Result;
 use gpui::{App, Task};
 
@@ -36,6 +37,10 @@ pub(in crate::calls) fn history_edit(
         let id = id.clone();
         let repo = repo.clone();
         move || {
+            // Its folder may be gone.
+            if archived.is_none() {
+                return Ok(chat_index::owned(&core, &id, provider.id));
+            }
             let spec = Spec::new(provider, &repo, Kind::Chat);
             session::listed(&core, &spec).map(|past| past.iter().any(|p| p.id == id && p.owned))
         }
@@ -63,27 +68,29 @@ pub(in crate::calls) fn history_edit(
                 {
                     return Task::ready(Err(error("Stop the chat before changing its history")));
                 }
-                match archived {
-                    Some(archived) => session::archive(id.clone(), archived, cx),
-                    None => {
-                        for chat in &open {
-                            chat::close(chat, cx);
-                        }
-                        chat::forget_conversation(&id, cx);
-                        session::delete(Spec::new(provider, &repo, Kind::Chat), id.clone(), cx)
-                    }
-                }
+                session::archive(id.clone(), archived != Some(false), cx)
             });
             done.await?;
-            if archived == Some(true) {
-                cx.update(|cx| {
-                    for chat in &open {
-                        if !chat.read(cx).busy(cx) && !chat.read(cx).terminal {
-                            chat.update(cx, |chat, cx| chat.put_by(&id, cx));
-                            chat::close(chat, cx);
-                        }
+            if archived == Some(false) {
+                return Ok(Reply::Written);
+            }
+            // Closed only now: another machine asks for the chat of its tab again.
+            let gone = cx.update(|cx| {
+                for chat in &open {
+                    if archived.is_none() {
+                        chat::close(chat, cx);
+                    } else if !chat.read(cx).busy(cx) && !chat.read(cx).terminal {
+                        chat.update(cx, |chat, cx| chat.put_by(&id, cx));
+                        chat::close(chat, cx);
                     }
-                });
+                }
+                archived.is_none().then(|| {
+                    chat::forget_conversation(&id, cx);
+                    session::delete(Spec::new(provider, &repo, Kind::Chat), id.clone(), cx)
+                })
+            });
+            if let Some(gone) = gone {
+                gone.await?;
             }
             Ok(Reply::Written)
         },

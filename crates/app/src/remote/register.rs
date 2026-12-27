@@ -23,11 +23,5 @@ pub(super) fn register(cx: &mut App) -> Vec<crate::actions::Registration> {
             crate::actions::dispatch(w, cx, "ports.open");
         }))
     });
-    vec![crate::actions::register(
-        cx,
-        "ports.open",
-        "Ports",
-        crate::actions::Group::View,
-        ports::open,
-    )]
+    vec![crate::actions::register(cx, "ports.open", ports::open)]
 }

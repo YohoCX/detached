@@ -120,6 +120,14 @@ impl HostRecord {
         }
     }
 
+    /// What waits and runs in all of its workspaces.
+    fn work(&self, cx: &App) -> Vec<LastWork> {
+        let links = self.links.iter();
+        links
+            .flat_map(|(link, _)| collect_work(link.read(cx).scope().id(), cx))
+            .collect()
+    }
+
     pub(super) fn tell_name(&self, cx: &App) {
         for (link, _) in &self.links {
             link.read(cx).scope().call_machine(&self.name);
@@ -307,18 +315,18 @@ impl Hosts {
         match &state {
             LinkState::Online => {
                 rec.revoked_at = None;
-                rec.last_work = collect_work(&scope, cx);
+                rec.last_work = rec.work(cx);
                 rec.record(cx);
                 self.browse_cached.remove(host_id);
             }
             LinkState::Reconnecting | LinkState::Down => {
                 if prev == LinkState::Online {
-                    let work = collect_work(&scope, cx);
+                    let work = rec.work(cx);
                     if !work.is_empty() {
                         rec.last_work = work;
                     }
                 } else if rec.last_work.is_empty() {
-                    rec.last_work = collect_work(&scope, cx);
+                    rec.last_work = rec.work(cx);
                 }
             }
             LinkState::Refused(Access::Revoked) => {
@@ -399,7 +407,6 @@ pub(super) fn register_inner(
         let last_seen_at = last_seen_at.max(saved.and_then(|host| host.last_seen_at));
         if state == LinkState::Online {
             revoked_at = None;
-            last_work = collect_work(&scope, cx);
             hosts.browse_cached.remove(&host_id);
         } else if state == LinkState::Refused(Access::Revoked) {
             revoked_at.get_or_insert(now);
@@ -432,6 +439,9 @@ pub(super) fn register_inner(
             rec.observe_settings(&host_id, &scope, cx);
         }
         rec.link_workspaces(&host_id, cx);
+        if rec.last_state == LinkState::Online {
+            rec.last_work = rec.work(cx);
+        }
         rec.tell_name(cx);
         if persist && let Some(saved) = rec.saved(cx) {
             hosts.save(host_id.clone(), Some(saved), cx);
@@ -461,7 +471,7 @@ pub(super) fn build_view(
             .is_some_and(|g| g.0.read(cx).browse_cached.contains(host_id));
     let mut last_work = rec.map(|rec| rec.last_work.clone()).unwrap_or_default();
     if state == LinkState::Down && last_work.is_empty() {
-        last_work = collect_work(&scope, cx);
+        last_work = rec.map_or_else(|| collect_work(&scope, cx), |rec| rec.work(cx));
     }
     let workspaces = rec
         .map(|rec| rec.workspaces.clone())
@@ -485,7 +495,7 @@ pub(super) fn build_view(
     }
 }
 
-pub(super) fn collect_work(scope: &ScopeId, cx: &App) -> Vec<LastWork> {
+fn collect_work(scope: &ScopeId, cx: &App) -> Vec<LastWork> {
     let mut out = Vec::new();
     for entry in Waiting::get(cx)
         .entries()

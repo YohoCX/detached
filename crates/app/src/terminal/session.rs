@@ -14,18 +14,17 @@ use futures::channel::{mpsc, oneshot};
 use futures::future::Shared;
 use futures::{FutureExt, StreamExt};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, ClipboardItem, Context, Entity, EventEmitter,
-    FocusHandle, Pixels, Subscription, Task, Window, WindowId,
+    AnyWindowHandle, App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Pixels,
+    Subscription, Task, Window, WindowId,
 };
 
+use self::host::Hosted;
 use super::ghostty::{Mode, Term};
 use super::ime::Composition;
-use super::keys;
-use kernel::calls::{HostedPty, PtyInput, Scope, ScopeId};
+use super::{keys, shared};
+use kernel::blocking;
+use kernel::calls::{HostedPty, Scope, ScopeId};
 use kernel::pty::{self, Control, Input, Io, Local, Ptys};
-use kernel::remote::{LinkState, Remote, devices::Access};
-use kernel::workspace::Workspace;
-use kernel::{blocking, core};
 
 pub(super) const SCROLLBACK: usize = 1000;
 const MEMORY_EVERY: Duration = Duration::from_secs(2);
@@ -51,9 +50,14 @@ pub struct Grid {
 /// The shell has exited.
 pub struct Exited;
 
+/// Its machine has opened the shell.
+pub(super) struct Opened;
+
 pub struct Session {
     pub term: Arc<Mutex<Term>>,
     run: Option<Local>,
+    /// Of a shell on this machine.
+    processes: Option<Arc<os::Session>>,
     pub(super) input: Option<Input>,
     hosted: Option<Hosted>,
     host_target: Option<(Scope, HostedPty)>,
@@ -101,20 +105,10 @@ pub struct Session {
     _memory: Option<Task<()>>,
 }
 
-#[derive(Default)]
-struct Hosted {
-    input: Option<PtyInput>,
-    leader: bool,
-    wanted: Option<pty::Size>,
-    requested: Option<pty::Size>,
-    sized: Option<oneshot::Sender<()>>,
-    error: Option<String>,
-}
-
 impl EventEmitter<Exited> for Session {}
+impl EventEmitter<Opened> for Session {}
 
 type Exit = Shared<oneshot::Receiver<()>>;
-type Launch = (Local, oneshot::Receiver<()>, String);
 
 pub struct Started {
     screen: Screen,
@@ -201,65 +195,6 @@ fn program_name(path: &Path) -> String {
 }
 
 impl Session {
-    pub(super) fn open(cwd: PathBuf, cx: &mut App) -> io::Result<Entity<Self>> {
-        let (screen, io) = Screen::local()?;
-        let workspace = Workspace::get(cx).local_id().workspace.clone();
-        let host = Ptys::get(cx);
-        let core = core(cx).clone();
-        let folder = cwd.clone();
-        let launch = blocking::run(cx, move || {
-            let (run, exited) = host.local_shell(workspace, folder, None, core.display(), io)?;
-            Ok((run, exited, shell_name()))
-        });
-        Ok(cx.new(|cx| {
-            let lifecycle = lifecycle(launch, cx);
-            Self::with_screen(screen, cwd, None, None, lifecycle, cx)
-        }))
-    }
-
-    pub fn attach_hosted(
-        cwd: PathBuf,
-        scope: Scope,
-        pty: HostedPty,
-        cx: &mut App,
-    ) -> io::Result<Entity<Self>> {
-        let screen = Screen::new(None)?;
-        Ok(cx.new(|cx| {
-            if let Some(remote) = Remote::get(scope.id(), cx) {
-                cx.observe(&remote, |session: &mut Self, remote, cx| {
-                    if *remote.read(cx).state() == LinkState::Refused(Access::Revoked) {
-                        session.exited(cx);
-                    } else {
-                        cx.notify();
-                    }
-                })
-                .detach();
-            }
-            let term = screen.term.clone();
-            let (route, terminal) = (scope.clone(), pty.clone());
-            let (sized_tx, sized_rx) = oneshot::channel();
-            let lifecycle = kernel::spawn_entity(cx, async move |this, cx| {
-                host::follow_host(this, term, route, terminal, sized_rx, cx).await;
-            });
-            let mut session = Self::with_screen(screen, cwd, None, None, lifecycle, cx);
-            session.shell = if scope.id().is_local() {
-                shell_name()
-            } else {
-                "Terminal".into()
-            };
-            session.durable_doc =
-                (scope.id().is_local() && pty.id.durable()).then(|| pty.id.as_u64());
-            session.font_offset = super::font::load(session.durable_doc, &session.cwd, cx);
-            session.hosted = Some(Hosted {
-                sized: Some(sized_tx),
-                ..Hosted::default()
-            });
-            session.host_target = Some((scope, pty));
-            session.sync_memory(cx);
-            session
-        }))
-    }
-
     pub(super) fn new(s: Started, cx: &mut Context<Self>) -> Self {
         let exited = exit_task(s.exited, cx);
         Self::with_screen(s.screen, s.cwd, Some(s.program), Some(s.run), exited, cx)
@@ -273,14 +208,13 @@ impl Session {
         lifecycle: Task<()>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let memory = run
-            .as_ref()
-            .and_then(Local::processes)
-            .map(|s| memory(s, cx));
+        let processes = run.as_ref().and_then(Local::processes);
+        let memory = processes.clone().map(|s| memory(s, cx));
         let font_offset = super::font::load(None, &cwd, cx);
         Self {
             term: s.term,
             run,
+            processes,
             input: s.input,
             hosted: None,
             host_target: None,
@@ -341,25 +275,13 @@ impl Session {
         self._memory.is_some()
     }
 
-    fn processes(&self, cx: &App) -> Option<Arc<os::Session>> {
-        if let Some(run) = &self.run {
-            return run.processes();
-        }
-        let (scope, pty) = self.host_target.as_ref()?;
-        scope
-            .id()
-            .is_local()
-            .then(|| cx.try_global::<Ptys>()?.processes(pty.id))
-            .flatten()
-    }
-
     fn sync_memory(&mut self, cx: &mut Context<Self>) {
         if !self.visible || self.ended {
             self._memory = None;
         } else if self._memory.is_none()
-            && let Some(p) = self.processes(cx)
+            && let Some(p) = &self.processes
         {
-            self._memory = Some(memory(p, cx));
+            self._memory = Some(memory(p.clone(), cx));
         }
     }
 
@@ -372,28 +294,23 @@ impl Session {
     }
 
     pub(crate) fn close(&mut self, cx: &mut App) {
+        let opening = self.opening();
         self.ended = true;
         self._memory = None;
         self.memory = None;
         // Stop the follower so the attach lease drops before the broker exits.
-        self._lifecycle = Task::ready(());
+        let follower = std::mem::replace(&mut self._lifecycle, Task::ready(()));
+        if opening {
+            // It closes the shell once it is there.
+            follower.detach();
+        }
         self.run = None;
+        self.processes = None;
         if let Some(id) = self.durable_doc {
             super::font::forget_durable(id, cx);
         }
         if let Some((scope, pty)) = self.host_target.take() {
-            if scope.id().is_local() {
-                if let Some(ptys) = cx.try_global::<Ptys>().cloned() {
-                    let workspace = scope.id().workspace.clone();
-                    let id = pty.id;
-                    blocking::run(cx, move || {
-                        let _ = ptys.close(&workspace, id);
-                    })
-                    .detach();
-                }
-            } else {
-                scope.close_pty(cx, &pty).detach();
-            }
+            shared::end(&scope, pty, cx).detach();
         }
     }
 
@@ -420,7 +337,7 @@ impl Session {
         }
         match self.shell_running {
             Some(running) => running,
-            None => self.run.as_ref().is_some_and(Local::foreground),
+            None => self.processes.as_ref().is_some_and(|p| p.busy()),
         }
     }
 
@@ -446,9 +363,11 @@ impl Session {
         if self.command {
             return non_empty(self.title.as_deref()).or_else(|| Some(self.shell.clone()));
         }
-        self.running()
-            .then(|| non_empty(self.shell_command.as_deref().or(self.title.as_deref())))
-            .flatten()
+        if !self.running() {
+            return None;
+        }
+        let named = non_empty(self.shell_command.as_deref().or(self.title.as_deref()));
+        named.or_else(|| self.processes.as_ref()?.in_front())
     }
 
     pub fn tab_title(&self, cx: &App) -> String {
@@ -463,6 +382,15 @@ impl Session {
     pub fn write(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) -> bool {
         if bytes.is_empty() {
             return false;
+        }
+        if let Some(held) = self.hosted.as_mut().and_then(|h| h.held.as_mut()) {
+            let fits = held.len() + bytes.len() <= pty::INPUT_BYTES;
+            if fits {
+                held.extend(bytes);
+            } else {
+                kernel::activity::say("Terminal input queue is full", true, cx);
+            }
+            return fits;
         }
         let control = Control::Input(bytes);
         let result = if let Some(input) = &self.input {
@@ -518,6 +446,15 @@ impl Session {
         {
             kernel::activity::say(error.to_string(), true, cx);
         }
+    }
+
+    /// Whether what is typed goes to the shell, now or once it answers.
+    pub(super) fn takes_input(&self) -> bool {
+        self.holds_input() || self.host_status().is_none() && !self.viewing_host()
+    }
+
+    pub(super) fn holds_input(&self) -> bool {
+        self.hosted.as_ref().is_some_and(|h| h.held.is_some())
     }
 
     pub fn host_status(&self) -> Option<&str> {
@@ -631,7 +568,8 @@ impl Session {
 
     fn on(&mut self, e: Event, cx: &mut Context<Self>) {
         match e {
-            Event::Title(t) => self.title = t,
+            // Windows names a console by the path of its program.
+            Event::Title(t) => self.title = t.filter(|t| !t.ends_with(".exe")),
             Event::Clipboard(s) => cx.write_to_clipboard(ClipboardItem::new_string(s)),
             Event::ClipboardRead => {
                 self.reply_clipboard(cx);
@@ -661,6 +599,7 @@ impl Session {
         self.memory = None;
         if let Some(hosted) = &mut self.hosted {
             hosted.input = None;
+            hosted.held = None;
             hosted.error = Some(error);
         }
         cx.notify();
@@ -670,31 +609,6 @@ impl Session {
         self.fail_hosted(super::ENDED.into(), cx);
         cx.emit(Exited);
     }
-}
-
-fn lifecycle(launch: Task<io::Result<Launch>>, cx: &mut Context<Session>) -> Task<()> {
-    kernel::spawn_entity(cx, async move |this, cx| {
-        match launch.await {
-            Ok((run, exited, shell)) => {
-                let attached = this.update(cx, |s, cx| {
-                    s.shell = shell;
-                    s.run = Some(run);
-                    s.sync_memory(cx);
-                    cx.notify();
-                });
-                if attached.is_err() {
-                    return;
-                }
-                let _ = exited.await;
-            }
-            Err(e) => {
-                cx.update(|cx| {
-                    kernel::activity::say(format!("Cannot start the shell: {e}"), true, cx);
-                });
-            }
-        }
-        let _ = this.update(cx, Session::exited);
-    })
 }
 
 fn exit_task(exited: Exit, cx: &mut Context<Session>) -> Task<()> {

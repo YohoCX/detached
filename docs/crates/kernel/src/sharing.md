@@ -40,7 +40,5 @@ and take back the marks of branches, on the selected machine's kernel.
 
 - `crates/kernel/src/sharing.rs`: `sharing_edits_use_the_host_store_and_recheck_the_item` (loopback
   reads and writes, linked worktree defaults, stale acceptance, settings projection).
-- `crates/app/tests/sharing.rs`: `sharing_defaults_and_item_moves_follow_the_repo_and_its_linked_worktree`,
-  `a_foreign_local_item_asks_once_and_shared_edits_ask_again`,
-  `sharing_an_item_moves_it_in_the_host_checkout`.
-- Run: `make check`, or `make ui-test t=sharing`.
+- `crates/app/tests/person/trees.rs`: `each_repository_shares_what_is_its_own`.
+- Run: `make check`, or `cargo test -p detached-app --test person trees::`.

@@ -21,6 +21,7 @@ use kernel::inbox::Messages;
 use kernel::resource::Interest;
 use kernel::session::resources::Load;
 use kernel::session::{Session, observe_summary};
+use kernel::workset::agents;
 use kernel::workset::tasks::{self, Tasks};
 use kernel::workspace::Workspace;
 use kit::Tone;
@@ -32,7 +33,6 @@ use kit::tokens::space;
 use crate::chat::board::{self, Card, CardKind, Lane};
 use crate::pages::Badge;
 use crate::panel::{self, Shelf, ToolSpec};
-use crate::window::confirm;
 use crate::{chat, council, remote, util};
 use councils::Councils;
 
@@ -159,11 +159,11 @@ impl Members {
         if waiting > 0 {
             parts.push(format!("{waiting} waiting"));
         }
-        for end in ENDS {
+        for (_, end) in ENDS.map(|end| how_ended(Some(end))) {
             let ended = all.iter().filter(|c| c.lane == Lane::Done);
-            match ended.filter(|c| how_ended(c) == end).count() {
+            match ended.filter(|c| how_ended(c.ended).1 == end).count() {
                 0 => {}
-                n => parts.push(format!("{n} {end}")),
+                n => parts.push(format!("{n} {}", end.to_lowercase())),
             }
         }
         let all_done = working == 0 && waiting == 0 && done_count > 0;
@@ -196,59 +196,17 @@ impl Members {
     }
 }
 
-fn brief_header(line: &str) -> bool {
-    line.starts_with("Checkout:") || line.starts_with("Mission:")
-}
-
-fn clean_line(text: &str) -> Option<&str> {
-    text.lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !brief_header(line) && *line != "Worker detached")
-}
-
-/// Names an agent by its task, else its chat title, never a `Checkout:` or `Mission:` brief header.
-pub(super) fn agent_name(
-    task_title: Option<&str>,
-    chat_title: Option<&str>,
-    brief: Option<&str>,
-) -> String {
-    task_title
-        .and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty()))
-        .or_else(|| chat_title.and_then(clean_line))
-        .or_else(|| brief.and_then(clean_line))
-        .unwrap_or("Agent")
-        .to_owned()
-}
-
-fn task_title_for<'a>(key: &str, tasks: Option<&'a TasksList>) -> Option<&'a str> {
-    tasks?.tasks.iter().find_map(|t| {
-        let matches = t.by.as_deref() == Some(key)
-            || t.run.as_ref().and_then(|r| r.worker.as_deref()) == Some(key);
-        matches.then_some(t.title.as_str())
-    })
-}
-
 fn display_name(card: &Card, tasks: Option<&TasksList>, cx: &App) -> String {
-    let task = task_title_for(&card.key, tasks);
+    let task = tasks.and_then(|list| tasks::of(list, &card.key));
     let chat_title = kernel::chat::title_of(&card.key, cx).or_else(|| {
-        let chat = card.conversation.as_ref()?;
-        chat.tab
-            .chat
-            .as_ref()
-            .and_then(|c| c.read(cx).title(cx))
-            .or_else(|| chat.past.as_ref().and_then(|(.., t)| t.as_deref()))
+        let chat = card.conversation.as_ref()?.tab.chat.as_ref()?;
+        chat.read(cx).title(cx)
     });
-    let scope = Workspace::get(cx).scope().id();
-    let dispatch_brief = Messages::in_scope(scope, cx)
-        .and_then(|m| m.saved.dispatches.get(&card.key))
-        .map(|d| d.brief.as_str());
-    let brief = card
-        .conversation
-        .as_ref()
-        .map(|c| c.topic(cx))
-        .or(dispatch_brief)
-        .unwrap_or(&card.title);
-    agent_name(task, chat_title, Some(brief))
+    // With a report the title is the brief; the chat may know only the whole prompt by then.
+    let told = card.report.as_ref().map(|_| card.title.as_str());
+    let topic = card.conversation.as_ref().map(|c| c.topic(cx));
+    let task = task.map(|t| t.title.as_str());
+    agents::name(task, chat_title.or(told), topic.or(Some(&card.title)))
 }
 
 fn rank(lane: Lane) -> u8 {
@@ -265,15 +223,22 @@ fn session_of(card: &Card, cx: &App) -> Option<Entity<Session>> {
     chat.worker.clone().or_else(own)
 }
 
-const ENDS: [&str; 5] = ["failed", "incomplete", "interrupted", "stopped", "done"];
+/// The worst first.
+const ENDS: [Ending; 5] = [
+    Ending::Failed,
+    Ending::Incomplete,
+    Ending::Interrupted,
+    Ending::Cancelled,
+    Ending::Done,
+];
 
-fn how_ended(card: &Card) -> &'static str {
-    match card.ended {
-        Some(Ending::Failed) => ENDS[0],
-        Some(Ending::Incomplete) => ENDS[1],
-        Some(Ending::Interrupted) => ENDS[2],
-        Some(Ending::Cancelled) => ENDS[3],
-        _ => ENDS[4],
+fn how_ended(ending: Option<Ending>) -> (Tone, &'static str) {
+    match ending {
+        Some(Ending::Failed) => (Tone::Bad, "Failed"),
+        Some(Ending::Incomplete) => (Tone::Waits, "Incomplete"),
+        Some(Ending::Interrupted) => (Tone::Waits, "Interrupted"),
+        Some(Ending::Cancelled) => (Tone::Dim, "Stopped"),
+        Some(Ending::Done | Ending::Ship | Ending::Block) | None => (Tone::Dim, "Done"),
     }
 }
 
@@ -283,7 +248,7 @@ fn aside(card: &Card, cx: &App) -> String {
     match card.lane {
         Lane::NeedsYou => "waits".into(),
         Lane::Done if card.kind == CardKind::Lead => card.status.to_lowercase(),
-        Lane::Done => how_ended(card).into(),
+        Lane::Done => how_ended(card.ended).1.to_lowercase(),
         Lane::Working if !scope.is_local() => remote::machine_name(&scope.machine, cx).into(),
         Lane::Working => card
             .started
@@ -304,9 +269,7 @@ fn worker(
     let (tone, word) = match card.lane {
         Lane::NeedsYou => (Tone::Waits, "Waits for you"),
         Lane::Working => (Tone::Runs, "Works"),
-        Lane::Done if card.ended == Some(Ending::Failed) => (Tone::Bad, "Failed"),
-        Lane::Done if card.ended == Some(Ending::Incomplete) => (Tone::Waits, "Incomplete"),
-        Lane::Done => (Tone::Dim, "Done"),
+        Lane::Done => how_ended(card.ended),
     };
     let acts = team.is_some();
     let id = gpui_kit::SharedString::from(format!("{group}.{}", card.key));
@@ -410,28 +373,10 @@ fn stop(card: &Card, window: &mut Window, cx: &mut App) {
         return;
     };
     let chat = card.conversation.as_ref().and_then(|c| c.tab.chat.clone());
-    let with = kernel::inbox::stop_preview(cx, session.read(cx));
-    if with.is_empty() {
-        halt(&scope, chat, &session, cx);
-        return;
-    }
-    let title = "Stop it with the agents under it?";
-    let answer = confirm("team.stop", title, with.join("\n"), ("Stop all", |_, _| ()));
-    let answer = answer.answer(window, cx);
-    crate::spawn_window(window, cx, async move |cx| {
-        if answer.await.is_ok() {
-            cx.update(|_, cx| {
-                if kernel::inbox::stop_preview(cx, session.read(cx)) == with {
-                    halt(&scope, chat, &session, cx);
-                } else {
-                    let words = "Others joined meanwhile. Stop it again to see them.";
-                    kernel::activity::say(words, true, cx);
-                }
-            })
-            .ok();
-        }
-    })
-    .detach();
+    let stopped = session.clone();
+    chat::confirm_stop(session, window, cx, move |cx| {
+        halt(&scope, chat, &stopped, cx);
+    });
 }
 
 fn halt(scope: &Scope, chat: Option<Entity<chat::Chat>>, session: &Entity<Session>, cx: &mut App) {
@@ -566,46 +511,5 @@ impl Render for Team {
                     );
                 d.child(scroll("team.all", groups))
             })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn agent_name_prefers_task_then_chat_and_skips_brief_headers() {
-        assert_eq!(
-            agent_name(
-                Some("Search finds words"),
-                Some("Other title"),
-                Some("Checkout: /repo\nMission: Work\n\nBody"),
-            ),
-            "Search finds words"
-        );
-        assert_eq!(
-            agent_name(
-                None,
-                Some("The docs describe the index"),
-                Some("Checkout: /repo"),
-            ),
-            "The docs describe the index"
-        );
-        assert_eq!(
-            agent_name(
-                None,
-                Some("Checkout: /repo"),
-                Some("Checkout: /repo\nMission: Retry\n\nIndex the markdown files"),
-            ),
-            "Index the markdown files"
-        );
-        assert_eq!(
-            agent_name(None, None, Some("Checkout: /repo\nMission: Retry")),
-            "Agent"
-        );
-        assert_eq!(
-            agent_name(None, Some("Worker detached"), Some("Worker detached")),
-            "Agent"
-        );
     }
 }

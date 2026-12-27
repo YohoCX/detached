@@ -9,7 +9,7 @@ use gpui_kit::AsyncWindowContext;
 use kernel::calls::{EditSession, Scope};
 use kernel::workspace::Workspace;
 
-use super::drafts::{close_tabs, ensure_current_drafts, keep, tab_id, unsaved};
+use super::drafts::{Unseen, close_tabs, doc_id, ensure_current_drafts, keep, unsaved, unseen};
 use super::plan::agents;
 
 pub(super) async fn execute(
@@ -22,14 +22,16 @@ pub(super) async fn execute(
         Job::Draft { session, doc, .. } => {
             let kept = cx.update(|_, cx| {
                 let mut tabs = unsaved(scope.id(), |id| id == session, cx);
-                tabs.retain(|tab| tab_id(tab.read(cx)) == doc);
-                (!tabs.is_empty()).then(|| keep(&tabs, cx))
+                tabs.retain(|tab| doc_id(&tab.read(cx).doc) == doc);
+                (keep(&tabs, cx), unseen(scope.id(), &[session], cx))
             });
-            let Some(kept) = kept.map_err(|_| Error::Cancelled)? else {
-                return Ok("No unsaved draft remains in this tab".into());
-            };
-            kept.await?;
-            Ok("Draft saved".into())
+            let (kept, unseen) = kept.map_err(|_| Error::Cancelled)?;
+            let on_disk = |draft: &Unseen| doc_id(&draft.doc) == doc;
+            let kept = !kept.await?.is_empty() || unseen.await.iter().any(on_disk);
+            Ok(match kept {
+                true => "Draft saved".into(),
+                false => "No unsaved draft remains in this tab".into(),
+            })
         }
         Job::Agent { session, entry, .. } => {
             let running = cx

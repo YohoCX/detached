@@ -124,10 +124,12 @@ impl DocKind for Docs {
                 .into();
         }
         let view = view.and_then(|v| v.clone().downcast::<View>().ok());
-        let name = view
-            .as_ref()
-            .and_then(|v| v.read(cx).current.as_ref())
-            .map_or(tab.as_str(), |(_, t)| t.title.as_str());
+        // One that is off keeps the names of its tabs.
+        let scope = Workspace::get(cx).scope().id();
+        let mut all = kernel::plugins::loaded(cx, scope).into_iter().flatten();
+        let of = all.find(|p| !p.shadowed && p.manifest.id == *plugin);
+        let named = of.and_then(|p| p.manifest.tabs.iter().find(|t| t.id == *tab));
+        let name = named.map_or(tab.as_str(), |t| t.title.as_str());
         let cwd = view
             .as_ref()
             .map(|v| v.read(cx).cwd.as_str())
@@ -143,10 +145,6 @@ impl DocKind for Docs {
     fn repo(&self, view: &AnyView, cx: &App) -> Option<String> {
         let cwd = view.clone().downcast::<View>().ok()?.read(cx).cwd.clone();
         (!cwd.is_empty()).then_some(cwd)
-    }
-
-    fn category(&self, _: &Doc) -> &'static str {
-        "code"
     }
 
     fn activated(&self, view: &AnyView, window: &mut Window, cx: &mut App) {

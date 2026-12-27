@@ -81,8 +81,9 @@ A new screen gets its row with the change that brings it. Which shape a thing ta
 | Closing with work running | cross, Mod+W | running, unsaved, both, several files | confirm |
 | Tab of a tool this build lacks | saved panel | – | panel |
 | Mission | first tab | empty, next step, working, ready, trouble, long names | panel |
-| Next step card | Mission | open MR, ready to merge or why it cannot now, fix, resolve, push, finish, waits, checks run, blocked; while agents work only fix, resolve and a review | panel |
-| Its menu | arrow of the button | with and without a server | menu |
+| Next step card | Mission | ready to merge or why it cannot now, waits, checks run, blocked, with a button to fix, resolve or finish; none for a push or a new merge request, those are git's; while agents work only fix, resolve and a review | panel |
+| Its menu | arrow of the button, `…` of a card without one | open each merge request, run failed checks again, look again | menu |
+| What git can do | `…` of the changed files | open a merge request, push, check, write a message, ask to commit, show all; what cannot be done now is grey and stays in its place | menu |
 | Tasks | Mission | none, next, later, waiting, paused, over the limit, all | panel |
 | Changed files | Mission | up to five, by repository, folded; behind the target, none changed but behind, not known how far | panel |
 | Changed elsewhere too | Mission | overlap, conflict with its lines, order | panel |
@@ -95,8 +96,8 @@ A new screen gets its row with the change that brings it. Which shape a thing ta
 | Compare with | `…` in Changes | one repository; several, chosen in a menu; a typed commit checked, found, not there | the list of branches to choose from |
 | Checks | `+`, Mod+I | none, no server, runs, failed, passed | panel |
 | Agents | `+`, Mod+5 | nobody, the lead with what it uses and the sum, not known on an older machine, works, asks, done, failed, stopped, Councils, a Council failed or incomplete, messages | panel |
-| Open merge requests | the step's menu | one, several, uncommitted, draft | sheet |
-| Commit message | the step's menu | reading, ready, stale | sheet |
+| Open merge requests | the menu of the changed files | one, several, uncommitted, draft | sheet |
+| Commit message | the menu of the changed files | reading, ready, stale | sheet |
 | Add a repository | head's menu | none left, picked, customized, checking, refused, existing worktree | sheet |
 | Adopt worktrees | `…` of All repositories and of Repositories, Settings › Workspaces, palette | none, some, taken by others | sheet |
 | Remove worktrees | head's menu, History, "Review…" in Repositories, a repository's Worktrees | one, several with ticks, whose each is, clean, changed, locked, detached, at work, removed, failed, looking, none left, an older machine that cannot tell | sheet |
@@ -135,7 +136,7 @@ A new screen gets its row with the change that brings it. Which shape a thing ta
 | Ask: a file | The same | Diff, folded diff, Show all | Card |
 | Tell it what to do | Button of an ask | Writing | Field in the card |
 | Questions | The agent asks | One, several with tabs, many answers, own words, answered, skipped | Card |
-| Proposals | The agent proposes | Mission, worktrees, worker, plan, Council, issue, merge request, process, finish | Card |
+| Proposals | The agent proposes | Mission, worktrees, worker, plan, Council, issue, merge request, process | Card |
 | Trust the settings of a repository | A repository with agent settings | Asked, What it means | Card over the box |
 | Ask of another agent of the mission | A worker asks | One, several with Next | Card over the box |
 | Ask over other apps, macOS | An agent asks while Detached is behind; Alerts turns it off | command, file, question, own words, several with Next, offline, light and dark | Small window in the corner |
@@ -151,7 +152,7 @@ A new screen gets its row with the change that brings it. Which shape a thing ta
 | App closed in the middle | Restart of the app | Go on | Line over the box |
 | Council paused | A budget is out | Go on, offline | Banner |
 | Message box | Always | Empty, written, long, busy, offline, in a terminal, files, long paste, image refused, back after a restart of the app, a file gone since | Box |
-| Model | Box, Home | Few, many with Older models and a search, another agent, one turned off, what is left of the limit | Menu |
+| Model | Box, Home | Few, many with Older models and a search, another agent from the next message on, one turned off, what is left of the limit | Menu |
 | Effort | Box, Home | Levels | Menu beside the model |
 | Context | Box | Not known yet, percent, yellow from 70, red from 85 | Ring; a click lists what takes the room |
 | How it works | Box | Two ways, finer ways under a line | Menu |

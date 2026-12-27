@@ -143,13 +143,13 @@ fn adopts_without_touching_the_checkout_and_renames_by_id() {
 fn a_mission_is_named_once_and_never_over_the_owner() {
     let sb = Sandbox::new();
     let (ws, set) = new_mission(&sb.state, None).unwrap();
-    let named = |label| name_mission(&sb.state, &ws, &set.id, label);
+    let named = |label| name_mission(&sb.state, &ws, &set.id, label, None).map(|n| n.name);
     assert!(named(" ").is_err());
     assert_eq!(named(" Faster search ").unwrap(), "Faster search");
     assert!(named("Again").is_err());
     let (_, other) = new_mission(&sb.state, Some(&ws)).unwrap();
     rename(&sb.state, &ws, &other.id, "Owner's").unwrap();
-    let refused = name_mission(&sb.state, &ws, &other.id, "Agent's").unwrap_err();
+    let refused = name_mission(&sb.state, &ws, &other.id, "Agent's", None).unwrap_err();
     assert_eq!(
         refused.to_string(),
         "The owner named this session; keep its name."
@@ -175,13 +175,13 @@ fn a_first_prompt_names_a_mission_until_the_agent_or_the_owner_does() {
     assert!(named.starts_with("Fix the search x") && named.ends_with('…'));
     assert_eq!(named.chars().count(), 61);
     assert!(by_prompt(&set.id, "Second prompt").is_err());
-    let agent = |label| name_mission(&sb.state, &ws, &set.id, label);
+    let agent = |label| name_mission(&sb.state, &ws, &set.id, label, None).map(|n| n.name);
     assert_eq!(agent("Faster search").unwrap(), "Faster search");
     assert!(agent("Again").is_err());
     let (_, other) = new_mission(&sb.state, Some(&ws)).unwrap();
     by_prompt(&other.id, "Try it").unwrap();
     rename(&sb.state, &ws, &other.id, "Owner's").unwrap();
-    assert!(name_mission(&sb.state, &ws, &other.id, "Agent's").is_err());
+    assert!(name_mission(&sb.state, &ws, &other.id, "Agent's", None).is_err());
 }
 
 #[test]

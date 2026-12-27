@@ -15,7 +15,7 @@ use super::code::{Code, Done};
 use super::content::{self, Loaded, TabContent};
 use super::open::{OpenFrom, open_in};
 use super::{head, reading};
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 use crate::dock::DocKind;
 use crate::util::folder_name;
 use kernel::calls::{FileSource, Scope, WorkspaceEdit};
@@ -108,20 +108,16 @@ impl Loose {
             _load: (load, sub),
             _code,
             _actions: vec![
-                actions::register(cx, "file.save", "Save", Group::View, save),
+                actions::register(cx, "file.save", save),
                 actions::register_when(
                     cx,
                     "file.edit",
-                    "Edit File",
-                    Group::View,
                     move |cx| edit_target.upgrade().is_some_and(|v| v.read(cx).can_edit()),
                     edit,
                 ),
                 actions::register_when(
                     cx,
                     "file.run",
-                    "Run Mark at Caret",
-                    Group::View,
                     move |cx| {
                         run_check.upgrade().is_some_and(|v| {
                             let v = v.read(cx);
@@ -135,8 +131,6 @@ impl Loose {
                 actions::register_when(
                     cx,
                     "markdown.preview",
-                    "Toggle Markdown Preview",
-                    Group::View,
                     move |cx| {
                         markdown_target
                             .upgrade()
@@ -325,13 +319,6 @@ impl Render for Loose {
 pub struct LooseDocs;
 
 impl DocKind for LooseDocs {
-    fn category(&self, doc: &Doc) -> &'static str {
-        match doc {
-            Doc::Loose(p) if is_markdown(p) => "docs",
-            _ => "code",
-        }
-    }
-
     fn view(&self, doc: &mut Doc, read_only: bool, window: &mut Window, cx: &mut App) -> AnyView {
         let Doc::Loose(path) = doc else {
             unreachable!()

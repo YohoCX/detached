@@ -1,7 +1,9 @@
 use std::path::Path;
 
 use detached_core::adapters::{self, CouncilStart, Provider};
-use detached_core::backend::{AgentChoice, Answer, Kind, Model, Reply, Spec, StopReason, Tool};
+use detached_core::backend::{
+    AgentChoice, Answer, Kind, Model, Prompt, Reply, Spec, StopReason, Tool,
+};
 use detached_core::error::Error;
 use detached_core::host::{Act, WorkAct};
 use detached_core::inbox::{Dispatch, GitSnapshot, ObservedActivity, WorkerOutcome};
@@ -16,7 +18,7 @@ use futures::channel::{mpsc, oneshot};
 use gpui::{App, AsyncApp, Entity, Subscription, Task};
 use serde_json::{Value, json};
 
-use super::{End, Item, OpenOpts, Session, State, Worker};
+use super::{End, Item, OpenOpts, Session, State, Submission, Worker};
 use crate::settings::Settings;
 use crate::{blocking, inbox};
 
@@ -167,14 +169,16 @@ impl Live {
     pub(super) fn begin(&self, prompt: String, scope: Option<Scope>, cx: &mut App) {
         self.session.update(cx, |s, cx| {
             s.worker_scope = scope;
-            s.push_item(Item::User(prompt.clone()));
-            s.begin(detached_core::backend::Prompt::from(prompt).into(), cx);
+            let given = Submission::from(Prompt::from(prompt.clone())).given_after(&s.items);
+            s.push_item(Item::User(prompt));
+            s.give(given, cx);
         });
         inbox::changed(cx);
     }
 
-    pub(super) async fn finish(&mut self, cx: &mut AsyncApp) {
-        let mut last = None;
+    /// Until the turn is over; `heard` is called once the agent shows that it has its prompt.
+    pub(super) async fn finish(&mut self, cx: &mut AsyncApp, heard: impl FnOnce(&mut App)) {
+        let (mut last, mut heard) = (None, Some(heard));
         loop {
             while cx.update(|cx| {
                 let s = self.session.read(cx);
@@ -182,6 +186,11 @@ impl Live {
             }) {
                 let _ = self.updates.next().await;
                 let activity = cx.update(|cx| {
+                    if self.session.read(cx).has_heard()
+                        && let Some(heard) = heard.take()
+                    {
+                        heard(cx);
+                    }
                     let session = self.session.read(cx);
                     let worker = session.id.as_deref()?;
                     let title = last_action(session)?;
@@ -200,7 +209,14 @@ impl Live {
             }
             cx.update(|cx| self.restart(cx));
         }
-        cx.update(inbox::changed);
+        cx.update(|cx| {
+            if self.session.read(cx).has_heard()
+                && let Some(heard) = heard
+            {
+                heard(cx);
+            }
+            inbox::changed(cx);
+        });
     }
 }
 
@@ -423,7 +439,9 @@ fn prompt(brief: &str) -> String {
 /// Sends the conductor the worker's report once its turn ends, and ends the worker.
 fn follow(mut worker: Live, id: String, conductor: String, mut dispatch: Dispatch, cx: &mut App) {
     crate::spawn(cx, async move |cx| {
-        worker.finish(cx).await;
+        worker.finish(cx, |_| ()).await;
+        // Who stopped it may still be on its way to the disk.
+        cx.update(|cx| inbox::written(cx)).await;
         let (done, outcome, last) = cx.update(|cx| {
             let session = worker.session.read(cx);
             (

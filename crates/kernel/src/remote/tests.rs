@@ -81,6 +81,7 @@ fn snapshot(status: &str, revision: u64, repo: &str) -> Snapshot {
                 folder: "/host".into(),
                 worktree_of: None,
                 read_only: false,
+                held: false,
             }],
             aliases: HashMap::new(),
             sessions: Vec::new(),
@@ -108,6 +109,7 @@ fn snapshot(status: &str, revision: u64, repo: &str) -> Snapshot {
         messages: inbox::View::default(),
         history: 0,
         recorded: 0,
+        shells: None,
     }
 }
 
@@ -1234,9 +1236,10 @@ fn vanished_worktree_branch_reload_raises_no_remote_activity_error(cx: &mut Test
             .branches_finished()
     });
     host.update(|cx| crate::invalidate::refs(cx, &host_scope, &wt_str));
+    // The host's watcher may have told that it is gone by now.
     crate::wait_until(cx, |cx| {
         crate::repo::Repo::get_in(cx, &remote_scope, &wt_str)
-            .is_some_and(|r| r.branches_finished() > before && !r.branches_loading())
+            .is_none_or(|r| r.branches_finished() > before && !r.branches_loading())
     });
     crate::wait_until(&mut host, crate::blocking::idle);
     cx.run_until_parked();
@@ -1259,7 +1262,11 @@ fn vanished_worktree_branch_reload_raises_no_remote_activity_error(cx: &mut Test
     std::fs::remove_dir_all(Path::new(&b_str).join(".git")).unwrap();
     assert!(Path::new(&b_str).is_dir());
     host.update(|cx| crate::invalidate::refs(cx, &host_scope, &b_str));
-    crate::wait_until(cx, |cx| crate::activity::quiet(cx, ""));
+    // Or the host has seen that it is no repository any more.
+    crate::wait_until(cx, |cx| {
+        let gone = Workspace::get(cx).repo_in(&remote_scope, &b_str).is_none();
+        gone || crate::activity::quiet(cx, "")
+    });
 }
 
 /// A host whose version says nothing of what came after 0.11.0, and its feed.

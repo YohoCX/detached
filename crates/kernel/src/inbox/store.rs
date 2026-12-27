@@ -347,6 +347,11 @@ pub(crate) fn ready(cx: &App) -> Task<()> {
     if Messages::global(cx).read(cx).loaded {
         return Task::ready(());
     }
+    written(cx)
+}
+
+/// Once every change asked for so far is made.
+pub(crate) fn written(cx: &App) -> Task<()> {
     let done = write(cx, |_| Ok(false), None);
     cx.spawn(async move |_| _ = done.await)
 }

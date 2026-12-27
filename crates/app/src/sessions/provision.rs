@@ -9,6 +9,7 @@ use gpui_kit::{AnyView, App, AppContext, Context, Entity, Task, WeakEntity, Wind
 use kernel::activity::Activity;
 use kernel::calls::{EditSession, RunWorkset, Scope, ScopeId, WorksetRun};
 use kernel::own::{owned, set_own};
+use kernel::workset::Change;
 use kernel::workspace::Workspace;
 use kit::controls::{FieldEvent, FieldState};
 
@@ -216,6 +217,31 @@ pub fn resume(scope: Scope, set: Workset, window: &mut Window, cx: &mut App) {
     if !recreate && let Some(sheet) = sheet(cx) {
         sheet.update(cx, |s, cx| s.commit_manage(window, cx));
     }
+}
+
+/// The run that makes worktrees of the mission `id` again.
+pub(crate) fn again(id: &str) -> String {
+    format!("again.{id}")
+}
+
+/// Makes the worktrees of `repos` again. What could not be made is told by the sheet.
+pub(crate) fn make_again(set: &Workset, repos: Vec<String>, window: &mut Window, cx: &mut App) {
+    let scope = Workspace::get(cx).scope().clone();
+    let run = RunWorkset::Change {
+        id: set.id.clone(),
+        repos,
+        action: Change::Provision(None),
+    };
+    let task = scope.run_workset(cx, again(&set.id), run);
+    crate::spawn_window(window, cx, async move |cx| {
+        let ran = task.await;
+        _ = cx.update(|window, cx| match ran {
+            Ok(ran) if ran.error.is_some() => recover(ran.set, window, cx),
+            Ok(_) => {}
+            Err(e) => kernel::activity::say(e.to_string(), true, cx),
+        });
+    })
+    .detach();
 }
 
 pub(crate) fn recover(set: Workset, window: &mut Window, cx: &mut App) {

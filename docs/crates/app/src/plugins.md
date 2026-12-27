@@ -67,12 +67,9 @@ log, and external-doc tabs and run global actions.
 
 ## Tests
 
-- `crates/app/tests/plugins.rs`: confirmed table action, table markdown detail pane, Open in browser
-  and visibility-gated polling, TUI input and disable, worktree chat provisioning, host install
-  read/action/TUI, secrets & MCP Test, global palette actions, Add from Git + update, hooks & logs
-  tab, dev-mode badge, signed catalog browse/install/update, external docs palette + chat chip,
-  chat composer plugin toggle, and plugin settings persistence.
+- `crates/app/tests/person/plugins.rs`: adding, values, tables and their acts, the search, what a
+  mission gets, updates from Git and the catalog, a broken plugin, one in work.
 - `crates/kernel/src/plugins.rs`: listing refresh with workspace shadowing, host argv recheck and
   PTY stop on disable, non-overlapping schedules with notices, workspace scope/cwd tracking, and
   quit shutdown waiting for running children.
-- Run: `make ui-test t=plugins`, `cargo test -p detached-kernel plugins`.
+- Run: `cargo test --workspace --test person -- plugins::`, `cargo test -p detached-kernel plugins`.

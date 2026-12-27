@@ -2,9 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use detached_core::tracker::{
-    Board, BoardColumn, BoardData, Issue, StatusCategory, Transition, extract_keys,
-};
+use detached_core::tracker::{Board, BoardColumn, BoardData, Issue, StatusCategory, extract_keys};
 use gpui_kit::{App, AppContext, Context, Entity, FocusHandle, ScrollHandle, Subscription, Window};
 use kernel::calls::JiraBoards;
 use kernel::forge as kernel_forge;
@@ -34,13 +32,6 @@ pub(super) struct OptimisticStatus {
     pub applied: bool,
 }
 
-#[derive(Clone)]
-pub(in super::super) struct PendingTransition {
-    pub key: String,
-    pub column_name: String,
-    pub transitions: Vec<Transition>,
-}
-
 pub(in super::super) struct BoardState {
     pub boards: Option<(Interest<JiraBoards>, Subscription)>,
     pub selected_board_id: Option<String>,
@@ -51,7 +42,6 @@ pub(in super::super) struct BoardState {
     pub assignee_filter: Option<AssigneeFilter>,
     pub type_filter: Option<String>,
     pub(super) optimistic: HashMap<String, OptimisticStatus>,
-    pub pending_choice: Option<PendingTransition>,
     pub focus: FocusHandle,
     pub(super) columns: ScrollHandle,
     _filter_sub: Subscription,
@@ -88,7 +78,6 @@ impl BoardState {
             type_filter: None,
             optimistic: HashMap::new(),
             columns: ScrollHandle::new(),
-            pending_choice: None,
             focus: cx.focus_handle().tab_stop(true),
             _filter_sub,
         }
@@ -100,7 +89,6 @@ impl BoardState {
         self.user_picked = false;
         self.data = None;
         self.optimistic.clear();
-        self.pending_choice = None;
     }
 }
 
@@ -243,7 +231,6 @@ impl JiraView {
         self.board.selected_board_id = Some(board.id.clone());
         self.board.user_picked = true;
         self.board.optimistic.clear();
-        self.board.pending_choice = None;
         self.selected_key = None;
         ui_state::set(&board_state_key(self.source.as_ref()), &board.id, cx);
         self.watch_board_data(Some(board), cx);

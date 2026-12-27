@@ -173,6 +173,7 @@ pub(super) fn image(data: &Arc<RenderImage>, label: &str, cx: &App) -> impl Into
     div()
         .id("file.image")
         .test_support()
+        .role(gpui_kit::Role::Image)
         .aria_label(label.to_string())
         .size_full()
         .p(space::LG)
@@ -201,6 +202,13 @@ pub(super) fn describe(c: &Content) -> String {
     }
 }
 
+pub(super) fn wraps_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [".md", ".markdown", ".mdx", ".txt"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,5 +225,18 @@ mod tests {
             commit: "0123456789abcdef".into(),
         };
         assert_eq!(describe(&sub), "Submodule at 0123456789");
+    }
+
+    #[test]
+    fn words_wrap_and_code_does_not() {
+        for (path, wraps) in [
+            ("notes.txt", true),
+            ("docs/GUIDE.MD", true),
+            ("a.markdown", true),
+            ("wide.rs", false),
+            ("md", false),
+        ] {
+            assert_eq!(wraps_path(path), wraps, "{path}");
+        }
     }
 }

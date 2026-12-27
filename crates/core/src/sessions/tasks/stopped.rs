@@ -7,14 +7,12 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use super::{List, State, Task, change};
+use super::{List, State, Stuck, Task, change};
 use crate::error::Result;
 use crate::paths::directories;
 use crate::sessions::get;
 use crate::state::AppState;
 use crate::store::RepoStore;
-
-const WHY: &str = "The plan stopped with an update of Detached";
 
 #[derive(Deserialize)]
 struct Launch {
@@ -128,7 +126,9 @@ fn mark(list: &mut List, plan: &Plan, progress: &Progress) -> Option<usize> {
         (task.check, task.paths) = (step.check.clone(), step.paths.clone());
         match last {
             Some(last) => task.after = vec![last],
-            None => (task.state, task.why) = (State::Stuck, Some(WHY.into())),
+            None => {
+                (task.state, task.why) = (State::Stuck, Some(Stuck::Updated.to_person().into()))
+            }
         }
         at = at.or(Some(i + 1));
         last = Some(id);

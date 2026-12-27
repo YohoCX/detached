@@ -384,6 +384,8 @@ fn a_status_change_notifies_its_repo_and_no_other(cx: &mut TestAppContext) {
             Event::Changed(r) => seen.borrow_mut().push(format!("changed {r}")),
             Event::Shown { .. } => seen.borrow_mut().push("shown".into()),
             Event::Switched => seen.borrow_mut().push("switched".into()),
+            Event::SessionGone => seen.borrow_mut().push("session gone".into()),
+            Event::SessionBack => seen.borrow_mut().push("session back".into()),
             Event::SessionChanged => seen.borrow_mut().push("session changed".into()),
             Event::Raised | Event::Homeless => unreachable!("one window"),
         })
@@ -454,6 +456,25 @@ fn a_fetch_progress_line_notifies_activity_and_no_repo(cx: &mut TestAppContext) 
         (0, 0),
         "the op's end refreshes {r} alone"
     );
+}
+
+#[gpui::test]
+fn a_repository_listed_under_two_paths_is_one_checkout(cx: &mut TestAppContext) {
+    let (dir, a, _) = boot(cx);
+    let alias = dir.path().join("repos/b/../a").display().to_string();
+    cx.update(|cx| crate::core(cx).add_folder(None, alias))
+        .unwrap();
+    rescan(cx);
+    wait_until(cx, |cx| Workspace::get(cx).session_repos().len() == 3);
+    cx.read(|cx| {
+        let all = Workspace::get(cx).session_checkouts();
+        let name = Path::new(&a).file_name();
+        assert_eq!(
+            all.filter(|r| Path::new(&r.path).file_name() == name)
+                .count(),
+            1
+        );
+    });
 }
 
 #[gpui::test]

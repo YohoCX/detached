@@ -34,11 +34,13 @@
 //! in that session from then on.
 //!
 //! It acts as Codex's adapter: Codex's modes, models and `reasoning_effort`; a new session starts in
-//! `agent` on `gpt-5.5`, a load replays one prior turn (`earlier`, `replayed`) on `gpt-5.5-mini`; a
-//! close ends the turn first. Set to the model `die`, it exits with code 3 before it answers. On
-//! stdin's EOF it exits 1 with `EPIPE`. Its version is its folder's name. With `CODEX_HOME` set it
-//! writes rollouts and keeps an index in `fake-sessions.json` for `session/list`.
+//! `agent` on `gpt-5.5`, a load replays its log if a prompt had an `acp:` line, else one prior turn
+//! (`earlier`, `replayed`), on `gpt-5.5-mini`; a close ends the turn first. Set to the model `die`,
+//! it exits with code 3 before it answers. On stdin's EOF it exits 1 with `EPIPE`. Its version is its
+//! folder's name. With `CODEX_HOME` set it writes rollouts and keeps an index in
+//! `fake-sessions.json` for `session/list`.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, Read, Write};
@@ -263,8 +265,9 @@ fn main() {
                     }
                     reply(opened);
                 } else {
-                    for (kind, text) in [("user", "earlier"), ("agent", "replayed")] {
+                    for (n, (kind, text)) in replayed(&sid).into_iter().enumerate() {
                         let chunk = json!({"sessionUpdate": format!("{kind}_message_chunk"),
+                            "messageId": format!("m{n}"),
                             "content": {"type": "text", "text": text}});
                         update(&out, &sid, chunk);
                     }
@@ -440,10 +443,10 @@ fn main() {
                     .find(|b| b["type"] == "text")
                     .and_then(|b| b["text"].as_str())
                     .unwrap_or_default();
+                let own = text.split(HANDED).next().unwrap();
                 let line = |p: &str| {
-                    text.lines()
-                        .find_map(|l| l.strip_prefix(p))
-                        .map(String::from)
+                    let all: Vec<_> = own.lines().filter_map(|l| l.strip_prefix(p)).collect();
+                    (!all.is_empty()).then(|| all.join("; "))
                 };
                 let mut all = sessions.lock().unwrap();
                 let s = all.get_mut(&sid);
@@ -455,19 +458,14 @@ fn main() {
                     None => None,
                 };
                 drop(all);
+                let asked = json!({"type": "user_message", "message": text});
+                log(&sid, json!({"type": "event_msg", "payload": asked}));
                 let text = line("acp: ").or(wake).unwrap_or(text.into());
                 listed(|all| {
                     let s = all.iter_mut().find(|s| s["sessionId"] == sid.as_str());
                     if let Some(s) = s.filter(|s| s["title"].is_null()) {
                         s["title"] = json!(text);
                         s["updatedAt"] = json!("2026-11-17T10:00:00.000Z");
-                        if let Some(path) = rollout(&sid, "sessions")
-                            && let Ok(mut file) = OpenOptions::new().append(true).open(path)
-                        {
-                            let event = json!({"type": "event_msg", "payload": {
-                                "type": "user_message", "message": text}});
-                            let _ = writeln!(file, "{event}");
-                        }
                     }
                 });
                 let (cancel, cancelled) = mpsc::channel();
@@ -492,8 +490,12 @@ fn main() {
                         rids: &rids_turn,
                         kinds,
                         thought: &thought,
+                        said: Default::default(),
                     };
                     let result = text.split(';').try_for_each(|step| turn.step(step.trim()));
+                    let said = json!([{"type": "output_text", "text": *turn.said.borrow()}]);
+                    let said = json!({"type": "message", "role": "assistant", "content": said});
+                    log(&sid, json!({"type": "response_item", "payload": said}));
                     let response = match result {
                         Ok(()) => {
                             let mut usage =
@@ -554,6 +556,8 @@ fn agy_efforts(model: &str) -> &'static [&'static str] {
 }
 /// The host's line for a woken turn.
 const WAKE: &str = "You have new messages";
+/// Begins what the host hands over from an earlier conversation, others' steps among it.
+const HANDED: &str = "This conversation goes on from an earlier one.";
 
 fn rollout(id: &str, folder: &str) -> Option<PathBuf> {
     let home = std::env::var_os("CODEX_HOME").filter(|h| !h.is_empty())?;
@@ -562,6 +566,34 @@ fn rollout(id: &str, folder: &str) -> Option<PathBuf> {
             .join(folder)
             .join(format!("rollout-2026-11-23T12-00-00-{id}.jsonl")),
     )
+}
+
+/// What a load of the session replays: its log once a prompt had steps of its own, else one turn.
+fn replayed(id: &str) -> Vec<(&'static str, String)> {
+    let log = rollout(id, "sessions").and_then(|path| fs::read_to_string(path).ok());
+    let row = |line: &str| {
+        let row: Value = serde_json::from_str(line).ok()?;
+        let p = &row["payload"];
+        match p["type"].as_str()? {
+            "user_message" => Some(("user", p["message"].as_str()?.into())),
+            "message" => Some(("agent", p["content"][0]["text"].as_str()?.into())),
+            _ => None,
+        }
+    };
+    let rows: Vec<(_, String)> = log.iter().flat_map(|l| l.lines()).filter_map(row).collect();
+    if rows.iter().any(|(_, text)| text.contains("\nacp: ")) {
+        return rows;
+    }
+    vec![("user", "earlier".into()), ("agent", "replayed".into())]
+}
+
+/// A row more in the session's rollout, if it has one.
+fn log(id: &str, row: Value) {
+    if let Some(path) = rollout(id, "sessions")
+        && let Ok(mut file) = OpenOptions::new().append(true).open(path)
+    {
+        let _ = writeln!(file, "{row}");
+    }
 }
 
 /// Runs `f` on the sessions `CODEX_HOME` keeps, and keeps what it leaves.
@@ -630,6 +662,7 @@ struct Turn<'a> {
     rids: &'a Mutex<Vec<u64>>,
     kinds: String,
     thought: &'a AtomicU64,
+    said: RefCell<String>,
 }
 
 fn update(out: &Out, sid: &str, update: Value) {
@@ -646,6 +679,7 @@ impl Turn<'_> {
     }
 
     fn say(&self, text: &str) {
+        self.said.borrow_mut().push_str(text);
         self.update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}));
     }
 
@@ -1093,6 +1127,7 @@ impl Turn<'_> {
                 self.sessions.lock().unwrap().get_mut(self.sid).unwrap().mcp = mcp;
                 self.say(&said);
             }
+            "Continue" => self.say(&format!("said {step}")),
             _ => return Err(Stop::Error(format!("unknown step {step}"))),
         }
         Ok(())

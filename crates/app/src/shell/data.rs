@@ -139,7 +139,8 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
         now: waiting_summary(id, cx)
             .or(trouble.map(|(words, _)| words))
             .or_else(|| doing(id, &chats, cx))
-            .or_else(|| said(chats.into_iter(), cx)),
+            .or_else(|| said(chats.into_iter(), cx))
+            .or_else(|| kernel::chat::said(w.scope().id(), id, cx)),
         repositories: [place, state]
             .into_iter()
             .filter(|part| !part.is_empty())

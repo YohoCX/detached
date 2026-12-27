@@ -43,5 +43,5 @@ on merge, naming the repository, the other session, the colliding files and thei
   `conflicts_include_commits_uncommitted_edits_and_renames_and_drop_on_archive`,
   `matching_paths_in_separate_repositories_do_not_overlap`.
 - `crates/kernel/src/workset.rs`: `a_held_overlap_check_polls_the_other_sessions_worktree`.
-- `crates/app/tests/sessions.rs`: `overview_warns_about_overlapping_commits_in_clean_worktrees`.
+- `crates/app/tests/person/panel.rs`: `a_mission_says_which_other_conflicts_with_it`.
   Run with `make check`.

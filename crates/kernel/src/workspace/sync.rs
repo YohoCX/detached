@@ -13,12 +13,14 @@ use crate::repo::Repo;
 use crate::ui_state;
 
 type Sessions = Result<Listing, settings::FileProblem>;
+/// A workspace of this computer by its id, with what was found in it.
+pub(crate) type Found = (String, RepoList, Sessions);
 
 /// What a rescan found.
 pub(crate) struct Listed {
     /// Each window with the workspace it asked for and the one it gets.
     pub(crate) windows: Vec<(Asked, Option<String>)>,
-    pub(crate) workspaces: Vec<(String, RepoList, Sessions)>,
+    pub(crate) workspaces: Vec<Found>,
 }
 
 #[derive(Clone)]
@@ -117,7 +119,7 @@ pub(crate) fn list(scope: &ScopeId, repos: RepoList, sessions: Option<Listing>, 
         cx.emit(ProjectionChanged::Listing(scope.clone()));
         moved
     });
-    windows::tell(scope, moved.then_some(Event::SessionChanged), cx);
+    windows::tell(scope, moved, cx);
 }
 
 impl Workspace {
@@ -182,7 +184,7 @@ impl Workspace {
             source.scope = scope;
             source.apply_listing(RepoList { repos, aliases }, Some(sessions), true, cx)
         });
-        self.tell(&id, moved.then_some(Event::SessionChanged), cx);
+        self.tell(&id, moved, cx);
     }
 
     pub(crate) fn clear_projection(&mut self, id: &ScopeId, cx: &mut Context<Self>) {

@@ -12,8 +12,8 @@ use kit::controls::select;
 use kit::patterns::{Setting, setting, settings};
 
 use super::Page;
-use crate::settings::notice_failure;
 use crate::settings::project::{ABOUT, NAME};
+use crate::util::notice_failure;
 
 impl Page {
     /// The remote whose branches a trusted repository or workspace calls its own.

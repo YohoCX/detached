@@ -19,13 +19,14 @@ mod view;
 use filters::{FIELDS, Filters, LogFilters, PATH};
 
 use super::{CommitDetails, Pick, lanes, pick};
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 use crate::files::{DiffDoc, DiffOptions, DiffView};
 use crate::repos::RepoScope;
 use kernel::blocking::QueryId;
 use kernel::calls::{CommitComparison, Scope, ScopeId};
 use kernel::doc::Doc;
 use kernel::repo::Repo;
+use kernel::resource::{self, Interest, Policy};
 use kernel::workspace::{Event, Workspace};
 use kit::controls::{FieldEvent, FieldState, Spot};
 
@@ -33,8 +34,7 @@ const DEBOUNCE: Duration = Duration::from_millis(300);
 
 /// Registers `vcs.fileHistory`, which works with the Log closed.
 pub(super) fn register(cx: &mut App) -> Registration {
-    let title = "Show history for file";
-    actions::register(cx, "vcs.fileHistory", title, Group::Vcs, file_history)
+    actions::register(cx, "vcs.fileHistory", file_history)
 }
 
 /// The Log on the shown file's repo and path; refs, text and author stay.
@@ -86,11 +86,12 @@ pub struct Log {
     inputs: [Entity<FieldState>; 3],
     /// A field's pending change, applied when its timer fires.
     timers: [Option<Task<()>>; 3],
+    line: Interest<()>,
     /// The selected rows by SHA, so a reload keeps them.
     sel: HashSet<String>,
     jump: Option<String>,
-    /// Where Shift ranges and the arrows start.
-    anchor: usize,
+    /// Where Shift ranges and the arrows start: its row, and its SHA, which a reload may move.
+    anchor: (usize, String),
     focus: FocusHandle,
     comparison: CommitComparison,
     /// The side panel's commits, newest first, its comparison and the view.
@@ -100,6 +101,24 @@ pub struct Log {
     diff: Option<Entity<DiffView>>,
     jira: crate::jira::JiraKeyCache,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Tells `Log` that a lost line to its machine is back: rows that stream in are no resource.
+fn line(scope: &Scope, cx: &mut Context<Log>) -> Interest<()> {
+    let policy = Policy {
+        fresh_for: None,
+        poll: None,
+    };
+    let ready = |_: &Scope, _: &App| Task::ready(Ok(()));
+    let line =
+        resource::named_for_view(cx, scope.clone(), "log.line".into(), policy, vec![], ready);
+    let back = |log: &mut Log, cx: &mut Context<Log>| {
+        let line = log.line.read(cx);
+        if line.loading() && line.at.is_some() {
+            log.refresh(cx);
+        }
+    };
+    Interest::observe_view(line, false, back, cx)
 }
 
 impl Log {
@@ -118,7 +137,7 @@ impl Log {
             cx.subscribe_in(&workspace, window, |this, _, e: &Event, window, cx| {
                 if let Event::Status(repo) = e
                     && this.filters.repo.as_ref() == Some(repo)
-                    && head(cx, this.scope.id(), repo) != this.head
+                    && (this.error.is_some() || head(cx, this.scope.id(), repo) != this.head)
                 {
                     this.load(cx);
                 }
@@ -146,8 +165,10 @@ impl Log {
             Some(r) => RepoScope::Pinned(r.clone()),
             None => RepoScope::Follow,
         };
+        let scope = workspace.read(cx).view(cx).scope().clone();
         let mut log = Log {
-            scope: workspace.read(cx).view(cx).scope().clone(),
+            line: line(&scope, cx),
+            scope,
             rows: vec![],
             lanes: 0,
             graph: true,
@@ -173,7 +194,7 @@ impl Log {
             timers: Default::default(),
             sel: HashSet::new(),
             jump: None,
-            anchor: 0,
+            anchor: Default::default(),
             focus: cx.focus_handle().tab_stop(true),
             comparison: CommitComparison::Range,
             details: None,
@@ -211,6 +232,7 @@ impl Log {
         let switched = self.own.is_none() && self.scope.id() != active.id();
         if switched {
             self.scope = active.clone();
+            self.line = line(&self.scope, cx);
             self.timers = Default::default();
         }
         let repo = match &self.own {
@@ -320,6 +342,7 @@ impl Log {
                     Ok(truncated) => this.truncated = truncated,
                     Err(error) => this.error = Some(error.to_string()),
                 }
+                this.keep_one_picked();
                 this.show(cx);
                 cx.notify();
             })
@@ -327,6 +350,19 @@ impl Log {
         });
         self.loading = true;
         self.query = Some((id, task));
+    }
+
+    /// The commit in the place of one that is gone, as after an amend.
+    fn keep_one_picked(&mut self) {
+        let there = self.rows.iter().any(|r| self.sel.contains(&r.sha));
+        if self.sel.is_empty() || self.jump.is_some() || there {
+            return;
+        }
+        if let Some(last) = self.rows.len().checked_sub(1) {
+            let i = self.anchor.0.min(last);
+            self.sel = HashSet::from([self.rows[i].sha.clone()]);
+            self.set_anchor(i);
+        }
     }
 
     fn clear_rows(&mut self, graph: bool) {
@@ -353,6 +389,14 @@ impl Log {
 
     fn index(&self, sha: &str) -> Option<usize> {
         self.rows.iter().position(|r| r.sha == sha)
+    }
+
+    fn set_anchor(&mut self, i: usize) {
+        self.anchor = (i, self.rows[i].sha.clone());
+    }
+
+    fn anchor(&self) -> usize {
+        self.index(&self.anchor.1).unwrap_or(self.anchor.0)
     }
 
     pub(super) fn select_path(
@@ -396,16 +440,16 @@ impl Log {
     fn reveal_commit(&mut self) {
         if let Some(i) = self.jump.as_deref().and_then(|sha| self.index(sha)) {
             self.jump = None;
-            self.anchor = i;
+            self.set_anchor(i);
             self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
         }
     }
 
     fn choose(&mut self, i: usize, how: Pick, worktree: bool, cx: &mut Context<Self>) {
         self.jump = None;
-        self.sel = pick(&self.rows, &self.sel, self.anchor, i, how);
+        self.sel = pick(&self.rows, &self.sel, self.anchor(), i, how);
         if how != Pick::Range {
-            self.anchor = i;
+            self.set_anchor(i);
         }
         self.comparison = if worktree {
             CommitComparison::Worktree
@@ -424,8 +468,8 @@ impl Log {
         };
         let i = match (self.sel.is_empty(), down) {
             (true, _) => 0,
-            (false, true) => self.anchor + 1,
-            (false, false) => self.anchor.saturating_sub(1),
+            (false, true) => self.anchor() + 1,
+            (false, false) => self.anchor().saturating_sub(1),
         }
         .min(last);
         self.choose(i, Pick::One, false, cx);

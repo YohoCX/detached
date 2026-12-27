@@ -52,18 +52,22 @@ pub fn open_requests(
     let (tx, mut news) = mpsc::unbounded();
     let watch = cx.observe(&run, move |_, _| _ = tx.unbounded_send(()));
     let done = scope.accept_session(cx, id.to_owned(), rows.clone(), action);
-    cx.spawn(async move |cx| {
-        let _watch = watch;
-        done.await?;
-        loop {
-            let now = cx.update(|cx| opened(run.read(cx), &rows));
-            if here || now != before {
-                return Ok(now);
+    crate::spawn_or(
+        cx,
+        || Err(crate::app_closed()),
+        async move |cx| {
+            let _watch = watch;
+            done.await?;
+            loop {
+                let now = cx.update(|cx| opened(run.read(cx), &rows));
+                if here || now != before {
+                    return Ok(now);
+                }
+                let late = cx.background_executor().timer(LATE).fuse();
+                if let Either::Right(_) = select(news.next(), late).await {
+                    return Ok(now);
+                }
             }
-            let late = cx.background_executor().timer(LATE).fuse();
-            if let Either::Right(_) = select(news.next(), late).await {
-                return Ok(now);
-            }
-        }
-    })
+        },
+    )
 }

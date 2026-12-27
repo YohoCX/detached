@@ -29,14 +29,16 @@ impl Sheet {
             set.members.len(),
             set.members.iter().filter(|m| m.state.usable()).count(),
         );
-        let says = match all == there {
-            true => format!("{} is ready.", set.name),
-            false => format!("{there} of {all} repositories have worktrees."),
+        let says = match set.members.iter().all(whole) {
+            true => Some(format!("{} is ready.", set.name)),
+            false => {
+                (there < all).then(|| format!("{there} of {all} repositories have worktrees."))
+            }
         };
         let members = set.members.iter().enumerate();
         column()
             .gap(space::MD)
-            .when(!self.busy, |d| d.child(quiet(says)))
+            .children(says.filter(|_| !self.busy).map(quiet))
             .children(members.map(|(i, m)| self.member(i, m, scope, set, cx)))
     }
 

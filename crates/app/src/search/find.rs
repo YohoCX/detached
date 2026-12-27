@@ -18,7 +18,7 @@ use kit::input::{Enter, Escape, MoveDown, MoveUp};
 use kit::patterns::{found, found_line, palette};
 
 use super::{Search, scope};
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 use crate::files;
 use crate::util::{base_name, dir_name};
 use kernel::blocking::QueryId;
@@ -109,13 +109,7 @@ impl Find {
             cx.subscribe(&input, edit),
             cx.subscribe(&glob, edit),
         ];
-        let action = actions::register(
-            cx,
-            "find.inFiles",
-            "Find in files",
-            Group::Search,
-            |_, cx| show(true, cx),
-        );
+        let action = actions::register(cx, "find.inFiles", |_, cx| show(true, cx));
         Find {
             open: false,
             before: None,

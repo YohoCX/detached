@@ -7,6 +7,7 @@ use gpui_kit::{
     AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
+use kernel::calls::ChatAction;
 use kernel::chat::Chat;
 use kernel::session::{Item, Session};
 use kit::Tone;
@@ -227,23 +228,10 @@ impl ChatView {
             _ => None,
         });
         let line = happened(("chat.item", i), text.to_owned()).tone(Tone::Bad);
-        if last && chat.current().is_some_and(|s| s.read(cx).waits_to_retry()) {
-            let act = |id: &'static str, words, f: fn(&mut Session, &mut Context<Session>)| {
-                let session = chat.current().cloned();
-                button((id, i), words).on_click(move |_, _, cx| {
-                    if let Some(session) = &session {
-                        session.update(cx, f);
-                    }
-                })
-            };
-            return line
-                .action(act("chat.retry.now", "Try now", Session::retry_now))
-                .action(act("chat.retry.stop", "Stop trying", Session::cancel).quiet())
-                .into_any_element();
-        }
         let again = said.filter(|_| free).map(|said| {
             let me = self.me.clone();
-            button(("chat.retry", i), "Try again").on_click(move |_, _, cx| {
+            let again = button(("chat.retry", i), "Try again").grey(self.out_of_reach(cx));
+            again.on_click(move |_, _, cx| {
                 me.update(cx, |this, cx| {
                     this.give(said.clone(), cx);
                 })
@@ -264,6 +252,25 @@ impl ChatView {
         let after = &chat.sessions[at.0].read(cx).items[at.1 + 1..];
         let last = at.0 + 1 == chat.sessions.len()
             && after.iter().all(|it| matches!(it, Item::End { .. }));
+        let current = chat.current().map(|s| s.read(cx));
+        if last && let Some(s) = current.filter(|s| s.waits_to_retry()) {
+            let act = |id: &'static str, words, action: fn(String) -> ChatAction| {
+                let (chat, entry) = (self.session.clone(), s.entry_id().to_owned());
+                let act = button((id, i), words).grey(self.out_of_reach(cx));
+                act.on_click(move |_, _, cx| {
+                    crate::chat::command(&chat, action(entry.clone()), cx);
+                })
+            };
+            let stop = act("chat.retry.stop", "Stop trying", |entry| ChatAction::Stop {
+                entry,
+            });
+            return line
+                .action(act("chat.retry.now", "Try now", |entry| {
+                    ChatAction::TryNow { entry }
+                }))
+                .action(stop.quiet())
+                .into_any_element();
+        }
         let out = text == chat.provider.out_of_extra_usage();
         if !(out && last && chat.can_continue_in_terminal(cx)) {
             return line.into_any_element();
@@ -342,7 +349,7 @@ impl ChatView {
             && crate::chat::connected(chat, cx);
         let line = happened(("chat.short", i), words).tone(Tone::Waits);
         Some(match goes_on {
-            true => line.action(self.go_on(("chat.short.goOn", i))),
+            true => line.action(self.go_on(("chat.short.goOn", i), cx)),
             false => line,
         })
     }

@@ -7,13 +7,11 @@ mod plan;
 mod steps;
 mod view;
 
-use crate::window;
 use std::time::Duration;
 
 use detached_core::error::{Error, Result};
 use detached_core::sessions::MAIN;
 use detached_core::sessions::finish::{Edit, Job, Outcome, Record, Summary, Target};
-use futures::channel::oneshot;
 use gpui_kit::{
     AnyView, App, AppContext, AsyncApp, AsyncWindowContext, Context, Entity, Subscription, Task,
     WeakEntity, Window,
@@ -25,6 +23,7 @@ use kernel::{activity, ui_state};
 use kit::controls::{FieldEvent, FieldState};
 
 use crate::settings;
+use drafts::Unseen;
 use left::{Left, Stock};
 
 /// How long the merge requests are waited for before the sheet shows without them.
@@ -44,7 +43,8 @@ pub(super) fn overlay(_: &mut Window, cx: &mut App) -> AnyView {
 /// Finishes the mission, or every mission of the workspace; asks only when something is left.
 pub(crate) fn open(session: Option<String>, window: &mut Window, cx: &mut App) {
     let target = session.map_or(Target::Workspace, Target::Session);
-    show(target, None, window, cx);
+    let sheet = cx.new(|cx| Sheet::new(target, window, cx));
+    set(Some(sheet), cx);
 }
 
 fn close(cx: &mut App) {
@@ -61,47 +61,6 @@ fn set(sheet: Option<Entity<Sheet>>, cx: &mut App) {
     }
 }
 
-/// Opens each conductor's proposal in the window that opens its workspace; with no window they are
-/// refused.
-pub(crate) fn watch(cx: &mut App) {
-    let show_waiting = |cx: &mut App| {
-        let windows = window::mains(cx);
-        if windows.is_empty() {
-            for proposal in kernel::finish::take(cx, None) {
-                let _ = proposal.done.send(Err(kernel::finish::NO_FORM.into()));
-            }
-        }
-        for window in windows {
-            _ = window.update(cx, |_, window, cx| {
-                let Some(open) = Workspace::get(cx).id().map(str::to_owned) else {
-                    return;
-                };
-                for proposal in kernel::finish::take(cx, Some(&open)) {
-                    let target = Target::Session(proposal.session);
-                    let said = Some((proposal.summary, proposal.done));
-                    show(target, said, window, cx);
-                }
-            });
-        }
-    };
-    // The workspace exists once a session proposes, not yet when features register.
-    let mut watching = false;
-    kernel::finish::observe(cx, move |cx| {
-        if !std::mem::replace(&mut watching, true) {
-            kernel::workspace::observe_all(cx, show_waiting).detach();
-        }
-        show_waiting(cx);
-    })
-    .detach();
-}
-
-type Said = (Summary, oneshot::Sender<kernel::finish::Answer>);
-
-fn show(target: Target, said: Option<Said>, window: &mut Window, cx: &mut App) {
-    let sheet = cx.new(|cx| Sheet::new(target, said, window, cx));
-    set(Some(sheet), cx);
-}
-
 struct Sheet {
     scope: Scope,
     workspace: String,
@@ -111,9 +70,9 @@ struct Sheet {
     says: bool,
     history: Option<Vec<Record>>,
     stock: Stock,
+    unseen: Vec<Unseen>,
     /// Whether the worktrees without changes go.
     remove: bool,
-    done: Option<oneshot::Sender<kernel::finish::Answer>>,
     /// Until something needs an answer there is nothing on screen.
     shown: bool,
     busy: bool,
@@ -126,18 +85,12 @@ struct Sheet {
 }
 
 impl Sheet {
-    fn new(
-        target: Target,
-        said: Option<Said>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(target: Target, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let w = Workspace::get(cx);
         let scope = w.scope().clone();
         let workspace = w.name(cx).unwrap_or(&scope.id().workspace).to_owned();
         let missions = plan::missions(scope.id(), &target, cx).into_iter();
         let missions: Vec<_> = missions.cloned().collect();
-        let (proposed, done) = said.unzip();
         let words = FIELDS.map(|label| cx.new(|cx| FieldState::new(window, cx).placeholder(label)));
         let _typed = std::array::from_fn(|i| {
             cx.subscribe(&words[i], move |sheet: &mut Self, field, e, cx| {
@@ -150,14 +103,14 @@ impl Sheet {
         });
         let mut sheet = Self {
             stock: Stock::new(&scope, &missions, cx),
+            unseen: vec![],
             scope,
             workspace,
             words,
-            says: done.is_some(),
+            says: false,
             history: None,
             remove: true,
-            shown: done.is_some(),
-            done,
+            shown: false,
             target,
             busy: false,
             error: None,
@@ -170,11 +123,14 @@ impl Sheet {
                     cx.notify();
                 });
             }),
-            _workspace: Workspace::observe(cx, |_: &mut Sheet, cx| cx.notify()),
+            _workspace: Workspace::observe(cx, |sheet: &mut Sheet, cx| {
+                sheet.stock.follow(&sheet.scope, cx);
+                sheet.landed(cx);
+            }),
             _typed,
         };
         sheet.read(window, cx);
-        sheet.fill(proposed, window, cx);
+        sheet.fill(window, cx);
         sheet
     }
 
@@ -191,18 +147,21 @@ impl Sheet {
         ui_state::get(&self.note_key(), cx)
     }
 
-    /// Starts the words with the ones typed here before, then the agent's, then the mission's goal
-    /// and open tasks.
-    fn fill(&mut self, proposed: Option<Summary>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Starts the words with the ones typed here before, else the mission's goal and open tasks, and
+    /// looks for drafts on the disk.
+    fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.typed(cx);
         self.says |= typed.is_some();
         let draft = match self.target.clone() {
             Target::Session(id) => self.scope.finish_draft(cx, id),
             Target::Workspace => Task::ready(Ok(Summary::default())),
         };
+        let sessions = plan::sessions(self.scope.id(), &self.target, cx);
+        let unseen = drafts::unseen(self.scope.id(), &sessions, cx);
         self._fill = Some(cx.spawn_in(window, async move |this, cx| {
             let words = |s: Summary| [s.goal, s.outcome, s.checks, s.remaining];
-            let said = [typed, proposed.map(words), draft.await.ok().map(words)];
+            let said = [typed, draft.await.ok().map(words)];
+            let unseen = unseen.await;
             let _ = this.update_in(cx, |sheet, window, cx| {
                 for (i, field) in sheet.words.iter().enumerate() {
                     let mut texts = said.iter().flatten().map(|said| &said[i]);
@@ -212,7 +171,7 @@ impl Sheet {
                         field.update(cx, |input, cx| input.set_value(text.clone(), window, cx));
                     }
                 }
-                sheet._fill = None;
+                (sheet.unseen, sheet._fill) = (unseen, None);
                 sheet.decide(window, cx);
             });
         }));
@@ -252,7 +211,7 @@ impl Sheet {
 
     fn left(&self, cx: &App) -> Vec<Left> {
         let mut left = self.stock.left(&self.scope, cx);
-        left.extend(left::running(&self.scope, &self.target, cx));
+        left.extend(left::running(&self.scope, &self.target, &self.unseen, cx));
         left
     }
 
@@ -269,7 +228,7 @@ impl Sheet {
         let asks = self.target != Target::Workspace && self.scope.is_connected();
         if !asks || self.pending().is_some() || !self.left(cx).is_empty() {
             self.shown = true;
-        } else if self.stock.ready(cx) {
+        } else if self.stock.ready(&self.scope, cx) {
             self.run(window, cx);
         }
     }
@@ -286,7 +245,7 @@ impl Sheet {
             return;
         }
         let begin = Edit::Begin {
-            jobs: plan::jobs(self.scope.id(), &self.target, cx),
+            jobs: plan::jobs(self.scope.id(), &self.target, &self.unseen, cx),
             target: self.target.clone(),
             summary: self.summary(cx),
         };
@@ -412,20 +371,14 @@ async fn finish(
             edit.map_err(gone)?.await?
         }
     };
-    let _ = sheet.update(cx, |sheet, cx| {
-        sheet.remember(&record, cx);
-        // The agent waits on this call, so it hears the owner's yes before its own stop.
-        if let Some(done) = sheet.done.take() {
-            let _ = done.send(Ok(()));
-        }
-    });
+    let _ = sheet.update(cx, |sheet, cx| sheet.remember(&record, cx));
     if record.completed.is_some() {
         return Ok(record);
     }
     let roster = record.jobs.clone();
     let new = cx.update(|_, cx| {
         let known = |job: &Job| roster.iter().any(|old| old.key() == job.key());
-        let mut jobs = plan::jobs(scope.id(), &record.target, cx).into_iter();
+        let mut jobs = plan::jobs(scope.id(), &record.target, &[], cx).into_iter();
         jobs.find(|job| matches!(job, Job::Agent { .. } | Job::Process { .. }) && !known(job))
     });
     if let Some(job) = new.map_err(gone)? {

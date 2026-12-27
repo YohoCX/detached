@@ -352,3 +352,11 @@ fn a_user_file_comes_back_as_a_chip_and_texts_stay_apart() {
     updates(&only, &mut HashMap::new(), &mut out, false);
     assert_eq!(out, [chip("x", ChipKind::Link)]);
 }
+
+#[test]
+fn a_chat_no_one_named_is_called_by_the_first_line_of_what_was_asked() {
+    let asked =
+        json!({"type": "last-prompt", "lastPrompt": "\n Fix the login\nIt fails on slow networks"});
+    let past = summary(asked.to_string().as_bytes(), None).unwrap();
+    assert_eq!(past.title, "Fix the login");
+}

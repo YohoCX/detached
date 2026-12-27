@@ -188,7 +188,7 @@ pub(crate) fn get(url: &str) -> Result<Vec<u8>> {
         .read_to_end(&mut data)
         .map_err(|e| fail(url, &e))?;
     if data.len() > MAX_MANIFEST {
-        return Err(fail(url, &"response exceeded 4 MiB"));
+        return Err(fail(url, &"response exceeded 4 MB"));
     }
     Ok(data)
 }
@@ -637,6 +637,6 @@ mod tests {
         server.put("/big", vec![b'x'; MAX_MANIFEST + 1]);
         assert_eq!(get(&format!("{}/ok", server.base)).unwrap().len(), 1024);
         let err = get(&format!("{}/big", server.base)).unwrap_err();
-        assert!(err.to_string().contains("4 MiB"), "{err}");
+        assert!(err.to_string().contains("4 MB"), "{err}");
     }
 }

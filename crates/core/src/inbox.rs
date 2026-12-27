@@ -28,6 +28,18 @@ pub struct Message {
     pub worker: Option<WorkerReport>,
 }
 
+impl Message {
+    /// What its sender said, without the facts `Dispatch::report` puts around the words of a worker.
+    pub fn said(&self) -> &str {
+        let said = self.worker.as_ref().and_then(|worker| {
+            let head = format!("\nBrief: {}\n\n", worker.brief);
+            let (_, said) = self.text.split_once(&head)?;
+            Some(said.rsplit_once("\n\nStarted: ")?.0)
+        });
+        said.unwrap_or(&self.text).trim()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkerReport {
     pub brief: String,
@@ -373,6 +385,34 @@ impl Store {
 mod tests {
     use super::*;
     use crate::git::testutil::Sandbox;
+
+    #[test]
+    fn a_report_says_what_its_worker_said() {
+        let core = Sandbox::new();
+        let dispatch = Dispatch {
+            brief: "Parse\n\nthe dates".into(),
+            checkout: core.path("gone").display().to_string(),
+            ..Dispatch::default()
+        };
+        let result = "Parsed.\n\nStarted: with the tests";
+        let mut message = Message {
+            id: String::new(),
+            from: "w".into(),
+            text: dispatch.report(&core.state, "w", result, 7, false),
+            reply_to: None,
+            read: false,
+            read_bytes: 0,
+            report: true,
+            worker: Some(WorkerReport {
+                brief: dispatch.brief.clone(),
+                outcome: WorkerOutcome::Completed,
+                wake_suppressed: false,
+            }),
+        };
+        assert_eq!(message.said(), result);
+        message.worker = None;
+        assert!(message.said().starts_with("Worker w"));
+    }
 
     #[test]
     fn older_messages_start_without_partial_progress() {
