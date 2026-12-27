@@ -8,7 +8,6 @@ allow_attr crates/kernel/src/hooks.rs 2
 command_new crates/app/src/main.rs 2
 command_new crates/app/src/owner/service.rs 2
 px_literal crates/app/src/chat/view.rs 1
-px_literal crates/app/src/dock/panes.rs 1
 px_literal crates/app/src/remote/pair.rs 1
 px_literal crates/app/src/sessions/changes.rs 1
 px_literal crates/app/src/shell.rs 4

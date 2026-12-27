@@ -5,8 +5,9 @@ use serde_json::{Value, json};
 use super::{ACT, READ, Role};
 
 const SESSION_ACTIONS: &str = " `answer` allows or refuses a worker's permission ask; \
-     `finish_session` removes managed worktrees and archives the session (refuses dirty, untracked \
-     or ignored files without `force: true`).";
+     `finish_session` ends the session once the owner says so: it removes managed worktrees, keeps \
+     the branches and archives the session with `goal`, `result`, `checks` and `remaining` as its \
+     note (refuses dirty, untracked or ignored files without `force: true`).";
 
 const WORKER_ACTIONS: &str = " `work` starts a worker in a trusted worktree and returns its id \
      and any estimate (final report arrives in `inbox`). Omitted `agent` fields and `plugins` \
@@ -15,9 +16,8 @@ const WORKER_ACTIONS: &str = " `work` starts a worker in a trusted worktree and 
 const MISSION_ACTIONS: &str = " As the mission conductor, follow `{ playbook(name: \"conductor\") }`. \
      `track` updates and returns the task list (`{}` reads it; running tasks cannot be redefined \
      and `title` is at most 80 characters); \
-     `name` names the mission once (refused if the owner named it); \
-     `finish` opens the owner's Finish form with `goal`, `result`, `checks` and `remaining` and \
-     returns `finished` or declined/cancelled (errors without a desktop).";
+     `name` names the mission and its branch once, as soon as the task is clear and before the first \
+     commit (refused if the owner named them).";
 
 const CONDUCTOR_READS: &str = " As the mission conductor, follow `{ playbook(name: \"conductor\") }`; \
      pass `repo` for a checkout's override, or omit it for the built-in.";
@@ -153,8 +153,8 @@ fn chat(role: Role) -> Value {
         args.push(args::work());
         acts.push_str(WORKER_ACTIONS);
     } else if role == Role::Mission {
-        actions.extend(["track", "name", "finish"]);
-        args.extend([args::track(), args::name(), args::finish()]);
+        actions.extend(["track", "name"]);
+        args.extend([args::track(), args::name()]);
         acts.push_str(MISSION_ACTIONS);
         reads.push_str(CONDUCTOR_READS);
     }

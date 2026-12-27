@@ -1,15 +1,15 @@
 use gpui_kit::{App, Window};
 use kernel::{doc::Location, nav, workspace::Workspace};
 
-use crate::actions::{self, Group::Navigate, Registration};
+use crate::actions::{self, Registration};
 use crate::pages;
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let back = |w: &mut Window, cx: &mut App| travel(false, w, cx);
     let forward = |w: &mut Window, cx: &mut App| travel(true, w, cx);
     vec![
-        actions::register(cx, "nav.back", "Back", Navigate, back),
-        actions::register(cx, "nav.forward", "Forward", Navigate, forward),
+        actions::register(cx, "nav.back", back),
+        actions::register(cx, "nav.forward", forward),
     ]
 }
 

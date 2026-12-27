@@ -1,5 +1,6 @@
 //! Ending a chat: what was said in it goes to History, and Undo takes it back.
 
+use detached_core::sessions::MAIN;
 use gpui_kit::{App, Task, Window};
 use kernel::activity::{self, Notice, ToastAction};
 use kernel::calls::{HistoryEdit, ScopeId};
@@ -42,23 +43,35 @@ impl SessionChat {
                     dock::close_chat(owner.as_ref(), &Doc::Chat { repo, n }, window, cx);
                 }
                 if let Some(edit) = said {
-                    let back = ToastAction::BringBackChat {
-                        scope: scope.id().clone(),
-                        owner,
-                        edit,
-                    };
-                    let notice = Notice {
-                        title: format!("{title} is in History"),
-                        action: Some(("Undo".into(), back)),
-                        duration_ms: Some(10_000),
-                        ..Default::default()
-                    };
-                    activity::notify(notice, cx);
+                    let loose = owner.as_ref().is_none_or(|(_, id)| id == MAIN);
+                    let title = format!("{title} is in History");
+                    let body = loose.then(|| "Under Chats without a mission".into());
+                    told(title, body, scope.id().clone(), owner, edit, cx);
                 }
             });
         })
         .detach();
     }
+}
+
+/// Tells that the chat of `edit` was put away, with a way back.
+pub(super) fn told(
+    title: String,
+    body: Option<String>,
+    scope: ScopeId,
+    owner: Option<(String, String)>,
+    edit: HistoryEdit,
+    cx: &mut App,
+) {
+    let back = ToastAction::BringBackChat { scope, owner, edit };
+    let notice = Notice {
+        title,
+        body,
+        action: Some(("Undo".into(), back)),
+        duration_ms: Some(10_000),
+        ..Default::default()
+    };
+    activity::notify(notice, cx);
 }
 
 /// Takes the chat of `edit` back out of History and shows it.

@@ -1,20 +1,20 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui_kit::base::Placement;
 use gpui_kit::base::dock::{
     DockArea, DockPlacement, InsertTarget, NodeId, PaneNode, PaneRef, PanelId, PanelView,
 };
+use gpui_kit::base::{PANEL_MIN_SIZE, Placement};
 use gpui_kit::{
     AnyView, App, AppContext, Bounds, Context, Entity, Global, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Point, Render, SharedString, Styled, Window, div, px,
+    ParentElement, Pixels, Point, Render, SharedString, Styled, Window, div,
 };
 use kernel::{doc::Doc, workspace::Workspace};
 use kit::basis::Icon;
 use kit::controls::{Menu, icon_button, item, menu, menu_button};
 
 use super::{DocKind, DocTab, hooks};
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 
 mod close;
 mod split;
@@ -354,7 +354,7 @@ pub(super) fn open_history(a: &mut DockArea, doc: Doc, w: &mut Window, cx: &mut 
 
 /// Whether half of `node` is still a tool one can use; says so when it is not.
 fn room(node: NodeId, cx: &mut App) -> bool {
-    let fits = bounds(node, cx).is_none_or(|b| b.size.height >= px(321.));
+    let fits = bounds(node, cx).is_none_or(|b| b.size.height > PANEL_MIN_SIZE * 2.);
     if !fits {
         kernel::activity::say("The window is too low for a second tool", false, cx);
     }
@@ -608,51 +608,29 @@ pub(super) fn new_menu(node: NodeId) -> impl IntoElement {
 
 type Run = fn(&mut Window, &mut App);
 
-const ACTIONS: [(&str, &str, Run); 16] = [
-    ("pane.splitDown", "Second tool under this one", |w, cx| {
-        split(w, cx)
-    }),
-    ("pane.next", "Next part of the page", |w, cx| next(1, w, cx)),
-    ("pane.prev", "Previous part of the page", |w, cx| {
-        next(-1, w, cx)
-    }),
-    ("pane.focusLeft", "Focus the chat", |w, cx| {
+const ACTIONS: [(&str, Run); 16] = [
+    ("pane.splitDown", |w, cx| split(w, cx)),
+    ("pane.next", |w, cx| next(1, w, cx)),
+    ("pane.prev", |w, cx| next(-1, w, cx)),
+    ("pane.focusLeft", |w, cx| {
         super::focus_chat(w, cx);
     }),
-    ("pane.focusRight", "Focus the panel", |w, cx| {
-        focus_half(0, w, cx)
-    }),
-    ("pane.focusUp", "Focus the panel's upper half", |w, cx| {
-        focus_half(0, w, cx)
-    }),
-    ("pane.focusDown", "Focus the panel's lower half", |w, cx| {
-        focus_half(1, w, cx)
-    }),
-    ("tab.moveLeft", "Move tab left", |w, cx| {
-        shift_tab(-1, w, cx)
-    }),
-    ("tab.moveRight", "Move tab right", |w, cx| {
-        shift_tab(1, w, cx)
-    }),
-    ("pane.maximize", "Panel over the whole window", |w, cx| {
+    ("pane.focusRight", |w, cx| focus_half(0, w, cx)),
+    ("pane.focusUp", |w, cx| focus_half(0, w, cx)),
+    ("pane.focusDown", |w, cx| focus_half(1, w, cx)),
+    ("tab.moveLeft", |w, cx| shift_tab(-1, w, cx)),
+    ("tab.moveRight", |w, cx| shift_tab(1, w, cx)),
+    ("pane.maximize", |w, cx| {
         super::toggle_fill(super::Fill::Window, w, cx)
     }),
-    (
-        "pane.close",
-        "Close the lower half or the panel",
-        close_half,
-    ),
-    ("tab.close", "Close tab", close),
-    ("pane.resizeLeft", "Wider panel", |w, cx| {
-        super::widen(1., w, cx)
-    }),
-    ("pane.resizeRight", "Narrower panel", |w, cx| {
-        super::widen(-1., w, cx)
-    }),
-    ("pane.resizeUp", "Higher lower half", |w, cx| {
+    ("pane.close", close_half),
+    ("tab.close", close),
+    ("pane.resizeLeft", |w, cx| super::widen(1., w, cx)),
+    ("pane.resizeRight", |w, cx| super::widen(-1., w, cx)),
+    ("pane.resizeUp", |w, cx| {
         adjust_split(Some(-40.), w, cx);
     }),
-    ("pane.resizeDown", "Shorter lower half", |w, cx| {
+    ("pane.resizeDown", |w, cx| {
         adjust_split(Some(40.), w, cx);
     }),
 ];
@@ -660,7 +638,7 @@ const ACTIONS: [(&str, &str, Run); 16] = [
 pub(super) fn register(cx: &mut App) -> Vec<Registration> {
     super::register_doc(cx, "new-tab", EmptyDoc);
     hooks::register_new_tab(cx, "dock.tools", 20, tool_items);
-    let register = |(id, title, run)| actions::register(cx, id, title, Group::View, run);
+    let register = |(id, run)| actions::register(cx, id, run);
     ACTIONS.into_iter().map(register).collect()
 }
 
@@ -672,9 +650,6 @@ impl DocKind for EmptyDoc {
     }
     fn id(&self, doc: &Doc) -> SharedString {
         format!("doc.{}", doc.kind()).into()
-    }
-    fn category(&self, _: &Doc) -> &'static str {
-        "code"
     }
     fn title(&self, _: &Doc, _: Option<&AnyView>, _: &App) -> SharedString {
         "New tab".into()

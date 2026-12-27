@@ -1,6 +1,5 @@
 //! Deleting missions: once asked, with what goes and what stays.
 
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use detached_core::error::{Error, Result};
@@ -9,9 +8,7 @@ use gpui_kit::{
     AnyView, App, AppContext, Context, Div, Entity, FocusHandle, IntoElement, ParentElement,
     Render, Styled, Task, WeakEntity, Window, div, prelude::FluentBuilder,
 };
-use kernel::activity::{Notice, ToastAction};
 use kernel::calls::{EditSession, Scope};
-use kernel::doc::Doc;
 use kernel::own::{owned, set_own};
 use kernel::workset::{Except, blocker};
 use kernel::workspace::Workspace;
@@ -22,19 +19,19 @@ use kit::fmt::count;
 use kit::patterns::{banner, said, sheet};
 use kit::tokens::space;
 
-use super::away::{at_work, close_shells, in_sight, leave};
+use super::away::{at_work, close_shells};
 use super::finish::drafts;
-use crate::dock::{DocTab, unseen_files};
+use crate::dock::DocTab;
 use crate::settings;
-use crate::util::{base_name, names_in};
+use crate::util::names_in;
 
 /// Deletes the missions for good; what is not saved in their tabs is kept as drafts first.
 fn delete(scope: Scope, ids: Vec<String>, window: &mut Window, cx: &mut App) -> Task<Result<()>> {
     let kept = drafts::keep(&unsaved(&scope, &ids, cx), cx);
-    let unseen = unseen(&scope, &ids, cx);
+    let unseen = drafts::unseen(scope.id(), &ids, cx);
     window.spawn(cx, async move |cx| {
         let mut files = kept.await?;
-        files.extend(unseen.await);
+        files.extend(unseen.await.into_iter().map(|draft| draft.file));
         let done = cx.update(|window, cx| {
             let sets = Workspace::get(cx).sessions_in(scope.id()).iter();
             let sets = sets.filter(|set| ids.contains(&set.id));
@@ -47,51 +44,25 @@ fn delete(scope: Scope, ids: Vec<String>, window: &mut Window, cx: &mut App) -> 
             for id in &ids {
                 drafts::close_tabs(scope.id(), id, window, cx);
             }
-            files.into_iter().for_each(|file| say_kept(file, cx));
+            files
+                .into_iter()
+                .for_each(|file| drafts::say_kept(file, cx));
         });
         Ok(())
     })
-}
-
-fn say_kept(file: PathBuf, cx: &mut App) {
-    let path = file.display().to_string();
-    let notice = Notice {
-        title: format!("{} is kept as a draft", base_name(&path)),
-        body: Some("It was not saved when its mission was deleted.".into()),
-        action: Some(("Open".into(), ToastAction::Doc(Doc::Loose(path)))),
-        duration_ms: Some(0),
-        ..Default::default()
-    };
-    kernel::activity::notify(notice, cx);
 }
 
 fn unsaved(scope: &Scope, ids: &[String], cx: &App) -> Vec<Entity<DocTab>> {
     drafts::unsaved(scope.id(), |id| ids.iter().any(|i| i == id), cx)
 }
 
-/// The files with a draft from before a restart, in tabs that were not on screen since.
-fn unseen(scope: &Scope, ids: &[String], cx: &App) -> Task<Vec<PathBuf>> {
-    let files = ids.iter().flat_map(|id| unseen_files(scope.id(), id, cx));
-    let keys: Vec<_> = files.map(|file| scope.id().draft_key(file)).collect();
-    let data = kernel::core(cx).data_dir.clone();
-    kernel::blocking::run(cx, move || {
-        let drafts = keys.iter().filter(|key| key.load(&data).is_some());
-        drafts.map(|key| key.file()).collect()
-    })
-}
-
 /// A line for each file of the missions that is not saved.
 fn unsaved_lines(scope: &Scope, ids: &[String], cx: &App) -> Task<Vec<String>> {
     let tabs = unsaved(scope, ids, cx).into_iter();
     let mut names: Vec<_> = tabs.map(|tab| tab.read(cx).title(cx).to_string()).collect();
-    let unseen = unseen(scope, ids, cx);
+    let unseen = drafts::unseen(scope.id(), ids, cx);
     cx.spawn(async move |_| {
-        let unseen = unseen.await;
-        names.extend(
-            unseen
-                .iter()
-                .map(|f| base_name(&f.to_string_lossy()).to_owned()),
-        );
+        names.extend(unseen.await.iter().map(drafts::Unseen::name));
         let line = |name| format!("{name} is not saved: it is kept as a draft");
         names.into_iter().map(line).collect()
     })
@@ -289,10 +260,6 @@ impl Delete {
             return;
         }
         ask.busy = true;
-        let left = ask.missions.iter();
-        let left: Vec<_> = left
-            .map(|(scope, id, _)| (scope.clone(), id.clone(), in_sight(id, window, cx)))
-            .collect();
         let deleted: Vec<_> = (places(&ask.missions).into_iter())
             .map(|(scope, ids)| delete(scope, ids, window, cx))
             .collect();
@@ -302,7 +269,7 @@ impl Delete {
             for deleted in deleted {
                 done = done.and(deleted.await);
             }
-            _ = this.update_in(cx, |this, window, cx| {
+            _ = this.update(cx, |this, cx| {
                 match (done, &mut this.0) {
                     (Err(e), Some(ask)) if ask.missions.len() == 1 => {
                         ask.busy = false;
@@ -313,12 +280,7 @@ impl Delete {
                         this.0 = None;
                         kernel::activity::say(e.to_string(), true, cx);
                     }
-                    _ => {
-                        this.0 = None;
-                        for (scope, id, seen) in left {
-                            leave(&scope, &id, seen, window, cx);
-                        }
-                    }
+                    _ => this.0 = None,
                 }
                 after(cx);
                 cx.notify();
@@ -375,7 +337,11 @@ impl Render for Delete {
                 }
                 _ => button("sessions.delete.confirm", "Delete")
                     .bad()
-                    .disabled(ask.busy || goes.is_none())
+                    .disabled(ask.busy)
+                    .grey(
+                        goes.is_none()
+                            .then_some("Still reading what goes with them"),
+                    )
                     .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
             };
             let none = ask.plans.as_ref().is_some_and(Vec::is_empty);

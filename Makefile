@@ -66,7 +66,8 @@ warm:
 ramdisk:
 	./scripts/ramdisk.sh
 
-# Boots, draws one frame and exits, on a throwaway config directory.
+# Boots, draws one frame and exits, on a throwaway config directory. The app is the one the tests
+# built: by itself it unifies features another way, and all of it would build again.
 smoke:
 	@if [ "$$(uname -s)" = Linux ]; then \
 		./scripts/linux-stand.sh "$${LINUX_STAND_REPORT:-target/linux-qa/stand.txt}"; \
@@ -76,7 +77,8 @@ smoke:
 	@profile=$$(mktemp -d) || exit 1; \
 	trap 'rm -rf -- "$$profile"' 0; \
 	trap 'exit 1' HUP INT TERM; \
-	DETACHED_CONFIG_DIR="$$profile" cargo run -p detached-app -- --smoke
+	cargo test $(WORKSPACE) --test person --no-run && \
+	DETACHED_CONFIG_DIR="$$profile" "$${CARGO_TARGET_DIR:-target}/debug/detached" --smoke
 
 # macOS and Linux: the app for an agent to drive, on a sandbox and a temp config directory; commands
 # on the socket it prints, shots in $(DRIVE); repos=<n> seeds n repos (3), each with a diff.

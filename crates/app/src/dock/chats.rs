@@ -1,12 +1,13 @@
 //! The chats of a mission, beside its panel: one is on screen, the others wait behind it.
 
+use detached_core::sessions::MAIN;
 use gpui_kit::{App, Entity, Focusable, Window};
 use kernel::doc::Doc;
 use kernel::own::{every, own, owned};
 use kernel::workspace::Workspace;
 
 use super::held::{self, Held};
-use super::{DocTab, Layouts, doc_kind, docs, layout_key, panes};
+use super::{DocTab, Layouts, doc_kind, docs, hooks, layout_key, panes};
 
 fn current(cx: &App) -> Option<&Held> {
     owned::<Layouts>(cx)?.chats.get(&layout_key(cx))
@@ -32,6 +33,11 @@ pub(super) fn all_tabs(cx: &App) -> Vec<Entity<DocTab>> {
 /// The chat on screen in the current session.
 pub(crate) fn chat(cx: &App) -> Option<Entity<DocTab>> {
     current(cx)?.shown().cloned()
+}
+
+/// A mission always has a chat; one of another machine comes a moment after its page.
+pub(crate) fn chat_comes(cx: &App) -> bool {
+    Workspace::get(cx).session_id() != MAIN && chat(cx).is_none()
 }
 
 /// Whether another chat than the session's first is on screen.
@@ -112,8 +118,11 @@ pub(crate) fn focus(window: &mut Window, cx: &mut App) -> bool {
     tab.update(cx, super::visit);
     let doc = tab.read(cx).doc.clone();
     Workspace::global(cx).update(cx, |w, cx| w.set_shown(Some(doc), cx));
-    window.focus(&tab.read(cx).focus_handle(cx), cx);
-    tab.update(cx, |tab, cx| tab.take_focus(window, cx));
+    // A chat that comes late leaves the keyboard to the search one types in.
+    if !hooks::focus_blocked(cx) {
+        window.focus(&tab.read(cx).focus_handle(cx), cx);
+        tab.update(cx, |tab, cx| tab.take_focus(window, cx));
+    }
     super::save_current(cx);
     super::sync_chat_visibility(cx);
     window.refresh();

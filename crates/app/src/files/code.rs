@@ -136,7 +136,7 @@ impl Code {
     }
 
     fn sync_wrap(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let wraps = wraps_path(path);
+        let wraps = content::wraps_path(path);
         self.editor
             .update(cx, |editor, cx| editor.set_soft_wrap(wraps, window, cx));
     }
@@ -711,13 +711,6 @@ impl Code {
             .child(editor)
             .into_any_element()
     }
-}
-
-fn wraps_path(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    [".md", ".markdown", ".mdx", ".txt"]
-        .iter()
-        .any(|ext| lower.ends_with(ext))
 }
 
 fn say_save_error(error: &str, cx: &mut App) {

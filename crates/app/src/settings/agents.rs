@@ -22,8 +22,9 @@ use kit::fmt::{count, human_bytes};
 use kit::patterns::{Setting, said, setting, settings, settings_page};
 use kit::tokens::space;
 
-use super::{notice_failure, on_host};
+use super::on_host;
 use crate::terminal::{self, Closed, Console, console};
+use crate::util::notice_failure;
 use crate::util::shorten_home;
 
 /// How often a login on the page is checked for having worked.

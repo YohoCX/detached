@@ -5,6 +5,7 @@ use std::rc::Rc;
 use detached_core::settings::repo_defaults::{ExceptionEdit, TrustSetting, effective};
 use gpui_kit::{
     App, AppContext, Context, ElementId, Entity, ParentElement, SharedString, Styled, Window, div,
+    prelude::FluentBuilder,
 };
 use kernel::calls::SettingsEdit;
 use kernel::settings::Settings;
@@ -120,15 +121,15 @@ pub(super) fn trust_detail_rows<T: 'static>(
     on_save: impl Fn(&mut T, Option<String>, &mut Context<T>) + 'static,
     cx: &mut Context<T>,
 ) -> [Setting; 2] {
-    let about = |words: &str| -> SharedString {
-        match cur.trusted {
-            true => words.to_owned().into(),
-            false => format!("Off with “{NAME}”").into(),
-        }
+    let off = SharedString::from(format!("Off with “{NAME}”"));
+    let about = |words: &'static str| match cur.trusted {
+        true => words.into(),
+        false => off.clone(),
     };
     let toggle_forks = toggle(ids.forks, "Include forks")
         .on(cur.forks)
         .disabled(!cur.trusted)
+        .when(!cur.trusted, |t| t.tip(off.clone()))
         .on_change(cx.processor(move |this, on, _, cx| on_forks(this, on, cx)));
     let forks_row = setting(ids.forks_row, "Include forks")
         .about(about("Merge requests from forks too"))
@@ -138,6 +139,7 @@ pub(super) fn trust_detail_rows<T: 'static>(
     let save = button(ids.remote_save, "Save")
         .quiet()
         .disabled(!dirty)
+        .when(!dirty, |b| b.tip(about("Nothing to save")))
         .on_click(cx.listener(move |this, _, _, cx| on_save(this, typed.clone(), cx)));
     let remote = field(ids.remote, remote_state, "Trusted remote").disabled(!cur.trusted);
     let remote_row = setting(ids.remote_row, "Trusted remote")

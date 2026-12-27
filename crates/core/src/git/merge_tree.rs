@@ -127,7 +127,7 @@ impl TempObjects {
         if let Ok(gd) = super::git_dir(&self.env, worktree) {
             let real_index = gd.join("index");
             if real_index.is_file() {
-                let _ = fs::copy(&real_index, &index);
+                let _ = super::copy_index(&real_index, &index);
             }
         }
         let git = |args: &[&str], index: Option<&Path>| {

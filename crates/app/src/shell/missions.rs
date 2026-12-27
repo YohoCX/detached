@@ -462,7 +462,7 @@ fn head(counts: [usize; 3], active: Option<Filter>, cx: &App) -> impl IntoElemen
         .id("missions.head")
         .test_support()
         .flex_none()
-        .h(height::tag())
+        .flex_wrap()
         .mb(space::XS)
         .pl(space::SM)
         .pr(space::XS)
@@ -472,8 +472,7 @@ fn head(counts: [usize; 3], active: Option<Filter>, cx: &App) -> impl IntoElemen
             row()
                 .id("missions.filters")
                 .test_support()
-                .flex_none()
-                .h_full()
+                .flex_wrap()
                 .gap(space::XS)
                 .children(marks),
         )
@@ -515,7 +514,11 @@ fn filter_mark(filter: Filter, n: usize, pressed: bool, cx: &App) -> impl IntoEl
                 })
         })
         .focus_visible(move |s| ring_inside(s, c))
-        .tooltip(tip(word))
+        .when(disabled, |b| b.aria_description("No missions"))
+        .tooltip(tip(match disabled {
+            true => format!("{word}: no missions").into(),
+            false => SharedString::from(word),
+        }))
         .children((!disabled).then(|| target(None, Some(label))))
         .child(mark(state))
         .child(count_view)
@@ -547,6 +550,7 @@ fn mission(
         name.clone(),
     )
     .on(On::Ground)
+    .beside_text()
     .leading(mark(at_state))
     .picked(picked == Some(id.as_str()))
     .unread(matches!(at_state, State::Waiting | State::Ready));

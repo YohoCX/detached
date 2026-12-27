@@ -2,6 +2,7 @@ pub mod store;
 #[cfg(test)]
 mod tests;
 
+use std::fmt::Display;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -16,10 +17,11 @@ use crate::types::{Account, AccountInput, HostAccount, VerifyResult};
 const FILE: &str = "accounts.json";
 
 pub fn load(dir: &Path) -> Result<Vec<Account>> {
+    let of = |e: &dyn Display| Error::Other(format!("{FILE} cannot be read: {e}"));
     match std::fs::read(dir.join(FILE)) {
-        Ok(b) => Ok(serde_json::from_slice(&b)?),
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| of(&e)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
-        Err(e) => Err(e.into()),
+        Err(e) => Err(of(&e)),
     }
 }
 

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use detached_core::error::{Error, Result};
@@ -360,7 +361,12 @@ pub(super) fn compare(
     let from = Side::Rev {
         rev: info.merge_base.clone(),
     };
-    let mut changes = api::list_changes(core, repo, &from, &Side::Worktree)?;
+    // Read before the comparison, so a file added or committed meanwhile is in one of the two.
+    let mut changes = api::list_changes(core, repo, &Side::Head, &Side::Worktree)?;
+    changes.retain(|c| c.conflicted || c.index == '?');
+    let new: HashSet<String> = changes.iter().map(|c| c.path.clone()).collect();
+    let since = api::list_changes(core, repo, &from, &Side::Worktree)?;
+    changes.extend(since.into_iter().filter(|c| !new.contains(&c.path)));
     changes.sort_by_cached_key(|c| (c.path.to_lowercase(), c.path.clone()));
     Ok(Reply::ComparedFiles(info, changes))
 }
@@ -578,6 +584,7 @@ mod tests {
         sb.commit(&work, "guide/a.txt", "before\n", "guide");
         fs::write(work.join("guide/a.txt"), "after\n").unwrap();
         fs::write(work.join(".gitignore"), ".cache/\n").unwrap();
+        fs::write(work.join("guide/new.txt"), "new\n").unwrap();
         fs::create_dir(work.join(".cache")).unwrap();
         fs::write(work.join(".cache/ignored.txt"), "ignored").unwrap();
         let loose = sb.path("loose.svg");
@@ -669,14 +676,9 @@ mod tests {
                 assert!(
                     matches!(patch.await.unwrap(), FilePatch::Patch(patch) if patch.contains("-before\n+after"))
                 );
-                assert!(
-                    compared
-                        .await
-                        .unwrap()
-                        .1
-                        .iter()
-                        .any(|change| change.path == "guide/a.txt")
-                );
+                let compared = compared.await.unwrap().1;
+                let paths: Vec<_> = compared.iter().map(|c| c.path.as_str()).collect();
+                assert_eq!(paths, [".gitignore", "guide/a.txt", "guide/new.txt"]);
             })
         });
         cx.foreground_executor().block_test(task);

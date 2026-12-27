@@ -1,10 +1,31 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use crate::git::files::folder_name;
-use crate::types::RepoInfo;
+use crate::git::worktree::{linked, root};
+use crate::state::AppState;
 
 const DEPTH: u32 = 3;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoInfo {
+    /// Absolute path; also the repo's id in every command.
+    pub path: String,
+    pub name: String,
+    /// The added folder it was found under.
+    pub folder: String,
+    /// For a linked worktree, the main repo's path.
+    pub worktree_of: Option<String>,
+    /// Marked read-only as a knowledge base repo in its workspace.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
+    /// A linked worktree that is locked, or that a mission of another workspace has.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
+}
 
 impl RepoInfo {
     /// The checkout at `path`, named by its folder.
@@ -15,6 +36,7 @@ impl RepoInfo {
             folder: String::new(),
             worktree_of: None,
             read_only: false,
+            held: false,
         }
     }
 }
@@ -27,6 +49,59 @@ pub fn discover(folders: &[String], excluded: &[String]) -> Vec<RepoInfo> {
         walk(Path::new(f), 0, f, excluded, &mut repos);
     }
     repos.into_values().collect()
+}
+
+/// Adds the linked worktrees of the mains in `repos` that the folder scan missed, points each at
+/// its main and names it by its path below its main's root or, in a folder named alike, its branch.
+pub fn add_linked(state: &AppState, repos: &mut Vec<RepoInfo>, excluded: &[String]) {
+    let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.into());
+    let mains: Vec<_> = repos
+        .iter()
+        .filter(|r| r.worktree_of.is_none() && Path::new(&r.path).join(".git/worktrees").is_dir())
+        .cloned()
+        .collect();
+    if mains.is_empty() {
+        return;
+    }
+    let known: Vec<_> = repos.iter().map(|r| canon(Path::new(&r.path))).collect();
+    let env = state.env();
+    for main in mains {
+        let Ok(trees) = linked(&env, Path::new(&main.path)) else {
+            continue;
+        };
+        let root = canon(&root(
+            &state.data_dir,
+            Path::new(&main.path),
+            Path::new(&main.folder),
+        ));
+        for tree in trees.into_iter().filter(|t| t.prunable.is_none()) {
+            let real = canon(&tree.path);
+            let below = real.strip_prefix(&root).ok();
+            let name = below.map(|p| p.to_string_lossy().into_owned());
+            match known.iter().position(|k| *k == real) {
+                Some(i) => {
+                    repos[i].worktree_of = Some(main.path.clone());
+                    repos[i].name = name.unwrap_or(repos[i].name.clone());
+                    repos[i].held = tree.locked.is_some();
+                }
+                None => {
+                    let path = tree.path.display().to_string();
+                    if !excluded.contains(&path) {
+                        let at = RepoInfo::at(&path);
+                        let alike = at.name == folder_name(&main.path);
+                        let own = tree.branch.filter(|_| alike);
+                        repos.push(RepoInfo {
+                            name: name.or(own).unwrap_or(at.name),
+                            folder: main.folder.clone(),
+                            worktree_of: Some(main.path.clone()),
+                            held: tree.locked.is_some(),
+                            ..at
+                        });
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn walk(
@@ -56,6 +131,7 @@ fn walk(
             folder: folder.into(),
             worktree_of: worktree_of(dir, &dot_git),
             read_only: false,
+            held: false,
         });
         return;
     }
@@ -230,6 +306,7 @@ mod tests {
             folder: String::new(),
             worktree_of: worktree_of.map(Into::into),
             read_only: false,
+            held: false,
         };
         let mut repos = [
             repo("/a/shop/v1/api", "api", None),

@@ -27,6 +27,21 @@ impl Menu {
         items.count() > self.search_over.unwrap_or(LONG)
     }
 
+    /// The same rows in their places, each as it is in `now` if it is still there.
+    pub(super) fn renewed(&self, now: &Menu) -> Menu {
+        let same = |old: &Row| match old {
+            Row::Item(old) => (now.rows.iter())
+                .find(|new| matches!(new, Row::Item(new) if new.id == old.id))
+                .cloned(),
+            _ => None,
+        };
+        let rows = self.rows.iter();
+        Menu {
+            rows: rows.map(|r| same(r).unwrap_or_else(|| r.clone())).collect(),
+            search_over: self.search_over,
+        }
+    }
+
     pub(crate) fn at(&self, n: usize) -> Option<&Item> {
         match self.rows.get(n) {
             Some(Row::Item(item)) => Some(item),
@@ -87,11 +102,13 @@ impl Menu {
         let edge = || div().h(MENU);
         let any = |has: fn(&Item) -> bool| shown.iter().any(|n| self.at(*n).is_some_and(has));
         let (checks, icons) = (any(|i| i.checked.is_some()), any(|i| i.icon.is_some()));
+        let mut group = None;
         let rows = shown
             .iter()
             .enumerate()
             .map(|(at, n)| match &self.rows[*n] {
                 Row::Group(name) => {
+                    group = Some(name.clone());
                     let needs_line = at > 0 && !matches!(self.rows[shown[at - 1]], Row::Line);
                     column()
                         .gap_0()
@@ -107,11 +124,17 @@ impl Menu {
                         )
                         .into_any_element()
                 }
-                Row::Line => (div().px(MENU).py(space::XS))
-                    .child(divider(cx))
-                    .into_any_element(),
+                Row::Line => {
+                    group = None;
+                    (div().px(MENU).py(space::XS))
+                        .child(divider(cx))
+                        .into_any_element()
+                }
                 Row::Item(item) => {
-                    let line = act(*n, item, line(item, checks, icons, lit == Some(*n), cx));
+                    let more = [&item.why, &item.about, &item.place, &group];
+                    let more = more.into_iter().flatten().next().cloned();
+                    let line = line(item, checks, icons, lit == Some(*n), cx);
+                    let line = act(*n, item, line.when_some(more, Base::aria_description));
                     div().px(MENU).child(line).into_any_element()
                 }
             });
@@ -216,10 +239,6 @@ fn line(item: &Item, checks: bool, icons: bool, lit: bool, cx: &App) -> Base {
         .text_color(tone.color(cx))
         .when_some(item.checked, |b, on| b.aria_toggled(on.into()))
         .when_some(keys.clone(), |b, k| b.aria_keyshortcuts(k))
-        .when_some(
-            item.why.clone().or(item.about.clone()),
-            Base::aria_description,
-        )
         .when(item.disabled && item.why.is_none(), |b| b.opacity(OFF))
         .when(!item.disabled, |b| b.cursor_pointer())
         .when(lit, |b| b.bg(c.sel).aria_active_descendant())

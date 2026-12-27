@@ -38,10 +38,7 @@ impl SettingsTab {
     pub(super) fn new(repo: String, cx: &mut Context<Self>) -> Self {
         let scope = Workspace::get(cx).scope().clone();
         let sharing = kernel::sharing::get(cx, scope.clone(), &repo);
-        cx.observe(&Settings::global(cx), |tab: &mut Self, _, cx| {
-            tab.reload(cx)
-        })
-        .detach();
+        Settings::observe_shown(cx, |tab: &mut Self, cx| tab.reload(cx)).detach();
         Workspace::observe(cx, |tab: &mut Self, cx| {
             let next = Workspace::get(cx).scope().clone();
             if next.id() != tab.scope.id() {
@@ -158,7 +155,7 @@ impl SettingsTab {
                 .on_pick(move |n, _, cx| {
                     let account = n.checked_sub(1).map(|n| ids[n].clone());
                     let edit = edit(of.1.clone(), of.2.clone(), account);
-                    settings::notice_failure(of.0.edit_settings(cx, edit), cx);
+                    crate::util::notice_failure(of.0.edit_settings(cx, edit), cx);
                 })
         };
         let hosts = data.map_or(&[][..], |d| &d.hosts);
@@ -198,7 +195,7 @@ impl SettingsTab {
                         repo: of.1.clone(),
                         remote: n.checked_sub(1).map(|n| remotes[n].clone()),
                     };
-                    settings::notice_failure(of.0.edit_settings(cx, edit), cx);
+                    crate::util::notice_failure(of.0.edit_settings(cx, edit), cx);
                 });
             mrs.push(
                 setting("settings.mrRemote.row", "Merge requests from")

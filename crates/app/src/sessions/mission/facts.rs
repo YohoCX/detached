@@ -211,6 +211,15 @@ impl Facts {
         self.repos.iter().map(stand).collect()
     }
 
+    /// How many commits of the work are in its local target branch and not on the server.
+    pub fn unpushed(&self, cx: &App) -> u32 {
+        let commits = self.stands(cx).into_iter().map(|s| match s.at {
+            At::Unpushed { commits, .. } => commits,
+            _ => 0,
+        });
+        commits.sum()
+    }
+
     pub fn next(&self, cx: &App) -> Option<Next> {
         self.set(cx)?;
         next(&self.stands(cx))
@@ -372,15 +381,17 @@ impl RepoFacts {
         hosts.is_some_and(|h| h.setup.is_none())
     }
 
+    /// Whether its server was asked for the merge request and never answered.
+    fn unread(&self, cx: &App) -> bool {
+        let mr = self.branch.as_ref().and_then(|b| b.mr.loaded(cx));
+        mr.is_some_and(|r| r.value.is_none())
+            || self.hosts.loaded(cx).is_some_and(|r| r.value.is_none())
+    }
+
     /// Its open merge request.
     pub fn mr<'a>(&self, cx: &'a App) -> Option<&'a MergeRequest> {
         let mr = self.branch.as_ref()?.mr.loaded(cx)?.value.as_ref()?;
         mr.as_ref().filter(|mr| mr.state == MrState::Open)
-    }
-
-    /// Whether a merge request, open or merged, has its work.
-    pub fn asked(&self, cx: &App) -> bool {
-        self.mr(cx).is_some() || self.merged(cx)
     }
 
     fn merged(&self, cx: &App) -> bool {
@@ -456,12 +467,14 @@ impl RepoFacts {
             return self.unpushed(row, cx).unwrap_or(At::Merged);
         }
         let nothing = row.is_some_and(|row| row.merge == Ok(Merge::NoCommits));
+        let to_main = row.is_some_and(|row| goes_to_main(&row.repo, cx));
         match self.files(cx).map_or(0, |files| files.len()) {
             0 if !nothing && row.is_some_and(|row| row.merged) => At::Merged,
             0 => At::Unchanged,
+            _ if self.unread(cx) && !to_main => At::Unread,
             files => At::Changed {
                 files,
-                hosted: self.hosted(cx) && !row.is_some_and(|row| goes_to_main(&row.repo, cx)),
+                hosted: self.hosted(cx) && !to_main,
             },
         }
     }

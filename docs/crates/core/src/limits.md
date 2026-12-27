@@ -46,5 +46,5 @@ for turn records, limit waits and the rail and composer meters.
 
 Core: provider and account isolation, reload. Kernel: `host_limits_reload_without_an_open_chat`,
 `codex_uses_same_account_windows_for_turn_share_and_the_quota_resource`,
-`a_plan_sleeps_to_a_reset_reported_by_an_earlier_chat`. App: `crates/app/tests/shell_overview.rs`,
-`crates/app/tests/usage.rs`, `crates/app/tests/chat.rs`. Run `cargo test -p detached-core limits::`.
+`a_plan_sleeps_to_a_reset_reported_by_an_earlier_chat`. App: `crates/app/tests/person/around.rs`,
+`crates/app/tests/person/usage.rs`. Run `cargo test -p detached-core limits::`.

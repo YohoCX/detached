@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 use detached_core::error::Result;
 use detached_core::sessions::acceptance::{Action, Outcome, Row, Selection};
 use detached_core::types::{DeleteResult, RemoteBranch};
+use futures::StreamExt;
+use futures::channel::mpsc;
 use gpui_kit::{App, Entity, Window};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::calls::{BranchEdit, BranchResult, Scope};
@@ -64,17 +66,32 @@ pub(crate) fn land(scope: &Scope, id: &str, work: Vec<(Selection, Action)>, cx: 
             if rows.is_empty() {
                 continue;
             }
-            let done = cx.update(|cx| scope.accept_session(cx, id.clone(), rows.clone(), action));
+            let done =
+                cx.update(|cx| scope.accept_session(cx, id.clone(), rows.clone(), action.clone()));
             if let Err(e) = done.await {
                 cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
                 break;
             }
-            cx.update(|cx| {
-                let run = acceptance::peek(cx, scope.id(), &id).into_iter();
-                let ended = run.flat_map(|run| &run.results);
-                let ended = ended.filter(|(of, ..)| rows.contains(of));
-                said.extend(ended.filter_map(|(of, _, out)| landed(of, out)));
+            let run = cx.update(|cx| acceptance::run(cx, scope.id(), &id));
+            let (came, mut comes) = mpsc::unbounded();
+            let _watch = cx.update(|cx| {
+                cx.observe(&run, move |_, _| {
+                    came.unbounded_send(()).ok();
+                })
             });
+            // From another machine the results come after the answer.
+            loop {
+                let ended = run.read_with(cx, |run, _| {
+                    let all = run.results.iter();
+                    let ended = all.filter(|(of, how, _)| rows.contains(of) && *how == action);
+                    ended.cloned().collect::<Vec<_>>()
+                });
+                if ended.len() >= rows.len() {
+                    said.extend(ended.iter().filter_map(|(of, _, out)| landed(of, out)));
+                    break;
+                }
+                comes.next().await;
+            }
         }
         cx.update(|cx| {
             for words in said {
@@ -105,14 +122,18 @@ pub(super) fn run_edit(
 ) {
     let (scope, repo) = {
         let s = state.read(cx);
-        if s.busy {
-            return;
-        }
         (s.scope.clone(), s.repo.clone())
     };
     let Some(repo) = repo else {
         return;
     };
+    if state.read(cx).busy {
+        let st = state.clone();
+        let next = Box::new(move |window: &mut Window, cx: &mut App| {
+            run_edit(&st, edit, then, window, cx);
+        });
+        return state.update(cx, |s, _| s.next.push_back(next));
+    }
     state.update(cx, |s, cx| {
         s.busy = true;
         cx.notify();
@@ -131,6 +152,9 @@ pub(super) fn run_edit(
                 invalidate::status_in(cx, &scope_id, &repo).detach();
             }
             then(done, window, cx);
+            if let Some(next) = state.update(cx, |s, _| s.next.pop_front()) {
+                next(window, cx);
+            }
         })
         .ok();
     })

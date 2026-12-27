@@ -116,14 +116,16 @@ impl Session {
         });
     }
 
-    /// Goes on with the turn the limit stopped.
+    /// Goes on with the turn that a limit or a failure stopped.
     pub fn try_now(&mut self, cx: &mut Context<Self>) {
-        if self.is_mirror() || self.limited_until().is_none() {
+        let waits = self.limited_until().is_some() || self.retry_at.is_some();
+        if self.is_mirror() || !waits {
             return;
         }
         match self.state {
             State::Idle => {
-                let wake = self.waits_for_reset() && self.resume_wakes;
+                let wake = self.waits_for_reset() && self.resume_wakes
+                    || self.retry_at.is_some_and(|retry| retry.wake);
                 self.forget_waits();
                 self.take_up(wake, cx);
             }
@@ -132,7 +134,12 @@ impl Session {
                 self.restart_at = Some(cx.background_executor().now());
                 cx.notify();
             }
-            State::Starting | State::Running => {}
+            State::Starting => {
+                self.forget_waits();
+                self.resume = true;
+                cx.notify();
+            }
+            State::Running => {}
         }
     }
 

@@ -32,5 +32,5 @@ mission's repositories, sent to its agent as one prompt.
 
 `reads_each_side_of_a_patch_by_source_line_number` (`crates/core/src/git/patch.rs`),
 `batches_notes_by_session_and_keeps_them_until_resolved` (`crates/kernel/src/diff_notes.rs`),
-`changes_keep_what_was_seen_and_send_notes_to_the_agent` (`crates/app/tests/mission.rs`).
-Run `make ui-test t=mission`.
+`changes_of_two_repositories_are_read_and_noted` (`crates/app/tests/person/panel.rs`).
+Run `cargo test -p detached-app --test person panel::`.

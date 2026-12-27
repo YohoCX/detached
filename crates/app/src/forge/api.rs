@@ -1,6 +1,6 @@
 //! What other verticals and tests call on `forge`.
 
-use detached_core::types::PipelineStatus;
+use detached_core::types::{MrState, PipelineStatus};
 use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div,
@@ -10,21 +10,30 @@ use kit::controls::{dot, tip};
 use kit::tokens::ICON_SMALL;
 use kit::{TestSupportExt, Tone};
 
+pub use super::chip::MrChip;
 pub(crate) use super::chip::create_mrs_for;
-pub use super::chip::{MrChip, create_mr_for};
 pub use super::job_log::JobLog;
 pub(crate) use super::merge::held;
 pub(crate) use super::mr::{number, show_mr};
 pub use super::mr_list::MrList;
 pub use super::mr_page::MrPage;
 pub use super::pipelines::Pipelines;
-pub(crate) use super::request::{COMMIT, has_words, seen_key, seen_mrs, uncommitted};
+pub(crate) use super::request::{COMMIT, seen_key, seen_mrs, uncommitted};
 pub(crate) use super::runs::{Runs, runs, watch_runs};
 
 /// Shows the runs of `repo` alone.
 pub(crate) fn show_runs(repo: String, window: &mut Window, cx: &mut App) {
     if let Some(view) = crate::dock::open_view::<Pipelines>("pipelines", window, cx) {
         view.update(cx, |p, cx| p.show_repo(repo, cx));
+    }
+}
+
+/// How a merge request stands.
+pub(super) fn state(s: &MrState) -> (&'static str, Tone) {
+    match s {
+        MrState::Open => ("Open", Tone::Runs),
+        MrState::Merged => ("Merged", Tone::Good),
+        MrState::Closed => ("Closed", Tone::Dim),
     }
 }
 
@@ -37,7 +46,7 @@ pub(super) fn word(s: &PipelineStatus) -> &'static str {
         Running => "Running",
         Pending => "Waiting",
         Manual => "Starts by hand",
-        Canceled => "Canceled",
+        Cancelled => "Cancelled",
         Skipped => "Skipped",
     }
 }
@@ -67,7 +76,7 @@ pub(super) fn mark_said(s: &PipelineStatus, words: SharedString, cx: &App) -> An
         Failed => icon(Icon::Close, Tone::Bad),
         Running => spinner_in(ICON_SMALL, Tone::Runs.color(cx)),
         Pending | Manual => return place.child(dot(Tone::Waits, words)).into_any_element(),
-        Canceled | Skipped => return place.child(dot(Tone::Dim, words)).into_any_element(),
+        Cancelled | Skipped => return place.child(dot(Tone::Dim, words)).into_any_element(),
     };
     let place = place.role(Role::Image).tooltip(tip(words));
     place.child(shape).into_any_element()

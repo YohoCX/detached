@@ -78,6 +78,5 @@ pinned trees and acceptance. A plugin provider's recipe, its consent and `profil
   `a_branch_with_a_post_checkout_hook_gets_a_worktree_with_nothing_run`,
   `a_shared_recipe_asks_for_trust_before_it_runs`, `a_dirty_worktree_is_not_removed_without_force`,
   `repo_folders_with_one_basename_each_list_their_own_worktrees`.
-- `crates/app/tests/worktrees.rs`: `the_worktrees_page_creates_a_worktree_with_its_recipe_and_removes_it`,
-  `host_worktrees_use_the_host_recipe_and_the_sheet_stops_teardown`.
-- Run: `cargo test -p detached-core worktree`, `make ui-test t=worktrees`.
+- `crates/app/tests/person/trees.rs`: `a_worktree_is_made_and_removed_on_the_page_of_its_repository`.
+- Run: `cargo test -p detached-core worktree`, `cargo test -p detached-app --test person trees::`.

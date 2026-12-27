@@ -54,7 +54,8 @@ fn preview_managed(
 fn managed_path(core: &AppState, repo: &RepoInfo, branch: &str) -> Result<PathBuf> {
     let main = Path::new(&repo.path);
     worktree::check_branch(core, main, branch)?;
-    Ok(worktree::root(&core.data_dir, main, Path::new(&repo.folder)).join(branch))
+    let folder = Path::new(&repo.folder);
+    Ok(worktree::place(&core.data_dir, main, folder, branch))
 }
 
 pub(super) fn repository(core: &AppState, ws: &str, path: &str) -> Result<RepoInfo> {
@@ -172,7 +173,7 @@ fn chat_ancestors(core: &AppState, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn save(path: &Path, set: &Workset) -> Result<()> {
+pub(super) fn save(path: &Path, set: &Workset) -> Result<()> {
     crate::store::atomic(path, &serde_json::to_vec_pretty(set)?)
 }
 

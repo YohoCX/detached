@@ -30,6 +30,9 @@ pub(super) struct Snapshot {
     offline: Option<i64>,
     #[serde(default)]
     waiting_until: bool,
+    /// When it goes on by itself; an older host tells only that it does.
+    #[serde(default)]
+    until: Option<u64>,
     #[serde(default)]
     askers: Vec<String>,
     live: Vec<Participant>,
@@ -84,6 +87,7 @@ impl Projection {
                         graph: p.graph.clone(),
                         offline: p.offline,
                         waiting_until: p.until.is_some(),
+                        until: p.until,
                         askers: p.askers.clone(),
                         live: p
                             .live
@@ -229,7 +233,7 @@ impl Patch {
                 p.askers = value.askers;
                 p.mirror_tokens = value.tokens;
                 let now = Council::now(cx);
-                p.until = value.waiting_until.then_some(0);
+                p.until = value.until.or(value.waiting_until.then_some(0));
                 p.live = value
                     .live
                     .into_iter()

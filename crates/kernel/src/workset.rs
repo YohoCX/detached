@@ -14,6 +14,7 @@ use crate::session::{self, Session, State};
 use crate::workspace::Workspace;
 
 pub mod acceptance;
+pub mod agents;
 pub mod assembly;
 pub mod load;
 pub mod requests;
@@ -320,8 +321,8 @@ fn works_in(
     if let Some(command) = command {
         return Some(format!("{command} is running in the terminal."));
     }
-    if let Some(shell) = crate::pty::Ptys::get(cx).hosted_in(paths) {
-        return Some(format!("a shell is open in {shell}."));
+    if let Some(command) = crate::pty::Ptys::get(cx).at_work_in(paths) {
+        return Some(format!("{command} is running in the terminal."));
     }
     op_in(paths, cx)
 }

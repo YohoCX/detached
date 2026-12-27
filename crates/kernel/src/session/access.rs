@@ -12,6 +12,7 @@ use detached_core::skills::Skills;
 use detached_core::state::AppState;
 use detached_core::trust;
 use detached_core::types::RepoInfo;
+use futures::channel::oneshot;
 use gpui::Context;
 
 use super::{End, Item, Seat, Session, State, TRUST_STALE};
@@ -45,6 +46,8 @@ pub(super) struct AssemblyChange {
     pub(super) op: Option<blocking::QueryId>,
     pub(super) paths: Vec<String>,
     pub(super) interrupted: bool,
+    /// The end of the turn, which waits for the files.
+    pub(super) awaited: Option<oneshot::Sender<()>>,
 }
 
 impl Access {
@@ -168,6 +171,7 @@ impl Session {
             op: Some(op),
             paths,
             interrupted: false,
+            awaited: None,
         });
     }
 
@@ -181,15 +185,24 @@ impl Session {
         {
             return;
         }
-        if self.same_turn(Some(at))
+        if !self.cancelled
+            && self.turn_at().is_none_or(|now| now == at)
             && succeeded
             && let Some(assembly) = &mut self.assembly
         {
-            assembly.op = None;
+            (assembly.op, assembly.awaited) = (None, None);
         } else {
             self.assembly = None;
         }
         _ = self.changed.unbounded_send(());
+    }
+
+    /// Until the assembly that still runs has ended.
+    pub(super) fn await_assembly(&mut self) -> Option<oneshot::Receiver<()>> {
+        let assembly = self.assembly.as_mut().filter(|a| a.op.is_some())?;
+        let (ended, wait) = oneshot::channel();
+        assembly.awaited = Some(ended);
+        Some(wait)
     }
 
     /// Takes the new files in as the ones the agent started with; what it loaded stays.

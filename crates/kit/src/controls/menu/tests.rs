@@ -6,8 +6,8 @@ use gpui_kit::base::test_support::texts;
 use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    Bounds, Pixels, ScrollStrategy, TestAppContext, UniformListScrollHandle, VisualTestContext,
-    div, px,
+    Bounds, Pixels, Point, ScrollStrategy, TestAppContext, UniformListScrollHandle,
+    VisualTestContext, div, px,
 };
 
 use super::*;
@@ -63,6 +63,55 @@ fn arrows_pass_what_is_off_and_enter_acts(cx: &mut TestAppContext) {
     assert_eq!(*ran.borrow(), ["delete"]);
     assert!(!shown(&mut cx, "rename"));
     assert!(back_at_the_button(&mut cx));
+}
+
+#[gpui_kit::test]
+fn what_an_open_menu_offers_goes_with_the_app(cx: &mut TestAppContext) {
+    let (known, ran) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    let (now, run) = (known.clone(), ran.clone());
+    let mut cx = stage(cx, move |_, _| {
+        let (now, run) = (now.clone(), run.clone());
+        menu_button(button("more", "More"), move |_| {
+            let run = run.clone();
+            let send = item("send", "Send").disabled(!now.get());
+            // What came since waits for the next time it opens.
+            let new = now.get().then(|| item("new", "New"));
+            let rows = new.into_iter().fold(menu(), Menu::item);
+            rows.item(send.on_click(move |_, _| run.set(true)))
+        })
+    });
+    click_held(&mut cx, "more");
+    known.set(true);
+    cx.update(|w, cx| {
+        w.refresh();
+        w.render_frame(cx);
+        w.click("send", cx);
+    });
+    assert!(ran.get());
+}
+
+#[gpui_kit::test]
+fn what_an_open_submenu_offers_goes_with_the_app(cx: &mut TestAppContext) {
+    let (known, ran) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    let (now, run) = (known.clone(), ran.clone());
+    let mut cx = stage(cx, move |_, _| {
+        let (now, run) = (now.clone(), run.clone());
+        menu_button(button("more", "More"), move |_| {
+            let run = run.clone();
+            let send = item("send", "Send").disabled(!now.get());
+            let to = menu().item(send.on_click(move |_, _| run.set(true)));
+            menu().item(item("to", "To").inside(to))
+        })
+    });
+    click_held(&mut cx, "more");
+    press(&mut cx, &["down", "right"]);
+    known.set(true);
+    cx.update(|w, cx| {
+        w.refresh();
+        w.render_frame(cx);
+        w.click("send", cx);
+    });
+    assert!(ran.get());
 }
 
 #[test]
@@ -261,6 +310,28 @@ fn near_every_edge_it_stays_in_the_window_and_off_its_button(cx: &mut TestAppCon
 #[gpui_kit::test]
 fn at_the_pointer_it_stays_in_the_window_too(cx: &mut TestAppContext) {
     placed(cx, true);
+}
+
+#[gpui_kit::test]
+fn an_enlarged_picture_moves_until_a_menu_is_in_sight(cx: &mut TestAppContext) {
+    let mut cx = stage(cx, move |window, _| {
+        let room = window.viewport_size();
+        let button = menu_button(button("more", "More"), |_| sample(&Ran::default()));
+        let place = div().absolute().left(room.width / 2. - px(60.));
+        place.top(room.height / 2. - px(40.)).child(button)
+    });
+    cx.update(|w, _| w.magnify(2., Point::default()));
+    settle(&mut cx);
+    cx.update(|w, cx| w.click("more", cx));
+    settle(&mut cx);
+    press(&mut cx, &["home", "down", "right"]);
+    settle(&mut cx);
+    cx.update(|w, _| {
+        let (by, at) = w.magnification();
+        let seen = Bounds::new(at, w.viewport_size().map(|v| v / by));
+        let inner = w.find(("menu", 1_usize)).bounds();
+        assert!(inner.is_contained_within(&seen), "{inner:?} in {seen:?}");
+    });
 }
 
 #[gpui_kit::test]

@@ -79,6 +79,12 @@ impl Removal {
             _ => checkbox(("trees.pick", at), name)
                 .checked(tree.ticked && tree.clean())
                 .disabled(self.busy || !tree.clean())
+                .when(!tree.clean(), |c| {
+                    c.tip(
+                        what.clone()
+                            .unwrap_or_else(|| "It could not be read".into()),
+                    )
+                })
                 .on_change(cx.processor(move |this: &mut Self, on, _, cx| {
                     this.trees[at].ticked = on;
                     cx.notify();
@@ -188,10 +194,12 @@ impl Removal {
             1 => "Remove the worktree".into(),
             _ => format!("Remove {picked}"),
         };
-        let act = button("trees.go", label)
-            .bad()
-            .busy(self.busy)
-            .disabled(picked == 0 || self.reading.is_some());
+        let why = match picked {
+            _ if self.reading.is_some() => Some("Still looking for changes"),
+            0 => Some("Nothing is picked"),
+            _ => None,
+        };
+        let act = button("trees.go", label).bad().busy(self.busy).grey(why);
         Some(act.on_click(cx.listener(|this, _, window, cx| this.go(None, window, cx))))
     }
 }

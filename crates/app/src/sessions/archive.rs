@@ -64,10 +64,6 @@ impl DocKind for PastChats {
         }
     }
 
-    fn category(&self, _: &Doc) -> &'static str {
-        "chats"
-    }
-
     fn title(&self, doc: &Doc, _: Option<&AnyView>, _: &App) -> SharedString {
         match doc {
             Doc::PastChat { title, .. } => title.clone().into(),

@@ -23,11 +23,11 @@ use kit::tokens::{space, width};
 use super::api::{Annotation, DiffDoc, DiffOptions, OnAdd, OnClose, Side};
 use super::code::Code;
 use super::goto::{Goto, GotoLine};
-use super::lines::{order, other_line, starts};
+use super::lines::{other_line, starts};
 use super::patch::{Landed, Patch, Shown};
 use super::pictures::Pictures;
 use super::{head, viewer};
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 use crate::keymap;
 
 /// Two columns, and the same where there is little room for them.
@@ -89,9 +89,9 @@ impl DiffView {
             this.update(cx, |v, cx| v.open_goto(window, cx)).ok();
         };
         let actions = vec![
-            actions::register(cx, "diff.next", "Next Change", Group::Diff, step(true)),
-            actions::register(cx, "diff.prev", "Previous Change", Group::Diff, step(false)),
-            actions::register(cx, "editor.gotoLine", "Go to Line", Group::Navigate, goto),
+            actions::register(cx, "diff.next", step(true)),
+            actions::register(cx, "diff.prev", step(false)),
+            actions::register(cx, "editor.gotoLine", goto),
         ];
         let mut view = DiffView {
             _patch: [
@@ -202,22 +202,8 @@ impl DiffView {
         if !self.is_diff(cx) {
             return;
         }
-        let changes = self.patch.read(cx).changes.clone();
-        let at = self.cursor(cx).map(|line| order(&changes, line));
-        let all = starts(&changes);
-        let key = |line: &&Line| order(&changes, **line);
-        let to = match forward {
-            true => {
-                let mut after = all.iter().filter(|line| at.is_none_or(|at| key(line) > at));
-                after.next().or(all.first())
-            }
-            false => {
-                let mut before = all.iter().filter(|line| at.is_none_or(|at| key(line) < at));
-                before.next_back().or(all.last())
-            }
-        };
-        if let Some(line) = to {
-            self.move_to(*line, cx);
+        if let Some(line) = self.patch.read(cx).change_from(self.cursor(cx), forward) {
+            self.move_to(line, cx);
         }
     }
 
@@ -254,7 +240,9 @@ impl DiffView {
     ) {
         if let Some(on_add) = self.on_add.clone().filter(|_| self.can_add(*line)) {
             let other = other_line(&self.patch.read(cx).changes, *line);
-            on_add(*line, other, window, cx);
+            let line = *line;
+            // The draft is put into this diff, which is still held here.
+            window.defer(cx, move |window, cx| on_add(line, other, window, cx));
         }
     }
 
@@ -305,7 +293,7 @@ impl DiffView {
         let count = self.count(cx);
         let step = |id: &'static str, icon, name: &'static str, forward| {
             icon_button(id, icon, name)
-                .disabled(!steps)
+                .grey((!steps).then_some("There are no changes"))
                 .on_click(cx.listener(move |this, _, _, cx| this.step(forward, cx)))
         };
         let this = cx.weak_entity();

@@ -1,0 +1,598 @@
+//! Another machine as it is seen from here.
+
+use std::sync::mpsc::{Sender, channel};
+
+use detached_app::remote;
+use detached_core::api;
+use detached_core::error::{Error, Result};
+use detached_core::processes;
+use detached_core::state::Cancel;
+use detached_core::update::Install;
+use detached_core::update::testutil::{Server, keys};
+use detached_remote::{PathKind, SecretKey, enrollment_code};
+use gpui_kit::{App, SystemNotificationResponse, Task, VisualTestContext};
+use kernel::remote::NetEndpoint;
+use kernel::update::{HostInstaller, Update, serve_host};
+use serde_json::json;
+
+use crate::common;
+use crate::hand::{Person, Place, everywhere};
+use crate::work::{begins_over, begins_to};
+
+#[test]
+fn a_machine_that_is_away_tells_what_ran_in_all_its_workspaces() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        for name in ["Shop", "Bank"] {
+            let folder = sb.path(name);
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::rename(common::pushed(sb, name), folder.join(name)).unwrap();
+            let ws = api::save_workspace(&sb.state, name.into(), None).unwrap();
+            api::add_folder(&sb.state, Some(ws), folder.display().to_string()).unwrap();
+        }
+    });
+    for (workspace, work) in [("Bank", "Round prices"), ("Shop", "Send letters")] {
+        me.key("secondary-o");
+        me.press_line(workspace);
+        me.stands_still();
+        me.key("secondary-n");
+        me.types(&format!("{work}\nfake: hang"));
+        me.key("enter");
+        me.sees("Thinking");
+    }
+    me.loses_the_line_at("escape");
+    me.sees("Reconnecting to Home");
+    me.waits(60);
+    me.sees("What was running there");
+    me.sees("Send letters");
+    me.sees("Round prices");
+}
+
+#[test]
+fn one_writes_on_when_the_machine_is_back() {
+    let words = "Retry payments\nfake: say Payments wait";
+    let me = &mut begins_to(Place::OtherMachine, words, "{}");
+    me.sees("Payments wait");
+    me.loses_the_line();
+    me.waits(60);
+    me.sees("Home is unreachable");
+    me.has_the_line_again();
+    me.sees("Payments wait");
+    me.stands_still();
+    me.types("fake: say Refunds go");
+    me.key("enter");
+    me.sees("Refunds go");
+}
+
+#[test]
+fn a_machine_out_of_reach_is_read_from_what_is_kept_and_tried_again() {
+    let words = "Retry payments\nfake: say Payments wait";
+    let me = &mut begins_to(Place::OtherMachine, words, "{}");
+    me.hears("Payments wait");
+    me.loses_the_line();
+    me.waits(60);
+    me.sees("Last seen ");
+    me.press("Hide the menu");
+    me.press("Read saved chats");
+    me.sees("Home is unreachable. Chats and changes can be read, sending waits.");
+    me.hears("Payments wait");
+    me.press("Show status");
+    me.sees("Read saved chats");
+    me.press("Retry now");
+    me.sees("Reconnecting to Home");
+    me.has_the_line_again();
+    me.sees_no("Reconnecting to Home");
+    me.hears("Payments wait");
+}
+
+#[test]
+fn what_a_machine_out_of_reach_has_to_do_waits_for_it() {
+    let resets = detached_core::os::now_ms() / 1000 + 5000;
+    let words = format!("Mend it\nfake: limited-until {resets}");
+    let me = &mut begins_to(Place::OtherMachine, &words, "{}");
+    me.sees("Try now");
+    me.loses_the_line();
+    me.cannot("Try now");
+    me.has_the_line_again();
+    me.press("Try now");
+    me.sees_no("Try now");
+}
+
+#[test]
+fn a_notice_that_a_machine_is_away_goes_when_it_is_back() {
+    let me = &mut begins_to(Place::OtherMachine, "Mend it\nfake: say Mended", "{}");
+    me.sees("Mended");
+    me.loses_the_line();
+    me.press("Search or run a command");
+    me.types("Fetch");
+    me.key("enter");
+    me.sees("Home cannot be reached now");
+    me.has_the_line_again();
+    me.sees_no("Home cannot be reached now");
+}
+
+everywhere!(
+    a_chat_read_in_history_grows_while_its_agent_works,
+    |place| {
+        let me = &mut begins_to(place, "Count the pages\nfake: say First answer", "{}");
+        me.hears("First answer");
+        me.stands_still();
+        me.says("Go on\nfake: wait go; say Second answer");
+        me.press("History");
+        me.press_by("Live", "More");
+        me.press("Read its chats");
+        me.hears("First answer");
+        // The menu says the last answer too.
+        me.press("Hide the menu");
+        std::fs::write(me.sb.path("claude/go"), "").unwrap();
+        me.hears("Second answer");
+    }
+);
+
+/// Goes back to this computer, away from the other machine.
+pub(crate) fn comes_home(me: &mut Person) {
+    me.key("secondary-o");
+    me.types("This");
+    me.stands_still();
+    me.key("down");
+    me.key("enter");
+    me.goes_to("Machines");
+}
+
+/// Waits for the last word of the system and gives how to open it.
+fn is_told(me: &mut Person, words: &str) -> SystemNotificationResponse {
+    let last = |cx: &mut VisualTestContext| cx.shown_system_notifications().pop();
+    common::wait_until_or(
+        &mut me.cx,
+        |cx| last(cx).is_some_and(|t| format!("{}: {}", t.title, t.body) == words),
+        |cx| format!("{:?}", last(cx)),
+    );
+    SystemNotificationResponse {
+        tag: last(&mut me.cx).unwrap().tag,
+        action_id: None,
+    }
+}
+
+#[test]
+fn what_a_machine_wants_is_told_here() {
+    let words = "Watch it\nfake: wait go; ask Bash {\"command\":\"echo hi\"}; wait on";
+    let me = &mut begins_over(Place::OtherMachine, words, "{}", |sb, _| {
+        common::step_by_step(sb)
+    });
+    me.sees("Thinking");
+    common::start_alerts(&mut me.cx, false);
+    comes_home(me);
+    me.looks_away();
+    std::fs::write(me.sb.path("claude/go"), "").unwrap();
+    me.sees("1 waits for you, ");
+    let asks = is_told(me, "Home — Watch it: Permission requested");
+    me.cx.simulate_system_notification_response(asks);
+    me.press("Allow once");
+    me.sees("picked allow");
+    comes_home(me);
+    me.looks_away();
+    std::fs::write(me.sb.path("claude/on"), "").unwrap();
+    is_told(me, "Home — Watch it: Claude Agent is done");
+    let told = me.cx.shown_system_notifications().len();
+    me.loses_the_line();
+    me.waits(60);
+    me.has_the_line_again();
+    me.sees("Online");
+    assert_eq!(me.cx.shown_system_notifications().len(), told);
+    me.over_there(|me| {
+        me.goes_to("Watch it");
+        me.says("fake: fail out of credit");
+    });
+    is_told(me, "Home — Watch it: Claude Agent failed");
+    me.goes_to("Home");
+    me.sees("out of credit");
+    me.press("Open");
+    me.hears("picked allow");
+}
+
+#[test]
+fn an_older_machine_says_what_it_cannot_do() {
+    let me = &mut begins_to(Place::OtherMachine, "Count\nfake: say Hi; wait never", "{}");
+    me.hears("Hi");
+    me.press_by("/", "More");
+    me.press("Restart the agent");
+    me.sees("Restarted on ");
+    me.says("fake: say Again; wait never");
+    me.sees("Again");
+    me.is_older_there(true);
+    me.stands_still();
+    me.press_by("/", "More");
+    me.sees("once it is done");
+    me.key("escape");
+    me.key("secondary-n");
+    me.cannot("New branch");
+    me.points_at("New branch");
+    me.sees("Update Detached on that machine");
+    me.key("secondary-,");
+    me.press("Agents");
+    me.press("Asks you first");
+    me.sees("Detached there is older, so this does not change from here");
+    me.cannot("Ask");
+    me.loses_the_line();
+    me.sees("It is not connected, so nothing changes here until it is back");
+    me.is_older_there(false);
+    me.sees_no("nothing changes here");
+    me.sees_no("Detached there is older");
+}
+
+#[test]
+fn settings_of_a_machine_are_changed_on_it() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    let hidden = |me: &mut Person| {
+        me.key("secondary-,");
+        me.press("Repositories");
+        me.press("Hidden files");
+        me.sees("The file tree leaves them out in every repository");
+    };
+    hidden(me);
+    me.sees("On Home");
+    me.goes_into("A name to hide");
+    me.types("*.host");
+    me.press("Hide");
+    me.sees("*.host");
+    me.over_there(|me| {
+        hidden(me);
+        me.sees("*.host");
+    });
+    me.key("escape");
+    comes_home(me);
+    hidden(me);
+    me.sees_no("On Home");
+    me.sees_no("*.host");
+}
+
+#[test]
+fn settings_say_that_their_machine_is_away() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    me.key("secondary-,");
+    let away = "It is not connected, so nothing changes here until it is back";
+    let pages = [
+        ("Agents", "Installed"),
+        ("Connections", "Accounts"),
+        ("Repositories", "Hidden files"),
+        ("Connections", "Environments"),
+    ];
+    for (group, page) in pages {
+        me.press_tab(group);
+        me.press_page(page);
+        me.sees("On Home");
+        me.sees_no(away);
+        me.loses_the_line();
+        me.sees(away);
+        me.has_the_line_again();
+        me.sees_no(away);
+    }
+}
+
+#[test]
+fn others_are_let_in_and_relays_added_in_the_settings() {
+    let me = &mut Person::by_a_new_computer(|_| ());
+    let id = SecretKey::generate().public();
+    let words = remote::fingerprint_for(&id.to_string());
+    let fingerprint = words.clone();
+    let (starts, started) = channel();
+    let (enrolls, enrolled) = channel();
+    me.cx.update(|_, cx| {
+        let probe = move |_| {
+            Ok(remote::RelayProbe {
+                id,
+                fingerprint: fingerprint.clone(),
+                latency_ms: 18,
+            })
+        };
+        remote::set_relay_probe(probe, cx);
+        let login = move |on| {
+            starts.send(on).unwrap();
+            Ok(())
+        };
+        remote::set_start_at_login_runner(login, cx);
+        let enroll = move |url: String, _: String, code: String, _: &mut _| {
+            enrolls.send((url, code)).unwrap();
+            Task::ready(Ok(()))
+        };
+        kernel::remote::serve_relay_enroll(enroll, cx);
+    });
+    me.key("secondary-,");
+    me.press("Connections");
+    me.press("Network");
+    me.press("Let other computers in");
+    me.sees("On. None has connected yet");
+    me.press("Start at login");
+    me.comes_to("it starts at login", |_| started.try_recv() == Ok(true));
+    me.press("Let other computers in");
+    me.sees("Off. A new one needs a code");
+    me.press("Add your own");
+    me.types("not a code");
+    me.press("Continue");
+    me.sees("dtch-srv-1");
+    me.goes_into("Code");
+    me.key("secondary-a");
+    let code = enrollment_code("relay.example.dev", &[0x42; 32]);
+    me.types(&code);
+    me.press("Continue");
+    me.sees(&words[0]);
+    me.press("Same words");
+    me.comes_to("it is enrolled", |_| {
+        enrolled.try_recv() == Ok(("https://relay.example.dev/".into(), code.clone()))
+    });
+    me.restarts();
+    me.key("secondary-,");
+    me.press("Connections");
+    me.press("Network");
+    me.press("Remove");
+    me.press_by("Cancel", "Remove");
+    me.sees_no("relay.example.dev");
+}
+
+#[test]
+fn the_network_page_of_a_machine_changes_that_machine() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    let relay = "https://relay.example.dev/";
+    me.over_there(|me| {
+        let open = |_: &App| {
+            Task::ready(Ok(NetEndpoint {
+                udp_v4: true,
+                ..NetEndpoint::default()
+            }))
+        };
+        me.cx
+            .update(|_, cx| kernel::remote::serve_network_check(open, cx));
+    });
+    me.cx.update(|_, cx| {
+        remote::set_network_check(|cx| Task::ready(Ok(remote::client_network(cx))), cx);
+        remote::set_direct_check(|_, _| Task::ready(Ok(String::new())), cx);
+        let blocked = NetEndpoint {
+            relay_latencies: [(relay.to_owned(), Some(18))].into(),
+            ..NetEndpoint::default()
+        };
+        remote::set_client_network(Some(blocked), cx);
+        remote::set_host_route("home", Some(relay.into()), cx);
+        let kind = PathKind::Relayed;
+        let latency_ms = Some(18);
+        remote::set_host_path("home", Some(remote::PathInfo { kind, latency_ms }), cx);
+    });
+    me.key("secondary-,");
+    me.press("Connections");
+    me.press("Network");
+    me.sees("Network of Home");
+    me.press("Check now");
+    me.sees("Through relay.example.dev, 18 ms");
+    me.sees("The network here blocks direct traffic");
+    me.sees("Its network blocks direct traffic (UDP)");
+    me.sees("Open");
+    me.press("Public relays");
+    me.press("Let other computers in");
+    me.sees("On. None has connected yet");
+    let set = |me: &mut Person| {
+        me.key("secondary-,");
+        me.press("Connections");
+        me.press("Network");
+        let look = me.stands_still();
+        ["Let other computers in", "Public relays"].map(|n| look.called(n)[0].checked())
+    };
+    me.over_there(|me| assert_eq!(set(me), [Some(true), Some(false)]));
+    me.key("escape");
+    comes_home(me);
+    assert_eq!(set(me), [Some(false), Some(true)]);
+}
+
+#[test]
+fn a_machine_updates_and_restarts_after_a_yes() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    let (key, sign) = keys();
+    let server = Server::start(&sign, "9.9.9", b"deb", &sign(b"deb"));
+    let (calls, called) = channel();
+    let base = server.base.clone();
+    me.over_there(|me| {
+        me.cx.update(|_, cx| {
+            Update::global(cx).update(cx, |update, _| {
+                update.install = Some(Install::Deb);
+                update.feed.base = base;
+                update.feed.key = key;
+            });
+            serve_host(Installer(calls), cx);
+        })
+    });
+    me.goes_to("Machines");
+    me.press("Check now");
+    me.sees("9.9.9 is available");
+    me.press("Update");
+    me.press("Cancel");
+    assert!(called.try_recv().is_err());
+    me.press("Update");
+    me.press("Update and restart");
+    me.sees("Fake package manager refused");
+    assert_eq!(called.try_recv(), Ok("install"));
+    me.press("Restart");
+    me.press_by("Cancel", "Restart");
+    me.comes_to("it restarts", |_| called.try_recv() == Ok("restart"));
+}
+
+struct Installer(Sender<&'static str>);
+
+impl HostInstaller for Installer {
+    fn install(&self, _: &str, _: &Cancel) -> Result<()> {
+        self.0.send("install").unwrap();
+        Err(Error::Other("Fake package manager refused".into()))
+    }
+
+    fn restart(&self) -> Result<()> {
+        self.0.send("restart").unwrap();
+        Ok(())
+    }
+}
+
+#[test]
+fn files_of_a_machine_are_read_and_saved_after_the_line_broke() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        let api = common::pushed(sb, "api");
+        common::write(&api, [("src/a.txt", "alpha")]);
+    });
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press("src");
+    me.sees("a.txt");
+    me.loses_the_line();
+    me.waits(15);
+    me.sees("Reconnecting to Home");
+    me.writes("api", "b.txt", "beta");
+    me.has_the_line_again();
+    me.sees("b.txt");
+    me.key("down");
+    me.key("enter");
+    me.finds_written("alpha");
+    me.press("Edit");
+    me.key("secondary-a");
+    me.types("gamma");
+    me.key("secondary-s");
+    let file = me.sb.path("repos/api/src/a.txt");
+    me.comes_to("the file is saved there", |_| {
+        std::fs::read_to_string(&file).unwrap().contains("gamma")
+    });
+}
+
+#[test]
+fn a_machine_that_started_anew_has_its_chats_again() {
+    let words = "Round prices\nfake: say Rounded";
+    let me = &mut begins_to(Place::OtherMachine, words, "{}");
+    me.hears("Rounded");
+    me.stands_still();
+    me.press_field("Message");
+    me.types("fake: say Not lost");
+    me.starts_anew_there();
+    me.press("Send");
+    me.hears("Not lost");
+    me.stands_still();
+    me.over_there(|me| {
+        me.key("secondary-,");
+        me.press("Agents");
+        me.press("Use Claude Agent");
+        me.stands_still();
+    });
+    me.starts_anew_there();
+    me.sees("Home did not open this chat: Enable an agent to open a chat");
+    me.over_there(|me| {
+        me.key("secondary-,");
+        me.press("Agents");
+        me.press("Use Claude Agent");
+        me.stands_still();
+    });
+    me.press("Try again");
+    me.hears("Not lost");
+}
+
+#[test]
+fn an_older_machine_removes_only_a_worktree_without_changes() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        let api = common::pushed(sb, "api");
+        for name in ["clean", "draft"] {
+            let tree = sb.path(name);
+            let at = tree.display().to_string();
+            sb.git(&api, &["worktree", "add", "-qb", name, &at]);
+        }
+        common::write(&sb.path("draft"), [("notes.txt", "wip")]);
+    });
+    me.is_older_there(true);
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press_tab("Worktrees");
+    me.press_by("draft", "Remove…");
+    me.sees("Update Detached on that machine");
+    me.press("Remove the worktree");
+    me.sees("has changes");
+    me.press("Cancel");
+    assert!(me.sb.path("draft/notes.txt").exists());
+    me.press_by("clean", "Remove…");
+    me.press("Remove the worktree");
+    me.sees_no("Update Detached on that machine");
+    assert!(!me.sb.path("clean").exists());
+}
+
+#[test]
+fn work_begins_there_also_when_this_computer_has_no_agent() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    comes_home(me);
+    me.key("secondary-,");
+    me.press("Agents");
+    me.press("Use Claude Agent");
+    me.stands_still();
+    me.key("escape");
+    me.press("Open");
+    me.key("secondary-n");
+    me.types("Mend it\nfake: say Mended");
+    me.key("enter");
+    me.hears("Mended");
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn findings_read_here_wait_no_more_on_either_side() {
+    let (me, _topic) = &mut crate::council::finds(Place::OtherMachine);
+    me.press("Start a Council");
+    me.press("Start");
+    me.goes_to("Home");
+    me.sees("1 mission needs you");
+    me.over_there(|me| me.sees("1 mission needs you"));
+    me.press("Open");
+    me.sees("new · open");
+    me.over_there(|me| me.sees("Nothing needs you"));
+    me.goes_to("Home");
+    me.sees("Nothing needs you");
+}
+
+#[test]
+fn nobody_is_let_in_after_an_update_from_an_older_version() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let relays = json!({"public": false, "owned": []});
+        sb.state.set_block(remote::RELAY_BLOCK, relays).unwrap();
+        sb.state.set_block("panels", json!({"cap": 2})).unwrap();
+        let keys = sb.state.config_dir.join("keymap.json");
+        std::fs::write(keys, r#"{"panel.panels": "Cmd+7"}"#).unwrap();
+    });
+    me.cx.update(|_, cx| {
+        assert!(kernel::core(cx).run_startup_chores());
+        remote::install(true, cx);
+    });
+    me.key("secondary-,");
+    me.press("Connections");
+    me.press("Network");
+    me.sees("Off. A new one needs a code");
+    let look = me.stands_still();
+    for name in ["Let other computers in", "Public relays"] {
+        assert_eq!(look.called(name)[0].checked(), Some(false), "{name}");
+    }
+    assert!(!me.sb.state.data_dir.join("remote-devices.json").exists());
+}
+
+#[test]
+fn a_page_opened_while_its_machine_is_away_is_read_when_it_is_back() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        let api = common::pushed(sb, "api");
+        let def = processes::Definition {
+            name: "greeter".into(),
+            command: "echo hi".into(),
+            ..Default::default()
+        };
+        processes::save(&sb.state, &api, &def).unwrap();
+    });
+    for (tab, words) in [
+        ("Log", "initial"),
+        ("Branches", "origin/main"),
+        ("Processes", "greeter"),
+        ("Sharing", "Given to agents here"),
+    ] {
+        me.goes_to("Repositories");
+        me.press("api");
+        me.loses_the_line();
+        me.waits(15);
+        me.press_tab(tab);
+        me.sees("Home cannot be reached now");
+        me.has_the_line_again();
+        me.sees(words);
+        me.sees_no("Home cannot be reached now");
+    }
+}

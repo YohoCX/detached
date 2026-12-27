@@ -54,6 +54,6 @@ Acceptance and assembly have their own docs
 - `crates/kernel/src/workset.rs`: `a_held_overlap_check_polls_the_other_sessions_worktree`,
   `a_held_session_base_counts_new_work_against_the_saved_commit`.
 - `blocker` and `running_work`: `remote_assembly_rechecks_the_preview_and_publishes_in_its_own_workspace`
-  (`calls/worksets.rs`), `archiving_refuses_a_live_chat_process_and_terminal_on_its_member`
-  (`crates/app/tests/sessions.rs`).
+  (`calls/worksets.rs`), `a_mission_is_deleted_once_nothing_runs_in_it`
+  (`crates/app/tests/person/past.rs`).
 - Tasks: `a_mission_keeps_its_tasks_and_names_itself_once` (`session/tests.rs`).

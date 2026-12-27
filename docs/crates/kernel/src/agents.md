@@ -44,5 +44,5 @@ The serving kernel owns catalog checks, adapter files, settings edits and intera
 ## Tests
 
 - `crates/kernel/src/agents.rs`: catalog cool-down, rollback, `a_remote_install_and_its_progress_belong_to_the_host`.
-- `crates/app/tests/agents.rs`: page install, update, rollback and login; `the_agents_page_scans_and_edits_the_selected_host`.
-- Run: `cargo test -p detached-kernel agents`, `make ui-test t=agents`.
+- `crates/app/tests/person/agents.rs`: install, update, rollback and login.
+- Run: `cargo test -p detached-kernel agents`, `cargo test --workspace --test person -- agents::`.

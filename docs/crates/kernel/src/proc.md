@@ -47,6 +47,6 @@ the session room and the right rail show the runs of the workspace they display,
 - `crates/kernel/src/proc.rs`: start and stop races, a revoked grant, and
   `the_host_process_keeps_its_run_and_log_through_a_dropped_subscription` over loopback.
 - `crates/kernel/src/session/tests.rs`: `define_goes_by_the_mode_only_for_a_new_plain_process`.
-- `crates/app/tests/processes.rs`: run to ready, stop, exit and error; edits, controls and logs on
+- `crates/app/tests/person/processes.rs`: run to ready, stop, exit and error; edits, controls and logs on
   the selected host.
-- Run: `cargo test -p detached-kernel proc::` and `make ui-test t=processes`.
+- Run: `cargo test -p detached-kernel proc::` and `cargo test --workspace --test person -- processes::`.

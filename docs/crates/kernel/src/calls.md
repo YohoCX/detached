@@ -84,12 +84,12 @@ local workspace, over a byte pipe for a host. Both sides share one dispatcher on
   `dropping_a_started_query_sends_its_request_id`, `frames_require_one_complete_payload`,
   `an_accepted_write_survives_a_lost_ack_and_reconnect_without_replay`,
   `a_host_pty_keeps_its_shell_and_size_when_the_client_leaves`.
-- `calls/tests.rs`: `a_refusal_an_older_host_says_in_words_is_told_apart`; `crates/app/tests/remote_links.rs`:
-  `a_machine_that_is_away_is_named_in_what_it_could_not_do`.
+- `calls/tests.rs`: `a_refusal_an_older_host_says_in_words_is_told_apart`; `crates/app/tests/person/machines.rs`:
+  `a_notice_that_a_machine_is_away_goes_when_it_is_back`.
 - `calls/repos.rs`, `calls/git.rs`: inactive host workspace edits, checkout, confirmed sync.
 - `calls/worksets.rs`: provisioning progress, `remote_assembly_rechecks_the_preview_and_publishes_in_its_own_workspace`.
 - `calls/history.rs`: `history_and_search_use_the_host_when_git_at_the_same_path_differs`.
 - `calls/files.rs`: host Git and checkouts for file reads, `a_host_save_with_a_lost_reply_can_be_reconciled_and_retried`.
 - `calls/pages.rs`: paging limits. `crates/kernel/src/session/tests.rs`: racing asks, stale restores.
-- `crates/app/tests/sessions.rs`: host workset create, open, rename, archive and recreate.
+- `crates/app/tests/person/missions.rs`: missions here and on another machine.
 - Run: `cargo test -p detached-kernel calls`.

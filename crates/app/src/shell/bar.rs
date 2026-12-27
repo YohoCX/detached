@@ -126,6 +126,6 @@ fn panel_button(shown: bool) -> Button {
 
 /// Whether the panel of the open mission is in sight.
 pub(super) fn has_panel(window: &Window, cx: &App) -> bool {
-    let room = super::mission::room(super::menu_beside(window, cx), window);
+    let room = super::mission::room(super::menu_beside(window, cx), window, cx);
     dock::columns(room, cx).panel.is_some()
 }

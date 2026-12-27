@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use detached_core::adapters::{PROVIDERS, Provider};
-use detached_core::chat_settings::Preset;
+use detached_core::chat_settings::{Choices, Preset};
 use gpui::{App, Context, Entity};
 
 use super::registry::Chats;
@@ -62,6 +62,13 @@ pub fn outdated(machine: &Machine, provider: &Provider, cx: &App) -> Vec<Entity<
         .collect()
 }
 
+/// The agent that takes a chat over, and what is chosen for it.
+#[derive(Clone)]
+pub struct Next {
+    pub provider: &'static Provider,
+    pub choices: Choices,
+}
+
 impl Chat {
     /// Whether nothing can start here, as its agent is not installed.
     pub fn agent_missing(&self, cx: &App) -> bool {
@@ -70,19 +77,46 @@ impl Chat {
                 .is_some_and(|a| a.missing(self.provider, &provider_config_in(&self.scope, cx)))
     }
 
-    /// Goes on in a new conversation with `p`, as its own agent's limit is out.
+    /// `p` goes on in a new conversation: at once with a turn that a limit stopped, else from the
+    /// next message on. Its own agent takes the chat back until then.
     pub(crate) fn go_on_with(&mut self, p: &'static Provider, cx: &mut Context<Self>) -> bool {
-        let limited = self.current().cloned();
-        let limited = limited.filter(|s| s.read(cx).can_hand_over(cx));
-        let Some(s) = limited.filter(|_| {
-            !self.is_mirror() && p.id != self.provider.id && provider_config(cx).shows(p)
-        }) else {
+        let rests = self.current().cloned();
+        let rests = rests.filter(|s| !self.terminal && s.read(cx).can_hand_over(cx));
+        let Some(s) = rests.filter(|_| !self.is_mirror() && provider_config(cx).shows(p)) else {
             return false;
         };
-        let mode = self.provider.parse_mode(self.mode());
-        self.apply(p, choices(&Preset::read(Settings::get(cx)), p));
-        self.mode = mode.map(|m| m.as_str().into());
-        s.update(cx, |s, cx| s.hand_over(cx));
+        self.next = (p.id != self.provider.id).then(|| {
+            let mode = self.provider.parse_mode(self.mode());
+            let mut choices = choices(&Preset::read(Settings::get(cx)), p);
+            choices.mode = mode.map(|m| m.as_str().into());
+            Next {
+                provider: p,
+                choices,
+            }
+        });
+        let leaves = self.next.is_some();
+        s.update(cx, |s, cx| match leaves && s.limited_until().is_some() {
+            true => s.hand_over(cx),
+            false => s.set_leaves(leaves, cx),
+        });
+        cx.notify();
+        true
+    }
+
+    /// The agent to take the chat over from its next message on.
+    pub fn next(&self) -> Option<&Next> {
+        self.next.as_ref()
+    }
+
+    /// Gives the chat to its next agent, and the conversation before it to go on from.
+    pub(super) fn turn_over(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(Next { provider, choices }) = self.next.take() else {
+            return false;
+        };
+        self.apply(provider, choices);
+        if let Some(s) = self.current().cloned() {
+            s.update(cx, |s, cx| s.hand_over(cx));
+        }
         true
     }
 }

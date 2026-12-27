@@ -21,6 +21,7 @@ use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement,
     ParentElement, Render, ScrollHandle, SharedString, Styled, Subscription, Window,
 };
+use kernel::activity::Activity;
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
 use kernel::resource::Interest;
@@ -35,7 +36,7 @@ use kit::tokens::space;
 use super::state::agents_work;
 use super::team::councils::Councils;
 use super::{checks, team};
-use crate::dock::{self, DocKind, chat_in_sight};
+use crate::dock::{self, DocKind, chat_comes, chat_in_sight};
 use crate::pages::Badge;
 use facts::{Facts, set};
 use next::{Act, Next};
@@ -98,10 +99,6 @@ impl DocKind for Docs {
         "doc.session-overview".into()
     }
 
-    fn category(&self, _: &Doc) -> &'static str {
-        "code"
-    }
-
     fn title(&self, _: &Doc, _: Option<&AnyView>, cx: &App) -> SharedString {
         match Workspace::get(cx).session_id() {
             MAIN => "Checkouts".into(),
@@ -147,6 +144,7 @@ impl Mission {
                 cx.observe(&facts, |_, _, cx| cx.notify()),
                 cx.observe(&team, |_, _, cx| cx.notify()),
                 cx.observe(&services, |_, _, cx| cx.notify()),
+                cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
                 cx.observe(&kernel::waiting::Waiting::global(cx), |_, _, cx| {
                     cx.notify()
                 }),
@@ -181,9 +179,10 @@ impl Mission {
         cx.notify();
     }
 
-    /// Whether it has a change, a task, an agent, a check or a service.
+    /// Whether it has a change, a trouble, a task, an agent, a check or a service.
     fn holds(&self, cx: &App) -> bool {
         facts::changed(cx) > 0
+            || !trouble::banners(self.facts.read(cx), cx).is_empty()
             || self.tasks.any(cx)
             || team::any(cx)
             || checks::group(&self.facts, cx).is_some()
@@ -196,6 +195,7 @@ impl Mission {
         let next = facts.next(cx)?;
         let shows = match next.act {
             act if act.urgent() => true,
+            Act::Open | Act::Push => false,
             Act::Ready if !facts.looked(cx) => false,
             _ => !agents_work(set(cx), &self.mission_id, cx),
         };
@@ -276,7 +276,10 @@ fn places(o: &Overlap) -> Vec<String> {
 
 impl Render for Mission {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(task) = self.tasks.asked(cx) {
+        // The chat that comes takes the keyboard.
+        if !chat_comes(cx)
+            && let Some(task) = self.tasks.asked(cx)
+        {
             cx.defer_in(window, move |this, window, cx| {
                 this.tasks.tell(task, window, cx)
             });

@@ -97,7 +97,9 @@ impl RenderOnce for Toggle {
                     .when(self.on, |t| t.justify_end())
                     .child(knob),
             )
-            .when_some(self.tip, |s, t| s.tooltip(tip(t)))
+            .when_some(self.tip, |s, t| {
+                s.aria_description(t.clone()).tooltip(tip(t))
+            })
             .when_some(self.on_change, |s, f| {
                 s.on_change(move |on, _, window, cx| f(on, window, cx))
             })

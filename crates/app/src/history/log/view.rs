@@ -10,7 +10,7 @@ use gpui_kit::{
     ParentElement, Pixels, Render, Role, StatefulInteractiveElement, Styled, Window, canvas, div,
     prelude::FluentBuilder, px,
 };
-use kernel::workspace::{self, Workspace};
+use kernel::workspace::Workspace;
 use kit::basis::{Icon, column, list, row, tiny};
 use kit::controls::{button, field, icon_button, line_menu, menu, tip};
 use kit::frame::split;
@@ -23,15 +23,12 @@ use crate::files::DiffView;
 use crate::history::{Pick, message};
 use crate::repos::{self, Chosen, all_names, branch_button, branch_pick};
 use crate::shell::popups::{QuickLookItem, open_quick_look};
+use crate::sizes;
 
 const TRUNCATED: &str = "History truncated at 100,000 commits";
 
 const ALL: &str = "All branches";
 const HEAD: &str = "HEAD";
-
-/// The most a commit's details take, and the least they leave to the list.
-const MOST: f32 = 1000.;
-const LIST_LEAST: f32 = 120.;
 
 /// Commits Quick Look can step to on each side.
 const AROUND: usize = 50;
@@ -254,7 +251,7 @@ impl Log {
             return;
         };
         let picked = self.rows.iter().position(|r| self.sel.contains(&r.sha));
-        let at = picked.unwrap_or(self.anchor.min(last));
+        let at = picked.unwrap_or(self.anchor().min(last));
         let repo_name = Workspace::get(cx).name_of(repo).to_string();
         let start = at.saturating_sub(AROUND);
         let around = &self.rows[start..(at + AROUND).min(self.rows.len())];
@@ -296,28 +293,16 @@ impl Log {
         let list = div().flex().size_full().min_h_0().child(list);
         let details = self.details.as_ref().map(|(_, _, view)| view.clone());
         let wide = self.wide();
-        let (id, key, usual, least) = match (wide, self.diff.is_some()) {
-            (true, _) => ("log.side", "size.log.side", 420., 260.),
-            (_, false) => ("log.under", "size.log.under", 360., 160.),
-            (_, true) => ("log.under", "size.log.under.file", 220., 120.),
+        let (id, key, first) = match (wide, self.diff.is_some()) {
+            (true, _) => ("log.side", "size.log.side", 420.),
+            (_, false) => ("log.under", "size.log.under", 360.),
+            (_, true) => ("log.under", "size.log.under.file", 220.),
         };
-        let size: f32 = workspace::kept(key, cx).unwrap_or(usual);
-        let resize = move |to: Pixels, _: &mut Window, cx: &mut App| {
-            let to = f32::from(to).round().clamp(least, MOST);
-            workspace::keep(key, to, cx);
-            cx.refresh_windows();
-        };
-        split(
-            id,
-            px(size.clamp(least, MOST)),
-            list,
-            div().size_full().children(details.clone()),
-            resize,
-        )
-        .closed(details.is_none())
-        .least(px(LIST_LEAST), px(least))
-        .usual(px(usual))
-        .map(|s| if wide { s } else { s.below() })
+        let size = sizes::size(key, px(first), cx);
+        let side = div().size_full().children(details.clone());
+        split(id, size, list, side, sizes::keep(key))
+            .closed(details.is_none())
+            .map(|s| if wide { s } else { s.below() })
     }
 }
 

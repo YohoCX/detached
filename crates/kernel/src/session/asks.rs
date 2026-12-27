@@ -308,7 +308,9 @@ impl Session {
     }
 
     pub(super) fn drop_replies(&mut self, cx: &mut Context<Self>) {
-        if let Some(op) = self.assembly.as_ref().and_then(|a| a.op.as_ref()) {
+        if let Some(assembly) = self.assembly.as_ref().filter(|a| a.awaited.is_none())
+            && let Some(op) = &assembly.op
+        {
             op.cancel();
         }
         if let Some(op) = &self.gate_op {

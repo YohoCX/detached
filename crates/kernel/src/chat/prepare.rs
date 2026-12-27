@@ -36,9 +36,9 @@ impl From<&Prompt> for Held {
     }
 }
 
-/// What this machine needs to go on.
+/// What this machine needs to go on until the agent has the first message.
 pub(super) struct Start {
-    begin: Beginning,
+    pub(super) begin: Beginning,
     pub(super) held: Vec<Submission>,
 }
 
@@ -58,24 +58,35 @@ impl Chat {
             return;
         };
         name_mission(ws, id, &begin.name, cx);
-        self.topic = Some(begin.name.clone());
         if begin.repos.is_empty() {
+            self.topic = Some(begin.name.clone());
+            self.start = Some(Start {
+                begin,
+                held: vec![],
+            });
             self.submit(first, cx);
             return;
         }
         self.keep_attachments(&mut first.prompt, cx);
+        self.prepare_with(begin, vec![first], cx);
+        self.keep(cx);
+    }
+
+    pub(super) fn prepare_with(
+        &mut self,
+        begin: Beginning,
+        held: Vec<Submission>,
+        cx: &mut Context<Self>,
+    ) {
         let w = Workspace::get(cx);
         let name = |path: &String| w.name_of_in(&self.scope, path).to_owned();
+        self.topic = Some(begin.name.clone());
         self.preparing = Some(Preparing {
             repos: begin.repos.iter().map(name).collect(),
-            messages: vec![(&first.prompt).into()],
+            messages: held.iter().map(|s| (&s.prompt).into()).collect(),
             error: Some(String::new()),
         });
-        self.start = Some(Start {
-            begin,
-            held: vec![first],
-        });
-        self.keep(cx);
+        self.start = Some(Start { begin, held });
         self.prepare(cx);
     }
 
@@ -122,7 +133,8 @@ impl Chat {
             return;
         }
         self.preparing = None;
-        for held in self.start.take().into_iter().flat_map(|s| s.held) {
+        let held = self.start.as_mut().map(|s| std::mem::take(&mut s.held));
+        for held in held.into_iter().flatten() {
             self.submit(held, cx);
         }
     }

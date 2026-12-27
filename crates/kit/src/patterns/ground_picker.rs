@@ -295,6 +295,7 @@ impl RenderOnce for GroundPicker {
             toggle("motion", "Motion")
                 .on(now.motion)
                 .disabled(still)
+                .when(still, |t| t.tip("This background does not move"))
                 .on_change(set(|b, on| b.motion = on)),
         );
         let behind = line(name("Behind the chat")).child(
