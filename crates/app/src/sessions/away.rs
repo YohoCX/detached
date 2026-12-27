@@ -1,6 +1,6 @@
 //! Puts a mission in History and takes it back.
 
-use detached_core::sessions::{MAIN, Member, Workset};
+use detached_core::sessions::{Member, Workset};
 use gpui_kit::{App, Window};
 use kernel::activity::{Notice, ToastAction};
 use kernel::calls::{EditSession, Scope, ScopeId};
@@ -8,7 +8,6 @@ use kernel::workset::{self, Except};
 use kernel::workspace::Workspace;
 
 use super::provision;
-use crate::pages;
 
 /// Puts the current mission in History, or says what still works in it.
 pub fn archive(window: &mut Window, cx: &mut App) {
@@ -24,15 +23,11 @@ pub fn archive(window: &mut Window, cx: &mut App) {
 
 pub(crate) fn archive_now(set: Workset, window: &mut Window, cx: &mut App) {
     let scope = Workspace::get(cx).scope().clone();
-    let seen = in_sight(&set.id, window, cx);
     let task = scope.edit_session(cx, EditSession::Archive(set.id.clone()));
     crate::spawn_window(window, cx, async move |cx| {
         let done = task.await;
-        _ = cx.update(|window, cx| match done {
-            Ok(_) => {
-                leave(&scope, &set.id, seen, window, cx);
-                archived(&scope, &set, cx);
-            }
+        _ = cx.update(|_, cx| match done {
+            Ok(_) => archived(&scope, &set, cx),
             Err(e) => kernel::activity::say(e.to_string(), true, cx),
         });
     })
@@ -51,27 +46,6 @@ fn archived(scope: &Scope, set: &Workset, cx: &mut App) {
         ..Default::default()
     };
     kernel::activity::notify(notice, cx);
-}
-
-pub(super) fn in_sight(id: &str, window: &Window, cx: &App) -> bool {
-    Workspace::get(cx).session_id() == id && pages::is_open(pages::MISSION, window, cx)
-}
-
-/// Goes from a mission that is no longer there; to Home when it was `seen`.
-pub(super) fn leave(scope: &Scope, id: &str, seen: bool, window: &mut Window, cx: &mut App) {
-    Workspace::global(cx).update(cx, |w, cx| {
-        if w.view(cx).scope().id() == scope.id() && w.view(cx).session_id() == id {
-            w.switch_session(MAIN, cx);
-        }
-    });
-    if seen {
-        // The switch opens the mission's page once this update ends.
-        window.defer(cx, |window, cx| {
-            if in_sight(MAIN, window, cx) {
-                pages::open(pages::TODAY, window, cx);
-            }
-        });
-    }
 }
 
 /// Ends the shells at their prompts in worktrees that go away.

@@ -43,7 +43,6 @@ pub struct Stage {
 }
 
 pub struct Tick {
-    pub elapsed: i64,
     pub x: f32,
     pub label: String,
 }
@@ -168,7 +167,6 @@ pub fn layout(run: &Run, width: f32, measure: impl Fn(&str) -> f32) -> Layout {
     }
     for elapsed in (0..=data.duration).step_by(step as usize) {
         data.ticks.push(Tick {
-            elapsed,
             x: data.x(start + elapsed),
             label: elapsed_text(elapsed),
         });
@@ -511,5 +509,77 @@ fn lane(e: &Event) -> &str {
         ""
     } else {
         name
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use detached_core::council::import;
+
+    use super::*;
+
+    #[test]
+    fn timeline_layout_shares_stages_and_keeps_marks_inside_lanes() {
+        let of = "../core/tests/fixtures/revmux/agent-host-plan/16-codex";
+        let mut run = import(&Path::new(env!("CARGO_MANIFEST_DIR")).join(of)).unwrap();
+        let event = |kind: &str, agent: &str, stage: &str, at: &str| Event {
+            kind: kind.into(),
+            agent: agent.into(),
+            stage: stage.into(),
+            at: at.into(),
+            text: "Finding details".into(),
+        };
+        let name = run.participants[0].name.clone();
+        run.timeline = vec![
+            event("stage", "", "find", "2026-11-13T00:00:00Z"),
+            event("findings", &name, "", "2026-11-13T00:00:00Z"),
+            event("stage", "", "synthesis", "2026-11-13T00:01:58Z"),
+            event("stage", "", "verify", "2026-11-13T00:01:59Z"),
+            event("findings", &name, "", "2026-11-13T00:01:59Z"),
+            event("findings", &name, "", "2026-11-13T00:02:00Z"),
+        ];
+        for width in [400., 600., 1800.] {
+            let data = layout(&run, width, |s| s.chars().count() as f32 * 8.);
+            assert_eq!(
+                data.stages
+                    .iter()
+                    .map(|s| s.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["find", "synthesis", "verify"]
+            );
+            assert_ne!(data.stages[1].line, data.stages[2].line);
+            assert_eq!(data.stages[0].duration, 118_000);
+            assert!(data.ticks.len() > 1);
+            assert_eq!(data.ticks[0].label, "0s");
+            assert!(data.ticks.windows(2).all(|t| t[0].x < t[1].x));
+            assert!(
+                data.ticks
+                    .iter()
+                    .all(|t| t.x >= data.plot_left && t.x <= data.plot_right)
+            );
+            assert!(data.name_width <= 140.);
+            let lane = data.lanes.iter().find(|l| l.name == name).unwrap();
+            assert_eq!(lane.diamonds.len(), 2);
+            assert_eq!(lane.diamonds[1].events.len(), 2);
+            let half_mark = f32::from(kit::tokens::text::body()) / 2.;
+            for lane in &data.lanes {
+                for diamond in &lane.diamonds {
+                    assert!(diamond.y - half_mark >= lane.y);
+                    assert!(
+                        diamond.y + half_mark
+                            <= lane.y + f32::from(kit::tokens::height::row()) * 2.
+                    );
+                    assert!(diamond.x - half_mark >= data.name_width);
+                    assert!(diamond.x + half_mark < width);
+                }
+            }
+        }
+        run.timeline.truncate(2);
+        run.timeline
+            .push(event("findings", &name, "", "2026-11-13T00:00:10Z"));
+        let short = layout(&run, 600., |s| s.len() as f32 * 8.);
+        assert!(short.ticks.iter().any(|t| t.label.ends_with('s')));
     }
 }

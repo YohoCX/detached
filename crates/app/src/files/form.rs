@@ -260,7 +260,8 @@ impl Render for Form {
                 cx.stop_propagation();
             }
         });
-        div()
+        // Inside what the arrows walk: they reach only what is around the keyboard.
+        let body = div()
             .id("plugin.form")
             .test_support()
             .track_focus(&self.focus)
@@ -269,6 +270,7 @@ impl Render for Form {
             .min_h_0()
             .px(space::LG)
             .pt(space::SM)
-            .child(walk.child(body))
+            .child(body);
+        walk.child(body)
     }
 }

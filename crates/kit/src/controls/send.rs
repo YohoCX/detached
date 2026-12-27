@@ -19,6 +19,7 @@ pub struct Send {
     icon: Icon,
     name: SharedString,
     disabled: bool,
+    tip: Option<SharedString>,
     on_click: Option<Click>,
 }
 
@@ -29,6 +30,7 @@ pub fn send(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Send {
         icon: Icon::Up,
         name: name.into(),
         disabled: false,
+        tip: None,
         on_click: None,
     }
 }
@@ -44,6 +46,12 @@ pub fn stop(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Send {
 impl Send {
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Why it is off; it comes up in place of the name.
+    pub fn tip(mut self, why: impl Into<SharedString>) -> Self {
+        self.tip = Some(why.into());
         self
     }
 
@@ -75,7 +83,8 @@ impl RenderOnce for Send {
             .children(ring)
             .children((!self.disabled).then(|| target(None, Some(self.name.clone()))))
             .child(self.icon.size(ICON_SEND))
-            .tooltip(tip(self.name))
+            .when_some(self.tip.clone(), |b, why| b.aria_description(why))
+            .tooltip(tip(self.tip.unwrap_or(self.name)))
             .when_some(self.on_click, |b, f| b.on_click(f))
     }
 }

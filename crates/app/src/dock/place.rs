@@ -3,15 +3,17 @@
 use gpui_kit::{App, Focusable, Pixels, Window, px};
 use kernel::doc::Doc;
 use kernel::own::{own, owned};
-use kernel::workspace;
-use kit::tokens::{files as file_size, space, width, window as size};
+use kit::tokens::{files as file_size, part, space, width, window as size};
 use serde::{Deserialize, Serialize};
+
+use crate::sizes;
 
 use super::{DocTab, Layouts, chats, current_area, docs, file_tabs, layout_key, panes, tools};
 
-pub(crate) const PANEL: f32 = 420.;
-const CHAT_LEAST: f32 = 420.;
-const STEP: f32 = 40.;
+/// Under these, until one drags the line between them, one of the two has the page.
+const CHAT_FIRST: f32 = 420.;
+const PANEL_FIRST: f32 = 400.;
+const STEP: f32 = 0.03;
 const LIST_WIDTH: &str = "size.mission.list";
 const FILE_WIDTH: &str = "size.mission.file";
 
@@ -19,8 +21,8 @@ fn chat_most() -> Pixels {
     width::input() + space::MD * 2.
 }
 
-fn wide_least() -> Pixels {
-    file_size::tree(0.) + file_size::code_least()
+fn wide_first() -> Pixels {
+    file_size::tree() + file_size::code_least()
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -33,9 +35,8 @@ pub(crate) enum Fill {
     Window,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Debug, Serialize, Deserialize)]
 pub(crate) struct Place {
-    pub width: f32,
     pub hidden: bool,
     /// The person has not opened or closed it: it comes by itself with the first thing to show.
     #[serde(default)]
@@ -51,17 +52,6 @@ impl Place {
             hidden: true,
             awaited: true,
             ..Place::default()
-        }
-    }
-}
-
-impl Default for Place {
-    fn default() -> Self {
-        Place {
-            width: PANEL,
-            hidden: false,
-            awaited: false,
-            fill: Fill::Beside,
         }
     }
 }
@@ -95,23 +85,25 @@ fn share(
     if place.fill != Fill::Beside {
         return alone(false);
     }
-    let panel_least = if wide {
-        wide_least()
-    } else {
-        size::panel_least()
+    let both = |panel: Pixels| Columns {
+        chat: true,
+        panel: Some(panel),
     };
-    let chat_least = px(CHAT_LEAST);
-    if room < chat_least + panel_least {
+    let least = part::least();
+    if let Some(part) = chosen {
+        return both((room * part).min(room - least).max(least));
+    }
+    let panel_first = if wide { wide_first() } else { px(PANEL_FIRST) };
+    if room < px(CHAT_FIRST) + panel_first {
         return alone(chat_focused);
     }
-    let usual = if wide { room * (2. / 3.) } else { px(PANEL) };
-    // It takes the empty sides of the chat until the person picks its width.
-    let want = chosen.map_or(usual.max(room - chat_most()), px);
-    let most = (room - chat_least).max(panel_least);
-    Columns {
-        chat: true,
-        panel: Some(want.clamp(panel_least, most)),
-    }
+    let want = if wide {
+        room * (2. / 3.)
+    } else {
+        // It takes the empty sides of the chat.
+        size::panel().max(room - chat_most())
+    };
+    both(want.min(room - px(CHAT_FIRST)))
 }
 
 /// Whether the panel is showing an open file or diff, which widens it.
@@ -145,11 +137,8 @@ pub(crate) fn place(cx: &App) -> Place {
     place.copied().unwrap_or_default()
 }
 
-fn chosen_width(place: Place, wide: bool, cx: &App) -> Option<f32> {
-    if wide {
-        return workspace::kept(FILE_WIDTH, cx);
-    }
-    workspace::kept(LIST_WIDTH, cx).or((place.width != PANEL).then_some(place.width))
+fn width_key(wide: bool) -> &'static str {
+    if wide { FILE_WIDTH } else { LIST_WIDTH }
 }
 
 pub(crate) fn columns(room: Pixels, cx: &App) -> Columns {
@@ -157,10 +146,10 @@ pub(crate) fn columns(room: Pixels, cx: &App) -> Columns {
         layouts.room.set(room);
     }
     let panel = current_area(cx).is_some_and(|area| !docs(area.read(cx)).is_empty());
-    let chat = chats::chat(cx).is_some();
+    let chat = chats::chat(cx).is_some() || chats::chat_comes(cx);
     let place = place(cx);
     let wide = panel && wide_mode(cx);
-    let chosen = chosen_width(place, wide, cx);
+    let chosen = sizes::share(width_key(wide), cx);
     let chat_focused = chats::chat_focused(cx);
     share(place, chat, panel, chat_focused, wide, chosen, room)
 }
@@ -175,6 +164,11 @@ fn shown(cx: &App) -> Columns {
 pub(crate) fn chat_in_sight(cx: &App) -> Option<Doc> {
     let tab = chats::chat(cx).filter(|_| shown(cx).chat)?;
     Some(tab.read(cx).doc.clone())
+}
+
+/// Whether one looks at the panel where the chat, which is still to come, has no room beside it.
+pub(crate) fn panel_alone(cx: &App) -> bool {
+    chats::chat_comes(cx) && !shown(cx).chat
 }
 
 /// Brings the chat in sight, with the keyboard in it.
@@ -208,7 +202,7 @@ pub(crate) fn set_place(change: impl FnOnce(&mut Place), window: &mut Window, cx
 pub(crate) fn bring_panel(cx: &mut App) {
     let key = layout_key(cx);
     let layouts = own::<Layouts>(cx);
-    let fits = layouts.room.get() >= px(CHAT_LEAST) + size::panel_least();
+    let fits = layouts.room.get() >= px(CHAT_FIRST + PANEL_FIRST);
     let Some(place) = layouts.places.get_mut(&key).filter(|p| fits && p.awaited) else {
         return;
     };
@@ -225,15 +219,9 @@ pub(super) fn uncover(window: &mut Window, cx: &mut App) {
     }
 }
 
-pub(crate) fn set_panel_width(to: Pixels, window: &mut Window, cx: &mut App) {
-    let to = to.as_f32();
-    if wide_mode(cx) {
-        workspace::keep(FILE_WIDTH, to, cx);
-        window.refresh();
-    } else {
-        workspace::keep(LIST_WIDTH, to, cx);
-        set_place(|place| place.width = to, window, cx);
-    }
+/// `to` is the part of the page that the panel takes.
+pub(crate) fn set_panel_width(to: Option<f32>, window: &mut Window, cx: &mut App) {
+    sizes::keep(width_key(wide_mode(cx)))(to, window, cx);
 }
 
 pub(crate) fn hide_panel(window: &mut Window, cx: &mut App) {
@@ -270,8 +258,11 @@ pub(crate) fn show_panel(window: &mut Window, cx: &mut App) {
 
 pub(super) fn widen(by: f32, window: &mut Window, cx: &mut App) {
     let now = shown(cx);
+    let room = own::<Layouts>(cx).room.get();
     if let Some(width) = now.panel.filter(|_| now.chat) {
-        set_panel_width(width + px(by * STEP), window, cx);
+        let least = part::least() / room;
+        let to = (width / room + by * STEP).clamp(least, 1. - least);
+        set_panel_width(Some(to), window, cx);
     }
 }
 
@@ -293,76 +284,57 @@ mod tests {
     use super::*;
 
     fn at(room: f32, place: Place, chat_focused: bool) -> Columns {
-        share(
-            place,
-            true,
-            true,
-            chat_focused,
-            false,
-            (place.width != PANEL).then_some(place.width),
-            px(room),
-        )
+        share(place, true, true, chat_focused, false, None, px(room))
+    }
+
+    /// The panel beside the chat, which is there.
+    fn beside(wide: bool, chosen: Option<f32>, room: f32) -> Option<f32> {
+        let all = share(Place::default(), true, true, false, wide, chosen, px(room));
+        all.panel.filter(|_| all.chat).map(|w| w.as_f32().round())
     }
 
     #[test]
     fn the_panel_stands_beside_the_chat_while_both_have_room() {
-        let both = |w: f32| Columns {
-            chat: true,
-            panel: Some(px(w)),
-        };
-        let wide = Place {
-            width: 900.,
-            ..Place::default()
-        };
-        assert_eq!(at(1020., Place::default(), true), both(PANEL));
-        assert_eq!(
-            at(1200., Place::default(), true),
-            both(1200. - f32::from(chat_most())),
-            "panel takes the empty sides beyond the chat's largest width"
-        );
-        assert_eq!(
-            at(1200., wide, true),
-            both(780.),
-            "the chat keeps its least"
-        );
-        let narrow = Place {
-            width: 410.,
-            ..Place::default()
-        };
-        assert_eq!(at(1600., narrow, true), both(410.), "a picked width stays");
-        assert_eq!(at(820., Place::default(), false), both(400.));
+        let empty_sides = 1400. - f32::from(chat_most());
+        for (wide, chosen, room, panel) in [
+            (false, None, 1020., Some(420.)),
+            (false, None, 1400., Some(empty_sides)),
+            (false, None, 820., Some(400.)),
+            (false, None, 819., None),
+            (true, None, 1350., Some(900.)),
+            (true, None, 1140., Some(720.)),
+            (true, None, 900., None),
+        ] {
+            assert_eq!(beside(wide, chosen, room), panel, "{wide} {room}");
+        }
     }
 
     #[test]
-    fn a_file_widens_the_panel_to_two_thirds_and_takes_the_whole_page_when_narrow() {
-        let p = Place::default();
-        let wide = share(p, true, true, false, true, None, px(1350.));
-        assert!(wide.chat);
-        assert_eq!(wide.panel, Some(px(900.)));
-        let clamped = share(p, true, true, false, true, None, px(1140.));
-        assert!(clamped.chat);
-        assert_eq!(clamped.panel, Some(px(720.)), "chat keeps its 420 px least");
-        let saved = share(p, true, true, false, true, Some(650.), px(1350.));
-        assert_eq!(saved.panel, Some(px(650.)));
-        let narrow = share(p, true, true, false, true, None, px(900.));
-        assert_eq!(
-            narrow,
-            Columns {
-                chat: false,
-                panel: Some(px(900.))
+    fn a_dragged_panel_is_any_part_of_any_room_down_to_its_least() {
+        let least = part::least().as_f32();
+        for wide in [false, true] {
+            for (part, room, panel) in [
+                (0.5, 1600., 800.),
+                (0.5, 700., 350.),
+                (0.01, 1600., least),
+                (0.99, 1600., 1600. - least),
+            ] {
+                assert_eq!(beside(wide, Some(part), room), Some(panel), "{part} {room}");
             }
-        );
+        }
     }
 
     #[test]
     fn a_place_saved_before_stays_as_it_was() {
-        let old: Place = serde_json::from_str(r#"{"width":500.0,"hidden":false}"#).unwrap();
-        let as_was = Place {
-            width: 500.,
-            ..Place::default()
-        };
-        assert_eq!(old, as_was);
-        assert!(!old.awaited);
+        let old: Place = serde_json::from_str(r#"{"width":500.0,"hidden":true}"#).unwrap();
+        let hidden = true;
+        assert_eq!(
+            old,
+            Place {
+                hidden,
+                ..Place::default()
+            }
+        );
     }
 
     #[test]
@@ -382,15 +354,8 @@ mod tests {
         };
         assert_eq!(at(1200., place(true, Fill::Beside), false).panel, None);
         assert!(!at(1200., place(false, Fill::Page), true).chat);
-        let no_chat = share(
-            place(true, Fill::Beside),
-            false,
-            true,
-            false,
-            false,
-            None,
-            px(500.),
-        );
+        let hidden = place(true, Fill::Beside);
+        let no_chat = share(hidden, false, true, false, false, None, px(500.));
         assert_eq!(no_chat.panel, Some(px(500.)), "nothing else to show");
     }
 }

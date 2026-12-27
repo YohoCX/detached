@@ -117,7 +117,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
 }
 
 fn register_actions(cx: &mut App) -> Vec<Registration> {
-    use actions::Group::{Vcs, View};
     use actions::register;
     let has_repo = |cx: &App| {
         dock::active_repo(cx).is_some() || !Workspace::get(cx).session_repos().is_empty()
@@ -143,8 +142,6 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
         actions::register_when(
             cx,
             "vcs.update",
-            "Update Project (Pull)",
-            Vcs,
             has_repo,
             targeted("Choose checkout to update", |r, cx| {
                 sync::sync_one(Kind::Pull, r, cx)
@@ -153,112 +150,60 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
         actions::register_when(
             cx,
             "vcs.fetch",
-            "Fetch",
-            Vcs,
             has_repo,
             targeted("Choose checkout to fetch", |r, cx| {
                 sync::sync_one(Kind::Fetch, r, cx)
             }),
         ),
-        actions::register_when(
-            cx,
-            "vcs.fetchAll",
-            "Fetch All Repositories",
-            Vcs,
-            has_session_repos,
-            |_, cx| sync::sync_repos(Kind::Fetch, cx),
-        ),
-        actions::register_when(
-            cx,
-            "vcs.pullAll",
-            "Pull All Repositories",
-            Vcs,
-            has_session_repos,
-            |_, cx| sync::sync_repos(Kind::Pull, cx),
-        ),
-        actions::register_when(
-            cx,
-            "vcs.checkout",
-            "Checkout Branch…",
-            Vcs,
-            has_writable_repo,
-            |w, cx| {
-                if branches::is_open(w, cx) {
-                    crate::window::sink(w, cx);
-                } else {
-                    dock::with_active_repo(
-                        "Choose checkout for branch",
-                        |r, w, cx| branches::open_for(Intent::Checkout, Some(r), w, cx),
-                        w,
-                        cx,
-                    );
-                }
-            },
-        ),
-        actions::register_when(
-            cx,
-            "vcs.newBranch",
-            "New Branch…",
-            Vcs,
-            has_writable_repo,
-            |w, cx| {
+        actions::register_when(cx, "vcs.fetchAll", has_session_repos, |_, cx| {
+            sync::sync_repos(Kind::Fetch, cx)
+        }),
+        actions::register_when(cx, "vcs.pullAll", has_session_repos, |_, cx| {
+            sync::sync_repos(Kind::Pull, cx)
+        }),
+        actions::register_when(cx, "vcs.checkout", has_writable_repo, |w, cx| {
+            if branches::is_open(w, cx) {
+                crate::window::sink(w, cx);
+            } else {
                 dock::with_active_repo(
-                    "Choose checkout for new branch",
-                    |r, w, cx| branches::open_for(Intent::New, Some(r), w, cx),
+                    "Choose checkout for branch",
+                    |r, w, cx| branches::open_for(Intent::Checkout, Some(r), w, cx),
                     w,
                     cx,
                 );
-            },
-        ),
-        actions::register_when(
-            cx,
-            "vcs.deleteBranch",
-            "Delete Branch…",
-            Vcs,
-            has_writable_repo,
-            |w, cx| {
-                dock::with_active_repo(
-                    "Choose checkout to delete branch",
-                    |r, w, cx| branches::open_for(Intent::Delete, Some(r), w, cx),
-                    w,
-                    cx,
-                );
-            },
-        ),
+            }
+        }),
+        actions::register_when(cx, "vcs.newBranch", has_writable_repo, |w, cx| {
+            dock::with_active_repo(
+                "Choose checkout for new branch",
+                |r, w, cx| branches::open_for(Intent::New, Some(r), w, cx),
+                w,
+                cx,
+            );
+        }),
+        actions::register_when(cx, "vcs.deleteBranch", has_writable_repo, |w, cx| {
+            dock::with_active_repo(
+                "Choose checkout to delete branch",
+                |r, w, cx| branches::open_for(Intent::Delete, Some(r), w, cx),
+                w,
+                cx,
+            );
+        }),
         actions::register_when(
             cx,
             "vcs.prune",
-            "Prune Remote Branches",
-            Vcs,
             has_writable_repo,
             targeted("Choose checkout to prune", sync::prune),
         ),
-        actions::register_when(
-            cx,
-            "vcs.pruneAll",
-            "Prune All Repositories",
-            Vcs,
-            has_writable_session_repos,
-            |_, cx| sync::prune_repos(cx),
-        ),
-        register(cx, "app.settings", "Settings…", View, |w, cx| {
+        actions::register_when(cx, "vcs.pruneAll", has_writable_session_repos, |_, cx| {
+            sync::prune_repos(cx)
+        }),
+        register(cx, "app.settings", |w, cx| {
             window::sink(w, cx);
             settings::open(cx, "appearance");
         }),
-        register(
-            cx,
-            "workspace.switch",
-            "Switch Workspace or Host",
-            View,
-            places::toggle,
-        ),
-        register(
-            cx,
-            "remote.connect",
-            "Connect to a Host…",
-            View,
-            crate::remote::open_connect,
-        ),
+        register(cx, "workspace.switch", places::toggle),
+        register(cx, "remote.connect", crate::remote::open_connect),
     ]
 }
 

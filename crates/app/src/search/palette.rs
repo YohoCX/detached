@@ -27,7 +27,7 @@ gpui_kit::actions!(
 );
 
 use super::{Mode, Search, at_rev, close, mode, open, open_tabs, scope};
-use crate::actions::{self, Action, Group, Registration};
+use crate::actions::{self, Action, Registration};
 use crate::dock::RecentTab;
 use crate::keymap;
 use crate::repos::{CheckoutTarget, RepoScope};
@@ -238,26 +238,16 @@ impl Palette {
             KeyBinding::new("alt-enter", AttachExternalDoc, Some("Palette")),
             KeyBinding::new("alt-enter", AttachExternalDoc, Some("Palette > Input")),
         ]);
-        let mut reg = |id, group, mode: Mode| {
-            actions::register(cx, id, mode.title(), group, move |_, cx| open(mode, cx))
-        };
+        let mut reg = |id, mode: Mode| actions::register(cx, id, move |_, cx| open(mode, cx));
         let actions = vec![
-            reg("search.everywhere", Group::Search, Mode::Everywhere),
-            reg("file.goto", Group::Search, Mode::File),
-            reg("action.find", Group::Search, Mode::Action),
-            reg("vcs.popup", Group::Vcs, Mode::Vcs),
-            reg("file.recent", Group::Navigate, Mode::Recent),
-            reg("session.switch", Group::View, Mode::Session),
-            actions::register(cx, "tabs.switcher", "Switch tab", Group::View, |_, cx| {
-                open_tabs(1, cx)
-            }),
-            actions::register(
-                cx,
-                "tabs.switcherBack",
-                "Switch tab backward",
-                Group::View,
-                |_, cx| open_tabs(-1, cx),
-            ),
+            reg("search.everywhere", Mode::Everywhere),
+            reg("file.goto", Mode::File),
+            reg("action.find", Mode::Action),
+            reg("vcs.popup", Mode::Vcs),
+            reg("file.recent", Mode::Recent),
+            reg("session.switch", Mode::Session),
+            actions::register(cx, "tabs.switcher", |_, cx| open_tabs(1, cx)),
+            actions::register(cx, "tabs.switcherBack", |_, cx| open_tabs(-1, cx)),
         ];
         Palette {
             scope: Workspace::get(cx).scope().id().clone(),
@@ -306,7 +296,8 @@ impl Palette {
         }
         let previous = self.mode;
         if mode != self.mode {
-            if self.mode.is_none()
+            // The words that found a command are not for what it opens.
+            if matches!(self.mode, None | Some(Mode::Action))
                 || matches!(
                     mode,
                     Some(Mode::Checkout(_, _) | Mode::Session | Mode::Tabs | Mode::Vcs)
@@ -332,6 +323,7 @@ impl Palette {
             let by = owned::<Search>(cx).map_or(0, |s| s.tab_step.take());
             self.step(by, window, cx);
         }
+        self.recent.clear();
         self.sync(window, cx);
     }
 
@@ -339,13 +331,13 @@ impl Palette {
     /// recent files and branches.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let repo_scope = scope(cx);
-        self.recent.clear();
         self.recent_load = None;
         let w = Workspace::get(cx);
         if w.scope().id() != &self.scope {
             self.scope = w.scope().id().clone();
             self.asked = None;
             self.seq += 1;
+            self.recent.clear();
             self.files.clear();
             self.file_load = None;
             self.branch_repos.clear();
@@ -574,7 +566,7 @@ impl Palette {
                     .into_iter()
                     .filter(|g| !g.hits.is_empty() || g.error.is_some())
                     .collect(),
-                Err(detached_core::error::Error::Cancelled) => return,
+                Err(detached_core::error::Error::Cancelled) => vec![],
                 Err(e) => vec![detached_core::ext_docs::ProviderHits {
                     provider: String::new(),
                     provider_name: "External docs".into(),
@@ -600,6 +592,7 @@ impl Palette {
                         }
                     }
                     this.ext_docs = found;
+                    this.ext_docs_load = None;
                     cx.notify();
                 }
             });

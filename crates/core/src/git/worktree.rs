@@ -15,16 +15,16 @@ use serde::Deserialize;
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::runner::{DRAIN, Kind, Opts, out, run};
-use crate::git::{arg, files, locked, pull};
-use crate::hash::sha256_hex;
+use crate::git::{arg, locked, pull};
 use crate::said::{FETCH_FAILED, Refusal};
 use crate::state::{AppState, Cancel};
 use crate::store::{self, RepoStore};
-use crate::types::RepoInfo;
 use crate::{os, plugins, secrets};
 
+mod place;
 mod preview;
 mod remove;
+pub use place::{place, root};
 use preview::NEW;
 pub(crate) use preview::preview_at;
 pub use preview::{Preview, preview};
@@ -48,20 +48,6 @@ pub struct Recipe {
     pub teardown: Option<String>,
     #[serde(skip)]
     pub(crate) provider: Option<plugins::Plugin>,
-}
-
-/// Where `main`'s managed worktrees go: `<folder>/worktrees/<repo>` for a folder that holds repos,
-/// `<data>/worktrees/<repo>-<hash>` for a folder that is the repo.
-pub fn root(data: &Path, main: &Path, folder: &Path) -> PathBuf {
-    match main.strip_prefix(folder) {
-        Ok(rel) if !rel.as_os_str().is_empty() => folder.join("worktrees").join(rel),
-        _ => {
-            let hash = sha256_hex(main.as_os_str().as_encoded_bytes());
-            let name = main.file_name().unwrap_or_default().to_string_lossy();
-            data.join("worktrees")
-                .join(format!("{name}-{}", &hash[..8]))
-        }
-    }
 }
 
 #[derive(Debug, Default)]
@@ -102,57 +88,6 @@ pub(crate) fn all_linked(env: &Env, repo: &Path) -> Result<Vec<Linked>> {
             (!tree.path.as_os_str().is_empty()).then_some(tree)
         })
         .collect())
-}
-
-/// Adds the linked worktrees of the mains in `repos` that the folder scan missed, points each at
-/// its main and names it by its path below its main's root or, in a folder named alike, its branch.
-pub fn add_linked(state: &AppState, repos: &mut Vec<RepoInfo>, excluded: &[String]) {
-    let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.into());
-    let mains: Vec<_> = repos
-        .iter()
-        .filter(|r| r.worktree_of.is_none() && Path::new(&r.path).join(".git/worktrees").is_dir())
-        .cloned()
-        .collect();
-    if mains.is_empty() {
-        return;
-    }
-    let known: Vec<_> = repos.iter().map(|r| canon(Path::new(&r.path))).collect();
-    let env = state.env();
-    for main in mains {
-        let Ok(trees) = linked(&env, Path::new(&main.path)) else {
-            continue;
-        };
-        let root = canon(&root(
-            &state.data_dir,
-            Path::new(&main.path),
-            Path::new(&main.folder),
-        ));
-        for tree in trees.into_iter().filter(|t| t.prunable.is_none()) {
-            let real = canon(&tree.path);
-            let below = real.strip_prefix(&root).ok();
-            let name = below.map(|p| p.to_string_lossy().into_owned());
-            match known.iter().position(|k| *k == real) {
-                Some(i) => {
-                    repos[i].worktree_of = Some(main.path.clone());
-                    repos[i].name = name.unwrap_or(repos[i].name.clone());
-                }
-                None => {
-                    let path = tree.path.display().to_string();
-                    if !excluded.contains(&path) {
-                        let at = RepoInfo::at(&path);
-                        let alike = at.name == files::folder_name(&main.path);
-                        let own = tree.branch.filter(|_| alike);
-                        repos.push(RepoInfo {
-                            name: name.or(own).unwrap_or(at.name),
-                            folder: main.folder.clone(),
-                            worktree_of: Some(main.path.clone()),
-                            ..at
-                        });
-                    }
-                }
-            }
-        }
-    }
 }
 
 /// The recipe of `repo`'s store; an empty one without it, an error while it is not accepted.
@@ -313,8 +248,7 @@ pub(crate) fn prepare(
     branch: &str,
 ) -> Result<(PathBuf, Recipe)> {
     check_branch(state, repo, branch)?;
-    let root = root(&state.data_dir, main, folder);
-    let path = root.join(branch);
+    let path = place(&state.data_dir, main, folder, branch);
     check_managed_destination(state, folder, &path)?;
     Ok((path, checked_recipe(state, repo)?))
 }

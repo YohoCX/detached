@@ -22,7 +22,7 @@ pub(super) struct RunForm {
     pub(super) repo: String,
     project: Project,
     github: bool,
-    branch: String,
+    branch: Option<String>,
     workflows: Vec<Workflow>,
     workflow: usize,
     vars: Vec<RunVariable>,
@@ -55,16 +55,22 @@ impl Pipelines {
         branch_pick("Branch", &self.scope, Some(&form.repo), |b, _| {
             short_names(b)
         })
-        .here(Chosen::Branch(form.branch.clone()))
+        .here(Chosen::Branch(self.run_branch(form, cx)))
         .other("Find a branch or type a tag")
         .open(on_pick, window, cx);
     }
 
     fn set_run_branch(&mut self, branch: String, cx: &mut Context<Self>) {
         if let Some(form) = &mut self.run {
-            form.branch = branch;
+            form.branch = Some(branch);
         }
         cx.notify();
+    }
+
+    /// The branch chosen, else the one the repository is on, which may be read after the form opens.
+    fn run_branch(&self, form: &RunForm, cx: &App) -> String {
+        let on = || Repo::get_in(cx, self.scope.id(), &form.repo)?.branch();
+        form.branch.clone().or_else(on).unwrap_or_default()
     }
 
     fn read_run_options(&self, repo: &str, cx: &App) -> Task<Result<Option<PipelineRunOptions>>> {
@@ -138,10 +144,8 @@ impl Pipelines {
                         this.note = Some(this.setup_note_text(&repo, cx));
                     }
                     Ok(Some(form)) => {
-                        let branch = Repo::get_in(cx, this.scope.id(), &repo)
-                            .and_then(Repo::status)
-                            .and_then(|s| s.branch.clone())
-                            .unwrap_or_default();
+                        let branch =
+                            Repo::get_in(cx, this.scope.id(), &repo).and_then(Repo::branch);
                         this.note = None;
                         this.mount_run_form(repo, form, branch, window, cx);
                     }
@@ -179,11 +183,11 @@ impl Pipelines {
         &mut self,
         repo: String,
         form: PipelineRunOptions,
-        branch: String,
+        branch: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(left) = self.left.take().filter(|left| left.repo == repo) {
+        if let Some(left) = self.left.take_if(|left| left.repo == repo) {
             self.run = Some(left);
             return;
         }
@@ -223,7 +227,7 @@ impl Pipelines {
         }
         let repo = f.repo.clone();
         let project = f.project.clone();
-        let branch = f.branch.clone();
+        let branch = self.run_branch(f, cx);
         let workflow = f
             .workflows
             .get(f.workflow)
@@ -256,7 +260,7 @@ impl Pipelines {
     }
 
     pub(super) fn run_sheet(&self, f: &RunForm, cx: &mut Context<Self>) -> AnyElement {
-        let blank = f.branch.is_empty();
+        let blank = self.run_branch(f, cx).is_empty();
         let can_submit = !self.busy && !blank && (!f.github || !f.workflows.is_empty());
         let close_this = cx.weak_entity();
         let close = move |_: &mut Window, cx: &mut App| {
@@ -313,7 +317,7 @@ impl Pipelines {
     }
 
     fn run_branch_field(&self, f: &RunForm, cx: &mut Context<Self>) -> AnyElement {
-        let pick = branch_button("run.branch", &f.branch)
+        let pick = branch_button("run.branch", &self.run_branch(f, cx))
             .on_click(cx.listener(|this, _, window, cx| this.choose_run_branch(window, cx)));
         named("Branch", row().child(pick)).into_any_element()
     }
@@ -382,7 +386,7 @@ impl Pipelines {
             .gap(space::XS)
             .child(small(heading).dim())
             .children(vars)
-            .child(row().child(add))
+            .child(row().ml(-space::WORDS).child(add))
             .into_any_element()
     }
 }

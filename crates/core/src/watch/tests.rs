@@ -117,6 +117,8 @@ impl T {
                 all.refs.entry(repo).or_default().extend(moved);
             }
             all.files.extend(b.files);
+            all.gone.extend(b.gone);
+            all.remotes.extend(b.remotes);
         }
         all
     }
@@ -291,7 +293,9 @@ fn a_linked_worktree_commit_marks_it_and_a_ref_moved_in_the_main_repo_marks_both
         moved(&["main", "wt"], &[Some("refs/heads/side")], &t)
     );
     let b = t.after(|| t.git("wt", &["branch", "topic/one"]));
-    assert!(b.refs[&t.path("main")].contains(&Some("refs/heads/topic/one".into())));
+    // Linux may tell of the new folder alone: some ref moved.
+    let refs = &b.refs[&t.path("main")];
+    assert!(refs.contains(&Some("refs/heads/topic/one".into())) || refs.contains(&None));
     let b = t.after(|| {
         let server = "refs/remotes/origin/main";
         t.git("wt", &["symbolic-ref", "refs/remotes/origin/HEAD", server]);
@@ -326,6 +330,26 @@ fn the_apps_own_refs_mark_nothing_while_a_branch_still_does() {
     let b = t.after(|| t.git("wt", &["update-ref", "refs/heads/detached", "HEAD"]));
     let branch = [Some("refs/heads/detached")];
     assert_eq!(b.refs, moved(&["main", "wt"], &branch, &t));
+}
+
+#[test]
+fn a_change_of_the_config_marks_each_worktree_and_the_remotes_only_by_theirs() {
+    let t = T::new(&["main"]);
+    t.git(
+        "main",
+        &["worktree", "add", "-q", "-b", "side", &t.path("wt")],
+    );
+    t.watch(None);
+    let add = ["remote", "add", "origin", "https://example.com/a.git"];
+    let b = t.after(|| t.git("wt", &add));
+    assert_eq!(b.remotes, set(&["main", "wt"], &t));
+    let b = t.after(|| t.git("main", &["config", "branch.side.remote", "origin"]));
+    assert_eq!(
+        (b.repos, b.remotes),
+        (set(&["main", "wt"], &t), set(&[], &t))
+    );
+    let b = t.after(|| t.git("main", &["remote", "remove", "origin"]));
+    assert_eq!(b.remotes, set(&["main", "wt"], &t));
 }
 
 #[test]
@@ -505,6 +529,17 @@ fn a_worktree_over_the_cap_is_not_watched_and_its_git_directory_is() {
     assert_eq!(t.after(|| t.commit("big")).repos, set(&["big"], &t));
 }
 
+#[test]
+fn a_folder_that_went_while_the_watches_were_set_again_is_told_of() {
+    let t = T::new(&["gone"]);
+    t.watch(Some("gone"));
+    let repos = discover(&[t.sb.path("ws").display().to_string()], &[]);
+    let gone = t.path("gone");
+    fs::remove_dir_all(&gone).unwrap();
+    t.w.set(&repos, std::slice::from_ref(&gone));
+    t.until(|b| b.gone.contains(&gone));
+}
+
 /// Step 0's Windows rows: under live watches each succeeds and the watcher goes on.
 #[test]
 fn folders_renamed_moved_and_deleted_under_live_watches() {
@@ -522,10 +557,11 @@ fn folders_renamed_moved_and_deleted_under_live_watches() {
         fs::remove_dir_all(src.join("d3")).unwrap();
     });
     assert_eq!(b.repos, set(&["cur"], &t));
-    t.after(|| {
+    let b = t.after(|| {
         fs::remove_dir_all(t.dir("gone")).unwrap();
         fs::rename(t.dir("moved"), t.dir("moved2")).unwrap();
     });
+    assert!(b.gone.contains(&t.path("gone")));
     t.git("sw", &["switch", "-qc", "dirs"]);
     t.write("sw", "deep/a/f");
     t.git("sw", &["add", "-A"]);

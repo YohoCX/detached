@@ -11,6 +11,7 @@ use kit::controls::dot;
 use kit::patterns::{ListRow, list_row};
 use kit::tokens::ICON_SMALL;
 
+use super::{CardKind, cards, display_name};
 use crate::{chat, util};
 
 const LAST: usize = 8;
@@ -46,9 +47,12 @@ pub(super) fn rows(cx: &App) -> Vec<ListRow> {
         return vec![];
     };
     let members = members(inbox, cx);
-    let name = |id: &str| match id {
-        DETACHED => "Detached".into(),
-        id => chat::name_of(id, cx),
+    let mut workers = cards(cx);
+    workers.retain(|card| card.kind == CardKind::Worker);
+    let name = |id: &str| match workers.iter().find(|card| card.key == id) {
+        _ if id == DETACHED => "Detached".into(),
+        Some(card) => display_name(card, None, cx),
+        None => chat::name_of(id, cx),
     };
     let mut told: Vec<_> = members
         .iter()
@@ -65,7 +69,7 @@ pub(super) fn rows(cx: &App) -> Vec<ListRow> {
             format!("{} to {}", name(&m.from), name(to)),
         )
         .leading(dot(tone, word))
-        .under(util::clip(&short_ids(m.text.trim()), 160))
+        .under(util::clip(&short_ids(m.said()), 160))
     });
     let here = |repo: &str| w.session_repos().iter().any(|r| r.path == repo);
     let waits = inbox

@@ -171,7 +171,7 @@ impl Render for Name {
             .act(
                 button("places.name.go", go)
                     .main()
-                    .disabled(empty)
+                    .grey(empty.then_some("Give it a name first"))
                     .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
             );
         div()

@@ -11,7 +11,9 @@ use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::{App, Global, Subscription};
 
-use super::{Interests, StatusKey, WatchPath, interests, publish, refs_moved, status_in};
+use super::{
+    Interests, StatusKey, WatchPath, interests, mr_remote, publish, refs_moved, status_in,
+};
 use crate::activity::{Level, Notice};
 use crate::blocking;
 use crate::calls::ScopeId;
@@ -99,6 +101,7 @@ impl Watched {
                                 folder: path.clone(),
                                 worktree_of: None,
                                 read_only: false,
+                                held: false,
                             });
                         repo(&entry.scope, &info, true);
                     }
@@ -204,25 +207,34 @@ pub(super) fn follow(cx: &mut App) {
             let watch = cx.global_mut::<Watch>();
             (watch.busy, watch.skipped) = (false, skipped);
             let before = watch.applied.replace(want.clone());
-            if want == current {
-                for path in &want.worktrees {
-                    for target @ (scope, repo) in &want.targets[path] {
-                        if before.as_ref().is_none_or(|b| {
-                            !b.worktrees.contains(path) || !b.targets[path].contains(target)
-                        }) {
-                            status_in(cx, scope, repo).detach();
-                        }
+            // What changed before it was watched is read now, also when more is wanted by now.
+            for path in want.worktrees.intersection(&current.worktrees) {
+                for target @ (scope, repo) in
+                    want.targets[path].intersection(&current.targets[path])
+                {
+                    if before.as_ref().is_none_or(|b| {
+                        !b.worktrees.contains(path) || !b.targets[path].contains(target)
+                    }) {
+                        status_in(cx, scope, repo).detach();
                     }
                 }
-                for (path, scopes) in &want.files {
-                    for scope in scopes {
-                        if before
-                            .as_ref()
-                            .and_then(|b| b.files.get(path))
-                            .is_none_or(|scopes| !scopes.contains(scope))
-                        {
-                            publish(cx, scope, [On::File(path.clone())].into());
-                        }
+            }
+            let new = match &before {
+                Some(before) => want.dirs.difference(&before.dirs).cloned().collect(),
+                None => want.dirs.clone(),
+            };
+            dirs_changed(&new, cx);
+            for (path, scopes) in &want.files {
+                let Some(now) = current.files.get(path) else {
+                    continue;
+                };
+                for scope in scopes.intersection(now) {
+                    if before
+                        .as_ref()
+                        .and_then(|b| b.files.get(path))
+                        .is_none_or(|scopes| !scopes.contains(scope))
+                    {
+                        publish(cx, scope, [On::File(path.clone())].into());
                     }
                 }
             }
@@ -256,6 +268,9 @@ pub(super) fn changed(cx: &mut App, b: Batch) {
         };
         watch_notice(body, cx);
     }
+    if !b.gone.is_empty() {
+        super::rescan(cx);
+    }
     let want = Watched::new(cx);
     let targets = |path| want.targets.get(path).into_iter().flatten();
     for (scope, repo) in b.repos.iter().flat_map(targets) {
@@ -266,6 +281,9 @@ pub(super) fn changed(cx: &mut App, b: Batch) {
             refs_moved(cx, scope, repo, moved);
         }
     }
+    for (_, repo) in b.remotes.iter().flat_map(targets) {
+        mr_remote(cx, repo.clone());
+    }
     for path in b.files {
         if let Some(scopes) = want.files.get(&path) {
             for scope in scopes {
@@ -274,19 +292,19 @@ pub(super) fn changed(cx: &mut App, b: Batch) {
         }
     }
     if !b.dirs.is_empty() {
-        let callbacks: Vec<_> = cx
-            .try_global::<DirWatchers>()
-            .into_iter()
-            .flat_map(|w| &w.0)
-            .filter(|(dir, _)| b.dirs.contains(dir))
-            .map(|(_, f)| f.clone())
-            .collect();
-        for f in callbacks {
-            f(cx);
-        }
+        dirs_changed(&b.dirs, cx);
         if !crate::plugins::dev_dirs(cx).is_disjoint(&b.dirs) {
             crate::plugins::dev_changed(cx, b.dirs);
         }
+    }
+}
+
+fn dirs_changed(dirs: &BTreeSet<String>, cx: &mut App) {
+    let all = cx.try_global::<DirWatchers>().into_iter();
+    let of = all.flat_map(|w| &w.0).filter(|(dir, _)| dirs.contains(dir));
+    let callbacks: Vec<_> = of.map(|(_, f)| f.clone()).collect();
+    for f in callbacks {
+        f(cx);
     }
 }
 

@@ -74,7 +74,8 @@ Driving the app: run `make drive` in the background; once it prints `ready <sock
 one in /tmp when that path is too long for a socket), each `echo '<command>' | nc -U <sock>` answers
 one JSON line, `{"ok": …}` or `{"error": "…"}`:
 `shot <name>` (the PNG's path), `tree` (visible elements: id, role, label, value, bounds),
-`click <id>`, `hover <id>` (its tip comes up), `type <text>`, `key <chord> [<chord>…]`, `act <action>` (`text.increase`), `scroll <id> <dy>` (dy > 0 goes down), `pinch <id> <delta>` (0.5 enlarges by half),
+`click <id>`, `hover <id>` (its tip comes up), `type <text>`, `key <chord> [<chord>…]`, `act <action>` (`text.increase`), `scroll <id> <dy>` (dy > 0 goes down),
+`pinch <id> <delta>` (0.5 enlarges by half), `drag <x> <y> <to x> <to y>`,
 `wait <id|text>` (30 s), `resize <w> <h>`, `mode light|dark`,
 `frame macos|windows|bare` (whose window buttons it has), `window main|<n>|over` (which window the next commands go to:
 the first, the nth one opened, or the small one where an ask is answered over other apps), `quit`. An id is `name` or `name:3`;
@@ -178,9 +179,11 @@ bundle's `LSHandlerRank`) make Detached their default app.
 - Core: unit tests next to the code, temp repos through `git::testutil::Sandbox`, no network
   except the local fakes.
 - Kernel: unit tests next to the code, in GPUI's test context without a window, on GPUI's clock.
-- Native UI: `crates/app/tests/<vertical>.rs` with the kit's headless harness, real git, the forge
-  fake. They link as one binary: a new file gets its `mod` line in `tests/all.rs`. A new behavior
-  gets a test unless it would be expensive; say so in the commit.
+- Native UI: `crates/app/tests/person/<area>.rs`, by the rules of docs/TESTING.md: real git, the fakes, found by the
+  words on the screen and pressed with the mouse, here, in another workspace and on another machine. A new behavior
+  gets a test unless it would be expensive; say so in the commit. A test of a mended fault is seen red without the mend.
+- The tests of the binary `all` (`crates/app/tests/<vertical>.rs`) are the old ones: none is added, and each goes when a
+  new one does the same.
 - docs/ABILITIES.md names the test of each thing a person can do. A change that alters what an
   ability's test asserts needs the owner's word, and a new ability brings its line.
 - Tests and agents never touch the real config directory: `Sandbox` has a temp one and `make smoke`

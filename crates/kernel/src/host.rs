@@ -3,6 +3,7 @@
 //! 10 s; phase two runs the query again over a new snapshot on the pool.
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::time::Duration;
 
 use detached_core::backend::Kind;
@@ -211,7 +212,7 @@ impl Identity {
             }
         };
         all.iter()
-            .find(|r| r.path == target)
+            .find(|r| Path::new(&r.path) == Path::new(target))
             .map(|r| (*r).clone())
             .ok_or_else(|| match list() {
                 l if l.is_empty() => format!("{target} is not a repo of this session."),

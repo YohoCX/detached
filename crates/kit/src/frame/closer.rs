@@ -1,7 +1,9 @@
 use gpui_kit::{
-    App, DispatchPhase, IntoElement, PinchEvent, Pixels, Point, ScrollEvent, Styled, TouchPhase,
-    Window, canvas, point, px,
+    App, DispatchPhase, IntoElement, PinchEvent, Point, ScrollEvent, Styled, TouchPhase, Window,
+    canvas,
 };
+
+use crate::basis::inside;
 
 const MOST: f32 = 4.;
 /// Glyphs are drawn anew at every size, so sizes go in steps.
@@ -89,11 +91,79 @@ fn stepped(raw: f32) -> f32 {
     STEP.powf((raw.ln() / STEP.ln()).round()).min(MOST)
 }
 
-/// `at`, moved so that nothing beside the picture shows.
-fn inside(at: Point<Pixels>, by: f32, window: &Window) -> Point<Pixels> {
-    let most = window.viewport_size().map(|v| v * (1. - 1. / by));
-    point(
-        at.x.clamp(px(0.), most.width),
-        at.y.clamp(px(0.), most.height),
-    )
+#[cfg(test)]
+mod tests {
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{
+        InputEvent, ParentElement, Pixels, ScrollDelta, TestAppContext, VisualTestContext, div,
+        point, px, size,
+    };
+
+    use super::*;
+    use crate::controls::button;
+    use crate::stage::stage;
+
+    fn sends(cx: &mut VisualTestContext, event: impl InputEvent) {
+        cx.update(|w, cx| {
+            w.dispatch_event(event.to_platform_input(), cx);
+            w.render_frame(cx);
+        });
+    }
+
+    fn pinches(cx: &mut VisualTestContext, position: Point<Pixels>, delta: f32) {
+        let event = PinchEvent {
+            position,
+            delta,
+            ..Default::default()
+        };
+        sends(cx, event);
+    }
+
+    fn scrolls(cx: &mut VisualTestContext, x: f32, y: f32) {
+        let event = ScrollEvent {
+            position: point(px(300.), px(200.)),
+            delta: ScrollDelta::Pixels(point(px(x), px(y))),
+            ..Default::default()
+        };
+        sends(cx, event);
+    }
+
+    fn picture(cx: &mut VisualTestContext) -> (f32, Point<Pixels>) {
+        cx.update(|w, _| w.magnification())
+    }
+
+    #[gpui_kit::test]
+    fn a_picture_grows_under_the_fingers_and_stays_inside_the_window(cx: &mut TestAppContext) {
+        let mut cx = stage(cx, |window, cx| {
+            let there = div().absolute().top(px(120.)).left(px(200.));
+            div()
+                .child(closer(None, window, cx))
+                .child(there.child(button("there", "There")))
+        });
+        let cx = &mut cx;
+        cx.simulate_resize(size(px(1400.), px(900.)));
+        let there = |cx: &mut VisualTestContext| cx.update(|w, _| w.find("there").bounds());
+        scrolls(cx, 0., -50.);
+        assert_eq!(picture(cx), (1., Point::default()));
+        let before = there(cx);
+        pinches(cx, before.center(), 1.);
+        let (by, at) = picture(cx);
+        assert!((1.9..2.1).contains(&by), "{by}");
+        let moved = (before.center() - at).map(|v| v * by) - before.center();
+        assert!(
+            moved.x.abs() < px(2.) && moved.y.abs() < px(2.),
+            "{moved:?}"
+        );
+
+        scrolls(cx, -40., -10.);
+        assert_eq!(picture(cx).1, at + point(px(40.), px(10.)));
+        let edge = |x: f32, y: f32, by: f32| point(px(x), px(y)).map(|v| v * (1. - 1. / by));
+        scrolls(cx, -9000., -9000.);
+        assert_eq!(picture(cx).1, edge(1400., 900., by));
+        cx.simulate_resize(size(px(900.), px(600.)));
+        assert_eq!(picture(cx).1, edge(900., 600., by));
+
+        pinches(cx, Point::default(), -0.9);
+        assert_eq!(picture(cx), (1., Point::default()));
+    }
 }

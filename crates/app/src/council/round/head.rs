@@ -8,15 +8,26 @@ use kit::basis::{heading, tiny};
 use kit::controls::{dot, icon_button, item, menu, menu_button, segmented, select, tip};
 
 use super::super::finding::{ended, ending, found};
+use super::super::live::waits;
 use super::*;
 
-fn record_participant_label(p: &RecordParticipant, runs: bool) -> String {
+fn record_participant_label(
+    p: &RecordParticipant,
+    runs: bool,
+    council: Option<&live::Council>,
+    cx: &App,
+) -> String {
+    let rests = || {
+        let council = council?;
+        let l = council.live.iter().find(|l| l.name == p.name)?;
+        waits(council, l, cx)
+    };
     let state = match p.status {
-        Status::Queued | Status::Running if !runs => "did not finish",
-        Status::Queued => "queued",
-        Status::Running => "running",
-        Status::Done => "done",
-        Status::Degraded => "failed",
+        Status::Queued | Status::Running if !runs => "did not finish".into(),
+        Status::Queued => "queued".into(),
+        Status::Running => rests().unwrap_or_else(|| "running".into()),
+        Status::Done => "done".into(),
+        Status::Degraded => "failed".into(),
     };
     let model = match p.actual.as_deref().unwrap_or(&p.model) {
         "" => "model unavailable",
@@ -178,7 +189,7 @@ impl RunView {
                 s.participants.len(),
                 s.participants
                     .iter()
-                    .map(|p| record_participant_label(p, runs))
+                    .map(|p| record_participant_label(p, runs, live, cx))
                     .collect::<Vec<_>>(),
             ),
             None => (

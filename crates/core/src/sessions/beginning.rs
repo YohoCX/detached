@@ -8,13 +8,28 @@ use crate::host::{AssembleAct, AssembleRepo};
 use crate::state::Cancel;
 
 const BRANCH_WORDS: usize = 6;
+const UNNAMED: &str = "feature/mission";
+
+/// The branch of a mission until its agent names it; the worktree's folder keeps this name.
+fn unnamed(id: &str) -> String {
+    format!("{UNNAMED}-{}", id.get(..6).unwrap_or(id))
+}
+
+impl Workset {
+    /// Its branch, while that waits for a name.
+    pub fn unnamed_branch(&self) -> Option<&str> {
+        let waits = unnamed(&self.id).replace("feature/", "");
+        self.branch.as_deref().filter(|b| b.contains(&waits))
+    }
+}
 
 /// What a mission starts with.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Beginning {
     pub repos: Vec<String>,
-    /// None names a new branch after `name`.
+    /// None makes one that the agent names.
     pub branch: Option<String>,
+    /// The mission's own.
     pub name: String,
     /// What the branch goes from in a repository, where that is not the usual place.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -37,11 +52,11 @@ pub fn plan_beginning(core: &AppState, ws: &str, start: &Beginning) -> Result<Pl
             let good = worktree::check_branch(core, Path::new(repo), branch);
             good.map(|()| branch.clone()).map_err(|e| e.to_string())
         }
-        _ => Ok(free_branch(core, &start.repos, &start.name)?),
+        _ => Ok(free_branch(core, &start.repos, UNNAMED)?),
     };
     let named = match &branch {
         Ok(branch) => branch.clone(),
-        Err(_) => free_branch(core, &start.repos, "")?,
+        Err(_) => free_branch(core, &start.repos, UNNAMED)?,
     };
     let from = |repo: &String| {
         let from = goes_from(core, ws, repo, &named, start.bases.get(repo));
@@ -115,7 +130,7 @@ pub fn begin_worktrees(
     } else {
         let branch = match start.branch.clone().or_else(|| set.branch.clone()) {
             Some(branch) => branch,
-            None => free_branch(core, &start.repos, &start.name)?,
+            None => free_branch(core, &start.repos, &unnamed(id))?,
         };
         let repos = new.into_iter().map(|repo| AssembleRepo {
             repo: repo.clone(),
@@ -138,14 +153,8 @@ pub fn begin_worktrees(
     failed.map_or(Ok(set), Err)
 }
 
-/// A branch named after `name` that none of `repos` has yet.
-fn free_branch(core: &AppState, repos: &[String], name: &str) -> Result<String> {
-    let name = branch_for(name);
-    let name = if name.is_empty() {
-        "feature/mission"
-    } else {
-        &name
-    };
+/// `name`, or with a number behind it, such as none of `repos` has yet.
+pub(super) fn free_branch(core: &AppState, repos: &[String], name: &str) -> Result<String> {
     let env = core.env();
     // The branch `branch` and those under `branch/`.
     let found = |branch: &str| -> Result<Vec<String>> {
@@ -176,9 +185,14 @@ fn free_branch(core: &AppState, repos: &[String], name: &str) -> Result<String> 
     Ok(branch)
 }
 
-/// `feature/` and the first words of a title.
-pub fn branch_for(title: &str) -> String {
-    let lower = title.to_lowercase();
+/// `feature/` and the first words of a title, or of the first line of a longer text.
+pub(super) fn branch_for(title: &str) -> String {
+    let lower = title
+        .trim()
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
     let words: Vec<_> = lower
         .split(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_' | '.'))
         .map(|part| part.trim_matches(['-', '.']))
@@ -206,6 +220,7 @@ mod tests {
             ("", ""),
             (" ? ... ", ""),
             ("Speed up search", "feature/speed-up-search"),
+            ("\nFix login\nIt fails for guests", "feature/fix-login"),
             (
                 "APP-123: Показать статус?",
                 "feature/app-123-показать-статус",
@@ -230,7 +245,6 @@ mod tests {
             let folder = repo.display().to_string();
             sb.state.add_folder(Some(ws.clone()), folder).unwrap();
         }
-        sb.git(&api, &["branch", "feature/faster-search"]);
         let (_, set) = new_mission(&sb.state, Some(&ws)).unwrap();
         let repos = assembly_repositories(&sb.state, &ws).unwrap();
         let start = Beginning {
@@ -249,7 +263,7 @@ mod tests {
         let set = begin().unwrap();
         assert_eq!(set.members.len(), 2);
         for m in &set.members {
-            assert_eq!(m.branch.as_deref(), Some("feature/faster-search-2"));
+            assert_eq!(m.branch.as_deref(), set.unnamed_branch());
             assert_eq!((m.stage, m.error.as_deref()), (Stage::Ready, None));
             assert!(Path::new(&m.path).is_dir());
         }
@@ -278,7 +292,7 @@ mod tests {
         let plan = |start: &Beginning| plan_beginning(&sb.state, &ws, start).unwrap();
         let from = |name: &str| Ok(Some(name.to_owned()));
         let first = plan(&start);
-        assert_eq!(first.branch.as_deref(), Ok("feature/faster-search"));
+        assert_eq!(first.branch.as_deref(), Ok("feature/mission"));
         assert_eq!(first.from, [from("main"), from("try")]);
 
         let develop = "refs/remotes/origin/develop";
@@ -311,6 +325,85 @@ mod tests {
             ComparisonBase::Unavailable(why) => why,
         };
         assert_eq!([of(0), of(1)], ["origin/develop", "origin/HEAD"]);
+    }
+
+    #[test]
+    fn an_agent_names_a_branch_that_neither_the_owner_nor_a_server_has() {
+        let sb = Sandbox::new();
+        let (api, web) = (sb.clone_pair("api"), sb.clone_pair("web"));
+        let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+        for repo in [&api, &web] {
+            let folder = repo.display().to_string();
+            sb.state.add_folder(Some(ws.clone()), folder).unwrap();
+        }
+        sb.git(&web, &["branch", "feature/faster-search"]);
+        let repos = assembly_repositories(&sb.state, &ws).unwrap();
+        let starts = |branch: Option<&str>| {
+            let (_, set) = new_mission(&sb.state, Some(&ws)).unwrap();
+            let start = Beginning {
+                repos: repos.iter().map(|r| r.path.clone()).collect(),
+                branch: branch.map(Into::into),
+                name: String::new(),
+                bases: BTreeMap::new(),
+            };
+            begin_worktrees(&sb.state, &ws, &set.id, &start, &Cancel::default(), &|_| {}).unwrap()
+        };
+        let named = |set: &Workset, name: &str, branch: Option<&str>| {
+            name_mission(&sb.state, &ws, &set.id, name, branch)
+        };
+        let checked_out = |set: &Workset| {
+            let set = get(&sb.state, &ws, &set.id).unwrap();
+            let on = set.members.iter().map(|m| {
+                let on = sb.git(Path::new(&m.path), &["branch", "--show-current"]);
+                assert_eq!(m.branch.as_deref(), Some(&*on));
+                on
+            });
+            on.collect::<Vec<_>>()
+        };
+
+        let waits = |set: &Workset| waits_for_name(&sb.state, &ws, &set.id);
+
+        let set = starts(None);
+        assert!(waits(&set));
+        assert!(named(&set, "Поиск", Some("быстрый поиск")).is_err());
+        let first = named(&set, "Поиск", Some("faster search")).unwrap();
+        assert_eq!(first.branch.as_deref(), Some("feature/faster-search-2"));
+        assert_eq!(checked_out(&set), ["feature/faster-search-2"; 2]);
+        assert!(!waits(&set));
+        assert!(named(&set, "Again", Some("again")).is_err());
+
+        let set = starts(None);
+        rename(&sb.state, &ws, &set.id, "Mine").unwrap();
+        let kept = named(&set, "Fix login", Some("fix/login")).unwrap();
+        assert_eq!(kept.name, "Mine");
+        assert_eq!(checked_out(&set), ["fix/login"; 2]);
+
+        let own = starts(Some("mine"));
+        named(&own, "Named in English", None).unwrap();
+        assert_eq!(checked_out(&own), ["mine"; 2]);
+
+        let pushed = starts(None);
+        let tree = Path::new(&pushed.members[1].path);
+        sb.git(tree, &["push", "-qu", "origin", "HEAD"]);
+        let was = checked_out(&pushed);
+        assert!(!waits(&pushed));
+        named(&pushed, "Named in English", None).unwrap();
+        assert_eq!(checked_out(&pushed), was);
+
+        let by_hand = starts(None);
+        for m in &by_hand.members {
+            sb.git(Path::new(&m.path), &["branch", "-m", "own"]);
+            assert!(!waits(&by_hand));
+        }
+        // As a repair reads them again.
+        let mut read = by_hand.clone();
+        read.members
+            .iter_mut()
+            .for_each(|m| m.branch = Some("own".into()));
+        provision::save(&provision::path(&sb.state, &ws, &read.id).unwrap(), &read).unwrap();
+        assert!(!waits(&by_hand));
+        named(&by_hand, "Named in English", None).unwrap();
+        assert_eq!(checked_out(&by_hand), ["own"; 2]);
     }
 
     #[test]
@@ -373,8 +466,8 @@ mod tests {
             }
         );
         assert_eq!(
-            sb.git(&tree, &["branch", "--show-current"]),
-            "feature/faster-search"
+            Some(&*sb.git(&tree, &["branch", "--show-current"])),
+            made.unnamed_branch()
         );
         assert!(!tree.join("other.txt").exists());
 
@@ -392,7 +485,7 @@ mod tests {
         let sb = Sandbox::new();
         let repos = ["api", "web"].map(|name| sb.clone_pair(name));
         let paths = repos.each_ref().map(|r| r.display().to_string());
-        let free = || free_branch(&sb.state, &paths, "Login").unwrap();
+        let free = || free_branch(&sb.state, &paths, "feature/login").unwrap();
         sb.git(&repos[0], &["branch", "feature/x"]);
         assert_eq!(free(), "feature/login");
         sb.git(&repos[1], &["branch", "feature"]);

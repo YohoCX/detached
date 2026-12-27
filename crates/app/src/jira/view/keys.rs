@@ -3,7 +3,7 @@
 use gpui_kit::{App, Context, Focusable, KeyDownEvent, Window};
 
 use super::{JiraView, ViewMode};
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 use crate::jira::open_in_browser;
 
 impl JiraView {
@@ -12,7 +12,7 @@ impl JiraView {
             move |window: Option<&Window>, cx: &App| {
                 view.upgrade().is_some_and(|v| {
                     let this = v.read(cx);
-                    if this.mode != ViewMode::Board || this.board.pending_choice.is_some() {
+                    if this.mode != ViewMode::Board {
                         return false;
                     }
                     window.is_none_or(|w| this.board.focus.contains_focused(w, cx))
@@ -20,18 +20,13 @@ impl JiraView {
             }
         };
         let reg = |id: &'static str,
-                   title: &'static str,
-                   group: Group,
                    f: fn(&mut Self, &mut Window, &mut Context<Self>),
                    cx: &mut Context<Self>| {
             let weak = cx.weak_entity();
             let avail = on_board(weak.clone());
-            actions::register_with_context(cx, id, title, group, avail, move |w, cx| {
+            actions::register_with_context(cx, id, avail, move |w, cx| {
                 weak.update(cx, |this, cx| {
-                    if this.mode == ViewMode::Board
-                        && this.board.pending_choice.is_none()
-                        && this.board.focus.contains_focused(w, cx)
-                    {
+                    if this.mode == ViewMode::Board && this.board.focus.contains_focused(w, cx) {
                         f(this, w, cx);
                     }
                 })
@@ -41,50 +36,36 @@ impl JiraView {
         vec![
             reg(
                 "jira.board.up",
-                "Previous Card on Jira Board",
-                Group::Navigate,
                 |this, _, cx| this.board_step_card(-1, cx),
                 cx,
             ),
             reg(
                 "jira.board.down",
-                "Next Card on Jira Board",
-                Group::Navigate,
                 |this, _, cx| this.board_step_card(1, cx),
                 cx,
             ),
             reg(
                 "jira.board.left",
-                "Previous Column on Jira Board",
-                Group::Navigate,
                 |this, _, cx| this.board_step_column(-1, cx),
                 cx,
             ),
             reg(
                 "jira.board.right",
-                "Next Column on Jira Board",
-                Group::Navigate,
                 |this, _, cx| this.board_step_column(1, cx),
                 cx,
             ),
             reg(
                 "jira.board.open",
-                "Open Selected Jira Card",
-                Group::Navigate,
                 |this, w, cx| this.board_open_selected(w, cx),
                 cx,
             ),
             reg(
                 "jira.board.moveLeft",
-                "Move Jira Card Left",
-                Group::Vcs,
                 |this, w, cx| this.board_move_selected(-1, w, cx),
                 cx,
             ),
             reg(
                 "jira.board.moveRight",
-                "Move Jira Card Right",
-                Group::Vcs,
                 |this, w, cx| this.board_move_selected(1, w, cx),
                 cx,
             ),
@@ -92,14 +73,6 @@ impl JiraView {
     }
 
     pub(super) fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.board.pending_choice.is_some() {
-            if e.keystroke.key == "escape" {
-                self.board.pending_choice = None;
-                cx.stop_propagation();
-                cx.notify();
-            }
-            return;
-        }
         if self.jql_input.focus_handle(cx).contains_focused(window, cx)
             || self
                 .board

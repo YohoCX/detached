@@ -396,6 +396,11 @@ impl Pipelines {
 
     fn toggle(&mut self, repo: &str, p: &Pipeline, cx: &mut Context<Self>) {
         let key = (repo.to_string(), p.id);
+        self.at = Some(keys::At {
+            repo: repo.into(),
+            run: p.id,
+            job: None,
+        });
         if !self.expanded.remove(&key) {
             self.expanded.insert(key.clone());
             self.jobs.entry(key).or_insert_with(|| {

@@ -17,15 +17,16 @@ pub use api::*;
 
 use gpui_kit::App;
 
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 use crate::pages;
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     pages::register(cx, api::page());
+    pages::focuses(cx, pages::TODAY, pages::focus_for::<page::Today>);
     first::register(cx);
     crate::remote::register_waits(cx, needs::count_on);
     vec![
-        actions::register(cx, "mission.new", "New Mission", Group::View, new_mission),
-        actions::register(cx, "waiting.show", "Next That Needs You", Group::View, next),
+        actions::register(cx, "mission.new", new_mission),
+        actions::register(cx, "waiting.show", next),
     ]
 }

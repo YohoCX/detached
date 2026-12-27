@@ -1,0 +1,204 @@
+//! The programs of a repository: one defines them, runs them and lets agents run them.
+
+use std::fs;
+
+use detached_core::processes::{self, Definition};
+use detached_core::store::{Kind, RepoStore, Scope};
+
+use crate::common;
+use crate::hand::{Person, Place, everywhere};
+
+const SERVES: &str = if cfg!(windows) {
+    "echo listening on 3000 && ping -n 60 127.0.0.1 >NUL"
+} else {
+    "echo listening on 3000 && sleep 60"
+};
+
+fn opens(me: &mut Person) {
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press_tab("Processes");
+}
+
+everywhere!(a_process_is_defined_run_and_deleted, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    opens(me);
+    me.press_tab("Sharing");
+    me.sees("Kept here");
+    me.press_tab("Processes");
+    me.press("New process");
+    me.types("web");
+    me.goes_into("Command");
+    me.types(SERVES);
+    me.key("escape");
+    me.press("New process");
+    me.finds_written("listening on 3000");
+    me.press_by("Save", "More");
+    me.goes_into("Ready when it prints");
+    me.types("listening on \\d+");
+    me.key("enter");
+    me.press_tab("Sharing");
+    me.sees("web.toml");
+    me.press_tab("Processes");
+    me.press("Start");
+    me.sees("Running · ready");
+    me.press("Stop");
+    me.sees_no("Running");
+    me.press("New process");
+    me.types("web");
+    me.goes_into("Command");
+    me.types("exit 3");
+    me.press("Save");
+    me.sees("A process named \"web\" already exists");
+    me.press("Edit existing");
+    me.finds_written("listening on 3000");
+    me.goes_into("Command");
+    me.key("secondary-a");
+    me.types("echo port in use && exit 3");
+    me.press("Save");
+    me.press("Start");
+    me.sees("Failed with code 3");
+    me.sees("port in use");
+    me.press("Delete…");
+    me.press("Cancel");
+    me.sees("Failed with code 3");
+    me.press("Delete…");
+    me.press("Delete");
+    me.sees("A process is a command this repository runs");
+});
+
+/// A repository whose processes are shared with everyone who has it.
+fn shares(sb: &detached_core::git::testutil::Sandbox) -> std::path::PathBuf {
+    let api = common::pushed(sb, "api");
+    let store = RepoStore::open(&sb.state, &api).unwrap();
+    store
+        .set_default(&sb.state, Kind::Processes, Scope::Shared)
+        .unwrap();
+    api
+}
+
+everywhere!(a_shared_check_is_read_accepted_and_allowed, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let api = shares(sb);
+        let scripts = r#"{"scripts":{"lint":"touch ran"}}"#;
+        fs::write(api.join("package.json"), scripts).unwrap();
+        fs::write(api.join("pnpm-lock.yaml"), "").unwrap();
+    });
+    opens(me);
+    me.press("Preview");
+    me.sees("pnpm run lint");
+    me.sees("Package script · touch ran");
+    me.press("Cancel");
+    me.press("Preview");
+    me.press("Use as the check");
+    me.press("Open Sharing");
+    me.press("Look");
+    me.sees("command = \"pnpm run lint\"");
+    me.sees("Unavailable");
+    me.press("Accept this version");
+    me.sees("Accepted");
+    me.key("escape");
+    me.press("Let agents work here");
+    me.sees_no("Agents may not work here yet");
+    me.sees("Stopped");
+    assert!(!me.sb.path("repos/api/ran").exists());
+});
+
+everywhere!(a_process_gets_the_values_of_its_environment, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    me.press("Settings");
+    me.press("Repositories");
+    me.press("Environments");
+    me.press("New");
+    me.goes_into("Name");
+    me.types("dev");
+    for (name, value) in [("PORT", "300"), ("TOKEN", "not-secret-7")] {
+        if name == "TOKEN" {
+            me.press("Add a variable");
+        }
+        me.press_field("Variable");
+        me.types(name);
+        me.press_field("Value");
+        me.types(value);
+    }
+    me.press_by("Cancel", "Save");
+    me.sees("PORT, TOKEN");
+    // What is not typed anew stays.
+    me.press("Edit");
+    me.press_field("Value");
+    me.types("not-secret-8");
+    me.press_by("Cancel", "Save");
+    me.sees_no("Cancel");
+    me.key("escape");
+    opens(me);
+    me.press("New process");
+    me.types("web");
+    me.goes_into("Command");
+    me.types(match cfg!(windows) {
+        true => "echo port-%PORT% %TOKEN%",
+        false => "echo port-$PORT $TOKEN",
+    });
+    me.press_by("Save", "More");
+    me.press("Environment profile");
+    me.press("dev");
+    me.press("Save");
+    me.press("Start and stop");
+    me.sees("outside their sandbox");
+    me.sees("dev: PORT, TOKEN");
+    me.press("Start");
+    me.sees("port-300");
+    let look = me.stands_still();
+    assert_eq!(look.times("not-secret"), 0);
+    me.key("secondary-,");
+    me.press_tab("Repositories");
+    me.press("Environments");
+    me.press("Remove");
+    me.sees("Nothing will be named dev here.");
+    me.press_by("Cancel", "Remove");
+    me.sees_no("PORT, TOKEN");
+});
+
+#[test]
+fn a_definition_that_goes_or_breaks_takes_no_stop_along() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let api = common::pushed(sb, "api");
+        let def = Definition {
+            name: "web".into(),
+            command: SERVES.into(),
+            ..Default::default()
+        };
+        processes::save(&sb.state, &api, &def).unwrap();
+    });
+    let store = RepoStore::open(&me.sb.state, &me.sb.path("repos/api")).unwrap();
+    let file = store.local.join("local/processes/web.toml");
+    let was = fs::read_to_string(&file).unwrap();
+    opens(me);
+    let changed = Some("command = \"echo changed\"");
+    for (now, why) in [
+        (changed, "Accept it on the Sharing page first."),
+        (None, "Its definition is gone."),
+    ] {
+        me.press("Start");
+        me.sees("Running");
+        match now {
+            Some(text) => fs::write(&file, text).unwrap(),
+            None => fs::remove_file(&file).unwrap(),
+        }
+        me.comes_back();
+        me.sees(why);
+        me.press("Stop");
+        me.sees_no("Running");
+        fs::write(&file, &was).unwrap();
+        me.comes_back();
+    }
+    me.press("Edit");
+    me.key("escape");
+    let folder = file.parent().unwrap();
+    fs::remove_dir_all(folder).unwrap();
+    fs::write(folder, "").unwrap();
+    me.comes_back();
+    me.sees("Could not load processes");
+    fs::remove_file(folder).unwrap();
+    me.press("Retry");
+    me.sees("A process is a command this repository runs");
+}

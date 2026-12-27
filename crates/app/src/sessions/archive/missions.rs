@@ -405,7 +405,7 @@ impl Archive {
                 Column::Date => col("Date").letters(9).yields(2),
                 Column::Tokens => col("Tokens").letters(9).right().yields(0),
                 Column::Cost => col("Cost").letters(11).right(),
-                Column::More => col("").letters(4).right(),
+                Column::More => col("").letters(6).right(),
             })
             .collect();
         let sorted = columns.iter().position(|c| *c == self.filter.by);
@@ -483,7 +483,7 @@ impl Archive {
                         "Remove worktrees…",
                         |this, e, window, cx| this.remove_trees(vec![e], window, cx),
                     )
-                    .disabled(!has_trees(entry, cx)),
+                    .grey((!has_trees(entry, cx)).then_some("there are none")),
                 )
                 .item(
                     act("history.delete", "Delete…", |this, e, _, cx| {
@@ -553,7 +553,7 @@ fn bulk_menu(this: &gpui_kit::WeakEntity<Archive>, archived: &[Entry], cx: &App)
         let this = this.clone();
         item(gpui_kit::ElementId::Name(id.into()), label)
             .danger()
-            .disabled(entries.is_empty())
+            .grey(entries.is_empty().then_some("none"))
             .on_click(move |_, cx| {
                 _ = this.update(cx, |this, cx| this.ask_delete(entries.clone(), cx));
             })
@@ -585,7 +585,7 @@ fn bulk_menu(this: &gpui_kit::WeakEntity<Archive>, archived: &[Entry], cx: &App)
         .item(act_item("work.finishAll", "Finish every mission…", cx))
         .item(
             item("history.removeAll", "Remove worktrees of archived…")
-                .disabled(entries.is_empty())
+                .grey(entries.is_empty().then_some("none"))
                 .on_click(move |window, cx| {
                     _ = trees.update(cx, |this, cx| {
                         this.remove_trees(entries.clone(), window, cx);

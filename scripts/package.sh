@@ -47,6 +47,9 @@ package() { (cd crates/app && cargo packager --release -o "$out" "$@"); }
 # fat, not off: the deps are bitcode only, which link.exe cannot read.
 cli() { cargo rustc --locked --release -p detached-cli "$@" --bin detached-cli -- -C lto=fat; }
 
+# The app as shipped draws its first frame; on a runner alone, as a window opens.
+starts() { [ -z "${CI:-}" ] || DETACHED_CONFIG_DIR=$(mktemp -d) "$1" --smoke; }
+
 case "$(uname -s)" in
 Darwin)
   # Signed here, not by the packager, which always asks Apple for a secure timestamp.
@@ -73,6 +76,7 @@ Darwin)
   # Nested code is signed before the bundle that holds it.
   codesign --force --options runtime -s "$identity" "$out/$arch/Detached.app/Contents/MacOS/detached-cli"
   codesign --force --options runtime -s "$identity" "$out/$arch/Detached.app"
+  starts "$out/$arch/Detached.app/Contents/MacOS/detached"
   ditto -c -k --keepParent "$out/$arch/Detached.app" "$out/Detached-macos-$arch.zip"
   # Cargo's detached.dSYM is a link to deps/detached-<hash>.dSYM.
   cp -RL "target/$target/release/detached.dSYM" "$out/$arch/"
@@ -81,6 +85,7 @@ Darwin)
 MINGW* | MSYS* | CYGWIN*)
   cargo build --release -p detached-app --bin detached
   cli
+  starts target/release/detached.exe
   package -f nsis
   mv "$out"/*-setup.exe "$out/Detached-windows-x64-setup.exe"
   ;;

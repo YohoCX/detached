@@ -1,0 +1,232 @@
+//! A mission ends when the person says so to its agent, wherever that agent is.
+
+use std::fs;
+
+use detached_core::api;
+use detached_forge_fake::Status;
+
+use crate::common::{self, mission::topic};
+use crate::hand::{Person, everywhere};
+use crate::past::mission;
+use crate::terminals::says_42;
+
+everywhere!(an_agent_told_to_finish_finishes, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| of = Some(topic(sb, &["api"])));
+    me.press("Retry payments");
+    me.sees("What should we work on");
+    me.types("Finish the session\nfake: act {\"action\": \"finish\", \"args\": {\"result\": \"Payments wait longer\"}}");
+    me.key("enter");
+    me.sees("Nothing needs you");
+    me.sees_no("Retry payments");
+    me.press("History");
+    me.press("Retry payments");
+    me.sees("Payments wait longer");
+});
+
+everywhere!(a_shell_at_its_prompt_does_not_hold_a_mission, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| of = Some(topic(sb, &["api"])));
+    me.press("Retry payments");
+    me.press("Terminal");
+    me.types(&says_42("answer"));
+    me.key("enter");
+    me.sees("answer-42");
+    me.press("Search or run a command");
+    me.types("Finish the mission");
+    me.key("enter");
+    me.sees("This is still left:");
+    me.press("Finish");
+    me.sees("Finished: Retry payments");
+});
+
+everywhere!(
+    finish_names_what_was_typed_in_a_tab_not_opened_since_a_restart,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = topic(sb, &["api"]);
+            for name in ["notes.txt", "other.txt"] {
+                std::fs::write(topic.trees[0].join(name), "As it was").unwrap();
+            }
+            of = Some(topic);
+        });
+        me.press("Retry payments");
+        me.press_tab("Files");
+        me.press("notes.txt");
+        me.finds_written("As it was");
+        me.press("Edit");
+        me.types("Wait longer. ");
+        me.finds_written("Wait longer. ");
+        me.press("other.txt");
+        me.restarts();
+        me.goes_to("Retry payments");
+        me.press("Search or run a command");
+        me.types("Finish the mission");
+        me.key("enter");
+        me.sees("This is still left:");
+        me.sees("notes.txt is not saved");
+        me.press("Finish");
+        me.sees("Finished: Retry payments");
+    }
+);
+
+everywhere!(what_was_typed_outlives_an_agent_that_finishes, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| {
+        let topic = topic(sb, &["api"]);
+        sb.commit(&topic.trees[0], "notes.txt", "As it was", "Notes");
+        of = Some(topic);
+    });
+    me.press("Retry payments");
+    me.press_tab("Files");
+    me.press("notes.txt");
+    me.finds_written("As it was");
+    me.press("Edit");
+    me.types("Wait longer. ");
+    me.finds_written("Wait longer. ");
+    me.goes_to("Retry payments");
+    let act = r#"{"action": "finish", "args": {"result": "Payments wait longer"}}"#;
+    me.types(&format!("Finish the session\nfake: wait go; act {act}"));
+    me.key("enter");
+    me.sees("Thinking");
+    me.goes_to("Home");
+    std::fs::write(me.sb.path("claude/go"), "").unwrap();
+    me.sees("notes.txt is kept as a draft");
+    me.press("Open");
+    me.finds_written("Wait longer. ");
+});
+
+everywhere!(finish_says_what_is_left_and_keeps_it, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| {
+        let mut topic = topic(sb, &["api", "web"]);
+        topic.open_mr(sb, 0, 142, &[("test", Status::Success)]);
+        topic.open_mr(sb, 1, 88, &[]);
+        fs::write(topic.trees[0].join("notes.md"), "Two services retry.\n").unwrap();
+        sb.commit(&topic.trees[1], "more", "more", "More");
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    me.press("Retry payments");
+    let left = |me: &mut Person| {
+        me.menu_of("Retry payments");
+        me.press("Finish…");
+        me.sees("1 file not committed");
+        me.sees("!142 is not merged");
+        me.sees("1 commit not pushed");
+        me.sees("!88 is not merged");
+    };
+    left(me);
+    me.press("Cancel");
+    me.sees_no("This is still left:");
+    left(me);
+    me.press("Finish");
+    me.sees("Finished: Retry payments");
+    assert!(topic.trees[0].join("notes.md").exists());
+    me.comes_to("the clean worktree stays", |_| !topic.trees[1].exists());
+    let kept = me
+        .sb
+        .git(&topic.repos[1], &["log", "-1", "--format=%s", "retry"]);
+    assert_eq!(kept, "More");
+});
+
+everywhere!(a_request_is_named_also_when_git_failed_at_first, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| {
+        let mut topic = topic(sb, &["api"]);
+        topic.open_mr(sb, 0, 142, &[]);
+        fs::write(topic.trees[0].join("notes.md"), "Two services retry.\n").unwrap();
+        let at = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
+        let index = sb.git(&topic.trees[0], &at);
+        let whole = fs::read(&index).unwrap();
+        fs::write(&index, "no index").unwrap();
+        of = Some((topic, index, whole));
+    });
+    let (_topic, index, whole) = of.unwrap();
+    me.press("Retry payments");
+    me.menu_of("Retry payments");
+    me.press("Finish…");
+    me.sees("Finish Retry payments");
+    fs::write(index, whole).unwrap();
+    me.sees("1 file not committed");
+    me.sees("!142 is not merged");
+});
+
+everywhere!(merged_work_is_finished_and_comes_back, |place| {
+    let mut tree = std::path::PathBuf::new();
+    let me = &mut Person::at(place, |sb| {
+        let api = common::repo(sb, "api");
+        tree = sb.path("topic");
+        let at = tree.display().to_string();
+        sb.git(&api, &["worktree", "add", "-qb", "topic", &at]);
+        sb.commit(&tree, "notes.txt", "one", "Notes");
+        let ws = common::mission::workspace(sb);
+        detached_core::sessions::adopt(&sb.state, &ws, "Retry payments", &[at]).unwrap();
+    });
+    me.press("Retry payments");
+    me.sees("What should we work on");
+    me.types("fake: say It waits longer");
+    me.key("enter");
+    me.sees("It waits longer");
+    me.menu_of("Retry payments");
+    me.press("Finish…");
+    me.sees("1 commit not merged");
+    me.press("Cancel");
+    me.goes_to("Home");
+    me.press("Merge");
+    me.sees("Merged topic into main");
+    me.press("Retry payments");
+    me.press("Finish");
+    me.sees("Finished: Retry payments");
+    me.comes_to("the worktree stays", |_| !tree.exists());
+    me.goes_to("History");
+    me.press("Retry payments");
+    me.press("Bring back");
+    me.sees("api: its worktree is made again from topic.");
+    me.press_by("Cancel", "Bring back");
+    me.sees("It waits longer");
+    me.comes_to("the worktree is not made", |_| {
+        tree.join("notes.txt").exists()
+    });
+});
+
+everywhere!(all_missions_of_one_workspace_are_finished, |place| {
+    let me = &mut Person::at(place, |sb| {
+        for name in ["api", "web"] {
+            mission(sb, name);
+        }
+        let other = api::save_workspace(&sb.state, "Another".into(), None).unwrap();
+        let theirs = common::repo(sb, "docs");
+        api::add_folder(&sb.state, Some(other.clone()), theirs.display().to_string()).unwrap();
+        detached_core::sessions::new_mission(&sb.state, Some(&other)).unwrap();
+    });
+    me.goes_to("History");
+    me.press_by("Repository", "More");
+    me.press("Finish every mission…");
+    me.sees("Finish every mission of");
+    me.sees("1 commit not merged");
+    me.press("Finish");
+    me.sees("Finished 2 missions.");
+    me.sees("Live");
+    me.press_by("Repository", "More");
+    me.press("Finish every mission…");
+    me.sees("There are no missions to finish.");
+    me.cannot("Finish");
+});
+
+everywhere!(a_mission_whose_worktree_is_gone_is_finished, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| {
+        let topic = topic(sb, &["api"]);
+        fs::remove_dir_all(&topic.trees[0]).unwrap();
+        of = Some(topic);
+    });
+    me.press("Retry payments");
+    me.shows_the_panel();
+    me.sees("api: worktree removed");
+    me.menu_of("Retry payments");
+    me.press("Finish…");
+    me.sees("Nothing needs you");
+    me.sees_no("Retry payments");
+});

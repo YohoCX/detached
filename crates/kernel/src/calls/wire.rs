@@ -384,6 +384,13 @@ pub enum Call {
     },
     OpenPty {
         cwd: PathBuf,
+        /// The mission whose strip shows it.
+        #[serde(default)]
+        session: Option<String>,
+    },
+    NamePty {
+        pty: pty::Id,
+        name: Option<String>,
     },
     ClosePty {
         pty: pty::Id,
@@ -421,125 +428,77 @@ impl Call {
         }
     }
 
+    /// All but what only reads: a call that is not known to is a write.
     pub(super) fn is_write(&self) -> bool {
-        match self {
+        !matches!(
+            self,
             Self::Status { .. }
-            | Self::WorkingLineCounts { .. }
-            | Self::Log { .. }
-            | Self::CommitDetails { .. }
-            | Self::CommitSubjects { .. }
-            | Self::BranchesContaining { .. }
-            | Self::CommitUrl { .. }
-            | Self::Find { .. }
-            | Self::QuickOpen { .. }
-            | Self::AvailableFiles(_)
-            | Self::FileTree { .. }
-            | Self::ReadFile { .. }
-            | Self::PreviewDocs(_)
-            | Self::InlineImage { .. }
-            | Self::FilePatch(_)
-            | Self::CompareFiles { .. }
-            | Self::ResolveFiles { .. }
-            | Self::Forge { .. }
-            | Self::JiraRead(_)
-            | Self::SessionsForMr { .. }
-            | Self::ReadSettings { .. }
-            | Self::Skills { .. }
-            | Self::Plugins
-            | Self::PluginCatalog { .. }
-            | Self::PluginRows(_)
-            | Self::PluginActionPreview { .. }
-            | Self::PluginSecrets { .. }
-            | Self::PluginLog { .. }
-            | Self::TestPluginMcp(_)
-            | Self::PluginGlobalActionPreview(_)
-            | Self::CheckPluginUpdate(_)
-            | Self::PluginExtDocsSearch { .. }
-            | Self::PluginExtDocGet { .. }
-            | Self::PluginFilesTakers { .. }
-            | Self::PluginFileRead { .. }
-            | Self::PluginFileRun { .. }
-            | Self::PluginFileComplete { .. }
-            | Self::PluginFileEnvironments { .. }
-            | Self::PluginFileWaiting { .. }
-            | Self::PluginPrivateFiles { .. }
-            | Self::EnvOverrides { .. }
-            | Self::ProcessDefinitions { .. }
-            | Self::CheckScripts { .. }
-            | Self::ProcessLog { .. }
-            | Self::Ports
-            | Self::Sessions { .. }
-            | Self::ReadSharing { .. }
-            | Self::PreviewSharing { .. }
-            | Self::WorkHistory
-            | Self::ReportManifest(_)
-            | Self::ReportChunk { .. }
-            | Self::VerifyAccount(_)
-            | Self::Folders { .. }
-            | Self::FindRepos { .. }
-            | Self::Branches { .. }
-            | Self::OwnCommits { .. }
-            | Self::WorktreeRecipe { .. }
-            | Self::HostUpdateStatus
-            | Self::RemoteInfo
-            | Self::CheckNetwork
-            | Self::ReadLimits
-            | Self::PreviewAcceptance(_)
-            | Self::WorksetQuery(_)
-            | Self::ChatQuery(_)
-            | Self::PromptReceipt { .. }
-            | Self::CouncilHistory { .. } => false,
-            Self::SaveFile { .. }
-            | Self::EditFileSettings(_)
-            | Self::EditFinish(_)
-            | Self::StopFinishAgent { .. }
-            | Self::EditSettings(_)
-            | Self::EditSkills(_)
-            | Self::EditPlugin(_)
-            | Self::PluginFileKeep { .. }
-            | Self::PluginPrivateNew { .. }
-            | Self::PluginPrivateMove { .. }
-            | Self::SavePluginSecrets { .. }
-            | Self::RunPluginAction { .. }
-            | Self::RunPluginGlobalAction { .. }
-            | Self::OpenPluginTui(_)
-            | Self::EditAgents(_)
-            | Self::OpenAgentTerminal { .. }
-            | Self::EditEnv(_)
-            | Self::EditProcess { .. }
-            | Self::EditSharing(_)
-            | Self::EditWorkspace(_)
-            | Self::EditBranch { .. }
-            | Self::Sync { .. }
-            | Self::EditWorktree { .. }
-            | Self::AcceptSession { .. }
-            | Self::DraftAcceptance { .. }
-            | Self::FixAction { .. }
-            | Self::EditSession(_)
-            | Self::RunWorkset { .. }
-            | Self::OpenChat(_)
-            | Self::StopAgent(_)
-            | Self::ChatAction { .. }
-            | Self::AnswerAsk { .. }
-            | Self::EditChatHistory(_)
-            | Self::RetitleChat { .. }
-            | Self::StartCouncil(_)
-            | Self::PreviewCouncil(_)
-            | Self::AcceptCouncil(_)
-            | Self::MarkCouncilBranch(_)
-            | Self::CouncilAction { .. }
-            | Self::CreateMr { .. }
-            | Self::EditForge { .. }
-            | Self::JiraEdit(_)
-            | Self::FetchMr { .. }
-            | Self::CancelOp { .. }
-            | Self::OpenPty { .. }
-            | Self::ClosePty { .. }
-            | Self::HostUpdate { .. }
-            | Self::EnrollRelay { .. } => true,
-            #[cfg(test)]
-            Self::TestWrite => true,
-        }
+                | Self::WorkingLineCounts { .. }
+                | Self::Log { .. }
+                | Self::CommitDetails { .. }
+                | Self::CommitSubjects { .. }
+                | Self::BranchesContaining { .. }
+                | Self::CommitUrl { .. }
+                | Self::Find { .. }
+                | Self::QuickOpen { .. }
+                | Self::AvailableFiles(_)
+                | Self::FileTree { .. }
+                | Self::ReadFile { .. }
+                | Self::PreviewDocs(_)
+                | Self::InlineImage { .. }
+                | Self::FilePatch(_)
+                | Self::CompareFiles { .. }
+                | Self::ResolveFiles { .. }
+                | Self::Forge { .. }
+                | Self::JiraRead(_)
+                | Self::SessionsForMr { .. }
+                | Self::ReadSettings { .. }
+                | Self::Skills { .. }
+                | Self::Plugins
+                | Self::PluginCatalog { .. }
+                | Self::PluginRows(_)
+                | Self::PluginActionPreview { .. }
+                | Self::PluginSecrets { .. }
+                | Self::PluginLog { .. }
+                | Self::TestPluginMcp(_)
+                | Self::PluginGlobalActionPreview(_)
+                | Self::CheckPluginUpdate(_)
+                | Self::PluginExtDocsSearch { .. }
+                | Self::PluginExtDocGet { .. }
+                | Self::PluginFilesTakers { .. }
+                | Self::PluginFileRead { .. }
+                | Self::PluginFileRun { .. }
+                | Self::PluginFileComplete { .. }
+                | Self::PluginFileEnvironments { .. }
+                | Self::PluginFileWaiting { .. }
+                | Self::PluginPrivateFiles { .. }
+                | Self::EnvOverrides { .. }
+                | Self::ProcessDefinitions { .. }
+                | Self::CheckScripts { .. }
+                | Self::ProcessLog { .. }
+                | Self::Ports
+                | Self::Sessions { .. }
+                | Self::ReadSharing { .. }
+                | Self::PreviewSharing { .. }
+                | Self::WorkHistory
+                | Self::ReportManifest(_)
+                | Self::ReportChunk { .. }
+                | Self::VerifyAccount(_)
+                | Self::Folders { .. }
+                | Self::FindRepos { .. }
+                | Self::Branches { .. }
+                | Self::OwnCommits { .. }
+                | Self::WorktreeRecipe { .. }
+                | Self::HostUpdateStatus
+                | Self::RemoteInfo
+                | Self::CheckNetwork
+                | Self::ReadLimits
+                | Self::PreviewAcceptance(_)
+                | Self::WorksetQuery(_)
+                | Self::ChatQuery(_)
+                | Self::PromptReceipt { .. }
+                | Self::CouncilHistory { .. }
+        )
     }
 }
 

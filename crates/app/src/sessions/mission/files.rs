@@ -31,8 +31,11 @@ pub(super) fn changed(
         })
         .collect();
     let all = section("mission.changes", "Changes");
+    let commits = facts.unpushed(cx) as usize;
+    let push =
+        (commits > 0).then(|| format!("{} to push", kit::fmt::count(commits, "commit", "commits")));
     if repos.is_empty() {
-        return behind::head(all, None, facts, cx);
+        return behind::head(all, push.into_iter().collect(), &view, facts, cx);
     }
     let total_files: usize = repos.iter().map(|(.., f)| f.len()).sum();
     let files_text = kit::fmt::count(total_files, "file", "files");
@@ -111,7 +114,8 @@ pub(super) fn changed(
         .folded(super::folded("changes", false, cx))
         .on_fold(|to, w, cx| super::set_folded("changes", to, w, cx))
         .rows(rows);
-    behind::head(all, Some(summary), facts, cx)
+    let words = [summary].into_iter().chain(push).collect();
+    behind::head(all, words, &view, facts, cx)
 }
 
 fn repo_counts(files: &[ChangedFile]) -> impl IntoElement + use<> {
@@ -125,24 +129,18 @@ fn repo_counts(files: &[ChangedFile]) -> impl IntoElement + use<> {
     }
     let count_col = div()
         .flex()
-        .flex_none()
         .justify_end()
-        .min_w(width::count())
+        .w(width::count())
         .child(tiny(files.len().to_string()).faint().mono());
     let line_cols = match has_lines {
         true => counts(added, removed).columns().into_any_element(),
         false => hrow()
-            .flex_none()
             .gap(space::XS)
-            .child(div().min_w(width::count()))
-            .child(div().min_w(width::count()))
+            .child(div().w(width::count()))
+            .child(div().w(width::count()))
             .into_any_element(),
     };
-    hrow()
-        .flex_none()
-        .gap(space::SM)
-        .child(count_col)
-        .child(line_cols)
+    hrow().child(count_col).child(line_cols)
 }
 
 fn file(id: String, file: &ChangedFile) -> ListRow {

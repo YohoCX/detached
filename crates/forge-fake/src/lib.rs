@@ -155,6 +155,15 @@ impl Forge {
         lock(&self.state).ignore_range = ignore;
     }
 
+    /// Asks `user` for a review of a merge request.
+    pub fn ask_review(&self, forge: Kind, path: &str, mr: u64, user: &str) {
+        let mut s = lock(&self.state);
+        let mut projects = s.projects.iter();
+        let p = projects.position(|p| p.forge == forge && p.path == path);
+        let live = s.live.entry((p.expect("project exists"), mr)).or_default();
+        live.reviewers.push(user.into());
+    }
+
     /// Sets optional MR metadata (labels, conflicts, required approvals) without changing the seed.
     pub fn set_mr_meta(
         &self,

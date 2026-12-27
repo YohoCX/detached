@@ -96,7 +96,6 @@ impl ChatView {
     pub(super) fn docs(&self, i: usize, repo: &str, needs: &[Need], cx: &App) -> AnyElement {
         let label = needs.iter().map(|n| format!("`{}` {}", n.doc, n.section));
         let label = format!("Docs may need: {}", label.collect::<Vec<_>>().join(", "));
-        let local = !self.session.read(cx).is_mirror();
         let docs = needs.iter().enumerate().map(|(j, n)| {
             let loc = Location {
                 repo: repo.into(),
@@ -111,23 +110,19 @@ impl ChatView {
             )
             .beside_text()
             .aside(n.section.clone())
-            .when(local, |r| {
-                r.on_click(move |_, _, cx| kernel::nav::open(cx, loc.clone()))
-            })
+            .on_click(move |_, _, cx| kernel::nav::open(cx, loc.clone()))
         });
         let prompt = kernel::docs::prompt(repo, needs);
-        let chat = self.session.clone();
-        let busy = chat.read(cx).busy(cx);
-        let update = local.then(|| {
-            button(("chat.docs.ask", i), "Update them")
-                .disabled(busy)
-                .on_click(move |_, _, cx| {
-                    chat.update(cx, |c, cx| c.send(prompt.clone(), cx));
-                })
-        });
+        let busy = self.session.read(cx).busy(cx);
+        let me = self.me.clone();
+        let update = button(("chat.docs.ask", i), "Update them")
+            .grey(busy.then_some("The agent works now"))
+            .on_click(move |_, _, cx| {
+                me.update(cx, |this, cx| this.give(prompt.clone(), cx)).ok();
+            });
         let head = row()
             .child(small("Docs may be out of date").dim())
-            .children(update);
+            .child(update);
         self.row(i, label)
             .child(head)
             .child(column().gap_0().mx(-space::SM).children(docs))
@@ -226,7 +221,7 @@ impl ChatView {
         let entry = chat.sessions[at.0].read(cx).entry_id().to_owned();
         let (session, change) = (self.session.clone(), change.to_owned());
         button(id, label)
-            .disabled(chat.busy(cx))
+            .grey(chat.busy(cx).then_some("The agent works now"))
             .on_click(move |_, _, cx| {
                 let action = ChatAction::Restore {
                     entry: entry.clone(),

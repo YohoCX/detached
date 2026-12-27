@@ -3,18 +3,19 @@
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Styled,
-    Window, div, prelude::FluentBuilder, px,
+    Window, div, prelude::FluentBuilder, relative,
 };
-use kernel::workspace::{self, Workspace};
+use kernel::workspace::Workspace;
 use kit::basis::{column, divider, row};
 use kit::frame::{Over, split};
 use kit::theme::colors;
-use kit::tokens::{HAIR, height, space, terminal as term_size, window as size};
+use kit::tokens::{HAIR, space};
 
 use super::{Shell, terminal_strip};
 use crate::dock::{
     self, bring_panel, columns, place, shrink_terminal, terminal_expanded, terminal_focused,
 };
+use crate::sizes;
 
 const TERMINAL_HEIGHT: &str = "size.terminal.height";
 
@@ -26,8 +27,12 @@ pub(super) struct Parts {
 }
 
 /// How wide the page is beside the menu.
-pub(super) fn room(menu: bool, window: &Window) -> Pixels {
-    let left = if menu { size::rail() } else { space::SM };
+pub(super) fn room(menu: bool, window: &Window, cx: &App) -> Pixels {
+    let left = if menu {
+        sizes::menu(window, cx)
+    } else {
+        space::SM
+    };
     window.viewport_size().width - left - space::SM - HAIR * 2.
 }
 
@@ -42,7 +47,7 @@ pub(super) fn parts(
     if place(cx).awaited {
         crate::sessions::await_first(bring_panel, window, cx);
     }
-    let room = room(menu, window);
+    let room = room(menu, window, cx);
     let cols = columns(room, cx);
     let chat = dock::chat(cx);
     let tools = cols.panel.is_some().then(|| {
@@ -70,10 +75,15 @@ pub(super) fn parts(
             .capture_any_mouse_down(|_, _, cx| dock::click_chat(cx))
             .child(chat)
     });
+    let comes = (cols.chat && dock::chat_comes(cx)).then(|| {
+        let words = kit::patterns::empty("Opening the chat…");
+        div().flex_1().min_h_0().child(words).into_any_element()
+    });
+    let chat_el = chat_el.map(IntoElement::into_any_element).or(comes);
     let (inside, beside) = if alone { (tools, None) } else { (None, tools) };
     let taken = cols.panel.filter(|_| has_beside).unwrap_or_default();
     let term = terminal_strip::strip(room - taken, window, cx);
-    let center = center_body(chat_el, inside, term, expanded, window, cx);
+    let center = center_body(chat_el, inside, term, expanded, cx);
     let page = column()
         .id("mission.page")
         .test_support()
@@ -93,7 +103,6 @@ fn center_body(
     inside: Option<impl IntoElement>,
     term: Option<AnyElement>,
     expanded: bool,
-    window: &Window,
     cx: &App,
 ) -> AnyElement {
     let Some(strip) = term else {
@@ -126,35 +135,26 @@ fn center_body(
         (None, Some(tools)) => div().size_full().min_h_0().child(tools).into_any_element(),
         (None, None) => return div().flex_1().min_h_0().child(strip).into_any_element(),
     };
-    let least = term_size::HEIGHT_LEAST;
-    let avail = (window.viewport_size().height - height::head() - space::SM - HAIR * 2.)
-        .max(least + term_size::HEIGHT_START_LEAST);
-    let third = (avail / 3.).max(term_size::HEIGHT_START_LEAST);
-    let saved = workspace::kept::<f32>(TERMINAL_HEIGHT, cx).map(px);
-    let most = (avail - least).max(least);
-    let height = saved.unwrap_or(third).clamp(least, most);
+    let height = sizes::size(TERMINAL_HEIGHT, relative(1. / 3.), cx);
     div()
         .flex_1()
         .min_h_0()
         .child(
-            split("terminal.split", height, upper, strip, |to, window, cx| {
-                workspace::keep(TERMINAL_HEIGHT, to.as_f32(), cx);
-                window.refresh();
-            })
-            .below()
-            .least(least, least)
-            .usual(third),
+            split(
+                "terminal.split",
+                height,
+                upper,
+                strip,
+                sizes::keep(TERMINAL_HEIGHT),
+            )
+            .below(),
         )
         .into_any_element()
 }
 
-pub(super) fn resize(to: Pixels, window: &mut Window, cx: &mut App) {
-    dock::set_panel_width(to, window, cx);
-}
-
 /// Whether the panel stands without the chat although there is one.
 pub(super) fn chat_is_behind(window: &Window, cx: &App) -> bool {
-    dock::chat(cx).is_some() && !columns(room(super::menu_beside(window, cx), window), cx).chat
+    dock::chat(cx).is_some() && !columns(room(super::menu_beside(window, cx), window, cx), cx).chat
 }
 
 impl Shell {

@@ -17,11 +17,11 @@ use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{column, row};
-use kit::controls::{FieldEvent, FieldState, button, field};
+use kit::controls::{FieldEvent, FieldState, button, field, go_on};
 use kit::patterns::{Setting, setting};
 use kit::tokens::space;
 
-use super::notice_failure;
+use crate::util::notice_failure;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum CheckTarget {
@@ -89,7 +89,7 @@ impl Check {
             _ => {}
         })
         .detach();
-        field.update(cx, |f, cx| f.focus(window, cx));
+        go_on(&field, window, cx);
         self.writing = Some(field);
         cx.notify();
     }
@@ -245,7 +245,7 @@ impl Check {
             .child(
                 button(self.id("save"), "Use it")
                     .main()
-                    .disabled(empty)
+                    .grey(empty.then_some("Write a command first"))
                     .on_click(cx.listener(|check, _, _, cx| check.apply(cx))),
             );
         column()

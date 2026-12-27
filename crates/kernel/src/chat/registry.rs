@@ -189,6 +189,11 @@ pub(crate) fn close_under_task(
     if roots.is_empty() {
         return Task::ready(vec![]);
     }
+    let folders = roots.clone();
+    crate::pty::close_where(cx, move |place| {
+        let mut under = folders.iter();
+        under.any(|(root, real)| place.cwd.starts_with(root) || place.cwd.starts_with(real))
+    });
     let mut matched = Vec::new();
     let mut unmatched = Vec::new();
     for chat in all(scope, cx) {

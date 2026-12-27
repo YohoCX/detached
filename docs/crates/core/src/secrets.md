@@ -53,6 +53,6 @@ block; values are encrypted (ChaCha20-Poly1305) in `data/secrets`.
   `the_host_env_key_survives_restart_without_the_keyring`,
   `a_host_can_save_a_new_profile_without_a_keyring_but_cannot_replace_a_lost_key`.
 - Kernel: `env_edits_and_override_reads_resolve_on_the_host` (`crates/kernel/src/secrets.rs`).
-- UI: `env_profiles_follow_the_selected_machine` (`crates/app/tests/settings.rs`); provider overrides
+- UI: `an_environment_is_made_for_all_or_for_one_repository` (`crates/app/tests/person/settings.rs`); provider overrides
   in `mission_assembly_uses_the_approved_provider_and_keeps_it_for_removal` (`crates/core/src/sessions/tests.rs`).
 - Run: `cargo test -p detached-core secrets`.

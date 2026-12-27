@@ -1,5 +1,8 @@
 //! Crashes, failed turns and limits in chats and workers left to run by themselves.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use detached_core::adapters::CouncilStart;
 use detached_core::backend::{Exit, Setting};
 use detached_core::council::marks;
@@ -75,7 +78,11 @@ fn current(chat: &Entity<Chat>, cx: &mut TestAppContext) -> Entity<Session> {
 }
 
 /// The crashed session's backoff passes and its chat reopens the conversation.
-fn restarted(chat: &Entity<Chat>, secs: u64, cx: &mut TestAppContext) -> Entity<Session> {
+pub(super) fn restarted(
+    chat: &Entity<Chat>,
+    secs: u64,
+    cx: &mut TestAppContext,
+) -> Entity<Session> {
     let crashed = current(chat, cx);
     wait_until(cx, |cx| {
         matches!(crashed.read(cx).state, State::Ended(End::Crashed(_)))
@@ -131,6 +138,66 @@ fn an_auto_chat_restarts_after_a_crash_keeps_its_queue_and_stops_after_three(
     cx.executor().advance_clock(Duration::from_secs(60));
     cx.run_until_parked();
     assert_eq!(current(&chat, cx), s);
+}
+
+/// An agent whose process is gone.
+struct Gone;
+
+impl backend::Session for Gone {
+    fn process_tree(&self) -> Option<detached_core::os::ProcessTree> {
+        None
+    }
+    fn prompt(&self, _: &Prompt) -> detached_core::error::Result<()> {
+        Err(detached_core::error::Error::said("gone".into()))
+    }
+    fn cancel(&self) {}
+    fn kill(&self) {}
+    fn set_with_ack(
+        &self,
+        _: Setting,
+        _: Option<backend::SettingAck>,
+    ) -> detached_core::error::Result<()> {
+        Ok(())
+    }
+    fn stop_task(&self, _: &str) {}
+}
+
+#[gpui::test]
+fn a_message_that_already_stands_in_the_chat_does_not_come_back_to_the_box(
+    cx: &mut TestAppContext,
+) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Auto, cx);
+    send(&chat, "say hello", cx);
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
+    let s = current(&chat, cx);
+    let returned = Rc::new(RefCell::new(vec![]));
+    let to = returned.clone();
+    let returns = move |_, back: &chat::Returned, _: &mut App| to.borrow_mut().push(back.0.clone());
+    cx.update(|cx| cx.subscribe(&chat, returns).detach());
+    let returned = |cx: &mut TestAppContext| {
+        wait_until(cx, |cx| s.read(cx).state == State::Idle);
+        let all = returned
+            .take()
+            .into_iter()
+            .map(|prompt: Prompt| prompt.text);
+        all.collect::<Vec<_>>()
+    };
+
+    // As after a crash: its row is in the run before.
+    let _alive = s.update(cx, |s, cx| {
+        let alive = s.open.replace(Box::new(Gone));
+        s.give(Prompt::from("Mend it").into(), cx);
+        alive
+    });
+    assert!(returned(cx).is_empty());
+    let kept = |s: &Session, _: &App| s.unheard().map(|m| m.prompt.text.clone()).collect();
+    let kept: Vec<_> = s.read_with(cx, kept);
+    assert_eq!(kept, ["Mend it"]);
+
+    s.update(cx, |s, cx| s.submit(Prompt::from("Test it").into(), cx));
+    assert_eq!(returned(cx), ["Test it"]);
+    assert!(!s.read_with(cx, |s, _| lines(&s.items).contains(&"> Test it".into())));
 }
 
 #[gpui::test]
@@ -211,6 +278,34 @@ fn an_auto_worker_restarts_after_a_crash_and_reports(cx: &mut TestAppContext) {
     );
 }
 
+/// A crashed worker that waits to restart ends in the same moment it is stopped.
+#[gpui::test]
+fn the_report_of_a_worker_says_who_stopped_it_however_soon_it_ends(cx: &mut TestAppContext) {
+    for (finish, by) in [(true, Some("Finish work")), (false, None)] {
+        let f = boot_fake(cx, Fake::Claude);
+        let (conductor, checkout) = conductor(&f, cx);
+        let act = work(&checkout, "fake: first crashed die");
+        let result = turn(&conductor, &act_prompt(&act), cx);
+        let result: Value = serde_json::from_str(&result).unwrap();
+        let id = result["worker"].as_str().unwrap();
+        let find = |cx: &App| all(cx).find(|s| s.read(cx).id.as_deref() == Some(id));
+        wait_until(cx, |cx| {
+            find(cx).is_some_and(|s| s.read(cx).restart_at.is_some())
+        });
+        cx.update(|cx| {
+            let worker = find(cx).unwrap();
+            match finish {
+                true => inbox::stop_for_finish(cx, &worker),
+                false => inbox::stop(cx, &worker),
+            }
+        });
+        wait_until(cx, |cx| report(&conductor, cx).is_some());
+        let said = cx.read(|cx| report(&conductor, cx)).unwrap();
+        let stopped = format!("Stop requested by the owner from {} at", by.unwrap_or(id));
+        assert!(said.contains(&stopped), "{said}");
+    }
+}
+
 #[gpui::test]
 fn an_auto_chat_waits_for_a_saved_limit_reset_then_goes_on(cx: &mut TestAppContext) {
     let f = boot_fake(cx, Fake::Claude);
@@ -244,12 +339,7 @@ fn an_auto_chat_waits_for_a_saved_limit_reset_then_goes_on(cx: &mut TestAppConte
     wait_until(cx, |cx| s.read(cx).resume_at.is_some());
     assert_eq!(chat_state(&chat, cx), ChatState::Working);
     assert!(cx.read(crate::keep_awake::requested));
-    let said = s.read_with(cx, |s, _| lines(&s.items));
-    assert!(
-        said.iter()
-            .any(|l| l.contains(&quota::reset_time(now + 5000))),
-        "{said:?}"
-    );
+    assert_eq!(s.read_with(cx, |s, _| s.limited_until()), Some(now + 5000));
     send(&chat, "say after reset", cx);
     wait_until(cx, |_| council_record::now() as u64 >= now + 5000);
     cx.executor().advance_clock(Duration::from_secs(5));

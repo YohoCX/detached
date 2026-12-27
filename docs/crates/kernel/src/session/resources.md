@@ -57,5 +57,5 @@ Sample CPU and memory of the process trees of a mission's agents while someone l
   `what_agents_use_is_read_when_asked_for_and_told_only_to_an_older_detached`; a host's reading in
   `a_worker_uses_its_worktree_and_group_and_keeps_its_final_report`, a Council's in
   `a_host_council_ticks_without_clients_and_replays_its_record_on_reconnect`.
-- `crates/app/tests/mission/agents.rs`: the rows, the sum, what is read out of sight, an older host.
+- `crates/app/tests/person/panel.rs`: `agents_say_what_they_use_and_one_is_stopped`.
 - Run: `make check`, or `cargo test -p detached-kernel what_agents_use`.
