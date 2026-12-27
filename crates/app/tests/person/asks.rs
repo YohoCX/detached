@@ -1,0 +1,315 @@
+//! What an agent asks, and what comes of the answer.
+
+use detached_core::adapters::{BLOCK, Config, CouncilStart};
+use detached_core::api;
+use detached_core::git::testutil::Sandbox;
+use gpui_kit::SystemNotificationResponse;
+use serde_json::json;
+
+use crate::common;
+use crate::hand::{Person, Place, everywhere};
+use crate::work::begins_over;
+
+const FIRST: &str = r#"Retry payments
+fake: ask Bash {"command":"rm -rf build"}; say One done"#;
+
+/// The agent asks before each change and command.
+fn begins(place: Place, words: &str) -> Person {
+    begins_over(place, words, "{}", |sb, _| common::step_by_step(sb))
+}
+
+everywhere!(an_act_is_allowed_once_or_for_good_or_not_at_all, |place| {
+    let me = &mut begins(place, FIRST);
+    let again = |me: &mut Person, done: &str| {
+        let ask = r#"ask Bash {"command":"rm -rf build"}"#;
+        me.says(&format!("Again\nfake: {ask}; say {done}"));
+    };
+    let done = |me: &mut Person, picked: &str, done: &str| {
+        me.hears(done);
+        me.sees(picked);
+    };
+    me.sees("Allow once");
+    me.key("1");
+    me.key("backspace");
+    me.press("Allow once");
+    done(me, "You allowed", "One done");
+    again(me, "Two done");
+    me.press("Not now");
+    done(me, "You said no to", "Two done");
+    again(me, "Three done");
+    me.press("Always allow exactly this");
+    done(me, "You always allow", "Three done");
+    again(me, "Four done");
+    done(me, "rm -rf build", "Four done");
+});
+
+everywhere!(questions_are_answered_one_after_another, |place| {
+    let me = &mut begins(place, "Retry payments\nfake: question two");
+    me.press("Right");
+    me.press("Up");
+    me.press("Send answer");
+    me.sees(r#"answered {"And then?":"Up","Which one?":"Right"}"#);
+    me.says("And now\nfake: question two");
+    me.sees("Skip all");
+    me.key("1");
+    me.sees("Down");
+    me.press("In my own words");
+    me.types("2 of them");
+    me.key("enter");
+    me.sees(r#"answered {"And then?":"2 of them","Which one?":"Left"}"#);
+    me.says("And now\nfake: question two");
+    me.press("Skip all");
+    me.sees("answered null");
+});
+
+everywhere!(a_no_says_what_to_do_instead, |place| {
+    let me = &mut begins(place, FIRST);
+    me.press("Tell it what to do");
+    me.types("say Took the bin");
+    me.key("enter");
+    me.sees("picked deny");
+    me.hears("Took the bin");
+});
+
+#[test]
+fn an_ask_goes_with_a_stop() {
+    let me = &mut begins(Place::Here, FIRST);
+    me.sees("Not now");
+    me.press("Stop");
+    me.sees("Not answered");
+    me.sees_no("Not now");
+    me.says("fake: say Still here");
+    me.hears("Still here");
+}
+
+#[test]
+fn an_ask_is_answered_with_the_keyboard_alone() {
+    let me = &mut begins(Place::Here, FIRST);
+    me.sees("Not now");
+    me.goes_to("Machines");
+    me.sees_no("Not now");
+    me.key("secondary-j");
+    me.sees("Not now");
+    let held = |me: &mut Person| {
+        let look = me.stands_still_for(0);
+        let one = look.called("Allow once")[0].focused();
+        one == Some(true)
+    };
+    let mut keys = 0;
+    while !held(me) {
+        me.key("tab");
+        keys += 1;
+        assert!(keys < 60, "Tab does not come to the answer");
+    }
+    me.key("enter");
+    me.sees("picked allow");
+}
+
+#[test]
+fn a_long_command_leaves_its_answers_in_reach() {
+    let lines: Vec<_> = (0..60).map(|n| format!("echo {n}")).collect();
+    let input = json!({"command": lines.join("\n")});
+    let ask = |n| format!("Retry payments\nfake: ask Bash {input}; say {n} done");
+    let me = &mut begins(Place::Here, &ask("One"));
+    me.sizes(720., 480.);
+    (0..4).for_each(|_| me.key("secondary-="));
+    for n in ["One", "Two"] {
+        let reach = |me: &mut Person| {
+            me.comes_to("the answers are out of sight", |look| {
+                let all = ["Allow once", "Not now"].map(|b| look.called(b));
+                all.iter().all(|b| b.first().is_some_and(|b| b.visible()))
+            });
+        };
+        reach(me);
+        me.press("Allow once");
+        me.hears(&format!("{n} done"));
+        if n == "One" {
+            me.says(&ask("Two"));
+        }
+    }
+}
+
+everywhere!(what_an_agent_wants_to_start_waits_for_a_yes, |place| {
+    let words = "Retry payments\nfake: say Payments wait";
+    let me = &mut begins_over(place, words, "{}", |sb, api| {
+        common::step_by_step(sb);
+        common::mark_trusted(sb, api);
+        let asks = |c: &mut Config| c.council = CouncilStart::Ask;
+        sb.state.change_block(BLOCK, asks).unwrap();
+    });
+    me.sees("Payments wait");
+    let (api, web) = (me.tree("feature/mission"), me.sb.path("repos/web"));
+    let council = json!({"action": "council", "args": {"repo": api, "mode": "dialectic",
+        "over": {"question": "Why?"}, "intent": "i", "focus": "f"}});
+    let worker = json!({"action": "work", "args": {"repo": api, "brief": "fake: say Helped"}});
+    let add = json!({"action": "assemble", "args": {
+        "branch": "more", "repos": [{"repo": web, "base": "HEAD"}]
+    }});
+    for (n, act, yes) in [
+        (1, add, "Add worktrees"),
+        (2, worker, "Start"),
+        (3, council, "Start"),
+    ] {
+        let words = |what: &str| format!("Go\nfake: act {act}; say {what} {n}");
+        me.says(&words("Not"));
+        me.press("Not now");
+        me.hears(&format!("Not {n}"));
+        me.says(&words("Did"));
+        me.press_by("Not now", yes);
+        me.hears(&format!("Did {n}"));
+    }
+    me.sees("api, web");
+});
+
+everywhere!(what_workers_ask_is_answered_in_the_lead_s_chat, |place| {
+    let words = "Retry payments\nfake: say Payments wait";
+    let me = &mut begins_over(place, words, "{}", common::mark_trusted);
+    me.sees("Payments wait");
+    let api = me.tree("feature/mission");
+    for (what, command, asks) in [
+        (
+            "Clean",
+            "docker stop foreign-redis",
+            "Stop the container foreign-redis",
+        ),
+        (
+            "Drop",
+            "docker rm foreign-pg",
+            "Remove the container foreign-pg",
+        ),
+    ] {
+        let brief = format!("{what} it\nfake: bash {command}; say {what} done");
+        let act = json!({"action": "work", "args": {"repo": api, "brief": brief}});
+        let act = act.to_string().replace(';', "\\u003b");
+        me.says(&format!("{what}\nfake: act {act}; say {what} given"));
+        me.hears(&format!("{what} given"));
+        me.sees(asks);
+    }
+    me.sees(" of 2");
+    me.press("Next");
+    me.sees("docker rm foreign-pg");
+    me.press("Allow once");
+    me.sees_no(" of 2");
+    me.sees("docker stop foreign-redis");
+    me.press("Not now");
+    me.sees("2 done");
+    me.sees_no("Not now");
+});
+
+#[test]
+fn an_ask_is_answered_over_the_other_apps() {
+    let me = &mut begins(Place::Here, "Retry payments\nfake: say Payments wait");
+    me.sees("Payments wait");
+    common::start_alerts(&mut me.cx, true);
+    me.says(r#"fake: ask Bash {"command":"rm -rf build"}"#);
+    me.looks_away();
+    me.in_the_small_window(|me| {
+        me.key("1");
+        me.press("Allow once");
+    });
+    me.sees("picked allow");
+    me.says("fake: question");
+    me.in_the_small_window(|me| {
+        me.sees("Right");
+        me.key("2");
+    });
+    me.sees(r#"answered {"Which one?":"Right"}"#);
+    me.says("Again\nfake: question");
+    me.in_the_small_window(|me| me.sees("Right"));
+    me.cx.update(|w, _| w.activate_window());
+    let windows = me.cx.clone();
+    me.comes_to("the small window stays", |_| windows.windows().len() == 1);
+    me.press("Right");
+}
+
+#[test]
+fn a_chat_that_waits_says_so_while_the_person_is_away() {
+    let me = &mut begins(Place::Here, "Retry payments\nfake: say Payments wait");
+    me.cx.update(|w, _| w.activate_window());
+    me.sees("Payments wait");
+    common::start_alerts(&mut me.cx, false);
+    me.says(FIRST);
+    me.press("Allow once");
+    me.hears("One done");
+    let told = me.cx.shown_system_notifications();
+    assert!(told.is_empty(), "{told:?}");
+    me.says(&FIRST.replace("ask", "wait gate; ask"));
+    me.goes_to("Machines");
+    me.looks_away();
+    std::fs::write(me.sb.path("claude/gate"), "").unwrap();
+    me.sees("1 ask");
+    assert_eq!(me.cx.windows().len(), 1);
+    let told = me.cx.shown_system_notifications().remove(0);
+    assert_eq!(told.title, "Claude Agent is waiting for you");
+    assert!(told.body.contains("Retry payments"), "{}", told.body);
+    let answer = SystemNotificationResponse {
+        tag: told.tag,
+        action_id: None,
+    };
+    me.cx.simulate_system_notification_response(answer);
+    me.press("Allow once");
+}
+
+/// A person at a chat in a repository that is a folder of its own, whose settings run `hi`.
+fn alone(place: Place) -> Person {
+    let mut me = Person::at(place, |sb| {
+        let alone = sb.path("alone");
+        std::fs::rename(common::repo(sb, "api"), &alone).unwrap();
+        std::fs::create_dir(alone.join(".claude")).unwrap();
+        runs(sb, "echo hi");
+        api::add_folder(&sb.state, None, alone.display().to_string()).unwrap();
+    });
+    me.press("New chat");
+    me.sees("Hook Stop: echo hi");
+    me
+}
+
+fn runs(sb: &Sandbox, command: &str) {
+    let hook = json!({"type": "command", "command": command});
+    let all = json!({"hooks": {"Stop": [{"hooks": [hook]}]}}).to_string();
+    std::fs::write(sb.path("alone/.claude/settings.json"), all).unwrap();
+}
+
+#[test]
+fn what_a_repository_runs_waits_until_it_is_trusted() {
+    for place in [Place::Here, Place::OtherMachine] {
+        let me = &mut alone(place);
+        me.says("fake: settings");
+        me.hears("project settings off");
+        me.press("Trust");
+        me.sees_no("Hook Stop");
+        me.says("fake: settings");
+        me.hears("project settings on");
+    }
+}
+
+#[test]
+fn a_repository_that_runs_something_else_is_trusted_anew() {
+    for place in [Place::Here, Place::OtherMachine] {
+        trusted_anew(place);
+    }
+}
+
+fn trusted_anew(place: Place) {
+    let me = &mut alone(place);
+    let kept = me.sb.state.config_dir.join("agent-trust.json");
+    std::fs::create_dir(&kept).unwrap();
+    me.press("Trust");
+    me.sees("Cannot save the trust");
+    std::fs::remove_dir(kept).unwrap();
+    me.press("Trust");
+    me.sees_no("Hook Stop");
+    me.says("Look\nfake: settings");
+    me.hears("project settings on");
+    me.restarts();
+    me.goes_to("Look");
+    me.says("fake: settings; say Again");
+    me.hears("Again");
+    me.sees_no("project settings off");
+    runs(&me.sb, "echo bye");
+    me.says("fake: settings");
+    me.hears("project settings off");
+    me.sees("Hook Stop: echo bye");
+    me.press("Not now");
+    me.sees_no("Hook Stop");
+}

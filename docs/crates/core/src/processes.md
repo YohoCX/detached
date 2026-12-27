@@ -69,5 +69,5 @@ plain and redacted. Why: docs/decisions/2026-11-10-processes-and-env.md. Callers
   `a_run_gets_its_profile_prints_redacted_and_shows_its_exit`,
   `stop_ends_the_process_and_what_it_started`, `stop_still_ends_what_outlived_the_leader`,
   `a_run_gets_the_login_shell_s_environment`.
-- `crates/app/tests/processes.rs` drives runs through the Processes app.
+- `crates/app/tests/person/processes.rs` drives runs through the Processes app.
 - Run: `cargo test -p detached-core processes::`.

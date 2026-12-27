@@ -15,7 +15,7 @@ use kernel::calls::{BranchEdit, BranchResult};
 use kernel::invalidate;
 use kernel::workspace::Workspace;
 
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 use crate::pages;
 use crate::panel::{self, Shelf, ToolSpec};
 use crate::window::{self, Foot};
@@ -38,13 +38,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     window::foot(cx, Foot::Head, 0, |w, cx| {
         cx.new(|cx| chip::BranchJiraChip::new(w, cx)).into()
     });
-    vec![actions::register(
-        cx,
-        "panel.jira",
-        "Issues",
-        Group::View,
-        show_page,
-    )]
+    vec![actions::register(cx, "panel.jira", show_page)]
 }
 
 /// Shows Issues in a float over a mission, or as a page.

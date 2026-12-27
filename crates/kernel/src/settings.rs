@@ -1,11 +1,13 @@
 //! A read-only snapshot of core's settings for the main thread. A `blocking::run` that returns
 //! after core's revision moved reloads it on a worker.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Deref;
+use std::rc::Rc;
 
 use detached_core::{api, settings};
-use gpui::{App, AppContext, Entity, Global};
+use gpui::{App, AppContext, Context, Entity, Global, Subscription};
 
 use crate::activity::{Activity, Level, Notice};
 use crate::blocking;
@@ -73,6 +75,34 @@ impl Settings {
             Machine::Local => Some(Self::get(cx)),
             Machine::Host(host) => Some(cx.try_global::<HostSettings>()?.0.get(host)?.read(cx)),
         }
+    }
+
+    /// Calls `f` when other settings hold in the window: they were changed, or it shows another
+    /// machine now.
+    pub fn observe_shown<V: 'static>(
+        cx: &mut Context<V>,
+        f: impl Fn(&mut V, &mut Context<V>) + 'static,
+    ) -> Subscription {
+        let shown = |cx: &App| {
+            let scope = Workspace::get(cx).scope().id();
+            let settings = Self::entity_in(cx, scope);
+            (
+                scope.machine.clone(),
+                settings.and_then(|s| s.read(cx).revision),
+            )
+        };
+        let was = RefCell::new(shown(cx));
+        let changed = Rc::new(move |v: &mut V, cx: &mut Context<V>| {
+            let now = shown(cx);
+            if was.replace(now.clone()) != now {
+                f(v, cx);
+            }
+        });
+        let same = changed.clone();
+        Subscription::join(
+            cx.observe(&Self::global(cx), move |v, _, cx| changed(v, cx)),
+            Workspace::observe(cx, move |v, cx| same(v, cx)),
+        )
     }
 
     /// Applies a host snapshot in the order established by its subscription.

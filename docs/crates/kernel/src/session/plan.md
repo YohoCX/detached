@@ -30,9 +30,12 @@ are in `core::sessions::tasks`; the screens use `kernel::workset::tasks`.
 1. The lead's `track` or the owner's edit is written under the list's lock; `look` runs one `pass` per mission.
 2. `claim` moves ready tasks to `Now` in the list's order. A held one says why in `why`; memory, limits
    and the owner's uncommitted edits are looked at again every 20 s. It takes a place of `session::room`,
-   and gives it back while it waits for the lead or for a limit.
+   gives it back before it says that it waits for the lead or for a limit, and then every mission
+   with a task that waits is looked at at once (`freed`).
 3. `run.rs` opens the worktree, runs the worker (`worker.rs`, in Full, tools `proc`, `report_step`, `ask_lead`)
    and gives its report to `tree::deliver`: merge the mission's branch in, check, move the branch.
+   The task keeps its brief, notes and old worker until the new one shows that it has heard them; one stopped before
+   that is replaced by a new conversation with all of it.
 4. A conflict or a failed check is the worker's next prompt. After five attempts the task is `Stuck`.
    A limit is waited out on the wall clock (`clock::until`) once, over a restart too: only the reset, a note,
    another agent or a stop ends the wait. A worker that changed the repository's agent settings leaves its

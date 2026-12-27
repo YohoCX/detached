@@ -1,0 +1,143 @@
+//! What the agents used: the sums, the prices they are counted by, and the machines they ran on.
+
+use std::fs;
+
+use detached_core::adapters::CLAUDE;
+use detached_core::backend::Limit;
+use detached_core::git::testutil::Sandbox;
+use detached_core::limits;
+use detached_core::os::now_ms;
+use detached_core::run_record::Store;
+
+use crate::common::{self, seed_turn};
+use crate::hand::{Person, Place, everywhere};
+use crate::work::begins_to;
+
+const DAY: i64 = 86_400_000;
+
+fn worked(sb: &Sandbox, id: &str, agent: &str, days_ago: i64, cost: Option<f64>) {
+    let at = now_ms() as i64 - days_ago * DAY;
+    let turn = seed_turn(id, agent, at, 1_000, 200, cost);
+    Store::open_global(&sb.state)
+        .unwrap()
+        .save_turn(&turn)
+        .unwrap();
+}
+
+fn week(used: f64) -> Limit {
+    Limit {
+        name: "Week".into(),
+        used,
+        resets: None,
+        read_at: now_ms(),
+        of: vec![],
+        disabled: false,
+    }
+}
+
+#[test]
+fn what_agents_used_is_counted_for_a_time_and_saved() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        worked(sb, "week", "codex", 10, None);
+        worked(sb, "old", "claude", 45, Some(0.40));
+        limits::record(&sb.state, CLAUDE.id, None, &[week(72.)]).unwrap();
+    });
+    me.press("Claude 28% left");
+    me.press("Today");
+    me.sees("No agent worked in this period.");
+    me.cannot("Save as CSV");
+    worked(&me.sb, "today", "claude", 0, Some(0.12));
+    me.press("Refresh");
+    me.sees("$0.12");
+    let to = me.sb.path("exports");
+    fs::create_dir(&to).unwrap();
+    me.press("Save as CSV");
+    me.picks_file(to.clone());
+    me.sees("Saved ");
+    let csv = fs::read_to_string(to.join("detached-usage-today-provider.csv")).unwrap();
+    assert!(
+        csv.contains("provider,claude,Claude Agent,1,1000,200,50,0,"),
+        "{csv}"
+    );
+    assert!(!csv.contains("codex"), "{csv}");
+    me.press("All");
+    me.sees("$0.52");
+}
+
+everywhere!(usage_is_counted_by_the_prices_one_sets, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        let mut turn = seed_turn("a", "codex", now_ms() as i64, 1_000_000, 500_000, None);
+        turn.metrics.model = Some("gpt-6.2-sol".into());
+        turn.metrics.cache_read = None;
+        Store::open_global(&sb.state)
+            .unwrap()
+            .save_turn(&turn)
+            .unwrap();
+    });
+    me.goes_to("Usage");
+    me.sees("~$7.00");
+    me.press("Prices");
+    me.sees("gpt-6.2-sol");
+    me.comes_back();
+    me.press("$2.00");
+    me.types("20");
+    me.key("enter");
+    me.key("enter");
+    me.types("abc");
+    me.key("enter");
+    me.sees("Output must be a number, 0 or more.");
+    me.key("secondary-a");
+    me.types("40");
+    me.key("tab");
+    me.sees("yours");
+    me.press("$40.00");
+    me.types("7");
+    me.key("escape");
+    me.sees("$40.00");
+    me.key("escape");
+    me.sees("~$40.00");
+    me.press("Prices");
+    me.press("Reset");
+    me.sees_no("yours");
+    me.key("escape");
+    me.sees("~$7.00");
+});
+
+#[test]
+fn usage_of_all_machines_is_one_sum() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        common::pushed(sb, "api");
+        worked(sb, "both", "claude", 0, Some(0.10));
+        worked(sb, "there", "claude", 0, Some(0.20));
+    });
+    let here = me.cx.update(|_, cx| kernel::core(cx).clone());
+    let store = Store::open_global(&here).unwrap();
+    for (id, cost) in [("both", 0.10), ("here", 0.05)] {
+        let turn = seed_turn(id, "claude", now_ms() as i64, 1_000, 200, Some(cost));
+        store.save_turn(&turn).unwrap();
+    }
+    me.goes_to("Usage");
+    me.sees("$0.35");
+    me.loses_the_line();
+    me.waits(15);
+    me.press("Refresh");
+    me.sees("Home: as of ");
+    me.sees("$0.35");
+    worked(&me.sb, "later", "claude", 0, Some(1.));
+    me.has_the_line_again();
+    me.sees("$1.35");
+    me.sees_no("Home: as of ");
+}
+
+everywhere!(the_menu_says_what_is_left_for_the_model_in_use, |place| {
+    let limits = r#"{"rate_limits": {"seven_day": {"utilization": 20}, "seven_day_opus": {"utilization": 95}}}"#;
+    let me = &mut begins_to(place, "Look", limits);
+    me.sees("Claude 80% left");
+    me.hears("said Look");
+    me.press("Default model");
+    me.press("opus");
+    me.key("escape");
+    me.sees("Claude 5% left");
+});

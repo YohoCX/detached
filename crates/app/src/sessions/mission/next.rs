@@ -27,6 +27,8 @@ pub(in crate::sessions) enum At {
         files: usize,
         hosted: bool,
     },
+    /// Changed, and its server did not say whether it has a merge request.
+    Unread,
     Open {
         checks: Checks,
         conflict: bool,
@@ -84,6 +86,7 @@ fn act(at: &At) -> Option<Act> {
         At::Unchanged => return None,
         At::Changed { hosted: true, .. } => Act::Open,
         At::Changed { .. } => Act::Ready,
+        At::Unread => Act::Blocked,
         At::Open { conflict: true, .. } => Act::Resolve,
         At::Open {
             checks: Checks::Failed(_),
@@ -182,6 +185,7 @@ pub(in crate::sessions) fn next(stands: &[Stand]) -> Option<Next> {
                 blocked: Some(why), ..
             },
         ) => place(capitalize(why)),
+        (Act::Blocked, _) => place("Merge requests could not be read".into()),
         (
             Act::Ready,
             At::Open {
@@ -239,6 +243,10 @@ mod tests {
         let one = |at: At| step(&[("api", at)]);
         assert_eq!(one(At::Unchanged), None);
         assert_eq!(one(changed(1)), is("1 file changed", Act::Open));
+        assert_eq!(
+            one(At::Unread),
+            is("Merge requests could not be read", Act::Blocked)
+        );
         let running = Checks::Running { done: 3, total: 8 };
         assert_eq!(
             one(open(running)),

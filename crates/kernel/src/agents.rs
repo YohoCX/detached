@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::blocking;
 use crate::calls::{Call, HostedPty, Reply, Scope, ScopeId, WriteOutcome, invalid, written};
-use crate::pty::Ptys;
+use crate::pty::{Place, Ptys};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const VERSIONS: Duration = Duration::from_secs(10 * 60);
@@ -39,6 +39,8 @@ pub struct Agents {
     /// Asked to look again while it looked.
     again: bool,
     loaded: bool,
+    /// How many times an adapter was put in: a look begun before the last one saw less.
+    puts: usize,
 }
 
 pub struct Row {
@@ -114,6 +116,7 @@ impl Agents {
             loading: false,
             again: false,
             loaded: false,
+            puts: 0,
         }
     }
 }
@@ -294,10 +297,17 @@ impl Agents {
         newest.into_iter().next()
     }
 
-    fn apply(&mut self, rows: Scan) {
+    fn apply(&mut self, rows: Scan, puts: usize) {
         self.loaded = true;
-        for (row, (installed, cli)) in self.rows.iter_mut().zip(rows) {
-            (row.installed, row.cli) = (installed, cli);
+        let (installed, clis): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+        (self.rows.iter_mut().zip(clis)).for_each(|(row, cli)| row.cli = cli);
+        self.found(installed, puts);
+    }
+
+    /// What was `installed` when `puts` adapters had been put in.
+    fn found(&mut self, installed: impl IntoIterator<Item = Installed>, puts: usize) {
+        if puts == self.puts {
+            (self.rows.iter_mut().zip(installed)).for_each(|(row, it)| row.installed = it);
         }
     }
 
@@ -323,6 +333,7 @@ impl Agents {
             return;
         }
         self.loading = true;
+        let puts = self.puts;
         let core = crate::core(cx).clone();
         let done = blocking::run(cx, move || {
             let stored = adapters::stored(&core.data_dir);
@@ -333,7 +344,7 @@ impl Agents {
             let (scan, limits_updated, stored) = done.await;
             this.update(cx, |a, cx| {
                 a.loading = false;
-                a.apply(scan);
+                a.apply(scan, puts);
                 if a.catalog.is_none() {
                     a.catalog = stored;
                 }
@@ -357,6 +368,7 @@ impl Agents {
         }
         self.checking = true;
         cx.notify();
+        let puts = self.puts;
         let core = crate::core(cx).clone();
         let (url, key) = (self.url.clone(), self.key.clone());
         let done = blocking::run(cx, move || {
@@ -377,9 +389,7 @@ impl Agents {
                 a.checking = false;
                 a.error = error.map(|e| e.to_string());
                 a.catalog = catalog.or(a.catalog.take());
-                for (row, installed) in a.rows.iter_mut().zip(installed) {
-                    row.installed = installed;
-                }
+                a.found(installed, puts);
                 let today = adapters::today();
                 let due: Vec<_> = (a.rows.iter())
                     .filter(|r| !r.busy())
@@ -399,14 +409,6 @@ impl Agents {
             .ok();
         })
         .detach();
-    }
-
-    /// Installs the newest version at once.
-    #[cfg(test)]
-    pub fn install(&mut self, id: &'static str, cx: &mut Context<Self>) {
-        if let Some(entry) = self.offer(id).cloned() {
-            self.install_entry(id, entry, cx);
-        }
     }
 
     fn install_entry(&mut self, id: &'static str, entry: Entry, cx: &mut Context<Self>) {
@@ -458,6 +460,7 @@ impl Agents {
         crate::spawn_entity(cx, async move |this, cx| {
             let done = done.await;
             this.update(cx, |a, cx| {
+                a.puts += usize::from(done.is_ok());
                 if let Some(row) = a.row_mut(id) {
                     row.install_op = None;
                     row.state = match done {
@@ -501,6 +504,7 @@ impl Agents {
         edit: impl FnOnce(&mut Config) + Send + 'static,
     ) -> Task<Result<Reply>> {
         let core = crate::core(cx).clone();
+        let puts = self.puts;
         let done = blocking::run(cx, move || {
             core.change_block(BLOCK, edit)?;
             Ok(scan(&core, true))
@@ -513,7 +517,7 @@ impl Agents {
                 this.update(cx, |a, cx| {
                     let result = match done {
                         Ok((scan, limits_updated)) => {
-                            a.apply(scan);
+                            a.apply(scan, puts);
                             if limits_updated {
                                 crate::invalidate::limits_changed(cx);
                             }
@@ -656,7 +660,8 @@ pub(crate) fn open_terminal(
             adapters::find_cli(p, setting, &env).map(|path| adapters::login(p, &path))
         }
         .ok_or_else(|| Error::Other(format!("{} command is unavailable", p.name)))?;
-        let id = ptys.open_shell(workspace.clone(), cwd, None, env.display)?;
+        let place = Place::new(workspace.clone(), cwd);
+        let id = ptys.open_shell(place, None, env.display)?;
         if let Err(error) = ptys.type_line(id, line) {
             let _ = ptys.close(&workspace, id);
             return Err(error);

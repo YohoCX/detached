@@ -20,7 +20,7 @@ pub(super) fn make_words(scope: Scope, plugin: String, path: String) -> Words {
             return Task::ready(Vec::new());
         }
         let (scope, plugin, path) = (scope.clone(), plugin.clone(), path.clone());
-        cx.spawn(async move |cx| {
+        kernel::spawn_or(cx, Vec::new, async move |cx| {
             cx.background_executor().timer(PAUSE).await;
             let query =
                 cx.update(|cx| scope.plugin_file_complete(cx, plugin, path, text, line, column));

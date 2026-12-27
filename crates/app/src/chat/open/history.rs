@@ -52,19 +52,17 @@ impl SessionChat {
     }
 
     pub fn topic<'a>(&'a self, cx: &'a App) -> &'a str {
-        if let Some(title) = model::title_of(&self.key(cx), cx) {
+        let id = self.key(cx);
+        if let Some(title) = model::title_of(&id, cx) {
             return title;
         }
-        if let Some(s) = &self.worker {
-            let s = s.read(cx);
-            if let Some(id) = &s.id {
-                let scope = s.workspace();
-                if let Some(dispatch) = kernel::inbox::Messages::in_scope(scope, cx)
-                    .and_then(|m| m.saved.dispatches.get(id))
-                {
-                    return &dispatch.brief;
-                }
-            }
+        let worker = self.worker.as_ref().map(|s| s.read(cx));
+        let scope = worker.map_or_else(|| Workspace::get(cx).scope().id(), |s| s.workspace());
+        let messages = kernel::inbox::Messages::in_scope(scope, cx);
+        if let Some(dispatch) = messages.and_then(|m| m.saved.dispatches.get(&id)) {
+            return &dispatch.brief;
+        }
+        if let Some(s) = worker {
             return s
                 .items
                 .iter()
@@ -369,6 +367,11 @@ fn edit_history(
         _ = cx.update(|window, cx| {
             if let Err(error) = result {
                 return kernel::activity::say(error.to_string(), true, cx);
+            }
+            if edit.archived == Some(true) {
+                let owner = tab.as_ref().and_then(|tab| tab.owner.clone());
+                let title = "The conversation is archived".into();
+                super::ended::told(title, None, scope.id().clone(), owner, edit.clone(), cx);
             }
             if let Some(Tab {
                 owner: Some((ws, session)),

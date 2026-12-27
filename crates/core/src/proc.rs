@@ -74,7 +74,7 @@ pub fn read_line(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result<Opt
         buf.shrink_to(0);
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Agent output line exceeded 32 MiB.",
+            "Agent output line exceeded 32 MB.",
         ));
     }
     if buf.ends_with(b"\n") {
@@ -839,6 +839,6 @@ mod tests {
         let oversized = vec![b'x'; MAX_LINE + 1];
         let err = read_line(&mut io::Cursor::new(oversized), &mut buf).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-        assert!(err.to_string().contains("32 MiB"));
+        assert!(err.to_string().contains("32 MB"));
     }
 }

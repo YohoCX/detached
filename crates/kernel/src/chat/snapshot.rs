@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::registry::{Chats, all, by_id, insert};
 use super::settings::provider;
-use super::{Chat, Preparing};
+use super::{Chat, Next, Preparing};
 use crate::calls::ScopeId;
 use crate::session;
 
@@ -22,7 +22,11 @@ pub(crate) struct Snapshot {
     #[serde(default)]
     all_repos: bool,
     provider: String,
+    #[serde(default)]
+    next: Option<(String, Choices)>,
     sessions: Vec<session::Snapshot>,
+    #[serde(default)]
+    earlier: usize,
     topic: Option<String>,
     title: Option<String>,
     mode: Option<String>,
@@ -53,6 +57,8 @@ pub(crate) fn capture(
                 checkouts: chat.checkouts.clone(),
                 all_repos: chat.all_repos,
                 provider: chat.provider.id.into(),
+                next: (chat.next.as_ref()).map(|n| (n.provider.id.into(), n.choices.clone())),
+                earlier: chat.earlier,
                 sessions: chat
                     .sessions
                     .iter()
@@ -159,6 +165,11 @@ pub(crate) fn project(
             chat.checkouts = snapshot.checkouts;
             chat.all_repos = snapshot.all_repos;
             chat.provider = provider(&snapshot.provider);
+            chat.next = snapshot.next.map(|(id, choices)| Next {
+                provider: provider(&id),
+                choices,
+            });
+            chat.earlier = snapshot.earlier.min(chat.sessions.len().saturating_sub(1));
             chat.topic = snapshot.topic;
             chat.title = snapshot.title;
             chat.mode = snapshot.mode;

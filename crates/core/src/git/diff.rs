@@ -54,10 +54,7 @@ pub(crate) fn line_counts(env: &Env, repo: &Path, base: &str) -> Result<WorkingL
     let mut fields = text.split_terminator('\0');
     let mut counts = WorkingLineCounts::new();
     while let Some(record) = fields.next() {
-        let mut columns = record.splitn(3, '\t');
-        let (Some(added), Some(removed), Some(mut path)) =
-            (columns.next(), columns.next(), columns.next())
-        else {
+        let [added, removed, mut path] = record.splitn(3, '\t').collect::<Vec<_>>()[..] else {
             continue;
         };
         if path.is_empty() {
@@ -67,10 +64,12 @@ pub(crate) fn line_counts(env: &Env, repo: &Path, base: &str) -> Result<WorkingL
             };
             path = destination;
         }
-        counts.insert(
-            path.to_owned(),
-            added.parse().ok().zip(removed.parse().ok()),
-        );
+        let count = added.parse().ok().zip(removed.parse().ok());
+        counts.insert(path.to_owned(), count);
+    }
+    // Between two commits the files on the disk do not count.
+    if base.contains("..") {
+        return Ok(counts);
     }
     let new = ["ls-files", "--others", "--exclude-standard", "-z"];
     let new = out(env, repo, &new, Kind::Read)?;
@@ -576,10 +575,11 @@ mod tests {
         sb.commit(&repo, "tracked.txt", "committed\n", "topic");
         std::fs::write(repo.join("tracked.txt"), "committed\nworking\n").unwrap();
         let env = sb.state.env();
-        let counts = line_counts(&env, &repo, "HEAD^").unwrap();
-        assert_eq!(counts["tracked.txt"], Some((2, 0)));
-        let counts = working_line_counts(&env, &repo).unwrap();
-        assert_eq!(counts["tracked.txt"], Some((1, 0)));
+        let counts = |base| line_counts(&env, &repo, base).unwrap();
+        assert_eq!(counts("HEAD^")["tracked.txt"], Some((2, 0)));
+        std::fs::write(repo.join("new"), "new\n").unwrap();
+        assert_eq!(counts("HEAD")["tracked.txt"], Some((1, 0)));
+        assert!(!counts("HEAD^..HEAD").contains_key("new"));
     }
 
     #[test]

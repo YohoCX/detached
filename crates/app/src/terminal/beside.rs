@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use detached_core::error::{Error, Result};
 use gpui_kit::{App, Entity, Task};
 use kernel::calls::{Scope, WriteOutcome};
+use kernel::workspace::Workspace;
 
 use super::api::{home, track_plugin};
 use super::links::collect;
@@ -20,7 +21,8 @@ pub(crate) struct Said {
 
 /// A shell in the home folder with `line` typed into it.
 pub(crate) fn beside(line: &str, cx: &mut App) -> io::Result<Entity<Session>> {
-    let session = Session::open(PathBuf::from(home().unwrap_or_default()), cx)?;
+    let scope = Scope::local(Workspace::get(cx).local_id().workspace.clone());
+    let session = Session::open(home().map(PathBuf::from), scope, None, cx)?;
     session.update(cx, |s, cx| s.write(format!("{line}\r").into_bytes(), cx));
     track_plugin(&session, cx);
     Ok(session)

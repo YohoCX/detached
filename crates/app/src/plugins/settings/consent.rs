@@ -148,10 +148,19 @@ impl Render for Consent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use detached_core::plugins::{Exposure, FileHandler, Manifest, Mcp, Scope, State};
+    use detached_core::adapters::target;
+    use detached_core::plugins::{Binary, Exposure, FileHandler, Manifest, Mcp, Scope, State};
+
+    fn binary(on: &str) -> Binary {
+        Binary {
+            url: format!("https://example.test/{on}"),
+            sha256: String::new(),
+            size: 1,
+        }
+    }
 
     #[test]
-    fn consent_for_files_plugin_names_secrets_and_extensions() {
+    fn consent_names_what_runs_with_its_binaries_and_the_files_it_reads() {
         let plugin = Plugin {
             scope: Scope::Global,
             dir: "/tmp/http".into(),
@@ -181,7 +190,9 @@ mod tests {
                     tools: None,
                     always_confirm: vec![],
                     exposure: Exposure::Direct,
-                    binary: Default::default(),
+                    binary: ["linux-x86_64", "macos-aarch64", &target()]
+                        .map(|t| (t.to_owned(), binary(t)))
+                        .into(),
                 }),
                 ..Default::default()
             },
@@ -195,6 +206,11 @@ mod tests {
                 "Reads .http, .rest files you open"
             ]
         );
-        assert_eq!(parts[0], ("Runs", vec!["detached-http".to_owned()]));
+        let here = format!("Binary: https://example.test/{}", target());
+        assert_eq!(parts[0], ("Runs", vec!["detached-http".to_owned(), here]));
+        let (_, runs) = &super::parts(&plugin, false)[0];
+        for on in ["linux-x86_64", "macos-aarch64"] {
+            assert!(runs.contains(&format!("Binary ({on}): https://example.test/{on}")));
+        }
     }
 }

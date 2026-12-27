@@ -51,6 +51,15 @@ impl Chosen {
     }
 }
 
+/// Whether another agent can answer instead.
+pub(crate) enum Others {
+    Never,
+    /// Not until it is done.
+    Later,
+    /// With what the change means, if anything.
+    Now(Option<&'static str>),
+}
+
 pub(crate) struct Who {
     /// What the ids of its controls begin with.
     pub at: SharedString,
@@ -62,8 +71,7 @@ pub(crate) struct Who {
     pub effort: Option<String>,
     pub account: Option<Account>,
     pub limits: Vec<Limit>,
-    /// It can still be another agent.
-    pub open: bool,
+    pub others: Others,
     pub on_pick: OnPick,
 }
 
@@ -130,7 +138,7 @@ impl Who {
             effort,
             account: saved.and_then(|c| c.account.clone()),
             limits,
-            open: true,
+            others: Others::Now(None),
             on_pick,
         })
     }
@@ -234,12 +242,17 @@ impl Who {
             let older = item(format!("{}.models.older", self.at), "Older models");
             out = out.line().item(older.inside(all));
         }
-        if self.open {
+        let agent = item(format!("{}.provider", self.at), "Agent").place(self.provider.name);
+        let agent = match self.others {
+            Others::Never => None,
+            Others::Later => Some(agent.off(Some("Can be changed once it is done"))),
+            Others::Now(means) => Some(agent.inside(self.agents(means, cx))),
+        };
+        if let Some(agent) = agent {
             if !self.models.is_empty() {
                 out = out.line();
             }
-            let agent = item(format!("{}.provider", self.at), "Agent").place(self.provider.name);
-            out = out.item(agent.inside(self.agents(cx)));
+            out = out.item(agent);
         }
         match self.left(cx) {
             Some(left) => out.group(left),
@@ -247,7 +260,7 @@ impl Who {
         }
     }
 
-    fn agents(self: &Rc<Self>, cx: &mut App) -> Menu {
+    fn agents(self: &Rc<Self>, means: Option<&'static str>, cx: &mut App) -> Menu {
         let agents = Agents::in_scope(cx, &self.scope);
         let agents = agents.read(cx);
         let config = kernel::chat::provider_config_in(&self.scope, cx);
@@ -257,7 +270,7 @@ impl Who {
             let off = match r.cli.as_ref().map(|c| c.login) {
                 Some(_) if !config.shows(p) => {
                     let scope = self.scope.clone();
-                    return item(self.id("turnOn", p.id), format!("Turn on {}", p.name))
+                    return item(self.id("provider", p.id), format!("Turn on {}", p.name))
                         .on_click(move |_, cx| settings::turn_on(&scope, p, cx));
                 }
                 _ if !config.shows(p) => Some("off"),
@@ -270,13 +283,12 @@ impl Who {
                 _ => None,
             };
             let who = self.clone();
-            match off {
-                Some(why) => row.place(why).disabled(true),
-                None => row.on_click(move |window, cx| (who.on_pick)(Picked::Agent(p), window, cx)),
-            }
+            row.grey(off)
+                .on_click(move |window, cx| (who.on_pick)(Picked::Agent(p), window, cx))
         });
         let manage = item(format!("{}.agents", self.at), "Manage agents")
             .on_click(|_, cx| settings::open(cx, "agents"));
-        rows.fold(menu(), Menu::item).line().item(manage)
+        let head = means.map_or_else(menu, |means| menu().group(means));
+        rows.fold(head, Menu::item).line().item(manage)
     }
 }

@@ -14,7 +14,7 @@ use detached_core::sessions::{MAIN, Workset};
 use gpui::{App, Context, Entity, EventEmitter, Subscription};
 
 use source::Source;
-pub(crate) use sync::{Asked, Listed, asked, list, listed, pick};
+pub(crate) use sync::{Asked, Found, Listed, asked, list, listed, pick};
 pub use view::View;
 pub use windows::{
     attach, came_forward, closed, free_slot, give_up, in_front, keep, kept, key_of_next, last,
@@ -42,6 +42,10 @@ pub enum Event {
     /// Another workspace is current, its repos listed and its current repo back.
     Switched,
     SessionChanged,
+    /// The missions are known now, and the one that was open the last time is again.
+    SessionBack,
+    /// The mission in front is no longer there.
+    SessionGone,
     /// Another window was asked for what is open in this one.
     Raised,
     /// Its workspace is gone and every other one is open in another window.
@@ -210,8 +214,12 @@ impl Workspace {
     }
 
     fn switch_session_in(&mut self, scope: &ScopeId, id: &str, cx: &mut Context<Self>) {
+        self.select(scope, id, Event::SessionChanged, cx);
+    }
+
+    fn select(&mut self, scope: &ScopeId, id: &str, how: Event, cx: &mut Context<Self>) {
         if self.sources.update(cx, |s, cx| s.select(scope, id, cx)) {
-            self.tell(scope, Some(Event::SessionChanged), cx);
+            self.tell(scope, Some(how), cx);
         }
     }
 
@@ -231,7 +239,7 @@ impl Workspace {
         if select && visible {
             self.switch_session_in(&scope, &id, cx);
         } else if !visible && self.view(cx).session_id_in(&scope) == id {
-            self.switch_session_in(&scope, MAIN, cx);
+            self.select(&scope, MAIN, Event::SessionGone, cx);
         }
         self.tell(&scope, None, cx);
         if crate::invalidate::rescanning(cx) {

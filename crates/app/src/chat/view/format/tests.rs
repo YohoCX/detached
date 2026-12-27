@@ -276,6 +276,12 @@ fn tool_summary_clips_long_non_paths_and_ask_diff_shortens_change_paths() {
         tool_title_in(&cmd, Some("/Users/me/repo"), Some(52)).as_deref(),
         Some("./gradlew test")
     );
+    let lines = Tool {
+        kind: Some("Bash".into()),
+        title: Some("cat <<'END'\nbody\nEND".into()),
+        ..Tool::default()
+    };
+    assert!(!tool_summary_in(&lines, None, Some(64)).contains("body"));
 
     let changes = Tool {
         kind: Some("edit".into()),
@@ -292,5 +298,19 @@ fn tool_summary_clips_long_non_paths_and_ask_diff_shortens_change_paths() {
     assert_eq!(
         diff_text(&ask_diff_in(&changes, Some("/Users/me/repo")).unwrap()),
         "--- src/lib.rs\n@@ -1 +1 @@\n-old\n+new"
+    );
+}
+
+#[test]
+fn a_call_of_our_own_tools_reads_as_what_it_does() {
+    let tool = Tool {
+        kind: Some("other".into()),
+        title: Some("Run mcp_detached-host-5f4a9e04_detached_act".into()),
+        input: Some(serde_json::json!({"action": "finish_session", "args": {}})),
+        ..Tool::default()
+    };
+    assert_eq!(
+        super::tool_summary_in(&tool, None, None),
+        "Finish the mission"
     );
 }

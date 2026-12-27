@@ -1,8 +1,6 @@
 //! What can be done with a repository, a folder of them, and all of them.
 
-use detached_core::api;
 use gpui_kit::{App, ClipboardItem, Window};
-use kernel::blocking;
 use kernel::calls::{Scope, WorkspaceEdit};
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
@@ -45,7 +43,8 @@ fn read_only(scope: Scope, path: String, now: bool) -> impl Fn(&mut Window, &mut
 /// Adds where a folder can be opened, and its path.
 fn places(all: Menu, path: &str, local: bool) -> Menu {
     let (open, shell, copy) = (path.to_owned(), path.to_owned(), path.to_owned());
-    let finder = item("open", FILE_MANAGER).on_click(move |_, cx| open_folder(open.clone(), cx));
+    let finder = item("open", FILE_MANAGER)
+        .on_click(move |_, cx| crate::util::open_folder(open.clone().into(), cx));
     let terminal = item("terminal", "Terminal").on_click(move |w, cx| {
         dock::terminal_below_in(Some(shell.clone()), w, cx);
     });
@@ -57,16 +56,6 @@ fn places(all: Menu, path: &str, local: bool) -> Menu {
         false => all,
     };
     all.item(copy)
-}
-
-fn open_folder(path: String, cx: &mut App) {
-    let done = blocking::run(cx, move || api::open_folder(&path));
-    kernel::spawn(cx, async move |cx| {
-        if let Err(error) = done.await {
-            cx.update(|cx| kernel::activity::say(error.to_string(), true, cx));
-        }
-    })
-    .detach();
 }
 
 /// The menu of a repository, on the list and on its own page.
@@ -167,19 +156,23 @@ pub(super) fn folder(path: &str, added: bool, cx: &mut App) -> Menu {
         0 => "Pull all here".into(),
         n => format!("Pull all here ({n})"),
     };
-    let can_pull = !busy && !pullable.is_empty();
+    let off = |none: bool| match (busy, none) {
+        (true, _) => Some("busy"),
+        (_, true) => Some("nothing to do"),
+        _ => None,
+    };
     let gone = (scope.clone(), path.to_owned());
     let mut menu = menu()
         .item(
             item("fetch-folder", "Fetch all here")
-                .disabled(busy || repos.is_empty())
+                .grey(off(repos.is_empty()))
                 .on_click(move |_, cx| {
                     sync_repos_in(fetch_scope.clone(), Kind::Fetch, fetch_repos.clone(), cx);
                 }),
         )
         .item(
             item("pull-folder", pull_label)
-                .disabled(!can_pull)
+                .grey(off(pullable.is_empty()))
                 .on_click(move |_, cx| {
                     sync_repos_in(pull_scope.clone(), Kind::Pull, pullable.clone(), cx);
                 }),
@@ -212,7 +205,7 @@ pub(super) fn all(cx: &mut App) -> Menu {
     menu()
         .item(
             item("prune-all", "Forget branches gone from the servers")
-                .disabled(mine.is_empty())
+                .grey(mine.is_empty().then_some("all are read only"))
                 .on_click(move |_, cx| prune_repos_in(prune.clone(), mine.clone(), cx)),
         )
         .item(

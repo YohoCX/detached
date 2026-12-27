@@ -3,6 +3,7 @@
 
 mod bar;
 mod closer;
+mod edge;
 mod hints;
 mod split;
 mod window;
@@ -10,6 +11,7 @@ mod window;
 pub use crate::basis::{Backdrop, Ground, Mist, Over, Zones, ground, mist};
 pub use bar::{Bar, Chrome, bar, chrome, set_chrome, top_line_center, traffic_light_position};
 pub use closer::{closer, whole};
+pub(crate) use edge::init;
 pub use hints::{KeyGroup, Labels, next_keys};
 pub use split::{Split, split, stretch};
 pub use window::{Frame, Rail, frame, narrow, rail};

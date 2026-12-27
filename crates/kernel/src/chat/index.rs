@@ -318,6 +318,26 @@ pub fn placed<'a>(
     all
 }
 
+/// How many earlier conversations a chat brings back at most.
+const EARLIER: usize = 8;
+
+/// The conversations the chat of `id` had before it, the first one first.
+fn earlier(id: &str, cx: &App) -> Vec<(&'static Provider, String)> {
+    let at = |id: &str| index(cx)?.get(id);
+    let mut found: Vec<(_, String)> = vec![];
+    let mut after = at(id).and_then(|e| e.home.as_ref()?.after.as_deref());
+    while let Some(id) = after.filter(|_| found.len() < EARLIER)
+        && let Some(e) = at(id)
+        && let Some(owner) = e.owner.as_deref()
+        && !e.deleted_by.iter().any(|p| p == owner)
+    {
+        found.push((provider(owner), id.into()));
+        after = e.home.as_ref().and_then(|h| h.after.as_deref());
+    }
+    found.reverse();
+    found
+}
+
 /// The number the chat of conversation `id` had here, unless another one took it.
 pub(crate) fn number_of(
     id: &str,
@@ -383,12 +403,10 @@ impl Chat {
         let Some((workspace, session)) = self.owner.clone().filter(|_| !self.is_mirror()) else {
             return;
         };
-        let Some(id) = self
-            .sessions
-            .iter()
-            .rev()
-            .find_map(|s| s.read(cx).id.clone())
-        else {
+        let last = self.sessions.iter().rev().find(|s| s.read(cx).id.is_some());
+        // A conversation another agent goes on from keeps what was chosen for its own.
+        let last = last.filter(|s| s.read(cx).spec.provider.id == self.provider.id);
+        let Some(id) = last.and_then(|s| s.read(cx).id.clone()) else {
             return;
         };
         let home = Home {
@@ -401,6 +419,7 @@ impl Chat {
             effort: self.effort.clone(),
             all_repos: self.all_repos,
             disabled_plugins: self.disabled_plugins.clone(),
+            after: self.before(&id, cx),
             ..Home::default()
         };
         if self.home.as_ref() == Some(&(id.clone(), home.clone())) || !self.shows(&id, cx) {
@@ -421,6 +440,13 @@ impl Chat {
         }
         let core = crate::core(cx).clone();
         update_index(cx, move || chat_index::place(&core, &id, &cwd, home));
+    }
+
+    /// The conversation it had before `id`.
+    fn before(&self, id: &str, cx: &App) -> Option<String> {
+        let ids = self.sessions.iter().rev();
+        let mut ids = ids.filter_map(|s| s.read(cx).id.as_deref());
+        ids.find(|other| *other != id).map(Into::into)
     }
 
     /// Writes how full the context is to the index, for a restart to say.
@@ -546,6 +572,11 @@ impl Chat {
             (self.mode, self.model, self.effort) = (h.mode, h.model, h.effort);
         }
         self.resumed = true;
+        for (p, id) in earlier(&id, cx) {
+            let s = Session::past(Spec::new(p, &self.repo, Kind::Chat), id, cx);
+            self.track(s, cx);
+            self.earlier += 1;
+        }
         let s = Session::past(Spec::new(p, &self.repo, Kind::Chat), id, cx);
         self.track(s, cx);
         self.place(cx);

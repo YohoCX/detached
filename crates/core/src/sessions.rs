@@ -711,12 +711,12 @@ mod provision;
 pub mod tasks;
 pub use base::ComparisonBase;
 use base::comparison_base;
-pub use beginning::{Beginning, Planned, begin_worktrees, branch_for, plan_beginning};
+pub use beginning::{Beginning, Planned, begin_worktrees, plan_beginning};
 pub use candidates::candidates;
 use candidates::candidates_for;
 pub use delete::{Plan, Row, Tree, delete_checkouts, delete_preview, delete_record};
 use naming::name;
-pub use naming::{name_by_prompt, name_mission, rename};
+pub use naming::{Named, name_by_prompt, name_mission, rename, waits_for_name};
 pub use overlap::{Conflict, Overlap, overlaps, suggest_merge_order};
 pub use provision::*;
 

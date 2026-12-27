@@ -1,12 +1,14 @@
 //! How far the mission's branches are behind the branches they go into.
 
 use detached_core::sessions::acceptance::Row;
-use gpui_kit::App;
-use kit::basis::Icon;
+use gpui_kit::{App, Entity, ParentElement, Styled};
+use kit::basis::{Icon, row};
 use kit::controls::icon_button;
 use kit::patterns::Section;
 
 use super::super::tell::tell;
+use super::Mission;
+use super::card::git;
 use super::facts::Facts;
 
 const ASK: &str = "Fetch, bring what is new in the target branch into this mission's branch, resolve the conflicts and check the result.";
@@ -72,10 +74,11 @@ fn of(rows: &[(&str, &Row)]) -> Option<Behind> {
     })
 }
 
-/// Puts it into the heading after `files`; the section is worth showing for it alone.
+/// Puts it into the heading after `words`; the section is worth showing for it alone.
 pub(super) fn head(
     section: Section,
-    files: Option<String>,
+    mut words: Vec<String>,
+    view: &Entity<Mission>,
     facts: &Facts,
     cx: &App,
 ) -> Option<Section> {
@@ -84,25 +87,23 @@ pub(super) fn head(
         .filter_map(|r| Some((r.name.as_str(), facts.row(&r.path, cx)?)))
         .collect();
     let Some(behind) = of(&rows) else {
-        return files.map(|files| section.summary(files));
+        let section = section.summary(words.join(", "));
+        return (!words.is_empty()).then(|| section.action(git(view.clone())));
     };
-    let words = files.into_iter().chain([behind.words]);
-    let section = section
-        .summary(words.collect::<Vec<_>>().join(", "))
-        .tip(behind.tip);
-    Some(match behind.ask {
-        None => section,
-        Some(ask) => section.action(
-            icon_button(
-                "mission.catch-up",
-                Icon::Agent,
-                "Ask the agent to bring in what is new",
-            )
-            .on_click(move |_, _, cx| {
-                tell(ask.clone(), cx);
-            }),
-        ),
-    })
+    words.push(behind.words);
+    let section = section.summary(words.join(", ")).tip(behind.tip);
+    let catch_up = behind.ask.map(|ask| {
+        icon_button(
+            "mission.catch-up",
+            Icon::Agent,
+            "Ask the agent to bring in what is new",
+        )
+        .on_click(move |_, _, cx| {
+            tell(ask.clone(), cx);
+        })
+    });
+    let acts = row().gap_0().children(catch_up).child(git(view.clone()));
+    Some(section.action(acts))
 }
 
 #[cfg(test)]

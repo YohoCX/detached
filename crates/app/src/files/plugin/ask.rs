@@ -5,7 +5,7 @@ use std::rc::Rc;
 use detached_core::plugins::files::{ReadResult, VariableState};
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Pixels,
-    Point, SharedString, Styled, Window, canvas, div, px, size,
+    Point, SharedString, Styled, Window, canvas, div, px, relative, size,
 };
 use kit::basis::{Icon, column};
 use kit::controls::{Button, icon_button};
@@ -293,14 +293,14 @@ impl PluginFile {
             return view;
         }
         let resized = plugin.clone();
-        let resize = move |size, _: &mut Window, cx: &mut App| {
+        let resize = move |size: Option<f32>, _: &mut Window, cx: &mut App| {
             resized.update(cx, |p, cx| p.set_split_size(size, cx));
         };
         let closed = side.is_none();
         let side = side.unwrap_or_else(|| div().into_any_element());
-        let layout = split("plugin.split", p.split_size, view, side, resize)
-            .least(tokens::files::code_least(), tokens::CONSOLE)
-            .closed(closed);
+        let first = tokens::files::code_least().into();
+        let size = p.split_size.map_or(first, relative);
+        let layout = split("plugin.split", size, view, side, resize).closed(closed);
         let narrow = p.width.is_some_and(|w| w < tokens::width::page());
         let layout = if narrow { layout.below() } else { layout };
         let measured = plugin.clone();

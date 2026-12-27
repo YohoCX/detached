@@ -6,11 +6,12 @@ use detached_core::backend::{Chip, Prompt};
 use gpui::Context;
 use serde::{Deserialize, Serialize};
 
-use super::{PromptState, Session, State};
+use super::{Item, PromptState, Session, State};
 
 /// How many removed messages can be brought back.
 const REMOVED: usize = 8;
 
+#[derive(Clone)]
 pub struct Submission {
     pub prompt: Prompt,
     pub(crate) receipt: Option<String>,
@@ -19,6 +20,8 @@ pub struct Submission {
     pub place: u64,
     /// It waits for the next turn, also when the agent could take it in the running one.
     pub(crate) waits: bool,
+    /// An agent got it and showed no sign of it; how often its words were in the chat before.
+    pub(crate) given: Option<usize>,
 }
 
 impl Submission {
@@ -32,12 +35,38 @@ impl Submission {
             queue_key: key,
             place: key,
             waits: false,
+            given: None,
         }
     }
 
     pub fn waits(mut self, waits: bool) -> Self {
         self.waits = waits;
         self
+    }
+
+    /// How often its words are in `rows`; the agent may have more text behind them.
+    pub(super) fn times_in(&self, rows: &[Item]) -> usize {
+        let text = &self.prompt.text;
+        let same = |i: &&Item| match i {
+            Item::User(said) => !text.is_empty() && said.starts_with(text),
+            Item::Attached(_) => text.is_empty(),
+            _ => false,
+        };
+        rows.iter().filter(same).count()
+    }
+
+    pub(super) fn given_after(self, rows: &[Item]) -> Self {
+        let given = Some(self.times_in(rows));
+        Self { given, ..self }
+    }
+
+    /// Whether the agent that got it has it in its conversation, which begins anew when it is
+    /// made shorter.
+    pub(super) fn is_heard(&self, rows: &[Item]) -> bool {
+        let ended = rows.iter().rposition(|i| matches!(i, Item::PastTurn(_)));
+        let last = &rows[ended.map_or(0, |i| i + 1)..];
+        let before = |before| self.times_in(rows) > before || self.times_in(last) > 0;
+        self.given.is_some_and(before)
     }
 }
 
@@ -129,6 +158,16 @@ impl Session {
             return self.next_turn(cx);
         }
         self.steer_next(cx);
+    }
+
+    /// Puts a message of an earlier run at the end of those brought back before it.
+    pub(crate) fn bring_back(&mut self, at: usize, waits: Submission, cx: &mut Context<Self>) {
+        if let Some(receipt) = waits.receipt.clone() {
+            self.prompt_states.insert(receipt, PromptState::Queued);
+        }
+        let key = waits.queue_key;
+        self.queue.push_back(waits);
+        self.move_queued(key, at, cx);
     }
 
     /// Puts the message at `to` among those that wait, and deals their places anew.

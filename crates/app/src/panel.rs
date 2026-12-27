@@ -7,7 +7,7 @@ use kernel::doc::Doc;
 use kernel::ui_state;
 use kit::basis::Icon;
 
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 use crate::pages::Badge;
 
 /// Where a tool stands; a lower number comes first.
@@ -65,9 +65,8 @@ pub(crate) fn set_opener(cx: &mut App, opener: Opener) {
 /// Adds a tool and its action; call it before the window opens.
 pub fn register_tool(cx: &mut App, tool: ToolSpec) {
     if let Some(id) = tool.action {
-        let title = actions::find(id).map_or(tool.title, |a| a.title);
         let show = move |w: &mut Window, cx: &mut App| open_tool(tool.name, w, cx);
-        let action = actions::register(cx, id, title, Group::View, show);
+        let action = actions::register(cx, id, show);
         cx.default_global::<Tools>().actions.push(action);
     }
     cx.default_global::<Tools>().tools.push(tool);

@@ -25,7 +25,7 @@ use kit::controls::{
 use kit::patterns::{Empty, ListRow, banner, empty, list_row};
 use kit::tokens::{height, space, width};
 
-use super::api::mark_said;
+use super::api::{mark_said, state};
 use super::mr::{bare_title, beside_chat, location, look_at, number, page};
 use super::{framed, name, now, setup_empty, to_mend};
 use crate::actions;
@@ -322,11 +322,10 @@ impl MrList {
             Some(branch.clone()),
         ]);
         let about = joined([Some(m.title.clone()), Some(branch), author, ci.clone()]);
-        let state = match m.state {
-            MrState::Open => None,
-            MrState::Merged => Some(tag("Merged").tone(Tone::Good)),
-            MrState::Closed => Some(tag("Closed")),
-        };
+        let state = (m.state != MrState::Open).then(|| {
+            let (word, tone) = state(&m.state);
+            tag(word).tone(tone)
+        });
         let pipeline = m.pipeline.as_ref().zip(ci).map(|(s, label)| {
             div()
                 .id("pipeline")
@@ -388,6 +387,10 @@ impl MrList {
             .filter_map(|r| Some((r, self.mrs.get(r)?)))
         {
             let state = state.read(cx);
+            let why = state.error.as_ref().map(|why| match self.repos.len() {
+                1 => why.clone(),
+                _ => format!("{}: {why}", Workspace::get(cx).name_of(repo)),
+            });
             match &state.value {
                 Some(Listed::Mrs(list)) => {
                     listed = true;
@@ -397,10 +400,10 @@ impl MrList {
                     setups.push((repo.clone(), problem.clone()));
                 }
                 None if state.at.is_none() => loading = true,
-                None => error = error.or_else(|| state.error.clone()),
+                None => error = error.or(why.clone()),
             }
             if state.value.is_some() {
-                stale = stale.or_else(|| state.error.clone());
+                stale = stale.or(why);
             }
         }
         if self.repos.len() > 1 {
@@ -655,7 +658,7 @@ impl Render for MrList {
             MrItems::Setup(setup) => {
                 let name = Workspace::get(cx).name_of(&setup.0).to_owned();
                 let name = (self.repos.len() > 1).then_some(name.as_str());
-                nothing(setup_empty(setup, name, "merge requests", true).id("mrs.setup"))
+                nothing(setup_empty(setup, name, "merge requests").id("mrs.setup"))
             }
             MrItems::Error(error) => nothing(empty(error).id("mrs.note").button(Self::retry(cx))),
             MrItems::Empty => nothing(empty("No merge requests").id("mrs.note")),

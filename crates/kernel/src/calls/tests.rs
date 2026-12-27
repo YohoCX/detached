@@ -3,6 +3,7 @@ use std::fmt::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc as sync};
 
+use detached_core::backend::Part;
 use detached_core::git::runner::{self, Kind, Opts};
 use detached_core::git::testutil::Sandbox;
 use detached_core::said::Refusal;
@@ -13,7 +14,7 @@ use super::serve::check_cancel;
 use super::*;
 use crate::activity::Activity;
 #[cfg(unix)]
-use crate::pty::{self, Ptys};
+use crate::pty::{self, Place, Ptys};
 use crate::remote::{LinkState, Remote};
 use crate::update::{self, HostAction};
 use crate::workspace::Workspace;
@@ -59,7 +60,7 @@ fn a_host_pty_keeps_its_shell_and_size_when_the_client_leaves(cx: &mut TestAppCo
                      printf 'reply %s %s %s\\n' \"$n\" \"$line\" \"$(stty size)\"
                  done",
             ]);
-            ptys.open_shell(workspace, cwd, Some(command), None)
+            ptys.open_shell(Place::new(workspace, cwd), Some(command), None)
         })
     });
     let foreground = cx.foreground_executor().clone();
@@ -267,7 +268,7 @@ fn a_host_pty_keeps_its_shell_and_size_when_the_client_leaves(cx: &mut TestAppCo
             pty::Event::Snapshot { .. } => panic!("unexpected snapshot"),
         }
     }
-    let invalid = cx.read(|cx| scope.open_pty(cx, host_dir.path().join("missing")));
+    let invalid = cx.read(|cx| scope.open_pty(cx, host_dir.path().join("missing"), None));
     assert!(matches!(
         foreground.block_test(invalid),
         WriteOutcome::Refused(_)
@@ -741,6 +742,21 @@ fn an_edit_this_version_does_not_know_is_refused_in_words(cx: &mut TestAppContex
     assert!(matches!(answer.reply, Reply::Refused(why) if why.contains("does not do that")));
 }
 
+#[gpui::test]
+fn findings_of_a_repository_outside_the_workspace_are_not_touched_from_afar(
+    cx: &mut TestAppContext,
+) {
+    let _app = crate::boot(cx);
+    let (repo, task, run) = ("/elsewhere".into(), "feat".into(), "1".into());
+    let run = CouncilRef { repo, task, run };
+    let action = CouncilAction::Seen;
+    let call = Call::CouncilAction { run, action };
+    let scope = ScopeId::local("workspace".into());
+    let done = cx.update(|cx| super::council::edit(call, &scope, true, cx));
+    let why = cx.foreground_executor().block_test(done).err().unwrap();
+    assert!(why.to_string().contains("outside this workspace"), "{why}");
+}
+
 #[test]
 fn frames_require_one_complete_payload() {
     let mut bytes = encode(&Request::Cancel { id: 7 }).unwrap();
@@ -749,4 +765,33 @@ fn frames_require_one_complete_payload() {
     assert!(decode::<Request>(&bytes[..bytes.len() - 1]).is_err());
     bytes.push(0);
     assert!(decode::<Request>(&bytes).is_err());
+}
+
+#[test]
+fn a_file_goes_as_its_text_a_picture_or_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = [dir.path().join("repo").display().to_string()];
+    std::fs::create_dir(&repo[0]).unwrap();
+    let load = |name: &str, size: usize, byte: u8| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, vec![byte; size]).unwrap();
+        Attachment::load(&path, &repo).unwrap()
+    };
+    for (name, size, byte, goes) in [
+        ("repo/notes.txt", 5, b'a', "text"),
+        ("repo/long.txt", 100_001, b'a', "link"),
+        ("repo/nul.dat", 5, 0, "link"),
+        ("repo/latin.txt", 5, 0xff, "link"),
+        ("shot.PNG", 5, 1, "picture"),
+    ] {
+        let file = load(name, size, byte);
+        let is = match file.part {
+            Part::Image { .. } => "picture",
+            Part::File { text: Some(_), .. } => "text",
+            Part::File { .. } => "link",
+        };
+        assert_eq!((is, file.size), (goes, size), "{name}");
+        assert_eq!(file.outside, !name.starts_with("repo"), "{name}");
+    }
+    assert!(Attachment::load(dir.path(), &repo).is_err());
 }

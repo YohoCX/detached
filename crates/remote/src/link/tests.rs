@@ -572,6 +572,16 @@ async fn tcp_forward_closed_port_returns_status_1_with_reason() {
         last.to_ascii_lowercase().contains("refused"),
         "unexpected forward error: {last}"
     );
+
+    // The program has started: the next connection clears the error.
+    let _started = TcpListener::bind((Ipv4Addr::LOCALHOST, closed_port)).unwrap();
+    let _tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, forward.local))
+        .await
+        .unwrap();
+    timeout(WAIT, forward.last_error.wait_for(|e| e.is_none()))
+        .await
+        .unwrap()
+        .unwrap();
     host.close().await;
 }
 

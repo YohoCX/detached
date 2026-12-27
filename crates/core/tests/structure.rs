@@ -15,6 +15,7 @@ const DUP_MIN_BODY_LINES: usize = 4;
 const APP_ORDER: &[&str] = &[
     // frame
     "util",
+    "sizes",
     "actions",
     "pages",
     "keymap",
@@ -1456,6 +1457,15 @@ fn dups() {
     );
 }
 
+/// The product is "Claude Agent" to a person, and the login its CLI keeps in the Keychain under the
+/// other name is not for the app.
+#[test]
+fn names() {
+    let mut files = collect_sources().into_iter().filter(|f| !f.is_test_file);
+    let found = files.find(|f| f.text.contains("Claude Code"));
+    assert_eq!(found.map(|f| f.key), None);
+}
+
 /// The tests of the app by the names cargo gives them; an ignored one guards nothing.
 fn screen_tests() -> HashSet<String> {
     let mut tests = HashSet::new();
@@ -1464,8 +1474,20 @@ fn screen_tests() -> HashSet<String> {
             continue;
         };
         let module = path.trim_end_matches(".rs").replace('/', "::");
-        let (mut marked, mut ignored) = (false, false);
+        let (mut marked, mut ignored, mut everywhere) = (false, false, false);
         for line in file.text.lines().map(str::trim) {
+            // `everywhere!(name, …)`, or the name on the next line.
+            if let Some(rest) = line.strip_prefix("everywhere!(") {
+                everywhere = true;
+                if rest.is_empty() {
+                    continue;
+                }
+            }
+            if std::mem::take(&mut everywhere) {
+                let name = line.trim_start_matches("everywhere!(");
+                let name = name.split(',').next().unwrap_or_default();
+                tests.insert(format!("{module}::{name}"));
+            }
             marked |= line.starts_with("#[gpui_kit::test") || line == "#[test]";
             ignored |= line.starts_with("#[ignore");
             if let Some(name) = fn_name_from_line(line) {

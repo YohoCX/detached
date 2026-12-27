@@ -135,7 +135,7 @@ pub enum Doc {
         cwd: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
-        /// The shell on another machine, which goes on without this app.
+        /// The shell its machine keeps for every window.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hosted: Option<HostedPty>,
     },
@@ -215,6 +215,14 @@ impl Doc {
             title: None,
             hosted: None,
         }
+    }
+
+    /// The same terminal, on the shell `pty`.
+    pub fn hosted_by(mut self, pty: Option<HostedPty>) -> Self {
+        if let Self::Terminal { hosted, .. } = &mut self {
+            *hosted = pty;
+        }
+        self
     }
 
     /// Sets or clears (when empty) the manual title on a `Doc::Terminal`.

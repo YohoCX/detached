@@ -38,6 +38,7 @@ use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::basis::column;
+use kit::controls::fill;
 use kit::find::{Find, findable};
 use kit::input::InputContent;
 use kit::input::{InputEvent, TextareaState};
@@ -150,9 +151,9 @@ impl ChatView {
                 .placeholder(placeholder(p.short_name))
         });
         input.update(cx, |s, cx| {
-            s.set_value(draft.text, window, cx);
-            // The keys stay with a list that stands over the mission.
-            if !crate::pages::is_floating(window, cx) {
+            fill(s, draft.text, window, cx);
+            // The keys stay with a list or a search that stands over the mission.
+            if !super::focus_blocked(cx) {
                 s.focus(window, cx);
             }
         });
@@ -232,6 +233,9 @@ impl ChatView {
             #[cfg(test)]
             markdown_updates: HashMap::new(),
         };
+        if view.outgoing.is_empty() {
+            view.send_again(view.kept.sent.clone(), cx);
+        }
         for entry in &view.outgoing {
             Self::observe_outgoing(entry, cx);
         }
@@ -269,6 +273,7 @@ impl ChatView {
                 } else {
                     this.refresh_slash(cx);
                 }
+                this.send_unsent(window, cx);
                 cx.notify();
             }),
             cx.observe(&Messages::global(cx), |_, _, cx| cx.notify()),
@@ -484,7 +489,7 @@ impl Render for ChatView {
         )
         .absolute()
         .size_full();
-        let fresh = row_count == 0;
+        let fresh = row_count == 0 && self.session.read(cx).queued(cx).is_empty();
         let composer = self.foot(panel_h, window, cx);
         let preparing = self.session.read(cx).preparing().cloned();
         // The terminal has the room of the talk.

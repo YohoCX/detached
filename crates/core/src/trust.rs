@@ -119,7 +119,7 @@ pub fn project(env: &Env, repo: &Path) -> Result<Project> {
 }
 
 fn over(dir: &str) -> String {
-    format!("{dir} is over 1 MiB: the scan refuses it")
+    format!("{dir} is over 1 MB: the scan refuses it")
 }
 
 /// What `repo`'s trust files at `sha` would bring in, read as raw blobs: in-repo links are
@@ -180,7 +180,7 @@ pub fn at(env: &Env, repo: &Path, sha: &str) -> Result<Project> {
     files.sort_by(|a, b| a.path.cmp(&b.path));
     if files.iter().map(|e| e.size).sum::<u64>() > 1 << 20 {
         return Err(Error::Other(
-            "The trust files are over 1 MiB: the scan refuses them".into(),
+            "The trust files are over 1 MB: the scan refuses them".into(),
         ));
     }
     let oids: Vec<&str> = files.iter().map(|e| e.oid.as_str()).collect();
@@ -749,7 +749,7 @@ mod tests {
         refused("link");
         remove_dir_symlink(r.join(".codex")).unwrap();
         write(&r, ".codex/config.toml", &"#\n".repeat(1 << 20));
-        refused("1 MiB");
+        refused("1 MB");
         fs::remove_dir_all(r.join(".codex")).unwrap();
         symlink_dir("../.claude", r.join(".agents")).unwrap();
         sb.git(&r, &["add", "-A"]);
@@ -831,7 +831,7 @@ mod tests {
             assert!(p.refuses(CLAUDE.trust).is_none());
             assert!(p.refuses(CODEX.trust).unwrap().contains(".codex"));
             let agy = p.refuses(ANTIGRAVITY.trust).unwrap();
-            assert!(agy.contains(".agents") && agy.contains("1 MiB"), "{agy}");
+            assert!(agy.contains(".agents") && agy.contains("1 MB"), "{agy}");
         }
 
         fs::remove_file(r.join(".agents/big.txt")).unwrap();
@@ -898,7 +898,7 @@ mod tests {
             at(&env, &repo, &head)
                 .unwrap_err()
                 .to_string()
-                .contains("1 MiB")
+                .contains("1 MB")
         );
     }
 

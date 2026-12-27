@@ -46,5 +46,5 @@ or an image means comes from the app.
 ## Tests
 
 - `crates/kit/src/markdown/tests.rs`; what the app adds, in `crates/app/src/files/markdown.rs` and
-  `crates/app/tests/files/viewer.rs`, `chat/transcript.rs` and `council/live.rs`.
+  `crates/app/tests/markdown.rs`, `chat/transcript.rs` and `council/live.rs`.
 - Run: `cargo test -p detached-kit markdown`; `make kit` shows it.

@@ -108,7 +108,7 @@ pub(super) fn session_layout(key: &str, cx: &App) -> Option<SavedLayout> {
 }
 
 /// The files in the session's tabs that were not on screen yet: a draft of theirs is on disk alone.
-pub(crate) fn unseen_files(scope: &ScopeId, session: &str, cx: &App) -> Vec<PathBuf> {
+pub(crate) fn unseen_files(scope: &ScopeId, session: &str, cx: &App) -> Vec<(Doc, PathBuf)> {
     let Some(mut layout) = session_layout(&scope.ui_key("session", &[session, "layout"]), cx)
     else {
         return vec![];
@@ -123,15 +123,17 @@ pub(crate) fn unseen_files(scope: &ScopeId, session: &str, cx: &App) -> Vec<Path
             let mut seen = seen.iter().map(|tab| tab.read(cx));
             !seen.any(|tab| tab.session.as_deref() == Some(session) && tab.doc == *doc)
         })
-        .filter_map(|doc| match doc {
-            Doc::File(at) => FileSource::Repo {
-                repo: at.repo,
-                rev: at.rev,
-                path: at.path,
-            }
-            .draft_path(),
-            Doc::Loose(path) => FileSource::Loose(path).draft_path(),
-            _ => None,
+        .filter_map(|doc| {
+            let source = match doc.clone() {
+                Doc::File(at) => FileSource::Repo {
+                    repo: at.repo,
+                    rev: at.rev,
+                    path: at.path,
+                },
+                Doc::Loose(path) => FileSource::Loose(path),
+                _ => return None,
+            };
+            Some((doc, source.draft_path()?))
         })
         .collect()
 }

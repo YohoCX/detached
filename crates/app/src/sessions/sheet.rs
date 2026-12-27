@@ -191,6 +191,8 @@ impl Render for Sheet {
                         .main()
                         .busy(form.saving)
                         .disabled(unnamed || n == 0)
+                        .when(unnamed, |b| b.tip("Give it a name first"))
+                        .when(n == 0, |b| b.tip("Pick a folder first"))
                         .on_click(cx.listener(|s, _, window, cx| s.submit(window, cx))),
                 )
             })

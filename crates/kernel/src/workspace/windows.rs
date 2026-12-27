@@ -323,3 +323,53 @@ impl Workspace {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::{
+        App, AppContext, BorrowAppContext, Global, TestAppContext, VisualContext, WindowId,
+    };
+
+    struct Told;
+
+    impl Global for Told {}
+
+    #[gpui::test]
+    fn what_a_window_begins_runs_as_its_work(cx: &mut TestAppContext) {
+        let [first, second] = [(), ()].map(|()| cx.add_empty_window().window_handle());
+        type Seen = Vec<(&'static str, Option<WindowId>)>;
+        let seen: Rc<RefCell<Seen>> = Rc::default();
+        let note = |what: &'static str| {
+            let seen = seen.clone();
+            move |cx: &App| seen.borrow_mut().push((what, cx.window_at_hand()))
+        };
+        let subject = cx.update(|cx| {
+            cx.set_global(Told);
+            assert_eq!(cx.window_at_hand(), None);
+            cx.new(|_| ())
+        });
+        cx.update_window(first, |_, _, cx| {
+            assert_eq!(cx.window_at_hand(), Some(first.window_id()));
+            let [observed, told, deferred, task] = ["observe", "global", "defer", "task"].map(note);
+            cx.observe(&subject, move |_, cx| observed(cx)).detach();
+            cx.observe_global::<Told>(move |cx| told(cx)).detach();
+            cx.defer(move |cx| deferred(cx));
+            cx.spawn(async move |cx| cx.update(|cx| cx.defer(move |cx| task(cx))))
+                .detach();
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(second, |_, _, cx| {
+            subject.update(cx, |_, cx| cx.notify());
+            cx.update_global::<Told, _>(|_, _| ());
+            assert_eq!(cx.window_at_hand(), Some(second.window_id()));
+        })
+        .unwrap();
+        let first = Some(first.window_id());
+        let all = ["defer", "task", "observe", "global"].map(|what| (what, first));
+        assert_eq!(*seen.borrow(), all);
+    }
+}

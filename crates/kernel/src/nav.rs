@@ -271,6 +271,7 @@ mod tests {
                         folder: "/".into(),
                         worktree_of: None,
                         read_only: false,
+                        held: false,
                     }],
                     Default::default(),
                     vec![],

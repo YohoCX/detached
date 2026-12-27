@@ -262,7 +262,7 @@ const STATES: [Status; 6] = [
     Status::Running,
     Status::Pending,
     Status::Manual,
-    Status::Canceled,
+    Status::Cancelled,
 ];
 
 fn job(id: usize, j: usize, pipeline: usize) -> Job {

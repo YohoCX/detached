@@ -73,7 +73,7 @@ pub(super) fn asks_first(
             repo: of.clone(),
             edit: does.clone(),
         };
-        super::notice_failure(to.edit_settings(cx, edit), cx);
+        crate::util::notice_failure(to.edit_settings(cx, edit), cx);
         with(cx);
     };
     button.on_click(move |_, window, cx| {
@@ -521,7 +521,7 @@ impl Page {
                     cx,
                 )
                 .quiet()
-                .disabled(editing),
+                .grey(editing.then_some("Close the form first")),
             )
             .control(
                 self.button(
@@ -540,7 +540,7 @@ impl Page {
                     cx,
                 )
                 .quiet()
-                .disabled(editing),
+                .grey(editing.then_some("Close the form first")),
             )
     }
 
