@@ -5,7 +5,7 @@ mod run;
 mod worker;
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -109,6 +109,8 @@ fn lead(s: &Session) -> Option<Lead> {
 
 pub(super) const NEWS: &str = "\n\nIn the task list since your last turn:";
 
+pub(super) const UNNAMED: &str = "\n\nThe branch of this mission has no name yet:";
+
 /// What to add to the lead's prompt.
 pub(super) fn news(core: &AppState, room: Option<&Room>) -> String {
     let Some(Room {
@@ -119,10 +121,18 @@ pub(super) fn news(core: &AppState, room: Option<&Room>) -> String {
         return String::new();
     };
     let news = tasks::take_news(core, ws, id).unwrap_or_default();
-    match news.is_empty() {
+    let mut text = match news.is_empty() {
         true => String::new(),
         false => format!("{NEWS}\n- {}", news.join("\n- ")),
+    };
+    if detached_core::sessions::waits_for_name(core, ws, id) {
+        text.push_str(UNNAMED);
+        text.push_str(
+            " as soon as you know what is asked, call `detached_act` with `name`: a `name` for the \
+             mission and a `branch` of two to four English words, such as `faster-search`.",
+        );
     }
+    text
 }
 
 /// A task's worker has a question for the lead.
@@ -366,6 +376,14 @@ fn step_by_step(list: &List, led: Option<bool>) -> Option<String> {
         matches!(mode, Some(super::Mode::Auto | super::Mode::Full))
     });
     (!own).then(|| "The mission goes step by step: start it yourself".into())
+}
+
+/// Looks at the missions with a task that waits, as a place under the owner's limit is free.
+fn freed(cx: &mut App, owner: &Owner) {
+    let resting = plans(cx).runs.values().filter(|c| c.rests);
+    let waiting = plans(cx).held.iter().chain(resting.map(|c| &c.owner));
+    let all: BTreeSet<_> = waiting.chain([owner]).cloned().collect();
+    all.into_iter().for_each(|owner| look(cx, owner));
 }
 
 fn look_later(cx: &mut App, owner: Owner) {

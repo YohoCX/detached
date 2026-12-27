@@ -154,8 +154,7 @@ impl Page {
         let id = |what| SharedString::from(format!("worktrees.{what}.{i}"));
         let of = vec![(self.repo.clone(), path.to_owned())];
         let branch = Repo::get(cx, path)
-            .and_then(|r| r.status())
-            .and_then(|s| s.branch.clone())
+            .and_then(Repo::branch)
             .filter(|b| *b != name);
         setting(id("tree"), name)
             .says(id("path"), path.to_owned())

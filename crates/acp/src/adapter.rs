@@ -174,12 +174,13 @@ impl Adapter {
         thread::Builder::new()
             .name(format!("acp-{}", proc.pid()))
             .spawn(move || {
+                let mut said = HashMap::new();
                 let connection = Client
                     .v1()
                     .name("detached")
                     .on_receive_notification(
                         async move |n: SessionNotification, _cx| {
-                            handle_notification(provider, n, &on_update);
+                            handle_notification(provider, n, &mut said, &on_update);
                             Ok(())
                         },
                         on_receive_notification!(),
@@ -671,8 +672,20 @@ fn finish_proc(proc: &Proc, line_error: &LineError) -> Exit {
     }
 }
 
-fn handle_notification(provider: &'static Provider, n: SessionNotification, on_update: &EventSink) {
+/// `said` has the last message of the person in each session.
+fn handle_notification(
+    provider: &'static Provider,
+    n: SessionNotification,
+    said: &mut HashMap<String, MessageId>,
+    on_update: &EventSink,
+) {
     let id = n.session_id.to_string();
+    if let SessionUpdate::UserMessageChunk(c) = &n.update
+        && let Some(message) = &c.message_id
+        && (said.insert(id.clone(), message.clone())).is_some_and(|last| last != *message)
+    {
+        on_update(Event::Update(id.clone(), Update::Break));
+    }
     if let Some((call, call_name)) = tool_name(&n.update) {
         on_update(Event::CallName(id.clone(), call, call_name));
     }

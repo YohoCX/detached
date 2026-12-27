@@ -39,7 +39,7 @@ impl Rename {
             return;
         }
         let done = self.scope.retitle_chat(cx, self.id.clone(), title);
-        crate::settings::notice_failure(done, cx);
+        crate::util::notice_failure(done, cx);
         window::sink(window, cx);
     }
 }
@@ -56,7 +56,7 @@ impl Render for Rename {
         .act(
             button("chat.rename.go", "Rename")
                 .main()
-                .disabled(empty)
+                .grey(empty.then_some("Give it a name first"))
                 .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
         );
         div()

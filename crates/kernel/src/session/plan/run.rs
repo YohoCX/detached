@@ -4,14 +4,14 @@ use detached_core::error::{Error, Result};
 use detached_core::said::Why;
 use detached_core::sessions::tasks::StepReport;
 use detached_core::sessions::tasks::tree::{self, Delivery};
-use detached_core::sessions::tasks::{self, Lead, List, Run as Saved, State, Task as Entry};
+use detached_core::sessions::tasks::{self, Lead, List, Run as Saved, State, Stuck, Task as Entry};
 use futures::channel::{mpsc, oneshot};
 use futures::future::{Either, Shared, pending, select};
 use futures::{FutureExt, StreamExt};
-use gpui::{App, AsyncApp};
+use gpui::{App, AsyncApp, Task};
 
 use super::worker::{Turn, runs_on};
-use super::{Control, Key, LOOK, Owner, change, look, plans_mut, wake, work};
+use super::{Control, Key, LOOK, Owner, change, freed, plans_mut, wake, work};
 use crate::calls::ScopeId;
 use crate::{blocking, clock, inbox, invalidate, keep_awake};
 
@@ -54,7 +54,7 @@ pub(super) fn start(cx: &mut App, owner: Owner, task: &Entry, lead: Option<&Lead
             keep_awake::refresh(cx);
             inbox::changed(cx);
             match ended {
-                Ok(()) | Err(Error::Cancelled) => look(cx, run.owner),
+                Ok(()) | Err(Error::Cancelled) => freed(cx, &run.owner),
                 Err(e) => crate::activity::say(format!("A task stopped. {e}"), true, cx),
             }
         });
@@ -106,11 +106,11 @@ impl Run {
                 Ok(Some(open)) => open,
                 Ok(None) => return Ok(()),
                 Err(Error::Cancelled) => continue,
-                Err(e) => return self.stuck(cx, e.to_string()).await,
+                Err(e) => return self.stuck(cx, e.into()).await,
             };
             let told = !open.run.notes.is_empty();
             if open.run.question.is_some() && !told {
-                cx.update(|cx| self.control(cx).rests = true);
+                self.rest(cx);
                 self.wait(cx, None).await;
             } else if let Some(report) = open.run.reported.clone().filter(|_| !told) {
                 if self.deliver(cx, open, report).await? {
@@ -134,6 +134,15 @@ impl Run {
         let news = select(self.pokes.next(), self.stopped.clone());
         _ = select(timer, news).await;
         while self.pokes.try_recv().is_ok() {}
+    }
+
+    /// Gives its place under the owner's limit back, for the next one to take at once.
+    fn rest(&self, cx: &mut AsyncApp) {
+        cx.update(|cx| {
+            if !std::mem::replace(&mut self.control(cx).rests, true) {
+                freed(cx, &self.owner);
+            }
+        });
     }
 
     /// Takes a place under the owner's limit unless the task has one; false when there was none.
@@ -174,6 +183,7 @@ impl Run {
 
     /// Says that the task waits for a limit, to the lead once, and waits for it.
     async fn limited(&mut self, cx: &mut AsyncApp, open: &Open, resets: Option<u64>) -> Result<()> {
+        self.rest(cx);
         let why = tasks::waits_for_limit(resets);
         let text = format!(
             "Task {}, {}: {why}.\n\nWait, or put it in `later` with `track` and then give it another \
@@ -192,7 +202,6 @@ impl Run {
 
     /// Until the limit resets at `at`, or the task is told something or goes to another agent or model.
     async fn wait_for_limit(&mut self, cx: &AsyncApp, at: u64, open: &Open) -> Result<()> {
-        cx.update(|cx| self.control(cx).rests = true);
         let mut reset = clock::until(at, cx).boxed_local();
         loop {
             let news = select(self.pokes.next(), self.stopped.clone());
@@ -274,20 +283,25 @@ impl Run {
         cx: &mut AsyncApp,
         f: impl FnOnce(&mut Entry, &mut Saved) + Send + 'static,
     ) -> Result<bool> {
+        cx.update(|cx| self.saving(cx, f)).await
+    }
+
+    pub(super) fn saving(
+        &self,
+        cx: &mut App,
+        f: impl FnOnce(&mut Entry, &mut Saved) + Send + 'static,
+    ) -> Task<Result<bool>> {
         let id = self.id;
-        let done = cx.update(|cx| {
-            change(cx, &self.owner, move |list| {
-                let task = list.tasks.iter_mut().find(|t| t.id == id);
-                let Some(task) = task.filter(|t| t.state == State::Now) else {
-                    return false;
-                };
-                let mut run = task.run.take().unwrap_or_default();
-                f(task, &mut run);
-                task.run = Some(run);
-                true
-            })
-        });
-        done.await
+        change(cx, &self.owner, move |list| {
+            let task = list.tasks.iter_mut().find(|t| t.id == id);
+            let Some(task) = task.filter(|t| t.state == State::Now) else {
+                return false;
+            };
+            let mut run = task.run.take().unwrap_or_default();
+            f(task, &mut run);
+            task.run = Some(run);
+            true
+        })
     }
 
     /// One turn of the worker; true ends the run.
@@ -302,6 +316,7 @@ impl Run {
                 self.save(cx, |_, run| run.reported = Some(report)).await?;
             }
             Turn::Asked(question) => {
+                self.rest(cx);
                 let why = format!("Asked the lead: {question}");
                 let asked = question.clone();
                 let saved = self.save(cx, |task, run| {
@@ -370,12 +385,13 @@ impl Run {
             Ok(Delivery::Done(said)) => self.done(cx, said).await.map(|()| true),
             Ok(Delivery::Again(why)) => self.failed(cx, why).await,
             Ok(Delivery::Blocked(why)) => {
+                self.rest(cx);
                 self.save(cx, |task, _| task.why = Some(why.into())).await?;
                 self.wait(cx, Some(LOOK)).await;
                 Ok(false)
             }
             Err(Error::Cancelled) => Ok(false),
-            Err(e) => self.stuck(cx, e.to_string()).await.map(|()| true),
+            Err(e) => self.stuck(cx, e.into()).await.map(|()| true),
         }
     }
 
@@ -401,8 +417,8 @@ impl Run {
     }
 
     /// Sends the work back to its worker with `why`; true once it is stuck.
-    async fn failed(&self, cx: &mut AsyncApp, why: String) -> Result<bool> {
-        let words = why.clone();
+    async fn failed(&self, cx: &mut AsyncApp, why: Stuck) -> Result<bool> {
+        let words = why.to_agent();
         let id = self.id;
         let again = cx.update(|cx| {
             change(cx, &self.owner, move |list| {
@@ -422,8 +438,8 @@ impl Run {
         }
     }
 
-    async fn stuck(&self, cx: &mut AsyncApp, why: String) -> Result<()> {
-        let (id, words) = (self.id, why.clone());
+    async fn stuck(&self, cx: &mut AsyncApp, why: Stuck) -> Result<()> {
+        let (id, words) = (self.id, why.to_person());
         let done = cx.update(|cx| {
             change(cx, &self.owner, move |list| {
                 let task = list.tasks.iter_mut().find(|t| t.id == id);
@@ -442,9 +458,10 @@ impl Run {
             format!("\n\nIts work so far is on {} in {}.", r.branch, r.tree)
         });
         let text = format!(
-            "Task {id} is stuck: {}\n{why}{at}\n\nWith `track`, give it a `note` to let its worker \
+            "Task {id} is stuck: {}\n{}{at}\n\nWith `track`, give it a `note` to let its worker \
              go on, change it, split it, or set it to `waiting` when only the owner can decide.",
             task.title,
+            why.to_agent(),
         );
         self.wake(cx, &list, text);
         Ok(())

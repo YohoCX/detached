@@ -105,6 +105,6 @@ authorizes endpoints, manages paired devices, runs as a service and updates itse
   a native macOS run.
 - `crates/core/src/owner.rs` (UID check, tab scoping); `crates/app/src/owner.rs`, `owner/service.rs`,
   `owner/launchd.rs` (handoff, competing owners, keyring status, the login plist).
-- `crates/app/tests/`: `cli.rs` (pairing at a PTY, TTY recovery), `remote.rs`, `remote_pair.rs`,
-  `remote_settings.rs`, `settings.rs` (update confirmations).
-- Run: `cargo test -p detached-kernel remote` and `make ui-test t=remote`.
+- `crates/app/tests/`: `cli.rs` (pairing at a PTY, TTY recovery), `remote_pair.rs`, `remote_states.rs`,
+  `person/pairing.rs`, `person/machines.rs`, `person/places.rs`.
+- Run: `cargo test -p detached-kernel remote` and `cargo test --workspace --test person -- machines:: pairing::`.

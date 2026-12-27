@@ -1,4 +1,4 @@
-//! Kanban board columns, draggable cards, hover actions, context menu and transition picker.
+//! Kanban board columns, draggable cards, hover actions and context menu.
 
 use kernel::workspace;
 use std::collections::{BTreeMap, HashMap};
@@ -10,14 +10,14 @@ use gpui_kit::{
     ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window,
     div, point, prelude::FluentBuilder, px,
 };
-use kit::basis::{code, column, panel, raised, row, small, tiny};
+use kit::basis::{code, panel, raised, row, small, tiny};
 use kit::controls::{button, context_menu, dot, tag};
 use kit::frame::stretch;
-use kit::tokens::{height, radius, space, width};
+use kit::tokens::{radius, space, width};
 use kit::{Tone, colors};
 
 use super::format::format_column_count;
-use super::state::{LinkedInfo, PendingTransition, VisibleColumn};
+use super::state::{LinkedInfo, VisibleColumn};
 use crate::jira::chip::{branch_link_chip, mr_link_chip};
 use crate::jira::start_mission_for_issue;
 use crate::jira::view::{JiraView, assignee_initials, issue_menu, tagged};
@@ -172,7 +172,6 @@ impl JiraView {
 
         let name = vc.column.name.clone();
         let sizes: Sizes = workspace::kept(SIZES, cx).unwrap_or_default();
-        let (least, most) = (width::letters(20), width::letters(100));
         let usual = self.usual_column(col_names.len());
         let size = sizes.get(&name).map_or(usual, |w| px(*w));
         let all = tagged(("jira.board.col", col_ix))
@@ -219,14 +218,15 @@ impl JiraView {
                     .children(cards),
             );
         let id = ("jira.board.col.size", col_ix);
-        stretch(id, size.clamp(least, most), all, move |to, _, cx| {
+        stretch(id, size, all, move |to, _, cx| {
             let mut sizes: Sizes = workspace::kept(SIZES, cx).unwrap_or_default();
-            sizes.insert(name.clone(), f32::from(to.min(most)));
+            match to {
+                Some(to) => sizes.insert(name.clone(), to),
+                None => sizes.remove(&name),
+            };
             workspace::keep(SIZES, sizes, cx);
             cx.refresh_windows();
         })
-        .least(Pixels::ZERO, least)
-        .usual(usual)
         .into_any_element()
     }
 
@@ -366,76 +366,5 @@ impl JiraView {
         })
         .w_full()
         .into_any_element()
-    }
-
-    pub(super) fn render_transition_picker(
-        &self,
-        pending: PendingTransition,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let c = colors(cx);
-        let key = pending.key.clone();
-        let items = pending
-            .transitions
-            .into_iter()
-            .enumerate()
-            .map(|(i, tr)| {
-                let k = key.clone();
-                let label = tr.name.clone();
-                let sel = c.sel;
-                tagged(("jira.board.transitionChoice", i))
-                    .role(Role::MenuItem)
-                    .aria_label(label.clone())
-                    .flex()
-                    .items_center()
-                    .w_full()
-                    .h(height::menu_row())
-                    .px(space::SM)
-                    .rounded(radius::ROW)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(sel))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        this.apply_board_transition(k.clone(), tr.clone(), cx);
-                        this.board.focus.focus(w, cx);
-                    }))
-                    .child(small(label))
-            })
-            .collect::<Vec<_>>();
-
-        let face = panel(cx)
-            .min_w(width::letters(34))
-            .p(space::SM)
-            .gap(space::XS)
-            .child(
-                div().px(space::SM).py(space::XS).child(
-                    tiny(format!("Move {} to {}", pending.key, pending.column_name))
-                        .strong()
-                        .dim(),
-                ),
-            )
-            .children(items);
-
-        tagged("jira.board.transitionBackdrop")
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(c.veil())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.board.pending_choice = None;
-                    cx.notify();
-                }),
-            )
-            .child(
-                tagged("jira.board.transitionMenu")
-                    .role(Role::Menu)
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(column().gap_0().child(face)),
-            )
-            .into_any_element()
     }
 }

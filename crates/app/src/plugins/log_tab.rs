@@ -173,7 +173,7 @@ impl LogView {
             .child(icon_button("plugin.log.refresh", Icon::Refresh, "Refresh").on_click(refresh))
             .child(
                 icon_button("plugin.log.copy", Icon::Copy, "Copy the log")
-                    .disabled(text.is_empty())
+                    .grey(text.is_empty().then_some("It is empty"))
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                     }),

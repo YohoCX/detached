@@ -74,5 +74,5 @@ job ends, writes, rescans and window activation into status loads and resource i
   `host_edits_reload_two_clients_and_closing_one_preserves_the_other_watch`,
   `a_refused_watch_raises_one_warning`, activation, rescan folding, stale load rejection.
 - `crates/kernel/src/workspace.rs`: `the_watcher_follows_the_current_repo_and_a_commit_anywhere`,
-  `a_branch_made_outside_shows_in_the_branch_list`; `crates/app/tests/repos.rs` shows the warning.
+  `a_branch_made_outside_shows_in_the_branch_list`.
 - Run with `make check`.

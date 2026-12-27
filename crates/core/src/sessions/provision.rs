@@ -172,7 +172,7 @@ fn chat_ancestors(core: &AppState, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn save(path: &Path, set: &Workset) -> Result<()> {
+pub(super) fn save(path: &Path, set: &Workset) -> Result<()> {
     crate::store::atomic(path, &serde_json::to_vec_pretty(set)?)
 }
 

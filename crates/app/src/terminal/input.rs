@@ -2,7 +2,7 @@
 
 use gpui_kit::{App, Context, Entity, EntityInputHandler, KeyUpEvent, Window};
 
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 use crate::keymap;
 
 use super::{Global_, Session, ghostty, keys, view};
@@ -55,8 +55,6 @@ pub(super) fn register_actions(cx: &mut App) -> Vec<Registration> {
         actions::register_with_context(
             cx,
             "terminal.selectAll",
-            "Select all in terminal",
-            Group::View,
             available,
             on_focused(|s, cx| {
                 s.select_all(cx);
@@ -65,48 +63,36 @@ pub(super) fn register_actions(cx: &mut App) -> Vec<Registration> {
         actions::register_with_context(
             cx,
             "terminal.fontIncrease",
-            "Increase terminal font size",
-            Group::View,
             available,
             on_focused(|s, cx| s.change_font(1, cx)),
         ),
         actions::register_with_context(
             cx,
             "terminal.fontDecrease",
-            "Decrease terminal font size",
-            Group::View,
             available,
             on_focused(|s, cx| s.change_font(-1, cx)),
         ),
         actions::register_with_context(
             cx,
             "terminal.fontReset",
-            "Reset terminal font size",
-            Group::View,
             available,
             on_focused(Session::reset_font),
         ),
         actions::register_with_context(
             cx,
             "terminal.find",
-            "Find in terminal",
-            Group::Search,
             active_available,
             on_active(Session::open_find),
         ),
         actions::register_with_context(
             cx,
             "terminal.findNext",
-            "Find next in terminal",
-            Group::Search,
             active_available,
             on_active(|s, _, cx| s.find_next(cx)),
         ),
         actions::register_with_context(
             cx,
             "terminal.findPrev",
-            "Find previous in terminal",
-            Group::Search,
             active_available,
             on_active(|s, _, cx| s.find_prev(cx)),
         ),

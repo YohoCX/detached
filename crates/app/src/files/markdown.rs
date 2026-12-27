@@ -616,7 +616,7 @@ fn open_agent_link(url: &str, folder: &Path, rev: Option<String>, cx: &mut App) 
                 Ok(Some(AgentFile::Repo(loc))) => open(cx, loc),
                 Ok(Some(AgentFile::External(path))) => {
                     return Some(if is_data(&path) {
-                        blocking::run(cx, move || links::open_file(&path))
+                        crate::util::outside(path, links::open_file, cx)
                     } else {
                         super::run_reveal(path, cx)
                     });

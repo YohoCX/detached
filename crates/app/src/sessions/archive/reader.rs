@@ -226,7 +226,11 @@ impl Archive {
         if all.len() > 1 {
             parts.push(pick_chat(all.clone(), open, cx));
         }
-        parts.extend(errors(chats.errors(cx)));
+        let failed = errors(chats, cx);
+        if open.past.is_none() && !failed.is_empty() {
+            return parts.into_iter().chain(failed).collect();
+        }
+        parts.extend(failed);
         parts.push(match &open.past {
             Some(past) => div()
                 .flex_1()
@@ -255,7 +259,7 @@ impl Archive {
             State::Archived => vec![
                 act("history.removeTrees", "Remove worktrees…")
                     .quiet()
-                    .disabled(!has_trees(entry, cx))
+                    .grey((!has_trees(entry, cx)).then_some("It has none on this disk"))
                     .on_click(cx.listener({
                         let entry = entry.clone();
                         move |this, _, window, cx| {
@@ -307,7 +311,9 @@ impl Archive {
             .collect();
         let words = match (all.is_empty(), chats.loading(cx)) {
             (true, true) => Some("Reading the chats…"),
-            (true, false) if tabs.is_empty() => Some("Every chat belongs to a mission."),
+            (true, false) if tabs.is_empty() && chats.errors(cx).is_empty() => {
+                Some("Every chat belongs to a mission.")
+            }
             _ => None,
         };
         let count = all.len();
@@ -337,7 +343,7 @@ impl Archive {
                     )
                     .children(clear),
             )
-            .children(errors(chats.errors(cx)))
+            .children(errors(chats, cx))
             .children(words.map(empty))
             .when(count > 0, |d| d.child(div().flex_1().min_h_0().child(rows)))
             .when(!tabs.is_empty(), |d| {
@@ -391,7 +397,17 @@ fn pick_chat(all: Vec<Past>, open: &Open, cx: &mut Context<Archive>) -> AnyEleme
     row().flex_none().child(chats).into_any_element()
 }
 
-fn errors(errors: Vec<String>) -> Vec<AnyElement> {
+/// What could not be read of `chats`, and a way to read them again.
+fn errors(chats: &Chats, cx: &Context<Archive>) -> Vec<AnyElement> {
+    let errors = chats.errors(cx);
+    let again = (!errors.is_empty()).then(|| {
+        let again = button("archive.retry", "Retry").on_click(cx.listener(|this, _, _, cx| {
+            if let Some(chats) = this.open.as_ref().and_then(|open| open.chats.as_ref()) {
+                chats.retry(cx);
+            }
+        }));
+        row().flex_none().child(again).into_any_element()
+    });
     let line = |(n, error): (usize, String)| {
         div()
             .id(("archive.error", n))
@@ -401,7 +417,12 @@ fn errors(errors: Vec<String>) -> Vec<AnyElement> {
             .child(small(error).tone(Tone::Bad).wraps())
             .into_any_element()
     };
-    errors.into_iter().enumerate().map(line).collect()
+    errors
+        .into_iter()
+        .enumerate()
+        .map(line)
+        .chain(again)
+        .collect()
 }
 
 fn facts(entry: &Entry, cx: &App) -> AnyElement {

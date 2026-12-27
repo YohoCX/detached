@@ -98,7 +98,14 @@ impl ConnectSheet {
                 .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
             button("remote.connect.continue", "Continue")
                 .main()
-                .disabled(self.code_input.read(cx).value().trim().is_empty())
+                .grey(
+                    self.code_input
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .is_empty()
+                        .then_some("Paste the code first"),
+                )
                 .on_click(cx.listener(|this, _, _, cx| this.decode_and_continue(cx))),
         ];
         (body.into_any_element(), acts)

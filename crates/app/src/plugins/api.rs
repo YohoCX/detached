@@ -82,3 +82,13 @@ pub(crate) fn attach_ext_doc_hit(
     })
     .detach();
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn each_icon_a_tab_may_name_is_drawn() {
+        for name in detached_core::plugins::TAB_ICONS {
+            assert!(super::Icon::named(name).is_some(), "{name}");
+        }
+    }
+}

@@ -1700,7 +1700,7 @@ fn a_trust_change_before_the_prompt_went_out_ends_the_session_unsent(
         let sent = |i: &Item| matches!(i, Item::User(_) | Item::Text(_) | Item::End { .. });
         assert!(!s.items.iter().any(sent), "{:?}", s.items);
         assert_eq!(
-            s.unsent.as_deref(),
+            s.unsent.as_ref().map(|p| &*p.prompt.text),
             Some("say not sent"),
             "kept for the next session"
         );
@@ -1719,7 +1719,7 @@ fn a_stop_before_the_prompt_went_out_gives_it_back(fake: Fake, cx: &mut TestAppC
     s.read_with(cx, |s, _| {
         assert_eq!(s.state, State::Ended(End::Closed));
         assert!(!s.items.iter().any(|i| matches!(i, Item::User(_))));
-        assert_eq!(s.unsent, None, "no session takes it up by itself");
+        assert!(s.unsent.is_none(), "no session takes it up by itself");
         let returned = s.returned.as_deref().unwrap();
         assert!(returned.contains("say not sent") && returned.contains("say it waits"));
     });

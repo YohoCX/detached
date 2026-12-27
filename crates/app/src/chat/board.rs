@@ -388,7 +388,7 @@ fn apply_report_cards(
             card.ask = None;
             card.detail_shown = None;
         }
-        card.report = Some(report.text.clone());
+        card.report = Some(report.said().to_owned());
     }
 }
 

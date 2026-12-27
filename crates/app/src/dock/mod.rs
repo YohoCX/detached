@@ -17,8 +17,8 @@ mod tools;
 
 use chats::all_tabs;
 pub(crate) use chats::{
-    add as add_chat, beside_first, chat, chat_focused, click as click_chat, focus as focus_chat,
-    show_first,
+    add as add_chat, beside_first, chat, chat_comes, chat_focused, click as click_chat,
+    focus as focus_chat, show_first,
 };
 pub(crate) use closing::{close_chat, close_chat_later, close_docs_where, remove_doc, running};
 pub use closing::{close_doc, close_docs, confirm_restart, confirm_window_close, quit};
@@ -30,8 +30,8 @@ use held::Held;
 pub(crate) use hooks::*;
 pub(crate) use panes::open_companion;
 pub(crate) use place::{
-    Fill, bring_panel, chat_in_sight, columns, find_in_chat, hide_panel, place, set_panel_width,
-    set_place, show_panel, to_chat, toggle_fill,
+    Fill, bring_panel, chat_in_sight, columns, find_in_chat, hide_panel, panel_alone, place,
+    set_panel_width, set_place, show_panel, to_chat, toggle_fill,
 };
 use place::{Place, widen};
 pub use saved::save_current;
@@ -44,12 +44,13 @@ pub(crate) use tabs::{
     unmount_where,
 };
 pub(crate) use terminals::{
-    active as terminal_active, click as click_terminal, close_others as close_other_terminals,
-    count as terminal_count, focus as focus_terminal, focused as terminal_focused,
-    has_any as has_terminals, hide as hide_terminal, is_expanded as terminal_expanded,
-    is_open as terminal_open, is_split as terminal_split, move_to as move_terminal,
-    pair_next as pair_next_terminal, running_hidden as terminal_running_hidden,
-    show as show_terminal, show_at as select_terminal, shrink as shrink_terminal,
+    active as terminal_active, add as add_terminal, click as click_terminal,
+    close_others as close_other_terminals, count as terminal_count, focus as focus_terminal,
+    focused as terminal_focused, has_any as has_terminals, hide as hide_terminal,
+    is_expanded as terminal_expanded, is_open as terminal_open, is_split as terminal_split,
+    move_to as move_terminal, opened as terminal_opened, pair_next as pair_next_terminal,
+    running_hidden as terminal_running_hidden, seen as terminals_seen, show as show_terminal,
+    show_at as select_terminal, shrink as shrink_terminal,
     split_existing as split_existing_terminal, tabs as terminal_tabs, terminal_below_in,
     toggle_expanded as toggle_terminal_expanded, unsplit as unsplit_terminal,
 };
@@ -70,7 +71,7 @@ use gpui_kit::{
     SharedString, Window,
 };
 
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 use crate::panel;
 use detached_core::sessions::MAIN;
 use kernel::calls::ScopeId;
@@ -103,13 +104,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         }
     })
     .detach();
-    all.push(actions::register(
-        cx,
-        "app.quit",
-        "Quit",
-        Group::View,
-        |_, cx| quit(cx),
-    ));
+    all.push(actions::register(cx, "app.quit", |_, cx| quit(cx)));
     all
 }
 
@@ -300,6 +295,7 @@ fn build_area(key: String, window: &mut Window, cx: &mut App) -> Entity<DockArea
         }
     })
     .detach();
+    window.defer(cx, hooks::catch_up_terminals);
     let mut zoom = area.read(cx).zoomed_group();
     cx.observe(&area, move |area, cx| {
         let now = area.read(cx).zoomed_group();

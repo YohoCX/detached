@@ -10,9 +10,7 @@ use detached_core::plugins::{Plugin, State as PluginState};
 use detached_core::settings::{DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE, TEXT_SIZE_STEP};
 use detached_core::state::AppState;
 use detached_core::themes::{self, Stamp};
-// The window's edge and the size of a rem are gpui-component's, which has a theme of its own.
-use gpui_kit::component::{Theme as Frame, ThemeMode};
-use gpui_kit::{App, Global, Task, TouchPhase, Window, WindowAppearance, px};
+use gpui_kit::{App, Global, Task, TouchPhase, Window, WindowAppearance};
 use kernel::blocking;
 use kernel::invalidate;
 use kernel::resource::Interest;
@@ -21,7 +19,7 @@ use kernel::ui_state::{self, UiState};
 use kit::theme::file::{self, File};
 use serde::{Deserialize, Serialize};
 
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 
 const NAME: &str = "theme.name";
 const MODE: &str = "theme.mode";
@@ -154,15 +152,6 @@ fn show(cx: &mut App) {
     if *kit::theme(cx) != theme {
         #[cfg(target_os = "macos")]
         let text_changed = kit::theme(cx).text != theme.text;
-        let frame = Frame::global_mut(cx);
-        frame.mode = match theme.colors.dark() {
-            true => ThemeMode::Dark,
-            false => ThemeMode::Light,
-        };
-        frame.font_family = theme.font.clone();
-        frame.font_size = px(theme.text);
-        frame.foreground = theme.colors.t1;
-        frame.tokens.background = theme.colors.bg.into();
         theme.install(cx);
         #[cfg(target_os = "macos")]
         if text_changed {
@@ -383,31 +372,18 @@ fn save_text_size(change: impl FnOnce(i32) -> i32 + Send + 'static, cx: &mut App
 }
 
 pub(crate) fn register(cx: &mut App) -> Vec<Registration> {
-    let mut register = |id, title, change: fn(i32) -> i32| {
-        actions::register(cx, id, title, Group::View, move |_, cx| {
-            change_text_size(change, cx)
-        })
+    let mut register = |id, change: fn(i32) -> i32| {
+        actions::register(cx, id, move |_, cx| change_text_size(change, cx))
     };
     let mut all = vec![
-        register("text.increase", "Increase text size", |n| {
-            n + TEXT_SIZE_STEP
-        }),
-        register("text.decrease", "Decrease text size", |n| {
-            n - TEXT_SIZE_STEP
-        }),
+        register("text.increase", |n| n + TEXT_SIZE_STEP),
+        register("text.decrease", |n| n - TEXT_SIZE_STEP),
     ];
     let reset = |window: &mut Window, cx: &mut App| {
         if !kit::frame::whole(window) {
             change_text_size(|_| DEFAULT_TEXT_SIZE, cx)
         }
     };
-    let title = "Reset text size";
-    all.push(actions::register(
-        cx,
-        "text.reset",
-        title,
-        Group::View,
-        reset,
-    ));
+    all.push(actions::register(cx, "text.reset", reset));
     all
 }

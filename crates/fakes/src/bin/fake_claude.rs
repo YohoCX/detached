@@ -1,6 +1,7 @@
 //! A scripted `claude` on the stream-json frames, for the tests. A prompt is steps split by `;`:
 //! - `say <text>` streams the text in three chunks, `show <name>` that of `$CLAUDE_CONFIG_DIR/<name>`; `write <path> <text>` writes under the cwd;
-//!   `commit <message>` commits every change in the cwd with git, `merge <branch>` merges one, and `report-step <summary>` reports HEAD;
+//!   `stage` stages every change, `commit <message>` commits them with git, `merge <branch>` merges one, and `report-step <summary>` reports HEAD;
+//! - `in <repo>` does the steps after it in the mission's checkout of that repository;
 //! - `stall` runs a command until `interrupt`; `hang` ignores `interrupt` and stdin's EOF;
 //! - `die` exits with code 3 mid-turn;
 //! - `ask [<tool> <json input>]` asks for the tool (Write notes.txt), offering a rule, and says
@@ -41,6 +42,8 @@
 //!   error, with `api_error_status`;
 //! - `queued [<n>|<step>]` waits until a message is queued (or `n` have been replayed), then runs any step;
 //! - `first <name> <step>` runs the step once, while `$CLAUDE_CONFIG_DIR/<name>` does not exist;
+//! - first in the prompt, `unheard <name>` keeps silent and does not record the message, `lost <name>`
+//!   dies with it; each makes `$CLAUDE_CONFIG_DIR/<name>`, and with that file there goes on;
 //! - any other step says `said <step>`.
 //!
 //! A prompt with a line `fake-own: <steps>` has the CLI start a turn of its own with those steps once
@@ -657,8 +660,13 @@ impl Turn<'_> {
     }
 
     fn run(&self, text: &str) {
+        let own = |t: &str| {
+            let end = t.find("This conversation goes on from an earlier one.");
+            t[..end.unwrap_or(t.len())].trim_end().to_owned()
+        };
         let script = |prefix: &str, t: &str| {
-            t.lines()
+            let own = own(t);
+            own.lines()
                 .find_map(|l| l.strip_prefix(prefix))
                 .map(String::from)
         };
@@ -675,7 +683,22 @@ impl Turn<'_> {
                     .as_str()
                     .map(String::from)
             })
-            .unwrap_or_else(|| text.to_string());
+            .unwrap_or_else(|| own(text));
+        let (first, rest) = steps.split_once("; ").unwrap_or_default();
+        let unrecorded = ["unheard ", "lost "].map(|verb| first.strip_prefix(verb));
+        let steps = if let Some(name) = unrecorded.into_iter().flatten().next() {
+            let file = config_dir().join(name);
+            if !file.exists() {
+                std::fs::write(file, "").unwrap();
+                match unrecorded[0] {
+                    Some(_) => return,
+                    None => quit(3),
+                }
+            }
+            rest.to_owned()
+        } else {
+            steps
+        };
         self.transcript("user", &json!({"role": "user", "content": self.content}));
         let mut s = self.shared.lock().unwrap();
         s.own = script("fake-own: ", text);
@@ -697,7 +720,9 @@ impl Turn<'_> {
                 self.replay(&v);
                 self.transcript("user", &v["message"]);
                 let text = v["message"]["content"].as_str().unwrap_or_default();
-                steps.extend(split(text));
+                steps.extend(split(
+                    &script("fake: ", text).unwrap_or_else(|| text.into()),
+                ));
                 *replayed += 1;
             }
         };
@@ -841,8 +866,23 @@ impl Turn<'_> {
 
     fn step(&self, step: &str) -> Result<(), Stop> {
         let (verb, rest) = step.split_once(' ').unwrap_or((step, ""));
-        let cwd = std::env::current_dir().map_err(err)?;
+        let inside = self.shared.lock().unwrap().flags.get("in").cloned();
+        let cwd = match inside {
+            Some(checkout) => PathBuf::from(checkout),
+            None => std::env::current_dir().map_err(err)?,
+        };
         match verb {
+            "in" => {
+                let query = json!({"query": "{ workspace { repos { name path } } }"});
+                let said: Value =
+                    serde_json::from_str(&self.host("detached_read", query)?).map_err(err)?;
+                let repos = said["data"]["workspace"]["repos"].as_array();
+                let repo = repos.into_iter().flatten().find(|r| r["name"] == rest);
+                let at = repo.and_then(|r| r["path"].as_str());
+                let at = at.ok_or_else(|| Stop::Error(format!("No {rest} in {said}")))?;
+                let mut s = self.shared.lock().unwrap();
+                s.flags.insert("in".into(), at.into());
+            }
             "say" => self.say(rest),
             "show" => {
                 let text = std::fs::read_to_string(config_dir().join(rest)).map_err(err)?;
@@ -879,15 +919,29 @@ impl Turn<'_> {
                     None => {}
                 }
             }
+            "stage" => {
+                let git = Command::new("git")
+                    .args(["add", "-A"])
+                    .current_dir(&cwd)
+                    .status();
+                git.map_err(err)?;
+            }
             "commit" => {
                 let git = |args: &[&str]| {
                     let o = Command::new("git").args(args).current_dir(&cwd).output();
-                    o.map_err(err).map(|o| o.status.success())
+                    let o = o.map_err(err)?;
+                    let why = String::from_utf8_lossy(&o.stderr).trim().to_owned();
+                    Ok::<_, Stop>(if o.status.success() { Ok(()) } else { Err(why) })
                 };
                 let id = ["-c", "user.name=Fake", "-c", "user.email=fake@example.com"];
-                let ok =
-                    git(&["add", "-A"])? && git(&[&id[..], &["commit", "-qm", rest]].concat())?;
-                self.say(&format!("commit {ok} "));
+                let done = match git(&["add", "-A"])? {
+                    Ok(()) => git(&[&id[..], &["commit", "-qm", rest]].concat())?,
+                    failed => failed,
+                };
+                self.say(&match done {
+                    Ok(()) => "commit true ".into(),
+                    Err(why) => format!("commit false {why} "),
+                });
             }
             "merge" => {
                 let id = ["-c", "user.name=Fake", "-c", "user.email=fake@example.com"];
@@ -1179,7 +1233,7 @@ impl Turn<'_> {
             "tools" => {
                 self.tool("t-a", "Bash", json!({"command": "echo a"}), Ok("a"));
                 self.tool("t-b", "Bash", json!({"command": "false"}), Err("exit 1"));
-                let edit = json!({"file_path": "README.md", "old_string": "x",
+                let edit = json!({"file_path": cwd.join("README.md"), "old_string": "x",
                     "new_string": "a\nb\nc"});
                 self.tool("t-c", "Edit", edit, Ok("edited"));
             }
@@ -1344,13 +1398,25 @@ impl Turn<'_> {
         };
         let dir = config_dir().join("projects").join(name);
         let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join(format!("{}.jsonl", s.id));
+        // A resumed session goes on from its last line.
+        if s.lines == 0
+            && let Ok(before) = std::fs::read_to_string(&file)
+        {
+            let lines = before
+                .lines()
+                .filter_map(|l| serde_json::from_str::<Value>(l).ok());
+            let mut ids = lines.filter_map(|l| Some(l["uuid"].as_str()?.to_owned()));
+            s.leaf = ids.next_back();
+            let number = s.leaf.as_ref().and_then(|id| id.rsplit('-').next());
+            s.lines = number.and_then(|n| n.parse().ok()).unwrap_or(0);
+        }
         s.lines += 1;
         let uuid = format!("{}-{}", s.id, s.lines);
         let line = json!({"parentUuid": s.leaf, "isSidechain": false, "type": role,
             "uuid": uuid, "sessionId": s.id, "cwd": cwd,
             "timestamp": "2026-11-16T12:00:00.000Z", "message": message});
         s.leaf = Some(uuid);
-        let file = dir.join(format!("{}.jsonl", s.id));
         if let Ok(mut f) = std::fs::File::options()
             .create(true)
             .append(true)

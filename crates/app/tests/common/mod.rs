@@ -6,31 +6,36 @@ pub mod mission;
 
 use std::cell::{Cell, RefCell};
 use std::fs;
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpStream};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-use detached_app::{actions, keymap, pages, shell};
+use detached_app::remote::ports;
+use detached_app::{actions, keymap, shell};
 use detached_core::api;
-use detached_core::sessions::MAIN;
+use detached_core::backend::StopReason;
+use detached_core::error::Error;
+use detached_core::run_record::{LimitShare, Metrics, TurnKind, TurnOutcome, TurnRecord};
 use detached_core::settings::Settings;
 use detached_core::state::AppState;
-use detached_core::types::{AccountInput, Provider};
+use detached_core::types::{AccountInput, Provider, RepoInfo};
 use detached_forge_fake::{Forge, Job, Kind, Mr, MrState, Pipeline, Project, Seed, Status};
+use detached_remote::{EndpointAddr, Incoming, Link, Relays, SecretKey};
 use futures::channel::mpsc::UnboundedSender;
 use futures::{SinkExt, StreamExt};
-use gpui_kit::base::dock::{DockPlacement, PaneRef};
-use gpui_kit::base::test_support::texts;
 use gpui_kit::platform::{current_headless_renderer, current_platform};
-use gpui_kit::test::{ElementSnapshot, TestQueryExt, TestWindowExt};
+use gpui_kit::test::{ElementSnapshot, TestWindowExt};
 use gpui_kit::{
-    AnyWindowHandle, App, Context, ElementId, HeadlessAppContext, Modifiers, Role, ScrollDelta,
-    SharedString, Task, TestAppContext, VisualTestContext, Window, point, px,
+    AnyWindowHandle, App, Context, ElementId, HeadlessAppContext, ScrollDelta, SharedString, Task,
+    TestAppContext, VisualTestContext, point, px,
 };
 use kernel::activity::{Activity, Level};
 use kernel::calls::{Pipe, ScopeId};
+use kernel::plugins::CatalogSource;
 use kernel::remote::{LinkState, Remote};
 use kernel::repo::Repo;
 use kernel::ui_state;
@@ -67,21 +72,51 @@ pub struct Line {
     up: Rc<Cell<bool>>,
     /// The host names the level of its version as an older one does.
     pub older: Rc<Cell<bool>>,
+    /// The host does not answer who asks for a shell's screen.
+    pub mute: Rc<Cell<bool>>,
     served: Rc<RefCell<Vec<Task<detached_core::error::Result<()>>>>>,
-    tx: UnboundedSender<Pipe>,
-    _accept: Task<()>,
+    tx: Rc<RefCell<UnboundedSender<Pipe>>>,
+    accept: Task<()>,
 }
 
 impl Line {
     pub fn to(host: &mut TestAppContext) -> Self {
+        let mut line = Self {
+            up: Rc::new(Cell::new(true)),
+            older: Rc::default(),
+            mute: Rc::default(),
+            served: Rc::default(),
+            tx: Rc::new(RefCell::new(futures::channel::mpsc::unbounded().0)),
+            accept: Task::ready(()),
+        };
+        line.leads_to(host);
+        line
+    }
+
+    /// Whoever dials reaches `host` from now on, such as the same machine after a restart.
+    pub fn leads_to(&mut self, host: &mut TestAppContext) {
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Pipe>();
-        let served = Rc::new(RefCell::new(Vec::new()));
-        let all = served.clone();
-        let older = Rc::new(Cell::new(false));
-        let old = older.clone();
-        let accept = host.update(|cx| {
+        *self.tx.borrow_mut() = tx;
+        let (all, old, silent) = (self.served.clone(), self.older.clone(), self.mute.clone());
+        self.accept = host.update(|cx| {
             kernel::spawn(cx, async move |cx| {
                 while let Some(mut pipe) = rx.next().await {
+                    if silent.get() {
+                        let Some(first) = pipe.rx.next().await else {
+                            continue;
+                        };
+                        // Its length stands before a frame.
+                        if first[4..].starts_with(br#"{"attachPty""#) {
+                            continue;
+                        }
+                        let (mut tx, rx) = futures::channel::mpsc::channel::<Vec<u8>>(8);
+                        let rest = std::mem::replace(&mut pipe.rx, rx);
+                        cx.spawn(async move |_| {
+                            _ = tx.send(first).await;
+                            _ = rest.map(Ok).forward(tx).await;
+                        })
+                        .detach();
+                    }
                     if old.get() {
                         let (tx, mut said) = futures::channel::mpsc::channel::<Vec<u8>>(8);
                         let mut out = std::mem::replace(&mut pipe.tx, tx);
@@ -103,19 +138,12 @@ impl Line {
                 }
             })
         });
-        Self {
-            up: Rc::new(Cell::new(true)),
-            older,
-            served,
-            tx,
-            _accept: accept,
-        }
     }
 
     pub fn dial(&self) -> impl Fn() -> detached_core::error::Result<Pipe> + 'static {
         let (up, tx) = (self.up.clone(), self.tx.clone());
         move || match up.get() {
-            true => open_test_pipe(&tx),
+            true => open_test_pipe(&tx.borrow()),
             false => Err(detached_core::error::Error::Other(
                 "Test line is cut".into(),
             )),
@@ -194,6 +222,70 @@ pub fn step_by_step(sb: &Sandbox) {
         }
     })
     .unwrap();
+}
+
+/// A Council of one finder and a verifier, each with what it does.
+pub fn live_mode(sb: &Sandbox, finder: &str, verifier: &str) {
+    let dir = &sb.state.config_dir;
+    let mode = "+++\ngraph = [\"find\", \"verify\"]\nverifiers = [\"sonnet\"]\n[[seat]]\nrole = \"f1\"\nmodel = \"opus\"\n+++\nReview it.\n";
+    write(&dir.join("modes"), [("review.md", mode)]);
+    let role = |script: &str| format!("+++\nlenses = [\"bugs\"]\n+++\nfake: {script}\n");
+    write(
+        &dir.join("roles"),
+        [("f1.md", role(finder)), ("verifier.md", role(verifier))],
+    );
+}
+
+/// Codex on, `fake_acp` its adapter and CLI beside `fake_claude`, its sessions in a Codex home.
+pub fn codex(sb: &Sandbox) {
+    use detached_core::adapters::{self, BLOCK, CLAUDE, CODEX, Config, Installed, Version};
+    let fake = detached_core::testutil::bin("detached-fakes", "fake_acp");
+    let adapter = CODEX.adapter().unwrap();
+    let v = Version::new(2, 6, 0);
+    let exe = adapters::exe(&sb.state.data_dir, adapter, &v);
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::copy(&fake, &exe).unwrap();
+    let installed = Installed {
+        current: Some(v),
+        previous: None,
+    };
+    let folder = sb.state.data_dir.join("adapters").join(adapter);
+    std::fs::write(
+        folder.join("installed.json"),
+        serde_json::to_vec(&installed).unwrap(),
+    )
+    .unwrap();
+    let cli = detached_core::testutil::claude::fake()
+        .display()
+        .to_string();
+    let config = Config {
+        cli: [
+            (CLAUDE.id.into(), cli),
+            (CODEX.id.into(), fake.display().to_string()),
+        ]
+        .into(),
+        codex: true,
+        codex_acp: true,
+        ..Config::default()
+    };
+    sb.state.set_block(BLOCK, config).unwrap();
+    let home = sb.path("codex-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let home = ("CODEX_HOME".into(), home.display().to_string());
+    sb.state.env.write().unwrap().vars.push(home);
+}
+
+pub fn mark_trusted(sb: &Sandbox, repo: &Path) {
+    use detached_core::council::marks::{BLOCK, Council, Mark};
+    let mark = Mark {
+        name: repo.display().to_string(),
+        ..Mark::default()
+    };
+    let p = Council {
+        repos: vec![mark],
+        ..Council::default()
+    };
+    sb.state.set_block(BLOCK, p).unwrap();
 }
 
 /// `repos/<name>` with one commit on main.
@@ -496,23 +588,8 @@ pub fn open_forge_with(
     let mut out = None;
     let app = open_app_with(cx, |sb| {
         init(sb);
-        out = Some(make_forge(sb));
-    });
-    let (forge, seed) = out.unwrap();
-    (app, forge, seed)
-}
-
-#[track_caller]
-pub fn open_forge_setup(
-    cx: &mut TestAppContext,
-    setup: impl FnOnce(&Sandbox, &Forge, &mut Seed),
-) -> (TestApp, Forge, Seed) {
-    let mut out = None;
-    let app = open_app_with(cx, |sb| {
-        let (forge, mut seed) = make_forge(sb);
-        setup(sb, &forge, &mut seed);
-        forge.reset(seed.clone());
-        out = Some((forge, seed));
+        out = Some(make_forge(sb, &sb.forge_dir()));
+        folders(sb, &[sb.forge_dir()]);
     });
     let (forge, seed) = out.unwrap();
     (app, forge, seed)
@@ -582,7 +659,8 @@ fn forge_template() -> &'static ForgeTemplate {
     })
 }
 
-fn make_forge(sb: &Sandbox) -> (Forge, Seed) {
+/// `gitlab` and `github` in the folder `at`, as `open_forge` has them.
+pub fn make_forge(sb: &Sandbox, at: &Path) -> (Forge, Seed) {
     let user = "tester".to_string();
     // Started first, since the repos' origin holds its port.
     let forge = forge(
@@ -602,7 +680,7 @@ fn make_forge(sb: &Sandbox) -> (Forge, Seed) {
         .into_iter()
         .zip(1..)
         .map(|((kind, dir, path, base), i)| {
-            let repo = sb.forge_dir().join(dir);
+            let repo = at.join(dir);
             Sandbox::copy_tree(&tpl.dir.path().join("repo"), &repo);
             Sandbox::rewrite(
                 &repo.join(".git").join("config"),
@@ -649,7 +727,6 @@ fn make_forge(sb: &Sandbox) -> (Forge, Seed) {
     let projects = projects.collect();
     let seed = Seed { user, projects };
     forge.reset(seed.clone());
-    folders(sb, &[sb.forge_dir()]);
     (forge, seed)
 }
 
@@ -695,6 +772,18 @@ pub fn open_app_with(cx: &mut TestAppContext, seed: impl FnOnce(&Sandbox)) -> Te
 }
 
 /// Starts the app over `sb`; `before` runs just before its windows open. Gives the one in front.
+/// Whether an agent of an app that just closed still runs.
+fn agents_live(sb: &Sandbox) -> bool {
+    let files = fs::read_dir(sb.path("claude"))
+        .into_iter()
+        .flatten()
+        .flatten();
+    files.map(|f| f.path()).any(|path| {
+        path.extension().is_some_and(|e| e == "live")
+            && fs::File::open(path).is_ok_and(|f| f.try_lock().is_err())
+    })
+}
+
 pub fn launch(
     cx: &mut TestAppContext,
     sb: &Sandbox,
@@ -707,6 +796,16 @@ pub fn launch(
     api::assign_ids(&core).unwrap();
     let text_size = api::get_settings(&core).text_size();
     cx.executor().allow_parking();
+    let started = Instant::now();
+    while agents_live(sb) {
+        let waited = started.elapsed();
+        assert!(
+            waited < Duration::from_secs(30),
+            "an agent outlives its app"
+        );
+        let tick = cx.executor().timer(Duration::from_millis(5));
+        cx.foreground_executor().block_test(tick);
+    }
     let (ui, ui_problem) = ui_state::load(&dir);
     let keys = cx.update(|cx| {
         gpui_kit::init(cx);
@@ -716,6 +815,9 @@ pub fn launch(
         actions::init(cx);
         ui_state::install(ui, cx);
         detached_app::appearance::seed_text_size(text_size, cx);
+        // The catalog is on the network; a test that needs one brings its own.
+        let (url, key) = Default::default();
+        cx.set_global(CatalogSource { url, key });
         kernel::init(core.clone(), cx);
         if let Some(problem) = ui_problem {
             kernel::activity::Activity::config_problem(&problem, cx);
@@ -737,21 +839,34 @@ pub fn boot_app(cx: &mut TestAppContext, sb: &Sandbox) -> VisualTestContext {
     let workspaces = api::get_settings(&core).workspaces;
     let first = workspaces.iter().find(|w| w.active).or(workspaces.first());
     let repos = first.map_or(vec![], |w| api::list_repos(&core, &w.id));
-    wait_until(&mut cx, |cx| {
-        let settings = cx.settings(|s| s.workspaces == workspaces);
+    let paths = |repos: &[RepoInfo]| repos.iter().map(|r| r.path.clone()).collect::<Vec<_>>();
+    let missing = |cx: &mut VisualTestContext| {
+        if !cx.settings(|s| s.workspaces == workspaces) {
+            return Some("the settings".into());
+        }
         cx.update(|_, cx| {
             let w = Workspace::get(cx);
-            let loaded = w
-                .repos()
-                .iter()
-                .all(|r| Repo::get(cx, &r.path).is_some_and(|r| r.status.is_some()));
-            settings
-                && w.id() == first.map(|first| first.id.as_str())
-                && w.repos() == repos
-                && loaded
-                && detached_app::appearance::ready(cx)
+            if w.id() != first.map(|first| first.id.as_str()) {
+                return Some(format!("the workspace, it is {:?}", w.id()));
+            }
+            if paths(w.repos()) != paths(&repos) {
+                return Some(format!(
+                    "the repositories, there are {:?}",
+                    paths(w.repos())
+                ));
+            }
+            let read = |r: &&RepoInfo| Repo::get(cx, &r.path).is_some_and(|r| r.status.is_some());
+            let unread = w.repos().iter().find(|r| !read(r));
+            unread
+                .map(|r| format!("the status of {}", r.path))
+                .or_else(|| (!detached_app::appearance::ready(cx)).then(|| "the theme".into()))
         })
-    });
+    };
+    wait_until_or(
+        &mut cx,
+        |cx| missing(cx).is_none(),
+        |cx| format!("still missing: {:?}", missing(cx)),
+    );
     cx
 }
 
@@ -804,23 +919,11 @@ pub fn tick(cx: &mut HeadlessAppContext) {
     cx.foreground_executor().block_test(tick);
 }
 
-/// Whether the app with tab id `id` (`tool.Changes`, `bottom.Log`, ...) is on screen.
-pub fn on_screen(cx: &mut VisualTestContext, id: &str) -> bool {
-    let name = app_name(cx, id);
-    cx.update(|_, cx| detached_app::dock::is_shown(name, cx))
-}
-
 /// Shows the app with tab id `id`.
 pub fn open_tab(cx: &mut VisualTestContext, id: &str) {
     let name = app_name(cx, id);
     cx.update(|w, cx| detached_app::dock::open(name, w, cx));
     settle(cx);
-}
-
-/// Whether the menu says that the page `id` is open.
-pub fn on_page(cx: &mut VisualTestContext, id: &str) -> bool {
-    let row = cx.find(format!("page.{id}"));
-    row.is_some_and(|row| row.selected() == Some(true))
 }
 
 /// What was said last, while it is in sight.
@@ -843,125 +946,10 @@ impl Said for Activity {
     }
 }
 
-/// Opens the chats and the panel of all repositories, which belong to no mission.
-pub fn open_all(cx: &mut VisualTestContext) {
-    cx.update(enter_all);
-    settle(cx);
-}
-
-pub fn enter_all(window: &mut Window, cx: &mut App) {
-    Workspace::global(cx).update(cx, |w, cx| w.switch_session(MAIN, cx));
-    pages::open(pages::MISSION, window, cx);
-}
-
-/// Opens the page of repositories.
-pub fn open_repositories(cx: &mut VisualTestContext) {
-    cx.update(|w, cx| pages::open(pages::REPOSITORIES, w, cx));
-    settle(cx);
-}
-
-/// The path, name and id of each repository on the page.
-pub fn listed_repos(cx: &mut VisualTestContext) -> Vec<(String, String, ElementId)> {
-    let row = |w: &mut gpui_kit::Window, i: usize| {
-        let id = ElementId::from(("repository", i));
-        let row = w.try_find(id.clone())?;
-        let path = row.description().unwrap_or_default().to_owned();
-        Some((path, row.label().unwrap_or_default().to_owned(), id))
-    };
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        // A folded section draws no rows and leaves a hole in the numbers.
-        (0..60).filter_map(|i| row(w, i)).collect()
-    })
-}
-
-/// Opens the menu of the repository at `path` on the page and picks `item`.
-pub fn pick_for_repo(cx: &mut VisualTestContext, path: &str, item: &'static str) {
-    repo_menu(cx, path);
-    if ["branches", "prune"].contains(&item) {
-        cx.click("branch");
-    }
-    cx.click(item);
-    settle(cx);
-}
-
-pub fn repo_menu(cx: &mut VisualTestContext, path: &str) {
-    let row = listed_repos(cx).into_iter().find(|r| r.0 == path);
-    let (_, _, id) = row.unwrap_or_else(|| panic!("no row for {path}"));
-    cx.update(|w, cx| w.right_click(id, cx));
-    settle(cx);
-}
-
-/// How many tab strips the panel has.
-pub fn pane_count(app: &mut VisualTestContext) -> usize {
-    app.update(|_, cx| {
-        let area = detached_app::dock::current_area(cx).unwrap();
-        let mut count = 0;
-        area.read(cx)
-            .layout(DockPlacement::Center)
-            .unwrap()
-            .root()
-            .walk(&mut |node| count += usize::from(matches!(node.kind(), PaneRef::Tabs { .. })));
-        count
-    })
-}
-
 /// Runs the action `id`, as its key or the palette would.
 pub fn act(cx: &mut VisualTestContext, id: &str) {
     cx.update(|w, cx| actions::dispatch(w, cx, id));
     settle(cx);
-}
-
-/// Starts a mission on Home over the named repositories and waits for its worktrees. Its name is
-/// the message until the agent gives another.
-pub fn start_mission(cx: &mut VisualTestContext, message: &str, repos: &[&str]) {
-    act(cx, "mission.new");
-    for name in repos {
-        let id = SharedString::from(format!("today.repo.{name}"));
-        wait_until(cx, |cx| cx.find(id.clone()).is_some());
-        if cx.find(id.clone()).unwrap().checked() != Some(true) {
-            cx.click(id);
-        }
-    }
-    act(cx, "mission.new");
-    cx.input(message);
-    cx.press("enter");
-    wait_until(cx, |cx| {
-        cx.workspace(|w, cx| {
-            let set = w
-                .view(cx)
-                .sessions()
-                .iter()
-                .find(|s| s.id == w.view(cx).session_id());
-            set.is_some_and(|s| {
-                s.members.len() == repos.len() && s.members.iter().all(|m| m.state.usable())
-            })
-        }) && cx.find("chat.preparing").is_none()
-    });
-}
-
-/// What the dot on the tab `id` says.
-pub fn tab_state(cx: &mut VisualTestContext, id: &str) -> Option<String> {
-    let id = ElementId::from(SharedString::from(id.to_string()));
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        let mut all = w.find_all("tab.state").into_iter();
-        let dot = all.find(|e| e.path().contains(&id))?;
-        dot.label().map(String::from)
-    })
-}
-
-/// Chooses `to` in the open menu of an issue's tag.
-pub fn move_issue(cx: &mut VisualTestContext, to: &str) {
-    let mut at = None;
-    wait_until(cx, |cx| {
-        at = (0usize..20).map(|n| ("issue.move", n)).find(|&id| {
-            let item = cx.find(id);
-            item.is_some_and(|item| item.label() == Some(to))
-        });
-        at.is_some()
-    });
-    cx.click(at.unwrap());
 }
 
 fn app_name(cx: &mut VisualTestContext, id: &str) -> &'static str {
@@ -970,84 +958,6 @@ fn app_name(cx: &mut VisualTestContext, id: &str) -> &'static str {
         .find(|a| a.id == id)
         .expect("an app's tab id")
         .name
-}
-
-/// Shrinks the window to 720×480 and raises text size three times.
-pub fn compact_large_text(cx: &mut VisualTestContext) {
-    cx.simulate_resize(gpui_kit::size(px(720.), px(480.)));
-    let start = cx.settings(|s| s.text_size());
-    let target = (start + 3 * detached_core::settings::TEXT_SIZE_STEP)
-        .min(detached_core::settings::MAX_TEXT_SIZE);
-    for _ in 0..3 {
-        cx.update(|w, cx| actions::dispatch(w, cx, "text.increase"));
-    }
-    wait_until(cx, |cx| cx.settings(|s| s.text_size() == target));
-}
-
-/// Asserts that `id` is drawn, visible, non-empty, inside the viewport, and inside every
-/// enclosing container/scroll parent at or below its nearest floating surface.
-#[track_caller]
-pub fn assert_reachable(cx: &mut VisualTestContext, id: impl Into<ElementId>) {
-    let id = id.into();
-    let (el, vp, ancestors) = cx.update(|w, cx| {
-        w.render_frame(cx);
-        let el = w
-            .try_find(id.clone())
-            .unwrap_or_else(|| panic!("element {id:?} not found"));
-        let vp = w.viewport_size();
-        let path = el.path();
-        let floating = |seg: &ElementId| {
-            matches!(
-                seg,
-                ElementId::Name(name)
-                    if matches!(
-                        name.as_ref(),
-                        "overlay"
-                            | "overlay.panel"
-                            | "notices"
-                            | "modal.panel"
-                            | "popup.panel"
-                    )
-            )
-        };
-        let min_len = path.iter().rposition(floating).map_or(0, |i| i + 1);
-        let ancestors: Vec<_> = w
-            .elements()
-            .into_iter()
-            .filter(|a| {
-                let ap = a.path();
-                ap.len() >= min_len && ap.len() < path.len() && path.starts_with(ap)
-            })
-            .map(|a| (a.path().last().cloned(), a.bounds()))
-            .collect();
-        (el, vp, ancestors)
-    });
-    assert!(el.visible(), "element {id:?} is not visible");
-    let b = el.bounds();
-    assert!(
-        b.size.width > px(0.) && b.size.height > px(0.),
-        "element {id:?} has empty bounds: {b:?}"
-    );
-    let tol = px(1.);
-    assert!(
-        b.left() >= -tol
-            && b.top() >= -tol
-            && b.right() <= vp.width + tol
-            && b.bottom() <= vp.height + tol,
-        "element {id:?} ({b:?}) lies outside viewport ({vp:?})"
-    );
-    for (aid, ab) in ancestors {
-        if ab.size.width <= px(0.) || ab.size.height <= px(0.) {
-            continue;
-        }
-        assert!(
-            b.left() >= ab.left() - tol
-                && b.top() >= ab.top() - tol
-                && b.right() <= ab.right() + tol
-                && b.bottom() <= ab.bottom() + tol,
-            "element {id:?} ({b:?}) lies outside ancestor {aid:?} ({ab:?})"
-        );
-    }
 }
 
 /// Runs what is ready on the executor; core's threads go on meanwhile.
@@ -1078,19 +988,6 @@ pub fn find_opens(cx: &mut VisualTestContext) {
     assert!(cx.find("find.words").is_none());
 }
 
-/// The words that show inside `id`.
-pub fn row_texts(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Vec<String> {
-    let id = id.into();
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        gpui_kit::base::test_support::texts(w)
-            .into_iter()
-            .filter(|t| t.visible() && t.path().contains(&id))
-            .map(|t| t.text().to_string())
-            .collect()
-    })
-}
-
 /// This computer among the machines.
 pub const HERE: &str = if cfg!(target_os = "macos") {
     "This Mac"
@@ -1105,72 +1002,6 @@ pub fn row_of(cx: &mut VisualTestContext, list: &'static str, label: &str) -> Op
         let mut ids = (0..40usize).map(|n| ElementId::from((list, n)));
         ids.find(|id| (w.try_find(id.clone())).is_some_and(|e| e.label() == Some(label)))
     })
-}
-
-/// Clicks `label` in the list of workspaces, opening it if needed.
-pub fn pick_place(cx: &mut VisualTestContext, label: &str) {
-    if cx.find("places").is_none() {
-        cx.press("secondary-o");
-    }
-    let lines = |cx: &mut VisualTestContext| {
-        let rows = (0..40usize).filter_map(|n| cx.find(("places.row", n)));
-        let labels: Vec<_> = rows.map(|r| r.label().map(String::from)).collect();
-        format!("{labels:?}")
-    };
-    let there = |cx: &mut VisualTestContext| row_of(cx, "places.row", label).is_some();
-    wait_until_or(cx, there, lines);
-    let row = row_of(cx, "places.row", label).unwrap();
-    cx.click(row);
-    settle(cx);
-}
-
-/// Goes into the workspace `name` and picks `act` there.
-pub fn in_place(cx: &mut VisualTestContext, name: &str, act: &str) {
-    if cx.find("places").is_none() {
-        cx.press("secondary-o");
-    }
-    cx.input(name);
-    wait_until(cx, |cx| {
-        (0..40usize).any(|n| {
-            cx.find(("places.row", n))
-                .is_some_and(|r| r.selected() == Some(true) && r.label() == Some(name))
-        })
-    });
-    cx.press("right");
-    pick_place(cx, act);
-}
-
-/// Opens a repository picker by id and clicks the item matching `label`.
-pub fn pick_repo(cx: &mut VisualTestContext, picker: &'static str, label: &str) {
-    cx.click(picker);
-    let items = |cx: &mut VisualTestContext| {
-        ["menu.item", "repo"]
-            .into_iter()
-            .flat_map(|name| (0usize..16).map(move |i| (name, i)))
-            .filter_map(|id| Some((id, cx.find(id)?.label()?.to_owned())))
-            .collect::<Vec<_>>()
-    };
-    let find = |cx: &mut VisualTestContext| items(cx).into_iter().find(|(_, l)| l == label);
-    // The repo list loads late on a busy runner, and a menu that closed meanwhile opens again.
-    wait_until_or(
-        cx,
-        |cx| {
-            let open = !items(cx).is_empty();
-            if !open && cx.find(picker).is_some() {
-                cx.click(picker);
-            }
-            open && find(cx).is_some()
-        },
-        |cx| {
-            format!(
-                "picker={picker:?}, target={label:?}, picker_label={:?}, items={:?}",
-                cx.find(picker).and_then(|e| e.label().map(str::to_owned)),
-                items(cx),
-            )
-        },
-    );
-    let (id, _) = find(cx).unwrap();
-    cx.click(id);
 }
 
 /// `id` is shown and not disabled.
@@ -1201,54 +1032,6 @@ pub fn wait_until_or(
     why: impl FnMut(&mut VisualTestContext) -> String,
 ) {
     wait_for(cx, Duration::from_secs(30), done, why);
-}
-
-/// `id` below `scope` in a fresh frame.
-pub fn find_in(
-    cx: &mut VisualTestContext,
-    scope: impl Into<ElementId>,
-    id: impl Into<ElementId>,
-) -> Option<ElementSnapshot> {
-    let (scope, id) = (scope.into(), id.into());
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        let mut all = w.find_all(id).into_iter();
-        all.find(|e| e.path().contains(&scope))
-    })
-}
-
-/// The notice whose title has `words`.
-pub fn notice(cx: &mut VisualTestContext, words: &str) -> Option<ElementId> {
-    cx.activity(|a, _| {
-        let told = a.notices.iter().find(|n| n.title.contains(words));
-        told.map(|n| ("notice", n.id as usize).into())
-    })
-}
-
-/// What is typed in the field `id`.
-pub fn field_value(cx: &mut VisualTestContext, id: &str) -> Option<String> {
-    let id = ElementId::from(id.to_string());
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        w.find_all_by_role(Role::TextInput)
-            .into_iter()
-            .find(|e| e.path().contains(&id))
-            .and_then(|e| e.value().map(String::from))
-    })
-}
-
-pub fn reveal_setting(cx: &mut VisualTestContext, id: impl Into<ElementId>) {
-    let bodies = ["settings.body", "sharing.body", "worktrees.body"];
-    let body = bodies.into_iter().find(|body| cx.find(*body).is_some());
-    reveal(cx, body.expect("a page of settings is open"), id);
-}
-
-/// Opens the page of the repository at `path` with its tab `tab` in sight.
-pub fn open_repo_tab(cx: &mut VisualTestContext, path: &str, tab: &'static str) {
-    cx.update(|w, cx| {
-        detached_app::settings::close(cx);
-        detached_app::repos::open_tab(path, tab, w, cx);
-    });
 }
 
 /// Scrolls `id` into the middle of `body` when an edge hides a part of it.
@@ -1288,36 +1071,6 @@ pub fn reveal(cx: &mut VisualTestContext, body: &'static str, id: impl Into<Elem
     );
 }
 
-pub fn assert_sharing_preview(cx: &mut VisualTestContext, expected: &str) {
-    let content = cx.find("sharing.preview.content").unwrap();
-    assert!(
-        content.visible(),
-        "The selected version's contents must be visible"
-    );
-    assert!(
-        content
-            .label()
-            .is_some_and(|label| label.contains(expected)),
-        "{content:?}"
-    );
-}
-
-/// `wait_until` for what the OS's file events deliver, which a loaded machine can hold back.
-#[track_caller]
-pub fn wait_watched(cx: &mut VisualTestContext, done: impl FnMut(&mut VisualTestContext) -> bool) {
-    wait_for(cx, Duration::from_secs(60), done, |_| String::new());
-}
-
-/// Closes the first terminal under the chat by its tab.
-pub fn close_terminal(cx: &mut VisualTestContext) {
-    cx.update(|w, cx| w.within("terminal.tabs").click("tab.close", cx));
-}
-
-/// Whether the round on the screen has ended.
-pub fn round_over(cx: &mut VisualTestContext) -> bool {
-    cx.find("council.live").is_some() && cx.find("council.rail").is_none()
-}
-
 #[track_caller]
 fn wait_for(
     cx: &mut VisualTestContext,
@@ -1350,46 +1103,6 @@ fn wait_for(
     }
 }
 
-/// The text of the line the diff marks as the current change; empty without one.
-pub fn current_line(cx: &mut VisualTestContext) -> String {
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        let Some(bar) = w.try_find("diff.current") else {
-            return String::new();
-        };
-        let line = bar.path().iter().find_map(|id| match id {
-            ElementId::NamedChild(at, side) => match &**at {
-                ElementId::NamedInteger(name, n) if name == "line" => Some((*n, side.clone())),
-                _ => None,
-            },
-            _ => None,
-        });
-        let Some((n, side)) = line else {
-            return String::new();
-        };
-        let text = ElementId::NamedChild(ElementId::from(("text", n as usize)).into(), side);
-        let text = w.try_find(text);
-        text.and_then(|e| e.label().map(String::from))
-            .unwrap_or_default()
-    })
-}
-
-/// Whether the diff on the screen has the keyboard; None without a diff.
-pub fn diff_focused(cx: &mut VisualTestContext) -> Option<bool> {
-    let all = cx.update(|w, cx| {
-        w.render_frame(cx);
-        w.find_all_by_role(gpui_kit::Role::Document)
-    });
-    let is_diff = |id: Option<&ElementId>| matches!(id, Some(ElementId::NamedInteger(name, _)) if name == "diff");
-    let diffs = all.iter().filter(|e| is_diff(e.path().last()));
-    diffs.filter_map(|e| e.focused()).max()
-}
-
-/// The element of line `n` on `side` ("old" or "new") in a diff.
-pub fn diff_line(side: &'static str, n: usize) -> ElementId {
-    (ElementId::from(("text", n)), side).into()
-}
-
 /// What the kit's select `id` offers, in its order; its menu is closed again.
 pub fn choices(cx: &mut VisualTestContext, id: &str) -> Vec<String> {
     let id = SharedString::from(id.to_owned());
@@ -1404,17 +1117,6 @@ pub fn choices(cx: &mut VisualTestContext, id: &str) -> Vec<String> {
     names
 }
 
-/// Opens a plugin's tab, `plugin.tab`, behind the menu's More.
-#[track_caller]
-pub fn plugin_tab(cx: &mut VisualTestContext, tab: &str) {
-    let row = SharedString::from(format!("page.plugin.{tab}"));
-    if cx.find("menu.more").unwrap().label() == Some("More") {
-        cx.click("menu.more");
-    }
-    wait_until(cx, |cx| cx.find(row.clone()).is_some());
-    cx.click(row);
-}
-
 /// Picks `option` in the kit's select `id`.
 #[track_caller]
 pub fn choose(cx: &mut VisualTestContext, id: &str, option: &str) {
@@ -1425,37 +1127,6 @@ pub fn choose(cx: &mut VisualTestContext, id: &str, option: &str) {
     cx.update(|w, cx| {
         w.render_frame(cx);
         w.within(("menu", 0usize)).click(("option", n), cx);
-    });
-    settle(cx);
-}
-
-/// The lines of the open list of branches.
-pub fn branches_offered(cx: &mut VisualTestContext) -> Vec<String> {
-    (0usize..)
-        .map_while(|n| label(cx, ("branch.pick.row", n)))
-        .collect()
-}
-
-pub fn pick_branch(cx: &mut VisualTestContext, name: &str) {
-    let row = |cx: &mut VisualTestContext| branches_offered(cx).iter().position(|b| b == name);
-    wait_until(cx, |cx| row(cx).is_some());
-    let n = row(cx).unwrap();
-    cx.click(("branch.pick.row", n));
-}
-
-/// Clicks the cross of the tab `id` in a strip of the kit.
-pub fn close_tab(cx: &mut VisualTestContext, id: impl Into<ElementId>) {
-    let id = id.into();
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        let cross = (0usize..99).map(|ix| ("close", ix));
-        let cross = cross
-            .into_iter()
-            .find(|c| w.within(id.clone()).try_find(*c).is_some());
-        // The mark of what is not saved is in its place until the pointer comes.
-        w.hover(id.clone(), cx);
-        w.render_frame(cx);
-        w.within(id).click(cross.expect("the tab is drawn"), cx);
     });
     settle(cx);
 }
@@ -1531,33 +1202,123 @@ pub fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<Str
     cx.find(id).and_then(|e| e.label().map(String::from))
 }
 
-/// Shows a mission with its room in the panel.
-pub fn enter_room(cx: &mut VisualTestContext, session: &str) {
-    cx.update(|_, cx| {
-        Workspace::global(cx).update(cx, |w, cx| w.switch_session(session, cx));
-    });
-    settle(cx);
-    // A narrow window hides the list; the mission is on screen all the same.
-    let row = format!("sessions.row.{session}");
-    if cx.find(row.clone()).is_some() {
-        cx.click(row);
-    }
-    settle(cx);
+/// Opens History.
+pub fn history(cx: &mut VisualTestContext) {
+    cx.click("page.history");
+    wait_until(cx, |cx| cx.find("history.page").is_some());
 }
 
-/// Presses a link of the chat on screen.
-pub fn click_agent_link(cx: &mut VisualTestContext, label: &str) {
-    let link = |cx: &mut VisualTestContext| {
-        cx.update(|w, cx| {
-            w.render_frame(cx);
-            texts(w)
-                .into_iter()
-                .find(|t| t.visible() && t.text() == label)
-                .map(|t| t.bounds())
-        })
+/// Picks `act` in the menu of the mission `name` in History.
+pub fn history_act(cx: &mut VisualTestContext, name: &str, act: &'static str) {
+    let row = |cx: &mut VisualTestContext| {
+        let mut names = (0usize..).map_while(|n| label(cx, ("history.mission", n)));
+        names.position(|words| words.starts_with(name))
     };
-    wait_until(cx, |cx| link(cx).is_some());
-    let b = link(cx).unwrap();
-    let at = point(b.left() + px(3.), b.center().y);
-    cx.simulate_click(at, Modifiers::none());
+    wait_until(cx, |cx| row(cx).is_some());
+    let n = row(cx).unwrap();
+    cx.click(("history.more", n));
+    cx.click(act);
+}
+
+fn no_relays() -> Relays {
+    Relays {
+        public: false,
+        owned: Vec::new(),
+    }
+}
+
+/// The ends of a real link within this computer, the first with its ports.
+pub fn loopback_links(cx: &TestAppContext) -> (Link, Link, EndpointAddr) {
+    let (host, mut incoming) = cx
+        .foreground_executor()
+        .block_test(Link::bind(SecretKey::generate(), no_relays(), 1024 * 1024))
+        .expect("host link binds");
+    let (client, _client_in) = cx
+        .foreground_executor()
+        .block_test(Link::bind(SecretKey::generate(), no_relays(), 1024 * 1024))
+        .expect("client link binds");
+    let addr = host.addr();
+    // Accept tunnels on a real OS thread so blocking TcpStream calls in tests do not starve it.
+    std::thread::spawn(move || {
+        futures::executor::block_on(async move {
+            let mut tunnels = Vec::new();
+            while let Some(item) = incoming.recv().await {
+                if let Incoming::Tcp(req) = item {
+                    tunnels.push(req.accept());
+                }
+            }
+        });
+    });
+    (host, client, addr)
+}
+
+/// The ports of a machine come through `client_link`.
+pub fn install_loopback_forwarder(
+    client_link: Link,
+    addr: EndpointAddr,
+    cx: &mut App,
+) -> Arc<Mutex<Vec<(u16, u16)>>> {
+    let requested = Arc::new(Mutex::new(Vec::new()));
+    let log = requested.clone();
+    ports::set_forward_opener(
+        move |_host_id, remote, local, cx| {
+            log.lock().unwrap().push((remote, local));
+            let link = client_link.clone();
+            let target = Arc::new(Mutex::new(addr.clone()));
+            cx.spawn(async move |_| {
+                link.forward(target, remote, local)
+                    .await
+                    .map_err(|e| Error::Other(e.to_string()))
+            })
+        },
+        cx,
+    );
+    requested
+}
+
+/// What the server behind `port` gives back.
+pub fn echo_round_trip(port: u16, payload: &str) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect forwarded port");
+    stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
+    stream.set_write_timeout(Some(Duration::from_secs(5))).ok();
+    stream.write_all(payload.as_bytes()).expect("write payload");
+    stream.shutdown(Shutdown::Write).expect("half-close write");
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).expect("read echo reply");
+    reply
+}
+
+pub fn seed_turn(
+    id: &str,
+    provider: &str,
+    finished_at_ms: i64,
+    input: u64,
+    output: u64,
+    cost: Option<f64>,
+) -> TurnRecord {
+    TurnRecord {
+        id: id.into(),
+        session: format!("sess-{id}"),
+        provider: provider.into(),
+        kind: TurnKind::Chat,
+        finished_at_ms,
+        metrics: Metrics {
+            model: Some(format!("{provider}-model")),
+            tokens: Some((input, output)),
+            cache_read: Some(50),
+            cache_write: None,
+            duration_ms: 2_000,
+            limit_share: vec![LimitShare {
+                window: "5h".into(),
+                percent: 3.0,
+                resets_at_ms: 99,
+            }],
+        },
+        outcome: TurnOutcome::Stopped(StopReason::EndTurn),
+        cost,
+        cost_per_turn: true,
+        scope: None,
+        effort: None,
+        mission: None,
+    }
 }

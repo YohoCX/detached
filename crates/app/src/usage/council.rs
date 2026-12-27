@@ -35,9 +35,6 @@ pub fn open_council(repo: String, window: &mut Window, cx: &mut App) {
 pub(super) struct StatsDocs;
 
 impl DocKind for StatsDocs {
-    fn category(&self, _: &Doc) -> &'static str {
-        "chats"
-    }
     fn view(&self, doc: &mut Doc, read_only: bool, _: &mut Window, cx: &mut App) -> AnyView {
         let Doc::CouncilStats { repo } = doc else {
             unreachable!()

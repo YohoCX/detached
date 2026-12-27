@@ -21,39 +21,57 @@ use super::{TITLES, branch, deep, words, write};
 pub fn missions(sb: &Sandbox, repos: &[PathBuf]) {
     let ws = sb.state.get_settings().workspaces[0].id.clone();
     let usable: Vec<usize> = (0..NAMES.len()).filter(|n| usable(*n)).collect();
-    for (m, title) in TITLES.iter().enumerate() {
+    let of = |m: usize| {
         let count = if m % 5 == 0 { 7 } else { 1 + m % 2 };
-        let checkouts = (0..count).map(|r| {
-            let n = usable[(m * 3 + r) % usable.len()];
-            let tree = sb.path(&format!("trees/{m}/{}", NAMES[n]));
-            std::fs::create_dir_all(tree.parent().unwrap()).unwrap();
-            let (path, name) = (tree.display().to_string(), branch(m + 200));
-            let add = ["worktree", "add", "-qb", &name, &path, "main"];
-            sb.git(&repos[n], &add);
-            write(
-                &tree,
-                "src/retry.rs",
-                "pub fn delay(n: u32) -> u32 {\n    100 << n\n}\n",
-            );
-            sb.git(&tree, &["commit", "-qam", COMMITS[m % COMMITS.len()]]);
-            if m % 4 == 0 {
-                (0..15)
-                    .for_each(|i| write(&tree, &deep(i), "export const n = 1\n".repeat(i * 7 + 1)));
-            }
-            path
-        });
-        let checkouts: Vec<_> = checkouts.collect();
-        let set = sessions::adopt(&sb.state, &ws, title, &checkouts).unwrap();
-        for (part, path) in (0..3).zip(checkouts.iter().cycle()) {
-            let store = Store::open(&sb.state, path.as_ref()).unwrap();
-            store.save_turn(&turn(m, part, &set.id)).unwrap();
+        let all = usable.len();
+        (0..count).map(move |r| (m * 3 + r) % all)
+    };
+    // Git takes one worktree of a repository at a time.
+    std::thread::scope(|s| {
+        for (at, &n) in usable.iter().enumerate() {
+            let of = &of;
+            s.spawn(move || {
+                let missions = (0..TITLES.len()).filter(|m| of(*m).any(|r| r == at));
+                missions.for_each(|m| checkout(sb, &repos[n], n, m));
+            });
         }
+    });
+    for (m, title) in TITLES.iter().enumerate() {
+        let path = |r: usize| tree(sb, usable[r], m).display().to_string();
+        let checkouts: Vec<_> = of(m).map(path).collect();
+        let set = sessions::adopt(&sb.state, &ws, title, &checkouts).unwrap();
+        std::thread::scope(|s| {
+            for (part, path) in (0..3).zip(checkouts.iter().cycle()) {
+                let turn = turn(m, part, &set.id);
+                s.spawn(move || {
+                    let store = Store::open(&sb.state, path.as_ref()).unwrap();
+                    store.save_turn(&turn).unwrap();
+                });
+            }
+        });
         if m == 0 {
             list(sb, &ws, &set.id);
         }
         if m >= 14 {
             sessions::archive(&sb.state, &ws, &set.id).unwrap();
         }
+    }
+}
+
+fn tree(sb: &Sandbox, n: usize, m: usize) -> PathBuf {
+    sb.path(&format!("trees/{m}/{}", NAMES[n]))
+}
+
+fn checkout(sb: &Sandbox, repo: &Path, n: usize, m: usize) {
+    let tree = tree(sb, n, m);
+    std::fs::create_dir_all(tree.parent().unwrap()).unwrap();
+    let (path, name) = (tree.display().to_string(), branch(m + 200));
+    sb.git(repo, &["worktree", "add", "-qb", &name, &path, "main"]);
+    let retry = "pub fn delay(n: u32) -> u32 {\n    100 << n\n}\n";
+    write(&tree, "src/retry.rs", retry);
+    sb.git(&tree, &["commit", "-qam", COMMITS[m % COMMITS.len()]]);
+    if m % 4 == 0 {
+        (0..15).for_each(|i| write(&tree, &deep(i), "export const n = 1\n".repeat(i * 7 + 1)));
     }
 }
 

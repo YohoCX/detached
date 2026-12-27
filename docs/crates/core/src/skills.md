@@ -76,5 +76,5 @@ Used by session start, the agent host tools and a repository's settings, Skills.
   `a_repo_s_skills_load_within_the_wait_for_the_owner_and_its_subject` (`host/tests.rs`),
   `skills_the_cli_does_not_read_itself_reach_it_as_a_plugin_and_an_untrusted_shared_one_not`
   (`session/tests/claude.rs`).
-- `crates/app/tests/skills.rs`: the page's rows and toggle, locally and on a host.
+- `crates/app/tests/person/knowledge.rs`: the page's rows and toggle, here and on another machine.
 - Run with `make check`.

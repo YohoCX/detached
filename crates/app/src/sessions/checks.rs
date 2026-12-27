@@ -107,7 +107,7 @@ fn own_check(id: String, facts: &Entity<Facts>, row: &Row, cx: &App) -> Option<L
         _ => own,
     };
     if let Some(allow) = allow {
-        return Some(own.facts(allow));
+        return Some(own.offers(allow));
     }
     let (facts, checkout) = (facts.clone(), row.checkout.clone());
     Some(match row.can_check() {
@@ -211,7 +211,7 @@ fn collect_checks(facts: &Entity<Facts>, cx: &App) -> Collected {
                 PipelineStatus::Running => out.running.push((at, row)),
                 PipelineStatus::Pending | PipelineStatus::Manual => out.pending.push((at, row)),
                 PipelineStatus::Success => out.passed.push((at, row)),
-                PipelineStatus::Canceled | PipelineStatus::Skipped => out.skipped.push((at, row)),
+                PipelineStatus::Cancelled | PipelineStatus::Skipped => out.skipped.push((at, row)),
             }
         }
         let Some(row) = all.row(&repo.path, cx) else {

@@ -3,6 +3,7 @@ use std::cell::RefCell;
 use futures::FutureExt;
 use gpui::TestAppContext;
 
+use super::input::REPLY_BYTES;
 use super::*;
 
 fn size(cols: u16, rows: u16) -> Size {

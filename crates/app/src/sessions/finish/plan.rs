@@ -9,7 +9,7 @@ use kernel::calls::ScopeId;
 use kernel::session;
 use kernel::workspace::Workspace;
 
-use super::drafts::{tab_id, unsaved};
+use super::drafts::{Unseen, doc_id, unsaved};
 
 fn selected(target: &Target, session: &str) -> bool {
     match target {
@@ -32,15 +32,27 @@ pub(super) fn agents(scope: &ScopeId, cx: &App) -> Vec<Entity<session::Session>>
         .collect()
 }
 
-fn drafts(scope: &ScopeId, target: &Target, cx: &App) -> Vec<Job> {
+fn drafts(scope: &ScopeId, target: &Target, unseen: &[Unseen], cx: &App) -> Vec<Job> {
     let tabs = unsaved(scope, |id| selected(target, id), cx);
     let tabs = tabs.iter().map(|tab| tab.read(cx));
-    tabs.map(|tab| Job::Draft {
+    let tabs = tabs.map(|tab| Job::Draft {
         session: tab.session.clone().unwrap_or_default(),
-        doc: tab_id(tab),
+        doc: doc_id(&tab.doc),
         title: tab.title(cx).to_string(),
-    })
-    .collect()
+    });
+    let unseen = unseen.iter().map(|draft| Job::Draft {
+        session: draft.session.clone(),
+        doc: doc_id(&draft.doc),
+        title: draft.name(),
+    });
+    tabs.chain(unseen).collect()
+}
+
+/// The missions of `target`, and of a whole workspace the place outside them too.
+pub(super) fn sessions(scope: &ScopeId, target: &Target, cx: &App) -> Vec<String> {
+    let sets = missions(scope, target, cx).into_iter();
+    let main = (*target == Target::Workspace).then(|| MAIN.to_owned());
+    sets.map(|set| set.id.clone()).chain(main).collect()
 }
 
 fn busy(scope: &ScopeId, target: &Target, cx: &App) -> Vec<Job> {
@@ -76,15 +88,14 @@ fn processes(scope: &ScopeId, target: &Target, cx: &App) -> Vec<Job> {
         .collect()
 }
 
-pub(super) fn jobs(scope: &ScopeId, target: &Target, cx: &App) -> Vec<Job> {
+pub(super) fn jobs(scope: &ScopeId, target: &Target, unseen: &[Unseen], cx: &App) -> Vec<Job> {
     let sets = missions(scope, target, cx);
     let archive = sets.iter().map(|set| Job::Archive {
         session: set.id.clone(),
         name: set.name.clone(),
     });
-    let main = (*target == Target::Workspace).then(|| MAIN.to_owned());
-    let tabs: BTreeSet<_> = sets.iter().map(|s| s.id.clone()).chain(main).collect();
-    drafts(scope, target, cx)
+    let tabs: BTreeSet<_> = sessions(scope, target, cx).into_iter().collect();
+    drafts(scope, target, unseen, cx)
         .into_iter()
         .chain(busy(scope, target, cx))
         .chain(processes(scope, target, cx))

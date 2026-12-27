@@ -75,7 +75,11 @@ fn current(chat: &Entity<Chat>, cx: &mut TestAppContext) -> Entity<Session> {
 }
 
 /// The crashed session's backoff passes and its chat reopens the conversation.
-fn restarted(chat: &Entity<Chat>, secs: u64, cx: &mut TestAppContext) -> Entity<Session> {
+pub(super) fn restarted(
+    chat: &Entity<Chat>,
+    secs: u64,
+    cx: &mut TestAppContext,
+) -> Entity<Session> {
     let crashed = current(chat, cx);
     wait_until(cx, |cx| {
         matches!(crashed.read(cx).state, State::Ended(End::Crashed(_)))
@@ -211,6 +215,34 @@ fn an_auto_worker_restarts_after_a_crash_and_reports(cx: &mut TestAppContext) {
     );
 }
 
+/// A crashed worker that waits to restart ends in the same moment it is stopped.
+#[gpui::test]
+fn the_report_of_a_worker_says_who_stopped_it_however_soon_it_ends(cx: &mut TestAppContext) {
+    for (finish, by) in [(true, Some("Finish work")), (false, None)] {
+        let f = boot_fake(cx, Fake::Claude);
+        let (conductor, checkout) = conductor(&f, cx);
+        let act = work(&checkout, "fake: first crashed die");
+        let result = turn(&conductor, &act_prompt(&act), cx);
+        let result: Value = serde_json::from_str(&result).unwrap();
+        let id = result["worker"].as_str().unwrap();
+        let find = |cx: &App| all(cx).find(|s| s.read(cx).id.as_deref() == Some(id));
+        wait_until(cx, |cx| {
+            find(cx).is_some_and(|s| s.read(cx).restart_at.is_some())
+        });
+        cx.update(|cx| {
+            let worker = find(cx).unwrap();
+            match finish {
+                true => inbox::stop_for_finish(cx, &worker),
+                false => inbox::stop(cx, &worker),
+            }
+        });
+        wait_until(cx, |cx| report(&conductor, cx).is_some());
+        let said = cx.read(|cx| report(&conductor, cx)).unwrap();
+        let stopped = format!("Stop requested by the owner from {} at", by.unwrap_or(id));
+        assert!(said.contains(&stopped), "{said}");
+    }
+}
+
 #[gpui::test]
 fn an_auto_chat_waits_for_a_saved_limit_reset_then_goes_on(cx: &mut TestAppContext) {
     let f = boot_fake(cx, Fake::Claude);
@@ -244,12 +276,7 @@ fn an_auto_chat_waits_for_a_saved_limit_reset_then_goes_on(cx: &mut TestAppConte
     wait_until(cx, |cx| s.read(cx).resume_at.is_some());
     assert_eq!(chat_state(&chat, cx), ChatState::Working);
     assert!(cx.read(crate::keep_awake::requested));
-    let said = s.read_with(cx, |s, _| lines(&s.items));
-    assert!(
-        said.iter()
-            .any(|l| l.contains(&quota::reset_time(now + 5000))),
-        "{said:?}"
-    );
+    assert_eq!(s.read_with(cx, |s, _| s.limited_until()), Some(now + 5000));
     send(&chat, "say after reset", cx);
     wait_until(cx, |_| council_record::now() as u64 >= now + 5000);
     cx.executor().advance_clock(Duration::from_secs(5));

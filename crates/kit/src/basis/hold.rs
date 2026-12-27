@@ -6,8 +6,11 @@ use gpui_kit::{
 struct Hold {
     own: FocusHandle,
     inside: Option<FocusHandle>,
+    /// Whether the keyboard was in it when it was last drawn.
+    has: bool,
     lost: Entity<Lost>,
     _back: Subscription,
+    _kept: Subscription,
 }
 
 /// What the window focused instead, when what had the keyboard was no longer drawn. It hears of that
@@ -83,18 +86,30 @@ pub fn hold(
                 cx.update_default_global(|gone: &mut Gone, _| gone.add(inside, before.clone()));
             }
         });
+        // What had the keyboard may go while the thing stays, such as a step of a sheet.
+        let kept = cx.on_focus_lost(window, |hold, window, cx| {
+            if hold.has {
+                hold.own.focus(window, cx);
+            }
+        });
         Hold {
             own,
             inside: Some(inside),
+            has: true,
             lost,
             _back: back,
+            _kept: kept,
         }
     });
     let (own, lost) = (hold.read(cx).own.clone(), hold.read(cx).lost.clone());
     lost.update(cx, |lost, _| lost.to = None);
-    if own.contains_focused(window, cx) {
-        let inside = window.focused(cx);
-        hold.update(cx, |hold, _| hold.inside = inside);
-    }
+    let has = own.contains_focused(window, cx);
+    let inside = window.focused(cx);
+    hold.update(cx, |hold, _| {
+        hold.has = has;
+        if has {
+            hold.inside = inside;
+        }
+    });
     own
 }

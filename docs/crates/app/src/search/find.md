@@ -36,7 +36,6 @@ the active session, on the workspace's own kernel.
 
 ## Tests
 
-- `crates/app/tests/search.rs`: the `find_in_files_*`, `find_at_a_ref_*` and `find_options_*`
-  tests (grouping, replacement, ref search, options, cap), and `loopback_search_opens_the_host_file_and_match_line`.
+- `crates/app/tests/person/search.rs`: `words_are_found_in_all_files`, here and on another machine.
 - Unit tests in `crates/core/src/search/find.rs` and `crates/app/src/search/find.rs` (highlighting).
-- Run: `make ui-test t=search`.
+- Run: `cargo test --workspace --test person -- search::`.

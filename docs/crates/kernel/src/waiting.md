@@ -62,9 +62,7 @@ Stale docs stay on the Docs page ([decision](../../../decisions/2026-12-03-stale
   `cancel_ends_the_turn_even_before_its_prompt_went_out_and_answers_its_asks`.
 - `crates/kernel/src/council/tests/fixes.rs`: Fix readiness and removal on discard.
 - `crates/kernel/src/waiting.rs`: `an_older_hosts_stale_doc_row_still_decodes`.
-- `crates/app/tests/today.rs`: `an_ask_is_answered_in_place_and_the_key_goes_to_where_it_waits`,
-  `a_question_waits_for_a_choice`, `a_question_takes_several_choices_and_own_words`.
-- `crates/app/tests/remote.rs`: `remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting`
-  and the `needs.filter` machine filter; `crates/app/tests/settings.rs`:
-  `background_needs_you_alerts_can_be_turned_off`; `crates/app/tests/docs.rs` keeps stale docs off.
-- Run: `make check`, or `make ui-test t=popups`.
+- `crates/app/tests/person/home.rs`: `what_agents_of_two_missions_ask_is_answered_on_home`.
+- `crates/app/tests/person/machines.rs`: `what_a_machine_wants_is_told_here`; `crates/app/tests/person/past.rs`:
+  `alerts_an_older_version_had_turned_off_stay_off`.
+- Run: `make check`.

@@ -262,7 +262,7 @@ fn a_restart_goes_on_with_the_same_worker_and_worktree(cx: &mut TestAppContext) 
     let m = mission("true", cx);
     let mut slow = item("Slow", "a.txt", "");
     slow["brief"] = json!(
-        "fake: write a.txt a; commit a; wait never\nfake-resume: write b.txt b; commit b; report-step Went on"
+        "fake: say Begun; write a.txt a; commit a; wait never\nfake-resume: write b.txt b; commit b; report-step Went on"
     );
     m.track(
         json!({"items": [slow, item("Last", "a.txt", "write c.txt c; commit c; report-step Last")]}),
@@ -274,7 +274,8 @@ fn a_restart_goes_on_with_the_same_worker_and_worktree(cx: &mut TestAppContext) 
             .values()
             .next()
             .and_then(|c| c.worker.as_ref()?.upgrade());
-        worker.is_some_and(|w| w.read(cx).turn_at().is_some()) && m.task(1).by.is_some()
+        worker.is_some_and(|w| w.read(cx).turn_at().is_some())
+            && m.task(1).run.is_some_and(|run| run.worker.is_some())
     });
     let before = m.task(1);
     let committed = Path::new(&before.run.as_ref().unwrap().tree).join("a.txt");
@@ -492,6 +493,32 @@ fn the_owner_s_limit_holds_tasks_and_a_waiting_one_gives_its_place_back(cx: &mut
     cx.executor().advance_clock(LOOK);
     m.until(1, TaskState::Done, cx);
     assert!(m.has("a.txt") && m.has("b.txt"));
+}
+
+#[gpui::test]
+fn a_place_given_back_is_taken_at_once(cx: &mut TestAppContext) {
+    let asks = act_prompt(&json!({"action": "ask_lead", "args": {"question": "Red or blue?"}}));
+    let meets_edits = "write a.txt a; commit a; report-step Done";
+    for waits in ["fail rate limit exceeded", &asks, meets_edits] {
+        let m = mission("true", cx);
+        std::fs::write(Path::new(&m.home).join("a.txt"), "The owner's").unwrap();
+        detached_core::settings::WorkLimit::Most(1)
+            .save(&m.f.core)
+            .unwrap();
+        cx.update(crate::settings::refresh);
+        wait_until(cx, |cx| work::room(cx) == 1);
+        // As if a later look was due already: none comes, so the place itself has to call the next.
+        cx.update(|cx| plans_mut(cx).held.insert(m.owner.clone()));
+        let first = item("First", "a.txt", &format!("wait go; {waits}"));
+        let next = "write b.txt b; commit b; report-step Second";
+        m.track(json!({"items": [first, item("Second", "b.txt", next)]}), cx);
+        wait_until(cx, |_| {
+            m.task(2).why.as_deref() == Some("Waits: 1 at work at once")
+        });
+        m.release("go");
+        m.until(2, TaskState::Done, cx);
+        assert_eq!(m.task(1).state, TaskState::Now);
+    }
 }
 
 #[gpui::test]

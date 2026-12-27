@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::prompt_rows::PromptRows;
 use super::renew::Renewal;
 use super::transcript::Transcript;
-use super::{PromptState, Session, State, resources};
+use super::{PromptState, Retry, Session, State, resources};
 use crate::calls::ScopeId;
 use crate::host::Identity;
 
@@ -125,6 +125,8 @@ pub(crate) struct Snapshot {
     #[serde(default)]
     out_until: Option<u64>,
     #[serde(default)]
+    retry_due: Option<u64>,
+    #[serde(default)]
     stopping: bool,
 }
 
@@ -176,6 +178,7 @@ impl Snapshot {
             renewal: s.renewal.clone(),
             resume_at: s.resume_at,
             out_until: s.out_until,
+            retry_due: s.retry_at.map(|retry| retry.due),
             stopping: s.stopping(),
         }
     }
@@ -280,6 +283,7 @@ impl Snapshot {
         s.renewal = self.renewal;
         s.resume_at = self.resume_at;
         s.out_until = self.out_until;
+        s.retry_at = self.retry_due.map(|due| Retry { due, wake: false });
         s.cancelled = self.stopping;
         s.who.session.clone_from(&s.id);
         Ok(())

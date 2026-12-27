@@ -1,0 +1,134 @@
+//! What the keyboard does, and how its keys are changed.
+
+use crate::common;
+use crate::hand::{Look, Person, Place, everywhere};
+
+fn with_keys(keys: &str) -> Person {
+    Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        std::fs::write(sb.state.config_dir.join("keymap.json"), keys).unwrap();
+    })
+}
+
+#[test]
+fn the_first_keys_tell_what_may_follow() {
+    let me = &mut with_keys(r#"{"session.archive": "Ctrl+G Z K"}"#);
+    me.key("secondary-shift-space");
+    me.sees("Next that needs you");
+    me.key("escape");
+    me.sees_no("Next that needs you");
+    me.key("ctrl-g");
+    me.sees("Z K");
+    me.key("z");
+    me.key("k");
+    me.sees("Missions show up here once you start one.");
+}
+
+/// The letters that stand at the control called `name`.
+fn letters(look: &Look, name: &str) -> Option<String> {
+    let mut all = look.things.iter();
+    let hint = all.find(|e| {
+        e.path()
+            .last()
+            .is_some_and(|id| id.to_string().starts_with("key-hint.label."))
+            && e.description() == Some(name)
+    });
+    Some(hint?.label()?.to_owned())
+}
+
+#[test]
+fn letters_press_what_is_in_sight() {
+    let me = &mut with_keys("{}");
+    me.key("f");
+    let look = me.stands_still();
+    for letter in letters(&look, "History").unwrap().chars() {
+        me.key(&letter.to_string());
+    }
+    me.sees("Missions show up here once you start one.");
+    me.key("secondary-n");
+    me.types("f");
+    me.finds_written("f");
+    assert_eq!(letters(&me.stands_still(), "History"), None);
+    me.goes_to("Machines");
+    me.press("Connect a machine");
+    me.comes_to("no sheet", |l| l.buttons("Close") > 0);
+    me.key("f");
+    me.comes_to("the sheet has no letters", |l| {
+        letters(l, "Close").is_some()
+    });
+    assert_eq!(letters(&me.stands_still(), "History"), None);
+    me.key("escape");
+    let look = me.stands_still();
+    assert!(letters(&look, "Close").is_none() && look.buttons("Close") > 0);
+    me.key("escape");
+    me.comes_to("the sheet stays", |l| l.buttons("Close") == 0);
+}
+
+#[test]
+fn a_key_is_taken_from_another_command_and_given_back() {
+    let me = &mut with_keys("{}");
+    me.opens_settings("General", "Keys");
+    me.press("Go to file");
+    me.key("escape");
+    me.sees_no("Press the new keys");
+    me.press("Go to file");
+    me.key("secondary-shift-p");
+    me.press("Save");
+    me.sees("Find action has");
+    me.press("Use them here");
+    me.sees_no("Find action has");
+    me.press_by("Go to file", "Reset");
+    me.sees("Find action");
+    me.press_by("Find action", "Reset");
+    me.sees_no("Reset");
+    me.press("Go to file");
+    me.key("ctrl-f12");
+    me.press("Save");
+    me.sees("Reset");
+    me.press_by("Recent files", "terminal");
+    me.sees("shell");
+    me.restarts();
+    me.key("secondary-p");
+    me.key("ctrl-f12");
+    me.sees("No recent files");
+    me.key("escape");
+    me.key("secondary-p");
+    me.sees_no("No recent files");
+    me.opens_settings("General", "Keys");
+    me.sees("shell");
+    me.press("Reset");
+    me.sees_no("Reset");
+    me.key("escape");
+    me.key("secondary-p");
+    me.sees("No recent files");
+}
+
+everywhere!(a_command_is_for_the_repository_one_looks_at, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        common::pushed(sb, "web");
+    });
+    me.key("secondary-9");
+    me.press_line("web");
+    me.sees("Log · web");
+    me.key("secondary-shift-p");
+    me.types("Fetch");
+    me.key("enter");
+    me.sees("web: Fetched");
+    // What is chosen in the panel stays.
+    me.sees("api · main");
+});
+
+#[test]
+fn a_letter_of_ones_own_stays_a_letter_where_one_writes() {
+    let me = &mut with_keys(r#"{"file.goto": "K"}"#);
+    me.key("k");
+    me.sees("No recent files");
+    me.key("escape");
+    me.key("secondary-n");
+    me.types("ok");
+    me.finds_written("ok");
+    me.key("secondary-shift-space");
+    me.key("a");
+    me.sees("Missions show up here once you start one.");
+}

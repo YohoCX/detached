@@ -219,6 +219,15 @@ mod drive {
                     })?;
                     Ok(Value::Null)
                 }
+                "drag" => {
+                    let n: Vec<f32> = arg.split(' ').filter_map(|n| n.parse().ok()).collect();
+                    let [x, y, to_x, to_y] = n[..] else {
+                        return Err("drag <x> <y> <to x> <to y>".into());
+                    };
+                    let (from, to) = (point(px(x), px(y)), point(px(to_x), px(to_y)));
+                    self.with(|w, cx| w.drag(from, to, cx))?;
+                    Ok(Value::Null)
+                }
                 "type" => self.with(|w, cx| w.input(arg, cx)).map(|_| Value::Null),
                 "key" => self.with(|w, cx| {
                     let keys: Vec<&str> = arg.split_whitespace().collect();

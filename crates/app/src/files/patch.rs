@@ -13,7 +13,7 @@ use kit::diff::{File, Line, Mode, State};
 use kit::highlight::Language;
 
 use super::content::describe;
-use super::lines::{LineChange, line_changes, starts};
+use super::lines::{LineChange, line_changes, order, starts};
 
 pub(crate) enum Shown {
     Reading,
@@ -125,6 +125,24 @@ impl Patch {
         starts(&self.changes).first().copied()
     }
 
+    /// The change after `at` or before it, round the end.
+    pub(crate) fn change_from(&self, at: Option<Line>, forward: bool) -> Option<Line> {
+        let at = at.map(|line| order(&self.changes, line));
+        let all = starts(&self.changes);
+        let key = |line: &&Line| order(&self.changes, **line);
+        let to = match forward {
+            true => {
+                let mut after = all.iter().filter(|line| at.is_none_or(|at| key(line) > at));
+                after.next().or(all.first())
+            }
+            false => {
+                let mut before = all.iter().filter(|line| at.is_none_or(|at| key(line) < at));
+                before.next_back().or(all.last())
+            }
+        };
+        to.copied()
+    }
+
     fn landed(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         let (Some(doc), Some(patch)) = (&self.doc, &self.patch) else {
@@ -187,7 +205,7 @@ impl Patch {
     }
 
     /// Brings `line` near the top, with some of what is before it.
-    pub(super) fn scroll_to(&self, line: Line, cx: &mut Context<Self>) {
+    pub(crate) fn scroll_to(&self, line: Line, cx: &mut Context<Self>) {
         let from = Line::new(line.side, line.number.saturating_sub(4).max(1));
         self.state.update(cx, |state, cx| state.scroll_to(from, cx));
     }

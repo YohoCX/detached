@@ -134,7 +134,7 @@ fn plus(facts: &Facts, cx: &App) -> Button {
         .disabled(at.is_none())
         .on_click(move |_, w, cx| {
             if let Some((repo, over)) = at.clone() {
-                council::open_form(scope.clone(), repo, over, w, cx);
+                council::open_form(scope.clone(), repo, Some(over), w, cx);
             }
         })
 }

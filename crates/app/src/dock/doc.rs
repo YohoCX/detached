@@ -39,8 +39,6 @@ pub trait DocKind {
     fn view(&self, doc: &mut Doc, read_only: bool, window: &mut Window, cx: &mut App) -> AnyView;
     /// The tab's element id, stable for tests.
     fn id(&self, doc: &Doc) -> SharedString;
-    /// The category used in the Archive.
-    fn category(&self, doc: &Doc) -> &'static str;
     fn title(&self, doc: &Doc, view: Option<&AnyView>, cx: &App) -> SharedString;
     /// The tab's tooltip.
     fn tip(&self, _: &Doc, _: &App) -> Option<SharedString> {
@@ -68,6 +66,8 @@ pub trait DocKind {
     fn closing(&self, _: &Doc, _: &ScopeId, _: &str, _: &mut App) {}
     /// As `closing`, for a tab that has no view: it was not looked at since the start.
     fn closing_unseen(&self, _: &Doc, _: &ScopeId, _: &mut App) {}
+    /// A person gave the tab another name.
+    fn renamed(&self, _: &Doc, _: &mut App) {}
     fn position(&self, _: &AnyView, _: &App) -> Option<ViewPosition> {
         None
     }
@@ -142,6 +142,8 @@ pub struct DocTab {
     position: Option<ViewPosition>,
     focus: FocusHandle,
     pub(super) visited: u64,
+    /// What is not saved in it is kept as a draft.
+    pub(crate) kept: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -207,7 +209,17 @@ impl DocTab {
             position: None,
             focus: cx.focus_handle(),
             visited: 0,
+            kept: false,
         })
+    }
+
+    /// The tabs of ended or remote shells still need ids apart from each other.
+    pub(super) fn number(&mut self, cx: &mut Context<Self>) {
+        if let Doc::Terminal { id, .. } = &mut self.doc
+            && kernel::pty::Id::from_durable_id(*id).is_none()
+        {
+            *id = cx.entity_id().as_u64();
+        }
     }
 
     pub fn set_doc(
@@ -332,12 +344,7 @@ pub fn load(state: &PanelState, cx: &mut App) -> Option<Arc<dyn PanelView>> {
     };
     let tab = DocTab::new(s.doc, kind, open, cx);
     tab.update(cx, |t, cx| {
-        // The tabs of ended or remote shells still need ids apart from each other.
-        if let Doc::Terminal { id, .. } = &mut t.doc
-            && kernel::pty::Id::from_durable_id(*id).is_none()
-        {
-            *id = cx.entity_id().as_u64();
-        }
+        t.number(cx);
         t.workspace = s.workspace;
         t.machine = s.machine;
         t.session = s.session;
@@ -417,7 +424,7 @@ impl Panel for DocTab {
             }
         }
         if let Some(v) = &self.view {
-            if !self.archived {
+            if !self.archived && !self.kept {
                 self.kind.discard(v, cx).detach();
             }
             self.kind.removed(v, window, cx);
@@ -446,7 +453,8 @@ impl Panel for DocTab {
                     id: 0,
                     cwd: cwd.clone(),
                     title: title.clone(),
-                    hosted: hosted.clone(),
+                    // The next run counts its own shells anew.
+                    hosted: hosted.clone().filter(|pty| !pty.is_local()),
                 },
                 doc => doc.clone(),
             },

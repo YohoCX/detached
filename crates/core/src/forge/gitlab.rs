@@ -35,7 +35,7 @@ fn status(s: &str) -> PipelineStatus {
         "running" | "canceling" => Running,
         "success" => Success,
         "failed" => Failed,
-        "canceled" => Canceled,
+        "canceled" => Cancelled,
         "skipped" => Skipped,
         "manual" => Manual,
         _ => Pending,

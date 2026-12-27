@@ -305,8 +305,12 @@ impl RunView {
             Some(f)
                 if self.selected_data.as_ref() != Some(f) || self.range != run.reviewed_range =>
             {
-                let mode = self.mode;
+                let (mode, was) = (self.mode, (self.bring, self.folded));
+                let same = self.selected.as_ref() == Some(&id);
                 self.select(f, cx);
+                if same {
+                    (self.bring, self.folded) = was;
+                }
                 self.set_mode(mode, cx);
             }
             None => self.clear_selection(cx),

@@ -86,6 +86,6 @@ authorization stay with the host kernel. Decisions: [transport](../../decisions/
 - `crates/kernel/src/remote.rs`: `relay_changes_wait_for_the_settings_acknowledgement`.
 - `crates/app/src/remote.rs`: `paired_hosts_round_trip_in_settings`,
   `the_host_identity_survives_restart_and_a_damaged_key_is_refused`.
-- `crates/app/tests/remote_pair.rs` (pairing, restart, reconnect, removal) and
-  `crates/app/tests/remote_settings.rs` (relays, path diagnostics, Test network).
-- Run: `cargo test -p detached-remote`, `make ui-test t=remote_pair`, or `make check`.
+- `crates/app/tests/person/pairing.rs` (pairing, restart, reconnect, removal over a real link),
+  `person/machines.rs` (relays, network check) and `remote_pair.rs` (a third device).
+- Run: `cargo test -p detached-remote`, `cargo test --workspace --test person -- pairing::`, or `make check`.

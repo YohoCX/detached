@@ -118,7 +118,7 @@ impl First {
         let ws = Workspace::get(cx);
         let scope = ws.local_id().clone();
         if let Some(scope) = ws.scope_in(&scope) {
-            settings::notice_failure(scope.edit_agents(cx, Edit::Scan), cx);
+            crate::util::notice_failure(scope.edit_agents(cx, Edit::Scan), cx);
         }
         let agents = Agents::in_scope(cx, &scope);
         let hosts = remote::Hosts::global(cx);
@@ -261,7 +261,7 @@ impl Render for First {
         );
         let start = button("first.start", "Start")
             .main()
-            .disabled(!ready(cx))
+            .grey((!ready(cx)).then_some("Add a repository first"))
             .on_click(|_, window, cx| {
                 pages::open(pages::TODAY, window, cx);
                 tour::auto_start_in(window, cx);

@@ -871,6 +871,66 @@ fn assembly_does_not_continue_after_an_independent_trust_change(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn an_agent_goes_on_when_its_turn_ends_before_its_mission_is_put_together(cx: &mut TestAppContext) {
+    use detached_core::host::{AssembleAct, AssembleRepo};
+
+    // The files can be there and the app not know it yet.
+    for files_first in [true, false] {
+        let (f, ws, set, _, chat) = assembly_chat(cx);
+        chat.update(cx, |c, cx| {
+            c.set(Setting::Mode(Mode::Ask.as_str().into()), cx).unwrap();
+            assert!(c.send("ask", cx));
+        });
+        let first = chat.read_with(cx, |c, _| c.current().unwrap().clone());
+        wait_until(cx, |cx| {
+            asked(&first, 0, cx).is_some_and(|(_, answer)| answer == Answer::Waiting)
+        });
+        let act = AssembleAct {
+            branch: None,
+            repos: vec![AssembleRepo {
+                repo: f.repo.clone(),
+                branch: None,
+                base: None,
+            }],
+            scope: None,
+        };
+        let plan = sessions::preview_assembly(&f.core, &ws, &set.id, &act).unwrap();
+        let (op, at) = first.update(cx, |s, cx| {
+            let (op, at) = (blocking::QueryId::new(cx), s.turn_at().unwrap());
+            let id = op.id;
+            let paths = plan.worktrees.iter().map(|row| row.path.clone()).collect();
+            s.start_assembly(op, paths);
+            (id, at)
+        });
+        let assemble = || {
+            let made = f.core.op(op, |cancel| {
+                sessions::assemble(&f.core, &ws, &set.id, &act, &plan, cancel, &|_| {})
+            });
+            assert_eq!(made.unwrap().members[0].stage, sessions::Stage::Ready);
+        };
+        if files_first {
+            assemble();
+        }
+        let (id, _) = cx.read(|cx| asked(&first, 0, cx).unwrap());
+        chat.update(cx, |c, cx| c.answer(&id, Answer::Once, cx).unwrap());
+        wait_until(cx, |cx| first.read(cx).turn_at().is_none());
+        cx.run_until_parked();
+        if !files_first {
+            assemble();
+        }
+        first.update(cx, |s, _| s.finish_assembly(op, at, true));
+        wait_until(cx, |cx| {
+            let now = chat.read(cx).current().unwrap();
+            now != &first && now.read(cx).state == State::Idle
+        });
+        chat.read_with(cx, |c, cx| {
+            let told = |item: &Item| matches!(item, Item::User(t) if t == CONTINUE_ASSEMBLY);
+            assert_eq!(c.feed(cx).filter(|(_, item)| told(item)).count(), 1);
+        });
+    }
+}
+
+#[gpui::test]
 fn a_worker_takes_the_conductor_s_mode_and_the_asked_provider_model_and_effort(
     cx: &mut TestAppContext,
 ) {
@@ -1432,74 +1492,6 @@ fn a_mission_keeps_its_tasks_and_names_itself_once(cx: &mut TestAppContext) {
 
 #[cfg(unix)]
 #[gpui::test]
-fn a_conductor_proposes_finishing_and_hears_the_owners_answer(cx: &mut TestAppContext) {
-    let f = boot_fake(cx, Fake::Claude);
-    let (chat, _) = plan_chat(&f, "true", cx);
-    let (workspace, session) = chat.read_with(cx, |s, _| s.who.workset.clone().unwrap());
-    let act = json!({"action": "finish", "args": {"goal": "Ship search", "checks": "make check"}});
-    let proposals = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
-    let sink = proposals.clone();
-    let _watch = cx.update(|cx| {
-        crate::finish::observe(cx, move |cx| {
-            sink.borrow_mut().extend(crate::finish::take(cx, None))
-        })
-    });
-    for finish in [true, false] {
-        let from = chat.read_with(cx, |s, _| s.items.len());
-        chat.update(cx, |s, cx| s.prompt(act_prompt(&act), cx));
-        wait_until(cx, |_| !proposals.borrow().is_empty());
-        let proposal = proposals.borrow_mut().remove(0);
-        assert_eq!(
-            (&proposal.workspace, &proposal.session),
-            (&workspace, &session)
-        );
-        assert_eq!(proposal.summary.goal, "Ship search");
-        assert_eq!(proposal.summary.checks, "make check");
-        if finish {
-            proposal.done.send(Ok(())).unwrap();
-        } else {
-            drop(proposal);
-        }
-        wait_until(cx, |cx| chat.read(cx).state == State::Idle);
-        let answer = said(&chat, from, cx);
-        assert_eq!(answer.contains("declined"), !finish, "{answer}");
-        assert_eq!(answer.contains("not finished"), !finish, "{answer}");
-    }
-}
-
-#[cfg(unix)]
-#[gpui::test]
-fn a_finish_proposal_waits_for_its_workspace_and_dies_with_its_session(cx: &mut TestAppContext) {
-    let f = boot_fake(cx, Fake::Claude);
-    let (chat, _) = plan_chat(&f, "true", cx);
-    let (workspace, _) = chat.read_with(cx, |s, _| s.who.workset.clone().unwrap());
-    let act = act_prompt(&json!({"action": "finish", "args": {}}));
-    let refused = turn(&chat, &act, cx);
-    assert!(refused.contains("open on a desktop"), "{refused}");
-
-    let queued = std::rc::Rc::new(std::cell::Cell::new(0));
-    let count = queued.clone();
-    let _watch = cx.update(|cx| crate::finish::observe(cx, move |_| count.set(count.get() + 1)));
-    chat.update(cx, |s, cx| s.prompt(act.clone(), cx));
-    wait_until(cx, |_| queued.get() > 0);
-    assert!(
-        cx.update(|cx| crate::finish::take(cx, Some("elsewhere")))
-            .is_empty()
-    );
-    let mine = cx.update(|cx| crate::finish::take(cx, Some(&workspace)));
-    assert_eq!(mine.len(), 1);
-    drop(mine);
-    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
-
-    let seen = queued.get();
-    chat.update(cx, |s, cx| s.prompt(act, cx));
-    wait_until(cx, |_| queued.get() > seen);
-    chat.update(cx, |s, cx| s.end(cx));
-    assert!(cx.update(|cx| crate::finish::take(cx, None)).is_empty());
-}
-
-#[cfg(unix)]
-#[gpui::test]
 fn archiving_a_session_ends_its_chats(cx: &mut TestAppContext) {
     use crate::calls::{EditSession, OpenChat};
     use crate::chat;
@@ -1544,6 +1536,7 @@ fn chat_checkouts_sync_when_session_scope_updates(cx: &mut TestAppContext) {
         folder: f.dir.path().display().to_string(),
         worktree_of: None,
         read_only: false,
+        held: false,
     };
     let web = RepoInfo {
         path: f.dir.path().join("web").display().to_string(),
@@ -1551,6 +1544,7 @@ fn chat_checkouts_sync_when_session_scope_updates(cx: &mut TestAppContext) {
         folder: f.dir.path().display().to_string(),
         worktree_of: None,
         read_only: false,
+        held: false,
     };
     let chat = cx.update(|cx| {
         crate::chat::local(

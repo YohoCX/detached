@@ -21,10 +21,12 @@ pub use evict::{find, find_named, get, get_for_view, named, named_for_view};
 pub struct Policy<T> {
     /// Window activation reloads a value older than this; None leaves it to its other inputs.
     pub fresh_for: Option<Duration>,
-    /// Reloads every period while the value meets the condition, an interest is held and the
-    /// window shows.
+    /// Reloads every period while an interest is held and the window shows; a value that does not
+    /// meet the condition, only every `IDLE`.
     pub poll: Option<(Duration, When<T>)>,
 }
+
+const IDLE: Duration = Duration::from_secs(60);
 
 /// Sees None before a load succeeded.
 pub type When<T> = fn(Option<&T>) -> bool;
@@ -200,9 +202,13 @@ impl<T: Send + 'static> Resource<T> {
     }
 
     fn stale(&self, cx: &App) -> bool {
+        let fresh = self.policy.fresh_for;
+        fresh.is_some_and(|fresh| self.older(fresh, cx))
+    }
+
+    fn older(&self, than: Duration, cx: &App) -> bool {
         let now = cx.background_executor().now();
-        let old = |fresh| self.at.is_none_or(|at| now - at >= fresh);
-        self.policy.fresh_for.is_some_and(old)
+        self.at.is_none_or(|at| now - at >= than)
     }
 
     /// Loads now, whatever its age; while a load runs, once it is done, every refresh meanwhile
@@ -313,8 +319,7 @@ impl<T: Send + 'static> Resource<T> {
         let Some((every, when)) = self.policy.poll else {
             return;
         };
-        let on = move |r: &Self| r.held() && when(r.value.as_ref());
-        if self.polling || !on(self) {
+        if self.polling || !self.held() {
             return;
         }
         self.polling = true;
@@ -322,8 +327,9 @@ impl<T: Send + 'static> Resource<T> {
             loop {
                 cx.background_executor().timer(every).await;
                 let go = this.update(cx, |r, cx| {
-                    r.polling = on(r);
-                    if r.polling && r.loading.is_none() && crate::invalidate::visible(cx) {
+                    r.polling = r.held();
+                    let due = when(r.value.as_ref()) || r.older(IDLE, cx);
+                    if r.polling && due && r.loading.is_none() && invalidate::visible(cx) {
                         r.refresh(cx);
                     }
                     r.polling

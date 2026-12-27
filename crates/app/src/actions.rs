@@ -236,7 +236,7 @@ pub(crate) fn register_plugin(
     title: &str,
     handler: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Registration {
-    register(cx, intern(id), intern(title), Group::Plugins, handler)
+    register_plugin_when(cx, id, title, |_| None, handler)
 }
 
 pub(crate) fn register_plugin_when(
@@ -246,14 +246,13 @@ pub(crate) fn register_plugin_when(
     disabled: impl Fn(&App) -> Option<&'static str> + 'static,
     handler: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Registration {
-    register_with_reason(
-        cx,
-        intern(id),
-        intern(title),
-        Group::Plugins,
-        move |_, cx| disabled(cx),
-        handler,
-    )
+    let id = plugin_id(id).unwrap_or_else(|| panic!("unknown action {id}"));
+    let action = Action {
+        id,
+        title: intern(title),
+        group: Group::Plugins,
+    };
+    add(cx, action, move |_, cx| disabled(cx), handler)
 }
 
 /// What key bindings and menu items carry: the action id to dispatch.
@@ -320,68 +319,50 @@ impl Drop for Registration {
 /// Panics on an id missing from `ACTIONS`: a typo, caught by the first run.
 pub fn register(
     cx: &mut App,
-    id: &'static str,
-    title: &'static str,
-    group: Group,
+    id: &str,
     handler: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Registration {
-    register_when(cx, id, title, group, |_| true, handler)
+    register_when(cx, id, |_| true, handler)
 }
 
 pub(crate) fn register_when(
     cx: &mut App,
-    id: &'static str,
-    title: &'static str,
-    group: Group,
+    id: &str,
     available: impl Fn(&App) -> bool + 'static,
     handler: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Registration {
-    register_with_context(cx, id, title, group, move |_, cx| available(cx), handler)
+    register_with_context(cx, id, move |_, cx| available(cx), handler)
 }
 
 pub(crate) fn register_with_context(
     cx: &mut App,
-    id: &'static str,
-    title: &'static str,
-    group: Group,
+    id: &str,
     available: impl Fn(Option<&Window>, &App) -> bool + 'static,
     handler: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Registration {
-    register_with_reason(
-        cx,
-        id,
-        title,
-        group,
-        move |window, cx| (!available(window, cx)).then_some(UNAVAILABLE),
-        handler,
-    )
+    let action = *find(id).unwrap_or_else(|| panic!("unknown action {id}"));
+    let disabled = move |w: Option<&Window>, cx: &App| (!available(w, cx)).then_some(UNAVAILABLE);
+    add(cx, action, disabled, handler)
 }
 
-fn register_with_reason(
+fn add(
     cx: &mut App,
-    id: &'static str,
-    title: &'static str,
-    group: Group,
+    action: Action,
     disabled: impl Fn(Option<&Window>, &App) -> Option<&'static str> + 'static,
     handler: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Registration {
-    assert!(
-        find(id).is_some() || group == Group::Plugins && plugin_id(id).is_some(),
-        "unknown action {id}"
-    );
-    let title = find(id).map_or(title, |a| a.title);
     let handlers = cx.default_global::<Registry>().0.clone();
     let mut h = handlers.borrow_mut();
     h.last += 1;
     let key = h.last;
     h.stack.push(Entry {
-        action: Action { id, title, group },
+        action,
         key,
         window: workspace::window(cx),
         handler: Rc::new(handler),
         disabled: Rc::new(disabled),
     });
-    if group == Group::Plugins {
+    if action.group == Group::Plugins {
         h.notify_plugins();
     }
     Registration {
@@ -501,14 +482,6 @@ mod tests {
 
     use super::*;
 
-    fn reg(
-        cx: &mut App,
-        id: &'static str,
-        f: impl Fn(&mut Window, &mut App) + 'static,
-    ) -> Registration {
-        register(cx, id, "Title", Group::View, f)
-    }
-
     fn counter(n: &Rc<Cell<u32>>) -> impl Fn(&mut Window, &mut App) + 'static {
         let n = n.clone();
         move |_, _| n.set(n.get() + 1)
@@ -518,7 +491,7 @@ mod tests {
     fn runs_a_registered_action_and_unregisters_it(cx: &mut TestAppContext) {
         let ran = Rc::new(Cell::new(0));
         let cx = cx.add_empty_window();
-        let off = cx.update(|_, cx| reg(cx, "file.goto", counter(&ran)));
+        let off = cx.update(|_, cx| register(cx, "file.goto", counter(&ran)));
         assert!(cx.update(|w, cx| run(w, cx, "file.goto")));
         drop(off);
         assert!(!cx.update(|w, cx| run(w, cx, "file.goto")));
@@ -529,8 +502,8 @@ mod tests {
     fn the_latest_registration_wins_and_dropping_it_restores_the_previous(cx: &mut TestAppContext) {
         let (main, mr) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
         let cx = cx.add_empty_window();
-        let _main = cx.update(|_, cx| reg(cx, "diff.next", counter(&main)));
-        let over = cx.update(|_, cx| reg(cx, "diff.next", counter(&mr)));
+        let _main = cx.update(|_, cx| register(cx, "diff.next", counter(&main)));
+        let over = cx.update(|_, cx| register(cx, "diff.next", counter(&mr)));
         cx.update(|w, cx| run(w, cx, "diff.next"));
         drop(over);
         cx.update(|w, cx| run(w, cx, "diff.next"));
@@ -541,8 +514,8 @@ mod tests {
     fn a_raised_registration_wins_again(cx: &mut TestAppContext) {
         let (a, b) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
         let cx = cx.add_empty_window();
-        let first = cx.update(|_, cx| reg(cx, "diff.next", counter(&a)));
-        let _second = cx.update(|_, cx| reg(cx, "diff.next", counter(&b)));
+        let first = cx.update(|_, cx| register(cx, "diff.next", counter(&a)));
+        let _second = cx.update(|_, cx| register(cx, "diff.next", counter(&b)));
         cx.update(|w, cx| {
             raise(std::slice::from_ref(&first), cx);
             run(w, cx, "diff.next")
@@ -554,8 +527,8 @@ mod tests {
     fn an_earlier_registration_dropped_first_stays_gone(cx: &mut TestAppContext) {
         let (a, b) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
         let cx = cx.add_empty_window();
-        let first = cx.update(|_, cx| reg(cx, "nav.back", counter(&a)));
-        let second = cx.update(|_, cx| reg(cx, "nav.back", counter(&b)));
+        let first = cx.update(|_, cx| register(cx, "nav.back", counter(&a)));
+        let second = cx.update(|_, cx| register(cx, "nav.back", counter(&b)));
         drop(first);
         cx.update(|w, cx| run(w, cx, "nav.back"));
         drop(second);
@@ -567,20 +540,16 @@ mod tests {
     #[should_panic(expected = "unknown action nope")]
     fn rejects_unknown_ids(cx: &mut TestAppContext) {
         assert!(find("search.everywhere").is_some());
-        cx.update(|cx| drop(reg(cx, "nope", |_, _| {})));
+        cx.update(|cx| drop(register(cx, "nope", |_, _| {})));
     }
 
     #[gpui_kit::test]
-    fn lists_every_action_by_its_own_title(cx: &mut TestAppContext) {
-        let _r =
-            cx.update(|cx| register(cx, "vcs.fetch", "Fetch Repo", Group::Navigate, |_, _| {}));
+    fn lists_every_action_and_whether_it_can_run(cx: &mut TestAppContext) {
+        let _r = cx.update(|cx| register(cx, "vcs.fetch", |_, _| {}));
         let all = cx.update(|cx| all(cx));
         assert_eq!(all.len(), ACTIONS.len());
         let get = |id| *all.iter().find(|(a, _)| a.id == id).unwrap();
-        assert_eq!(
-            get("vcs.fetch"),
-            (a("vcs.fetch", "Fetch", Group::Navigate), true)
-        );
+        assert_eq!(get("vcs.fetch"), (*find("vcs.fetch").unwrap(), true));
         assert_eq!(get("vcs.prune"), (*find("vcs.prune").unwrap(), false));
     }
 
@@ -605,7 +574,7 @@ mod tests {
         let count = seen.clone();
         let _watch = cx.update(|cx| observe_plugins(cx, move |_| count.set(count.get() + 1)));
 
-        let builtin = cx.update(|cx| reg(cx, "file.goto", |_, _| {}));
+        let builtin = cx.update(|cx| register(cx, "file.goto", |_, _| {}));
         cx.run_until_parked();
         assert_eq!(seen.get(), 0);
         cx.update(|cx| raise(std::slice::from_ref(&builtin), cx));

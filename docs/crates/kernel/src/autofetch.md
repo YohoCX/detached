@@ -45,5 +45,4 @@ Settings. The repository row shows auto-fetch errors.
 - `crates/kernel/src/autofetch.rs`: `a_busy_tick_skips_and_auto_fetch_updates_the_current_workspace_quietly`,
   `an_enabled_interval_reports_a_repo_error_and_success_clears_it` (GPUI clock).
 - `crates/kernel/src/forge.rs`: `forge_reads_match_on_loopback_and_fetch_refreshes_the_branch_mr`.
-- `crates/app/tests/repos.rs`: `git_settings_turn_auto_fetch_off`.
 - Run: `cargo test -p detached-kernel autofetch`, `cargo test -p detached-core pull`.

@@ -14,14 +14,14 @@ use gpui_kit::base::{ElementExt, ObservedElement, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Div, ElementId, Entity, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Pixels, Render, Role, Stateful,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::Scope;
 use kernel::jira as kernel_jira;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::ui_state;
-use kernel::workspace::{self, Workspace};
+use kernel::workspace::Workspace;
 use kit::basis::{Icon, column, filter_keys, list_keys, row, scroll, title};
 use kit::controls::{
     FieldEvent, FieldState, button, icon_button, item, menu, menu_button, search, segmented,
@@ -33,6 +33,9 @@ use kit::tokens::{space, width};
 use super::board::{BoardState, VIEW_STATE_KEY};
 use crate::actions::{self, Registration};
 use crate::settings;
+use crate::sizes;
+
+const LIST_WIDTH: &str = "size.jira.list";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ViewMode {
@@ -83,11 +86,10 @@ pub struct JiraView {
     pub(super) selected_key: Option<String>,
     pub(super) detail: Option<Entity<IssueView>>,
     pub(super) board: BoardState,
-    list_width: Option<Pixels>,
     pub(super) width: Pixels,
     pub(super) focus: FocusHandle,
     _actions: Vec<Registration>,
-    _settings: Option<Subscription>,
+    _settings: Subscription,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -116,8 +118,7 @@ impl JiraView {
             }),
         ];
         let scope = Workspace::get(cx).scope().clone();
-        let _settings = Settings::entity_in(cx, scope.id())
-            .map(|e| cx.observe(&e, |this, _, cx| this.sync(cx)));
+        let _settings = Settings::observe_shown(cx, Self::sync);
         let _actions = Self::register_board_actions(cx);
         let mut this = Self {
             scope,
@@ -133,7 +134,6 @@ impl JiraView {
             selected_key: None,
             detail: None,
             board,
-            list_width: None,
             width: Pixels::ZERO,
             focus,
             _actions,
@@ -200,10 +200,6 @@ impl JiraView {
         let scope = w.scope().clone();
         let scope_changed = scope.id() != self.scope.id();
         self.scope = scope;
-        if scope_changed || self._settings.is_none() {
-            self._settings = Settings::entity_in(cx, self.scope.id())
-                .map(|e| cx.observe(&e, |this, _, cx| this.sync(cx)));
-        }
         if scope_changed || self.sources_res.is_none() {
             self.watch_sources(cx);
         }
@@ -498,16 +494,6 @@ impl JiraView {
     }
 
     fn render_list_split(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let (min_w, max_w) = (kit::tokens::window::rail(), width::chat());
-        let list_w = self
-            .list_width
-            .unwrap_or_else(|| {
-                workspace::kept::<f32>("size.jira.list", cx)
-                    .map(px)
-                    .unwrap_or_else(kit::tokens::window::panel)
-            })
-            .clamp(min_w, max_w);
-        let view = cx.entity();
         let list = self.render_list(cx);
         if !self.is_wide() {
             return div()
@@ -521,22 +507,12 @@ impl JiraView {
             Some(detail) => detail.clone().into_any_element(),
             None => div().into_any_element(),
         };
+        let size = sizes::size(LIST_WIDTH, kit::tokens::window::panel(), cx);
         div()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .child(
-                split("jira.split", list_w, detail, list, move |next, _, cx| {
-                    let next = next.clamp(min_w, max_w);
-                    workspace::keep("size.jira.list", f32::from(next), cx);
-                    view.update(cx, |this, cx| {
-                        this.list_width = Some(next);
-                        cx.notify();
-                    });
-                })
-                .first()
-                .least(width::letters(16), min_w),
-            )
+            .child(split("jira.split", size, detail, list, sizes::keep(LIST_WIDTH)).first())
             .into_any_element()
     }
 }

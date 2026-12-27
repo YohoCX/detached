@@ -67,7 +67,7 @@ impl Form {
                 }))
                 .into_any_element(),
         };
-        let branch = Repo::get(cx, &line.repo).and_then(|r| r.status()?.branch.clone());
+        let branch = Repo::get(cx, &line.repo).and_then(Repo::branch);
         let branch = branch.unwrap_or_default();
         let (from, into) = match self.way(line, cx) {
             Way::Pushed(new) => (
@@ -197,7 +197,10 @@ impl Render for Form {
             .filter(|at| self.listed(&self.lines[*at], cx))
             .collect();
         let several = (self.lines.iter())
-            .filter(|line| self.goes(line, cx))
+            .filter(|line| match self.pending {
+                true => line.ticked,
+                false => self.goes(line, cx),
+            })
             .count()
             > 1;
         let waits = self.rows.is_some()

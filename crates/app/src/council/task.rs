@@ -14,9 +14,6 @@ use super::*;
 
 pub(super) struct TaskDocs;
 impl DocKind for TaskDocs {
-    fn category(&self, _: &Doc) -> &'static str {
-        "chats"
-    }
     fn view(&self, doc: &mut Doc, read_only: bool, _: &mut Window, cx: &mut App) -> AnyView {
         let Doc::CouncilTask { repo, task } = doc else {
             unreachable!()

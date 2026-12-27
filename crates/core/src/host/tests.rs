@@ -280,11 +280,29 @@ fn define_lists_its_schema_and_refuses_unknown_fields() {
 }
 
 #[test]
+fn every_action_has_words_for_the_chat() {
+    for role in [Role::Session, Role::Mission, Role::Worker, Role::Step] {
+        let listed = server_as(role, |_| Ok(Value::Null))(json!({"id": 1, "method": "tools/list"}));
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        let tool = tools.iter().find(|t| t["name"] == ACT).unwrap();
+        let actions = &tool["inputSchema"]["properties"]["action"]["enum"];
+        for action in actions.as_array().unwrap() {
+            let call = crate::backend::Tool {
+                title: Some(ACT.into()),
+                input: Some(json!({"action": action, "args": {}})),
+                ..Default::default()
+            };
+            assert_ne!(call.own().unwrap().what, "Detached", "{action}");
+        }
+    }
+}
+
+#[test]
 fn track_and_name_are_advertised_to_missions_alone() {
     for (role, mission) in [(Role::Session, false), (Role::Mission, true)] {
         let listed = server_as(role, |_| Ok(Value::Null))(json!({"id": 1, "method": "tools/list"}));
         let actions = &listed["result"]["tools"][1]["inputSchema"]["properties"]["action"];
-        for act in ["track", "name", "finish"] {
+        for act in ["track", "name"] {
             assert_eq!(
                 actions["enum"].as_array().unwrap().contains(&json!(act)),
                 mission
@@ -292,8 +310,8 @@ fn track_and_name_are_advertised_to_missions_alone() {
         }
     }
     let tools = server_as(Role::Mission, |call| match call {
-        Call::Act(act @ (Act::Track(_) | Act::Name(_) | Act::Finish(_))) => Ok(json!(act)),
-        _ => Err("Expected track, name or finish".into()),
+        Call::Act(act @ (Act::Track(_) | Act::Name(_))) => Ok(json!(act)),
+        _ => Err("Expected track or name".into()),
     });
     let list = call(&tools, ACT, json!({"action": "track", "args": {}}));
     let got: Value = serde_json::from_str(list["content"][0]["text"].as_str().unwrap()).unwrap();
@@ -304,10 +322,6 @@ fn track_and_name_are_advertised_to_missions_alone() {
     assert_eq!(call(&tools, ACT, extra)["isError"], true);
     let name = json!({"action": "name", "args": {"name": "Faster search"}});
     assert_eq!(call(&tools, ACT, name)["isError"], false);
-    let finish = json!({"action": "finish", "args": {"goal": "Ship", "remaining": "Docs"}});
-    assert_eq!(call(&tools, ACT, finish)["isError"], false);
-    let bad = json!({"action": "finish", "args": {"outcome": "Shipped"}});
-    assert_eq!(call(&tools, ACT, bad)["isError"], true);
     assert_eq!(
         call(&tools, ACT, json!({"action": "name", "args": {}}))["isError"],
         true
