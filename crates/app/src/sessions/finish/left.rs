@@ -14,6 +14,7 @@ use kit::basis::Icon;
 use kit::fmt::count;
 
 use super::super::mission::facts::{seen_mrs, took};
+use super::drafts::Unseen;
 use super::{Sheet, plan};
 use crate::forge;
 use crate::repos::status::not_committed;
@@ -57,31 +58,38 @@ impl Stock {
                 .push(Interest::observe_view(rows, true, landed, cx));
             let seen = seen_mrs(&set.id, cx);
             for member in set.members.iter().filter(|m| m.state.usable()) {
-                let of = status(scope, &member.path, cx).and_then(|s| {
-                    Some(format!("{}\0{}", s.branch.as_ref()?, s.upstream.as_ref()?))
-                });
-                let mr = of.map(|of| {
-                    let mr = kforge::current_mr(cx, scope.clone(), &member.path, &of);
-                    Interest::observe_view(mr, true, landed, cx)
-                });
                 let last = seen.get(&member.path).map(|number| {
                     let mr = kforge::mr(cx, scope.clone(), &member.path, *number);
                     Interest::observe_view(mr, true, landed, cx)
                 });
                 stock.checkouts.push(Checkout {
                     member: member.clone(),
-                    mr,
+                    mr: None,
                     last,
                 });
             }
         }
+        stock.follow(scope, cx);
         stock
     }
 
+    /// Asks for the merge requests of the checkouts read since.
+    pub fn follow(&mut self, scope: &Scope, cx: &mut Context<Sheet>) {
+        for Checkout { member, mr, .. } in self.checkouts.iter_mut().filter(|c| c.mr.is_none()) {
+            let of = status(scope, &member.path, cx)
+                .and_then(|s| Some(format!("{}\0{}", s.branch.as_ref()?, s.upstream.as_ref()?)));
+            *mr = of.map(|of| {
+                let mr = kforge::current_mr(cx, scope.clone(), &member.path, &of);
+                Interest::observe_view(mr, true, landed, cx)
+            });
+        }
+    }
+
     /// Whether everything that may be left is known.
-    pub fn ready(&self, cx: &App) -> bool {
+    pub fn ready(&self, scope: &Scope, cx: &App) -> bool {
         let read = |c: &Checkout| {
-            (c.mr.as_ref()).is_none_or(|mr| mr.loaded(cx).is_some())
+            status(scope, &c.member.path, cx).is_some()
+                && (c.mr.as_ref()).is_none_or(|mr| mr.loaded(cx).is_some())
                 && (c.last.as_ref()).is_none_or(|mr| mr.loaded(cx).is_some())
         };
         self.compared(cx) && self.checkouts.iter().all(read)
@@ -186,14 +194,14 @@ impl Work<'_> {
 }
 
 /// Work that goes on, and files that are not saved.
-pub(super) fn running(scope: &Scope, target: &Target, cx: &App) -> Vec<Left> {
+pub(super) fn running(scope: &Scope, target: &Target, unseen: &[Unseen], cx: &App) -> Vec<Left> {
     let row = |icon, what: String, then| Left {
         icon,
         repo: None,
         what: what.into(),
         then,
     };
-    let jobs = plan::jobs(scope.id(), target, cx).into_iter();
+    let jobs = plan::jobs(scope.id(), target, unseen, cx).into_iter();
     jobs.filter_map(|job| {
         let (icon, then) = match &job {
             Job::Draft { .. } => (Icon::Edit, "kept as a draft"),

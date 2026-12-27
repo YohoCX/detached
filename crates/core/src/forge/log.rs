@@ -1,7 +1,7 @@
 use super::http::LogReply;
 use crate::types::JobLogChunk;
 
-pub(super) const LOG_CUT_NOTICE: &str = "[log truncated: exceeded 24 MiB, showing tail]\n";
+pub(super) const LOG_CUT_NOTICE: &str = "[log truncated: exceeded 24 MB, showing tail]\n";
 
 /// The log from `offset`. A running log may end inside a UTF-8 sequence, which the next call reads.
 pub(super) fn chunk(log: &[u8], offset: u64, complete: bool, limit: usize) -> JobLogChunk {

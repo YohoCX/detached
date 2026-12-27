@@ -1,6 +1,6 @@
 //! The next step: how the mission stands, one button and what else could be done.
 
-use detached_core::sessions::acceptance::{Action, Merge, Row};
+use detached_core::sessions::acceptance::{Action, Row};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     App, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -14,13 +14,13 @@ use kit::controls::{Item, Menu, button, icon_button, item, menu, menu_button, sp
 use kit::theme::colors;
 use kit::tokens::{radius, space};
 
-use super::super::finish;
 use super::super::state::{MissionState, mission_state};
 use super::super::tell::tell;
+use super::super::{changes, finish};
 use super::Mission;
 use super::acts::{accept, can_run_check, fix, resolve_prompt, run_again};
 use super::facts::{Facts, set};
-use super::next::{Act, Next};
+use super::next::{Act, At, Next};
 use crate::forge::{self, COMMIT, uncommitted};
 use crate::repos::branches::readiness::held;
 
@@ -29,10 +29,9 @@ impl Act {
         Some(match self {
             Act::Resolve => ("mission.resolve", "Resolve", Icon::Agent),
             Act::Fix => ("mission.fix", "Fix it", Icon::Agent),
-            Act::Open => ("mission.open", "Open merge request", Icon::Mr),
-            Act::Push => ("mission.push", "Push", Icon::Up),
             Act::Finish => ("mission.finish", "Finish", Icon::Check),
-            Act::Run | Act::Review | Act::Blocked | Act::Ready => return None,
+            // What git does is with the changes.
+            _ => return None,
         })
     }
 
@@ -124,14 +123,10 @@ impl Mission {
         if state(cx) != MissionState::Ready || of.any(|repo| repo.mr(cx).is_some()) {
             return None;
         }
-        Some(match next.act {
-            Act::Open => "Ready for a merge request".into(),
-            Act::Ready => match (self.goes_to(next, cx), self.held(next, cx)) {
-                (Some(branch), Some(_)) => format!("Waits for {branch}"),
-                (Some(branch), None) => format!("Ready to merge into {branch}"),
-                (None, _) => "Ready to merge".into(),
-            },
-            _ => return None,
+        (next.act == Act::Ready).then(|| match (self.goes_to(next, cx), self.held(next, cx)) {
+            (Some(branch), Some(_)) => format!("Waits for {branch}"),
+            (Some(branch), None) => format!("Ready to merge into {branch}"),
+            (None, _) => "Ready to merge".into(),
         })
     }
 
@@ -144,14 +139,13 @@ impl Mission {
             return menu_button(more, make).into_any_element();
         };
         let step = next.clone();
-        let waits = matches!(next.act, Act::Open | Act::Push) && !self.facts.read(cx).looked(cx);
         let main = match state(cx) {
             MissionState::Working(_) => button(id, name),
             _ => button(id, name).main(),
         };
         let main = main
             .icon(icon)
-            .disabled(waits || self.runs(cx))
+            .disabled(self.runs(cx))
             .on_click(cx.listener(move |this, _, w, cx| this.go(&step, w, cx)));
         split_button(main, "What else can be done", make)
             .wide()
@@ -191,50 +185,35 @@ impl Mission {
                 tell(ask, cx);
             }
             Act::Fix => fix(of[0], cx),
-            Act::Open => self.request(false, window, cx),
-            Act::Push => accept(facts, Action::Push, |_| true, cx),
             Act::Finish => {
                 let id = set(cx).map(|set| set.id.clone());
                 finish::open(id, window, cx);
             }
-            Act::Run | Act::Review | Act::Blocked | Act::Ready => {}
+            _ => {}
         }
     }
 
-    /// Opens the merge requests, or first asks for their words, repositories and branches.
-    fn request(&self, ask: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let facts = self.facts.read(cx);
-        let mut changed: Vec<_> = (facts.repos.iter())
-            .filter(|r| !r.asked(cx))
-            .filter_map(|r| facts.row(&r.path, cx))
-            .filter(|row| !matches!(row.merge, Ok(Merge::AlreadyMerged)))
-            .collect();
+    /// Asks for the words, the repositories and the branches of new merge requests.
+    fn request(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut changed: Vec<_> = wants_request(self.facts.read(cx), cx).collect();
         changed.sort_by_key(|row| !row.can_publish());
         let repos: Vec<_> = changed.iter().map(|row| row.checkout.clone()).collect();
-        if let [one] = &changed[..]
-            && !ask
-            && one.can_publish()
-            && uncommitted(&one.checkout, cx) == 0
-            && !forge::has_words(&self.mission_id, &repos, cx)
-        {
-            let new = Action::Publish {
-                title: set(cx).map_or_else(String::new, |set| set.name.clone()),
-                text: String::new(),
-                draft: false,
-            };
-            return accept(facts, new, Row::can_publish, cx);
-        }
-        if !repos.is_empty() {
-            // The form belongs to another view, which may be reading this one.
-            window.defer(cx, move |window, cx| {
-                forge::create_mrs_for(repos, window, cx);
-            });
-        }
+        // The form belongs to another view, which may be reading this one.
+        window.defer(cx, move |window, cx| {
+            forge::create_mrs_for(repos, window, cx);
+        });
     }
 }
 
 fn rows<'a>(facts: &'a Facts, cx: &'a App) -> impl Iterator<Item = &'a Row> {
     facts.repos.iter().filter_map(|r| facts.row(&r.path, cx))
+}
+
+/// The work that has no merge request and could have one.
+fn wants_request<'a>(facts: &'a Facts, cx: &'a App) -> impl Iterator<Item = &'a Row> {
+    let all = facts.repos.iter().zip(facts.stands(cx));
+    all.filter(|(_, stand)| matches!(stand.at, At::Changed { hosted: true, .. }))
+        .filter_map(|(repo, _)| facts.row(&repo.path, cx))
 }
 
 /// An item that acts on the view.
@@ -272,53 +251,61 @@ fn more(view: &Entity<Mission>, next: &Next, cx: &App) -> Menu {
                 run_again(&this.facts.read(cx).repos[at], cx);
             })
         }),
-        Act::Open => Some(act(
-            "words",
-            "With a title and text…",
-            view,
-            |this, w, cx| {
-                this.request(true, w, cx);
-            },
-        )),
         _ => None,
     }
     .into_iter()
     .fold(menu, Menu::item);
-    here(view, facts, cx, menu).item(act("refresh", "Look again", view, |this, _, cx| {
-        this.facts.update(cx, |facts, cx| facts.refresh(cx));
-    }))
+    menu.line()
+        .item(act("refresh", "Look again", view, |this, _, cx| {
+            this.facts.update(cx, |facts, cx| facts.refresh(cx));
+        }))
 }
 
-/// What can be done without a server.
-fn here(view: &Entity<Mission>, facts: &Facts, cx: &App, menu: Menu) -> Menu {
-    let rows: Vec<_> = rows(facts, cx).collect();
-    let mut menu = menu.line();
-    if rows.iter().any(|r| can_run_check(r, cx)) {
-        menu = menu.item(act(
+/// What git can do with the changes.
+pub(super) fn git(view: Entity<Mission>) -> impl IntoElement {
+    let more = icon_button("mission.git", Icon::More, "What to do with the changes");
+    menu_button(more, move |cx: &mut App| {
+        let facts = view.read(cx).facts.read(cx);
+        let no_request = match (facts.looked(cx), wants_request(facts, cx).next()) {
+            (false, _) => Some("still looking"),
+            (_, None) => Some("no new commits"),
+            _ => None,
+        };
+        let request = act("request", "Open merge request…", &view, |this, w, cx| {
+            this.request(w, cx);
+        });
+        let push = act("push", "Push", &view, |this, _, cx| {
+            accept(this.facts.read(cx), Action::Push, |_| true, cx);
+        });
+        let check = act(
             "check",
             "Run the repository's check",
-            view,
+            &view,
             |this, _, cx| {
                 let may = |row: &Row| can_run_check(row, cx);
                 accept(this.facts.read(cx), Action::Check, may, cx);
             },
-        ));
-    }
-    if rows.iter().any(|r| matches!(r.staged, Ok(Some(_)))) {
-        menu = menu.item(act(
-            "message",
-            "Write a commit message",
-            view,
-            |this, _, cx| {
-                this.write_message(cx);
-            },
-        ));
-    }
-    if facts.repos.iter().any(|r| uncommitted(&r.path, cx) > 0) {
-        let ask = item("commit", "Ask the agent to commit");
-        menu = menu.item(ask.on_click(|_, cx| {
+        );
+        let message = act("message", "Write a commit message", &view, |this, _, cx| {
+            this.write_message(cx);
+        });
+        let commit = item("commit", "Ask the agent to commit");
+        let commit = commit.on_click(|_, cx| {
             tell(COMMIT.into(), cx);
-        }));
-    }
-    menu
+        });
+        let all = item("all", "Show all changes").on_click(changes::show_all);
+        let staged = |r: &Row| matches!(r.staged, Ok(Some(_)));
+        let left = facts.repos.iter().any(|r| uncommitted(&r.path, cx) > 0);
+        let checks = rows(facts, cx).any(|r| can_run_check(r, cx));
+        // What cannot be done now stays in its place: an open menu does not jump.
+        menu()
+            .item(request.grey(no_request))
+            .item(push.grey((facts.unpushed(cx) == 0).then_some("all is pushed")))
+            .line()
+            .item(check.grey((!checks).then_some("there is none")))
+            .item(message.grey((!rows(facts, cx).any(staged)).then_some("nothing is staged")))
+            .item(commit.grey((!left).then_some("all is committed")))
+            .line()
+            .item(all)
+    })
 }

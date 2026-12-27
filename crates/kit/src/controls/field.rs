@@ -5,13 +5,13 @@ use std::time::Duration;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::base::input::{
-    Copy, Cut, InputAccessibility, InputBaseState, InputEditorStyle, InputMode, InputModeKind,
-    Paste, Redo, SelectAll, Undo,
+    Copy, Cut, InputAccessibility, InputBaseState, InputContent, InputEditorStyle, InputMode,
+    InputModeKind, Paste, Redo, SelectAll, Undo,
 };
 use gpui_kit::{
-    Action, AnyElement, App, ElementId, Entity, FocusHandle, Focusable, Hsla, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, RenderOnce, Role, SharedString, Styled, Window, div,
-    prelude::FluentBuilder,
+    Action, AnyElement, App, Context, ElementId, Entity, FocusHandle, Focusable, Hsla,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, Role, SharedString,
+    Styled, Window, div, prelude::FluentBuilder,
 };
 
 pub use gpui_kit::base::input::{
@@ -55,6 +55,34 @@ pub fn field<M: InputModeKind>(
         bare: false,
         glide: GLIDE,
     }
+}
+
+/// Gives the keyboard to a field with the caret after its words, to go on with them.
+pub fn go_on<M: InputModeKind>(
+    state: &Entity<InputBaseState<M>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    state.update(cx, |state, cx| {
+        to_end(state, cx);
+        state.focus(window, cx);
+    });
+}
+
+/// Puts `words` into a field with the caret after them.
+pub fn fill<M: InputModeKind>(
+    state: &mut InputBaseState<M>,
+    words: impl Into<InputContent>,
+    window: &mut Window,
+    cx: &mut Context<InputBaseState<M>>,
+) {
+    state.set_value(words, window, cx);
+    to_end(state, cx);
+}
+
+fn to_end<M: InputModeKind>(state: &mut InputBaseState<M>, cx: &mut Context<InputBaseState<M>>) {
+    let end = state.text().len();
+    state.set_selected_range(end..end, cx);
 }
 
 /// A field that narrows a list, with a button that clears it.

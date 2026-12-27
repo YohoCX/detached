@@ -2,7 +2,7 @@
 
 use std::{mem, time::Duration, time::Instant};
 
-use gpui_kit::{App, EntityId, Global, Transformation, Window, percentage};
+use gpui_kit::{App, EntityId, Global, Task, Transformation, Window, percentage};
 
 /// Twenty steps a second: enough for something so small.
 const TICK: Duration = Duration::from_millis(50);
@@ -11,6 +11,8 @@ const TICK: Duration = Duration::from_millis(50);
 struct Turning {
     since: Instant,
     views: Vec<EntityId>,
+    /// Goes with the app.
+    tick: Option<Task<()>>,
 }
 
 impl Global for Turning {}
@@ -26,6 +28,7 @@ pub(crate) fn turn(period: Duration, window: &Window, cx: &mut App) -> Transform
         cx.set_global(Turning {
             since: now,
             views: vec![],
+            tick: None,
         });
     }
     let turning = cx.global_mut::<Turning>();
@@ -34,15 +37,15 @@ pub(crate) fn turn(period: Duration, window: &Window, cx: &mut App) -> Transform
     if !turning.views.contains(&view) {
         turning.views.push(view);
         if turning.views.len() == 1 {
-            cx.spawn(async move |cx| {
+            let tick = cx.spawn(async move |cx| {
                 cx.background_executor().timer(TICK).await;
                 cx.update(|cx| {
                     for view in mem::take(&mut cx.global_mut::<Turning>().views) {
                         cx.notify(view);
                     }
                 });
-            })
-            .detach();
+            });
+            cx.global_mut::<Turning>().tick = Some(tick);
         }
     }
     Transformation::rotate(percentage(turned as f32 / period.as_millis() as f32))

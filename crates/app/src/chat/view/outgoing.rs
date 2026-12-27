@@ -10,11 +10,12 @@ use kernel::chat::Chat;
 use kernel::session::PromptState;
 use kit::Tone;
 use kit::basis::{column, row, small, tiny};
-use kit::controls::button;
+use kit::controls::{button, fill};
 use kit::patterns::bubble;
 use kit::tokens::space;
 
 use super::ChatView;
+use super::kept::{Sent, keep_copy};
 use crate::chat::state::{Attached, Draft};
 use crate::chat::{connected, route};
 
@@ -38,6 +39,8 @@ pub(super) enum Status {
     Queued,
     Sent,
     Refused,
+    /// The agent stopped before it, or somebody took it out of the queue.
+    Returned,
     Unconfirmed,
     Checking,
     SavedDraft,
@@ -48,7 +51,7 @@ impl From<PromptState> for Status {
         match state {
             PromptState::Queued => Self::Queued,
             PromptState::Sent => Self::Sent,
-            PromptState::Returned => Self::Refused,
+            PromptState::Returned => Self::Returned,
             PromptState::Unconfirmed => Self::Unconfirmed,
         }
     }
@@ -61,6 +64,7 @@ impl Status {
             Self::Sending | Self::Accepted => "Sending…",
             Self::Queued | Self::Sent => return None,
             Self::Refused => "Refused",
+            Self::Returned => "Not sent",
             Self::Unconfirmed => "It may not have arrived",
             Self::Checking => "Checking…",
             Self::SavedDraft => "Saved draft",
@@ -76,6 +80,41 @@ impl Status {
 }
 
 impl Outgoing {
+    /// One left by the last run: whether it arrived is not known.
+    pub(super) fn again(sent: Sent, attached: Vec<Attached>) -> Self {
+        Self {
+            draft: Draft {
+                text: sent.text.into(),
+                pasted: sent.pasted,
+                attached,
+            },
+            delivery: sent.receipt.map(|receipt| Delivery {
+                receipt,
+                outcome: Some(WriteOutcome::Unknown),
+                checked: None,
+                checking: false,
+            }),
+        }
+    }
+
+    /// What of it outlives the app, until its agent has it.
+    pub(super) fn keep(&mut self, chat: &Entity<Chat>, cx: &mut App) -> Option<Sent> {
+        let checked = self.delivery.as_ref().and_then(|d| d.checked);
+        let arrived =
+            checked == Some(PromptState::Sent) || self.status(chat.read(cx), cx) == Status::Sent;
+        let files = self.draft.attached.iter_mut();
+        if arrived {
+            files.for_each(|a| a.saved = None);
+            return None;
+        }
+        Some(Sent {
+            files: files.filter_map(|a| keep_copy(a, cx)).collect(),
+            receipt: self.delivery.as_ref().map(|d| d.receipt.clone()),
+            text: self.draft.text.text().to_string(),
+            pasted: self.draft.pasted.clone(),
+        })
+    }
+
     pub(super) fn status(&self, chat: &Chat, cx: &App) -> Status {
         let Some(delivery) = &self.delivery else {
             return Status::SavedDraft;
@@ -86,7 +125,7 @@ impl Outgoing {
         if let Some(state) = delivery.checked {
             return match state {
                 PromptState::Sent | PromptState::Queued => Status::Accepted,
-                PromptState::Returned => Status::Refused,
+                PromptState::Returned => Status::Returned,
                 PromptState::Unconfirmed => Status::Unconfirmed,
             };
         }
@@ -184,8 +223,7 @@ impl ChatView {
         self.input.update(cx, |s, cx| {
             let input = s.value();
             if input.is_empty() {
-                s.set_value(&text, window, cx);
-                return s.set_selected_range(text.len()..text.len(), cx);
+                return fill(s, &text, window, cx);
             }
             let offset = text.len() + 1;
             let range = s.selected_range();
@@ -200,6 +238,7 @@ impl ChatView {
     pub(super) fn observe_outgoing(entry: &Entity<Outgoing>, cx: &mut Context<Self>) {
         cx.observe(entry, |this, _, cx| {
             this.transcript = None;
+            this.keep(cx);
             cx.notify();
         })
         .detach();
@@ -219,14 +258,19 @@ impl ChatView {
     /// Sends what is written; while the agent works it waits for its next turn, or goes `now`.
     pub(super) fn send(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
         let chat = self.session.read(cx);
-        if chat.terminal || self.send_paused(cx) {
+        if chat.terminal {
+            return;
+        }
+        if self.send_paused(cx) {
+            // It goes once its machine has the one before it.
+            self.unsent = connected(chat, cx).then_some(now);
             return;
         }
         if chat.agent_missing(cx) {
             self.unsent = Some(now);
             // It may have come since it was last looked for.
             if let Some(scope) = route(chat.scope(), cx) {
-                crate::settings::notice_failure(scope.edit_agents(cx, Edit::Scan), cx);
+                crate::util::notice_failure(scope.edit_agents(cx, Edit::Scan), cx);
             }
             return;
         }
@@ -413,7 +457,7 @@ impl ChatView {
     fn restore(&mut self, entry: &Entity<Outgoing>, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(
             entry.read(cx).status(self.session.read(cx), cx),
-            Status::SavedDraft | Status::Refused
+            Status::SavedDraft | Status::Refused | Status::Returned
         ) {
             return;
         }
@@ -428,10 +472,8 @@ impl ChatView {
         });
         self.pasted = draft.pasted;
         self.attached = draft.attached;
-        // The copies went when it left the box.
-        self.attached.iter_mut().for_each(|a| a.saved = None);
         self.input
-            .update(cx, |s, cx| s.set_value(draft.text, window, cx));
+            .update(cx, |s, cx| fill(s, draft.text, window, cx));
         self.focus(window, cx);
         self.transcript = None;
         self.composer_changed(cx);
@@ -480,14 +522,17 @@ impl ChatView {
             let enabled = !chat.terminal && !self.send_paused(cx);
             actions.push(
                 button(("chat.retry", i), "Try again")
-                    .disabled(!enabled)
+                    .grey((!enabled).then_some("The agent takes no messages now"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.retry(entry.clone(), cx);
                         this.focus(window, cx);
                     })),
             );
         }
-        if matches!(status, Status::Refused | Status::SavedDraft) {
+        if matches!(
+            status,
+            Status::Refused | Status::Returned | Status::SavedDraft
+        ) {
             let entry = entry.clone();
             actions.push(
                 button(("chat.restoreDraft", i), "Put back in the box").on_click(

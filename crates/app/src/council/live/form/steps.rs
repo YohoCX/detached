@@ -234,15 +234,19 @@ impl Form {
     }
 
     pub(super) fn starts(&self, cx: &mut Context<Self>) -> Button {
-        let known = matches!(
-            &self.preview,
-            Some(Ok(p)) if p.fault.is_none()
-                && (!p.trust.trusted || p.accepted || p.items.is_empty())
-        );
+        let why = match &self.preview {
+            None => Some("Checking…".into()),
+            Some(Err(e)) => Some(e.clone()),
+            Some(Ok(p)) if p.fault.is_some() => p.fault.clone(),
+            Some(Ok(p)) if p.trust.trusted && !p.accepted && !p.items.is_empty() => {
+                Some("Accept its agent settings first".into())
+            }
+            Some(Ok(_)) => self.budget_of(cx).err(),
+        };
         button("council.form.start", "Start")
             .main()
             .busy(self.busy)
-            .disabled(!known || self.budget_of(cx).is_err())
+            .grey(why)
             .on_click(cx.listener(Self::launch))
     }
 

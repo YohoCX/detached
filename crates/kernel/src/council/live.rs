@@ -435,7 +435,7 @@ impl Council {
         self.state.paused.is_some() && self.until.is_none() && self.offline.is_none()
     }
 
-    /// When a run that waits for a limit goes on by itself, in ms; a host does not say.
+    /// When a run that waits for a limit goes on by itself, in ms; an older host does not say.
     pub fn resumes_at(&self) -> Option<i64> {
         self.until.filter(|at| *at > 0).map(|at| at as i64)
     }

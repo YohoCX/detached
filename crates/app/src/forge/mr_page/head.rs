@@ -3,16 +3,15 @@
 use detached_core::types::{MergeRequest, MrState, PipelineStatus};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    App, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use kernel::workspace::Workspace;
-use kit::Tone;
 use kit::basis::{Icon, column, heading, row, small, tiny};
 use kit::controls::{button, dot, icon_button, segmented, tag, tip};
 use kit::tokens::{space, width};
 
-use super::super::api::mark;
+use super::super::api::{self, mark};
 use super::super::mr::{bare_title, is_gitlab};
 use super::super::{mr_council, name, now};
 use super::{MrPage, TABS, Tab};
@@ -20,8 +19,14 @@ use crate::util::{ago, when};
 
 /// Fewer letters of width than this have no room for the state beside the title.
 const NARROW: usize = 60;
+/// Lower than this many letters are wide, the page keeps to its body what can scroll there.
+const SHORT: usize = 60;
 
 impl MrPage {
+    pub(super) fn is_short(&self) -> bool {
+        self.size.height < width::letters(SHORT)
+    }
+
     pub(super) fn header(
         &mut self,
         window: &mut Window,
@@ -39,7 +44,7 @@ impl MrPage {
         let sign = if m.is_some_and(is_gitlab) { '!' } else { '#' };
         let number = format!("{sign}{}", self.number);
         // A narrow page says how it stands under the title.
-        let narrow = self.width < width::letters(NARROW);
+        let narrow = self.size.width < width::letters(NARROW);
         let stands = m.map(|m| {
             let pipeline = m.pipeline.as_ref().map(|s| self.pipeline(s, cx));
             row()
@@ -53,7 +58,6 @@ impl MrPage {
             true => (None, stands),
             false => (stands, None),
         };
-        let repo = Workspace::get(cx).name_of_in(self.scope.id(), &self.repo);
         let names = row()
             .flex_1()
             .min_w_0()
@@ -105,8 +109,16 @@ impl MrPage {
                     .children(m.and_then(|m| self.more(m, cx))),
             )
             .children(under)
-            .children(m.map(|m| meta(m, repo)))
+            .children((m.filter(|_| !self.is_short())).map(|m| self.meta(m, cx)))
             .child(row().pt(space::XS).child(tabs))
+    }
+
+    /// Which repository, who asks, from which branch into which, and when it last changed.
+    pub(super) fn meta(&self, m: &MergeRequest, cx: &App) -> impl IntoElement + use<> {
+        meta(
+            m,
+            Workspace::get(cx).name_of_in(self.scope.id(), &self.repo),
+        )
     }
 
     fn pipeline(&self, status: &PipelineStatus, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -142,20 +154,15 @@ fn draft() -> impl IntoElement {
 }
 
 fn state(state: &MrState) -> impl IntoElement + use<> {
-    let (label, word, tone) = match state {
-        MrState::Open => ("open", "Open", Tone::Good),
-        MrState::Merged => ("merged", "Merged", Tone::Runs),
-        MrState::Closed => ("closed", "Closed", Tone::Dim),
-    };
+    let (word, tone) = api::state(state);
     div()
         .id("mr.state")
         .test_support()
-        .aria_label(label)
+        .aria_label(word)
         .flex_none()
         .child(dot(tone, word).worded())
 }
 
-/// Which repository, who asks, from which branch into which, and when it last changed.
 fn meta(m: &MergeRequest, repo: &str) -> impl IntoElement + use<> {
     let source = match m.source_project.path.as_str() {
         p if p == m.target_project.path => m.source_branch.clone(),
@@ -178,6 +185,7 @@ fn meta(m: &MergeRequest, repo: &str) -> impl IntoElement + use<> {
             .tooltip(tip(words.clone()))
             .child(tiny(words).dim())
     };
+    let mark = |mark: &'static str| div().flex_none().child(tiny(mark).faint());
     row()
         .id("mr.meta")
         .test_support()
@@ -186,14 +194,14 @@ fn meta(m: &MergeRequest, repo: &str) -> impl IntoElement + use<> {
         .overflow_hidden()
         .gap(space::XS)
         .child(part("mr.repository", repo.to_owned()).flex_none())
-        .child(tiny("·").faint())
+        .child(mark("·"))
         .child(part("mr.author", m.author.clone()))
-        .child(tiny("·").faint())
+        .child(mark("·"))
         .child(part("mr.source", source))
-        .child(tiny("→").faint())
-        .child(part("mr.target", m.target_branch.clone()))
+        .child(mark("→"))
+        .child(part("mr.target", m.target_branch.clone()).flex_none())
         .when_some(updated, |d, updated| {
-            d.child(tiny("·").faint()).child(
+            d.child(mark("·")).child(
                 div()
                     .id("mr.updated")
                     .flex_none()

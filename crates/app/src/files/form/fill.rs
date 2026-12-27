@@ -212,10 +212,10 @@ impl Fill {
     }
 
     fn acts(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let ready = self.is_filled(cx) && !self.saving;
+        let blank = (!self.is_filled(cx)).then_some("Fill them all first");
         let once = button("plugin.fill.once", "Only this time")
-            .disabled(!ready)
             .tip("Kept until Detached closes")
+            .grey(blank)
             .on_click(cx.listener(|fill, _, _, cx| fill.save(true, cx)));
         let row = row();
         let Some(environment) = &self.environment else {
@@ -225,7 +225,7 @@ impl Fill {
             .main()
             .shrinks(kit::tokens::width::tag())
             .busy(self.saving)
-            .disabled(!ready)
+            .grey(blank)
             .on_click(cx.listener(|fill, _, _, cx| fill.save(false, cx)));
         row.child(save).child(once.quiet())
     }

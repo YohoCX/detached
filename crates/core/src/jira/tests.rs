@@ -593,6 +593,26 @@ fn markdown_links_after_brackets_and_unclosed_code_fences() {
 }
 
 #[test]
+fn a_board_has_all_its_issues() {
+    let sb = Sandbox::new();
+    let forge = Forge::start().unwrap();
+    let mut seed = detached_forge_fake::JiraSeed::sample();
+    let keys: Vec<_> = (1000..1120).map(|n| format!("DET-{n}")).collect();
+    for key in &keys {
+        let mut issue = seed.issues[0].clone();
+        issue.key = key.clone();
+        seed.issues.push(issue);
+    }
+    seed.boards[0].sprints[0].issue_keys = keys.clone();
+    forge.seed_jira(seed);
+    let cloud = save_cloud(&sb, &forge, "jira-cloud-token");
+    let board = &boards(&sb.state, Some(&cloud.id), Some("DET")).unwrap()[0];
+    let shown = board_issues(&sb.state, Some(&cloud.id), board).unwrap();
+    let shown: Vec<_> = shown.issues.into_iter().map(|i| i.key).collect();
+    assert_eq!(shown, keys);
+}
+
+#[test]
 fn agile_boards_columns_scrum_kanban_and_404_fallback() {
     let sb = Sandbox::new();
     let forge = Forge::start().unwrap();

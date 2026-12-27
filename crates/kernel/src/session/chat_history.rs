@@ -16,6 +16,7 @@ use crate::calls::{Machine, Scope};
 use crate::inbox;
 use crate::resource::{self, Policy, Resource};
 
+use super::own::without_news;
 use super::{Item, Sessions, all, backend_for, history_changed};
 
 /// The past sessions in the spec's folder, newest first, each archived as the host's index says.
@@ -192,9 +193,10 @@ pub fn messages(updates: Vec<Update>) -> Vec<Item> {
                     out.push(Item::Tool(*tool));
                 }
             }
-            Update::User(text) => match out.last_mut() {
-                Some(Item::User(was)) if !split => was.push_str(&text),
-                _ => out.push(Item::User(text)),
+            Update::User(text) => match (out.last_mut(), without_news(&text)) {
+                (_, "") => {}
+                (Some(Item::User(was)), text) if !split => was.push_str(text),
+                (_, text) => out.push(Item::User(text.into())),
             },
             Update::Text(text) => match out.last_mut() {
                 Some(Item::Text(was)) if !split => was.push_str(&text),

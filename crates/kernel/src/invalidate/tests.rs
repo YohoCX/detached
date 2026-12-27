@@ -402,6 +402,30 @@ fn watch_dir_notifies_on_edits(cx: &mut TestAppContext) {
         watch(cx);
     });
     wait_until(cx, watching);
+    // What came before it was watched is told once.
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
     std::fs::write(watched.join("a.json"), "{}").unwrap();
-    crate::wait_watched(cx, |_| hits.load(Ordering::SeqCst) >= 1);
+    crate::wait_watched(cx, |_| hits.load(Ordering::SeqCst) >= 2);
+}
+
+#[gpui::test]
+fn a_repo_is_read_once_it_is_watched_though_more_is_wanted_by_then(cx: &mut TestAppContext) {
+    let sb = detached_core::git::testutil::Sandbox::new();
+    sb.git(sb.dir.path(), &["init", "-q", "away"]);
+    let repo = sb.path("away").display().to_string();
+    let file = sb.path("notes").display().to_string();
+    let detached_core::git::testutil::Sandbox { dir: _dir, state } = sb;
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+    cx.update(watch);
+    wait_until(cx, |cx| !rescanning(cx) && watching(cx));
+    let scope = cx.read(|cx| Workspace::get(cx).scope().id().clone());
+    let wants = [WatchPath::Repo(repo.clone()), WatchPath::File(file)];
+    let _held = wants.map(|want| cx.update(|cx| hold(scope.clone(), [want].into(), cx)));
+    let read = (scope, repo);
+    wait_until(cx, |cx| {
+        watching(cx)
+            && cx
+                .try_global::<Loaded>()
+                .is_some_and(|l| l.0.contains_key(&read))
+    });
 }

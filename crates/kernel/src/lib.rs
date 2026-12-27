@@ -61,11 +61,19 @@ struct Core(Arc<AppState>);
 impl Global for Core {}
 
 struct AppLifetime {
-    _alive: oneshot::Sender<()>,
+    _alive: Option<oneshot::Sender<()>>,
     closed: Shared<oneshot::Receiver<()>>,
 }
 
 impl Global for AppLifetime {}
+
+/// Stops what still runs, as the end of the process does.
+#[cfg(any(test, feature = "testutil"))]
+pub fn end(cx: &mut App) {
+    let closed = oneshot::channel().1.shared();
+    let _alive = None;
+    cx.set_global(AppLifetime { _alive, closed });
+}
 
 /// Tracks whether the owning `App` is still alive; never closes if `kernel::init` was not called.
 #[derive(Clone)]
@@ -159,7 +167,7 @@ fn init_core(core: Arc<AppState>, detect: Option<EnvDetector>, cx: &mut App) {
     if !cx.has_global::<AppLifetime>() {
         let (alive, closed) = oneshot::channel();
         cx.set_global(AppLifetime {
-            _alive: alive,
+            _alive: Some(alive),
             closed: closed.shared(),
         });
     }

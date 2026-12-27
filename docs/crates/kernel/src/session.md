@@ -104,7 +104,7 @@ wakes, and `remote`, which mirrors sessions to clients. Callees: `core::backend`
   owner's mode only if the agent reports it; otherwise Ask.
 - An agent that drops to another mode gets a note; a task's worker then fails.
 - The retry wait is `busy` (not `is_waiting`, which means a question for the owner). Stop, `close` and a typed
-  prompt clear `retry_at`; the prompt runs at once, and `retry_now` (Try now) does not wait. Seats and non-chat kinds do not retry.
+  prompt clear `retry_at`; the prompt runs at once, and `try_now` does not wait. Seats and non-chat kinds do not retry.
 - The worker of a task runs in Full: `set` refuses another mode, and it does not restart itself.
 - `unattended` excludes Council seats, non-chat kinds and the workers of tasks.
 - `close` while `Starting` after `Opened` drops replayed rows except notes and errors.

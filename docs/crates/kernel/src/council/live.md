@@ -75,5 +75,5 @@ independently of windows and subscribers; clients see a mirror.
   `a_host_council_ticks_without_clients_and_replays_its_record_on_reconnect`.
 - `crates/kernel/src/council/tests/fixes.rs` (parallel Fixes, host discard), `tests/launch.rs`
   (`a_council_s_result_reaches_its_asker_s_inbox_and_a_repeat_call_reuses_the_run`).
-- `crates/app/tests/council.rs`: `council_lists_and_opens_a_host_round`.
+- `crates/app/tests/person/council.rs`: Councils through the screen, on another machine too.
 - Run: `cargo test -p detached-kernel council`.

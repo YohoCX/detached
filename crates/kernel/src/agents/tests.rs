@@ -48,8 +48,9 @@ fn a_check_installs_no_first_adapter_and_updates_one_past_its_cool_down(cx: &mut
     assert_eq!(version(CODEX.id, cx), None);
     cx.read(|cx| assert!(Agents::global(cx).read(cx).error.is_none()));
     agents.update(cx, |a, cx| {
-        a.install(CLAUDE.id, cx);
-        a.install(CODEX.id, cx);
+        assert!(a.offer(CLAUDE.id).is_none());
+        let entry = a.offer(CODEX.id).unwrap().clone();
+        a.install_entry(CODEX.id, entry, cx);
     });
     wait_until(cx, |cx| {
         let a = Agents::global(cx).read(cx);
@@ -205,6 +206,25 @@ fn a_scan_asked_for_while_one_runs_is_not_lost(cx: &mut TestAppContext) {
         let a = Agents::global(cx).read(cx);
         assert_eq!(a.row(CLAUDE.id).unwrap().cli, None);
     });
+}
+
+#[gpui::test]
+fn a_look_begun_before_an_install_does_not_take_it_away(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let agents = cx.read(Agents::global);
+    let kept = Installed {
+        current: "0.1.0".parse().ok(),
+        ..Installed::default()
+    };
+    agents.update(cx, |a, cx| {
+        a.load(cx);
+        a.finish(CODEX.id, Task::ready(Ok(kept)), cx);
+    });
+    wait_until(cx, |cx| {
+        let a = Agents::global(cx).read(cx);
+        a.loaded() && !a.loading
+    });
+    assert_eq!(version(CODEX.id, cx).as_deref(), Some("0.1.0"));
 }
 
 #[gpui::test]

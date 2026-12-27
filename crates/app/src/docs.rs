@@ -26,7 +26,7 @@ use kit::patterns::{ListRow, banner, empty, list_row};
 use kit::tokens::{CHEVRON, radius, space, width};
 use kit::{Tone, colors};
 
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 use crate::pages;
 use crate::panel::{self, Shelf, ToolSpec};
 use crate::repos::{self, RepoScope, RepoTab, apply_repo_scope};
@@ -56,13 +56,9 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     };
     repos::register_tab(cx, tab);
     window::overlay(cx, preview::overlay);
-    vec![actions::register(
-        cx,
-        "panel.docs",
-        "Docs",
-        Group::View,
-        |window, cx| pages::over(pages::Page::new(pages::DOCS), window, cx),
-    )]
+    vec![actions::register(cx, "panel.docs", |window, cx| {
+        pages::over(pages::Page::new(pages::DOCS), window, cx)
+    })]
 }
 
 fn task_box(text: &'static str, cx: &App) -> AnyElement {

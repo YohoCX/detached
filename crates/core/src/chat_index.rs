@@ -59,6 +59,9 @@ pub struct Home {
     pub all_repos: bool,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub disabled_plugins: BTreeSet<String>,
+    /// The conversation its chat had before this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
     /// Milliseconds since the epoch.
     #[serde(default)]
     pub at: u64,

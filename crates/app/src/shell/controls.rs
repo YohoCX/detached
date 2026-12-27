@@ -5,7 +5,7 @@ use gpui_kit::{App, Entity, Window};
 use kernel::workspace;
 
 use super::{Shell, ShellView};
-use crate::dock::{self, Fill, set_place};
+use crate::dock::{self, Fill, chat_comes, set_place};
 use crate::{keymap, pages};
 
 const MENU_HIDDEN: &str = "menu.hidden";
@@ -110,8 +110,11 @@ pub(super) fn toggle_menu(window: &mut Window, cx: &mut App) {
 
 pub(super) fn toggle_panel(window: &mut Window, cx: &mut App) {
     enter_session(window, cx);
-    let columns = dock::columns(super::mission::room(menu_beside(window, cx), window), cx);
-    if columns.panel.is_some() && dock::chat(cx).is_some() {
+    let columns = dock::columns(
+        super::mission::room(menu_beside(window, cx), window, cx),
+        cx,
+    );
+    if columns.panel.is_some() && (dock::chat(cx).is_some() || chat_comes(cx)) {
         dock::hide_panel(window, cx);
     } else {
         dock::show_panel(window, cx);

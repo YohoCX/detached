@@ -16,9 +16,11 @@ use detached_core::run_record::{self, Metrics, TurnKind, TurnOutcome, TurnRecord
 use detached_core::state::AppState;
 use detached_core::types::{FileChange, Side};
 use futures::channel::mpsc;
-use gpui::{App, Context, WeakEntity};
+use gpui::{App, Context, Task, WeakEntity};
 
-use super::access::{Worker, access};
+use super::access::{Access, Worker, access};
+use super::own::without_news;
+use super::queue::next_key;
 use super::recovery::{RETRY_AFTER, drop_ended_for, drop_from_all};
 use super::transcript::ItemChange;
 use super::{
@@ -241,6 +243,9 @@ impl Session {
             | Update::Break
             | Update::PastTurn(_)
             | Update::Tool(_) => {
+                if self.state == State::Running {
+                    self.given = None;
+                }
                 if let Update::Tool(tool) = &u
                     && self.turn.is_some()
                 {
@@ -365,6 +370,13 @@ impl Session {
         config: TurnConfig,
         cx: &mut Context<Self>,
     ) {
+        self.given = None;
+        let went = matches!(&r, Ok(turn) if matches!(
+            turn.stop,
+            StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
+        ));
+        let goes_on = went && !self.cancelled && self.ending.is_none();
+        let assembled = goes_on.then(|| self.await_assembly()).flatten();
         self.drop_replies(cx);
         self.failure = r.as_ref().err().cloned();
         if let Some(turn) = &mut self.turn {
@@ -373,9 +385,9 @@ impl Session {
         }
         let limited = (r.as_ref().err()).filter(|f| self.sees_to_limits() && limits::limited(f));
         let reset = limited.map(|f| limits::reset_after(self, f, cx));
-        let tokens = r.as_ref().ok().and_then(|t| t.tokens);
-        let cache_read = r.as_ref().ok().and_then(|t| t.cache_read);
-        let cache_write = r.as_ref().ok().and_then(|t| t.cache_write);
+        let used = r.as_ref().ok();
+        let used = used.map(|t| (t.tokens, t.cache_read, t.cache_write));
+        let (tokens, cache_read, cache_write) = used.unwrap_or_default();
         let transient = matches!(&r, Err(f) if f.cause == Some(Cause::Transient));
         let stop = match r {
             Ok(t) => Some(t.stop),
@@ -413,18 +425,19 @@ impl Session {
                 record,
             });
         }
-        let core = crate::core(cx).clone();
-        let (spec, was) = (self.spec.clone(), self.access.clone());
-        let (accept, room) = (self.accept(), self.room());
-        let found = blocking::run(cx, move || {
-            let all: Vec<_> = (starts.into_iter())
-                .map(|(r, start)| (turn_changes(&core, &r, start), r))
-                .collect();
-            let found = access(&core, &spec, accept.as_deref(), room.as_ref());
-            (all, found, was, room.is_some())
-        });
+        let ended = next_key();
         self.task(cx, async move |this, cx| {
-            let (all, found, was, named) = found.await;
+            if let Some(assembled) = assembled {
+                _ = assembled.await;
+            }
+            let after = this.update(cx, |s, cx| {
+                let found = s.after_turn(starts, cx);
+                (found, s.access.clone(), s.room().is_some())
+            });
+            let Ok((found, was, named)) = after else {
+                return;
+            };
+            let (all, found) = found.await;
             let reset = match reset {
                 Some(reset) => reset.await,
                 None => None,
@@ -445,14 +458,7 @@ impl Session {
                     && let (Some(assembly), Ok(found)) = (s.assembly.as_ref(), found)
                     && assembly.op.is_none()
                     && (!s.cancelled || assembly.interrupted)
-                    && (matches!(
-                        stop,
-                        Some(
-                            StopReason::EndTurn
-                                | StopReason::MaxTokens
-                                | StopReason::MaxTurnRequests
-                        )
-                    ) || assembly.interrupted && stop == Some(StopReason::Cancelled))
+                    && (went || assembly.interrupted && stop == Some(StopReason::Cancelled))
                     && was.assembly_change(&found, &assembly.paths, true)
                 {
                     s.assembly_resume = Some(found);
@@ -466,7 +472,7 @@ impl Session {
                     Some(end) => s.close(end, cx),
                     None if trust_moved && !s.finishing => s.close(End::Trust, cx),
                     None if s.state == State::Running => {
-                        s.finish_running_turn(stop, transient, reset, cx);
+                        s.finish_running_turn(stop, transient, reset, ended, cx);
                     }
                     None => {}
                 }
@@ -475,6 +481,23 @@ impl Session {
             })
             .ok();
         });
+    }
+
+    /// What the turn changed since `starts`, and the settings there are now.
+    fn after_turn(
+        &self,
+        starts: Vec<(String, String)>,
+        cx: &App,
+    ) -> Task<(Vec<RepoChanges>, Result<Access, Error>)> {
+        let core = crate::core(cx).clone();
+        let (spec, accept, room) = (self.spec.clone(), self.accept(), self.room());
+        blocking::run(cx, move || {
+            let all: Vec<_> = (starts.into_iter())
+                .map(|(r, start)| (turn_changes(&core, &r, start), r))
+                .collect();
+            let found = access(&core, &spec, accept.as_deref(), room.as_ref());
+            (all, found)
+        })
     }
 
     fn apply_turn_changes(&mut self, all: Vec<RepoChanges>, cx: &mut Context<Self>) {
@@ -548,6 +571,7 @@ impl Session {
         stop: Option<StopReason>,
         transient: bool,
         reset: Option<u64>,
+        ended: u64,
         cx: &mut Context<Self>,
     ) {
         self.state = State::Idle;
@@ -603,7 +627,7 @@ impl Session {
                         Some(StopReason::MaxTokens | StopReason::MaxTurnRequests)
                     );
             if !keep_queue {
-                self.return_queue();
+                self.return_older(ended);
             }
             self.next_turn(cx);
         }
@@ -713,8 +737,9 @@ pub(super) fn record(
 ) -> ItemChange {
     let open = items.len() > *whole;
     match (update, items.last_mut().filter(|_| open)) {
+        (Update::User(t), _) if without_news(&t).is_empty() => ItemChange::None,
         (Update::User(t), Some(Item::User(was))) => {
-            was.push_str(&t);
+            was.push_str(without_news(&t));
             ItemChange::Structural
         }
         (Update::Text(t), Some(Item::Text(was)))
@@ -731,7 +756,7 @@ pub(super) fn record(
             }
         }
         (Update::User(t), _) => {
-            items.push(Item::User(t));
+            items.push(Item::User(without_news(&t).into()));
             ItemChange::Structural
         }
         (Update::Attached(c), _) => {

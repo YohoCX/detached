@@ -21,6 +21,17 @@ pub struct Topic {
 const RETRY: &str = "pub fn delay(attempt: u32) -> u64 {\n    100 * attempt as u64\n}\n\n\
                      pub fn limit() -> u32 {\n    3\n}\n";
 
+/// The workspace the work is in.
+pub fn workspace(sb: &Sandbox) -> String {
+    sb.state
+        .get_settings()
+        .workspaces
+        .last()
+        .unwrap()
+        .id
+        .clone()
+}
+
 /// A mission named "Retry payments" on branch `retry` of each repository, one commit ahead of `main`.
 pub fn topic(sb: &Sandbox, names: &[&str]) -> Topic {
     let root = sb.dir.path();
@@ -65,7 +76,7 @@ pub fn topic(sb: &Sandbox, names: &[&str]) -> Topic {
         topic.1.push(tree);
     }
     let (repos, trees, base) = topic;
-    let ws = sb.state.get_settings().workspaces[0].id.clone();
+    let ws = workspace(sb);
     let paths: Vec<_> = trees.iter().map(|t| t.display().to_string()).collect();
     let set = sessions::adopt(&sb.state, &ws, "Retry payments", &paths).unwrap();
     Topic {

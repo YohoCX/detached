@@ -99,6 +99,20 @@ impl Chat {
         if self.is_mirror() {
             return Err(Error::Other("The chat belongs to a remote host".into()));
         }
+        if let Some(next) = &mut self.next {
+            let choices = &mut next.choices;
+            match &setting {
+                Setting::Model(m) => {
+                    let preset = Preset::read(Settings::get(cx));
+                    choices.effort = preset.usual_effort(next.provider.id, Some(m));
+                    choices.model = Some(m.clone());
+                }
+                Setting::Effort(e) => choices.effort = Some(e.clone()),
+                Setting::Mode(m) => choices.mode = Some(m.clone()),
+            }
+            cx.notify();
+            return Ok(());
+        }
         if let Some(s) = self.live(cx) {
             s.update(cx, |s, cx| {
                 let result = s.set(setting.clone());

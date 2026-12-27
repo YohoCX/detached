@@ -9,7 +9,7 @@ use kernel::ui_state;
 
 use guides::WELCOME;
 
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 use crate::util::open_link;
 use crate::{settings, shell};
 
@@ -37,8 +37,8 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         open_link(&notes, cx);
     };
     vec![
-        actions::register(cx, welcome, "Show welcome tour", Group::View, start_welcome),
-        actions::register(cx, news, "What is new", Group::View, release),
+        actions::register(cx, welcome, start_welcome),
+        actions::register(cx, news, release),
     ]
 }
 
@@ -62,12 +62,7 @@ fn record_finished(id: &'static str, cx: &mut App) {
 }
 
 pub fn start_welcome(window: &mut Window, cx: &mut App) {
-    start_steps(WELCOME_ID, WELCOME.to_vec(), window, cx);
-}
-
-/// Shows `steps` in `window`; the end of them is remembered under `id`.
-pub fn start_steps(id: &'static str, steps: Vec<Step>, window: &mut Window, cx: &mut App) {
-    overlay::start(id, steps, window, cx);
+    overlay::start(WELCOME_ID, WELCOME.to_vec(), window, cx);
 }
 
 /// Starts the tour on a fresh config.

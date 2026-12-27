@@ -330,7 +330,10 @@ impl OwnCommits {
                             of.for_each(|(_, entry)| entry.seq += 1);
                             cx.notify();
                         }
-                        WorkspaceEvent::Switched | WorkspaceEvent::SessionChanged => {
+                        WorkspaceEvent::Switched
+                        | WorkspaceEvent::SessionChanged
+                        | WorkspaceEvent::SessionBack
+                        | WorkspaceEvent::SessionGone => {
                             for entry in this.repos.values_mut() {
                                 entry.seq += 1;
                             }

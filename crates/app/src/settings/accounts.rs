@@ -167,8 +167,12 @@ fn page(window: &mut Window, cx: &mut App) -> AnyView {
                 .detach();
         }
         let focus = cx.focus_handle();
-        cx.on_focus_in(&focus, window, |page: &mut Page, _, cx| page.reload(cx))
-            .detach();
+        cx.observe_window_activation(window, |page: &mut Page, window, cx| {
+            if window.is_window_active() {
+                page.reload(cx);
+            }
+        })
+        .detach();
         let mut page = Page {
             scope,
             focus,
@@ -491,6 +495,9 @@ impl Page {
         let services = select("accounts.service", "Service", SERVICES.map(Service::name))
             .picked(SERVICES.iter().position(|s| *s == form.service))
             .disabled(form.id.is_some())
+            .when(form.id.is_some(), |s| {
+                s.tip("For another service add an account")
+            })
             .on_pick(cx.processor(|page, n: usize, window, cx| {
                 if let Some(form) = &mut page.form {
                     form.service = SERVICES[n];
@@ -507,7 +514,7 @@ impl Page {
         let (service, page) = (form.service, form.service.token_page(base));
         let get = button("accounts.getToken", "Get a token")
             .icon(Icon::External)
-            .disabled(!valid_base_url(base))
+            .grey((!valid_base_url(base)).then_some("Write the address first"))
             .on_click(move |_, _, cx| crate::util::open_link(&page, cx));
         let token = setting("accounts.token.row", "Token")
             .about(match service {
@@ -523,10 +530,11 @@ impl Page {
         let cancel = button("accounts.cancel", "Cancel")
             .quiet()
             .on_click(cx.listener(|page, _, window, cx| page.close(window, cx)));
+        let no_token = form.id.is_none() && form.token.read(cx).value().trim().is_empty();
         let save = button("accounts.save", act)
             .main()
             .busy(form.busy)
-            .disabled(form.id.is_none() && form.token.read(cx).value().trim().is_empty())
+            .grey(no_token.then_some("Paste a token first"))
             .on_click(cx.listener(|page, _, window, cx| page.save(window, cx)));
         let fault = form.fault.clone();
         let group = settings()

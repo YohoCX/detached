@@ -154,6 +154,10 @@ impl Repo {
         self.status.as_ref()?.as_ref().ok()
     }
 
+    pub fn branch(&self) -> Option<String> {
+        self.status()?.branch.clone()
+    }
+
     /// A failure stays until the next outcome; a success fades unless another replaced it.
     pub fn set_outcome(&mut self, o: Outcome, cx: &mut Context<Self>) {
         self.outcomes += 1;

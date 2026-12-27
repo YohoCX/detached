@@ -78,7 +78,7 @@ type Issue { number: Int!  title: String!  body: String!  state: String!  author
 type IssueComment { id: ID!  author: String!  body: String!  created: String! }
 type Pipeline { id: ID!  status: PipelineStatus!  ref: String!  sha: String!  url: String!  created: String!  jobs: [Job!] }
 type Job { id: ID!  name: String!  stage: String!  status: PipelineStatus!  duration: Int  log(tail: Int, page: Int): String } # failed jobs' tail (200 lines) by default, ANSI stripped; page is 1-based (200 lines)
-enum PipelineStatus { PENDING RUNNING SUCCESS FAILED CANCELED SKIPPED MANUAL }
+enum PipelineStatus { PENDING RUNNING SUCCESS FAILED CANCELLED SKIPPED MANUAL }
 type Skill {
   name: String!  source: SkillSource!  plugin: String  description: String  path: String!
   body: String  files: [String!]  file(path: String!): String

@@ -26,7 +26,7 @@ use kit::controls::button;
 use kit::patterns::{Empty, empty};
 use kit::tokens::{space, width};
 
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 use crate::dock::{self, DocKind};
 use crate::pages::{self, PageSpec, Place};
 use crate::panel::{self, Shelf, ToolSpec};
@@ -87,23 +87,15 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         cx.new(|cx| MrChip::new(w, cx)).into()
     });
     vec![
-        actions::register(
-            cx,
-            "panel.mergeRequests",
-            "Merge Requests",
-            Group::View,
-            |w, cx| pages::over(pages::Page::new(pages::MERGE_REQUESTS), w, cx),
-        ),
-        actions::register(cx, "panel.pipelines", "Pipelines", Group::View, |w, cx| {
+        actions::register(cx, "panel.mergeRequests", |w, cx| {
+            pages::over(pages::Page::new(pages::MERGE_REQUESTS), w, cx)
+        }),
+        actions::register(cx, "panel.pipelines", |w, cx| {
             pages::over(pages::Page::new(pages::PIPELINES), w, cx)
         }),
-        actions::register(
-            cx,
-            "pipeline.run",
-            "Run Pipeline…",
-            Group::Vcs,
-            |w, cx| dock::with_active_repo("Run Pipeline", run_pipeline, w, cx),
-        ),
+        actions::register(cx, "pipeline.run", |w, cx| {
+            dock::with_active_repo("Run Pipeline", run_pipeline, w, cx)
+        }),
     ]
 }
 
@@ -133,9 +125,6 @@ fn run_pipeline(repo: String, window: &mut Window, cx: &mut App) {
 struct MrDocs;
 
 impl DocKind for MrDocs {
-    fn category(&self, _: &Doc) -> &'static str {
-        "code"
-    }
     fn view(&self, doc: &mut Doc, read_only: bool, window: &mut Window, cx: &mut App) -> AnyView {
         let Doc::Mr { repo, number } = doc.clone() else {
             unreachable!()
@@ -185,9 +174,6 @@ impl DocKind for MrDocs {
 struct JobDocs;
 
 impl DocKind for JobDocs {
-    fn category(&self, _: &Doc) -> &'static str {
-        "code"
-    }
     fn view(&self, doc: &mut Doc, _: bool, _: &mut Window, cx: &mut App) -> AnyView {
         cx.new(|cx| JobLog::new(doc.clone(), cx)).into()
     }
@@ -269,12 +255,7 @@ fn to_mend(troubles: impl Iterator<Item = (String, Setup)>) -> Option<(String, S
 
 /// Why a forge view is empty, and the way to Settings; `name` is the repository's, in a view of
 /// several.
-fn setup_empty(
-    (repo, problem): (String, Setup),
-    name: Option<&str>,
-    what: &str,
-    can_setup: bool,
-) -> Empty {
+fn setup_empty((repo, problem): (String, Setup), name: Option<&str>, what: &str) -> Empty {
     let none = matches!(problem, Setup::NoAccount(_));
     let alone = matches!(problem, Setup::NoRemote(_));
     let text = match name {
@@ -289,8 +270,8 @@ fn setup_empty(
         true => settings::open(cx, "accounts"),
         false => settings::open_project(cx, repo.clone()),
     });
-    match can_setup && !alone {
-        true => empty(text).button(connect),
-        false => empty(text),
+    match alone {
+        true => empty(text),
+        false => empty(text).button(connect),
     }
 }

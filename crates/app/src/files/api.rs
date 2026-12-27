@@ -1,10 +1,8 @@
 //! What other verticals call to show files, diffs and markdown.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
 
-use detached_core::error::Result as CoreResult;
 use gpui_kit::{AnyView, App, FocusHandle, Global, WeakEntity, Window};
 
 pub use detached_core::types::Side;
@@ -24,8 +22,9 @@ pub(crate) use super::settings::restore_hidden;
 pub(crate) use super::tree::DragFile;
 pub(crate) use super::view::{register_tell, tell};
 use super::viewer::FocusDiff;
-use super::{RevealRunner, RevealTargets, reveal_error, run_reveal};
+use super::{RevealTargets, reveal_error, run_reveal};
 use crate::util::copy_path;
+pub use crate::util::set_reveal_runner;
 use kernel::calls::Scope;
 use kernel::doc::Doc;
 pub use kernel::doc::{DiffDoc, DocRef, Location};
@@ -42,14 +41,6 @@ pub const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
 } else {
     "Show in Folder"
 };
-
-/// Test hook replacing `detached_core::os::reveal_path`.
-pub fn set_reveal_runner(
-    runner: impl Fn(&Path) -> CoreResult<()> + Send + Sync + 'static,
-    cx: &mut App,
-) {
-    cx.set_global(RevealRunner(Arc::new(runner)));
-}
 
 pub(crate) fn reveal_path(path: PathBuf, cx: &mut App) {
     let job = run_reveal(path, cx);

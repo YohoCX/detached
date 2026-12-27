@@ -63,6 +63,10 @@ impl MrPage {
         })
     }
 
+    fn has_status(&self, m: &MergeRequest) -> bool {
+        m.state == MrState::Open && !self.read_only
+    }
+
     fn has_review(&self, m: &MergeRequest) -> bool {
         let open = m.state == MrState::Open;
         !is_gitlab(m) && !self.read_only && (open || self.pending_review.is_some())
@@ -122,12 +126,17 @@ impl MrPage {
                 )
                 .children(threads)
         });
+        let short = self.is_short();
         let body = column()
             .max_w(width::page())
             .gap(space::LG)
             .px(space::SM)
             .pt(space::SM)
             .pb(space::XL)
+            .when(short, |d| d.child(self.meta(m, cx)))
+            .when(short && self.has_status(m), |d| {
+                d.child(self.merge.status(m))
+            })
             .children(Self::facts(m))
             .children(description)
             .when(self.has_review(m), |d| d.child(self.review(m)))
@@ -178,7 +187,9 @@ impl MrPage {
                 .flex_none()
                 .gap(space::SM)
                 .p(space::SM)
-                .when(open, |d| d.child(self.merge.status(m)))
+                .when(self.has_status(m) && !self.is_short(), |d| {
+                    d.child(self.merge.status(m))
+                })
                 .child(row().flex_wrap().gap(space::XS).children(acts)),
         )
     }
@@ -207,7 +218,8 @@ impl MrPage {
             }
             false => {
                 let blank = self.review.read(cx).value().trim().is_empty();
-                (changes.disabled(self.busy || blank))
+                (changes.disabled(self.busy))
+                    .grey(blank.then_some("Write the review first"))
                     .on_click(cx.listener(|this, _, window, cx| this.request_changes(window, cx)))
             }
         };
@@ -223,6 +235,7 @@ impl MrPage {
         let ready = m.state == MrState::Open && !blank && pending.matches(m) && !pending.attempted;
         let submit = button("mr.review.submit", "Submit review")
             .disabled(self.busy || !ready)
+            .grey(blank.then_some("Write the review first"))
             .on_click(cx.listener(|this, _, window, cx| this.submit_review(window, cx)));
         let discard = button("mr.review.discard", "Discard review")
             .quiet()
@@ -276,7 +289,7 @@ impl MrPage {
                 menu()
                     .item(
                         item("mr.set_draft", words)
-                            .disabled(busy)
+                            .grey(busy.then_some("busy"))
                             .on_click(move |_, cx| {
                                 let action = MrAction::SetDraft { draft: !draft };
                                 set.update(cx, |p, cx| p.act(action, cx).detach());
@@ -285,7 +298,7 @@ impl MrPage {
                     .line()
                     .item(
                         item("mr.close", "Close")
-                            .disabled(busy)
+                            .grey(busy.then_some("busy"))
                             .on_click(move |window, cx| {
                                 close.update(cx, |p, cx| {
                                     p.set_tab(Tab::Overview, window, cx);

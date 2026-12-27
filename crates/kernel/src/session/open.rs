@@ -164,6 +164,7 @@ impl Session {
                             s.items.splice(0..0, items);
                             s.structure_rev += 1;
                             s.reindex_tools(0);
+                            s.forget_heard();
                         }
                         Err(e) => s.fail(e.to_string()),
                     }
@@ -424,6 +425,7 @@ impl Session {
             queue: VecDeque::new(),
             removed: VecDeque::new(),
             steering: None,
+            given: None,
             prompt_states: BTreeMap::new(),
             prompt_rows: BTreeMap::new(),
             kept: vec![],
@@ -721,6 +723,9 @@ impl Session {
         self.renewed();
         let resume = take(&mut self.resume);
         let assembly = self.assembly_resume.take();
+        let given = self.given.take();
+        let given = given.filter(|given| resume && !given.is_heard(&self.items));
+        self.forget_heard();
         if assembly
             .as_ref()
             .is_some_and(|expected| expected != &self.access)
@@ -731,6 +736,9 @@ impl Session {
         }
         if let Some(at) = self.resume_at {
             self.wait_for_reset(at, self.wake_due == Some(Wake::Retry), cx);
+        } else if let Some(given) = given {
+            // It stands in the run before.
+            self.give(given, cx);
         } else if let Some(p) = self.queue.pop_front() {
             self.submit(p, cx);
         } else if let Some(retry) = self.retry_at.take() {

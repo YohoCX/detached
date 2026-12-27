@@ -95,6 +95,9 @@ pub(super) fn council_doc(tool: &Tool) -> Option<(Doc, String)> {
 
 /// `tool` as something that goes on.
 fn doing(tool: &Tool) -> String {
+    if let Some(own) = tool.own() {
+        return format!("{} {}", own.doing, own.what);
+    }
     let word = match tool.tool_kind() {
         Some(ToolKind::Execute) => "Running",
         Some(ToolKind::Read) => "Reading",
@@ -134,7 +137,7 @@ pub(crate) fn doing_now(s: &Session) -> Option<String> {
     if s.stopping() {
         return Some("Stopping…".into());
     }
-    if s.state == State::Starting {
+    if matches!(s.state, State::Starting | State::Ended(_)) {
         return Some(format!("Starting {}", s.spec.provider.short_name));
     }
     let step = at_step(s).map(|tool| {

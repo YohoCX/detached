@@ -28,8 +28,11 @@ dock and navigation key their state by the same scope.
   schedules a read.
 - `show_in_scope(id, session, doc, keep)` selects workspace and session, then emits `Event::Shown`
   with the original doc, scope and session.
-- Events: `Shown`, `Status(path)`, `Changed(path)`, `Switched`, `SessionChanged`.
+- Events: `Shown`, `Status(path)`, `Changed(path)`, `Switched`, `SessionChanged`, `SessionGone` (the mission in front
+  ended, whoever ended it), `Raised`, `Homeless`.
 - `Settings::entity_in`, `in_scope` read a machine's settings; `Settings::project` applies a host's.
+  A view that loads anew by a setting listens with `Settings::observe_shown`: it hears those of the machine the
+  window shows, which `Settings::global` does not.
 - `nav::visit`, `step`, `recent` use the active scope's history and recent files.
 
 ## Flow
@@ -65,5 +68,5 @@ dock and navigation key their state by the same scope.
 - `crates/kernel/src/settings.rs`: `equal_settings_revisions_are_independent_on_each_machine`,
   `host_account_and_git_edits_revise_only_the_serving_settings`.
 - `crates/kernel/src/nav.rs`: history, recent files, `switches_keep_each_machines_history_and_recent_files`.
-- `crates/app/tests/dock.rs`: `a_host_with_the_same_workspace_id_has_its_own_tabs`.
+- `crates/app/tests/person/tabs.rs`: `each_workspace_has_its_own_tabs_and_terminals`.
 - Run: `make check`, or `cargo test -p detached-kernel workspace`.

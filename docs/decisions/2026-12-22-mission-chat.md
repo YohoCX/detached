@@ -22,11 +22,11 @@ laid out; built on `feat/quiet-ui`, the base of 0.11.0.
 - **A mission opens** at the first line not read yet, else at the end.
 - **Notes on lines in Changes** gather and go to the agent as one message.
 
-- **The panel** of a new mission is hidden until there is something in it, and stands beside the chat while the chat keeps
-  420 px and the panel 320.
-- **The next step** is one button for all repositories of the mission: `Open merge request`, `Fix it`, `Resolve`,
-  `Finish`, or `Push` where work goes to `main`. It never merges (2026-12-25): the agent does, and a person where git
-  is, on the merge request's page, in the branch's menu or on Home. While agents work it is there only for a conflict,
+- **The panel** of a new mission is hidden until there is something in it, and comes beside the chat where the chat
+  has 420 px and the panel 320; after that [their sizes are the person's](2026-12-26-every-size-is-a-share.md).
+- **The next step** is one button for all repositories of the mission: `Fix it`, `Resolve` or `Finish`. It never merges
+  (2026-12-25) nor [opens a merge request](2026-12-26-git-is-where-git-is.md): the agent does, and a person where git is,
+  on the merge request's page, in the branch's menu or in the menu of the changed files. While agents work it is there only for a conflict,
   a failed check or a review.
 - **The limit is out:** the chat says until when in every way of working; only one that works on its own goes on by
   itself then. `Try now` goes on at once, and so does a picked model whose limit is free. `Go on with …` names another

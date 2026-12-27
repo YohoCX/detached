@@ -29,6 +29,7 @@ use gpui_kit::{
 use kernel::activity::Activity;
 use kernel::calls::{Scope, ScopeId};
 use kernel::council::{Rounds, fixes, live};
+use kernel::pty::Shells;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::update::Update;
@@ -36,8 +37,10 @@ use kernel::waiting::Waiting;
 use kernel::workspace::{self, Event, View, Workspace};
 use kernel::{invalidate, proc, session};
 
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 use crate::notices::Notices;
+use crate::sessions::keep_of_ended;
+use crate::terminal::catch_up;
 use crate::{appearance, dock, keymap, pages, repos, window};
 use kit::frame::Labels;
 
@@ -118,55 +121,30 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     stubs::register(cx);
     menu::customize::bind_keys(cx);
     crate::search::register_mission_mark(cx, missions::mark_of);
-    let view = |cx: &mut App, id: &'static str, title: &'static str, run: Act| {
-        actions::register(cx, id, title, Group::View, run)
-    };
+    let view = |cx: &mut App, id: &str, run: Act| actions::register(cx, id, run);
     vec![
-        view(cx, "panel.repositories", "Repositories", |w, cx| {
+        view(cx, "panel.repositories", |w, cx| {
             pages::open(pages::REPOSITORIES, w, cx)
         }),
-        view(cx, "panel.machines", "Machines", |w, cx| {
+        view(cx, "panel.machines", |w, cx| {
             pages::open(pages::MACHINES, w, cx)
         }),
-        view(cx, "panel.sessions", "Show or hide the menu", toggle_menu),
-        view(
-            cx,
-            "menu.customize",
-            "Customize menu",
-            menu::customize::start,
-        ),
-        view(
-            cx,
-            "panel.rightRail",
-            "Show or hide the panel",
-            toggle_panel,
-        ),
+        view(cx, "panel.sessions", toggle_menu),
+        view(cx, "menu.customize", menu::customize::start),
+        view(cx, "panel.rightRail", toggle_panel),
         actions::register_when(
             cx,
             "session.rename",
-            "Rename the mission",
-            Group::View,
             |cx| Workspace::get(cx).session_id() != detached_core::sessions::MAIN,
             missions::rename_current,
         ),
-        view(
-            cx,
-            "session.chatOnly",
-            "Only the chat, and back",
-            toggle_chat_alone,
-        ),
-        view(cx, "window.new", "New window", new_window),
-        view(cx, "session.next", "Next mission", |w, cx| {
-            missions::step(1, w, cx)
-        }),
-        view(cx, "session.prev", "Previous mission", |w, cx| {
-            missions::step(-1, w, cx)
-        }),
+        view(cx, "session.chatOnly", toggle_chat_alone),
+        view(cx, "window.new", new_window),
+        view(cx, "session.next", |w, cx| missions::step(1, w, cx)),
+        view(cx, "session.prev", |w, cx| missions::step(-1, w, cx)),
         actions::register_with_context(
             cx,
             "find.here",
-            "",
-            Group::Search,
             |window, cx| window.is_none_or(|w| kit::find::can_open(w, cx)),
             |window, cx| {
                 if !window::covered(window, cx) {
@@ -174,21 +152,15 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
                 }
             },
         ),
-        actions::register(
-            cx,
-            "hints.open",
-            "Show navigation labels",
-            Group::Navigate,
-            |w, cx| {
-                if keymap::navigating(w)
-                    && !cx.has_active_drag()
-                    && let Some(shell) = shell(w, cx)
-                {
-                    shell.update(cx, |s, cx| s.labels.open(w, cx));
-                    w.refresh();
-                }
-            },
-        ),
+        actions::register(cx, "hints.open", |w, cx| {
+            if keymap::navigating(w)
+                && !cx.has_active_drag()
+                && let Some(shell) = shell(w, cx)
+            {
+                shell.update(cx, |s, cx| s.labels.open(w, cx));
+                w.refresh();
+            }
+        }),
     ]
 }
 
@@ -360,21 +332,28 @@ impl Shell {
                     }
                 });
             }
-            Event::SessionChanged => {
+            Event::SessionChanged | Event::SessionBack | Event::SessionGone => {
+                let gone_on = matches!(e, Event::SessionBack) && pages::gone_on(window, cx);
                 let main = w.session_id() == detached_core::sessions::MAIN;
+                if matches!(e, Event::SessionGone) {
+                    if pages::is_open(pages::MISSION, window, cx) {
+                        pages::open(pages::TODAY, window, cx);
+                    }
                 // A repository's page is one of the main checkouts.
-                if !main || !pages::is_open(pages::REPOSITORY, window, cx) {
+                } else if !gone_on && (!main || !pages::is_open(pages::REPOSITORY, window, cx)) {
                     pages::open(pages::MISSION, window, cx);
                 }
                 self.renaming = None;
                 self.invalidate_all();
                 window.defer(cx, crate::sessions::restore);
+                crate::sessions::talk(window, cx);
             }
             Event::Switched => {
                 pages::reset(w.repos().to_vec(), window, cx);
                 self.renaming = None;
                 self.invalidate_all();
                 window.defer(cx, dock::restore);
+                crate::sessions::talk(window, cx);
             }
             Event::Raised => window.activate_window(),
             Event::Homeless => window.remove_window(),
@@ -434,8 +413,10 @@ impl Shell {
             cx.observe_in(&workspace, window, |this, _, window, cx| {
                 this.invalidate_all();
                 window.defer(cx, dock::ensure_pinned);
+                window.defer(cx, catch_up);
                 cx.notify();
             }),
+            cx.observe_global_in::<Shells>(window, |_, window, cx| window.defer(cx, catch_up)),
             cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
             cx.observe(&Update::global(cx), |_, _, cx| cx.notify()),
             cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
@@ -464,6 +445,7 @@ impl Shell {
                 this.synced = None;
                 cx.notify();
             }),
+            cx.observe_in(&workspace, window, |_, _, w, cx| w.defer(cx, keep_of_ended)),
             cx.subscribe_in(&workspace, window, |this, _, e, window, cx| {
                 this.follow_workspace(e, window, cx);
             }),

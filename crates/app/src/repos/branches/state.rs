@@ -1,12 +1,15 @@
 //! The branches of a repository, for a list of them.
 
+use std::collections::VecDeque;
+
 use detached_core::sessions::Member;
 use detached_core::sessions::acceptance::{Merge, Row};
 use detached_core::types::{Branches, CommitSummary, LocalBranch, RemoteBranch};
-use gpui_kit::{App, Context, Subscription};
+use gpui_kit::{App, Context, Subscription, Window};
 use kernel::calls::Scope;
 use kernel::repo::{self, Repo};
 use kernel::resource::Interest;
+use kernel::settings::Settings;
 use kernel::workset::{acceptance, has_commits_ahead};
 use kernel::workspace::{View, Workspace};
 
@@ -48,6 +51,8 @@ impl Branch {
     }
 }
 
+type Next = Box<dyn FnOnce(&mut Window, &mut App)>;
+
 pub(super) struct BranchState {
     pub(super) scope: Scope,
     pub(super) repo_scope: RepoScope,
@@ -65,6 +70,8 @@ pub(super) struct BranchState {
     /// How the work of the missions here could go to its target branches.
     missions: Vec<(String, Interest<Vec<Row>>)>,
     pub(super) busy: bool,
+    /// Edits asked for while another one runs.
+    pub(super) next: VecDeque<Next>,
     /// Its list was shown, to come back to.
     pub(super) listed: bool,
     _workspace: Subscription,
@@ -72,7 +79,7 @@ pub(super) struct BranchState {
 }
 
 pub(super) fn head_branch(scope: &Scope, repo: Option<&str>, cx: &App) -> String {
-    repo.and_then(|r| Repo::get_in(cx, scope.id(), r)?.status()?.branch.clone())
+    repo.and_then(|r| Repo::get_in(cx, scope.id(), r)?.branch())
         .unwrap_or_else(|| "HEAD".into())
 }
 
@@ -98,14 +105,11 @@ impl BranchState {
             }
             cx.notify();
         });
-        let _settings = cx.observe(
-            &kernel::settings::Settings::global(cx),
-            |this: &mut Self, _, cx| {
-                let scope = this.scope.clone();
-                this.jira.sync(&scope, cx);
-                cx.notify();
-            },
-        );
+        let _settings = Settings::observe_shown(cx, |this: &mut Self, cx| {
+            let scope = this.scope.clone();
+            this.jira.sync(&scope, cx);
+            cx.notify();
+        });
         let mut this = Self {
             scope,
             repo_scope,
@@ -120,6 +124,7 @@ impl BranchState {
             commits: BranchCommits::default(),
             missions: Vec::new(),
             busy: false,
+            next: VecDeque::new(),
             listed: false,
             _workspace,
             _settings,
@@ -167,7 +172,10 @@ impl BranchState {
             return;
         };
         let sets = w.sessions().iter().filter(|set| {
-            let here = |m: &Member| m.repo == main && m.state.usable() && has_commits_ahead(cx, m);
+            let here = |m: &Member| {
+                let shown = self.repo.as_ref() == Some(&m.path);
+                m.repo == main && m.state.usable() && (shown || has_commits_ahead(cx, m))
+            };
             set.visible() && set.members.iter().any(here)
         });
         let sets: Vec<_> = sets.cloned().collect();

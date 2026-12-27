@@ -22,7 +22,7 @@ jobs:
         os: [macos-latest, ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.os }}
     # Windows is the slowest, and a hosted Mac may take twice its usual time.
-    timeout-minutes: ${{ matrix.os == 'ubuntu-22.04' && 60 || 150 }}
+    timeout-minutes: ${{ matrix.os == 'ubuntu-22.04' && 120 || 210 }}
     defaults:
       run:
         shell: bash

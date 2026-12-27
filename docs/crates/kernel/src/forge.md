@@ -27,7 +27,7 @@ calls for failed jobs and their logs.
 1. A view holds an `Interest` in a resource; the call runs on the scope's serving kernel, which
    resolves the forge and account.
 2. Policies: the MR list polls every 60 s, the branch MR every 5 min and on `Fetched`; pipelines
-   every 5 s while one is pending or running; details and jobs reload on refresh or their `On` events
+   every 5 s while one is pending or running, else every 60 s; details and jobs reload on refresh or their `On` events
    (`MrRemote`, `Mrs`, `Pipelines`, `Head`). Polls pause while the window is hidden.
 3. A job log polls with the last accepted byte offset, drains pages marked `more`, and resumes
    that offset after a reconnect. GitHub serves the log only after the job ends; steps show meanwhile.
@@ -54,10 +54,7 @@ calls for failed jobs and their logs.
 
 - `crates/kernel/src/forge.rs`: poll policies, `forge_reads_match_on_loopback_and_fetch_refreshes_the_branch_mr`,
   `mr_comparison_fetches_missing_objects_on_the_host`.
-- `crates/app/tests/forge.rs`: pipelines, jobs, logs, MR actions, `a_head_missing_here_is_fetched_and_its_failure_shows`,
-  `loopback_forge_routes_actions_and_resumes_a_live_job_log`.
-- `crates/app/tests/events.rs`: the failed pipelines over the log of the Events page.
-- `draft_close_and_reopen` and `gitlab_reviewer_can_request_changes_without_posting_a_note`
-  exercise the review actions through the MR page.
+- `crates/app/tests/person/pipelines.rs`: runs, jobs and their logs, here and on another machine.
+- `crates/app/tests/person/reviews.rs`: what is done with an MR, `what_another_pushed_is_fetched_to_be_read`.
 - `crates/core/src/forge/tests.rs`: stale creation form, log paging and UTF-8 splits.
 - Run: `cargo test -p detached-kernel forge`, `make ui-test t=forge`.

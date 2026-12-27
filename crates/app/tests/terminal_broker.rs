@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use detached_core::testutil::{alive, eventually};
+use detached_core::testutil::{alive, eventually, scaled};
 use kernel::pty::{Change, Control, Event};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::json;
@@ -52,7 +52,7 @@ struct Broker(PathBuf);
 impl Broker {
     fn connect(&self) -> UnixStream {
         let stream = UnixStream::connect(&self.0).unwrap();
-        stream.set_read_timeout(Some(LIMIT)).unwrap();
+        stream.set_read_timeout(Some(scaled(LIMIT))).unwrap();
         stream
     }
 
@@ -139,7 +139,7 @@ fn a_hosted_shell_survives_its_owner_crash_and_can_be_closed() {
             "controlling_tty": true,
         }),
     );
-    let info = startup.recv_timeout(LIMIT).unwrap().unwrap();
+    let info = startup.recv_timeout(scaled(LIMIT)).unwrap().unwrap();
     let pid = info["pid"].as_u64().unwrap();
     let broker_pid = info["broker_pid"].as_u64().unwrap() as u32;
     assert!(alive(broker_pid));
@@ -202,7 +202,7 @@ fn a_local_terminal_reattaches_through_a_new_owner_registry(cx: &mut gpui_kit::T
     let scope = Scope::local(workspace.clone());
     cx.executor().allow_parking();
     let executor = cx.foreground_executor().clone();
-    let opened = first.read(|cx| scope.open_pty(cx, cwd.clone()));
+    let opened = first.read(|cx| scope.open_pty(cx, cwd.clone(), None));
     let pty = match executor.block_test(opened) {
         WriteOutcome::Confirmed(pty) => pty,
         outcome => panic!("Cannot open local terminal: {outcome:?}"),
@@ -213,7 +213,7 @@ fn a_local_terminal_reattaches_through_a_new_owner_registry(cx: &mut gpui_kit::T
     let second = cx.new_app();
     second.update(|cx| {
         configure(cx);
-        assert!(Ptys::get(cx).can_restore(&workspace, restored));
+        assert!(Ptys::get(cx).keeps(&workspace, restored));
         let processes = Ptys::get(cx)
             .processes(restored)
             .expect("restored broker terminal exposes its process session");
@@ -296,7 +296,7 @@ fn a_newer_app_talks_to_an_older_broker_wire_format(cx: &mut gpui_kit::TestAppCo
         let mut watchers = Vec::new();
         let mut attached: Option<UnixStream> = None;
         while let Ok((mut stream, _)) = listener.accept() {
-            stream.set_read_timeout(Some(LIMIT)).unwrap();
+            stream.set_read_timeout(Some(scaled(LIMIT))).unwrap();
             let req: serde_json::Value = recv(&mut stream);
             if req == json!("Watch") {
                 watchers.push(stream);
@@ -337,7 +337,7 @@ fn a_newer_app_talks_to_an_older_broker_wire_format(cx: &mut gpui_kit::TestAppCo
                 false,
             )
             .unwrap();
-        assert!(Ptys::get(cx).can_restore(&workspace, id));
+        assert!(Ptys::get(cx).keeps(&workspace, id));
     });
 
     let scope = Scope::local(workspace);
@@ -420,7 +420,7 @@ fn a_broker_exits_when_its_socket_directory_is_removed(cx: &mut gpui_kit::TestAp
     let scope = Scope::local(workspace);
     cx.executor().allow_parking();
     let executor = cx.foreground_executor().clone();
-    let opened = app.read(|cx| scope.open_pty(cx, cwd));
+    let opened = app.read(|cx| scope.open_pty(cx, cwd, None));
     let pty = match executor.block_test(opened) {
         WriteOutcome::Confirmed(pty) => pty,
         outcome => panic!("Cannot open local terminal: {outcome:?}"),
@@ -486,7 +486,7 @@ fn a_broker_does_not_inherit_extra_file_descriptors(cx: &mut gpui_kit::TestAppCo
     let scope = Scope::local(workspace);
     cx.executor().allow_parking();
     let executor = cx.foreground_executor().clone();
-    let opened = app.read(|cx| scope.open_pty(cx, cwd));
+    let opened = app.read(|cx| scope.open_pty(cx, cwd, None));
     let pty = match executor.block_test(opened) {
         WriteOutcome::Confirmed(pty) => pty,
         outcome => panic!("Cannot open local terminal: {outcome:?}"),
