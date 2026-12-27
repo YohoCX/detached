@@ -549,6 +549,10 @@ fn apply(edit: EditSession, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>
                     for c in &chats {
                         chat::close(c, cx);
                     }
+                    let ws = scope.workspace.clone();
+                    crate::pty::close_where(cx, move |place| {
+                        place.workspace == ws && place.session.as_ref() == Some(&id)
+                    });
                     session::history_changed(cx);
                 } else if let Some(root) = dropped {
                     chat::close_under(&scope, vec![root], cx);

@@ -110,11 +110,11 @@ impl Chat {
             };
             let earlier = OnceCell::new();
             s.items.iter().enumerate().filter_map(move |(i, it)| {
-                let shown = k == 0
+                let shown = k <= self.earlier
                     || i >= history
                     || matches!(it, Item::Note(_) | Item::Error(_))
                     || !earlier.get_or_init(|| {
-                        self.sessions[..k]
+                        self.sessions[self.earlier..k]
                             .iter()
                             .any(|s| has_messages(&s.read(cx).items))
                     });

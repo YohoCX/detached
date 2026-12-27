@@ -14,14 +14,14 @@ use gpui_kit::{
 };
 use kernel::agents::{Agents, Edit};
 use kernel::calls::{ScopeId, Start};
-use kernel::own::Own;
+use kernel::own::{Own, set_own, take_own};
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, column, row};
-use kit::controls::{AreaState, FieldEvent, button, item, menu, menu_button};
+use kit::controls::{AreaState, FieldEvent, button, fill, item, menu, menu_button};
 use kit::patterns::{Pick, composer, said};
 use kit::tokens::space;
 
@@ -51,11 +51,17 @@ pub(super) struct Field {
     quota: Interest<Snapshot>,
     /// The agents of this machine were asked for.
     looked: bool,
-    /// Start was pressed before they were known.
+    /// Start was pressed before all it needs was read.
     asked: bool,
     starting: bool,
     issues: Issues,
-    _watch: [Subscription; 6],
+    _watch: [Subscription; 7],
+}
+
+/// What was typed before the window's workspace was read.
+struct Early {
+    text: String,
+    asked: bool,
 }
 
 #[derive(Default)]
@@ -88,22 +94,23 @@ pub(super) fn takes(scope: &ScopeId, cx: &App) -> Vec<RepoInfo> {
 impl Field {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let scope = Workspace::get(cx).scope().id().clone();
-        let draft: String = ui_state::get(&key("draft", &scope), cx).unwrap_or_default();
+        let mut draft: String = ui_state::get(&key("draft", &scope), cx).unwrap_or_default();
+        let mut asked = false;
+        if let Some(early) = take_own::<Early>(cx) {
+            asked = early.asked && draft.is_empty();
+            draft = format!("{draft}\n{}", early.text).trim_start().to_owned();
+        }
         let text = cx.new(|cx| {
             let mut text = AreaState::new(window, cx)
                 .auto_grow(2, 10)
                 .submit_on_enter(true);
-            text.set_value(draft, window, cx);
+            fill(&mut text, draft, window, cx);
             text
         });
         let agents = Agents::in_scope(cx, &scope);
         let watch = [
             cx.observe_in(&agents, window, |this, _, window, cx| {
-                if this.asked && this.here(cx).is_some() {
-                    this.asked = false;
-                    this.start(window, cx);
-                }
-                cx.notify();
+                this.go_on(window, cx)
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 // One may have been installed in a terminal meanwhile.
@@ -111,19 +118,19 @@ impl Field {
                     this.look(cx);
                 }
             }),
-            cx.observe(&Workspace::global(cx), |this: &mut Self, _, cx| {
-                this.follow(cx)
+            cx.observe_in(&Workspace::global(cx), window, |this, _, window, cx| {
+                this.follow(cx);
+                this.go_on(window, cx);
             }),
-            cx.observe(&Settings::global(cx), |this, _, cx| {
-                this.load_issues(cx);
-                cx.notify();
+            Settings::observe_shown(cx, Self::load_issues),
+            cx.observe_in(&Settings::global(cx), window, |this, _, window, cx| {
+                this.go_on(window, cx);
             }),
             cx.observe_global_in::<Own<Work>>(window, |this, window, cx| this.take(window, cx)),
             cx.subscribe_in(&text, window, |this, text, event, window, cx| match event {
                 FieldEvent::Change => {
-                    let draft = text.read(cx).value();
-                    ui_state::set(&key("draft", &this.scope), draft.as_ref(), cx);
-                    this.replan(cx);
+                    let text = text.read(cx).value().to_string();
+                    this.keep(text, false, cx);
                 }
                 FieldEvent::PressEnter { shift: false, .. } => this.start(window, cx),
                 _ => {}
@@ -142,7 +149,7 @@ impl Field {
             agents,
             quota: Interest::shared_view(quota, cx),
             looked: false,
-            asked: false,
+            asked,
             starting: false,
             issues: Issues::default(),
             _watch: watch,
@@ -150,7 +157,15 @@ impl Field {
         field.follow(cx);
         field.load_issues(cx);
         field.take(window, cx);
+        field.go_on(window, cx);
         field
+    }
+
+    fn keep(&self, text: String, asked: bool, cx: &mut App) {
+        match self.scope.workspace.is_empty() {
+            true => set_own(Early { text, asked }, cx),
+            false => ui_state::set(&key("draft", &self.scope), text, cx),
+        }
     }
 
     pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -213,7 +228,7 @@ impl Field {
         };
         if !text.is_empty() {
             self.text
-                .update(cx, |field, cx| field.set_value(text, window, cx));
+                .update(cx, |field, cx| fill(field, text, window, cx));
         }
         if !repos.is_empty() {
             self.picked = repos;
@@ -281,12 +296,30 @@ impl Field {
             .unwrap_or_default()
     }
 
+    /// All a start needs to know was read.
+    fn ready(&self, cx: &App) -> bool {
+        Settings::ready(cx) && Workspace::get(cx).loaded() && self.here(cx).is_some()
+    }
+
+    fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asked && self.ready(cx) {
+            self.asked = false;
+            self.start(window, cx);
+        }
+        cx.notify();
+    }
+
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.text.read(cx).value().trim().to_owned();
-        if text.is_empty()
-            || self.starting
-            || self.asked
-            || takes(&self.scope, cx).is_empty()
+        if text.is_empty() || self.starting || self.asked {
+            return;
+        }
+        if !self.ready(cx) {
+            self.asked = true;
+            self.keep(text, true, cx);
+            return cx.notify();
+        }
+        if takes(&self.scope, cx).is_empty()
             || self.wrong(cx).is_some()
             || self.scope.is_local() && !kernel::chat::can_start(cx)
         {
@@ -295,10 +328,6 @@ impl Field {
         let Some(who) = self.who(cx) else {
             return;
         };
-        if self.here(cx).is_none() {
-            self.asked = true;
-            return cx.notify();
-        }
         let mut recent: Vec<_> = takes(&self.scope, cx).into_iter().map(|r| r.path).collect();
         recent.sort_by_key(|p| !self.picked.contains(p));
         ui_state::set(&key("repos", &self.scope), recent, cx);
@@ -520,7 +549,7 @@ impl Render for Field {
         let takes = takes(&self.scope, cx);
         let none = takes.is_empty() && Workspace::get(cx).loaded();
         let starting = self.starting || self.asked;
-        let off = takes.is_empty() || starting;
+        let off = none || starting;
         let bare = self.bare(cx);
         self.text.update(cx, |text, cx| {
             let words = if none { NONE } else { ASK };

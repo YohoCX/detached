@@ -921,7 +921,14 @@ fn codex_delete_archives_its_session() {
     acp.delete(&sb.state, &spec, &opened.id).unwrap();
     assert!(acp.past(&sb.state, &spec).unwrap().is_empty());
     let archived = acp.transcript(&sb.state, &spec, &opened.id).unwrap();
-    assert!(matches!(&archived[..], [Update::User(text), Update::Break] if text == "say hello"));
+    let [asked, answered] = ["say hello", "hello"].map(String::from);
+    let whole = [
+        Update::User(asked),
+        Update::Break,
+        Update::Text(answered),
+        Update::Break,
+    ];
+    assert_eq!(archived, whole);
     let file = sb.path("codex-home/fake-sessions.json");
     let sessions: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
     assert_eq!(sessions[0]["sessionId"], opened.id);

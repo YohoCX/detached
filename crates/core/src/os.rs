@@ -6,6 +6,7 @@ use std::process::Command;
 use crate::error::Result;
 
 mod dirs;
+mod front;
 mod hardlink;
 mod memory;
 mod open;

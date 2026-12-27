@@ -20,6 +20,7 @@ use kit::tokens::{files, space};
 
 use super::tree::{Opened, Tree};
 use crate::dock::{self, DocTab, move_file, select_file};
+use crate::sizes;
 use crate::{actions, pages, repos};
 
 const TREE_HIDDEN: &str = "files.tree.hidden";
@@ -124,7 +125,7 @@ impl Files {
     }
 
     fn narrow(&self) -> bool {
-        self.width < files::tree(0.) + files::code_least()
+        self.width < files::tree() + files::code_least()
     }
 
     /// Brings the tree into sight with the keyboard in it.
@@ -310,7 +311,7 @@ impl Render for Files {
         let ask = ask.map(|_| {
             let empty = self.ask.read(cx).value().trim().is_empty();
             let send = icon_button("files.ask.send", Icon::Up, "Send to the chat")
-                .disabled(empty)
+                .grey(empty.then_some("Write what to change first"))
                 .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)));
             let field = field("files.ask", &self.ask, "Ask to change this file").trail(send);
             div().flex_none().pt(space::SM).child(field)
@@ -327,7 +328,7 @@ impl Render for Files {
             (Some(tree), true) => tree.into_any_element(),
             (None, _) => file(shown).into_any_element(),
             (Some(tree), false) => {
-                let width = files::tree(workspace::kept(TREE_WIDTH, cx).unwrap_or(files::TREE));
+                let width = sizes::size(TREE_WIDTH, files::tree(), cx);
                 let main = div()
                     .size_full()
                     .min_w_0()
@@ -335,13 +336,13 @@ impl Render for Files {
                     .pl(space::SM)
                     .child(file(shown));
                 let side = div().size_full().min_h_0().pr(space::SM).child(tree);
-                split("files.split", width, main, side, move |to, _, cx| {
-                    workspace::keep(TREE_WIDTH, files::tree_at(to), cx);
-                    cx.refresh_windows();
-                })
-                .first()
-                .least(files::code_least(), files::tree(0.))
-                .into_any_element()
+                split("files.split", width, main, side, sizes::keep(TREE_WIDTH))
+                    .first()
+                    .folds(|_, cx| {
+                        workspace::keep(TREE_HIDDEN, true, cx);
+                        cx.refresh_windows();
+                    })
+                    .into_any_element()
             }
         };
         let view = cx.entity();

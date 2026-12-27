@@ -43,7 +43,7 @@ pub(super) fn page(
         error: None,
         preview: None,
         look_at,
-        _settings: cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
+        _settings: Settings::observe_shown(cx, |_, cx| cx.notify()),
     })
     .into()
 }

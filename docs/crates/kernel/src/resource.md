@@ -12,7 +12,8 @@ views never schedule reloads themselves.
 
 ## Public API
 - `Policy<T> { fresh_for, poll }`: activation reloads a value older than `fresh_for`; `poll` is a
-  period and a `When<T>` (`fn(Option<&T>) -> bool`, `None` before a first success).
+  period and a `When<T>` (`fn(Option<&T>) -> bool`, `None` before a first success), without which
+  it is 60 s.
 - `On`: inputs that mark a resource stale, e.g. `Status(repo)`, `Head(repo)`, `Refs(repo)`,
   `Fetched(repo)`, `File(path)`, `Pipelines(repo)`, `ProcessDefinitions(repo)`, `ChatHistory`;
   `Changed(repo)`, a status unlike the last one, and `Ref(repo, name)` never leave the machine.
@@ -34,14 +35,14 @@ views never schedule reloads themselves.
 1. A keyed constructor (`forge::pipelines`, `proc::definitions_in`, ...) wraps `get` or `named`;
    the caller takes an `Interest`, which loads at once.
 2. `refresh` starts the load, or while one runs asks for exactly one more after it. When it ends,
-   `value`/`error`/`at` are set, the follow-up starts, the poll starts if `When` holds, observers wake.
+   `value`/`error`/`at` are set, the follow-up starts, the poll starts, observers wake.
 3. `Workspace::apply_status` defers `invalidate::status_loaded`, which publishes `On::Status(repo)`
    and resets `On::Head(repo)` resources when head, branch or upstream moved.
 4. The shell's window activation calls `invalidate::activated`; a resource reloads if `fresh_for` is
    set and its value is that old or missing.
 5. A matching `On` input reloads it; every reload needs a held interest.
-6. The poll ticks on the background clock and reloads while an interest holds it, `When` holds,
-   no load runs and the window shows (`invalidate::set_visible`); the first tick that fails a condition stops it.
+6. The poll ticks on the background clock while an interest holds it, and reloads if `When` holds or
+   the value is a minute old, no load runs and the window shows (`invalidate::set_visible`).
 7. A named resource's interest adds its repo and file paths to the host's watch set; a fresh
    connection reloads held resources of that scope and resends the set. A revoked scope clears them.
 
@@ -60,6 +61,6 @@ views never schedule reloads themselves.
 - `crates/kernel/src/resource/tests.rs` on a counter resource: activation and `fresh_for`, the poll, a
   failed refresh, refreshes during a load, `loaded`, `shared_view`, edits, scoped invalidations,
   `named_view_resources_share_while_held_and_release_their_value`, resets.
-- `crates/kernel/src/forge.rs`: `a_pipeline_polls_every_5_s_only_while_it_runs_held_and_shown`.
-- `crates/app/tests/files.rs`: `a_file_saved_in_the_current_repo_shows_in_changes_by_itself` (`On::Status`).
+- `crates/kernel/src/forge.rs`: `a_pipeline_polls_every_5_s_while_it_runs_and_every_minute_after`.
+- `crates/app/tests/person/diffs.rs`: changes follow the disk (`On::Status`).
 - Run: `cargo test -p detached-kernel resource::`.

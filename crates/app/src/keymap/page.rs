@@ -428,10 +428,12 @@ impl Page {
                 small(parse(&keys, MAC).map_or(keys, |chord| format(&chord, MAC)))
             }
         };
-        let act = |id: &'static str, label: &'static str, on: bool| {
-            button(id, label).disabled(self.saving || !on)
+        let act = |id: &'static str, label: &'static str| button(id, label).disabled(self.saving);
+        let why = match (self.recorded.is_empty(), self.taken.is_empty()) {
+            (true, _) => Some("Press the new keys first"),
+            (_, false) => Some("These keys are taken"),
+            _ => None,
         };
-        let ready = !self.recorded.is_empty() && self.taken.is_empty();
         let fault = self.error.as_ref();
         column()
             .gap(space::XS)
@@ -450,23 +452,24 @@ impl Page {
                             .child(shown),
                     )
                     .child(
-                        act("keymap.save", "Save", ready)
+                        act("keymap.save", "Save")
+                            .grey(why)
                             .main()
                             .on_click(cx.listener(|p, _, window, cx| p.save(false, window, cx))),
                     )
                     .child(
-                        act("keymap.unbind", "No keys", true)
+                        act("keymap.unbind", "No keys")
                             .on_click(cx.listener(|p, _, window, cx| p.save(true, window, cx))),
                     )
                     .child(
-                        act("keymap.cancel", "Cancel", true)
+                        act("keymap.cancel", "Cancel")
                             .quiet()
                             .on_click(cx.listener(|p, _, window, cx| p.finish(window, cx))),
                     ),
             )
             .children(fault.map(|e| {
                 let take = (!self.taken.is_empty()).then(|| {
-                    act("keymap.take", "Use them here", true)
+                    act("keymap.take", "Use them here")
                         .on_click(cx.listener(|p, _, window, cx| p.take(window, cx)))
                 });
                 row()

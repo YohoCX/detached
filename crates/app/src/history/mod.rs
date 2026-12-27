@@ -18,7 +18,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
 };
 
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 use crate::dock::{self, DocKind};
 use crate::panel::{self, Shelf, ToolSpec};
 use crate::repos::{self, RepoTab};
@@ -57,8 +57,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         actions::register_when(
             cx,
             "panel.log",
-            "Git log",
-            Group::View,
             |cx| dock::active_repo(cx).is_some() || !Workspace::get(cx).session_repos().is_empty(),
             |w, cx| {
                 dock::with_active_repo(
@@ -75,10 +73,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
 struct LogDoc;
 
 impl DocKind for LogDoc {
-    fn category(&self, _: &Doc) -> &'static str {
-        "code"
-    }
-
     fn view(&self, doc: &mut Doc, _: bool, w: &mut Window, cx: &mut App) -> AnyView {
         let repo = doc.repo().map(String::from);
         cx.new(|cx| Log::for_repo(w, repo, cx)).into()

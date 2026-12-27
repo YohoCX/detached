@@ -214,6 +214,10 @@ impl Remote {
 
     fn set_state(&mut self, state: LinkState, cx: &mut Context<Self>) {
         if self.state != state {
+            if state == LinkState::Online {
+                let away = self.scope.away().to_string();
+                Activity::global(cx).update(cx, |a, cx| a.no_longer(&away, cx));
+            }
             self.state = state;
             cx.notify();
             let scope = self.scope.id().clone();

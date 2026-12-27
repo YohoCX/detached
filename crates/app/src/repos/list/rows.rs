@@ -24,6 +24,7 @@ pub(super) struct WorktreeRow {
     pub main: String,
     pub name: String,
     pub owner: Owner,
+    pub held: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,6 +128,7 @@ fn worktrees_of(
                 main: main.to_owned(),
                 name,
                 owner,
+                held: r.held,
             }
         })
         .collect();

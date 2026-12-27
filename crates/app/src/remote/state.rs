@@ -131,3 +131,22 @@ impl HostView {
         ) || (self.state == LinkState::Down && !self.browse_cached)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_says_its_way_and_how_long_it_takes() {
+        let path = |kind, latency_ms| PathInfo { kind, latency_ms };
+        let direct = path(PathKind::Direct, Some(9));
+        assert_eq!(
+            (direct.line(), direct.short()),
+            ("Direct, 9 ms".into(), "direct 9 ms".into())
+        );
+        let relayed = path(PathKind::Relayed, Some(48));
+        assert_eq!(relayed.line(), "Through a relay, 48 ms");
+        assert_eq!(relayed.short(), "via relay 48 ms");
+        assert_eq!(path(PathKind::Relayed, None).short(), "via relay");
+    }
+}

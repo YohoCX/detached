@@ -110,8 +110,7 @@ pub fn apply_repo_scope<T: 'static>(
 /// The branch of a repository (omitted when it repeats a worktree's name), and read-only note.
 fn repo_place(repo: &RepoInfo, name: &str, worktree: bool, cx: &App) -> Option<String> {
     let branch = Repo::get(cx, &repo.path)
-        .and_then(Repo::status)
-        .and_then(|s| s.branch.clone())
+        .and_then(Repo::branch)
         .filter(|b| !worktree || (b != name && b != folder_name(name)));
     match (branch, repo.read_only) {
         (Some(b), true) => Some(format!("{b} · Read only")),

@@ -1,13 +1,14 @@
-//! A conductor's proposal to finish its session, queued for the Finish work form of the desktop
-//! that has its workspace open. Showing the form on a remote client through a host is not done: a
-//! host without a window answers the agent at once.
+//! An agent finishes its mission.
 
 use detached_core::asks::{Danger, Row};
 use detached_core::backend::{Answer as ReplyAnswer, Reply, Tool};
-use detached_core::host::{FinishAct, FinishSessionAct};
-use detached_core::sessions::{self, finish::Summary};
+use detached_core::error;
+use detached_core::host::FinishSessionAct;
+use detached_core::sessions::finish::{self as log, Edit, Job, Outcome, Summary, Target};
+use detached_core::sessions::{self, FinishOutcome};
+use detached_core::state::AppState;
 use futures::channel::oneshot;
-use gpui::{App, BorrowAppContext, Entity, Global, Subscription, Task, WeakEntity};
+use gpui::{App, Entity, Task};
 use serde_json::{Value, json};
 
 use crate::activity::Activity;
@@ -21,94 +22,7 @@ use crate::workspace::Workspace;
 pub const KIND: &str = "finish_session";
 const CANCELLED: &str = "The turn ended or was stopped before the session finished.";
 
-/// `Ok` once the owner starts Finish; an unsent drop means the owner declined or cancelled.
-pub type Answer = Result<(), String>;
-
-pub struct Proposal {
-    pub workspace: String,
-    pub session: String,
-    pub summary: Summary,
-    pub done: oneshot::Sender<Answer>,
-    from: WeakEntity<Session>,
-}
-
-#[derive(Default)]
-struct Queue(Vec<Proposal>);
-
-impl Global for Queue {}
-
-struct Watched;
-
-impl Global for Watched {}
-
-pub(crate) fn propose(
-    cx: &mut App,
-    from: WeakEntity<Session>,
-    workspace: String,
-    session: String,
-    act: FinishAct,
-) -> oneshot::Receiver<Answer> {
-    let (done, answer) = oneshot::channel();
-    if !cx.has_global::<Watched>() {
-        _ = done.send(Err(NO_FORM.into()));
-        return answer;
-    }
-    let summary = Summary {
-        goal: act.goal,
-        outcome: act.result,
-        checks: act.checks,
-        remaining: act.remaining,
-    };
-    cx.update_default_global(|queue: &mut Queue, _| {
-        queue.0.push(Proposal {
-            workspace,
-            session,
-            summary,
-            done,
-            from,
-        })
-    });
-    answer
-}
-
-pub const NO_FORM: &str = "The Finish work form can only be shown in a session open on a desktop. \
-    Report your summary and leave finishing to the owner.";
-
-/// The queued proposals of `workspace`, or of all when it is `None`; those whose session ended are dropped.
-pub fn take(cx: &mut App, workspace: Option<&str>) -> Vec<Proposal> {
-    let Some(queue) = cx.try_global::<Queue>() else {
-        return vec![];
-    };
-    let mine = |p: &Proposal| workspace.is_none_or(|w| p.workspace == w);
-    let live: Vec<bool> = queue.0.iter().map(|p| alive(p, cx)).collect();
-    if !queue.0.iter().zip(&live).any(|(p, live)| mine(p) || !live) {
-        return vec![];
-    }
-    cx.update_default_global(|queue: &mut Queue, _| {
-        let all = std::mem::take(&mut queue.0);
-        let (taken, kept): (Vec<_>, Vec<_>) = all
-            .into_iter()
-            .zip(live)
-            .filter(|(_, live)| *live)
-            .map(|(p, _)| p)
-            .partition(|p| mine(p));
-        queue.0 = kept;
-        taken
-    })
-}
-
-fn alive(p: &Proposal, cx: &App) -> bool {
-    p.from
-        .upgrade()
-        .is_some_and(|s| !matches!(s.read(cx).state, State::Ended(_)))
-}
-
-/// The app watches the queue; without it a proposal is refused at once.
-pub fn observe(cx: &mut App, mut changed: impl FnMut(&mut App) + 'static) -> Subscription {
-    cx.set_global(Watched);
-    cx.observe_global::<Queue>(move |cx| changed(cx))
-}
-
+/// Ends the mission of `me`, which its owner asked for: the worktrees go, the branches stay.
 pub(crate) fn finish_session(
     cx: &mut App,
     me: Entity<Session>,
@@ -193,9 +107,11 @@ pub(crate) fn finish_session(
                         &format!("Finish session {}", plan.set.name),
                         move |core, op, progress| {
                             core.op(op, |cancel| {
-                                sessions::finish_session(
-                                    core, &ws, &id, act.force, cancel, progress,
-                                )
+                                noted(core, &ws, &id, &act, || {
+                                    sessions::finish_session(
+                                        core, &ws, &id, act.force, cancel, progress,
+                                    )
+                                })
                             })
                         },
                         cx,
@@ -226,28 +142,7 @@ pub(crate) fn finish_session(
                 );
                 me.update(cx, |s, cx| s.end_after_turn(cx));
                 workset::publish(&scope, Some(&outcome.set), cx);
-                let ended = matches!(me.read(cx).state, State::Ended(_));
-                let chats: Vec<_> = chat::all(&scope, cx)
-                    .filter(|c| c.read(cx).owned_by(&ws, &id))
-                    .cloned()
-                    .collect();
-                for c in chats {
-                    if !ended && c.read(cx).sessions.iter().any(|s| s.entity_id() == me_id) {
-                        let weak = c.downgrade();
-                        cx.observe(&me, move |s, cx| {
-                            if matches!(s.read(cx).state, State::Ended(_))
-                                && let Some(c) = weak.upgrade()
-                            {
-                                chat::close(&c, cx);
-                                crate::session::history_changed(cx);
-                            }
-                        })
-                        .detach();
-                    } else {
-                        chat::close(&c, cx);
-                    }
-                }
-                crate::session::history_changed(cx);
+                close_chats(&scope, &id, &me, cx);
             });
             Ok(json!({
                 "session": outcome.set.id,
@@ -257,6 +152,71 @@ pub(crate) fn finish_session(
             }))
         },
     )
+}
+
+/// Closes the chats of the mission `id`; that of `me` once its turn is over.
+fn close_chats(scope: &ScopeId, id: &str, me: &Entity<Session>, cx: &mut App) {
+    let ended = matches!(me.read(cx).state, State::Ended(_));
+    let chats: Vec<_> = chat::all(scope, cx)
+        .filter(|c| c.read(cx).owned_by(&scope.workspace, id))
+        .cloned()
+        .collect();
+    for c in chats {
+        if ended || !c.read(cx).sessions.contains(me) {
+            chat::close(&c, cx);
+            continue;
+        }
+        let weak = c.downgrade();
+        cx.observe(me, move |s, cx| {
+            if matches!(s.read(cx).state, State::Ended(_))
+                && let Some(c) = weak.upgrade()
+            {
+                chat::close(&c, cx);
+                crate::session::history_changed(cx);
+            }
+        })
+        .detach();
+    }
+    crate::session::history_changed(cx);
+}
+
+/// Runs `finish` with a record of it in History, which goes when it fails.
+fn noted(
+    core: &AppState,
+    ws: &str,
+    id: &str,
+    act: &FinishSessionAct,
+    finish: impl FnOnce() -> error::Result<FinishOutcome>,
+) -> error::Result<FinishOutcome> {
+    let draft = log::draft(core, ws, id)?;
+    let or = |said: &String, draft: String| if said.is_empty() { draft } else { said.clone() };
+    let job = Job::Archive {
+        session: id.to_owned(),
+        name: sessions::get(core, ws, id)?.name,
+    };
+    let key = job.key();
+    let begin = Edit::Begin {
+        target: Target::Session(id.to_owned()),
+        summary: Summary {
+            goal: or(&act.goal, draft.goal),
+            outcome: act.result.clone(),
+            checks: act.checks.clone(),
+            remaining: or(&act.remaining, draft.remaining),
+        },
+        jobs: vec![job],
+    };
+    let record = log::edit(core, ws, begin)?.id;
+    let done = finish();
+    let edit = match &done {
+        Ok(_) => Edit::Record {
+            id: record,
+            key,
+            outcome: Outcome::Confirmed("Moved to History".into()),
+        },
+        Err(_) => Edit::Drop { id: record },
+    };
+    log::edit(core, ws, edit)?;
+    done
 }
 
 fn unsaved() -> Danger {

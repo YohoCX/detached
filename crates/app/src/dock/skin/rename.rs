@@ -11,7 +11,7 @@ use kit::input::Escape;
 use kit::tokens::width;
 
 use super::super::{DocTab, panes};
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 
 struct RenameState {
     tab: Entity<DocTab>,
@@ -24,8 +24,6 @@ pub(super) fn register(cx: &mut App) -> Registration {
     actions::register_with_context(
         cx,
         "terminal.rename",
-        "Rename terminal tab",
-        Group::View,
         |_, cx| active_terminal_tab(cx).is_some(),
         rename_active,
     )
@@ -116,6 +114,8 @@ pub(crate) fn commit(window: &mut Window, cx: &mut App) -> Option<Entity<DocTab>
             panes::changed(&area, cx);
         }
         super::super::save_current(cx);
+        let (kind, doc) = (state.tab.read(cx).kind(), state.tab.read(cx).doc.clone());
+        kind.renamed(&doc, cx);
     }
     window.refresh();
     Some(state.tab)

@@ -44,5 +44,5 @@ when the host is windowless. Settings › Limits and prices sets the policy.
   `a_plan_retries_a_failed_gate_in_place_then_dispatches_a_fresh_worker`,
   `a_plan_waits_for_its_quota_reset_then_yields_to_chat` (`crates/kernel/src/session/tests.rs`);
   `an_auto_chat_waits_for_a_saved_limit_reset_then_goes_on` (`session/tests/resilience.rs`).
-- UI: `keep_awake_defaults_to_auto_and_saves_each_mode` (`crates/app/tests/settings.rs`).
+- UI: `limits_hold_after_a_restart` (`crates/app/tests/person/settings.rs`).
 - Run: `cargo test -p detached-core keep_awake`, `cargo test -p detached-kernel keep_awake`.

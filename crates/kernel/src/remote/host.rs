@@ -19,6 +19,7 @@ use crate::council::live::Councils;
 use crate::inbox::Messages;
 use crate::invalidate::{self, WatchSet};
 use crate::proc;
+use crate::pty::Shells;
 use crate::resource::On;
 use crate::session::{HistoryRevision, Transcripts, resources::Resources};
 use crate::settings::Settings;
@@ -278,6 +279,7 @@ fn observe(
     let (settings, agents, ops, devices) = (on(), on(), on(), on());
     let (councils, waiting, history, recorded) = (on(), on(), on(), on());
     let (resources, runs, fixes, messages) = (on(), on(), on(), on());
+    let shells = on();
     let observed = vec![
         cx.subscribe(
             &Workspace::sources(cx),
@@ -303,6 +305,7 @@ fn observe(
         cx.observe_global::<acceptance::Runs>(move |_| runs()),
         cx.observe_global::<fixes::Fixes>(move |_| fixes()),
         cx.observe(&Messages::global(cx), move |_, _| messages()),
+        cx.observe_global::<Shells>(move |_| shells()),
     ];
     let emit = move |on| {
         if pending.borrow_mut().insert(on) {

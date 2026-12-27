@@ -1,8 +1,9 @@
 //! A limit that is out, and the ways on before it resets.
 
-use detached_core::backend::Setting;
+use detached_core::backend::{Exit, Setting};
 
 use super::renew::{chat_in, current, done, send, swapped};
+use super::resilience::restarted;
 use super::restart::{restart, restored};
 use super::*;
 use crate::chat::{Chat, State as ChatState};
@@ -115,6 +116,22 @@ fn a_held_chat_goes_on_when_asked_to_try_now(cx: &mut TestAppContext) {
         assert!(at(CONTINUE) < at("say later"));
         assert_eq!(s.limited_until(), None);
     });
+}
+
+#[gpui::test]
+fn a_chat_can_be_asked_to_try_now_while_its_agent_starts_again(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, _) = limited(&f, Mode::Auto, cx);
+    let exit = Exit {
+        code: Some(3),
+        stderr: String::new(),
+    };
+    current(&chat, cx).update(cx, |s, cx| s.on(Event::Exited(exit), cx));
+    let s = restarted(&chat, 5, cx);
+    assert_eq!(s.read_with(cx, |s, _| s.state.clone()), State::Starting);
+    s.update(cx, Session::try_now);
+    done(&chat, cx);
+    assert!(!waits(&chat, cx));
 }
 
 #[gpui::test]

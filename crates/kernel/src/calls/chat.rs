@@ -311,10 +311,14 @@ impl Scope {
             return ended;
         };
         let scope = self.clone();
-        cx.spawn(async move |cx| {
-            ended.await?;
-            cx.update(|cx| scope.edit_chat_history(cx, said)).await
-        })
+        crate::spawn_or(
+            cx,
+            || Err(crate::app_closed()),
+            async move |cx| {
+                ended.await?;
+                cx.update(|cx| scope.edit_chat_history(cx, said)).await
+            },
+        )
     }
 
     pub fn prompt_receipt(

@@ -120,11 +120,9 @@ impl ChatView {
                 })
                 .ok();
             });
-        card.answer(
-            go.main()
-                .disabled(next.is_none() && !self.has_answer(id, page, cx)),
-        )
-        .answer(skip)
+        let blank = next.is_none() && !self.has_answer(id, page, cx);
+        card.answer(go.main().grey(blank.then_some("Pick an answer first")))
+            .answer(skip)
     }
 
     fn question_tabs(&self, i: usize, asked: Asked<'_>, page: usize, cx: &App) -> AnyElement {

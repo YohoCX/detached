@@ -53,5 +53,5 @@ tool's `docs`, the Docs app and a turn's "docs may need" item. It only reads: ag
 - `crates/kernel/src/host/tests.rs`: `docs_route_by_read_when_to_one_section_flag_a_stale_doc_and_write_nothing`,
   `docs_search_plans_and_decisions_in_a_repo_without_an_index`.
 - `a_turn_that_changed_a_covered_file_says_which_doc_may_need_an_update` (kernel session tests),
-  `crates/app/tests/docs.rs`, and its chat counterpart in `crates/app/tests/chat.rs`.
+  `crates/app/tests/person/knowledge.rs`.
 - `cargo test -p detached-core docs::`; `make agent-test` runs `a_real_claude_reads_the_watcher_s_doc_through_docs`.

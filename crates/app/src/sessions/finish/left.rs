@@ -14,6 +14,7 @@ use kit::basis::Icon;
 use kit::fmt::count;
 
 use super::super::mission::facts::{seen_mrs, took};
+use super::drafts::Unseen;
 use super::{Sheet, plan};
 use crate::forge;
 use crate::repos::status::not_committed;
@@ -186,14 +187,14 @@ impl Work<'_> {
 }
 
 /// Work that goes on, and files that are not saved.
-pub(super) fn running(scope: &Scope, target: &Target, cx: &App) -> Vec<Left> {
+pub(super) fn running(scope: &Scope, target: &Target, unseen: &[Unseen], cx: &App) -> Vec<Left> {
     let row = |icon, what: String, then| Left {
         icon,
         repo: None,
         what: what.into(),
         then,
     };
-    let jobs = plan::jobs(scope.id(), target, cx).into_iter();
+    let jobs = plan::jobs(scope.id(), target, unseen, cx).into_iter();
     jobs.filter_map(|job| {
         let (icon, then) = match &job {
             Job::Draft { .. } => (Icon::Edit, "kept as a draft"),

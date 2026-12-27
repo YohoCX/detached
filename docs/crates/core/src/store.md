@@ -71,5 +71,5 @@ app's `main`, `detached-cli`, `core::skills`, `core::processes`, `core::playbook
   `moves_refuse_collisions_and_paths_cannot_escape_the_store`,
   `symlinked_roots_and_skill_attachments_are_refused`,
   `editing_a_skill_attachment_invalidates_its_acceptance`, and more on publish and trash.
-- `crates/app/tests/sharing.rs` through the Sharing page.
+- `crates/app/tests/person/trees.rs` through the Sharing page.
 - Run: `cargo test -p detached-core store::`.

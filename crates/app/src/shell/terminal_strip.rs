@@ -4,11 +4,10 @@
 use gpui_kit::{
     AnyElement, App, Axis, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
     Pixels, Role, ScrollHandle, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px,
+    prelude::FluentBuilder, relative,
 };
-use kernel::workspace;
 use kit::TestSupportExt;
-use kit::basis::{Icon, column, divider, ring_inside, row, small, target};
+use kit::basis::{Icon, column, ring_inside, row, small, target};
 use kit::controls::{
     Item, Menu, button, context_menu, cross, icon_button, item, menu, menu_button, tip,
 };
@@ -18,10 +17,12 @@ use kit::theme::colors;
 use kit::tokens::{height, space, terminal as term_size, width};
 
 use crate::keymap;
+use crate::sizes;
 use crate::terminal::{self, StripTab};
 use crate::util::folder_name;
 
 const SPLIT_WIDTH: &str = "size.terminal.split";
+const UNDER_HEIGHT: &str = "size.terminal.under";
 
 /// The strip `wide` across.
 pub(super) fn strip(wide: Pixels, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
@@ -117,7 +118,7 @@ fn new_menu(host: Option<&(String, bool)>, cx: &App) -> Menu {
     let offline = host.is_some_and(|(_, online)| !online);
     let open = |row: Item, icon: Icon, path: String| {
         row.icon(icon)
-            .disabled(offline)
+            .grey(offline.then_some("not connected"))
             .on_click(move |w, cx| terminal::open_tab(path.clone(), w, cx))
     };
     let repos = terminal::checkouts(cx);
@@ -135,7 +136,7 @@ fn new_menu(host: Option<&(String, bool)>, cx: &App) -> Menu {
     let bare = repos.is_empty().then(|| {
         item("terminal.bare", "New terminal")
             .icon(Icon::Terminal)
-            .disabled(offline)
+            .grey(offline.then_some("not connected"))
             .on_click(terminal::open_new)
     });
     let there = match host {
@@ -241,7 +242,11 @@ fn tab_item(
         .flex_none()
         .max_w_full()
         // A click that slips becomes a drag and is never a click.
-        .on_mouse_down(MouseButton::Left, move |_, w, cx| pick(ix, w, cx))
+        .on_mouse_down(MouseButton::Left, move |_, w, cx| {
+            pick(ix, w, cx);
+            // Else the window takes the keyboard back from a shell that is only being opened.
+            w.prevent_default();
+        })
         .into_any_element()
 }
 
@@ -268,7 +273,7 @@ fn tab_menu(tab: &Entity<StripTab>, ix: usize, has_others: bool, cx: &App) -> Me
         )
         .item(
             item("tab.closeOthers", "Close the others")
-                .disabled(!has_others)
+                .grey((!has_others).then_some("no others"))
                 .on_click(move |w, cx| terminal::close_other_strip(&others, w, cx)),
         )
 }
@@ -291,29 +296,16 @@ fn body(
     let Some(other) = beside.filter(|&b| b < tabs.len() && b != shown) else {
         return pane(shown).into_any_element();
     };
-    let (left, right) = (shown.min(other), shown.max(other));
-    if wide < term_size::SPLIT_DEFAULT * 2. {
-        let half = |ix| div().w_full().flex_1().min_h_0().child(pane(ix));
-        return column()
-            .size_full()
-            .gap_0()
-            .child(half(left))
-            .child(divider(cx))
-            .child(half(right))
-            .into_any_element();
-    }
-    let saved = workspace::kept::<f32>(SPLIT_WIDTH, cx).map(px);
-    split(
+    let (first, second) = (shown.min(other), shown.max(other));
+    let below = wide < term_size::SPLIT_DEFAULT * 2.;
+    let key = if below { UNDER_HEIGHT } else { SPLIT_WIDTH };
+    let size = sizes::size(key, relative(0.5), cx);
+    let both = split(
         "terminal.beside",
-        saved.unwrap_or(wide / 2.),
-        pane(left),
-        pane(right),
-        |to, w, cx| {
-            workspace::keep(SPLIT_WIDTH, to.as_f32(), cx);
-            w.refresh();
-        },
-    )
-    .least(term_size::PANE_LEAST, term_size::PANE_LEAST)
-    .usual(wide / 2.)
-    .into_any_element()
+        size,
+        pane(first),
+        pane(second),
+        sizes::keep(key),
+    );
+    if below { both.below() } else { both }.into_any_element()
 }

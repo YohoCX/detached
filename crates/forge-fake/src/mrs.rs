@@ -11,6 +11,7 @@ pub(crate) const T: &str = "2026-10-01T10:00:00Z";
 /// What an MR gains after the seed.
 #[derive(Default)]
 pub(crate) struct Live {
+    pub reviewers: Vec<String>,
     pub approved_by: Vec<String>,
     pub requested_changes: Vec<String>,
     pub reviews: Vec<Review>,
@@ -48,6 +49,7 @@ pub(crate) struct Review {
 }
 
 static SEEDED: Live = Live {
+    reviewers: Vec::new(),
     approved_by: Vec::new(),
     requested_changes: Vec::new(),
     reviews: Vec::new(),
@@ -196,7 +198,8 @@ pub(crate) fn graphql(s: &mut State, k: Kind, req: &Req) -> Option<Reply> {
             let pick = |m: &&Mr| {
                 arg("state").is_none_or(|st| st == gl_state(m))
                     && arg("authorUsername").is_none_or(|a| a == m.author)
-                    && arg("reviewerUsername").is_none()
+                    && arg("reviewerUsername")
+                        .is_none_or(|r| live(s, p, m.number).reviewers.iter().any(|u| u == r))
                     && arg("assigneeUsername").is_none()
             };
             let nodes = s.projects[p].mrs.iter().rev().filter(pick);
@@ -475,7 +478,7 @@ pub(crate) fn gitlab(s: &mut State, req: &Req, p: usize, sub: &str) -> Option<Re
                 }
                 _ => {
                     let again =
-                        |j: &&mut Job| matches!(j.status, Status::Failed | Status::Canceled);
+                        |j: &&mut Job| matches!(j.status, Status::Failed | Status::Cancelled);
                     for j in pl.jobs.iter_mut().filter(again) {
                         j.status = Status::Pending;
                     }
@@ -505,7 +508,7 @@ pub(crate) fn gitlab(s: &mut State, req: &Req, p: usize, sub: &str) -> Option<Re
             let j = &mut s.projects[p].pipelines[k].jobs[i];
             match *verb {
                 "retry" => (j.status, j.log) = (Status::Pending, String::new()),
-                "cancel" => j.status = Status::Canceled,
+                "cancel" => j.status = Status::Cancelled,
                 _ => j.status = Status::Pending,
             }
             let pl = &s.projects[p].pipelines[k];
@@ -702,7 +705,8 @@ pub(crate) fn ghe(s: &mut State, req: &Req, p: usize, sub: &str) -> Option<Reply
         }
         ("GET", ["actions", "workflows"]) => {
             let ci = json!({ "id": 1, "name": "CI", "path": ".github/workflows/ci.yml", "state": "active" });
-            let all = json!({ "total_count": 1, "workflows": [ci] });
+            let night = json!({ "id": 2, "name": "Nightly", "path": ".github/workflows/night.yml", "state": "active" });
+            let all = json!({ "total_count": 2, "workflows": [ci, night] });
             Some(Reply::json(200, all))
         }
         ("POST", ["actions", "workflows", _, "dispatches"]) => {
@@ -853,9 +857,9 @@ fn job(s: &State, p: usize, id: &str) -> Option<(usize, usize)> {
 
 fn cancel(pl: &mut Pipeline) {
     for j in pl.jobs.iter_mut().filter(|j| active(j.status)) {
-        j.status = Status::Canceled;
+        j.status = Status::Cancelled;
     }
-    pl.status = Status::Canceled;
+    pl.status = Status::Cancelled;
 }
 
 /// A pending pipeline at the head of `branch` with one pending build job, listed first.
@@ -1056,15 +1060,19 @@ fn gh_node(s: &State, p: usize, m: &Mr) -> Value {
         .collect();
     let rollup = head_pipeline(s, p, m).map(|pl| match pl.status {
         Status::Success => "SUCCESS",
-        Status::Failed | Status::Canceled => "FAILURE",
+        Status::Failed | Status::Cancelled => "FAILURE",
         _ => "PENDING",
     });
+    let asked = live(s, p, m.number).reviewers.iter();
+    let asked: Vec<_> = asked
+        .map(|u| json!({ "requestedReviewer": { "login": u } }))
+        .collect();
     json!({
         "number": m.number, "title": m.title, "state": format!("{:?}", m.state).to_uppercase(),
         "isDraft": m.draft, "headRefName": m.source_branch, "baseRefName": m.target_branch,
         "updatedAt": T, "url": format!("{}/pull/{}", web(s, p, "ghe"), m.number),
         "author": { "login": m.author }, "headRepository": { "nameWithOwner": s.projects[p].path },
-        "assignees": { "nodes": [] }, "reviewRequests": { "nodes": [] },
+        "assignees": { "nodes": [] }, "reviewRequests": { "nodes": asked },
         "latestOpinionatedReviews": { "nodes": latest },
         "commits": { "nodes": [{ "commit": { "statusCheckRollup": rollup.map(|r| json!({ "state": r })) } }] },
     })
@@ -1084,6 +1092,8 @@ fn gl_mr(s: &State, p: usize, m: &Mr) -> Value {
         false => m.title.clone(),
     };
     let pl = head_pipeline(s, p, m).map(|pl| json!({ "id": pl.id, "status": pl.status }));
+    let reviewers = l.reviewers.iter().map(|u| json!({ "username": u }));
+    let reviewers: Vec<_> = reviewers.collect();
     let diff = json!({ "base_sha": m.base_sha, "start_sha": m.base_sha, "head_sha": m.head_sha });
     json!({
         "id": (p as u64 + 1) * 1000 + m.number, "iid": m.number, "project_id": p + 1, "title": title,
@@ -1091,7 +1101,7 @@ fn gl_mr(s: &State, p: usize, m: &Mr) -> Value {
         "work_in_progress": m.draft, "author": { "username": m.author },
         "source_branch": m.source_branch, "target_branch": m.target_branch,
         "source_project_id": fork(s, p, m).map(|i| i + 1), "target_project_id": p + 1, "sha": m.head_sha, "diff_refs": diff,
-        "labels": l.labels, "reviewers": [], "has_conflicts": l.conflicts, "detailed_merge_status": status,
+        "labels": l.labels, "reviewers": reviewers, "has_conflicts": l.conflicts, "detailed_merge_status": status,
         "merge_when_pipeline_succeeds": l.auto_merge, "head_pipeline": pl,
         "web_url": format!("{}/-/merge_requests/{}", web(s, p, "gitlab"), m.number),
         "created_at": T, "updated_at": T,
@@ -1112,11 +1122,13 @@ fn gh_pr(s: &State, p: usize, m: &Mr) -> Value {
         _ => "clean",
     };
     let labels: Vec<_> = l.labels.iter().map(|n| json!({ "name": n })).collect();
+    let reviewers = l.reviewers.iter().map(|u| json!({ "login": u }));
+    let reviewers: Vec<_> = reviewers.collect();
     json!({
         "id": (p as u64 + 1) * 1000 + m.number, "node_id": format!("PR_{}_{}", p + 1, m.number),
         "number": m.number, "title": m.title, "body": m.description, "state": gh_state(m),
         "merged": merged, "merged_at": merged.then_some(T), "draft": m.draft,
-        "user": { "login": m.author }, "labels": labels, "requested_reviewers": [], "assignees": [],
+        "user": { "login": m.author }, "labels": labels, "requested_reviewers": reviewers, "assignees": [],
         "head": { "ref": m.source_branch, "sha": m.head_sha, "repo": fork(s, p, m).map(|i| ghe::repo(s, i)) },
         "base": { "ref": m.target_branch, "sha": m.base_sha, "repo": repo },
         "mergeable": open.then_some(!l.conflicts), "mergeable_state": mergeable,
@@ -1227,7 +1239,7 @@ fn gh_status(s: Status) -> (&'static str, Option<&'static str>) {
         Status::Running => ("in_progress", None),
         Status::Success => done("success"),
         Status::Failed => done("failure"),
-        Status::Canceled => done("cancelled"),
+        Status::Cancelled => done("cancelled"),
         Status::Skipped => done("skipped"),
         Status::Manual => done("action_required"),
     }

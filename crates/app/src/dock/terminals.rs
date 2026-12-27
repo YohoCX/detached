@@ -3,8 +3,10 @@
 use std::collections::HashMap;
 
 use gpui_kit::{App, Entity, Focusable, Global, Window};
+use kernel::calls::HostedPty;
 use kernel::doc::Doc;
 use kernel::own::{own, owned};
+use kernel::pty::Shell;
 use kernel::workspace::Workspace;
 use serde::{Deserialize, Serialize};
 
@@ -22,7 +24,11 @@ pub(super) struct Strip {
     pub(super) expanded: bool,
     pub(super) focused: bool,
     pub(super) pair_next: bool,
+    seen: Option<Seen>,
 }
+
+/// The shells of the machine, as the strip last caught up with them.
+pub(crate) type Seen = Vec<(HostedPty, Shell)>;
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct SavedStrip {
@@ -85,6 +91,7 @@ impl Strip {
             expanded: open && saved.expanded,
             focused: false,
             pair_next: false,
+            seen: None,
         }
     }
 
@@ -129,6 +136,41 @@ impl Strip {
             self.beside = None;
             self.pair_next = false;
         }
+    }
+}
+
+/// Keeps `now` as what the strip has seen, and gives what it saw before; None without a strip.
+pub(crate) fn seen(now: Seen, cx: &mut App) -> Option<Option<Seen>> {
+    let key = layout_key(cx);
+    let strip = own::<Layouts>(cx).terminals.get_mut(&key)?;
+    Some(strip.seen.replace(now))
+}
+
+/// Puts a shell at the end of the strip, which stays as it is.
+pub(crate) fn add(doc: Doc, cx: &mut App) {
+    let Some(kind) = doc_kind(doc.kind(), cx) else {
+        return;
+    };
+    let tab = DocTab::new(doc, kind, panes::Open::Keep, cx);
+    tab.update(cx, DocTab::number);
+    let key = layout_key(cx);
+    let strip = own::<Layouts>(cx).terminals.entry(key).or_default();
+    strip.tabs.push(tab);
+}
+
+/// The tab numbered `of` has got its shell.
+pub(crate) fn opened(of: u64, now: Doc, cx: &mut App) {
+    let is = |t: &Entity<DocTab>| matches!(t.read(cx).doc, Doc::Terminal { id, .. } if id == of);
+    if let Some(tab) = super::all_tabs(cx).into_iter().find(is) {
+        tab.update(cx, |tab, _| {
+            let named = match &mut tab.doc {
+                Doc::Terminal { title, .. } => title.take(),
+                _ => None,
+            };
+            tab.doc = now;
+            tab.doc.set_terminal_title(&named.unwrap_or_default());
+        });
+        super::save_current(cx);
     }
 }
 
@@ -477,11 +519,8 @@ pub(crate) fn terminal_below_in(cwd: Option<String>, w: &mut Window, cx: &mut Ap
         return;
     };
     super::area(w, cx);
-    if let Some(ix) = find_cwd(&cwd, cx) {
-        show_at(ix, w, cx);
-    } else if kernel::pty::Ptys::get(cx).broker_available() {
-        super::hooks::open_local_below(cwd, w, cx);
-    } else {
-        super::open_doc(Doc::terminal(0, cwd), true, w, cx);
+    match find_cwd(&cwd, cx) {
+        Some(ix) => show_at(ix, w, cx),
+        None => super::hooks::open_local_below(cwd, w, cx),
     }
 }

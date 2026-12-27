@@ -104,7 +104,8 @@ pub enum Status {
     Running,
     Success,
     Failed,
-    Canceled,
+    #[serde(rename = "canceled")]
+    Cancelled,
     Skipped,
     Manual,
 }

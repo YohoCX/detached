@@ -1,5 +1,6 @@
 //! Payloads shared with the UI. Mirrored by `src/lib/api.ts`; change both together.
 
+pub use crate::git::discovery::RepoInfo;
 use crate::said::{Denied, Hold};
 use serde::{Deserialize, Serialize};
 
@@ -11,21 +12,6 @@ pub struct Folders {
     pub path: String,
     pub parent: Option<String>,
     pub children: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct RepoInfo {
-    /// Absolute path; also the repo's id in every command.
-    pub path: String,
-    pub name: String,
-    /// The added folder it was found under.
-    pub folder: String,
-    /// For a linked worktree, the main repo's path.
-    pub worktree_of: Option<String>,
-    /// Marked read-only as a knowledge base repo in its workspace.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -500,7 +486,7 @@ pub enum PipelineStatus {
     Running,
     Success,
     Failed,
-    Canceled,
+    Cancelled,
     Skipped,
     Manual,
 }

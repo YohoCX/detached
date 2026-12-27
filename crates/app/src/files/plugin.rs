@@ -21,7 +21,6 @@ use kit::basis::Icon;
 use kit::code::{ColorSpan, EditorState, Mark, Notes, ProblemNote, Words};
 use kit::controls::{button, icon_button, item, menu, menu_button, select};
 use kit::patterns::{Banner, banner};
-use kit::tokens;
 
 use self::ask::Side;
 use self::run::{Run, above};
@@ -63,7 +62,8 @@ pub(super) struct PluginFile {
     then: Option<u32>,
     pane: Entity<ResultPane>,
     side: Side,
-    split_size: Pixels,
+    /// The part of the whole that the pane beside the file was dragged to.
+    split_size: Option<f32>,
     width: Option<Pixels>,
     running: bool,
     takers_task: Task<()>,
@@ -114,7 +114,7 @@ impl PluginFile {
             then: None,
             pane,
             side: Side::default(),
-            split_size: tokens::window::page_least(),
+            split_size: None,
             width: None,
             running: false,
             takers_task: Task::ready(()),
@@ -148,7 +148,7 @@ impl PluginFile {
         self.form.read(cx).has_cards().then_some(&self.form)
     }
 
-    fn set_split_size(&mut self, size: Pixels, cx: &mut Context<Self>) {
+    fn set_split_size(&mut self, size: Option<f32>, cx: &mut Context<Self>) {
         self.split_size = size;
         cx.notify();
     }

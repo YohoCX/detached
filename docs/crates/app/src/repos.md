@@ -54,9 +54,8 @@ scope it captured, so local and host workspaces share one path.
 
 ## Tests
 
-- `crates/app/tests/repos.rs`: picker and sidebar, workspace edits, bulk fetch/pull with
-  diverged repos and Events, branch actions, host checkout and folder, host session pull recheck,
-  settings saved from both windows.
-- `crates/app/tests/remote_states.rs`: grouped switcher and link states.
+- `crates/app/tests/person/repos.rs`: the list, folders and links, workspaces, fetch and pull of all.
+- `crates/app/tests/person/branches.rs`, `accounts.rs`: branches, stashes, accounts of forges.
+- `crates/app/tests/person/places.rs`, `person/machines.rs`: the switcher over machines, link states.
 - `crates/app/src/repos/sync.rs` unit tests cover the four-wide pool.
-- Run: `make ui-test t=repos`.
+- Run: `cargo test -p detached-app --test person repos::`.

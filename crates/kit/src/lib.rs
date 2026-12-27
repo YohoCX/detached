@@ -36,4 +36,5 @@ pub fn init(cx: &mut gpui_kit::App) {
     code::init(cx);
     diff::init(cx);
     patterns::init(cx);
+    frame::init(cx);
 }

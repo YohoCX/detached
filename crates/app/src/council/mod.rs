@@ -1,14 +1,14 @@
 mod api;
 mod finding;
 mod fix;
-pub mod flow;
+mod flow;
 mod list;
 pub mod live;
 mod outcome;
 mod owner;
 mod round;
 mod task;
-pub mod timeline;
+mod timeline;
 
 pub use api::*;
 
@@ -59,7 +59,7 @@ pub fn register(cx: &mut App) {
     dock::register_doc(cx, "council-task", task::TaskDocs);
     crate::files::register_plan_council(
         |scope, repo, path, window, cx| {
-            open_form(scope, repo, Prefill::Document(path), window, cx);
+            open_form(scope, repo, Some(Prefill::Document(path)), window, cx);
         },
         cx,
     );

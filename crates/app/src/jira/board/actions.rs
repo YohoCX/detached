@@ -1,20 +1,19 @@
 //! Board keyboard navigation and optimistic status transitions.
 
 use detached_core::tracker::Transition;
-use gpui_kit::{Context, Window};
+use gpui_kit::{Context, Window, point};
 use kernel::activity::{Level, Notice};
 use kernel::calls::{JiraEdit, JiraRead, JiraView as KernelJiraView};
+use kit::controls::{Menu, item, menu, show_menu};
+use kit::tokens::space;
 
 use super::format::{column_for_issue, matching_transitions};
-use super::state::{OptimisticStatus, PendingTransition};
+use super::state::OptimisticStatus;
 use crate::jira::transition_target;
-use crate::jira::view::JiraView;
+use crate::jira::view::{JiraView, ViewMode};
 
 impl JiraView {
     pub(in super::super) fn board_step_card(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.board.pending_choice.is_some() {
-            return;
-        }
         let Some(data) = self.board_data(cx) else {
             return;
         };
@@ -45,9 +44,6 @@ impl JiraView {
     }
 
     pub(in super::super) fn board_step_column(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.board.pending_choice.is_some() {
-            return;
-        }
         let Some(data) = self.board_data(cx) else {
             return;
         };
@@ -89,9 +85,6 @@ impl JiraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.board.pending_choice.is_some() {
-            return;
-        }
         let Some(data) = self.board_data(cx) else {
             return;
         };
@@ -106,9 +99,6 @@ impl JiraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.board.pending_choice.is_some() {
-            return;
-        }
         let Some(data) = self.board_data(cx) else {
             return;
         };
@@ -138,7 +128,7 @@ impl JiraView {
         &mut self,
         key: &str,
         target_col_ix: usize,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(data) = self.board_data(cx) else {
@@ -168,9 +158,9 @@ impl JiraView {
                 _ => None,
             },
         );
-        kernel::spawn_entity(cx, async move |this, cx| {
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
             let result = fetch.await;
-            this.update(cx, |this, cx| match result {
+            this.update_in(cx, |this, window, cx| match result {
                 Ok(transitions) => {
                     let matched = matching_transitions(&target_col, &transitions);
                     match matched.as_slice() {
@@ -191,14 +181,11 @@ impl JiraView {
                         [only] => {
                             this.apply_board_transition(key, (*only).clone(), cx);
                         }
-                        many => {
-                            this.board.pending_choice = Some(PendingTransition {
-                                key,
-                                column_name: target_col.name,
-                                transitions: many.iter().map(|t| (*t).clone()).collect(),
-                            });
-                            cx.notify();
+                        many if this.mode == ViewMode::Board => {
+                            let name = format!("Move {key} to {}", target_col.name);
+                            this.choose(name, target_col_ix, &key, many, window, cx);
                         }
+                        _ => {}
                     }
                 }
                 Err(e) => {
@@ -218,13 +205,33 @@ impl JiraView {
         .detach();
     }
 
-    pub(super) fn apply_board_transition(
-        &mut self,
-        key: String,
-        tr: Transition,
+    /// Asks in the column the card goes to, which has several of its statuses.
+    fn choose(
+        &self,
+        name: String,
+        column: usize,
+        key: &str,
+        among: &[&Transition],
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.board.pending_choice = None;
+        let columns = &self.board.columns;
+        let at = columns.bounds_for_item(column).unwrap_or(columns.bounds());
+        let at = at.origin + point(columns.offset().x + space::MD, space::XL);
+        let view = cx.weak_entity();
+        let rows = among.iter().enumerate().map(|(i, tr)| {
+            let (view, key, tr) = (view.clone(), key.to_owned(), (*tr).clone());
+            item(("jira.board.to", i), tr.name.clone()).on_click(move |_, cx| {
+                let go = |this: &mut Self, cx: &mut Context<Self>| {
+                    this.apply_board_transition(key.clone(), tr.clone(), cx);
+                };
+                _ = view.update(cx, go);
+            })
+        });
+        show_menu(rows.fold(menu().group(name), Menu::item), at, window, cx);
+    }
+
+    fn apply_board_transition(&mut self, key: String, tr: Transition, cx: &mut Context<Self>) {
         self.selected_key = Some(key.clone());
         self.board.optimistic.insert(
             key.clone(),

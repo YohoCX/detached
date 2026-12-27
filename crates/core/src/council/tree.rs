@@ -206,7 +206,7 @@ pub fn diff(env: &Env, repo: &Path, base: &str, head: &str, paths: &[&str]) -> R
     match bare_limited(env, repo, &args, None, Some(DIFF_LIMIT)) {
         Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
         Err(Error::OutputLimit { .. }) => Err(Error::Other(
-            "Diff is too large (exceeds 16 MiB); select a narrower path.".into(),
+            "Diff is too large (exceeds 16 MB); select a narrower path.".into(),
         )),
         Err(e) => Err(e),
     }
@@ -245,7 +245,7 @@ fn read_bytes(env: &Env, repo: &Path, rev: Option<&str>, path: &str) -> Result<O
         };
         if size > READ_LIMIT {
             return Err(Error::Other(
-                "File exceeds the read tool's 256 KiB limit.".into(),
+                "File exceeds the read tool's 256 KB limit.".into(),
             ));
         }
         bare(env, repo, &["cat-file", "blob", &spec], None)?
@@ -280,7 +280,7 @@ fn read_bytes(env: &Env, repo: &Path, rev: Option<&str>, path: &str) -> Result<O
     };
     if bytes.len() as u64 > READ_LIMIT {
         return Err(Error::Other(
-            "File exceeds the read tool's 256 KiB limit.".into(),
+            "File exceeds the read tool's 256 KB limit.".into(),
         ));
     }
     Ok(Some(bytes))

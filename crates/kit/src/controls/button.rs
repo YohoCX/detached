@@ -3,16 +3,16 @@
 
 use gpui_kit::base::Button as Base;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Toggled,
-    Window, div, prelude::FluentBuilder, transparent_black,
+    AnyElement, App, ClickEvent, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement,
+    Styled, Toggled, Window, div, prelude::FluentBuilder, transparent_black,
 };
 
 use super::tip;
-use crate::basis::{Icon, edged, focus_of, ring, small, spinner_in, target, tiny, unfocused};
+use crate::basis::{Icon, edged, focus_of, long, ring, small, spinner_in, target, tiny, unfocused};
 use crate::theme::{Colors, colors};
 use crate::tokens::{
-    CHEVRON, HAIR, ICON, ICON_SMALL, height, radius, space, window as window_width,
+    CHEVRON, HAIR, ICON, ICON_SMALL, height, radius, space, text, window as window_width,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -201,6 +201,14 @@ impl Button {
         self
     }
 
+    /// Off for a reason.
+    pub fn grey(self, why: Option<impl Into<SharedString>>) -> Self {
+        match why {
+            Some(why) => self.tip(why).disabled(true),
+            None => self,
+        }
+    }
+
     pub(crate) fn id(&self) -> &ElementId {
         &self.id
     }
@@ -209,6 +217,18 @@ impl Button {
     pub(crate) fn expanded(mut self, open: bool) -> Self {
         self.expanded = Some(open);
         self
+    }
+
+    /// How wide it is drawn.
+    pub(crate) fn room(&self, window: &Window) -> Pixels {
+        if self.bare {
+            return height::control();
+        }
+        let mut style = window.text_style();
+        style.font_weight = FontWeight::MEDIUM;
+        let words = long(&self.label, text::small(), &style, window);
+        let icon = self.icon.map_or(Pixels::ZERO, |_| ICON_SMALL + space::ICON);
+        words + icon + space::WORDS * 2.
     }
 
     pub(super) fn joint(mut self, joint: Joint) -> Self {
@@ -281,6 +301,7 @@ impl RenderOnce for Button {
         let reached = !off && self.on_click.is_some();
         let reached = reached.then(|| target(None, Some(name.clone())));
         let says = self.tip.clone().filter(|tip| *tip != name);
+        let says = says.or(self.busy.then(|| "Busy".into()));
         unfocused(Base::new(self.id))
             .accessibility_label(name)
             .when_some(says, |b, says| b.aria_description(says))

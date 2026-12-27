@@ -388,7 +388,7 @@ fn question_card<V: 'static>(
         "Send answer",
     )
     .main()
-    .disabled(!ready)
+    .grey((!ready).then_some("Answer every question first"))
     .on_click(cx.listener(move |this, _, _, cx| get(this).send(&answered, cx)));
     let skip = button(SharedString::from(format!("{prefix}.deny.{i}")), "Skip").quiet();
     card.answer(send)
