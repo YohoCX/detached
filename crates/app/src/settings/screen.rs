@@ -21,6 +21,7 @@ use kit::tokens::{space, width};
 
 use super::host::{AgentPageKey, DraftContext, Drafts};
 use super::{Open, OpenTarget, Page, Pages, REPOSITORIES_PAGE, agents, nav, project};
+use crate::sizes;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum NavTarget {
@@ -302,7 +303,8 @@ impl Render for Screen {
             cx.notify();
         });
         let menu = small
-            .then(|| icon_button("settings.menu", Icon::PanelLeft, "Settings menu").on_click(turn));
+            .then(|| icon_button("settings.menu", Icon::PanelLeft, "Settings menu"))
+            .map(|button| button.toggles(self.menu).on_click(turn));
         let head = self.head(menu, cx);
         let inner = column()
             .w_full()
@@ -328,13 +330,15 @@ impl Render for Screen {
         let page = frame(head, column().size_full().gap_0().child(body));
         let page = if !small || self.menu {
             let this = cx.weak_entity();
-            page.rail(self.nav(cx), move |_, cx| {
+            let hide = move |_: &mut Window, cx: &mut App| {
                 let hide = |this: &mut Self, cx: &mut Context<Self>| {
                     this.menu = false;
                     cx.notify();
                 };
                 this.update(cx, hide).ok();
-            })
+            };
+            let wide = sizes::menu(window, cx);
+            page.rail(self.nav(cx), wide, sizes::keep_menu(), hide)
         } else {
             page
         };

@@ -58,12 +58,12 @@ and loose tabs and Markdown preview, all read in the workspace scope the tab cap
 
 ## Tests
 
-- `crates/app/tests/files.rs`: host tree and images, copying paths across checkouts and from a
-  remote host, watched reloads, Markdown navigation, diffs, save conflicts and retry, offline
-  draft recovery.
-- `crates/app/tests/open_files.rs`: loose Markdown edit and save, loose, working-tree and historical images.
-- `crates/app/tests/settings.rs` (host vs. client file rules), `crates/app/tests/remote.rs`
-  (Quick Look over a host).
+- `crates/app/tests/person/files.rs`: the tree, revisions, pictures, Markdown, going back.
+- `crates/app/tests/person/edits.rs`: saving, conflicts with the disk, drafts, files from outside.
+- `crates/app/tests/person/diffs.rs`, `forms.rs`: changes and diffs, files that a plugin reads.
+- `crates/app/tests/markdown.rs`: what links and images of others may reach.
+- `crates/app/tests/person/settings.rs` (a page follows the other machine), `crates/app/tests/person/machines.rs`
+  (files of another machine).
 - Unit tests in `crates/kernel/src/calls/files.rs` (lost save ack over loopback),
   `crates/core/src/git/diff.rs`, `crates/core/src/drafts.rs`, and `files/tree.rs`.
 - Run: `make ui-test t=files`.

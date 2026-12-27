@@ -6,7 +6,7 @@ use gpui_kit::base::actions::{SelectLeft, SelectRight};
 use gpui_kit::base::{Button as Base, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, ClickEvent, DefiniteLength, Div, ElementId, FocusHandle, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, RenderOnce, Role, SharedString,
+    IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, relative,
 };
 
@@ -17,7 +17,11 @@ use crate::basis::{
 };
 use crate::controls::{Button, Menu, Shared, context_menu, icon_button, tip};
 use crate::theme::colors;
-use crate::tokens::{CHEVRON, ICON_SMALL, height, radius, space};
+use crate::tokens::{CHEVRON, ICON_SMALL, height, radius, space, width};
+
+/// The actions of a row, and what gives them its place: never in sight together.
+pub const ACTS: &str = "acts";
+pub const YIELDS: &str = "yields";
 
 /// The most of a row that its aside takes.
 const HALF: DefiniteLength = relative(0.5);
@@ -62,6 +66,7 @@ pub struct ListRow {
     says: Option<SharedString>,
     leading: Option<AnyElement>,
     facts: Option<AnyElement>,
+    wraps: bool,
     aside: Option<SharedString>,
     aside_tone: Option<Tone>,
     trailing: Option<AnyElement>,
@@ -96,6 +101,7 @@ pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Lis
         says: None,
         leading: None,
         facts: None,
+        wraps: false,
         aside: None,
         aside_tone: None,
         trailing: None,
@@ -184,6 +190,14 @@ impl ListRow {
     pub fn facts(mut self, facts: impl IntoElement) -> Self {
         self.facts = Some(facts.into_any_element());
         self
+    }
+
+    /// A button that is always in sight, under the words where the row is too narrow for both.
+    pub fn offers(self, act: Button) -> Self {
+        Self {
+            wraps: true,
+            ..self.facts(act.shrinks(width::notice()))
+        }
     }
 
     /// A control or a mark. The title gives way to it down to a third of the row, then its words are cut.
@@ -460,10 +474,12 @@ impl ListRow {
         let name = self.says.as_ref().unwrap_or(&self.title);
         let name = format!("{place}{name}{unread}");
         let reached = acts.then(|| target(None, Some(name.clone().into())));
-        let room = height::control() * self.actions.len() as f32;
+        let rooms = self.actions.iter().map(|a| a.room(window));
+        let room = rooms.fold(Pixels::ZERO, |all, one| all + one);
         let acting = !self.actions.is_empty();
         let actions = acting.then(|| {
             row()
+                .id(ACTS)
                 .absolute()
                 .right_0()
                 .top_0()
@@ -484,6 +500,7 @@ impl ListRow {
         let bounded = aside.is_some();
         let ends = acting || bounded || self.trailing.is_some();
         let end = row()
+            .id(YIELDS)
             .children(aside)
             .children(self.trailing.map(|t| row().child(t)))
             .when(acting, |d| {
@@ -531,6 +548,7 @@ impl ListRow {
             radius::ROW
         })
         .text_left()
+        .when(self.wraps, |b| b.flex_wrap().gap_y(space::XS))
         .when_some(fill, |b, fill| b.bg(fill))
         .when(acts, |b| b.cursor_pointer().hover(move |s| s.bg(over)))
         .focus_visible(|s| ring_inside(s, c))
@@ -542,7 +560,7 @@ impl ListRow {
                 .map(|l| div().flex_none().text_color(c.t3).child(l)),
         )
         .child(words)
-        .children(self.facts.map(|f| row().child(f)))
+        .children(self.facts.map(|f| row().ml_auto().child(f)))
         .children(kept)
         .children(ends.then_some(end))
         .when(self.beside_text, unfocused)
@@ -580,7 +598,7 @@ mod tests {
     use gpui_kit::{TestAppContext, px};
 
     use super::*;
-    use crate::controls::{item, menu};
+    use crate::controls::{button, item, menu};
     use crate::stage::{settle, stage};
 
     #[gpui_kit::test]
@@ -691,6 +709,19 @@ mod tests {
             let texts = texts(w);
             let word = texts.iter().find(|t| t.text() == "deleted").unwrap();
             assert!(word.bounds().right() <= w.find("more").bounds().left());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_action_of_words_does_not_lie_on_the_name(cx: &mut TestAppContext) {
+        let name = "feature/customer-notification-preferences-and-delivery";
+        let mut cx = stage(cx, move |_, _| {
+            let row = list_row("one", name).action(button("go", "Checkout"));
+            column().w(px(300.)).child(row.menu(|_| menu()))
+        });
+        cx.update(|w, _| {
+            let name = texts(w).into_iter().find(|t| t.text() == name).unwrap();
+            assert!(name.bounds().right() <= w.find("go").bounds().left());
         });
     }
 

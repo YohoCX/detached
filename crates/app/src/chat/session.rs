@@ -27,6 +27,7 @@ pub(super) fn track(chat: &Entity<Chat>, cx: &mut App) {
     cx.global_mut::<Composers>()
         .0
         .insert(id, Composer::default());
+    chat.update(cx, |chat, _| chat.has_box = true);
     cx.subscribe(chat, move |chat, returned: &Returned, cx| {
         if let Some(composer) = cx.global_mut::<Composers>().0.get_mut(&id) {
             composer.has_draft = true;
@@ -44,8 +45,11 @@ pub(super) fn track(chat: &Entity<Chat>, cx: &mut App) {
         if fails {
             cx.defer(crate::shell::popups::alerts::refresh);
         }
-        if completed && !crate::shell::main_active(cx) && tell(cx) == Tell::Done {
-            super::tabs::alert_ended(&chat, "is done", cx);
+        if completed {
+            keep_words(&chat, cx);
+            if !crate::shell::main_active(cx) && tell(cx) == Tell::Done {
+                super::tabs::alert_ended(&chat, "is done", cx);
+            }
         }
     })
     .detach();
@@ -53,6 +57,17 @@ pub(super) fn track(chat: &Entity<Chat>, cx: &mut App) {
         cx.global_mut::<Composers>().0.remove(&id);
     })
     .detach();
+}
+
+fn keep_words(chat: &Entity<Chat>, cx: &mut App) {
+    let chat = chat.read(cx);
+    let Some((_, mission)) = chat.owner() else {
+        return;
+    };
+    if let Some(words) = super::last_words(chat, cx) {
+        let (scope, mission) = (chat.scope().clone(), mission.to_owned());
+        kernel::chat::keep_said(&scope, &mission, &words, cx);
+    }
 }
 
 pub(super) fn has_draft(chat: &Entity<Chat>, cx: &App) -> bool {

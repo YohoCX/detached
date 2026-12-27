@@ -103,13 +103,18 @@ pub fn account(
 
 /// The repo's remotes that name a forge project, by their fetch URL.
 pub fn remotes(state: &AppState, repo: &Path) -> Result<Vec<Remote>> {
+    let all = crate::git::remotes::remotes(&state.env(), repo)?;
+    with_accounts(state, repo, all)
+}
+
+fn with_accounts(state: &AppState, repo: &Path, all: Vec<(String, String)>) -> Result<Vec<Remote>> {
     let env = state.env();
     let accounts = accounts::load(&state.config_dir)?;
     let settings = state.get_settings();
     let key = repo.to_str().unwrap_or_default();
     let mut v: Vec<Remote> = vec![];
     let mut seen = vec![];
-    for (name, url) in crate::git::remotes::remotes(&env, repo)? {
+    for (name, url) in all {
         if seen.contains(&name) {
             continue;
         }
@@ -137,17 +142,18 @@ pub fn mr_remote(s: &Settings, repo: &str, names: &[&str]) -> Option<String> {
         .map(String::from)
 }
 
-fn mr_name(state: &AppState, repo: &Path) -> Result<Option<String>> {
-    let all = crate::git::remotes::remotes(&state.env(), repo)?;
+fn mr_name(state: &AppState, repo: &Path, all: &[(String, String)]) -> Option<String> {
     let mut names: Vec<&str> = all.iter().map(|(n, _)| n.as_str()).collect();
     names.dedup();
     let key = repo.to_str().unwrap_or_default();
-    Ok(mr_remote(&state.get_settings(), key, &names))
+    mr_remote(&state.get_settings(), key, &names)
 }
 
 pub fn hosts(state: &AppState, repo: &Path) -> Result<ForgeHosts> {
+    let all = crate::git::remotes::remotes(&state.env(), repo)?;
+    let mr_remote = mr_name(state, repo, &all);
     let mut hosts: Vec<HostAccount> = vec![];
-    for r in remotes(state, repo)? {
+    for r in with_accounts(state, repo, all)? {
         match hosts.iter_mut().find(|h| h.host == r.url.host) {
             Some(h) => h.remotes.push(r.name),
             None => hosts.push(HostAccount {
@@ -158,17 +164,15 @@ pub fn hosts(state: &AppState, repo: &Path) -> Result<ForgeHosts> {
             }),
         }
     }
-    Ok(ForgeHosts {
-        hosts,
-        mr_remote: mr_name(state, repo)?,
-    })
+    Ok(ForgeHosts { hosts, mr_remote })
 }
 
 /// The remote holding the repo's MRs.
 pub fn mr(state: &AppState, repo: &Path) -> Result<Remote> {
-    let name = mr_name(state, repo)?
+    let all = crate::git::remotes::remotes(&state.env(), repo)?;
+    let name = mr_name(state, repo, &all)
         .ok_or_else(|| Error::Other("No MR remote; choose one in Settings".into()))?;
-    remotes(state, repo)?
+    with_accounts(state, repo, all)?
         .into_iter()
         .find(|r| r.name == name)
         .ok_or_else(|| Error::Other(format!("Remote {name} is not on a forge")))

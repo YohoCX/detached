@@ -6,7 +6,7 @@ use detached_core::adapters::Provider;
 use detached_core::store::Scope as StoreScope;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, Global, IntoElement, Render,
-    SharedString, Subscription, Task, Window,
+    SharedString, Subscription, Window,
 };
 use kernel::agents::Edit;
 use kernel::calls::{Machine, Scope, ScopeId, SettingsEdit, SettingsPage};
@@ -20,6 +20,7 @@ pub(crate) use super::ground::{background, on_ground, tiles};
 use super::sharing::{self, LookAt};
 use super::{Close, GlobalOpener, Open, OpenTarget, Page, Pages, PinnedRepo, RepoTarget};
 use crate::pages;
+use crate::util::notice_failure;
 
 /// Where a page is listed, in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -106,18 +107,6 @@ pub(super) fn prefixed(prefix: &str, name: &str) -> SharedString {
     }
 }
 
-pub(crate) fn notice_failure<T: 'static>(
-    done: Task<detached_core::error::Result<T>>,
-    cx: &mut App,
-) {
-    kernel::spawn(cx, async move |cx| {
-        if let Err(e) = done.await {
-            cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
-        }
-    })
-    .detach();
-}
-
 /// Turns on an agent that is installed on the machine of `scope`.
 pub(crate) fn turn_on(scope: &ScopeId, agent: &'static Provider, cx: &mut App) {
     if let Some(scope) = Workspace::get(cx).scope_in(scope) {
@@ -128,22 +117,32 @@ pub(crate) fn turn_on(scope: &ScopeId, agent: &'static Provider, cx: &mut App) {
     }
 }
 
-/// Says whose settings a page changes when that is another machine.
-pub(crate) fn on_host(id: &'static str, scope: &ScopeId, cx: &App) -> Option<impl IntoElement> {
+const AWAY: &str = "It is not connected, so nothing changes here until it is back";
+const OLDER: &str = "Detached there is older, so this does not change from here. Update it there";
+
+/// Says whose settings a page changes when that is another machine, and that it is away.
+pub(crate) fn on_host(id: &'static str, scope: &ScopeId, cx: &App) -> Vec<AnyElement> {
     let Machine::Host(host) = &scope.machine else {
-        return None;
+        return vec![];
     };
-    let line = format!("On {}", crate::remote::host_name(host, cx));
-    Some(said(id, line, Tone::Dim))
+    let line = said(
+        id,
+        format!("On {}", crate::remote::host_name(host, cx)),
+        Tone::Dim,
+    );
+    let there = Workspace::get(cx).scope_in(scope);
+    let away = there.is_none_or(|there| !there.is_connected());
+    let away = away.then(|| said("settings.away", AWAY, Tone::Waits));
+    let lines = [line].into_iter().chain(away);
+    lines.map(IntoElement::into_any_element).collect()
 }
 
 /// Why the settings of its machine do not change from here now.
 pub(crate) fn locked(scope: &Scope) -> Option<&'static str> {
-    if !scope.is_connected() {
-        return Some("It is not connected, so nothing changes here until it is back");
+    match scope.is_connected() {
+        true => scope.is_older().then_some(OLDER),
+        false => Some(AWAY),
     }
-    let older = "Detached there is older, so this does not change from here. Update it there";
-    scope.is_older().then_some(older)
 }
 
 pub(crate) fn accounts_in(data: &SettingsPage) -> usize {
@@ -166,13 +165,13 @@ pub(crate) fn shows_settings<P: Render>(page: fn(Scope) -> P, cx: &mut App) -> A
 
 /// The machine a page is of, when it is another one, and why nothing changes there now.
 pub(crate) fn whose(id: &'static str, scope: &Scope, cx: &App) -> Vec<AnyElement> {
-    let host = on_host(id, scope.id(), cx).map(IntoElement::into_any_element);
-    host.into_iter().chain(why_locked(scope)).collect()
+    let lines = on_host(id, scope.id(), cx).into_iter();
+    lines.chain(why_older(scope)).collect()
 }
 
-pub(crate) fn why_locked(scope: &Scope) -> Option<AnyElement> {
-    let why = said("settings.locked", locked(scope)?, Tone::Waits);
-    Some(why.into_any_element())
+pub(crate) fn why_older(scope: &Scope) -> Option<AnyElement> {
+    let older = scope.is_older();
+    older.then(|| said("settings.locked", OLDER, Tone::Waits).into_any_element())
 }
 
 type Why = fn(&App) -> Option<&'static str>;

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::env::Env;
 use crate::error::Result;
 use crate::git::runner::{Kind, Opts, out, run};
-use crate::git::{arg, common_lock, git_common_dir, git_dir, locked};
+use crate::git::{arg, common_lock, copy_index, git_common_dir, git_dir, locked};
 use crate::state::AppState;
 
 pub(crate) const REFS: &str = "refs/detached/turns/";
@@ -62,7 +62,7 @@ impl TempIndex {
             .as_nanos();
         let path = dir.join(format!("detached-{}-{nanos}.index", std::process::id()));
         if seeded && dir.join("index").is_file() {
-            fs::copy(dir.join("index"), &path)?;
+            copy_index(&dir.join("index"), &path)?;
         }
         Ok(TempIndex(path))
     }

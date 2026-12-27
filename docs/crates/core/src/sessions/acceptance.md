@@ -84,5 +84,5 @@ the branch's menu ("Merge into main") merge the reviewed commits locally or reba
 - `crates/kernel/src/workset/acceptance.rs`: `cancelling_a_draft_cancels_only_its_operation`,
   `host_review_keeps_partial_results_and_refuses_a_concurrent_batch`,
   `the_preview_reloads_on_base_head_and_check_events_and_never_polls`.
-- `crates/app/tests/mission.rs`: the next step, merges from the branch's menu here and on a host with a
-  rebase, merge requests on the forge fake, a message for the staged files. Run with `make check`.
+- `crates/app/tests/person/`: `work.rs` (the merge from the branch's menu, a message for the staged
+  files), `home.rs` (merges from Home) and `panel.rs` (checks), each here and on another machine. Run with `make check`.

@@ -72,7 +72,7 @@ fn pipeline(status: &str) -> Vec<Pipeline> {
 }
 
 #[gpui::test]
-fn a_pipeline_polls_every_5_s_only_while_it_runs_held_and_shown(cx: &mut TestAppContext) {
+fn a_pipeline_polls_every_5_s_while_it_runs_and_every_minute_after(cx: &mut TestAppContext) {
     let _dir = crate::boot(cx);
     let value = Arc::new(Mutex::new(Some(pipeline("running"))));
     let (held, n) = counted(cx, PIPELINES, &value);
@@ -84,12 +84,11 @@ fn a_pipeline_polls_every_5_s_only_while_it_runs_held_and_shown(cx: &mut TestApp
     *value.lock().unwrap() = Some(pipeline("success"));
     assert_eq!(tick(cx, &held, &n, 5), 1);
     assert_eq!(tick(cx, &held, &n, 5), 0, "it no longer runs");
-    assert_eq!(tick(cx, &held, &n, 5), 0);
     *value.lock().unwrap() = Some(pipeline("pending"));
-    cx.update(|cx| held.refresh(cx));
-    settle(cx, &held);
+    assert_eq!(tick(cx, &held, &n, 50), 0);
+    // The minute is over at the first tick or the second.
+    assert!(tick(cx, &held, &n, 10) > 0, "another may have begun");
     assert_eq!(tick(cx, &held, &n, 5), 1, "pending polls too");
-    assert_eq!(*n.lock().unwrap(), 5);
 }
 
 #[gpui::test]
@@ -122,10 +121,11 @@ fn the_mr_list_polls_after_a_failed_first_load(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn pipelines_that_failed_to_load_do_not_poll(cx: &mut TestAppContext) {
+fn pipelines_that_failed_to_load_are_read_again_after_a_minute(cx: &mut TestAppContext) {
     let _dir = crate::boot(cx);
     let (held, n) = counted(cx, PIPELINES, &Arc::new(Mutex::new(None)));
-    assert_eq!(tick(cx, &held, &n, 5), 0);
+    assert_eq!(tick(cx, &held, &n, 55), 0);
+    assert_eq!(tick(cx, &held, &n, 5), 1);
 }
 
 #[gpui::test]

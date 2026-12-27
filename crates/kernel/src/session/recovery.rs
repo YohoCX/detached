@@ -6,7 +6,7 @@ use detached_core::backend::{self, Prompt};
 use detached_core::error::{Error, Result};
 use gpui::{App, Context, Entity, EntityId, Task, WeakEntity};
 
-use super::{Back, CONTINUE, End, Item, PromptState, RestoreAction, Session, Sessions, State};
+use super::{Back, CONTINUE, End, Item, RestoreAction, Session, Sessions, State};
 use crate::{blocking, clock};
 
 const TRUST_CHANGED: &str = "The repo's agent settings changed, so the session ended. A new one \
@@ -146,8 +146,8 @@ impl Session {
         self.return_queue();
     }
 
-    /// Goes on from the ended `previous`: a wake it got meanwhile, its restarts and, when it
-    /// was to restart, its queue and cut turn.
+    /// Goes on from the ended `previous`: a wake it got meanwhile, its restarts, what waits in it
+    /// and, when it was to restart, its cut turn.
     pub fn take_over(&mut self, previous: &Entity<Self>, cx: &mut Context<Self>) {
         if self.is_mirror() {
             return;
@@ -174,9 +174,10 @@ impl Session {
             if self.renewal.replaces {
                 self.rules = take(&mut s.rules);
             }
+            self.queue.append(&mut s.queue);
             if s.restart_at.take().is_some() || self.renewal.replaces || s.is_passive() {
-                self.queue.append(&mut s.queue);
                 self.resume = take(&mut s.resume);
+                self.given = s.given.take();
                 self.retries = take(&mut s.retries);
                 self.assembly_resume = s.assembly_resume.take();
                 self.resume_at = s.resume_at.take();
@@ -198,10 +199,6 @@ impl Session {
     pub(super) fn wait_for_reset(&mut self, at: u64, retry_wake: bool, cx: &mut Context<Self>) {
         self.unwake();
         (self.resume_at, self.resume_wakes) = (Some(at), retry_wake);
-        self.note(format!(
-            "The turn will continue when the limit resets at {}.",
-            detached_core::limits::reset_time(at)
-        ));
         self.task(cx, async move |this, cx| {
             clock::until(at, cx).await;
             this.update(cx, |s, cx| {
@@ -232,8 +229,8 @@ impl Session {
         self.task(cx, async move |this, cx| {
             clock::until(retry.due, cx).await;
             this.update(cx, |s, cx| {
-                if s.retry_at == Some(retry) {
-                    s.retry_now(cx);
+                if s.waits_to_retry() && s.retry_at == Some(retry) {
+                    s.try_now(cx);
                 }
             })
             .ok();
@@ -244,14 +241,6 @@ impl Session {
     /// Whether a failed turn waits to be tried again by itself.
     pub fn waits_to_retry(&self) -> bool {
         self.retry_at.is_some() && self.state == State::Idle
-    }
-
-    pub fn retry_now(&mut self, cx: &mut Context<Self>) {
-        if !self.waits_to_retry() {
-            return;
-        }
-        let wake = self.retry_at.take().is_some_and(|retry| retry.wake);
-        self.take_up(wake, cx);
     }
 
     /// Goes on after a wait: with the wake that failed, else with the turn.
@@ -289,7 +278,7 @@ impl Session {
         self.restarts.push(now);
         let delay = Duration::from_secs(5 << (self.restarts.len() - 1));
         (self.restart_at, self.resume) = (Some(now + delay), cut);
-        self.note(format!("The agent restarts in {} s.", delay.as_secs()));
+        self.note("The agent exited and starts again by itself.".into());
         self.task(cx, async move |this, cx| {
             cx.background_executor().timer(delay).await;
             this.update(cx, |_, cx| cx.notify()).ok();
@@ -369,6 +358,9 @@ impl Session {
         if let Some(pending) = &mut self.steering {
             pending.return_on_rejection = true;
         }
+        if matches!(end, End::Closed | End::Trust) {
+            self.given = None;
+        }
         self.cancel_plugins();
         self.drop_replies(cx);
         self.assembly = None;
@@ -396,21 +388,8 @@ impl Session {
             End::Closed | End::Trust if self.gives_back => self.return_queue(),
             End::Closed | End::Trust => {
                 if self.unsent.is_none() {
-                    while let Some(p) = self.queue.pop_front() {
-                        if let Some(p) = self.return_prompt(p) {
-                            (self.unsent, self.kept) = (Some(p.text), p.parts);
-                            break;
-                        }
-                    }
+                    self.unsent = self.queue.pop_front();
                 }
-                self.queue.retain(|p| {
-                    if let Some(id) = &p.receipt {
-                        self.prompt_states.insert(id.clone(), PromptState::Returned);
-                        false
-                    } else {
-                        true
-                    }
-                });
             }
             _ if self.restart_at.is_some() || self.renewal.replaces => {}
             _ => self.return_queue(),

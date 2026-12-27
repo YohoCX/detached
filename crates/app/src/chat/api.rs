@@ -5,13 +5,13 @@ pub(crate) use super::open::history::{
     SessionChat, chats_of, history_menu, history_places, session_history, worker_reports,
 };
 pub(crate) use super::open::{
-    answer, begin, command, connected, foreground_worker, go_on, new_mission_here,
-    new_session_chat, route, show_chat, show_scoped, stop, try_command,
+    answer, begin, command, confirm_stop, connected, foreground_worker, go_on, new_mission_here,
+    new_session_chat, open_in_host, route, show_chat, show_scoped, stop, try_command,
 };
 pub use super::open::{ask, compose, new_chat, resume, session, show};
 pub(crate) use super::tabs::{
     alert_ended, alert_waiting, attach_external_doc, chat_place, ensure_session_chat, observe_open,
-    visibility,
+    session_primary, visibility,
 };
 pub use super::tabs::{find, forget, label, live, name_of, open};
 pub(crate) use super::view::{

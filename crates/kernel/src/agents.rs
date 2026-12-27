@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::blocking;
 use crate::calls::{Call, HostedPty, Reply, Scope, ScopeId, WriteOutcome, invalid, written};
-use crate::pty::Ptys;
+use crate::pty::{Place, Ptys};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const VERSIONS: Duration = Duration::from_secs(10 * 60);
@@ -656,7 +656,8 @@ pub(crate) fn open_terminal(
             adapters::find_cli(p, setting, &env).map(|path| adapters::login(p, &path))
         }
         .ok_or_else(|| Error::Other(format!("{} command is unavailable", p.name)))?;
-        let id = ptys.open_shell(workspace.clone(), cwd, None, env.display)?;
+        let place = Place::new(workspace.clone(), cwd);
+        let id = ptys.open_shell(place, None, env.display)?;
         if let Err(error) = ptys.type_line(id, line) {
             let _ = ptys.close(&workspace, id);
             return Err(error);

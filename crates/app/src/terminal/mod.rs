@@ -16,6 +16,7 @@ mod menu;
 mod place;
 mod resize;
 mod session;
+mod shared;
 mod shell;
 mod view;
 
@@ -23,6 +24,7 @@ pub use api::*;
 pub(crate) use beside::{Said, beside, beside_for_agent};
 pub(crate) use console::{Closed, Console, console};
 pub(crate) use place::{checkouts, common_folder, folder_of};
+pub(crate) use shared::catch_up;
 
 use std::path::PathBuf;
 
@@ -33,10 +35,10 @@ use gpui_kit::{
     div,
 };
 
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 use crate::dock::{self, DocKind, enter_session, has_terminals, hide_terminal, show_terminal};
 use crate::remote;
-use kernel::calls::{HostedPty, Machine, ScopeId};
+use kernel::calls::{HostedPty, Machine, Scope, ScopeId};
 use kernel::doc::Doc;
 use kernel::pty::Ptys;
 use kernel::workspace::Workspace;
@@ -83,13 +85,8 @@ fn document_id(session: &Entity<Session>, cx: &App) -> u64 {
 }
 
 fn show_tab(session: &Entity<Session>, cwd: String, window: &mut Window, cx: &mut App) {
-    let there = (session.read(cx).host_target()).filter(|(scope, _)| !scope.id().is_local());
-    let doc = Doc::Terminal {
-        id: document_id(session, cx),
-        cwd,
-        title: None,
-        hosted: there.map(|(_, pty)| pty.clone()),
-    };
+    let shell = (session.read(cx).host_target()).map(|(_, pty)| pty.clone());
+    let doc = Doc::terminal(document_id(session, cx), cwd).hosted_by(shell);
     dock::open_doc(doc, true, window, cx);
 }
 
@@ -147,23 +144,12 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         dock::TerminalBelow {
             local_shell_folder: |cwd, cx| local_shell_folder(cwd, false, cx),
             open_local_below,
+            catch_up: shared::catch_up,
         },
     );
     let mut regs = vec![
-        actions::register(
-            cx,
-            "panel.terminal",
-            "Terminal",
-            Group::View,
-            toggle_default,
-        ),
-        actions::register(
-            cx,
-            "panel.terminalLocal",
-            "New local terminal",
-            Group::View,
-            open_local,
-        ),
+        actions::register(cx, "panel.terminal", toggle_default),
+        actions::register(cx, "panel.terminalLocal", open_local),
     ];
     regs.extend(input::register_actions(cx));
     regs
@@ -173,29 +159,25 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
 struct TerminalDocs;
 
 impl DocKind for TerminalDocs {
-    fn category(&self, _: &Doc) -> &'static str {
-        "code"
-    }
     fn view(&self, doc: &mut Doc, _: bool, _: &mut Window, cx: &mut App) -> AnyView {
-        let Doc::Terminal {
-            id, cwd, hosted, ..
-        } = doc
-        else {
+        let shell = shared::shell_of(doc);
+        let Doc::Terminal { id, cwd, .. } = doc else {
             unreachable!()
         };
-        let scope = Workspace::get(cx).scope().clone();
+        let w = Workspace::get(cx);
+        let (scope, here) = (
+            w.scope().clone(),
+            Scope::local(w.local_id().workspace.clone()),
+        );
         let local = scope.id().is_local();
         let cwd = PathBuf::from(&*cwd);
-        let lives = match local {
-            true => kernel::pty::Id::from_durable_id(*id)
-                .filter(|&id| Ptys::get(cx).can_restore(&scope.id().workspace, id))
-                .map(HostedPty::local),
-            false => hosted.clone(),
-        };
+        let lives =
+            shell.filter(|s| !s.is_local() || Ptys::get(cx).keeps(&here.id().workspace, s.id));
         let session = if let Some(s) = docked_session(*id, cx) {
             Some(s.clone())
-        } else if let Some(pty) = lives {
-            let session = Session::attach_hosted(cwd, scope, pty, cx).ok();
+        } else if let Some(shell) = lives {
+            let scope = if shell.is_local() { here } else { scope };
+            let session = Session::attach_hosted(cwd, scope, shell, cx).ok();
             if let Some(session) = &session {
                 Terminals::global(cx).update(cx, |t, cx| t.track(session, cx));
             }
@@ -225,7 +207,7 @@ impl DocKind for TerminalDocs {
         matches!(
             (a, b),
             (Doc::Terminal { id: a, .. }, Doc::Terminal { id: b, .. }) if *a != 0 && a == b
-        )
+        ) || (shared::shell_of(a).zip(shared::shell_of(b))).is_some_and(|(a, b)| a.same(&b))
     }
 
     fn title(&self, doc: &Doc, view: Option<&AnyView>, cx: &App) -> SharedString {
@@ -327,26 +309,45 @@ impl DocKind for TerminalDocs {
     }
 
     fn running(&self, doc: &Doc, view: Option<&AnyView>, cx: &App) -> Option<String> {
-        let s = view
+        let mounted = view
             .and_then(|v| v.clone().downcast::<Session>().ok())
             .or_else(|| match doc {
                 Doc::Terminal { id, .. } => docked_session(*id, cx).cloned(),
                 _ => None,
-            })?;
-        let s = s.read(cx);
-        s.running()
-            .then(|| format!("A foreground command is running in {}.", s.tab_title(cx)))
+            });
+        let name = match mounted {
+            Some(s) => (s.read(cx).running()).then(|| s.read(cx).tab_title(cx))?,
+            // Not drawn since the app began.
+            None => {
+                let shell = shared::shell_of(doc).filter(HostedPty::is_local)?;
+                let p = Ptys::get(cx).processes(shell.id).filter(|p| p.busy())?;
+                p.in_front()
+                    .unwrap_or_else(|| self.title(doc, None, cx).into())
+            }
+        };
+        Some(format!("A foreground command is running in {name}."))
     }
 
     fn closing_unseen(&self, doc: &Doc, scope: &ScopeId, cx: &mut App) {
-        let Doc::Terminal { id, hosted, .. } = doc else {
-            unreachable!()
-        };
-        let own = kernel::pty::Id::from_durable_id(*id).map(HostedPty::local);
-        if let Some(pty) = hosted.clone().or(own)
-            && let Some(scope) = Workspace::get(cx).scope_in(scope)
+        let w = Workspace::get(cx);
+        if let Some(shell) = shared::shell_of(doc)
+            && let Some(scope) = match shell.is_local() {
+                true => Some(Scope::local(w.local_id().workspace.clone())),
+                false => w.scope_in(scope).cloned(),
+            }
         {
-            scope.close_pty(cx, &pty).detach();
+            shared::end(&scope, shell, cx).detach();
+        }
+    }
+
+    fn renamed(&self, doc: &Doc, cx: &mut App) {
+        let scope = Workspace::get(cx).scope().clone();
+        let told = kernel::pty::shells(scope.id(), cx).is_some();
+        if let (Some(shell), Doc::Terminal { title, .. }) = (shared::shell_of(doc), doc)
+            && shell.is_local() == scope.id().is_local()
+            && told
+        {
+            scope.name_pty(cx, &shell, title.clone()).detach();
         }
     }
 

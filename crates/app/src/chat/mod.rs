@@ -18,7 +18,7 @@ use kernel::chat::{self as model, Chats};
 use kernel::workspace::Workspace;
 
 use crate::actions::{self, Registration};
-use crate::dock::{self, close_docs_where, register_chat_visibility, unmount_where};
+use crate::dock::{self, close_docs_where, focus_blocked, register_chat_visibility, unmount_where};
 
 fn register_dock(cx: &mut App) {
     dock::register_doc(cx, "chat", tabs::ChatDocs);
@@ -80,26 +80,16 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         actions::register_when(
             cx,
             "agent.chat",
-            "New chat in All repositories",
-            actions::Group::View,
             |cx| {
                 Workspace::get(cx).session_id() == detached_core::sessions::MAIN
                     || dock::chat(cx).is_none()
             },
             |_, cx| new_session_chat(cx),
         ),
-        actions::register(
-            cx,
-            "agent.chatInRepo",
-            "New mission here",
-            actions::Group::View,
-            open::new_mission_here,
-        ),
+        actions::register(cx, "agent.chatInRepo", open::new_mission_here),
         actions::register_when(
             cx,
             "chat.stop",
-            "Stop agent",
-            actions::Group::View,
             |cx| open::active_stoppable(cx).is_some(),
             |window, cx| {
                 if let Some(chat) = open::active_stoppable(cx) {

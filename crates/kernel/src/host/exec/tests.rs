@@ -28,6 +28,7 @@ fn snap() -> Snap {
         folder: "/w".into(),
         worktree_of: None,
         read_only: false,
+        held: false,
     };
     Snap {
         repos: vec![RepoSnap {

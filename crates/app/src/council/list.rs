@@ -14,8 +14,6 @@ pub(super) struct List {
     repo_scope: RepoScope,
     pub(super) repo: Option<String>,
     rounds: Option<Interest<Rounds>>,
-    /// The start form as it was closed, kept for the words typed into it.
-    form: Option<Entity<live::Form>>,
     _workspace: Subscription,
 }
 
@@ -26,7 +24,6 @@ impl List {
             repo_scope: RepoScope::Follow,
             repo: None,
             rounds: None,
-            form: None,
             _workspace: Workspace::observe(cx, |v: &mut Self, cx| {
                 v.follow(cx);
                 cx.notify();
@@ -55,21 +52,14 @@ impl List {
             .map(|r| Interest::view(kernel::council::rounds(cx, r), cx));
         self.scope = Some(scope);
         self.repo = repo;
-        self.form = None;
     }
 
     /// Opens the start form on the current repo's branch.
     fn open_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else {
-            return;
-        };
-        let form = self.form.take().filter(|f| f.read(cx).typed);
-        let form = form.unwrap_or_else(|| {
+        if let Some(repo) = self.repo.clone() {
             let scope = Workspace::get(cx).scope().clone();
-            cx.new(|cx| live::Form::new(scope, repo, None, window, cx))
-        });
-        live::show(&form, window, cx);
-        self.form = Some(form);
+            open_form(scope, repo, None, window, cx);
+        }
     }
 }
 
@@ -78,12 +68,14 @@ pub(crate) fn stands(run: &Run, ending: Option<Ending>) -> (&'static str, Tone) 
     let counts = run.counts();
     match ending {
         None => ("Running", Tone::Runs),
-        Some(ending @ (Ending::Failed | Ending::Cancelled | Ending::Interrupted)) => {
-            finding::ended(ending)
+        Some(Ending::Done | Ending::Incomplete) if finding::troubled(run) => {
+            ("An agent failed or gave a warning", Tone::Waits)
         }
-        _ if finding::troubled(run) => ("An agent failed or gave a warning", Tone::Waits),
-        _ if counts.critical + counts.major > 0 => ("Critical or major findings", Tone::Bad),
-        _ => ("No critical or major findings", Tone::Good),
+        Some(Ending::Done | Ending::Incomplete) if counts.critical + counts.major > 0 => {
+            ("Critical or major findings", Tone::Bad)
+        }
+        Some(Ending::Done) => ("No critical or major findings", Tone::Good),
+        Some(ending) => finding::ended(ending),
     }
 }
 
@@ -289,9 +281,17 @@ mod tests {
         let run = Run::default();
         let stands = |ending| stands(&run, ending);
         assert_eq!(stands(None), ("Running", Tone::Runs));
-        assert_eq!(stands(Some(Ending::Failed)), ("Failed", Tone::Bad));
-        assert_eq!(stands(Some(Ending::Cancelled)), ("Cancelled", Tone::Dim));
-        assert_eq!(stands(Some(Ending::Done)).1, Tone::Good);
+        for (ending, words, tone) in [
+            (Ending::Done, "No critical or major findings", Tone::Good),
+            (Ending::Ship, "Ship", Tone::Good),
+            (Ending::Block, "Do not ship", Tone::Bad),
+            (Ending::Incomplete, "Incomplete", Tone::Waits),
+            (Ending::Failed, "Failed", Tone::Bad),
+            (Ending::Cancelled, "Cancelled", Tone::Dim),
+            (Ending::Interrupted, "Interrupted", Tone::Waits),
+        ] {
+            assert_eq!(stands(Some(ending)), (words, tone));
+        }
     }
 
     #[test]

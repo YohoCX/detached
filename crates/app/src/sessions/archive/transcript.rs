@@ -12,6 +12,7 @@ use gpui_kit::{
 };
 use kernel::blocking;
 use kernel::calls::{Earlier, Scope};
+use kernel::resource::{self, Interest, On, Policy};
 use kernel::session::{Item, messages};
 use kit::basis::{code, column, heading, row, small};
 use kit::controls::button;
@@ -60,7 +61,7 @@ pub(in crate::sessions) struct Transcript {
     scope: Scope,
     chat: Earlier,
     provider: &'static Provider,
-    rows: Option<Result<Vec<Row>, String>>,
+    said: Interest<Vec<Row>>,
     texts: HashMap<usize, Entity<Markdown>>,
     /// The runs of work whose steps are in sight.
     open: HashSet<usize>,
@@ -69,40 +70,53 @@ pub(in crate::sessions) struct Transcript {
 
 impl Transcript {
     pub(in crate::sessions) fn new(scope: Scope, chat: Earlier, cx: &mut Context<Self>) -> Self {
-        let mut view = Self {
+        let Earlier {
+            provider, repo, id, ..
+        } = chat.clone();
+        let said = resource::named_for_view(
+            cx,
+            scope.clone(),
+            format!("chat.transcript:{provider}:{repo}:{id}"),
+            Policy {
+                fresh_for: None,
+                poll: None,
+            },
+            vec![On::ChatHistory, On::Turns],
+            move |scope, cx| {
+                let read = scope.chat_transcript(cx, provider.clone(), repo.clone(), id.clone());
+                kernel::spawn_or(
+                    cx,
+                    || Err(kernel::app_closed()),
+                    async move |cx| {
+                        let said = read.await?;
+                        let rows = cx.update(|cx| blocking::run(cx, || rows(messages(said))));
+                        Ok(rows.await)
+                    },
+                )
+            },
+        );
+        Self {
+            said: Interest::observe_view(said, true, Self::changed, cx),
             scope,
             provider: crate::chat::provider(&chat.provider),
             chat,
-            rows: None,
             texts: HashMap::new(),
             open: HashSet::new(),
             list: ListState::new(0, ListAlignment::Top, width::tag()),
-        };
-        view.load(cx);
-        view
+        }
     }
 
-    fn load(&mut self, cx: &mut Context<Self>) {
-        self.rows = None;
-        let chat = self.chat.clone();
-        let read = self
-            .scope
-            .chat_transcript(cx, chat.provider, chat.repo, chat.id);
-        kernel::spawn_entity(cx, async move |this, cx| {
-            let rows = match read.await {
-                Ok(updates) => Ok(cx
-                    .update(|cx| blocking::run(cx, move || rows(messages(updates))))
-                    .await),
-                Err(e) => Err(e.to_string()),
-            };
-            _ = this.update(cx, |view, cx| {
-                view.list.reset(rows.as_ref().map_or(0, Vec::len));
-                view.rows = Some(rows);
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        let rows = self.said.read(cx).value.as_ref().map_or(0, Vec::len);
+        let had = self.list.item_count();
+        if rows >= had {
+            // It only grows, its last run of work too, and the reader stays where they are.
+            self.list.remeasure_items(had.saturating_sub(1)..had);
+            self.list.splice(had..had, rows - had);
+        } else if rows < had {
+            self.list.reset(rows);
+            self.texts.clear();
+        }
     }
 
     fn text(&mut self, n: usize, text: &str, cx: &mut Context<Self>) -> Entity<Markdown> {
@@ -119,11 +133,9 @@ impl Transcript {
     }
 
     fn row(&mut self, n: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(Ok(rows)) = &self.rows else {
-            return div().into_any_element();
-        };
+        let rows = self.said.read(cx).value.as_ref();
         let id = ("archive.message", n);
-        let row = match rows.get(n).cloned() {
+        let row = match rows.and_then(|rows| rows.get(n)).cloned() {
             None => return div().into_any_element(),
             Some(Row::Asked(words)) => {
                 let text = self.text(n, &words, cx);
@@ -192,18 +204,19 @@ impl Render for Transcript {
             .aria_label("Past conversation")
             .size_full()
             .min_h_0();
-        match &self.rows {
-            None => place.child(empty("Reading the conversation…")),
-            Some(Err(e)) => place.child(
+        let said = self.said.read(cx);
+        match (&said.value, &said.error) {
+            (None, Some(e)) if !said.loading() => place.child(
                 banner("archive.transcript.error", e.clone())
                     .tone(Tone::Bad)
                     .button(
                         button("archive.transcript.retry", "Retry")
-                            .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.said.refresh(cx))),
                     ),
             ),
-            Some(Ok(rows)) if rows.is_empty() => place.child(empty("It has no saved messages.")),
-            Some(Ok(_)) => {
+            (None, _) => place.child(empty("Reading the conversation…")),
+            (Some(rows), _) if rows.is_empty() => place.child(empty("It has no saved messages.")),
+            (Some(_), _) => {
                 let this = cx.weak_entity();
                 let row = move |n, _: &mut Window, cx: &mut App| {
                     this.update(cx, |this, cx| this.row(n, cx))

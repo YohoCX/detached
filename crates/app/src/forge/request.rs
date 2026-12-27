@@ -139,17 +139,6 @@ fn kept(key: &str, repos: &[String], seen: &BTreeMap<String, u64>, cx: &App) -> 
         .filter(|words| repos.iter().all(|r| words.seen.get(r) == seen.get(r)))
 }
 
-/// Whether words wait for the requests of `repos` in a mission.
-pub(crate) fn has_words(mission: &str, repos: &[String], cx: &App) -> bool {
-    kept(
-        &words_key(&[mission], cx),
-        repos,
-        &seen_mrs(mission, cx),
-        cx,
-    )
-    .is_some()
-}
-
 impl Form {
     /// For `asked`, the first of which is what it is of; the others of `repos` wait for a tick.
     pub fn new(
@@ -160,7 +149,7 @@ impl Form {
     ) -> Self {
         let scope = Workspace::get(cx).scope().clone();
         let set = mission(cx).cloned();
-        let branch = |repo| Repo::get(cx, repo)?.status()?.branch.clone();
+        let branch = |repo| Repo::get(cx, repo)?.branch();
         let branch = branch(&asked[0]).unwrap_or_default();
         let key = match &set {
             Some(set) => words_key(&[&set.id], cx),
@@ -189,6 +178,9 @@ impl Form {
         let asked = asked[0].clone();
         lines.sort_by_key(|line| line.repo != asked);
         let title = cx.new(|cx| FieldState::new(window, cx).default_value(title));
+        if suggested.is_some() {
+            title.update(cx, |title, cx| title.select_all(window, cx));
+        }
         let text = cx.new(|cx| {
             let area = AreaState::new(window, cx).placeholder("What changed and why");
             area.auto_grow(4, 10).default_value(words.text)
@@ -308,7 +300,7 @@ impl Form {
 
     /// Whether it stands on the branch that the first request goes into.
     fn on_main(&self, line: &Line, cx: &App) -> bool {
-        let branch = Repo::get(cx, &line.repo).and_then(|r| r.status()?.branch.clone());
+        let branch = Repo::get(cx, &line.repo).and_then(Repo::branch);
         let first = self.lines.first().and_then(|first| self.target(first, cx));
         first.is_some() && branch == first
     }
@@ -334,7 +326,7 @@ impl Form {
     /// Whether it could be read; what stands in the way of a request is no failure.
     fn read_new(&mut self, at: usize, cx: &mut Context<Self>) -> Task<bool> {
         let repo = self.lines[at].repo.clone();
-        let branch = Repo::get(cx, &repo).and_then(|r| r.status()?.branch.clone());
+        let branch = Repo::get(cx, &repo).and_then(Repo::branch);
         let new = |view| match view {
             ForgeView::NewMr(new) => Some(new),
             _ => None,
@@ -444,6 +436,7 @@ impl Form {
         let shown = window::afloat(window, cx) == Some(FORM);
         let stale = self.stale(cx);
         let failed = went.iter().any(|(_, went)| went.is_err());
+        let several = went.len() > 1;
         if went.iter().any(|(_, went)| went.is_ok()) {
             self.move_issue(cx);
         }
@@ -452,7 +445,7 @@ impl Form {
                 Ok(mr) => {
                     self.lines.retain(|line| line.repo != *repo);
                     if !shown {
-                        created(repo, mr, cx);
+                        created(repo, mr, several, cx);
                     }
                 }
                 Err(why) => {
@@ -523,7 +516,10 @@ impl Form {
                 .is_some_and(|s| *s == now && *s != title)
         {
             self.suggested = Some(title.clone());
-            (self.title).update(cx, |field, cx| field.set_value(title, window, cx));
+            self.title.update(cx, |field, cx| {
+                field.set_value(title, window, cx);
+                field.select_all(window, cx);
+            });
         }
         self.follow_issue([&branch, &now], cx);
     }
@@ -564,14 +560,18 @@ fn failed_to_create(why: &str, cx: &mut App) {
     );
 }
 
-fn created(repo: &str, mr: &MergeRequest, cx: &mut App) {
+fn created(repo: &str, mr: &MergeRequest, several: bool, cx: &mut App) {
     let number = super::mr::number(mr);
+    let place = match several {
+        true => format!(" in {}", Workspace::get(cx).name_of(repo)),
+        false => String::new(),
+    };
     let doc = Doc::Mr {
         repo: repo.into(),
         number: mr.number,
     };
     let notice = Notice {
-        title: format!("Merge request {number} created"),
+        title: format!("Merge request {number} created{place}"),
         body: Some(mr.title.clone()),
         signal: Some(ToastSignal::Ready),
         action: Some((format!("Open {number}"), ToastAction::Doc(doc))),

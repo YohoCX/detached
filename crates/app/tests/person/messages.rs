@@ -1,0 +1,328 @@
+//! What a person sends reaches the agent.
+
+use crate::common;
+use crate::hand::{Person, Place, everywhere};
+use crate::work::{begins_over, begins_to};
+
+everywhere!(a_message_that_waits_shows_the_picture_it_carries, |place| {
+    let me = &mut begins_to(place, "Look at the page\nfake: say Looking; hang", "{}");
+    me.sees("Looking");
+    me.types("And at this one");
+    me.pastes_a_picture();
+    me.key("enter");
+    me.sees("Send now");
+    me.sees("Image 1");
+});
+
+#[test]
+fn a_message_that_did_not_reach_the_other_machine_outlives_the_app() {
+    let me = &mut begins_to(
+        Place::OtherMachine,
+        "Greet\nfake: in api; write hello.txt hi",
+        "{}",
+    );
+    me.sees("1 file");
+    me.types("fake: say Got it");
+    me.pastes_a_picture();
+    me.loses_the_line_at("enter");
+    me.sees("Put back in the box");
+    me.has_the_line_again();
+    me.restarts();
+    me.goes_to("Greet");
+    me.sees("It may not have arrived");
+    me.sees("image.png");
+    me.press("Try again");
+    me.sees("Got it");
+    me.sees_no("It may not have arrived");
+}
+
+#[test]
+fn a_message_that_waits_on_another_machine_comes_back_after_a_restart_and_a_stop() {
+    let words = "Retry payments\nfake: say Payments wait; wait gate";
+    let me = &mut begins_to(Place::OtherMachine, words, "{}");
+    me.sees("Payments wait");
+    me.types("Refunds too");
+    me.key("enter");
+    me.sees("Send now");
+    me.restarts();
+    me.goes_to("Retry payments");
+    me.sees("Send now");
+    assert_eq!(me.stands_still().times("Not sent"), 0);
+    me.press("Stop");
+    me.sees("Not sent");
+    me.press("Put back in the box");
+    me.finds_written("Refunds too");
+}
+
+everywhere!(
+    a_waiting_message_keeps_its_files_when_it_is_changed,
+    |place| {
+        let words = "Retry payments\nfake: say Payments wait; wait gate";
+        let me = &mut begins_to(place, words, "{}");
+        me.sees("Payments wait");
+        me.types("Like this");
+        me.pastes_a_picture();
+        me.sees_no("Reading");
+        me.key("enter");
+        me.press("Like this");
+        me.types(" one");
+        me.press("Save");
+        me.sees("Like this one");
+        me.sees("Image 1");
+    }
+);
+
+everywhere!(waiting_messages_are_changed_and_moved, |place| {
+    let words = "Retry payments\nfake: say Payments wait; wait gate";
+    let me = &mut begins_to(place, words, "{}");
+    me.sees("Payments wait");
+    for words in ["Refunds too", "Say when"] {
+        me.types(words);
+        me.key("enter");
+        me.sees(words);
+    }
+    me.press("Refunds too");
+    me.types(" and fees");
+    me.press("Save");
+    me.sees("Refunds too and fees");
+    me.sees_over("Refunds too and fees", "Say when");
+    me.drags_to("Say when", "Refunds too and fees");
+    me.sees_over("Say when", "Refunds too and fees");
+    me.types("Then rest");
+    me.finds_written("Then rest");
+    me.press_by("Say when", "Remove");
+    me.press("Undo");
+    me.sees_no("Removed: Say when");
+    me.sees_over("Say when", "Refunds too and fees");
+});
+
+#[test]
+fn a_message_taken_out_comes_to_the_box_when_its_machine_is_away() {
+    let words = "Retry payments\nfake: say Payments wait; wait gate";
+    let me = &mut begins_to(Place::OtherMachine, words, "{}");
+    me.sees("Payments wait");
+    me.says("Refunds too");
+    me.press("Remove");
+    me.sees("Undo");
+    me.loses_the_line();
+    me.types("Next");
+    me.press("Undo");
+    me.finds_written("Refunds too\nNext");
+}
+
+const TALK: &str = "Retry payments\nfake: say Payments wait";
+
+everywhere!(words_not_sent_yet_are_gone_on_with, |place| {
+    let me = &mut begins_to(place, TALK, "{}");
+    me.sees("Payments wait");
+    me.types("Refunds");
+    me.key("secondary-n");
+    me.types("Mend");
+    me.restarts();
+    me.key("secondary-n");
+    me.finds_written("Mend");
+    me.types(" fees");
+    me.finds_written("Mend fees");
+    me.goes_to("Retry payments");
+    me.finds_written("Refunds");
+    me.types(" too");
+    me.finds_written("Refunds too");
+});
+
+everywhere!(
+    what_is_typed_in_a_mission_gone_to_is_for_its_agent,
+    |place| {
+        let me = &mut begins_to(place, TALK, "{}");
+        me.sees("Payments wait");
+        me.goes_to("Home");
+        me.sees("Nothing needs you");
+        me.goes_to("Retry payments");
+        me.sees("Payments wait");
+        me.types("fake: say Refunds go");
+        me.key("enter");
+        me.sees("Refunds go");
+    }
+);
+
+everywhere!(
+    a_message_to_an_agent_that_dies_at_its_start_comes_back,
+    |place| {
+        let me = &mut begins_to(place, TALK, r#"{"init_exit":true}"#);
+        me.sees("died at initialize");
+        std::fs::write(me.sb.path("claude/fake.json"), "{}").unwrap();
+        // The box is on this side of the line, the message stays on the other.
+        if place == Place::OtherMachine {
+            me.sees("Send now");
+            me.press("Restart");
+        } else {
+            me.finds_written("Retry payments");
+            me.key("enter");
+        }
+        me.sees("Payments wait");
+    }
+);
+
+everywhere!(
+    a_message_the_agent_never_heard_waits_after_a_restart,
+    |place| {
+        // On another machine the agent goes on without the window.
+        if place == Place::OtherMachine {
+            return;
+        }
+        let me = &mut begins_to(place, TALK, "{}");
+        me.sees("Payments wait");
+        me.comes_to_rest();
+        me.types("Refunds\nfake: unheard once; say Refunds go");
+        me.key("enter");
+        me.agent_makes("once");
+        me.restarts();
+        me.goes_to("Retry payments");
+        me.press("Send now");
+        me.sees_no("Send now");
+        me.comes_to_rest();
+        // One that it had heard does not come back.
+        me.types("Taxes\nfake: first heard wait later");
+        me.key("enter");
+        me.agent_makes("heard");
+        me.restarts();
+        me.goes_to("Retry payments");
+        me.sees("The app closed before the agent was done");
+        let look = me.stands_still();
+        assert_eq!(look.times("Send now"), 0, "{}", look.describe());
+    }
+);
+
+everywhere!(
+    the_first_message_waits_too_when_the_agent_never_heard_it,
+    |place| {
+        if place == Place::OtherMachine {
+            return;
+        }
+        let words = "Refunds\nfake: unheard once; say Refunds go";
+        let me = &mut begins_to(place, words, "{}");
+        me.agent_makes("once");
+        me.restarts();
+        me.goes_to("Refunds");
+        me.press("Send now");
+        me.sees("Refunds go");
+        assert_eq!(me.stands_still().said("Refunds"), 1);
+    }
+);
+
+everywhere!(
+    the_first_message_goes_to_the_next_agent_when_one_dies_with_it,
+    |place| {
+        let words = "Refunds\nfake: lost once; say Refunds go";
+        let me = &mut begins_to(place, words, "{}");
+        me.sees("Refunds go");
+        assert_eq!(me.stands_still().said("Refunds"), 1);
+    }
+);
+
+everywhere!(a_message_an_agent_dies_with_goes_to_the_next_one, |place| {
+    let me = &mut begins_to(place, TALK, "{}");
+    me.sees("Payments wait");
+    me.comes_to_rest();
+    me.types("Refunds\nfake: lost once; say Refunds go");
+    me.key("enter");
+    me.sees("Refunds go");
+    me.sees_no("Continue where you left off.");
+    assert_eq!(me.stands_still().said("Refunds"), 1);
+});
+
+everywhere!(
+    a_turn_the_servers_did_not_answer_is_tried_again_now_or_not_at_all,
+    |place| {
+        const FAILS: &str = "Retry payments\nfake: api-error 529 Overloaded";
+        let me = &mut begins_to(place, FAILS, "{}");
+        me.sees("The turn is tried again at");
+        me.sees_no("Thinking");
+        me.restarts();
+        me.goes_to("Retry payments");
+        me.press("Try now");
+        me.sees("Went on from where it stopped");
+        me.comes_to_rest();
+        me.types(FAILS);
+        me.key("enter");
+        me.press("Stop trying");
+        me.sees_no("Stop trying");
+        me.sees("Try again");
+    }
+);
+
+fn picks_codex(me: &mut Person) {
+    me.press("Default model");
+    me.press("Agent");
+    me.press("Codex");
+    me.sees("Codex goes on from your next message");
+}
+
+everywhere!(another_agent_goes_on_with_a_chat, |place| {
+    let me = &mut begins_over(place, TALK, "{}", |sb, _| common::codex(sb));
+    me.sees("Payments wait");
+    me.comes_to_rest();
+    picks_codex(me);
+    // Until then nothing has changed.
+    me.restarts();
+    me.press("Retry payments");
+    me.sees("Payments wait");
+    picks_codex(me);
+    me.types("Who is it?\nacp: say Refunds go; model");
+    me.key("enter");
+    me.sees("Went on with Codex");
+    me.sees("gpt-5.5 ");
+    me.comes_to_rest();
+    me.types("And now?\nacp: say All; say paid");
+    me.key("enter");
+    me.sees("Allpaid");
+    me.comes_to_rest();
+    assert_eq!(me.stands_still().times("Went on with Codex"), 1);
+    me.restarts();
+    me.press("Retry payments");
+    me.sees("Payments wait");
+    me.sees("Refunds go");
+    me.sees_no("What the mission remembers");
+});
+
+everywhere!(what_is_said_while_the_agent_changes_is_kept, |place| {
+    let me = &mut begins_over(place, TALK, "{}", |sb, _| common::codex(sb));
+    me.sees("Payments wait");
+    me.comes_to_rest();
+    picks_codex(me);
+    me.types("Who is it?\nfake: say Refunds go\nacp: say Refunds go");
+    me.key("enter");
+    me.restarts();
+    me.goes_to("Retry payments");
+    if place != Place::OtherMachine {
+        me.press("Send now");
+    }
+    me.sees("Refunds go");
+    assert_eq!(me.stands_still().said("Who is it?"), 1);
+});
+
+everywhere!(the_agent_of_a_chat_takes_it_back, |place| {
+    let me = &mut begins_over(place, TALK, "{}", |sb, _| common::codex(sb));
+    me.sees("Payments wait");
+    me.comes_to_rest();
+    picks_codex(me);
+    me.press("Keep Claude");
+    me.types("Go on\nfake: in api; commit Nothing");
+    me.key("enter");
+    me.sees("commit false");
+    me.sees_no("Went on with");
+});
+
+everywhere!(a_notice_covers_no_button_of_the_chat, |place| {
+    let resets = detached_core::os::now_ms() / 1000 + 5000;
+    let words = format!("Mend it\nfake: limited-until {resets}");
+    let me = &mut begins_to(place, &words, "{}");
+    me.sizes(1300., 900.);
+    me.sees("Try now");
+    std::fs::rename(me.sb.path("api.git"), me.sb.path("gone.git")).unwrap();
+    me.press("Search or run a command");
+    me.types("Fetch");
+    me.key("enter");
+    me.sees("Copy");
+    me.press("Try now");
+    me.sees_no("Try now");
+});

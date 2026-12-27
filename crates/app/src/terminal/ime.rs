@@ -108,7 +108,7 @@ impl EntityInputHandler for Session {
     }
 
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
-        self.host_status().is_none() && !self.viewing_host()
+        self.takes_input()
     }
 
     fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {

@@ -42,6 +42,9 @@ impl Sheet {
             .main()
             .shrinks(sheet::USUAL / 2.)
             .disabled(self.busy || !valid(f))
+            .when(!valid(f), |b| {
+                b.tip("Pick a repository and its branch first")
+            })
     }
 
     fn repository(&self, f: &Form, of: &Row, branch: &str, cx: &Context<Self>) -> Div {

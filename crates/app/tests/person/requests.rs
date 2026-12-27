@@ -1,0 +1,224 @@
+//! Merge requests and merges are asked for where git is, not by the panel itself.
+
+use detached_core::git::testutil::Sandbox;
+
+use crate::common::mission::{Topic, topic};
+use crate::hand::{Person, Place, everywhere};
+
+/// Before the changes of a mission in two repositories; its server is there while the topic is kept.
+fn changes(place: Place) -> (Person, Topic) {
+    changes_with(place, |_, _| ())
+}
+
+fn changes_with(place: Place, more: impl FnOnce(&Topic, &Sandbox)) -> (Person, Topic) {
+    let mut of = None;
+    let mut me = Person::at(place, |sb| {
+        let topic = topic(sb, &["api", "web"]);
+        more(&topic, sb);
+        of = Some(topic);
+    });
+    me.press("Retry payments");
+    me.sees("2 repositories, 2 files");
+    (me, of.unwrap())
+}
+
+fn asks(me: &mut Person) {
+    me.press("What to do with the changes");
+    me.press("Open merge request…");
+    me.sees("New merge requests");
+}
+
+everywhere!(
+    the_work_goes_into_a_merge_request_from_its_changes,
+    |place| {
+        let (me, _server) = &mut changes(place);
+        me.sees_no("erge request");
+        asks(me);
+        me.types("Payments wait longer");
+        me.press("Create");
+        me.sees_no("New merge requests");
+        me.sees("!1");
+    }
+);
+
+everywhere!(the_words_of_a_request_wait_until_it_opens, |place| {
+    let (me, _server) = &mut changes(place);
+    asks(me);
+    me.types("Payments wait longer");
+    me.press("Close");
+    me.sees_no("New merge requests");
+    me.restarts();
+    me.press("Retry payments");
+    asks(me);
+    me.finds_written("Payments wait longer");
+});
+
+everywhere!(home_tells_of_finished_work_and_opens_it, |place| {
+    let (me, _server) = &mut changes(place);
+    me.goes_to("Home");
+    me.sees("2 files in api, web");
+    me.press("2 files in api, web");
+    me.sees("2 repositories, 2 files");
+});
+
+everywhere!(home_tells_whose_request_waits_for_my_review, |place| {
+    let mut of = None;
+    let mut me = Person::at(place, |sb| {
+        let mut topic = topic(sb, &["api"]);
+        topic.open_mr(sb, 0, 7, &[]);
+        topic.more_mrs(0, &["Refund twice", "Round the total"]);
+        let path = topic.seed.projects[0].path.clone();
+        let forge = topic.seed.projects[0].forge;
+        topic.forge.ask_review(forge, &path, 9, "tester");
+        of = Some(topic);
+    });
+    let _server = of;
+    me.goes_to("Home");
+    me.sees("Waiting for your review");
+    me.sees("api !9 by maria");
+    me.sees_no("Refund twice");
+    me.press("Round the total");
+    me.sees("Approve");
+});
+
+everywhere!(a_request_goes_into_the_branch_one_chooses, |place| {
+    let (me, topic) = &mut changes_with(place, |topic, sb| {
+        let next = ["update-ref", "refs/remotes/origin/next", "HEAD"];
+        sb.git(&topic.repos[0], &next);
+    });
+    asks(me);
+    me.press("web");
+    me.press_by("api", "main");
+    me.press_line("next");
+    me.types("Payments wait longer");
+    me.press("Create");
+    me.sees("!1");
+    let writes = topic.forge.writes();
+    let into = writes
+        .iter()
+        .filter_map(|w| w.body["target_branch"].as_str());
+    assert_eq!(into.collect::<Vec<_>>(), ["next"]);
+});
+
+everywhere!(a_request_the_server_refuses_is_sent_again, |place| {
+    let (me, topic) = &mut changes(place);
+    let server = me.sb.path("web.git");
+    let gone = server.with_extension("gone");
+    std::fs::rename(&server, &gone).unwrap();
+    asks(me);
+    me.types("Payments wait longer");
+    me.press("Create");
+    me.sees("Could not read from remote repository");
+    me.sees_no("Could not open");
+    std::fs::rename(&gone, &server).unwrap();
+    me.press("Create");
+    me.sees_no("New merge request");
+    let writes = topic.forge.writes();
+    let titles = writes.iter().filter_map(|w| w.body["title"].as_str());
+    assert_eq!(titles.collect::<Vec<_>>(), ["Payments wait longer"; 2]);
+});
+
+everywhere!(a_server_added_past_the_app_shows_its_requests, |place| {
+    let mut of = None;
+    let mut me = Person::at(place, |sb| {
+        let mut topic = topic(sb, &["api"]);
+        topic.open_mr(sb, 0, 7, &[]);
+        let url = sb.git(&topic.repos[0], &["remote", "get-url", "origin"]);
+        sb.git(&topic.repos[0], &["remote", "remove", "origin"]);
+        of = Some((topic, url));
+    });
+    let (server, url) = of.unwrap();
+    me.press("More");
+    me.press("Merge requests");
+    me.sees("has no remote");
+    me.sb
+        .git(&server.repos[0], &["remote", "add", "origin", &url]);
+    me.sees("!7");
+});
+
+everywhere!(
+    a_server_that_does_not_answer_makes_no_work_without_a_request,
+    |place| {
+        // The server is gone with the topic.
+        let me = &mut Person::at(place, |sb| {
+            topic(sb, &["api"]).open_mr(sb, 0, 7, &[]);
+        });
+        me.press("Retry payments");
+        me.sees("Merge requests could not be read");
+        me.press("What to do with the changes");
+        me.cannot("Open merge request…");
+    }
+);
+
+everywhere!(home_says_when_it_cannot_know_of_a_request, |place| {
+    let (mut me, server) = changes(place);
+    me.goes_to("Home");
+    me.sees("2 files in api, web");
+    let trees = server.trees.clone();
+    drop(server);
+    for step in [
+        "push -q origin retry",
+        "branch -q --set-upstream-to=origin/retry",
+    ] {
+        let args: Vec<_> = step.split(' ').collect();
+        for tree in &trees {
+            me.sb.git(tree, &args);
+        }
+        me.stands_still();
+    }
+    me.sees("Merge requests could not be read");
+    me.sees_no("2 files in api, web");
+});
+
+everywhere!(
+    a_repository_whose_requests_cannot_be_read_is_told,
+    |place| {
+        let (me, topic) = &mut changes(place);
+        let mut seed = topic.seed.clone();
+        seed.projects.truncate(1);
+        topic.forge.reset(seed);
+        me.goes_to("More");
+        me.goes_to("Merge requests");
+        me.sees("web: 404");
+    }
+);
+
+everywhere!(search_finds_the_requests_of_every_repository, |place| {
+    let (me, _server) = &mut changes_with(place, |_, _| ());
+    asks(me);
+    me.types("Payments wait longer");
+    me.press("Create");
+    me.sees_no("New merge requests");
+    me.press("Search or run a command");
+    me.types("wait longer");
+    me.comes_to("a request of each repository", |look| {
+        look.called("!1 Payments wait longer").len() == 2
+    });
+});
+
+everywhere!(a_repository_on_no_server_says_so, |place| {
+    let mut me = Person::at(place, |sb| {
+        let topic = topic(sb, &["api"]);
+        let url = "https://code.example/team/api.git";
+        sb.git(&topic.repos[0], &["remote", "set-url", "origin", url]);
+    });
+    me.goes_to("More");
+    me.goes_to("Merge requests");
+    me.sees("Connect GitLab or GitHub to see merge requests");
+    me.goes_to("Pipelines");
+    me.press("Connect…");
+    me.sees("Connections");
+});
+
+#[test]
+fn a_place_without_repositories_leads_to_them() {
+    let me = &mut Person::at(Place::Here, |_| ());
+    me.goes_to("More");
+    for page in ["Merge requests", "Pipelines"] {
+        me.goes_to(page);
+        me.sees("No repository");
+        me.press("Add a repository");
+        me.sees("Agents read them and never write there");
+        me.press("Close");
+    }
+}

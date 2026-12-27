@@ -328,7 +328,7 @@ impl Tasks {
         };
         let refused = (task.state == State::Stuck).then(|| allow(task, cx));
         let row = match refused.flatten() {
-            Some(button) => row.facts(button),
+            Some(button) => row.offers(button),
             None => row,
         };
         let row = match task.state {
@@ -491,6 +491,7 @@ pub(super) fn task_title(title: &str) -> String {
 fn line(task: &Task, list: &List, wait: Option<&Entry>, cx: &App) -> ListRow {
     let title = task_title(&task.title);
     let row = list_row(("mission.task", task.id as usize), title.clone()).tip(title);
+    let row = row.beside_text();
     let row = if wait.is_some() {
         row.leading(mark(MarkState::Waiting)).aside("Waits for you")
     } else {
@@ -551,6 +552,8 @@ fn open_worker(by: &str, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::{point, size};
+
     use super::*;
 
     fn list(states: &[State]) -> List {
@@ -578,5 +581,16 @@ mod tests {
         assert_eq!(to(4, 2), (Some(2), Some(Next)));
         assert_eq!(to(2, 1), (Some(3), Some(Later)));
         assert_eq!(neighbours(&list, &list.tasks[2]), [Some(1), Some(4)]);
+    }
+
+    #[test]
+    fn a_field_out_of_sight_is_scrolled_to_whole() {
+        let at =
+            |top: f32, height: f32| Bounds::new(point(px(0.), px(top)), size(px(9.), px(height)));
+        let by = |top| whole(at(top, 20.), at(100., 200.));
+        assert_eq!(
+            [by(80.), by(100.), by(280.), by(290.)].map(f32::from),
+            [-20., 0., 0., 10.]
+        );
     }
 }

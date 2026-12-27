@@ -109,7 +109,9 @@ impl RenderOnce for Checkbox {
             .children(reached)
             .child(tick(mark, c).rounded(radius::LETTER).children(ring))
             .child(small(self.label))
-            .when_some(self.tip, |b, t| b.tooltip(tip(t)))
+            .when_some(self.tip, |b, t| {
+                b.aria_description(t.clone()).tooltip(tip(t))
+            })
             .when_some(self.on_change, |b, f| {
                 b.on_change(move |to, _, window, cx| f(to == CheckboxState::Checked, window, cx))
             })

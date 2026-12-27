@@ -1,4 +1,3 @@
-use std::fs;
 use std::path::Path;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -86,7 +85,7 @@ fn capture(
     };
     let dir = backend::probe_dir()?;
     let copy = dir.path().join("index");
-    fs::copy(index, &copy)?;
+    crate::git::copy_index(Path::new(index), &copy)?;
     let mut env = env.clone();
     let alternate = objects.replace('\\', "\\\\").replace('"', "\\\"");
     env.vars.extend([
@@ -410,6 +409,8 @@ fn one_turn(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::git::testutil::Sandbox;
 

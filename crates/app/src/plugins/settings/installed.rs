@@ -1,16 +1,13 @@
 //! The plugins that are here: on or off, what each adds, its settings and what can be done to it.
 
-use std::path::PathBuf;
-
 use detached_core::adapters;
 use detached_core::plugins::catalog::Entry;
 use detached_core::plugins::{Plugin, Scope, State};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    div, prelude::FluentBuilder,
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div,
+    prelude::FluentBuilder,
 };
-use kernel::blocking;
 use kernel::settings::Settings;
 use kit::Tone;
 use kit::basis::{Icon, column, row};
@@ -73,13 +70,6 @@ fn section(id: &'static str, rows: impl IntoElement) -> impl IntoElement {
     div().id(id).test_support().child(rows)
 }
 
-fn open_folder(dir: PathBuf, cx: &mut App) {
-    let opened = blocking::run(cx, move || {
-        detached_core::api::open_folder(&dir.to_string_lossy())
-    });
-    crate::settings::notice_failure(opened, cx);
-}
-
 impl Page {
     fn act(
         &self,
@@ -129,7 +119,8 @@ impl Page {
         if self.scope.id().is_local() {
             let dir = p.dir.clone();
             acts.push(
-                of("folder", "Open folder").on_click(move |_, _, cx| open_folder(dir.clone(), cx)),
+                of("folder", "Open folder")
+                    .on_click(move |_, _, cx| crate::util::open_folder(dir.clone(), cx)),
             );
         }
         if !broken || p.has_source {

@@ -129,7 +129,7 @@ impl Render for NewPrivate {
                 button("tree.private.create", "Create")
                     .main()
                     .busy(self.busy)
-                    .disabled(empty_name)
+                    .grey(empty_name.then_some("Give it a name first"))
                     .on_click(cx.listener(|this, _, w, cx| this.create(w, cx))),
             )
     }

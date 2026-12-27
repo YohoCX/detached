@@ -7,6 +7,7 @@ use gpui_kit::{App, Context, Subscription};
 use kernel::calls::Scope;
 use kernel::repo::{self, Repo};
 use kernel::resource::Interest;
+use kernel::settings::Settings;
 use kernel::workset::{acceptance, has_commits_ahead};
 use kernel::workspace::{View, Workspace};
 
@@ -72,7 +73,7 @@ pub(super) struct BranchState {
 }
 
 pub(super) fn head_branch(scope: &Scope, repo: Option<&str>, cx: &App) -> String {
-    repo.and_then(|r| Repo::get_in(cx, scope.id(), r)?.status()?.branch.clone())
+    repo.and_then(|r| Repo::get_in(cx, scope.id(), r)?.branch())
         .unwrap_or_else(|| "HEAD".into())
 }
 
@@ -98,14 +99,11 @@ impl BranchState {
             }
             cx.notify();
         });
-        let _settings = cx.observe(
-            &kernel::settings::Settings::global(cx),
-            |this: &mut Self, _, cx| {
-                let scope = this.scope.clone();
-                this.jira.sync(&scope, cx);
-                cx.notify();
-            },
-        );
+        let _settings = Settings::observe_shown(cx, |this: &mut Self, cx| {
+            let scope = this.scope.clone();
+            this.jira.sync(&scope, cx);
+            cx.notify();
+        });
         let mut this = Self {
             scope,
             repo_scope,
@@ -167,7 +165,10 @@ impl BranchState {
             return;
         };
         let sets = w.sessions().iter().filter(|set| {
-            let here = |m: &Member| m.repo == main && m.state.usable() && has_commits_ahead(cx, m);
+            let here = |m: &Member| {
+                let shown = self.repo.as_ref() == Some(&m.path);
+                m.repo == main && m.state.usable() && (shown || has_commits_ahead(cx, m))
+            };
             set.visible() && set.members.iter().any(here)
         });
         let sets: Vec<_> = sets.cloned().collect();

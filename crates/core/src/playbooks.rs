@@ -289,14 +289,14 @@ fn read_bounded(path: &Path, label: &str) -> Result<String> {
         return Err(Error::Other(format!("{label} must be a Markdown file")));
     }
     if meta.len() > MAX_PLAYBOOK_BYTES {
-        return Err(Error::Other(format!("{label} is larger than 64 KiB")));
+        return Err(Error::Other(format!("{label} is larger than 64 KB")));
     }
     let mut bytes = Vec::new();
     fs::File::open(path)?
         .take(MAX_PLAYBOOK_BYTES + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_PLAYBOOK_BYTES {
-        return Err(Error::Other(format!("{label} is larger than 64 KiB")));
+        return Err(Error::Other(format!("{label} is larger than 64 KB")));
     }
     read_text(bytes, label)
 }
@@ -649,7 +649,7 @@ mod tests {
         let err = resolve("big-plugin:huge", Some(&sb.state), None, Some(&ws), true)
             .unwrap_err()
             .to_string();
-        assert!(err.contains("is larger than 64 KiB"), "{err}");
+        assert!(err.contains("is larger than 64 KB"), "{err}");
     }
 
     #[cfg(unix)]

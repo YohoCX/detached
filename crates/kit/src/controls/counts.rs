@@ -37,20 +37,20 @@ impl RenderOnce for Counts {
             of(self.added, "+", Tone::Good),
             of(self.removed, "\u{2212}", Tone::Bad),
         );
-        let line = row().flex_none();
         match self.columns {
             true => {
-                let col = |el| {
-                    div()
-                        .flex()
-                        .flex_none()
-                        .justify_end()
-                        .min_w(width::count())
-                        .children(el)
+                // Down to its number where the row is narrow.
+                let col = |n: usize, el| {
+                    let room = width::letters(n.to_string().len() + 1);
+                    let col = div().flex().justify_end().w(width::count().max(room));
+                    col.children(el)
                 };
-                line.gap(space::XS).child(col(added)).child(col(removed))
+                row()
+                    .gap(space::XS)
+                    .child(col(self.added, added))
+                    .child(col(self.removed, removed))
             }
-            false => line.gap(space::SM).children(added).children(removed),
+            false => row().flex_none().children(added).children(removed),
         }
     }
 }

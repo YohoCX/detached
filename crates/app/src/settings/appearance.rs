@@ -1,11 +1,13 @@
 //! Appearance: the theme, light or dark, how big the text is, what is behind the window.
 
-use detached_core::api;
+use std::path::Path;
+
+use detached_core::os;
 use detached_core::settings::{DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE};
 use gpui_kit::base::RadioGroup;
 use gpui_kit::{
     AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, div,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use kernel::blocking;
 use kit::Tone;
@@ -14,9 +16,10 @@ use kit::patterns::{said, setting, settings, settings_page, stepper, theme_tile}
 use kit::theme::file::File;
 use kit::tokens::space;
 
-use super::{ground, notice_failure};
+use super::ground;
 use crate::actions;
 use crate::appearance::{self, Mode};
+use crate::util::{notice_failure, outside};
 
 const MODES: [(Mode, &str); 3] = [
     (Mode::System, "System"),
@@ -48,11 +51,11 @@ pub(super) fn page(_: &mut Window, cx: &mut App) -> AnyView {
 
 fn open_folder(cx: &mut App) {
     let dir = kernel::core(cx).config_dir.join("themes");
-    let opened = blocking::run(cx, move || {
-        appearance::seed(&dir)?;
-        api::open_folder(&dir.to_string_lossy())
-    });
-    notice_failure(opened, cx);
+    let open = |dir: &Path| {
+        appearance::seed(dir)?;
+        os::open_path(dir)
+    };
+    notice_failure(outside(dir, open, cx), cx);
 }
 
 impl Page {
@@ -82,6 +85,7 @@ fn backgrounds(cx: &App) -> impl IntoElement + use<> {
     let motion = toggle("settings.ground.motion", "Motion")
         .on(now.motion && !still)
         .disabled(still)
+        .when(still, |t| t.tip("This background does not move"))
         .on_change(|on, _, cx| {
             let mut to = ground::background(cx);
             to.motion = on;
@@ -117,19 +121,38 @@ impl Render for Page {
             .on_pick(|n, _, cx| appearance::set_mode(MODES[n].0, cx));
         let percent = appearance::text_size(cx);
         let size: SharedString = format!("{percent}%").into();
-        let act = |id: &'static str, label: &'static str, on: bool| {
+        let act = |id: &'static str, label: &'static str, on: bool, why: &'static str| {
             button(id, label)
                 .disabled(!on)
+                .when(!on, |b| b.tip(why))
                 .on_click(move |_, window, cx| actions::dispatch(window, cx, id))
         };
         let step = stepper(
             "settings.textSize",
             size,
-            act("text.decrease", "−", percent > MIN_TEXT_SIZE),
-            act("text.increase", "+", percent < MAX_TEXT_SIZE),
+            act(
+                "text.decrease",
+                "−",
+                percent > MIN_TEXT_SIZE,
+                "It cannot be smaller",
+            ),
+            act(
+                "text.increase",
+                "+",
+                percent < MAX_TEXT_SIZE,
+                "It cannot be larger",
+            ),
         );
         let text = setting("settings.text", "Text size")
-            .control(act("text.reset", "Reset", percent != DEFAULT_TEXT_SIZE).quiet())
+            .control(
+                act(
+                    "text.reset",
+                    "Reset",
+                    percent != DEFAULT_TEXT_SIZE,
+                    "It is the usual size",
+                )
+                .quiet(),
+            )
             .control(step);
         let pinches = ["Enlarge the picture", "Change the text size"];
         let pinch = segmented("settings.pinch", "Pinch", pinches)

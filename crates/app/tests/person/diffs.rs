@@ -1,0 +1,316 @@
+//! What a repository changed, file by file and line by line.
+
+use std::fs;
+use std::path::PathBuf;
+
+use detached_core::git::runner::{Kind, Opts, run};
+use detached_core::git::testutil::Sandbox;
+
+use gpui_kit::test::ElementSnapshot;
+
+use crate::common;
+use crate::common::mission::topic;
+use crate::hand::{Look, Person, Place, everywhere};
+
+/// A picture of one dot.
+fn dot(color: [u8; 3]) -> Vec<u8> {
+    [b"P6\n1 1\n255\n", &color[..]].concat()
+}
+
+fn numbers(changed: &[usize]) -> String {
+    let line = |n| match changed.contains(&n) {
+        true => format!("number {n} changed\n"),
+        false => format!("number {n}\n"),
+    };
+    (1..=200).map(line).collect()
+}
+
+/// `api` on the branch `work`, over `main`, with a commit of its own and more not committed.
+fn seed(sb: &Sandbox) -> PathBuf {
+    let api = common::pushed(sb, "api");
+    let git = |args: &[&str]| _ = sb.git(&api, args);
+    fs::write(api.join("dot.ppm"), dot([255, 0, 0])).unwrap();
+    let files = [
+        ("gone.txt", "gone\n".into()),
+        ("long.txt", numbers(&[])),
+        ("old.txt", "one\ntwo\nthree\nfour\n".into()),
+    ];
+    common::write(&api, files);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "Begin"]);
+    git(&["tag", "v1"]);
+    git(&["checkout", "-qb", "work"]);
+    sb.commit(&api, "first.txt", "first\n", "First");
+    git(&["branch", "middle"]);
+    git(&["mv", "old.txt", "new.txt"]);
+    fs::remove_file(api.join("gone.txt")).unwrap();
+    fs::write(api.join("dot.ppm"), dot([0, 0, 255])).unwrap();
+    let files = [
+        ("long.txt", &*numbers(&[5, 150])),
+        ("part_10.txt", "ten\n"),
+        ("part_2.txt", "two\n"),
+    ];
+    common::write(&api, files);
+    api
+}
+
+fn opens(me: &mut Person) {
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press_tab("Changes");
+}
+
+everywhere!(changes_say_what_became_of_each_file, |place| {
+    let me = &mut Person::at(place, |sb| _ = seed(sb));
+    opens(me);
+    me.sees_over("gone.txt", "long.txt");
+    me.sees_over("part_2.txt", "part_10.txt");
+    let says = |me: &mut Person, file: &str, words: &str| {
+        me.press(file);
+        me.sees(words);
+    };
+    says(me, "gone.txt", "gone.txt, 0 added, 1 removed");
+    says(me, "long.txt", "long.txt, 2 added, 2 removed");
+    says(me, "new.txt", "api / new.txt, was old.txt");
+    says(me, "dot.ppm", "Before");
+    me.sees("Now");
+    me.key("j");
+    me.sees("gone.txt, 0 added, 1 removed");
+    me.key("k");
+    me.sees("Before");
+    me.key("escape");
+    me.sees_no("Before");
+});
+
+everywhere!(changes_are_since_where_one_says, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let api = seed(sb);
+        let tree = sb.git(&api, &["rev-parse", "HEAD^{tree}"]);
+        let alone = sb.git(&api, &["commit-tree", &tree, "-m", "Alone"]);
+        sb.git(&api, &["tag", "alone", &alone]);
+    });
+    opens(me);
+    me.sees("part_2.txt");
+    me.sees_no("first.txt");
+    me.press("Against main");
+    me.sees("first.txt");
+    let with = |me: &mut Person, typed: &str| {
+        me.press("Compare with another branch or commit");
+        me.types(typed);
+    };
+    with(me, "nowhere");
+    me.sees("There is no nowhere here");
+    me.cannot("Compare with nowhere");
+    me.key("escape");
+    with(me, "alone");
+    me.sees("alone has no commit in common with the work");
+    me.key("escape");
+    with(me, "middle");
+    me.press_line("middle");
+    me.sees("Against middle");
+    me.sees_no("first.txt");
+    with(me, "v1");
+    me.press_line("Compare with v1");
+    me.sees("Against v1");
+    me.sees("first.txt");
+    me.writes("api", "later.txt", "later\n");
+    me.sees("later.txt");
+});
+
+everywhere!(a_diff_is_walked_and_shown_in_one_column_or_two, |place| {
+    let me = &mut Person::at(place, |sb| _ = seed(sb));
+    me.sizes(1600., 900.);
+    opens(me);
+    me.press("long.txt");
+    me.sees("number 5 changed");
+    me.key("f7");
+    me.sees("number 150 changed");
+    me.key("f7");
+    me.sees("number 5 changed");
+    me.press("Open in a tab of its own");
+    me.sees("1 of 2");
+    me.key("shift-f7");
+    me.sees("2 of 2");
+    me.sees("number 150 changed");
+    me.writes("api", "long.txt", &numbers(&[5, 150, 152]));
+    me.sees("number 152 changed");
+    me.sees("2 of 3");
+    let columns = |me: &mut Person, line, n| {
+        me.comes_to(&format!("not {n} columns"), |look| {
+            let same = |e: &&ElementSnapshot| e.label() == Some(line);
+            look.things.iter().filter(same).count() == n
+        });
+    };
+    columns(me, "number 149", 2);
+    me.press("Unified");
+    columns(me, "number 149", 1);
+    me.restarts();
+    opens(me);
+    me.press("long.txt");
+    me.press("Open in a tab of its own");
+    columns(me, "number 7", 1);
+});
+
+everywhere!(changes_that_cannot_be_read_say_why, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| of = Some(topic(sb, &["api", "web"])));
+    let tree = &of.unwrap().trees[1];
+    me.press("Retry payments");
+    me.press_tab("Changes");
+    me.sees("Against main");
+    let index = me.sb.git(tree, &["rev-parse", "--git-path", "index"]);
+    let index = tree.join(index);
+    let was = fs::read(&index).unwrap();
+    fs::write(&index, "broken").unwrap();
+    me.sees("web: ");
+    fs::write(&index, was).unwrap();
+    me.tries("Try again");
+    me.sees_no("web: ");
+    let back = |look: &Look| look.called("src/retry.rs").len() == 2;
+    me.comes_to("its changes are not back", back);
+});
+
+everywhere!(a_file_that_conflicts_shows_both_sides, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let api = common::pushed(sb, "api");
+        sb.git(&api, &["checkout", "-qb", "side"]);
+        sb.commit(&api, "README.md", "side\n", "Side");
+        sb.git(&api, &["checkout", "-q", "main"]);
+        sb.commit(&api, "README.md", "main\n", "Main");
+        // Exits 1 on the conflict.
+        let merge = ["merge", "side"];
+        run(&sb.state.env(), &api, &merge, Kind::Write, Opts::default()).unwrap();
+    });
+    opens(me);
+    me.sees("conflict");
+    me.press("README.md");
+    me.sees("It has conflicts to resolve.");
+    me.press("Open it");
+    me.sees("This file has merge conflicts.");
+    me.finds_written(">>>>>>> side");
+});
+
+/// What one saw last stays while the machine is away.
+#[test]
+fn changes_stay_while_their_machine_is_away() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = seed(sb));
+    opens(me);
+    me.press("long.txt");
+    me.sees("number 5 changed");
+    me.loses_the_line();
+    me.sees("Reconnecting to Home");
+    me.sees("number 5 changed");
+    me.sees("part_2.txt");
+    me.writes("api", "later.txt", "later\n");
+    me.has_the_line_again();
+    me.sees("later.txt");
+}
+
+everywhere!(changed_files_open_beside_each_other, |place| {
+    let me = &mut Person::at(place, |sb| _ = topic(sb, &["api", "web"]));
+    me.sizes(1500., 900.);
+    let tree = me.tree("retry");
+    for n in [1, 2, 3] {
+        fs::write(tree.join(format!("part_{n}.txt")), "new\n").unwrap();
+    }
+    me.press("Retry payments");
+    me.shows_the_panel();
+    me.press_tab("Changes");
+    me.sees("part_3.txt");
+    let tabs = |me: &mut Person, want: &[&str]| {
+        me.comes_to(&format!("the tabs are not {want:?}"), |look| {
+            let is = |e: &&ElementSnapshot| e.label().is_some_and(|l| l.starts_with("part_"));
+            let mut all: Vec<_> = (look.things.iter())
+                .filter(|e| e.role() == Some(gpui_kit::Role::Tab))
+                .filter(is)
+                .collect();
+            all.sort_by_key(|e| e.bounds().origin.x);
+            all.iter()
+                .filter_map(|e| e.label())
+                .eq(want.iter().copied())
+        });
+    };
+    me.press("part_1.txt");
+    tabs(me, &["part_1.txt"]);
+    me.press("part_2.txt");
+    tabs(me, &["part_2.txt"]);
+    me.press_twice("part_1.txt");
+    me.press("part_3.txt");
+    tabs(me, &["part_1.txt", "part_3.txt"]);
+    me.press("Hide the list");
+    me.sees_no("part_2.txt");
+    me.drags_to("part_3.txt", "part_1.txt");
+    tabs(me, &["part_3.txt", "part_1.txt"]);
+    me.press("Close part_1.txt");
+    me.press("Close part_3.txt");
+    tabs(me, &[]);
+});
+
+everywhere!(a_file_is_compared_with_what_was_committed, |place| {
+    let me = &mut Person::at(place, |sb| _ = seed(sb));
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press("new.txt");
+    me.key("secondary-d");
+    me.sees("new.txt (diff)");
+    me.sees("From old.txt · HEAD ↔ Working tree");
+});
+
+everywhere!(a_changed_file_is_opened_copied_and_followed_back, |place| {
+    let me = &mut Person::at(place, |sb| _ = seed(sb));
+    opens(me);
+    me.menu_of("long.txt");
+    me.press("Copy path");
+    me.has_copied("long.txt");
+    me.menu_of("long.txt");
+    me.press("Edit");
+    me.finds_written("number 5 changed");
+    me.press_tab("Changes");
+    me.menu_of("long.txt");
+    me.press("File history");
+    me.sees("1 commit");
+    me.sees("Begin");
+});
+
+everywhere!(
+    without_a_main_branch_one_says_what_to_compare_with,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            let api = common::repo(sb, "api");
+            sb.git(&api, &["branch", "-m", "trunk"]);
+        });
+        opens(me);
+        me.press("Against main");
+        me.sees("api: no default branch found");
+        me.press("Compare with another branch or commit");
+        me.press_line("trunk");
+        me.sees("Nothing has changed yet.");
+        me.sees_no("no default branch found");
+    }
+);
+
+everywhere!(
+    from_a_file_that_was_committed_one_goes_to_those_beside_it,
+    |place| {
+        let me = &mut Person::at(place, |sb| _ = seed(sb));
+        opens(me);
+        let commits = |me: &mut Person, file: &str| {
+            let api = me.sb.path("repos/api");
+            me.sb.git(&api, &["add", file]);
+            me.sb.git(&api, &["commit", "-qm", "Keep it", "--", file]);
+            let row = |e: &ElementSnapshot| {
+                e.role() == Some(gpui_kit::Role::ListItem) && e.label() == Some(file)
+            };
+            let gone = |look: &Look| !look.things.iter().any(row);
+            me.comes_to("it is still in the list", gone);
+        };
+        me.press("part_2.txt");
+        me.sees("api / part_2.txt");
+        commits(me, "part_2.txt");
+        me.key("j");
+        me.sees("api / part_10.txt");
+        commits(me, "part_10.txt");
+        me.key("k");
+        me.sees("api / new.txt, was old.txt");
+    }
+);

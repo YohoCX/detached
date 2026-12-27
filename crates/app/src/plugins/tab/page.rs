@@ -68,7 +68,8 @@ impl View {
             let id = action.id.clone();
             let name = SharedString::from(format!("plugin.action.{id}"));
             button(name, action.title.clone())
-                .disabled(self.busy || action.needs_row() && picked.is_none())
+                .disabled(self.busy)
+                .grey((action.needs_row() && picked.is_none()).then_some("Select a row first"))
                 .on_click(cx.listener(move |v, _: &ClickEvent, window, cx| v.act(&id, window, cx)))
         });
         let open = tab.url.as_deref().map(|field| {

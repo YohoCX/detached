@@ -8,6 +8,7 @@ use detached_core::error::Error;
 use detached_core::host::Op;
 use detached_core::processes::{Definition, Entry, Unusable, gate, scripts::Candidate};
 use detached_core::secrets::{self, Profiles};
+use detached_core::settings::repo_defaults;
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, ClickEvent, Context, Div, ElementId, EntityId,
@@ -28,7 +29,7 @@ use kit::controls::{Button, button};
 use kit::patterns::{banner, empty};
 use kit::tokens::{height, space, width};
 
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 use crate::dock::{self, DocKind};
 use crate::pages;
 use crate::panel::{self, Shelf, ToolSpec};
@@ -73,22 +74,14 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     };
     crate::repos::register_tab(cx, tab);
     dock::register_doc(cx, "process", ProcessDoc);
-    vec![actions::register(
-        cx,
-        "room.processes",
-        "Processes",
-        Group::View,
-        |w, cx| pages::over(pages::Page::new(pages::PROCESSES), w, cx),
-    )]
+    vec![actions::register(cx, "room.processes", |w, cx| {
+        pages::over(pages::Page::new(pages::PROCESSES), w, cx)
+    })]
 }
 
 struct ProcessDoc;
 
 impl DocKind for ProcessDoc {
-    fn category(&self, _: &Doc) -> &'static str {
-        "code"
-    }
-
     fn view(&self, doc: &mut Doc, _: bool, w: &mut Window, cx: &mut App) -> AnyView {
         let repo = doc.repo().map(String::from);
         cx.new(|cx| Processes::new(w, repo, cx)).into()
@@ -211,7 +204,7 @@ impl Processes {
             job: 0,
             watched_log: None,
             _workspace: Workspace::observe(cx, |this: &mut Self, cx| this.follow(cx)),
-            _settings: cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
+            _settings: Settings::observe_shown(cx, |_, cx| cx.notify()),
             _runs: procs::observe_runs(cx),
         };
         this.follow(cx);
@@ -401,14 +394,19 @@ impl Processes {
     }
 
     fn profiles(&self, cx: &App) -> Profiles {
-        let mut profiles: Profiles = Settings::in_scope(cx, self.scope.id())
+        let settings = Settings::in_scope(cx, self.scope.id());
+        let mut profiles: Profiles = settings
             .and_then(|s| s.block(secrets::BLOCK))
             .unwrap_or_default();
+        let shared = settings.zip(self.repo.as_ref()).map(|(s, repo)| {
+            let of = repo_defaults::effective(s, &self.scope.id().workspace, repo);
+            of.environments.value
+        });
         let layers = self
             .env_overrides
             .as_ref()
             .and_then(|r| r.read(cx).value.as_ref());
-        for (profile, added) in layers.into_iter().flatten().flatten() {
+        for (profile, added) in shared.iter().chain(layers.into_iter().flatten()).flatten() {
             let names = profiles.entry(profile.clone()).or_default();
             names.extend(added.iter().cloned());
             names.sort_unstable();

@@ -16,8 +16,8 @@ use detached_core::types::{self, FileChange, Hunk, MergeRequest, MrAction, MrSta
 use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, div, px, relative,
+    ParentElement, Pixels, Render, ScrollHandle, SharedString, Size, StatefulInteractiveElement,
+    Styled, Subscription, Task, Window, div, relative,
 };
 use kernel::activity::{Activity, Level};
 use kernel::calls::{ForgeEdit, MrComparison, MrDetail, Scope};
@@ -25,15 +25,15 @@ use kernel::forge;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::ui_state;
-use kernel::workspace::{self, Workspace};
+use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, column, list_keys, scroll};
-use kit::controls::{AreaState, FieldEvent, FieldState, button};
+use kit::controls::{AreaState, FieldEvent, FieldState, button, fill};
 use kit::diff::Line;
 use kit::frame::split;
 use kit::markdown::Markdown;
 use kit::patterns::{ListRow, banner, empty};
-use kit::tokens::{height, space, width};
+use kit::tokens::{space, width};
 
 use super::merge::MergeWidget;
 use super::mr::{bare_title, links, number};
@@ -41,11 +41,13 @@ use super::thread::{DraftKey, Thread};
 use super::{Pipelines, failed};
 use crate::files::{DiffView, Links, markdown_options};
 use crate::history::CommitDetails;
+use crate::sizes;
 use crate::util::first_line;
 use review::PendingReview;
 
 /// How wide the list of files or commits was left.
 const LIST: &str = "size.mr.list";
+const UNDER: &str = "size.mr.under";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -112,7 +114,7 @@ pub struct MrPage {
     list: FocusHandle,
     list_scroll: ScrollHandle,
     /// Of the page: a narrow one has the list over what is picked.
-    width: Pixels,
+    size: Size<Pixels>,
     _hunks: Task<()>,
     _typed: [Subscription; 2],
 }
@@ -162,7 +164,7 @@ impl MrPage {
                 .auto_grow(2, 8)
                 .placeholder("Review summary");
             if let Some(pending) = &pending_review {
-                text.set_value(&pending.summary, window, cx);
+                fill(&mut text, &pending.summary, window, cx);
             }
             text
         });
@@ -228,7 +230,7 @@ impl MrPage {
             find,
             list: cx.focus_handle().tab_stop(true),
             list_scroll: ScrollHandle::new(),
-            width: Pixels::ZERO,
+            size: Size::default(),
             _hunks: Task::ready(()),
             _typed: [typed, found],
         }
@@ -416,7 +418,7 @@ impl MrPage {
         picked: impl IntoElement,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let (wide, count) = (self.width >= width::letters(90), rows.len());
+        let (wide, count) = (self.size.width >= width::letters(90), rows.len());
         let step = cx.processor(move |this: &mut Self, to: usize, window, cx| {
             window.focus(&this.list, cx);
             this.list_scroll.scroll_to_item(to + 1);
@@ -426,28 +428,15 @@ impl MrPage {
         let list = div().size_full().track_focus(&self.list).child(list);
         let list = list_keys(at, count, &self.list, step).on(list);
         if !wide {
-            return column()
-                .size_full()
-                .gap(space::SM)
-                .child(
-                    div()
-                        .flex_none()
-                        .h(height::control() * (count + 1) as f32)
-                        .max_h(relative(0.35))
-                        .child(list),
-                )
-                .child(div().flex_1().min_h_0().child(picked))
+            let size = sizes::size(UNDER, relative(0.65), cx);
+            return split("mr.split", size, list, picked, sizes::keep(UNDER))
+                .below()
                 .into_any_element();
         }
-        let size = workspace::kept::<f32>(LIST, cx).map_or(width::letters(34), px);
-        let page = cx.weak_entity();
-        split("mr.split", size, picked, list, move |size, _, cx| {
-            workspace::keep(LIST, f32::from(size), cx);
-            page.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .first()
-        .least(width::letters(40), width::letters(20))
-        .into_any_element()
+        let size = sizes::size(LIST, width::letters(34), cx);
+        split("mr.split", size, picked, list, sizes::keep(LIST))
+            .first()
+            .into_any_element()
     }
 
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -494,11 +483,11 @@ impl Render for MrPage {
             .gap_0()
             .px(space::XS)
             .on_prepaint(move |bounds, _, cx| {
-                if page.read(cx).width != bounds.size.width {
+                if page.read(cx).size != bounds.size {
                     let page = page.clone();
                     cx.defer(move |cx| {
                         page.update(cx, |page, cx| {
-                            page.width = bounds.size.width;
+                            page.size = bounds.size;
                             cx.notify();
                         });
                     });

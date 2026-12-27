@@ -31,8 +31,17 @@ git -C "$root" ls-files -z --cached --others --exclude-standard -- . ':!target' 
     COPYFILE_DISABLE=1 tar -C "$root" --no-xattrs --null -T - -cf "$archive"
 
 image=docker.io/library/ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
-set -- --rm --init -i -e "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3}" \
-    -e "RUST_TEST_THREADS=${RUST_TEST_THREADS:-3}"
+set -- --rm --init -i -e "RUST_TEST_THREADS=${RUST_TEST_THREADS:-3}"
+total=$(docker info --format '{{.MemTotal}}')
+# A build that takes too much must not end the other containers.
+set -- "$@" --memory "$((total * 4 / 5))" --memory-swap -1
+if ((total < 8 * 1024 ** 3)); then
+    # The linker of the app's tests fits in Docker's default 4 GB only alone and without debug info.
+    set -- "$@" -e "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-1}" -e CARGO_PROFILE_DEV_DEBUG=0 \
+        -e RUSTFLAGS=-Clink-arg=-fuse-ld=lld
+else
+    set -- "$@" -e "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3}"
+fi
 if [[ -n "${DOCKER_PLATFORM:-}" ]]; then
     set -- "$@" --platform "$DOCKER_PLATFORM"
 fi
@@ -52,7 +61,7 @@ docker run "$@" "$image" bash -euc '
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
     apt-get install -y --no-install-recommends build-essential ca-certificates curl git jq \
-        libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libzstd-dev \
+        libfontconfig-dev lld libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libzstd-dev \
         libvulkan1 mesa-utils mesa-vulkan-drivers pciutils pkg-config procps python3 vulkan-tools \
         x11-utils x11-xserver-utils xauth xvfb xz-utils zsh
 
