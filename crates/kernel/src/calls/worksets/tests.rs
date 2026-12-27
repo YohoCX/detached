@@ -244,17 +244,21 @@ fn remote_assembly_rechecks_the_preview_and_publishes_in_its_own_workspace(
         let launch = host.read(|cx| {
             crate::blocking::run(cx, move || {
                 let mut cmd = CommandBuilder::new("/bin/sh");
-                cmd.args(["-c", "read line"]);
-                registry.open_shell(workspace, cwd, Some(cmd), None)
+                cmd.args(["-ic", "sleep 60; :"]);
+                registry.open_shell(crate::pty::Place::new(workspace, cwd), Some(cmd), None)
             })
         });
         let pty = executor.block_test(launch).unwrap();
+        let tree = assembled.members[0].path.as_str();
+        detached_core::testutil::eventually("the command runs", || {
+            ptys.at_work_in(&[tree]).as_deref() == Some("sleep")
+        });
         assert!(
             executor
                 .block_test(archive())
                 .unwrap_err()
                 .to_string()
-                .contains("a shell is open")
+                .contains("sleep is running in the terminal")
         );
         ptys.close(&scope.id().workspace, pty).unwrap();
     }

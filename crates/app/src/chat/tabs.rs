@@ -8,13 +8,13 @@ use gpui_kit::{
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription,
     SystemNotification, Window, div,
 };
-use kernel::calls::{Machine, ScopeId};
+use kernel::calls::{Machine, OpenChat, ScopeId};
 use kernel::chat::{self as model, Chat, Chats, State};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 use kit::controls::{State as Mark, mark};
 
-use super::open::{fresh_session_chat, tab_session};
+use super::open::{fresh_session_chat, opening, tab_session};
 use super::view;
 use crate::dock::{self, DocKind};
 use crate::util::first_line;
@@ -204,6 +204,26 @@ pub(crate) fn attach_external_doc(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let w = Workspace::get(cx);
+    if !w.scope().id().is_local() && session_primary(cx).is_none() {
+        let (scope, workset) = (w.scope().clone(), w.session_id().into());
+        let open = OpenChat::New {
+            workset,
+            repo: None,
+            prompt: None,
+        };
+        let opened = opening(scope, open, None, cx);
+        let attach = async move |cx: &mut gpui_kit::AsyncWindowContext| {
+            if opened.await {
+                _ = cx.update(|window, cx| {
+                    if session_primary(cx).is_some() {
+                        attach_external_doc(doc, window, cx);
+                    }
+                });
+            }
+        };
+        return crate::spawn_window(window, cx, attach).detach();
+    }
     let mut text = String::new();
     if let Some(url) = &doc.url {
         text.push_str(&format!("<!-- Source: {} ({url}) -->\n", doc.provider_name));
@@ -422,9 +442,6 @@ pub(crate) fn title_with_topic(repo: &str, topic: Option<&str>, cx: &App) -> Sha
 pub(super) struct ChatDocs;
 
 impl DocKind for ChatDocs {
-    fn category(&self, _: &Doc) -> &'static str {
-        "chats"
-    }
     fn view(&self, doc: &mut Doc, _: bool, window: &mut Window, cx: &mut App) -> AnyView {
         let Doc::Chat { repo, n } = doc else {
             unreachable!()

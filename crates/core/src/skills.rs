@@ -432,7 +432,7 @@ fn read_bounded(path: &Path, label: &str) -> Result<String> {
         .read_to_end(&mut buf)?;
     if buf.len() > MAX_FILE_BYTES {
         return Err(Error::Other(format!(
-            "{label} exceeds the {} KiB limit",
+            "{label} exceeds the {} KB limit",
             MAX_FILE_BYTES / 1024
         )));
     }
@@ -529,7 +529,7 @@ pub fn read_file(skill: &Skill, path: &str) -> Result<Option<String>> {
     if let Some(bytes) = files.get(&rel) {
         if bytes.len() > MAX_FILE_BYTES {
             return Err(Error::Other(format!(
-                "{path} exceeds the {} KiB limit",
+                "{path} exceeds the {} KB limit",
                 MAX_FILE_BYTES / 1024
             )));
         }
@@ -973,7 +973,7 @@ mod tests {
         put(&sb.path("claude/skills/big/SKILL.md"), &huge);
         let s_big = Skills::load_in(&sb.state, None, None).unwrap();
         let big = s_big.active().find(|s| s.name == "big").unwrap();
-        assert!(body(big).unwrap_err().to_string().contains("64 KiB"));
+        assert!(body(big).unwrap_err().to_string().contains("64 KB"));
 
         // A large sibling asset does not stop reading or searching an unhashed skill's SKILL.md.
         put(&sb.path("claude/skills/media/SKILL.md"), "Media helper.");
@@ -993,7 +993,7 @@ mod tests {
             read_file(media, "big.bin")
                 .unwrap_err()
                 .to_string()
-                .contains("64 KiB")
+                .contains("64 KB")
         );
 
         put(&outline.path.join("SKILL.md"), "tampered after accept");

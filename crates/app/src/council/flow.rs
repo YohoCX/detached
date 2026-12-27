@@ -55,7 +55,6 @@ pub struct Link {
     pub target: usize,
     pub from: (f32, f32),
     pub to: (f32, f32),
-    pub agent: Option<usize>,
 }
 
 pub struct Layout {
@@ -153,7 +152,7 @@ pub fn layout(run: &Run, width: f32) -> Layout {
                 agent(f),
                 Some(o.verdict.clone()),
             );
-            pairs.push((merged[i], verdict, agent(f)));
+            pairs.push((merged[i], verdict));
         }
     }
     let verified: Vec<_> = if run.stages.verified.is_empty() {
@@ -167,7 +166,7 @@ pub fn layout(run: &Run, width: f32) -> Layout {
         let f = &run.stages.raw[i];
         for (a, p) in run.participants.iter().enumerate() {
             if f.sources.contains(&p.name) {
-                pairs.push((agents[a], raws[i], Some(a)));
+                pairs.push((agents[a], raws[i]));
             }
         }
         let lineage = run.stages.lineage.iter().find(|l| l.raw == i);
@@ -210,28 +209,26 @@ pub fn layout(run: &Run, width: f32) -> Layout {
             if let Some(v) = fallback {
                 let verdict = add(3, row, Some(v), agent(f), v.verdict.clone());
                 shown.push((v.id.clone(), node));
-                pairs.push((node, verdict, agent(f)));
+                pairs.push((node, verdict));
             }
             node
         });
-        pairs.push((raws[i], target, agent(f)));
+        pairs.push((raws[i], target));
     }
     if !run.stages.merged_available {
-        for f in verified
-            .iter()
-            .filter(|f| !shown.iter().any(|(id, _)| id == &f.id))
-        {
+        let judged = run.stages.outcomes.iter().map(|o| &o.finding.id);
+        let told: Vec<_> = shown.iter().map(|(id, _)| id).chain(judged).collect();
+        for f in verified.iter().filter(|f| !told.contains(&&f.id)) {
             add(3, next as f32, Some(f), agent(f), f.verdict.clone());
             next += 1;
         }
     }
-    for (source, target, agent) in pairs {
+    for (source, target) in pairs {
         layout.edges.push(Link {
             source,
             target,
             from: layout.nodes[source].rect.right(),
             to: layout.nodes[target].rect.left(),
-            agent,
         });
     }
     layout
@@ -431,4 +428,82 @@ pub(super) fn render(run: &Run, picked: Option<usize>, cx: &Context<round::RunVi
                 .child(chart),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    fn round() -> Run {
+        let of = "../core/tests/fixtures/revmux/agent-host-plan/16-codex";
+        detached_core::council::import(&Path::new(env!("CARGO_MANIFEST_DIR")).join(of)).unwrap()
+    }
+
+    #[test]
+    fn a_verdict_stands_once_when_no_stage_has_merged() {
+        let mut run = round();
+        run.stages.merged_available = false;
+        assert!(!run.stages.outcomes.is_empty());
+        let nodes = layout(&run, 600.)
+            .nodes
+            .into_iter()
+            .filter(|n| n.column == 3);
+        let mut ids: Vec<_> = nodes.map(|n| n.finding.unwrap().id).collect();
+        let all = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), all);
+    }
+
+    #[test]
+    fn lines_run_between_neighbors_and_verdicts_stand_level() {
+        let run = round();
+        for synthesis in [true, false] {
+            let mut run = run.clone();
+            if !synthesis {
+                run.stages.merged_available = false;
+                run.stages.merged.clear();
+                run.stages.outcomes.clear();
+                for lineage in &mut run.stages.lineage {
+                    lineage.merged = None;
+                }
+            }
+            for width in [600., 1800.] {
+                let graph = layout(&run, width);
+                assert!(!graph.edges.is_empty(), "{:?}", run.warnings);
+                assert!(graph.width >= width);
+                for edge in &graph.edges {
+                    let source = &graph.nodes[edge.source];
+                    let target = &graph.nodes[edge.target];
+                    assert_eq!(edge.from, source.rect.right());
+                    assert_eq!(edge.to, target.rect.left());
+                    assert_eq!(target.column, source.column + 1);
+                    assert!((edge.to.0 - edge.from.0 - 64.).abs() < 0.001);
+                    if target.column == 3 {
+                        assert_eq!(source.rect.y, target.rect.y);
+                        assert_eq!(edge.from.1, edge.to.1);
+                    }
+                }
+                let raw: Vec<_> = graph.nodes.iter().filter(|n| n.column == 1).collect();
+                assert!(raw.windows(2).all(|pair| pair[0].agent <= pair[1].agent));
+                for node in graph.nodes.iter().filter(|n| n.column == 0) {
+                    let name = &run.participants[node.agent.unwrap()].name;
+                    let centers: Vec<_> = raw
+                        .iter()
+                        .filter(|n| n.finding.as_ref().unwrap().sources.contains(name))
+                        .map(|n| n.rect.left().1)
+                        .collect();
+                    if let (Some(first), Some(last)) = (centers.first(), centers.last()) {
+                        assert_eq!(node.rect.left().1, (first + last) / 2.);
+                    }
+                }
+                for node in &graph.nodes {
+                    assert!(node.rect.w >= 240.);
+                    assert!(node.rect.y + node.rect.h <= graph.height);
+                }
+            }
+        }
+    }
 }

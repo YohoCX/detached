@@ -122,13 +122,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_checkout_picker(cx, |title, writable, f, w, cx| {
         choose_checkout_in(title, writable, f, w, cx);
     });
-    vec![actions::register(
-        cx,
-        "keymap.sheet",
-        "Keyboard shortcuts",
-        actions::Group::View,
-        shortcuts::toggle,
-    )]
+    vec![actions::register(cx, "keymap.sheet", shortcuts::toggle)]
 }
 
 /// The palette, drawn over the window while open; it registers the palette actions.

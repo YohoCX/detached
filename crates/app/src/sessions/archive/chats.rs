@@ -70,7 +70,7 @@ impl Chats {
                 scope.clone(),
                 format!("chat.archive:{}:{folders:?}:{archived:?}", provider.id),
                 kernel::session::history_policy(),
-                vec![On::ChatHistory],
+                vec![On::ChatHistory, On::Turns],
                 move |scope, cx| {
                     let (folders, archived) = query.clone();
                     scope.chat_archive(cx, provider.id.into(), folders, archived)
@@ -119,6 +119,10 @@ impl Chats {
             (None, Some(home)) => home == MAIN,
             (_, None) => self.folders.contains(folder),
         }
+    }
+
+    pub(super) fn retry(&self, cx: &mut App) {
+        self.past.iter().for_each(|(_, read)| read.refresh(cx));
     }
 
     pub(super) fn errors(&self, cx: &App) -> Vec<String> {

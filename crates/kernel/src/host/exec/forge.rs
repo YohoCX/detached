@@ -238,7 +238,7 @@ fn pipeline_status(s: &PipelineStatus) -> &'static str {
         PipelineStatus::Running => "RUNNING",
         PipelineStatus::Success => "SUCCESS",
         PipelineStatus::Failed => "FAILED",
-        PipelineStatus::Canceled => "CANCELED",
+        PipelineStatus::Cancelled => "CANCELLED",
         PipelineStatus::Skipped => "SKIPPED",
         PipelineStatus::Manual => "MANUAL",
     }

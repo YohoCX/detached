@@ -15,10 +15,10 @@ use kernel::workspace::Workspace;
 
 use super::state::CreatingMission;
 use super::tabs::{find, next_owned_number, open, owned_here, registered, session_tabs, tabs};
-use crate::dock;
+use crate::dock::{self, add_chat, panel_alone};
 use crate::pages::{self, Work};
 pub(super) use control::active_stoppable;
-pub(crate) use control::{answer, command, connected, route, stop, try_command};
+pub(crate) use control::{answer, command, confirm_stop, connected, route, stop, try_command};
 pub(super) use ended::bring_back;
 
 /// The local chat on `repo` numbered `n`, made for its owner by `owner_of` when there is none.
@@ -227,14 +227,29 @@ fn open_chat_with(scope: Scope, open: OpenChat, draft: Option<String>, cx: &mut 
     opening(scope, open, draft, cx).detach();
 }
 
-/// Where the person is, whom a chat that comes late from a host must not take away.
-fn place(cx: &App) -> (ScopeId, String, Option<pages::Page>) {
+/// Where the person is, whom a chat that comes late must not take away.
+type At = (ScopeId, String, Option<pages::Page>);
+
+fn come(chat: &Entity<Chat>, shows: bool, from: &At, now: &At, cx: &mut App) {
+    if shows && !panel_alone(cx) {
+        show_chat(chat, cx);
+    } else if now.0 == from.0 && now.1 == from.1 {
+        add_chat(chat_doc(chat, cx), cx);
+    }
+}
+
+fn place(cx: &App) -> At {
     let w = Workspace::get(cx);
     let page = crate::window::main_window(cx).map(|w| pages::current_in(w.window_id(), cx));
     (w.scope().id().clone(), w.session_id().into(), page)
 }
 
-fn opening(scope: Scope, open: OpenChat, draft: Option<String>, cx: &mut App) -> Task<bool> {
+pub(super) fn opening(
+    scope: Scope,
+    open: OpenChat,
+    draft: Option<String>,
+    cx: &mut App,
+) -> Task<bool> {
     let mission = matches!(open, OpenChat::GoOn(_));
     let from = place(cx);
     let done = scope.open_chat(cx, open);
@@ -264,7 +279,10 @@ fn opening(scope: Scope, open: OpenChat, draft: Option<String>, cx: &mut App) ->
                     if let Some(draft) = draft {
                         super::session::seed_draft(&chat, draft, cx);
                     }
-                    show_chat(&chat, cx);
+                    let now = place(cx);
+                    let stays = |page: &pages::Page| Some(page) == from.2.as_ref();
+                    let shows = |page: &pages::Page| stays(page) || page.id == pages::MISSION;
+                    come(&chat, now.2.as_ref().is_none_or(shows), &from, &now, cx);
                 }
             });
             return true;
@@ -276,11 +294,7 @@ fn opening(scope: Scope, open: OpenChat, draft: Option<String>, cx: &mut App) ->
                     super::session::seed_draft(&chat, draft, cx);
                 }
                 let now = place(cx);
-                if now == from {
-                    show_chat(&chat, cx);
-                } else if now.0 == from.0 && now.1 == from.1 {
-                    dock::add_chat(chat_doc(&chat, cx), cx);
-                }
+                come(&chat, now == from, &from, &now, cx);
             });
         } else {
             cx.update(|cx| kernel::activity::say("Waiting for the host chat", true, cx));

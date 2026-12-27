@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use detached_core::usage::{
-    Period, Report, SessionRow, load_remote_report, merge_reports, save_remote_report, today_iso,
+    BLOCK, Period, Pricing, Report, SessionRow, load_remote_report, merge_reports,
+    save_remote_report, today_iso,
 };
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -151,7 +152,7 @@ impl UsageView {
                     this.stale = true;
                     cx.notify();
                 }),
-                cx.observe(&Settings::global(cx), |this, _, cx| this.reload(cx)),
+                Settings::observe_shown(cx, |this, cx| this.reload(cx)),
                 cx.subscribe(&from, apply),
                 cx.subscribe(&to, apply),
             ],
@@ -291,6 +292,10 @@ impl UsageView {
             .map(|m| (m.clone(), m.scope.usage(cx, period)))
             .collect();
         let core = kernel::core(cx).clone();
+        // Those that its button "Prices" opens.
+        let prices = Settings::in_scope(cx, Workspace::get(cx).scope().id())
+            .and_then(|s| s.block(BLOCK))
+            .unwrap_or_default();
         self.generation += 1;
         let generation = self.generation;
         self.error = None;
@@ -314,7 +319,9 @@ impl UsageView {
                 })
                 .collect();
             let merged = cx
-                .update(|cx| blocking::run(cx, move || combine_reports(&core, period, raw)))
+                .update(|cx| {
+                    blocking::run(cx, move || combine_reports(&core, period, raw, &prices))
+                })
                 .await;
             _ = this.update(cx, |this, cx| {
                 if this.generation != generation {
@@ -448,9 +455,10 @@ impl UsageView {
                     });
                 })
         });
+        let none = (self.report.as_ref()).is_none_or(|r| r.totals.turns == 0);
         let export = button("usage.export", "Save as CSV")
             .quiet()
-            .disabled(self.report.as_ref().is_none_or(|r| r.totals.turns == 0))
+            .grey(none.then_some("Nothing was spent"))
             .on_click(cx.listener(|this, _, _, cx| this.export(cx)));
         row()
             .flex_none()
@@ -623,6 +631,7 @@ fn combine_reports(
     core: &detached_core::state::AppState,
     period: Period,
     raw: Vec<RawResult>,
+    prices: &Pricing,
 ) -> Result<Combined, String> {
     let now_ms = detached_core::os::now_ms() as i64;
     let mut reports = Vec::new();
@@ -675,6 +684,6 @@ fn combine_reports(
     {
         return Err(err);
     }
-    let report = merge_reports(&reports, &core.usage_pricing());
+    let report = merge_reports(&reports, prices);
     Ok((report, notes, session_idx, mission_idx))
 }

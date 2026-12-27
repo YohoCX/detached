@@ -22,18 +22,7 @@ pub struct ModelPrice {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BuiltinPrice {
     pub id: &'static str,
-    pub base: ModelPrice,
-    /// Optional long-context tier: `(prompt_tokens_threshold, price)` applied when prompt > threshold.
-    pub long: Option<(u64, ModelPrice)>,
-}
-
-impl BuiltinPrice {
-    pub const fn price_for_prompt(&self, prompt_tokens: Option<u64>) -> ModelPrice {
-        match (prompt_tokens, self.long) {
-            (Some(tokens), Some((limit, long))) if tokens > limit => long,
-            _ => self.base,
-        }
-    }
+    pub price: ModelPrice,
 }
 
 pub(super) const fn mp(input: f64, output: f64, cache_read: f64, cache_write: f64) -> ModelPrice {
@@ -45,7 +34,7 @@ pub(super) const fn mp(input: f64, output: f64, cache_read: f64, cache_write: f6
     }
 }
 
-const fn flat(
+const fn of(
     id: &'static str,
     input: f64,
     output: f64,
@@ -54,69 +43,42 @@ const fn flat(
 ) -> BuiltinPrice {
     BuiltinPrice {
         id,
-        base: mp(input, output, cache_read, cache_write),
-        long: None,
+        price: mp(input, output, cache_read, cache_write),
     }
 }
 
-const fn tiered(id: &'static str, base: ModelPrice, limit: u64, long: ModelPrice) -> BuiltinPrice {
-    BuiltinPrice {
-        id,
-        base,
-        long: Some((limit, long)),
-    }
-}
-
-/// Built-in model rates (USD per 1M tokens) as of `BUILTIN_PRICES_AS_OF`.
+/// Built-in model rates (USD per 1M tokens) as of `BUILTIN_PRICES_AS_OF`. The higher price of a
+/// long prompt is left out: Claude reports its costs itself, and Codex compacts
+/// its context before one gets there.
 pub const BUILTIN_PRICES: &[BuiltinPrice] = &[
-    flat("claude-fable-5-2", 8.0, 40.0, 0.20, 10.0),
-    flat("claude-mythos-5-2", 8.0, 40.0, 0.20, 10.0),
-    flat("claude-fable-5-1", 10.0, 50.0, 0.25, 12.50),
-    flat("claude-mythos-5-1", 10.0, 50.0, 0.25, 12.50),
-    flat("claude-fable-5", 10.0, 50.0, 1.0, 12.50),
-    flat("claude-opus-5-6", 4.0, 20.0, 0.20, 5.0),
-    flat("claude-opus-5-5", 4.0, 20.0, 0.20, 5.0),
-    flat("claude-opus-5", 5.0, 25.0, 0.50, 6.25),
-    flat("claude-opus-4-8", 5.0, 25.0, 0.50, 6.25),
-    flat("claude-opus-4-7", 5.0, 25.0, 0.50, 6.25),
-    flat("claude-opus-4-6", 5.0, 25.0, 0.50, 6.25),
-    flat("claude-opus-4-5", 5.0, 25.0, 0.50, 6.25),
-    flat("claude-sonnet-5-6", 2.0, 10.0, 0.10, 2.50),
-    flat("claude-sonnet-5-5", 2.0, 10.0, 0.10, 2.50),
-    flat("claude-sonnet-5", 2.0, 10.0, 0.20, 2.50),
-    flat("claude-sonnet-4-6", 3.0, 15.0, 0.30, 3.75),
-    tiered(
-        "claude-haiku-5-5",
-        mp(0.10, 0.50, 0.01, 0.125),
-        100_000,
-        mp(0.50, 2.50, 0.05, 0.625),
-    ),
-    flat("claude-haiku-4-5", 1.0, 5.0, 0.10, 1.25),
-    flat("gpt-6.3-astra", 8.0, 40.0, 0.40, 0.0),
-    tiered(
-        "gpt-6.2-astra",
-        mp(8.0, 40.0, 0.40, 0.0),
-        272_000,
-        mp(16.0, 60.0, 0.80, 0.0),
-    ),
-    tiered(
-        "gpt-6.2-sol",
-        mp(2.0, 10.0, 0.10, 0.0),
-        272_000,
-        mp(4.0, 15.0, 0.20, 0.0),
-    ),
-    tiered(
-        "gpt-5.6-sol",
-        mp(5.0, 30.0, 0.50, 0.0),
-        272_000,
-        mp(10.0, 45.0, 1.00, 0.0),
-    ),
-    flat("gpt-5.3-codex", 1.75, 14.0, 0.175, 0.0),
-    flat("gemini-4-carbon", 4.0, 20.0, 0.20, 0.0),
-    flat("gemini-4-neon", 3.0, 15.0, 0.15, 0.0),
-    flat("gemini-4-hydrogen", 1.50, 7.50, 0.075, 0.0),
-    flat("gemini-pro-orchestrator-neon", 3.0, 15.0, 0.15, 0.0),
-    flat("gemini-pro-orchestrator", 4.0, 20.0, 0.20, 0.0),
+    of("claude-fable-5-2", 8.0, 40.0, 0.20, 10.0),
+    of("claude-mythos-5-2", 8.0, 40.0, 0.20, 10.0),
+    of("claude-fable-5-1", 10.0, 50.0, 0.25, 12.50),
+    of("claude-mythos-5-1", 10.0, 50.0, 0.25, 12.50),
+    of("claude-fable-5", 10.0, 50.0, 1.0, 12.50),
+    of("claude-opus-5-6", 4.0, 20.0, 0.20, 5.0),
+    of("claude-opus-5-5", 4.0, 20.0, 0.20, 5.0),
+    of("claude-opus-5", 5.0, 25.0, 0.50, 6.25),
+    of("claude-opus-4-8", 5.0, 25.0, 0.50, 6.25),
+    of("claude-opus-4-7", 5.0, 25.0, 0.50, 6.25),
+    of("claude-opus-4-6", 5.0, 25.0, 0.50, 6.25),
+    of("claude-opus-4-5", 5.0, 25.0, 0.50, 6.25),
+    of("claude-sonnet-5-6", 2.0, 10.0, 0.10, 2.50),
+    of("claude-sonnet-5-5", 2.0, 10.0, 0.10, 2.50),
+    of("claude-sonnet-5", 2.0, 10.0, 0.20, 2.50),
+    of("claude-sonnet-4-6", 3.0, 15.0, 0.30, 3.75),
+    of("claude-haiku-5-5", 0.10, 0.50, 0.01, 0.125),
+    of("claude-haiku-4-5", 1.0, 5.0, 0.10, 1.25),
+    of("gpt-6.3-astra", 8.0, 40.0, 0.40, 0.0),
+    of("gpt-6.2-astra", 8.0, 40.0, 0.40, 0.0),
+    of("gpt-6.2-sol", 2.0, 10.0, 0.10, 0.0),
+    of("gpt-5.6-sol", 5.0, 30.0, 0.50, 0.0),
+    of("gpt-5.3-codex", 1.75, 14.0, 0.175, 0.0),
+    of("gemini-4-carbon", 4.0, 20.0, 0.20, 0.0),
+    of("gemini-4-neon", 3.0, 15.0, 0.15, 0.0),
+    of("gemini-4-hydrogen", 1.50, 7.50, 0.075, 0.0),
+    of("gemini-pro-orchestrator-neon", 3.0, 15.0, 0.15, 0.0),
+    of("gemini-pro-orchestrator", 4.0, 20.0, 0.20, 0.0),
 ];
 
 pub fn lookup_builtin(model: &str) -> Option<&'static BuiltinPrice> {
@@ -211,38 +173,21 @@ pub struct Pricing {
 }
 
 impl Pricing {
-    pub fn price_for(&self, model: &str, prompt_tokens: Option<u64>) -> Option<ModelPrice> {
+    pub fn price_for(&self, model: &str) -> Option<ModelPrice> {
         if let Some(&price) = self.models.get(model) {
             return Some(price);
         }
         let builtin = lookup_builtin(model)?;
-        Some(match self.models.get(builtin.id) {
-            Some(&price) => price,
-            None => builtin.price_for_prompt(prompt_tokens),
-        })
+        Some(*self.models.get(builtin.id).unwrap_or(&builtin.price))
     }
 
     pub fn estimate(&self, metrics: &Metrics) -> Option<f64> {
-        // TurnRecord metrics sum tokens across all requests in a turn, so apply the base tier.
-        self.estimate_with_prompt(metrics, None)
-    }
-
-    pub fn estimate_request(&self, metrics: &Metrics) -> Option<f64> {
-        let prompt = metrics
-            .tokens
-            .map_or(0, |(i, _)| i)
-            .saturating_add(metrics.cache_read.unwrap_or(0))
-            .saturating_add(metrics.cache_write.unwrap_or(0));
-        self.estimate_with_prompt(metrics, Some(prompt))
-    }
-
-    fn estimate_with_prompt(&self, metrics: &Metrics, prompt: Option<u64>) -> Option<f64> {
         let model = metrics.model.as_deref()?;
         if metrics.tokens.is_none() && metrics.cache_read.is_none() && metrics.cache_write.is_none()
         {
             return None;
         }
-        let price = self.price_for(model, prompt)?;
+        let price = self.price_for(model)?;
         let (input, output) = metrics.tokens.unwrap_or_default();
         let cache_read = metrics.cache_read.unwrap_or(0);
         let cache_write = metrics.cache_write.unwrap_or(0);

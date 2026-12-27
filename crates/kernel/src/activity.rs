@@ -630,6 +630,14 @@ impl Activity {
         cx.notify();
     }
 
+    /// Takes away the notices that say `text`, which is no longer so.
+    pub(crate) fn no_longer(&mut self, text: &str, cx: &mut Context<Self>) {
+        let old = self.notices.iter().filter(|n| n.title.contains(text));
+        for id in old.map(|n| n.id).collect::<Vec<_>>() {
+            self.dismiss(id, cx);
+        }
+    }
+
     pub fn dismiss_all(&mut self, cx: &mut Context<Self>) {
         for n in std::mem::take(&mut self.notices) {
             self.dismiss(n.id, cx);

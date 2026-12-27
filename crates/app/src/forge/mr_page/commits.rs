@@ -14,7 +14,7 @@ impl MrPage {
     pub(super) fn select(&mut self, sha: String, cx: &mut Context<Self>) {
         let (repo, shas) = (self.repo.clone(), vec![sha.clone()]);
         let scope = self.scope.clone();
-        let details = cx.new(|cx| CommitDetails::in_scope(scope, repo, shas, false, cx));
+        let details = cx.new(|cx| CommitDetails::in_scope(scope, repo, shas, cx));
         self.commit = Some((sha, details));
         cx.notify();
     }

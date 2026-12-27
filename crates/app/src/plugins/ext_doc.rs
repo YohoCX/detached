@@ -16,7 +16,7 @@ use kit::markdown::{Markdown, Options, is_web};
 use kit::patterns::{banner, empty};
 use kit::tokens::{ICON_SMALL, height, space};
 
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 use crate::dock::DocKind;
 
 fn same_doc(a: &Doc, b: &Doc) -> bool {
@@ -42,10 +42,6 @@ fn same_doc(a: &Doc, b: &Doc) -> bool {
 pub(super) struct Docs;
 
 impl DocKind for Docs {
-    fn category(&self, _: &Doc) -> &'static str {
-        "docs"
-    }
-
     fn same(&self, a: &Doc, b: &Doc) -> bool {
         same_doc(a, b)
     }
@@ -174,8 +170,6 @@ impl View {
         let attach = actions::register_when(
             cx,
             "extDoc.attach",
-            "Attach document to chat",
-            Group::View,
             move |cx| {
                 enabled.upgrade().is_some_and(|v| {
                     let v = v.read(cx);

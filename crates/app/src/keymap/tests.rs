@@ -766,7 +766,7 @@ fn record(
         .map(|&id| {
             let ran = ran.clone();
             let push = move |_: &mut _, _: &mut _| ran.borrow_mut().push(id);
-            actions::register(cx, id, "Title", actions::Group::View, push)
+            actions::register(cx, id, push)
         })
         .collect();
     (ran, regs)

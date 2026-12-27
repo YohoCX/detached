@@ -144,7 +144,7 @@ fn archive_scans_both_folders_and_reports_bad_rollouts_once() {
             .any(|err| err.contains(corrupt.file_name().unwrap().to_str().unwrap()))
     );
     assert!(history.errors.iter().any(|err| {
-        err.contains(oversize.file_name().unwrap().to_str().unwrap()) && err.contains("8 MiB")
+        err.contains(oversize.file_name().unwrap().to_str().unwrap()) && err.contains("8 MB")
     }));
 }
 
@@ -259,13 +259,13 @@ fn codex_past_keeps_a_chat_when_title_lookup_hits_the_record_limit() {
     let archived = codex.archive_past(&sb.state, &CODEX, &[repo]);
     assert!(archived.chats.is_empty());
     assert_eq!(archived.errors.len(), 1);
-    assert!(archived.errors[0].contains("8 MiB"));
+    assert!(archived.errors[0].contains("8 MB"));
     assert!(
         codex
             .transcript(&sb.state, &spec, id)
             .unwrap_err()
             .to_string()
-            .contains("8 MiB")
+            .contains("8 MB")
     );
 }
 

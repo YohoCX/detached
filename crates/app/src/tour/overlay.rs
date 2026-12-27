@@ -71,8 +71,10 @@ pub(super) fn layer(window: &mut Window, cx: &mut App) -> AnyView {
                 }
             },
         );
-        let _bounds = cx.observe_window_bounds(window, |this, _, cx| {
-            if this.active.is_some() {
+        let _bounds = cx.observe_window_bounds(window, |this: &mut TourOverlay, window, cx| {
+            if let Some(active) = &this.active {
+                // A window made narrow puts the menu away.
+                (active.steps[active.index].prepare)(window, cx);
                 cx.notify();
             }
         });
@@ -418,8 +420,13 @@ impl TourOverlay {
                     )
                     .child(skip.on_click(cx.listener(|this, _, w, cx| this.finish(w, cx))))
                     .child(
-                        back.disabled(active.history.is_empty())
-                            .on_click(cx.listener(|this, _, w, cx| this.back(w, cx))),
+                        back.grey(
+                            active
+                                .history
+                                .is_empty()
+                                .then_some("This is the first step"),
+                        )
+                        .on_click(cx.listener(|this, _, w, cx| this.back(w, cx))),
                     )
                     .child(next.on_click(cx.listener(|this, _, w, cx| this.next(w, cx)))),
             )

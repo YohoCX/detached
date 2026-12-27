@@ -1,0 +1,316 @@
+//! What a plugin shows: files with marks to run and forms to fill in, and tables.
+
+use std::env::{consts::EXE_SUFFIX, join_paths, split_paths};
+use std::fs;
+use std::path::PathBuf;
+
+use detached_core::git::testutil::Sandbox;
+use detached_core::plugins::{self, Scope};
+use detached_core::testutil;
+use gpui_kit::{Modifiers, point, px};
+
+use crate::common;
+use crate::hand::{Look, Person, Place, everywhere};
+
+const FORM: &str = "form
+run Get a token
+# Every other step needs it.
+POST {{host}}/oauth/token
+id: {{client_id}}
+password: {{client_secret}}
+sets auth
+run Create the run
+PUT {{host}}/runs
+Authorization: {{auth}}
+code json
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+end
+run Read the run
+GET {{host}}/runs/{{import}}
+Authorization: {{auth}}
+";
+
+/// The plugin of `toml`, on, whose program has a name and is here.
+fn installs(sb: &Sandbox, name: &str, program: (&str, PathBuf), toml: &str) {
+    let bin = sb.path("bin");
+    if !bin.exists() {
+        fs::create_dir(&bin).unwrap();
+        let to = bin.join(format!("{}{EXE_SUFFIX}", program.0));
+        fs::copy(program.1, to).unwrap();
+        let old = sb.state.env().path.clone();
+        let all = join_paths([bin].into_iter().chain(split_paths(&old))).unwrap();
+        sb.state.env.write().unwrap().path = all.into_string().unwrap();
+    }
+    let at = sb.path("src").join(name);
+    let head = format!(
+        "detached = 3\nid = \"{}\"\nname = \"{name}\"\n",
+        name.to_lowercase()
+    );
+    common::write(&at, [("plugin.toml", head + toml)]);
+    let plugin = plugins::install(&sb.state, &at, &Scope::Global).unwrap();
+    plugins::set_on(&sb.state, &plugin, true).unwrap();
+    plugins::accept(&sb.state, &plugin).unwrap();
+}
+
+/// The plugin `name`, which reads `.demo` files and keeps private ones under Requests.
+fn plugin(sb: &Sandbox, name: &str) {
+    let toml = format!(
+        "[[files]]\nextensions = [\"demo\"]\n\
+         run = [\"fake-files\", \"--tag\", \"{name}\"]\nprivate = \"Requests\"\n"
+    );
+    installs(sb, name, ("fake-files", testutil::fake_files()), &toml);
+}
+
+/// `text` as a file of `api`, with an environment `dev` that has a `host`.
+fn seed(sb: &Sandbox, text: &str) {
+    let api = common::pushed(sb, "api");
+    let dev = r#"{"dev": {"host": "https://dev.test"}}"#;
+    common::write(&api, [("flow.demo", text), ("http-client.env.json", dev)]);
+    plugin(sb, "Demo");
+}
+
+fn opens(me: &mut Person) {
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press("flow.demo");
+}
+
+everywhere!(a_mark_runs_and_its_result_opens, |place| {
+    let text = "run hello\nrun hang\nwarn careful\n";
+    let me = &mut Person::at(place, |sb| seed(sb, text));
+    opens(me);
+    me.sees("careful");
+    me.press("Demo: hello");
+    me.press_tab("Meta");
+    me.finds_written("pid");
+    me.press("Demo: hang");
+    me.sees("Running…");
+    me.press("Cancel");
+    me.sees_no("Running…");
+    // The result of the other one does not stand for it.
+    me.sees_no("Meta");
+    me.press("Result of");
+    me.key("down");
+    me.key("enter");
+    me.press_tab("Host");
+    me.press("Close result");
+
+    me.press("Edit");
+    me.types("run new\n");
+    let result = |me: &mut Person, of: &str| {
+        me.comes_to(&format!("no result of {of}"), |look| look.times(of) == 2);
+    };
+    me.press("Demo: hello");
+    result(me, "Demo: hello");
+    me.press_field("Text of the file");
+    me.key("secondary-a");
+    me.key("left");
+    me.key("secondary-enter");
+    result(me, "Demo: new");
+});
+
+everywhere!(
+    a_form_asks_for_what_is_missing_and_runs_what_it_needs,
+    |place| {
+        let me = &mut Person::at(place, |sb| seed(sb, FORM));
+        me.sizes(1400., 1400.);
+        opens(me);
+        let kept = |me: &Person| {
+            let file = me.sb.path("repos/api/http-client.env.json");
+            fs::read_to_string(file).unwrap()
+        };
+        me.press("client_id, no value");
+        me.sees("Only this time");
+        me.sees_no("Save to");
+        me.key("escape");
+        me.press_by(
+            "Choose an environment to fill in 4 variables",
+            "Environment",
+        );
+        me.press("dev");
+        me.sees("https://dev.test");
+        me.sees_no("Choose an environment");
+        me.press_by("Create the run", "Send");
+        me.sees("Fill in 2 values");
+        me.types("orders");
+        me.key("enter");
+        me.types("hunter2");
+        me.sees_no("hunter2");
+        me.key("enter");
+        let ran = |me: &mut Person, n| {
+            me.comes_to(&format!("not {n} have run"), |look| {
+                look.times("200 OK, 12 ms") == n
+            });
+        };
+        ran(me, 2);
+        assert!(kept(me).contains("orders") && !kept(me).contains("hunter2"));
+        me.sees("client_secret, secret");
+        me.press_by("Show all 10 lines", "200 OK, 12 ms");
+        me.finds_written("Get a token, Create the run");
+        me.key("secondary-enter");
+        // What it needs is made by now.
+        me.finds_written("Get a token, Create the run, Create the run");
+        me.press_tab("Variables");
+        me.sees("Made by a run");
+
+        me.press("Show all 10 lines");
+        me.sees("Show less");
+        me.press("import, no value");
+        me.sees("Save to dev");
+        me.types("seventh");
+        me.press("Only this time");
+        me.sees_no("import, no value");
+        assert!(!kept(me).contains("seventh"));
+    }
+);
+
+everywhere!(what_another_run_makes_is_made_first, |place| {
+    let text = "form\nrun Get a token\nsets auth\nrun List the runs\nAuthorization: {{auth}}\n";
+    let me = &mut Person::at(place, |sb| {
+        seed(sb, text);
+        let api = sb.path("repos/api");
+        common::write(&api, [("bad.demo", text.replace("Get", "fail to get"))]);
+    });
+    opens(me);
+    me.press("bad.demo");
+    me.press_by("List the runs", "Send");
+    me.sees("401 Unauthorized");
+    me.comes_to_rest();
+    me.sees_no("200 OK");
+    me.press("flow.demo");
+    me.press("auth, made by a run");
+    me.sees("Made by “Get a token”");
+    me.press("Run it now");
+    me.sees("200 OK, 12 ms");
+    me.press("auth, made by a run");
+    me.sees("auth-1");
+});
+
+everywhere!(one_of_two_plugins_reads_a_file, |place| {
+    let me = &mut Person::at(place, |sb| {
+        seed(sb, "run one\n");
+        plugin(sb, "Other");
+    });
+    opens(me);
+    me.sees("More than one plugin can open this file.");
+    me.press("Demo");
+    me.sees("Demo: one");
+    me.press("File options");
+    me.press("Change…");
+    me.press("Other");
+    me.sees("Other: one");
+});
+
+everywhere!(private_files_stand_beside_those_of_a_repository, |place| {
+    let me = &mut Person::at(place, |sb| seed(sb, "run one\n"));
+    opens(me);
+    me.press("Requests");
+    me.press("New…");
+    me.types("users");
+    me.press("Create");
+    me.sees("users.demo");
+    me.press("New…");
+    me.types("users");
+    me.press("Create");
+    me.sees("already");
+    me.press("Cancel");
+    me.press_field("Text of the file");
+    me.types("r");
+    me.sees("Run a demo line");
+    me.key("enter");
+    me.finds_written("run ");
+    me.sees_no("Run a demo line");
+});
+
+#[test]
+fn a_plugin_reads_a_file_once_the_line_is_back() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| seed(sb, "run one\n"));
+    opens(me);
+    me.sees("Demo: one");
+    me.press("README.md");
+    me.sees("hello");
+    me.loses_the_line();
+    me.press("flow.demo");
+    me.comes_to_rest();
+    me.has_the_line_again();
+    me.sees("Demo: one");
+    me.press("Edit");
+    me.loses_the_line();
+    me.types("run two\n");
+    me.waits(2);
+    me.comes_to_rest();
+    me.has_the_line_again();
+    me.sees("Demo: two");
+}
+
+#[test]
+fn a_form_is_walked_with_the_keys_and_filled_from_its_text() {
+    let text = "form\nrun One\nGET {{first}}\nrun Two\nGET {{second}}\nrun Three\nGET {{third}}\n";
+    let me = &mut Person::at(Place::Here, |sb| seed(sb, text));
+    me.sizes(1400., 1400.);
+    opens(me);
+    me.press_words("One");
+    for key in ["down", "down", "up", "secondary-enter"] {
+        me.key(key);
+    }
+    me.types("orders");
+    me.key("enter");
+    me.sees("second, secret");
+    me.press("Edit");
+    let (two, three) = (me.place_of("Two"), me.place_of("Three"));
+    let under = |n: usize| three + point(px(8. * n as f32), (three.y - two.y) / 2.);
+    let held = me.cx.update(|_, cx| Modifiers::secondary_key(cx));
+    let asks = |me: &mut Person, n| {
+        me.clicks(under(n), false);
+        me.stands_still().buttons("Only this time") == 1
+    };
+    let name = (4..40).find(|n| {
+        let mut asked = false;
+        me.holding(held, |me| asked = asks(me, *n));
+        asked
+    });
+    me.key("escape");
+    assert!(!asks(me, name.unwrap()));
+}
+
+#[test]
+fn a_table_is_walked_with_the_keys() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        let toml = "[[tabs]]\nid = \"databases\"\ntitle = \"Databases\"\n\
+                    source = [\"fake-pg\", \"list\", \"--json\"]\ncolumns = [[\"name\", \"Database\"]]\n";
+        installs(sb, "Bases", ("fake-pg", testutil::fake_pg()), toml);
+        // The first has nothing to show.
+        let named = (1..60).map(|n| format!(r#"{{"name": "db-{n}"}}"#));
+        let rows: Vec<_> = std::iter::once("{}".into()).chain(named).collect();
+        common::write(
+            &sb.path("bin"),
+            [("dbs.json", format!("[{}]", rows.join(",")))],
+        );
+    });
+    me.press("Search or run a command");
+    me.types("Databases");
+    me.key("enter");
+    me.press("Database db-1");
+    me.sees_no("Database db-59");
+    me.key("up");
+    // It is as high as the others.
+    me.comes_to("the empty row is not picked", |look: &Look| {
+        let next = look.called("Database db-1")[0].bounds();
+        let mut all = look.things.iter().filter(|e| e.selected() == Some(true));
+        all.any(|e| e.bounds().bottom() <= next.top() && e.bounds().size == next.size)
+    });
+    for _ in 0..59 {
+        me.key("down");
+    }
+    me.sees("Copy selected row: Database db-59");
+}

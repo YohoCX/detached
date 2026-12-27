@@ -11,8 +11,8 @@ use gpui_kit::{
 };
 
 use super::Button;
-use super::menu::{Place, afloat, behind};
-use crate::basis::{hold, panel};
+use super::menu::{Place, Spot, afloat, behind};
+use crate::basis::{brought, hold, panel};
 use crate::theme::{theme, within};
 use crate::tokens::{radius, space};
 
@@ -84,7 +84,9 @@ fn float(
 ) -> Div {
     let focus = hold((id.clone(), "hold"), first, window, cx);
     let escape = close.clone();
+    let drawn = window.use_keyed_state((id.clone(), "drawn"), cx, |_, _| Spot::default());
     let content = content
+        .child(brought(drawn.read(cx).clone()))
         .id(id.clone())
         .test_support()
         .role(Role::Dialog)

@@ -48,7 +48,7 @@ pub enum Act {
     Track(Edit),
     Name(NameAct),
     Title(TitleAct),
-    Finish(FinishAct),
+    #[serde(alias = "finish")]
     FinishSession(FinishSessionAct),
     Jira(JiraAct),
     Tracker(TrackerAct),
@@ -81,7 +81,6 @@ impl Act {
             Act::Track(_) => "track",
             Act::Name(_) => "name",
             Act::Title(_) => "title",
-            Act::Finish(_) => "finish",
             Act::FinishSession(_) => "finish_session",
             Act::Jira(_) => "jira",
             Act::Tracker(_) => "tracker",
@@ -309,6 +308,8 @@ pub struct WorkAct {
 #[serde(deny_unknown_fields)]
 pub struct NameAct {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -319,17 +320,12 @@ pub struct AskLeadAct {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct FinishAct {
+pub struct FinishSessionAct {
+    pub force: bool,
     pub goal: String,
     pub result: String,
     pub checks: String,
     pub remaining: String,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct FinishSessionAct {
-    pub force: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

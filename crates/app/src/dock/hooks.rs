@@ -46,6 +46,7 @@ pub(crate) struct StripEnds {
 pub(crate) struct TerminalBelow {
     pub local_shell_folder: fn(Option<String>, &mut App) -> Option<String>,
     pub open_local_below: fn(String, &mut Window, &mut App),
+    pub catch_up: fn(&mut Window, &mut App),
 }
 
 pub(crate) type CheckoutCallback = Box<dyn FnOnce(String, &mut Window, &mut App)>;
@@ -235,6 +236,12 @@ pub(super) fn open_local_below(cwd: String, window: &mut Window, cx: &mut App) {
     }
 }
 
+pub(super) fn catch_up_terminals(window: &mut Window, cx: &mut App) {
+    if let Some(below) = cx.try_global::<Hooks>().and_then(|h| h.terminal_below) {
+        (below.catch_up)(window, cx);
+    }
+}
+
 pub(super) fn choose_checkout(
     title: &'static str,
     writable: bool,
@@ -262,7 +269,8 @@ pub(super) fn live_work(cx: &App) -> Vec<String> {
     })
 }
 
-pub(super) fn focus_blocked(cx: &App) -> bool {
+/// Whether something over the page has the keyboard.
+pub(crate) fn focus_blocked(cx: &App) -> bool {
     cx.try_global::<Hooks>()
         .is_some_and(|h| h.focus_blockers.iter().any(|(_, blocked)| blocked(cx)))
 }

@@ -42,8 +42,7 @@ commits. The merge request page reuses the commit details view.
 
 ## Tests
 
-- `crates/app/tests/history.rs`: filters, streaming, graph, selected lines, exact revision
-  comparisons, selection and details, diff links,
-  Open in tab, branch actions, and a loopback host (details, diff link, browser URL).
-- `crates/app/tests/popups.rs` switches files in the commit peek.
-- Run: `make ui-test t=history`.
+- `crates/app/tests/person/log.rs`: filters, details, comparisons, the history of a file and of its
+  lines, branch actions, keys, a line that was lost.
+- `crates/app/tests/person/lists.rs` looks through the files of a commit.
+- Run: `cargo test -p detached-app --test person log::`.

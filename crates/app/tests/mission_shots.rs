@@ -157,9 +157,8 @@ pub fn draw(out: &Path) {
     });
     cx.update_window(window, |_, w, cx| w.press("escape", cx))
         .unwrap();
-    click(&mut cx, window, "mission.recover");
     (0..20).for_each(|_| common::tick(&mut cx));
-    save(&mut cx, window, out, "sheet-missing");
+    save(&mut cx, window, out, "missing");
     history(&mut cx, window, out);
 }
 

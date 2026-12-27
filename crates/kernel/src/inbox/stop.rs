@@ -6,8 +6,8 @@ use gpui::{App, Entity};
 use super::{Messages, workers, write};
 use crate::session::{self, Session, State};
 
-/// What a Stop on `session` ends, a line each.
-pub fn stop_preview(cx: &App, session: &Session) -> Vec<String> {
+/// The conversations of the agents that a Stop on `session` ends with it.
+pub fn stops_with(cx: &App, session: &Session) -> Vec<String> {
     let Some(id) = session.id.as_deref() else {
         return vec![];
     };
@@ -24,7 +24,7 @@ pub fn stop_preview(cx: &App, session: &Session) -> Vec<String> {
                 && agent.is_worker()
                 && included(worker)
                 && !matches!(agent.state, State::Ended(_)))
-            .then(|| format!("Worker {worker} · {}", agent.spec.repo))
+            .then(|| worker.to_owned())
         })
         .collect();
     rows.sort();

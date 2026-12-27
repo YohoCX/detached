@@ -1,7 +1,7 @@
 use gpui_kit::{AnyView, App, Entity, Window};
 
 use super::{DocTab, PanelId, PanelView};
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
 use kernel::ui_state;
@@ -16,16 +16,10 @@ pub(super) fn mine(tab: &DocTab, cx: &App) -> bool {
 
 /// Actions for navigating the tabs.
 pub(super) fn register(cx: &mut App) -> Vec<Registration> {
-    let reg = |cx: &mut App, id, title, f: fn(&mut Window, &mut App)| {
-        actions::register(cx, id, title, Group::View, f)
-    };
+    let reg = |cx: &mut App, id, f: fn(&mut Window, &mut App)| actions::register(cx, id, f);
     vec![
-        reg(cx, "tabs.next", "Next tab", |w, cx| {
-            super::panes::step_tab(1, w, cx)
-        }),
-        reg(cx, "tabs.prev", "Previous tab", |w, cx| {
-            super::panes::step_tab(-1, w, cx)
-        }),
+        reg(cx, "tabs.next", |w, cx| super::panes::step_tab(1, w, cx)),
+        reg(cx, "tabs.prev", |w, cx| super::panes::step_tab(-1, w, cx)),
     ]
 }
 

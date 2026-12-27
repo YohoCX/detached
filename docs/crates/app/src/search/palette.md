@@ -43,11 +43,8 @@ and the session switcher, each a `Mode` of the `Search` global.
 
 ## Tests
 
-- `crates/app/tests/search.rs`: palettes from the keymap, Go to file, Search everywhere order,
-  Find action, recent files, a loopback host result.
-- `crates/app/tests/sessions.rs`: `a_waiting_chat_appears_in_its_overview_and_the_global_queue`
-  (waiting first, `secondary-1`), `the_switcher_finds_a_session_by_mr_and_prefills_an_unmatched_name`.
-- `crates/app/tests/shell_overview.rs`: `an_empty_mission_is_reachable_as_its_chat_tab`;
-  `crates/app/tests/session_chats.rs`: the switcher reopening a closed chat in its owner.
+- `crates/app/tests/person/search.rs`: files, everything in one place, missions, commands, git.
+- `crates/app/tests/person/missions.rs`: `every_mission_keeps_its_own_tabs` (the switcher finds a
+  mission by its request and offers a new one).
 - `crates/core/src/forge/tests.rs`: source branch and fork matching.
-- Run: `make ui-test t=search`.
+- Run: `cargo test --workspace --test person -- search::`.

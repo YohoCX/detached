@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::acceptance::ancestor;
 use super::StepReport;
-use super::{Goes, List, Run, Task, list};
+use super::{Goes, List, Run, Stuck, Task, list};
 use crate::asks::Record;
 use crate::council::run::copy_local;
 use crate::council::tree::check_prefix;
@@ -177,21 +177,25 @@ pub enum Joined {
 }
 
 /// Brings the mission's branch, and the local main when the work goes there, into the task's.
-pub fn join(core: &AppState, run: &Run, title: &str, report: &StepReport) -> Result<Joined> {
+pub fn join(
+    core: &AppState,
+    run: &Run,
+    title: &str,
+    report: &StepReport,
+) -> std::result::Result<Joined, Stuck> {
     let (env, tree) = (core.env(), Path::new(&run.tree));
     let (branch, mut head) = on_branch(&status::status(&env, tree)?, &run.tree)?;
     let state = status::status(&env, tree)?;
     if branch != run.branch || !state.changes.is_empty() {
-        return Err(Error::Other(format!(
-            "Commit everything on {} and leave the worktree clean.",
-            run.branch
-        )));
+        return Err(Stuck::Uncommitted {
+            branch: run.branch.clone(),
+        });
     }
     if head != report.sha && !ancestor(&env, tree, arg(&report.sha)?, &head)? {
-        return Err(Error::Other(format!(
-            "The reported commit {} is not on {}.",
-            report.sha, run.branch
-        )));
+        return Err(Stuck::Elsewhere {
+            sha: report.sha.clone(),
+            branch: run.branch.clone(),
+        });
     }
     if head == run.base {
         return Ok(Joined::Nothing);
@@ -207,7 +211,7 @@ pub fn join(core: &AppState, run: &Run, title: &str, report: &StepReport) -> Res
             let clash = out(&env, tree, &clash, Kind::Read)?;
             _ = hookless(&env, tree, &["merge", "--abort"]);
             return match clash.trim() {
-                "" => Err(e),
+                "" => Err(e.into()),
                 files => Ok(Joined::Conflict(
                     target,
                     files.lines().map(String::from).collect(),
@@ -372,7 +376,7 @@ pub enum Delivery {
     /// In the mission's branch; its report in words for a person.
     Done(String),
     /// What the worker has to put right.
-    Again(String),
+    Again(Stuck),
     /// Edits nobody committed stand in the way.
     Blocked(String),
 }
@@ -393,22 +397,15 @@ pub fn deliver(
             Ok(Joined::Nothing) => return Ok(Delivery::Done(summary)),
             Ok(Joined::At(sha)) => sha,
             Ok(Joined::Conflict(with, files)) => {
-                return Ok(Delivery::Again(format!(
-                    "Others changed the same lines in {}. Merge {with} into your branch, resolve \
-                     the conflicts so that both changes hold, check, commit and report again.",
-                    files.join(", ")
-                )));
+                return Ok(Delivery::Again(Stuck::Conflict { with, files }));
             }
-            Err(Error::Other(why)) => return Ok(Delivery::Again(why)),
-            Err(e) => return Err(e),
+            Err(Stuck::Error(e)) if !matches!(e, Error::Other(_)) => return Err(e),
+            Err(why) => return Ok(Delivery::Again(why)),
         };
         let attempt = format!("t{}a{}s{sha}", task.id, run.attempts);
         let checked = check(core, run, &sha, &attempt, cancel)?;
         if let Check::Failed { summary, log } = checked {
-            return Ok(Delivery::Again(format!(
-                "The check failed on your work joined with the mission's branch.\n{summary}\n\
-                 The full log: {log}"
-            )));
+            return Ok(Delivery::Again(Stuck::Check { summary, log }));
         }
         match land(core, run, &sha)? {
             Landed::Yes if checked == Check::None => {

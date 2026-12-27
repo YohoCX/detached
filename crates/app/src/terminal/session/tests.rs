@@ -1,7 +1,8 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui_kit::TestAppContext;
+use detached_core::git::testutil::Sandbox;
+use gpui_kit::{AppContext, TestAppContext};
 
 use super::*;
 
@@ -66,4 +67,51 @@ fn fail_hosted_stops_and_clears_memory(cx: &mut TestAppContext) {
         assert_eq!(s.host_status(), Some("broker gone"));
     });
     assert_eq!(hits.get(), 1);
+}
+
+#[gpui_kit::test]
+fn what_waits_for_the_shell_has_a_bound_and_goes_when_it_never_comes(cx: &mut TestAppContext) {
+    let Sandbox { dir, state } = Sandbox::new();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        kernel::ui_state::init(dir.path(), cx);
+        kernel::init(Arc::new(state), cx);
+        let screen = Screen::new(None).unwrap();
+        let session = cx.new(|cx| {
+            let mut s =
+                Session::with_screen(screen, PathBuf::new(), None, None, Task::ready(()), cx);
+            s.hosted = Some(Hosted {
+                held: Some(vec![]),
+                ..Hosted::default()
+            });
+            s
+        });
+        session.update(cx, |s, cx| {
+            assert!(s.write(vec![b'a'; pty::INPUT_BYTES], cx));
+            assert!(!s.write(vec![b'b'], cx));
+            assert!(s.takes_input());
+            s.fail_hosted("The shell is gone".into(), cx);
+            assert!(!s.takes_input() && !s.write(vec![b'c'], cx));
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn a_console_named_by_its_program_keeps_our_name(cx: &mut TestAppContext) {
+    let Sandbox { dir, state } = Sandbox::new();
+    cx.update(|cx| {
+        kernel::ui_state::init(dir.path(), cx);
+        kernel::init(Arc::new(state), cx);
+        let screen = Screen::new(None).unwrap();
+        let session = cx.new(|cx| {
+            let program = Some("claude".into());
+            Session::with_screen(screen, PathBuf::new(), program, None, Task::ready(()), cx)
+        });
+        session.update(cx, |s, cx| {
+            s.on(Event::Title(Some(r"C:\bin\claude.exe".into())), cx);
+            assert_eq!(s.tab_title(cx), "claude");
+            s.on(Event::Title(Some("Retry payments".into())), cx);
+            assert_eq!(s.tab_title(cx), "Retry payments");
+        });
+    });
 }

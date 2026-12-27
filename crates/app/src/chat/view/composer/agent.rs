@@ -16,7 +16,7 @@ use kit::patterns::{gauge, pick};
 
 use super::super::ChatView;
 use crate::chat::settings::WORKS;
-use crate::who::{Picked, Who};
+use crate::who::{Others, Picked, Who};
 
 /// Percents of the context from which it is nearly full, and full soon.
 const CONTEXT_HIGH: u64 = 70;
@@ -55,15 +55,20 @@ impl ChatView {
         let preset = Settings::in_scope(cx, chat.scope())
             .map(Preset::read)
             .unwrap_or_default();
-        let s = chat.current().map(|s| s.read(cx));
-        let provider = chat.provider;
+        let next = chat.next();
+        let current = chat.current().map(|s| s.read(cx));
+        let s = current.filter(|_| next.is_none());
+        let (provider, model, effort) = match next {
+            Some(n) => (n.provider, &n.choices.model, &n.choices.effort),
+            None => (chat.provider, &chat.model, &chat.effort),
+        };
         // Before the session lists its models, the ones it listed last time.
         let models = match s.map(|s| &s.models[..]) {
             Some(m) if !m.is_empty() => m,
             _ => preset.models(provider.id),
         };
         let opened = s.filter(|s| s.version.is_some());
-        let model = opened.map_or(chat.model.as_deref(), |s| s.option("model"));
+        let model = opened.map_or(model.as_deref(), |s| s.option("model"));
         let efforts = match opened {
             Some(s) => s
                 .config
@@ -72,7 +77,7 @@ impl ChatView {
                 .map_or(&[][..], |c| c.values.as_slice()),
             None => preset.efforts_of(provider.id, model).unwrap_or_default(),
         };
-        let effort = opened.map_or(chat.effort.as_deref(), |s| {
+        let effort = opened.map_or(effort.as_deref(), |s| {
             s.option("effort").filter(|e| !e.is_empty())
         });
         let account = s
@@ -81,6 +86,13 @@ impl ChatView {
             .or_else(|| preset.providers.get(provider.id)?.account.as_ref());
         let limits = (self.quota.as_ref()).and_then(|q| q.read(cx).value.as_ref());
         let me = self.me.clone();
+        let new = chat.is_new(cx);
+        let others = match current {
+            _ if new => Others::Now(None),
+            Some(s) if chat.terminal || s.is_worker() => Others::Never,
+            Some(s) if s.can_hand_over(cx) => Others::Now(Some("From your next message on")),
+            _ => Others::Later,
+        };
         Rc::new(Who {
             at: "chat".into(),
             scope: chat.scope().clone(),
@@ -91,10 +103,12 @@ impl ChatView {
             models: models.to_vec(),
             account: account.cloned(),
             limits: limits.map_or_else(Vec::new, |all| all.current(provider.id).to_vec()),
-            open: chat.is_new(cx),
+            others,
             on_pick: Rc::new(move |picked, window, cx| {
                 let action = match picked {
-                    Picked::Agent(p) => ChatAction::Provider(p.id.into()),
+                    Picked::Agent(p) if p.id == provider.id => return,
+                    Picked::Agent(p) if new => ChatAction::Provider(p.id.into()),
+                    Picked::Agent(p) => ChatAction::GoOnWith(p.id.into()),
                     Picked::Model(m) => ChatAction::Setting(Setting::Model(m)),
                     Picked::Effort(e) => ChatAction::Setting(Setting::Effort(e)),
                 };
@@ -106,6 +120,14 @@ impl ChatView {
     /// The session's own mode once it says one: a refused switch leaves it as it was.
     fn mode(&self, cx: &App) -> &'static ModeSpec {
         let chat = self.session.read(cx);
+        if let Some(next) = chat.next() {
+            let mode = next
+                .choices
+                .mode
+                .as_deref()
+                .and_then(|m| next.provider.mode(m));
+            return mode.unwrap_or(&next.provider.modes[0]);
+        }
         let s = chat.current().map(|s| s.read(cx));
         s.and_then(|s| s.option("mode"))
             .and_then(|m| chat.provider.mode(m))

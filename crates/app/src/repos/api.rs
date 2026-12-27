@@ -68,7 +68,7 @@ pub(crate) fn checkout_in(
     repo: &str,
     target: CheckoutTarget,
 ) -> Task<()> {
-    let from = branch_before(cx, scope.id(), repo);
+    let from = Repo::get_in(cx, scope.id(), repo).and_then(Repo::branch);
     let (name, rev) = match &target {
         CheckoutTarget::Rev { sha } => (kit::fmt::short_sha(sha, 10).to_string(), true),
         CheckoutTarget::Local { name } | CheckoutTarget::Remote { name, .. } => {
@@ -89,10 +89,6 @@ pub(crate) fn checkout_in(
                 .await;
         }
     })
-}
-
-pub(crate) fn branch_before(cx: &App, scope: &ScopeId, repo: &str) -> Option<String> {
-    Repo::get_in(cx, scope, repo).and_then(|r| r.status()?.branch.clone())
 }
 
 pub(crate) fn finish_checkout(

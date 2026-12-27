@@ -79,6 +79,11 @@ mod tests {
             init(dir.path(), cx);
             assert_eq!(ground(cx), own);
             assert!(!own.shows_through());
+            let none = Choice {
+                kind: Kind::None,
+                ..first
+            };
+            assert!(!none.shows_through());
         });
     }
 

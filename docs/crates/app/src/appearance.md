@@ -35,10 +35,9 @@ says why in a notice.
 ## Gotchas
 
 - The size is the desktop's: a host workspace keeps it. Theme and mode live in `ui.json`.
-- The window's edge on Linux is gpui-component's, which has its own theme: `show` copies ours into it.
 
 ## Tests
 
 `text_size_defaults_and_clamps` (`crates/core/src/settings.rs`), the unit tests of
-`crates/kit/src/theme/` and `crates/app/src/appearance/files.rs`, and `crates/app/tests/theme.rs`.
-Run `make ui-test t=theme`.
+`crates/kit/src/theme/` and `crates/app/src/appearance/files.rs`, and `crates/app/tests/person/looks.rs`.
+Run `cargo test --workspace --test person -- looks::`.

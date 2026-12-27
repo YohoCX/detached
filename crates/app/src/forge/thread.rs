@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 use kit::Tone;
 use kit::basis::{column, row, small, tiny};
-use kit::controls::{AreaState, FieldEvent, button, dot, field, tip};
+use kit::controls::{AreaState, FieldEvent, button, dot, field, go_on, tip};
 use kit::input::Enter;
 use kit::markdown::Markdown;
 use kit::patterns::{ListRow, list_row};
@@ -166,7 +166,7 @@ impl Thread {
                 .default_value(saved.unwrap_or_default())
         });
         if focus {
-            text.update(cx, |s, cx| s.focus(window, cx));
+            go_on(&text, window, cx);
         }
         let typed = cx.subscribe(&text, |_, _, _: &FieldEvent, cx| cx.notify());
         self.text = Some((text, typed));
@@ -306,7 +306,8 @@ impl Thread {
         });
         let queue = self.queueable.then(|| {
             button("thread.queue", "Add to review")
-                .disabled(self.busy || blank)
+                .disabled(self.busy)
+                .grey(blank.then_some("Write something first"))
                 .on_click(cx.listener(|this, _, window, cx| this.queue(window, cx)))
         });
         column()
@@ -320,7 +321,8 @@ impl Thread {
                     .children(queue)
                     .child(
                         button("thread.send", send)
-                            .disabled(self.busy || blank)
+                            .disabled(self.busy)
+                            .grey(blank.then_some("Write something first"))
                             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                     ),
             )

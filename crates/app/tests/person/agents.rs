@@ -1,0 +1,279 @@
+//! The agent of a chat: it dies, waits for its limit, is renewed, turned off and logged in.
+
+use std::path::Path;
+
+use detached_core::adapters::testutil::Fixture;
+use detached_core::adapters::{self, ANTIGRAVITY, BLOCK, CODEX, Config};
+use detached_core::backend::Limit;
+use kernel::agents::Agents;
+use serde_json::{Value, json};
+
+use crate::common;
+use crate::hand::{Person, Place, everywhere};
+use crate::work::{begins_over, begins_to};
+
+const WORDS: &str = "Retry payments\nfake: say Payments wait";
+
+everywhere!(a_dead_agent_says_why_and_its_chat_goes_on, |place| {
+    let words = "Retry payments\nfake: say Payments wait; die";
+    let me = &mut begins_to(place, words, "{}");
+    me.sees("The agent stopped unexpectedly: fake_claude: died mid-turn");
+    me.sees("The agent exited and starts again by itself.");
+    me.sees("Starting Claude");
+    me.sees_no("Restart");
+    me.sees_no("The app closed");
+    me.sees("Went on from where it stopped");
+    me.says("Look\nfake: session; say Same one");
+    me.sees("resumed ");
+    me.hears("Same one");
+});
+
+#[test]
+fn a_dead_agent_is_started_or_asked_again_by_hand() {
+    let me = &mut begins_over(Place::Here, WORDS, "{}", |sb, _| common::step_by_step(sb));
+    me.sees("Payments wait");
+    me.says("Look\nfake: first death die; say Looked");
+    me.press("Restart");
+    me.sees_no("Restart");
+    me.press("Try again");
+    me.hears("Looked");
+    is_renewed(me, "2.1.401");
+    me.sees("Claude 2.1.401 is ready");
+    me.press("Restart");
+    me.sees("Restarted on Claude 2.1.401");
+    me.sees_no("is ready");
+}
+
+/// Claude is installed anew as `version`, and the page of agents has seen it.
+fn is_renewed(me: &mut Person, version: &str) {
+    std::fs::write(me.sb.path("claude/fake-version"), version).unwrap();
+    me.key("secondary-,");
+    me.press("Agents");
+    me.sees(version);
+    me.press("Back");
+}
+
+#[test]
+fn words_wait_in_the_box_while_there_is_no_agent() {
+    const CLI: &str = if cfg!(windows) {
+        "claude-cli.exe"
+    } else {
+        "claude-cli"
+    };
+    let me = &mut begins_over(Place::Here, WORDS, "{}", |sb, _| {
+        let there = sb.path(CLI);
+        std::fs::copy(detached_core::testutil::claude::fake(), &there).unwrap();
+        common::claude(sb, &there);
+    });
+    me.hears("Payments wait");
+    std::fs::rename(me.sb.path(CLI), me.sb.path("away")).unwrap();
+    me.restarts();
+    me.goes_to("Retry payments");
+    me.says("Look\nfake: say Looked");
+    me.sees("Claude is not installed");
+    me.finds_written("fake: say Looked");
+    std::fs::rename(me.sb.path("away"), me.sb.path(CLI)).unwrap();
+    me.key("enter");
+    me.hears("Looked");
+}
+
+everywhere!(an_agent_is_restarted_while_it_works, |place| {
+    let me = &mut begins_to(place, "Retry payments\nfake: say Payments wait; hang", "{}");
+    me.sees("Payments wait");
+    std::fs::write(me.sb.path("claude/fake-version"), "2.1.401").unwrap();
+    me.press_by("Search or run a command", "More");
+    me.cannot("Continue in a terminal");
+    me.press("Restart the agent");
+    me.sees("Restarted on Claude 2.1.401");
+    me.says("Look\nfake: say Same one");
+    me.hears("Same one");
+    is_renewed(me, "2.1.402");
+    me.sees("Restarted on Claude 2.1.402");
+});
+
+everywhere!(a_chat_waits_until_its_limit_is_back, |place| {
+    let words = "Retry payments\nfake: say Payments wait; first out limited-until 4070908800; say Back again";
+    let me = &mut begins_over(place, words, "{}", |sb, _| common::codex(sb));
+    me.sees("Claude's limit is out until ");
+    me.restarts();
+    me.goes_to("Retry payments");
+    me.sees("The work goes on by itself then.");
+    me.press("Try now");
+    me.sees_no("limit is out");
+    me.sees("Went on from where it stopped");
+    me.says("Look\nfake: limited-until 4070908800");
+    me.press("Go on with Codex");
+    me.sees("Went on with Codex");
+    me.sees_no("limit is out");
+});
+
+#[test]
+fn an_agent_whose_own_limit_is_out_does_not_go_on_with_a_chat() {
+    let words = "Retry payments\nfake: limited-until 4070908800";
+    let me = &mut begins_over(Place::Here, words, "{}", |sb, _| {
+        common::codex(sb);
+        let week = Limit {
+            name: "Week".into(),
+            used: 100.,
+            resets: None,
+            read_at: detached_core::os::now_ms(),
+            of: vec![],
+            disabled: false,
+        };
+        detached_core::limits::record(&sb.state, CODEX.id, None, &[week]).unwrap();
+    });
+    me.sees("Claude's limit is out until ");
+    me.sees_no("Go on with Codex");
+}
+
+everywhere!(what_an_agent_left_running_is_seen_and_stopped, |place| {
+    let words =
+        "Retry payments\nfake: background npm run dev; background npm test; say Payments wait";
+    let me = &mut begins_to(place, words, "{}");
+    me.sees("Payments wait");
+    me.sees("npm test");
+    me.press_by("npm test", "Stop");
+    me.sees_no("npm test");
+    me.sees("npm run dev");
+    me.says("Look\nfake: say Looking; hang");
+    me.hears("Looking");
+    me.press_by("On its own", "Stop");
+    me.sees_no("npm run dev");
+});
+
+#[test]
+fn a_chat_goes_on_in_a_terminal_and_comes_back() {
+    let me = &mut begins_to(Place::Here, WORDS, "{}");
+    me.sees("Payments wait");
+    me.press_by("Search or run a command", "More");
+    me.press("Continue in a terminal");
+    me.sees("In a terminal");
+    me.sees("Close fake_claude");
+    says_in_the_terminal(me, "Refunds wait");
+    me.press("Close fake_claude");
+    me.press_by("Cancel", "Close");
+    me.hears("Refunds wait");
+    assert_eq!(me.stands_still().times("Payments wait"), 1);
+    me.says("Look\nfake: session; say Same one");
+    me.sees("resumed ");
+    me.hears("Same one");
+    me.says("Look\nfake: out-of-usage");
+    me.sees("Claude Agent is out of extra usage");
+    me.press("Continue in a terminal");
+    me.sees("In a terminal");
+}
+
+/// Adds a turn to what the agent keeps of its only conversation.
+fn says_in_the_terminal(me: &Person, words: &str) {
+    let only = |folder: &Path| {
+        let first = std::fs::read_dir(folder).unwrap().next();
+        first.unwrap().unwrap().path()
+    };
+    let kept = only(&only(&me.sb.path("claude/projects")));
+    let mut lines = std::fs::read_to_string(&kept).unwrap();
+    let last: Value = serde_json::from_str(lines.lines().last().unwrap()).unwrap();
+    let mut before = last["uuid"].clone();
+    for (role, text) in [("user", "And refunds?"), ("assistant", words)] {
+        let row = json!({
+            "type": role, "uuid": text, "parentUuid": before, "sessionId": last["sessionId"],
+            "message": {"role": role, "content": [{"type": "text", "text": text}]}
+        });
+        lines += &format!("{row}\n");
+        before = text.into();
+    }
+    std::fs::write(&kept, lines).unwrap();
+}
+
+#[test]
+fn an_idle_agent_out_of_sight_sleeps_and_wakes() {
+    let me = &mut begins_to(Place::Here, WORDS, "{}");
+    me.sees("Payments wait");
+    me.sees_no("Working 1");
+    me.goes_to("Home");
+    me.sees("Nothing needs you");
+    me.waits(30 * 60);
+    me.goes_to("Retry payments");
+    me.says("Look\nfake: session; say Same one");
+    me.sees("resumed ");
+    me.hears("Same one");
+}
+
+everywhere!(an_agent_without_a_login_is_logged_in, |place| {
+    let me = &mut begins_over(place, WORDS, "{}", |sb, _| {
+        std::fs::write(sb.path("claude/fake-logged-out"), "").unwrap();
+    });
+    me.sees("Claude is not logged in");
+    me.press("Log in");
+    me.sees("Installed agents");
+    std::fs::remove_file(me.sb.path("claude/fake-logged-out")).unwrap();
+    me.waits(5);
+    me.sees("2.1.400 · Logged in");
+    me.press("Back");
+    me.hears("Payments wait");
+});
+
+everywhere!(an_agent_is_turned_off_and_on, |place| {
+    let me = &mut begins_over(place, WORDS, "{}", |sb, _| {
+        common::codex(sb);
+        // One that this computer may have.
+        let change = |c: &mut Config| {
+            c.cli.insert(ANTIGRAVITY.id.into(), "/nowhere/agy".into());
+        };
+        sb.state.change_block(BLOCK, change).unwrap();
+    });
+    let agents = |me: &mut Person| {
+        me.press("Default model");
+        me.press("Agent");
+    };
+    me.hears("Payments wait");
+    me.key("secondary-,");
+    me.press("Agents");
+    me.press("Use Claude Agent");
+    me.sees("Installed, turned off");
+    me.press("Back");
+    me.says("Look\nfake: say Still here");
+    me.hears("Still here");
+    me.sees_no("Working 1");
+    me.restarts();
+    me.goes_to("Retry payments");
+    agents(me);
+    me.press("Turn on Claude Agent");
+    agents(me);
+    me.press("Codex");
+    me.sees("Codex goes on from your next message");
+    me.says("Look\nacp: say");
+    me.sees("Went on with Codex");
+});
+
+#[test]
+fn the_adapter_of_an_agent_is_put_in_renewed_and_put_back() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        let change = |c: &mut Config| {
+            c.cli.insert(CODEX.id.into(), "/nowhere/codex".into());
+            (c.codex, c.codex_acp) = (true, true);
+        };
+        sb.state.change_block(BLOCK, change).unwrap();
+    });
+    let shop = Fixture::new();
+    let (url, key) = (shop.url(), shop.key.clone());
+    me.cx
+        .update(|_, cx| Agents::global(cx).update(cx, |a, _| (a.url, a.key) = (url, key)));
+    let codex = CODEX.adapter().unwrap();
+    shop.publish(1, &[shop.entry(codex, "0.1.0")]);
+    me.key("secondary-,");
+    me.press("Agents");
+    me.sees("Nothing at /nowhere/codex");
+    me.press("Check for updates");
+    me.press_by("Use Codex", "Details");
+    me.press("Install");
+    me.sees("Version 0.1.0");
+    let mut fresh = shop.entry(codex, "0.2.0");
+    fresh.published = adapters::today();
+    shop.publish(2, &[shop.entry(codex, "0.1.0"), fresh]);
+    me.press("Check for updates");
+    me.press("Update");
+    me.sees("Version 0.2.0");
+    me.press("Back to 0.1.0");
+    me.sees("Version 0.1.0");
+}

@@ -35,6 +35,9 @@ pub(super) fn kind(t: &Tool) -> String {
 }
 
 pub(super) fn title(t: &Tool) -> String {
+    if let Some(own) = t.own() {
+        return own.what.into();
+    }
     t.title.clone().unwrap_or_default()
 }
 
@@ -43,11 +46,8 @@ pub(crate) fn tool_title_in(
     checkout: Option<&str>,
     max_chars: Option<usize>,
 ) -> Option<String> {
-    let raw = t
-        .title
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
+    let raw = title(t);
+    let raw = Some(raw.trim()).filter(|s| !s.is_empty())?;
     Some(if t.is_command() {
         raw.to_owned()
     } else {

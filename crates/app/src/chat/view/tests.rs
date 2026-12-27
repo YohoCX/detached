@@ -15,6 +15,21 @@ use kernel::ui_state;
 use super::ChatView;
 
 #[test]
+fn a_long_paste_stands_beside_the_words() {
+    let lines = |n| "line\n".repeat(n);
+    for (text, long) in [
+        ("two\nlines".into(), false),
+        (lines(20), false),
+        (lines(21), true),
+        ("a".repeat(2000), false),
+        ("a".repeat(2001), true),
+        ("\n".repeat(50), false),
+    ] {
+        assert_eq!(super::composer::is_long(&text), long, "{text:?}");
+    }
+}
+
+#[test]
 fn lru_evicts_least_recently_used_entry_and_respects_retain() {
     use super::transcript::Lru;
 

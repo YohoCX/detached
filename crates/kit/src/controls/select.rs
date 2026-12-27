@@ -119,7 +119,9 @@ impl RenderOnce for Select {
                 .children(reached)
                 .child(if own_tip { words } else { words.whole() })
                 .child(Icon::Down.size(CHEVRON))
-                .when_some(self.tip, |b, t| b.tooltip(tip(t)))
+                .when_some(self.tip, |b, t| {
+                    b.aria_description(t.clone()).tooltip(tip(t))
+                })
                 .on_click(show)
         });
         field.when(shrinks, |f| f.flex_initial().min_w_0())

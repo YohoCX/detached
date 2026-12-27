@@ -20,9 +20,12 @@ pub fn seed(sb: &Sandbox) -> Forge {
     let folder = sb.path("repos");
     fs::create_dir_all(&folder).unwrap();
     api::add_folder(&sb.state, None, folder.display().to_string()).unwrap();
-    let all: Vec<_> = (0..repos::NAMES.len())
-        .map(|n| repos::make(sb, n))
-        .collect();
+    let all: Vec<_> = std::thread::scope(|s| {
+        let makes: Vec<_> = (0..repos::NAMES.len())
+            .map(|n| s.spawn(move || repos::make(sb, n)))
+            .collect();
+        makes.into_iter().map(|m| m.join().unwrap()).collect()
+    });
     let forge = repos::forge(sb, &all);
     work::missions(sb, &all);
     work::issues(sb, &forge);

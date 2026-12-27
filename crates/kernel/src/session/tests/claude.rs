@@ -798,7 +798,7 @@ fn a_session_ended_by_trust_hands_its_queue_to_the_next_one_in_order(cx: &mut Te
     std::fs::write(f.dir.path().join("claude-config/go"), "").unwrap();
     wait_until(cx, |cx| matches!(s.read(cx).state, State::Ended(_)));
     s.read_with(cx, |s, _| {
-        assert_eq!(s.unsent.as_deref(), Some("say two"));
+        assert_eq!(s.unsent.as_ref().unwrap().prompt.text, "say two");
         assert_eq!(s.queued_text(), ["say three"]);
         assert!(s.returned.is_none());
     });
@@ -1720,8 +1720,10 @@ fn plugin_broker_session_toggle_and_worker_plugins(cx: &mut TestAppContext) {
 
     let run_worker = |work: Value, cx: &mut TestAppContext| -> Vec<String> {
         let reply = turn(&conductor, &format!("act {work}"), cx);
-        let launched: Value =
-            serde_json::from_str(&reply).unwrap_or_else(|e| panic!("{e}: {reply}"));
+        // The report of the worker before may wake the agent in the same turn.
+        let mut said = serde_json::Deserializer::from_str(&reply).into_iter::<Value>();
+        let launched = said.next().and_then(|v| v.ok());
+        let launched = launched.unwrap_or_else(|| panic!("no answer in {reply}"));
         let worker_id = launched["worker"].as_str().unwrap().to_owned();
         let worker = cx
             .update(|cx| all(cx).find(|s| s.read(cx).id.as_deref() == Some(worker_id.as_str())))

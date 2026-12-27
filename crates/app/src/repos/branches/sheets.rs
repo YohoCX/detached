@@ -5,10 +5,11 @@ use detached_core::types::{CommitSummary, RemoteBranch};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    Render, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::{BranchEdit, BranchResult};
 use kernel::own::own;
+use kernel::repo::Repo;
 use kit::basis::{code, column, row, small, tiny};
 use kit::controls::{FieldState, button, checkbox, field};
 use kit::input::Enter;
@@ -18,7 +19,7 @@ use kit::tokens::space;
 use super::edits::{self, delete_local, run_edit};
 use super::list;
 use super::state::BranchState;
-use crate::repos::api::{branch_before, finish_checkout};
+use crate::repos::api::finish_checkout;
 use crate::window::{self, confirm};
 
 const NEW: &str = "branches.new";
@@ -91,7 +92,7 @@ impl NewBranch {
             return;
         };
         let scope = s.scope.id().clone();
-        let before = branch_before(cx, &scope, &repo);
+        let before = Repo::get_in(cx, &scope, &repo).and_then(Repo::branch);
         let edit = BranchEdit::Create {
             name: name.clone(),
             start: self.from.0.clone(),
@@ -158,6 +159,7 @@ impl Render for NewBranch {
                 .main()
                 .busy(busy)
                 .disabled(empty)
+                .when(empty, |b| b.tip("Give it a name first"))
                 .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
         );
         div()

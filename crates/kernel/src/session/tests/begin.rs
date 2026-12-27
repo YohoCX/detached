@@ -59,11 +59,13 @@ fn its_message_waits_for_the_worktrees_and_a_failed_try_goes_on(cx: &mut TestApp
     wait_until(cx, |cx| said(chat.read(cx), cx).len() == 4);
     chat.read_with(cx, |c, cx| {
         assert!(c.preparing().is_none());
-        assert_eq!(said(c, cx), ["say hello", "hello", "say again", "again"]);
+        let said = said(c, cx);
+        let said: Vec<_> = said.iter().filter_map(|s| s.lines().next()).collect();
+        assert_eq!(said, ["say hello", "hello", "say again", "again"]);
         let sets = Workspace::get(cx).sessions();
         let set = sets.iter().find(|s| s.id == at.workset).unwrap();
         assert_eq!(set.name, "say hello");
-        assert_eq!(set.members[0].branch.as_deref(), Some("feature/say-hello"));
+        assert_eq!(set.members[0].branch.as_deref(), set.unnamed_branch());
     });
 }
 

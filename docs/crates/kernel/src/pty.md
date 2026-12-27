@@ -55,6 +55,6 @@ answers VT queries with no client attached; every viewer rebuilds its screen fro
 - `crates/kernel/src/calls.rs`: `a_host_pty_keeps_its_shell_and_size_when_the_client_leaves` (two
   headless kernels: output, input bursts, resize, replay, offset refusal, close).
 - `crates/core/src/os.rs`: `login_shell_prefers_the_account_then_the_environment`.
-- `crates/app/tests/terminal.rs` (local terminal tabs) and `crates/kernel/src/plugins.rs`
+- `crates/app/tests/person/shells.rs` (terminal tabs) and `crates/kernel/src/plugins.rs`
   (`a_hosted_action_rechecks_argv_and_disabling_stops_the_host_pty`).
-- Run: `cargo test -p detached-kernel pty` and `make ui-test t=terminal`.
+- Run: `cargo test -p detached-kernel pty` and `cargo test --workspace --test person -- shells::`.
