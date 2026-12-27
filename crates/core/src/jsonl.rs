@@ -23,7 +23,7 @@ pub fn records(mut reader: impl BufRead) -> impl Iterator<Item = Result<Value>> 
                 Ok(0) => done = true,
                 Ok(n) if n as u64 > MAX_RECORD => {
                     done = true;
-                    return Some(Err(Error::Other("Rollout record exceeds 8 MiB.".into())));
+                    return Some(Err(Error::Other("Rollout record exceeds 8 MB.".into())));
                 }
                 Ok(_) => {
                     if let Ok(row) = serde_json::from_slice(&line) {
@@ -58,6 +58,6 @@ mod tests {
 
         let huge = vec![b'x'; MAX_RECORD as usize + 2];
         let err = records(Cursor::new(huge)).next().unwrap().unwrap_err();
-        assert!(err.to_string().contains("8 MiB"), "{err}");
+        assert!(err.to_string().contains("8 MB"), "{err}");
     }
 }

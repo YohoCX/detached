@@ -4,15 +4,14 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use detached_core::error::Result;
 use detached_core::links;
-use gpui_kit::base::SelectableText;
+use gpui_kit::base::{SelectableText, TestSupportExt};
 use gpui_kit::{
     App, ClipboardItem, Context, FocusHandle, Global, InteractiveElement, IntoElement,
-    ParentElement, Render, Styled, Subscription, SystemNotification, Task, Window, div,
+    ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription,
+    SystemNotification, Window, div,
 };
 use kernel::activity::{Activity, Level, Notice, NoticeTick, ToastAction, ToastSignal};
-use kernel::blocking;
 use kernel::calls::{HistoryEdit, ScopeId};
 use kernel::workspace;
 use kit::Tone;
@@ -118,7 +117,7 @@ impl Render for Notices {
             more_notices(more, dismiss, cx).into_any_element()
         });
         let items: Vec<_> = line.into_iter().chain(cards).collect();
-        let spare = ["chat.composer", "mission.foot"];
+        let spare = ["chat.foot", "mission.foot"];
         let spare = spare.map(|of| kit::basis::anchors::bounds(of, window, cx));
         notices("notices", items, spare.into_iter().flatten(), window).into_any_element()
     }
@@ -198,6 +197,9 @@ fn card(n: Notice, focus: &FocusHandle, cx: &App) -> impl IntoElement + use<> {
     .children(n.body.map(|b| {
         div()
             .id("body")
+            .test_support()
+            .role(Role::Label)
+            .aria_label(b.clone())
             .text_size(text::tiny())
             .text_color(Tone::Dim.word(cx))
             .child(SelectableText::new("text", b))
@@ -287,14 +289,5 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
 }
 
 fn open_file(file: PathBuf, cx: &mut App) {
-    say_error(blocking::run(cx, move || links::open_file(&file)), cx);
-}
-
-fn say_error(opened: Task<Result<()>>, cx: &mut App) {
-    kernel::spawn(cx, async move |cx| {
-        if let Err(e) = opened.await {
-            cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
-        }
-    })
-    .detach();
+    crate::util::notice_failure(crate::util::outside(file, links::open_file, cx), cx);
 }

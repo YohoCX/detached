@@ -325,7 +325,7 @@ impl Page {
         menu_button(
             button("repos.exceptions.add", "Add an exception…")
                 .opens()
-                .disabled(empty),
+                .grey(empty.then_some("Every repository is one already")),
             move |_| {
                 let mut m = menu().search_over(8);
                 let mut i = 0usize;

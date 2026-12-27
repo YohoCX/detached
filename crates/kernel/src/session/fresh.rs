@@ -1,5 +1,5 @@
-//! A new conversation under the same chat, once the old one's context is nearly full or its agent's
-//! limit is out. It goes on from the mission's memory and the last messages.
+//! A new conversation under the same chat, once the old one's context is nearly full or another
+//! agent takes it. It goes on from the mission's memory and the last messages.
 
 use detached_core::sessions::tasks::memory;
 use detached_core::state::AppState;
@@ -29,8 +29,12 @@ pub(super) struct Fresh {
 }
 
 impl Session {
-    /// Ends the conversation before its next turn, for a new one to take the turn.
+    /// Ends the conversation before its next turn, for a new one, or another agent, to take it.
     pub(super) fn start_fresh(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.renewal.leaves && self.can_hand_over(cx) {
+            self.hand_over(cx);
+            return true;
+        }
         let full = (self.usage).is_some_and(|(used, size)| used * 100 >= size * FULL);
         let on = full
             && self.renewal.fresh.is_none()
@@ -49,24 +53,35 @@ impl Session {
         true
     }
 
-    /// Whether another agent can take the turn that the limit stopped.
+    /// Whether another agent can go on with the chat now.
     pub fn can_hand_over(&self, cx: &App) -> bool {
-        self.limited_until().is_some()
-            && matches!(self.state, State::Idle | State::Ended(_))
+        matches!(self.state, State::Idle | State::Ended(_))
+            && !self.finishing
             && !self.is_worker()
             && self.id.as_ref().is_some_and(|id| !inbox::awaited(cx, id))
     }
 
-    /// Ends the conversation for another agent to go on with its turn in a new one.
+    /// Ends the conversation for another agent to go on in a new one, also with the turn that the
+    /// limit stopped.
     pub(crate) fn hand_over(&mut self, cx: &mut Context<Self>) {
-        self.forget_waits();
-        self.resume = self.wake_due.is_none();
+        if self.renewal.fresh.as_ref().is_some_and(|f| f.handed) {
+            return;
+        }
+        if self.limited_until().is_some() {
+            self.resume = self.wake_due.is_none();
+            self.forget_waits();
+        }
         self.renewal.fresh = Some(Fresh {
             from: self.id.clone(),
             last: last(&self.items),
             handed: true,
         });
         self.swap(cx);
+    }
+
+    pub(crate) fn set_leaves(&mut self, leaves: bool, cx: &mut Context<Self>) {
+        self.renewal.leaves = leaves;
+        cx.notify();
     }
 
     /// The conversation a new process goes on with.

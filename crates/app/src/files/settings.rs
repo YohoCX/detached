@@ -158,7 +158,14 @@ impl Render for Page {
             )
             .child(
                 button("files.hidden.add", "Hide")
-                    .disabled(self.busy || self.name.read(cx).value().trim().is_empty())
+                    .grey(
+                        self.name
+                            .read(cx)
+                            .value()
+                            .trim()
+                            .is_empty()
+                            .then_some("Write a name first"),
+                    )
                     .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
             );
         let fault = self.fault.clone();

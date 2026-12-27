@@ -1,0 +1,450 @@
+//! What one sets, and where it holds.
+
+use detached_core::asks::{self, Allowed, Row};
+use detached_core::types::{AccountInput, Provider};
+use detached_core::{api, secrets};
+
+use crate::common;
+use crate::hand::{Person, Place, everywhere, own};
+use crate::work::begins_to;
+
+everywhere!(limits_hold_after_a_restart, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    me.opens_settings("Agents", "Limits and prices");
+    me.has_set("Workers and Councils", "No limit");
+    me.press("Up to");
+    me.has_set("Workers and Councils", "4");
+    me.press("−");
+    me.has_set("Workers and Councils", "3");
+    me.has_set("Keep awake", "Auto");
+    me.press_by("Keep awake", "On");
+    me.has_set("Keep awake", "On");
+    me.restarts();
+    me.opens_settings("Agents", "Limits and prices");
+    me.has_set("Workers and Councils", "3");
+    me.has_set("Keep awake", "On");
+});
+
+everywhere!(without_councils_there_is_no_second_opinion, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    me.opens_settings("Agents", "New missions");
+    me.has_set("Second opinion", "Big changes");
+    me.press("Always");
+    me.has_set("Second opinion", "Always");
+    me.goes_to("Limits and prices");
+    me.press("None");
+    me.goes_to("New missions");
+    me.sees("Councils are set to None in Limits and prices");
+    me.cannot("Big changes");
+});
+
+everywhere!(
+    what_is_hidden_is_not_in_the_tree_until_it_is_shown_again,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            let api = common::pushed(sb, "api");
+            sb.commit(&api, "run.log", "ran", "Keep the log");
+        });
+        me.goes_to("Repositories");
+        me.press("api");
+        me.sees("run.log");
+        me.opens_settings("Repositories", "Hidden files");
+        me.press_field("A name to hide");
+        me.types("[z-a]");
+        me.press("Hide");
+        me.sees("invalid range");
+        me.key("secondary-a");
+        me.types("*.log");
+        me.press("Hide");
+        me.sees("Show again");
+        me.sees_no("invalid range");
+        me.press("Back");
+        me.sees("README");
+        me.sees_no("run.log");
+        me.opens_settings("Repositories", "Hidden files");
+        me.press("Show again");
+        me.sees_no("Show again");
+        me.press("Back");
+        me.sees("run.log");
+    }
+);
+
+#[test]
+fn a_page_follows_what_is_set_at_the_other_machine() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    me.opens_settings("Repositories", "Hidden files");
+    me.sees("On Home");
+    me.over_there(|me| {
+        me.opens_settings("Repositories", "Hidden files");
+        me.press_field("A name to hide");
+        me.types("*.log");
+        me.press("Hide");
+    });
+    me.sees("*.log");
+    me.opens_settings("Repositories", "Repositories");
+    me.has_set("Fetch in the background", "on");
+    me.over_there(|me| {
+        me.opens_settings("Repositories", "Repositories");
+        me.press("Fetch in the background");
+    });
+    me.has_set("Fetch in the background", "off");
+}
+
+everywhere!(
+    an_environment_is_made_for_all_or_for_one_repository,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            common::pushed(sb, "api");
+            let vars: Vec<_> = (0..10).map(|n| (format!("KEY_{n}"), "1".into())).collect();
+            secrets::save(&sb.state, "staging", &vars).unwrap();
+        });
+        me.opens_settings("Connections", "Environments");
+        me.sees("KEY_0, KEY_1, KEY_2 and 7 more");
+        me.press("New");
+        me.press_field("Name");
+        me.types("dev");
+        me.press("This repository");
+        me.sees("The new environment has changes that are not saved");
+        me.press("Keep editing");
+        me.press("Back");
+        me.opens_settings("Connections", "Environments");
+        me.finds_written("dev");
+        me.press_field("Variable");
+        me.types("PORT");
+        me.press_field("Value");
+        me.types("4001");
+        me.press("Save");
+        me.sees("dev");
+        me.press("This repository");
+        me.sees_no("staging");
+        me.press("New");
+        me.press_field("Name");
+        me.types("own");
+        me.press_field("Variable");
+        me.types("HOST");
+        me.press_field("Value");
+        me.types("a.example");
+        me.press("Save");
+        me.sees("own");
+        me.restarts();
+        me.opens_settings("Connections", "Environments");
+        me.sees("dev");
+        me.sees_no("own");
+        me.press_by("dev", "Remove");
+        me.sees("Its variables and values go for good.");
+        me.press("Cancel");
+        me.sees("dev");
+        me.press_by("dev", "Remove");
+        me.press_by("Cancel", "Remove");
+        me.sees_no("dev");
+        me.sees("staging");
+    }
+);
+
+everywhere!(
+    a_repository_differs_from_the_others_until_it_goes_back,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            common::pushed(sb, "api");
+            common::pushed(sb, "web");
+        });
+        // So tall that the page needs no scrolling.
+        me.sizes(1200., 2000.);
+        me.opens_settings("Repositories", "Repositories");
+        me.sees("Every repository uses these settings.");
+        me.press("Set up");
+        me.types("make check");
+        me.key("enter");
+        me.has_set("Check", "make check");
+        me.cannot("Include forks");
+        me.press("Add an exception…");
+        me.press("web");
+        me.press_by("Choose a setting to override", "Fetch in the background");
+        me.sees("Fetch off");
+        me.press_by("Fetch off", "Change");
+        me.key("secondary-a");
+        me.types("make test");
+        me.key("enter");
+        me.sees("Check: make test, fetch off");
+        me.restarts();
+        me.goes_to("Repositories");
+        me.press("web");
+        me.press_tab("Settings");
+        me.sees("Check: make test, fetch off");
+        me.press("Change");
+        me.press("web");
+        me.press("Back to the default");
+        me.sees("Every repository uses these settings.");
+    }
+);
+
+everywhere!(what_agents_may_do_in_one_repository_is_set_whole, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    // So tall that the page needs no scrolling.
+    me.sizes(1200., 2000.);
+    me.opens_settings("Repositories", "Repositories");
+    me.cannot("Include forks");
+    me.press("Agents may work here");
+    me.press("Include forks");
+    me.has_set("Include forks", "on");
+    me.press_field("Trusted remote");
+    me.types("upstream");
+    me.press("Save");
+    me.press("Add an exception…");
+    me.press("api");
+    me.press_by("Choose a setting to override", "Include forks");
+    me.sees("Agents may work here (upstream)");
+});
+
+everywhere!(
+    environments_of_one_repository_go_only_when_one_says_so,
+    |place| {
+        let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+        // So tall that the page needs no scrolling.
+        me.sizes(1200., 2000.);
+        me.opens_settings("Repositories", "Repositories");
+        me.press("Add an exception…");
+        me.press("api");
+        me.sees("Choose a setting to override");
+        // Its own stand under those of all.
+        me.tries("Environments");
+        me.press("New");
+        me.press_field("Name");
+        me.types("dev");
+        me.press_field("Variable");
+        me.types("PORT");
+        me.press_field("Value");
+        me.types("4001");
+        me.press_by("Add a variable", "Save");
+        me.sees("Environments: dev");
+        me.press_by("Environments: dev", "api");
+        me.press("Back to the default");
+        me.sees("Remove the environments of api?");
+        me.press("Cancel");
+        me.sees("Environments: dev");
+        me.press("Back to the default");
+        me.press("Remove its environments");
+        me.sees("Every repository uses these settings.");
+    }
+);
+
+everywhere!(what_was_always_allowed_is_asked_again, |place| {
+    let me = &mut Person::at(place, |sb| {
+        for act in ["push to main", "merge into main"] {
+            let always = Allowed {
+                row: Row::Main,
+                act: act.into(),
+                repo: Some("api".into()),
+            };
+            asks::allow(&sb.state, always).unwrap();
+        }
+    });
+    me.opens_settings("Agents", "Asks you first");
+    me.sees("merge into main in api");
+    me.press_by("Can't be undone", "Do it");
+    me.has_set("Can't be undone", "Do it");
+    me.press_by("push to main in api", "Ask again");
+    me.sees_no("push to main in api");
+    me.sees("merge into main in api");
+    me.press("Ask again");
+    me.sees_no("merge into main in api");
+    me.restarts();
+    me.opens_settings("Agents", "Asks you first");
+    me.has_set("Can't be undone", "Do it");
+    me.has_set("Main and deploy", "Ask");
+    me.sees_no("Always allowed");
+});
+
+everywhere!(a_repository_is_only_read_until_it_is_taken_off, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        common::pushed(sb, "web");
+    });
+    me.opens_settings("Repositories", "Workspaces");
+    me.press("Add");
+    me.press("web");
+    me.press("Remove");
+    me.sees_no("Remove");
+    me.press("Add");
+    me.press("web");
+    me.sees("Remove");
+    me.restarts();
+    me.goes_to("Repositories");
+    me.press("web");
+    me.press_tab("Settings");
+    me.has_set("Read only", "on");
+    me.opens_settings("Repositories", "Workspaces");
+    me.press("Remove");
+    me.sees_no("Remove");
+});
+
+#[test]
+fn a_setting_is_found_by_its_name_and_the_pages_by_keys() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    me.key("secondary-,");
+    me.key("/");
+    me.types("read-only");
+    me.sees("Agents read them, nothing writes to them");
+    me.sees_no("Hidden files");
+    me.key("escape");
+    me.sees("Hidden files");
+    me.press_tab("General");
+    for (key, page) in [
+        ("j", "While Detached is in the background"),
+        ("ctrl-n", "Click a row to record its keys"),
+        ("k", "While Detached is in the background"),
+        ("ctrl-p", "System follows the computer"),
+    ] {
+        me.key(key);
+        me.sees(page);
+    }
+    for _ in 0..8 {
+        me.key("tab");
+    }
+    me.key("escape");
+    me.sees_no("Appearance");
+    me.key("secondary-,");
+    me.key("/");
+    me.types("sharing");
+    me.sees("api");
+    me.key("enter");
+    me.sees("What is shared goes to git with your next commit");
+}
+
+#[test]
+fn what_the_search_of_settings_names_stands_on_its_page() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    me.sizes(1200., 6000.);
+    let tabs = [
+        (
+            "General",
+            vec![
+                ("appearance", "Appearance"),
+                ("alerts", "Alerts"),
+                ("keymap", "Keys"),
+                ("updates", "Updates"),
+            ],
+        ),
+        (
+            "Agents",
+            vec![
+                ("agents", "Installed agents"),
+                ("chat", "New missions"),
+                ("asks", "Asks you first"),
+                ("usage", "Limits and prices"),
+            ],
+        ),
+        (
+            "Connections",
+            vec![
+                ("accounts", "Accounts"),
+                ("remote", "Network"),
+                ("env", "Environments"),
+            ],
+        ),
+        (
+            "Repositories",
+            vec![
+                ("repositories", "Repositories"),
+                ("workspace", "Workspaces"),
+                ("files", "Hidden files"),
+            ],
+        ),
+        (
+            "Plugins",
+            vec![("plugins", "Installed"), ("catalog", "Catalog")],
+        ),
+    ];
+    for (tab, pages) in tabs {
+        for (id, page) in pages {
+            me.opens_settings(tab, page);
+            let [there, _] = detached_app::settings::found_by(id);
+            for name in there {
+                me.sees(name);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_broken_file_of_settings_is_told_of_and_kept() {
+    let broken = [
+        ("settings.json", "{bad settings"),
+        ("ui.json", "{bad ui"),
+        ("keymap.json", r#"{"panel.panels": 7}"#),
+    ];
+    let me = &mut Person::at(Place::Here, |sb| {
+        for (file, text) in broken {
+            std::fs::write(sb.state.config_dir.join(file), text).unwrap();
+        }
+    });
+    me.sees("settings.json could not be read and was moved aside");
+    me.sees("ui.json could not be read and was moved aside");
+    me.sees("keymap.json could not be read");
+    let kept = ["settings.json.bad", "ui.json.bad", "keymap.json"];
+    for (file, (_, text)) in kept.into_iter().zip(broken) {
+        let file = me.sb.state.config_dir.join(file);
+        assert_eq!(std::fs::read_to_string(file).unwrap(), text);
+    }
+}
+
+everywhere!(
+    the_settings_of_a_repository_are_those_of_its_worktrees,
+    |place| {
+        let me = &mut begins_to(
+            place,
+            "Mend it\nfake: in api; write a.txt one; say Mended",
+            "{}",
+        );
+        me.sees("Mended");
+        me.press("Search or run a command");
+        me.types("Repository settings");
+        me.key("enter");
+        me.sees("Take it off the list");
+        me.sees(&own("repos/api"));
+        me.sees("As in every repository");
+    }
+);
+
+everywhere!(a_repository_may_have_an_account_of_its_own, |place| {
+    let me = &mut Person::at(place, |sb| {
+        for name in ["api", "web"] {
+            let at = common::repo(sb, name);
+            sb.git(
+                &at,
+                &[
+                    "remote",
+                    "add",
+                    "origin",
+                    &format!("https://git.example/shop/{name}.git"),
+                ],
+            );
+        }
+        for label in ["Mine", "Of the shop"] {
+            let account = AccountInput {
+                id: None,
+                provider: Provider::GitlabSelfHosted,
+                label: label.into(),
+                base_url: "https://git.example".into(),
+                username: "dev".into(),
+                token: Some("t".into()),
+            };
+            api::save_account(&sb.state, account).unwrap();
+        }
+    });
+    me.goes_to("Repositories");
+    me.menu_of("web");
+    me.press("Settings…");
+    me.press_by("Merge requests, git.example", "Account");
+    me.press("Of the shop");
+    me.has_set("Merge requests, git.example", "Of the shop");
+    me.restarts();
+    me.goes_to("Repositories");
+    me.menu_of("web");
+    me.press("Settings…");
+    me.has_set("Merge requests, git.example", "Of the shop");
+    me.goes_to("Repositories");
+    me.menu_of("api");
+    me.press("Settings…");
+    me.has_set("Merge requests, git.example", "Choose an account");
+});

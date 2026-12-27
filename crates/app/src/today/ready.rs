@@ -2,7 +2,7 @@
 
 use detached_core::processes::gate::Status;
 use detached_core::sessions::Workset;
-use detached_core::sessions::acceptance::{Outcome, Row};
+use detached_core::sessions::acceptance::{Merge, Outcome, Row};
 use gpui_kit::{
     App, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     Styled, div,
@@ -36,10 +36,14 @@ fn how(rows: Option<&[Row]>) -> String {
     let Some(rows) = rows else {
         return "looking at its branches".into();
     };
-    if let Some(step) = rows.iter().flat_map(next_steps).next() {
+    let merged = |r: &Row| {
+        r.commit.is_ok() && matches!(r.merge, Ok(Merge::NoCommits | Merge::AlreadyMerged))
+    };
+    let mut left = rows.iter().filter(|r| !merged(r));
+    if let Some(step) = left.clone().flat_map(next_steps).next() {
         return step;
     }
-    match rows.iter().all(|r| matches!(r.gate, Ok(Status::Passed))) {
+    match left.all(|r| matches!(r.gate, Ok(Status::Passed))) {
         true => "checks passed".into(),
         false => "can be merged".into(),
     }
@@ -103,7 +107,7 @@ impl Today {
         let id = set.id.clone();
         let merge = button(SharedString::from(format!("today.merge.{id}")), "Merge")
             .busy(running)
-            .disabled(go.is_empty())
+            .grey(go.is_empty().then_some("Nothing can be merged yet"))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if go.len() > 1 && this.confirm.take().as_ref() != Some(&id) {
                     this.confirm = Some(id.clone());

@@ -50,6 +50,7 @@ mod tests {
             folder: String::new(),
             worktree_of: None,
             read_only: false,
+            held: false,
         };
         paths.iter().map(repo).collect()
     }

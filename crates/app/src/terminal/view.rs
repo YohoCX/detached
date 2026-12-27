@@ -273,8 +273,11 @@ impl Session {
     }
 
     fn host_banner(&self, cx: &Context<Self>) -> Option<gpui_kit::AnyElement> {
-        let (pty, link) = self.host_link(cx)?;
-        let label = format!("{pty} · {link}");
+        let label = match self.host_link(cx) {
+            Some((pty, link)) => format!("{pty} · {link}"),
+            None if self.viewing_host() => "Another window or computer types here".into(),
+            None => return None,
+        };
         Some(
             div()
                 .flex()
@@ -309,6 +312,9 @@ impl Session {
     fn paused_plate(&self, cx: &App) -> Option<gpui_kit::AnyElement> {
         let status = match (self.host_status()?, self.ended) {
             (status, true) => status.to_owned(),
+            (status, false) if self.holds_input() => {
+                format!("{status} What you type waits for it.")
+            }
             (status, false) => format!("{status} Terminal input is paused."),
         };
         let plate = panel(cx)

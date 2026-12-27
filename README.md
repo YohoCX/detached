@@ -147,7 +147,7 @@ Paired devices can manage access on the **Machines** page. If you lose all paire
 as the service user. The host can also check for signed Debian updates and restart after
 confirmation. [Host setup, updates and recovery](docs/crates/kernel/src/remote.md#flow)
 
-[What’s new in 0.11.3](docs/releases/0.11.3.md)
+[What’s new in 0.11.4](docs/releases/0.11.4.md)
 
 In a Detached terminal on macOS or Linux, `detached-cli events --follow` writes JSON pages from
 the Events log. Resume with `--after <epoch>:<seq>` using the last page’s cursor. A page marked

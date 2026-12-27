@@ -149,7 +149,7 @@ pub fn make(
     if made.is_err() {
         // `create` keeps a worktree whose install failed: it goes, then the branch, so no Fix
         // the card cannot see is left behind.
-        let tree = worktree::root(&core.data_dir, &main, &folder).join(&branch);
+        let tree = worktree::place(&core.data_dir, &main, &folder, &branch);
         _ = abandon(core, [repo, &tree], &branch, &Cancel::default(), &|_| {});
     }
     made

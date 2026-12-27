@@ -1,0 +1,182 @@
+//! A new version of the app: here, and on a machine that serves others.
+
+use std::sync::{Arc, Mutex};
+
+use detached_core::error::{Error, Result};
+use detached_core::state::Cancel;
+use detached_core::update::Install;
+use detached_core::update::testutil::{Server, keys};
+use kernel::update::{HostInstaller, Update, serve_host};
+use tempfile::TempDir;
+
+use crate::common;
+use crate::hand::{Person, Place};
+use crate::work::begins_to;
+
+const NOT_A_ZIP: &[u8] = &[7; 256 << 10];
+
+/// The app of `me` as one that was installed and gets version 9.9.9 from the server.
+fn installed(me: &mut Person) -> (Server, TempDir) {
+    let (key, sign) = keys();
+    let server = Server::start(&sign, "9.9.9", NOT_A_ZIP, &sign(NOT_A_ZIP));
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("Detached.app");
+    std::fs::create_dir(&app).unwrap();
+    from(me, &server, key, Install::Mac(app), &dir);
+    (server, dir)
+}
+
+fn from(me: &mut Person, server: &Server, key: String, install: Install, dir: &TempDir) {
+    me.cx.update(|_, cx| {
+        Update::global(cx).update(cx, |u, cx| {
+            u.install = Some(install);
+            (u.feed.base, u.feed.key) = (server.base.clone(), key);
+            (u.feed.version, u.feed.dir) = ("0.3.0".into(), dir.path().into());
+            cx.notify();
+        });
+    });
+}
+
+#[test]
+fn an_update_comes_when_one_says_so_and_tells_what_it_ends() {
+    let me = &mut begins_to(Place::Here, "Mend it\nfake: hang", "{}");
+    me.sees("Thinking");
+    let (server, dir) = installed(me);
+    me.opens_settings("General", "Updates");
+    me.sees("Not checked yet");
+    let git = detached_core::api::env_info(&me.sb.state);
+    me.sees(&git.git_path);
+    me.sees(&git.git_version.replace("git version", "Git"));
+    me.press("Check now");
+    me.sees("Detached 9.9.9 is available.");
+    me.press("Back");
+    me.sees("Update to 9.9.9");
+    let hold = server.hold();
+    me.press("Update to 9.9.9");
+    me.press("Download");
+    me.sees("Downloading 9.9.9: 50%");
+    me.press("Back");
+    me.sees("Updating 50%");
+    me.press("Updating 50%");
+    me.press("Cancel");
+    drop(hold);
+    me.sees("Detached 9.9.9 is available.");
+    me.press("Download");
+    me.sees("Detached 9.9.9 is ready and installs on Restart now.");
+    me.press("Restart now");
+    me.sees("Restarting ends Mend it · Mend it.");
+    me.press("Not now");
+    me.press("Back");
+    me.sees("Version 9.9.9 is ready");
+    me.press("Restart");
+    me.sees("Restarting ends Mend it · Mend it.");
+    me.press("Cancel");
+    me.press("Restart");
+    me.press("Restart anyway");
+    me.press("Update to 9.9.9");
+    me.sees("Download");
+    let left = std::fs::read_dir(dir.path()).unwrap();
+    let left: Vec<_> = left.map(|e| e.unwrap().file_name()).collect();
+    assert!(
+        left.contains(&"Detached.app".into()) && left.len() < 3,
+        "{left:?}"
+    );
+}
+
+#[test]
+fn an_update_asks_about_what_is_not_saved() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let api = common::pushed(sb, "api");
+        sb.commit(&api, "notes.txt", "orig", "Add notes");
+    });
+    let _served = installed(me);
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press("notes.txt");
+    me.press("Edit");
+    me.press_field("Text of the file");
+    me.types("X");
+    me.opens_settings("General", "Updates");
+    me.press("Check now");
+    me.press("Download");
+    me.press("Restart now");
+    me.sees("Save changes before closing?");
+    me.press("Cancel");
+    me.press("Restart now");
+    me.press("Discard");
+    // It could not be installed, so what one wrote is still there.
+    me.press("Download");
+    let file = me.sb.path("repos/api/notes.txt");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "orig");
+    me.press("Restart now");
+    me.press("Save");
+    me.press("Download");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "origX");
+    me.press("Restart now");
+    me.sees("Download");
+}
+
+#[test]
+fn what_the_system_installs_is_only_told_of() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    me.opens_settings("General", "Updates");
+    me.sees("Updates are off: this build was not installed from a release package.");
+    let (key, sign) = keys();
+    let dir = tempfile::tempdir().unwrap();
+    from(me, &Server::empty(), key.clone(), Install::Deb, &dir);
+    me.press("Check now");
+    me.sees("/latest.json");
+    let server = Server::start(&sign, "9.9.9", b"deb", &sign(b"deb"));
+    from(me, &server, key, Install::Deb, &dir);
+    me.press("Check now");
+    me.sees("Detached 9.9.9 is out. The package manager updates it.");
+    me.sees("Open releases page");
+    let look = me.stands_still();
+    assert_eq!(look.buttons("Download"), 0);
+    me.press("Back");
+    me.sees("Version 9.9.9 is out");
+}
+
+struct Refuses(Arc<Mutex<Vec<String>>>);
+
+impl HostInstaller for Refuses {
+    fn install(&self, version: &str, _: &Cancel) -> Result<()> {
+        self.0.lock().unwrap().push(version.into());
+        Err(Error::Other(
+            "The package manager refused the update".into(),
+        ))
+    }
+
+    fn restart(&self) -> Result<()> {
+        self.0.lock().unwrap().push("restart".into());
+        Ok(())
+    }
+}
+
+#[test]
+fn a_machine_that_serves_is_updated_and_restarted_only_after_a_yes() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    let (key, sign) = keys();
+    let server = Server::start(&sign, "9.9.9", b"deb", &sign(b"deb"));
+    let dir = tempfile::tempdir().unwrap();
+    from(me, &server, key, Install::Deb, &dir);
+    let done = Arc::new(Mutex::new(vec![]));
+    me.cx.update(|_, cx| serve_host(Refuses(done.clone()), cx));
+    me.goes_to("Machines");
+    me.press("Update");
+    me.press("Cancel");
+    me.sees_no("Update and restart");
+    assert!(done.lock().unwrap().is_empty());
+    me.press("Update");
+    me.press("Update and restart");
+    me.sees("The package manager refused the update");
+    assert_eq!(*done.lock().unwrap(), ["9.9.9"]);
+    me.press("Restart");
+    me.press("Cancel");
+    me.press("Restart");
+    me.press_by("Cancel", "Restart");
+    let both = done.clone();
+    me.comes_to("it does not restart", |_| {
+        *both.lock().unwrap() == ["9.9.9", "restart"]
+    });
+}

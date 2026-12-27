@@ -297,7 +297,6 @@ impl Repositories {
         &self,
         group: &Group,
         find: &str,
-        next_id: &mut usize,
         cx: &mut Context<Self>,
     ) -> (Vec<ListRow>, usize) {
         let mut rows = Vec::new();
@@ -307,10 +306,8 @@ impl Repositories {
                 if self.needs_hand || (!find.is_empty() && !matches_find(&group.name, r, find).0) {
                     continue;
                 }
-                let id = *next_id;
-                *next_id += 1;
                 repo_count += 1;
-                rows.push(removed_row(id, r));
+                rows.push(removed_row(r));
                 continue;
             }
             let (matched, wt_hit) = matches_find(&group.name, r, find);
@@ -341,8 +338,6 @@ impl Repositories {
             }
             let open =
                 !r.worktrees.is_empty() && self.repo_open(&r.path, wt_needs, wt_hit, r.external);
-            let id = *next_id;
-            *next_id += 1;
             repo_count += 1;
             let this = cx.weak_entity();
             let toggle_path = r.path.clone();
@@ -350,29 +345,21 @@ impl Repositories {
                 let p = toggle_path.clone();
                 let _ = this.update(cx, |s, cx| s.toggle_repo(p, to, cx));
             });
-            rows.push(repository_row(id, r, &st, open, self.wide, on_toggle, cx));
+            rows.push(repository_row(r, &st, open, self.wide, on_toggle, cx));
             if open {
                 for (wt, ws) in wt_states {
                     if self.needs_hand && !ws.needs_hand {
                         continue;
                     }
-                    let wt_id = *next_id;
-                    *next_id += 1;
-                    rows.push(worktree_row(wt_id, wt, &ws, self.wide));
+                    rows.push(worktree_row(wt, &ws, self.wide));
                 }
             }
         }
         (rows, repo_count)
     }
 
-    fn build_group(
-        &self,
-        group: &Group,
-        find: &str,
-        next_id: &mut usize,
-        cx: &mut Context<Self>,
-    ) -> Option<Section> {
-        let (rows, repo_count) = self.group_rows(group, find, next_id, cx);
+    fn build_group(&self, group: &Group, find: &str, cx: &mut Context<Self>) -> Option<Section> {
+        let (rows, repo_count) = self.group_rows(group, find, cx);
         let keep_empty = matches!(group.kind, Kind::Folder { added: true, .. })
             && find.is_empty()
             && !self.needs_hand;
@@ -447,7 +434,6 @@ fn open_key(scope: &ScopeId) -> String {
 
 fn badge_cell(
     id: &'static str,
-    ix: usize,
     w: gpui_kit::Pixels,
     badge: Option<&Badge>,
 ) -> impl IntoElement + use<> {
@@ -456,7 +442,7 @@ fn badge_cell(
         None => (SharedString::default(), Tone::Dim, None),
     };
     div()
-        .id((id, ix))
+        .id(id)
         .test_support()
         .aria_label(text.clone())
         .min_w_0()
@@ -465,21 +451,25 @@ fn badge_cell(
         .child(tiny(text).tone(tone).whole())
 }
 
-fn removed_row(ix: usize, row: &Row) -> ListRow {
+/// A row keeps its open menu when others come or go over it.
+fn row_id(path: &str) -> SharedString {
+    format!("repository:{path}").into()
+}
+
+fn removed_row(row: &Row) -> ListRow {
     let path = row.path.clone();
-    list_row(("repository", ix), row.name.clone())
+    list_row(row_id(&row.path), row.name.clone())
         .tone(Tone::Dim)
         .tip(path.clone())
         .aside(crate::util::shorten_home(&path))
         .action(
-            button(("put-back", ix), "Put back")
+            button("put-back", "Put back")
                 .quiet()
                 .on_click(move |_, _, cx| menus::put_back(path.clone(), cx)),
         )
 }
 
 fn repository_row(
-    ix: usize,
     r: &Row,
     st: &rows::CheckoutState,
     open: bool,
@@ -500,8 +490,9 @@ fn repository_row(
             let label: SharedString =
                 kit::fmt::count(r.worktrees.len(), "worktree", "worktrees").into();
             let toggle = on_toggle.clone();
-            unselecting(div().id(("worktrees", ix)))
+            unselecting(div().id("worktrees"))
                 .test_support()
+                .role(gpui_kit::Role::Button)
                 .aria_label(label.clone())
                 .cursor_pointer()
                 .text_color(c.t2)
@@ -515,19 +506,17 @@ fn repository_row(
     let facts = row()
         .gap(space::MD)
         .child(badge_cell(
-            "branch",
-            ix,
+            "repository.branch",
             width::letters(if wide { 30 } else { 14 }),
             st.branch.as_ref(),
         ))
         .child(badge_cell(
-            "state",
-            ix,
+            "repository.state",
             width::letters(18),
             st.state.as_ref(),
         ))
         .child(worktrees_cell);
-    let item = list_row(("repository", ix), r.name.clone())
+    let item = list_row(row_id(&r.path), r.name.clone())
         .when(!r.parent.is_empty(), |l| l.folder(r.parent.clone()))
         .tip(r.path.clone())
         .branch(1, has_trees.then_some(open))
@@ -545,7 +534,7 @@ fn repository_row(
     }
 }
 
-fn worktree_row(ix: usize, wt: &WorktreeRow, st: &rows::CheckoutState, wide: bool) -> ListRow {
+fn worktree_row(wt: &WorktreeRow, st: &rows::CheckoutState, wide: bool) -> ListRow {
     let open_path = wt.path.clone();
     let of = Row {
         path: wt.path.clone(),
@@ -558,7 +547,7 @@ fn worktree_row(ix: usize, wt: &WorktreeRow, st: &rows::CheckoutState, wide: boo
     };
     let owner: SharedString = wt.owner.label().into();
     let owner_cell = div()
-        .id(("owner", ix))
+        .id("owner")
         .test_support()
         .aria_label(owner.clone())
         .min_w_0()
@@ -569,18 +558,16 @@ fn worktree_row(ix: usize, wt: &WorktreeRow, st: &rows::CheckoutState, wide: boo
         .gap(space::MD)
         .child(owner_cell)
         .child(badge_cell(
-            "branch",
-            ix,
+            "repository.branch",
             width::letters(if wide { 30 } else { 12 }),
             st.branch.as_ref(),
         ))
         .child(badge_cell(
-            "state",
-            ix,
+            "repository.state",
             width::letters(16),
             st.state.as_ref(),
         ));
-    list_row(("repository", ix), wt.name.clone())
+    list_row(row_id(&wt.path), wt.name.clone())
         .tip(wt.path.clone())
         .branch(2, None)
         .facts(facts)
@@ -605,7 +592,7 @@ impl Repositories {
                     if repo_state(&wt.path, true, &wt.name, merged, cx).needs_hand {
                         troubled += 1;
                     }
-                    if merged && wt.owner.removable() {
+                    if merged && !wt.held && wt.owner.removable() {
                         clean.push((wt.main.clone(), wt.path.clone()));
                     }
                 }
@@ -655,7 +642,8 @@ impl Repositories {
         )
         .icon(Icon::Fetch)
         .busy(fetching.is_some())
-        .disabled(running.is_some() || mains.is_empty())
+        .disabled(running.is_some())
+        .grey(mains.is_empty().then_some("There are no repositories"))
         .on_click(move |_, _, cx| {
             sync_repos_in(scope.clone(), Sync::Fetch, mains.clone(), cx);
         });
@@ -684,19 +672,14 @@ impl Render for Repositories {
             w.sessions(),
             task_map,
             |a, b| w.path_key(a) == w.path_key(b),
-            |p| {
-                Repo::get(cx, p)
-                    .and_then(Repo::status)
-                    .and_then(|s| s.branch.clone())
-            },
+            |p| Repo::get(cx, p)?.branch(),
         );
         let (troubled, clean_trees) = self.summarize(&all_groups, cx);
         let (fetch, pull) = self.sync_actions(cx);
 
-        let mut next_id = 0usize;
         let sections: Vec<Section> = all_groups
             .iter()
-            .filter_map(|g| self.build_group(g, &find, &mut next_id, cx))
+            .filter_map(|g| self.build_group(g, &find, cx))
             .collect();
 
         let add = button("add", "Add")

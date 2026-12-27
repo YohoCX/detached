@@ -333,7 +333,7 @@ impl Tree {
         let branch = |path: &str| {
             let repo = Repo::get(cx, path)?;
             let at = repo.tree_ref.clone();
-            at.or_else(|| repo.status()?.branch.clone())
+            at.or_else(|| repo.branch())
         };
         let first = shown.first().and_then(|r| branch(r));
         let shared = shown.iter().all(|r| branch(r) == first);

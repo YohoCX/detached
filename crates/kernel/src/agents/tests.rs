@@ -208,6 +208,25 @@ fn a_scan_asked_for_while_one_runs_is_not_lost(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_look_begun_before_an_install_does_not_take_it_away(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let agents = cx.read(Agents::global);
+    let kept = Installed {
+        current: "0.1.0".parse().ok(),
+        ..Installed::default()
+    };
+    agents.update(cx, |a, cx| {
+        a.load(cx);
+        a.finish(CODEX.id, Task::ready(Ok(kept)), cx);
+    });
+    wait_until(cx, |cx| {
+        let a = Agents::global(cx).read(cx);
+        a.loaded() && !a.loading
+    });
+    assert_eq!(version(CODEX.id, cx).as_deref(), Some("0.1.0"));
+}
+
+#[gpui::test]
 fn an_agent_that_is_off_is_found_and_not_run(cx: &mut TestAppContext) {
     let dir = crate::boot(cx);
     let cli = dir.path().join("codex");

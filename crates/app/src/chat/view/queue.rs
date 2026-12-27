@@ -10,7 +10,7 @@ use gpui_kit::{
 use kernel::calls::ChatAction;
 use kernel::session::{self, QueueEdit, Submission};
 use kit::basis::{Icon, On, column, panel, row, small, tiny};
-use kit::controls::{AreaState, button, field, icon_button};
+use kit::controls::{AreaState, button, field, go_on, icon_button};
 use kit::input::{Enter, Escape, InputEvent};
 use kit::patterns::{list_row, movable};
 use kit::tokens::{space, width};
@@ -43,11 +43,14 @@ struct Queued(u64);
 
 fn title(text: &str, chips: &[Chip]) -> String {
     let line = text.lines().next().filter(|line| !line.trim().is_empty());
-    match (line, chips) {
-        (Some(line), _) => line.into(),
-        (None, []) => String::new(),
-        (None, [first]) => first.name.clone(),
-        (None, [first, rest @ ..]) => format!("{} +{}", first.name, rest.len()),
+    line.map_or_else(|| files(chips), Into::into)
+}
+
+fn files(chips: &[Chip]) -> String {
+    match chips {
+        [] => String::new(),
+        [first] => first.name.clone(),
+        [first, rest @ ..] => format!("{} +{}", first.name, rest.len()),
     }
 }
 
@@ -80,7 +83,7 @@ impl ChatView {
                 .auto_grow(1, 6)
                 .default_value(was.clone())
         });
-        input.update(cx, |input, cx| input.focus(window, cx));
+        go_on(&input, window, cx);
         let typed = cx.subscribe(&input, |this, input, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 let text = input.read(cx).value().to_string();
@@ -266,24 +269,30 @@ impl ChatView {
     ) -> AnyElement {
         let id = |part: &str| SharedString::from(format!("chat.queue.{i}{part}"));
         let title = title(&queued.text, &queued.chips);
+        let files = Some(files(&queued.chips)).filter(|files| *files != title);
         let now = button(id(".now"), "Send now").quiet();
         let remove = icon_button(id(".remove"), Icon::Close, "Remove");
         let line = |now, remove| {
             let acts = row().gap_0().child(now).child(remove);
-            list_row(id(""), title.clone())
+            let line = list_row(id(""), title.clone())
                 .on(On::Raised)
+                .beside_text()
                 .leading(small(number.to_string()).faint())
                 // A press on them is not one on the row.
-                .trailing(acts.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+                .trailing(acts.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()));
+            match &files {
+                Some(files) => line.aside(files.clone()),
+                None => line,
+            }
         };
         let key = match queued.key {
             Some(key) if connected(self.session.read(cx), cx) => key,
             key => {
                 let why = match key {
-                    Some(_) => "Its machine cannot be reached now",
-                    None => "Its machine needs a newer Detached for this",
+                    Some(_) => self.out_of_reach(cx),
+                    None => Some("Its machine needs a newer Detached for this"),
                 };
-                let [now, remove] = [now, remove].map(|b| b.disabled(true).tip(why));
+                let [now, remove] = [now, remove].map(|b| b.grey(why));
                 return line(now, remove).into_any_element();
             }
         };

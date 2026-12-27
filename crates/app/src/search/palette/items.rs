@@ -199,19 +199,23 @@ impl Palette {
         let settings = settings::pages(cx).into_iter();
         pages.extend(settings.map(|(id, title, group)| Item::Settings { id, title, group }));
         let mut there = hits(&pages, query);
-        if there.is_empty() {
-            pages.retain(|p| matches!(p, Item::Settings { id, .. } if settings::holds(id, query)));
-            there = hits(&pages, "");
-        }
+        let has = |p: &Item| matches!(p, Item::Settings { id, .. } if settings::holds(id, query));
+        pages.retain(|p| there.is_empty() && has(p));
         let (plugins, actions): (Vec<_>, Vec<_>) = all_actions(window, cx)
             .filter(|(a, _)| !titles.iter().any(|title| title == a.title))
             .map(|(a, off)| Item::Action(a, off))
             .partition(|i| matches!(i, Item::Action(a, _) if a.group == actions::Group::Plugins));
+        let mut about = hits(&pages, "");
+        let typed = query.to_lowercase();
+        if !(actions.iter()).any(|a| a.text().to_lowercase().starts_with(&typed)) {
+            there.append(&mut about);
+        }
         let mut rows = listed(vec![
             ("Missions", missions),
             ("Repositories", repositories),
             ("Go to", few(there)),
             ("Actions", few(hits(&actions, query))),
+            ("Settings", few(about)),
             ("Files", self.files.clone()),
             ("Branches", few(hits(&self.branches, query))),
             ("Merge requests", few(hits(&merge_requests(cx), query))),

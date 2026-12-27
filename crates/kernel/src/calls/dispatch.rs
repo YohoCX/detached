@@ -23,7 +23,6 @@ use crate::activity::Activity;
 use crate::blocking::{self, QueryId};
 use crate::places::{self, Counts};
 use crate::proc;
-use crate::pty::Ptys;
 use crate::remote;
 use crate::update;
 use crate::workset::load;
@@ -144,32 +143,14 @@ pub(super) fn dispatch_write(
             number,
         } => forge::fetch(repo, project, number, scope, cx),
         Call::CancelOp { op } => {
-            if Activity::global(cx)
-                .read(cx)
-                .ops_in(scope)
-                .any(|current| current.id == op)
-            {
+            let ops = Activity::global(cx).read(cx);
+            if ops.ops_in(scope).any(|current| current.id == op) {
                 Activity::cancel_op(op, cx);
-                Task::ready(Ok(Reply::Written))
-            } else {
-                Task::ready(Err(Error::Other("host operation has ended".into())))
             }
+            Task::ready(Ok(Reply::Written))
         }
-        Call::OpenPty { cwd } => {
-            let ptys = Ptys::get(cx);
-            let core = crate::core(cx).clone();
-            let workspace = scope.workspace.clone();
-            blocking::run(cx, move || {
-                let id = ptys.open_shell(workspace, cwd, None, core.display())?;
-                Ok(Reply::PtyOpened(id))
-            })
-        }
-        Call::ClosePty { pty } => {
-            let ptys = Ptys::get(cx);
-            let workspace = scope.workspace.clone();
-            blocking::run(cx, move || {
-                ptys.close(&workspace, pty).map(|()| Reply::Written)
-            })
+        call @ (Call::OpenPty { .. } | Call::NamePty { .. } | Call::ClosePty { .. }) => {
+            super::pty::serve(&scope.workspace, call, cx)
         }
         Call::HostUpdate { action } => {
             let done = update::host_action(scope.clone(), action, cx);

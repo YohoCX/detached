@@ -18,9 +18,6 @@ fn record<'a>(doc: &Doc, cx: &'a App) -> Option<&'a State> {
 
 pub(in crate::council) struct CouncilDocs;
 impl DocKind for CouncilDocs {
-    fn category(&self, _: &Doc) -> &'static str {
-        "chats"
-    }
     fn view(&self, doc: &mut Doc, read_only: bool, _: &mut Window, cx: &mut App) -> AnyView {
         let Doc::Council { repo, task, round } = doc else {
             unreachable!()

@@ -332,15 +332,6 @@ pub mod window {
         grown(420.)
     }
 
-    /// What is left to the page and to the panel while the line between them is dragged.
-    pub fn page_least() -> Pixels {
-        grown(360.)
-    }
-
-    pub fn panel_least() -> Pixels {
-        grown(400.)
-    }
-
     /// The button in the middle of the line over the window that opens the search.
     pub fn search(all: Pixels) -> Pixels {
         (all * 0.25).clamp(grown(220.), grown(340.))
@@ -360,24 +351,38 @@ pub mod window {
     pub fn narrow() -> Pixels {
         grown(900.)
     }
+
+    /// The room around it for its shadow, where the app draws it.
+    pub const SHADOW: Pixels = gpui_kit::px(20.);
+    /// How far from its line, to either side, it is resized.
+    pub const REACH: Pixels = gpui_kit::px(4.);
+}
+
+/// The parts of a page with a line between them that one drags.
+pub mod part {
+    use gpui_kit::{Pixels, px};
+
+    use super::grown;
+
+    /// The least of any part, what the buttons of the message box need; one dragged to half of it
+    /// folds away.
+    pub fn least() -> Pixels {
+        grown(156.)
+    }
+
+    /// The same for its height.
+    pub const LOW: Pixels = px(80.);
 }
 
 /// The tree of files beside an open one.
 pub mod files {
     use gpui_kit::Pixels;
 
-    use super::{BODY, TEXT, grown};
+    use super::grown;
 
-    pub const TREE: f32 = 240.;
-
-    /// As wide as was asked, within bounds.
-    pub fn tree(at: f32) -> Pixels {
-        grown(at.clamp(200., 320.))
-    }
-
-    /// What to ask `tree` for, to be as wide as `width`.
-    pub fn tree_at(width: Pixels) -> f32 {
-        f32::from(width) * BODY / TEXT.get()
+    /// The tree, until one drags its edge.
+    pub fn tree() -> Pixels {
+        grown(240.)
     }
 
     /// With less room for the code, it or the tree is in sight.
@@ -471,9 +476,6 @@ mod tests {
 pub mod terminal {
     use gpui_kit::{Pixels, px};
 
-    pub const HEIGHT_LEAST: Pixels = px(120.);
-    pub const HEIGHT_START_LEAST: Pixels = px(160.);
-    pub const PANE_LEAST: Pixels = px(160.);
     pub const SPLIT_DEFAULT: Pixels = px(360.);
 }
 

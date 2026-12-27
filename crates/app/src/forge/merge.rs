@@ -91,7 +91,8 @@ impl MergeWidget {
         (!mr.auto_merge).then(|| {
             button("merge.open", "Merge…")
                 .when(ready, Button::main)
-                .disabled(busy || held)
+                .disabled(busy)
+                .grey(held.then_some("It cannot be merged yet"))
                 .on_click(cx.listener(|p, _, _, cx| {
                     p.merge.open = true;
                     cx.notify();
@@ -137,6 +138,7 @@ impl MergeWidget {
         } else {
             "Merge"
         };
+        let held = mr.blocking.is_some() && !auto;
         let action = self.action(mr);
         let title = format!("Merge {}", number(mr));
         let branches = format!("{} → {}", mr.source_branch, mr.target_branch);
@@ -149,7 +151,8 @@ impl MergeWidget {
                 .act(
                     button("merge.submit", submit)
                         .main()
-                        .disabled(busy || (mr.blocking.is_some() && !auto))
+                        .disabled(busy)
+                        .grey(held.then_some("It cannot be merged yet"))
                         .on_click(cx.listener(move |p, _, _, cx| {
                             p.merge = MergeWidget::default();
                             p.act(action.clone(), cx).detach();

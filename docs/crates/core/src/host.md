@@ -25,18 +25,18 @@ ACP serve it through `host::http`, Streamable HTTP on 127.0.0.1 with a secret pa
   plugin MCP servers into `detached-host`.
 - `Act` — every action, serde-tagged `{"action": "<snake_case>", "args": {...}}`: the Council reports
   (`report_*`, `done`), `proc`, `define`, `gate`, `send`, `watch`, `council`, `assemble`, `work`,
-  `report_step`, `track`, `name`, `finish`, `finish_session`, `title`, `tracker`, `jira`, `forge`. `Act::name()` is what `Identity::may` checks.
+  `report_step`, `track`, `name`, `finish_session`, `title`, `tracker`, `jira`, `forge`. `Act::name()` is what `Identity::may` checks.
   `Act::Gone` reads what older conversations and hosts still send (`loop`, `resume_loop`, `stop_loop`, `mission`); it is
   offered to nobody and refused with words that name `track`.
 - `Outcome::check`, `Synthesis::check`, `Rank::check` refuse blank arguments (and a rank outside 1–5).
 - `CouncilAct` carries the caller's `intent` and `focus` (required in the schema; `council::run::start_of`
   refuses a call without them), `criteria`, `paths`, `depth` (standard when left out) and `lenses`.
 - `ProcAct`, `DefineAct`, `GateAct`, `SendAct`, `WatchAct`, `CouncilAct`, `AssembleAct`, `WorkAct`,
-  `NameAct`, `FinishAct` (goal, result, checks, remaining), `FinishSessionAct` (force), `TitleAct`, `TrackerAct` / `JiraAct` (`op`: `transition`, `comment`, `assign`, `create`), `ForgeAct` (`ForgeOp`) — typed args; `define`, `gate`, `work`, `name`, `title`,
-  `finish`, `finish_session`, `tracker`, `jira`, `forge` refuse unknown fields. `repo` is optional on `proc`, `define`, `gate`, `watch`,
+  `NameAct`, `FinishSessionAct` (force, goal, result, checks, remaining; also read as `finish`), `TitleAct`, `TrackerAct` / `JiraAct` (`op`: `transition`, `comment`, `assign`, `create`), `ForgeAct` (`ForgeOp`) — typed args; `define`, `gate`, `work`, `name`, `title`,
+  `finish_session`, `tracker`, `jira`, `forge` refuse unknown fields. `repo` is optional on `proc`, `define`, `gate`, `watch`,
   `council`, `forge` and `work` (defaults to the session's sole repo in single-repo chats).
 - `Role` — `Chat`, which gets `tracker` / `jira` and `forge` and may `title` its own chat at any time; `Session` (any chat of a named session) adds `work`, `finish_session`;
-  `Mission` (the session's own chat) adds `track`, `name`, `finish` and the conductor's guidance and playbooks; `Worker` omits `define`, `council`, `assemble`, `tracker`, `jira` and `forge`.
+  `Mission` (the session's own chat) adds `track`, `name` and the conductor's guidance and playbooks; `Worker` omits `define`, `council`, `assemble`, `tracker`, `jira` and `forge`.
 - `Role::Step` — a task's worker: `detached_act` alone, with `proc`, `report_step` and `ask_lead`.
 - `Role::Participant` — a Council participant or untrusted role: `detached_read` and report actions alone (never `tracker`, `jira` or `forge`).
 - `server(answer)` = `server_as(Role::Chat, answer)` → `backend::Tools`; `server_with(role,

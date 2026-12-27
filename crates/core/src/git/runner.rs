@@ -136,7 +136,21 @@ fn start_write_stop(group: u32, progress: Option<&(dyn Fn(&str) + Sync)>) -> Vec
     children
 }
 
+/// Runs git. It dies where another git is just making a worktree and has not written its files yet:
+/// then it runs again.
 pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Result<Output> {
+    for _ in 0..10 {
+        let done = once(env, repo, args, kind, &opts)?;
+        let early = done.stderr.contains("failed to read") && done.stderr.contains("/commondir: ");
+        if done.code == 0 || !early {
+            return Ok(done);
+        }
+        thread::sleep(TICK);
+    }
+    once(env, repo, args, kind, &opts)
+}
+
+fn once(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: &Opts) -> Result<Output> {
     let mut cmd = Command::new(&env.git);
     // `-C` names the repo; these, inherited from a hook that runs us, would override it.
     for k in [
@@ -164,7 +178,7 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
     cmd.env("PATH", &env.path)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
-        .stdin(match opts.input {
+        .stdin(match &opts.input {
             Some(_) => Stdio::piped(),
             None => Stdio::null(),
         })
@@ -176,7 +190,7 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
     }
     let mut child = cmd.spawn()?;
     let group = child.id();
-    if let (Some(input), Some(mut stdin)) = (opts.input, child.stdin.take()) {
+    if let (Some(input), Some(mut stdin)) = (opts.input.clone(), child.stdin.take()) {
         thread::spawn(move || _ = std::io::Write::write_all(&mut stdin, &input));
     }
     let (tx, rx) = mpsc::sync_channel(CHANNEL_CAP);
@@ -707,6 +721,26 @@ mod tests {
             .unwrap();
         let lines = lines.into_inner().unwrap();
         assert!(lines.iter().any(|l| l.contains("objects")), "{lines:?}");
+    }
+
+    #[test]
+    fn a_worktree_that_another_git_is_just_making_is_waited_for() {
+        let sb = Sandbox::new();
+        let work = sb.clone_pair("work");
+        let tree = sb.path("tree").display().to_string();
+        sb.git(&work, &["worktree", "add", "-qb", "topic", &tree]);
+        let made = work.join(".git/worktrees/tree/commondir");
+        let whole = std::fs::read(&made).unwrap();
+        std::fs::write(&made, "").unwrap();
+        let env = sb.state.env();
+        let list = || out(&env, &work, &["worktree", "list"], Kind::Read);
+        assert!(list().is_err());
+        thread::scope(|scope| {
+            let later = scope.spawn(list);
+            thread::sleep(TICK * 2);
+            std::fs::write(&made, whole).unwrap();
+            assert!(later.join().unwrap().unwrap().contains("topic"));
+        });
     }
 
     #[test]

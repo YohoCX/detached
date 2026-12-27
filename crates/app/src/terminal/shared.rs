@@ -1,0 +1,138 @@
+//! Keeps the strips of terminals at the shells their machine has, whoever opened or closed them.
+
+use std::rc::Rc;
+
+use gpui_kit::{App, Entity, Global, Task, Window};
+use kernel::blocking;
+use kernel::calls::{HostedPty, Scope, WriteOutcome};
+use kernel::doc::Doc;
+use kernel::pty::{self, Ptys, Shell, Shells};
+use kernel::workspace::Workspace;
+
+use super::{Session, document_id};
+use crate::dock::{
+    add_terminal, remove_doc, save_current, terminal_opened, terminal_tabs, terminals_seen,
+};
+
+/// What was asked of the machines and their lists may not show yet.
+#[derive(Default)]
+struct Asked {
+    /// Held by each shell that is being opened.
+    opening: Rc<()>,
+    ended: Vec<HostedPty>,
+}
+
+impl Global for Asked {}
+
+/// The strips wait while this is held: the list may have a shell before its tab knows it.
+pub(super) fn opening(cx: &mut App) -> Rc<()> {
+    cx.default_global::<Asked>().opening.clone()
+}
+
+/// The strips waited for a shell.
+pub(super) fn settled(cx: &mut App) {
+    _ = cx.default_global::<Shells>();
+}
+
+/// Ends `shell`. The strips forget it at once, and take it back when it could not be ended.
+pub(super) fn end(scope: &Scope, shell: HostedPty, cx: &mut App) -> Task<()> {
+    let done = match scope.id().is_local() {
+        // At once: the app may be closing.
+        true => {
+            let (ptys, id) = (Ptys::get(cx).clone(), shell.id);
+            let workspace = scope.id().workspace.clone();
+            let end = blocking::run(cx, move || ptys.close(&workspace, id));
+            cx.spawn(async move |_| end.await.is_ok())
+        }
+        false => {
+            let end = scope.close_pty(cx, &shell);
+            cx.spawn(async move |_| matches!(end.await, WriteOutcome::Confirmed(())))
+        }
+    };
+    cx.default_global::<Asked>().ended.push(shell.clone());
+    kernel::spawn(cx, async move |cx| {
+        if !done.await {
+            cx.update(|cx| {
+                let ended = &mut cx.default_global::<Asked>().ended;
+                ended.retain(|s| !s.same(&shell));
+                settled(cx);
+            });
+        }
+    })
+}
+
+/// The shell of a tab, once its machine has opened it.
+pub(super) fn shell_of(doc: &Doc) -> Option<HostedPty> {
+    let Doc::Terminal { id, hosted, .. } = doc else {
+        return None;
+    };
+    let lasting = || pty::Id::from_durable_id(*id).map(HostedPty::local);
+    hosted.clone().or_else(lasting)
+}
+
+/// The tab of `session` learns which shell it shows.
+pub(super) fn opened(session: &Entity<Session>, cx: &mut App) {
+    let of = session.entity_id().as_u64();
+    let known = session.read(cx);
+    let (id, folder) = (document_id(session, cx), known.cwd.display().to_string());
+    let shell = known.host_target().map(|(_, pty)| pty.clone());
+    terminal_opened(of, Doc::terminal(id, folder).hosted_by(shell), cx);
+}
+
+/// Shows the shells that others opened in the mission at hand and drops those that are gone.
+pub(crate) fn catch_up(window: &mut Window, cx: &mut App) {
+    let w = Workspace::get(cx);
+    let (scope, mission) = (w.scope().id().clone(), w.session_id().to_owned());
+    let Some(mut now) = pty::shells(&scope, cx) else {
+        return;
+    };
+    let asked = cx.default_global::<Asked>();
+    if Rc::strong_count(&asked.opening) > 1 {
+        return;
+    }
+    now.retain(|(shell, _)| !asked.ended.iter().any(|s| s.same(shell)));
+    let (tabs, ..) = terminal_tabs(cx);
+    let Some(before) = terminals_seen(now.clone(), cx) else {
+        return;
+    };
+    let mut left = vec![];
+    for tab in tabs {
+        let Some(shell) = shell_of(&tab.read(cx).doc) else {
+            continue;
+        };
+        let elsewhere = shell.is_local() != scope.is_local();
+        // After a restart this machine's own strip begins anew in the same folders.
+        let was = before
+            .as_ref()
+            .map_or(!scope.is_local(), |b| find(b, &shell).is_some());
+        if !elsewhere && was && find(&now, &shell).is_none() {
+            remove_doc(tab, window, cx);
+        } else {
+            left.push((shell, tab));
+        }
+    }
+    let mine = |(_, s): &&(HostedPty, Shell)| s.place.session.as_ref() == Some(&mission);
+    for (shell, Shell { place, .. }) in now.iter().filter(mine) {
+        let Some((_, tab)) = left.iter().find(|(s, _)| s.same(shell)) else {
+            let own = shell.is_local() && shell.id.durable();
+            let id = if own { shell.id.as_u64() } else { 0 };
+            let doc = Doc::terminal(id, place.cwd.display().to_string());
+            let mut doc = doc.hosted_by(Some(shell.clone()));
+            doc.set_terminal_title(place.name.as_deref().unwrap_or_default());
+            add_terminal(doc, cx);
+            continue;
+        };
+        let named = before.as_ref().and_then(|b| find(b, shell));
+        if named.and_then(|s| s.place.name.as_ref()) != place.name.as_ref() {
+            let name = place.name.as_deref().unwrap_or_default();
+            tab.update(cx, |tab, _| _ = tab.doc.set_terminal_title(name));
+        }
+    }
+    save_current(cx);
+    window.refresh();
+}
+
+fn find<'a>(list: &'a [(HostedPty, Shell)], shell: &HostedPty) -> Option<&'a Shell> {
+    let found = list.iter().find(|(s, _)| s.same(shell));
+    found.map(|(_, shell)| shell)
+}

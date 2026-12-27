@@ -313,12 +313,6 @@ impl JiraView {
             div().flex_1().into_any_element()
         };
 
-        let choice_overlay = self
-            .board
-            .pending_choice
-            .clone()
-            .map(|pending| self.render_transition_picker(pending, cx));
-
         tagged("jira.board")
             .relative()
             .flex()
@@ -336,7 +330,6 @@ impl JiraView {
                     .min_h_0()
                     .child(main),
             )
-            .children(choice_overlay)
             .into_any_element()
     }
 }

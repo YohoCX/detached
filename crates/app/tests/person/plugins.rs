@@ -1,0 +1,539 @@
+//! Plugins: how one gets in, what it adds to the window and to the agents, and how it goes.
+
+use std::env::consts::EXE_SUFFIX;
+use std::fs;
+use std::path::PathBuf;
+
+use detached_core::git::testutil::Sandbox;
+use detached_core::plugins::catalog::testutil::{Fixture, other_signer};
+use detached_core::plugins::{self, Scope};
+use detached_core::testutil::{fake_mcp, fake_pg};
+use kernel::plugins::CatalogSource;
+use serde_json::json;
+
+use crate::common;
+use crate::hand::{Person, Place, everywhere};
+use crate::work::begins_over;
+
+/// `text` as the plugin of the folder `id`, whose programs `pg-dev` and `fake-mcp` are there.
+fn plugin(sb: &Sandbox, id: &str, text: &str) -> PathBuf {
+    let bin = sb.path("bin");
+    if !bin.exists() {
+        fs::create_dir(&bin).unwrap();
+        for (name, from) in [("pg-dev", fake_pg()), ("fake-mcp", fake_mcp())] {
+            let to = bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            fs::copy(from, to).unwrap();
+        }
+        let mut env = sb.state.env.write().unwrap();
+        let paths = std::env::split_paths(&env.path).collect::<Vec<_>>();
+        let all = std::iter::once(bin).chain(paths);
+        env.path = std::env::join_paths(all).unwrap().into_string().unwrap();
+    }
+    let dir = sb.path(id);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("plugin.toml"), text).unwrap();
+    dir
+}
+
+/// The same, allowed and on.
+fn has(sb: &Sandbox, id: &str, text: &str) {
+    let dir = plugin(sb, id, text);
+    let p = plugins::install(&sb.state, &dir, &Scope::Global).unwrap();
+    plugins::accept(&sb.state, &p).unwrap();
+    plugins::set_on(&sb.state, &p, true).unwrap();
+}
+
+fn rows(sb: &Sandbox, rows: serde_json::Value) {
+    fs::write(sb.path("bin/dbs.json"), rows.to_string()).unwrap();
+}
+
+const DATABASES: &str = r#"detached = 2
+id = "bases"
+name = "Bases"
+
+[[secrets]]
+name = "API_TOKEN"
+title = "API token"
+required = true
+
+[[tabs]]
+id = "databases"
+title = "Databases"
+source = ["pg-dev", "list", "--json"]
+columns = [["name", "Database"], ["owner", "Owner"]]
+
+[[tabs.actions]]
+id = "drop"
+title = "Drop"
+confirm = "Drop {name}?"
+run = ["pg-dev", "drop", "--", "{name}"]
+
+[[tabs]]
+id = "console"
+title = "Console"
+tui = ["pg-dev", "tui"]
+"#;
+
+everywhere!(a_plugin_is_added_works_and_is_turned_off, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        let dir = plugin(sb, "bases", DATABASES);
+        fs::create_dir_all(dir.join("skills/triage")).unwrap();
+        fs::write(dir.join("skills/triage/SKILL.md"), "Triage").unwrap();
+        fs::create_dir(dir.join("playbooks")).unwrap();
+        fs::write(dir.join("playbooks/incident.md"), "# Incident\n").unwrap();
+        rows(
+            sb,
+            json!([{"name": "first", "owner": "ann"}, {"name": "second", "owner": "bob"}]),
+        );
+    });
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.press("Open the Catalog");
+    adds(me, place, "bases");
+    for part in [
+        "Allow Bases to run code?",
+        "API_TOKEN (required)",
+        "skills/triage/SKILL.md",
+        "playbooks/incident.md",
+    ] {
+        me.sees(part);
+    }
+    me.press("Not now");
+    me.sees("Waits for you: see what it runs");
+    me.press("Look");
+    me.press("Allow");
+    me.press("Details");
+    me.press("Secrets");
+    me.press_field("API token");
+    me.types("not-secret");
+    me.press("Save");
+    me.sees_no("Save");
+    me.key("escape");
+    me.sees("Bases added Databases, Console");
+    me.press("Keep in the menu");
+    me.press("Databases");
+    me.press("Database second · Owner bob");
+    me.press("Copy selected row: Database second · Owner bob");
+    me.has_copied("Database second · Owner bob");
+    me.press("Drop");
+    me.sees(&format!("pg-dev{EXE_SUFFIX} drop -- second"));
+    me.key("enter");
+    me.sees("Database second · Owner bob");
+    me.press("Drop");
+    me.press_by("Cancel", "Drop");
+    me.sees_no("Database second · Owner bob");
+    me.press("Console");
+    me.sees("Database console ready");
+    me.types("hello");
+    me.key("enter");
+    me.sees("received hello");
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.press("Use Bases");
+    me.sees("Turn off Bases?");
+    me.press("Cancel");
+    me.press("Use Bases");
+    me.press("Turn off");
+    me.sees("Off");
+    me.key("escape");
+    me.sees("Bases is off");
+    me.press_tab("Databases");
+    me.comes_to("it is still in the menu", |look| {
+        look.called("Databases").len() == 1
+    });
+});
+
+/// Chooses the folder `id` on the page "Catalog".
+fn adds(me: &mut Person, place: Place, id: &str) {
+    let dir = me.sb.path(id);
+    me.press("From a folder");
+    if place == Place::OtherMachine {
+        me.press_field("Folder");
+        me.types(dir.to_str().unwrap());
+        me.press("Continue");
+    } else {
+        me.picks_file(dir);
+    }
+}
+
+const TOOLS: &str = r#"detached = 2
+id = "tools"
+name = "Tools"
+
+[mcp]
+run = ["fake-mcp", "--with-destructive"]
+
+[[secrets]]
+name = "TOKEN"
+title = "Token"
+required = true
+
+[[secrets]]
+name = "ADDRESS"
+title = "Address"
+default = "https://default.example"
+
+[[settings]]
+key = "query"
+title = "Default query"
+kind = "string"
+default = "open"
+
+[[settings]]
+key = "strict"
+title = "Strict mode"
+kind = "bool"
+default = false
+
+[[settings]]
+key = "format"
+title = "Output format"
+kind = "enum"
+options = ["compact", "json"]
+default = "compact"
+
+[[tabs]]
+id = "env"
+title = "Values"
+source = ["pg-dev", "env", "--values"]
+"#;
+
+everywhere!(a_plugin_gets_the_values_one_sets, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        has(sb, "tools", TOOLS);
+    });
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.press("Details");
+    me.press("Try its tools");
+    me.sees("Tools requires secret TOKEN");
+    me.press("Secrets");
+    me.press_field("Token");
+    me.types("not-secret");
+    me.press_field("Address");
+    me.types("https://own.example");
+    me.press("Save");
+    me.sees_no("Save");
+    me.press("Try its tools");
+    for way in ["Only reads", "Asks", "Always asks"] {
+        me.sees(way);
+    }
+    me.press("Strict mode");
+    me.press("Output format");
+    me.press("json");
+    me.press_field("Default query");
+    me.key("secondary-a");
+    me.types("mine");
+    me.key("enter");
+    me.key("escape");
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.press("Details");
+    me.finds_written("mine");
+    me.sees("json");
+    me.press("Secrets");
+    me.press("Forget it");
+    me.press("Save");
+    me.sees_no("Save");
+    me.press("Secrets");
+    me.sees("Address");
+    me.sees_no("Forget it");
+    me.press("Cancel");
+    me.press("Remove");
+    me.sees("Its files and the secrets saved for it are deleted.");
+    me.press_by("Cancel", "Remove");
+    me.sees("No plugins yet");
+});
+
+const OPS: &str = r#"detached = 2
+id = "ops"
+name = "Ops"
+
+[docs]
+run = ["fake-mcp", "--reject-init"]
+
+[[tabs]]
+id = "alerts"
+title = "Alerts"
+source = ["pg-dev", "list", "--json"]
+columns = [["name", "Alert"], ["owner", "Owner"]]
+detail = "notes"
+url = "link"
+poll_secs = 10
+
+[[actions]]
+id = "copy"
+title = "Copy the branch"
+run = ["pg-dev", "args", "{branch}"]
+output = "clipboard"
+
+[[actions]]
+id = "guarded"
+title = "Restart the job"
+confirm = "Restart on {branch}?"
+run = ["pg-dev", "args", "{branch}", "restarted"]
+output = "clipboard"
+"#;
+
+const WIKI: &str = r#"detached = 2
+id = "wiki"
+name = "Wiki"
+
+[docs]
+run = ["fake-mcp"]
+
+[[secrets]]
+name = "TOKEN"
+required = true
+"#;
+
+fn alert(name: &str) -> serde_json::Value {
+    let link = format!("https://example.com/{name}");
+    json!([{"name": name, "owner": "ann", "notes": format!("# About {name}"), "link": link}])
+}
+
+everywhere!(
+    a_table_of_a_plugin_is_read_again_while_it_is_seen,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            common::pushed(sb, "api");
+            has(sb, "ops", OPS);
+            rows(sb, alert("alpha"));
+        });
+        me.press("More");
+        me.press("Alerts");
+        me.press("Alert alpha · Owner ann");
+        me.sees("About alpha");
+        me.press("Open in browser");
+        assert_eq!(
+            me.cx.opened_url().as_deref(),
+            Some("https://example.com/alpha")
+        );
+        rows(&me.sb, alert("beta"));
+        me.waits(10);
+        me.sees("beta");
+        me.press("Repositories");
+        rows(&me.sb, alert("gamma"));
+        me.waits(10);
+        me.press("Alerts");
+        me.sees("gamma");
+    }
+);
+
+everywhere!(a_plugin_acts_and_answers_in_the_search, |place| {
+    let name = json!({"action": "name", "args": {"name": "Look", "branch": "look"}});
+    let words = format!("Look around\nfake: act {name}; say Seen");
+    let me = &mut begins_over(place, &words, "{}", |sb, _| {
+        has(sb, "ops", OPS);
+        has(sb, "wiki", WIKI);
+    });
+    me.hears("Seen");
+    me.key("secondary-shift-p");
+    me.types("Copy the branch");
+    me.key("enter");
+    me.has_copied("[\"feature/look\"]");
+    me.key("secondary-shift-p");
+    me.types("Restart the job");
+    me.key("enter");
+    me.sees("Restart on feature/look?");
+    me.press("Cancel");
+    me.key("secondary-shift-p");
+    me.types("Restart the job");
+    me.key("enter");
+    me.press("Restart the job");
+    me.has_copied("[\"feature/look\",\"restarted\"]");
+    me.press("Search or run a command");
+    me.types("rate limit");
+    me.sees("Wiki requires secret TOKEN");
+    me.press_line("API Rate Limits");
+    me.sees("Max 100 requests per minute.");
+    me.press("Attach to chat");
+    me.sees("File 1 · API Rate Limits.md");
+    me.press("Search or run a command");
+    me.types("auth token");
+    me.sees("Auth Token Rotation");
+    me.key("alt-enter");
+    me.sees("File 2 · Auth Token Rotation.md");
+});
+
+everywhere!(a_document_of_a_plugin_opens_the_first_chat, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        has(sb, "ops", OPS);
+    });
+    me.press("Search or run a command");
+    me.types("auth token");
+    me.sees("Auth Token Rotation");
+    me.key("alt-enter");
+    me.sees("File 1 · Auth Token Rotation.md");
+});
+
+const PREPARES: &str = r#"detached = 2
+id = "prepares"
+name = "Notes"
+
+[mcp]
+run = ["fake-mcp"]
+
+[worktree]
+profile = "dev"
+install = ["pg-dev", "create-checkout"]
+teardown = ["pg-dev", "drop-checkout"]
+"#;
+
+everywhere!(a_mission_gets_what_a_plugin_prepares, |place| {
+    let me = &mut begins_over(place, "Look\nfake: say Seen", "{}", |sb, _| {
+        has(sb, "prepares", PREPARES);
+        let p = plugins::active(&sb.state, None, "prepares").unwrap();
+        plugins::mcp::list_tools(&sb.state, &p, &Default::default()).unwrap();
+        rows(sb, json!([]));
+    });
+    me.hears("Seen");
+    let bases = fs::read_to_string(me.sb.path("bin/dbs.json")).unwrap();
+    assert!(bases.contains("mission-"), "{bases}");
+    for has in [false, true] {
+        me.press_by("Search or run a command", "More");
+        me.press("Plugins");
+        me.press("Notes");
+        me.key("escape");
+        me.says(&format!("fake: mcp; say Told {has}"));
+        me.sees(&format!("Told {has}"));
+        me.press_by("Add files", "Copy the answer");
+        me.has_copied("detached_act");
+        let tools = me.cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+        assert_eq!(tools.contains("prepares__read_item"), has, "{tools}");
+    }
+});
+
+fn demo(version: &str, says: &str) -> String {
+    format!(
+        r#"detached = 2
+id = "demo"
+name = "Demo"
+version = "{version}"
+
+[[tabs]]
+id = "rows"
+title = "Rows"
+source = ["echo", "{says}"]
+"#
+    )
+}
+
+#[test]
+fn a_plugin_of_git_is_updated_after_a_yes() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        let from = sb.path("demo");
+        fs::create_dir(&from).unwrap();
+        sb.git(&from, &["init", "-q", "-b", "main"]);
+        sb.commit(&from, "plugin.toml", &demo("0.1.0", "[]"), "First");
+        sb.git(&from, &["tag", "-a", "v0.1.0", "-m", "First"]);
+    });
+    let from = me.sb.path("demo");
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.press("Open the Catalog");
+    me.sees("This build has no catalog");
+    me.press("From Git");
+    me.press_field("Address");
+    me.types(from.to_str().unwrap());
+    me.press_field("Tag, branch or commit");
+    me.types("v0.1.0");
+    me.press("Continue");
+    me.press("Allow");
+    me.press("Details");
+    me.press("Look for an update");
+    me.sees("It is the newest");
+    me.sb
+        .commit(&from, "plugin.toml", &demo("0.2.0", "[1]"), "Second");
+    me.sb.git(&from, &["tag", "-a", "v0.2.0", "-m", "Second"]);
+    me.press("Look for an update");
+    me.sees("to v0.2.0");
+    me.sees("+ tab rows source: echo [1]");
+    me.press("Update");
+    me.press("Not now");
+    me.press("Look");
+    me.press("Allow");
+    me.sees("On, 0.2.0");
+}
+
+#[test]
+fn a_plugin_of_the_catalog_is_updated_after_a_yes() {
+    let catalog = Fixture::new();
+    let entry = |version| {
+        let text = demo(version, "[]");
+        let files = [("plugin.toml", text.as_bytes())];
+        catalog.entry("demo", "Demo", "Shows rows", version, &files)
+    };
+    let me = &mut Person::at(Place::OtherWorkspace, |sb| _ = common::pushed(sb, "api"));
+    let (url, key) = (catalog.url(), catalog.key.clone());
+    me.cx
+        .update(|_, cx| cx.set_global(CatalogSource { url, key }));
+    catalog.publish_signed_by(&other_signer(), 1, &[entry("0.1.0")]);
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.press("Open the Catalog");
+    me.sees("The signature was created with a different key");
+    catalog.publish(1, &[entry("0.1.0")]);
+    me.press("Refresh");
+    me.press("Install");
+    me.press("Allow");
+    me.press("Catalog");
+    catalog.publish(2, &[entry("0.2.0")]);
+    me.press("Refresh");
+    me.sees("0.2.0. Shows rows");
+    me.press("This one");
+    me.press("Install");
+    me.press("Allow");
+    me.sees("In Work alone");
+    me.press("Update");
+    me.press("Allow");
+    me.sees_no("is out");
+}
+
+#[test]
+fn a_plugin_that_broke_can_still_be_mended_or_removed() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        for id in ["from-git", "by-hand"] {
+            let dir = sb.path("config/plugins").join(id);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("plugin.toml"), "not toml =").unwrap();
+        }
+        let git = json!({"url": "https://example.invalid/p.git", "rev": "v1", "commit": "abc"});
+        let from = json!({"global": {"from-git": {"source": git}}});
+        sb.state.set_block(plugins::BLOCK, from).unwrap();
+    });
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.press_by("by-hand", "Details");
+    me.press_by("from-git", "Details");
+    me.press("Look for an update");
+    me.sees("https://example.invalid/p.git");
+    me.press_by("by-hand", "Remove");
+    me.press_by("Cancel", "Remove");
+    me.sees_no("by-hand");
+}
+
+#[test]
+fn a_plugin_in_work_says_what_it_does() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        plugin(sb, "notes", PREPARES);
+    });
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.press("Open the Catalog");
+    me.press("Choose its folder");
+    me.picks_file(me.sb.path("notes"));
+    me.press("Details");
+    me.sees("On, works from its folder");
+    me.press("Try its tools");
+    me.sees("read_item");
+    me.press("Log");
+    me.sees("In development");
+    me.sees("fake_mcp ready");
+}

@@ -15,7 +15,7 @@ use super::code::{Code, Done};
 use super::content::{self, Loaded, TabContent};
 use super::goto::{Goto, GotoLine};
 use super::{head, reading, viewer};
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 use kernel::calls::{FileSource, Scope};
 use kernel::doc::Location;
 use kernel::resource::Interest;
@@ -148,12 +148,10 @@ impl FileView {
             .ok();
         };
         vec![
-            actions::register(cx, "file.save", "Save", Group::View, save),
+            actions::register(cx, "file.save", save),
             actions::register_when(
                 cx,
                 "file.edit",
-                "Edit File",
-                Group::View,
                 move |cx| {
                     edit_target
                         .upgrade()
@@ -164,8 +162,6 @@ impl FileView {
             actions::register_when(
                 cx,
                 "file.run",
-                "Run Mark at Caret",
-                Group::View,
                 move |cx| {
                     run_check.upgrade().is_some_and(|v| {
                         let v = v.read(cx);
@@ -176,19 +172,11 @@ impl FileView {
                 },
                 run_mark,
             ),
-            actions::register(
-                cx,
-                "vcs.lineHistory",
-                "Show History for Selected Lines",
-                Group::Vcs,
-                history,
-            ),
-            actions::register(cx, "editor.gotoLine", "Go to Line", Group::Navigate, goto),
+            actions::register(cx, "vcs.lineHistory", history),
+            actions::register(cx, "editor.gotoLine", goto),
             actions::register_when(
                 cx,
                 "markdown.preview",
-                "Toggle Markdown Preview",
-                Group::View,
                 move |cx| {
                     markdown_target
                         .upgrade()

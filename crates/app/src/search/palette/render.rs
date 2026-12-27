@@ -36,6 +36,7 @@ impl Palette {
             Mode::Session if self.mr.as_ref().is_some_and(|mr| mr.matches.is_none()) => {
                 "Looking up the merge request…"
             }
+            _ if self.ext_docs_load.is_some() => "Searching…",
             _ => "Nothing found",
         }
     }

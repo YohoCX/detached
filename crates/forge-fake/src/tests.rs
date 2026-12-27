@@ -550,7 +550,7 @@ fn gitlab_pipeline_jobs_newest_first_retry_and_cancel() {
         Value::Null,
     );
     assert_eq!((status, &p["status"]), (200, &json!("canceled")));
-    assert_eq!(statuses(&f, 0, 0), [Status::Success, Status::Canceled]);
+    assert_eq!(statuses(&f, 0, 0), [Status::Success, Status::Cancelled]);
     let missing = (404, json!({ "message": "404 Not found" }));
     assert_eq!(
         post(
@@ -640,9 +640,9 @@ fn ghe_runs_filter_by_branch_head_sha_and_event() {
 #[test]
 fn ghe_workflows_and_a_dispatch_adds_a_workflow_dispatch_run() {
     let f = pipes();
-    let ci =
-        json!({ "id": 1, "name": "CI", "path": ".github/workflows/ci.yml", "state": "active" });
-    let want = json!({ "total_count": 1, "workflows": [ci] });
+    let of = |id: u32, name: &str, file: &str| json!({ "id": id, "name": name, "path": format!(".github/workflows/{file}.yml"), "state": "active" });
+    let all = [of(1, "CI", "ci"), of(2, "Nightly", "night")];
+    let want = json!({ "total_count": 2, "workflows": all });
     assert_eq!(
         get(&f, &format!("{GH_R}/actions/workflows?per_page=100"), &[GH]),
         (200, want)
@@ -690,7 +690,7 @@ fn ghe_run_jobs_rerun_failed_cancel_and_rerun() {
     assert_eq!(statuses(&f, 1, 0), [Status::Success, Status::Pending]);
     assert_eq!(run(), "queued");
     assert_eq!(act("cancel"), (202, json!({})));
-    assert_eq!(statuses(&f, 1, 0), [Status::Success, Status::Canceled]);
+    assert_eq!(statuses(&f, 1, 0), [Status::Success, Status::Cancelled]);
     assert_eq!(run(), "completed");
     assert_eq!(act("rerun"), (201, json!({})));
     assert_eq!(statuses(&f, 1, 0), [Status::Pending, Status::Pending]);
@@ -834,6 +834,8 @@ fn gitlab_graphql_lists_mrs_by_state_and_author_newest_first() {
     assert_eq!(nodes(",state:opened,authorUsername:\"tester\""), [1]);
     assert!(nodes(",state:opened,reviewerUsername:\"tester\"").is_empty());
     assert!(nodes(",state:opened,assigneeUsername:\"tester\"").is_empty());
+    f.ask_review(Kind::Gitlab, "group/app", 3, "tester");
+    assert_eq!(nodes(",state:opened,reviewerUsername:\"tester\""), [3]);
     assert_eq!(list("", "group/nope"), Value::Null);
 
     post(

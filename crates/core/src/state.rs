@@ -302,6 +302,12 @@ impl Ops {
         }
     }
 
+    #[cfg(any(test, feature = "testutil"))]
+    pub fn idle(&self) -> bool {
+        let flags = self.flags.lock().unwrap_or_else(|e| e.into_inner());
+        flags.values().all(|c| Arc::strong_count(c) == 1)
+    }
+
     pub fn finish(&self, id: u64) {
         self.flags
             .lock()

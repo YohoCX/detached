@@ -3,11 +3,11 @@ use std::sync::Arc;
 use detached_core::adapters::Provider;
 use detached_core::backend::{Kind, Mode, Spec, StopReason};
 use detached_core::chat_settings::Preset;
+use detached_core::error::Error;
 use detached_core::host::Act;
 use detached_core::plugins::PluginFilter;
 use detached_core::run_record::TurnOutcome;
-use detached_core::sessions::tasks::StepReport;
-use detached_core::sessions::tasks::{List, Task as Entry, tree};
+use detached_core::sessions::tasks::{List, StepReport, Stuck, Task as Entry, tree};
 use detached_core::state::AppState;
 use futures::channel::oneshot;
 use gpui::{App, AsyncApp};
@@ -28,9 +28,9 @@ pub(super) enum Turn {
     Reported(StepReport),
     Asked(String),
     Limited(Option<u64>),
-    Failed(String),
+    Failed(Stuck),
     /// Another turn would not help.
-    Hopeless(String),
+    Hopeless(Stuck),
     /// The owner stopped it.
     Halted,
 }
@@ -90,7 +90,7 @@ impl Run {
         self.worked(cx, open).await.unwrap_or_else(Turn::Failed)
     }
 
-    async fn worked(&self, cx: &mut AsyncApp, open: &Open) -> Result<Turn, String> {
+    async fn worked(&self, cx: &mut AsyncApp, open: &Open) -> Result<Turn, Stuck> {
         let Open { list, task, run } = open;
         let past = run.worker.clone();
         let ready = cx.update(|cx| {
@@ -104,12 +104,9 @@ impl Run {
                 Ok::<_, detached_core::error::Error>((repo, own.key, trusted, brief))
             })
         });
-        let (checkout, trust, trusted, brief) = ready.await.map_err(|e| e.to_string())?;
+        let (checkout, trust, trusted, brief) = ready.await?;
         if !trusted {
-            return Ok(Turn::Hopeless(format!(
-                "The agent settings of {} are not trusted yet: open a chat there and accept them.",
-                checkout.name
-            )));
+            return Ok(Turn::Hopeless(Stuck::Untrusted(checkout.name)));
         }
         let prompt = brief.unwrap_or_else(|| {
             let said = match run.notes.is_empty() {
@@ -120,10 +117,11 @@ impl Run {
         });
         let (closed, exit) = oneshot::channel::<()>();
         let worker = cx.update(|cx| {
-            let mut spec = match work::policy(cx).and_then(|_| spec(list, task, &run.tree, cx)) {
-                Ok(spec) => spec,
-                Err(why) => return Err(why),
-            };
+            if work::policy(cx).is_err() {
+                return Err(Stuck::Forbidden);
+            }
+            let mut spec =
+                spec(list, task, &run.tree, cx).map_err(|e| Stuck::Error(Error::Other(e)))?;
             spec.exit_guard = Some(Arc::new(closed));
             let plugins =
                 (list.lead.as_ref()).map_or_else(PluginFilter::default, |l| l.plugins.clone());
@@ -161,16 +159,16 @@ impl Run {
         worker: &mut work::Live,
         open: &Open,
         prompt: String,
-    ) -> Result<Turn, String> {
+    ) -> Result<Turn, Stuck> {
         let past = open.run.worker.as_ref();
         let id = match worker.ready(cx).await {
             Ok(id) => id,
             Err(why) if past.is_some() => {
                 let saved = self.save(cx, |_, run| run.worker = None);
-                saved.await.map_err(|e| e.to_string())?;
-                return Err(format!("The last worker could not go on: {why}"));
+                saved.await?;
+                return Err(Stuck::Lost(why));
             }
-            Err(why) => return Err(why),
+            Err(why) => return Err(Stuck::Failed(why)),
         };
         if past.is_none()
             && let Some(lead) = &open.list.lead
@@ -178,26 +176,35 @@ impl Run {
             // Only the list's first worker turns wake on, so the owner's off sticks.
             let first = open.list.tasks.iter().all(|t| t.by.is_none());
             let joined = cx.update(|cx| inbox::join_worker(cx, lead.id.clone(), id.clone(), first));
-            joined.await.map_err(|e| e.to_string())?;
+            joined.await?;
         }
-        let notes = open.run.notes.len();
+        let by = id.clone();
         let saved = self.save(cx, move |task, run| {
-            (task.by, task.why) = (Some(id.clone()), None);
-            (run.worker, run.reported) = (Some(id), None);
-            run.notes.drain(..notes.min(run.notes.len()));
+            (task.by, task.why, run.reported) = (Some(by), None, None);
         });
-        if !saved.await.map_err(|e| e.to_string())? {
+        if !saved.await? {
             return Ok(Turn::Halted);
         }
         cx.update(|cx| {
             let s = worker.session.read(cx);
             if s.state != State::Idle {
-                return Err("The worker closed before it received its brief.".to_string());
+                let why = "The worker closed before it received its brief.";
+                return Err(Stuck::Failed(why.into()));
             }
             worker.begin(prompt, None, cx);
             Ok(())
         })?;
-        worker.finish(cx).await;
+        let (notes, mut heard) = (open.run.notes.len(), None);
+        let has_it = |cx: &mut App| {
+            heard = Some(self.saving(cx, move |_, run| {
+                run.worker = Some(id);
+                run.notes.drain(..notes.min(run.notes.len()));
+            }));
+        };
+        worker.finish(cx, has_it).await;
+        if let Some(heard) = heard {
+            heard.await?;
+        }
         let reset = cx.update(|cx| {
             let s = worker.session.read(cx);
             let failure = s.failure.as_ref().filter(|f| limits::limited(f))?;
@@ -219,25 +226,19 @@ fn ended(s: &Session, halted: bool) -> Turn {
     }
     // The end over changed settings cancels the turn too.
     if s.state == State::Ended(End::Trust) {
-        return Turn::Hopeless(
-            "Its worker changed the agent settings of the repository, and a person has to accept \
-             them."
-                .into(),
-        );
+        return Turn::Hopeless(Stuck::SettingsChanged);
     }
     if s.cancelled {
         return Turn::Halted;
     }
     let ended = Some(TurnOutcome::Stopped(StopReason::EndTurn));
     if s.state != State::Idle || s.last_run().map(|t| t.outcome) != ended {
-        return Turn::Failed(work::report(s));
+        return Turn::Failed(Stuck::Failed(work::report(s)));
     }
     let said = s.items.iter().rev().find_map(|item| match item {
         Item::Act(Act::ReportStep(report)) => Some(Turn::Reported(report.clone())),
         Item::Act(Act::AskLead(ask)) => Some(Turn::Asked(ask.question.trim().into())),
         _ => None,
     });
-    said.unwrap_or_else(|| {
-        Turn::Failed("You ended your turn without report_step or ask_lead.".into())
-    })
+    said.unwrap_or(Turn::Failed(Stuck::Silent))
 }

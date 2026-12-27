@@ -734,7 +734,7 @@ fn time(v: &Value) -> i64 {
 fn rollup(all: impl IntoIterator<Item = PipelineStatus>) -> PipelineStatus {
     use PipelineStatus::*;
     let all: Vec<_> = all.into_iter().collect();
-    [Running, Pending, Failed, Canceled, Manual, Success]
+    [Running, Pending, Failed, Cancelled, Manual, Success]
         .into_iter()
         .find(|s| all.contains(s))
         .unwrap_or(Skipped)

@@ -62,10 +62,6 @@ fn tool(doc: &Doc, cx: &App) -> Option<ToolSpec> {
 }
 
 impl DocKind for ToolDocs {
-    fn category(&self, _: &Doc) -> &'static str {
-        "code"
-    }
-
     fn id(&self, doc: &Doc) -> SharedString {
         match doc {
             Doc::Tool { tab, .. } => tab.clone().into(),

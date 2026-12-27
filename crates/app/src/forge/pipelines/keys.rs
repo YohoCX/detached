@@ -15,9 +15,9 @@ use super::rows::CachedPipeline;
 /// A run, or a job of it.
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct At {
-    repo: String,
-    run: u64,
-    job: Option<u64>,
+    pub(super) repo: String,
+    pub(super) run: u64,
+    pub(super) job: Option<u64>,
 }
 
 /// Which row the frame rings, and whether it scrolls there.
@@ -155,7 +155,6 @@ impl Pipelines {
         cx: &mut Context<Self>,
     ) {
         let Some(id) = at.job else {
-            self.at = Some(at.clone());
             return self.toggle(&row.repo, &row.pipeline, cx);
         };
         let jobs = self.jobs.get(&(row.repo.clone(), row.pipeline.id));

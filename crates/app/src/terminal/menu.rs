@@ -31,14 +31,15 @@ impl Session {
                 .line();
         }
         let selected = super::lock(&self.term).selection_to_string();
+        let nothing = selected.is_none_or(|text| text.is_empty());
         let copy = act("terminal.menu.copy", "Copy", |this, _, cx| {
             this.copy(cx);
         });
         let shown = shown
-            .item(copy.disabled(selected.is_none_or(|text| text.is_empty())))
+            .item(copy.grey(nothing.then_some("nothing is selected")))
             .item(
                 act("terminal.menu.paste", "Paste", |this, _, cx| this.paste(cx))
-                    .disabled(self.host_status().is_some()),
+                    .grey((!self.takes_input()).then_some("it takes no input now")),
             )
             .item(act("terminal.menu.all", "Select all", |this, _, cx| {
                 this.select_all(cx);
