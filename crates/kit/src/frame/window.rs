@@ -2,9 +2,9 @@ use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, Div, Empty, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Pixels, RenderOnce, Role, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder,
+    AnyElement, App, DefiniteLength, Div, Empty, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement, Pixels, RenderOnce, Role, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder,
 };
 
 use super::bar::Bar;
@@ -53,9 +53,7 @@ impl RenderOnce for Rail {
             .test_support()
             .role(Role::Navigation)
             .aria_label("Menu")
-            .flex_none()
-            .w(width::rail())
-            .h_full()
+            .size_full()
             .gap_0()
             .px(space::SM)
             .pb(space::SM)
@@ -73,11 +71,19 @@ impl RenderOnce for Rail {
 }
 
 type Hide = Rc<dyn Fn(&mut Window, &mut App)>;
-type Resize = Box<dyn Fn(Pixels, &mut Window, &mut App)>;
+type Resize = Box<dyn Fn(Option<f32>, &mut Window, &mut App)>;
 
 struct Side {
     view: AnyElement,
-    size: Pixels,
+    size: DefiniteLength,
+    resize: Resize,
+    hide: Hide,
+}
+
+struct Menu {
+    rail: Rail,
+    hide: Hide,
+    size: DefiniteLength,
     resize: Resize,
 }
 
@@ -85,7 +91,7 @@ struct Side {
 pub struct Frame {
     bar: Bar,
     page: AnyElement,
-    rail: Option<(Rail, Hide)>,
+    rail: Option<Menu>,
     panel: Option<Side>,
     /// Behind the whole window.
     ground: Option<AnyElement>,
@@ -114,24 +120,38 @@ pub fn narrow(window: &Window) -> bool {
 }
 
 impl Frame {
-    /// `hide` is for a click beside the menu, or Esc, while it is over the page.
-    pub fn rail(mut self, rail: Rail, hide: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.rail = Some((rail, Rc::new(hide)));
+    /// `rail` at the left of the page, `size` wide. `hide` is for its edge dragged past its least,
+    /// and for a click beside it, or Esc, while it is over the page.
+    pub fn rail(
+        mut self,
+        rail: Rail,
+        size: impl Into<DefiniteLength>,
+        resize: impl Fn(Option<f32>, &mut Window, &mut App) + 'static,
+        hide: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.rail = Some(Menu {
+            rail,
+            hide: Rc::new(hide),
+            size: size.into(),
+            resize: Box::new(resize),
+        });
         self
     }
 
     /// `view` at the right of the page, `size` wide. The one who shows it keeps the size that
-    /// `resize` gets while the line between them is dragged.
+    /// `resize` gets while the line between them is dragged, and puts it away on `hide`.
     pub fn panel(
         mut self,
         view: impl IntoElement,
-        size: Pixels,
-        resize: impl Fn(Pixels, &mut Window, &mut App) + 'static,
+        size: impl Into<DefiniteLength>,
+        resize: impl Fn(Option<f32>, &mut Window, &mut App) + 'static,
+        hide: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
         self.panel = Some(Side {
             view: view.into_any_element(),
-            size,
+            size: size.into(),
             resize: Box::new(resize),
+            hide: Rc::new(hide),
         });
         self
     }
@@ -172,7 +192,7 @@ impl RenderOnce for Frame {
         let c = colors(cx);
         let over = narrow(window);
         let (beside, above) = match self.rail {
-            Some((rail, _)) if !over => (Some(rail), None),
+            Some(menu) if !over => (Some(menu), None),
             above => (None, above),
         };
         let on_page = self.solid.unwrap_or(c);
@@ -184,8 +204,9 @@ impl RenderOnce for Frame {
                 let page = pane(div().rounded_l(corner), under_page, view, on_page);
                 let tools = within(on_page.panel(), side.view).into_any_element();
                 let panel = pane(div().rounded_r(corner), under_panel, tools, on_page);
+                let hide = side.hide;
                 split("frame", side.size, page, panel, side.resize)
-                    .least(width::page_least(), width::panel_least())
+                    .folds(move |window, cx| hide(window, cx))
             }
             None => {
                 let page = pane(div().rounded(corner), under_page, view, on_page);
@@ -207,7 +228,17 @@ impl RenderOnce for Frame {
             .pt_0()
             .when(beside.is_some(), |d| d.pl_0())
             .child(div().flex_1().min_h_0().child(panes));
-        let above = above.map(|(rail, hide)| {
+        let page = match beside {
+            Some(menu) => {
+                let hide = menu.hide;
+                split("menu.edge", menu.size, page, menu.rail, menu.resize)
+                    .first()
+                    .bare()
+                    .folds(move |window, cx| hide(window, cx))
+            }
+            None => split("menu.edge", Pixels::ZERO, page, Empty, |_, _, _| ()).closed(true),
+        };
+        let above = above.map(|Menu { rail, hide, .. }| {
             let away = hide.clone();
             let focus = hold("menu", None, window, cx);
             div()
@@ -222,7 +253,14 @@ impl RenderOnce for Frame {
                         away(window, cx);
                     }
                 })
-                .child(div().h_full().pt(space::SM).bg(c.popover).child(rail))
+                .child(
+                    div()
+                        .h_full()
+                        .w(width::rail())
+                        .pt(space::SM)
+                        .bg(c.popover)
+                        .child(rail),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -248,7 +286,6 @@ impl RenderOnce for Frame {
                     .gap_0()
                     .flex_1()
                     .min_h_0()
-                    .children(beside)
                     .child(page)
                     .children(above),
             )
@@ -272,7 +309,7 @@ mod tests {
         let mut cx = stage(cx, move |_, _| {
             let hide = hide.clone();
             let page = div().id("page").test_support().size_full();
-            frame(bar(), page).rail(rail(), move |_, _| hide.set(true))
+            frame(bar(), page).rail(rail(), px(250.), |_, _, _| {}, move |_, _| hide.set(true))
         });
         cx.simulate_resize(size(px(width), px(700.)));
         cx.update(|w, cx| w.render_frame(cx));
@@ -296,7 +333,12 @@ mod tests {
         let part = |id: &'static str, high| div().id(id).test_support().flex_none().h(px(high));
         let mut cx = stage(cx, move |_, _| {
             let menu = rail().top(part("pages", 300.)).child(part("rows", 900.));
-            frame(bar(), div()).rail(menu.foot(part("foot", 40.)), |_, _| {})
+            frame(bar(), div()).rail(
+                menu.foot(part("foot", 40.)),
+                px(250.),
+                |_, _, _| {},
+                |_, _| {},
+            )
         });
         for (high, scrolls) in [(800., false), (400., true)] {
             cx.simulate_resize(size(px(1200.), px(high)));
@@ -316,7 +358,7 @@ mod tests {
         let whole = |id: &'static str| div().id(id).test_support().size_full();
         let mut cx = stage(cx, move |_, _| {
             frame(bar(), whole("page"))
-                .panel(whole("panel"), px(420.), |_, _, _| {})
+                .panel(whole("panel"), px(420.), |_, _, _| {}, |_, _| {})
                 .ground(whole("all"), whole("under page"), whole("under panel"))
         });
         cx.simulate_resize(size(px(1200.), px(700.)));
@@ -349,7 +391,12 @@ mod tests {
             log.borrow_mut().clear();
             let plain = colors(cx);
             let page = frame(bar(), Probe("page", log.clone()))
-                .panel(Probe("panel", log.clone()), px(420.), |_, _, _| {})
+                .panel(
+                    Probe("panel", log.clone()),
+                    px(420.),
+                    |_, _, _| {},
+                    |_, _| {},
+                )
                 .ground_beside(div(), plain);
             within(plain.over_ground(), page)
         });
@@ -363,7 +410,12 @@ mod tests {
         let part = |id: &'static str| div().id(id).test_support().size(height::control());
         let mut cx = stage(cx, move |_, _| {
             let line = bar().lead(part("lead")).trail(part("trail"));
-            frame(line.middle(part("search")), part("page")).rail(rail(), |_, _| {})
+            frame(line.middle(part("search")), part("page")).rail(
+                rail(),
+                px(250.),
+                |_, _, _| {},
+                |_, _| {},
+            )
         });
         cx.simulate_resize(size(px(1200.), px(700.)));
         for kind in [Chrome::Mac, Chrome::Controls, Chrome::None] {

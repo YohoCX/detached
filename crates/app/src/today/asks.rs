@@ -3,7 +3,7 @@
 use gpui_kit::{
     AnyElement, App, Context, Entity, IntoElement, ParentElement, SharedString, Styled, Window, div,
 };
-use kernel::calls::{FindingRef, FixAction};
+use kernel::calls::{ChatAction, FindingRef, FixAction};
 use kernel::council::live;
 use kernel::waiting::{Entry, Kind};
 use kit::basis::row;
@@ -121,7 +121,8 @@ impl Today {
                 let away = move |_: &mut Window, cx: &mut App| act(discard.clone(), cx);
                 let away = council::throw_away(id("fix.away", i), &branch, away);
                 let answers = take.into_iter().chain([away]);
-                let answers = answers.map(|b| b.disabled(!online));
+                let away = (!online).then_some("Its machine cannot be reached");
+                let answers = answers.map(|b| b.grey(away));
                 Some(answers.fold(card, Ask::answer).answer(open))
             }
             Kind::Council { count, .. } => {
@@ -141,30 +142,53 @@ fn open(key: &str, cx: &mut App) {
     }
 }
 
+/// What went wrong with `chat`, and what was said of it.
+fn went_wrong(chat: &chat::Chat, cx: &App) -> (&'static str, Option<String>) {
+    use kernel::session::{End, Item, State};
+    if let Some(error) = chat.preparing().and_then(|p| p.error.clone()) {
+        return ("The mission could not begin", Some(error));
+    }
+    let run = chat.current().map(|s| s.read(cx));
+    let said = run.and_then(|s| match &s.state {
+        State::Ended(End::Crashed(said) | End::Failed(said)) => Some(said),
+        State::Ended(_) => None,
+        _ => s.items.iter().rev().find_map(|item| match item {
+            Item::Error(said) => Some(said),
+            _ => None,
+        }),
+    });
+    let title = match run.map(|s| &s.state) {
+        Some(State::Ended(_)) | None => "The agent stopped",
+        Some(_) => "The agent could not answer",
+    };
+    (title, said.cloned())
+}
+
 fn failed(i: usize, entity: &Entity<chat::Chat>, open: Button, cx: &App) -> Ask {
     let chat = entity.read(cx);
-    let why = chat.current().and_then(|s| match &s.read(cx).state {
-        kernel::session::State::Ended(kernel::session::End::Crashed(said)) => {
-            Some(util::clip(said.trim(), 240))
-        }
-        _ => None,
-    });
+    let (title, why) = went_wrong(chat, cx);
+    let why = why.map(|said| util::clip(said.trim(), 240));
     let topic = || chat.topic(cx).map(util::row_line);
     let key = chat.scope().ui_key("needs.failed", &[chat.id()]);
-    let card = ask(SharedString::from(key), "The agent stopped");
+    let card = ask(SharedString::from(key), title);
     let card = match why.filter(|w| !w.is_empty()).or_else(topic) {
         Some(why) => card.why(why),
         None => card,
     };
+    let away = (!chat::connected(chat, cx)).then_some("Its machine cannot be reached");
     let again = entity.clone();
-    let can = chat.can_restart(cx) && chat::connected(chat, cx);
-    card.answer(
+    let act = if chat.preparing().is_some() {
+        button(id("prepare", i), "Try again")
+            .grey(away)
+            .on_click(move |_, _, cx| chat::command(&again, ChatAction::Prepare, cx))
+    } else if chat.can_restart(cx) {
         button(id("restart", i), "Restart")
-            .main()
-            .disabled(!can)
-            .on_click(move |_, _, cx| chat::restart(&again, cx)),
-    )
-    .answer(open)
+            .grey(away)
+            .on_click(move |_, _, cx| chat::restart(&again, cx))
+    } else {
+        return card.answer(open.main());
+    };
+    card.answer(act.main()).answer(open)
 }
 
 fn paused_council(i: usize, council: &Entity<live::Council>, open: Button, cx: &App) -> Ask {

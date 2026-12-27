@@ -25,7 +25,8 @@ use kit::patterns::{
 };
 use kit::tokens::{height, space};
 
-use crate::settings::{locked, notice_failure, on_host, why_locked};
+use crate::settings::{locked, on_host, why_older};
+use crate::util::notice_failure;
 
 const AWAKE: [(KeepAwake, &str); 3] = [
     (KeepAwake::Auto, "Auto"),
@@ -241,7 +242,8 @@ impl Page {
             }));
         let step = |id: &'static str, label: &'static str, to: Option<usize>| {
             button(id, label)
-                .disabled(away || to.is_none())
+                .disabled(away)
+                .grey(to.is_none().then_some("It cannot be less"))
                 .on_click(cx.listener(move |page, _, _, cx| {
                     if let Some(to) = to {
                         page.limit(WorkLimit::Most(to), cx);
@@ -300,7 +302,7 @@ impl Page {
         self.commit(false, cx);
         let initial = self
             .pricing(cx)
-            .price_for(&model, None)
+            .price_for(&model)
             .map(|mut p| shown(*rate_of(&mut p, column)))
             .unwrap_or_default();
         let state = cx.new(|cx| FieldState::new(window, cx));
@@ -345,7 +347,7 @@ impl Page {
         self.fault = None;
         let column = edit.column;
         let raw = edit.state.read(cx).value().to_string();
-        let was = self.pricing(cx).price_for(&edit.model, None);
+        let was = self.pricing(cx).price_for(&edit.model);
         if raw.trim().is_empty() {
             return;
         }
@@ -409,7 +411,7 @@ impl Page {
                     .filter(|e| e.model == model)
                     .map(|e| (e.column, e.state.clone()));
                 PriceRow {
-                    price: pricing.price_for(&model, None),
+                    price: pricing.price_for(&model),
                     model,
                     own,
                     builtin_id: builtin.map(|b| b.id),
@@ -457,29 +459,24 @@ impl Page {
 
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // An older machine locks the prices alone, one that is away the whole page.
-        let mut why = why_locked(&self.scope);
-        let hint = if why.is_none() {
-            " Click any price to change it."
-        } else {
-            ""
+        let hint = match locked(&self.scope) {
+            None => " Click any price to change it.",
+            Some(_) => "",
         };
         let about = format!(
             "US dollars for a million tokens. Built-in prices are of {BUILTIN_PRICES_AS_OF}.{hint}"
         );
-        let away = why.take_if(|_| !self.scope.is_connected());
         let unread = self.seen.read(cx).error.as_ref();
         let unread = unread.filter(|_| self.scope.is_connected());
         let fault = (self.fault.clone()).or_else(|| unread.map(ToString::to_string));
         settings_page("settings.usage", "Limits and prices", [])
             .children(on_host("settings.usage.host", self.scope.id(), cx))
-            .children(away)
             .child(self.limits(cx))
             .child(
                 settings()
                     .title("Prices")
                     .about(about)
-                    .children(why)
+                    .children(why_older(&self.scope))
                     .child(self.prices_table(cx))
                     .children(fault.map(|e| said("usage.price.error", e, Tone::Bad))),
             )

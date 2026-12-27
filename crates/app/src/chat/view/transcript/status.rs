@@ -121,8 +121,9 @@ impl ChatView {
             .gap(space::XL)
             .child(
                 row()
+                    .flex_wrap()
                     .justify_center()
-                    .gap(space::LG)
+                    .gap_x(space::LG)
                     .child(hint("/", "commands"))
                     .child(hint("@", "files"))
                     .child(hint("enter", "sends"))
@@ -149,6 +150,7 @@ impl ChatView {
             let stop = stops.then(|| {
                 button(("chat.task.stop", i), "Stop")
                     .quiet()
+                    .tip("Stops this command alone, the agent goes on")
                     .on_click(move |_, _, cx| {
                         let (entry, task) = (entry.clone(), id.clone());
                         crate::chat::command(&chat, ChatAction::StopTask { entry, task }, cx);

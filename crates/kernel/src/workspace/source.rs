@@ -117,17 +117,18 @@ impl Source {
         }
     }
 
-    /// Whether another mission became the current one.
+    /// What it says when another mission became the current one.
     pub(super) fn apply_listing(
         &mut self,
         list: RepoList,
         sessions: Option<Vec<Workset>>,
         complete: bool,
         cx: &mut Context<Sources>,
-    ) -> bool {
+    ) -> Option<Event> {
         self.aliases.retain(|path, _| self.held.contains_key(path));
         self.aliases.extend(list.aliases);
         let previous = self.session.clone();
+        let mut how = Event::SessionChanged;
         if let Some(sessions) = sessions {
             self.sessions = sessions;
             let key = self.scope.id().ui_key("session.current", &[]);
@@ -139,8 +140,10 @@ impl Source {
             let next = if let Some(id) = selected.as_deref() {
                 id
             } else if self.sessions.iter().any(|s| s.id == want && s.visible()) {
+                how = Event::SessionBack;
                 want
             } else {
+                how = Event::SessionGone;
                 MAIN
             };
             self.session = next.into();
@@ -156,7 +159,7 @@ impl Source {
         discovery::tell_apart(&mut self.repos);
         self.loaded = true;
         self.apply_repos(cx);
-        self.session != previous
+        (self.session != previous).then_some(how)
     }
 
     pub(super) fn release(&mut self, repo: &str) {
@@ -191,6 +194,7 @@ impl Source {
                         path: m.path.clone(),
                         worktree_of: Some(m.repo.clone()),
                         read_only: main.read_only,
+                        held: false,
                     })
                 })
                 .collect(),

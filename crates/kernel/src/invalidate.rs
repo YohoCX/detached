@@ -22,7 +22,7 @@ use crate::calls::ScopeId;
 use crate::repo::Repo;
 use crate::resource::{self, Input, On};
 use crate::waiting;
-use crate::workspace::{self, Asked, Listed, Workspace};
+use crate::workspace::{self, Asked, Found, Listed, Workspace};
 
 mod watching;
 use watching::{Watch, follow, watched};
@@ -417,6 +417,7 @@ fn find(core: &AppState, asked: Vec<Asked>) -> (Listed, waiting::Checkouts) {
         });
         workspaces.push((w.id.clone(), list, sessions));
     }
+    mark_held(&mut workspaces);
     let windows = workspace::pick(&all, asked);
     (
         Listed {
@@ -425,6 +426,22 @@ fn find(core: &AppState, asked: Vec<Asked>) -> (Listed, waiting::Checkouts) {
         },
         checkouts,
     )
+}
+
+/// Marks the worktrees that a mission of another workspace has.
+fn mark_held(workspaces: &mut [Found]) {
+    let has = |(id, _, sessions): &Found| {
+        let sets = sessions.as_ref().map_or(&[][..], |s| &s.sets);
+        let members = sets.iter().flat_map(|s| &s.members);
+        let paths = members.filter(|m| m.claims_path()).map(|m| m.path.clone());
+        paths.map(|path| (path, id.clone())).collect::<Vec<_>>()
+    };
+    let of: HashMap<_, _> = workspaces.iter().flat_map(has).collect();
+    for (id, list, _) in workspaces {
+        for repo in list.repos.iter_mut().filter(|r| r.worktree_of.is_some()) {
+            repo.held |= of.get(&repo.path).is_some_and(|other| other != id);
+        }
+    }
 }
 
 /// The statuses that a pass for `which` loads.

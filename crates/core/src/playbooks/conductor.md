@@ -51,7 +51,7 @@ End your turn: do not watch workers, wait for them or read their diffs. Detached
 - a worker needs permission: `answer` at once, allow what the task needs, refuse the rest with what to do instead;
 - a task is stuck after five attempts: read `why`, then add a `note`, split it, change it or drop it;
 - nothing is left to start: hold the result against the goal. Something is missing: write the tasks. Reached: say what the
-  owner has now, how it was checked, what remains, and propose `finish`.
+  owner has now, how it was checked and what remains. The session ends on their word: `finish_session` then, not before.
 
 When only the owner can decide, set the task to `waiting` with the question and your recommendation in `why`; the rest goes
 on. When a turn ends a stretch of work, write in `stopped` where the mission stands and what comes next: with `goal`,

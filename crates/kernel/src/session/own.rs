@@ -15,11 +15,15 @@ const WOKEN: &str = "Woken by new messages";
 /// How the news a prompt takes along begin; an agent's log has them in one text with it.
 const NEWS: [&str; 3] = [plan::NEWS, fresh::GOES_ON, worker_asks::WAITS];
 
+/// A prompt without the news it took along.
+pub(super) fn without_news(prompt: &str) -> &str {
+    let news = NEWS.iter().filter_map(|n| prompt.find(n)).min();
+    &prompt[..news.unwrap_or(prompt.len())]
+}
+
 fn line(text: &str) -> Option<&'static str> {
-    let own = |rest: &str| rest.trim().is_empty() || NEWS.iter().any(|n| rest.starts_with(n));
-    let found = LINES
-        .iter()
-        .find(|(told, _)| text.strip_prefix(told).is_some_and(own));
+    let told = without_news(text).trim_end();
+    let found = LINES.iter().find(|(own, _)| *own == told);
     found.map(|(_, line)| *line)
 }
 
@@ -47,6 +51,7 @@ mod tests {
     use detached_core::backend::Update;
 
     use super::*;
+    use crate::session::events::record;
     use crate::session::messages;
 
     #[test]
@@ -56,6 +61,17 @@ mod tests {
             let read = messages(vec![Update::User(sent.into()), Update::Break]);
             assert!(read[0].own_line().is_some(), "{sent}");
             assert_eq!(read[0].asked(), None);
+        }
+    }
+
+    #[test]
+    fn a_log_gives_a_persons_message_back_without_the_news_it_took_along() {
+        for news in NEWS {
+            let sent = Update::User(format!("Go on{news}\n- More{}", NEWS[0]));
+            assert_eq!(messages(vec![sent.clone()]), [Item::User("Go on".into())]);
+            let mut items = vec![];
+            record(&mut items, &mut 0, &mut Default::default(), sent);
+            assert_eq!(items, [Item::User("Go on".into())]);
         }
     }
 

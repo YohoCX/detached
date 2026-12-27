@@ -1,0 +1,256 @@
+//! What one does with missions from the menu and History.
+
+use std::fs;
+
+use detached_core::git::worktree::RECIPE;
+use detached_core::sessions::tasks::State;
+use detached_core::{api, sessions};
+
+use crate::common;
+use crate::common::mission::topic;
+use crate::hand::{Person, everywhere};
+use crate::work::{begins_over, begins_to};
+
+everywhere!(
+    a_repository_is_taken_out_of_a_mission_by_its_menu,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| of = Some(topic(sb, &["api", "web"])));
+        me.press("Retry payments");
+        me.sees("2 repositories, 2 files");
+        me.menu_of("Retry payments");
+        me.press("Take a repository out of the mission");
+        me.press("web");
+        me.press("Keep the worktree, take it out of the mission");
+        me.sees("1 file");
+        me.sees_no("web");
+    }
+);
+
+everywhere!(history_opens_a_mission_of_another_workspace, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let api = common::pushed(sb, "api");
+        let tree = sb.path("theirs").display().to_string();
+        sb.git(&api, &["worktree", "add", "-qb", "theirs", &tree]);
+        let other = api::save_workspace(&sb.state, "Another".into(), None).unwrap();
+        let repos = sb.path("repos").display().to_string();
+        api::add_folder(&sb.state, Some(other.clone()), repos).unwrap();
+        sessions::adopt(&sb.state, &other, "Their work", &[tree]).unwrap();
+    });
+    me.goes_to("History");
+    me.press("Their work");
+    me.sees("api · theirs");
+    me.sees("What should we work on in Their work?");
+});
+
+everywhere!(finish_names_a_process_that_runs, |place| {
+    let words = "Mend it\nfake: write a.txt one; say Mended";
+    let me = &mut begins_to(place, words, "{}");
+    me.sees("Mended");
+    me.goes_to("More");
+    me.goes_to("Processes");
+    me.press("New process");
+    me.types("serve");
+    me.key("tab");
+    me.types("sleep 600");
+    me.press("Save");
+    me.goes_to("Mend it");
+    me.shows_the_panel();
+    me.press_tab("Mission");
+    me.key("secondary-6");
+    me.press("Start");
+    me.sees("Running");
+    me.key("escape");
+    me.menu_of("Mend it");
+    me.press("Finish…");
+    me.sees("serve runs");
+});
+
+everywhere!(a_task_is_moved_down_by_its_menu, |place| {
+    let words = r#"Mend it
+fake: act {"action": "track", "args": {"items": [{"title": "Mend the page", "brief": "fake: wait never"}, {"title": "Test the page", "brief": "fake: say Tested", "after": [1]}, {"title": "Tell of it", "brief": "fake: say Told", "after": [1]}]}}; say Tracked"#;
+    let me = &mut begins_over(place, words, "{}", common::mark_trusted);
+    me.sees("Test the page");
+    me.menu_of("Test the page");
+    me.press("Move down");
+    me.sees_over("Tell of it", "Test the page");
+});
+
+everywhere!(worktrees_made_past_the_app_become_a_mission, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let api = common::pushed(sb, "api");
+        for name in ["topic", "other"] {
+            let at = sb.path(name).display().to_string();
+            sb.git(&api, &["worktree", "add", "-qb", name, &at]);
+        }
+        fs::write(sb.path("other/draft.txt"), "Mine").unwrap();
+    });
+    me.press("Repositories");
+    me.press_by("Add", "More");
+    me.press("Adopt worktrees…");
+    me.sees("1 file not committed");
+    me.types("Release");
+    me.press("api · topic");
+    me.press("api · other");
+    me.press("Make mission");
+    me.sees("draft.txt");
+    me.sees("What should we work on in Release?");
+    me.menu_of("Release");
+    me.press("Rename");
+    me.key("secondary-a");
+    me.types("Next release");
+    me.key("enter");
+    me.sees("Next release");
+});
+
+everywhere!(a_mission_takes_one_more_repository, |place| {
+    let mut of = None;
+    let mut ready = std::path::PathBuf::new();
+    let me = &mut Person::at(place, |sb| {
+        of = Some(topic(sb, &["api"]));
+        let web = common::pushed(sb, "web");
+        ready = sb.path("ready");
+        let recipe = web.join(".detached/recipes");
+        fs::create_dir_all(&recipe).unwrap();
+        let install = format!("install = \"cp '{}' made.txt\"\n", ready.display());
+        fs::write(recipe.join(RECIPE), install).unwrap();
+    });
+    me.press("Retry payments");
+    me.menu_of("Retry payments");
+    me.press("Add a repository…");
+    me.press("web");
+    me.cannot("Add web");
+    me.press("Trust…");
+    me.press("Look");
+    me.press("Accept this version");
+    me.sees_no("waits for your yes");
+    me.key("escape");
+    me.press("Options");
+    me.press_field("Another branch here");
+    me.types("bad branch");
+    me.cannot("Add web");
+    me.key("secondary-a");
+    me.types("retry-web");
+    me.press("Add web");
+    me.sees("web: install incomplete");
+    me.sees_no("payments is ready.");
+    fs::write(&ready, "one").unwrap();
+    me.press("Retry install");
+    me.sees("made.txt");
+    me.sees("2 repositories");
+});
+
+everywhere!(a_mission_put_away_comes_back_as_it_was, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| {
+        let topic = topic(sb, &["api"]);
+        fs::write(topic.trees[0].join("notes.txt"), "As it was").unwrap();
+        of = Some(topic);
+    });
+    me.sizes(1600., 1000.);
+    me.press("Retry payments");
+    me.press_tab("Files");
+    me.press("notes.txt");
+    me.finds_written("As it was");
+    me.press_field("Message");
+    me.types("fake: say It waits longer; wait never");
+    me.key("enter");
+    me.sees("It waits longer");
+    let back = |me: &mut Person| {
+        me.sees("It waits longer");
+        me.finds_written("As it was");
+    };
+    me.menu_of("Retry payments");
+    me.press("Archive");
+    me.sees("Retry payments is in History");
+    me.press("Undo");
+    back(me);
+    me.stands_still();
+    me.menu_of("Retry payments");
+    me.press("Archive");
+    me.sees("Nothing needs you");
+    me.sees_no("retry · 1 repo");
+    me.key("secondary-k");
+    me.types("Retry");
+    me.key("enter");
+    back(me);
+});
+
+everywhere!(every_mission_keeps_its_own_tabs, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| {
+        let mut topic = topic(sb, &["api"]);
+        topic.open_mr(sb, 0, 142, &[]);
+        let times: String = (1..200).map(|n| format!("retry {n}\n")).collect();
+        fs::write(topic.trees[0].join("times.txt"), times).unwrap();
+        let (_, other) = crate::past::mission(sb, "web");
+        fs::write(other.join("plan.txt"), "Of the plan\n").unwrap();
+        of = Some(topic);
+    });
+    me.sizes(1600., 1000.);
+    let opens = |me: &mut Person, mission: &str, file: &str, text: &str| {
+        me.press(mission);
+        me.press_tab("Files");
+        me.press(file);
+        me.finds_written(text);
+    };
+    opens(me, "Retry payments", "times.txt", "retry 130");
+    me.key("secondary-l");
+    me.types("130:3");
+    me.key("enter");
+    opens(me, "web", "plan.txt", "Of the plan");
+    me.sees_no("times.txt");
+    me.key("secondary-k");
+    me.types("!142");
+    me.press_line("Retry payments");
+    me.finds_written("retry 130");
+    me.key("secondary-p");
+    me.types("plan.txt");
+    me.sees("Nothing found");
+    me.key("escape");
+    me.key("secondary-shift-f");
+    me.types("plan");
+    me.sees("No matches");
+    me.key("escape");
+    me.key("ctrl-tab");
+    me.press_line("Mission");
+    me.sees("Tasks");
+    me.restarts();
+    me.goes_to("Retry payments");
+    me.press_tab("Files");
+    me.press("Edit");
+    me.press_tab("times.txt");
+    me.types("X");
+    me.finds_written("reXtry 130");
+    me.press("web");
+    me.finds_written("Of the plan");
+    me.key("secondary-k");
+    me.types("Another plan");
+    me.press("New mission “Another plan”");
+    me.sees("feature/another-plan");
+});
+
+everywhere!(a_mission_drops_a_repository_that_is_gone, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| {
+        let topic = topic(sb, &["api", "web"]);
+        topic.add_task(sb, "Back off", State::Done);
+        topic.add_task(sb, "Tell the person", State::Later);
+        fs::remove_dir_all(&topic.trees[1]).unwrap();
+        of = Some(topic);
+    });
+    me.sees("1 of 2 tasks done");
+    me.menu_of("Retry payments");
+    me.press("Drop the missing repositories");
+    me.sees_no("2 repos");
+    me.goes_to("Retry payments");
+    me.sees("api · retry");
+});
+
+everywhere!(an_agent_gives_its_mission_a_name, |place| {
+    let words = "Look around\nfake: act {\"action\": \"name\", \"args\": {\"name\": \"Faster search\"}}; say Named";
+    let me = &mut begins_to(place, words, "{}");
+    me.comes_to("the agent works", |look| look.answers("Named"));
+    me.goes_to("Faster search");
+    me.sees_no("Look around, unread");
+});

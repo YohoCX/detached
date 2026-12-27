@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque, hash_map::Entry};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc as sync};
 use std::time::Duration;
 
@@ -23,12 +23,19 @@ use crate::calls::Pipe;
 
 #[cfg(unix)]
 mod broker;
+mod input;
 mod processes;
 mod shell;
+mod shells;
 #[cfg(all(test, unix))]
 mod tests;
 
+pub(crate) use input::{Budget, Charge};
+pub use input::{INPUT_BYTES, Input, Io};
 pub use shell::{ShellScripts, hostname};
+pub use shells::install;
+pub use shells::{Place, Shell, Shells, shells};
+pub(crate) use shells::{capture, close_where, project};
 
 const BROKER_ID: u64 = 1 << 63;
 
@@ -133,205 +140,11 @@ pub enum Event {
     },
 }
 
-pub(crate) const INPUT_BYTES: usize = 256 * 1024;
-const REPLY_BYTES: usize = 64 * 1024;
-
-#[derive(Clone, Default)]
-pub(crate) struct Budget(Arc<AtomicUsize>);
-
-pub(crate) struct Charge {
-    budget: Budget,
-    bytes: usize,
-}
-
-impl Budget {
-    pub(crate) fn reserve(&self, bytes: usize, limit: usize) -> Result<Charge> {
-        self.0
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-                used.checked_add(bytes).filter(|&total| total <= limit)
-            })
-            .map_err(|_| {
-                Error::Io(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "Terminal input queue is full",
-                ))
-            })?;
-        Ok(Charge {
-            budget: self.clone(),
-            bytes,
-        })
-    }
-}
-
-impl Drop for Charge {
-    fn drop(&mut self) {
-        self.budget.0.fetch_sub(self.bytes, Ordering::Relaxed);
-    }
-}
-
-type Output = Box<dyn FnMut(&[u8]) + Send>;
 pub struct Emulator {
     pub change: Box<dyn FnMut(&Change) + Send>,
     pub snapshot: Option<Box<dyn Fn() -> io::Result<Vec<u8>> + Send>>,
 }
 type EmulatorFactory = Arc<dyn Fn(Input) -> io::Result<Emulator> + Send + Sync>;
-type Resize = (Size, Option<oneshot::Sender<io::Result<()>>>);
-type Bytes = (Box<[u8]>, Charge);
-
-#[derive(Default)]
-struct Writes {
-    input: VecDeque<Bytes>,
-    replies: VecDeque<Bytes>,
-    sizes: VecDeque<Resize>,
-    closed: bool,
-}
-
-#[derive(Clone)]
-pub struct Input {
-    writes: Arc<(Mutex<Writes>, std::sync::Condvar)>,
-    input: Budget,
-    replies: Budget,
-}
-
-impl Input {
-    pub fn send(&self, control: Control) -> Result<()> {
-        match control {
-            Control::Input(bytes) => self.enqueue(bytes, false),
-            Control::Resize(size) => self.resize(size, None),
-            Control::TakeControl => {
-                Err(Error::Other("Terminal control belongs to its host".into()))
-            }
-        }
-    }
-
-    pub fn reply(&self, bytes: Vec<u8>) -> Result<()> {
-        self.enqueue(bytes, true)
-    }
-
-    fn enqueue(&self, bytes: Vec<u8>, reply: bool) -> Result<()> {
-        if bytes.is_empty() {
-            return Ok(());
-        }
-        let (budget, limit) = if reply {
-            (&self.replies, REPLY_BYTES)
-        } else {
-            (&self.input, INPUT_BYTES)
-        };
-        let charge = budget.reserve(bytes.len().max(64), limit)?;
-        let (writes, wake) = &*self.writes;
-        let mut writes = writes.lock().unwrap();
-        if writes.closed {
-            return Err(missing());
-        }
-        let queue = if reply {
-            &mut writes.replies
-        } else {
-            &mut writes.input
-        };
-        queue.push_back((bytes.into_boxed_slice(), charge));
-        wake.notify_all();
-        Ok(())
-    }
-
-    fn resize(&self, size: Size, ack: Option<oneshot::Sender<io::Result<()>>>) -> Result<()> {
-        let (writes, wake) = &*self.writes;
-        let mut writes = writes.lock().unwrap();
-        if writes.closed {
-            return Err(missing());
-        }
-        if writes.sizes.len() == 32 {
-            return Err(
-                io::Error::new(io::ErrorKind::WouldBlock, "Terminal resize queue is full").into(),
-            );
-        }
-        writes.sizes.push_back((size, ack));
-        wake.notify_all();
-        Ok(())
-    }
-
-    fn submit(&self, control: Control) -> Result<Option<oneshot::Receiver<io::Result<()>>>> {
-        if let Control::Resize(size) = control {
-            let (done, result) = oneshot::channel();
-            self.resize(size, Some(done))?;
-            return Ok(Some(result));
-        }
-        self.send(control)?;
-        Ok(None)
-    }
-
-    fn next_write(&self) -> Option<Bytes> {
-        let (writes, wake) = &*self.writes;
-        let mut writes = writes.lock().unwrap();
-        loop {
-            if writes.closed {
-                return None;
-            }
-            if let Some(write) = writes
-                .replies
-                .pop_front()
-                .or_else(|| writes.input.pop_front())
-            {
-                return Some(write);
-            }
-            writes = wake.wait(writes).unwrap();
-        }
-    }
-
-    fn next_size(&self) -> Option<Resize> {
-        let (writes, wake) = &*self.writes;
-        let mut writes = writes.lock().unwrap();
-        loop {
-            if writes.closed {
-                return None;
-            }
-            if let Some(size) = writes.sizes.pop_front() {
-                return Some(size);
-            }
-            writes = wake.wait(writes).unwrap();
-        }
-    }
-
-    fn close(&self) {
-        let (writes, wake) = &*self.writes;
-        *writes.lock().unwrap() = Writes {
-            closed: true,
-            ..Writes::default()
-        };
-        wake.notify_all();
-    }
-}
-
-pub struct Io {
-    input: Input,
-    output: Option<Output>,
-}
-
-impl Io {
-    pub fn new() -> Self {
-        Self {
-            input: Input {
-                writes: Arc::default(),
-                input: Budget::default(),
-                replies: Budget::default(),
-            },
-            output: None,
-        }
-    }
-
-    pub fn on_output(&mut self, output: impl FnMut(&[u8]) + Send + 'static) {
-        self.output = Some(Box::new(output));
-    }
-
-    pub fn input(&self) -> Input {
-        self.input.clone()
-    }
-}
-
-impl Default for Io {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 #[derive(Clone, Default)]
 pub struct Ptys(Arc<Mutex<State>>);
@@ -347,16 +160,24 @@ struct State {
     #[cfg(unix)]
     shell_scripts: Option<ShellScripts>,
     closing: bool,
+    news: Option<mpsc::Sender<()>>,
     #[cfg(unix)]
     broker: Option<broker::Broker>,
     #[cfg(unix)]
     durable: HashMap<Id, Durable>,
 }
 
+impl State {
+    fn tell(&mut self) {
+        if let Some(news) = &mut self.news {
+            let _ = news.try_send(());
+        }
+    }
+}
+
 #[cfg(unix)]
 struct Durable {
-    workspace: String,
-    cwd: PathBuf,
+    place: Place,
     pid: u32,
     processes: Arc<os::Session>,
 }
@@ -365,8 +186,7 @@ struct Durable {
 impl From<broker::Metadata> for Durable {
     fn from(run: broker::Metadata) -> Self {
         Self {
-            workspace: run.workspace,
-            cwd: run.cwd,
+            place: run.place,
             pid: run.pid,
             processes: Arc::new(os::Session::new(run.pid)),
         }
@@ -519,8 +339,7 @@ impl Drop for Feed {
 }
 
 struct Run {
-    workspace: String,
-    cwd: PathBuf,
+    place: Place,
     master: Arc<Mutex<Pty>>,
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     killer: Option<Box<dyn ChildKiller + Send + Sync>>,
@@ -603,17 +422,6 @@ impl Local {
     pub fn processes(&self) -> Option<Arc<os::Session>> {
         self.ptys.processes(self.id)
     }
-
-    pub fn foreground(&self) -> bool {
-        let state = self.ptys.0.lock().unwrap();
-        let Some(run) = state.runs.get(&self.id) else {
-            return false;
-        };
-        #[cfg(unix)]
-        return run.master.lock().unwrap().foreground_job(run.pid);
-        #[cfg(windows)]
-        return run.processes.has_children();
-    }
 }
 
 impl Ptys {
@@ -678,7 +486,9 @@ impl Ptys {
         let _ = thread("PTY helper wait", move || {
             let _ = stream.read(&mut [0]);
             if let Some(state) = state.upgrade() {
-                state.lock().unwrap().durable.remove(&id);
+                let mut state = state.lock().unwrap();
+                state.durable.remove(&id);
+                state.tell();
             }
         });
     }
@@ -724,16 +534,6 @@ impl Ptys {
         false
     }
 
-    pub fn can_restore(&self, workspace: &str, id: Id) -> bool {
-        #[cfg(unix)]
-        return self.broker_for(workspace, id).is_ok();
-        #[cfg(not(unix))]
-        {
-            let _ = (workspace, id);
-            false
-        }
-    }
-
     pub fn cwd(&self, id: u64) -> Option<PathBuf> {
         self.tab_context(id).map(|(_, cwd)| cwd)
     }
@@ -742,12 +542,12 @@ impl Ptys {
         let state = self.0.lock().unwrap();
         #[cfg(unix)]
         if let Some(run) = state.durable.get(&Id(id)) {
-            return Some((run.workspace.clone(), run.cwd.clone()));
+            return Some((run.place.workspace.clone(), run.place.cwd.clone()));
         }
         state
             .runs
             .get(&Id(id))
-            .map(|r| (r.workspace.clone(), r.cwd.clone()))
+            .map(|r| (r.place.workspace.clone(), r.place.cwd.clone()))
     }
 
     pub(crate) fn live_terminals(&self) -> Vec<(u32, String)> {
@@ -764,32 +564,18 @@ impl Ptys {
                 .runs
                 .values()
                 .filter(|r| r.pid > 0 && !r.ended.load(Ordering::Acquire))
-                .map(|r| (r.pid, title(&r.cwd)));
+                .map(|r| (r.pid, title(&r.place.cwd)));
             let runs = runs.chain(
                 state
                     .durable
                     .values()
                     .filter(|d| d.pid > 0)
-                    .map(|d| (d.pid, title(&d.cwd))),
+                    .map(|d| (d.pid, title(&d.place.cwd))),
             );
             runs.collect()
         }
         #[cfg(not(unix))]
         Vec::new()
-    }
-
-    pub(crate) fn hosted_in(&self, paths: &[&str]) -> Option<String> {
-        self.0
-            .lock()
-            .unwrap()
-            .runs
-            .values()
-            .find(|run| {
-                run.journal.is_some()
-                    && !run.ended.load(Ordering::Acquire)
-                    && paths.iter().any(|path| run.cwd.starts_with(path))
-            })
-            .map(|run| run.cwd.display().to_string())
     }
 
     pub fn local_shell(
@@ -801,7 +587,8 @@ impl Ptys {
         io: Io,
     ) -> io::Result<(Local, oneshot::Receiver<()>)> {
         let cmd = command.unwrap_or_else(shell);
-        let (id, exited) = self.spawn_shell(workspace, cwd, cmd, display, Some(io))?;
+        let place = Place::new(workspace, cwd);
+        let (id, exited) = self.spawn_shell(place, cmd, display, Some(io))?;
         Ok((
             Local {
                 id,
@@ -833,12 +620,11 @@ impl Ptys {
 
     pub fn open_shell(
         &self,
-        workspace: String,
-        cwd: PathBuf,
+        place: Place,
         command: Option<CommandBuilder>,
         display: Option<DisplayEnv>,
     ) -> io::Result<Id> {
-        self.spawn_shell(workspace, cwd, command.unwrap_or_else(shell), display, None)
+        self.spawn_shell(place, command.unwrap_or_else(shell), display, None)
             .map(|(id, _)| id)
     }
 
@@ -861,8 +647,7 @@ impl Ptys {
 
     fn spawn_shell(
         &self,
-        workspace: String,
-        cwd: PathBuf,
+        place: Place,
         mut cmd: CommandBuilder,
         display: Option<DisplayEnv>,
         io: Option<Io>,
@@ -870,7 +655,7 @@ impl Ptys {
         let socket = self.0.lock().unwrap().socket.clone();
         #[cfg(unix)]
         let broker = self.0.lock().unwrap().broker.clone();
-        cmd.cwd(&cwd);
+        cmd.cwd(&place.cwd);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         if ["LC_ALL", "LC_CTYPE", "LANG"]
@@ -899,7 +684,7 @@ impl Ptys {
         if io.is_none()
             && let Some(broker) = broker
         {
-            let (id, run) = broker.open(workspace, cwd, cmd)?;
+            let (id, run) = broker.open(place, cmd)?;
             let run = Durable::from(run);
             if let Some(tabs) = tabs {
                 tabs.add(id.0, &run.processes);
@@ -910,6 +695,7 @@ impl Ptys {
             } else {
                 self.0.lock().unwrap().durable.remove(&id);
             }
+            self.0.lock().unwrap().tell();
             return Ok((id, oneshot::channel().1));
         }
         #[cfg(unix)]
@@ -918,7 +704,7 @@ impl Ptys {
         {
             shell::integrate(&mut cmd, &dir);
         }
-        self.spawn(workspace, cwd, cmd, tabs, io, None)
+        self.spawn(place, cmd, tabs, io, None)
     }
 
     fn spawn_plugin(
@@ -934,22 +720,22 @@ impl Ptys {
             cmd.env(key, value);
         }
         cmd.cwd(&spec.cwd);
-        self.spawn(workspace, spec.cwd, cmd, None, io, spec.temporary_dir)
+        let place = Place::new(workspace, spec.cwd);
+        self.spawn(place, cmd, None, io, spec.temporary_dir)
     }
 
     fn spawn(
         &self,
-        workspace: String,
-        cwd: PathBuf,
+        place: Place,
         cmd: CommandBuilder,
         tabs: Option<Arc<Tabs>>,
         io: Option<Io>,
         temporary: Option<Arc<tempfile::TempDir>>,
     ) -> io::Result<(Id, oneshot::Receiver<()>)> {
-        if !cwd.metadata()?.is_dir() {
+        if !place.cwd.metadata()?.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::NotADirectory,
-                cwd.display().to_string(),
+                place.cwd.display().to_string(),
             ));
         }
         let hosted = io.is_none();
@@ -986,8 +772,7 @@ impl Ptys {
         let write_input = io.input();
         let resize_input = io.input();
         let run = Run {
-            workspace,
-            cwd,
+            place,
             master,
             #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             killer: Some(child.clone_killer()),
@@ -1012,6 +797,7 @@ impl Ptys {
                 tabs.add(id.0, &processes);
             }
             state.runs.insert(id, run);
+            state.tell();
         }
         let (read_done, drained) = sync::channel::<()>();
         let (exit, exited) = oneshot::channel();
@@ -1104,15 +890,19 @@ impl Ptys {
         if id.durable() {
             let broker = self.broker_for(workspace, id)?;
             broker.command(id, broker::Request::Close)?;
-            self.0.lock().unwrap().durable.remove(&id);
+            let mut state = self.0.lock().unwrap();
+            state.durable.remove(&id);
+            state.tell();
             return Ok(());
         }
         let run = {
             let mut state = self.0.lock().unwrap();
-            match state.runs.entry(id) {
-                Entry::Occupied(entry) if entry.get().workspace == workspace => entry.remove(),
+            let run = match state.runs.entry(id) {
+                Entry::Occupied(run) if run.get().place.workspace == workspace => run.remove(),
                 _ => return Err(missing()),
-            }
+            };
+            state.tell();
+            run
         };
         run.stop();
         Ok(())
@@ -1124,7 +914,7 @@ impl Ptys {
         state
             .durable
             .get(&id)
-            .filter(|run| run.workspace == workspace)
+            .filter(|run| run.place.workspace == workspace)
             .ok_or_else(missing)?;
         state.broker.clone().ok_or_else(missing)
     }
@@ -1141,7 +931,7 @@ impl Ptys {
             let run = state
                 .runs
                 .get(&attach.id)
-                .filter(|r| r.workspace == attach.workspace)
+                .filter(|r| r.place.workspace == attach.workspace)
                 .ok_or_else(missing)?;
             let journal = run.journal.clone().ok_or_else(missing)?;
             let advertised = attach
@@ -1236,7 +1026,7 @@ impl Ptys {
 }
 
 pub fn init(cx: &mut App) {
-    cx.set_global(Ptys::default());
+    install(Ptys::default(), cx);
     cx.on_app_quit(|cx| {
         let ptys = Ptys::get(cx);
         let runs = {
@@ -1261,7 +1051,10 @@ pub fn init(cx: &mut App) {
 }
 
 fn remove(state: &Mutex<State>, id: Id) -> Option<Run> {
-    state.lock().unwrap().runs.remove(&id)
+    let mut state = state.lock().unwrap();
+    let run = state.runs.remove(&id);
+    state.tell();
+    run
 }
 
 fn resize(master: &Weak<Mutex<Pty>>, size: PtySize) -> io::Result<()> {

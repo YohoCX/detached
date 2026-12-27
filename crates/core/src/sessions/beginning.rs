@@ -176,9 +176,14 @@ fn free_branch(core: &AppState, repos: &[String], name: &str) -> Result<String> 
     Ok(branch)
 }
 
-/// `feature/` and the first words of a title.
+/// `feature/` and the first words of a title, or of the first line of a longer text.
 pub fn branch_for(title: &str) -> String {
-    let lower = title.to_lowercase();
+    let lower = title
+        .trim()
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
     let words: Vec<_> = lower
         .split(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_' | '.'))
         .map(|part| part.trim_matches(['-', '.']))
@@ -206,6 +211,7 @@ mod tests {
             ("", ""),
             (" ? ... ", ""),
             ("Speed up search", "feature/speed-up-search"),
+            ("\nFix login\nIt fails for guests", "feature/fix-login"),
             (
                 "APP-123: Показать статус?",
                 "feature/app-123-показать-статус",

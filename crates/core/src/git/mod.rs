@@ -111,6 +111,12 @@ fn resolve_git_dir(env: &Env, repo: &Path) -> Option<PathBuf> {
 }
 
 /// Absolute git directory of `repo`, reading `.git` directly when possible.
+/// Copies the index of a repository. `fs::copy` makes a clone on macOS, and the system tells that
+/// as a change of the index: whoever watches it would read, copy and be told again without end.
+pub(crate) fn copy_index(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::write(to, std::fs::read(from)?)
+}
+
 pub fn git_dir(env: &Env, repo: &Path) -> Result<PathBuf> {
     if let Some(git) = resolve_git_dir(env, repo) {
         return Ok(git);

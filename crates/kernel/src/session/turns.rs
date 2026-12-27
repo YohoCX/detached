@@ -56,15 +56,51 @@ impl Session {
             let _ = self.return_prompt(submission);
             return cx.notify();
         }
-        if !submission.prompt.text.starts_with('/') && self.start_fresh(cx) {
+        let own = submission.prompt.text.starts_with('/') && !self.renewal.leaves;
+        if !own && self.start_fresh(cx) {
             return self.queue.push_front(submission);
         }
         if let Some(id) = &self.id {
             inbox::user_turn(cx, id);
         }
         self.retries = 0;
+        let submission = submission.given_after(&self.items);
         self.record_prompt(&submission, self.items.len());
+        self.give(submission, cx);
+    }
+
+    /// Sends the person's message, and keeps it until the agent shows that it has it.
+    pub(super) fn give(&mut self, submission: Submission, cx: &mut Context<Self>) {
+        self.given = Some(submission.clone());
         self.begin(submission, cx);
+    }
+
+    /// Whether the agent has its last prompt: it said or did something since, or ended its turn.
+    pub(crate) fn has_heard(&self) -> bool {
+        let since = self.items.iter().rev();
+        let mut since = since.take_while(|i| !matches!(i, Item::User(_)));
+        self.state == State::Idle && !self.cancelled
+            || since.any(|i| {
+                matches!(
+                    i,
+                    Item::Text(_)
+                        | Item::Thought(_)
+                        | Item::Tool(_)
+                        | Item::Ask { .. }
+                        | Item::Act(_)
+                )
+            })
+    }
+
+    /// Drops what an agent of an earlier run has heard after all.
+    pub(crate) fn forget_heard(&mut self) {
+        let (heard, waits) = std::mem::take(&mut self.queue)
+            .into_iter()
+            .partition::<VecDeque<_>, _>(|waits| waits.is_heard(&self.items));
+        self.queue = waits;
+        let receipts = heard.into_iter().filter_map(|heard| heard.receipt);
+        self.prompt_states
+            .extend(receipts.map(|id| (id, PromptState::Sent)));
     }
 
     fn record_prompt(&mut self, submission: &Submission, at: usize) {
@@ -124,7 +160,7 @@ impl Session {
         // Later stream chunks belong after this prompt, even if they arrive before its receipt.
         self.whole = at;
         self.steering = self.queue.pop_front().map(|submission| Steering {
-            submission,
+            submission: submission.given_after(&self.items),
             at,
             return_on_rejection: false,
             returned: VecDeque::new(),
@@ -287,8 +323,8 @@ impl Session {
             self.retract(&submission);
             if self.gives_back && !assembly {
                 self.queue.push_front(submission);
-            } else if !assembly && let Some(prompt) = self.return_prompt(submission) {
-                (self.unsent, self.kept) = (Some(prompt.text), prompt.parts);
+            } else if !assembly {
+                self.unsent = Some(submission);
             }
         }
         self.close(end.unwrap_or(End::Closed), cx);
@@ -296,6 +332,7 @@ impl Session {
 
     /// Takes the prompt's items back out; a note may have come after them, as a trust's.
     fn retract(&mut self, submission: &Submission) {
+        self.given = None;
         let prompt = &submission.prompt;
         let user = !prompt.text.is_empty();
         let at = match &submission.receipt {
@@ -397,7 +434,7 @@ impl Session {
         cx.notify();
     }
 
-    pub(super) fn return_prompt(&mut self, submission: Submission) -> Option<Prompt> {
+    pub(crate) fn return_prompt(&mut self, submission: Submission) -> Option<Prompt> {
         match submission.receipt {
             Some(id) => {
                 self.prompt_states.insert(id, PromptState::Returned);

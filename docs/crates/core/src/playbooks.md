@@ -44,6 +44,5 @@ Served by the `playbook(name, repo)` query of `detached_read` (`crates/kernel/sr
   `repo_playbooks_use_accepted_contents_and_local_precedence`.
 - Cookbook: `the_cookbook_s_actions_exist_with_their_required_args` (`crates/core/src/host.rs`),
   `the_cookbook_s_queries_pass_the_schema` (`crates/kernel/src/host/exec.rs`).
-- Kernel: `playbooks_use_the_requested_repo_only_when_it_is_in_scope` (`crates/kernel/src/host/tests.rs`);
-  UI: `a_session_chat_reads_its_checkout_s_playbook` (`crates/app/tests/chat.rs`).
+- Kernel: `playbooks_use_the_requested_repo_only_when_it_is_in_scope` (`crates/kernel/src/host/tests.rs`).
 - Run: `cargo test -p detached-core playbooks`.

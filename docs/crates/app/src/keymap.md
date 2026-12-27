@@ -56,6 +56,6 @@ draws which-key and the two-letter navigation labels (`crates/kit/src/frame/hint
 
 - Unit tests in `crates/app/src/keymap.rs`: parsing, override precedence, labels, and the
   contract against `docs/KEYMAP.md`.
-- `crates/app/tests/keymap.rs`: recording, conflict rejection, immediate rebinding, leader
-  which-key, label activation, sheet occlusion and cancellation.
-- Run: `make ui-test t=keymap`.
+- `crates/app/tests/person/keys.rs`: a changed key, what may follow the first keys, letters that
+  press; `lists.rs`: the list of keys.
+- Run: `cargo test --workspace --test person -- keys::`.

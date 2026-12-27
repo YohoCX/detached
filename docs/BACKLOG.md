@@ -4,6 +4,8 @@ Features after milestone 1, newest first.
 
 | Item | Notes |
 | --- | --- |
+| An agent arranges the window by a word in the chat | It sees what is open, opens any page, list, file and tool with its place and size, runs any command of the app's own list and changes settings, in the window where the person writes; `detached-cli` gets the same acts. The owner's wish of 2026-12-26. |
+| A Council goes on after the app is started again | On this machine it ends as `Interrupted` with its app; on another one, and after a limit, it goes on. |
 | A merge conflict or the log of a failed job goes to the agent | Both are shown, neither can be handed over with a button. |
 | A tab of the terminal strip begins with its repository | In a mission of several, two worktrees of one branch both read `banner`; the terminal over the page says it already. |
 | Suggestions in a merge request are applied | A `suggestion` block is shown as code; the forge's write is missing in core. |

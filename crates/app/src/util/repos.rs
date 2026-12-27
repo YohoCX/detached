@@ -373,6 +373,7 @@ mod tests {
             folder: folder.into(),
             worktree_of: None,
             read_only: false,
+            held: false,
         }
     }
 

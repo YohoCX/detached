@@ -204,7 +204,7 @@ pub fn alive(pid: u32) -> bool {
             .unwrap();
         return String::from_utf8_lossy(&out.stdout).contains(&pid.to_string());
     }
-    let out = Command::new("ps")
+    let out = Command::new("/bin/ps")
         .args(["-o", "stat=", "-p", &pid.to_string()])
         .output()
         .unwrap();

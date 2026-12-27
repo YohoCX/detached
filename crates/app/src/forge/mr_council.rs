@@ -18,7 +18,8 @@ pub(super) fn button(page: &MrPage, cx: &App) -> Option<Button> {
             .quiet()
             .tip("Start a council on this merge request")
             .on_click(move |_, window, cx| {
-                open_form(scope.clone(), repo.clone(), Prefill::Mr(number), window, cx);
+                let over = Some(Prefill::Mr(number));
+                open_form(scope.clone(), repo.clone(), over, window, cx);
             }),
     )
 }

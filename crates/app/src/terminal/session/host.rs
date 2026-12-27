@@ -5,16 +5,150 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use detached_core::error::{Error, Result};
 use futures::FutureExt;
 use futures::channel::oneshot;
-use gpui_kit::{AsyncApp, Context, WeakEntity};
-use kernel::calls::{AttachError, HostedPty, PtyLink, Scope};
-use kernel::pty::{self, Control};
+use gpui_kit::{App, AppContext, AsyncApp, Context, Entity, WeakEntity};
+use kernel::calls::{AttachError, HostedPty, PtyInput, PtyLink, Scope, WriteOutcome};
+use kernel::pty::{self, Control, Ptys};
+use kernel::remote::{LinkState, Remote, devices::Access};
 
+use super::super::font;
 use super::super::ghostty::Term;
-use super::{Grid, Session};
+use super::super::shared;
+use super::{Grid, Opened, Screen, Session, shell_name};
 
 const INITIAL_SIZE_WAIT: Duration = Duration::from_millis(100);
+
+#[derive(Default)]
+pub(super) struct Hosted {
+    pub(super) input: Option<PtyInput>,
+    pub(super) leader: bool,
+    /// What was typed before the shell first answered.
+    pub(super) held: Option<Vec<u8>>,
+    pub(super) wanted: Option<pty::Size>,
+    pub(super) requested: Option<pty::Size>,
+    pub(super) sized: Option<oneshot::Sender<()>>,
+    pub(super) error: Option<String>,
+}
+
+impl Session {
+    /// A new shell in `cwd` on the machine of `scope`, or in its home, for the strip of `mission`.
+    pub(in crate::terminal) fn open(
+        cwd: Option<PathBuf>,
+        scope: Scope,
+        mission: Option<String>,
+        cx: &mut App,
+    ) -> io::Result<Entity<Self>> {
+        let folder = cwd.clone();
+        let opening = shared::opening(cx);
+        Self::hosted(
+            folder,
+            scope.clone(),
+            cx,
+            async move |this, term, sized, cx| {
+                let opened = ask(cwd, &scope, mission, cx).await;
+                let pty = match opened {
+                    Ok((cwd, pty)) => {
+                        let wanted = this.update(cx, |s, cx| {
+                            s.cwd = cwd;
+                            s.opened(scope.clone(), pty.clone(), cx);
+                            !s.ended
+                        });
+                        let wanted = matches!(wanted, Ok(true));
+                        let ended =
+                            (!wanted).then(|| cx.update(|cx| shared::end(&scope, pty.clone(), cx)));
+                        drop(opening);
+                        cx.update(shared::settled);
+                        if let Some(ended) = ended {
+                            return ended.await;
+                        }
+                        pty
+                    }
+                    Err(e) => {
+                        let words = format!("Cannot start the shell: {e}");
+                        cx.update(|cx| kernel::activity::say(words, true, cx));
+                        _ = this.update(cx, Session::exited);
+                        return;
+                    }
+                };
+                follow_host(this, term, scope, pty, sized, cx).await;
+            },
+        )
+    }
+
+    pub fn attach_hosted(
+        cwd: PathBuf,
+        scope: Scope,
+        pty: HostedPty,
+        cx: &mut App,
+    ) -> io::Result<Entity<Self>> {
+        let (route, terminal) = (scope.clone(), pty.clone());
+        let follow = async move |this, term, sized, cx: &mut _| {
+            follow_host(this, term, route, terminal, sized, cx).await;
+        };
+        let session = Self::hosted(Some(cwd), scope.clone(), cx, follow)?;
+        session.update(cx, |s, cx| s.opened(scope, pty, cx));
+        Ok(session)
+    }
+
+    fn hosted(
+        cwd: Option<PathBuf>,
+        scope: Scope,
+        cx: &mut App,
+        life: impl AsyncFnOnce(WeakEntity<Self>, Arc<Mutex<Term>>, oneshot::Receiver<()>, &mut AsyncApp)
+        + 'static,
+    ) -> io::Result<Entity<Self>> {
+        let screen = Screen::new(None)?;
+        Ok(cx.new(|cx| {
+            if let Some(remote) = Remote::get(scope.id(), cx) {
+                cx.observe(&remote, |session: &mut Self, remote, cx| {
+                    if *remote.read(cx).state() == LinkState::Refused(Access::Revoked) {
+                        session.exited(cx);
+                    } else {
+                        cx.notify();
+                    }
+                })
+                .detach();
+            }
+            let term = screen.term.clone();
+            let (sized_tx, sized) = oneshot::channel();
+            let lifecycle = kernel::spawn_entity(cx, async move |this, cx| {
+                life(this, term, sized, cx).await;
+            });
+            let cwd = cwd.unwrap_or_default();
+            let mut session = Self::with_screen(screen, cwd, None, None, lifecycle, cx);
+            if scope.id().is_local() {
+                session.shell = shell_name();
+            }
+            session.hosted = Some(Hosted {
+                sized: Some(sized_tx),
+                held: Some(vec![]),
+                ..Hosted::default()
+            });
+            session
+        }))
+    }
+
+    fn opened(&mut self, scope: Scope, pty: HostedPty, cx: &mut Context<Self>) {
+        if pty.is_local() {
+            self.processes = Ptys::get(cx).processes(pty.id);
+            self.durable_doc = pty.id.durable().then(|| pty.id.as_u64());
+        }
+        if self.durable_doc.is_some() {
+            self.font_offset = font::load(self.durable_doc, &self.cwd, cx);
+        }
+        self.host_target = Some((scope, pty));
+        self.sync_memory(cx);
+        cx.emit(Opened);
+        cx.notify();
+    }
+
+    /// Whether its machine has not said yet which shell it is.
+    pub(in crate::terminal) fn opening(&self) -> bool {
+        self.hosted.is_some() && self.host_target.is_none() && !self.ended
+    }
+}
 
 struct BatchState {
     next: u64,
@@ -128,6 +262,9 @@ fn apply_state(
         {
             hosted.requested = Some(wanted);
         }
+        if let Some(held) = hosted.held.take().filter(|_| leader) {
+            s.write(held, cx);
+        }
     }
     if state.exited {
         s.exited(cx);
@@ -139,7 +276,28 @@ fn apply_state(
     }
 }
 
-pub(super) async fn follow_host(
+/// Asks the machine of `scope` for a shell in `cwd`, or in its home.
+async fn ask(
+    cwd: Option<PathBuf>,
+    scope: &Scope,
+    mission: Option<String>,
+    cx: &mut AsyncApp,
+) -> Result<(PathBuf, HostedPty)> {
+    let cwd = match cwd {
+        Some(cwd) => cwd,
+        None => cx.update(|cx| scope.folders(cx, None)).await?.path.into(),
+    };
+    let opened = cx.update(|cx| scope.open_pty(cx, cwd.clone(), mission));
+    match opened.await {
+        WriteOutcome::Confirmed(pty) => Ok((cwd, pty)),
+        WriteOutcome::Refused(error) => Err(error),
+        WriteOutcome::Unknown => Err(Error::Other(
+            "The host did not confirm whether the terminal opened".into(),
+        )),
+    }
+}
+
+async fn follow_host(
     this: WeakEntity<Session>,
     term: Arc<Mutex<Term>>,
     scope: Scope,

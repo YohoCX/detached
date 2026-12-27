@@ -2,6 +2,7 @@
 
 use detached_core::sessions::{MemberState, Workset};
 use gpui_kit::{AnyElement, App, IntoElement};
+use kernel::activity::Activity;
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
 use kit::Tone;
@@ -27,21 +28,36 @@ fn trees(set: &Workset, cx: &App) -> Option<impl IntoElement + use<>> {
         .filter(|m| m.state != MemberState::Ready && m.state != MemberState::Provisioning)
         .collect();
     let first = broken.first()?;
-    let state = first.state.label().to_lowercase();
     let names: Vec<_> = broken.iter().map(|m| w.name_of(&m.repo)).collect();
+    let names = names.join(", ");
+    let tag = provision::again(&set.id);
+    let mut runs = Activity::global(cx).read(cx).ops_in(w.scope().id());
+    if runs.any(|op| op.tag.as_ref() == Some(&tag)) {
+        let words = format!("{names}: making the worktree again");
+        return Some(banner("mission.trees", words).tone(Tone::Runs));
+    }
+    let state = first.state.label().to_lowercase();
     let repos: Vec<_> = broken.iter().map(|m| m.repo.clone()).collect();
+    let gone = broken.iter().all(|m| m.state.is_gone());
     let (archived, dropped, whole) = (set.clone(), set.id.clone(), set.clone());
     let out = button("mission.archive", "Archive")
         .quiet()
         .on_click(move |_, w, cx| archive_now(archived.clone(), w, cx));
     let less = button("mission.drop", "Go on without it")
         .quiet()
-        .on_click(move |_, _, cx| provision::drop_members_now(dropped.clone(), repos.clone(), cx));
-    let again = button("mission.recover", "Repair…")
-        .on_click(move |_, w, cx| provision::recover(whole.clone(), w, cx));
-    let words = format!("{}: {state}", names.join(", "));
+        .on_click({
+            let repos = repos.clone();
+            move |_, _, cx| provision::drop_members_now(dropped.clone(), repos.clone(), cx)
+        });
+    let again = match gone {
+        true => button("mission.again", "Make it again").on_click(move |_, w, cx| {
+            provision::make_again(&whole, repos.clone(), w, cx);
+        }),
+        false => button("mission.recover", "Repair…")
+            .on_click(move |_, w, cx| provision::recover(whole.clone(), w, cx)),
+    };
     Some(
-        banner("mission.trees", words)
+        banner("mission.trees", format!("{names}: {state}"))
             .tone(Tone::Waits)
             .button(out)
             .button(less)

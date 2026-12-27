@@ -53,28 +53,44 @@ impl ChatView {
                 .into_any_element(),
             );
         }
-        if chat.can_restart(cx) {
+        if chat.can_restart(cx) && !chat.busy(cx) {
             return Some(line(
                 happened("chat.stopped", "The agent stopped")
                     .tone(Tone::Bad)
-                    .action(restart("chat.restart", cx)),
+                    .action(self.restart("chat.restart", cx)),
             ));
         }
         if self.was_cut(cx) {
             return Some(line(
                 happened("chat.cut", "The app closed before the agent was done")
-                    .action(self.go_on("chat.goOn")),
+                    .action(self.go_on("chat.goOn", cx)),
             ));
         }
         if let Some(el) = self.paused_council(cx) {
             return Some(el);
         }
         let s = chat.current()?.read(cx);
+        if let Some(next) = chat.next() {
+            let mut words = format!(
+                "{} goes on from your next message. It reads what the mission remembers and the \
+                 last messages.",
+                next.provider.short_name
+            );
+            if !s.tasks.is_empty() {
+                words += " What runs in the background ends then.";
+            }
+            let keep = format!("Keep {}", provider.short_name);
+            return Some(
+                banner("chat.next", words)
+                    .button(self.hand_to("chat.keep", keep, provider, cx))
+                    .into_any_element(),
+            );
+        }
         if let Some(until) = s.limited_until() {
             let until = crate::util::at(until as i64 / 1000, crate::util::now());
             let mut words = format!("{}'s limit is out until {until}.", provider.short_name);
             if s.waits_for_reset() {
-                words += " The mission goes on by itself then.";
+                words += " The work goes on by itself then.";
             }
             return Some(
                 banner("chat.limited", words)
@@ -95,7 +111,7 @@ impl ChatView {
         let line_ = happened("chat.newer", words);
         Some(line(match s.renewing() {
             true => line_,
-            false => line_.action(restart("chat.renew", cx)),
+            false => line_.action(self.restart("chat.renew", cx)),
         }))
     }
 
@@ -121,10 +137,17 @@ impl ChatView {
         )
     }
 
+    /// Why nothing can be asked of the agent now.
+    pub(super) fn out_of_reach(&self, cx: &App) -> Option<&'static str> {
+        let connected = crate::chat::connected(self.session.read(cx), cx);
+        (!connected).then_some("Its machine cannot be reached now")
+    }
+
     /// Asks the agent to go on from where it stopped.
-    pub(super) fn go_on(&self, id: impl Into<ElementId>) -> Button {
+    pub(super) fn go_on(&self, id: impl Into<ElementId>, cx: &App) -> Button {
         let me = self.me.clone();
-        button(id, "Go on").on_click(move |_, window, cx| {
+        let go = button(id, "Go on").grey(self.out_of_reach(cx));
+        go.on_click(move |_, window, cx| {
             me.update(cx, |this, cx| {
                 this.give("Go on from where you stopped.".into(), cx);
                 this.focus(window, cx);
@@ -150,16 +173,10 @@ impl ChatView {
 
     fn try_now(&self, s: &Session, cx: &Context<Self>) -> Button {
         let entry = s.entry_id().to_owned();
-        let why = match () {
-            _ if !crate::chat::connected(self.session.read(cx), cx) => {
-                Some("Its machine is not connected")
-            }
-            _ if !s.can_try_now() => Some("Detached on its machine is too old for this"),
-            _ => None,
-        };
+        let old = "Detached on its machine is too old for this";
+        let why = (self.out_of_reach(cx)).or((!s.can_try_now()).then_some(old));
         button("chat.tryNow", "Try now")
-            .disabled(why.is_some())
-            .when_some(why, Button::tip)
+            .grey(why)
             .on_click(cx.listener(move |this, _, window, cx| {
                 let entry = entry.clone();
                 crate::chat::command(&this.session, ChatAction::TryNow { entry }, cx);
@@ -168,15 +185,33 @@ impl ChatView {
     }
 
     fn go_on_with(&self, p: &'static Provider, cuts: bool, cx: &Context<Self>) -> Button {
-        button("chat.goOnWith", format!("Go on with {}", p.short_name))
-            .when(cuts, |b| {
-                b.tip("Ends the commands that run in the background")
-            })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                let go = ChatAction::GoOnWith(p.id.into());
-                crate::chat::command(&this.session, go, cx);
-                this.focus(window, cx);
-            }))
+        let words = format!("Go on with {}", p.short_name);
+        (self.hand_to("chat.goOnWith", words, p, cx)).when(cuts, |b| {
+            b.tip("Ends the commands that run in the background")
+        })
+    }
+
+    fn hand_to(
+        &self,
+        id: &'static str,
+        words: String,
+        p: &'static Provider,
+        cx: &Context<Self>,
+    ) -> Button {
+        let hand = button(id, words).grey(self.out_of_reach(cx));
+        hand.on_click(cx.listener(move |this, _, window, cx| {
+            let go = ChatAction::GoOnWith(p.id.into());
+            crate::chat::command(&this.session, go, cx);
+            this.focus(window, cx);
+        }))
+    }
+
+    fn restart(&self, id: &'static str, cx: &Context<Self>) -> Button {
+        let restart = button(id, "Restart").grey(self.out_of_reach(cx));
+        restart.on_click(cx.listener(|this, _, window, cx| {
+            crate::chat::restart(&this.session, cx);
+            this.focus(window, cx);
+        }))
     }
 }
 
@@ -184,11 +219,4 @@ impl ChatView {
 fn line(happened: Happened) -> AnyElement {
     let side = (width::input() - width::chat()) / 2.;
     div().px(side).child(happened).into_any_element()
-}
-
-fn restart(id: &'static str, cx: &Context<ChatView>) -> Button {
-    button(id, "Restart").on_click(cx.listener(|this, _, window, cx| {
-        crate::chat::restart(&this.session, cx);
-        this.focus(window, cx);
-    }))
 }

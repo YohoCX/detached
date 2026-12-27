@@ -5,7 +5,7 @@ mod run;
 mod worker;
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -366,6 +366,14 @@ fn step_by_step(list: &List, led: Option<bool>) -> Option<String> {
         matches!(mode, Some(super::Mode::Auto | super::Mode::Full))
     });
     (!own).then(|| "The mission goes step by step: start it yourself".into())
+}
+
+/// Looks at the missions with a task that waits, as a place under the owner's limit is free.
+fn freed(cx: &mut App, owner: &Owner) {
+    let resting = plans(cx).runs.values().filter(|c| c.rests);
+    let waiting = plans(cx).held.iter().chain(resting.map(|c| &c.owner));
+    let all: BTreeSet<_> = waiting.chain([owner]).cloned().collect();
+    all.into_iter().for_each(|owner| look(cx, owner));
 }
 
 fn look_later(cx: &mut App, owner: Owner) {

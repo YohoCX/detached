@@ -41,16 +41,22 @@ pub(crate) fn try_command(chat: &Entity<Chat>, action: ChatAction, cx: &mut App)
     };
     let save_defaults = matches!(action, ChatAction::SaveDefaults);
     let done = scope.chat_action(cx, chat.id().into(), action);
-    cx.spawn(async move |cx| {
-        let (words, failed) = match done.await {
-            WriteOutcome::Confirmed(()) if save_defaults => ("Chat defaults saved".into(), false),
-            WriteOutcome::Confirmed(()) => return true,
-            WriteOutcome::Refused(e) => (e.to_string(), true),
-            WriteOutcome::Unknown => ("The host did not confirm the outcome".into(), true),
-        };
-        cx.update(|cx| kernel::activity::say(words, failed, cx));
-        !failed
-    })
+    kernel::spawn_or(
+        cx,
+        || false,
+        async move |cx| {
+            let (words, failed) = match done.await {
+                WriteOutcome::Confirmed(()) if save_defaults => {
+                    ("Chat defaults saved".into(), false)
+                }
+                WriteOutcome::Confirmed(()) => return true,
+                WriteOutcome::Refused(e) => (e.to_string(), true),
+                WriteOutcome::Unknown => ("The host did not confirm the outcome".into(), true),
+            };
+            cx.update(|cx| kernel::activity::say(words, failed, cx));
+            !failed
+        },
+    )
 }
 
 pub(crate) fn answer(run: &Entity<Session>, id: String, answer: AskAnswer, cx: &mut App) {
@@ -78,35 +84,38 @@ pub(crate) fn stop(chat: &Entity<Chat>, window: &mut Window, cx: &mut App) {
     });
 }
 
-fn confirm_stop(
+/// Asks first when other agents end with `session`.
+pub(crate) fn confirm_stop(
     session: Entity<Session>,
     window: &mut Window,
     cx: &mut App,
     stop: impl FnOnce(&mut App) + 'static,
 ) {
-    let affected = kernel::inbox::stop_preview(cx, session.read(cx));
-    if affected.is_empty() {
-        stop(cx);
-        return;
+    let with = kernel::inbox::stops_with(cx, session.read(cx));
+    if with.is_empty() {
+        return stop(cx);
     }
+    let names: Vec<_> = (with.iter())
+        .map(|id| kernel::workset::agents::called(id, session.read(cx).workspace(), cx))
+        .collect();
     let answer = crate::window::confirm(
         "chat.stopGroup",
-        "Stop this group?",
-        affected.join("\n"),
-        ("Stop group", |_, _| ()),
+        "Stop it with the agents under it?",
+        names.join("\n"),
+        ("Stop all", |_, _| ()),
     )
     .answer(window, cx);
     crate::spawn_window(window, cx, async move |cx| {
         if answer.await.is_ok() {
             let _ = cx.update(|_, cx| {
-                if kernel::inbox::stop_preview(cx, session.read(cx)) == affected {
-                    stop(cx);
-                } else {
-                    kernel::activity::say(
-                        "The group changed. Open Stop to review its current workers and steps.",
+                let now = kernel::inbox::stops_with(cx, session.read(cx));
+                match now.iter().all(|id| with.contains(id)) {
+                    true => stop(cx),
+                    false => kernel::activity::say(
+                        "Others joined meanwhile. Stop it again to see them.",
                         true,
                         cx,
-                    );
+                    ),
                 }
             });
         }

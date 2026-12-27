@@ -18,12 +18,13 @@ mod tell;
 
 pub(crate) use api::*;
 pub(crate) use away::bring_back;
+pub(crate) use finish::drafts::keep_of_ended;
 pub(crate) use mission::tasks::answer as answer_task;
 pub(crate) use mission::{await_first, open as open_mission};
 
 use gpui_kit::{App, Window};
 
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 use crate::dock;
 use crate::pages::{self, PageSpec, Place};
 use crate::window;
@@ -69,7 +70,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     kernel::workset::register_shell_blocker(cx, crate::terminal::running_in);
     crate::settings::register_close_shells(cx, crate::terminal::close_in);
     crate::repos::register_workspace_activity(cx, state::workspace_activity);
-    finish::watch(cx);
     register_dock(cx);
     mission::register(cx);
     changes::register(cx);
@@ -85,40 +85,23 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     let session_actions = [
         (
             "work.finish",
-            "Finish the Mission…",
             (|w, cx| {
                 let id = Workspace::get(cx).session_id().to_string();
                 open_finish(&id, w, cx)
             }) as fn(&mut Window, &mut App),
         ),
-        (
-            "session.addRepo",
-            "Add a Repository to the Mission…",
-            provision::add,
-        ),
-        (
-            "session.archiveCurrent",
-            "Archive the Mission…",
-            provision::archive,
-        ),
+        ("session.addRepo", provision::add),
+        ("session.archiveCurrent", provision::archive),
     ]
-    .map(|(id, title, handler)| {
-        actions::register_when(cx, id, title, Group::View, has_session, handler)
-    });
+    .map(|(id, handler)| actions::register_when(cx, id, has_session, handler));
     [
-        (
-            "session.adopt",
-            "Adopt Worktrees…",
-            sheet::adopt as fn(&mut Window, &mut App),
-        ),
-        ("session.archive", "History", open_archive),
-        ("panel.usage", "Usage", open_usage),
-        ("work.finishAll", "Finish Every Mission…", |w, cx| {
-            finish::open(None, w, cx)
-        }),
+        ("session.adopt", sheet::adopt as fn(&mut Window, &mut App)),
+        ("session.archive", open_archive),
+        ("panel.usage", open_usage),
+        ("work.finishAll", |w, cx| finish::open(None, w, cx)),
     ]
     .into_iter()
-    .map(|(id, title, f)| actions::register(cx, id, title, Group::View, f))
+    .map(|(id, f)| actions::register(cx, id, f))
     .chain(session_actions)
     .collect()
 }

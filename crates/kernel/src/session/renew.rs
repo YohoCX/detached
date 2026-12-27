@@ -23,6 +23,9 @@ pub(super) struct Renewal {
     /// The version already tried, which is not offered again when the agent still reports the old.
     tried: Option<String>,
     pub(super) fresh: Option<Fresh>,
+    /// Another agent takes its next turn.
+    #[serde(default)]
+    pub(super) leaves: bool,
 }
 
 impl Session {

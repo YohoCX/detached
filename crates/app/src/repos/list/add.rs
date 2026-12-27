@@ -429,7 +429,8 @@ impl Add {
         button("add.go", label)
             .main()
             .busy(self.busy)
-            .disabled(!ready || self.busy)
+            .disabled(self.busy)
+            .grey((!ready).then_some("Pick what to add first"))
             .on_click(cx.listener(|this, _, w, cx| match this.by_link {
                 true => this.clone_link(w, cx),
                 false => this.add(w, cx),

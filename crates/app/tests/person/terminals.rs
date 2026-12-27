@@ -1,0 +1,170 @@
+//! What a person types into a terminal reaches its shell, and everyone who works there sees it.
+
+use crate::common;
+use crate::common::mission::topic;
+use crate::hand::{Person, Place, everywhere};
+use crate::windows::three;
+use crate::work::begins_to;
+
+/// The line that says `word-42`, whose words are not in the line itself.
+pub(crate) fn says_42(word: &str) -> String {
+    match cfg!(windows) {
+        true => format!("echo \"{word}-$(6*7)\""),
+        false => format!("printf '{word}-%s\\n' 42"),
+    }
+}
+
+#[test]
+fn both_sides_of_the_line_have_the_same_terminals() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    me.press("Terminal");
+    me.types(&says_42("mac"));
+    me.key("enter");
+    me.sees("mac-42");
+    me.over_there(|me| {
+        me.press("Terminal");
+        me.sees("mac-42");
+        me.press("New terminal");
+        me.sees_no("mac-42");
+        me.types(&says_42("home"));
+        me.key("enter");
+        me.sees("home-42");
+        me.press("Search or run a command");
+        me.types("Rename terminal tab");
+        me.key("enter");
+        me.types("server");
+        me.key("enter");
+        me.sees("server");
+    });
+    me.press_tab("server");
+    me.sees("home-42");
+    me.press("Close api");
+    me.over_there(|me| {
+        me.sees_no("Close api");
+        me.press("Close server");
+    });
+    me.sees_no("server");
+}
+
+everywhere!(
+    the_terminal_in_sight_stays_when_another_is_closed,
+    |place| {
+        let me = &mut Person::at(place, |sb| _ = topic(sb, &["api", "web"]));
+        me.press("Retry payments");
+        me.press("Terminal");
+        for repo in ["web", "api"] {
+            me.press("New terminal");
+            me.press(repo);
+            me.types(&says_42(repo));
+            me.key("enter");
+            me.sees(&format!("{repo}-42"));
+        }
+        me.press_tab("web");
+        me.sees("web-42");
+        me.press("Close trees");
+        me.sees_no("Close trees");
+        me.sees("web-42");
+    }
+);
+
+#[test]
+fn a_workspace_of_another_machine_shows_its_own_terminals() {
+    let me = &mut Person::at(Place::OtherMachine, three);
+    me.press("Terminal");
+    me.sees("Close api");
+    me.key("secondary-o");
+    me.press_line("Other");
+    me.press("Terminal");
+    me.sees("Close web");
+    me.sees_no("Close api");
+}
+
+everywhere!(a_terminal_closed_at_once_does_not_come_back, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    for _ in 0..3 {
+        me.press("Terminal");
+        me.press("Close api");
+        me.press("Terminal");
+        let tabs = me.stands_still().buttons("Close api");
+        assert_eq!(tabs, 1);
+        me.press("Close api");
+    }
+});
+
+/// Such a shell tells the terminal nothing of its commands.
+#[cfg(unix)]
+#[test]
+fn a_tab_says_what_runs_in_a_plain_shell() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    me.press("Terminal");
+    me.types("sleep 60");
+    me.key("enter");
+    me.press_tab("sleep");
+    me.key("ctrl-c");
+    me.press_tab("api");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_runs_out_of_sight_is_marked() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    me.press("Terminal");
+    me.types("sleep 60");
+    me.key("enter");
+    me.press_tab("sleep");
+    me.press("New terminal");
+    me.press_tab("api");
+    me.press("Terminal");
+    me.sees("Running in terminal");
+}
+
+#[test]
+fn what_is_typed_before_the_shell_of_another_machine_answers_reaches_it() {
+    let line = says_42("answer");
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    me.shells_keep_silent(true);
+    me.press("Terminal");
+    me.sees("Connecting to the shell…");
+    let (first, rest) = line.split_at(4);
+    me.types(first);
+    me.types(rest);
+    me.key("enter");
+    me.shells_keep_silent(false);
+    me.sees("answer-42");
+}
+
+everywhere!(terminals_stand_side_by_side_after_a_restart_too, |place| {
+    let me = &mut begins_to(place, "Mend it\nfake: say Mended", "{}");
+    me.sees("Mended");
+    me.press("Terminal");
+    me.press("Split");
+    me.line("terminal.beside");
+    me.restarts();
+    me.goes_to("Mend it");
+    me.line("terminal.beside");
+});
+
+#[cfg(unix)]
+#[test]
+fn a_terminal_with_a_command_asks_before_it_ends_it() {
+    let me = &mut begins_to(Place::Here, "Mend it\nfake: say Mended", "{}");
+    me.sees("Mended");
+    me.press("Terminal");
+    let tree = me.tree("feature/mend-it");
+    me.types("sleep 60 & echo $! > pid; fg");
+    me.key("enter");
+    me.press_tab("sleep");
+    let pid = tree.join("pid");
+    let runs = || {
+        let pid = std::fs::read_to_string(&pid).unwrap();
+        let mut kill = std::process::Command::new("/bin/kill");
+        kill.args(["-0", pid.trim()]);
+        kill.output().unwrap().status.success()
+    };
+    me.press("Close sleep");
+    me.press("Cancel");
+    assert!(runs());
+    me.press("Close sleep");
+    me.press_by("Cancel", "Close");
+    me.comes_to("the command still runs", |_| !runs());
+}

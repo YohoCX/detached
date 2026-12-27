@@ -282,7 +282,9 @@ pub(super) fn answer() -> Value {
 pub(super) fn finish_session() -> Value {
     object(
         json!({"force": {"type": "boolean",
-                    "description": "Discard uncommitted, untracked or ignored files when removing worktrees; defaults to false"}}),
+                    "description": "Discard uncommitted, untracked or ignored files when removing worktrees; defaults to false"},
+            "goal": text("What the session set out to do"), "result": text("What was actually done"),
+            "checks": text("The checks run and their outcomes"), "remaining": text("Work left undone")}),
         &[],
     )
 }
@@ -309,14 +311,6 @@ pub(super) fn name() -> Value {
     object(
         json!({"name": text("A few words, like a task title")}),
         &["name"],
-    )
-}
-
-pub(super) fn finish() -> Value {
-    object(
-        json!({"goal": text("What the session set out to do"), "result": text("What was actually done"),
-                    "checks": text("The checks run and their outcomes"), "remaining": text("Work left undone")}),
-        &[],
     )
 }
 

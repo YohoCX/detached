@@ -263,7 +263,6 @@ impl ChatView {
                     cx.stop_propagation();
                 }
             }))
-            .child(kit::basis::anchor("chat.composer"))
             .child(field);
         let offers = self.suggestions(cx).map(|offers| {
             div()
@@ -331,7 +330,7 @@ impl ChatView {
 }
 
 /// A paste of more than 20 lines or 2000 characters.
-fn is_long(text: &str) -> bool {
+pub(super) fn is_long(text: &str) -> bool {
     !text.trim().is_empty() && (text.lines().count() > 20 || text.chars().count() > 2000)
 }
 

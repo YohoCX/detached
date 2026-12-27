@@ -98,7 +98,7 @@ fn bases(mains: &[&RepoInfo], scope: &Scope) -> impl IntoElement + use<> {
     let scope = scope.clone();
     let add = button("settings.workspace.base.add", "Add")
         .opens()
-        .disabled(others.is_empty());
+        .grey(others.is_empty().then_some("All are there already"));
     let add = menu_button(add, move |_| {
         let items = others.iter().enumerate().map(|(n, r)| {
             let (scope, path) = (scope.clone(), r.path.clone());

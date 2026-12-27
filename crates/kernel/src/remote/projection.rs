@@ -16,6 +16,7 @@ use crate::council::live as council;
 use crate::inbox;
 use crate::invalidate::WatchSet;
 use crate::proc::{self, RunView};
+use crate::pty::{self, Shell};
 use crate::resource::{self, Input, On};
 use crate::session::{ChatDeltas, HistoryRevision, Transcripts};
 use crate::settings::Settings;
@@ -57,6 +58,9 @@ pub(super) struct Snapshot {
     pub(super) history: u64,
     #[serde(default)]
     pub(super) recorded: u64,
+    /// None from a machine that does not tell of its shells.
+    #[serde(default)]
+    pub(super) shells: Option<Vec<Shell>>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -82,6 +86,8 @@ pub(super) struct Patch {
     /// Turn records were written.
     #[serde(default)]
     pub(super) recorded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) shells: Option<Vec<Shell>>,
 }
 
 impl Patch {
@@ -103,6 +109,7 @@ impl Patch {
             && self.mail.is_empty()
             && !self.history_changed
             && !self.recorded
+            && self.shells.is_none()
     }
 }
 
@@ -164,6 +171,7 @@ impl Snapshot {
             messages: inbox::capture(scope, transcripts, cx),
             history: cx.try_global::<HistoryRevision>().map_or(0, |h| h.0),
             recorded: cx.try_global::<Recorded>().map_or(0, |r| r.0),
+            shells: Some(pty::capture(scope, cx)),
         };
         transcripts.retain_seen();
         Some(snapshot)
@@ -190,6 +198,9 @@ impl Snapshot {
             waiting: (before.waiting != self.waiting).then(|| self.waiting.clone()),
             history_changed: before.history != self.history,
             recorded: before.recorded != self.recorded,
+            shells: (before.shells != self.shells)
+                .then(|| self.shells.clone())
+                .flatten(),
             listing: (!listed).then(|| self.listing.clone()),
             statuses,
             settings: (before.settings.0 != self.settings.0).then(|| self.settings.clone()),
@@ -234,6 +245,7 @@ pub(super) fn apply(
                 councils: snapshot.councils.full(),
                 history_changed: false,
                 recorded: false,
+                shells: snapshot.shells,
                 transcripts: snapshot.transcripts,
                 chats: snapshot
                     .chats
@@ -318,6 +330,9 @@ pub(super) fn apply(
     }
     if let Some(processes) = patch.processes {
         proc::project(id, processes, cx);
+    }
+    if let Some(shells) = patch.shells {
+        pty::project(id, ticket.boot.clone(), shells, cx);
     }
     Ok(patch.devices)
 }

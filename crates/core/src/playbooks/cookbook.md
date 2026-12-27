@@ -300,26 +300,16 @@ A `note` reaches the running worker, answers what it asked or lets a stuck task 
 ```
 Once the goal is agreed; refused after the owner named the session.
 
-### Clean up worktrees and finish the session
+### Finish the session
 ```json
-{"action": "finish_session", "args": {}}
+{"action": "finish_session", "args": {"goal": "Faster repo search", "result": "Index built on open; search 4x faster", "checks": "make check passes", "remaining": "Windows is untested"}}
 ```
-Removes this session's managed worktrees through Detached and archives the session. Never remove
-managed worktrees with `git worktree remove` or `rm`: call `finish_session` instead. Refuses if a
-worktree has uncommitted, untracked or ignored files; pass `"force": true` to discard them (always
-asks the owner first). Clean `finish_session` runs at once in Auto or Full mode; otherwise the owner
-confirms.
-
-### Finish the session (mission conductor)
-```json
-{"action": "finish", "args": {"goal": "Faster repo search", "result": "Index built on open; search 4x faster", "checks": "make check passes", "remaining": "Windows is untested"}}
-```
-When the work is done, propose the end. The owner's Finish work form opens with these fields and
-waits for them in every mode, Auto and Full included, and when the owner works in another
-workspace until it is opened; empty fields start from the mission's goal and
-the open tasks. It answers `finished` once the owner confirms, or that the owner declined or cancelled; then stop,
-as the owner's Finish ends this session. Where no desktop shows the form (a headless host) it
-answers with an error: report your summary and leave finishing to the owner. Do not call it while work you started still runs.
+Once the owner says to finish, on any machine: call it yourself instead of asking them to press something. It removes the
+session's worktrees, keeps the branches and archives the session with this note; empty `goal` and `remaining` come from
+the mission's goal and open tasks. Never remove managed worktrees with `git worktree remove` or `rm`. It refuses while work
+you started still runs, or if a worktree has uncommitted, untracked or ignored files; pass `"force": true` to discard them
+(always asks the owner first). It runs at once in Auto or Full mode; otherwise the owner confirms. Your turn is the last one
+after it: say one line and stop.
 
 ## Limits
 
@@ -331,7 +321,7 @@ answers with an error: report your summary and leave finishing to the owner. Do 
   cannot start a Council.
 - Actions by session: a chat has `proc`, `define`, `gate`, `send`, `watch`, `council`, `jira`, `forge`; a named
   session's chat adds `assemble`, `work`, `answer`, `finish_session`; a mission conductor has
-  `track`, `name` and `finish` in place of `work`; a worker has no `council`, `jira` or `forge`; Council participants and untrusted roles never get `forge` or `jira` (reports alone); the worker of a task has `proc`, `report_step` and
+  `track` and `name` in place of `work`; a worker has no `council`, `jira` or `forge`; Council participants and untrusted roles never get `forge` or `jira` (reports alone); the worker of a task has `proc`, `report_step` and
   `ask_lead` alone, and no reads.
 - No action but `track` commits, pushes, moves a ref or edits a file: do those with your own tools, within the
   owner's permission mode and your brief.

@@ -32,7 +32,7 @@ fn status(v: &Value) -> PipelineStatus {
     use PipelineStatus::*;
     match (v["status"].as_str(), v["conclusion"].as_str()) {
         (Some("completed"), Some("success" | "neutral")) => Success,
-        (Some("completed"), Some("cancelled")) => Canceled,
+        (Some("completed"), Some("cancelled")) => Cancelled,
         (Some("completed"), Some("skipped" | "stale")) => Skipped,
         (Some("completed"), Some("action_required")) => Manual,
         (Some("completed"), _) => Failed,

@@ -24,6 +24,7 @@ type Act = Rc<dyn Fn(&mut Window, &mut App)>;
 type Show = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub(crate) type Make = Rc<dyn Fn(&mut App) -> Menu>;
 
+#[derive(Clone)]
 pub struct Item {
     id: ElementId,
     label: SharedString,
@@ -108,6 +109,14 @@ impl Item {
         self
     }
 
+    /// Off for a reason told in a word or two beside its name.
+    pub fn grey(self, why: Option<impl Into<SharedString>>) -> Self {
+        match why {
+            Some(why) => self.place(why).disabled(true),
+            None => self,
+        }
+    }
+
     pub fn indent(mut self) -> Self {
         self.indent = true;
         self
@@ -131,6 +140,7 @@ impl Item {
     }
 }
 
+#[derive(Clone)]
 enum Row {
     Group(SharedString),
     Line,
@@ -174,7 +184,7 @@ impl Menu {
     }
 }
 
-/// `button` with a menu under it, which is made anew each time it opens.
+/// `button` with a menu under it.
 pub fn menu_button(button: Button, make: impl Fn(&mut App) -> Menu + 'static) -> MenuButton {
     MenuButton {
         button,
@@ -210,6 +220,7 @@ pub(crate) fn under<E: IntoElement>(
     draw: impl FnOnce(bool, Show, &App) -> E,
 ) -> Div {
     let opener = Opener::of(id, window, cx);
+    Opener::renew(&opener, &make, cx);
     let show = {
         let opener = opener.clone();
         Rc::new(move |window: &mut Window, cx: &mut App| {
@@ -315,6 +326,7 @@ impl RenderOnce for ContextMenu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let opener = self.opener;
         let opener = opener.unwrap_or_else(|| Opener::of(self.id, window, cx));
+        Opener::renew(&opener, &self.make, cx);
         let (at_pointer, by_key) = (opener.clone(), opener.clone());
         let (make, make_by_key) = (self.make.clone(), self.make);
         let drawn = Opener::drawn(&opener, window, cx);

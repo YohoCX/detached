@@ -4,19 +4,17 @@ use std::path::Path;
 use std::sync::mpsc::Sender;
 
 use detached_core::error::Error;
-use detached_core::host::{Act, Call, FinishAct, GateAct};
+use detached_core::host::{Act, Call, GateAct};
 use detached_core::processes::gate;
 use detached_core::sessions;
 use gpui::{App, Entity, Task, WeakEntity};
 use serde_json::{Value, json};
 
 use super::super::{Job, Session, State, guard, plan, retitle, work, worker_asks};
-use crate::activity::{Notice, ToastSignal};
 use crate::blocking;
 use crate::calls::ScopeId;
 use crate::host::Identity;
 use crate::inbox;
-use crate::workspace::Workspace;
 
 const GONE: &str = "The session is gone.";
 const MISSION_ONLY: &str = "Only a mission can do that.";
@@ -77,10 +75,6 @@ pub(super) fn job(
         Act::AskLead(ask) => run(me, said, move |cx, me| {
             Task::ready(me.update(cx, |s, cx| plan::ask_lead(s, cx, ask)))
         }),
-        Act::Finish(act) => {
-            let set = who.workset.ok_or(MISSION_ONLY)?;
-            finish(set, me, act, said)
-        }
         Act::FinishSession(act) => {
             let (ws, id) = who
                 .workset
@@ -195,34 +189,6 @@ fn run_gate(
                 "{{ repo(path: {path}) {{ gateLog(id: {log}) {{ text nextOffset }} }} }}"
             ),
         }))
-    })
-}
-
-fn finish((ws, id): (String, String), me: WeakEntity<Session>, act: FinishAct, said: Said) -> Job {
-    Box::new(move |cx| {
-        let scope = ScopeId::local(ws.clone());
-        if Workspace::all(cx).all(|w| w.scope_id() != &scope) {
-            let text = "Waiting for the owner to finish this session when its workspace is open.";
-            me.update(cx, |s, _| s.note(text.into())).ok();
-            let notice = Notice {
-                signal: Some(ToastSignal::Wait),
-                title: "A session wants to finish".into(),
-                body: Some(text.into()),
-                ..Notice::default()
-            };
-            crate::activity::notify(notice, cx);
-        }
-        let answer = crate::finish::propose(cx, me, ws, id, act);
-        cx.spawn(async move |_| {
-            _ = said.send(match answer.await {
-                Ok(Ok(())) => Ok(json!("finished")),
-                Ok(Err(why)) => Err(why),
-                Err(_) => {
-                    Err("The owner declined or cancelled; the session is not finished.".into())
-                }
-            });
-        })
-        .detach();
     })
 }
 

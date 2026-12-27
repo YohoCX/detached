@@ -342,32 +342,34 @@ fn builtin_matching_handles_exact_aliases_suffixes_and_unknown() {
     assert_eq!(BUILTIN_PRICES_AS_OF, "2026-12-23");
     // Exact ids, including fable-5's $1 cache read vs fable-5-1's $0.25.
     assert_eq!(
-        lookup_builtin("claude-fable-5").unwrap().base.cache_read,
+        lookup_builtin("claude-fable-5").unwrap().price.cache_read,
         1.0
     );
     assert_eq!(
-        lookup_builtin("claude-fable-5-1").unwrap().base.cache_read,
+        lookup_builtin("claude-fable-5-1").unwrap().price.cache_read,
         0.25
     );
     assert_eq!(
-        lookup_builtin("claude-opus-5-6").unwrap().base,
+        lookup_builtin("claude-opus-5-6").unwrap().price,
         mp(4.0, 20.0, 0.20, 5.0)
     );
     assert_eq!(
-        lookup_builtin("claude-sonnet-5-6").unwrap().base,
+        lookup_builtin("claude-sonnet-5-6").unwrap().price,
         mp(2.0, 10.0, 0.10, 2.50)
     );
     assert_eq!(
-        lookup_builtin("gemini-pro-orchestrator-neon").unwrap().base,
-        lookup_builtin("gemini-4-neon").unwrap().base
+        lookup_builtin("gemini-pro-orchestrator-neon")
+            .unwrap()
+            .price,
+        lookup_builtin("gemini-4-neon").unwrap().price
     );
     assert_eq!(
-        lookup_builtin("gemini-pro-orchestrator").unwrap().base,
-        lookup_builtin("gemini-4-carbon").unwrap().base
+        lookup_builtin("gemini-pro-orchestrator").unwrap().price,
+        lookup_builtin("gemini-4-carbon").unwrap().price
     );
-    assert_eq!(lookup_builtin("gpt-5.3-codex").unwrap().base.input, 1.75);
+    assert_eq!(lookup_builtin("gpt-5.3-codex").unwrap().price.input, 1.75);
     assert_eq!(
-        lookup_builtin("gemini-4-hydrogen").unwrap().base.output,
+        lookup_builtin("gemini-4-hydrogen").unwrap().price.output,
         7.5
     );
 
@@ -428,66 +430,6 @@ fn builtin_matching_handles_exact_aliases_suffixes_and_unknown() {
 }
 
 #[test]
-fn builtin_tiers_switch_on_request_prompt_while_turn_estimate_uses_base() {
-    let pricing = Pricing::default();
-    let req = |model: &str, input: u64, output: u64, cache_read: u64, cache_write: u64| Metrics {
-        model: Some(model.into()),
-        tokens: Some((input, output)),
-        cache_read: Some(cache_read),
-        cache_write: Some(cache_write),
-        duration_ms: 0,
-        limit_share: vec![],
-    };
-
-    // claude-haiku-5-5: threshold at 100k total prompt (input + cache_read + cache_write).
-    let at_limit = req("claude-haiku-5-5", 40_000, 10_000, 50_000, 10_000); // 100k
-    let over_limit = req("claude-haiku-5-5", 40_001, 10_000, 50_000, 10_000); // 100,001
-    let c_base = pricing.estimate_request(&at_limit).unwrap();
-    let c_long = pricing.estimate_request(&over_limit).unwrap();
-    // Base: (40k*0.1 + 10k*0.5 + 50k*0.01 + 10k*0.125) / 1M = 0.01075
-    assert!((c_base - 0.01075).abs() < 1e-9, "got {c_base}");
-    // Long: 5x base on 40_001 input = (40001*0.5 + 10000*2.5 + 50000*0.05 + 10000*0.625) / 1M = 0.0537505
-    assert!((c_long - 0.0537505).abs() < 1e-9, "got {c_long}");
-    // Turn-level estimate uses base tier even when cumulative prompt exceeds 100k.
-    let c_turn = pricing.estimate(&over_limit).unwrap();
-    let want_turn =
-        (40_001.0 * 0.10 + 10_000.0 * 0.50 + 50_000.0 * 0.01 + 10_000.0 * 0.125) / 1_000_000.0;
-    assert!((c_turn - want_turn).abs() < 1e-9, "got {c_turn}");
-
-    // 272k tiered GPT models vs gpt-6.3-astra (flat).
-    let sol_base = pricing
-        .estimate_request(&req("gpt-6.2-sol", 272_000, 0, 0, 0))
-        .unwrap();
-    let sol_long = pricing
-        .estimate_request(&req("gpt-6.2-sol", 272_001, 0, 0, 0))
-        .unwrap();
-    assert!((sol_base - 0.544).abs() < 1e-9);
-    assert!((sol_long - 272_001.0 * 4.0 / 1_000_000.0).abs() < 1e-9);
-
-    assert_eq!(
-        pricing
-            .price_for("gpt-6.2-astra", Some(272_001))
-            .unwrap()
-            .input,
-        16.0
-    );
-    assert_eq!(
-        pricing
-            .price_for("gpt-5.6-sol", Some(272_001))
-            .unwrap()
-            .output,
-        45.0
-    );
-    assert_eq!(
-        pricing
-            .price_for("gpt-6.3-astra", Some(500_000))
-            .unwrap()
-            .input,
-        8.0
-    );
-}
-
-#[test]
 fn an_override_of_a_base_id_prices_its_aliases_and_suffixed_ids() {
     let rate = mp(1.0, 2.0, 0.5, 0.25);
     let pricing = Pricing {
@@ -499,17 +441,13 @@ fn an_override_of_a_base_id_prices_its_aliases_and_suffixed_ids() {
         "claude-opus-5-6[1m]",
         "claude-opus-5-7",
     ] {
-        assert_eq!(
-            pricing.price_for(model, Some(1_000_000)),
-            Some(rate),
-            "{model}"
-        );
+        assert_eq!(pricing.price_for(model), Some(rate), "{model}");
     }
     let own = mp(9.0, 9.0, 9.0, 9.0);
     let pricing = Pricing {
         models: BTreeMap::from([("claude-opus-5-6".to_string(), rate), ("opus".into(), own)]),
     };
-    assert_eq!(pricing.price_for("opus", None), Some(own));
+    assert_eq!(pricing.price_for("opus"), Some(own));
 }
 
 #[test]

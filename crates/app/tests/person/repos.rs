@@ -1,0 +1,451 @@
+//! The repositories themselves: their branches, history and files.
+
+use std::path::{Path, PathBuf};
+
+use detached_core::git::testutil::Sandbox;
+
+use crate::common;
+use crate::hand::{Person, Place, everywhere};
+use crate::work::{WORK, begins_to};
+
+everywhere!(what_is_behind_is_pulled_past_changes_of_ones_own, |place| {
+    let me = &mut Person::at(place, |sb| {
+        for name in ["api", "web"] {
+            common::behind(sb, name);
+            std::fs::write(sb.path(&format!("repos/{name}/mine.txt")), "mine").unwrap();
+        }
+    });
+    me.goes_to("Repositories");
+    me.sees("1 to pull, 1 file not committed");
+    me.press("Pull 2");
+    me.sees("Pulled 2 of 2 repositories");
+    me.sees_no("1 to pull");
+    me.sees("1 file not committed");
+});
+
+everywhere!(the_log_shows_a_commit_as_it_is_made, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press("Log");
+    let api = me.sb.path("repos/api");
+    me.sb.commit(&api, "a.txt", "a", "Add a page");
+    me.sees("Add a page");
+});
+
+everywhere!(a_page_one_reads_goes_with_the_disk, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let api = common::pushed(sb, "api");
+        sb.commit(
+            &api,
+            "README.md",
+            "# Payments\n\nThey wait.\n",
+            "Say what it is",
+        );
+    });
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press("README.md");
+    me.sees("They wait.");
+    me.writes("api", "README.md", "# Payments\n\nThey go.\n");
+    me.sees("They go.");
+});
+
+everywhere!(what_was_seen_is_not_once_it_changes, |place| {
+    let words = "Mend it\nfake: in api; write a.txt one; say Mended";
+    let me = &mut begins_to(place, words, "{}");
+    me.sees("Mended");
+    me.shows_the_panel();
+    me.press_tab("Changes");
+    me.press("Mark as seen");
+    // Beside the file and under the answer.
+    me.comes_to("its lines are not counted", |look| look.times("+1") == 2);
+    me.sees("Mark as not seen");
+    let tree = me.tree("feature/mend-it");
+    std::fs::write(tree.join("a.txt"), "one\ntwo\n").unwrap();
+    me.sees("Mark as seen");
+});
+
+/// `git` that is to stop in the middle.
+fn stops(sb: &Sandbox, repo: &Path, args: &[&str]) {
+    let env = sb.state.env();
+    let mut git = std::process::Command::new(&env.git);
+    let vars = env.vars.iter().map(|(k, v)| (k, v));
+    let done = git.current_dir(repo).envs(vars).args(args).output();
+    assert!(!done.unwrap().status.success(), "git {args:?} went through");
+}
+
+fn ahead(sb: &Sandbox, name: &str) -> PathBuf {
+    let at = common::pushed(sb, name);
+    sb.commit(&at, "mine.txt", "mine\n", "Mine");
+    at
+}
+
+fn worktree(sb: &Sandbox, repo: &Path, name: &str) -> PathBuf {
+    let at = sb.path(name);
+    let to = at.display().to_string();
+    sb.git(repo, &["worktree", "add", "-qb", name, &to]);
+    at
+}
+
+everywhere!(every_repository_says_how_it_stands, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::behind(sb, "acme/api");
+        ahead(sb, "acme/web");
+        let lib = common::repo(sb, "beta/api");
+        std::fs::write(lib.join("new.txt"), "new").unwrap();
+        let infra = common::repo(sb, "beta/infra");
+        sb.git(&infra, &["checkout", "-q", "--detach"]);
+        let docs = common::repo(sb, "beta/docs");
+        for name in ["quiet", "stuck"] {
+            worktree(sb, &docs, name);
+        }
+        sb.commit(&docs, "README.md", "main\n", "Main");
+        sb.commit(&sb.path("stuck"), "README.md", "stuck\n", "Stuck");
+        stops(sb, &sb.path("stuck"), &["merge", "main"]);
+    });
+    me.goes_to("Repositories");
+    for says in [
+        "1 to pull",
+        "1 to push",
+        "1 file not committed",
+        "no branch",
+    ] {
+        me.sees(says);
+    }
+    // What is stuck shows by itself.
+    me.sees("a merge is not finished, 1 file has conflicts");
+    me.press("Needs a hand 2");
+    me.sees_no("1 to push");
+    me.sees("infra");
+    me.press("Needs a hand 2");
+    me.sees("1 to push");
+    me.press("2 worktrees");
+    me.sees_no("quiet");
+    me.press("acme");
+    me.sees_no("1 to pull");
+    me.restarts();
+    me.goes_to("Repositories");
+    me.sees("no branch");
+    me.sees_no("1 to pull");
+    me.press("acme");
+    me.sees("1 to pull");
+});
+
+everywhere!(
+    all_are_fetched_and_pulled_and_each_says_how_it_went,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            common::behind(sb, "api");
+            common::behind(sb, "web");
+            sb.commit(&sb.path("repos/web"), "mine.txt", "mine\n", "Mine");
+            let lost = common::repo(sb, "lost");
+            let nowhere = sb.path("nowhere.git").display().to_string();
+            sb.git(&lost, &["remote", "add", "origin", &nowhere]);
+        });
+        me.goes_to("Repositories");
+        me.press("Pull 1");
+        me.sees("Pulled 1 of 1 repositories");
+        me.sees("1 to pull, 1 to push");
+        me.press("Fetch");
+        me.sees("Fetched 2 of 3 repositories");
+        me.sees("the remote is unreachable");
+        me.menu_of("web");
+        me.press_by("Branches", "Pull");
+        me.sees("Diverged (↑1 ↓1), not updated");
+    }
+);
+
+everywhere!(a_fetch_that_hangs_is_seen_and_stopped, |place| {
+    // Takes connections and never answers.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let me = &mut Person::at(place, |sb| {
+        common::repo(sb, "api");
+        let web = common::repo(sb, "web");
+        let url = format!("http://{}/web.git", silent.local_addr().unwrap());
+        sb.git(&web, &["remote", "add", "origin", &url]);
+        sb.git(&web, &["config", "remote.origin.proxy", ""]);
+    });
+    me.goes_to("Repositories");
+    me.press("Fetch");
+    me.sees("Fetching 1 of 2");
+    me.press_by("Fetch web", "Stop");
+    me.sees("Fetched 1 of 2 repositories");
+    me.sees_no("Fetching");
+});
+
+everywhere!(branches_gone_from_the_servers_are_forgotten, |place| {
+    let me = &mut Person::at(place, |sb| {
+        for name in ["api", "web"] {
+            let at = common::pushed(sb, name);
+            sb.git(&at, &["push", "-q", "origin", "main:old"]);
+            sb.git(&at, &["fetch", "-q"]);
+            sb.git(&sb.path(&format!("{name}.git")), &["branch", "-D", "old"]);
+        }
+    });
+    me.goes_to("Repositories");
+    me.press_by("Add", "More");
+    me.press("Forget branches gone from the servers");
+    me.sees("Pruned 2 of 2 repositories");
+    common::repo(&me.sb, "later");
+    me.press_by("Add", "More");
+    me.press("Look for repositories again");
+    me.press("api");
+    me.press_tab("Branches");
+    me.sees("origin/main");
+    me.sees_no("origin/old");
+    me.goes_to("Repositories");
+    me.press("later");
+    me.sees("Pick a file");
+});
+
+everywhere!(repositories_come_from_a_folder_or_a_link, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        for name in ["docs", "notes"] {
+            let at = sb.path("more").join(name);
+            std::fs::create_dir_all(&at).unwrap();
+            sb.git(&at, &["init", "-q"]);
+        }
+    });
+    let more = me.sb.path("more").display().to_string();
+    me.goes_to("Repositories");
+    me.press("Add");
+    me.types(&format!("{more}-not"));
+    me.key("enter");
+    me.sees("There is no folder");
+    me.key("secondary-a");
+    me.types(&more);
+    me.key("enter");
+    me.sees("Add 2");
+    me.press("notes");
+    me.press("Read only");
+    me.press("Add 1");
+    me.press("Removed");
+    me.sees("Put back");
+    me.menu_of("docs");
+    me.sees("Compare with the main branch");
+    me.sees_no("New mission here");
+    me.key("escape");
+
+    let link = me.sb.path("api.git").display().to_string();
+    let link = format!("file://{link}");
+    me.press("Add");
+    me.press("A link");
+    me.press_field("Link");
+    me.types(&link);
+    me.press("Clone");
+    me.sees("is there already");
+    std::fs::remove_dir_all(me.sb.path("repos/api")).unwrap();
+    me.press("Clone");
+    me.sees("Pick a file");
+});
+
+everywhere!(a_repository_leaves_the_list_and_comes_back, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        common::pushed(sb, "web");
+    });
+    me.goes_to("Repositories");
+    me.menu_of("api");
+    me.press("Remove from the list");
+    me.sees("api is off the list");
+    me.press("Undo");
+    me.press("api");
+    me.sees("Pick a file");
+    me.goes_to("Repositories");
+    me.menu_of("api");
+    me.press("Remove from the list");
+    me.press("Removed");
+    me.press("Put back");
+    me.sees_no("Removed");
+    me.press("api");
+    me.sees("Pick a file");
+});
+
+everywhere!(the_menu_of_a_row_stays_when_one_over_it_goes, |place| {
+    let me = &mut begins_to(place, WORK, "{}");
+    me.sees("1 file");
+    me.comes_to_rest();
+    me.goes_to("Repositories");
+    me.press_by("api", "1 worktree");
+    me.menu_of("web");
+    me.sees("Remove from the list");
+    std::fs::remove_dir_all(me.tree("feature/retry-failed-payments")).unwrap();
+    me.sees_no("1 worktree");
+    me.sees("Remove from the list");
+});
+
+everywhere!(a_repository_is_compared_with_its_main_branch, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let api = common::pushed(sb, "api");
+        sb.git(&api, &["checkout", "-qb", "topic"]);
+        sb.commit(&api, "topic.txt", "topic\n", "Topic");
+        std::fs::write(api.join("new.txt"), "new\n").unwrap();
+    });
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press_tab("Changes");
+    me.sees("new.txt");
+    me.sees_no("topic.txt");
+    me.goes_to("Repositories");
+    me.menu_of("api");
+    me.press("Branches");
+    me.press("Compare with the main branch");
+    me.sees("topic.txt");
+});
+
+everywhere!(
+    worktrees_whose_work_is_merged_are_removed_together,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            let api = common::pushed(sb, "api");
+            for name in ["one", "two", "three"] {
+                worktree(sb, &api, name);
+            }
+            sb.commit(&sb.path("three"), "wip.txt", "wip\n", "Not merged");
+        });
+        me.goes_to("Repositories");
+        me.sees("2 worktrees are merged and clean");
+        me.press("Review…");
+        me.sees("Remove 2");
+        me.press("two");
+        me.press("Remove 1");
+        me.sees("1 worktree is merged and clean");
+        let there = |name| me.sb.path(name).exists();
+        assert_eq!(
+            [there("one"), there("two"), there("three")],
+            [false, true, true]
+        );
+    }
+);
+
+everywhere!(a_workspace_is_made_renamed_and_deleted, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    me.key("secondary-o");
+    me.press("New workspace");
+    me.types("Default");
+    me.key("enter");
+    me.sees("Workspace Default already exists");
+    me.key("secondary-a");
+    me.types("Family");
+    me.key("enter");
+    me.press("Add a repository");
+    me.types(&me.sb.path("repos").display().to_string());
+    me.key("enter");
+    me.press("Add 1");
+    me.sees("api");
+    me.key("secondary-o");
+    me.press("More for Family");
+    me.press("Rename…");
+    me.types("Friends");
+    me.key("enter");
+    me.sees_no("Family");
+    me.key("secondary-o");
+    me.press("More for Friends");
+    me.press("Delete…");
+    me.sees("Delete Friends?");
+    me.press("Delete");
+    me.sees_no("Friends");
+    assert!(me.sb.path("repos/api/README.md").exists());
+});
+
+everywhere!(a_mission_begins_from_a_repository, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        common::pushed(sb, "web");
+    });
+    let picked = |me: &mut Person, name: &str| {
+        me.comes_to(&format!("{name} alone is not picked"), |look| {
+            let on = look.things.iter().filter(|e| e.checked() == Some(true));
+            on.filter_map(|e| e.label()).eq([name])
+        });
+    };
+    me.goes_to("Repositories");
+    me.menu_of("web");
+    me.press("New mission here");
+    picked(me, "web");
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press("New mission here");
+    picked(me, "api");
+});
+
+everywhere!(
+    one_of_two_repositories_with_the_same_name_is_told,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            common::repo(sb, "acme/api");
+            let beta = common::repo(sb, "beta/api");
+            sb.git(&beta, &["checkout", "-qb", "spike"]);
+        });
+        me.goes_to("Repositories");
+        me.press_by("spike", "api");
+        me.press("spike");
+        me.sees("beta/api");
+        me.press("beta/api");
+        me.press("acme/api");
+        me.press_line("New branch…");
+        me.types("later");
+        me.key("enter");
+        me.sees("Checked out later");
+        let on = |name| {
+            let at = me.sb.path(name);
+            me.sb.git(&at, &["branch", "--show-current"])
+        };
+        assert_eq!(
+            [on("repos/acme/api"), on("repos/beta/api")],
+            ["later", "spike"]
+        );
+    }
+);
+
+everywhere!(
+    one_goes_by_name_to_a_workspace_a_mission_or_a_repository,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            crate::past::mission(sb, "api");
+            common::pushed(sb, "web");
+            detached_core::api::save_workspace(&sb.state, "Family".into(), None).unwrap();
+        });
+        me.key("secondary-o");
+        me.press("Family");
+        me.sees_no("api work");
+        me.key("secondary-o");
+        me.types("api work");
+        me.key("enter");
+        me.sees("What should we work on in api work?");
+        me.key("secondary-o");
+        me.key("right");
+        me.types("web");
+        me.key("enter");
+        me.sees_no("api work?");
+        me.press_tab("Files");
+        me.press("README.md");
+        me.sees("web");
+    }
+);
+
+#[test]
+fn the_keyboard_walks_the_requests() {
+    let (me, _forge, _) = &mut crate::reviews::servers(Place::Here, |seed| {
+        for n in 2..=40 {
+            let mut mr = seed.projects[0].mrs[0].clone();
+            (mr.number, mr.title) = (n, format!("Change {n}"));
+            seed.projects[0].mrs.push(mr);
+        }
+    });
+    me.press("Search or run a command");
+    me.types("Merge requests");
+    me.key("enter");
+    me.press("github");
+    me.press("gitlab");
+    me.sees("Change 40");
+    me.sees_no("Add feature");
+    for _ in 0..40 {
+        me.key("down");
+    }
+    me.sees("Add feature");
+    me.key("enter");
+    me.sees("Adds the feature.");
+}

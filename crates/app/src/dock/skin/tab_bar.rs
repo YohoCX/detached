@@ -493,11 +493,13 @@ fn tab_context_menu(
         all = all.item(rename).line();
     }
     let closed = closed.clone();
-    let close = item("tab.close", "Close").disabled(!targets.closable);
+    let close = item("tab.close", "Close");
+    let close = close.grey((!targets.closable).then_some("it stays"));
     let many = |id, label, ids: &[PanelId]| {
         let own = ids.to_vec();
         let close = move |w: &mut Window, cx: &mut App| panes::close_panels(own.clone(), w, cx);
-        item(id, label).disabled(ids.is_empty()).on_click(close)
+        let none = ids.is_empty().then_some("no others");
+        item(id, label).grey(none).on_click(close)
     };
     let (select, show) = (select.clone(), select.clone());
     let below = item("tab.below", "Second tool under this one").on_click(move |w, cx| {

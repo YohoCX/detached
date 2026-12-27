@@ -1,0 +1,239 @@
+//! The box one writes in: what a message carries, and how its agent works.
+
+use gpui_kit::test::TestWindowExt;
+
+use crate::hand::{Place, everywhere};
+use crate::work::{begins_over, begins_to};
+
+const WORDS: &str = "Retry payments\nfake: say Payments wait";
+
+everywhere!(the_choices_of_a_chat_are_kept, |place| {
+    let me = &mut begins_to(place, WORDS, "{}");
+    me.sees("Payments wait");
+    for (of, one) in [
+        ("Default model", "opus"),
+        ("Effort", "High"),
+        ("On its own", "Plans first"),
+    ] {
+        me.press(of);
+        me.press(one);
+        me.key("escape");
+    }
+    for turn in 1..=2 {
+        me.says(&format!("Again\nfake: model; effort; say Turn {turn}"));
+        me.hears(&format!("Turn {turn}"));
+        let both = ["opus plan", "effort high"];
+        me.comes_to("other choices", |look| {
+            both.iter().all(|way| look.times(way) == turn)
+        });
+        if turn == 1 {
+            me.restarts();
+            me.goes_to("Retry payments");
+        }
+    }
+    me.press_by("Search or run a command", "More");
+    me.press("Use these settings for new missions");
+    me.key("secondary-n");
+    me.says("Refund\nfake: model; effort");
+    me.hears("opus plan");
+    me.hears("effort high");
+});
+
+everywhere!(what_is_pasted_goes_whole_and_is_counted_on, |place| {
+    let me = &mut begins_to(place, WORDS, "{}");
+    me.sees("Payments wait");
+    me.pastes_a_picture();
+    me.sees("Image 1");
+    me.says("Look\nfake: parts");
+    me.hears("text,text,image:image/png");
+    let notes = me.sb.path("notes.txt");
+    std::fs::write(&notes, "one two").unwrap();
+    me.pastes_files(&[notes]);
+    me.pastes_a_picture();
+    me.pastes_a_picture();
+    let long: String = (0..30).map(|n| format!("line {n}\n")).collect();
+    me.pastes_text(&long);
+    me.sees("File 2 · notes.txt");
+    me.sees("Pasted, 30 lines");
+    me.sees("Image 4");
+    me.press("Remove Image 3");
+    me.sees_no("Image 4");
+    me.says("And at these\nfake: labels; parts");
+    me.hears("[File 2 · notes.txt],[Image 3]");
+    me.hears("text,text,text,text,image:image/png");
+    std::fs::remove_file(me.sb.path("notes.txt")).unwrap();
+    me.press("File 2 · notes.txt");
+    me.finds_written("one two");
+    me.key("escape");
+    me.points_at("Show all");
+    me.press("Copy the message");
+    me.has_copied("line 0\nline 1\n");
+    me.has_copied("line 28\nline 29");
+});
+
+#[test]
+fn what_cannot_go_holds_its_message_back() {
+    let me = &mut begins_to(Place::Here, WORDS, "{}");
+    me.sees("Payments wait");
+    let (big, folder) = (me.sb.path("big.png"), me.sb.path("repos"));
+    std::fs::write(&big, vec![0; (5 << 20) + 1]).unwrap();
+    me.pastes_files(&[folder, big]);
+    me.sees("File 1 · repos: Not a file");
+    me.sees("Image 2: Over 5 MB: the agent refuses it");
+    me.says("Look\nfake: say Looked");
+    me.press("Remove File 1 · repos");
+    me.key("enter");
+    me.sees("Image 1: Over 5 MB");
+    me.press("Remove Image 1");
+    me.finds_written("Look");
+    me.key("enter");
+    me.hears("Looked");
+}
+
+#[test]
+fn a_way_the_model_does_not_know_is_told_and_comes_back() {
+    let me = &mut begins_to(Place::Here, WORDS, "{}");
+    me.sees("Payments wait");
+    me.press("Default model");
+    me.press("old");
+    me.sees("Asked for Auto, the session runs in Manual.");
+    me.press("old");
+    me.press("haiku");
+    me.says("Look\nfake: model");
+    me.hears("haiku auto");
+}
+
+everywhere!(what_is_typed_and_waits_outlives_the_app, |place| {
+    let me = &mut begins_to(
+        place,
+        "Retry payments\nfake: say Payments wait; wait gate",
+        "{}",
+    );
+    me.sees("Payments wait");
+    me.pastes_a_picture();
+    me.says("Look at this\nfake: parts");
+    me.sees("Image 1");
+    let notes = me.sb.path("notes.txt");
+    std::fs::write(&notes, "one two").unwrap();
+    me.pastes_files(&[notes]);
+    me.types("Not yet sent\nfake: parts");
+    me.sees("File 2 · notes.txt");
+    me.restarts();
+    me.goes_to("Retry payments");
+    me.finds_written("Not yet sent");
+    me.sees("File 2 · notes.txt");
+    me.sees("Image 1");
+    std::fs::write(me.sb.path("claude/gate"), "").unwrap();
+    me.press("Send now");
+    me.hears("text,text,image:image/png");
+    me.key("enter");
+    me.hears("text,text,text");
+});
+
+everywhere!(commands_and_files_are_found_by_a_few_letters, |place| {
+    let me = &mut begins_over(place, WORDS, "{}", |sb, api| {
+        std::fs::create_dir(api.join("src")).unwrap();
+        sb.commit(api, "src/payments.rs", "", "payments");
+        sb.git(api, &["push", "-q"]);
+    });
+    me.sees("Payments wait");
+    me.types("/sec");
+    me.sees_no("/review");
+    me.press("/security-check");
+    me.finds_written("/security-check ");
+    me.types("in @paym");
+    me.sees("payments.rs");
+    me.key("enter");
+    me.finds_written("/security-check in @src/payments.rs ");
+});
+
+#[test]
+fn a_deaf_agent_is_ended_and_what_waited_comes_back() {
+    let me = &mut begins_to(
+        Place::Here,
+        "Retry payments\nfake: say Payments wait; hang",
+        "{}",
+    );
+    me.sees("Payments wait");
+    for words in ["First after", "Second after"] {
+        me.says(words);
+        me.sees(words);
+    }
+    me.press("Stop");
+    me.sees("Stopping…");
+    me.finds_written("First after\n\nSecond after");
+    me.waits(30);
+    me.sees("its process was ended");
+    me.key("secondary-a");
+    me.says("fake: say Here again");
+    me.hears("Here again");
+}
+
+#[test]
+fn keys_stop_an_agent_and_keep_what_is_typed() {
+    let me = &mut begins_to(Place::Here, WORDS, r#"{"init_wait": "go"}"#);
+    me.sees("Starting Claude");
+    me.types("More");
+    me.key("secondary-.");
+    me.finds_written("fake: say Payments wait\nMore");
+    std::fs::write(me.sb.path("claude/go"), "").unwrap();
+    me.key("enter");
+    me.hears("Payments wait");
+    me.says("Look\nfake: say Looking; hang");
+    me.hears("Looking");
+    me.types("Not yet");
+    me.key("escape");
+    me.sees("Working 1");
+    me.key("secondary-.");
+    me.sees_no("Working 1");
+    me.finds_written("Not yet");
+}
+
+#[test]
+fn what_is_said_before_the_app_has_read_its_work_begins_a_mission() {
+    let me = &mut begins_to(Place::Here, WORDS, "{}");
+    me.sees("Payments wait");
+    let next = me.closes();
+    me.opens_and(next, |cx| {
+        cx.update(|w, cx| w.press("secondary-n", cx));
+        cx.update(|w, cx| w.input("Refund\nfake: say Refunds wait", cx));
+        cx.update(|w, cx| w.press("enter", cx));
+    });
+    me.hears("Refunds wait");
+}
+
+everywhere!(what_new_missions_start_with_is_set, |place| {
+    let me = &mut begins_to(place, WORDS, "{}");
+    me.sees("Payments wait");
+    me.key("secondary-,");
+    me.press("Agents");
+    me.press("New missions");
+    for (of, one) in [("Model", "opus"), ("Effort", "High")] {
+        me.press(of);
+        me.press(one);
+    }
+    me.press("Step by step");
+    me.restarts();
+    me.key("secondary-n");
+    me.says("Refund\nfake: model; effort; say Refunds wait");
+    me.hears("Refunds wait");
+    me.sees("opus default");
+    me.sees("effort high");
+});
+
+everywhere!(
+    the_box_says_how_full_the_agent_is_and_what_is_left,
+    |place| {
+        let agent = r#"{"account": {"subscriptionType": "max"}, "rate_limits": {"five_hour": {"utilization": 31, "resets_at": "2099-01-01T00:00:00Z"}},
+        "context":{"totalTokens":53000,"maxTokens":200000,"categories":[{"name":"System prompt","tokens":3000},{"name":"Messages","tokens":50000}]}}"#;
+        let me = &mut begins_to(place, WORDS, agent);
+        me.press("Context 26%");
+        me.sees("53.0k of 200.0k");
+        me.sees("System prompt");
+        me.sees("50.0k");
+        me.key("escape");
+        me.press("Default model");
+        me.press("Agent");
+        me.sees("5-hour, 69% left");
+    }
+);

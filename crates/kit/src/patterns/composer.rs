@@ -15,7 +15,7 @@ use crate::basis::{column, edged, row, shade};
 use crate::caret::{GLIDE, around};
 use crate::controls::{AreaState, button, chord, edits, look, send, stop};
 use crate::theme::{Colors, colors};
-use crate::tokens::{height, radius, space, text};
+use crate::tokens::{height, radius, space, text, width};
 
 /// The sign before a name in the text, by the mark's id: the state of an agent, a drawing.
 type Sign = Rc<dyn Fn(&str) -> AnyElement>;
@@ -183,10 +183,12 @@ impl RenderOnce for Composer {
             .cursor_text()
             .child(written);
         let act = self.on_sent.unwrap_or_else(|| Rc::new(|_, _, _| {}));
+        let first = || empty.then(|| "Write something first".into());
+        let why = self.tip.or_else(first);
         let end = match (self.says, self.works, empty) {
             (Some(words), ..) => button(send_id, words)
                 .main()
-                .when_some(self.tip, |b, why| b.tip(why))
+                .when_some(why, |b, why| b.tip(why))
                 .disabled(empty || self.off)
                 .on_click(move |_, window, cx| act(Sent::Next, window, cx))
                 .into_any_element(),
@@ -203,6 +205,7 @@ impl RenderOnce for Composer {
                 };
                 send(send_id, name)
                     .disabled(empty || self.off)
+                    .when_some(why, |b, why| b.tip(why))
                     .on_click(move |e, window, cx| {
                         let now = works && e.modifiers().secondary(cx);
                         act(if now { Sent::Now } else { Sent::Next }, window, cx);
@@ -210,14 +213,20 @@ impl RenderOnce for Composer {
                     .into_any_element()
             }
         };
-        let foot = row()
+        let part = || row().gap(space::XS / 2.);
+        let end = div().flex_none().ml(space::ICON).child(end);
+        // The end goes under the rest where one line is too narrow for both.
+        let foot = part()
+            .flex_wrap()
             .px(space::ROW)
             .pb(space::ROW)
-            .gap(space::XS / 2.)
-            .children(self.lead)
-            .child(div().flex_1())
-            .children(self.trail)
-            .child(div().flex_none().ml(space::ICON).child(end));
+            .child(
+                part()
+                    .flex_1()
+                    .min_w(width::letters(14))
+                    .children(self.lead),
+            )
+            .child(part().flex_none().ml_auto().children(self.trail).child(end));
         let frame = edged(column(), if c.dark() { c.line } else { c.ring })
             .id(self.id)
             .test_support()

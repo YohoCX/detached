@@ -130,9 +130,11 @@ impl Updates {
                 act("settings.update.check", "Check now", Update::check).disabled(!u.can_check()),
             );
         }
+        let newer = u.release.as_ref().map(|r| r.version.to_string());
+        let says = status(u.install.as_ref(), state, &newer.unwrap_or_default());
         let name = format!("Detached {}", u.feed.version);
         let row = setting("settings.update.version", name)
-            .says("settings.update.state", status(u))
+            .says("settings.update.state", says)
             .when(failed, |r| r.tone(Tone::Bad));
         acts.into_iter().fold(row, Setting::control)
     }
@@ -188,11 +190,9 @@ fn machines() -> Setting {
         )
 }
 
-/// What the page says the updater is doing.
-fn status(u: &Update) -> String {
-    let v = u.release.as_ref().map(|r| r.version.to_string());
-    let v = v.unwrap_or_default();
-    match (&u.install, &u.state) {
+/// What the page says the updater is doing with version `v`.
+fn status(install: Option<&Install>, state: &State, v: &str) -> String {
+    match (install, state) {
         (None, _) => "Updates are off: this build was not installed from a release package.".into(),
         (_, State::Idle) => "Not checked yet".into(),
         (_, State::Checking) => "Checking…".into(),
@@ -257,5 +257,28 @@ impl Render for Updates {
                     .child(log),
             )
             .children(self.log.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_page_says_what_the_updater_does() {
+        let loading = |received, total| State::Downloading { received, total };
+        for (state, says) in [
+            (State::Idle, "Not checked yet"),
+            (State::Checking, "Checking…"),
+            (State::UpToDate, "Up to date"),
+            (State::Offered, "Detached 9.9.9 is available."),
+            (loading(50, Some(200)), "Downloading 9.9.9: 25%"),
+            (loading(2_500_000, None), "Downloading 9.9.9: 2.4 MB"),
+            (State::Verifying, "Verifying 9.9.9…"),
+            (State::Installing, "Installing 9.9.9…"),
+            (State::Failed("No space left".into()), "No space left"),
+        ] {
+            assert_eq!(status(Some(&Install::Windows), &state, "9.9.9"), says);
+        }
     }
 }

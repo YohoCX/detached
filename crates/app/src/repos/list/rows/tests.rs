@@ -9,6 +9,7 @@ fn repo(path: &str, folder: &str) -> RepoInfo {
         folder: folder.into(),
         worktree_of: None,
         read_only: false,
+        held: false,
     }
 }
 
@@ -210,6 +211,7 @@ fn groups_include_read_only_orphan_worktrees_and_match_worktrees_by_same_path() 
         folder: "/ws".into(),
         worktree_of: Some("/private/ws/app".into()),
         read_only: false,
+        held: false,
     };
     let orphan_wt = RepoInfo {
         path: "/ws/fix-login".into(),
@@ -217,6 +219,7 @@ fn groups_include_read_only_orphan_worktrees_and_match_worktrees_by_same_path() 
         folder: "/ws".into(),
         worktree_of: Some("/outside/acme/api".into()),
         read_only: false,
+        held: false,
     };
     let all = [kb_docs, kb_specs, main, alias_wt, orphan_wt];
     fn norm(p: &str) -> &str {
