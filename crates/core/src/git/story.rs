@@ -94,7 +94,8 @@ mod tests {
         let tree = tree.to_str().unwrap();
         run(&["worktree", "add", "-qb", "side", tree], Kind::Write);
         let said = said();
-        let here: Vec<_> = said.lines().filter(|l| l.contains("/told")).collect();
+        let at = repo.display().to_string();
+        let here: Vec<_> = said.lines().filter(|l| l.contains(&at)).collect();
         let [merge, made] = here[..] else {
             panic!("{here:?}");
         };
