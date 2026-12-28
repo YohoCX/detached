@@ -103,6 +103,18 @@ impl Live {
         });
     }
 
+    /// Sends what waited for a setting; the turn that cannot go ends.
+    fn go_on(self: &Arc<Self>, id: &str, demux: &mut Demux) {
+        if let Err(e) = self.dispatch(id, demux) {
+            let failure = Failure {
+                text: e.to_string(),
+                cause: None,
+            };
+            let config = TurnConfig::default();
+            demux.got(Event::Ended(id.into(), Err(failure), config));
+        }
+    }
+
     // Changes ahead of a prompt must settle before its config is captured and it goes out.
     fn dispatch(self: &Arc<Self>, id: &str, demux: &mut Demux) -> Result<()> {
         while let Some(state) = demux.configs.get_mut(id).filter(|s| s.setting.is_none()) {
@@ -118,8 +130,8 @@ impl Live {
                     let session = id.to_string();
                     let setting = Arc::new(ack.is_some());
                     let pending = Arc::downgrade(&setting);
-                    let confirmed = ack.is_some();
-                    let ack = Mutex::new(ack);
+                    let ack = Arc::new(Mutex::new(ack));
+                    let asked = ack.clone();
                     let settle: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(move |event: Event| {
                         let Some(live) = live.upgrade() else { return };
                         let mut demux = live.demux.lock().unwrap();
@@ -152,23 +164,16 @@ impl Live {
                         } else {
                             demux.got(event);
                         }
-                        if let Err(e) = live.dispatch(&session, &mut demux) {
-                            let failure = Failure {
-                                text: e.to_string(),
-                                cause: None,
-                            };
-                            demux.got(Event::Ended(
-                                session.clone(),
-                                Err(failure),
-                                TurnConfig::default(),
-                            ));
-                        }
+                        live.go_on(&session, &mut demux);
                     });
                     let then = settle.clone();
                     let sent = self.adapter.set(id, key, value, move |event| then(event));
                     if let Err(e) = sent {
-                        if !confirmed {
-                            demux.got(Event::Update(id.into(), Update::Refused(e.to_string())));
+                        match asked.lock().unwrap().take() {
+                            Some(ack) => ack(Err(e.to_string())),
+                            None => {
+                                demux.got(Event::Update(id.into(), Update::Refused(e.to_string())));
+                            }
                         }
                     } else {
                         state.setting = Some(setting);
@@ -650,6 +655,7 @@ impl backend::Session for Open {
                 state.setting = None;
             }
         }
+        self.live.go_on(&self.id, &mut demux);
     }
 
     fn stop_task(&self, _: &str) {}

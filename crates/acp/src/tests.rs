@@ -1622,6 +1622,19 @@ fn a_setting_the_agent_never_acknowledges_fails_and_the_prompt_goes_on() {
 }
 
 #[test]
+fn a_prompt_goes_on_once_a_setting_is_given_up() {
+    let (acp, sb) = (Acp::default(), codex());
+    let (open, rx, _) = codex_chat(&acp, &sb);
+    open.live.set_ms.store(u64::MAX, Ordering::SeqCst);
+    std::fs::write(sb.path("hold-config"), "").unwrap();
+    let setting = Setting::Model("gpt-5.5-mini".into());
+    open.set_with_ack(setting, Some(Box::new(|_| ()))).unwrap();
+    open.prompt(&"say go".into()).unwrap();
+    open.abandon_setting_ack();
+    assert_eq!(said(&rx), "go");
+}
+
+#[test]
 fn a_kill_ends_an_adapter_deaf_to_cancel_unless_another_session_runs_on_it() {
     let (acp, sb) = (Acp::default(), sandbox());
     let (one, rx) = open_kind(&acp, &sb, None, Kind::Verifier);
