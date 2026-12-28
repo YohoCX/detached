@@ -415,3 +415,23 @@ fn trust_summary_names_remote_and_normalizes_origin() {
         Some("Agents may work here (upstream, with forks)")
     );
 }
+
+#[test]
+fn a_computer_on_0_11_3_reads_a_closed_check_and_an_open_one_it_wrote() {
+    let check = |agents| CheckSpec {
+        command: "make".into(),
+        agents,
+        ..Default::default()
+    };
+    let closed = json!(check(Agents::Closed));
+    assert_eq!(closed["agents"], "off");
+    assert_eq!(
+        serde_json::from_value::<CheckSpec>(closed).unwrap(),
+        check(Agents::Closed)
+    );
+    let old = json!({"command": "make", "agents": "off"});
+    assert_eq!(
+        serde_json::from_value::<CheckSpec>(old).unwrap(),
+        check(Agents::Start)
+    );
+}

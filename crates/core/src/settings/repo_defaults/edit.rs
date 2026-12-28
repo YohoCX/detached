@@ -4,7 +4,7 @@ use crate::council::marks::{self, Council, Mark};
 use crate::error::Result;
 use crate::git::pull;
 use crate::processes::{self, Definition, gate};
-use crate::secrets;
+use crate::secrets::{self, Profiles};
 use crate::sessions::tasks::Goes;
 use crate::settings::Settings;
 use crate::skills;
@@ -175,7 +175,8 @@ fn edit_own(core: &AppState, workspace: &str, repo: &str, edit: ExceptionEdit) -
                 own.skills = Some(skills().toggled(key, on)).filter(|v| *v != base.skills);
             }
             ExceptionEdit::EnvironmentsOff => {
-                (own.alone, own.environments) = (!base.environments.is_empty(), None);
+                own.alone = !base.environments.is_empty();
+                own.environments = own.alone.then(Profiles::new);
             }
             ExceptionEdit::EnvironmentsDefault => (own.alone, own.environments) = (false, None),
             ExceptionEdit::ResetAll => *own = RepoException::default(),

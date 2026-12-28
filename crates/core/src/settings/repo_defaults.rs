@@ -48,15 +48,54 @@ impl<T> Resolved<T> {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(from = "SavedCheck", into = "SavedCheck")]
 pub struct CheckSpec {
     pub command: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub folder: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
-    #[serde(default)]
     pub agents: Agents,
+}
+
+/// A check as Settings have it: without `closed`, "off" is what nobody chose up to 0.11.3.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct SavedCheck {
+    command: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    folder: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile: Option<String>,
+    agents: Agents,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    closed: bool,
+}
+
+impl From<SavedCheck> for CheckSpec {
+    fn from(saved: SavedCheck) -> Self {
+        let unset = saved.agents == Agents::Closed && !saved.closed;
+        Self {
+            command: saved.command,
+            folder: saved.folder,
+            profile: saved.profile,
+            agents: if unset {
+                Agents::default()
+            } else {
+                saved.agents
+            },
+        }
+    }
+}
+
+impl From<CheckSpec> for SavedCheck {
+    fn from(spec: CheckSpec) -> Self {
+        Self {
+            command: spec.command,
+            folder: spec.folder,
+            profile: spec.profile,
+            agents: spec.agents,
+            closed: spec.agents == Agents::Closed,
+        }
+    }
 }
 
 impl CheckSpec {
@@ -492,7 +531,9 @@ pub(crate) fn set_environments(
     let names = (!names.is_empty()).then_some(names);
     if let Some(repo) = repo {
         let own = ws.exceptions.entry(repo.to_owned()).or_default();
-        (own.alone, own.environments) = (own.is_alone(), names);
+        own.alone = own.is_alone();
+        // An empty one says so to 0.11.3.
+        own.environments = names.or_else(|| own.alone.then(Profiles::new));
         if own.is_empty() {
             ws.exceptions.remove(repo);
         }

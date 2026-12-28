@@ -49,6 +49,8 @@ encrypted (ChaCha20-Poly1305).
 - A value whose name Settings do not have is never read. `prune` drops those of a workspace after
   an exception or the workspace went.
 - `RepoException.alone` (an empty `environments` in 0.11.3) keeps out what the workspace shares.
+- A computer on 0.11.3 still sends `SaveOverride`: a repository's goes to its workspace's level, a
+  checkout's is refused in words.
 - Up to 0.11.3 one repository's values had one key for all workspaces; `adopt` moves them at start.
   What was set for a repository in all workspaces or for one checkout is not read.
 - Profile names are letters, digits, `.`, `_`, `-`; variable names are shell identifiers; values

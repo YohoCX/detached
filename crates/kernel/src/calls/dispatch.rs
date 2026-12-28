@@ -52,9 +52,9 @@ pub(super) fn dispatch_write(
             crate::agents::open_terminal(cwd, id, install, scope, cx)
         }
         Call::EditEnv(edit) => {
-            let core = crate::core(cx).clone();
+            let (core, ws) = (crate::core(cx).clone(), scope.workspace.clone());
             blocking::run(cx, move || {
-                crate::secrets::edit(&core, edit).map(|()| Reply::Written)
+                crate::secrets::edit(&core, &ws, edit).map(|()| Reply::Written)
             })
         }
         Call::EditFinish(edit) => {

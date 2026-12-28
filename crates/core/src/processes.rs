@@ -26,18 +26,22 @@ pub use crate::redact::REDACTED;
 pub(crate) use crate::redact::{redact_str, redactions};
 use lines::Lines;
 
-/// What is left to agents of a process: all of it until a person closes it.
+/// What is left to agents of a process: all of it until a person closes it. In a file "off" is what
+/// nobody chose up to 0.11.3, and a person's is `CLOSED`; a computer on 0.11.3 is told "off".
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Agents {
+    #[serde(rename = "off", alias = "closed")]
     Closed,
     /// Read its log.
     Read,
-    /// Also start, stop and restart it. Up to 0.11.3 "off" stood in every file nobody had set.
+    /// Also start, stop and restart it.
     #[default]
-    #[serde(alias = "off")]
     Start,
 }
+
+const UNSET: &str = "agents = \"off\"\n";
+const CLOSED: &str = "agents = \"closed\"\n";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -147,11 +151,20 @@ pub(crate) fn load(item: &Item) -> std::result::Result<Definition, Unusable> {
     let (files, links) = store::read(&item.path, false)?;
     match files.get(Path::new("")) {
         Some(text) if store::hash(&files, &links) == item.hash => {
-            toml::from_slice(text).map_err(|e| Unusable::Broken(misread(&item.name, text, &e)))
+            from_file(text).map_err(|e| Unusable::Broken(misread(&item.name, text, &e)))
         }
         Some(_) => Err(Unusable::Broken("It changed while loading.".into())),
         None => Err(Unusable::Broken("A definition is one file.".into())),
     }
+}
+
+fn from_file(text: &[u8]) -> std::result::Result<Definition, toml::de::Error> {
+    let mut def: Definition = toml::from_slice(text)?;
+    let words: toml::Table = toml::from_slice(text)?;
+    if words.get("agents").and_then(|word| word.as_str()) == Some("off") {
+        def.agents = Agents::default();
+    }
+    Ok(def)
 }
 
 /// The error in one line, without the drawing of the text it stands in.
@@ -174,7 +187,11 @@ pub fn entry<'a>(state: &AppState, repo: impl Into<At<'a>>, name: &str) -> Resul
 
 fn definition_file(def: &Definition) -> Result<store::Files> {
     check(def)?;
-    let text = toml::to_string(def).map_err(|e| Error::Other(e.to_string()))?;
+    let mut text = toml::to_string(def).map_err(|e| Error::Other(e.to_string()))?;
+    // The last field, so nothing of the command can be taken for it.
+    if let Some(rest) = text.strip_suffix(UNSET) {
+        text = format!("{rest}{CLOSED}");
+    }
     Ok([(PathBuf::new(), text.into_bytes())].into())
 }
 

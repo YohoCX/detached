@@ -282,10 +282,18 @@ fn a_process_is_open_to_agents_until_a_person_closes_it() {
         ("agents = \"read\"", Agents::Read),
         ("agents = \"closed\"", Agents::Closed),
     ] {
-        let def: Definition = toml::from_str(&format!("command = \"make\"\n{line}")).unwrap();
+        let def = from_file(format!("command = \"make\"\n{line}").as_bytes()).unwrap();
         assert_eq!(def.agents, agents, "{line}");
-        let again = toml::from_str::<Definition>(&toml::to_string(&def).unwrap());
-        assert_eq!(again.unwrap(), def, "{line}");
+        let named = Definition {
+            name: "web".into(),
+            ..def.clone()
+        };
+        let files = definition_file(&named).unwrap();
+        assert_eq!(from_file(&files[Path::new("")]).unwrap(), def, "{line}");
+        // The words a computer on 0.11.3 knows.
+        let told = serde_json::to_value(agents).unwrap();
+        assert!(["off", "read", "start"].contains(&told.as_str().unwrap()));
+        assert_eq!(serde_json::from_value::<Agents>(told).unwrap(), agents);
         assert_eq!(def.allows(Agents::Start).is_ok(), agents == Agents::Start);
         assert_eq!(def.allows(Agents::Read).is_ok(), agents != Agents::Closed);
     }

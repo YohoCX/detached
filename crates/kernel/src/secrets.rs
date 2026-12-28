@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use detached_core::error::Result;
+use detached_core::error::{Error, Result};
 use detached_core::secrets::{self, Level, Place, Profiles};
 use detached_core::state::AppState;
 use gpui::{App, Entity};
@@ -19,6 +19,13 @@ pub enum EnvEdit {
         new: bool,
     },
     RemoveProfile(String),
+    /// Of 0.11.3 alone, which had one for a repository in all workspaces and one for a checkout.
+    SaveOverride {
+        checkout: String,
+        scope: OldScope,
+        profile: String,
+        vars: Vec<(String, String)>,
+    },
     /// Shared by the workspace's repositories; without variables it goes.
     SaveShared {
         workspace: String,
@@ -36,6 +43,12 @@ pub enum EnvEdit {
         #[serde(default)]
         new: bool,
     },
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum OldScope {
+    Repository,
+    Worktree,
 }
 
 impl EnvEdit {
@@ -66,13 +79,30 @@ impl EnvEdit {
     }
 }
 
-pub(crate) fn edit(core: &AppState, edit: EnvEdit) -> Result<()> {
+pub(crate) fn edit(core: &AppState, workspace: &str, edit: EnvEdit) -> Result<()> {
     let (place, profile, vars, new) = match edit {
         EnvEdit::RemoveProfile(profile) => {
             return secrets::remove(core, &Place::Everywhere, &profile);
         }
         EnvEdit::SaveProfile { profile, vars, new } => {
             return secrets::save_in(core, &Place::Everywhere, &profile, &vars, new);
+        }
+        EnvEdit::SaveOverride {
+            scope: OldScope::Worktree,
+            ..
+        } => {
+            let says =
+                "A checkout has no environments of its own any more. Set them for its repository.";
+            return Err(Error::Other(says.into()));
+        }
+        EnvEdit::SaveOverride {
+            checkout,
+            profile,
+            vars,
+            ..
+        } => {
+            let place = Place::repository(&core.get_settings(), workspace, checkout.as_ref())?;
+            (place, profile, vars, false)
         }
         EnvEdit::SaveShared {
             workspace,
@@ -135,7 +165,6 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use detached_core::accounts::store::{MemoryStore, TokenStore};
-    use detached_core::error::Error;
     use detached_core::git::testutil::Sandbox;
     use gpui::TestAppContext;
 
@@ -255,6 +284,16 @@ mod tests {
             secrets::values_for(&core, "dev", &tree).unwrap()[1].1,
             "9100"
         );
+        // As 0.11.3 says it.
+        let old = |scope: &str, port: &str| -> EnvEdit {
+            serde_json::from_value(serde_json::json!({"SaveOverride": {
+                "checkout": tree_path, "scope": scope, "profile": "dev", "vars": [["PORT", port]],
+            }}))
+            .unwrap()
+        };
+        write(cx, old("Repository", "9300")).unwrap();
+        assert_eq!(read(cx, tree_path.clone()).unwrap()[0]["dev"], ["PORT"]);
+        assert!(write(cx, old("Worktree", "1")).is_err());
         write(cx, save(&[], false)).unwrap();
         assert!(read(cx, tree_path).unwrap()[0].is_empty());
         write(cx, EnvEdit::RemoveProfile("dev".into())).unwrap();
