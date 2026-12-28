@@ -12,7 +12,7 @@ use detached_core::host::{Act, ForgeAct, ForgeOp};
 use detached_core::said::{NO_REMOTE, Setup};
 use detached_core::state::AppState;
 use detached_core::types::{
-    CreateMr, ForgeHosts, JobAction, MergeMethod, MrAction, NewMr, PipelineAction, Project,
+    CreateMr, ForgeHosts, JobAction, MergeRequest, MrAction, NewMr, PipelineAction, Project,
     RunPipeline,
 };
 use futures::channel::oneshot;
@@ -62,29 +62,17 @@ enum Prepared {
         source: NewMr,
         card: Tool,
     },
-    CommentMr {
+    Mr {
+        /// The one it was asked for: the repository may have another by the time of the answer.
         project: Project,
         mr: u64,
-        body: String,
+        action: MrAction,
+        danger: Option<Danger>,
         card: Tool,
     },
     CommentIssue {
         issue: u64,
         body: String,
-        card: Tool,
-    },
-    Reply {
-        project: Project,
-        mr: u64,
-        reply_to: String,
-        body: String,
-        card: Tool,
-    },
-    Resolve {
-        project: Project,
-        mr: u64,
-        thread_id: String,
-        resolved: bool,
         card: Tool,
     },
     RetryJob {
@@ -103,66 +91,32 @@ enum Prepared {
         danger: Option<Danger>,
         card: Tool,
     },
-    Approve {
-        project: Project,
-        mr: u64,
-        head_sha: String,
-        danger: Danger,
-        card: Tool,
-    },
-    Merge {
-        project: Project,
-        mr: u64,
-        method: MergeMethod,
-        delete_source_branch: bool,
-        head_sha: String,
-        danger: Danger,
-        card: Tool,
-    },
-}
-
-#[derive(Debug)]
-enum HookEvent {
-    Opened(Box<detached_core::types::MergeRequest>),
-    Merged { project: Project, number: u64 },
 }
 
 impl Prepared {
     fn card(&self) -> Tool {
         match self {
             Prepared::OpenMr { card, .. }
-            | Prepared::CommentMr { card, .. }
+            | Prepared::Mr { card, .. }
             | Prepared::CommentIssue { card, .. }
-            | Prepared::Reply { card, .. }
-            | Prepared::Resolve { card, .. }
             | Prepared::RetryJob { card, .. }
             | Prepared::CancelPipeline { card, .. }
-            | Prepared::RunPipeline { card, .. }
-            | Prepared::Approve { card, .. }
-            | Prepared::Merge { card, .. } => card.clone(),
+            | Prepared::RunPipeline { card, .. } => card.clone(),
         }
     }
 
     fn danger(&self) -> Option<Danger> {
         match self {
-            Prepared::Approve { danger, .. } | Prepared::Merge { danger, .. } => {
-                Some(danger.clone())
-            }
-            Prepared::RetryJob { danger, .. } | Prepared::RunPipeline { danger, .. } => {
-                danger.clone()
-            }
+            Prepared::Mr { danger, .. }
+            | Prepared::RetryJob { danger, .. }
+            | Prepared::RunPipeline { danger, .. } => danger.clone(),
             _ => None,
         }
     }
 
     fn invalidation(&self, repo: String) -> Option<On> {
         match self {
-            Prepared::OpenMr { .. }
-            | Prepared::CommentMr { .. }
-            | Prepared::Reply { .. }
-            | Prepared::Resolve { .. }
-            | Prepared::Approve { .. }
-            | Prepared::Merge { .. } => Some(On::Mrs(repo)),
+            Prepared::OpenMr { .. } | Prepared::Mr { .. } => Some(On::Mrs(repo)),
             Prepared::RetryJob { .. }
             | Prepared::CancelPipeline { .. }
             | Prepared::RunPipeline { .. } => Some(On::Pipelines(repo)),
@@ -191,135 +145,77 @@ fn prepare_act(
     }
 }
 
-fn mr_act(
-    core: &AppState,
-    repo_path: &str,
-    project: &Project,
-    mr: u64,
-    action: MrAction,
-) -> std::result::Result<(), String> {
-    detached_core::api::mr_action_on(core, repo_path, project, mr, &action)
-        .map_err(|e| e.to_string())
-}
-
+/// `opened` takes the merge request it made.
 fn run_prepared(
     core: &AppState,
     repo_path: &str,
     prep: Prepared,
-) -> std::result::Result<(Value, Option<HookEvent>), String> {
+    opened: &mut Option<MergeRequest>,
+) -> std::result::Result<Value, String> {
     let path = Path::new(repo_path);
     match prep {
         Prepared::OpenMr { input, source, .. } => {
             core_forge::check_pushed(core, path).map_err(|e| e.to_string())?;
             let mr = detached_core::api::create_mr_from(core, repo_path, &input, &source)
                 .map_err(|e| e.to_string())?;
-            let out = json!({
-                "id": mr.number, "title": mr.title, "url": mr.web_url,
-                "sourceBranch": mr.source_branch, "targetBranch": mr.target_branch,
+            let said = json!({
+                "id": mr.number,
+                "title": mr.title,
+                "url": mr.web_url,
+                "sourceBranch": mr.source_branch,
+                "targetBranch": mr.target_branch,
                 "draft": mr.draft,
             });
-            Ok((out, Some(HookEvent::Opened(Box::new(mr)))))
+            *opened = Some(mr);
+            Ok(said)
         }
-        Prepared::CommentMr {
-            project, mr, body, ..
+        Prepared::Mr {
+            project,
+            mr,
+            action,
+            ..
         } => {
-            mr_act(core, repo_path, &project, mr, MrAction::Comment { body })?;
-            Ok((json!({"ok": true, "mr": mr}), None))
+            detached_core::api::mr_action_on(core, repo_path, &project, mr, &action)
+                .map_err(|e| e.to_string())?;
+            let mut said = json!({"ok": true, "mr": mr});
+            match action {
+                MrAction::Resolve { resolved, .. } => said["resolved"] = json!(resolved),
+                MrAction::Approve { .. } => said["approved"] = json!(true),
+                MrAction::Merge {
+                    delete_source_branch,
+                    ..
+                } => {
+                    said["merged"] = json!(true);
+                    said["deleteSourceBranch"] = json!(delete_source_branch);
+                }
+                _ => {}
+            }
+            Ok(said)
         }
         Prepared::CommentIssue { issue, body, .. } => {
             core_forge::comment_issue(core, path, issue, &body).map_err(|e| e.to_string())?;
-            Ok((json!({"ok": true, "issue": issue}), None))
-        }
-        Prepared::Reply {
-            project,
-            mr,
-            reply_to,
-            body,
-            ..
-        } => {
-            mr_act(
-                core,
-                repo_path,
-                &project,
-                mr,
-                MrAction::Reply { reply_to, body },
-            )?;
-            Ok((json!({"ok": true, "mr": mr}), None))
-        }
-        Prepared::Resolve {
-            project,
-            mr,
-            thread_id,
-            resolved,
-            ..
-        } => {
-            let action = MrAction::Resolve {
-                thread_id,
-                resolved,
-            };
-            mr_act(core, repo_path, &project, mr, action)?;
-            Ok((json!({"ok": true, "mr": mr, "resolved": resolved}), None))
+            Ok(json!({"ok": true, "issue": issue}))
         }
         Prepared::RetryJob { project, job, .. } => {
             core_forge::job_action(core, path, &project, job, JobAction::Retry)
                 .map_err(|e| e.to_string())?;
-            Ok((json!({"ok": true, "job": job}), None))
+            Ok(json!({"ok": true, "job": job}))
         }
         Prepared::CancelPipeline {
             project, pipeline, ..
         } => {
             core_forge::pipeline_action(core, path, &project, pipeline, PipelineAction::Cancel)
                 .map_err(|e| e.to_string())?;
-            Ok((json!({"ok": true, "pipeline": pipeline}), None))
+            Ok(json!({"ok": true, "pipeline": pipeline}))
         }
         Prepared::RunPipeline { input, .. } => {
             let p = core_forge::run_pipeline(core, path, &input).map_err(|e| e.to_string())?;
-            Ok((
-                json!({"id": p.id, "ref": p.ref_, "sha": p.sha, "url": p.web_url}),
-                None,
-            ))
-        }
-        Prepared::Approve {
-            project,
-            mr,
-            head_sha,
-            ..
-        } => {
-            mr_act(
-                core,
-                repo_path,
-                &project,
-                mr,
-                MrAction::Approve { head_sha },
-            )?;
-            Ok((json!({"ok": true, "mr": mr, "approved": true}), None))
-        }
-        Prepared::Merge {
-            project,
-            mr,
-            method,
-            delete_source_branch,
-            head_sha,
-            ..
-        } => {
-            let action = MrAction::Merge {
-                method,
-                delete_source_branch,
-                auto_merge: false,
-                head_sha,
-            };
-            mr_act(core, repo_path, &project, mr, action)?;
-            let out = json!({
-                "ok": true, "mr": mr, "merged": true,
-                "deleteSourceBranch": delete_source_branch,
-            });
-            Ok((
-                out,
-                Some(HookEvent::Merged {
-                    project,
-                    number: mr,
-                }),
-            ))
+            Ok(json!({
+                "id": p.id,
+                "ref": p.ref_,
+                "sha": p.sha,
+                "url": p.web_url,
+            }))
         }
     }
 }
@@ -362,6 +258,15 @@ pub(crate) fn act(
             let card = prep.card();
             let danger = prep.danger();
             let on = prep.invalidation(repo_path.clone());
+            let merges = match &prep {
+                Prepared::Mr {
+                    project,
+                    mr,
+                    action: MrAction::Merge { .. },
+                    ..
+                } => Some((project.clone(), *mr)),
+                _ => None,
+            };
             let (said, answer) = oneshot::channel();
             let reply = Reply::new(move |a| _ = said.send(a));
             cx.update(|cx| {
@@ -385,25 +290,28 @@ pub(crate) fn act(
             }
             let core = cx.update(|cx| crate::core(cx).clone());
             let exec_path = repo_path.clone();
-            let result = cx
-                .update(|cx| blocking::run(cx, move || run_prepared(&core, &exec_path, prep)))
-                .await;
-            let (value, hook) = result?;
-            cx.update(|cx| {
-                let ws = &scope.workspace;
-                match hook {
-                    Some(HookEvent::Opened(mr)) => crate::hooks::mr_opened(ws, &repo_path, &mr, cx),
-                    Some(HookEvent::Merged { project, number }) => {
-                        crate::hooks::mr_merged(ws, &repo_path, &project, number, cx);
+            let run = move || {
+                let mut opened = None;
+                let result = run_prepared(&core, &exec_path, prep, &mut opened);
+                (result, opened)
+            };
+            let (result, opened) = cx.update(|cx| blocking::run(cx, run)).await;
+            if result.is_ok() {
+                cx.update(|cx| {
+                    let ws = &scope.workspace;
+                    if let Some(mr) = opened {
+                        crate::hooks::mr_opened(ws, &repo_path, &mr, cx);
                     }
-                    None => {}
-                }
-                if let Some(on) = on {
-                    invalidate::publish(cx, &scope, [on].into());
-                }
-                me.update(cx, |s, cx| s.acted(Act::Forge(Box::new(act)), cx));
-            });
-            Ok(value)
+                    if let Some((project, mr)) = merges {
+                        crate::hooks::mr_merged(ws, &repo_path, &project, mr, cx);
+                    }
+                    if let Some(on) = on {
+                        invalidate::publish(cx, &scope, [on].into());
+                    }
+                    me.update(cx, |s, cx| s.acted(Act::Forge(Box::new(act)), cx));
+                });
+            }
+            result
         },
     )
 }

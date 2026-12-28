@@ -15,7 +15,7 @@ use crate::types::VerifyResult;
 pub use crate::jira::{
     Assignee, JiraAvatar as Avatar, JiraComment as Comment, JiraIssue as Issue,
     JiraPerson as Person, JiraTransition as Transition, JiraUserField as UserField, StatusCategory,
-    branch_name, extract_keys, issue_brief, resolve_transition, transition_target,
+    branch_name, extract_keys, issue_brief, resolve_transition,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

@@ -195,29 +195,28 @@ fn noted(
         name: sessions::get(core, ws, id)?.name,
     };
     let key = job.key();
-    let summary = Summary {
-        goal: or(&act.goal, draft.goal),
-        outcome: act.result.clone(),
-        checks: act.checks.clone(),
-        remaining: or(&act.remaining, draft.remaining),
-    };
     let begin = Edit::Begin {
         target: Target::Session(id.to_owned()),
-        summary: summary.clone(),
+        summary: Summary {
+            goal: or(&act.goal, draft.goal),
+            outcome: act.result.clone(),
+            checks: act.checks.clone(),
+            remaining: or(&act.remaining, draft.remaining),
+        },
         jobs: vec![job],
     };
-    let record = log::edit(core, ws, begin)?.id;
+    let record = log::edit(core, ws, begin)?;
     let done = finish();
     let edit = match &done {
         Ok(_) => Edit::Record {
-            id: record,
+            id: record.id,
             key,
             outcome: Outcome::Confirmed("Moved to History".into()),
         },
-        Err(_) => Edit::Drop { id: record },
+        Err(_) => Edit::Drop { id: record.id },
     };
     log::edit(core, ws, edit)?;
-    done.map(|outcome| (outcome, summary))
+    done.map(|outcome| (outcome, record.summary))
 }
 
 fn unsaved() -> Danger {

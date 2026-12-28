@@ -5,7 +5,7 @@ use detached_core::backend::{self, Tool};
 use detached_core::forge as core_forge;
 use detached_core::host::{ForgeAct, ForgeOp};
 use detached_core::state::AppState;
-use detached_core::types::{CreateMr, MergeMethod, MrState, Project, RunPipeline};
+use detached_core::types::{CreateMr, MergeMethod, MrAction, MrState, Project, RunPipeline};
 use serde_json::{Value, json};
 
 use super::{ACT_KIND, Prepared};
@@ -151,17 +151,11 @@ pub(super) fn comment(
     let body = need_body(act)?;
     match (act.mr.filter(|&n| n > 0), act.issue.filter(|&n| n > 0)) {
         (Some(mr), None) => {
-            let project = core_forge::mr_project(core, path).map_err(|e| e.to_string())?;
             let card = forge_card(
                 format!("comment on MR #{mr}"),
                 json!({"op": "comment", "repo": repo_path, "mr": format!("#{mr}"), "body": body}),
             );
-            Ok(Prepared::CommentMr {
-                project,
-                mr,
-                body,
-                card,
-            })
+            request(core, path, mr, MrAction::Comment { body }, card)
         }
         (None, Some(issue)) => {
             let card = forge_card(
@@ -183,7 +177,6 @@ pub(super) fn reply(
     let mr = need_mr(act)?;
     let thread = need_thread(act)?;
     let body = need_body(act)?;
-    let project = core_forge::mr_project(core, path).map_err(|e| e.to_string())?;
     let threads = core_forge::mr_threads(core, path, mr).map_err(|e| e.to_string())?;
     let found = threads
         .into_iter()
@@ -196,11 +189,23 @@ pub(super) fn reply(
         format!("reply on MR #{mr}"),
         json!({"op": "reply", "repo": repo_path, "mr": format!("#{mr}"), "thread": found.id, "body": body}),
     );
-    Ok(Prepared::Reply {
-        project,
+    let reply_to = found.reply_to;
+    request(core, path, mr, MrAction::Reply { reply_to, body }, card)
+}
+
+/// What needs no answer from the owner.
+fn request(
+    core: &AppState,
+    path: &Path,
+    mr: u64,
+    action: MrAction,
+    card: Tool,
+) -> Result<Prepared, String> {
+    Ok(Prepared::Mr {
+        project: core_forge::mr_project(core, path).map_err(|e| e.to_string())?,
         mr,
-        reply_to: found.reply_to,
-        body,
+        action,
+        danger: None,
         card,
     })
 }
@@ -213,20 +218,17 @@ pub(super) fn resolve(
 ) -> Result<Prepared, String> {
     let mr = need_mr(act)?;
     let thread_id = need_thread(act)?;
-    let project = core_forge::mr_project(core, path).map_err(|e| e.to_string())?;
     let resolved = act.op == ForgeOp::Resolve;
     let verb = if resolved { "resolve" } else { "unresolve" };
     let card = forge_card(
         format!("{verb} thread {thread_id} on MR #{mr}"),
         json!({"op": act.op.as_str(), "repo": repo_path, "mr": format!("#{mr}"), "thread": thread_id}),
     );
-    Ok(Prepared::Resolve {
-        project,
-        mr,
+    let action = MrAction::Resolve {
         thread_id,
         resolved,
-        card,
-    })
+    };
+    request(core, path, mr, action, card)
 }
 
 pub(super) fn retry_job(
@@ -379,11 +381,13 @@ pub(super) fn approve(
         "approve merge requests",
         "It approves in your name",
     );
-    Ok(Prepared::Approve {
-        danger: danger.repo(&asks::repository(core, path)),
+    Ok(Prepared::Mr {
         project: m.target_project,
         mr,
-        head_sha: m.head_sha,
+        action: MrAction::Approve {
+            head_sha: m.head_sha,
+        },
+        danger: Some(danger.repo(&asks::repository(core, path))),
         card,
     })
 }
@@ -433,13 +437,16 @@ pub(super) fn merge(
         "Merge #{mr} {} ({} → {into})",
         m.title, m.source_branch
     ));
-    Ok(Prepared::Merge {
-        danger,
+    Ok(Prepared::Mr {
         project: m.target_project,
         mr,
-        method,
-        delete_source_branch,
-        head_sha: m.head_sha,
+        action: MrAction::Merge {
+            method,
+            delete_source_branch,
+            auto_merge: false,
+            head_sha: m.head_sha,
+        },
+        danger: Some(danger),
         card,
     })
 }

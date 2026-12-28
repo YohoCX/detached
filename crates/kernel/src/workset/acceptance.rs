@@ -306,7 +306,39 @@ pub(crate) fn start(
             let results = done.await;
             cx.update(|cx| {
                 for (row, action, outcome) in &results {
-                    finish_row(&scope, failed, row, action, outcome, cx);
+                    invalidate::status_in(cx, &scope, &row.checkout).detach();
+                    if matches!(action, Action::Check) {
+                        invalidate::checked(cx, &scope, &row.checkout);
+                    }
+                    if matches!(action, Action::Merge | Action::Rebase | Action::Push) {
+                        invalidate::status_in(cx, &scope, &row.repo).detach();
+                        if let Some(target) =
+                            row.target_checkout().filter(|p| *p != row.repo.as_str())
+                        {
+                            invalidate::status_in(cx, &scope, target).detach();
+                        }
+                    }
+                    if let Outcome::Published(Ok(mr)) = outcome {
+                        crate::hooks::mr_opened(&scope.workspace, &row.checkout, mr, cx);
+                    }
+                    if matches!(outcome, Outcome::Published(_)) {
+                        invalidate::publish(cx, &scope, [On::Mrs(row.checkout.clone())].into());
+                    }
+                    if let (Some(failed), Outcome::Failed(e)) = (failed, outcome) {
+                        let name = Workspace::get(cx).name_of_in(&scope, &row.repo);
+                        Activity::global(cx).update(cx, |a, cx| {
+                            a.notify_with_details(
+                                Notice {
+                                    level: Level::Error,
+                                    title: format!("{failed} {name}"),
+                                    body: Some(detached_core::git::error_summary(e)),
+                                    ..Notice::default()
+                                },
+                                Some(e.clone()),
+                                cx,
+                            )
+                        });
+                    }
                 }
                 run.update(cx, |r, cx| {
                     for (row, action, outcome) in results {
@@ -324,48 +356,6 @@ pub(crate) fn start(
             Ok(())
         },
     )
-}
-
-fn finish_row(
-    scope: &ScopeId,
-    failed: Option<&str>,
-    row: &Selection,
-    action: &Action,
-    outcome: &Outcome,
-    cx: &mut App,
-) {
-    invalidate::status_in(cx, scope, &row.checkout).detach();
-    if matches!(action, Action::Check) {
-        invalidate::checked(cx, scope, &row.checkout);
-    }
-    if matches!(action, Action::Merge | Action::Rebase | Action::Push) {
-        invalidate::status_in(cx, scope, &row.repo).detach();
-        if let Some(target) = row.target_checkout().filter(|p| *p != row.repo.as_str()) {
-            invalidate::status_in(cx, scope, target).detach();
-        }
-    }
-    if let Outcome::Published(published) = outcome {
-        if let Ok(mr) = published {
-            crate::hooks::mr_opened(&scope.workspace, &row.checkout, mr, cx);
-        }
-        invalidate::publish(cx, scope, [On::Mrs(row.checkout.clone())].into());
-    }
-    if let (Some(failed), Outcome::Failed(e)) = (failed, outcome) {
-        let name = Workspace::get(cx).name_of_in(scope, &row.repo);
-        let title = format!("{failed} {name}");
-        Activity::global(cx).update(cx, |a, cx| {
-            a.notify_with_details(
-                Notice {
-                    level: Level::Error,
-                    title,
-                    body: Some(detached_core::git::error_summary(e)),
-                    ..Notice::default()
-                },
-                Some(e.clone()),
-                cx,
-            )
-        });
-    }
 }
 
 #[cfg(test)]

@@ -50,9 +50,7 @@ impl State {
                         board_name = Some(v);
                     }
                 }
-                "--omit-to-status" => {
-                    omit_to_status = true;
-                }
+                "--omit-to-status" => omit_to_status = true,
                 _ => {}
             }
         }
@@ -111,12 +109,12 @@ impl State {
     }
 
     fn transitions(&self) -> Value {
-        let status = |s: &'static str| if self.omit_to_status { "" } else { s };
+        let to = |status: &'static str| if self.omit_to_status { "" } else { status };
         json!([
-            {"id": "st_todo", "name": "Todo", "toStatus": status("Todo"), "toCategory": "todo"},
-            {"id": "st_prog", "name": "In Progress", "toStatus": status("In Progress"), "toCategory": "inProgress"},
-            {"id": "st_review", "name": "In Review", "toStatus": status("In Review"), "toCategory": "inProgress"},
-            {"id": "st_done", "name": "Done", "toStatus": status("Done"), "toCategory": "done"},
+            {"id": "st_todo", "name": "Todo", "toStatus": to("Todo"), "toCategory": "todo"},
+            {"id": "st_prog", "name": "In Progress", "toStatus": to("In Progress"), "toCategory": "inProgress"},
+            {"id": "st_review", "name": "In Review", "toStatus": to("In Review"), "toCategory": "inProgress"},
+            {"id": "st_done", "name": "Done", "toStatus": to("Done"), "toCategory": "done"},
         ])
     }
 
@@ -216,15 +214,10 @@ impl State {
                                 .is_some_and(|n| n.eq_ignore_ascii_case(to))
                             || t["toStatus"]
                                 .as_str()
-                                .is_some_and(|s| !s.is_empty() && s.eq_ignore_ascii_case(to))
+                                .is_some_and(|s| s.eq_ignore_ascii_case(to))
                     })
                     .ok_or_else(|| format!("Unknown transition {to:?}"))?;
-                let status = target["toStatus"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| target["name"].as_str())
-                    .unwrap()
-                    .to_string();
+                let status = target["name"].as_str().unwrap().to_string();
                 let category = target["toCategory"].as_str().unwrap().to_string();
                 let issue = self
                     .issues

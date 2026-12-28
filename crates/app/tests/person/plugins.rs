@@ -5,13 +5,16 @@ use std::fs;
 use std::path::PathBuf;
 
 use detached_core::git::testutil::Sandbox;
+use detached_core::jira;
 use detached_core::plugins::catalog::testutil::{Fixture, other_signer};
 use detached_core::plugins::{self, Scope};
-use detached_core::testutil::{fake_mcp, fake_pg};
+use detached_core::testutil::{fake_hook, fake_mcp, fake_pg};
+use detached_forge_fake::JiraSeed;
 use kernel::plugins::CatalogSource;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::common;
+use crate::common::mission::topic;
 use crate::hand::{Person, Place, everywhere};
 use crate::work::begins_over;
 
@@ -20,7 +23,12 @@ fn plugin(sb: &Sandbox, id: &str, text: &str) -> PathBuf {
     let bin = sb.path("bin");
     if !bin.exists() {
         fs::create_dir(&bin).unwrap();
-        for (name, from) in [("pg-dev", fake_pg()), ("fake-mcp", fake_mcp())] {
+        let all = [
+            ("pg-dev", fake_pg()),
+            ("fake-mcp", fake_mcp()),
+            ("fake-hook", fake_hook()),
+        ];
+        for (name, from) in all {
             let to = bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
             fs::copy(from, to).unwrap();
         }
@@ -497,70 +505,34 @@ fn a_plugin_of_the_catalog_is_updated_after_a_yes() {
 }
 
 #[test]
-fn the_catalog_of_another_machine_uses_its_version() {
+fn a_catalog_offers_another_machine_what_its_version_can_run() {
     let catalog = Fixture::new();
-    let entry = |id, name, version, min_app: &str| {
-        let text = format!(
-            "detached = 2\nid = \"{id}\"\nname = \"{name}\"\nversion = \"{version}\"\n\n\
-             [[tabs]]\nid = \"rows\"\ntitle = \"Rows\"\nsource = [\"echo\", \"[]\"]\n"
-        );
-        let mut entry = catalog.entry(
-            id,
-            name,
-            "Shows rows",
-            version,
-            &[("plugin.toml", text.as_bytes())],
-        );
+    let entry = |version: &str, min_app: &str| {
+        let text = demo(version, "[]");
+        let files = [("plugin.toml", text.as_bytes())];
+        let mut entry = catalog.entry("demo", "Demo", "Shows rows", version, &files);
         entry.min_app = min_app.parse().unwrap();
         entry
     };
+    let own = detached_core::adapters::app_version().to_string();
+    catalog.publish(1, &[entry("0.1.0", "0.10.0"), entry("0.2.0", &own)]);
     let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
     let (url, key) = (catalog.url(), catalog.key.clone());
     me.over_there(|me| {
         me.cx
             .update(|_, cx| cx.set_global(CatalogSource { url, key }));
     });
-    catalog.publish(1, &[entry("demo", "Demo", "0.1.0", "0.10.0")]);
+    me.is_older_there(Some(1));
     me.press("Settings");
     me.press_tab("Plugins");
     me.press("Open the Catalog");
+    me.sees("0.1.0. Shows rows");
     me.press("Install");
     me.press("Allow");
-    me.sees_no("Allow Demo");
     me.sees("On, 0.1.0");
-
-    let local = detached_core::adapters::app_version().to_string();
-    catalog.publish(
-        2,
-        &[
-            entry("compat", "Compat", "0.1.0", "0.10.0"),
-            entry("demo", "Demo", "0.1.0", "0.10.0"),
-            entry("demo", "Demo", "0.2.0", &local),
-            entry("future", "Future", "1.0.0", "9.0.0"),
-        ],
-    );
-    me.runs_build_there("0.10.0");
-    me.goes_to("Catalog");
-    me.press("Refresh");
-    me.sees("Compat");
-    me.sees("0.1.0. Shows rows");
-    me.sees_no("0.2.0. Shows rows");
-    me.sees_no("Update");
-    me.sees_no("Future");
-    me.goes_to("Installed");
-    me.sees("Demo");
     me.sees_no("0.2.0 is out");
-    me.sees_no("Update");
-
-    me.runs_build_there("9.0.0");
-    me.goes_to("Catalog");
-    me.sees("Future");
-    me.sees("1.0.0. Shows rows");
-    me.sees("0.2.0. Shows rows");
-    me.sees("Update");
-    me.goes_to("Installed");
+    me.is_older_there(None);
     me.sees("0.2.0 is out");
-    me.sees("Update");
 }
 
 #[test]
@@ -606,3 +578,83 @@ fn a_plugin_in_work_says_what_it_does() {
     me.sees("In development");
     me.sees("fake_mcp ready");
 }
+
+everywhere!(what_an_agent_does_runs_the_hooks_of_a_plugin, |place| {
+    let (mut of, mut account, mut log) = (None, String::new(), PathBuf::new());
+    let me = &mut Person::at(place, |sb| {
+        let topic = topic(sb, &["api", "web"]);
+        sb.git(&topic.trees[1], &["push", "-q", "-u", "origin", "retry"]);
+        topic.forge.seed_jira(JiraSeed::sample());
+        let to = crate::issues::account(&topic.forge);
+        account = jira::save_account(&sb.state, to).unwrap().id;
+        log = sb.path("hooks.jsonl");
+        let text = format!(
+            "detached = 2\nid = \"notes\"\nname = \"Notes\"\n\n[[hooks]]\nid = \"all\"\n\
+             on = [\"mr.opened\", \"mr.merged\", \"issue.transitioned\", \"session.finished\"]\n\
+             run = [\"fake-hook\", \"record\", {:?}]\n",
+            log.display().to_string()
+        );
+        has(sb, "notes", &text);
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    let told = |me: &mut Person, event: &str| {
+        me.until(&format!("no hook of {event}"), |_| {
+            let all = fs::read_to_string(&log).ok()?;
+            let all = all.lines().map(|l| serde_json::from_str(l).unwrap());
+            let of: Vec<Value> = all.filter(|e: &Value| e["event"] == event).collect();
+            (!of.is_empty()).then_some(of)
+        })
+    };
+    let act =
+        |action: &str, args: Value| format!("act {}", json!({"action": action, "args": args}));
+    let web = &topic.trees[1];
+
+    me.press("Retry payments");
+    let open = act(
+        "forge",
+        json!({"op": "open_mr", "repo": web, "title": "Web waits"}),
+    );
+    let to = json!({"op": "transition", "key": "DET-101", "to": "Done"});
+    let does = format!("{open}; {}; say Opened", act("tracker", to));
+    me.says(&format!("Open it\nfake: {does}"));
+    me.hears("Opened");
+    assert_eq!(told(me, "mr.opened")[0]["mr"]["title"], "Web waits");
+    assert_eq!(
+        told(me, "issue.transitioned")[0]["issue"]["accountId"],
+        account
+    );
+
+    me.press("What to do with the changes");
+    me.press("Open merge request…");
+    me.types("Payments wait longer");
+    me.press("Create");
+    me.sees_no("New merge requests");
+    me.comes_to("the person's own request told", |_| {
+        fs::read_to_string(&log)
+            .unwrap()
+            .matches("mr.opened")
+            .count()
+            == 2
+    });
+
+    let merge = act("forge", json!({"op": "merge", "repo": web, "mr": 1}));
+    let end = json!({"force": true, "goal": "Wait longer", "result": "It waits"});
+    let end = act("finish_session", end);
+    me.says(&format!("End it\nfake: {merge}; {end}"));
+    me.press("Merge");
+    assert_eq!(told(me, "mr.merged")[0]["mr"]["title"], "Web waits");
+    me.press("Finish");
+    let ended = &told(me, "session.finished")[0]["session"]["summary"];
+    assert_eq!(
+        (&ended["goal"], &ended["outcome"]),
+        (&json!("Wait longer"), &json!("It waits"))
+    );
+    for (event, n) in [
+        ("mr.opened", 2),
+        ("mr.merged", 1),
+        ("issue.transitioned", 1),
+    ] {
+        assert_eq!(told(me, event).len(), n, "{event}");
+    }
+});

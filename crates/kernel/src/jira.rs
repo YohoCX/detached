@@ -72,7 +72,8 @@ fn source_key(source: Option<&TrackerSource>) -> String {
 }
 
 pub fn sources(cx: &mut App, scope: Scope) -> Entity<Resource<Vec<TrackerInfo>>> {
-    let (key, on) = ("jira.sources".to_string(), vec![On::Jira, On::Plugins]);
+    let key = "jira.sources".to_string();
+    let on = vec![On::Jira, On::Plugins];
     resource::named(cx, scope, key, SOURCES_POLICY, on, move |scope, cx| {
         scope.jira_read(cx, JiraRead::Sources, |view| match view {
             JiraView::Sources(list) => Some(list),
@@ -82,7 +83,8 @@ pub fn sources(cx: &mut App, scope: Scope) -> Entity<Resource<Vec<TrackerInfo>>>
 }
 
 pub fn projects(cx: &mut App, scope: Scope) -> Entity<Resource<BTreeMap<String, TrackerSource>>> {
-    let (key, on) = ("jira.projects".to_string(), vec![On::Jira, On::Plugins]);
+    let key = "jira.projects".to_string();
+    let on = vec![On::Jira, On::Plugins];
     resource::named(cx, scope, key, PROJECTS_POLICY, on, move |scope, cx| {
         scope.jira_read(cx, JiraRead::Projects, |view| match view {
             JiraView::Projects(map) => Some(map),
@@ -98,7 +100,8 @@ pub fn search(
     query: String,
     cursor: Option<String>,
 ) -> Entity<Resource<SearchPage>> {
-    let (src, cur) = (source_key(source.as_ref()), cursor.as_deref().unwrap_or(""));
+    let src = source_key(source.as_ref());
+    let cur = cursor.as_deref().unwrap_or("");
     let key = format!("jira.search\0{src}\0{query}\0{cur}");
     let on = vec![On::Jira, On::Plugins];
     resource::named_for_view(cx, scope, key, SEARCH_POLICY, on, move |scope, cx| {
@@ -124,7 +127,8 @@ pub fn issue(
     source: Option<TrackerSource>,
     key: String,
 ) -> Entity<Resource<JiraIssueDetail>> {
-    let res_key = format!("jira.issue\0{}\0{key}", source_key(source.as_ref()));
+    let src = source_key(source.as_ref());
+    let res_key = format!("jira.issue\0{src}\0{key}");
     let on = vec![On::Jira, On::Plugins, On::JiraIssue(key.clone())];
     resource::named_for_view(cx, scope, res_key, ISSUE_POLICY, on, move |scope, cx| {
         scope.jira_read(
@@ -146,7 +150,8 @@ pub fn boards(
     scope: Scope,
     source: Option<TrackerSource>,
 ) -> Entity<Resource<JiraBoards>> {
-    let key = format!("jira.boards\0{}", source_key(source.as_ref()));
+    let src = source_key(source.as_ref());
+    let key = format!("jira.boards\0{src}");
     let on = vec![On::Jira, On::Plugins];
     resource::named(cx, scope, key, BOARDS_POLICY, on, move |scope, cx| {
         scope.jira_read(
@@ -254,15 +259,15 @@ fn prepare_act(core: &AppState, ws: Option<&str>, act: &TrackerAct) -> Result<Pr
                 tracker::get_issue(core, ws, None, key).map_err(|e| e.to_string())?;
             let tr =
                 tracker::resolve_transition(&detail.transitions, to).map_err(|e| e.to_string())?;
-            let to = tracker::transition_target(Some(&info.source), tr);
+            let target = info.source.target_of(tr);
             Ok(Prepared {
                 info,
                 op: PreparedOp::Transition {
                     key: detail.issue.key,
                     summary: detail.issue.summary,
                     from: detail.issue.status,
-                    to,
-                    to_status: tr.target_status().to_owned(),
+                    to: target,
+                    to_status: tr.leads_to().to_owned(),
                 },
             })
         }
@@ -474,7 +479,8 @@ pub(crate) fn act(
         };
         (at, s.workspace().clone())
     };
-    let (core, workspace) = (crate::core(cx).clone(), scope.workspace.clone());
+    let core = crate::core(cx).clone();
+    let workspace = scope.workspace.clone();
     let preview_act = act.clone();
     let prepared = blocking::run(cx, move || {
         let ws = (!workspace.is_empty()).then_some(workspace.as_str());
@@ -490,10 +496,9 @@ pub(crate) fn act(
                 if !me.read(cx).same_turn(Some(at)) {
                     return Err(CANCELLED.to_string());
                 }
+                let tool = act_card(&prepared);
                 let reply = Reply::new(move |a| _ = said.send(a));
-                me.update(cx, |s, cx| {
-                    s.ask_action(act_card(&prepared), None, reply, cx)
-                });
+                me.update(cx, |s, cx| s.ask_action(tool, None, reply, cx));
                 Ok(())
             })?;
             match answer.await {
@@ -501,18 +506,17 @@ pub(crate) fn act(
                 Ok(Answer::Reject) => return Err("Declined by the user.".into()),
                 _ => return Err(CANCELLED.into()),
             }
-            let transitioned = match (&prepared.op, &prepared.info.source) {
-                (PreparedOp::Transition { to, .. }, TrackerSource::Jira { account_id }) => {
-                    Some((Some(account_id.clone()), to.clone()))
-                }
-                (PreparedOp::Transition { to, .. }, _) => Some((None, to.clone())),
+            let id = prepared.info.source.account_id().map(str::to_owned);
+            let moved = match &prepared.op {
+                PreparedOp::Transition { to, .. } => Some(to.clone()),
                 _ => None,
             };
             let run = cx.update(|cx| {
                 if !me.read(cx).same_turn(Some(at)) {
                     return Err(CANCELLED.to_string());
                 }
-                let (core, ws) = (crate::core(cx).clone(), scope.workspace.clone());
+                let core = crate::core(cx).clone();
+                let ws = scope.workspace.clone();
                 Ok(blocking::run(cx, move || {
                     let ws = (!ws.is_empty()).then_some(ws.as_str());
                     apply_act(&core, ws, prepared)
@@ -520,14 +524,14 @@ pub(crate) fn act(
             })?;
             let (key, status) = run.await?;
             cx.update(|cx| {
-                if let Some((account_id, to)) = transitioned {
-                    let id = account_id.as_deref();
-                    crate::hooks::issue_transitioned(&scope.workspace, &key, &to, id, cx);
+                if let Some(to) = &moved {
+                    crate::hooks::issue_transitioned(&scope.workspace, &key, to, id.as_deref(), cx);
                 }
                 invalidate::publish(cx, &scope, [On::Jira, On::JiraIssue(key.clone())].into());
-                let recorded = match as_jira_alias {
-                    true => Act::Jira(act),
-                    false => Act::Tracker(act),
+                let recorded = if as_jira_alias {
+                    Act::Jira(act)
+                } else {
+                    Act::Tracker(act)
                 };
                 me.update(cx, |s, cx| s.acted(recorded, cx));
             });
