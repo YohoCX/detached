@@ -262,7 +262,7 @@ pub(super) fn save(
 
 pub(super) fn edit_settings(edit: FileSettingsEdit, cx: &App) -> Task<Result<Reply>> {
     let core = crate::core(cx).clone();
-    blocking::run(cx, move || {
+    blocking::save(cx, move || {
         match edit {
             FileSettingsEdit::Hidden { pattern, add } => files::change_hidden(&core, pattern, add)?,
             FileSettingsEdit::HideName(name) => files::hide(&core, &name)?,
