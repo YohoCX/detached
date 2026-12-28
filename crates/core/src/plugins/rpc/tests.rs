@@ -475,3 +475,27 @@ fn the_time_the_host_takes_is_not_the_plugins() {
     pool.call_with(&sb.state, &plugin, Cmd::Files(0), call, Some(&mut host))
         .unwrap();
 }
+
+/// Windows moves no folder that a program runs in.
+#[test]
+fn a_program_of_a_plugin_ends_before_its_folder_moves() {
+    let sb = Sandbox::new();
+    let plugin = install_fake_tracker(&sb, "moves", "");
+    let from = sb.path("src-moves");
+    for update in [true, false] {
+        let pool = &sb.state.plugin_rpc;
+        let answer = pool.call(&sb.state, &plugin, Cmd::Tracker, "tracker/pid", json!({}));
+        let pid = answer.unwrap()["pid"].as_u64().unwrap() as u32;
+        thread::scope(|s| {
+            // Nothing moves while the settings are locked.
+            let held = crate::settings::lock(&sb.state).unwrap();
+            let moved = s.spawn(|| match update {
+                true => plugins::update(&sb.state, &plugin, &from),
+                false => plugins::remove(&sb.state, &plugin),
+            });
+            crate::testutil::eventually("its program ended", || !crate::testutil::alive(pid));
+            drop(held);
+            moved.join().unwrap().unwrap();
+        });
+    }
+}
