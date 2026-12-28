@@ -694,6 +694,8 @@ pub fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 pub(crate) fn persist_atomic(mut tmp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
+    // Else a power cut leaves the new name on an empty file.
+    tmp.as_file().sync_all()?;
     // On Windows, replacing a file fails transiently while a reader or scanner holds it open.
     for delay in [5, 10, 20, 40, 80, 160, 160, 160] {
         match tmp.persist(path) {
