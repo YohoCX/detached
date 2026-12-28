@@ -91,18 +91,17 @@ everywhere!(a_terminal_closed_at_once_does_not_come_back, |place| {
     }
 });
 
-/// Such a shell tells the terminal nothing of its commands.
+// Such a shell tells the terminal nothing of its commands.
 #[cfg(unix)]
-#[test]
-fn a_tab_says_what_runs_in_a_plain_shell() {
-    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+everywhere!(a_tab_says_what_runs_in_a_plain_shell, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
     me.press("Terminal");
     me.types("sleep 60");
     me.key("enter");
     me.press_tab("sleep");
     me.key("ctrl-c");
     me.press_tab("api");
-}
+});
 
 #[cfg(unix)]
 #[test]

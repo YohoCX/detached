@@ -368,15 +368,16 @@ impl DocKind for TerminalDocs {
     }
 }
 
-/// What runs in the shell of a tab, as its machine last told.
+/// What runs in the shell of a tab: asked of this machine, else as last told.
 fn told(doc: &Doc, cx: &App) -> Option<Work> {
     let shell = shared::shell_of(doc)?;
     let w = Workspace::get(cx);
-    let scope = match shell.is_local() {
-        true => w.local_id(),
-        false => w.scope().id(),
-    };
-    kernel::pty::told(scope, &shell, cx)
+    if !shell.is_local() {
+        return kernel::pty::told(w.scope().id(), &shell, cx);
+    }
+    let here = Ptys::get(cx).processes(shell.id).filter(|p| p.busy());
+    here.map(|p| Work::Front(p.in_front()))
+        .or_else(|| kernel::pty::told(w.local_id(), &shell, cx))
 }
 
 struct UnavailableTerminal {
