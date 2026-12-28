@@ -2,6 +2,7 @@ use detached_core::api;
 use detached_core::asks::{self, Allowed, Row, Rule};
 use detached_core::chat_settings::PresetEdit;
 use detached_core::error::Result;
+use detached_core::secrets;
 use detached_core::settings::repo_defaults::{self, DefaultEdit, ExceptionEdit};
 use detached_core::settings::{Settings, WorkLimit};
 use detached_core::state::AppState;
@@ -46,6 +47,8 @@ pub enum SettingsEdit {
     Workers(WorkLimit),
     /// Whether agents ask before a row of the list.
     Asks(Row, Rule),
+    /// Whether agents may make and change environments.
+    AgentEnvironments(bool),
     /// Takes an `Always` back.
     AskAgain(Allowed),
     NewMissions(PresetEdit),
@@ -69,6 +72,7 @@ impl SettingsEdit {
     pub(super) fn level(&self) -> u32 {
         match self {
             Self::Asks(..) | Self::AskAgain(_) | Self::NewMissions(_) | Self::Price { .. } => 1,
+            Self::AgentEnvironments(_) => 2,
             _ => 0,
         }
     }
@@ -153,6 +157,7 @@ pub(super) fn edit(edit: SettingsEdit, cx: &App) -> Task<Result<Reply>> {
             }
             SettingsEdit::Workers(limit) => limit.save(&core)?,
             SettingsEdit::Asks(row, rule) => drop(asks::set_row(&core, row, rule)?),
+            SettingsEdit::AgentEnvironments(open) => secrets::set_open_to_agents(&core, open)?,
             SettingsEdit::AskAgain(allowed) => drop(asks::disallow(&core, &allowed)?),
             SettingsEdit::NewMissions(edit) => edit.save(&core)?,
             SettingsEdit::Price { model, price } => core.edit_usage_pricing(|p| match price {

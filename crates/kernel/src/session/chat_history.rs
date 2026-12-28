@@ -147,11 +147,11 @@ pub fn messages(updates: Vec<Update>) -> Vec<Item> {
             Update::Tool(tool) => {
                 if let Some(&i) = tools.get(&tool.id) {
                     if let Item::Tool(was) = &mut out[i] {
-                        was.update(*tool);
+                        was.update(tool.hidden());
                     }
                 } else {
                     tools.insert(tool.id.clone(), out.len());
-                    out.push(Item::Tool(*tool));
+                    out.push(Item::Tool(tool.hidden()));
                 }
             }
             Update::User(text) => match (out.last_mut(), without_news(&text)) {
@@ -174,6 +174,7 @@ pub fn messages(updates: Vec<Update>) -> Vec<Item> {
     out
 }
 
+/// What was said, without the values an agent set.
 pub(crate) fn read_transcript(
     core: &AppState,
     provider: &'static Provider,
@@ -181,7 +182,13 @@ pub(crate) fn read_transcript(
     id: &str,
 ) -> Result<Vec<Update>> {
     let spec = Spec::new(provider, repo, backend::Kind::Chat);
-    backend_for(core, provider).transcript(core, &spec, id)
+    let mut updates = backend_for(core, provider).transcript(core, &spec, id)?;
+    for update in &mut updates {
+        if let Update::Tool(tool) = update {
+            **tool = std::mem::take(&mut **tool).hidden();
+        }
+    }
+    Ok(updates)
 }
 
 pub fn transcript<T: Send + 'static>(

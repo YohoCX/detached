@@ -8,7 +8,6 @@ use detached_core::error::Error;
 use detached_core::host::Op;
 use detached_core::processes::{Definition, Entry, Unusable, gate, scripts::Candidate};
 use detached_core::secrets::{self, Profiles};
-use detached_core::settings::repo_defaults;
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, ClickEvent, Context, Div, ElementId, EntityId,
@@ -395,18 +394,18 @@ impl Processes {
 
     fn profiles(&self, cx: &App) -> Profiles {
         let settings = Settings::in_scope(cx, self.scope.id());
-        let mut profiles: Profiles = settings
-            .and_then(|s| s.block(secrets::BLOCK))
-            .unwrap_or_default();
-        let shared = settings.zip(self.repo.as_ref()).map(|(s, repo)| {
-            let of = repo_defaults::effective(s, &self.scope.id().workspace, repo);
-            of.environments.value
-        });
+        let of = settings
+            .zip(self.repo.as_deref())
+            .map(|(s, repo)| secrets::environments(s, &self.scope.id().workspace, Some(repo)));
+        let named = of.into_iter().flatten();
+        let mut profiles: Profiles = named
+            .map(|(profile, vars)| (profile, vars.into_keys().collect()))
+            .collect();
         let layers = self
             .env_overrides
             .as_ref()
             .and_then(|r| r.read(cx).value.as_ref());
-        for (profile, added) in shared.iter().chain(layers.into_iter().flatten()).flatten() {
+        for (profile, added) in layers.into_iter().flatten().flatten() {
             let names = profiles.entry(profile.clone()).or_default();
             names.extend(added.iter().cloned());
             names.sort_unstable();

@@ -29,7 +29,7 @@ fn why(p: &Proc) -> Option<String> {
     }
 }
 
-/// What letting agents start a process means.
+/// What an open process means.
 fn warning(e: &Row, profiles: &Profiles) -> String {
     let Ok(def) = &e.def else {
         return String::new();
@@ -39,8 +39,7 @@ fn warning(e: &Row, profiles: &Profiles) -> String {
         format!(", with {p}: {names}")
     });
     format!(
-        "Start access lets agents run code as you, outside their sandbox: it runs files they \
-            can change{}.",
+        "Agents run it as you, outside their sandbox: it runs files they can change{}.",
         with.unwrap_or_default()
     )
 }
@@ -390,23 +389,23 @@ impl Processes {
     fn agent_rights(&self, e: &Row, def: &Definition, cx: &Context<Self>) -> AnyElement {
         let level = def.agents;
         let picked = match level {
-            Agents::Off => 0,
+            Agents::Start => 0,
             Agents::Read => 1,
-            Agents::Start => 2,
+            Agents::Closed => 2,
         };
         let save_def = def.clone();
         let this = cx.weak_entity();
         let agents = segmented(
             "processes.agents",
-            "Agent access",
-            ["Nothing", "Read the log", "Start and stop"],
+            "Closed to agents",
+            ["Nothing", "Start and stop", "Everything"],
         )
         .picked(picked)
         .on_pick(move |ix, _, cx| {
             let agents = match ix {
                 1 => Agents::Read,
-                2 => Agents::Start,
-                _ => Agents::Off,
+                2 => Agents::Closed,
+                _ => Agents::Start,
             };
             let def = Definition {
                 agents,
@@ -414,16 +413,11 @@ impl Processes {
             };
             this.update(cx, |this, cx| this.save(def, cx)).ok();
         });
-        let warn = warning(e, &self.profiles(cx));
-        let warn_tone = if level == Agents::Start {
-            Tone::Waits
-        } else {
-            Tone::Dim
-        };
+        let open = (level == Agents::Start).then(|| warning(e, &self.profiles(cx)));
         column()
             .w_full()
             .gap(space::SM)
-            .child(small("Agents may").dim())
+            .child(small("Closed to agents").dim())
             .child(
                 div()
                     .id("processes.agents.scroll")
@@ -434,16 +428,16 @@ impl Processes {
             )
             .when(e.name == gate::NAME && level != Agents::Start, |d| {
                 d.child(
-                    small("Agents cannot run the check until they may start it.")
+                    small("Agents cannot run the check while it is closed to them.")
                         .dim()
                         .wraps(),
                 )
             })
-            .child(
+            .children(open.map(|says| {
                 tracked("processes.warning")
-                    .aria_label(warn.clone())
-                    .child(tiny(warn).tone(warn_tone).wraps()),
-            )
+                    .aria_label(says.clone())
+                    .child(tiny(says).dim().wraps())
+            }))
             .into_any_element()
     }
 }

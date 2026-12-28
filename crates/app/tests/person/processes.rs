@@ -3,6 +3,7 @@
 use std::fs;
 
 use detached_core::processes::{self, Definition};
+use detached_core::secrets;
 use detached_core::store::{Kind, RepoStore, Scope};
 
 use crate::common;
@@ -142,7 +143,6 @@ everywhere!(a_process_gets_the_values_of_its_environment, |place| {
     me.press("Environment profile");
     me.press("dev");
     me.press("Save");
-    me.press("Start and stop");
     me.sees("outside their sandbox");
     me.sees("dev: PORT, TOKEN");
     me.press("Start");
@@ -202,3 +202,95 @@ fn a_definition_that_goes_or_breaks_takes_no_stop_along() {
     me.press("Retry");
     me.sees("A process is a command this repository runs");
 }
+
+/// What an agent does with the process `web`.
+fn act(op: &str) -> String {
+    format!(r#"act {{"action": "proc", "args": {{"op": "{op}", "name": "web"}}}}"#)
+}
+
+const READS: &str = "query { workspace { repos { processes { name log } } } }";
+
+everywhere!(
+    an_agent_runs_every_process_a_person_did_not_close,
+    |place| {
+        let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+        opens(me);
+        me.press("New process");
+        me.types("web");
+        me.goes_into("Command");
+        me.types(SERVES);
+        me.press_by("Save", "More");
+        me.goes_into("Ready when it prints");
+        me.types("listening");
+        me.press("Save");
+        me.sees("Stopped");
+        me.key("secondary-n");
+        me.types(&format!(
+            "Look at the server\nfake: {}; say Begun",
+            act("start")
+        ));
+        me.key("enter");
+        me.sees("An agent started the process web");
+        me.key("secondary-6");
+        me.sees("ready");
+        me.press_field("Message");
+        me.says(&format!("Read it\nfake: {READS}; say Read"));
+        me.hears("Read");
+        me.sees(r#""log":"listening on 3000"#);
+        opens(me);
+        me.press("Everything");
+        me.goes_to("Look at the server");
+        me.says(&format!("Again\nfake: {}; say Tried", act("restart")));
+        me.hears("Tried");
+        me.sees("The owner closed web to agents");
+    }
+);
+
+everywhere!(an_agent_sets_a_value_and_restarts_what_uses_it, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        let vars = [("PORT".into(), "100".into())];
+        secrets::save(&sb.state, "dev", &vars).unwrap();
+    });
+    // The fake agent takes a semicolon for the end of what it does.
+    let command = match cfg!(windows) {
+        true => "echo port-%PORT% %TOKEN% & ping -n 600 127.0.0.1 >nul",
+        false => "echo port-$PORT $TOKEN && exec sleep 600",
+    };
+    let define = format!(
+        r#"act {{"action": "define", "args": {{"name": "web", "command": "{command}", "profile": "dev"}}}}"#
+    );
+    let env = |args: &str| format!(r#"act {{"action": "env", "args": {{"name": "dev", {args}}}}}"#);
+    me.key("secondary-n");
+    me.types(&format!(
+        "Give it a port\nfake: {define}; {}; {}; {}; say Begun",
+        act("start"),
+        env(r#""set": {"PORT": "300", "TOKEN": "not-secret-9"}"#),
+        act("restart"),
+    ));
+    me.key("enter");
+    me.hears("Begun");
+    me.sees("Set PORT, TOKEN in the environment dev of api");
+    me.sees("Still running with the old values: web");
+    assert_eq!(me.stands_still().times("not-secret-9"), 0);
+    me.press_field("Message");
+    me.says(&format!("Read it\nfake: {READS}; say Read"));
+    me.hears("Read");
+    me.sees(r#""log":"port-300 [redacted]"#);
+    let names = "query { workspace { repos { environments { name variables { name from } } } } }";
+    me.says(&format!("Name them\nfake: {names}; say Named"));
+    me.hears("Named");
+    me.sees(r#"{"name":"TOKEN","from":"REPOSITORY"}"#);
+    me.opens_settings("Connections", "Environments");
+    me.press("This repository");
+    me.sees("PORT, TOKEN");
+    me.press("Agents set environments");
+    me.press("Back");
+    me.goes_to("Give it a port");
+    me.says(&format!(
+        "Again\nfake: {}; say Tried",
+        env(r#""unset": ["TOKEN"]"#)
+    ));
+    me.hears("Tried");
+    me.sees("The owner closed environments to agents");
+});

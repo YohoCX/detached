@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use super::*;
 
 #[cfg(unix)]
@@ -117,6 +119,15 @@ fn the_host_process_keeps_its_run_and_log_through_a_dropped_subscription(
         host.read(|cx| processes::get(crate::core(cx), &checkout, "web").unwrap()),
         def
     );
+    // The words of 0.11.3: a new one is "off" by itself, a saved one because a person closed it.
+    for (edit, agents) in [("Create", Agents::Start), ("Save", Agents::Closed)] {
+        let def = serde_json::json!({"command": "true", "agents": "off"});
+        let edit = serde_json::json!({ edit: {"name": "old", "def": def} });
+        write(cx, serde_json::from_value(edit).unwrap()).unwrap();
+        let old = host.read(|cx| processes::get(crate::core(cx), &checkout, "old").unwrap());
+        assert_eq!(old.agents, agents);
+    }
+    write(cx, Edit::Delete("old".into())).unwrap();
     let pid = host.read(|cx| {
         get(cx, &repo, "web")
             .unwrap()
@@ -183,7 +194,7 @@ fn the_host_process_keeps_its_run_and_log_through_a_dropped_subscription(
     assert!(host.read(|cx| get(cx, &repo, "web").is_none()));
 }
 
-/// The kernel on a repo with `slow`, which runs `command` and lets agents start it.
+/// The kernel on a repo with `slow`, which runs `command` which is open to agents.
 #[cfg(unix)]
 fn slow(cx: &mut gpui::TestAppContext, command: &str) -> (tempfile::TempDir, String) {
     let dir = crate::boot(cx);
@@ -342,8 +353,46 @@ fn an_agent_s_restart_does_not_launch_once_its_grant_is_revoked(cx: &mut gpui::T
     def.agents = Agents::Read;
     processes::save(&core, Path::new(&repo), &def).unwrap();
     let refused = done(cx, restarted).unwrap_err().to_string();
-    assert!(refused.contains("does not let agents"), "{refused}");
+    assert!(refused.contains("closed slow to agents"), "{refused}");
     assert!(!alive(marker) && !running(cx, &repo));
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_run_has_the_values_of_the_workspace_that_began_it(cx: &mut gpui::TestAppContext) {
+    use detached_core::secrets::{self, Place};
+
+    let (_dir, repo) = slow(cx, "echo port-$PORT; exec sleep 30");
+    let core = cx.update(|cx| crate::core(cx).clone());
+    let [one, two] = ["One", "Two"].map(|name| {
+        let ws = core.save_workspace(name.into(), None).unwrap();
+        core.add_folder(Some(ws.clone()), repo.clone()).unwrap();
+        let place = Place::repository(&core.get_settings(), &ws, Path::new(&repo)).unwrap();
+        secrets::save_in(&core, &place, "dev", &[("PORT".into(), name.into())], true).unwrap();
+        let mut def = processes::get(&core, Path::new(&repo), "slow").unwrap();
+        def.profile = Some("dev".into());
+        processes::save(&core, (&*ws, Path::new(&repo)), &def).unwrap();
+        ws
+    });
+    let begin = |ws: &str, cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| start_with(cx, Some(ws), &repo, "slow", false, false))
+    };
+    let of = |cx: &gpui::TestAppContext| cx.read(|cx| running_local(cx)[0].workspace.clone());
+    let started = begin(&one, cx);
+    done(cx, started).unwrap();
+    let refused = begin(&two, cx);
+    done(cx, refused).unwrap_err();
+    assert_eq!(of(cx), one);
+
+    let again = cx.update(|cx| restart_with(cx, Some(&one), &repo, "slow", false, false));
+    let refused = begin(&two, cx);
+    done(cx, refused).unwrap_err();
+    done(cx, again).unwrap();
+    assert_eq!(of(cx), one);
+    let p = cx.update(|cx| get(cx, &repo, "slow").unwrap());
+    crate::wait_until(cx, |cx| p.read(cx).log.iter().any(|l| l == "port-One"));
+    let stopped = cx.update(|cx| stop(cx, &repo, "slow", false));
+    done(cx, stopped).unwrap();
 }
 
 #[test]

@@ -153,10 +153,9 @@ impl Page {
         let core = kernel::core(cx).clone();
         let taken = std::mem::take(&mut self.taken);
         let saved = blocking::run(cx, move || {
-            let current = (taken.into_iter()).try_fold(current, |now, other| {
-                core.write_keymap_override(&now, other, Some(""))
-            })?;
-            core.write_keymap_override(&current, id, chord.as_deref())
+            let mut edits: Vec<_> = taken.into_iter().map(|other| (other, Some(""))).collect();
+            edits.push((id, chord.as_deref()));
+            core.write_keymap_overrides(&current, &edits)
         });
         self.saving = true;
         self.error = None;

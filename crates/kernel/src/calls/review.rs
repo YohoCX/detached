@@ -154,7 +154,9 @@ pub(super) fn preview(core: &AppState, workspace: &str, id: &str) -> Result<Repl
     if !set.visible() {
         return Err(Error::Other("Session is no longer open".into()));
     }
-    Ok(Reply::AcceptanceRows(acceptance::review(core, &set)))
+    Ok(Reply::AcceptanceRows(acceptance::review(
+        core, workspace, &set,
+    )))
 }
 
 pub(super) fn fix(

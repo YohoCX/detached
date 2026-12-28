@@ -48,6 +48,7 @@ type Repo {
   file(path: String!, source: ReadSource!, rev: String): FileRead
   diffRead(base: String!, head: String, source: ReadSource!, path: String): FileRead
   processes: [Process!]                      # null: not loaded; the definitions that load
+  environments: [Environment!]!              # names alone: no read has a value
   gateLog(id: String!, offset: Int): GateLog   # offset is a byte cursor from nextOffset
 }
 type GateLog { text: String!  nextOffset: Int }
@@ -90,6 +91,8 @@ type DocSection { path: String!  heading: String  line: Int!  text: String!
 type Process { name: String!  command: String!  agents: ProcessAccess!  state: ProcessState!
                exitCode: Int  ready: Boolean!
                log(last: Int): String }      # null where agents may not read it; 100 lines by default
+type Environment { name: String!  variables: [Variable!]! }
+type Variable { name: String!  from: VariableSource! }
 # from: the sending session's id, or "detached" for what `watch` puts there.
 type Message { id: ID!  from: String!  replyTo: ID  text: String!  read: Boolean!  report: Boolean!
                cursor: String!  complete: Boolean! }
@@ -105,7 +108,8 @@ enum ChangeKind { ADDED MODIFIED DELETED RENAMED CONFLICTED UNTRACKED }
 enum MrState { OPENED MERGED CLOSED }
 enum SessionState { IDLE RUNNING WAITING ENDED }
 enum SkillSource { LOCAL SHARED PROJECT PLUGIN USER AGENTS }
-enum ProcessAccess { OFF READ START }
+enum ProcessAccess { START READ CLOSED }  # START unless its owner closed it
+enum VariableSource { EVERYWHERE WORKSPACE REPOSITORY CHECKOUT }  # the nearest wins; CHECKOUT: from its plugin
 enum ProcessState { STOPPED STARTING RUNNING EXITED FAILED }
 type PlaybookInfo { name: String!  source: PlaybookSource!  plugin: String  title: String }
 enum PlaybookSource { LOCAL SHARED PLUGIN BUILTIN }
