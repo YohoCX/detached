@@ -130,6 +130,17 @@ async fn direct_only_uses_the_invitation_address_and_checks_the_frame_limit() {
 }
 
 #[tokio::test]
+async fn a_host_that_takes_no_more_calls_lets_its_lines_go() {
+    let (host, mut incoming) = loopback(builder(), relays(vec![])).await;
+    let (client, _) = loopback(builder(), relays(vec![])).await;
+    let addr = EndpointAddr::new(host.id()).with_ip_addr(host.0.endpoint.bound_sockets()[0]);
+    exchange(&client, addr, &mut incoming).await;
+    let line = connection(&client, host.id()).await;
+    drop(incoming);
+    timeout(WAIT, line.closed()).await.unwrap();
+}
+
+#[tokio::test]
 async fn relay_only_skips_a_dead_relay_and_rejoins_after_a_change() {
     let (_, first, first_server) = run_relay_server_with(false).await.unwrap();
     let (_, second, _second_server) = run_relay_server_with(false).await.unwrap();

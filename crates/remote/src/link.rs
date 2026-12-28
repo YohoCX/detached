@@ -611,10 +611,12 @@ async fn accept(
 fn tell(connection: &Connection, way: &'static str) {
     let peer = connection.remote_id().fmt_short();
     log::info!("Line {way} {peer} is open");
-    let connection = connection.clone();
+    // A clone would keep the line open.
+    let closed = connection.weak_handle().closed();
     tokio::spawn(async move {
-        let why = connection.closed().await;
-        log::info!("Line {way} {peer} ended: {why}");
+        if let Some(closed) = closed.await {
+            log::info!("Line {way} {peer} ended: {}", closed.reason);
+        }
     });
 }
 
