@@ -4,6 +4,7 @@ use std::fs;
 
 use detached_core::git::worktree::RECIPE;
 use detached_core::sessions::tasks::State;
+use detached_core::store::{Kind, RepoStore, Scope};
 use detached_core::{api, sessions};
 
 use crate::common;
@@ -140,6 +141,54 @@ everywhere!(a_mission_takes_one_more_repository, |place| {
     me.sees("made.txt");
     me.sees("2 repositories");
 });
+
+#[cfg(unix)]
+everywhere!(
+    worktrees_are_added_while_another_workspace_installs,
+    |place| {
+        let mut of = None;
+        let mut held = std::path::PathBuf::new();
+        let me = &mut Person::at(place, |sb| {
+            of = Some(topic(sb, &["api"]));
+            let web = common::pushed(sb, "web");
+            held = sb.path("held");
+            fs::write(&held, "").unwrap();
+            let recipe = web.join(".detached/recipes");
+            fs::create_dir_all(&recipe).unwrap();
+            let wait = format!("while [ -e {} ]; do sleep 0.05; done", held.display());
+            fs::write(recipe.join(RECIPE), format!("install = '{wait}'\n")).unwrap();
+            let store = RepoStore::open(&sb.state, &web).unwrap();
+            let item = store.item(&sb.state, Kind::Recipes, Scope::Shared, RECIPE);
+            store.accept(&sb.state, &item.unwrap()).unwrap();
+            let other = sb.path("other");
+            fs::create_dir(&other).unwrap();
+            for repo in ["docs", "site"] {
+                fs::rename(common::pushed(sb, repo), other.join(repo)).unwrap();
+            }
+            let id = api::save_workspace(&sb.state, "Family".into(), None).unwrap();
+            api::add_folder(&sb.state, Some(id), other.display().to_string()).unwrap();
+        });
+        me.press("Retry payments");
+        me.menu_of("Retry payments");
+        me.press("Add a repository…");
+        me.press("web");
+        me.press("Add web");
+        me.sees("Running while");
+        me.key("secondary-o");
+        me.types("Family");
+        me.key("enter");
+        me.key("secondary-n");
+        me.press("docs");
+        me.goes_into("Message");
+        me.types("Write it\nfake: say Written");
+        me.key("enter");
+        me.hears("Written");
+        me.menu_of("Write it");
+        me.press("Add a repository…");
+        me.sees("Add a repository to");
+        fs::remove_file(&held).unwrap();
+    }
+);
 
 everywhere!(a_mission_put_away_comes_back_as_it_was, |place| {
     let mut of = None;

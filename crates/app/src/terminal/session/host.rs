@@ -41,7 +41,7 @@ impl Session {
         cx: &mut App,
     ) -> io::Result<Entity<Self>> {
         let folder = cwd.clone();
-        let opening = shared::opening(cx);
+        let opening = shared::opening(scope.id(), cx);
         Self::hosted(
             folder,
             scope.clone(),
@@ -67,7 +67,11 @@ impl Session {
                     }
                     Err(e) => {
                         let words = format!("Cannot start the shell: {e}");
-                        cx.update(|cx| kernel::activity::say(words, true, cx));
+                        drop(opening);
+                        cx.update(|cx| {
+                            kernel::activity::say(words, true, cx);
+                            shared::settled(cx);
+                        });
                         _ = this.update(cx, Session::exited);
                         return;
                     }
