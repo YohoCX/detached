@@ -21,8 +21,8 @@ use crate::waiting::{self, Waiting};
 use crate::workspace::Workspace;
 
 pub(super) use history::history_edit;
-pub use open::EARLIER;
 pub(super) use open::open;
+pub use open::{EARLIER, GONE};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum ChatQuery {
@@ -109,7 +109,18 @@ pub enum OpenChat {
         workset: String,
         repo: String,
         n: u32,
+        /// Who asks can read `Reply::ChatGone`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        gone: bool,
     },
+}
+
+/// What stands in a tab that was asked for.
+pub enum TabChat {
+    Open(ChatRef),
+    /// Its folder is no more, and it can only be read.
+    Gone(Earlier),
+    Ended,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -201,7 +212,7 @@ impl Attachment {
         if !metadata.is_file() {
             return Err(Error::Other("Not a file".into()));
         }
-        let mut size = metadata.len() as usize;
+        let size = metadata.len() as usize;
         let mime = match path
             .extension()
             .and_then(|e| e.to_str())
@@ -234,7 +245,6 @@ impl Attachment {
                 path: path.into(),
                 text: if size <= TEXT_MAX {
                     let data = read(TEXT_MAX)?;
-                    size = size.max(data.len());
                     (data.len() <= TEXT_MAX && !data[..data.len().min(8192)].contains(&0))
                         .then(|| String::from_utf8(data).ok())
                         .flatten()
@@ -271,14 +281,14 @@ impl Scope {
         })
     }
 
-    /// The chat of tab `n` on `repo`, opened again if need be; none when it has ended.
+    /// The chat of tab `n` on `repo`, opened again if need be.
     pub fn open_tab(
         &self,
         cx: &App,
         workset: String,
         repo: String,
         n: u32,
-    ) -> Task<Result<Option<ChatRef>>> {
+    ) -> Task<Result<TabChat>> {
         // An older host knows only the one chat of a mission.
         let open = match self.is_older() && workset != MAIN {
             true => OpenChat::New {
@@ -286,11 +296,17 @@ impl Scope {
                 repo: None,
                 prompt: None,
             },
-            false => OpenChat::Tab { workset, repo, n },
+            false => OpenChat::Tab {
+                workset,
+                repo,
+                n,
+                gone: true,
+            },
         };
         self.edit(cx, Call::OpenChat(open), |r| match r {
-            Reply::ChatOpened(chat) => Ok(Some(chat)),
-            Reply::Written => Ok(None),
+            Reply::ChatOpened(chat) => Ok(TabChat::Open(chat)),
+            Reply::ChatGone(past) => Ok(TabChat::Gone(past)),
+            Reply::Written => Ok(TabChat::Ended),
             _ => Err(invalid()),
         })
     }

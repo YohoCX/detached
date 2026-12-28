@@ -10,7 +10,7 @@ use kernel::workspace::Workspace;
 
 use super::history::SessionChat;
 use crate::chat::tabs::Tab;
-use crate::dock;
+use crate::dock::{close_chat, close_chat_there};
 
 impl SessionChat {
     pub fn end(&self, window: &mut Window, cx: &mut App) {
@@ -25,9 +25,11 @@ impl SessionChat {
             ..
         } = self.tab.clone();
         let doc = Doc::Chat { repo, n };
-        // Close a remote tab before ending so dropping the mirror cannot mount Late and reopen it.
-        if !scope.id().is_local() {
-            close_tab(scope.id(), owner.as_ref(), &doc, window, cx);
+        let local = scope.id().is_local();
+        if !local {
+            // A tab whose chat has gone from the machine asks for it again.
+            let session = owner.as_ref().map_or(MAIN, |(_, id)| id);
+            close_chat_there(scope.id(), session, &doc, window, cx);
         }
         let done = match (&chat, &said) {
             (Some(chat), _) => scope.end_chat(cx, chat.read(cx).id().into(), said.clone()),
@@ -38,10 +40,8 @@ impl SessionChat {
             let done = done.await;
             _ = cx.update(|window, cx| {
                 if let Err(e) = done {
-                    if !scope.id().is_local()
-                        && let Some(chat) = &chat
-                    {
-                        super::show_chat(chat, cx);
+                    if let Some(chat) = chat.filter(|_| !local) {
+                        super::show_chat(&chat, cx);
                     }
                     return activity::say(e.to_string(), true, cx);
                 }
@@ -49,8 +49,8 @@ impl SessionChat {
                 if let (Some(chat), Some(said)) = (chat, &said) {
                     chat.update(cx, |chat, cx| chat.put_by(&said.id, cx));
                 }
-                if scope.id().is_local() {
-                    close_tab(scope.id(), owner.as_ref(), &doc, window, cx);
+                if local {
+                    close_chat(owner.as_ref(), &doc, window, cx);
                 }
                 if let Some(edit) = said {
                     let loose = owner.as_ref().is_none_or(|(_, id)| id == MAIN);
@@ -62,16 +62,6 @@ impl SessionChat {
         })
         .detach();
     }
-}
-
-pub(super) fn close_tab(
-    scope: &ScopeId,
-    owner: Option<&(String, String)>,
-    doc: &Doc,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    dock::close_chat_in(scope, owner, doc, window, cx);
 }
 
 /// Tells that the chat of `edit` was put away, with a way back.
@@ -103,7 +93,7 @@ pub(in crate::chat) fn bring_back(
     cx: &mut App,
 ) {
     let Some(scope) = Workspace::get(cx).scope_in(id).cloned() else {
-        return activity::say("That machine is no longer connected.", true, cx);
+        return;
     };
     edit.archived = Some(false);
     let done = scope.edit_chat_history(cx, edit.clone());
@@ -116,13 +106,10 @@ pub(in crate::chat) fn bring_back(
             if Workspace::get(cx).scope().id() != scope.id() {
                 return;
             }
-            let Some(owner) = owner else {
-                return activity::say("The conversation is back.", false, cx);
-            };
             let chat = SessionChat {
                 past: Some((provider(&edit.provider), edit.id, None)),
                 tab: Tab {
-                    owner: Some(owner),
+                    owner,
                     repo: edit.repo,
                     n: 0,
                     place: String::new(),

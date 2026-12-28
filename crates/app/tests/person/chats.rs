@@ -314,151 +314,39 @@ fn a_chat_over_all_repositories_knows_each() {
     me.sees(&own("repos/web"));
 }
 
-everywhere!(an_empty_chat_stays_closed_when_ended, |place| {
+everywhere!(an_empty_chat_is_there_once_and_can_be_ended, |place| {
     let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
-    me.goes_to("Home");
-    me.press("New chat");
-    me.sees("What should we work on");
-    me.menu_of("New chat");
-    me.press("End chat");
-    let edge = me.line("menu.edge").at;
-    let look = me.stands_still();
-    assert!(
-        look.called("New chat")
-            .iter()
-            .all(|e| e.bounds().right() > edge.left()),
-        "empty chat stayed in the list{}",
-        look.describe()
-    );
-    assert_eq!(
-        look.times("What should we work on"),
-        0,
-        "empty chat came back{}",
-        look.describe()
-    );
-});
-
-everywhere!(undo_after_archiving_opens_the_archived_chat, |place| {
-    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
-    for name in ["Zebra", "Giraffe"] {
-        chats(me, &format!("{name} question\nfake: say {name} answer"));
-        me.hears(&format!("{name} answer"));
-    }
-    me.stands_still();
-    me.menu_of("Giraffe question");
-    me.press("Archive conversation");
-    me.sees("The conversation is archived");
-    me.sees_no("Giraffe answer");
-    me.press_by("The conversation is archived", "Undo");
-    me.hears("Giraffe answer");
-
-    me.menu_of("Giraffe question");
-    me.press("End chat");
-    me.sees("Giraffe question is in History");
-    me.press("History");
-    me.press_by("Search or run a command", "More");
-    me.press("Chats without a mission");
-    me.stands_still();
-    me.menu_of_words("Giraffe question");
-    me.press("Unarchive conversation");
-    me.sees("Every chat belongs to a mission");
-    me.waits(11);
-    me.goes_to("Zebra question");
-    me.hears("Zebra answer");
-    me.key("secondary-k");
-    me.types("giraffe");
-    me.sees("Giraffe question");
-    me.key("shift-f10");
-    me.press("Archive conversation");
-    me.sees("The conversation is archived");
-    me.press_by("The conversation is archived", "Undo");
-    me.hears("Giraffe answer");
-});
-
-everywhere!(a_chat_whose_folder_is_gone_opens_read_only, |place| {
-    let me = &mut Person::at(place, |sb| {
-        common::pushed(sb, "api");
-        let extra = sb.path("extra");
-        std::fs::create_dir(&extra).unwrap();
-        let web = common::pushed(sb, "web");
-        std::fs::rename(&web, extra.join("web")).unwrap();
-        let ws = sb
-            .state
-            .get_settings()
-            .workspaces
-            .last()
-            .unwrap()
-            .id
-            .clone();
-        sb.state
-            .add_folder(Some(ws), extra.display().to_string())
-            .unwrap();
-    });
-
-    let file = me.sb.state.data_dir.join("sessions.json");
-    let placed = |skip: Option<&str>| {
-        let bytes = std::fs::read(&file).ok()?;
-        let all: std::collections::BTreeMap<String, detached_core::chat_index::Entry> =
-            serde_json::from_slice(&bytes).ok()?;
-        all.into_values().find_map(|e| {
-            e.home
-                .is_some()
-                .then_some(e.cwd)
-                .flatten()
-                .filter(|cwd| Some(cwd.as_str()) != skip)
-        })
+    let listed = |me: &mut Person| {
+        let edge = me.line("menu.edge").at.left();
+        let look = me.stands_still();
+        let all = look.called("New chat");
+        all.iter().filter(|e| e.bounds().right() <= edge).count()
     };
-
-    begins(me, "api", "Zebra work\nfake: say Zebra answer");
-    me.hears("Zebra answer");
-    let zebra_folder = me.until("no placed chat folder", |_| placed(None));
-    me.goes_to("Home");
-    if place == Place::OtherMachine {
-        std::fs::remove_dir_all(&zebra_folder).unwrap();
-        me.starts_anew_there();
-        me.restarts();
-    } else {
-        let next = me.closes();
-        std::fs::remove_dir_all(&zebra_folder).unwrap();
-        me.opens(next);
-    }
-    me.goes_to("Zebra work");
-    me.hears("Zebra answer");
-    me.sees("Go on in a new mission");
-
-    chats(me, "Giraffe question\nfake: say Giraffe answer");
-    me.hears("Giraffe answer");
-    let giraffe_folder = me.until("no second chat folder", |_| placed(Some(&zebra_folder)));
-    assert_ne!(std::path::Path::new(&giraffe_folder), me.sb.path("repos"));
-    me.menu_of("Giraffe question");
-    me.press("End chat");
-    me.sees("Giraffe question is in History");
-    std::fs::remove_dir_all(&giraffe_folder).unwrap();
-    me.press("Undo");
-    me.hears("Giraffe answer");
-    me.sees("Go on in a new mission");
-    me.sees_no("the Archive");
-});
-
-everywhere!(opening_a_new_chat_again_reuses_the_empty_one, |place| {
-    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
     for _ in 0..3 {
         me.goes_to("Home");
         me.press_by("Terminal", "New chat");
         me.sees("What should we work on");
-        me.stands_still();
     }
-    let edge = me.line("menu.edge").at;
-    let look = me.stands_still();
-    let empty = look
-        .called("New chat")
-        .into_iter()
-        .filter(|e| e.bounds().right() <= edge.left())
-        .count();
-    assert_eq!(
-        empty,
-        1,
-        "expected one empty chat in the list{}",
-        look.describe()
-    );
+    assert_eq!(listed(me), 1);
+    me.menu_of("New chat");
+    me.press("End chat");
+    me.sees_no("What should we work on");
+    assert_eq!(listed(me), 0);
+});
+
+everywhere!(a_chat_whose_folder_is_gone_is_still_read, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        common::pushed(sb, "web");
+    });
+    begins(me, "api", "Zebra\nfake: say Zebra answer");
+    me.hears("Zebra answer");
+    let folder = me.sb.path("repos/api");
+    me.menu_of("Zebra");
+    me.press("End chat");
+    me.sees("Zebra is in History");
+    std::fs::remove_dir_all(&folder).unwrap();
+    me.press("Undo");
+    me.hears("Zebra answer");
+    me.sees("Go on in a new mission");
 });

@@ -5,6 +5,9 @@ use super::*;
 /// What an agent reads of the conversation its mission goes on with, in the mission's own folder.
 pub const EARLIER: &str = "earlier-chat.md";
 
+/// Why a past conversation cannot go on.
+pub const GONE: &str = "Folder is gone; open this chat read-only from History.";
+
 /// A chat to show: its workset, folder, conversation and first prompt.
 type Place = (
     String,
@@ -21,7 +24,12 @@ pub(in crate::calls) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> T
         OpenChat::Mission => return mission(scope, None, cx),
         OpenChat::Start(start) => return begin(scope, *start, cx),
         OpenChat::GoOn(earlier) => return mission(scope, Some(earlier), cx),
-        OpenChat::Tab { workset, repo, n } => return tab(scope, workset, repo, n, cx),
+        OpenChat::Tab {
+            workset,
+            repo,
+            n,
+            gone,
+        } => return tab(scope, workset, repo, n, gone, cx),
         _ => {}
     }
     let mut past = None;
@@ -58,9 +66,7 @@ pub(in crate::calls) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> T
                 Some(place) => show(place, &scope, cx),
                 None => {
                     session::history_changed(cx);
-                    Err(error(
-                        "Folder is gone; open this chat read-only from History.",
-                    ))
+                    Err(error(GONE))
                 }
             })
         },
@@ -277,8 +283,16 @@ fn may_open(workset: &str, scope: &ScopeId, cx: &mut App) -> Result<()> {
     Ok(())
 }
 
-/// Opens the chat of a tab as a restart of this machine does; `Written` when it has ended.
-fn tab(scope: ScopeId, workset: String, repo: String, n: u32, cx: &mut App) -> Task<Result<Reply>> {
+/// Opens the chat of a tab as a restart of this machine does; `Written` when it has ended, or its
+/// folder is `gone` and who asks cannot read that.
+fn tab(
+    scope: ScopeId,
+    workset: String,
+    repo: String,
+    n: u32,
+    gone: bool,
+    cx: &mut App,
+) -> Task<Result<Reply>> {
     let (tx, rx) = oneshot::channel();
     chat::when_indexed(cx, move |cx| {
         let open = |cx: &mut App| {
@@ -287,16 +301,21 @@ fn tab(scope: ScopeId, workset: String, repo: String, n: u32, cx: &mut App) -> T
             }
             let ws = scope.workspace.clone();
             let past = chat::archived_at_cached(&ws, &workset, &repo, n, cx);
-            if let Some(past) = past {
-                if !Path::new(&repo).is_dir() {
-                    if !past.archived {
-                        session::archive(past.id, true, cx).detach();
-                    }
-                    return Ok(Reply::Written);
-                }
-                if past.archived {
-                    return Ok(Reply::Written);
-                }
+            let is_gone = !Path::new(&repo).is_dir();
+            if past.as_ref().is_some_and(|past| past.archived) {
+                return Ok(Reply::Written);
+            }
+            if let Some(past) = past.filter(|_| is_gone) {
+                session::archive(past.id.clone(), true, cx).detach();
+                return Ok(match gone {
+                    true => Reply::ChatGone(Earlier {
+                        provider: past.provider.id.into(),
+                        repo: past.repo,
+                        id: past.id,
+                        title: past.title,
+                    }),
+                    false => Reply::Written,
+                });
             }
             may_open(&workset, &scope, cx)?;
             let checkouts: Vec<_> = Waiting::get(cx).checkouts(&ws, &workset).cloned().collect();
@@ -351,20 +370,6 @@ fn show(place: Place, scope: &ScopeId, cx: &mut App) -> Result<Reply> {
     };
     if !belongs(&repo, &workset, &checkouts, scope, cx) {
         return Err(error("The chat folder is outside this workset"));
-    }
-    if past.is_none()
-        && prompt.is_none()
-        && let Some(existing) = chat::all(scope, cx)
-            .filter(|c| {
-                let c = c.read(cx);
-                c.owner().map_or(MAIN, |(_, id)| id) == workset
-                    && c.repo == repo
-                    && c.all_repos == main_session
-                    && c.untouched(cx)
-            })
-            .min_by_key(|c| c.read(cx).number)
-    {
-        return Ok(opened(existing, scope, workset, cx));
     }
     let had = (past.as_ref()).and_then(|(_, id)| chat::number_of(id, scope, &workset, &repo, cx));
     let n = had.unwrap_or_else(|| chat::next_number(scope, &repo, cx));

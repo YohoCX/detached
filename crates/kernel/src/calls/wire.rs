@@ -12,7 +12,8 @@ use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::chat::{
-    ArchiveHistory, AskAnswer, Attachment, ChatAction, ChatQuery, ChatRef, HistoryEdit, OpenChat,
+    ArchiveHistory, AskAnswer, Attachment, ChatAction, ChatQuery, ChatRef, Earlier, HistoryEdit,
+    OpenChat,
 };
 use super::council::{CouncilAction, CouncilRef};
 use super::files::{FileRead, FileSettingsEdit, FileSource, OpenedFile, PreviewDocs};
@@ -669,6 +670,7 @@ pub(crate) enum Reply {
     Limits(detached_core::limits::Snapshot),
     FixPreview(Box<(detached_core::council::run::Preview, String)>),
     ChatOpened(ChatRef),
+    ChatGone(Earlier),
     ChatHistory(Vec<detached_core::backend::Past>),
     PromptReceipt(Option<crate::session::PromptState>),
     ChatArchive(ArchiveHistory),

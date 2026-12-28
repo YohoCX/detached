@@ -38,8 +38,8 @@ mod wire;
 mod worksets;
 
 pub use chat::{
-    ArchiveHistory, AskAnswer, Attachment, ChatAction, ChatQuery, ChatRef, EARLIER, Earlier,
-    HistoryEdit, IMAGE_MAX, OpenChat, Start, TEXT_MAX,
+    ArchiveHistory, AskAnswer, Attachment, ChatAction, ChatQuery, ChatRef, EARLIER, Earlier, GONE,
+    HistoryEdit, IMAGE_MAX, OpenChat, Start, TEXT_MAX, TabChat,
 };
 pub use council::{CouncilAction, CouncilRef};
 pub use detached_core::git::diff::TextWrite;

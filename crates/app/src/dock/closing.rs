@@ -11,6 +11,7 @@ use kernel::workspace::Workspace;
 use super::chats::{self, all_tabs};
 use super::drafts::{confirm_and_discard, discard_tabs, unsaved, unsaved_tabs};
 use super::saved::{saved_doc, session_layout};
+use super::tabs::tabs_in;
 use super::{
     DocTab, Layouts, SavedChats, areas, current_area, docs, file_tabs, hooks, panes, session_key,
 };
@@ -227,24 +228,17 @@ pub(crate) fn close_chat(
     }
 }
 
-/// Closes the tab of the chat `doc` in `scope`, for `owner` or wherever it stands without one.
-pub(crate) fn close_chat_in(
+/// Closes the tab of a chat of another machine.
+pub(crate) fn close_chat_there(
     scope: &ScopeId,
-    owner: Option<&(String, String)>,
+    session: &str,
     doc: &Doc,
     window: &mut Window,
     cx: &mut App,
 ) {
-    if scope.is_local() {
-        return close_chat(owner, doc, window, cx);
-    }
-    let session = owner.map(|(_, id)| id.as_str());
-    for tab in super::tabs_in(scope, cx) {
-        let same = {
-            let t = tab.read(cx);
-            t.doc == *doc && session.is_none_or(|id| t.session.as_deref() == Some(id))
-        };
-        if same {
+    let of = |tab: &DocTab| tab.doc == *doc && tab.session.as_deref() == Some(session);
+    for tab in tabs_in(scope, cx) {
+        if of(tab.read(cx)) {
             remove_doc(tab, window, cx);
         }
     }
