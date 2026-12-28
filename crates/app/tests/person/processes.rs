@@ -68,6 +68,29 @@ everywhere!(a_process_is_defined_run_and_deleted, |place| {
     me.sees("A process is a command this repository runs");
 });
 
+#[cfg(unix)]
+everywhere!(one_process_starts_while_another_stops, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let api = common::pushed(sb, "api");
+        let deaf = "trap '' TERM; echo here; while :; do sleep 1; done";
+        for (name, command) in [("deaf", deaf), ("web", SERVES)] {
+            let def = Definition {
+                name: name.into(),
+                command: command.into(),
+                ..Default::default()
+            };
+            processes::save(&sb.state, &api, &def).unwrap();
+        }
+    });
+    opens(me);
+    me.press_by("deaf", "Start");
+    me.sees("Running");
+    me.sees("here");
+    me.press("Stop");
+    me.press_by("web", "Start");
+    me.comes_to("web waits for the other", |look| look.times("Running") == 2);
+});
+
 /// A repository whose processes are shared with everyone who has it.
 fn shares(sb: &detached_core::git::testutil::Sandbox) -> std::path::PathBuf {
     let api = common::pushed(sb, "api");

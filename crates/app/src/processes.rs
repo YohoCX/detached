@@ -2,6 +2,7 @@
 //! the selected one's log and what agents may do with it, and a form that defines one. A shell is
 //! not a process: agents never read or type into one.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use detached_core::error::Error;
@@ -170,7 +171,8 @@ struct Processes {
     /// A form closed with Escape, for the next opening.
     draft: Option<form::Form>,
     error: Option<String>,
-    busy: bool,
+    /// The names whose change is on its way.
+    busy: HashSet<String>,
     job: u64,
     watched_log: Option<(EntityId, Subscription)>,
     _workspace: Subscription,
@@ -199,7 +201,7 @@ impl Processes {
             form: None,
             draft: None,
             error: None,
-            busy: false,
+            busy: HashSet::new(),
             job: 0,
             watched_log: None,
             _workspace: Workspace::observe(cx, |this: &mut Self, cx| this.follow(cx)),
@@ -243,7 +245,7 @@ impl Processes {
             (self.repo, self.selected, self.form, self.error) = (repo, None, None, None);
             (self.scripts, self.preview, self.ports) = (None, None, None);
             (self.log, self.draft) = (None, None);
-            self.busy = false;
+            self.busy.clear();
             self.job += 1;
         }
         cx.notify();
@@ -305,9 +307,18 @@ impl Processes {
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        if self.busy {
+        let name = match &edit {
+            Edit::Create { name, .. } | Edit::Save { name, .. } | Edit::Control { name, .. } => {
+                name
+            }
+            Edit::Delete(name) => name,
+            Edit::CreateCheck(_) => gate::NAME,
+        };
+        let name = name.to_owned();
+        if !self.busy.insert(name.clone()) {
             return;
         }
+        let is_form = matches!(edit, Edit::Create { .. } | Edit::Save { .. });
         let select = match &edit {
             Edit::Create { name, .. } => Some(name.clone()),
             _ => None,
@@ -317,12 +328,10 @@ impl Processes {
             _ => None,
         };
         let task = self.scope.edit_process(cx, repo.clone(), edit);
-        self.job += 1;
         let job = self.job;
-        self.busy = true;
         self.error = None;
-        let form = self.form.as_mut().map(|f| {
-            f.conflict = None;
+        let form = self.form.as_mut().filter(|_| is_form).map(|f| {
+            (f.conflict, f.saving) = (None, true);
             f.name.entity_id()
         });
         kernel::spawn_entity(cx, async move |this, cx| {
@@ -334,8 +343,11 @@ impl Processes {
                     }
                     return;
                 }
-                this.busy = false;
+                this.busy.remove(&name);
                 let same_form = this.form.as_ref().map(|f| f.name.entity_id()) == form;
+                if let Some(f) = this.form.as_mut().filter(|_| same_form) {
+                    f.saving = false;
+                }
                 match done {
                     Ok(()) if same_form => {
                         if let Some(name) = select {

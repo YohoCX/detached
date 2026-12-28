@@ -27,6 +27,7 @@ pub(super) struct Form {
     pub profile: String,
     /// Shows the fields few processes need.
     more: bool,
+    pub saving: bool,
 }
 
 impl Form {
@@ -120,6 +121,7 @@ impl Processes {
             editing: def,
             name,
             conflict: None,
+            saving: false,
             _input_changes: input_changes.into(),
             command,
             folder,
@@ -209,7 +211,7 @@ impl Processes {
             .when_some(existing, |r, def| {
                 r.child(
                     button("processes.edit-existing", "Edit existing")
-                        .disabled(self.busy)
+                        .disabled(self.form.as_ref().is_some_and(|f| f.saving))
                         .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
                             this.edit(Some(def.clone()), w, cx);
                         })),
@@ -273,7 +275,7 @@ impl Processes {
             .child(
                 button("processes.save", "Save")
                     .main()
-                    .disabled(self.busy)
+                    .disabled(f.saving)
                     .grey((!f.valid(cx)).then_some("Fill in what it needs first"))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.submit(cx))),
             )
@@ -344,7 +346,7 @@ impl Processes {
             .child(
                 button("processes.check.cancel", "Cancel")
                     .quiet()
-                    .disabled(self.busy)
+                    .disabled(self.busy.contains(gate::NAME))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.preview = None;
                         this.error = None;
@@ -354,7 +356,7 @@ impl Processes {
             .child(
                 button("processes.check.save", "Use as the check")
                     .main()
-                    .disabled(self.busy)
+                    .disabled(self.busy.contains(gate::NAME))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.selected = Some(gate::NAME.into());
                         this.edit_process(Edit::CreateCheck(candidate.clone()), true, cx);
@@ -427,7 +429,7 @@ impl Processes {
                 )
                 .child(
                     button(("processes.check.preview", i), "Preview")
-                        .disabled(self.busy)
+                        .disabled(self.busy.contains(gate::NAME))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.preview = Some(candidate.clone());
                             cx.notify();

@@ -145,6 +145,9 @@ impl JiraView {
             return;
         }
         let key = key.to_string();
+        if !self.board.moving.insert(key.clone()) {
+            return;
+        }
         let scope = self.scope.clone();
         let source = self.source.clone();
         let fetch = scope.jira_read(
@@ -160,6 +163,7 @@ impl JiraView {
         );
         crate::spawn_entity_in(window, cx, async move |this, cx| {
             let result = fetch.await;
+            _ = this.update(cx, |this, _| this.board.moving.remove(&key));
             this.update_in(cx, |this, window, cx| match result {
                 Ok(transitions) => {
                     let matched = matching_transitions(&target_col, &transitions);

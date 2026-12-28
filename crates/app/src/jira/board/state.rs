@@ -42,6 +42,8 @@ pub(in super::super) struct BoardState {
     pub assignee_filter: Option<AssigneeFilter>,
     pub type_filter: Option<String>,
     pub(super) optimistic: HashMap<String, OptimisticStatus>,
+    /// The cards whose move is on its way.
+    pub(super) moving: HashSet<String>,
     pub focus: FocusHandle,
     pub(super) columns: ScrollHandle,
     _filter_sub: Subscription,
@@ -77,6 +79,7 @@ impl BoardState {
             assignee_filter: None,
             type_filter: None,
             optimistic: HashMap::new(),
+            moving: HashSet::new(),
             columns: ScrollHandle::new(),
             focus: cx.focus_handle().tab_stop(true),
             _filter_sub,

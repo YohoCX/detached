@@ -177,6 +177,20 @@ everywhere!(
     }
 );
 
+everywhere!(a_card_dropped_twice_moves_once, |place| {
+    let (me, tracker) = &mut issues(place, |_| ());
+    me.press("Board");
+    me.sees("DET-102");
+    me.drags_twice_to("DET-101", "DET-102");
+    me.sees("slow networks (To Do)");
+    me.comes_to("the server does not have it", |_| {
+        !sent(tracker, "/DET-101/transitions").is_empty()
+    });
+    me.stands_still_for(1000);
+    me.sees_no("Could not move");
+    assert_eq!(sent(tracker, "/DET-101/transitions").len(), 1);
+});
+
 /// Puts `repo` on a pushed `branch`.
 fn on_branch(sb: &Sandbox, repo: &str, branch: &str) {
     let repo = sb.path("repos").join(repo);
