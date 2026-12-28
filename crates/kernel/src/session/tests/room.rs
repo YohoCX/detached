@@ -1466,7 +1466,13 @@ fn a_mission_keeps_its_tasks_and_names_itself_once(cx: &mut TestAppContext) {
     let owner = (ws.clone(), mission.id.clone());
     let conductor = cx.update(|cx| Session::open_in_workset(spec, None, vec![], owner, cx));
     wait_until(cx, |cx| conductor.read(cx).state == State::Idle);
-    assert!(turn(&conductor, &format!("act {name}"), cx).contains("Faster search"));
+    let named = json!({"action": "name", "args": {"name": "Faster search", "branch": "search"}});
+    assert!(turn(&conductor, &format!("act {named}"), cx).contains("Faster search"));
+    let row = conductor.read_with(cx, |s, _| {
+        let mut acts = s.items.iter().filter(|i| matches!(i, Item::Act(_)));
+        json!(acts.next())
+    });
+    assert_eq!(row, json!({"Act": name}), "0.11.3 reads no branch here");
     wait_until(cx, |cx| {
         Workspace::get(cx)
             .sessions()

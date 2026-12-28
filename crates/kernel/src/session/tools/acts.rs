@@ -196,7 +196,7 @@ fn run_gate(
 fn conduct(
     (ws, id): (String, String),
     me: Entity<Session>,
-    act: Act,
+    mut act: Act,
     cx: &mut App,
 ) -> Task<Result<Value, String>> {
     let read = matches!(&act, Act::Track(e) if e.is_read());
@@ -224,6 +224,10 @@ fn conduct(
         }
         _ => unreachable!("a lead's act"),
     };
+    // The row in the chat goes to other computers, and 0.11.3 cannot read a name with a branch.
+    if let Act::Name(name) = &mut act {
+        name.branch = None;
+    }
     crate::spawn_or(cx, closed, async move |cx| {
         let done = done.await;
         if done.is_ok() && !read {
