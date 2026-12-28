@@ -1,9 +1,8 @@
 //! What other verticals and tests call on `terminal`.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use detached_core::os;
 use detached_core::proc::pty::CommandBuilder;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, AsyncApp, Context, Entity, EntityId, Global, Subscription,
@@ -275,35 +274,25 @@ pub fn live(cx: &App) -> Vec<String> {
 
 /// The shells of this machine in the folders `paths`.
 fn docked_in(paths: &[&str], cx: &App) -> Vec<Entity<Session>> {
-    let mut docked = docked_here(cx);
-    docked.retain(|s| paths.iter().any(|p| s.read(cx).cwd.starts_with(p)));
-    docked
-}
-
-fn docked_here(cx: &App) -> Vec<Entity<Session>> {
     let Some(terminals) = cx.try_global::<Global_>() else {
         return vec![];
     };
     let docked = terminals.0.read(cx).docked.iter();
-    let here = docked.filter(|s| {
-        let away = s.read(cx).host_target();
-        away.is_none_or(|(scope, _)| scope.id().is_local())
+    let inside = docked.filter(|s| {
+        let s = s.read(cx);
+        s.host_target()
+            .is_none_or(|(scope, _)| scope.id().is_local())
+            && paths.iter().any(|p| s.cwd.starts_with(p))
     });
-    here.cloned().collect()
+    inside.cloned().collect()
 }
 
 /// The command that runs in a terminal of `paths`; a shell at its prompt runs none.
 pub(crate) fn running_in(paths: &[&str], cx: &App) -> Option<String> {
-    let inside = |s: &Session| {
-        let now = os::real(&s.folder());
-        paths
-            .iter()
-            .any(|p| now.starts_with(os::real(Path::new(p))))
-    };
-    docked_here(cx).iter().find_map(|s| {
+    docked_in(paths, cx).iter().find_map(|s| {
         let s = s.read(cx);
         let name = || s.running_command().unwrap_or_else(|| s.title().into());
-        (s.running() && inside(s)).then(name)
+        s.running().then(name)
     })
 }
 

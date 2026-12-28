@@ -116,15 +116,14 @@ pub(crate) fn project(scope: &ScopeId, boot: String, shells: Vec<Shell>, cx: &mu
     all.insert(scope.clone(), (boot, shells));
 }
 
-/// Ends the shells that are `gone` with their mission or their folder.
-pub(crate) fn close_where(cx: &App, gone: impl Fn(&Place) -> bool + Send + 'static) {
+/// Ends the shells that are `gone` with their mission or their folder, side by side: each may take
+/// its time.
+pub(crate) fn close_where(cx: &App, gone: impl Fn(&Place) -> bool) {
     let ptys = Ptys::get(cx);
-    blocking::run(cx, move || {
-        for shell in ptys.shells().iter().filter(|s| gone(&s.place)) {
-            _ = ptys.close(&shell.place.workspace, shell.id);
-        }
-    })
-    .detach();
+    for shell in ptys.shells().into_iter().filter(|s| gone(&s.place)) {
+        let ptys = ptys.clone();
+        blocking::run(cx, move || ptys.close(&shell.place.workspace, shell.id)).detach();
+    }
 }
 
 /// What `scope` tells of its `shell`.
@@ -212,21 +211,26 @@ impl Ptys {
         shells.any(|s| s.id == id && s.place.workspace == workspace)
     }
 
-    /// The program in a shell that is in the folders `paths` now, or its folder without its name.
-    pub(crate) fn at_work_in(&self, paths: &[&str]) -> Option<String> {
+    /// The program in a shell that is in the folders `paths` now, or that ends with them or with
+    /// `mission` wherever it went since; its folder where it has no name.
+    pub(crate) fn at_work_in(&self, paths: &[&str], mission: Option<&str>) -> Option<String> {
         let paths: Vec<_> = paths.iter().map(|p| os::real(Path::new(p))).collect();
-        self.shells().into_iter().find_map(|s| {
-            let shell = self.processes(s.id)?;
-            let cwd = os::real(&shell.cwd().unwrap_or(s.place.cwd));
-            if !paths.iter().any(|path| cwd.starts_with(path)) {
-                return None;
-            }
-            match Work::of(&shell) {
-                Work::Idle => None,
-                Work::Front(Some(name)) | Work::Behind(name) => Some(name),
-                Work::Front(None) => Some(format!("a command in {}", cwd.display())),
-            }
-        })
+        let inside = |cwd: &Path| paths.iter().any(|path| os::real(cwd).starts_with(path));
+        self.shells()
+            .into_iter()
+            .find_map(|Shell { id, place, .. }| {
+                let shell = self.processes(id)?;
+                let cwd = shell.cwd().unwrap_or_else(|| place.cwd.clone());
+                let of = mission.is_some() && place.session.as_deref() == mission;
+                if !of && !inside(&place.cwd) && !inside(&cwd) {
+                    return None;
+                }
+                match Work::of(&shell) {
+                    Work::Idle => None,
+                    Work::Front(Some(name)) | Work::Behind(name) => Some(name),
+                    Work::Front(None) => Some(format!("a command in {}", cwd.display())),
+                }
+            })
     }
 
     pub(crate) fn rename(&self, workspace: &str, id: Id, name: Option<String>) -> Result<()> {

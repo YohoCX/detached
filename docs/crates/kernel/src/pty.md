@@ -48,8 +48,8 @@ answers VT queries with no client attached; every viewer rebuilds its screen fro
   while it has shells. Machines before 0.11.4 do not tell. A job is a child of the shell in a group of
   its own that reads the terminal, so a prompt's helpers do not count; one started with `nohup` or in
   a pipe whose first program ended is not seen.
-- A mission's end asks the system about each shell by the folder it is in now. A paused or
-  background job holds it back like a program in front.
+- What runs in a shell holds back the end of the mission or folder it was opened for, which ends the
+  shell too, and of the folder it is in now. A paused or background job counts like a program in front.
 - The journal keeps up to 8 MiB or 8,192 changes per PTY. An expired offset needs a compatible
   snapshot. A zero-size or invalid resize is refused.
 - One attached viewer controls input and size. Another viewer can request control while watching

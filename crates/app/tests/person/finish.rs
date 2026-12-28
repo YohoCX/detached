@@ -41,24 +41,22 @@ everywhere!(a_shell_at_its_prompt_does_not_hold_a_mission, |place| {
 });
 
 #[cfg(unix)]
-everywhere!(
-    a_shell_that_works_elsewhere_does_not_hold_a_mission,
-    |place| {
-        let mut of = None;
-        let me = &mut Person::at(place, |sb| of = Some(topic(sb, &["api"])));
-        me.press("Retry payments");
-        me.press("Terminal");
-        me.types(&format!("cd /; {}; sleep 60", says_42("gone")));
-        me.key("enter");
-        me.sees("gone-42");
-        me.press("Search or run a command");
-        me.types("Finish the mission");
-        me.key("enter");
-        me.sees("This is still left:");
-        me.press("Finish");
-        me.sees("Finished: Retry payments");
-    }
-);
+everywhere!(a_shell_of_a_mission_holds_it_wherever_it_works, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| of = Some(topic(sb, &["api"])));
+    me.press("Retry payments");
+    me.press("Terminal");
+    me.types(&format!("cd /; {}; sleep 60", says_42("gone")));
+    me.key("enter");
+    me.sees("gone-42");
+    me.press_tab("sleep");
+    me.press("Search or run a command");
+    me.types("Finish the mission");
+    me.key("enter");
+    me.sees("This is still left:");
+    me.press("Finish");
+    me.sees("sleep is running in the terminal.");
+});
 
 everywhere!(
     finish_names_what_was_typed_in_a_tab_not_opened_since_a_restart,

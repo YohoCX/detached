@@ -473,25 +473,32 @@ fn a_shell_tells_what_runs_in_it_and_the_folder_it_is_in_now(cx: &mut TestAppCon
             snapshot: None,
         })
     });
-    let [first, second] = ["first", "second"].map(|name| dir.path().join(name));
-    for path in [&first, &second] {
+    let [first, second, third] = ["first", "second", "third"].map(|name| dir.path().join(name));
+    for path in [&first, &second, &third] {
         std::fs::create_dir(path).unwrap();
     }
     let open = |script: &str| {
         let mut cmd = CommandBuilder::new("/bin/sh");
         cmd.args(["-ic", script]);
-        let (host, place) = (ptys.clone(), Place::new("workspace".into(), first.clone()));
+        let (host, place) = (
+            ptys.clone(),
+            Place::new("workspace".into(), first.clone()).of_session(Some("mission".into())),
+        );
         let launch =
             cx.read(|cx| crate::blocking::run(cx, move || host.open_shell(place, Some(cmd), None)));
         cx.foreground_executor().block_test(launch).unwrap()
     };
-    let at = |path: &std::path::Path| ptys.at_work_in(&[path.to_str().unwrap()]);
+    let at = |path: &std::path::Path| ptys.at_work_in(&[path.to_str().unwrap()], None);
 
     let front = open("cd ../second; sleep 60; :");
     detached_core::testutil::eventually("it runs in the second folder", || {
         at(&second).as_deref() == Some("sleep")
     });
-    assert_eq!(at(&first), None);
+    // Its end is the end of what runs in it, wherever that is.
+    assert_eq!(at(&first).as_deref(), Some("sleep"));
+    assert_eq!(ptys.at_work_in(&[], Some("mission")), at(&first));
+    assert_eq!(at(&third), None);
+    assert_eq!(ptys.at_work_in(&[], Some("another")), None);
     ptys.close("workspace", front).unwrap();
 
     let behind = open("sleep 60 & read line");

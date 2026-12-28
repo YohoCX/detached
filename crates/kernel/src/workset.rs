@@ -320,7 +320,7 @@ fn works_in(
         let find = cx.try_global::<ShellBlocker>();
         let command = find
             .and_then(|find| (find.0)(paths, cx))
-            .or_else(|| crate::pty::Ptys::get(cx).at_work_in(paths));
+            .or_else(|| crate::pty::Ptys::get(cx).at_work_in(paths, whole));
         if let Some(command) = command {
             return Some(format!("{command} is running in the terminal."));
         }
