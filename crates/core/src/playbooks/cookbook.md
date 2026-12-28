@@ -197,7 +197,7 @@ One inbox message when the branch's next pipeline ends, or after an hour in whic
 ```json
 {"action": "send", "args": {"to": "<session id>", "text": "Which port does the API listen on?"}}
 ```
-`group` is empty outside a group: the owner makes groups. Answer a message with `"reply_to": "<message id>"`.
+`group` is this chat and the workers it started, and empty without any. Answer a message with `"reply_to": "<message id>"`.
 
 ### Read my inbox
 ```graphql

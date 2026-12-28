@@ -348,16 +348,18 @@ pub fn pipeline_project(state: &AppState, repo: &Path) -> Result<Project> {
     }
 }
 
+pub(crate) const BLOCK: &str = "forge";
+
 #[derive(Default, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-struct ForgeSettings {
+pub(crate) struct Settings {
     delete_source_branch: bool,
 }
 
 /// Whether the user's settings opt into deleting the source branch when an agent merges an MR.
 pub fn delete_source_branch_on_merge(settings: &crate::settings::Settings) -> bool {
     settings
-        .block::<ForgeSettings>("forge")
+        .block::<Settings>(BLOCK)
         .is_some_and(|f| f.delete_source_branch)
 }
 

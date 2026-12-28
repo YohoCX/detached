@@ -162,26 +162,37 @@ pub fn begin_worktrees(
 /// `name`, or with a number behind it, such as none of `repos` has yet.
 pub(super) fn free_branch(core: &AppState, repos: &[String], name: &str) -> Result<String> {
     let env = core.env();
-    // The branch `branch` and those under `branch/`.
+    // the branch and any under it
     let found = |branch: &str| -> Result<Vec<String>> {
         let refs = [
             "for-each-ref",
             "--format=%(refname)",
             &format!("refs/heads/{branch}"),
-            &format!("refs/remotes/origin/{branch}"),
+            &format!("refs/remotes/*/{branch}"),
+            &format!("refs/remotes/*/{branch}/*"),
         ];
         let read = |repo: &String| out(&env, Path::new(repo), &refs, Kind::Read);
         repos.iter().map(read).collect()
     };
-    // Git keeps no `feature/…` beside a branch `feature`.
-    let alone = found("feature")?
-        .iter()
-        .flat_map(|refs| refs.lines())
-        .any(|r| r.ends_with("/feature") && !r.contains("/feature/"));
-    let name = match alone {
-        true => name.replacen('/', "-", 1),
-        false => name.to_owned(),
-    };
+    // git keeps no a/b beside a branch a
+    let mut name = name.to_owned();
+    let mut from = 0;
+    while let Some(offset) = name[from..].find('/') {
+        let i = from + offset;
+        let prefix = &name[..i];
+        let head = format!("refs/heads/{prefix}");
+        let exact = |r: &str| {
+            r == head
+                || r.strip_prefix("refs/remotes/")
+                    .and_then(|s| s.split_once('/'))
+                    .is_some_and(|(_, b)| b == prefix)
+        };
+        let taken = found(prefix)?.iter().flat_map(|s| s.lines()).any(exact);
+        if taken {
+            name.replace_range(i..i + 1, "-");
+        }
+        from = i + 1;
+    }
     let mut branch = name.clone();
     let mut n = 2;
     while !found(&branch)?.concat().is_empty() {
@@ -552,5 +563,31 @@ mod tests {
         assert_eq!(free(), "feature-login");
         sb.git(&repos[0], &["branch", "feature-login"]);
         assert_eq!(free(), "feature-login-2");
+    }
+
+    #[test]
+    fn free_branch_avoids_any_remote_and_any_prefix_conflict() {
+        let sb = Sandbox::new();
+        let repos = ["api", "web"].map(|name| sb.clone_pair(name));
+        let paths = repos.each_ref().map(|r| r.display().to_string());
+        sb.git(&repos[1], &["branch", "fix"]);
+        sb.git(&repos[0], &["branch", "topic/a"]);
+        sb.git(
+            &repos[1],
+            &["update-ref", "refs/remotes/upstream/chore/login", "HEAD"],
+        );
+        for (ask, want) in [
+            ("chore/login", "chore/login-2"),
+            ("fix/login", "fix-login"),
+            ("topic/a/b", "topic/a-b"),
+            ("topic", "topic-2"),
+        ] {
+            assert_eq!(free_branch(&sb.state, &paths, ask).unwrap(), want, "{ask}");
+        }
+        sb.git(&repos[0], &["branch", "feature"]);
+        assert_eq!(
+            free_branch(&sb.state, &paths, "chore/other").unwrap(),
+            "chore/other"
+        );
     }
 }
