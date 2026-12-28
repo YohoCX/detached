@@ -309,9 +309,15 @@ impl RepoStore {
             return Err(Error::Other("Accept this item before moving it".into()));
         }
         let to = self.path(state, item.kind, scope, &item.name)?;
+        let known = accepted(state, &to, &item.hash);
         remember(state, &to, &item.hash)?;
         fs::create_dir_all(to.parent().unwrap())?;
-        copy_move(&item.path, &to, &files, &links, &self.local.join("trash"))
+        let moved = copy_move(&item.path, &to, &files, &links, &self.local.join("trash"));
+        let gone = if moved.is_ok() { &item.path } else { &to };
+        if moved.is_err() && known {
+            return moved;
+        }
+        moved.and(revoke(state, &gone.to_string_lossy()))
     }
 }
 
@@ -904,6 +910,27 @@ mod tests {
                 Some(file("review"))
             );
         }
+    }
+
+    #[test]
+    fn a_move_leaves_trust_only_where_the_item_is() {
+        let (sb, store) = setup();
+        let path = |scope| store.path(&sb.state, Kind::Roles, scope, "one.md").unwrap();
+        let trusted = || {
+            let all = accepted_items(&sb.state.get_settings()).into_keys();
+            all.map(PathBuf::from).collect::<Vec<_>>()
+        };
+        store
+            .write(&sb.state, Kind::Roles, "one.md", &file("one"))
+            .unwrap();
+        let (local, shared) = (path(Scope::Local), path(Scope::Shared));
+        let item = store.list(&sb.state, Kind::Roles).unwrap().remove(0);
+        put(&shared, "one");
+        assert!(store.move_item(&sb.state, &item).is_err());
+        assert_eq!(trusted(), [local], "nobody accepted the other one");
+        fs::remove_file(&shared).unwrap();
+        store.move_item(&sb.state, &item).unwrap();
+        assert_eq!(trusted(), [shared]);
     }
 
     #[test]
