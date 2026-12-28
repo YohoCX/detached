@@ -36,9 +36,9 @@ pub struct Workset {
     pub branch: Option<String>,
     #[serde(default)]
     pub archived: Option<i64>,
-    /// A mission 0.10 began and never made; it stays hidden.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    draft: bool,
+    /// Begun by `begin`, and no worktree of it is made yet: it stays hidden.
+    #[serde(default)]
+    pub draft: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     awaiting_repos: bool,
     /// Its name is its first prompt's, until the agent or the owner names it.

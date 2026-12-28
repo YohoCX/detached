@@ -23,25 +23,48 @@ fn multi_repo_provisioning_progress_uses_names_and_branches() {
     });
     let ws = sb.state.get_settings().workspaces[0].id.clone();
     let status = Mutex::new(Vec::new());
-    let (_, set) = sessions::new_mission(&sb.state, Some(&ws)).unwrap();
-    for request in requests {
-        let run = RunWorkset::Add {
-            id: set.id.clone(),
-            request,
-        };
-        run_job(&sb.state, &ws, run, &Cancel::default(), &|line| {
+    let created = run_job(
+        &sb.state,
+        &ws,
+        RunWorkset::Create {
+            name: "Feature".into(),
+            branch: "feature/api".into(),
+            requests: requests.into(),
+        },
+        &Cancel::default(),
+        &|line| {
             if line.starts_with("Working on ") {
                 status.lock().unwrap().push(line.to_owned());
             }
-        })
-        .unwrap();
-    }
+        },
+    )
+    .unwrap();
+    assert!(!created.discarded);
     assert_eq!(
         status.into_inner().unwrap(),
         [
             "Working on api · feature/api",
             "Working on web · feature/web"
         ]
+    );
+}
+
+#[test]
+fn the_phone_gets_the_commits_of_a_checkout() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    let base = sb.git(&repo, &["rev-parse", "HEAD"]);
+    let sha = sb.commit(&repo, "a.txt", "a", "Mend it");
+    let asked = WorksetQuery::Commits {
+        repo: repo.display().to_string(),
+        base: base.trim().into(),
+    };
+    let reply = serde_json::to_value(query(&sb.state, "", asked).unwrap()).unwrap();
+    let rows = reply["workset"]["Commits"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (&rows[0]["sha"], &rows[0]["subject"]),
+        (&sha.into(), &"Mend it".into())
     );
 }
 

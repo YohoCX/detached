@@ -60,9 +60,9 @@ pub use repos::{
 pub use review::{FindingRef, FixAction};
 pub use serve::{serve, serve_local};
 pub use settings::{SettingsEdit, SettingsPage};
-use wire::{BUFFER, Response, payload, response};
+use wire::{BUFFER, payload, response};
 pub use wire::{Call, MAX_FRAME, Pipe};
-pub(crate) use wire::{Reply, Request, closed, decode, encode, invalid, send};
+pub(crate) use wire::{Reply, Request, Response, closed, decode, encode, invalid, send};
 pub(crate) use worksets::WorksetReply;
 pub use worksets::{
     EditSession, InspectWorktrees, ProvisionPreview, RunWorkset, WorksetQuery, WorksetRun,

@@ -1058,11 +1058,13 @@ fn two_instances_cannot_provision_the_same_path_under_different_sessions() {
         .unwrap();
     let req = request(&repo, "feature/claim", None);
     let plan = std::slice::from_ref(&req);
-    let a = mission(&sb.state, &ws, "First", plan).unwrap();
-    let b = mission(&stale, &second, "Second", plan).unwrap();
+    let a = begin(&sb.state, &ws, "First", &req.branch, plan).unwrap();
+    let b = begin(&stale, &second, "Second", &req.branch, plan).unwrap();
     let cancel = crate::state::Cancel::default();
     let a = provision(&sb.state, job(&ws, &a.id, &req.repo, &cancel), None).unwrap();
     let b = provision(&stale, job(&second, &b.id, &req.repo, &cancel), None).unwrap();
+    assert!(a.visible());
+    assert!(!b.visible());
     assert!(
         b.members[0]
             .error
@@ -1212,12 +1214,30 @@ fn a_detached_member_is_never_removed_even_if_its_worktree_is_clean() {
 }
 
 #[test]
-fn a_mission_an_older_version_never_made_stays_hidden() {
-    let sb = Sandbox::new();
-    let (ws, mut set) = new_mission(&sb.state, None).unwrap();
-    set.draft = true;
-    provision::save(&provision::path(&sb.state, &ws, &set.id).unwrap(), &set).unwrap();
+fn cancelled_before_any_checkout_never_appears_as_a_session() {
+    let (sb, ws, repo, _) = setup();
+    let req = request(&repo, "feature/cancel-all", None);
+    let set = begin(
+        &sb.state,
+        &ws,
+        "Cancelled",
+        &req.branch,
+        std::slice::from_ref(&req),
+    )
+    .unwrap();
+    let cancel = crate::state::Cancel::default();
+    cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+    let result = provision(&sb.state, job(&ws, &set.id, &req.repo, &cancel), None).unwrap();
+    assert!(result.members[0].error.is_some());
     assert!(list(&sb.state, &ws).unwrap().sets.is_empty());
+    assert!(discard_draft(&sb.state, &ws, &set.id).unwrap());
+    assert!(
+        !root(&sb.state)
+            .join(&ws)
+            .join("sessions")
+            .join(&set.id)
+            .exists()
+    );
 }
 
 #[test]
@@ -1987,7 +2007,7 @@ fn pre_add_failure_does_not_hijack_existing_worktree_or_use_diverged_base() {
         branch: "feat-race".into(),
         base: None,
     };
-    let set1 = mission(&sb.state, &ws, "Racer", &[req1]).unwrap();
+    let set1 = begin(&sb.state, &ws, "Racer", "feat-race", &[req1]).unwrap();
     let target = set1.members[0].path.clone();
     let (paused_tx, paused_rx) = std::sync::mpsc::channel();
     let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
@@ -2013,6 +2033,7 @@ fn pre_add_failure_does_not_hijack_existing_worktree_or_use_diverged_base() {
             provision(&sb.state, job, None).unwrap()
         });
         paused_rx.recv().unwrap();
+        assert!(!discard_draft(&sb.state, &ws, &set1.id).unwrap());
         sb.git(&repo, &["worktree", "add", "-qb", "feat-race", &target]);
         resume_tx.send(()).unwrap();
         worker.join().unwrap()
@@ -2026,6 +2047,7 @@ fn pre_add_failure_does_not_hijack_existing_worktree_or_use_diverged_base() {
             .unwrap()
             .contains("already exists")
     );
+    assert!(list(&sb.state, &ws).unwrap().sets.is_empty());
 
     let winner = adopt(&sb.state, &ws, "Winner", std::slice::from_ref(&target)).unwrap();
     let mut stale_adding = after1.members[0].clone();

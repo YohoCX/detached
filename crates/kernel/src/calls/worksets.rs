@@ -15,7 +15,7 @@ use detached_core::sessions::{
     self, Assembly, Beginning, Candidate, Job, Member, Overlap, Plan, Planned, Request, Workset,
 };
 use detached_core::state::{AppState, Cancel};
-use detached_core::types::RepoInfo;
+use detached_core::types::{CommitSummary, RepoInfo};
 use detached_core::usage::{Period, Report};
 use gpui::{App, Task};
 use serde::{Deserialize, Serialize};
@@ -54,6 +54,11 @@ pub enum WorksetQuery {
         repos: Vec<String>,
     },
     Compare(Box<Member>),
+    /// The phone app sends it: the commits of a checkout over `base`.
+    Commits {
+        repo: String,
+        base: String,
+    },
     AssemblyRepositories,
     PreviewAssembly {
         id: String,
@@ -106,6 +111,12 @@ pub enum EditSession {
 
 #[derive(Serialize, Deserialize)]
 pub enum RunWorkset {
+    /// The phone app sends it, for a mission with repositories chosen by hand.
+    Create {
+        name: String,
+        branch: String,
+        requests: Vec<Request>,
+    },
     Add {
         id: String,
         request: Request,
@@ -121,8 +132,7 @@ pub enum RunWorkset {
 #[derive(Serialize, Deserialize)]
 pub struct WorksetRun {
     pub set: Workset,
-    /// 0.11.3 reads no answer without it.
-    discarded: bool,
+    pub discarded: bool,
     pub stopped: bool,
     pub error: Option<String>,
 }
@@ -136,6 +146,7 @@ pub(crate) enum WorksetReply {
     Deletions(Vec<Plan>),
     Overlaps(Vec<Overlap>),
     Compared(SessionBase),
+    Commits(Vec<CommitSummary>),
     AssemblyRepositories(Vec<RepoInfo>),
     AssemblyPreview(Assembly),
     Saved(Option<Workset>),
@@ -400,6 +411,9 @@ pub(super) fn query(core: &AppState, ws: &str, query: WorksetQuery) -> Result<Re
         WorksetQuery::Compare(member) => {
             WorksetReply::Compared(api::compare_session_base(core, &member)?)
         }
+        WorksetQuery::Commits { repo, base } => {
+            WorksetReply::Commits(api::range_log(core, &repo, &base, "HEAD")?)
+        }
         WorksetQuery::AssemblyRepositories => {
             WorksetReply::AssemblyRepositories(sessions::assembly_repositories(core, ws)?)
         }
@@ -578,6 +592,10 @@ pub(super) fn run(
     cx: &mut App,
 ) -> Task<Result<Reply>> {
     let (repo, label) = match &run {
+        RunWorkset::Create { requests, .. } => (
+            requests.first().map(|r| r.repo.as_str()),
+            "Provision worktree",
+        ),
         RunWorkset::Add { request, .. } => (Some(request.repo.as_str()), "Provision worktree"),
         RunWorkset::Resume(id) => {
             let member = Workspace::get(cx)
@@ -655,7 +673,7 @@ pub(super) fn run(
         async move |cx| {
             let outcome = done.await;
             cx.update(|cx| {
-                let saved = outcome.as_ref().ok();
+                let saved = outcome.as_ref().ok().filter(|(r, _)| !r.discarded);
                 workset::publish(&scope, saved.map(|(r, _)| &r.set), cx);
                 if let Ok((_, removed)) = &outcome {
                     let refresh_history = !removed.is_empty() || is_resume;
@@ -681,6 +699,15 @@ fn run_job(
         return Err(Error::Cancelled);
     }
     let (mut set, repos, action) = match run {
+        RunWorkset::Create {
+            name,
+            branch,
+            requests,
+        } => (
+            sessions::begin(core, ws, &name, &branch, &requests)?,
+            requests.into_iter().map(|r| r.repo).collect(),
+            Change::Provision(None),
+        ),
         RunWorkset::Add { id, request } => (
             sessions::begin_add(core, ws, &id, &request)?,
             vec![request.repo],
@@ -750,9 +777,10 @@ fn run_job(
             Err(e) => error = Some(e.to_string()),
         }
     }
+    let discarded = set.draft && sessions::discard_draft(core, ws, &set.id)?;
     Ok(WorksetRun {
         set,
-        discarded: false,
+        discarded,
         stopped,
         error,
     })
