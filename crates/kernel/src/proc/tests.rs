@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::path::Path;
 
 use super::*;
@@ -309,9 +310,11 @@ fn a_stop_cancels_a_restart_under_way_or_waiting_for_its_check(cx: &mut gpui::Te
 #[gpui::test]
 fn a_start_is_refused_while_a_stop_waits_for_the_run_to_end(cx: &mut gpui::TestAppContext) {
     let marker = &marker("slow-to-stop");
-    let command =
-        format!("trap 'sleep 1; exit 0' TERM; echo {marker}; while :; do sleep 0.1; done");
+    let command = format!(
+        "trap 'while [ ! -f release ]; do sleep 0.05; done; exit 0' TERM; echo {marker}; while :; do sleep 0.1; done"
+    );
     let (_dir, repo) = slow(cx, &command);
+    let release = Path::new(&repo).join("release");
     let started = cx.update(|cx| start(cx, &repo, "slow", false));
     done(cx, started).unwrap();
     // Its trap is set once it printed.
@@ -324,6 +327,7 @@ fn a_start_is_refused_while_a_stop_waits_for_the_run_to_end(cx: &mut gpui::TestA
     let again = cx.update(|cx| start(cx, &repo, "slow", false));
     let refused = done(cx, again).unwrap_err().to_string();
     assert!(refused.contains("running or stopping"), "{refused}");
+    std::fs::write(&release, "").unwrap();
     done(cx, stopped).unwrap();
     assert!(!alive(marker) && !running(cx, &repo));
     let again = cx.update(|cx| start(cx, &repo, "slow", false));
@@ -336,9 +340,11 @@ fn a_start_is_refused_while_a_stop_waits_for_the_run_to_end(cx: &mut gpui::TestA
 #[gpui::test]
 fn an_agent_s_restart_does_not_launch_once_its_grant_is_revoked(cx: &mut gpui::TestAppContext) {
     let marker = &marker("revoked-restart");
-    let command =
-        format!("trap 'sleep 1; exit 0' TERM; echo {marker}; while :; do sleep 0.1; done");
+    let command = format!(
+        "trap 'while [ ! -f release ]; do sleep 0.05; done; exit 0' TERM; echo {marker}; while :; do sleep 0.1; done"
+    );
     let (_dir, repo) = slow(cx, &command);
+    let release = Path::new(&repo).join("release");
     let started = cx.update(|cx| start(cx, &repo, "slow", false));
     done(cx, started).unwrap();
     crate::wait_until(cx, |cx| {
@@ -352,6 +358,7 @@ fn an_agent_s_restart_does_not_launch_once_its_grant_is_revoked(cx: &mut gpui::T
     let mut def = processes::get(&core, Path::new(&repo), "slow").unwrap();
     def.agents = Agents::Read;
     processes::save(&core, Path::new(&repo), &def).unwrap();
+    std::fs::write(&release, "").unwrap();
     let refused = done(cx, restarted).unwrap_err().to_string();
     assert!(refused.contains("closed slow to agents"), "{refused}");
     assert!(!alive(marker) && !running(cx, &repo));

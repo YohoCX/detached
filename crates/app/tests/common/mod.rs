@@ -792,6 +792,8 @@ pub fn launch(
     sb: &Sandbox,
     before: impl FnOnce(&mut App),
 ) -> VisualTestContext {
+    #[cfg(unix)]
+    detached_core::os::pin_shell("/bin/sh");
     let s = &sb.state;
     let dir = s.config_dir.clone();
     let core = AppState::new(dir.clone(), Settings::load(&dir), s.env(), s.tokens.clone());
@@ -876,6 +878,8 @@ pub fn boot_app(cx: &mut TestAppContext, sb: &Sandbox) -> VisualTestContext {
 /// The app over `sb` in a headless window that draws, for pictures (macOS); `ui` runs once the UI
 /// state is in. Returns once the workspace has listed the repos and loaded their statuses.
 pub fn headless(sb: &Sandbox, ui: impl FnOnce(&mut App)) -> (HeadlessAppContext, AnyWindowHandle) {
+    #[cfg(unix)]
+    detached_core::os::pin_shell("/bin/sh");
     let dir = sb.state.config_dir.clone();
     let s = &sb.state;
     let core = AppState::new(dir.clone(), Settings::load(&dir), s.env(), s.tokens.clone());

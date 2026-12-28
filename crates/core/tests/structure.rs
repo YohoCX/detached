@@ -1338,6 +1338,10 @@ fn patterns() {
                     &file.key,
                     lex.code.matches("thread::sleep").count(),
                 );
+                // Other tests read the environment of the process at the same time.
+                let set = ["env::set_var(", "env::remove_var("];
+                let set = set.map(|f| lex.code.matches(f).count());
+                bump("test_set_env", &file.key, set.iter().sum());
                 continue;
             }
 
@@ -1474,45 +1478,92 @@ fn screen_tests() -> HashSet<String> {
             continue;
         };
         let module = path.trim_end_matches(".rs").replace('/', "::");
-        let (mut marked, mut ignored, mut everywhere) = (false, false, false);
-        for line in file.text.lines().map(str::trim) {
-            // `everywhere!(name, …)`, or the name on the next line.
-            if let Some(rest) = line.strip_prefix("everywhere!(") {
-                everywhere = true;
-                if rest.is_empty() {
-                    continue;
-                }
-            }
-            if std::mem::take(&mut everywhere) {
-                let name = line.trim_start_matches("everywhere!(");
-                let name = name.split(',').next().unwrap_or_default();
-                tests.insert(format!("{module}::{name}"));
-            }
-            marked |= line.starts_with("#[gpui_kit::test") || line == "#[test]";
-            ignored |= line.starts_with("#[ignore");
-            if let Some(name) = fn_name_from_line(line) {
-                if marked && !ignored {
-                    tests.insert(format!("{module}::{name}"));
-                }
-                (marked, ignored) = (false, false);
-            }
-        }
+        screen_tests_in(&module, &file.text, &mut tests);
     }
     tests
+}
+
+fn screen_tests_in(module: &str, text: &str, tests: &mut HashSet<String>) {
+    let (mut marked, mut ignored, mut everywhere) = (false, false, false);
+    for line in text.lines().map(str::trim) {
+        // `everywhere!(name, …)`, or attributes and the name on the next lines.
+        everywhere |= line.starts_with("everywhere!(");
+        let line = line.trim_start_matches("everywhere!(");
+        ignored |= line.starts_with("#[ignore");
+        if everywhere {
+            if line.is_empty() || line.starts_with("#[") {
+                continue;
+            }
+            if !ignored {
+                let name = line.split(',').next().unwrap_or_default();
+                tests.insert(format!("{module}::{name}"));
+            }
+            (marked, ignored, everywhere) = (false, false, false);
+        }
+        marked |= line.starts_with("#[gpui_kit::test") || line == "#[test]";
+        if let Some(name) = fn_name_from_line(line) {
+            if marked && !ignored {
+                tests.insert(format!("{module}::{name}"));
+            }
+            (marked, ignored) = (false, false);
+        }
+    }
+}
+
+/// Whether `tests` has every test that `line` names behind its last colon.
+fn ability_held(line: &str, tests: &HashSet<String>) -> bool {
+    let named = line.rsplit(": ").next().unwrap_or_default();
+    let mut named = named.split('`').skip(1).step_by(2).peekable();
+    named.peek().is_some() && named.all(|test| tests.contains(test))
 }
 
 #[test]
 fn abilities() {
     let tests = screen_tests();
     let list = fs::read_to_string(repo_root().join("docs/ABILITIES.md")).unwrap();
-    let held = |line: &&str| (line.rsplit('`').nth(1)).is_some_and(|test| tests.contains(test));
     let lines = list.lines().filter(|line| line.starts_with("- "));
-    let gone: Vec<_> = lines.filter(|line| !held(line)).collect();
+    let gone: Vec<_> = lines.filter(|line| !ability_held(line, &tests)).collect();
     assert!(
         gone.is_empty(),
         "docs/ABILITIES.md: no test holds these. Name the test that does it now; a line leaves only by the owner's word:\n{}",
         gone.join("\n")
     );
+}
+
+#[test]
+fn an_ability_is_held_by_all_its_tests_and_by_no_ignored_one() {
+    let src = "\
+everywhere!(one, |p| {});
+everywhere!(
+    #[cfg(unix)]
+    two,
+    |p| {}
+);
+everywhere!(
+    #[ignore = \"later\"]
+    off,
+    |p| {}
+);
+#[test]
+fn three() {}
+#[ignore]
+#[test]
+fn off_too() {}
+";
+    let mut tests = HashSet::new();
+    screen_tests_in("m", src, &mut tests);
+    assert_eq!(
+        tests,
+        ["m::one", "m::two", "m::three"].map(Into::into).into()
+    );
+    for (line, held) in [
+        ("- Commands under `/`: `m::one`, `m::two`", true),
+        ("- The first is gone: `m::gone`, `m::one`", false),
+        ("- One is ignored: `m::one`, `m::off`", false),
+        ("- No test under `/`: nothing", false),
+    ] {
+        assert_eq!(ability_held(line, &tests), held, "{line}");
+    }
 }
 
 #[test]

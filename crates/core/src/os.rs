@@ -387,11 +387,23 @@ fn account_shell_for(uid: libc::uid_t) -> Option<String> {
     }
 }
 
+#[cfg(all(unix, any(test, feature = "testutil")))]
+static TEST_SHELL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+#[cfg(all(unix, any(test, feature = "testutil")))]
+pub fn pin_shell(shell: &str) {
+    let _ = TEST_SHELL.set(shell.to_owned());
+}
+
 #[cfg(unix)]
 pub fn login_shell() -> String {
+    #[cfg(any(test, feature = "testutil"))]
+    if let Some(shell) = TEST_SHELL.get() {
+        return shell.clone();
+    }
     let executable = |shell: String| is_executable(Path::new(&shell)).then_some(shell);
     let env = || std::env::var("SHELL").ok().and_then(executable);
-    // Tests pin a plain shell through $SHELL; the account's own shell would load its rc files.
+    // Tests pin a plain shell; the account's own shell would load its rc files.
     if cfg!(any(test, feature = "e2e"))
         && let Some(shell) = env()
     {

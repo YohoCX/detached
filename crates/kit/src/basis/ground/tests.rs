@@ -58,23 +58,15 @@ struct Place {
     name: &'static str,
     across: (f32, f32),
     down: (f32, f32),
-    words: &'static [u32],
+    words: Vec<Hsla>,
 }
 
-fn places(dark: bool) -> [Place; 4] {
-    let (menu, page, panel): (&[u32], &[u32], &[u32]) = if dark {
-        (
-            &[0xf2f3f5, 0xdde1e7, 0xbfc5ce],
-            &[0xf2f3f5, 0xc2c6ce, 0xa3a8b3],
-            &[0xf2f3f5, 0xc2c6ce, 0xa3a8b3, 0x5cc489, 0xee7b78],
-        )
-    } else {
-        (
-            &[0x17171a, 0x363a42, 0x444954],
-            &[0x17171a, 0x474a52, 0x565a64],
-            &[0x17171a, 0x474a52, 0x565a64, 0x1a7f4b, 0xc2403c],
-        )
-    };
+fn places(theme: &str, dark: bool) -> [Place; 4] {
+    let c = colors_of(theme, dark).unwrap().over_ground();
+    let m = c.menu();
+    let menu = vec![m.t1, m.t2, m.t3];
+    let page = vec![c.t1, c.t2, c.t3];
+    let panel = vec![c.t1, c.t2, c.t3, c.good, c.bad];
     let place = |name, across, down, words| Place {
         name,
         across,
@@ -83,7 +75,7 @@ fn places(dark: bool) -> [Place; 4] {
     };
     [
         place("menu", (8., 250.), (8., 892.), menu),
-        place("chat", (334., 998.), (8., 892.), page),
+        place("chat", (334., 998.), (8., 892.), page.clone()),
         place("head", (262., 1070.), (8., 60.), page),
         place("panel", (1090., 1432.), (8., 892.), panel),
     ]
@@ -108,7 +100,8 @@ fn words_are_readable_everywhere_on_every_ground() {
     for (kind, dark) in LIT.iter().flat_map(|k| [(k, true), (k, false)]) {
         let sky = Sky::of(kind, dark).unwrap();
         let mist = rgb(if dark { DARK } else { LIGHT }.color);
-        for place in places(dark) {
+        let all = names().flat_map(|t| places(t, dark).map(|p| (t, p)));
+        for (theme, place) in all {
             let (left, right) = place.across;
             let (top, bottom) = place.down;
             for (x, y) in (0..=20).flat_map(|x| (0..=30).map(move |y| (x, y))) {
@@ -118,12 +111,12 @@ fn words_are_readable_everywhere_on_every_ground() {
                 let mist_is = thick(&place, x, dark);
                 let under = [r, g, b];
                 let under = std::array::from_fn(|n| mist[n] * mist_is + under[n] * (1. - mist_is));
-                for word in place.words {
-                    let is = contrast(rgb(*word), under);
+                for word in &place.words {
+                    let is = contrast(part(*word), under);
                     let name = place.name;
                     assert!(
                         is >= 4.5,
-                        "{}, dark {dark}, {name} at {x}, {y}: {word:06x} is {is}",
+                        "{}, {theme}, dark {dark}, {name} at {x}, {y}: {word:?} is {is}",
                         kind.name()
                     );
                 }

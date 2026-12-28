@@ -448,9 +448,7 @@ mod tests {
         let cancel = Cancel::default();
         let (c, p) = (cancel.clone(), pgid.clone());
         thread::spawn(move || {
-            while !p.exists() {
-                thread::sleep(Duration::from_millis(10));
-            }
+            crate::testutil::eventually("the fetch runs", || p.exists());
             c.store(true, Ordering::SeqCst);
         });
         let opts = Opts {

@@ -215,9 +215,15 @@ mod tests {
         assert_eq!(parse_marked("no markers"), None);
     }
 
+    fn zsh() -> bool {
+        let there = std::path::Path::new("/bin/zsh").exists();
+        assert!(there || std::env::var_os("CI").is_none(), "no zsh in CI");
+        there
+    }
+
     #[test]
     fn reads_zshrc_additions_and_the_whole_environment() {
-        if !std::path::Path::new("/bin/zsh").exists() {
+        if !zsh() {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -236,11 +242,13 @@ mod tests {
 
     #[test]
     fn a_disowned_rc_job_holding_stdout_does_not_block() {
-        if !std::path::Path::new("/bin/zsh").exists() {
+        if !zsh() {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(".zshrc"), "sleep 30 &!\n").unwrap();
+        // The job ends with the folder of the test.
+        let rc = "for i in {1..300}; do [ -d $ZDOTDIR ] || break; sleep 0.1; done &!\n";
+        std::fs::write(dir.path().join(".zshrc"), rc).unwrap();
         let start = Instant::now();
         let zdotdir = dir.path().to_str().unwrap();
         assert!(login_env("/bin/zsh", &[("ZDOTDIR", zdotdir)]).is_some());

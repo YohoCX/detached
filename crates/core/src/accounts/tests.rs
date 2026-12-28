@@ -1,4 +1,3 @@
-use std::fs;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -482,7 +481,7 @@ fn a_token_stays_when_its_account_cannot_be_saved() {
     };
     let a = save(&state, input(None, "old")).unwrap();
     let allow = |mode| {
-        fs::set_permissions(&state.config_dir, fs::Permissions::from_mode(mode)).unwrap();
+        std::fs::set_permissions(&state.config_dir, std::fs::Permissions::from_mode(mode)).unwrap();
     };
     allow(0o500);
     let changed = save(&state, input(Some(a.id.clone()), "new"));
