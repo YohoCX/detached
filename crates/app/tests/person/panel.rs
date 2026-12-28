@@ -198,6 +198,7 @@ fn notes_and_words_on_a_file_stay_until_the_other_machine_has_them() {
     me.sees_no("Send 1 note");
 
     me.press_tab("Files");
+    me.press("src");
     me.press("retry.rs");
     me.press_field("Ask to change this file");
     me.types("Wait longer");
