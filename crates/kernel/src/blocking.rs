@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -32,9 +32,27 @@ struct PoolState {
 
 struct Pool {
     inner: Arc<(Mutex<PoolState>, Condvar)>,
+    threads: usize,
 }
 
 impl Global for Pool {}
+
+/// Writes of the app's own files, one after another.
+struct Saves(Arc<Pool>);
+
+impl Global for Saves {}
+
+/// Holds the quit until all is saved: GPUI's own wait is too short for a slow disk.
+struct Saved(mpsc::Receiver<()>);
+
+/// Of a disk that does not answer.
+const SAVES: Duration = Duration::from_secs(5);
+
+impl Drop for Saved {
+    fn drop(&mut self) {
+        let _ = self.0.recv_timeout(SAVES);
+    }
+}
 
 impl PoolState {
     fn ready(&self) -> usize {
@@ -53,8 +71,9 @@ impl PoolState {
 }
 
 impl Pool {
-    fn new() -> Self {
+    fn new(threads: usize) -> Self {
         Self {
+            threads,
             inner: Arc::new((
                 Mutex::new(PoolState {
                     queue: VecDeque::new(),
@@ -77,7 +96,7 @@ impl Pool {
                 true => state.asks.push(job),
                 false => state.queue.push_back(job),
             }
-            if state.ready() > state.idle && state.live < THREADS {
+            if state.ready() > state.idle && state.live < self.threads {
                 let id = state.live;
                 state.live += 1;
                 Some(id)
@@ -131,7 +150,24 @@ fn worker(inner: Arc<(Mutex<PoolState>, Condvar)>) {
 
 pub(crate) fn init(cx: &mut App) {
     if !cx.has_global::<Pool>() {
-        cx.set_global(Pool::new());
+        cx.set_global(Pool::new(THREADS));
+        cx.set_global(Saves(Arc::new(Pool::new(1))));
+        cx.on_app_quit(|cx| {
+            let saves = cx.global::<Saves>().0.clone();
+            // As it is first polled every other hook has sent its saves.
+            async move {
+                let (tx, rx) = oneshot::channel();
+                let (done, saved) = mpsc::channel();
+                let _saved = Saved(saved);
+                let last = move || {
+                    let _ = done.send(());
+                    let _ = tx.send(());
+                };
+                saves.submit(Box::new(last), false);
+                let _ = rx.await;
+            }
+        })
+        .detach();
     }
 }
 
@@ -144,16 +180,18 @@ fn submit_as(cx: &App, job: Job, ask: bool) {
         pool.submit(job, ask);
     } else {
         static FALLBACK: OnceLock<Pool> = OnceLock::new();
-        FALLBACK.get_or_init(Pool::new).submit(job, ask);
+        FALLBACK.get_or_init(|| Pool::new(THREADS)).submit(job, ask);
     }
 }
 
 #[cfg(test)]
 pub(crate) fn idle(cx: &App) -> bool {
-    cx.try_global::<Pool>().is_none_or(|pool| {
+    let idle = |pool: &Pool| {
         let state = pool.inner.0.lock().unwrap_or_else(|e| e.into_inner());
         state.queue.is_empty() && state.asks.is_empty() && state.idle == state.live
-    })
+    };
+    cx.try_global::<Pool>().is_none_or(idle)
+        && cx.try_global::<Saves>().is_none_or(|saves| idle(&saves.0))
 }
 
 /// Runs `f` on the pool; the task resolves on the UI thread with its result, after asking the
@@ -168,13 +206,29 @@ pub(crate) fn run_as<R: Send + 'static>(
     ask: bool,
     f: impl FnOnce() -> R + Send + 'static,
 ) -> Task<R> {
+    let (job, done) = job(cx, f);
+    submit_as(cx, job, ask);
+    done
+}
+
+/// `run` for what the app keeps on disk: one at a time, in order, and the quit waits for all of it.
+/// `f` waits for no other save.
+pub fn save<R: Send + 'static>(cx: &App, f: impl FnOnce() -> R + Send + 'static) -> Task<R> {
+    let (job, done) = job(cx, f);
+    match cx.try_global::<Saves>() {
+        Some(saves) => saves.0.submit(job, false),
+        None => submit(cx, job),
+    }
+    done
+}
+
+fn job<R: Send + 'static>(cx: &App, f: impl FnOnce() -> R + Send + 'static) -> (Job, Task<R>) {
     let (tx, rx) = oneshot::channel();
     let life = crate::Lifetime::of(cx);
     let job = move || {
         let _ = tx.send(panic::catch_unwind(AssertUnwindSafe(f)));
     };
-    submit_as(cx, Box::new(job), ask);
-    cx.spawn(async move |cx| {
+    let done = cx.spawn(async move |cx| {
         let r = match rx.await {
             Ok(Ok(r)) => r,
             Ok(Err(p)) => panic::resume_unwind(p),
@@ -184,7 +238,8 @@ pub(crate) fn run_as<R: Send + 'static>(
             cx.update(crate::settings::refresh);
         }
         r
-    })
+    });
+    (Box::new(job), done)
 }
 
 /// Runs `f` on the pool with a sink; what it sends reaches `on_batch` on the UI thread, at most one batch a
@@ -295,7 +350,7 @@ impl Drop for QueryId {
 mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
-    use std::sync::{Barrier, RwLock, mpsc};
+    use std::sync::{Barrier, RwLock};
     use std::time::Instant;
 
     use futures::FutureExt;
@@ -360,6 +415,40 @@ mod tests {
         }
         assert!(order.recv_timeout(limit).unwrap() >= THREADS);
         assert_eq!(order.try_iter().count(), THREADS * 2 - ASKS - 1);
+    }
+
+    #[gpui::test]
+    fn saves_go_in_order_and_the_quit_waits_for_them(cx: &mut TestAppContext) {
+        cx.update(init);
+        let dir = tempfile::tempdir().unwrap();
+        let (go, gate) = mpsc::channel::<()>();
+        let file = dir.path().join("file");
+        let write = |text: &'static str| {
+            let file = file.clone();
+            move || {
+                (0..20).for_each(|_| detached_core::store::atomic(&file, text.as_bytes()).unwrap())
+            }
+        };
+        let (first, second, last) = (write("first"), write("second"), write("last"));
+        cx.update(|cx| {
+            save(cx, move || {
+                let _ = gate.recv();
+                first();
+            })
+            .detach();
+            save(cx, second).detach();
+            let mut last = Some((go, last));
+            cx.on_app_quit(move |cx| {
+                let (go, last) = last.take().unwrap();
+                save(cx, last).detach();
+                drop(go);
+                std::future::ready(())
+            })
+            .detach();
+        });
+        cx.update(|cx| cx.shutdown());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "last");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[gpui::test]

@@ -249,7 +249,7 @@ pub fn host_key(data: &Path, make: impl FnOnce() -> [u8; 32]) -> Result<[u8; 32]
     let key = make();
     let mut temp = tempfile::NamedTempFile::new_in(data)?;
     temp.write_all(&key)?;
-    temp.as_file().sync_all()?;
+    crate::store::flush(temp.as_file())?;
     match temp.persist_noclobber(&path) {
         Ok(_) => {
             crate::os::sync_dir(data)?;

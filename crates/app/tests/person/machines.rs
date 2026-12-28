@@ -372,6 +372,7 @@ fn others_are_let_in_and_relays_added_in_the_settings() {
     me.comes_to("it is enrolled", |_| {
         enrolled.try_recv() == Ok(("https://relay.example.dev/".into(), code.clone()))
     });
+    me.sees("Remove");
     me.restarts();
     me.key("secondary-,");
     me.press("Connections");

@@ -94,47 +94,33 @@ fn recover(app: &Path) -> Result<bool> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e.into()),
     };
-    let j: Journal = serde_json::from_slice(&raw)?;
     let parent = path
         .parent()
         .ok_or_else(|| Error::Other("An update journal needs a parent directory".into()))?;
-    if !j.staging.starts_with(STAGE) || Path::new(&j.staging).components().count() != 1 {
-        return Err(Error::Other(
-            "Invalid directory in the macOS update journal".into(),
-        ));
-    }
-    let stage = parent.join(j.staging);
-    match fs::symlink_metadata(&stage) {
-        Ok(m) if !m.is_dir() => {
-            return Err(Error::Other(
-                "Invalid macOS update staging directory".into(),
-            ));
-        }
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
-        _ => {}
-    }
-    let current = identity(app)?;
-    let restored = match (j.committed, current) {
-        (true, current) if current == j.candidate => false,
-        (false, current) if current == j.installed => false,
-        (false, current) if current == j.candidate => {
-            let backup = stage.join("Detached.app");
-            if identity(&backup)? != j.installed {
-                return Err(Error::Other(
-                    "The previous app does not match the update journal".into(),
-                ));
-            }
-            exchange(app, &backup)?;
-            true
-        }
-        _ => {
-            return Err(Error::Other(
-                "The installed app does not match the update journal".into(),
-            ));
-        }
+    let usable = |j: &Journal| {
+        j.staging.starts_with(STAGE)
+            && Path::new(&j.staging).components().count() == 1
+            && fs::symlink_metadata(parent.join(&j.staging)).map_or(true, |m| m.is_dir())
     };
+    let Some(j) = serde_json::from_slice(&raw).ok().filter(usable) else {
+        crate::logger::warn(
+            "update",
+            "The journal of an update was damaged and is dropped",
+        );
+        fs::remove_file(&path)?;
+        return Ok(false);
+    };
+    let stage = parent.join(j.staging);
+    let backup = stage.join("Detached.app");
+    // An app put there by hand since then stays.
+    let restored = !j.committed
+        && identity(app)? == j.candidate
+        && identity(&backup).is_ok_and(|old| old == j.installed);
+    if restored {
+        exchange(app, &backup)?;
+    }
     #[cfg(target_os = "macos")]
-    forget(&stage.join("Detached.app"));
+    forget(&backup);
     match fs::remove_dir_all(&stage) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -256,7 +242,6 @@ pub(super) fn apply(app: &Path, package: &Path) -> Result<()> {
     let updated = (|| {
         exchange(app, &candidate)?;
         smoke(app, &stage)?;
-        super::relaunch(&["/usr/bin/open".as_ref(), app.as_os_str()])?;
         record.committed = true;
         save(&journal, &record)
     })();
@@ -268,7 +253,7 @@ pub(super) fn apply(app: &Path, package: &Path) -> Result<()> {
         }
         return Err(update);
     }
-    Ok(())
+    super::relaunch(&["/usr/bin/open".as_ref(), app.as_os_str()])
 }
 
 /// Takes a staged copy out of LaunchServices, which would keep it as another Detached.
@@ -395,6 +380,40 @@ mod tests {
             assert!(!path.exists());
             assert!(!stage.exists());
             assert!(!recover(&app).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_journal_that_no_rollback_can_use_is_dropped() {
+        for case in ["torn", "strange", "put by hand", "without a backup"] {
+            let dir = tempfile::tempdir().unwrap();
+            let app = dir.path().join("Detached.app");
+            let stage = dir.path().join(format!("{STAGE}test"));
+            fs::create_dir(&app).unwrap();
+            fs::create_dir(&stage).unwrap();
+            let before = identity(&app).unwrap();
+            let journal = Journal {
+                staging: match case {
+                    "strange" => "../x".into(),
+                    _ => format!("{STAGE}test"),
+                },
+                installed: FileId(1, 1),
+                candidate: match case {
+                    "without a backup" => before,
+                    _ => FileId(1, 2),
+                },
+                committed: false,
+            };
+            let path = journal_path(&app).unwrap();
+            save(&path, &journal).unwrap();
+            if case == "torn" {
+                fs::write(&path, "{\"staging\"").unwrap();
+            }
+            assert!(!recover(&app).unwrap(), "{case}");
+            assert!(!path.exists(), "{case}");
+            let named = !["torn", "strange"].contains(&case);
+            assert_eq!(stage.exists(), !named, "{case}: only a stage it names goes");
+            assert_eq!(identity(&app).unwrap(), before);
         }
     }
 

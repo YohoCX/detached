@@ -259,3 +259,19 @@ fn a_checked_member_leads_its_group_and_a_regroup_carries_the_old_members() {
     assert_eq!(s.heads().count(), 1);
     assert_eq!(s.sources("a-3").len(), 3, "a-1 moved with its leader");
 }
+
+#[test]
+fn a_torn_line_costs_only_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = Record::create(dir.path()).unwrap();
+    r.append(1, &Event::Resumed).unwrap();
+    let mut f = fs::OpenOptions::new()
+        .append(true)
+        .open(dir.path().join("events.jsonl"))
+        .unwrap();
+    // Cut in the middle of a letter.
+    f.write_all(b"{\"at\":\"\xd0").unwrap();
+    r.append(2, &Event::RunEnded(End::Interrupted)).unwrap();
+    let events: Vec<_> = read(dir.path()).unwrap().into_iter().map(|e| e.1).collect();
+    assert_eq!(events, [Event::Resumed, Event::RunEnded(End::Interrupted)]);
+}

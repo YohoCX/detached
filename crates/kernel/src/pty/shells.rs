@@ -143,6 +143,10 @@ impl Ptys {
     }
 
     pub(crate) fn rename(&self, workspace: &str, id: Id, name: Option<String>) -> Result<()> {
+        #[cfg(unix)]
+        if id.durable() {
+            self.broker_for(workspace, id)?.rename(id, name.clone())?;
+        }
         let mut state = self.0.lock().unwrap();
         let place = match state.runs.get_mut(&id) {
             Some(run) => &mut run.place,
@@ -154,13 +158,7 @@ impl Ptys {
         if place.workspace != workspace {
             return Err(missing());
         }
-        place.name.clone_from(&name);
-        #[cfg(unix)]
-        if id.durable()
-            && let Some(broker) = &state.broker
-        {
-            broker.rename(id, name)?;
-        }
+        place.name = name;
         state.tell();
         Ok(())
     }

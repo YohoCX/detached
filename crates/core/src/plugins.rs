@@ -315,6 +315,9 @@ pub(crate) fn replace_from(
     if manifest(&files, &links)?.id != p.manifest.id {
         return Err(other(format!("Expected plugin {}", p.manifest.id)));
     }
+    // Windows moves no folder that a program runs in.
+    state.plugin_rpc.stop(&p.scope, &p.manifest.id);
+    state.plugin_mcp.stop(&p.scope, &p.manifest.id);
     {
         let settings = crate::settings::lock(state)?;
         let lock = state.locks.get(&dir);
@@ -469,6 +472,9 @@ pub fn remove(state: &AppState, p: &Plugin) -> Result<()> {
     if p.dev {
         return Err(other("Dev plugin is no longer linked"));
     }
+    // Windows moves no folder that a program runs in.
+    state.plugin_rpc.stop(&p.scope, &p.manifest.id);
+    state.plugin_mcp.stop(&p.scope, &p.manifest.id);
     {
         let settings = crate::settings::lock(state)?;
         let dir = home(state, p)?;
