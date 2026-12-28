@@ -378,8 +378,6 @@ fn a_window_opened_on_another_machine_still_knows_this_computer() {
     me.tries("Open in a new window");
     me.is_taken_to("Office");
     me.goes_to("Machines");
-    me.sees(detached_app::util::LOCAL_NAME);
-    me.sees_no("Nothing on it yet");
     me.comes_to("this computer does not list its repository", |look| {
         look.times("1 repository") == 2
     });

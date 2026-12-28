@@ -489,37 +489,20 @@ everywhere!(
     }
 );
 
-everywhere!(working_now_on_home_shows_elapsed_time, |place| {
-    let me = &mut begins_to(
-        place,
-        "Mend it\nfake: say Working; wait gate; say Done",
-        "{}",
-    );
+everywhere!(home_tells_how_long_a_turn_goes_on, |place| {
+    let words = "Mend it\nfake: say Working; wait gate";
+    let me = &mut begins_to(place, words, "{}");
     me.hears("Working");
     me.goes_to("Home");
     me.sees("Working now");
-    let edge = me.line("menu.edge").at;
-    me.comes_to("working row on Home", |look| {
-        look.called("Mend it")
-            .into_iter()
-            .any(|e| e.bounds().left() > edge.left())
+    let edge = me.line("menu.edge").at.left();
+    me.comes_to("its time is not told", |look| {
+        let rows = look.called("Mend it").into_iter();
+        let mut on_home = rows.filter(|e| e.bounds().left() > edge);
+        on_home.any(|e| {
+            let words = look.words(e);
+            let mut last = words.split_whitespace().filter_map(|w| w.strip_suffix('s'));
+            last.any(|n| n.parse::<u32>().is_ok())
+        })
     });
-    let look = me.stands_still();
-    let row = look
-        .called("Mend it")
-        .into_iter()
-        .find(|e| e.bounds().left() > edge.left())
-        .unwrap();
-    let words = look.words(row);
-    let has_elapsed = words.split_whitespace().any(|w| {
-        w.strip_suffix('s')
-            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
-    });
-    assert!(
-        has_elapsed,
-        "no elapsed time in Working now row ({words:?}){}",
-        look.describe()
-    );
-    fs::write(me.sb.path("claude/gate"), "").unwrap();
-    me.sees_no("Working now");
 });

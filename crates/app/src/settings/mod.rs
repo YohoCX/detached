@@ -35,9 +35,7 @@ pub use alerts::{Tell, answers_over_apps, tell};
 pub use api::*;
 pub use nav::found_by;
 pub(crate) use nav::holds;
-pub(crate) use project::{
-    ABOUT as AGENTS_WORK, agents_may_work, let_agents_work, let_agents_work_in,
-};
+pub(crate) use project::{ABOUT as AGENTS_WORK, agents_may_work, let_agents_work};
 pub use sharing::tab as sharing_tab;
 pub(crate) use updates::restart_asking;
 pub(crate) use worktrees::{

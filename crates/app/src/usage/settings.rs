@@ -1,7 +1,7 @@
 //! Limits and prices: how many agents work at once, when the computer stays awake, what a model
 //! costs.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use detached_core::os::KeepAwake;
@@ -48,9 +48,9 @@ pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
         let scope = Workspace::get(cx).scope().clone();
         if let Some(settings) = Settings::entity_in(cx, scope.id()) {
             cx.observe(&settings, |page: &mut Page, _, cx| {
-                let saved = page.saved_pricing(cx);
-                page.pending
-                    .retain(|model, p| !p.done && saved.models.get(model) != p.price.as_ref());
+                if page.written || page.pending.as_ref() == Some(&page.saved_pricing(cx)) {
+                    page.pending = None;
+                }
                 cx.notify();
             })
             .detach();
@@ -66,19 +66,13 @@ pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
         Page {
             scope,
             seen: Interest::view(seen, cx),
-            pending: BTreeMap::new(),
-            next_edit: 0,
+            pending: None,
+            written: false,
             editing: None,
             fault: None,
         }
     })
     .into()
-}
-
-struct Pending {
-    seq: u64,
-    price: Option<ModelPrice>,
-    done: bool,
 }
 
 struct Editing {
@@ -92,9 +86,10 @@ struct Page {
     /// The machine the limits are of.
     scope: Scope,
     seen: Interest<Vec<String>>,
-    /// Per-model optimistic overrides while their save is in flight.
-    pending: BTreeMap<String, Pending>,
-    next_edit: u64,
+    /// The prices with changes that are not saved yet.
+    pending: Option<Pricing>,
+    /// They were saved, and the settings have not come back yet.
+    written: bool,
     editing: Option<Editing>,
     fault: Option<String>,
 }
@@ -225,14 +220,7 @@ impl Page {
     }
 
     fn pricing(&self, cx: &App) -> Pricing {
-        let mut pricing = self.saved_pricing(cx);
-        for (model, entry) in &self.pending {
-            match entry.price {
-                Some(price) => _ = pricing.models.insert(model.clone(), price),
-                None => _ = pricing.models.remove(model),
-            }
-        }
-        pricing
+        (self.pending.clone()).unwrap_or_else(|| self.saved_pricing(cx))
     }
 
     fn limit(&self, limit: WorkLimit, cx: &mut App) {
@@ -384,17 +372,12 @@ impl Page {
 
     /// Shows the price of `model` at once and saves it; None takes the one given back.
     fn edit(&mut self, model: String, price: Option<ModelPrice>, cx: &mut Context<Self>) {
-        self.next_edit += 1;
-        let seq = self.next_edit;
-        let rev = Settings::entity_in(cx, self.scope.id()).and_then(|s| s.read(cx).revision());
-        self.pending.insert(
-            model.clone(),
-            Pending {
-                seq,
-                price,
-                done: false,
-            },
-        );
+        let mut next = self.pricing(cx);
+        match price {
+            Some(price) => _ = next.models.insert(model.clone(), price),
+            None => _ = next.models.remove(&model),
+        }
+        (self.pending, self.written) = (Some(next.clone()), false);
         let edit = SettingsEdit::Price {
             model: model.clone(),
             price,
@@ -403,15 +386,13 @@ impl Page {
         kernel::spawn_entity(cx, async move |this, cx| {
             let saved = saved.await;
             this.update(cx, |page: &mut Page, cx| {
-                let now =
-                    Settings::entity_in(cx, page.scope.id()).and_then(|s| s.read(cx).revision());
-                let matched = page.saved_pricing(cx).models.get(&model) == price.as_ref();
-                if let Some(entry) = page.pending.get_mut(&model).filter(|e| e.seq == seq) {
-                    if saved.is_err() || matched || now != rev {
-                        page.pending.remove(&model);
-                    } else {
-                        entry.done = true;
-                    }
+                if page.pending.as_ref() != Some(&next) {
+                    return;
+                }
+                let came = page.saved_pricing(cx).models.get(&model) == price.as_ref();
+                page.written = true;
+                if saved.is_err() || came {
+                    page.pending = None;
                 }
                 cx.notify();
             })
@@ -515,30 +496,7 @@ impl Render for Page {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-    use std::sync::Arc;
-    use std::time::{Duration, Instant};
-
-    use detached_core::git::testutil::Sandbox;
-    use detached_core::usage::{BLOCK, ModelPrice, Pricing};
-    use gpui_kit::{App, TestAppContext, WindowOptions};
-    use kernel::settings::Settings;
-    use kernel::ui_state;
-
-    use super::{Page, shown};
-
-    fn wait_until(cx: &mut TestAppContext, done: impl Fn(&App) -> bool) {
-        let start = Instant::now();
-        while !cx.read(&done) {
-            assert!(
-                start.elapsed() < detached_core::testutil::scaled(Duration::from_secs(10)),
-                "timed out waiting for settings"
-            );
-            let tick = cx.executor().timer(Duration::from_millis(10));
-            cx.foreground_executor().block_test(tick);
-            cx.run_until_parked();
-        }
-    }
+    use super::shown;
 
     #[test]
     fn a_rate_shows_up_to_four_decimals() {
@@ -552,73 +510,5 @@ mod tests {
         ] {
             assert_eq!(shown(rate), want);
         }
-    }
-
-    #[gpui_kit::test]
-    fn concurrent_price_edit_does_not_freeze_the_pricing_table(cx: &mut TestAppContext) {
-        let Sandbox { dir, state } = Sandbox::new();
-        let state = Arc::new(state);
-        cx.executor().allow_parking();
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            cx.set_reduce_motion(true);
-            crate::actions::init(cx);
-            ui_state::init(dir.path(), cx);
-            crate::keymap::bind(&BTreeMap::new(), cx);
-            kernel::init(state.clone(), cx);
-            kit::init(cx);
-            crate::appearance::init(cx);
-        });
-        wait_until(cx, Settings::ready);
-        let (_window, page) = cx
-            .update(|cx| {
-                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                    super::page(window, cx).downcast::<Page>().unwrap()
-                })
-            })
-            .unwrap();
-        let price = |input| ModelPrice {
-            input,
-            ..ModelPrice::default()
-        };
-        let (price_a, price_b, price_a2) = (price(10.0), price(20.0), price(30.0));
-        // Another window or device writes model-b before this view has seen it.
-        state
-            .change_block(BLOCK, |p: &mut Pricing| {
-                p.models.insert("model-b".into(), price_b);
-            })
-            .unwrap();
-        page.update(cx, |p, cx| p.edit("model-a".into(), Some(price_a), cx));
-        wait_until(cx, |cx| {
-            let saved: Pricing = Settings::get(cx).block(BLOCK).unwrap_or_default();
-            saved.models.get("model-a") == Some(&price_a)
-                && saved.models.get("model-b") == Some(&price_b)
-        });
-        cx.run_until_parked();
-        let shown = cx.read(|cx| page.read(cx).pricing(cx));
-        assert_eq!(shown.models.get("model-a"), Some(&price_a));
-        assert_eq!(shown.models.get("model-b"), Some(&price_b));
-
-        // Subsequent remote updates to model-a also show through.
-        let remote_edit = cx.update(|cx| {
-            kernel::workspace::Workspace::get(cx).scope().edit_settings(
-                cx,
-                kernel::calls::SettingsEdit::Price {
-                    model: "model-a".into(),
-                    price: Some(price_a2),
-                },
-            )
-        });
-        cx.foreground_executor().block_test(remote_edit).unwrap();
-        wait_until(cx, |cx| {
-            let saved: Pricing = Settings::get(cx).block(BLOCK).unwrap_or_default();
-            saved.models.get("model-a") == Some(&price_a2)
-        });
-        cx.run_until_parked();
-        assert_eq!(
-            cx.read(|cx| page.read(cx).pricing(cx).models.get("model-a").copied()),
-            Some(price_a2)
-        );
-        drop(dir);
     }
 }

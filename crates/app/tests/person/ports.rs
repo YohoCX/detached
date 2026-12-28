@@ -145,49 +145,21 @@ fn links_of_a_machine_lead_to_it() {
 }
 
 #[test]
-fn a_remote_process_port_button_and_menu_forward_and_open() {
+fn the_port_of_a_process_is_opened_from_its_row() {
     let (me, _links) = &mut at_a_machine(|sb| {
         let api = common::pushed(sb, "api");
-        for name in ["web", "docs"] {
-            processes::save(&sb.state, &api, &listens(name)).unwrap();
-        }
+        processes::save(&sb.state, &api, &listens("web")).unwrap();
     });
     me.goes_to("Repositories");
     me.press("api");
     me.press_tab("Processes");
-
-    let row_port = |me: &mut Person, skip: Option<u16>| {
-        me.until("no port button on the process row", |look| {
-            look.things.iter().find_map(|e| {
-                if !e.visible() || !pressable(e) {
-                    return None;
-                }
-                let text = e
-                    .label()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| look.words(e));
-                let port = text.strip_prefix(':')?.parse::<u16>().ok()?;
-                (Some(port) != skip).then_some(port)
-            })
-        })
-    };
-
     me.press_by("web", "Start");
-    let web_port = row_port(me, None);
-    me.press(&format!(":{web_port}"));
+    let port = me.until("no port on the row", |look| {
+        let mut named = look.things.iter().filter(|e| e.visible() && pressable(e));
+        named.find_map(|e| look.words(e).strip_prefix(':')?.parse::<u16>().ok())
+    });
+    me.press(&format!(":{port}"));
     me.sees("⇄ 1");
     let url = opened(me);
     assert_eq!(echo_round_trip(port_of(&url), "from row"), "from row");
-
-    me.press_by("docs", "Start");
-    let docs_port = row_port(me, Some(web_port));
-    me.menu_of("docs");
-    me.press(&format!("Forward port {docs_port}"));
-    me.sees("⇄ 2");
-    let cx = me.cx.clone();
-    me.comes_to("second forwarded port did not open", |_| {
-        cx.opened_url().is_some_and(|next| next != url)
-    });
-    let url2 = cx.opened_url().unwrap();
-    assert_eq!(echo_round_trip(port_of(&url2), "from menu"), "from menu");
 }

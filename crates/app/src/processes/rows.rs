@@ -47,10 +47,7 @@ fn warning(e: &Row, profiles: &Profiles) -> String {
 
 /// Opens what listens on `port`: in the browser here, through a forward from a host.
 fn reach(port: u16, machine: &Machine, cx: &mut App) {
-    match machine {
-        Machine::Local => crate::util::open_link(&format!("http://localhost:{port}"), cx),
-        Machine::Host(id) => crate::remote::ports::start(id.clone(), port, port, true, cx),
-    }
+    crate::util::open_link_of(machine, &format!("http://localhost:{port}"), cx);
 }
 
 /// A button on a row: a press on it is not one on the row.
@@ -131,11 +128,10 @@ impl Processes {
             Ok(def) => def.command.clone(),
             Err(why) => why.to_string(),
         };
-        let machine = self.scope.id().machine.clone();
-        let local = machine.is_local();
+        let local = self.scope.id().is_local();
         let port_id = SharedString::from(format!("processes.port.{}", e.name));
+        let machine = self.scope.id().machine.clone();
         let listens = port.map(|port| {
-            let machine = machine.clone();
             let open = button(port_id, format!(":{port}")).quiet();
             let open = open.tip(reach_label(port, local));
             on_row(open.on_click(move |_, _, cx| reach(port, &machine, cx)))
@@ -207,7 +203,6 @@ impl Processes {
         let def = e.def.as_ref().ok().cloned();
         let busy = self.busy;
         let machine = self.scope.id().machine.clone();
-        let local = machine.is_local();
         move |_| {
             let mut m = menu();
             let op_item = |id: &'static str, label: &'static str, icon: Icon, op: Op, off: bool| {
@@ -236,7 +231,7 @@ impl Processes {
             if let Some(port) = port {
                 let machine = machine.clone();
                 m = m.item(
-                    item("open-browser", reach_label(port, local))
+                    item("open-browser", reach_label(port, machine.is_local()))
                         .icon(Icon::External)
                         .on_click(move |_, cx| reach(port, &machine, cx)),
                 );
@@ -381,8 +376,7 @@ impl Processes {
                 cx.notify();
             });
         };
-        let button =
-            settings::let_agents_work_in("processes.allow", &self.scope, repo, allowed, cx)?;
+        let button = settings::let_agents_work("processes.allow", repo, allowed, cx)?;
         let words = small("Agents may not work here yet").dim().wraps();
         Some(
             row()

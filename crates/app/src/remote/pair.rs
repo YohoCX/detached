@@ -122,7 +122,7 @@ pub fn open_invite(window: &mut Window, cx: &mut App) {
         None => InviteTarget::Local {
             name: own_name(),
             host_id: None,
-            workspace: Workspace::home(cx).workspace,
+            workspace: Workspace::get(cx).local_id().workspace.clone(),
         },
     };
     open_invite_for(target, window, cx);

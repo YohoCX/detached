@@ -42,23 +42,20 @@ fn read_only(scope: Scope, path: String, now: bool) -> impl Fn(&mut Window, &mut
 
 /// Adds where a folder can be opened, and its path.
 fn places(all: Menu, path: &str, local: bool) -> Menu {
-    let (shell, copy) = (path.to_owned(), path.to_owned());
+    let (open, shell, copy) = (path.to_owned(), path.to_owned(), path.to_owned());
+    let finder = item("open", FILE_MANAGER)
+        .on_click(move |_, cx| crate::util::open_folder(open.clone().into(), cx));
     let terminal = item("terminal", "Terminal").on_click(move |w, cx| {
         dock::terminal_below_in(Some(shell.clone()), w, cx);
     });
-    let open_in = match local {
-        true => {
-            let open = path.to_owned();
-            let finder = item("open", FILE_MANAGER)
-                .on_click(move |_, cx| crate::util::open_folder(open.clone().into(), cx));
-            menu().item(finder).item(terminal)
-        }
-        false => menu().item(terminal),
-    };
     let copy = item("copy-path", "Copy path").on_click(move |_, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
     });
-    all.item(item("open-in", "Open in").inside(open_in))
+    let inside = match local {
+        true => menu().item(finder).item(terminal),
+        false => menu().item(terminal),
+    };
+    all.item(item("open-in", "Open in").inside(inside))
         .item(copy)
 }
 

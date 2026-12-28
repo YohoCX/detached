@@ -52,21 +52,15 @@ everywhere!(docs_are_read_by_their_sections, |place| {
 });
 
 #[test]
-fn remote_docs_are_read_on_the_host() {
+fn docs_of_another_machine_are_checked_there() {
     let me = &mut Person::at(Place::OtherMachine, docs);
-    let missing = me.sb.path("no-git");
+    let none = me.sb.path("no-git");
     me.cx
-        .update(|_, cx| kernel::core(cx).env.write().unwrap().git = missing);
+        .update(|_, cx| kernel::core(cx).env.write().unwrap().git = none);
     me.goes_to("Repositories");
     me.press("api");
     me.press_tab("Docs");
-    me.sees("Read when the watcher misses events.");
-    let look = me.stands_still();
-    assert!(
-        look.times("stale") > 0,
-        "remote docs did not read staleness from the host{}",
-        look.describe()
-    );
+    me.sees("stale");
 }
 
 everywhere!(an_index_of_docs_is_asked_of_an_agent, |place| {

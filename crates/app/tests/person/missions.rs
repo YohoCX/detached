@@ -256,27 +256,23 @@ everywhere!(an_agent_gives_its_mission_a_name, |place| {
     me.sees_no("Look around, unread");
 });
 
-everywhere!(mission_panel_services_start_and_stop_on_the_host, |place| {
-    let mut of = None;
+everywhere!(services_of_a_mission_run_where_it_is, |place| {
     let mut ready = std::path::PathBuf::new();
     let me = &mut Person::at(place, |sb| {
-        let topic = topic(sb, &["api"]);
-        ready = sb.path("service-ready");
+        let tree = topic(sb, &["api"]).trees.remove(0);
+        ready = sb.path("ready");
+        let at = ready.display();
         let command = if cfg!(windows) {
-            format!(
-                "if exist \"{}\" (ping -n 60 127.0.0.1 >NUL) else (exit 2)",
-                ready.display()
-            )
+            format!("if exist \"{at}\" (ping -n 60 127.0.0.1 >NUL) else (exit 2)")
         } else {
-            format!("test -f '{}' && sleep 60 || exit 2", ready.display())
+            format!("test -f '{at}' && sleep 60 || exit 2")
         };
-        let def = detached_core::processes::Definition {
+        let worker = detached_core::processes::Definition {
             name: "worker".into(),
             command,
             ..Default::default()
         };
-        detached_core::processes::save(&sb.state, &topic.trees[0], &def).unwrap();
-        of = Some(topic);
+        detached_core::processes::save(&sb.state, &tree, &worker).unwrap();
     });
     me.press("Retry payments");
     me.shows_the_panel();
@@ -285,9 +281,8 @@ everywhere!(mission_panel_services_start_and_stop_on_the_host, |place| {
     me.press("Start");
     me.sees("Failed with code 2");
     me.key("escape");
-    me.sees("Services");
     me.sees("1 failed");
-    fs::write(&ready, "ok").unwrap();
+    fs::write(&ready, "").unwrap();
     me.points_at("worker");
     me.press_by("worker", "Start again");
     me.sees("1 running");

@@ -20,7 +20,6 @@ owner shell 4
 plugins chat 3
 plugins shell 3
 plugins terminal 1
-processes remote 1
 repos jira 2
 repos remote 3
 repos shell 1

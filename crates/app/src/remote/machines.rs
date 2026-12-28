@@ -185,7 +185,7 @@ impl Machines {
         let name = (host.as_ref()).map_or_else(own_name, |h| h.name.clone());
         let scope = match &host {
             Some(host) => host.scope.clone(),
-            None => Workspace::home(cx),
+            None => Workspace::get(cx).local_id().clone(),
         };
         let current = Workspace::get(cx).scope().id().machine == scope.machine;
         let (line, tone) = match &host {
@@ -327,7 +327,7 @@ fn target(name: &str, host: Option<&HostView>, cx: &App) -> InviteTarget {
         None => InviteTarget::Local {
             name: name.into(),
             host_id: None,
-            workspace: Workspace::home(cx).workspace,
+            workspace: Workspace::get(cx).local_id().workspace.clone(),
         },
     }
 }

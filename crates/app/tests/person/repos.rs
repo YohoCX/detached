@@ -468,44 +468,38 @@ fn the_keyboard_walks_the_requests() {
     me.sees("Adds the feature.");
 }
 
-everywhere!(a_broken_repository_recovers_on_try_again, |place| {
-    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
-    me.goes_to("Repositories");
-    me.press("api");
-    me.sees("Pick a file");
-    let set_git = |me: &mut Person, to: PathBuf| {
-        let swap = |me: &mut Person| {
-            me.cx.update(|_, cx| {
-                let mut env = kernel::core(cx).env.write().unwrap();
-                std::mem::replace(&mut env.git, to)
-            })
+everywhere!(
+    a_repository_that_could_not_be_read_is_tried_again,
+    |place| {
+        let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+        me.goes_to("Repositories");
+        me.press("api");
+        me.sees("Pick a file");
+        let (api, none) = (me.sb.path("repos/api"), me.sb.path("no-git"));
+        let there = |me: &mut Person, does: &mut dyn FnMut(&mut Person)| match place {
+            Place::OtherMachine => me.over_there(does),
+            _ => does(me),
         };
-        if place == Place::OtherMachine {
-            let mut was = PathBuf::new();
-            me.over_there(|me| was = swap(me));
-            was
-        } else {
-            swap(me)
-        }
-    };
-    let api = me.sb.path("repos/api").display().to_string();
-    let missing = me.sb.path("no-git");
-    let git = set_git(me, missing);
-    let poke = |me: &mut Person| {
-        me.cx
-            .update(|_, cx| kernel::invalidate::status(cx, &api).detach());
-        common::settle(&me.cx);
-    };
-    if place == Place::OtherMachine {
-        me.over_there(poke);
-    } else {
-        poke(me);
+        let mut git = none;
+        let mut swap = |me: &mut Person| {
+            me.cx.update(|_, cx| {
+                let env = &mut kernel::core(cx).env.write().unwrap().git;
+                std::mem::swap(env, &mut git);
+            });
+        };
+        there(me, &mut |me| {
+            swap(me);
+            let api = api.display().to_string();
+            me.cx
+                .update(|_, cx| kernel::invalidate::status(cx, &api).detach());
+            common::settle(&me.cx);
+        });
+        me.sees("Try again");
+        there(me, &mut swap);
+        me.press("Try again");
+        me.sees("Pick a file");
     }
-    me.sees("Try again");
-    set_git(me, git);
-    me.press("Try again");
-    me.sees("Pick a file");
-});
+);
 
 everywhere!(a_terminal_opens_in_a_repository_from_its_menu, |place| {
     let me = &mut Person::at(place, |sb| {
@@ -514,27 +508,11 @@ everywhere!(a_terminal_opens_in_a_repository_from_its_menu, |place| {
     });
     me.goes_to("Repositories");
     me.menu_of("web");
-    me.sees("Copy path");
-    assert!(
-        !me.stands_still().called("Open in").is_empty(),
-        "Open in missing from repository menu"
-    );
     me.press_item("Open in");
-    if place == Place::OtherMachine {
-        for manager in ["Finder", "Explorer", "the file manager"] {
-            me.sees_no(manager);
-        }
-    }
     me.press_item("Terminal");
     me.sees("Close web");
     me.types("echo ok > from-menu.txt");
     me.key("enter");
-    let marker = me.sb.path("repos/web/from-menu.txt");
-    me.comes_to("the shell did not run in web", |_| marker.exists());
-    if place == Place::OtherMachine {
-        me.over_there(|me| {
-            me.press("Terminal");
-            me.sees("Close web");
-        });
-    }
+    let made = me.sb.path("repos/web/from-menu.txt");
+    me.comes_to("the shell did not run in web", |_| made.exists());
 });

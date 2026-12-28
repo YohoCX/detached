@@ -34,7 +34,7 @@ use crate::util::notice_failure;
 use crate::util::{GroupedRepo, group_repos};
 use exceptions::Bucket;
 pub(super) use trust::NAME;
-pub(crate) use trust::{ABOUT, agents_may_work, let_agents_work, let_agents_work_in};
+pub(crate) use trust::{ABOUT, agents_may_work, let_agents_work};
 use trust::{RemoteSlot, TrustIds, sync_remote_field, trust_detail_rows};
 
 const PLACES: [Goes; 2] = [Goes::MergeRequest, Goes::Main];

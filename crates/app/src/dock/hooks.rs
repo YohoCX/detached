@@ -44,9 +44,8 @@ pub(crate) struct StripEnds {
 
 #[derive(Clone, Copy)]
 pub(crate) struct TerminalBelow {
-    pub local_shell_folder: fn(Option<String>, &mut App) -> Option<String>,
-    pub open_local_below: fn(String, &mut Window, &mut App),
-    pub open_current: fn(Option<String>, &mut Window, &mut App),
+    pub shell_folder: fn(Option<String>, &mut App) -> Option<String>,
+    pub open_below: fn(String, &mut Window, &mut App),
     pub catch_up: fn(&mut Window, &mut App),
 }
 
@@ -226,20 +225,14 @@ pub(super) fn strip_ends(cx: &App) -> Option<StripEnds> {
     cx.try_global::<Hooks>()?.strip_ends
 }
 
-pub(super) fn local_shell_folder(cwd: Option<String>, cx: &mut App) -> Option<String> {
+pub(super) fn shell_folder(cwd: Option<String>, cx: &mut App) -> Option<String> {
     let below = cx.try_global::<Hooks>()?.terminal_below?;
-    (below.local_shell_folder)(cwd, cx)
+    (below.shell_folder)(cwd, cx)
 }
 
-pub(super) fn open_local_below(cwd: String, window: &mut Window, cx: &mut App) {
+pub(super) fn open_below(cwd: String, window: &mut Window, cx: &mut App) {
     if let Some(below) = cx.try_global::<Hooks>().and_then(|h| h.terminal_below) {
-        (below.open_local_below)(cwd, window, cx);
-    }
-}
-
-pub(super) fn open_current(cwd: Option<String>, window: &mut Window, cx: &mut App) {
-    if let Some(below) = cx.try_global::<Hooks>().and_then(|h| h.terminal_below) {
-        (below.open_current)(cwd, window, cx);
+        (below.open_below)(cwd, window, cx);
     }
 }
 

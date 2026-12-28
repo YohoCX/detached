@@ -220,17 +220,13 @@ pub fn open_repo(cx: &mut App, id: &'static str, repo: String) {
 }
 
 /// Maps a worktree checkout path to its main repository; passes other paths through.
-pub(super) fn project_of_in(scope: &ScopeId, repo: String, cx: &App) -> String {
+pub(super) fn project_of(repo: String, cx: &App) -> String {
     Workspace::get(cx)
-        .repos_in(scope)
+        .repos()
         .iter()
         .find(|r| r.path == repo)
         .and_then(|r| r.worktree_of.clone())
         .unwrap_or(repo)
-}
-
-pub(super) fn project_of(repo: String, cx: &App) -> String {
-    project_of_in(Workspace::get(cx).scope().id(), repo, cx)
 }
 
 /// Opens the page of a repository with a tab of it in sight, and gives what the tab shows.

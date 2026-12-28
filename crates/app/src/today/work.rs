@@ -160,7 +160,7 @@ fn live_turns(cx: &App) -> Vec<LiveTurn> {
             pushed = true;
         }
         if !pushed {
-            let elapsed = (c.state.at > 0).then(|| elapsed_since(c.state.at));
+            let elapsed = (c.state.at > 0).then(|| since(c.state.at));
             out.push(LiveTurn {
                 mission,
                 elapsed,
@@ -194,16 +194,13 @@ fn live_turns(cx: &App) -> Vec<LiveTurn> {
     out
 }
 
-fn elapsed_since(ms: i64) -> String {
-    let secs = (detached_core::os::now_ms() as i64)
-        .saturating_sub(ms)
-        .max(0) as u64
-        / 1000;
-    took(Some(secs))
+fn turn_elapsed(s: &Session) -> Option<String> {
+    s.turn_began_ms().map(since)
 }
 
-fn turn_elapsed(s: &Session) -> Option<String> {
-    Some(elapsed_since(s.turn_began_ms()?))
+fn since(began: i64) -> String {
+    let ran = (detached_core::council::record::now() - began).max(0);
+    took(Some(ran as u64 / 1000))
 }
 
 pub(super) fn any_working(cx: &App) -> bool {
