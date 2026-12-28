@@ -670,13 +670,25 @@ fn copy(from: &Path, to: &Path, git: &Path, copies: &[String], steps: &Steps<'_>
         if fs::symlink_metadata(&dest).is_ok() {
             continue;
         }
-        let mut input = fs::File::open(&source)?;
-        if !publish_copy(&mut input, git, &dest, steps.cancel)? {
+        let published = on_its_disk(git, to, |dir| {
+            publish_copy(&mut fs::File::open(&source)?, dir, &dest, steps.cancel)
+        })?;
+        if !published {
             continue;
         }
         steps.report(&format!("{rel} copied"))?;
     }
     Ok(())
+}
+
+/// Stages in the git folder, or beside the worktree when that is on another disk.
+fn on_its_disk<T>(git: &Path, to: &Path, publish: impl Fn(&Path) -> Result<T>) -> Result<T> {
+    match (publish(git), to.parent()) {
+        (Err(Error::Io(e)), Some(beside)) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+            publish(beside)
+        }
+        (published, _) => published,
+    }
 }
 
 fn publish_copy(input: &mut impl Read, dir: &Path, dest: &Path, cancel: &Cancel) -> Result<bool> {
@@ -697,9 +709,6 @@ fn publish_copy(input: &mut impl Read, dir: &Path, dest: &Path, cancel: &Cancel)
     match staged.persist_noclobber(dest) {
         Ok(_) => Ok(true),
         Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-        Err(e) if e.error.kind() == std::io::ErrorKind::CrossesDevices => Err(Error::Other(
-            "Cannot publish the recipe copy atomically across filesystems".into(),
-        )),
         Err(e) => Err(e.error.into()),
     }
 }

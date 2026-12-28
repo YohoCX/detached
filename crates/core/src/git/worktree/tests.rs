@@ -327,3 +327,18 @@ fn repo_folders_with_one_basename_each_list_their_own_worktrees() {
     }
     assert_eq!(repos.len(), 4);
 }
+
+#[test]
+fn files_are_copied_beside_a_worktree_on_another_disk() {
+    let (git, tree) = (Path::new("/one/.git"), Path::new("/two/api/fix"));
+    let across = |dir: &Path| match dir.starts_with("/two") {
+        true => Ok(dir.to_path_buf()),
+        false => Err(Error::Io(std::io::ErrorKind::CrossesDevices.into())),
+    };
+    assert_eq!(
+        on_its_disk(git, tree, across).unwrap(),
+        tree.parent().unwrap()
+    );
+    let here = |dir: &Path| Ok(dir.to_path_buf());
+    assert_eq!(on_its_disk(git, tree, here).unwrap(), git);
+}
