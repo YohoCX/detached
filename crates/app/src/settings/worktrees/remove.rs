@@ -5,6 +5,7 @@ mod view;
 use detached_core::backend::random;
 use detached_core::error;
 use detached_core::git::worktree::Cleanup;
+use detached_core::sessions::tasks::tree::stays;
 use detached_core::sessions::{Member, Workset};
 use gpui_kit::{App, AppContext, AsyncApp, Context, Global, Subscription, Task, Window};
 use kernel::activity::{self, Activity, Op};
@@ -236,8 +237,12 @@ pub(crate) fn remove_member(
         },
     };
     let done = scope.run_workset(cx, tag, run);
-    cx.spawn(async move |_| {
+    cx.spawn(async move |cx| {
         let done = done.await.map_err(|e| e.to_string())?;
+        for branch in &done.kept {
+            let words = stays("A task", branch);
+            cx.update(|cx| kernel::activity::say(words, false, cx));
+        }
         let left = done.set.members.into_iter().find(|m| m.repo == repo);
         match done.error.or(left.and_then(|m| m.error)) {
             Some(why) => Err(why),
@@ -287,8 +292,8 @@ impl Removal {
         crate::spawn_entity_in(window, cx, async move |this, cx| {
             let mut removed = 0;
             for at in &picked {
-                let start = this.update_in(cx, |this, window, cx| {
-                    let going = (!this.stop).then(|| this.remove(*at, force, window, cx));
+                let start = this.update(cx, |this, cx| {
+                    let going = (!this.stop).then(|| this.remove(*at, force, cx));
                     let tree = &this.trees[*at];
                     going.map(|going| (going, tree.scope.clone(), tree.place.clone()))
                 });
@@ -301,8 +306,12 @@ impl Removal {
                     Ok(()) => None,
                     Err(_) => look(&scope, &place, cx).await.ok(),
                 };
-                _ = this.update(cx, |this, cx| {
+                _ = this.update_in(cx, |this, window, cx| {
                     let tree = &mut this.trees[*at];
+                    let close = cx.try_global::<Closer>().map(|c| c.0);
+                    if let Some(close) = close.filter(|_| went.is_ok() && scope.id().is_local()) {
+                        close(&[&tree.path], window, cx);
+                    }
                     if let Some(now) = now.and_then(|mut trees| trees.pop()) {
                         *tree = now;
                     }
@@ -322,7 +331,6 @@ impl Removal {
         &mut self,
         at: usize,
         force: bool,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), String>> {
         let tag = random();
@@ -331,13 +339,9 @@ impl Removal {
         let tree = &self.trees[at];
         let (scope, path) = (&tree.scope, tree.path.clone());
         // A host answers for its own.
-        if scope.id().is_local() {
-            if let Some(why) = workset::blocker_in(scope.id(), &path, cx) {
-                return Task::ready(Err(format!("Still at work: {why}")));
-            }
-            if let Some(close) = cx.try_global::<Closer>().map(|c| c.0) {
-                close(&[&path], window, cx);
-            }
+        let here = scope.id().is_local();
+        if let Some(why) = workset::blocker_in(scope.id(), &path, cx).filter(|_| here) {
+            return Task::ready(Err(format!("Still at work: {why}")));
         }
         if let (Place::Mission { id, .. }, Some(member)) = (&tree.place, &tree.member) {
             let how = (force, self.out.is_some());

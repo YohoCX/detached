@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use detached_core::error::Result;
 use detached_core::os;
@@ -98,6 +99,10 @@ pub(crate) fn close_where(cx: &App, gone: impl Fn(&Place) -> bool + Send + 'stat
 pub fn install(ptys: Ptys, cx: &mut App) {
     let (news, mut changed) = mpsc::channel(0);
     ptys.0.lock().unwrap().news = Some(news);
+    if let Some(core) = crate::try_core(cx) {
+        let ptys = ptys.clone();
+        core.on_leaving(move |folder| ptys.close_under(folder));
+    }
     cx.set_global(ptys);
     crate::spawn(cx, async move |cx| {
         while changed.next().await.is_some() {
@@ -124,17 +129,50 @@ impl Ptys {
         shells
     }
 
+    /// Ends every shell in `folder`: an open one keeps Windows from removing it.
+    fn close_under(&self, folder: &Path) {
+        let real = os::real(folder);
+        let inside = |p: &Place| p.cwd.starts_with(folder) || os::real(&p.cwd).starts_with(&real);
+        let (mut shells, mut ends) = (vec![], vec![]);
+        {
+            let state = self.0.lock().unwrap();
+            for (id, run) in state.runs.iter().filter(|(_, run)| inside(&run.place)) {
+                shells.push((run.place.workspace.clone(), *id));
+                ends.push(run.ended.clone());
+            }
+            #[cfg(unix)]
+            for (id, run) in state.durable.iter().filter(|(_, run)| inside(&run.place)) {
+                shells.push((run.place.workspace.clone(), *id));
+            }
+        }
+        for (workspace, id) in shells {
+            _ = self.close(&workspace, id);
+        }
+        let until = Instant::now() + Duration::from_secs(2);
+        while ends.iter().any(|end| !end.load(Ordering::Acquire)) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Whether the machine still has the shell `id` for whoever attaches to it.
     pub fn keeps(&self, workspace: &str, id: Id) -> bool {
         let mut shells = self.shells().into_iter();
         shells.any(|s| s.id == id && s.place.workspace == workspace)
     }
 
-    /// The program in front of a shell in the folders `paths`, or their folder without its name.
-    pub(crate) fn at_work_in(&self, paths: &[&str]) -> Option<String> {
+    /// The program in front of a shell in the folders `paths` or of the `mission` of a workspace, or
+    /// its folder without its name.
+    pub(crate) fn at_work_in(
+        &self,
+        paths: &[&str],
+        mission: Option<(&str, &str)>,
+    ) -> Option<String> {
         let inside = |cwd: &Path| paths.iter().any(|path| cwd.starts_with(path));
+        let of = |p: &Place| {
+            mission.is_some_and(|(ws, id)| p.workspace == ws && p.session.as_deref() == Some(id))
+        };
         let shells = self.shells().into_iter();
-        let mut shells = shells.filter(|s| inside(&s.place.cwd));
+        let mut shells = shells.filter(|s| inside(&s.place.cwd) || of(&s.place));
         shells.find_map(|s| {
             let running = self.processes(s.id).filter(|p| p.busy())?;
             let name = running.in_front();

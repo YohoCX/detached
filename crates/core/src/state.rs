@@ -12,6 +12,7 @@ use crate::settings::Settings;
 use crate::{forge, search::quick};
 
 type OpLock = Arc<Mutex<()>>;
+type Leaving = Box<dyn Fn(&Path) + Send + Sync>;
 
 pub struct AppState {
     pub config_dir: PathBuf,
@@ -44,6 +45,7 @@ pub struct AppState {
     pub(crate) plugin_dev: crate::plugins::DevRegistry,
     pub(crate) plugin_logs: crate::plugins::log::Locks,
     pub plugin_files: crate::plugins::host::FilesState,
+    leaving: RwLock<Option<Leaving>>,
 }
 
 impl AppState {
@@ -91,6 +93,18 @@ impl AppState {
             plugin_dev: Default::default(),
             plugin_logs: Default::default(),
             plugin_files: Default::default(),
+            leaving: Default::default(),
+        }
+    }
+
+    /// `f` frees a folder right before it is removed.
+    pub fn on_leaving(&self, f: impl Fn(&Path) + Send + Sync + 'static) {
+        *self.leaving.write().unwrap() = Some(Box::new(f));
+    }
+
+    pub(crate) fn leaving(&self, folder: &Path) {
+        if let Some(f) = &*self.leaving.read().unwrap() {
+            f(folder);
         }
     }
 

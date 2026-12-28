@@ -115,6 +115,7 @@ pub(crate) fn remove_with_provider(
     if let Some(before) = before_remove {
         before()?;
     }
+    state.leaving(&canonical);
     let to = path.to_string_lossy();
     let mut args = vec!["worktree", "remove"];
     args.extend(force.then_some("--force"));
@@ -153,6 +154,12 @@ pub(crate) fn remove_with_provider(
         progress(&format!("Could not clear worktree overrides: {e}"));
     }
     let _ = crate::chat_index::archive_paths(state, &[path.to_path_buf(), os::real(&canonical)]);
+    tidy(path);
+    Ok(())
+}
+
+/// Removes the managed folders above `path` that are empty now.
+fn tidy(path: &Path) {
     let above = path.ancestors().skip(1);
     if let Some(root) = above
         .clone()
@@ -164,7 +171,6 @@ pub(crate) fn remove_with_provider(
             }
         }
     }
-    Ok(())
 }
 
 #[derive(Debug, serde::Serialize, Deserialize)]
@@ -175,6 +181,9 @@ pub struct Cleanup {
     /// Ignored entries that are git repositories: a removal would delete their history.
     #[serde(default)]
     pub ignored_repos: Vec<String>,
+    /// Files the recipe copied that are not as in the main checkout.
+    #[serde(default)]
+    pub edited: Vec<String>,
     pub submodules: bool,
     pub locked: bool,
     pub detached: bool,
@@ -196,6 +205,26 @@ impl Cleanup {
             && self.ignored_repos.is_empty()
             && self.changes == 0
             && self.untracked == 0
+    }
+
+    /// What git ignores and goes with the worktree, in words; files first, as folders are made again
+    /// more often.
+    pub fn goes(&self) -> Option<String> {
+        let ignored = self
+            .ignored
+            .iter()
+            .filter(|e| !self.ignored_repos.contains(e));
+        let (files, folders): (Vec<_>, Vec<_>) = ignored
+            .map(String::as_str)
+            .partition(|entry| !entry.ends_with('/'));
+        let all = [files, folders].concat();
+        let (n, more) = match all.len() {
+            0 => return None,
+            1 => ("1 ignored path".into(), ""),
+            n => (format!("{n} ignored paths"), if n > 3 { ", …" } else { "" }),
+        };
+        let named = all[..all.len().min(3)].join(", ");
+        Some(format!("{n} ({named}{more})"))
     }
 }
 
@@ -258,7 +287,13 @@ pub(crate) fn cleanup_with_provider(
         .split_terminator('\0')
         .partition(|l| l.starts_with("?? "));
     let mut provider = None;
+    let mut edited = vec![];
     let teardown = saved_recipe(state, repo, provider_id).map(|r| {
+        edited = r.copies;
+        edited.retain(|file| {
+            let now = fs::read(path.join(file)).ok();
+            now.is_some() && now != fs::read(repo.join(file)).ok()
+        });
         provider = r.provider;
         r.teardown
     });
@@ -269,6 +304,7 @@ pub(crate) fn cleanup_with_provider(
         untracked: untracked.len(),
         ignored,
         ignored_repos,
+        edited,
         submodules: git.join("modules").is_dir(),
         locked: git.join("locked").exists(),
         detached: out(&env, path, &["branch", "--show-current"], Kind::Read)?
