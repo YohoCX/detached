@@ -347,7 +347,6 @@ struct Run {
     killer: Option<Box<dyn ChildKiller + Send + Sync>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     stopping: bool,
-    #[cfg(unix)]
     pid: u32,
     processes: Arc<os::Session>,
     ended: Arc<AtomicBool>,
@@ -553,31 +552,21 @@ impl Ptys {
     }
 
     pub(crate) fn live_terminals(&self) -> Vec<(u32, String)> {
+        let title = |cwd: &std::path::Path| {
+            cwd.file_name()
+                .and_then(|n| n.to_str())
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| cwd.display().to_string(), str::to_owned)
+        };
+        let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let live = |r: &&Run| r.pid > 0 && !r.ended.load(Ordering::Acquire);
+        let runs = state.runs.values().filter(live);
+        let runs = runs.map(|r| (r.pid, title(&r.place.cwd)));
         #[cfg(unix)]
-        {
-            let title = |cwd: &std::path::Path| {
-                cwd.file_name()
-                    .and_then(|n| n.to_str())
-                    .filter(|s| !s.is_empty())
-                    .map_or_else(|| cwd.display().to_string(), str::to_owned)
-            };
-            let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            let runs = state
-                .runs
-                .values()
-                .filter(|r| r.pid > 0 && !r.ended.load(Ordering::Acquire))
-                .map(|r| (r.pid, title(&r.place.cwd)));
-            let runs = runs.chain(
-                state
-                    .durable
-                    .values()
-                    .filter(|d| d.pid > 0)
-                    .map(|d| (d.pid, title(&d.place.cwd))),
-            );
-            runs.collect()
-        }
-        #[cfg(not(unix))]
-        Vec::new()
+        let runs = runs.chain(
+            (state.durable.values().filter(|d| d.pid > 0)).map(|d| (d.pid, title(&d.place.cwd))),
+        );
+        runs.collect()
     }
 
     pub fn local_shell(
@@ -780,7 +769,6 @@ impl Ptys {
             killer: Some(child.clone_killer()),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             stopping: false,
-            #[cfg(unix)]
             pid,
             processes: processes.clone(),
             ended: ended.clone(),

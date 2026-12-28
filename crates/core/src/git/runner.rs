@@ -9,12 +9,17 @@
 use std::collections::VecDeque;
 use std::io::Read;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod stop;
+
+use self::stop::{
+    StopAction, say_unresolved, start_write_stop, stop, stop_action, uncertain, write_stop_reason,
+};
 use super::story::{shown, tell};
 use crate::env::Env;
 use crate::error::{Error, Result};
@@ -98,45 +103,6 @@ enum Chunk {
     Err(Vec<u8>),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StopAction {
-    ForceKill,
-    GracefulThenForce,
-    PoliteWait,
-}
-
-fn stop_action(kind: Kind) -> StopAction {
-    match kind {
-        Kind::Read => StopAction::ForceKill,
-        Kind::Network => StopAction::GracefulThenForce,
-        Kind::Write => StopAction::PoliteWait,
-    }
-}
-
-fn write_stop_reason(cancelled: bool, stopped: bool, timed_out: bool) -> Option<&'static str> {
-    if cancelled || stopped {
-        Some("was cancelled")
-    } else if timed_out {
-        Some("timed out")
-    } else {
-        None
-    }
-}
-
-fn start_write_stop(group: u32, progress: Option<&(dyn Fn(&str) + Sync)>) -> Vec<ProcessTree> {
-    if let Some(progress) = progress {
-        progress("stopping");
-    }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let children = ProcessTree::new(group)
-        .map(|root| root.descendants().collect())
-        .unwrap_or_default();
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let children = Vec::new();
-    os::kill(group, true);
-    children
-}
-
 /// Runs git, and again where it died of a worktree that another git is just making.
 pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Result<Output> {
     let start = Instant::now();
@@ -218,11 +184,11 @@ fn once(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: &Opts) -> Resul
             && write_stop
                 .is_some_and(|(_, sent): (&str, Instant)| sent.elapsed() >= Duration::from_secs(5))
         {
-            if let Some(progress) = opts.progress {
-                progress(
-                    "Git has not stopped. The write outcome is unresolved and the repository remains locked.",
-                );
+            if cfg!(windows) && exit.is_none() {
+                stop(group, &mut child);
+                break;
             }
+            say_unresolved(opts.progress);
             write_wait_reported = true;
         }
         let draining = exit.is_some() && !write_children.iter().any(|p| p.alive());
@@ -328,9 +294,7 @@ fn once(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: &Opts) -> Resul
         return Err(error);
     }
     if let Some((reason, _)) = write_stop {
-        return Err(Error::Other(format!(
-            "The Git write {reason}. The outcome is uncertain. Check the repository before retrying."
-        )));
+        return Err(uncertain(reason, exit.is_none()));
     }
     if stopped {
         return Ok(Output {
@@ -360,17 +324,6 @@ fn drain(mut r: impl Read + Send + 'static, tx: SyncSender<Chunk>, wrap: fn(Vec<
             }
         }
     });
-}
-
-/// SIGTERM lets git remove its lock files; SIGKILL then takes whatever is left in the group.
-fn stop(group: u32, child: &mut Child) {
-    os::kill(group, true);
-    let until = Instant::now() + Duration::from_secs(5);
-    while child.try_wait().ok().flatten().is_none() && Instant::now() < until {
-        thread::sleep(TICK);
-    }
-    os::kill(group, false);
-    let _ = child.wait();
 }
 
 /// stdout of a plain call; a non-zero exit is an error.
@@ -644,6 +597,24 @@ mod tests {
         assert_eq!(write_stop_reason(false, true, false), Some("was cancelled"));
         assert_eq!(write_stop_reason(false, false, true), Some("timed out"));
         assert_eq!(write_stop_reason(true, false, true), Some("was cancelled"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_write_stuck_in_a_hook_is_ended_after_it_was_cancelled() {
+        let sb = Sandbox::new();
+        let work = sb.clone_pair("work");
+        std::fs::write(work.join("edit"), "edited").unwrap();
+        sb.git(&work, &["add", "edit"]);
+        sb.hook(&work, "pre-commit", "while :; do sleep 1; done");
+        let cancel = Cancel::new(true.into());
+        let opts = Opts {
+            cancel: Some(&cancel),
+            ..Opts::default()
+        };
+        let args = ["commit", "-qm", "x"];
+        let error = run(&sb.state.env(), &work, &args, Kind::Write, opts).unwrap_err();
+        assert!(error.to_string().contains("index.lock"), "{error}");
     }
 
     #[test]

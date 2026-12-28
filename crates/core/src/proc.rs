@@ -284,16 +284,12 @@ impl Proc {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(not(windows))]
         let mut child = unbusy(|| cmd.spawn())?;
         #[cfg(windows)]
-        let job = match job::Job::new(std::os::windows::io::AsRawHandle::as_raw_handle(&child)) {
-            Ok(job) => Arc::new(job),
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(e.into());
-            }
-        };
+        let (mut child, job) = unbusy(|| job::Job::spawn(&mut cmd))?;
+        #[cfg(windows)]
+        let job = Arc::new(job);
         let stderr = Arc::new(Mutex::new(vec![]));
         let (stderr_done, drained) = mpsc::channel();
         if let Some(mut pipe) = child.stderr.take() {
@@ -514,7 +510,9 @@ pub(crate) mod job {
         JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
         QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
     };
-    use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+    use windows_sys::Win32::System::Threading::{
+        CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+    };
 
     #[link(name = "ntdll")]
     unsafe extern "system" {
@@ -532,7 +530,7 @@ pub(crate) mod job {
         pub fn spawn(cmd: &mut Command) -> io::Result<(Child, Job)> {
             // The CLI must join the job before it can start any children.
             let mut child = cmd
-                .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
+                .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
                 .spawn()?;
             let handle = child.as_raw_handle();
             match Self::new(handle).and_then(|job| {

@@ -107,16 +107,29 @@ pub fn find_git(path: &str) -> Option<PathBuf> {
     Some(git)
 }
 
+/// As `which`, and on Windows also what is no .exe, like the `npx.cmd` of npm.
+pub fn which_command(name: &str, path: &str) -> Option<PathBuf> {
+    which(name, path).or_else(|| {
+        let endings = std::env::var("PATHEXT").ok().filter(|_| cfg!(windows))?;
+        let mut names = endings.split(';').map(|ending| format!("{name}{ending}"));
+        names.find_map(|name| on_path(&name, path))
+    })
+}
+
 pub fn which(bin: &str, path: &str) -> Option<PathBuf> {
     let suffix = std::env::consts::EXE_SUFFIX;
     let bin = match bin.ends_with(suffix) {
         true => bin.to_string(),
         false => format!("{bin}{suffix}"),
     };
+    on_path(&bin, path)
+}
+
+fn on_path(file: &str, path: &str) -> Option<PathBuf> {
     // A relative entry would find a binary in whatever folder the app runs from.
     std::env::split_paths(path)
         .filter(|d| d.is_absolute())
-        .map(|d| d.join(&bin))
+        .map(|d| d.join(file))
         .find(|p| crate::os::is_executable(p))
 }
 
@@ -289,5 +302,22 @@ mod tests {
             "{:?}",
             start.elapsed()
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_command_of_npm_is_found_and_an_exe_goes_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let [first, second] = ["first", "second"].map(|name| dir.path().join(name));
+        for path in [&first, &second] {
+            std::fs::create_dir(path).unwrap();
+        }
+        let path = std::env::join_paths([&first, &second]).unwrap();
+        let find = || which_command("npx", path.to_str().unwrap()).unwrap();
+        std::fs::write(first.join("npx.cmd"), "@echo %1").unwrap();
+        let out = std::process::Command::new(find()).arg("said").output();
+        assert_eq!(out.unwrap().stdout.trim_ascii(), b"said");
+        std::fs::write(second.join("npx.exe"), "").unwrap();
+        assert_eq!(find(), second.join("npx.exe"));
     }
 }

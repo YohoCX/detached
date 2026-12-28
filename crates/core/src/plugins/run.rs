@@ -625,7 +625,7 @@ pub(super) fn program(dir: &Path, name: &str, path: &OsStr) -> Result<PathBuf> {
     if !bare(name) {
         return Ok(dir.join(inside(name)?));
     }
-    let found = crate::env::which(name, &path.to_string_lossy());
+    let found = crate::env::which_command(name, &path.to_string_lossy());
     found.ok_or_else(|| other(format!("{name} is not on PATH")))
 }
 
