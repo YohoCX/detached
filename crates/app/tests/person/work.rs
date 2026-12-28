@@ -64,9 +64,12 @@ everywhere!(a_mission_goes_from_words_to_the_main_branch, |place| {
 everywhere!(
     a_mission_closed_while_it_is_prepared_goes_on_by_itself,
     |place| {
-        let me = &mut begins(place);
+        // The agent does not begin before the app is closed, however slow the computer.
+        let me = &mut begins_with(place, r#"{"init_wait":"go"}"#);
         me.sees("Retry failed payments");
-        me.restarts();
+        let next = me.closes();
+        std::fs::write(me.sb.path("claude/go"), "").unwrap();
+        me.opens(next);
         me.goes_to("Retry failed payments");
         me.sees("1 file");
     }
