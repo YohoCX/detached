@@ -4,6 +4,7 @@ mod a11y;
 pub(crate) mod api;
 mod beside;
 mod caret;
+mod cells;
 mod console;
 mod find;
 mod font;
