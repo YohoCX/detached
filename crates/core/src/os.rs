@@ -314,16 +314,14 @@ pub fn euid() -> u32 {
 pub fn host_name() -> Option<String> {
     let name = std::env::var("HOSTNAME")
         .ok()
-        .filter(|s| !s.trim().is_empty());
-    #[cfg(unix)]
-    let name = name.or_else(sys_hostname);
-    let name = name?;
+        .filter(|s| !s.trim().is_empty())
+        .or_else(sys_hostname)?;
     let name = name.trim();
     let name = name.strip_suffix(".local").unwrap_or(name);
     (!name.is_empty()).then(|| name.to_owned())
 }
 
-/// Raw OS hostname (keeping `.local` on macOS), falling back to `host_name` on non-Unix.
+/// Raw OS hostname (keeping `.local` on macOS).
 pub fn sys_hostname() -> Option<String> {
     #[cfg(unix)]
     {
@@ -340,9 +338,16 @@ pub fn sys_hostname() -> Option<String> {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        host_name()
+        std::env::var("COMPUTERNAME")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        None
     }
 }
 
@@ -454,7 +459,7 @@ fn login_shell_prefers_the_account_then_the_environment() {
     assert_eq!(choose_login_shell(|| None, || None), "/bin/sh");
 }
 
-/// `script` for the system's shell: `sh -c`, or `cmd /C` on Windows.
+/// `script` for the system's shell: `sh -c`, or `cmd /D /S /C` on Windows.
 pub fn shell(script: &str) -> Command {
     #[cfg(unix)]
     {
@@ -466,8 +471,9 @@ pub fn shell(script: &str) -> Command {
     {
         use std::os::windows::process::CommandExt;
         let mut cmd = Command::new("cmd");
-        // cmd parses its own line; Rust's quoting would reach it as literal quotes.
-        cmd.arg("/C").raw_arg(script);
+        // /S strips one outer pair of quotes and keeps inner quotes intact.
+        cmd.args(["/D", "/S", "/C"])
+            .raw_arg(format!("\"{script}\""));
         cmd
     }
 }
@@ -763,6 +769,12 @@ mod tests {
             strip_verbatim_drive(Path::new("/tmp/file.txt")),
             Path::new("/tmp/file.txt")
         );
+    }
+
+    #[test]
+    fn host_name_reads_system_name() {
+        assert!(sys_hostname().is_some_and(|h| !h.is_empty()));
+        assert!(host_name().is_some_and(|h| !h.is_empty() && !h.ends_with(".local")));
     }
 
     #[cfg(unix)]

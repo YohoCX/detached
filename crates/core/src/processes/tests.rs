@@ -178,6 +178,83 @@ fn cmd_runs_a_quoted_program_path_and_expands_its_dynamic_variables() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn cmd_runs_chained_batch_commands_to_the_end() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("repo");
+    std::fs::write(repo.join("first.cmd"), "@echo first\r\n").unwrap();
+    let def = |command: &str| Definition {
+        name: "chain".into(),
+        command: command.into(),
+        ..Default::default()
+    };
+    let want = [
+        Output::Line("first".into()),
+        Output::Line("second".into()),
+        Output::Exit(Some(0)),
+    ];
+    assert_eq!(printed(&sb, &repo, &def("first.cmd && echo second")), want);
+    assert_eq!(printed(&sb, &repo, &def("first.cmd\necho second")), want);
+}
+
+#[test]
+fn batch_command_calls_chained_batch_files_without_touching_quotes_or_exes() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(repo.join("sub")).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    for file in [
+        bin.join("npm.cmd"),
+        bin.join("tool.exe"),
+        bin.join("both.exe"),
+        bin.join("both.cmd"),
+        repo.join("local.cmd"),
+        repo.join("sub/build.bat"),
+    ] {
+        std::fs::write(file, "").unwrap();
+    }
+    let path = std::env::join_paths([&bin]).unwrap();
+    let path = path.to_str().unwrap();
+    assert_eq!(
+        batch_command("npm install && npm start", &repo, path),
+        "call npm install && call npm start"
+    );
+    assert_eq!(
+        batch_command("local.cmd && echo done", &repo, path),
+        "call local.cmd && echo done"
+    );
+    assert_eq!(
+        batch_command(
+            r#""C:\Program Files\nodejs\npm.cmd" "ci" && echo ok"#,
+            &repo,
+            path
+        ),
+        r#"call "C:\Program Files\nodejs\npm.cmd" "ci" && echo ok"#
+    );
+    assert_eq!(
+        batch_command("sub/build && echo ok", &repo, path),
+        "call sub/build && echo ok"
+    );
+    assert_eq!(
+        batch_command("local.cmd\r\necho next", &repo, path),
+        "call local.cmd\r\necho next"
+    );
+    assert_eq!(
+        batch_command("call npm install && echo ok", &repo, path),
+        "call npm install && echo ok"
+    );
+    assert_eq!(
+        batch_command(r#"tool && both && echo "a && npm""#, &repo, path),
+        r#"tool && both && echo "a && npm""#
+    );
+    assert_eq!(
+        batch_command("npm run dev 2>&1 && echo ok", &repo, path),
+        "call npm run dev 2>&1 && echo ok"
+    );
+}
+
 #[test]
 fn a_missing_folder_fails_the_start() {
     let sb = Sandbox::new();

@@ -385,6 +385,7 @@ fn start_run(
     if !cwd.is_dir() {
         return Err(Error::Other(format!("{} is not a folder.", cwd.display())));
     }
+    let env = state.env();
     // portable-pty quotes each argument as the C runtime reads it, which cmd does not: cmd runs
     // the command as a batch file's line, so it expands every variable itself. It starts in the
     // script's folder and gets its bare name, so no path reaches cmd's command line unquoted.
@@ -392,9 +393,9 @@ fn start_run(
     let script = {
         let mut f = tempfile::Builder::new().suffix(".cmd").tempfile()?;
         let folder = cwd.display().to_string().replace('%', "%%");
+        let command = batch_command(&def.command, &cwd, &env.path);
         let text = format!(
-            "@chcp 65001 >nul\r\n@cd /d \"{folder}\"\r\n@echo off\r\n{}\r\n",
-            def.command
+            "@chcp 65001 >nul\r\n@pushd \"{folder}\" || exit /b 1\r\n@echo off\r\n{command}\r\n"
         );
         std::io::Write::write_all(&mut f, text.as_bytes())?;
         f.into_temp_path()
@@ -403,6 +404,7 @@ fn start_run(
     let (argv, cwd) = (
         vec![
             "cmd".into(),
+            "/D".into(),
             "/C".into(),
             script.file_name().unwrap_or_default().to_owned(),
         ],
@@ -412,7 +414,6 @@ fn start_run(
     let argv = vec!["sh".into(), "-c".into(), def.command.clone().into()];
     let mut cmd = CommandBuilder::from_argv(argv);
     cmd.cwd(cwd);
-    let env = state.env();
     for (k, v) in env.login.iter() {
         cmd.env(k, v);
     }
@@ -519,6 +520,126 @@ impl Drop for Run {
             pty.hangup();
         }
     }
+}
+
+#[cfg(any(windows, test))]
+fn batch_command(command: &str, cwd: &Path, path: &str) -> String {
+    command
+        .split('\n')
+        .map(|line| {
+            let (body, cr) = match line.strip_suffix('\r') {
+                Some(b) => (b, "\r"),
+                None => (line, ""),
+            };
+            format!("{}{cr}", batch_line(body, cwd, path))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[cfg(any(windows, test))]
+fn batch_line(line: &str, cwd: &Path, path: &str) -> String {
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len() + 16);
+    let mut start = 0;
+    let mut i = 0;
+    let mut in_quote = false;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                in_quote = !in_quote;
+                i += 1;
+            }
+            b'^' if !in_quote => {
+                let next = line[i + 1..].chars().next().map_or(0, char::len_utf8);
+                i += 1 + next;
+            }
+            b'&' if !in_quote && i > 0 && matches!(bytes[i - 1], b'>' | b'<') => i += 1,
+            b'&' | b'|' if !in_quote => {
+                let sep_end = if bytes.get(i + 1) == Some(&bytes[i]) {
+                    i + 2
+                } else {
+                    i + 1
+                };
+                push_segment(&mut out, &line[start..i], cwd, path);
+                out.push_str(&line[i..sep_end]);
+                start = sep_end;
+                i = sep_end;
+            }
+            _ => i += 1,
+        }
+    }
+    push_segment(&mut out, &line[start..], cwd, path);
+    out
+}
+
+#[cfg(any(windows, test))]
+fn push_segment(out: &mut String, seg: &str, cwd: &Path, path: &str) {
+    let lead = seg.len() - seg.trim_start().len();
+    let rest = &seg[lead..];
+    let (at, body) = match rest.strip_prefix('@') {
+        Some(b) => ("@", b),
+        None => ("", rest),
+    };
+    if is_batch(first_token(body), cwd, path) {
+        out.push_str(&seg[..lead]);
+        out.push_str(at);
+        out.push_str("call ");
+        out.push_str(body);
+    } else {
+        out.push_str(seg);
+    }
+}
+
+#[cfg(any(windows, test))]
+fn first_token(s: &str) -> &str {
+    if let Some(rest) = s.strip_prefix('"') {
+        match rest.find('"') {
+            Some(end) => &s[..end + 2],
+            None => s,
+        }
+    } else {
+        s.split(|c: char| c.is_ascii_whitespace() || c == '(')
+            .next()
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(any(windows, test))]
+fn is_batch(token: &str, cwd: &Path, path: &str) -> bool {
+    let raw = token.trim_matches('"');
+    if raw.is_empty() {
+        return false;
+    }
+    let lower = raw.to_ascii_lowercase();
+    if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+        return true;
+    }
+    if Path::new(raw).extension().is_some() {
+        return false;
+    }
+    let in_dir = |dir: &Path| {
+        let has = |ext: &str| dir.join(format!("{raw}{ext}")).is_file();
+        if has(".com") || has(".exe") {
+            Some(false)
+        } else if has(".bat") || has(".cmd") {
+            Some(true)
+        } else {
+            None
+        }
+    };
+    if raw.contains(['/', '\\']) {
+        let base = if Path::new(raw).is_absolute() {
+            PathBuf::new()
+        } else {
+            cwd.to_path_buf()
+        };
+        return in_dir(&base) == Some(true);
+    }
+    std::iter::once(cwd.to_path_buf())
+        .chain(std::env::split_paths(path).filter(|d| d.is_absolute()))
+        .find_map(|dir| in_dir(&dir))
+        .unwrap_or(false)
 }
 
 #[cfg(test)]

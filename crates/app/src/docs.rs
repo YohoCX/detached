@@ -385,9 +385,20 @@ impl DocsApp {
         };
         if !docs.index {
             items.push(self.no_index(&repo, docs.all.is_empty(), cx));
+        } else if docs.unread_index_lines > 0 {
+            let lines = kit::fmt::count(
+                docs.unread_index_lines,
+                "line of docs/INDEX.md was",
+                "lines of docs/INDEX.md were",
+            );
+            items.push(
+                banner("docs.unread-index", format!("{lines} not understood."))
+                    .tone(Tone::Waits)
+                    .into_any_element(),
+            );
         }
         if docs.all.is_empty() {
-            if docs.index {
+            if docs.index && docs.unread_index_lines == 0 {
                 items.push(empty("No docs yet.").id("docs.empty").into_any_element());
             }
             return column().gap(space::LG).children(items);

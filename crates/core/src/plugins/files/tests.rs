@@ -722,3 +722,50 @@ fn a_read_gives_cards_and_variables_and_drops_what_is_not_in_the_text() {
     assert_eq!((&b.text, &d.text, d.from), (&None, &None, None));
     assert_eq!((c.text.as_deref(), c.from), (Some("1"), Some(1)));
 }
+
+#[test]
+fn detached_http_reads_json_body_with_after_response_lines() {
+    let sb = Sandbox::new();
+    let bin = sb.path("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::copy(
+        crate::testutil::bin("detached-plugins-native", "detached-http"),
+        bin.join(format!("detached-http{EXE_SUFFIX}")),
+    )
+    .unwrap();
+    let p = setup(
+        &sb,
+        &Scope::Global,
+        "http",
+        "HTTP",
+        "[[files]]\nextensions = [\"http\"]\nrun = [\"detached-http\"]\n",
+    );
+    let text = "POST https://a.test\n\n{\n  \"a\": 1,\n>> ./out.json\n  \"longer_key_name\": \"longer_value\",\n> {% client.global.set('tok', response.status) %}\n  \"after_script_key\": 42\n}";
+    let res = read(
+        &sb.state,
+        &p,
+        (Path::new("a.http"), text),
+        None,
+        &Cancel::default(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(res.marks.len(), 1);
+    assert_eq!(
+        (res.marks[0].line, res.marks[0].title.as_str()),
+        (1, "POST /")
+    );
+    let on = |line: u32| -> Vec<_> {
+        res.colors
+            .iter()
+            .filter(|c| c.line == line)
+            .map(|c| (c.start, c.end, c.kind))
+            .collect()
+    };
+    let (str_, num, com) = (ColorKind::String, ColorKind::Number, ColorKind::Comment);
+    assert_eq!(on(4), [(2, 5, str_), (7, 8, num)]);
+    assert_eq!(on(5), [(0, 13, com)]);
+    assert_eq!(on(6), [(2, 19, str_), (21, 35, str_)]);
+    assert_eq!(on(7), [(0, 4, com), (23, 28, str_), (47, 49, com)]);
+    assert_eq!(on(8), [(2, 20, str_), (22, 24, num)]);
+}

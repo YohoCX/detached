@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use serde_json::Value;
 
 use super::client::{Client, jira_error, json_id, parse_issue};
@@ -90,6 +92,42 @@ fn parse_board_columns(v: &Value) -> Vec<JiraBoardColumn> {
         .collect()
 }
 
+fn active_sprints(client: &Client, board_id: u64) -> Result<Vec<JiraSprint>> {
+    let mut out = Vec::new();
+    let mut start_at = 0u32;
+    for _ in 0..MAX_PAGES {
+        let path = format!(
+            "/board/{board_id}/sprint?state=active&startAt={start_at}&maxResults={AGILE_PAGE}"
+        );
+        let (status, sv) = client.agile_call(&path)?;
+        if status >= 400 {
+            return Err(jira_error(status, &sv));
+        }
+        let values = sv["values"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        for item in values {
+            let Some(id) = item["id"].as_u64() else {
+                continue;
+            };
+            out.push(JiraSprint {
+                id,
+                name: item["name"].as_str().unwrap_or_default().to_string(),
+                start_date: item["startDate"].as_str().map(String::from),
+                end_date: item["endDate"].as_str().map(String::from),
+            });
+        }
+        let is_last = sv["isLast"].as_bool().unwrap_or(false);
+        if is_last || values.is_empty() {
+            break;
+        }
+        start_at = start_at.saturating_add(values.len() as u32);
+    }
+    Ok(out)
+}
+
+fn board_sprint_issues_path(board_id: u64, sprint_id: u64) -> String {
+    format!("/board/{board_id}/sprint/{sprint_id}/issue?fields={AGILE_FIELDS}")
+}
+
 pub fn board_issues(
     state: &AppState,
     account_id: Option<&str>,
@@ -98,37 +136,41 @@ pub fn board_issues(
     let client = Client::open(state, account_id)?;
     match board.board_type {
         JiraBoardType::Scrum => {
-            let (status, sv) =
-                client.agile_call(&format!("/board/{}/sprint?state=active", board.id))?;
-            if status >= 400 {
-                return Err(jira_error(status, &sv));
+            let sprints = active_sprints(&client, board.id)?;
+            if sprints.is_empty() {
+                return Ok(JiraBoardIssues {
+                    sprint: None,
+                    issues: Vec::new(),
+                });
             }
-            let Some(first) = sv["values"].as_array().and_then(|a| a.first()) else {
-                return Ok(JiraBoardIssues {
-                    sprint: None,
-                    issues: Vec::new(),
-                });
+            let mut issues = Vec::new();
+            let mut seen = HashSet::new();
+            for sprint in &sprints {
+                let path = board_sprint_issues_path(board.id, sprint.id);
+                for issue in paginate_agile_issues(&client, &path)? {
+                    if seen.insert(issue.key.clone()) {
+                        issues.push(issue);
+                    }
+                }
+            }
+            let sprint = if sprints.len() == 1 {
+                sprints.into_iter().next()
+            } else {
+                let id = sprints[0].id;
+                let name = sprints
+                    .iter()
+                    .map(|s| s.name.as_str())
+                    .filter(|n| !n.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                Some(JiraSprint {
+                    id,
+                    name,
+                    start_date: None,
+                    end_date: None,
+                })
             };
-            let Some(sprint_id) = first["id"].as_u64() else {
-                return Ok(JiraBoardIssues {
-                    sprint: None,
-                    issues: Vec::new(),
-                });
-            };
-            let sprint = JiraSprint {
-                id: sprint_id,
-                name: first["name"].as_str().unwrap_or_default().to_string(),
-                start_date: first["startDate"].as_str().map(String::from),
-                end_date: first["endDate"].as_str().map(String::from),
-            };
-            let issues = paginate_agile_issues(
-                &client,
-                &format!("/sprint/{sprint_id}/issue?fields={AGILE_FIELDS}"),
-            )?;
-            Ok(JiraBoardIssues {
-                sprint: Some(sprint),
-                issues,
-            })
+            Ok(JiraBoardIssues { sprint, issues })
         }
         JiraBoardType::Kanban => {
             let jql = forge::enc(KANBAN_JQL);

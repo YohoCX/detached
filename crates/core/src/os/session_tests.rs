@@ -97,3 +97,16 @@ fn session_holds_its_child_and_grandchild_but_not_outside_processes() {
     finish(child, child_out);
     finish(sibling, sibling_out);
 }
+
+#[test]
+fn shell_preserves_multiple_quoted_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("with space");
+    std::fs::create_dir_all(&sub).unwrap();
+    let exe = sub.join("c.exe");
+    std::fs::copy(std::env::var("COMSPEC").unwrap(), &exe).unwrap();
+    let script = format!("\"{}\" /C echo \"ok\"", exe.display());
+    let out = super::shell(&script).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "\"ok\"");
+}
