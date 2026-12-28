@@ -58,7 +58,7 @@ fn go(step: Step, repo: &str, name: &str, status: &RepoStatus, window: &mut Wind
         Step::Push => format!("Push `{branch}` of {name}."),
     };
     sessions::enter(MAIN, window, cx);
-    tell(ask, cx);
+    tell(ask, cx).detach();
 }
 
 /// The row of a repository with its next step; a click on it is `open`.

@@ -2,7 +2,7 @@
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Window, div,
+    App, Global, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Window, div,
 };
 pub(super) use kernel::diff_notes::Anchor;
 use kernel::diff_notes::{Note, Review};
@@ -90,17 +90,33 @@ where
         )
 }
 
+/// The notes are on their way to the agent.
+struct Sending;
+
+impl Global for Sending {}
+
 /// Gives every note to the agent as one message; they are gone from here once it has it.
 fn send(cx: &mut App) {
     let Some(review) = review(cx) else {
         return;
     };
-    if let Some(words) = review.prompt(cx)
-        && tell(words, cx)
-    {
-        review.clear(cx);
-        cx.refresh_windows();
-    }
+    let notes = review.notes(cx);
+    let Some(words) = review.prompt(cx) else {
+        return;
+    };
+    cx.set_global(Sending);
+    let told = tell(words, cx);
+    kernel::spawn(cx, async move |cx| {
+        let told = told.await;
+        cx.update(|cx| {
+            cx.remove_global::<Sending>();
+            if told {
+                review.sent(&notes, cx);
+            }
+            cx.refresh_windows();
+        });
+    })
+    .detach();
 }
 
 fn go(i: usize, note: &Note) -> Item {
@@ -120,6 +136,7 @@ pub(super) fn foot(cx: &App) -> Option<impl IntoElement + use<>> {
     };
     let send = button("changes.send", SharedString::from(words))
         .main()
+        .grey((cx.has_global::<Sending>()).then_some("They are on their way"))
         .on_click(|_, _, cx| send(cx));
     let more = split_button(send, "The notes", move |_| {
         let list = notes.iter().enumerate();

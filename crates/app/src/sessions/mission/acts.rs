@@ -94,7 +94,7 @@ pub(super) fn fix(repo: &RepoFacts, cx: &App) {
         cx.update(|cx| {
             let w = Workspace::get(cx);
             if (w.scope().id(), w.session_id()) == (&of.0, of.1.as_str()) {
-                tell(fix_prompt(&job, &name, &log), cx);
+                tell(fix_prompt(&job, &name, &log), cx).detach();
             }
         });
     })

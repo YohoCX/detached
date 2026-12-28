@@ -11,7 +11,7 @@ use serde_json::json;
 
 use crate::common;
 use crate::common::mission::{Topic, topic};
-use crate::hand::{Person, everywhere};
+use crate::hand::{Person, Place, everywhere};
 
 /// The mission over `api` with its request !142 and these checks.
 fn asked(sb: &Sandbox, checks: &[(&str, Status)]) -> Topic {
@@ -175,6 +175,40 @@ everywhere!(changes_of_two_repositories_are_read_and_noted, |place| {
     me.press_by("Cancel", "Remove");
     me.sees_no("Never mind");
 });
+
+#[test]
+fn notes_and_words_on_a_file_stay_until_the_other_machine_has_them() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        topic(sb, &["api"]);
+    });
+    me.sizes(1600., 1000.);
+    me.press("Retry payments");
+    me.press("retry.rs");
+    me.moves_over("1 added, 1 removed", "Write a note");
+    me.press("Write a note");
+    me.types("Cap it at a minute");
+    me.press("Add the note");
+    me.sees("Send 1 note");
+    me.loses_the_line();
+    me.press("Send 1 note");
+    me.comes_to_rest();
+    me.has_the_line_again();
+    me.press("Send 1 note");
+    me.sees("Please address these notes on the changes");
+    me.sees_no("Send 1 note");
+
+    me.press_tab("Files");
+    me.press("retry.rs");
+    me.press_field("Ask to change this file");
+    me.types("Wait longer");
+    me.loses_the_line_at("enter");
+    me.comes_to_rest();
+    me.has_the_line_again();
+    me.finds_written("Wait longer");
+    me.press("Send to the chat");
+    me.sees("Wait longer");
+    me.comes_to("the field is empty", |look| look.times("Wait longer") == 1);
+}
 
 everywhere!(what_was_looked_at_is_marked_until_it_changes, |place| {
     let mut of = None;

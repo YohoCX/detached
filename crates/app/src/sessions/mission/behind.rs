@@ -99,7 +99,7 @@ pub(super) fn head(
             "Ask the agent to bring in what is new",
         )
         .on_click(move |_, _, cx| {
-            tell(ask.clone(), cx);
+            tell(ask.clone(), cx).detach();
         })
     });
     let acts = row().gap_0().children(catch_up).child(git(view.clone()));

@@ -182,7 +182,7 @@ impl Mission {
         match next.act {
             Act::Resolve => {
                 let ask = resolve_prompt(&of, cx);
-                tell(ask, cx);
+                tell(ask, cx).detach();
             }
             Act::Fix => fix(of[0], cx),
             Act::Finish => {
@@ -291,7 +291,7 @@ pub(super) fn git(view: Entity<Mission>) -> impl IntoElement {
         });
         let commit = item("commit", "Ask the agent to commit");
         let commit = commit.on_click(|_, cx| {
-            tell(COMMIT.into(), cx);
+            tell(COMMIT.into(), cx).detach();
         });
         let all = item("all", "Show all changes").on_click(changes::show_all);
         let staged = |r: &Row| matches!(r.staged, Ok(Some(_)));

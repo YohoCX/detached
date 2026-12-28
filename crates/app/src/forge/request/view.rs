@@ -2,8 +2,8 @@
 
 use detached_core::types::Branches;
 use gpui_kit::{
-    App, Context, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    App, AsyncWindowContext, Context, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use kernel::repo::Repo;
 use kernel::ui_state;
@@ -151,9 +151,13 @@ impl Form {
     /// Asks the agent for the commits that are missing.
     fn commit(&self, cx: &Context<Self>) -> Button {
         button("mr.commit", "Ask the agent to commit").on_click(cx.listener(|_, _, window, cx| {
-            if files::tell(COMMIT.into(), cx) {
-                window::sink(window, cx);
-            }
+            let told = files::tell(COMMIT.into(), cx);
+            let sink = async move |cx: &mut AsyncWindowContext| {
+                if told.await {
+                    let _ = cx.update(|window, cx| window::sink(window, cx));
+                }
+            };
+            crate::spawn_window(window, cx, sink).detach();
         }))
     }
 

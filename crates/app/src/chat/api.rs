@@ -6,7 +6,7 @@ pub(crate) use super::open::history::{
 };
 pub(crate) use super::open::{
     answer, begin, command, confirm_stop, connected, foreground_worker, go_on, new_mission_here,
-    new_session_chat, open_in_host, route, show_chat, show_scoped, stop, try_command,
+    new_session_chat, open_there, route, show_chat, show_scoped, stop, try_command,
 };
 pub use super::open::{ask, compose, new_chat, resume, session, show};
 pub(crate) use super::tabs::{

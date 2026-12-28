@@ -86,7 +86,7 @@ fn stopped(facts: &Facts, cx: &App) -> Vec<AnyElement> {
         let names = names.join(", ");
         let ask = format!("In {names}, {what}. Bring it in order and say what you did.");
         let ask = button("mission.order", "Ask the agent").on_click(move |_, _, cx| {
-            tell(ask.clone(), cx);
+            tell(ask.clone(), cx).detach();
         });
         banner(("mission.stopped", at), format!("{names}: {what}"))
             .tone(Tone::Waits)

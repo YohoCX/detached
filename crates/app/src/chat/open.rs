@@ -360,22 +360,24 @@ fn main_chat_folder(cx: &App) -> Option<String> {
     }
 }
 
-pub(crate) fn open_in_host(repo: Option<String>, prompt: Option<String>, cx: &mut App) -> bool {
-    let w = Workspace::get(cx);
-    if w.scope().id().is_local() {
-        return false;
+/// `open_there` when the work is on another machine; false when it is here.
+fn open_in_host(repo: Option<String>, prompt: Option<String>, cx: &mut App) -> bool {
+    let there = !Workspace::get(cx).scope().id().is_local();
+    if there {
+        open_there(repo, prompt, cx).detach();
     }
-    let (scope, workset) = (w.scope().clone(), w.session_id().into());
-    open_chat(
-        scope,
-        OpenChat::New {
-            workset,
-            repo,
-            prompt: prompt.map(|p| (detached_core::backend::random(), p.into())),
-        },
-        cx,
-    );
-    true
+    there
+}
+
+/// Opens a chat on the machine of the mission; true once that machine has it and `prompt`.
+pub(crate) fn open_there(repo: Option<String>, prompt: Option<String>, cx: &mut App) -> Task<bool> {
+    let w = Workspace::get(cx);
+    let open = OpenChat::New {
+        workset: w.session_id().into(),
+        repo,
+        prompt: prompt.map(|p| (detached_core::backend::random(), p.into())),
+    };
+    opening(w.scope().clone(), open, None, cx)
 }
 
 pub(crate) fn fresh_session_chat(cx: &mut App) -> Option<(String, u32, Entity<Chat>)> {

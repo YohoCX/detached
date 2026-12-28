@@ -6,7 +6,7 @@ use crate::util::checkout_path;
 use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::{
     App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Render, Styled, Subscription, Window, div, px,
+    Pixels, Render, Styled, Subscription, Task, Window, div, px,
 };
 use kernel::doc::Doc;
 use kernel::own::{owned, take_own};
@@ -44,11 +44,13 @@ pub(super) struct Files {
     last: Option<Doc>,
     width: Pixels,
     ask: Entity<FieldState>,
+    /// What is asked is on its way.
+    asking: bool,
     _subs: Vec<Subscription>,
 }
 
-/// Gives a message to the agent of the session; false when it could not take it.
-pub(crate) type Tell = fn(String, &mut App) -> bool;
+/// Gives a message to the agent of the session; true once its machine has it.
+pub(crate) type Tell = fn(String, &mut App) -> Task<bool>;
 
 struct Teller(Tell);
 
@@ -58,9 +60,9 @@ pub(crate) fn register_tell(cx: &mut App, tell: Tell) {
     cx.set_global(Teller(tell));
 }
 
-pub(crate) fn tell(words: String, cx: &mut App) -> bool {
+pub(crate) fn tell(words: String, cx: &mut App) -> Task<bool> {
     let tell = cx.try_global::<Teller>().map(|t| t.0);
-    tell.is_some_and(|tell| tell(words, cx))
+    tell.map_or(Task::ready(false), |tell| tell(words, cx))
 }
 
 /// A file from outside that is to be shown on a page of its own.
@@ -120,6 +122,7 @@ impl Files {
             last: None,
             width: px(0.),
             ask,
+            asking: false,
             _subs: subs,
         }
     }
@@ -167,17 +170,26 @@ impl Files {
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let words = self.ask.read(cx).value().trim().to_owned();
-        let Some((repo, path)) = self.asked(cx).filter(|_| !words.is_empty()) else {
+        let may = !words.is_empty() && !self.asking;
+        let Some((repo, path)) = self.asked(cx).filter(|_| may) else {
             return;
         };
         let prompt = format!("In `{}`: {words}", checkout_path(&repo, &path));
-        let ask = self.ask.clone();
-        // The chat comes into sight, which looks at this view again.
-        window.defer(cx, move |window, cx| {
-            if tell(prompt, cx) {
-                ask.update(cx, |ask, cx| ask.set_value("", window, cx));
-            }
-        });
+        self.asking = true;
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
+            let Ok(told) = cx.update(|_, cx| tell(prompt, cx)) else {
+                return;
+            };
+            let told = told.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.asking = false;
+                if told && this.ask.read(cx).value().trim() == words {
+                    this.ask.update(cx, |ask, cx| ask.set_value("", window, cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn strip(
@@ -311,7 +323,10 @@ impl Render for Files {
         let ask = ask.map(|_| {
             let empty = self.ask.read(cx).value().trim().is_empty();
             let send = icon_button("files.ask.send", Icon::Up, "Send to the chat")
-                .grey(empty.then_some("Write what to change first"))
+                .grey(match self.asking {
+                    true => Some("It is on its way"),
+                    false => empty.then_some("Write what to change first"),
+                })
                 .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)));
             let field = field("files.ask", &self.ask, "Ask to change this file").trail(send);
             div().flex_none().pt(space::SM).child(field)

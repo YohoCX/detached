@@ -77,10 +77,10 @@ impl Review {
         ui_state::set(&self.0, Vec::<Note>::new(), cx);
     }
 
-    pub fn restore(&self, mut notes: Vec<Note>, cx: &mut App) {
-        let current = self.notes(cx);
-        notes.retain(|old| !current.iter().any(|note| note.anchor == old.anchor));
-        notes.extend(current);
+    /// Drops `sent`, but for those written anew since.
+    pub fn sent(&self, sent: &[Note], cx: &mut App) {
+        let mut notes = self.notes(cx);
+        notes.retain(|note| !sent.contains(note));
         ui_state::set(&self.0, notes, cx);
     }
 
@@ -168,7 +168,10 @@ mod tests {
             let notes = review.notes(cx);
             assert_eq!(notes.len(), 1);
             assert_eq!(notes[0].anchor, new);
-            review.clear(cx);
+            review.save(new.clone(), "Third note", cx);
+            review.sent(&notes, cx);
+            assert_eq!(review.notes(cx)[0].body, "Third note");
+            review.sent(&review.notes(cx), cx);
             assert!(review.prompt(cx).is_none());
         });
     }
