@@ -56,26 +56,29 @@ impl Submission {
     }
 
     /// How often its words are in `rows`; the agent may have more text behind them.
-    pub(super) fn times_in(&self, rows: &[Item]) -> usize {
+    fn times_in<'a>(&self, rows: impl IntoIterator<Item = &'a Item>) -> usize {
         let text = &self.prompt.text;
+        let chips = self.prompt.chips();
+        // Not every agent's log has the names that the chat gives to files.
+        let same_file = |chip: &Chip| {
+            let nameless = Chip::label_of(&format!("[{}]", chip.name)).is_none();
+            let named =
+                |first: &Chip| first.name == chip.name || first.kind == chip.kind && nameless;
+            chips.first().is_some_and(named)
+        };
         let same = |i: &&Item| match i {
             Item::User(said) => !text.is_empty() && said.starts_with(text),
-            Item::Attached(_) => text.is_empty(),
+            Item::Attached(files) => text.is_empty() && files.iter().any(same_file),
             _ => false,
         };
-        rows.iter().filter(same).count()
-    }
-
-    pub(super) fn given_after(self, rows: &[Item]) -> Self {
-        let given = Some(self.times_in(rows));
-        Self { given, ..self }
+        rows.into_iter().filter(same).count()
     }
 
     /// Whether the agent that got it has it in its conversation, which begins anew when it is
     /// made shorter.
     pub(super) fn is_heard(&self, rows: &[Item]) -> bool {
         let ended = rows.iter().rposition(|i| matches!(i, Item::PastTurn(_)));
-        let last = &rows[ended.map_or(0, |i| i + 1)..];
+        let last = ended.map_or(&[][..], |i| &rows[i + 1..]);
         let before = |before| self.times_in(rows) > before || self.times_in(last) > 0;
         self.given.is_some_and(before)
     }
@@ -116,6 +119,16 @@ pub(super) struct Steering {
 }
 
 impl Session {
+    /// `submission` as it goes to the agent, with what the chat has of it by now.
+    pub(super) fn to_give(&self, submission: Submission) -> Submission {
+        let said = self.replayed.iter().chain(self.items.iter());
+        let given = Some(submission.times_in(said));
+        Submission {
+            given,
+            ..submission
+        }
+    }
+
     /// The messages that wait, without the one that goes to the agent now.
     pub fn queue_shown(&self) -> Vec<Queued> {
         let mut all = self.queued();

@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::mem::take;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -243,7 +242,7 @@ impl Session {
             | Update::Break
             | Update::PastTurn(_)
             | Update::Tool(_) => {
-                if self.state == State::Running {
+                if self.state == State::Running && !self.woken {
                     self.given = None;
                 }
                 if let Update::Tool(tool) = &u
@@ -370,7 +369,7 @@ impl Session {
         config: TurnConfig,
         cx: &mut Context<Self>,
     ) {
-        self.given = None;
+        self.given = self.given.take().filter(|_| self.woken);
         let went = matches!(&r, Ok(turn) if matches!(
             turn.stop,
             StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
@@ -584,8 +583,8 @@ impl Session {
         if !transient {
             self.retries = 0;
         }
-        if transient && self.woken && take(&mut self.wake_counted) {
-            inbox::refund(cx, id.as_deref().unwrap_or_default());
+        if transient && self.woken {
+            self.refund_wake(cx);
         }
         let exhausted = transient && self.retries >= RETRY_AFTER.len();
         if exhausted {

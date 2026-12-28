@@ -65,7 +65,11 @@ impl Session {
             inbox::user_turn(cx, id);
         }
         self.retries = 0;
-        let submission = submission.given_after(&self.items);
+        if let Some(given) = self.given.take() {
+            self.queue.push_front(submission);
+            return self.give(given, cx);
+        }
+        let submission = self.to_give(submission);
         self.record_prompt(&submission, self.items.len());
         self.give(submission, cx);
     }
@@ -160,8 +164,9 @@ impl Session {
         let at = self.items.len();
         // Later stream chunks belong after this prompt, even if they arrive before its receipt.
         self.whole = at;
-        self.steering = self.queue.pop_front().map(|submission| Steering {
-            submission: submission.given_after(&self.items),
+        let next = self.queue.pop_front();
+        self.steering = next.map(|submission| Steering {
+            submission: self.to_give(submission),
             at,
             return_on_rejection: false,
         });
@@ -349,16 +354,21 @@ impl Session {
             Some(receipt) => {
                 prompt_rows::first(&self.prompt_rows, receipt, user && !prompt.parts.is_empty())
             }
-            None => self.items.iter().rposition(|i| match i {
-                Item::User(t) => user && *t == prompt.text,
-                Item::Attached(_) => !user,
-                _ => false,
-            }),
+            None => {
+                let from = self.history.min(self.items.len());
+                let own = self.items[from..].iter().rposition(|i| match i {
+                    Item::User(t) => user && *t == prompt.text,
+                    Item::Attached(_) => !user,
+                    _ => false,
+                });
+                own.map(|i| from + i)
+            }
         };
         if let Some(i) = at {
             let attached = matches!(self.items.get(i + 1), Some(Item::Attached(_)));
             let count = 1 + usize::from(user && attached);
             self.items.drain(i..i + count);
+            self.whole = self.whole.min(self.items.len());
             self.structure_rev += 1;
             prompt_rows::splice(&mut self.prompt_rows, i, count, 0);
             self.reindex_tools(i);
@@ -381,10 +391,11 @@ impl Session {
             prompt.text.push_str(&words);
         }
         let Some(o) = self.open.as_ref().filter(|_| self.state == State::Running) else {
-            if submission.receipt.is_some() {
+            // What the next agent is given is not given back as well.
+            if self.given.is_none() || submission.receipt.is_some() {
                 self.retract(&submission);
+                self.give_back(submission);
             }
-            self.give_back(submission);
             return cx.notify();
         };
         let began = cx.background_executor().now();
@@ -437,7 +448,10 @@ impl Session {
                 }
                 self.return_queue();
                 self.fail(format!("The prompt did not reach the agent: {e}"));
-                self.unwake();
+                if self.woken {
+                    self.refund_wake(cx);
+                    return self.wake_cancelled(cx);
+                }
             }
         }
         self.arm_hibernation(cx);
@@ -509,6 +523,9 @@ impl Session {
         self.assembly_resume = None;
         self.assembly = None;
         self.return_queue();
+        if self.state != State::Running {
+            self.given = None;
+        }
         self.stop_turn(cx);
         cx.notify();
     }

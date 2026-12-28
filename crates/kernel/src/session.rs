@@ -325,6 +325,8 @@ pub struct Session {
     pub unsent: Option<Submission>,
     /// What the agent has not heard, for its chat to give back to the box.
     pub(crate) returned: Vec<Submission>,
+    /// What was said in the rows that `discard_replayed` took.
+    replayed: Vec<Item>,
     /// Out of the queue while a person changes it.
     pub editing: Option<Submission>,
     /// Stopped by its owner: what has not gone out goes to `returned`, not to the next session.
@@ -635,11 +637,10 @@ impl Session {
             return;
         }
         let history = std::mem::take(&mut self.history);
-        let notes = self
-            .items
-            .drain(..history)
-            .filter(|i| matches!(i, Item::Note(_) | Item::Error(_)))
-            .collect::<Vec<_>>();
+        let (notes, talk): (Vec<_>, Vec<_>) = (self.items.drain(..history))
+            .partition(|i| matches!(i, Item::Note(_) | Item::Error(_)));
+        self.replayed
+            .extend(talk.into_iter().filter(Item::is_user_turn));
         let removed = history - notes.len();
         self.whole = self.whole.saturating_sub(removed);
         if let Some(pending) = &mut self.steering {

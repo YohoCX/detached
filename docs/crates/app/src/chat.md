@@ -39,6 +39,7 @@ hands a local Claude or Codex conversation to a terminal tab.
 2. Restart opens a new agent on the same folder, settings and conversation id; the feed keeps
    earlier turns. In Auto or Full a crashed chat or `work` worker restarts after 5, 10 and 20 s,
    at most 3 times in 10 minutes (`RESTARTS`, `RESTART_WINDOW`), keeping its queue; a cut turn continues.
+   A message the agent did not hear goes to it again, also after a Restart by hand.
 3. On a quota failure with a known reset, Auto and Full wait, continue the turn, then send the
    queue; Stop cancels. A crash keeps the deadline. A refusal returns the queue to the composer.
 4. A chat off screen and idle for 30 minutes closes its agent; a queued turn, open ask or running

@@ -252,6 +252,13 @@ impl Session {
         }
     }
 
+    /// A wake that came to nothing does not count.
+    pub(super) fn refund_wake(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.wake_counted) {
+            inbox::refund(cx, self.id.as_deref().unwrap_or_default());
+        }
+    }
+
     pub(super) fn wake_cancelled(&mut self, cx: &mut Context<Self>) {
         self.state = State::Idle;
         self.reset_plugin_cancel();

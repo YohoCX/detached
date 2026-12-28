@@ -438,6 +438,7 @@ impl Session {
             unsent: None,
             gives_back: false,
             returned: vec![],
+            replayed: vec![],
             editing: None,
             refused: false,
             picked: vec![],
@@ -730,7 +731,7 @@ impl Session {
         let resume = take(&mut self.resume);
         let assembly = self.assembly_resume.take();
         let given = self.given.take();
-        let given = given.filter(|given| resume && !given.is_heard(&self.items));
+        let given = given.filter(|given| !given.is_heard(&self.items));
         self.forget_heard();
         if assembly
             .as_ref()

@@ -562,3 +562,73 @@ fn what_waits_for_its_owner_is_changed_and_removed_without_being_sent(cx: &mut T
     let queue = chat.read_with(cx, |_, cx| queue(&chat, cx));
     assert_eq!(queue, [Prompt::from("say changed")]);
 }
+
+#[gpui::test]
+fn a_message_that_was_not_heard_before_a_crash_goes_again_on_restart(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    send(&chat, "say hello", cx);
+    done(&chat, cx);
+    send(&chat, "lost once; say Refunds go", cx);
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Failed);
+    chat.update(cx, |c, cx| c.restart(cx));
+    wait_until(cx, |cx| said(&chat, "Refunds go", cx));
+}
+
+#[gpui::test]
+fn what_is_said_again_in_the_same_words_is_not_taken_for_heard(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let s = open(&f, Kind::Chat, cx);
+    // The log of some agents does not say where a turn ends.
+    let before = [Item::User("continue".into()), Item::Text("Done".into())];
+    s.update(cx, |s, _| {
+        *s.items = before.to_vec();
+        let again = s.to_give(Prompt::from("continue").into());
+        assert!(!again.is_heard(&s.items));
+        s.items.push(Item::User("continue".into()));
+        assert!(again.is_heard(&s.items));
+
+        *s.items = before.to_vec();
+        s.history = s.items.len();
+        s.discard_replayed();
+        let again = s.to_give(Prompt::from("continue").into());
+        assert!(!again.is_heard(&before));
+    });
+}
+
+#[gpui::test]
+fn a_file_alone_is_known_by_its_name(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let s = open(&f, Kind::Chat, cx);
+    let picture = |name: &str| {
+        let mut prompt = picture("");
+        prompt.chips = vec![prompt.parts[0].chip().named(Some(name.into()))];
+        prompt
+    };
+    s.update(cx, |s, _| {
+        *s.items = vec![Item::Attached(picture("Image 1").chips())];
+        s.items.push(Item::PastTurn(Default::default()));
+        let sent = s.to_give(picture("Image 2").into());
+        s.items.push(Item::Attached(picture("Image 3").chips()));
+        assert!(!sent.is_heard(&s.items));
+        s.items.push(Item::Attached(picture("Image 2").chips()));
+        assert!(sent.is_heard(&s.items));
+    });
+}
+
+#[gpui::test]
+fn what_was_stopped_does_not_go_again_after_a_crash(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let s = open(&f, Kind::Chat, cx);
+    s.update(cx, |s, cx| {
+        s.prompt("unheard once; say one".into(), cx);
+    });
+    let once = f.dir.path().join("claude-config/once");
+    wait_until(cx, |_| once.exists());
+    s.update(cx, |s, cx| {
+        assert_eq!(s.unheard().count(), 1);
+        s.cancel(cx);
+        s.close(End::Crashed("gone".into()), cx);
+        assert_eq!(s.unheard().count(), 0);
+    });
+}

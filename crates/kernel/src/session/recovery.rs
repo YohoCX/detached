@@ -154,6 +154,7 @@ impl Session {
             return;
         }
         drop_from_all(cx, previous.entity_id());
+        self.given = previous.update(cx, |s, _| s.given.take());
         if matches!(self.state, State::Ended(_)) {
             previous.update(cx, |s, cx| {
                 s.clear_recovery("take_over ended");
@@ -179,7 +180,6 @@ impl Session {
             self.editing = s.editing.take();
             if s.restart_at.take().is_some() || self.renewal.replaces || s.is_passive() {
                 self.resume = take(&mut s.resume);
-                self.given = s.given.take();
                 self.retries = take(&mut s.retries);
                 self.assembly_resume = s.assembly_resume.take();
                 self.resume_at = s.resume_at.take();
@@ -368,7 +368,7 @@ impl Session {
         if let Some(pending) = &mut self.steering {
             pending.return_on_rejection = true;
         }
-        if matches!(end, End::Closed | End::Trust) {
+        if self.cancelled || matches!(end, End::Closed | End::Trust) {
             self.given = None;
         }
         self.cancel_plugins();

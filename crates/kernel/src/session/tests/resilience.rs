@@ -193,6 +193,89 @@ fn a_message_that_already_stands_in_the_chat_does_not_come_back_to_the_box(
 }
 
 #[gpui::test]
+fn a_message_that_failed_to_go_goes_before_the_next_one(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Auto, cx);
+    send(&chat, "say hello", cx);
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
+    let s = current(&chat, cx);
+    let alive = s.update(cx, |s, cx| {
+        let alive = s.open.replace(Box::new(Gone));
+        s.give(Prompt::from("say one").into(), cx);
+        alive
+    });
+    wait_until(cx, |cx| s.read(cx).state == State::Idle);
+    s.update(cx, |s, cx| {
+        s.open = alive;
+        s.submit(Prompt::from("say two").into(), cx);
+    });
+    wait_until(cx, |cx| s.read(cx).queue.is_empty() && s.read(cx).quiet());
+    let said = s.read_with(cx, |s, _| lines(&s.items));
+    let at = |text: &str| said.iter().position(|line| line == text);
+    assert!(at("one").is_some() && at("one") < at("two"), "{said:?}");
+}
+
+#[gpui::test]
+fn what_did_not_go_is_taken_out_alone(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Auto, cx);
+    send(&chat, "say hello", cx);
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
+    let s = current(&chat, cx);
+    let _alive = s.update(cx, |s, cx| {
+        // As in a run that goes on from an earlier one.
+        s.history = s.items.len();
+        let alive = s.open.replace(Box::new(Gone));
+        s.give(Prompt::from("say hello").into(), cx);
+        alive
+    });
+    let there = |s: &Session, _: &App| lines(&s.items).contains(&"> say hello".into());
+    wait_until(cx, |cx| s.read(cx).state == State::Idle);
+    assert!(s.read_with(cx, there));
+
+    s.update(cx, |s, cx| {
+        s.given = None;
+        let with_file = Prompt {
+            text: "Look".into(),
+            parts: vec![detached_core::backend::Part::File {
+                path: "/a.txt".into(),
+                text: Some("a".into()),
+            }],
+            ..Prompt::default()
+        };
+        s.submit(with_file.into(), cx);
+    });
+    wait_until(cx, |cx| s.read(cx).state == State::Idle);
+    s.read_with(cx, |s, _| assert!(s.whole <= s.items.len()));
+}
+
+#[gpui::test]
+fn a_report_whose_wake_failed_is_told_later(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (s, _) = conductor(&f, cx);
+    turn(
+        &s,
+        "fake: say ready\nfake-wake: query { inbox { text } }",
+        cx,
+    );
+    let id = s.read_with(cx, |s, _| s.id.clone().unwrap());
+    let on = cx.update(|cx| inbox::action(cx, &id, inbox::MessageAction::Wake(true)));
+    cx.foreground_executor().block_test(on).unwrap();
+    let alive = s.update(cx, |s, _| s.open.replace(Box::new(Gone)));
+    let saved = cx.update(|cx| inbox::report(cx, "worker", &id, "ready for review".into()));
+    cx.foreground_executor().block_test(saved).unwrap();
+    wait_until(cx, |cx| {
+        let s = s.read(cx);
+        s.items.iter().any(|i| matches!(i, Item::Error(_))) && s.state == State::Idle
+    });
+    s.update(cx, |s, _| s.open = alive);
+    cx.executor().advance_clock(Duration::from_secs(31));
+    wait_until(cx, |cx| {
+        inbox::Messages::get(cx).inbox(&id).iter().any(|m| m.read)
+    });
+}
+
+#[gpui::test]
 fn a_manual_chat_waits_for_restart_and_gets_its_queue_back(cx: &mut TestAppContext) {
     let f = boot_fake(cx, Fake::Claude);
     let chat = chat_in(&f, Mode::Ask, cx);
