@@ -9,6 +9,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use detached_core::backend::{self, Prompt};
 use detached_core::error::Result;
 use detached_core::host::{Act, AskLeadAct};
 use detached_core::said::Why;
@@ -22,7 +23,7 @@ use gpui::{App, AsyncApp, Entity, EntityId, Task, WeakEntity};
 use serde_json::Value;
 
 use super::access::Room;
-use super::{Item, SendMode, Session, Sessions, work};
+use super::{Item, SendMode, Session, Sessions, Submission, work};
 use crate::calls::ScopeId;
 use crate::inbox::{self, DETACHED};
 use crate::invalidate;
@@ -62,6 +63,8 @@ struct Control {
     rests: bool,
     poke: mpsc::UnboundedSender<()>,
     worker: Option<WeakEntity<Session>>,
+    /// The notes its turn was given, by the receipts of their messages; its prompt has none.
+    given: Vec<(Option<String>, Vec<String>)>,
     op: Option<blocking::QueryId>,
     _run: Task<()>,
 }
@@ -341,9 +344,11 @@ async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
         }
     });
     drop(claiming);
-    for task in seen.list.running() {
-        tell(cx, owner, task).await?;
-    }
+    cx.update(|cx| {
+        for task in seen.list.running() {
+            tell(cx, owner, task);
+        }
+    });
     Ok(())
 }
 
@@ -400,31 +405,31 @@ fn look_later(cx: &mut App, owner: Owner) {
     .detach();
 }
 
-/// Steers a task's new notes into its running worker; one between turns reads them itself.
-async fn tell(cx: &mut AsyncApp, owner: &Owner, task: &Entry) -> Result<()> {
-    let notes = task.run.as_ref().map_or(&[][..], |r| &r.notes);
-    if notes.is_empty() {
-        return Ok(());
+/// Steers a task's new notes into its running worker; one between turns reads them itself. They
+/// stay in the list until the turn is over, so what the agent did not take goes in the next one.
+fn tell(cx: &mut App, owner: &Owner, task: &Entry) {
+    let Some(control) = plans_mut(cx).runs.get_mut(&(owner.1.clone(), task.id)) else {
+        return;
+    };
+    let mut new = task.run.clone().unwrap_or_default();
+    for (_, given) in &control.given {
+        new.told(given);
     }
-    let told = cx.update(|cx| {
-        let run = plans(cx).runs.get(&(owner.1.clone(), task.id));
-        let worker = run.and_then(|c| c.worker.as_ref()?.upgrade())?;
-        (worker.read(cx).send_mode() == SendMode::Steer).then(|| {
-            worker.update(cx, |s, cx| s.steer(notes.join("\n\n"), cx));
-        })
-    });
-    if told.is_none() {
-        return Ok(());
+    let worker = control.worker.as_ref().and_then(WeakEntity::upgrade);
+    let Some(worker) = worker.filter(|_| !new.notes.is_empty()) else {
+        return;
+    };
+    if worker.read(cx).send_mode() != SendMode::Steer {
+        return;
     }
-    let (n, id) = (notes.len(), task.id);
-    let done = cx.update(|cx| {
-        change(cx, owner, move |list| {
-            let run = list.tasks.iter_mut().find(|t| t.id == id)?.run.as_mut()?;
-            run.notes.drain(..n.min(run.notes.len()));
-            Some(())
-        })
+    let receipt = backend::random();
+    let words = Prompt::from(new.notes.join("\n\n"));
+    if let Some(control) = plans_mut(cx).runs.get_mut(&(owner.1.clone(), task.id)) {
+        control.given.push((Some(receipt.clone()), new.notes));
+    }
+    worker.update(cx, |s, cx| {
+        s.steer(Submission::new(words, Some(receipt)), cx)
     });
-    done.await.map(|_| ())
 }
 
 /// Changes the list in the runner's name and shows it.

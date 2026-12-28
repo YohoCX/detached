@@ -176,9 +176,9 @@ impl Session {
         });
     }
 
-    /// Puts `text` into the running turn of a worker.
-    pub(super) fn steer(&mut self, text: String, cx: &mut Context<Self>) {
-        self.queue.push_back(Prompt::from(text).into());
+    /// Puts `submission` into the running turn of a worker.
+    pub(super) fn steer(&mut self, submission: Submission, cx: &mut Context<Self>) {
+        self.queue.push_back(submission);
         self.steer_next(cx);
     }
 
