@@ -144,10 +144,18 @@ everywhere!(a_new_run_goes_out_as_the_form_says, |place| {
     me.types("level");
     me.goes_into("Value");
     me.types("9");
+    me.cannot("Run");
+    me.press("Workflow");
+    me.press("CI");
     me.press("Run");
     me.sees_no("Run pipeline");
     let run = json!({ "ref": "feature", "inputs": { "level": "9" } });
     assert_eq!(sent(forge, "/dispatches"), [run]);
+    me.press("Run…");
+    me.press("Repository");
+    me.press("github");
+    me.sees("Inputs");
+    me.sees("CI");
 });
 
 everywhere!(a_log_is_followed_to_its_end, |place| {

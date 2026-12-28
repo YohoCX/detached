@@ -352,20 +352,21 @@ impl Forge for GitHub {
                     })
                     .collect();
                 let line = x["line"].as_u64().or(x["originalLine"].as_u64());
+                let path = s(&x["path"]);
                 out.push(Thread {
                     id: s(&x["id"]),
                     resolvable: true,
                     resolved: x["isResolved"] == true,
                     replyable: true,
                     reply_to: notes.first().map(|n| n.id.clone()).unwrap_or_default(),
-                    position: line.map(|l| Position {
-                        path: s(&x["path"]),
+                    position: (!path.is_empty()).then(|| Position {
+                        path,
                         side: if x["diffSide"] == "LEFT" {
                             DiffSide::Old
                         } else {
                             DiffSide::New
                         },
-                        line: l as u32,
+                        line: line.unwrap_or_default() as u32,
                         outdated: x["isOutdated"] == true,
                     }),
                     notes,
@@ -696,11 +697,15 @@ impl Forge for GitHub {
             .map(|(k, v)| (k.clone(), json!(v)))
             .collect();
         let body = json!({"ref": input.branch, "inputs": inputs});
-        self.0.send(
-            "POST",
-            &format!("{}/actions/workflows/{wf}/dispatches", repo(p)),
-            Some(body),
-        )?;
+        let path = format!("{}/actions/workflows/{wf}/dispatches", repo(p));
+        if let Err(e) = self.0.send("POST", &path, Some(body)) {
+            return Err(
+                match e.to_string().contains("'workflow_dispatch' trigger") {
+                    true => Error::Other("This workflow cannot be started by hand".into()),
+                    false => e,
+                },
+            );
+        }
         let start = now();
         while now() - start < 10 {
             let r = latest()?;

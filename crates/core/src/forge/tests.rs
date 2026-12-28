@@ -1204,11 +1204,14 @@ fn github_threads_from_graphql_comments_and_reviews() {
     let next = format!("<{{base}}{}&page=2>; rel=\"next\"", &comments[4..]);
     let t1 = thread("PRRT_1", json!(3), "RIGHT", false, 101, 2);
     let t2 = thread("PRRT_2", Value::Null, "LEFT", true, 201, 4);
+    let mut whole = thread("PRRT_3", Value::Null, "RIGHT", false, 301, 5);
+    whole["originalLine"] = Value::Null;
     let gql = "POST /ghe/api/graphql";
     let mut routes = gh_pr_routes(1, "owner/app");
     routes.extend([
         route(gql, 200, page(t1, true)),
-        route(gql, 200, page(t2, false)),
+        route(gql, 200, page(t2, true)),
+        route(gql, 200, page(whole, false)),
         route(&comments, 200, comment(31, "2026-10-01T10:00:30Z")).with("Link", &next),
         route(
             &format!("{comments}&page=2"),
@@ -1220,14 +1223,17 @@ fn github_threads_from_graphql_comments_and_reviews() {
     let t = github(routes);
     let th = mr_threads(&t.sb.state, &t.repo, 1).unwrap();
     let ids: Vec<&str> = th.iter().map(|t| t.id.as_str()).collect();
-    assert_eq!(ids, ["IC_31", "PRR_1", "PRRT_1", "PRRT_2", "IC_32"]);
+    assert_eq!(
+        ids,
+        ["IC_31", "PRR_1", "PRRT_1", "PRRT_2", "PRRT_3", "IC_32"]
+    );
     let gql: Vec<Req> = t
         .fake
         .reqs()
         .into_iter()
         .filter(|r| r.method == "POST")
         .collect();
-    assert_eq!(gql.len(), 2);
+    assert_eq!(gql.len(), 3);
     assert_eq!(gql[0].path, "/ghe/api/graphql");
     assert_eq!(
         gql[0].json()["variables"],
@@ -1235,6 +1241,8 @@ fn github_threads_from_graphql_comments_and_reviews() {
     );
     assert_eq!(gql[1].json()["variables"]["after"], "c1");
     assert!(!t.fake.reqs().iter().any(|r| r.path.contains("elsewhere")));
+    let whole = th[4].position.as_ref().unwrap();
+    assert_eq!((whole.path.as_str(), whole.line), ("src/a.rs", 0));
     let (c, r) = (&th[0], &th[1]);
     assert!(!c.resolvable && !c.replyable && c.position.is_none());
     assert_eq!(
@@ -1780,6 +1788,32 @@ fn github_run_dispatches_and_returns_the_new_run() {
         t.fake.writes()[0].2,
         json!({"ref": "feature", "inputs": {"env": "staging"}})
     );
+}
+
+#[test]
+fn github_says_in_plain_words_that_a_workflow_takes_no_start_by_hand() {
+    let runs = "runs?event=workflow_dispatch&branch=feature&per_page=1";
+    let wf = format!("{GH}/actions/workflows/3");
+    let t = github(vec![
+        route(
+            &format!("GET {wf}/{runs}"),
+            200,
+            json!({ "workflow_runs": [] }),
+        ),
+        route(
+            &format!("POST {wf}/dispatches"),
+            422,
+            json!({"message": "Workflow does not have 'workflow_dispatch' trigger"}),
+        ),
+    ]);
+    let input = RunPipeline {
+        project: t.project("owner/app"),
+        branch: "feature".into(),
+        workflow: Some("3".into()),
+        variables: vec![],
+    };
+    let error = run_pipeline(&t.sb.state, &t.repo, &input).unwrap_err();
+    assert_eq!(error.to_string(), "This workflow cannot be started by hand");
 }
 
 fn acc(id: &str, base_url: &str) -> Account {

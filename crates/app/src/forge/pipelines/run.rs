@@ -24,7 +24,7 @@ pub(super) struct RunForm {
     github: bool,
     branch: Option<String>,
     workflows: Vec<Workflow>,
-    workflow: usize,
+    workflow: Option<usize>,
     vars: Vec<RunVariable>,
 }
 
@@ -42,6 +42,10 @@ impl RunVariable {
 
 fn var_keys_key(project: &Project) -> String {
     format!("pipelines.varKeys.{}:{}", project.host, project.path)
+}
+
+fn workflow_key(project: &Project) -> String {
+    format!("pipelines.workflow.{}:{}", project.host, project.path)
 }
 
 impl Pipelines {
@@ -198,13 +202,24 @@ impl Pipelines {
             .filter(|k| !k.trim().is_empty())
             .map(|k| Self::make_var(Some(k), window, cx))
             .collect();
+        // One that was started by hand before; another may not take it.
+        let by_hand = || {
+            let runs = self.lists.get(&repo)?.0.read(cx).value.as_ref()?;
+            let run = runs.iter().find(|run| run.source == "workflow_dispatch")?;
+            Some(run.workflow_id?.to_string())
+        };
+        let last = ui_state::get(&workflow_key(&form.project), cx).or_else(by_hand);
+        let workflow = match &form.workflows[..] {
+            [_] => Some(0),
+            all => all.iter().position(|w| Some(&w.id) == last.as_ref()),
+        };
         self.run = Some(RunForm {
             repo,
             project: form.project,
             github: form.github,
             branch,
             workflows: form.workflows,
-            workflow: 0,
+            workflow,
             vars,
         });
     }
@@ -229,8 +244,8 @@ impl Pipelines {
         let project = f.project.clone();
         let branch = self.run_branch(f, cx);
         let workflow = f
-            .workflows
-            .get(f.workflow)
+            .workflow
+            .and_then(|ix| f.workflows.get(ix))
             .filter(|_| f.github)
             .map(|w| w.id.clone());
         let variables: Vec<(String, String)> = f
@@ -250,6 +265,9 @@ impl Pipelines {
             .map(|(k, _)| k.trim().to_string())
             .collect();
         ui_state::set(&var_keys_key(&project), keys, cx);
+        if let Some(workflow) = &workflow {
+            ui_state::set(&workflow_key(&project), workflow, cx);
+        }
         let input = RunPipeline {
             project,
             branch,
@@ -261,7 +279,7 @@ impl Pipelines {
 
     pub(super) fn run_sheet(&self, f: &RunForm, cx: &mut Context<Self>) -> AnyElement {
         let blank = self.run_branch(f, cx).is_empty();
-        let can_submit = !self.busy && !blank && (!f.github || !f.workflows.is_empty());
+        let can_submit = !self.busy && !blank && (!f.github || f.workflow.is_some());
         let close_this = cx.weak_entity();
         let close = move |_: &mut Window, cx: &mut App| {
             close_this
@@ -327,15 +345,14 @@ impl Pipelines {
             return None;
         }
         let names: Vec<SharedString> = f.workflows.iter().map(|w| w.name.clone().into()).collect();
-        let picked = (!names.is_empty()).then_some(f.workflow);
         let this = cx.weak_entity();
         let picker = select("run.workflow", "Workflow", names)
-            .picked(picked)
+            .picked(f.workflow)
             .disabled(f.workflows.is_empty())
             .on_pick(move |ix, _, cx| {
                 this.update(cx, |this, cx| {
                     if let Some(f) = &mut this.run {
-                        f.workflow = ix;
+                        f.workflow = Some(ix);
                     }
                     cx.notify();
                 })

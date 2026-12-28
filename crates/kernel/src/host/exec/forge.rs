@@ -287,7 +287,7 @@ fn thread_row(t: &Thread) -> Value {
         "resolved": t.resolved,
         "resolvable": t.resolvable,
         "path": t.position.as_ref().map(|p| p.path.as_str()),
-        "line": t.position.as_ref().map(|p| p.line),
+        "line": t.position.as_ref().map(|p| p.line).filter(|line| *line > 0),
         "outdated": t.position.as_ref().is_some_and(|p| p.outdated),
         "notes": notes,
     })
