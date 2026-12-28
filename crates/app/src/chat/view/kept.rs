@@ -90,7 +90,7 @@ pub(super) fn keep_copy(a: &mut Attached, cx: &mut App) -> Option<KeptPart> {
         if whole {
             let (part, to) = (a.part.clone(), draft_file(cx));
             a.saved = Some(to.clone());
-            let saved = blocking::run(cx, move || save_part(part, &to));
+            let saved = blocking::save(cx, move || save_part(part, &to));
             kernel::spawn(cx, async move |cx| {
                 if let Err(e) = saved.await {
                     let e = format!("Could not keep a file of your draft: {e}");

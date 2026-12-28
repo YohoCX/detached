@@ -165,3 +165,19 @@ fn turns_follow_the_common_git_dir() {
     assert!(store.save_turn(&turn).is_err());
     assert!(!linked.join(".detached").exists());
 }
+
+#[test]
+fn a_record_that_cannot_be_read_hides_no_other() {
+    let sb = Sandbox::new();
+    let store = Store::open(&sb.state, &sb.clone_pair("repo")).unwrap();
+    let turn: TurnRecord = serde_json::from_value(serde_json::json!({
+        "id": "whole", "session": "s", "provider": "claude", "kind": "chat", "finished_at_ms": 1,
+        "metrics": Metrics::default(), "outcome": TurnOutcome::Stopped(StopReason::EndTurn), "cost": null,
+    }))
+    .unwrap();
+    store.save_turn(&turn).unwrap();
+    for (id, text) in [("torn", ""), ("newer", r#"{"id": 7}"#)] {
+        fs::write(store.record_path("turns", id).unwrap(), text).unwrap();
+    }
+    assert_eq!(store.turns().unwrap(), [turn]);
+}

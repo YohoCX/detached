@@ -1034,7 +1034,10 @@ mod tests {
         let cli = testutil::fake_cli(d.path(), "2.1.400");
         let env = Env::default();
         let found = find_cli(&CLAUDE, cli.to_str(), &env).unwrap();
-        let version = cli_version(&CLAUDE, &found, &env).unwrap();
+        // A busy macOS looks at a new script for a while before it runs.
+        let late =
+            std::time::Instant::now() + crate::testutil::scaled(std::time::Duration::from_secs(60));
+        let version = cli_version_until(&CLAUDE, &found, &env, Some(late)).unwrap();
         assert_eq!(check_own_cli(&CLAUDE, Some(&catalog), &version), Cli::Ok);
         assert!(login(&CLAUDE, &found).ends_with("/login"));
     }

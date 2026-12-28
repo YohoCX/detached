@@ -130,6 +130,23 @@ everywhere!(what_is_typed_and_waits_outlives_the_app, |place| {
     me.hears("text,text,text");
 });
 
+#[test]
+fn a_picture_pasted_right_before_the_quit_is_kept() {
+    let me = &mut begins_to(Place::Here, WORDS, "{}");
+    me.sees("Payments wait");
+    me.comes_to_rest();
+    let busy = me.has_no_free_thread();
+    me.pastes_a_picture();
+    me.sees("Image 1");
+    let next = me.closes();
+    me.opens(next);
+    me.goes_to("Retry payments");
+    me.sees("Image 1");
+    me.says("Look\nfake: parts");
+    me.hears("text,text,image:image/png");
+    drop(busy);
+}
+
 everywhere!(commands_and_files_are_found_by_a_few_letters, |place| {
     let me = &mut begins_over(place, WORDS, "{}", |sb, api| {
         std::fs::create_dir(api.join("src")).unwrap();

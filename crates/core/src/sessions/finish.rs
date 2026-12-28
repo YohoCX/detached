@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::state::AppState;
 
+/// In the folder of a workspace.
+pub(crate) const HISTORY: &str = "work-history.json";
 /// Recorded after an agent acknowledges a stop requested through Finish work.
 pub const AGENT_STOPPED_BY_OWNER: &str = "Stopped at the owner’s request from Finish work";
 
@@ -129,7 +131,7 @@ pub enum Edit {
 
 fn path(core: &AppState, workspace: &str) -> Result<PathBuf> {
     super::require_workspace(core, workspace)?;
-    Ok(super::root(core).join(workspace).join("work-history.json"))
+    Ok(super::root(core).join(workspace).join(HISTORY))
 }
 
 fn read(path: &Path) -> Result<Vec<Record>> {

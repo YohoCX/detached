@@ -272,6 +272,26 @@ fn failed_attachment_save_reports_status_error(cx: &mut TestAppContext) {
     });
 }
 
+#[cfg(unix)]
+#[gpui::test]
+fn a_file_that_takes_long_to_copy_holds_up_no_save(cx: &mut TestAppContext) {
+    let dir = crate::boot(cx);
+    // Opening it waits for the one who writes there.
+    let slow = dir.path().join("slow");
+    let made = std::process::Command::new("mkfifo").arg(&slow).status();
+    assert!(made.unwrap().success());
+    let chat = cx.update(|cx| local("ws".into(), MAIN.into(), ".".into(), 0, vec![], cx));
+    let mut prompt = Prompt::from("look");
+    prompt.parts.push(Part::File {
+        path: slow.clone(),
+        text: None,
+    });
+    chat.update(cx, |c, cx| c.keep_attachments(&mut prompt, cx));
+    let saved = cx.update(|cx| blocking::save(cx, || ()));
+    wait_until(cx, |_| saved.is_ready());
+    drop(std::fs::File::options().write(true).open(slow).unwrap());
+}
+
 #[gpui::test]
 fn a_file_does_not_overwrite_the_copy_of_another(cx: &mut TestAppContext) {
     let _dir = crate::boot(cx);

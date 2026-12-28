@@ -570,7 +570,7 @@ pub fn delete_copies(files: impl IntoIterator<Item = PathBuf>, cx: &App) {
     let files: Vec<_> = files.into_iter().filter(ours).collect();
     if !files.is_empty() {
         let delete = move || files.iter().for_each(|f| _ = std::fs::remove_file(f));
-        blocking::run(cx, delete).detach();
+        blocking::save(cx, delete).detach();
     }
 }
 
