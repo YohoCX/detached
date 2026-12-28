@@ -170,8 +170,10 @@ everywhere!(
         me.press("web");
         me.press("Add web");
         me.sees("Running ");
-        // What changes elsewhere has the missions read again.
-        common::pushed(&me.sb, "docs");
+        match place {
+            Place::OtherMachine => me.over_there(Person::comes_back),
+            _ => me.comes_back(),
+        }
         me.sees("web: making the worktree");
         me.sees_no("install incomplete");
         fs::write(&ready, "").unwrap();
