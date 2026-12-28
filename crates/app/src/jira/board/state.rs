@@ -42,8 +42,8 @@ pub(in super::super) struct BoardState {
     pub assignee_filter: Option<AssigneeFilter>,
     pub type_filter: Option<String>,
     pub(super) optimistic: HashMap<String, OptimisticStatus>,
-    /// The cards whose move is on its way.
-    pub(super) moving: HashSet<String>,
+    /// The cards whose move is on its way, and where to.
+    pub(super) moving: HashMap<String, BoardColumn>,
     pub focus: FocusHandle,
     pub(super) columns: ScrollHandle,
     _filter_sub: Subscription,
@@ -79,7 +79,7 @@ impl BoardState {
             assignee_filter: None,
             type_filter: None,
             optimistic: HashMap::new(),
-            moving: HashSet::new(),
+            moving: HashMap::new(),
             columns: ScrollHandle::new(),
             focus: cx.focus_handle().tab_stop(true),
             _filter_sub,
@@ -306,6 +306,11 @@ impl JiraView {
             out.status_id = opt.status_id.clone();
             out.status = opt.status.clone();
             out.status_category = opt.category;
+        }
+        if let Some(to) = self.board.moving.get(&issue.key) {
+            out.status_id = to.statuses.first().cloned().unwrap_or_default();
+            out.status = to.name.clone();
+            out.status_category = to.category.unwrap_or(out.status_category);
         }
         out
     }
