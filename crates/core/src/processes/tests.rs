@@ -429,6 +429,27 @@ fn stop_still_ends_what_outlived_the_leader() {
     assert!(matches!(rx.recv().unwrap(), Output::Exit(_)));
 }
 
+#[cfg(unix)]
+#[test]
+fn stop_ends_a_child_with_a_group_of_its_own() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("repo");
+    let def = Definition {
+        name: "server".into(),
+        command: "set -m; sleep 60 & echo $!; wait".into(),
+        ..Default::default()
+    };
+    let (tx, rx) = mpsc::channel();
+    let run = start(&sb.state, &repo, &def, move |o| _ = tx.send(o)).unwrap();
+    let Output::Line(pid) = rx.recv().unwrap() else {
+        panic!("no pid");
+    };
+    let pid = pid.trim().parse().unwrap();
+    assert!(crate::testutil::alive(pid));
+    run.stop();
+    assert!(!crate::testutil::alive(pid));
+}
+
 #[test]
 fn a_run_gets_the_login_shell_s_environment() {
     let sb = Sandbox::new();

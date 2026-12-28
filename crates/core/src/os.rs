@@ -514,11 +514,12 @@ impl Session {
         self.shutdown.before_reap(self.sid);
     }
 
-    pub fn terminate(&self) {
+    /// Asks all of it to end and ends what still lives after `grace`; at once on Windows.
+    pub fn terminate(&self, grace: std::time::Duration) {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        self.shutdown.terminate(self.sid);
+        self.shutdown.terminate(self.sid, grace);
         #[cfg(windows)]
-        self.job.terminate();
+        let _ = (grace, self.job.terminate());
     }
 
     #[cfg(windows)]

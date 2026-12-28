@@ -315,14 +315,15 @@ fn works_in(
             }
         }
     }
-    let command = cx
-        .try_global::<ShellBlocker>()
-        .and_then(|find| (find.0)(paths, cx));
-    if let Some(command) = command {
-        return Some(format!("{command} is running in the terminal."));
-    }
-    if let Some(command) = crate::pty::Ptys::get(cx).at_work_in(paths) {
-        return Some(format!("{command} is running in the terminal."));
+    // Another machine has folders of the same path and looks at its shells itself.
+    if scope.is_local() {
+        let find = cx.try_global::<ShellBlocker>();
+        let command = find
+            .and_then(|find| (find.0)(paths, cx))
+            .or_else(|| crate::pty::Ptys::get(cx).at_work_in(paths));
+        if let Some(command) = command {
+            return Some(format!("{command} is running in the terminal."));
+        }
     }
     op_in(paths, cx)
 }

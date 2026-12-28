@@ -33,11 +33,12 @@ mod tests;
 pub(crate) use input::{Budget, Charge};
 pub use input::{INPUT_BYTES, Input, Io};
 pub use shell::{ShellScripts, hostname};
-pub use shells::install;
-pub use shells::{Place, Shell, Shells, shells};
+pub use shells::{Place, Shell, Shells, Work, install, shells, told};
 pub(crate) use shells::{capture, close_where, project};
 
 const BROKER_ID: u64 = 1 << 63;
+/// The app waits for its shells in a row as it quits, and has little time.
+const QUIT_GRACE: Duration = Duration::from_millis(75);
 
 pub const INITIAL_SIZE: PtySize = PtySize {
     rows: 24,
@@ -160,6 +161,7 @@ struct State {
     #[cfg(unix)]
     shell_scripts: Option<ShellScripts>,
     closing: bool,
+    seen: shells::Seen,
     news: Option<mpsc::Sender<()>>,
     #[cfg(unix)]
     broker: Option<broker::Broker>,
@@ -363,19 +365,19 @@ impl Drop for Run {
             journal.emulator = None;
         }
         if let Some(stop) = self.take_stop() {
-            let _ = thread("PTY close", stop);
+            let _ = thread("PTY close", || stop(detached_core::proc::GRACE));
         }
     }
 }
 
 impl Run {
-    fn stop(mut self) {
+    fn stop(mut self, grace: Duration) {
         if let Some(stop) = self.take_stop() {
-            stop();
+            stop(grace);
         }
     }
 
-    fn take_stop(&mut self) -> Option<impl FnOnce() + Send + use<>> {
+    fn take_stop(&mut self) -> Option<impl FnOnce(Duration) + Send + use<>> {
         if self.ended.load(Ordering::Acquire) {
             return None;
         }
@@ -389,14 +391,14 @@ impl Run {
         let master = self.master.clone();
         let processes = self.processes.clone();
         let ended = self.ended.clone();
-        Some(move || {
+        Some(move |grace| {
             if !ended.load(Ordering::Acquire) {
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 {
                     master.lock().unwrap().kill_foreground();
                     let _ = killer.kill();
                 }
-                processes.terminate();
+                processes.terminate(grace);
             }
         })
     }
@@ -789,7 +791,7 @@ impl Ptys {
             let mut state = self.0.lock().unwrap();
             if state.closing {
                 drop(state);
-                run.stop();
+                run.stop(QUIT_GRACE);
                 let _ = child.wait();
                 return Err(io::Error::other("Detached is closing"));
             }
@@ -812,7 +814,7 @@ impl Ptys {
             if child.wait().is_ok() {
                 ended.store(true, Ordering::Release);
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-                processes.terminate();
+                processes.terminate(Duration::ZERO);
             }
             let _ = drained.recv_timeout(Duration::from_secs(1));
             if let Some(state) = registry.upgrade() {
@@ -876,7 +878,7 @@ impl Ptys {
         });
         if let Err(error) = launched {
             if let Some(run) = remove(&self.0, id) {
-                run.stop();
+                run.stop(QUIT_GRACE);
             }
             let _ = child.wait();
             return Err(error);
@@ -904,7 +906,7 @@ impl Ptys {
             state.tell();
             run
         };
-        run.stop();
+        run.stop(detached_core::proc::GRACE);
         Ok(())
     }
 
@@ -1037,9 +1039,7 @@ pub fn init(cx: &mut App) {
         let (done, wait) = oneshot::channel();
         if !runs.is_empty() {
             let _ = thread("PTY shutdown", move || {
-                for run in runs.into_values() {
-                    run.stop();
-                }
+                runs.into_values().for_each(|run| run.stop(QUIT_GRACE));
                 let _ = done.send(());
             });
         }

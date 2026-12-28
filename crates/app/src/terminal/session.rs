@@ -24,7 +24,7 @@ use super::ime::Composition;
 use super::{keys, shared};
 use kernel::blocking;
 use kernel::calls::{HostedPty, Scope, ScopeId};
-use kernel::pty::{self, Control, Input, Io, Local, Ptys};
+use kernel::pty::{self, Control, Input, Io, Local, Ptys, Work};
 
 pub(super) const SCROLLBACK: usize = 1000;
 const MEMORY_EVERY: Duration = Duration::from_secs(2);
@@ -66,6 +66,8 @@ pub struct Session {
     command: bool,
     shell_running: Option<bool>,
     shell_command: Option<String>,
+    /// As its machine last told; none from an older one.
+    work: Option<Work>,
     /// Its name, whether something runs and its folder, as the windows were last told.
     told: (String, bool, PathBuf),
     /// In the strip, whose bar says the folder.
@@ -222,6 +224,7 @@ impl Session {
             command: program.is_some(),
             shell_running: None,
             shell_command: None,
+            work: None,
             told: Default::default(),
             docked: false,
             shell: program.unwrap_or_else(|| {
@@ -337,7 +340,18 @@ impl Session {
         }
         match self.shell_running {
             Some(running) => running,
-            None => self.processes.as_ref().is_some_and(|p| p.busy()),
+            None => {
+                self.processes.as_ref().is_some_and(|p| p.busy())
+                    || matches!(self.work, Some(Work::Front(_)))
+            }
+        }
+    }
+
+    pub fn work(&self) -> Work {
+        match &self.work {
+            _ if self.running() => Work::Front(self.running_command()),
+            Some(Work::Behind(job)) => Work::Behind(job.clone()),
+            _ => Work::Idle,
         }
     }
 
@@ -366,8 +380,14 @@ impl Session {
         if !self.running() {
             return None;
         }
-        let named = non_empty(self.shell_command.as_deref().or(self.title.as_deref()));
-        named.or_else(|| self.processes.as_ref()?.in_front())
+        let told = || match &self.work {
+            Some(Work::Front(name)) => name.clone(),
+            _ => None,
+        };
+        non_empty(self.shell_command.as_deref())
+            .or_else(|| self.processes.as_ref()?.in_front())
+            .or_else(told)
+            .or_else(|| non_empty(self.title.as_deref()))
     }
 
     pub fn tab_title(&self, cx: &App) -> String {
@@ -568,8 +588,7 @@ impl Session {
 
     fn on(&mut self, e: Event, cx: &mut Context<Self>) {
         match e {
-            // Windows names a console by the path of its program.
-            Event::Title(t) => self.title = t.filter(|t| !t.ends_with(".exe")),
+            Event::Title(t) => self.set_title(t),
             Event::Clipboard(s) => cx.write_to_clipboard(ClipboardItem::new_string(s)),
             Event::ClipboardRead => {
                 self.reply_clipboard(cx);
@@ -582,6 +601,11 @@ impl Session {
         }
         self.tell(cx);
         self.redraw_on_frame(cx);
+    }
+
+    fn set_title(&mut self, title: Option<String>) {
+        // Windows names a console by the path of its program.
+        self.title = title.filter(|t| !t.to_ascii_lowercase().ends_with(".exe"));
     }
 
     /// Draws the windows anew when what the strip and the head say of it has changed.

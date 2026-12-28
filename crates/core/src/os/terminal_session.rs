@@ -1,11 +1,45 @@
 use std::io;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Hangs up on all of `sid`; the members that got it.
+fn hang_up(sid: libc::pid_t) -> usize {
+    let members = members(sid);
+    for member in &members {
+        member.signal(libc::SIGHUP);
+        member.signal(libc::SIGCONT);
+    }
+    members.len()
+}
+
+fn members(sid: libc::pid_t) -> Vec<Member> {
+    let pids = super::session_pids(sid).into_iter();
+    pids.filter_map(|pid| Member::read(pid, sid)).collect()
+}
+
+impl super::Session {
+    /// Asks all of it to end, or ends it. What called `setsid` has left it.
+    pub(crate) fn signal(&self, term: bool) {
+        super::kill(self.sid as u32, term);
+        let signal = if term { libc::SIGTERM } else { libc::SIGKILL };
+        let strays = members(self.sid).into_iter();
+        // SAFETY: only reads the group of a pid.
+        for member in strays.filter(|m| unsafe { libc::getpgid(m.pid) } != self.sid) {
+            member.signal(signal);
+        }
+    }
+
+    pub(crate) fn alive(&self) -> bool {
+        // SAFETY: signal 0 only checks that the group has a process.
+        unsafe { libc::killpg(self.sid, 0) == 0 || !members(self.sid).is_empty() }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Shutdown(Mutex<bool>);
 
 impl Shutdown {
+    /// The shell has ended by itself: what was told to outlive it goes on.
     pub(super) fn before_reap(&self, sid: libc::pid_t) {
         if sid <= 0 {
             return;
@@ -23,7 +57,9 @@ impl Shutdown {
                 )
             } == 0
             {
-                self.terminate(sid);
+                if !std::mem::replace(&mut *self.0.lock().unwrap(), true) {
+                    hang_up(sid);
+                }
                 return;
             }
             if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
@@ -33,40 +69,32 @@ impl Shutdown {
         }
     }
 
-    pub(super) fn terminate(&self, sid: libc::pid_t) {
+    /// Hangs up, and ends after `grace` what still lives.
+    pub(super) fn terminate(&self, sid: libc::pid_t, grace: Duration) {
         let mut ended = self.0.lock().unwrap();
         if *ended || sid <= 0 {
             return;
         }
         *ended = true;
-        let members: Vec<_> = super::session_pids(sid)
-            .into_iter()
-            .filter_map(|pid| Member::read(pid, sid))
-            .collect();
-        if members.is_empty() {
+        if hang_up(sid) == 0 {
             return;
         }
-        for member in &members {
-            member.signal(libc::SIGHUP);
-            member.signal(libc::SIGCONT);
-        }
-        let deadline = std::time::Instant::now() + Duration::from_millis(75);
+        let deadline = Instant::now() + grace;
+        let mut pause = Duration::from_millis(5);
         loop {
-            let alive: Vec<_> = super::session_pids(sid)
-                .into_iter()
-                .filter_map(|pid| Member::read(pid, sid))
-                .collect();
+            let alive = members(sid);
             if alive.is_empty() {
                 return;
             }
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 for member in alive {
                     member.signal(libc::SIGKILL);
                 }
                 return;
             }
-            std::thread::sleep(left.min(Duration::from_millis(5)));
+            std::thread::sleep(left.min(pause));
+            pause = (pause * 2).min(Duration::from_millis(100));
         }
     }
 }
@@ -167,12 +195,53 @@ mod tests {
         );
         assert!(libc::WIFSTOPPED(status));
         let session = Session::new(pid);
-        session.terminate();
+        session.terminate(crate::proc::GRACE);
         session.before_reap();
         assert!(run.child.wait().unwrap().success());
         assert_eq!(
             std::fs::read(dir.path().join("result")).unwrap(),
             b"hung-up"
         );
+    }
+
+    /// A shell in `dir` that runs `script`, once it has written a line; the line.
+    fn shell(dir: &std::path::Path, script: &str) -> (pty::Spawned, Session, String) {
+        use std::io::{BufRead, BufReader};
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.cwd(dir);
+        command.args(["-c", script]);
+        let mut run = pty::spawn(command, PtySize::default()).unwrap();
+        let mut line = String::new();
+        BufReader::new(&mut run.reader)
+            .read_line(&mut line)
+            .unwrap();
+        let session = Session::new(run.child.process_id().unwrap());
+        (run, session, line.trim().into())
+    }
+
+    #[test]
+    fn a_program_whose_terminal_closes_has_time_to_end_its_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = "trap 'sleep 0.4; printf saved > result; exit 0' HUP; \
+            echo ready; while :; do sleep 0.05; done";
+        let (mut run, session, _) = shell(dir.path(), script);
+        session.terminate(crate::proc::GRACE);
+        assert!(run.child.wait().unwrap().success());
+        let saved = std::fs::read_to_string(dir.path().join("result"));
+        assert_eq!(saved.unwrap(), "saved");
+    }
+
+    #[test]
+    fn what_was_told_to_outlive_its_shell_goes_on_after_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = "(trap '' HUP; touch ready; exec sleep 60) >/dev/null 2>&1 & \
+            until [ -e ready ]; do :; done; echo $!";
+        let (mut run, session, pid) = shell(dir.path(), script);
+        let pid = pid.parse().unwrap();
+        session.before_reap();
+        run.child.wait().unwrap();
+        assert!(crate::testutil::alive(pid));
+        // SAFETY: the test's own process.
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
     }
 }

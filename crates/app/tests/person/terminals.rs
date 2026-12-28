@@ -106,6 +106,40 @@ fn a_tab_says_what_runs_in_a_plain_shell() {
 
 #[cfg(unix)]
 #[test]
+fn an_unopened_tab_of_another_machine_says_what_runs_and_asks_before_it_ends_it() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    me.press("Terminal");
+    me.types("sleep 60");
+    me.key("enter");
+    me.press_tab("sleep");
+    me.press("New terminal");
+    me.press_item("api");
+    me.press_tab("api");
+    me.restarts();
+    me.press("Terminal");
+    me.press("Close sleep");
+    me.sees("Close this tab and stop its work?");
+    me.press("Cancel");
+    me.press_tab("sleep");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_job_behind_the_prompt_is_asked_about_too() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    me.press("Terminal");
+    me.types("sleep 60 &");
+    me.key("enter");
+    me.press("Terminal");
+    me.sees("Running in terminal");
+    me.press("Terminal");
+    me.press("Close api");
+    me.sees("sleep runs in the background of api.");
+    me.press("Cancel");
+}
+
+#[cfg(unix)]
+#[test]
 fn what_runs_out_of_sight_is_marked() {
     let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
     me.press("Terminal");

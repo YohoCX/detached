@@ -116,3 +116,21 @@ fn a_console_named_by_its_program_keeps_our_name(cx: &mut TestAppContext) {
         });
     });
 }
+
+#[gpui_kit::test]
+fn a_console_named_by_its_program_keeps_the_shell_s_name(cx: &mut TestAppContext) {
+    let session = cx.new(|cx| {
+        let screen = Screen::new(None).unwrap();
+        Session::with_screen(screen, PathBuf::new(), None, None, Task::ready(()), cx)
+    });
+    for (told, kept) in [
+        ("C:\\WINDOWS\\System32\\cmd.EXE", None),
+        ("vim", Some("vim")),
+    ] {
+        session.update(cx, |s, _| s.set_title(Some(told.into())));
+        assert_eq!(
+            session.read_with(cx, |s, _| s.title.clone()).as_deref(),
+            kept
+        );
+    }
+}

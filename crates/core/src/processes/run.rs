@@ -24,6 +24,10 @@ pub(super) fn drive(
         let _ = child.kill();
         return Err(Error::Other("No process id.".into()));
     }
+    #[cfg(unix)]
+    let session = Arc::new(crate::os::Session::new(pid));
+    #[cfg(unix)]
+    let held = session.clone();
     #[cfg(windows)]
     let job = {
         let handle = child
@@ -62,14 +66,9 @@ pub(super) fn drive(
     let flag = ended.clone();
     thread("process wait", move || {
         let status = child.wait();
-        // What it started outlives it in its group or job, which Stop still reaches meanwhile.
-        #[cfg(unix)]
-        // SAFETY: signal 0 only checks that the group has a process.
-        let alive = || unsafe { libc::killpg(pid as i32, 0) } == 0;
-        #[cfg(windows)]
-        let alive = || held.active();
-        while alive() {
-            std::thread::sleep(Duration::from_millis(50));
+        // What it started outlives it in its session or job, which Stop still reaches meanwhile.
+        while held.alive() {
+            std::thread::sleep(Duration::from_millis(100));
         }
         #[cfg(windows)]
         {
@@ -89,6 +88,8 @@ pub(super) fn drive(
     let stopper = Stopper {
         pid,
         ended,
+        #[cfg(unix)]
+        session,
         #[cfg(windows)]
         job,
     };
@@ -198,9 +199,9 @@ mod tests {
             .parse()
             .unwrap();
         assert!(crate::testutil::alive(pid));
-        assert!(run.stopper.job.active());
+        assert!(run.stopper.job.alive());
         run.stop();
-        assert!(!run.stopper.job.active());
+        assert!(!run.stopper.job.alive());
         crate::testutil::eventually("child process stopped", || !crate::testutil::alive(pid));
         loop {
             match rx.recv_timeout(timeout).unwrap() {
