@@ -73,7 +73,8 @@ impl FileView {
     ) -> Self {
         let scope = Workspace::get(cx).scope().clone();
         let _workspace = Workspace::observe(cx, |this: &mut FileView, cx| {
-            if matches!(this.body, Body::Text { .. }) {
+            // Until the next file is read, the text is that of the last one.
+            if matches!(this.body, Body::Text { .. }) && !this.reveal {
                 let editable = this.editable(cx);
                 let file = editable.then(|| (this.scope.clone(), this.source()));
                 this.code.update(cx, |c, cx| {
