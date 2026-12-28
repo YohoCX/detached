@@ -5,6 +5,7 @@ use std::path::Path;
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::arg;
+use crate::git::branches::split_remote;
 use crate::git::runner::{Kind, Opts, out, run};
 use crate::said::Refusal;
 use crate::types::CompareBase;
@@ -43,12 +44,18 @@ pub(crate) fn default_base(env: &Env, repo: &Path) -> Result<String> {
 /// The name of the default branch, without its server.
 pub(crate) fn default_branch(env: &Env, repo: &Path) -> Result<String> {
     let full = default_base(env, repo)?;
-    Ok(branch_in(&full).unwrap_or(&full).into())
+    Ok(branch_in(env, repo, &full).unwrap_or(full))
 }
 
-fn branch_in(full: &str) -> Option<&str> {
-    full.strip_prefix("refs/heads/")
-        .or_else(|| Some(full.strip_prefix("refs/remotes/")?.split_once('/')?.1))
+fn branch_in(env: &Env, repo: &Path, full: &str) -> Option<String> {
+    if let Some(here) = full.strip_prefix("refs/heads/") {
+        return Some(here.into());
+    }
+    let there = full.strip_prefix("refs/remotes/")?;
+    let remotes = out(env, repo, &["remote"], Kind::Read).ok()?;
+    let remotes: Vec<_> = remotes.lines().collect();
+    let named = split_remote(there, &remotes).or_else(|| there.split_once('/'));
+    Some(named?.1.into())
 }
 
 /// The branch that `reference` names here or on a server, without the server; none for a tag or a commit.
@@ -61,7 +68,7 @@ pub(crate) fn branch_of(env: &Env, repo: &Path, reference: &str) -> Result<Optio
     let full = resolve(&format!("refs/remotes/{reference}"))
         .or_else(|_| resolve(&format!("refs/heads/{reference}")))
         .or_else(|_| resolve(reference))?;
-    Ok(branch_in(full.trim()).map(String::from))
+    Ok(branch_in(env, repo, full.trim()))
 }
 
 /// `base`, or the remote's default branch, with its merge base against HEAD.
@@ -193,15 +200,15 @@ mod tests {
         let sb = Sandbox::new();
         let repo = sb.clone_pair("api");
         let began = sb.git(&repo, &["rev-parse", "HEAD"]);
-        sb.git(&repo, &["remote", "rename", "origin", "upstream"]);
-        sb.git(&repo, &["remote", "set-head", "upstream", "main"]);
+        sb.git(&repo, &["remote", "rename", "origin", "team/up"]);
+        sb.git(&repo, &["remote", "set-head", "team/up", "main"]);
         sb.git(&repo, &["checkout", "-qb", "topic"]);
         sb.commit(&repo, "mine", "one", "mine");
         let left = |target: &str| {
             let base = with_target(&sb.state.env(), &repo, target, &began).unwrap();
             base.merge_base
         };
-        let targets = ["upstream/HEAD", "upstream/main", "main"];
+        let targets = ["team/up/HEAD", "team/up/main", "main"];
         assert_eq!(targets.map(left), [&began; 3].map(String::clone));
         let mine = sb.git(&repo, &["rev-parse", "HEAD"]);
         sb.git(&repo, &["branch", "-f", "main", "topic"]);
