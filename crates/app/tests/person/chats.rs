@@ -335,17 +335,28 @@ everywhere!(an_empty_chat_is_there_once_and_can_be_ended, |place| {
 });
 
 everywhere!(a_chat_whose_folder_is_gone_is_still_read, |place| {
+    // A chat over folders with nothing in common has one of its own.
     let me = &mut Person::at(place, |sb| {
         common::pushed(sb, "api");
-        common::pushed(sb, "web");
+        let (web, apart) = (common::pushed(sb, "web"), sb.path("apart"));
+        std::fs::create_dir(&apart).unwrap();
+        std::fs::rename(web, apart.join("web")).unwrap();
+        let ws = common::mission::workspace(sb);
+        let apart = apart.display().to_string();
+        sb.state.add_folder(Some(ws), apart).unwrap();
     });
-    begins(me, "api", "Zebra\nfake: say Zebra answer");
+    let list = me.sb.state.data_dir.join("sessions.json");
+    chats(me, "Zebra\nfake: say Zebra answer");
     me.hears("Zebra answer");
-    let folder = me.sb.path("repos/api");
+    let folder = me.until("the chat is not written down", |_| {
+        let all: serde_json::Value = serde_json::from_slice(&std::fs::read(&list).ok()?).ok()?;
+        let one = all.as_object()?.values().find(|e| e["home"].is_object())?;
+        Some(one["cwd"].as_str()?.to_owned())
+    });
     me.menu_of("Zebra");
     me.press("End chat");
     me.sees("Zebra is in History");
-    std::fs::remove_dir_all(&folder).unwrap();
+    std::fs::remove_dir_all(folder).unwrap();
     me.press("Undo");
     me.hears("Zebra answer");
     me.sees("Go on in a new mission");

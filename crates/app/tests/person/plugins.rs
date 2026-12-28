@@ -611,6 +611,7 @@ everywhere!(what_an_agent_does_runs_the_hooks_of_a_plugin, |place| {
     let web = &topic.trees[1];
 
     me.press("Retry payments");
+    me.sees("What should we work on");
     let open = act(
         "forge",
         json!({"op": "open_mr", "repo": web, "title": "Web waits"}),
@@ -641,6 +642,9 @@ everywhere!(what_an_agent_does_runs_the_hooks_of_a_plugin, |place| {
     let merge = act("forge", json!({"op": "merge", "repo": web, "mr": 1}));
     let end = json!({"force": true, "goal": "Wait longer", "result": "It waits"});
     let end = act("finish_session", end);
+    me.sees("Ready to merge");
+    me.press("Hide the panel");
+    me.press_field("Message");
     me.says(&format!("End it\nfake: {merge}; {end}"));
     me.press("Merge");
     assert_eq!(told(me, "mr.merged")[0]["mr"]["title"], "Web waits");

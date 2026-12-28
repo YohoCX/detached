@@ -78,11 +78,10 @@ pub(crate) fn mr_opened(workspace: &str, repo: &str, mr: &MergeRequest, cx: &mut
         mr.target_project.path.clone(),
         mr.number,
     );
-    if hooks
+    hooks
         .seen_mrs
-        .insert(key, SeenMr::Full(Box::new(mr.clone())))
-        .is_some()
-    {
+        .insert(key.clone(), SeenMr::Full(Box::new(mr.clone())));
+    if hooks.opened_mrs.insert(key, ()).is_some() {
         return;
     }
     let payload = mr_payload("mr.opened", workspace, repo, mr);
@@ -210,12 +209,13 @@ fn observe_mrs(
         } else {
             SeenMr::Full(Box::new(mr.clone()))
         };
-        let prev = hooks.seen_mrs.insert(key, next);
+        let prev = hooks.seen_mrs.insert(key.clone(), next);
         if can_detect_opened
             && prev.is_none()
             && mr.state == MrState::Open
             && mr.number > max_before
         {
+            hooks.opened_mrs.insert(key, ());
             opened.push(mr.clone());
         } else if prev.is_some_and(|p| !p.merged()) && mr.state == MrState::Merged {
             merged.push(mr.clone());

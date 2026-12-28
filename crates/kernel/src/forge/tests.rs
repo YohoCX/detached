@@ -774,6 +774,20 @@ fn open_mr_rechecks_branch_and_push_state_and_allows_fork_same_branch() {
         )
         .is_ok()
     );
+
+    // What was asked for one project does not go to another that the remote names by then.
+    let comment = ForgeAct {
+        op: ForgeOp::Comment,
+        mr: Some(1),
+        body: Some("Looks right".into()),
+        ..open_act("", None)
+    };
+    let prep = prepare_act(&sb.state, &path, "app", &comment).unwrap();
+    let other = format!("{}/fork/app.git", forge.gitlab());
+    sb.git(&repo, &["remote", "set-url", "origin", &other]);
+    let err = run_prepared(&sb.state, &path, prep, &mut None).unwrap_err();
+    assert!(err.contains("project changed"), "{err}");
+    assert!(forge.writes().is_empty());
 }
 
 #[test]

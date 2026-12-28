@@ -474,6 +474,7 @@ everywhere!(a_message_to_a_worker_names_the_worker, |place| {
         api = topic.trees[0].clone();
     });
     me.goes_to("Retry payments");
+    me.sees("What should we work on");
     let act = |action: &str, args| {
         let act = json!({"action": action, "args": args}).to_string();
         format!("act {}", act.replace(';', "\\u003b"))

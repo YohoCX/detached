@@ -389,7 +389,8 @@ fn the_agent_picked_for_the_next_turn_sets_what_one_can_do(cx: &mut TestAppConte
     let chat = cx.update(|cx| local("ws".into(), MAIN.into(), repo.clone(), 0, vec![], cx));
     let session = cx.update(|cx| Session::test_session(Spec::new(&CLAUDE, &repo, Kind::Chat), cx));
     session.update(cx, |s, _| {
-        (s.state, s.id, s.images) = (Run::Idle, Some("s1".into()), false);
+        (s.state, s.id) = (Run::Idle, Some("s1".into()));
+        (s.version, s.images) = (Some("2.1.0".into()), false);
         s.commands = Some(vec![command("review")]);
         s.config = vec![Config {
             id: "model".into(),

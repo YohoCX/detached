@@ -312,9 +312,8 @@ pub(crate) fn start(
                     }
                     if matches!(action, Action::Merge | Action::Rebase | Action::Push) {
                         invalidate::status_in(cx, &scope, &row.repo).detach();
-                        if let Some(target) =
-                            row.target_checkout().filter(|p| *p != row.repo.as_str())
-                        {
+                        let target = row.target_checkout().filter(|p| *p != row.repo.as_str());
+                        if let Some(target) = target {
                             invalidate::status_in(cx, &scope, target).detach();
                         }
                     }
@@ -326,11 +325,12 @@ pub(crate) fn start(
                     }
                     if let (Some(failed), Outcome::Failed(e)) = (failed, outcome) {
                         let name = Workspace::get(cx).name_of_in(&scope, &row.repo);
+                        let title = format!("{failed} {name}");
                         Activity::global(cx).update(cx, |a, cx| {
                             a.notify_with_details(
                                 Notice {
                                     level: Level::Error,
-                                    title: format!("{failed} {name}"),
+                                    title,
                                     body: Some(detached_core::git::error_summary(e)),
                                     ..Notice::default()
                                 },
