@@ -1604,6 +1604,20 @@ fn a_hung_start_fails_at_its_deadline_and_frees_the_slot_for_the_next() {
 }
 
 #[test]
+fn an_agent_that_dies_at_its_start_is_quoted() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut spec = spec(dir.path());
+    spec.env.push(("FAKE_ACP_DIE".into(), "1".into()));
+    let e = Acp::default().live(&CODEX, spec, wait()).err().unwrap();
+    let e = e.to_string();
+    assert!(
+        e.contains("code 3") && e.contains("no key in the keychain"),
+        "{e}"
+    );
+    assert!(!e.contains("did not answer"), "{e}");
+}
+
+#[test]
 fn a_request_the_agent_never_answers_fails_with_its_name() {
     let dir = tempfile::tempdir().unwrap();
     let (adapter, _rx, id) = start(dir.path());
