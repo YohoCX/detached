@@ -25,7 +25,7 @@ fn tree(side: &Side) -> Option<&str> {
     }
 }
 
-fn literal(path: &str) -> String {
+pub(super) fn literal(path: &str) -> String {
     format!(":(literal){path}")
 }
 
@@ -42,8 +42,6 @@ pub(crate) fn line_counts(env: &Env, repo: &Path, base: &str) -> Result<WorkingL
             "--numstat",
             "-z",
             "--find-renames",
-            "--no-ext-diff",
-            "--no-textconv",
             "--diff-algorithm=histogram",
             "--ignore-submodules=all",
             arg(base)?,

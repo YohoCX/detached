@@ -170,8 +170,15 @@ fn command(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: &Opts) -> Co
     if let Some(c) = opts.cred {
         cmd.args(&c.args).envs(c.env.iter().map(|(k, v)| (k, v)));
     }
+    if kind == Kind::Read {
+        cmd.args(["-c", "log.showSignature=false", "-c", "color.ui=false"]);
+    }
     cmd.arg("-C").arg(repo);
     match args {
+        // The person's own diff program and colors are for their terminal.
+        ["diff", rest @ ..] => cmd
+            .args(["diff", "--no-ext-diff", "--no-textconv", "--no-color"])
+            .args(rest),
         [sub @ ("fetch" | "push" | "clone"), rest @ ..] if kind == Kind::Network => {
             cmd.arg(sub).arg("--progress").args(rest)
         }

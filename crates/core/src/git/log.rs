@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::arg;
+use crate::git::diff::literal;
 use crate::git::graph::Graph;
 use crate::git::runner::{Kind, Opts, out, run};
 use crate::git::status::commits;
@@ -376,8 +377,8 @@ pub fn hunk_ranges(
         arg(head)?,
         "--",
     ];
-    args.extend(orig_path);
-    args.push(path);
+    let paths: Vec<_> = orig_path.into_iter().chain([path]).map(literal).collect();
+    args.extend(paths.iter().map(String::as_str));
     Ok(out(env, repo, &args, Kind::Read)?
         .lines()
         .filter_map(hunk)
@@ -540,6 +541,40 @@ mod tests {
             stream(&env, &path, &query(LogRefs::All), 7, cancel, &|_| {})
         });
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_persons_git_settings_change_nothing_that_is_read() {
+        let r = repo();
+        let (sb, repo) = (&r.sb, r.path.as_path());
+        for dir in ["app/[id]", "app/i"] {
+            std::fs::create_dir_all(repo.join(dir)).unwrap();
+            sb.commit(repo, &format!("{dir}/page.tsx"), "one\n", "a page");
+        }
+        let raw = sb.git(repo, &["cat-file", "commit", "HEAD"]);
+        let key = "gpgsig -----BEGIN SSH SIGNATURE-----\n \n -----END SSH SIGNATURE-----\n\n";
+        std::fs::write(
+            sb.path("signed"),
+            raw.replacen("\n\n", &format!("\n{key}"), 1),
+        )
+        .unwrap();
+        let file = sb.path("signed").display().to_string();
+        let signed = sb.git(repo, &["hash-object", "-wt", "commit", &file]);
+        sb.git(repo, &["reset", "-q", "--soft", &signed]);
+        for (key, value) in [
+            ("diff.external", "false"),
+            ("color.ui", "always"),
+            ("color.diff", "always"),
+            ("log.showSignature", "true"),
+        ] {
+            sb.git(repo, &["config", "--global", key, value]);
+        }
+        let env = sb.state.env();
+        assert_eq!(commit_details(&env, repo, "HEAD").unwrap().sha, signed);
+        assert_eq!(rows(sb, repo, &query(LogRefs::Head)).0[0].sha, signed);
+        let page = "app/[id]/page.tsx";
+        let hunks = hunk_ranges(&env, repo, &r.m, "HEAD", page, None).unwrap();
+        assert_eq!(hunks.len(), 1, "that file alone");
     }
 
     #[test]
