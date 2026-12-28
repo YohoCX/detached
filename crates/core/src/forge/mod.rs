@@ -582,13 +582,7 @@ pub fn default_branch(state: &AppState, repo: &Path) -> Option<String> {
     {
         return Some(branch);
     }
-    let raw = crate::git::compare::default_base(&state.env(), repo).ok()?;
-    let branch = if let Some(rest) = raw.strip_prefix("refs/remotes/") {
-        rest.split_once('/').map_or(rest, |(_, b)| b)
-    } else {
-        raw.strip_prefix("refs/heads/").unwrap_or(&raw)
-    };
-    (!branch.is_empty()).then(|| branch.to_owned())
+    crate::git::compare::default_branch(&state.env(), repo).ok()
 }
 
 /// The source project's pipelines of the current branch, or of every branch. Without an

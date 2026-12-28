@@ -492,6 +492,9 @@ pub fn provision(core: &AppState, job: Job<'_>, override_branch: Option<&str>) -
             Stage::Install => MemberState::InstallFailed,
             _ => MemberState::CopyFailed,
         };
+        if !member.base_sha.is_empty() {
+            member.comparison_base = Some(member.base_here(&core.env()));
+        }
         let ready = member.stage == Stage::Ready;
         save(&journal, &set)?;
         (set, ready)

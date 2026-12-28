@@ -84,6 +84,33 @@ everywhere!(home_tells_whose_request_waits_for_my_review, |place| {
     me.sees("Approve");
 });
 
+everywhere!(
+    work_that_cannot_be_compared_is_not_called_unchanged,
+    |place| {
+        let mut server = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = topic(sb, &["api"]);
+            let repo = &topic.repos[0];
+            sb.git(repo, &["remote", "remove", "origin"]);
+            sb.git(repo, &["branch", "-qM", "trunk"]);
+            // As a mission of 0.11.2 kept it.
+            let kept = sb.state.data_dir.join("workspaces").join(&topic.ws);
+            let kept = kept
+                .join("sessions")
+                .join(&topic.set.id)
+                .join("manifest.json");
+            let mut set = serde_json::to_value(&topic.set).unwrap();
+            let base = serde_json::json!({"reference": "origin/HEAD", "sha": {"Err": "unknown"}});
+            set["members"][0]["comparison_base"] = serde_json::json!({"Selected": base});
+            std::fs::write(kept, set.to_string()).unwrap();
+            server = Some(topic);
+        });
+        me.press("Retry payments");
+        me.press("Show the panel");
+        me.sees("The changes could not be read");
+    }
+);
+
 everywhere!(a_request_goes_into_the_branch_one_chooses, |place| {
     let (me, topic) = &mut changes_with(place, |topic, sb| {
         let next = ["update-ref", "refs/remotes/origin/next", "HEAD"];
