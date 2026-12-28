@@ -192,7 +192,10 @@ fn conflicted_binary_and_too_large() {
     .unwrap();
     for s in [Side::Worktree, Side::Index] {
         match content(&sb.state, &work, &s, "f").unwrap() {
-            Content::Conflicted { text } => {
+            Content::Conflicted {
+                text,
+                deleted: false,
+            } => {
                 assert!(text.contains("<<<<<<<") && text.contains("side\n"))
             }
             c => panic!("{c:?}"),

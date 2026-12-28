@@ -56,7 +56,7 @@ pub fn file_patch(
 ) -> Result<FilePatch> {
     fn text(c: &Content) -> Option<&str> {
         match c {
-            Content::Text { text } | Content::Conflicted { text } => Some(text),
+            Content::Text { text } | Content::Conflicted { text, .. } => Some(text),
             _ => None,
         }
     }
@@ -390,7 +390,11 @@ mod tests {
         match p("f", &Side::Head, &Side::Worktree) {
             FilePatch::Sides(FileDiff {
                 left: Content::Text { .. },
-                right: Content::Conflicted { text },
+                right:
+                    Content::Conflicted {
+                        text,
+                        deleted: false,
+                    },
             }) => assert!(text.contains("<<<<<<<")),
             p => panic!("{p:?}"),
         }

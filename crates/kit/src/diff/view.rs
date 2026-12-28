@@ -251,7 +251,7 @@ impl Frame {
 
     fn row(&self, row: usize, content: Row, window: &mut Window, cx: &mut App) -> AnyElement {
         let base = div().id(("row", row)).w_full().flex();
-        let pair = match content {
+        let (pair, apart) = match content {
             Row::Hidden(count) => {
                 let lines = fmt::count(count, "line", "lines");
                 return base
@@ -261,7 +261,7 @@ impl Frame {
                     .child(format!("{lines} not in the patch"))
                     .into_any_element();
             }
-            Row::Code(pair) => pair,
+            Row::Code(pair, apart) => (pair, apart),
         };
         if self.mode == Mode::Split && !self.is_single() {
             return base
@@ -270,7 +270,7 @@ impl Frame {
                 .into_any_element();
         }
         base.children(
-            self.whole(row, pair)
+            self.whole(row, pair, apart)
                 .map(|cell| self.cell(cell, window, cx)),
         )
         .into_any_element()
@@ -294,7 +294,7 @@ impl Frame {
         cell.when(side == Side::Old, edge)
     }
 
-    fn whole(&self, row: usize, pair: Pair) -> Option<Cell> {
+    fn whole(&self, row: usize, pair: Pair, apart: Option<usize>) -> Option<Cell> {
         // A line both sides have goes by the side whose text is selected.
         let first = self.text_side.filter(|_| !self.is_single());
         let first = first.unwrap_or(Side::New);
@@ -308,7 +308,7 @@ impl Frame {
             row,
             side,
             ix,
-            other: pair.on(side.other()),
+            other: pair.on(side.other()).or(apart),
             changed: pair.changed,
             numbers,
         })
@@ -320,7 +320,13 @@ impl Frame {
         let ending = self.file.ending(cell.side, cell.ix, other);
         let ending = ending.map(|text| {
             let left = self.before_text(cell.numbers.len());
-            div().pl(left).text_color(self.colors.t2).child(text)
+            div()
+                .id(id("ending", self.file.at(cell.side, cell.ix)))
+                .test_support()
+                .aria_label(text)
+                .pl(left)
+                .text_color(self.colors.t2)
+                .child(text)
         });
         let lines: Vec<_> = self.lines(&cell).collect();
         let notes = self

@@ -190,6 +190,71 @@ everywhere!(a_file_that_conflicts_shows_both_sides, |place| {
     me.finds_written(">>>>>>> side");
 });
 
+everywhere!(a_conflict_says_what_there_is_to_decide, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let api = common::pushed(sb, "api");
+        let on = |branch: &str, svg: &str| {
+            sb.git(&api, &["checkout", "-q", "-B", branch, "main"]);
+            sb.commit(&api, "drawn.svg", &format!("<svg>{svg}</svg>\n"), "Draw");
+        };
+        sb.commit(&api, "left.txt", "one\n", "Leave");
+        on("side", "side");
+        sb.commit(&api, "left.txt", "two\n", "Change");
+        on("work", "work");
+        sb.git(&api, &["rm", "-q", "left.txt"]);
+        sb.git(&api, &["commit", "-qm", "Delete"]);
+        // Exits 1 on the conflicts.
+        let merge = ["merge", "side"];
+        run(&sb.state.env(), &api, &merge, Kind::Write, Opts::default()).unwrap();
+    });
+    opens(me);
+    me.press("drawn.svg");
+    me.sees("It has conflicts to resolve.");
+    me.press("left.txt");
+    me.sees("One side changed it and the other deleted it.");
+    me.press("Open it");
+    me.sees("One side changed this file and the other deleted it.");
+});
+
+everywhere!(a_change_of_no_line_is_said_in_words, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let api = common::pushed(sb, "api");
+        sb.commit(&api, "run.sh", "echo\n", "Run");
+        sb.git(&api, &["update-index", "--chmod=+x", "run.sh"]);
+        common::write(&api, [("empty.txt", "")]);
+    });
+    opens(me);
+    me.press("empty.txt");
+    me.sees("A new empty file.");
+    me.press("run.sh");
+    me.sees("Only its mode changed");
+});
+
+everywhere!(
+    a_line_that_reads_as_a_head_or_differs_in_its_ending,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            let api = common::pushed(sb, "api");
+            sb.commit(&api, "odd.txt", "last\r\nsame\n-- /dev/null\n", "Odd");
+            common::write(&api, [("odd.txt", "last\nsame\n")]);
+        });
+        me.sizes(1600., 900.);
+        opens(me);
+        me.press("odd.txt");
+        me.press("Open in a tab of its own");
+        me.press("Split");
+        me.comes_to("not two columns", |look| {
+            look.things
+                .iter()
+                .filter(|e| e.label() == Some("same"))
+                .count()
+                == 2
+        });
+        me.press("Unified");
+        me.sees("Ends with LF");
+    }
+);
+
 /// What one saw last stays while the machine is away.
 #[test]
 fn changes_stay_while_their_machine_is_away() {

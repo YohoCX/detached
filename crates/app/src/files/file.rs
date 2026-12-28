@@ -29,7 +29,10 @@ use kit::tokens::space;
 
 enum Body {
     Loading,
-    Text { conflicted: bool },
+    /// With conflicts, whether one side deleted it.
+    Text {
+        conflicted: Option<bool>,
+    },
     Image(Arc<RenderImage>),
     Placeholder(SharedString),
 }
@@ -314,14 +317,16 @@ impl FileView {
         let unsaved = self.code.read(cx).unsaved();
         self.load_error = content.as_ref().err().cloned();
         let (observed, conflicted) = match content {
-            Ok(Loaded::File(Content::Text { text })) => (Some(Some(text)), false),
-            Ok(Loaded::File(Content::Conflicted { text })) => (Some(Some(text)), true),
-            Ok(Loaded::File(Content::Missing)) if unsaved || draft.is_some() => (Some(None), false),
+            Ok(Loaded::File(Content::Text { text })) => (Some(Some(text)), None),
+            Ok(Loaded::File(Content::Conflicted { text, deleted })) => {
+                (Some(Some(text)), Some(deleted))
+            }
+            Ok(Loaded::File(Content::Missing)) if unsaved || draft.is_some() => (Some(None), None),
             _ if unsaved => {
                 cx.notify();
                 return;
             }
-            _ if draft.is_some() => (None, false),
+            _ if draft.is_some() => (None, None),
             Ok(Loaded::Image(image)) => return self.show_body(Body::Image(image), cx),
             Ok(Loaded::File(Content::Missing)) => {
                 return self.placeholder(format!("File not found: {}", self.loc.path), cx);
@@ -378,7 +383,7 @@ impl FileView {
     }
 
     fn is_markdown(&self) -> bool {
-        matches!(self.body, Body::Text { conflicted: false }) && is_markdown(&self.loc.path)
+        matches!(self.body, Body::Text { conflicted: None }) && is_markdown(&self.loc.path)
     }
 
     fn links(&self) -> Links {
@@ -512,14 +517,17 @@ impl Render for FileView {
         let bar = matches!(self.body, Body::Text { .. })
             .then(|| self.code.read(cx).plugin_bar(cx))
             .flatten();
-        let conflicted = matches!(self.body, Body::Text { conflicted: true });
+        let conflicted = match self.body {
+            Body::Text { conflicted } => conflicted,
+            _ => None,
+        };
         column()
             .size_full()
             .min_h_0()
             .gap(space::SM)
             .child(self.head(window, cx))
             .children(bar)
-            .children(conflicted.then(head::conflicts))
+            .children(conflicted.map(head::conflicts))
             .children(changed)
             .children(failed)
             .child(

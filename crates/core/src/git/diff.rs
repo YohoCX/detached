@@ -538,7 +538,11 @@ fn worktree(env: &Env, repo: &Path, path: &str) -> Result<Content> {
     if meta.len() > MAX_SIZE {
         return Ok(Content::TooLarge { size: meta.len() });
     }
-    let content = classify(fs::read(&full)?);
+    let content = match fs::read(&full) {
+        Ok(bytes) => classify(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Content::Missing),
+        Err(e) => return Err(e.into()),
+    };
     let unmerged = out(
         env,
         repo,
@@ -546,7 +550,11 @@ fn worktree(env: &Env, repo: &Path, path: &str) -> Result<Content> {
         Kind::Read,
     )?;
     Ok(match content {
-        Content::Text { text } if !unmerged.is_empty() => Content::Conflicted { text },
+        Content::Text { text } if !unmerged.is_empty() => {
+            let has = |stage: &str| unmerged.contains(&format!(" {stage}\t"));
+            let deleted = has("1") && !(has("2") && has("3"));
+            Content::Conflicted { text, deleted }
+        }
         c => c,
     })
 }

@@ -202,7 +202,7 @@ impl State {
 
     /// The line of a row that a selection on `side` takes: in one column whichever is there.
     fn on(&self, row: &Row, side: Side) -> Option<(Side, usize)> {
-        let Row::Code(pair) = row else { return None };
+        let Row::Code(pair, _) = row else { return None };
         let line = |side| pair.on(side).map(|ix| (side, ix));
         match self.mode {
             Mode::Split => line(side),

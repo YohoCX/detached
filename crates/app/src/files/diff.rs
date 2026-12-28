@@ -11,6 +11,7 @@ use gpui_kit::{
     Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::Scope;
+use kernel::repo::Repo;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 use kit::Tone;
@@ -24,7 +25,7 @@ use super::api::{Annotation, DiffDoc, DiffOptions, OnAdd, OnClose, Side};
 use super::code::Code;
 use super::goto::{Goto, GotoLine};
 use super::lines::{other_line, starts};
-use super::patch::{Landed, Patch, Shown};
+use super::patch::{Landed, ONLY_MODE, Patch, Shown};
 use super::pictures::Pictures;
 use super::{head, viewer};
 use crate::actions::{self, Registration};
@@ -178,12 +179,12 @@ impl DiffView {
     }
 
     /// The working text with its conflict markers.
-    fn conflicted<'a>(&self, cx: &'a App) -> Option<&'a String> {
+    fn conflicted<'a>(&self, cx: &'a App) -> Option<(&'a String, bool)> {
         match self.patch.read(cx).of.as_ref()? {
             FilePatch::Sides(FileDiff {
-                right: Content::Conflicted { text },
+                right: Content::Conflicted { text, deleted },
                 ..
-            }) => Some(text),
+            }) => Some((text, *deleted)),
             _ => None,
         }
     }
@@ -246,6 +247,14 @@ impl DiffView {
         }
     }
 
+    /// The text is the same, and yet the file is among the changed ones.
+    fn only_mode(&self, cx: &App) -> bool {
+        let (scope, path) = (self.scope.id(), &self.doc.path);
+        let status = Repo::get_in(cx, scope, &self.doc.repo).and_then(Repo::status);
+        let listed = || status.is_some_and(|s| s.changes.iter().any(|f| f.path == *path));
+        self.patch.read(cx).same_text() && (matches!(self.doc.right, Side::Rev { .. }) || listed())
+    }
+
     /// "2 of 5" where the cursor is on a change, else how many there are.
     fn count(&self, cx: &App) -> String {
         let patch = self.patch.read(cx);
@@ -255,6 +264,7 @@ impl DiffView {
         let all = starts(&patch.changes);
         let on = self.at.and_then(|at| all.iter().position(|l| *l == at));
         match (all.len(), on) {
+            (0, _) if self.only_mode(cx) => ONLY_MODE.into(),
             (0, _) => "No changes".into(),
             (n, Some(ix)) => format!("{} of {n}", ix + 1),
             (n, None) => kit::fmt::count(n, "change", "changes"),
@@ -424,7 +434,7 @@ impl DiffView {
     /// What needs the window: the editor of a conflict, presses on numbers and the keyboard.
     fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.conflict)
-            && let Some(text) = self.conflicted(cx).cloned()
+            && let Some(text) = self.conflicted(cx).map(|(text, _)| text.clone())
         {
             let code = self
                 .code
@@ -454,7 +464,7 @@ impl DiffView {
 impl Render for DiffView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prepare(window, cx);
-        let conflicted = self.conflicted(cx).is_some();
+        let conflicted = self.conflicted(cx).map(|(_, deleted)| deleted);
         let view = cx.entity();
         div()
             .key_context(keymap::DIFF)
@@ -475,7 +485,7 @@ impl Render for DiffView {
                 }
             })
             .child(self.head(cx))
-            .children(conflicted.then(head::conflicts))
+            .children(conflicted.map(head::conflicts))
             .child(
                 div()
                     .id("diff.body")

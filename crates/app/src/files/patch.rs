@@ -47,6 +47,17 @@ fn landed(this: &mut Patch, cx: &mut Context<Patch>) {
     this.landed(cx);
 }
 
+pub(crate) const ONLY_MODE: &str = "Only its mode changed";
+
+/// The lines of a patch before those of the file.
+fn head(patch: &str) -> impl Iterator<Item = &str> {
+    patch.lines().take_while(|line| !line.starts_with("@@"))
+}
+
+fn gone(patch: &str) -> bool {
+    head(patch).any(|line| line == "+++ /dev/null")
+}
+
 /// Off the UI thread: the text of `patch` as the diff draws it, or why it cannot.
 fn read(path: &str, patch: &FilePatch) -> (Result<File, String>, Vec<LineChange>) {
     let language = Language::of_path(path);
@@ -55,12 +66,19 @@ fn read(path: &str, patch: &FilePatch) -> (Result<File, String>, Vec<LineChange>
         _ => vec![],
     };
     let file = match patch {
+        FilePatch::Patch(text) if !text.contains("\n@@ ") => Err(match gone(text) {
+            true => "An empty file, deleted.".into(),
+            false => "A new empty file.".into(),
+        }),
         FilePatch::Patch(text) => File::parse(text, language).map_err(|e| e.to_string()),
         FilePatch::Unchanged(text) => Ok(File::unchanged(text, language)),
         FilePatch::Sides(FileDiff {
-            right: Content::Conflicted { .. },
+            right: Content::Conflicted { deleted, .. },
             ..
-        }) => Err("It has conflicts to resolve.".into()),
+        }) => Err(match deleted {
+            true => "One side changed it and the other deleted it.".into(),
+            false => "It has conflicts to resolve.".into(),
+        }),
         FilePatch::Sides(sides) => {
             let (what, how) = match (&sides.left, &sides.right) {
                 (Content::Missing, Content::Missing) => {
@@ -107,6 +125,12 @@ impl Patch {
         self.changes = Rc::default();
         self._read = Task::ready(());
         self.landed(cx);
+    }
+
+    /// Both sides have one text, and it was not only renamed.
+    pub(crate) fn same_text(&self) -> bool {
+        let named = |doc: &DiffDoc| doc.orig_path.as_ref().is_some_and(|was| *was != doc.path);
+        matches!(self.of, Some(FilePatch::Unchanged(_))) && !self.doc.as_ref().is_some_and(named)
     }
 
     pub(crate) fn split(&self, split: bool, cx: &mut App) {
@@ -180,8 +204,8 @@ impl Patch {
         cx: &mut Context<Self>,
     ) {
         let first = self.of.is_none();
-        self.whole = matches!(&patch, FilePatch::Patch(text) if text.contains("\n--- /dev/null\n")
-            || text.contains("\n+++ /dev/null\n"));
+        self.whole = matches!(&patch, FilePatch::Patch(text)
+            if gone(text) || head(text).any(|line| line == "--- /dev/null"));
         self.of = Some(patch);
         self.changes = Rc::new(changes);
         self.shown = match file {
