@@ -36,8 +36,12 @@ pub fn keep<'a>(
         Keep::Secret => {
             let set = [(name.into(), value.into())];
             // Only a repository of no workspace has no level of its own.
-            let place = repo_defaults::place(&state.get_settings(), at)
-                .map_or(Place::Everywhere, |(ws, repo)| Place::Repository(ws, repo));
+            let settings = state.get_settings();
+            let place = match (repo_defaults::place(&settings, at), at.workspace) {
+                (None, _) => Place::Everywhere,
+                (Some(_), Some(ws)) if !ws.is_empty() => Place::repository(&settings, ws, at.path)?,
+                (Some((ws, repo)), _) => Place::Repository(ws, repo),
+            };
             secrets::change(state, &place, environment, &set, &[])?;
         }
         Keep::Once => {}

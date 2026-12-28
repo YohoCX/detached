@@ -573,19 +573,17 @@ fn start_with(
 ) -> Task<Result<()>> {
     let p = entity(cx, repo, name);
     let ws = or_current(workspace, cx);
-    p.update(cx, |p, _| p.workspace = ws.clone());
     let since = p.read(cx).stops;
     if !agent {
-        return run(cx, &p, since, false, local_git, repo, name);
+        return run(cx, &p, ws, since, false, local_git);
     }
-    let check = allowed(cx, ws, repo, name);
-    let (repo, name) = (repo.to_string(), name.to_string());
+    let check = allowed(cx, ws.clone(), repo, name);
     crate::spawn_or(
         cx,
         || Err(crate::app_closed()),
         async move |cx| {
             check.await?;
-            cx.update(|cx| run(cx, &p, since, true, local_git, &repo, &name))
+            cx.update(|cx| run(cx, &p, ws, since, true, local_git))
                 .await
         },
     )
@@ -636,10 +634,9 @@ fn restart_with(
 ) -> Task<Result<()>> {
     let p = entity(cx, repo, name);
     let ws = or_current(workspace, cx);
-    p.update(cx, |p, _| p.workspace = ws.clone());
     let since = p.read(cx).stops;
-    let check = agent.then(|| allowed(cx, ws, repo, name));
-    let (repo, name) = (repo.to_string(), name.to_string());
+    let check = agent.then(|| allowed(cx, ws.clone(), repo, name));
+    let name = name.to_string();
     crate::spawn_or(
         cx,
         || Err(crate::app_closed()),
@@ -651,7 +648,7 @@ fn restart_with(
                 return Err(stopped(&name));
             }
             let mine = cx.update(|cx| halt(cx, p.clone())).await;
-            cx.update(|cx| run(cx, &p, mine, agent, local_git, &repo, &name))
+            cx.update(|cx| run(cx, &p, ws, mine, agent, local_git))
                 .await
         },
     )
@@ -675,22 +672,22 @@ fn detached<R: 'static>(
     cx.spawn(async move |_| rx.await.unwrap_or_else(|_| or()))
 }
 
-/// Spawns the run, unless a stop came since `since` or a run is still there or stopping. For an
-/// `agent` the definition it launches must still be open.
+/// Spawns the run with the values of `ws`, unless a stop came since `since` or a run is still there
+/// or stopping. For an `agent` the definition it launches must still be open.
 fn run(
     cx: &mut App,
     p: &Entity<Proc>,
+    ws: String,
     since: u64,
     agent: bool,
     local_git: bool,
-    repo: &str,
-    name: &str,
 ) -> Task<Result<()>> {
+    let (repo, name) = p.read_with(cx, |p, _| (p.repo.clone(), p.name.clone()));
     let procs = cx.global::<Procs>();
     let refused = match p.read(cx) {
         _ if procs.closing => Some(crate::app_closed()),
-        p if p.stops != since => Some(stopped(name)),
-        _ if procs.deleting.contains(&(repo.into(), name.into())) => {
+        p if p.stops != since => Some(stopped(&name)),
+        _ if procs.deleting.contains(&(repo.clone(), name.clone())) => {
             Some(Error::Other(format!("{name} is being deleted.")))
         }
         p if p.busy > 0 || p.running() => {
@@ -703,16 +700,16 @@ fn run(
     }
     p.update(cx, |p, cx| {
         (p.state, p.ready, p.ready_line) = (State::Starting, false, None);
+        p.workspace = ws.clone();
         p.busy += 1;
         p.log.clear();
         p.log_revision += 1;
         changed(cx);
     });
-    let (core, repo, name) = (crate::core(cx).clone(), repo.to_string(), name.to_string());
+    let core = crate::core(cx).clone();
     let queue = Arc::new(Mutex::new(Queue::default()));
     let (wake, mut woken) = mpsc::unbounded::<()>();
     let sink = queue.clone();
-    let ws = p.read(cx).workspace.clone();
     let started = blocking::run(cx, move || {
         let at = (&*ws, &*repo);
         let def = processes::get(&core, at, &name)?;

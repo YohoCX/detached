@@ -297,13 +297,19 @@ fn layers(state: &AppState, at: At) -> Result<Vec<(Level, Values)>> {
     let _guard = lock.lock().unwrap();
     let (settings, all) = (state.get_settings(), read(state)?);
     let places = match repo_defaults::place(&settings, at) {
-        Some((ws, repo)) => places(&settings, &ws, Some(&repo)),
-        None => vec![Place::Everywhere],
+        // Another workspace than the one that asks gives nothing.
+        Some((ws, repo)) if at.workspace.is_none_or(|of| of.is_empty() || of == ws) => {
+            places(&settings, &ws, Some(&repo))
+        }
+        _ => vec![Place::Everywhere],
     };
     let mut found: Vec<_> = (places.iter())
         .map(|p| (p.level(), p.values(&settings, &all)))
         .collect();
-    if let Ok(path) = at.path.canonicalize() {
+    // Only a worktree has values from a plugin; those of a main checkout are from 0.11.3.
+    if at.path.join(".git").is_file()
+        && let Ok(path) = at.path.canonicalize()
+    {
         let of = checkout_key(&path)?;
         let own = all
             .iter()

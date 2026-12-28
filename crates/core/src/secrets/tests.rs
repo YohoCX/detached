@@ -91,6 +91,10 @@ fn the_nearest_of_the_levels_wins_and_each_variable_says_its_own() {
     assert_eq!(from.values().take(3).copied().collect::<Vec<_>>(), levels);
     assert_eq!(from["D"], Level::Checkout);
 
+    // Up to 0.11.3 a person could give one checkout values, the main one too.
+    save_checkout(&sb.state, &repo, "dev", [("A".into(), "5".into())].into()).unwrap();
+    assert_eq!(values(&repo), vars(&want));
+
     change(&sb.state, &own, "dev", &[], &["C".into(), "D".into()]).unwrap();
     assert_eq!(values(&repo)[2], ("C".into(), "2".into()));
     assert!(own.names(&sb.state.get_settings()).is_empty());
@@ -108,6 +112,8 @@ fn a_repository_of_two_workspaces_has_values_of_its_own_in_each() {
     let port = |place| values_for(&sb.state, "dev", (workspace(place), &repo));
     assert_eq!(port(&places[0]).unwrap(), vars(&[("PORT", "1")]));
     assert_eq!(port(&places[1]).unwrap(), vars(&[("PORT", "2")]));
+    let elsewhere = sb.state.save_workspace("Three".into(), None).unwrap();
+    assert!(values_for(&sb.state, "dev", (&*elsewhere, &repo)).is_err());
     let Place::Repository(ws, at) = &places[0] else {
         unreachable!()
     };

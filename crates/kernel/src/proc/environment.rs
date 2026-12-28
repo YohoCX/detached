@@ -50,7 +50,12 @@ pub(crate) fn set(
     let runs: Vec<_> = (cx.global::<Procs>().local.iter())
         .map(|p| p.read(cx))
         .filter(|p| p.workspace == ws)
-        .filter_map(|p| Some((p.name.clone(), p.run.as_ref()?.given()?)))
+        .filter_map(|p| {
+            Some((
+                format!("{} in {}", p.name, p.repo),
+                p.run.as_ref()?.given()?,
+            ))
+        })
         .filter(|(_, given)| given.profile == act.name)
         .collect();
     let done = blocking::run(cx, move || {

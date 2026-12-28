@@ -326,6 +326,11 @@ fn a_secret_of_a_request_file_is_of_its_repository_in_this_workspace() {
     assert_eq!(key(&spaces[1], &repo), "own");
     assert_eq!(key(&spaces[0], &repo), "of-all");
     assert_eq!(key(&spaces[1], &other), "of-all");
+
+    let third = sb.state.save_workspace("Three".into(), None).unwrap();
+    let of = (&*third, &*file);
+    keep_variable(&sb.state, of, Some("dev"), ("KEY", "lost"), Keep::Secret).unwrap_err();
+    assert_eq!(key(&spaces[0], &repo), "of-all");
 }
 
 #[test]

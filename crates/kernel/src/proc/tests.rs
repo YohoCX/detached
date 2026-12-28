@@ -357,6 +357,44 @@ fn an_agent_s_restart_does_not_launch_once_its_grant_is_revoked(cx: &mut gpui::T
     assert!(!alive(marker) && !running(cx, &repo));
 }
 
+#[cfg(unix)]
+#[gpui::test]
+fn a_run_has_the_values_of_the_workspace_that_began_it(cx: &mut gpui::TestAppContext) {
+    use detached_core::secrets::{self, Place};
+
+    let (_dir, repo) = slow(cx, "echo port-$PORT; exec sleep 30");
+    let core = cx.update(|cx| crate::core(cx).clone());
+    let [one, two] = ["One", "Two"].map(|name| {
+        let ws = core.save_workspace(name.into(), None).unwrap();
+        core.add_folder(Some(ws.clone()), repo.clone()).unwrap();
+        let place = Place::repository(&core.get_settings(), &ws, Path::new(&repo)).unwrap();
+        secrets::save_in(&core, &place, "dev", &[("PORT".into(), name.into())], true).unwrap();
+        let mut def = processes::get(&core, Path::new(&repo), "slow").unwrap();
+        def.profile = Some("dev".into());
+        processes::save(&core, (&*ws, Path::new(&repo)), &def).unwrap();
+        ws
+    });
+    let begin = |ws: &str, cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| start_with(cx, Some(ws), &repo, "slow", false, false))
+    };
+    let of = |cx: &gpui::TestAppContext| cx.read(|cx| running_local(cx)[0].workspace.clone());
+    let started = begin(&one, cx);
+    done(cx, started).unwrap();
+    let refused = begin(&two, cx);
+    done(cx, refused).unwrap_err();
+    assert_eq!(of(cx), one);
+
+    let again = cx.update(|cx| restart_with(cx, Some(&one), &repo, "slow", false, false));
+    let refused = begin(&two, cx);
+    done(cx, refused).unwrap_err();
+    done(cx, again).unwrap();
+    assert_eq!(of(cx), one);
+    let p = cx.update(|cx| get(cx, &repo, "slow").unwrap());
+    crate::wait_until(cx, |cx| p.read(cx).log.iter().any(|l| l == "port-One"));
+    let stopped = cx.update(|cx| stop(cx, &repo, "slow", false));
+    done(cx, stopped).unwrap();
+}
+
 #[test]
 fn the_queue_keeps_the_last_lines_and_says_how_many_went() {
     let mut q = Queue::default();
