@@ -15,10 +15,67 @@ const OVERWRITTEN: &str = "your local changes to the following files would be ov
 
 pub fn checkout(state: &AppState, repo: &Path, target: &CheckoutTarget) -> Result<CheckoutResult> {
     crate::knowledge::require_writable(state, repo)?;
-    locked(state, repo, || smart(state, repo, target))
+    locked(state, repo, || {
+        let env = state.env();
+        let before = head(&env, repo)?;
+        let mut r = smart(state, repo, target, &before)?;
+        if let Some(left) = left_behind(&env, repo, &before) {
+            match &mut r {
+                CheckoutResult::Switched { warning } | CheckoutResult::Carried { warning } => {
+                    *warning = Some(left + warning.as_deref().unwrap_or_default());
+                }
+                CheckoutResult::StashKept { error, .. } => error.insert_str(0, &left),
+                CheckoutResult::Refused { .. } => {}
+            }
+        }
+        Ok(r)
+    })
 }
 
-fn smart(state: &AppState, repo: &Path, target: &CheckoutTarget) -> Result<CheckoutResult> {
+/// The branch HEAD is on, or its commit.
+fn head(env: &Env, repo: &Path) -> Result<String> {
+    let read = |args: &[&str]| run(env, repo, args, Kind::Read, Opts::default());
+    let mut o = read(&["symbolic-ref", "-q", "HEAD"])?;
+    if o.code != 0 {
+        o = read(&["rev-parse", "HEAD"])?;
+    }
+    Ok(o.text().trim().into())
+}
+
+/// Says which commits a switch away from the detached `before` left on no branch.
+fn left_behind(env: &Env, repo: &Path, before: &str) -> Option<String> {
+    if before.starts_with("refs/") {
+        return None;
+    }
+    let args = [
+        "rev-list",
+        "--count",
+        before,
+        "--not",
+        "HEAD",
+        "--branches",
+        "--remotes",
+        "--tags",
+    ];
+    let n = out(env, repo, &args, Kind::Read).ok()?;
+    let (are, it) = match n.trim() {
+        "0" => return None,
+        "1" => ("commit is", "it"),
+        _ => ("commits are", "them"),
+    };
+    Some(format!(
+        "{} {are} on no branch now, the last is {}. Make a branch from it to keep {it}.\n",
+        n.trim(),
+        before.get(..10)?
+    ))
+}
+
+fn smart(
+    state: &AppState,
+    repo: &Path,
+    target: &CheckoutTarget,
+    before: &str,
+) -> Result<CheckoutResult> {
     let env = state.env();
     let read = |args: &[&str]| -> Result<String> {
         let o = run(&env, repo, args, Kind::Read, Opts::default())?;
@@ -40,14 +97,6 @@ fn smart(state: &AppState, repo: &Path, target: &CheckoutTarget) -> Result<Check
     };
     let args: Vec<&str> = ["switch"].into_iter().chain(flag).chain([&*to]).collect();
     let cred = lfs_cred(state, repo, &to)?;
-    let head = || -> Result<String> {
-        let branch = read(&["symbolic-ref", "-q", "HEAD"])?;
-        if branch.is_empty() {
-            return read(&["rev-parse", "HEAD"]);
-        }
-        Ok(branch)
-    };
-    let before = head()?;
     // A failing post-checkout hook makes switch exit non-zero after HEAD has moved.
     let switch = || -> Result<(bool, Output)> {
         let opts = Opts {
@@ -55,7 +104,10 @@ fn smart(state: &AppState, repo: &Path, target: &CheckoutTarget) -> Result<Check
             ..Default::default()
         };
         let o = run(&env, repo, &args, Kind::Write, opts)?;
-        Ok((o.code == 0 || (before != want && head()? == want), o))
+        Ok((
+            o.code == 0 || (before != want && head(&env, repo)? == want),
+            o,
+        ))
     };
     let warning = |o: Output| (o.code != 0).then_some(o.stderr);
 
@@ -80,30 +132,57 @@ fn smart(state: &AppState, repo: &Path, target: &CheckoutTarget) -> Result<Check
     let message = format!("detached: {from} -> {to} {}", now());
     let old = stash_ref(&env, repo)?;
     let push = ["stash", "push", "--include-untracked", "-m", &message];
-    run(&env, repo, &push, Kind::Write, Opts::default())?;
+    let pushed = run(&env, repo, &push, Kind::Write, Opts::default());
     let Some(id) = stash_ref(&env, repo)?.filter(|id| Some(id) != old.as_ref()) else {
+        pushed?;
         return Ok(CheckoutResult::Refused {
             error: first.stderr,
         });
     };
+    // The changes are only in the stash now, so whatever fails names it.
+    let carried = pushed.and_then(|_| {
+        let (done, second) = switch()?;
+        carry(&env, repo, (&id, &message), done, second)
+    });
+    Ok(carried.unwrap_or_else(|e| CheckoutResult::StashKept {
+        on_original_branch: head(&env, repo).map_or(true, |head| head == before),
+        stash: id,
+        stash_message: message,
+        conflicts: vec![],
+        error: e.to_string(),
+    }))
+}
 
-    // Re-applied on the target, or back on the original branch when the switch failed.
-    let (done, second) = switch()?;
-    let applied = apply(&env, repo, &id)?;
+/// Re-applies the stash on the target, or back on the original branch when the switch failed.
+fn carry(
+    env: &Env,
+    repo: &Path,
+    (id, message): (&str, &str),
+    done: bool,
+    switched: Output,
+) -> Result<CheckoutResult> {
+    let applied = apply(env, repo, id)?;
     if applied.code == 0 {
-        drop_stash(&env, repo, &id)?;
+        let left = drop_stash(env, repo, id)
+            .err()
+            .map(|e| format!("The stash \"{message}\" stays too: {e}\n"))
+            .unwrap_or_default();
+        let told = left
+            + if switched.code == 0 {
+                ""
+            } else {
+                &switched.stderr
+            };
         return Ok(if done {
             CheckoutResult::Carried {
-                warning: warning(second),
+                warning: Some(told).filter(|t| !t.is_empty()),
             }
         } else {
-            CheckoutResult::Refused {
-                error: second.stderr,
-            }
+            CheckoutResult::Refused { error: told }
         });
     }
     let unmerged = out(
-        &env,
+        env,
         repo,
         &["diff", "--name-only", "--diff-filter=U", "-z"],
         Kind::Read,
@@ -111,8 +190,8 @@ fn smart(state: &AppState, repo: &Path, target: &CheckoutTarget) -> Result<Check
     // The merge's CONFLICT lines go to stdout.
     let apply_error = applied.text() + &applied.stderr;
     Ok(CheckoutResult::StashKept {
-        stash: id,
-        stash_message: message,
+        stash: id.into(),
+        stash_message: message.into(),
         conflicts: unmerged
             .split('\0')
             .filter(|s| !s.is_empty())
@@ -122,7 +201,7 @@ fn smart(state: &AppState, repo: &Path, target: &CheckoutTarget) -> Result<Check
         error: if done {
             apply_error
         } else {
-            second.stderr + &apply_error
+            switched.stderr + &apply_error
         },
     })
 }
@@ -356,6 +435,44 @@ mod tests {
             ("local\n".into(), "u\n".into())
         );
         assert_eq!(stashes(&sb, &work), "");
+    }
+
+    #[test]
+    fn leaving_commits_on_no_branch_is_said() {
+        let sb = Sandbox::new();
+        let work = setup(&sb, "a\n", "b\n");
+        let sha = sb.git(&work, &["rev-parse", "HEAD"]);
+        let target = CheckoutTarget::Rev { sha };
+        checkout(&sb.state, &work, &target).unwrap();
+        assert_eq!(go(&sb, &work, "main"), Switched { warning: None });
+        checkout(&sb.state, &work, &target).unwrap();
+        sb.commit(&work, "f", "mine\n", "mine");
+        let mine = sb.git(&work, &["rev-parse", "HEAD"]);
+        let Switched { warning: Some(w) } = go(&sb, &work, "main") else {
+            panic!("the commit was left without a word")
+        };
+        assert!(w.starts_with("1 commit ") && w.contains(&mine[..10]), "{w}");
+    }
+
+    #[test]
+    fn a_stash_is_named_when_git_fails_after_it() {
+        let sb = Sandbox::new();
+        let work = setup(&sb, "a\n", "b\n");
+        // After the switch git cannot read the repository.
+        let body = "echo broken > \"$(git rev-parse --git-dir)/HEAD\"";
+        sb.hook(&work, "post-checkout", body);
+        std::fs::write(work.join("f"), "local\n").unwrap();
+        let target = CheckoutTarget::Local {
+            name: "other".into(),
+        };
+        let r = checkout(&sb.state, &work, &target);
+        std::fs::write(work.join(".git/HEAD"), "ref: refs/heads/other\n").unwrap();
+        let stash = sb.git(&work, &["rev-parse", "refs/stash"]);
+        assert!(
+            matches!(&r, Ok(StashKept { stash: s, .. }) if *s == stash),
+            "{r:?}"
+        );
+        assert_eq!(sb.git(&work, &["show", "refs/stash:f"]), "local");
     }
 
     #[test]
