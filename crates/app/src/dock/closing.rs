@@ -75,6 +75,13 @@ pub fn confirm_window_close(window: &mut Window, cx: &mut App) -> bool {
     false
 }
 
+/// Closes the window as the button of the system does.
+pub(crate) fn close_window(window: &mut Window, cx: &mut App) {
+    if confirm_window_close(window, cx) {
+        window.remove_window();
+    }
+}
+
 pub fn quit(cx: &mut App) {
     let tabs = unsaved_tabs(cx);
     let live = running(cx);

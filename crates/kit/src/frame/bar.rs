@@ -127,6 +127,8 @@ fn grab(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> Stateful
         })
 }
 
+type Act = fn(&mut Window, &mut App);
+
 /// The line over the whole window, the same on every system: the app's parts between the buttons of
 /// the system. Its empty places move the window.
 #[derive(IntoElement, Default)]
@@ -135,6 +137,7 @@ pub struct Bar {
     middle: Option<AnyElement>,
     trail: Vec<AnyElement>,
     kind: Option<Chrome>,
+    close: Option<Act>,
 }
 
 pub fn bar() -> Bar {
@@ -157,6 +160,12 @@ impl Bar {
     /// At the right.
     pub fn trail(mut self, part: impl IntoElement) -> Self {
         self.trail.push(part.into_any_element());
+        self
+    }
+
+    /// What the app's own button to close the window does.
+    pub fn on_close(mut self, close: Act) -> Self {
+        self.close = Some(close);
         self
     }
 
@@ -194,7 +203,10 @@ impl RenderOnce for Bar {
             })
             .child(after.flex_1().h_full())
             .children(self.trail)
-            .children((kind == Chrome::Controls).then(|| buttons(window, cx)));
+            .children(
+                (kind == Chrome::Controls)
+                    .then(|| buttons(self.close.unwrap_or(|_, _| {}), window, cx)),
+            );
         let line = row()
             .id("bar")
             .test_support()
@@ -209,11 +221,11 @@ impl RenderOnce for Bar {
     }
 }
 
-fn buttons(window: &Window, cx: &App) -> Div {
+fn buttons(close: Act, window: &Window, cx: &App) -> Div {
     let c = colors(cx);
     let can = window.window_controls();
     let size = height::control();
-    let one = |id: &'static str, icon: Icon, area, act: fn(&mut Window)| {
+    let one = |id: &'static str, icon: Icon, area, act: Act| {
         let over = if id == "close" { c.bad } else { c.hov };
         row()
             .id(id)
@@ -232,7 +244,7 @@ fn buttons(window: &Window, cx: &App) -> Div {
             // Windows acts on the area itself.
             .when(!cfg!(windows), |d| {
                 d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_, window, _| act(window))
+                    .on_click(move |_, window, cx| act(window, cx))
             })
     };
     let (minimize, zoom) = (WindowControlArea::Min, WindowControlArea::Max);
@@ -240,7 +252,7 @@ fn buttons(window: &Window, cx: &App) -> Div {
         .flex_none()
         .gap(space::XS / 2.)
         .when(can.minimize, |d| {
-            d.child(one("minimize", Icon::Minus, minimize, |w| {
+            d.child(one("minimize", Icon::Minus, minimize, |w, _| {
                 w.minimize_window()
             }))
         })
@@ -249,14 +261,9 @@ fn buttons(window: &Window, cx: &App) -> Div {
                 true => Icon::Copy,
                 false => Icon::Square,
             };
-            d.child(one("zoom", icon, zoom, |w| w.zoom_window()))
+            d.child(one("zoom", icon, zoom, |w, _| w.zoom_window()))
         })
-        .child(one(
-            "close",
-            Icon::Close,
-            WindowControlArea::Close,
-            Window::remove_window,
-        ))
+        .child(one("close", Icon::Close, WindowControlArea::Close, close))
 }
 
 #[cfg(test)]

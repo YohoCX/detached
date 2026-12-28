@@ -36,7 +36,10 @@ pub(super) fn line(
         "mission.new",
     );
     let search = "search.everywhere";
-    let line = bar().lead(menu_button(menu)).lead(workspace(cx));
+    let line = bar()
+        .on_close(dock::close_window)
+        .lead(menu_button(menu))
+        .lead(workspace(cx));
     let line = match mission {
         Some(_) => line.lead(head::head(shell, cx)),
         None => line,

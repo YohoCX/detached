@@ -270,7 +270,9 @@ impl Screen {
                     .ok();
             }
         });
-        let line = bar().middle(div().min_w_0().child(groups));
+        let line = bar()
+            .on_close(crate::dock::close_window)
+            .middle(div().min_w_0().child(groups));
         match menu {
             Some(menu) => line.lead(menu),
             None => line.lead(small("Settings").strong()),
