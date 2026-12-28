@@ -132,7 +132,7 @@ mod tests {
     #[test]
     fn only_a_request_may_go_into_another_branch_than_the_reviewed_one() {
         let (sb, ws, set, _, _) = fixture();
-        let mut row = review(&sb.state, &set)[0].selection().unwrap();
+        let mut row = review(&sb.state, &ws, &set)[0].selection().unwrap();
         row.target = Some("release".into());
         let changed = |action| {
             let job = Job {

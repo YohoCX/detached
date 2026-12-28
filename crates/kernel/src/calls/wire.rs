@@ -578,7 +578,7 @@ pub(crate) enum Request {
 }
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct Response {
+pub(crate) struct Response {
     pub(super) id: u64,
     pub(super) reply: Reply,
 }

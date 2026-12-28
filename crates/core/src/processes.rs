@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::proc::pty::{self, CommandBuilder, Pty, PtySize};
 use crate::secrets;
-use crate::settings::repo_defaults;
+use crate::settings::repo_defaults::{self, At};
 use crate::state::{AppState, Cancel};
 use crate::store::{self, Item, Kind, RepoStore, Scope};
 
@@ -26,17 +26,22 @@ pub use crate::redact::REDACTED;
 pub(crate) use crate::redact::{redact_str, redactions};
 use lines::Lines;
 
-/// What agents may do with a process.
+/// What is left to agents of a process: all of it until a person closes it. In a file "off" is what
+/// nobody chose up to 0.11.3, and a person's is `CLOSED`; a computer on 0.11.3 is told "off".
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Agents {
-    #[default]
-    Off,
+    #[serde(rename = "off", alias = "closed")]
+    Closed,
     /// Read its log.
     Read,
     /// Also start, stop and restart it.
+    #[default]
     Start,
 }
+
+const UNSET: &str = "agents = \"off\"\n";
+const CLOSED: &str = "agents = \"closed\"\n";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -53,6 +58,23 @@ pub struct Definition {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ready: Option<String>,
     pub agents: Agents,
+}
+
+impl Definition {
+    /// Refuses agents what a person closed to them.
+    pub fn allows(&self, agents: Agents) -> Result<()> {
+        if self.agents >= agents {
+            return Ok(());
+        }
+        let what = match agents {
+            Agents::Start => "start, stop or restart it",
+            _ => "read its log",
+        };
+        Err(Error::Other(format!(
+            "The owner closed {} to agents: they may not {what}.",
+            self.name
+        )))
+    }
 }
 
 /// Why a definition cannot run. Other machines read it as its words.
@@ -104,8 +126,9 @@ pub struct Entry {
 }
 
 /// `repo`'s definitions, each the one that overrides the others of its name.
-pub fn list(state: &AppState, repo: &Path) -> Result<Vec<Entry>> {
-    let store = RepoStore::open(state, repo)?;
+pub fn list<'a>(state: &AppState, repo: impl Into<At<'a>>) -> Result<Vec<Entry>> {
+    let repo = repo.into();
+    let store = RepoStore::open(state, repo.path)?;
     let items = store.list(state, Kind::Processes)?.into_iter();
     let items = items.filter(|i| !i.overridden && i.name.ends_with(EXT));
     let found = items
@@ -128,11 +151,20 @@ pub(crate) fn load(item: &Item) -> std::result::Result<Definition, Unusable> {
     let (files, links) = store::read(&item.path, false)?;
     match files.get(Path::new("")) {
         Some(text) if store::hash(&files, &links) == item.hash => {
-            toml::from_slice(text).map_err(|e| Unusable::Broken(misread(&item.name, text, &e)))
+            from_file(text).map_err(|e| Unusable::Broken(misread(&item.name, text, &e)))
         }
         Some(_) => Err(Unusable::Broken("It changed while loading.".into())),
         None => Err(Unusable::Broken("A definition is one file.".into())),
     }
+}
+
+fn from_file(text: &[u8]) -> std::result::Result<Definition, toml::de::Error> {
+    let mut def: Definition = toml::from_slice(text)?;
+    let words: toml::Table = toml::from_slice(text)?;
+    if words.get("agents").and_then(|word| word.as_str()) == Some("off") {
+        def.agents = Agents::default();
+    }
+    Ok(def)
 }
 
 /// The error in one line, without the drawing of the text it stands in.
@@ -143,27 +175,32 @@ fn misread(name: &str, text: &[u8], e: &toml::de::Error) -> String {
 }
 
 /// The definition `name` of `repo`, once it loads.
-pub fn get(state: &AppState, repo: &Path, name: &str) -> Result<Definition> {
+pub fn get<'a>(state: &AppState, repo: impl Into<At<'a>>, name: &str) -> Result<Definition> {
     let entry =
         entry(state, repo, name)?.ok_or_else(|| Error::Other(format!("No process \"{name}\".")))?;
     entry.def.map_err(|e| Error::Other(format!("{name}: {e}")))
 }
 
-pub fn entry(state: &AppState, repo: &Path, name: &str) -> Result<Option<Entry>> {
+pub fn entry<'a>(state: &AppState, repo: impl Into<At<'a>>, name: &str) -> Result<Option<Entry>> {
     Ok(list(state, repo)?.into_iter().find(|e| e.name == name))
 }
 
 fn definition_file(def: &Definition) -> Result<store::Files> {
     check(def)?;
-    let text = toml::to_string(def).map_err(|e| Error::Other(e.to_string()))?;
+    let mut text = toml::to_string(def).map_err(|e| Error::Other(e.to_string()))?;
+    // The last field, so nothing of the command can be taken for it.
+    if let Some(rest) = text.strip_suffix(UNSET) {
+        text = format!("{rest}{CLOSED}");
+    }
     Ok([(PathBuf::new(), text.into_bytes())].into())
 }
 
 /// Creates a definition only if its name is free in both repo scopes.
-pub fn create(state: &AppState, repo: &Path, def: &Definition) -> Result<()> {
-    crate::knowledge::require_writable(state, repo)?;
+pub fn create<'a>(state: &AppState, repo: impl Into<At<'a>>, def: &Definition) -> Result<()> {
+    let repo = repo.into();
+    crate::knowledge::require_writable(state, repo.path)?;
     let files = definition_file(def)?;
-    let store = RepoStore::open(state, repo)?;
+    let store = RepoStore::open(state, repo.path)?;
     let name = format!("{}{EXT}", def.name);
     let lock = state.locks.get(&store.local);
     let _guard = lock.lock().unwrap();
@@ -173,7 +210,7 @@ pub fn create(state: &AppState, repo: &Path, def: &Definition) -> Result<()> {
             return Err(Error::ProcessExists(def.name.clone()));
         }
     }
-    if repo_defaults::own_check(state, &store, def)? {
+    if repo_defaults::own_check(state, repo, &store, def)? {
         return Ok(());
     }
     match store.write_locked(state, Kind::Processes, &name, &files) {
@@ -185,10 +222,11 @@ pub fn create(state: &AppState, repo: &Path, def: &Definition) -> Result<()> {
 }
 
 /// Writes `def` over the one of its name, or as a new item where the repo's Sharing page puts them.
-pub fn save(state: &AppState, repo: &Path, def: &Definition) -> Result<()> {
-    crate::knowledge::require_writable(state, repo)?;
+pub fn save<'a>(state: &AppState, repo: impl Into<At<'a>>, def: &Definition) -> Result<()> {
+    let repo = repo.into();
+    crate::knowledge::require_writable(state, repo.path)?;
     let files = definition_file(def)?;
-    let store = RepoStore::open(state, repo)?;
+    let store = RepoStore::open(state, repo.path)?;
     let name = format!("{}{EXT}", def.name);
     match find(state, &store, &def.name)? {
         Some(item) if !item.trusted => Err(Error::Other(format!(
@@ -199,14 +237,15 @@ pub fn save(state: &AppState, repo: &Path, def: &Definition) -> Result<()> {
             store::atomic(&item.path, &files[Path::new("")])?;
             store::remember(state, &item.path, &store::hash(&files, &Default::default()))
         }
-        None if repo_defaults::own_check(state, &store, def)? => Ok(()),
+        None if repo_defaults::own_check(state, repo, &store, def)? => Ok(()),
         None => store.write(state, Kind::Processes, &name, &files),
     }
 }
 
-pub fn remove(state: &AppState, repo: &Path, name: &str) -> Result<()> {
-    crate::knowledge::require_writable(state, repo)?;
-    let store = RepoStore::open(state, repo)?;
+pub fn remove<'a>(state: &AppState, repo: impl Into<At<'a>>, name: &str) -> Result<()> {
+    let repo = repo.into();
+    crate::knowledge::require_writable(state, repo.path)?;
+    let store = RepoStore::open(state, repo.path)?;
     let lock = state.locks.get(&store.local);
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     match find(state, &store, name)? {
@@ -223,7 +262,7 @@ pub fn remove(state: &AppState, repo: &Path, name: &str) -> Result<()> {
             }
             store::revoke(state, &item.path.to_string_lossy())
         }
-        None if name == gate::NAME && repo_defaults::no_check(state, &store.repo)? => Ok(()),
+        None if name == gate::NAME && repo_defaults::no_check(state, repo)? => Ok(()),
         None => Err(Error::Other(format!("No process \"{name}\"."))),
     }
 }
@@ -273,9 +312,30 @@ pub enum Output {
 pub struct Run {
     pty: Arc<Mutex<Option<Pty>>>,
     stopper: Stopper,
+    given: Option<Given>,
     /// The batch file cmd reads the command from while it runs.
     #[cfg(windows)]
     _script: tempfile::TempPath,
+}
+
+/// The values a run got from its environment.
+#[derive(Clone)]
+pub struct Given {
+    pub profile: String,
+    values: Arc<Vec<(String, String)>>,
+    workspace: Option<String>,
+    repo: PathBuf,
+}
+
+impl Given {
+    /// Whether a run started now would get other values.
+    pub fn is_old(&self, state: &AppState) -> bool {
+        let at = At {
+            workspace: self.workspace.as_deref(),
+            path: &self.repo,
+        };
+        secrets::values_for(state, &self.profile, at).ok().as_ref() != Some(&*self.values)
+    }
 }
 
 /// What stops a run, from any thread, while the run stays where it is.
@@ -288,27 +348,27 @@ pub struct Stopper {
 }
 
 /// Runs `def` of `repo` with the login environment and its profile; `out` gets what it prints.
-pub fn start(
+pub fn start<'a>(
     state: &AppState,
-    repo: &Path,
+    repo: impl Into<At<'a>>,
     def: &Definition,
     out: impl Fn(Output) + Send + Sync + 'static,
 ) -> Result<Run> {
-    start_run(state, repo, def, None, false, out)
+    start_run(state, repo.into(), def, None, false, out)
 }
 
-pub fn start_local(
+pub fn start_local<'a>(
     state: &AppState,
-    repo: &Path,
+    repo: impl Into<At<'a>>,
     def: &Definition,
     out: impl Fn(Output) + Send + Sync + 'static,
 ) -> Result<Run> {
-    start_run(state, repo, def, None, true, out)
+    start_run(state, repo.into(), def, None, true, out)
 }
 
 fn start_run(
     state: &AppState,
-    repo: &Path,
+    repo: At,
     def: &Definition,
     cancel: Option<&Cancel>,
     local_git: bool,
@@ -321,7 +381,7 @@ fn start_run(
     };
     let ready = def.ready.as_deref().map(Regex::new).transpose();
     let ready = ready.map_err(|e| Error::Other(e.to_string()))?;
-    let cwd = repo.join(&def.folder);
+    let cwd = repo.path.join(&def.folder);
     if !cwd.is_dir() {
         return Err(Error::Other(format!("{} is not a folder.", cwd.display())));
     }
@@ -377,7 +437,7 @@ fn start_run(
         ..Default::default()
     };
     if local_git || def.name == gate::NAME {
-        crate::council::marks::require(state, repo)?;
+        crate::council::marks::require(state, repo.path)?;
     }
     if let Some(cancel) = cancel {
         crate::git::worktree::cancelled(cancel)?;
@@ -390,18 +450,29 @@ fn start_run(
         redact: redactions(values.iter().map(|(_, v)| v.as_str())),
         ready,
     };
-    run::drive(
+    let mut run = run::drive(
         spawned,
         lines,
         out,
         #[cfg(windows)]
         script,
-    )
+    )?;
+    run.given = def.profile.clone().map(|profile| Given {
+        profile,
+        values: Arc::new(values),
+        workspace: repo.workspace.map(Into::into),
+        repo: repo.path.into(),
+    });
+    Ok(run)
 }
 
 impl Run {
     pub fn stopper(&self) -> Stopper {
         self.stopper.clone()
+    }
+
+    pub fn given(&self) -> Option<Given> {
+        self.given.clone()
     }
 }
 
@@ -451,467 +522,4 @@ impl Drop for Run {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::lines::{LINE, strip, tidy};
-    use std::sync::mpsc;
-
-    use super::*;
-    use crate::git::testutil::Sandbox;
-
-    /// What `values` and readiness pattern `ready` make of `chunks`, read one by one.
-    fn lines(values: &[(&str, &str)], ready: Option<&str>, chunks: &[&[u8]]) -> Vec<Output> {
-        let got = Mutex::new(vec![]);
-        let out = |o: Output| got.lock().unwrap().push(o);
-        let values: Vec<_> = values
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
-        let mut lines = Lines {
-            pending: vec![],
-            skipping: false,
-            redact: redactions(values.iter().map(|(_, v)| v.as_str())),
-            ready: ready.map(|r| Regex::new(r).unwrap()),
-        };
-        chunks.iter().for_each(|c| lines.feed(c, &out));
-        lines.flush(&out);
-        got.into_inner().unwrap()
-    }
-
-    fn text(got: &[Output]) -> String {
-        got.iter()
-            .map(|o| match o {
-                Output::Line(l) => format!("{l}|"),
-                _ => String::new(),
-            })
-            .collect()
-    }
-
-    #[test]
-    fn a_line_loses_its_escapes_and_what_a_carriage_return_overwrote() {
-        let plain = |s: &str| tidy(&strip(s));
-        assert_eq!(plain("\x1b[1;32mready\x1b[0m in 3 ms"), "ready in 3 ms");
-        assert_eq!(plain("10%\r20%\r30%"), "30%");
-        assert_eq!(plain("\x1b]0;title\x07a\tb  \r"), "a\tb");
-    }
-
-    #[test]
-    fn lines_are_redacted_and_readiness_fires_once_on_the_line_as_printed() {
-        let got = lines(
-            &[("T", "s3cr3t-value"), ("P", "42"), ("PORT", "3000")],
-            Some("listening on \\d+"),
-            &[
-                b"token s3cr3t-",
-                b"value port 42\r\nlistening on 3000\nlistening on 3001\npartial",
-            ],
-        );
-        let line = |s: &str| Output::Line(s.into());
-        assert_eq!(
-            got,
-            [
-                line("token [redacted] port 42"),
-                line("listening on [redacted]"),
-                Output::Ready,
-                line("listening on 3001"),
-                line("partial"),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_value_at_a_blank_edge_or_split_by_an_escape_is_redacted() {
-        let got = lines(
-            &[("A", "hunter2 "), ("B", "  lead99"), ("C", "ABCDEFGH")],
-            None,
-            &[b"pw hunter2 \r\nx  lead99\nABCD\x1b[0mEFGH ok\n"],
-        );
-        assert_eq!(text(&got), "pw [redacted]|x[redacted]|[redacted] ok|");
-    }
-
-    #[test]
-    fn a_long_line_keeps_its_start_with_a_value_across_the_cut_redacted() {
-        let secret = "SPLITSECRET-9x7q";
-        let mut long = vec![b'a'; LINE - 4];
-        long.extend_from_slice(secret.as_bytes());
-        long.extend_from_slice(&[b'b'; 9000]);
-        let got = text(&lines(&[("T", secret)], None, &[&long, b"rest\nnext\n"]));
-        let end = &got[got.len() - 40..];
-        assert!(!got.contains("SPLIT") && !got.contains("9x7q"), "{end}");
-        assert!(
-            !got.contains("rest") && got.ends_with("a[red … (line cut)|next|"),
-            "{end}"
-        );
-        let line = got.split('|').next().unwrap();
-        assert!(line.len() <= LINE + " … (line cut)".len(), "{}", line.len());
-    }
-
-    #[test]
-    fn a_value_repeated_across_a_long_line_never_shows_a_piece() {
-        let secret = "Zq9#Kx2!wP";
-        let long = format!("{}\n", secret.repeat(LINE)).into_bytes();
-        let chunks: Vec<&[u8]> = long.chunks(8192).collect();
-        let got = text(&lines(&[("T", secret)], None, &chunks));
-        assert!(
-            !got.contains("Zq") && !got.contains("wP"),
-            "{}",
-            &got[..200]
-        );
-        assert!(
-            got.ends_with(" … (line cut)|"),
-            "{}",
-            &got[got.len() - 40..]
-        );
-    }
-
-    /// What `def` prints in `repo`, empty lines left out, to its exit.
-    fn printed(sb: &Sandbox, repo: &Path, def: &Definition) -> Vec<Output> {
-        let (tx, rx) = mpsc::channel();
-        let _run = start(&sb.state, repo, def, move |o| _ = tx.send(o)).unwrap();
-        let mut got = vec![];
-        for o in rx.iter().filter(|o| *o != Output::Line(String::new())) {
-            let exit = matches!(o, Output::Exit(_));
-            got.push(o);
-            if exit {
-                break;
-            }
-        }
-        got
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn cmd_runs_in_a_folder_whose_path_holds_its_metacharacters() {
-        let sb = Sandbox::new();
-        let repo = sb.clone_pair("repo");
-        let folder = "a&b ^c (100%)";
-        std::fs::create_dir_all(repo.join(folder)).unwrap();
-        let def = Definition {
-            name: "cd".into(),
-            // `%CD%` would reach cmd's parser expanded, so `cd` prints it instead.
-            command: "cd".into(),
-            folder: folder.into(),
-            ..Default::default()
-        };
-        let got = printed(&sb, &repo, &def);
-        let [Output::Line(cd), Output::Exit(Some(0))] = &got[..] else {
-            panic!("{got:?}")
-        };
-        assert!(cd.ends_with(&format!("\\{folder}")), "{cd}");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn cmd_runs_a_quoted_program_path_and_expands_its_dynamic_variables() {
-        let sb = Sandbox::new();
-        let repo = sb.clone_pair("repo");
-        let dir = repo.join("with space");
-        std::fs::create_dir_all(&dir).unwrap();
-        let comspec = std::env::var("COMSPEC").unwrap();
-        std::fs::copy(comspec, dir.join("c.exe")).unwrap();
-        let def = |command: String| Definition {
-            name: "cmd".into(),
-            command,
-            ..Default::default()
-        };
-        let quoted = format!(
-            "\"{}\" /C echo said-hi && exit 4",
-            dir.join("c.exe").display()
-        );
-        assert_eq!(
-            printed(&sb, &repo, &def(quoted)),
-            [Output::Line("said-hi".into()), Output::Exit(Some(4))]
-        );
-        let got = printed(&sb, &repo, &def("echo cd=%CD% && echo r=%RANDOM%".into()));
-        let [Output::Line(cd), Output::Line(r), Output::Exit(Some(0))] = &got[..] else {
-            panic!("{got:?}")
-        };
-        assert!(cd.to_lowercase().ends_with("\\repo"), "{cd}");
-        let digits = r.strip_prefix("r=").unwrap();
-        assert!(
-            !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()),
-            "{r}"
-        );
-    }
-
-    #[test]
-    fn a_missing_folder_fails_the_start() {
-        let sb = Sandbox::new();
-        let repo = sb.clone_pair("repo");
-        let def = Definition {
-            name: "web".into(),
-            command: "echo ran > ran.txt".into(),
-            folder: "web".into(),
-            ..Default::default()
-        };
-        let e = start(&sb.state, &repo, &def, |_| {})
-            .err()
-            .unwrap()
-            .to_string();
-        assert!(e.contains("is not a folder"), "{e}");
-        assert!(!repo.join("ran.txt").exists());
-    }
-
-    #[test]
-    fn create_does_not_shadow_or_replace_a_shared_process() {
-        let sb = Sandbox::new();
-        let repo = sb.clone_pair("repo");
-        let store = RepoStore::open(&sb.state, &repo).unwrap();
-        store
-            .set_default(&sb.state, Kind::Processes, Scope::Shared)
-            .unwrap();
-        let original = Definition {
-            name: "dev".into(),
-            command: "make serve".into(),
-            agents: Agents::Read,
-            ..Default::default()
-        };
-        create(&sb.state, &repo, &original).unwrap();
-        let item = store
-            .item(&sb.state, Kind::Processes, Scope::Shared, "dev.toml")
-            .unwrap();
-        let bytes = std::fs::read(&item.path).unwrap();
-        let draft = Definition {
-            name: "dev".into(),
-            command: "make watch".into(),
-            ..Default::default()
-        };
-        store
-            .set_default(&sb.state, Kind::Processes, Scope::Local)
-            .unwrap();
-        for trusted in [false, true] {
-            if trusted {
-                store.accept(&sb.state, &item).unwrap();
-            }
-            let grants = store::accepted_items(&sb.state.get_settings());
-            assert!(
-                matches!(create(&sb.state, &repo, &draft), Err(Error::ProcessExists(n)) if n == "dev")
-            );
-            assert_eq!(std::fs::read(&item.path).unwrap(), bytes);
-            assert_eq!(store::accepted_items(&sb.state.get_settings()), grants);
-            assert_eq!(store.list(&sb.state, Kind::Processes).unwrap().len(), 1);
-        }
-        assert_eq!(get(&sb.state, &repo, "dev").unwrap(), original);
-    }
-
-    #[test]
-    fn concurrent_creates_keep_the_winning_process_definition() {
-        let first = Sandbox::new();
-        let second = Sandbox::new();
-        let repo = first.clone_pair("repo");
-        let a = Definition {
-            name: "dev".into(),
-            command: "echo first".into(),
-            agents: Agents::Read,
-            ..Default::default()
-        };
-        let b = Definition {
-            command: "echo second".into(),
-            agents: Agents::Start,
-            ..a.clone()
-        };
-        let barrier = std::sync::Barrier::new(2);
-        let attempt = |state: &AppState, def: &Definition| {
-            barrier.wait();
-            create(state, &repo, def)
-        };
-        let (one, two) = std::thread::scope(|s| {
-            let one = s.spawn(|| attempt(&first.state, &a));
-            let two = attempt(&second.state, &b);
-            (one.join().unwrap(), two)
-        });
-        let (state, winner) = match (one, two) {
-            (Ok(()), Err(Error::ProcessExists(n))) if n == "dev" => (&first.state, a),
-            (Err(Error::ProcessExists(n)), Ok(())) if n == "dev" => (&second.state, b),
-            results => panic!("expected one creation and one name conflict: {results:?}"),
-        };
-        assert_eq!(get(state, &repo, "dev").unwrap(), winner);
-    }
-
-    #[test]
-    fn a_definition_round_trips_and_a_bad_one_is_refused() {
-        let sb = Sandbox::new();
-        let repo = sb.clone_pair("repo");
-        let def = Definition {
-            name: "web".into(),
-            command: "npm run dev".into(),
-            folder: "web".into(),
-            profile: Some("dev".into()),
-            ready: Some("ready in".into()),
-            agents: Agents::Read,
-        };
-        save(&sb.state, &repo, &def).unwrap();
-        assert_eq!(get(&sb.state, &repo, "web").unwrap(), def);
-        let start = Definition {
-            agents: Agents::Start,
-            ..def.clone()
-        };
-        save(&sb.state, &repo, &start).unwrap();
-        assert_eq!(get(&sb.state, &repo, "web").unwrap().agents, Agents::Start);
-        for bad in [
-            Definition {
-                name: "../x".into(),
-                ..def.clone()
-            },
-            Definition {
-                folder: "../out".into(),
-                ..def.clone()
-            },
-            Definition {
-                ready: Some("(".into()),
-                ..def.clone()
-            },
-        ] {
-            assert!(save(&sb.state, &repo, &bad).is_err(), "{bad:?}");
-        }
-        let shared = repo.join(".detached/processes/team.toml");
-        std::fs::create_dir_all(shared.parent().unwrap()).unwrap();
-        std::fs::write(&shared, "command = \"make serve\"\nagents = \"start\"\n").unwrap();
-        let e = get(&sb.state, &repo, "team").unwrap_err().to_string();
-        assert!(e.contains("Accept it"), "{e}");
-        let dotted = Definition {
-            name: "web.toml".into(),
-            ..def.clone()
-        };
-        save(&sb.state, &repo, &dotted).unwrap();
-        assert_eq!(get(&sb.state, &repo, "web.toml").unwrap().name, "web.toml");
-        assert_eq!(get(&sb.state, &repo, "web").unwrap().agents, Agents::Start);
-        remove(&sb.state, &repo, "web.toml").unwrap();
-        remove(&sb.state, &repo, "web").unwrap();
-        let names: Vec<_> = list(&sb.state, &repo)
-            .unwrap()
-            .into_iter()
-            .map(|e| e.name)
-            .collect();
-        assert_eq!(names, ["team"]);
-    }
-
-    #[test]
-    fn a_run_gets_its_profile_prints_redacted_and_shows_its_exit() {
-        let sb = Sandbox::new();
-        let repo = sb.clone_pair("repo");
-        let secret = "not-a-real-secret-0042";
-        secrets::save(&sb.state, "dev", &[("API_TOKEN".into(), secret.into())]).unwrap();
-        let command = if cfg!(windows) {
-            "echo token=%API_TOKEN% && echo up && exit 3"
-        } else {
-            "echo \"token=$API_TOKEN\" && echo up && exit 3"
-        };
-        let def = Definition {
-            name: "echo".into(),
-            command: command.into(),
-            profile: Some("dev".into()),
-            ready: Some("^up$".into()),
-            ..Default::default()
-        };
-        assert_eq!(
-            printed(&sb, &repo, &def),
-            [
-                Output::Line("token=[redacted]".into()),
-                Output::Line("up".into()),
-                Output::Ready,
-                Output::Exit(Some(3)),
-            ]
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn stop_ends_the_process_and_what_it_started() {
-        let sb = Sandbox::new();
-        let repo = sb.clone_pair("repo");
-        let def = Definition {
-            name: "sleepy".into(),
-            command: "sleep 30 & echo started; wait".into(),
-            ..Default::default()
-        };
-        let (tx, rx) = mpsc::channel();
-        let run = start(&sb.state, &repo, &def, move |o| _ = tx.send(o)).unwrap();
-        assert_eq!(rx.recv().unwrap(), Output::Line("started".into()));
-        run.stop();
-        assert!(matches!(rx.recv().unwrap(), Output::Exit(_)));
-        // SAFETY: signal 0 only checks that the group has a process.
-        assert_ne!(unsafe { libc::killpg(run.pid() as i32, 0) }, 0);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn stop_still_ends_what_outlived_the_leader() {
-        let sb = Sandbox::new();
-        let repo = sb.clone_pair("repo");
-        let def = Definition {
-            name: "daemon".into(),
-            // The leader exits once its child ignores the hangup that exit sends.
-            command: "(trap '' HUP; touch ready; exec sleep 60) >/dev/null 2>&1 & \
-                until [ -e ready ]; do :; done; echo started"
-                .into(),
-            ..Default::default()
-        };
-        let (tx, rx) = mpsc::channel();
-        let run = start(&sb.state, &repo, &def, move |o| _ = tx.send(o)).unwrap();
-        assert_eq!(rx.recv().unwrap(), Output::Line("started".into()));
-        // SAFETY: signal 0 only checks that the group has a process.
-        let group = || unsafe { libc::killpg(run.pid() as i32, 0) } == 0;
-        assert!(group());
-        run.stop();
-        assert!(!group());
-        assert!(matches!(rx.recv().unwrap(), Output::Exit(_)));
-    }
-
-    #[test]
-    fn a_run_gets_the_login_shell_s_environment() {
-        let sb = Sandbox::new();
-        let repo = sb.clone_pair("repo");
-        let login = vec![("LOGIN_ONLY_TEST".to_string(), "from-zprofile".to_string())];
-        sb.state.env.write().unwrap().login = Arc::new(login);
-        let command = match cfg!(windows) {
-            true => "echo got-%LOGIN_ONLY_TEST%",
-            false => "echo got-$LOGIN_ONLY_TEST",
-        };
-        let def = Definition {
-            name: "env".into(),
-            command: command.into(),
-            ..Default::default()
-        };
-        let got = printed(&sb, &repo, &def);
-        assert_eq!(got[0], Output::Line("got-from-zprofile".into()));
-    }
-
-    #[test]
-    fn remove_enforces_trust_and_deletes_folder_definitions() {
-        let sb = Sandbox::new();
-        let repo = sb.clone_pair("repo");
-        let store = RepoStore::open(&sb.state, &repo).unwrap();
-
-        let shared_file = repo.join(".detached/processes/team.toml");
-        std::fs::create_dir_all(shared_file.parent().unwrap()).unwrap();
-        std::fs::write(&shared_file, "command = \"echo team\"\n").unwrap();
-        let err = remove(&sb.state, &repo, "team").unwrap_err().to_string();
-        assert!(err.contains("Accept"), "{err}");
-        assert!(shared_file.is_file());
-
-        let item = store
-            .item(&sb.state, Kind::Processes, Scope::Shared, "team.toml")
-            .unwrap();
-        store.accept(&sb.state, &item).unwrap();
-        remove(&sb.state, &repo, "team").unwrap();
-        assert!(!shared_file.exists());
-        assert!(
-            !store::accepted_items(&sb.state.get_settings())
-                .contains_key(item.path.to_string_lossy().as_ref())
-        );
-
-        let folder = repo.join(".detached/processes/grouped.toml");
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("child.toml"), "command = \"echo group\"\n").unwrap();
-        let err = remove(&sb.state, &repo, "grouped").unwrap_err().to_string();
-        assert!(err.contains("Accept"), "{err}");
-        assert!(folder.is_dir());
-
-        let item = store
-            .item(&sb.state, Kind::Processes, Scope::Shared, "grouped.toml")
-            .unwrap();
-        store.accept(&sb.state, &item).unwrap();
-        remove(&sb.state, &repo, "grouped").unwrap();
-        assert!(!folder.exists());
-        assert!(list(&sb.state, &repo).unwrap().is_empty());
-    }
-}
+mod tests;

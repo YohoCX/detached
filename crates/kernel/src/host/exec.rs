@@ -8,6 +8,7 @@ use detached_core::docs::{Doc, Section};
 use detached_core::env::Env;
 use detached_core::playbooks;
 use detached_core::processes::{Agents, gate};
+use detached_core::secrets;
 use detached_core::skills::{self, Skill, Source};
 use detached_core::types::{FileChange, MergeRequest, RepoInfo, RepoStatus};
 use serde::Serialize;
@@ -383,6 +384,20 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     }),
     ("Repo", "docs", |c, n, a| c.docs(n.repo(), text(a, "query"))),
     ("Repo", "processes", |c, n, _| c.processes(n.repo())),
+    ("Repo", "environments", |c, n, _| {
+        let core = c.snap.core.as_deref().filter(|_| c.snap.gate_logs);
+        let core = core.ok_or("This session cannot read environments.")?;
+        let ws = c.snap.workspace.as_deref().unwrap_or_default();
+        let all = secrets::listed(core, (ws, n.repo().info.path.as_str()));
+        let all = all.map_err(|e| e.to_string())?.into_iter();
+        let rows = all.map(|(name, vars)| {
+            let vars = vars.into_iter().map(
+                |(name, from)| json!({"name": name, "from": format!("{from:?}").to_uppercase()}),
+            );
+            json!({"name": name, "variables": vars.collect::<Vec<_>>()})
+        });
+        Ok(Out::Rows(rows.collect()))
+    }),
     ("Repo", "gateLog", |c, n, a| {
         if !c.snap.gate_logs {
             return Err("This session cannot read check logs.".into());
@@ -392,10 +407,11 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
             .core
             .as_deref()
             .ok_or("The repo's store is unavailable")?;
+        let ws = c.snap.workspace.as_deref().unwrap_or_default();
         let id = text(a, "id").unwrap_or_default();
         let offset = u64::try_from(int(a, "offset").unwrap_or_default())
             .map_err(|_| "The log offset must be nonnegative.")?;
-        let page = gate::log(core, c.path(n), id, offset).map_err(|e| e.to_string())?;
+        let page = gate::log(core, (ws, c.path(n)), id, offset).map_err(|e| e.to_string())?;
         Ok(Out::Row(
             json!({"text": page.text, "nextOffset": page.next_offset}),
         ))
@@ -486,7 +502,7 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     ("Process", "command", |_, n, _| val(&n.proc().command)),
     ("Process", "agents", |_, n, _| {
         val(match n.proc().agents {
-            Agents::Off => "OFF",
+            Agents::Closed => "CLOSED",
             Agents::Read => "READ",
             Agents::Start => "START",
         })
@@ -496,10 +512,7 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     ("Process", "ready", |_, n, _| val(n.proc().ready)),
     ("Process", "log", |_, n, a| {
         let p = n.proc();
-        let log = p
-            .log
-            .as_ref()
-            .ok_or_else(|| format!("{}'s definition does not let agents read its log.", p.name))?;
+        let log = p.log.as_ref().map_err(Clone::clone)?;
         let last = int(a, "last").map_or(LOG_LINES, |l| l.max(0) as usize);
         val(log[log.len().saturating_sub(last)..].join("\n"))
     }),

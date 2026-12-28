@@ -303,11 +303,6 @@ impl Look {
 
 /// The app as it runs: it sees what others change on the disk.
 fn starts(cx: &mut TestAppContext, sb: &Sandbox) -> VisualTestContext {
-    #[cfg(unix)]
-    // SAFETY: every start sets the same value before any shell starts.
-    unsafe {
-        std::env::set_var("SHELL", "/bin/sh")
-    };
     let mut cx = common::boot_app(cx, sb);
     cx.update(|_, cx| goes_on(sb, cx));
     cx
@@ -1219,10 +1214,10 @@ impl Person {
         self.has_the_line_again();
     }
 
-    /// The other machine tells from now on that its version is an older one, or the same.
-    pub fn is_older_there(&mut self, older: bool) {
+    /// The other machine tells from now on that its version is of this level (0.11.3 is of 1), or its own.
+    pub fn is_older_there(&mut self, level: Option<u32>) {
         self.loses_the_line();
-        self.host.as_ref().unwrap().line.older.set(older);
+        self.host.as_ref().unwrap().line.older.set(level);
         self.has_the_line_again();
     }
 

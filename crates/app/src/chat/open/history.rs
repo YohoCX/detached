@@ -12,7 +12,7 @@ use kernel::workspace::Workspace;
 use kit::controls::{Menu, item, menu};
 
 use super::{
-    foreground_worker, open_chat, open_gone_in_archive, session_in, show_chat, show_owned,
+    foreground_worker, open_chat, open_gone_in_archive, owner_of, session_in, show_chat, show_owned,
 };
 use crate::chat::menu::{AWAY, IN_TERMINAL, LED};
 use crate::chat::tabs::{Tab, chat_place, next_owned_number, place_in};
@@ -105,7 +105,9 @@ impl SessionChat {
                     .map(|p| p.owned)
             })
         });
-        let renamable = scope.is_connected() && owned == Some(true);
+        // A chat of another machine comes before that machine's list has it.
+        let owned = owned.unwrap_or(live.is_some() && !scope.id().is_local());
+        let renamable = scope.is_connected() && owned;
         Some(ConversationHistory {
             edit: HistoryEdit {
                 provider: provider.into(),
@@ -114,7 +116,7 @@ impl SessionChat {
                 archived: Some(true),
             },
             owner: self.tab.owner.clone(),
-            tab: (!self.past_only).then(|| self.tab.clone()),
+            tab: (!self.past_only && scope.id().is_local()).then(|| self.tab.clone()),
             off: if !scope.is_connected() {
                 Some(AWAY)
             } else if self.worker.is_some() {
@@ -293,8 +295,8 @@ pub(crate) fn history_menu(edit: HistoryEdit, cx: &App) -> Menu {
         works: false,
         renamable: false,
         scope,
+        owner: Some(owner_of(&edit.repo, cx)),
         edit,
-        owner: None,
         tab: None,
     }
     .menu()
@@ -304,6 +306,7 @@ pub(crate) fn history_menu(edit: HistoryEdit, cx: &App) -> Menu {
 pub(crate) struct ConversationHistory {
     scope: Scope,
     pub(super) edit: HistoryEdit,
+    /// The mission it goes back to on Undo.
     owner: Option<(String, String)>,
     tab: Option<Tab>,
     off: Option<&'static str>,
@@ -324,7 +327,7 @@ impl ConversationHistory {
 
     fn apply(mut self, archived: Option<bool>, window: &mut Window, cx: &mut App) {
         self.edit.archived = archived;
-        edit_history(self.scope, self.edit, self.owner, self.tab, window, cx);
+        edit_history(self, window, cx);
     }
 
     fn menu(self) -> Menu {
@@ -357,14 +360,14 @@ impl ConversationHistory {
     }
 }
 
-fn edit_history(
-    scope: Scope,
-    edit: HistoryEdit,
-    owner: Option<(String, String)>,
-    tab: Option<Tab>,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn edit_history(of: ConversationHistory, window: &mut Window, cx: &mut App) {
+    let ConversationHistory {
+        scope,
+        edit,
+        owner,
+        tab,
+        ..
+    } = of;
     let done = scope.edit_chat_history(cx, edit.clone());
     crate::spawn_window(window, cx, async move |cx| {
         let result = done.await;
@@ -373,9 +376,6 @@ fn edit_history(
                 return kernel::activity::say(error.to_string(), true, cx);
             }
             if edit.archived == Some(true) {
-                if let Some(chat) = tab.as_ref().and_then(|t| t.chat.as_ref()) {
-                    chat.update(cx, |chat, cx| chat.put_by(&edit.id, cx));
-                }
                 let title = "The conversation is archived".into();
                 super::ended::told(title, None, scope.id().clone(), owner, edit.clone(), cx);
             }
@@ -385,15 +385,9 @@ fn edit_history(
                 n,
                 ..
             }) = tab
+                && model::find(scope.id(), &session, &repo, n, cx).is_none()
             {
-                if !scope.id().is_local() && edit.archived != Some(false) {
-                    let doc = Doc::Chat { repo, n };
-                    super::ended::close_tab(scope.id(), Some(&(ws, session)), &doc, window, cx);
-                } else if scope.id().is_local()
-                    && model::find(scope.id(), &session, &repo, n, cx).is_none()
-                {
-                    dock::close_chat(Some(&(ws, session)), &Doc::Chat { repo, n }, window, cx);
-                }
+                dock::close_chat(Some(&(ws, session)), &Doc::Chat { repo, n }, window, cx);
             }
             if edit.archived.is_none() {
                 model::forget_conversation(&edit.id, cx);

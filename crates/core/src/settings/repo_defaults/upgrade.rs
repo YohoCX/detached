@@ -12,11 +12,10 @@ use crate::error::{Error, Result};
 use crate::git::{discovery, pull};
 use crate::knowledge;
 use crate::processes::{self, gate};
-use crate::secrets::{self, Layers, Values};
 use crate::sessions::tasks::Goes;
 use crate::settings::{FILE, Settings, Workspace};
 use crate::state::AppState;
-use crate::store::{RepoStore, Scope};
+use crate::store::Scope;
 
 use super::edit::{forget_repo_trust, forget_workspace_trust};
 use super::{
@@ -42,8 +41,6 @@ struct Repo {
     path: String,
     now: Effective,
     check: Check,
-    /// None when they cannot be read.
-    values: Option<Values>,
 }
 
 fn stored_check(core: &AppState, path: &Path) -> Result<Option<Check>> {
@@ -66,12 +63,7 @@ fn stored_check(core: &AppState, path: &Path) -> Result<Option<Check>> {
 }
 
 /// The repositories of `w`; a worktree counts as one when its main checkout is not among them.
-fn repos(
-    core: &AppState,
-    settings: &Settings,
-    w: &Workspace,
-    layers: Option<&Layers>,
-) -> Vec<Repo> {
+fn repos(core: &AppState, settings: &Settings, w: &Workspace) -> Vec<Repo> {
     let found = discovery::discover(&w.folders, &w.excluded_repos);
     let mains: Vec<_> = (found.iter().filter(|r| r.worktree_of.is_none()))
         .map(|r| norm(Path::new(&r.path)))
@@ -88,16 +80,12 @@ fn repos(
             let mark = trust_for(core, &council, &r.path);
             now.trust.value =
                 mark.map_or_else(Default::default, |(m, _)| TrustSetting::from_mark(&m));
-            let store = RepoStore::open(core, path);
             Repo {
                 path: r.path.clone(),
                 check: match stored_check(core, path) {
                     Ok(found) => found.unwrap_or_else(|| Check::Kept(now.check.value.clone())),
                     Err(_) => Check::Blocked,
                 },
-                values: layers
-                    .zip(store.ok())
-                    .and_then(|(l, s)| l.of_repository(&s).ok()),
                 now,
             }
         })
@@ -116,7 +104,6 @@ fn most<V: Ord>(values: impl Iterator<Item = V>, safe: &V) -> Option<V> {
 
 struct Plan {
     shared: WorkspaceDefaults,
-    values: Option<Values>,
     moved: Vec<String>,
 }
 
@@ -152,12 +139,6 @@ fn plan(w: &Workspace, settings: &Settings, kept: WorkspaceDefaults, repos: &[Re
         Check::Stays => None,
     });
     let check = (old.check).or_else(|| most(checks, &None).flatten().filter(|_| whole));
-    let read = repos.iter().any(|r| r.values.is_some()) && old.environments.is_none();
-    let of = |r: &Repo| r.values.clone().unwrap_or_default();
-    let values = (read && whole)
-        .then(|| most(repos.iter().map(of), &Values::new()))
-        .flatten()
-        .unwrap_or_default();
 
     let mut exceptions = kept.exceptions;
     let mut moved = vec![];
@@ -175,15 +156,10 @@ fn plan(w: &Workspace, settings: &Settings, kept: WorkspaceDefaults, repos: &[Re
             .map(CheckException::from),
             trust: Some(r.now.trust.value.clone()).filter(|v| *v != trust),
             skills: was.skills,
-            environments: match read {
-                true => Some(of(r))
-                    .filter(|v| *v != values)
-                    .map(|v| secrets::names(&v)),
-                false => was.environments,
-            },
+            environments: was.environments,
+            alone: was.alone,
         };
-        let repeats = !values.is_empty() && own.environments.is_none();
-        if repeats || matches!(r.check, Check::Moves(_)) {
+        if matches!(r.check, Check::Moves(_)) {
             moved.push(r.path.clone());
         }
         if !own.is_empty() {
@@ -191,38 +167,29 @@ fn plan(w: &Workspace, settings: &Settings, kept: WorkspaceDefaults, repos: &[Re
         }
     }
     let all = pull::auto_fetch_seconds(settings) > 0;
-    let environments = match read {
-        true => Some(secrets::names(&values)).filter(|names| !names.is_empty()),
-        false => old.environments,
-    };
     let defaults = Defaults {
         fetch: Some(fetch).filter(|v| *v != all),
         work_goes: Some(goes).filter(|v| *v != Goes::default()),
         check,
         trust: Some(trust).filter(|v| *v != TrustSetting::default()),
         skills: old.skills,
-        environments,
+        environments: old.environments,
     };
     Plan {
         shared: WorkspaceDefaults {
             defaults,
             exceptions,
         },
-        values: Some(values).filter(|v| !v.is_empty()),
         moved,
     }
 }
 
 fn share(core: &AppState, settings: &Settings, mut block: Block) -> Result<()> {
-    let layers = Layers::read(core).ok();
     let mut listed = vec![];
     for w in &settings.workspaces {
-        let repos = repos(core, settings, w, layers.as_ref());
+        let repos = repos(core, settings, w);
         let kept = block.workspaces.remove(&w.id).unwrap_or_default();
         let plan = plan(w, settings, kept, &repos);
-        if let Some(values) = plan.values {
-            secrets::set_workspace(core, &w.id, values)?;
-        }
         block.moved.extend(plan.moved);
         if plan.shared != WorkspaceDefaults::default() {
             block.workspaces.insert(w.id.clone(), plan.shared);
@@ -253,30 +220,18 @@ fn share(core: &AppState, settings: &Settings, mut block: Block) -> Result<()> {
     .map(drop)
 }
 
-/// Takes from the stores of `repo` what every workspace that has it says the same way.
+/// Takes from the store of `repo` the check that every workspace that has it says the same way.
 fn tidy(core: &AppState, settings: &Settings, repo: &str) -> Result<()> {
     let path = Path::new(repo);
-    let layers = Layers::read(core)?;
-    let values = layers.of_repository(&RepoStore::open(core, path)?)?;
-    let check = match stored_check(core, path)? {
-        Some(Check::Moves(check)) => Some(check),
-        _ => None,
-    };
-    let (mut checked, mut shared) = (check.is_some(), !values.is_empty());
-    let held: Vec<_> = places(settings, path).collect();
-    if held.is_empty() {
+    let Some(Check::Moves(check)) = stored_check(core, path)? else {
         return Ok(());
-    }
-    for (w, repo) in held {
-        let now = effective(settings, &w.id, &repo);
-        checked &= now.check.value == check;
-        shared &= !now.environments.is_own() && layers.of_workspace(&w.id) == values;
-    }
-    if checked {
+    };
+    let mut held = places(settings, path).peekable();
+    let same = |(w, repo): (&Workspace, String)| {
+        effective(settings, &w.id, &repo).check.value.as_ref() == Some(&check)
+    };
+    if held.peek().is_some() && held.all(same) {
         processes::remove(core, path, gate::NAME)?;
-    }
-    if shared {
-        secrets::clear_repository(core, path)?;
     }
     Ok(())
 }

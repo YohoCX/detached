@@ -371,9 +371,14 @@ fn finished_work_goes_into_the_mission_s_branch_one_after_the_other() {
     let (repo, ws, set) = mission(&sb);
     let core = &sb.state;
     let home = Path::new(&set.members[0].path);
+    let command = if cfg!(windows) {
+        "if exist a.txt if exist b.txt exit /b 1"
+    } else {
+        "test ! -f a.txt || test ! -f b.txt"
+    };
     let check = Definition {
         name: gate::NAME.into(),
-        command: "test ! -f a.txt || test ! -f b.txt".into(),
+        command: command.into(),
         agents: Agents::Start,
         ..Definition::default()
     };

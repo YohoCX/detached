@@ -1,25 +1,28 @@
 use std::time::Duration;
 
-use detached_core::error::Result;
-use detached_core::secrets::{self, Profiles, Scope as EnvScope};
+use detached_core::error::{Error, Result};
+use detached_core::secrets::{self, Level, Place, Profiles};
 use detached_core::state::AppState;
 use gpui::{App, Entity};
 use serde::{Deserialize, Serialize};
 
 use crate::calls::Scope;
 use crate::resource::{self, Policy, Resource};
-use crate::workspace::Workspace;
 
+/// A `new` environment replaces none of its name.
 #[derive(Clone, Serialize, Deserialize)]
 pub enum EnvEdit {
     SaveProfile {
         profile: String,
         vars: Vec<(String, String)>,
+        #[serde(default)]
+        new: bool,
     },
     RemoveProfile(String),
+    /// Of 0.11.3 alone, which had one for a repository in all workspaces and one for a checkout.
     SaveOverride {
         checkout: String,
-        scope: EnvScope,
+        scope: OldScope,
         profile: String,
         vars: Vec<(String, String)>,
     },
@@ -28,6 +31,8 @@ pub enum EnvEdit {
         workspace: String,
         profile: String,
         vars: Vec<(String, String)>,
+        #[serde(default)]
+        new: bool,
     },
     /// Of one repository alone; without variables it goes.
     SaveOwn {
@@ -35,36 +40,108 @@ pub enum EnvEdit {
         repo: String,
         profile: String,
         vars: Vec<(String, String)>,
+        #[serde(default)]
+        new: bool,
     },
 }
 
-pub(crate) fn edit(core: &AppState, edit: EnvEdit) -> Result<()> {
-    match edit {
-        EnvEdit::SaveProfile { profile, vars } => secrets::save(core, &profile, &vars),
-        EnvEdit::RemoveProfile(profile) => secrets::remove(core, &profile),
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum OldScope {
+    Repository,
+    Worktree,
+}
+
+impl EnvEdit {
+    pub fn save(place: Place, profile: String, vars: Vec<(String, String)>, new: bool) -> Self {
+        match place {
+            Place::Everywhere => Self::SaveProfile { profile, vars, new },
+            Place::Workspace(workspace) => Self::SaveShared {
+                workspace,
+                profile,
+                vars,
+                new,
+            },
+            Place::Repository(workspace, repo) => Self::SaveOwn {
+                workspace,
+                repo,
+                profile,
+                vars,
+                new,
+            },
+        }
+    }
+
+    pub fn remove(place: Place, profile: String) -> Self {
+        match place {
+            Place::Everywhere => Self::RemoveProfile(profile),
+            place => Self::save(place, profile, vec![], false),
+        }
+    }
+}
+
+pub(crate) fn edit(core: &AppState, workspace: &str, edit: EnvEdit) -> Result<()> {
+    let (place, profile, vars, new) = match edit {
+        EnvEdit::RemoveProfile(profile) => {
+            return secrets::remove(core, &Place::Everywhere, &profile);
+        }
+        EnvEdit::SaveProfile { profile, vars, new } => {
+            return secrets::save_in(core, &Place::Everywhere, &profile, &vars, new);
+        }
+        EnvEdit::SaveOverride {
+            scope: OldScope::Worktree,
+            ..
+        } => {
+            let says =
+                "A checkout has no environments of its own any more. Set them for its repository.";
+            return Err(Error::Other(says.into()));
+        }
         EnvEdit::SaveOverride {
             checkout,
-            scope,
             profile,
             vars,
-        } => secrets::save_override(core, checkout.as_ref(), scope, &profile, &vars),
+            ..
+        } => {
+            let place = Place::repository(&core.get_settings(), workspace, checkout.as_ref())?;
+            (place, profile, vars, false)
+        }
         EnvEdit::SaveShared {
             workspace,
             profile,
             vars,
-        } => secrets::save_workspace(core, &workspace, &profile, &vars),
+            new,
+        } => (Place::Workspace(workspace), profile, vars, new),
         EnvEdit::SaveOwn {
             workspace,
             repo,
             profile,
             vars,
-        } => secrets::save_repository(core, &workspace, &repo, &profile, &vars),
+            new,
+        } => {
+            let place = Place::repository(&core.get_settings(), &workspace, repo.as_ref())?;
+            (place, profile, vars, new)
+        }
+    };
+    match vars.is_empty() && !new {
+        true => secrets::remove(core, &place, &profile),
+        false => secrets::save_in(core, &place, &profile, &vars, new),
     }
 }
 
-pub fn overrides(cx: &mut App, checkout: &str) -> Entity<Resource<[Profiles; 2]>> {
-    let scope = Scope::local(Workspace::get(cx).local_id().workspace.clone());
-    overrides_in(cx, scope, checkout)
+/// The names `checkout` has over those of everywhere: its repository's, then those of the plugin
+/// that made it.
+pub(crate) fn overrides(core: &AppState, workspace: &str, checkout: &str) -> Result<[Profiles; 2]> {
+    let mut found = [Profiles::new(), Profiles::new()];
+    for (profile, vars) in secrets::listed(core, (workspace, checkout))? {
+        for (name, level) in vars {
+            let at = match level {
+                Level::Everywhere => continue,
+                Level::Workspace | Level::Repository => 0,
+                Level::Checkout => 1,
+            };
+            found[at].entry(profile.clone()).or_default().push(name);
+        }
+    }
+    Ok(found)
 }
 
 pub fn overrides_in(cx: &mut App, scope: Scope, checkout: &str) -> Entity<Resource<[Profiles; 2]>> {
@@ -88,7 +165,6 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use detached_core::accounts::store::{MemoryStore, TokenStore};
-    use detached_core::error::Error;
     use detached_core::git::testutil::Sandbox;
     use gpui::TestAppContext;
 
@@ -149,11 +225,11 @@ mod tests {
         let read = |cx: &mut TestAppContext, path: String| {
             executor.block_test(cx.update(|cx| scope.env_overrides(cx, path)))
         };
-        let save = |layer, name: &str, value: &str| EnvEdit::SaveOverride {
-            checkout: tree_path.clone(),
-            scope: layer,
-            profile: "dev".into(),
-            vars: vec![(name.into(), value.into())],
+        let of = scope.id().workspace.clone();
+        let save = |vars: &[(&str, &str)], new| {
+            let vars = vars.iter().map(|(n, v)| (n.to_string(), v.to_string()));
+            let own = Place::Repository(of.clone(), tree_path.clone());
+            EnvEdit::save(own, "dev".into(), vars.collect(), new)
         };
 
         write(
@@ -161,6 +237,7 @@ mod tests {
             EnvEdit::SaveProfile {
                 profile: "dev".into(),
                 vars: vec![("TOKEN".into(), VALUE.into())],
+                new: true,
             },
         )
         .unwrap();
@@ -169,15 +246,16 @@ mod tests {
                 .and_then(|s| s.block::<Profiles>(secrets::BLOCK))
                 .is_some_and(|p| p.get("dev").is_some_and(|names| names == &["TOKEN"]))
         });
-        write(cx, save(EnvScope::Repository, "API", "repo")).unwrap();
-        write(cx, save(EnvScope::Worktree, "PORT", "9100")).unwrap();
+        write(cx, save(&[("API", "repo"), ("PORT", "9100")], true)).unwrap();
+        let again = write(cx, save(&[("API", "other")], true)).unwrap_err();
+        assert_eq!(again.to_string(), "dev is there already.");
 
-        let [repository, checkout] = read(cx, tree_path.clone()).unwrap();
-        assert_eq!(repository["dev"], ["API"]);
-        assert_eq!(checkout["dev"], ["PORT"]);
-        assert_eq!(read(cx, repo_path).unwrap(), [repository, Profiles::new()]);
+        let names = read(cx, tree_path.clone()).unwrap();
+        assert_eq!(names[0]["dev"], ["API", "PORT"]);
+        assert!(names[1].is_empty());
+        assert_eq!(read(cx, repo_path).unwrap(), names);
         assert_eq!(
-            secrets::values_for(&core, "dev", &tree).unwrap(),
+            secrets::values_for(&core, "dev", (&*scope.id().workspace, &tree)).unwrap(),
             [
                 ("API".into(), "repo".into()),
                 ("PORT".into(), "9100".into()),
@@ -194,7 +272,7 @@ mod tests {
         keyring.locked.store(true, Ordering::Relaxed);
         for error in [
             read(cx, tree_path.clone()).unwrap_err(),
-            write(cx, save(EnvScope::Worktree, "PORT", "9200")).unwrap_err(),
+            write(cx, save(&[("PORT", "9200")], false)).unwrap_err(),
             write(cx, EnvEdit::RemoveProfile("dev".into())).unwrap_err(),
         ] {
             let error = error.to_string();
@@ -206,17 +284,18 @@ mod tests {
             secrets::values_for(&core, "dev", &tree).unwrap()[1].1,
             "9100"
         );
-        write(
-            cx,
-            EnvEdit::SaveOverride {
-                checkout: tree_path.clone(),
-                scope: EnvScope::Worktree,
-                profile: "dev".into(),
-                vars: vec![],
-            },
-        )
-        .unwrap();
-        assert!(read(cx, tree_path).unwrap()[1].is_empty());
+        // As 0.11.3 says it.
+        let old = |scope: &str, port: &str| -> EnvEdit {
+            serde_json::from_value(serde_json::json!({"SaveOverride": {
+                "checkout": tree_path, "scope": scope, "profile": "dev", "vars": [["PORT", port]],
+            }}))
+            .unwrap()
+        };
+        write(cx, old("Repository", "9300")).unwrap();
+        assert_eq!(read(cx, tree_path.clone()).unwrap()[0]["dev"], ["PORT"]);
+        assert!(write(cx, old("Worktree", "1")).is_err());
+        write(cx, save(&[], false)).unwrap();
+        assert!(read(cx, tree_path).unwrap()[0].is_empty());
         write(cx, EnvEdit::RemoveProfile("dev".into())).unwrap();
         assert!(secrets::profiles(&core).is_empty());
     }

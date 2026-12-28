@@ -70,10 +70,8 @@ pub fn open_test_pipe(tx: &UnboundedSender<Pipe>) -> detached_core::error::Resul
 /// The line from a client to `host`, which a test cuts and mends.
 pub struct Line {
     up: Rc<Cell<bool>>,
-    /// The host names the level of its version as an older one does.
-    pub older: Rc<Cell<bool>>,
-    /// The host names this build string in its version.
-    pub build: Rc<RefCell<Option<String>>>,
+    /// The level of its version that the host names, when it is not its own.
+    pub older: Rc<Cell<Option<u32>>>,
     /// The host does not answer who asks for a shell's screen.
     pub mute: Rc<Cell<bool>>,
     served: Rc<RefCell<Vec<Task<detached_core::error::Result<()>>>>>,
@@ -86,7 +84,6 @@ impl Line {
         let mut line = Self {
             up: Rc::new(Cell::new(true)),
             older: Rc::default(),
-            build: Rc::default(),
             mute: Rc::default(),
             served: Rc::default(),
             tx: Rc::new(RefCell::new(futures::channel::mpsc::unbounded().0)),
@@ -100,12 +97,7 @@ impl Line {
     pub fn leads_to(&mut self, host: &mut TestAppContext) {
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Pipe>();
         *self.tx.borrow_mut() = tx;
-        let (all, old, build_ver, silent) = (
-            self.served.clone(),
-            self.older.clone(),
-            self.build.clone(),
-            self.mute.clone(),
-        );
+        let (all, old, silent) = (self.served.clone(), self.older.clone(), self.mute.clone());
         self.accept = host.update(|cx| {
             kernel::spawn(cx, async move |cx| {
                 while let Some(mut pipe) = rx.next().await {
@@ -125,37 +117,19 @@ impl Line {
                         })
                         .detach();
                     }
-                    let build = build_ver.borrow().clone();
-                    if old.get() || build.is_some() {
+                    if let Some(level) = old.get() {
                         let (tx, mut said) = futures::channel::mpsc::channel::<Vec<u8>>(8);
                         let mut out = std::mem::replace(&mut pipe.tx, tx);
-                        let older = old.get();
                         cx.spawn(async move |_| {
                             let Some(mut first) = said.next().await else {
                                 return;
                             };
                             // The first frame of a feed is the host's version, of a call its answer.
-                            if first.len() >= 4
-                                && let Ok(body) = str::from_utf8(&first[4..])
-                            {
-                                let mut body = body.to_owned();
-                                if older {
-                                    let now = format!(
-                                        r#""level":{}"#,
-                                        kernel::remote::Version::current().level
-                                    );
-                                    body = body.replace(&now, r#""level":0"#);
-                                }
-                                if let Some(build) = &build {
-                                    let now = format!(
-                                        r#""build":"{}""#,
-                                        kernel::remote::Version::current().build
-                                    );
-                                    body = body.replace(&now, &format!(r#""build":"{build}""#));
-                                }
-                                let mut frame = (body.len() as u32).to_be_bytes().to_vec();
-                                frame.extend_from_slice(body.as_bytes());
-                                first = frame;
+                            if let Ok(welcome) = str::from_utf8(&first) {
+                                let own = kernel::remote::Version::current().level;
+                                let level = format!(r#""level":{level}"#);
+                                first =
+                                    welcome.replace(&format!(r#""level":{own}"#), &level).into();
                             }
                             _ = out.send(first).await;
                             _ = said.map(Ok).forward(out).await;
@@ -818,6 +792,8 @@ pub fn launch(
     sb: &Sandbox,
     before: impl FnOnce(&mut App),
 ) -> VisualTestContext {
+    #[cfg(unix)]
+    detached_core::os::pin_shell("/bin/sh");
     let s = &sb.state;
     let dir = s.config_dir.clone();
     let core = AppState::new(dir.clone(), Settings::load(&dir), s.env(), s.tokens.clone());
@@ -902,6 +878,8 @@ pub fn boot_app(cx: &mut TestAppContext, sb: &Sandbox) -> VisualTestContext {
 /// The app over `sb` in a headless window that draws, for pictures (macOS); `ui` runs once the UI
 /// state is in. Returns once the workspace has listed the repos and loaded their statuses.
 pub fn headless(sb: &Sandbox, ui: impl FnOnce(&mut App)) -> (HeadlessAppContext, AnyWindowHandle) {
+    #[cfg(unix)]
+    detached_core::os::pin_shell("/bin/sh");
     let dir = sb.state.config_dir.clone();
     let s = &sb.state;
     let core = AppState::new(dir.clone(), Settings::load(&dir), s.env(), s.tokens.clone());

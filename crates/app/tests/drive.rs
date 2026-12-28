@@ -500,6 +500,10 @@ mod drive {
         ] {
             d.run(line).unwrap();
         }
+        // The text system of the unit tests takes any bytes for a font, this one does not.
+        let icons = include_bytes!("../fonts/SymbolsNerdFontMono-Regular.ttf").as_slice();
+        let add = |cx: &mut App| cx.text_system().add_fonts(vec![icons.into()]);
+        d.cx.update(add).unwrap();
         let picture = |w: &mut Window, _: &mut App| {
             let rows = w.elements().into_iter();
             let rows = rows.filter(|e| e.label() == Some(blocks.as_str()));

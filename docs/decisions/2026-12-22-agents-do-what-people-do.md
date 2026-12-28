@@ -14,7 +14,7 @@ Decided 2026-12-22 by the owner, the list included; built in 0.11.0.
   | Not its own | stopping a program the mission did not start |
   | Plugins | a tool that wants a yes each time (`always_confirm`) |
   | In the owner's name | approval of a merge request |
-  | Access | pairing or revoking a machine; values of secrets and tokens; a profile with secrets for a process an agent defined; trust of a repository, its settings and hooks; a plugin that runs something new |
+  | Access | pairing or revoking a machine; values of secrets and tokens; a profile for a process an agent defined, while the owner keeps environments closed to agents; trust of a repository, its settings and hooks; a plugin that runs something new |
   | Its own rights | its mode, this list, an answer to an ask on it |
 
 - **Only the owner answers these.** They never go to a lead or another mission, and no agent can answer one. A worker's

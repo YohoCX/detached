@@ -456,7 +456,7 @@ pub fn claim_or_handoff(data: &Path, headless: bool, paths: &[PathBuf]) -> Resul
 
 fn env(tab: u64, profile: String, cx: &mut App) -> Task<Result<Value>> {
     let ptys = kernel::pty::Ptys::get(cx);
-    let Some(cwd) = ptys.cwd(tab) else {
+    let Some((workspace, cwd)) = ptys.tab_context(tab) else {
         return Task::ready(Err(Error::Other(owner::REFUSED.into())));
     };
     let key = (tab, profile.clone());
@@ -478,8 +478,11 @@ fn env(tab: u64, profile: String, cx: &mut App) -> Task<Result<Value>> {
         || Err(kernel::app_closed()),
         async move |cx| {
             allowed.await.map_err(|e| Error::Other(e.into()))?;
-            let values = cx
-                .update(|cx| blocking::run(cx, move || secrets::values_for(&core, &profile, &cwd)));
+            let values = cx.update(|cx| {
+                blocking::run(cx, move || {
+                    secrets::values_for(&core, &profile, (workspace.as_str(), &cwd))
+                })
+            });
             let values = values
                 .await?
                 .into_iter()

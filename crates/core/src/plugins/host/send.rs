@@ -73,7 +73,7 @@ impl Host<'_> {
     pub(super) fn send(&mut self, params: Value) -> Result<Value> {
         let params: Params =
             serde_json::from_value(params).map_err(|e| Error::Other(format!("host/send: {e}")))?;
-        let envs = env::load_all(self.state, &self.place)?;
+        let envs = env::load_all(self.state, self.at())?;
         let name = params.environment.as_deref().unwrap_or_default();
         let env = envs.iter().find(|env| env.name == name);
         if env.is_none() && !name.is_empty() {

@@ -97,7 +97,8 @@ fn call_fails_immediately_after_pending_is_closed() {
     let err = daemon
         .call("tracker/verify", json!({}), CALL_TIMEOUT)
         .unwrap_err();
-    assert!(started.elapsed() < Duration::from_secs(5), "{err}");
+    let limit = crate::testutil::scaled(Duration::from_secs(5));
+    assert!(started.elapsed() < limit, "{err}");
 }
 
 #[test]

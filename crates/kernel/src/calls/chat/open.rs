@@ -50,6 +50,10 @@ pub(in crate::calls) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> T
                 _ => find(&core, &ws, open),
             };
             let place = cx.update(|cx| crate::blocking::run(cx, find)).await?;
+            // The index says which place a conversation just out of History had.
+            let (ready, indexed) = oneshot::channel();
+            cx.update(|cx| chat::when_indexed(cx, move |_| _ = ready.send(())));
+            _ = indexed.await;
             cx.update(|cx| match place {
                 Some(place) => show(place, &scope, cx),
                 None => {

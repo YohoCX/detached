@@ -741,7 +741,7 @@ fn a_real_claude_reads_the_watcher_s_doc_through_docs(cx: &mut TestAppContext) {
 }
 
 /// A dev server that failed runs from its definition, and a real
-/// `claude` with `read` gets its error through the host's tools; with `off` it gets no log.
+/// `claude` with `read` gets its error through the host's tools; closed to agents it gives no log.
 #[gpui::test]
 #[ignore = "make agent-test"]
 fn a_real_claude_reads_a_failed_dev_server_s_error_by_its_level(cx: &mut TestAppContext) {
@@ -778,11 +778,11 @@ fn a_real_claude_reads_a_failed_dev_server_s_error_by_its_level(cx: &mut TestApp
     let s = open(&f, Kind::Chat, cx);
     run(&s, "Why did the dev server stop?", cx);
     assert!(answer().contains(error), "{}", answer());
-    define(Agents::Off);
+    define(Agents::Closed);
     run(&s, "And now?", cx);
     let now = answer();
     assert!(
-        !now.contains(error) && now.contains("does not let agents read"),
+        !now.contains(error) && now.contains("may not read its log"),
         "{now}"
     );
 }

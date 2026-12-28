@@ -70,6 +70,23 @@ everywhere!(what_wants_the_person_stands_first, |place| {
     me.sees("Third");
 });
 
+everywhere!(an_archived_chat_comes_back_beside_another, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        common::pushed(sb, "web");
+    });
+    for name in ["Zebra", "Giraffe"] {
+        chats(me, &format!("{name} question\nfake: say {name} answer"));
+        me.sees(&format!("{name} answer"));
+    }
+    me.menu_of("Giraffe question");
+    me.press("Archive conversation");
+    me.sees("The conversation is archived");
+    me.sees_no("Giraffe answer");
+    me.press("Undo");
+    me.sees("Giraffe answer");
+});
+
 everywhere!(a_chat_is_found_put_away_and_deleted, |place| {
     let me = &mut Person::at(place, |sb| {
         common::pushed(sb, "api");

@@ -5,9 +5,7 @@ use std::path::PathBuf;
 
 use detached_core::git::testutil::Sandbox;
 
-use gpui_kit::test::ElementSnapshot;
 use gpui_kit::{Role, point, px};
-use kit::frame::{Chrome, set_chrome};
 
 use crate::common;
 use crate::hand::{Look, Person, Place, everywhere};
@@ -180,6 +178,9 @@ everywhere!(what_is_not_saved_is_asked_about_before_it_goes, |place| {
 #[cfg(not(windows))]
 #[test]
 fn the_cross_the_app_draws_asks_as_the_one_of_the_system() {
+    use gpui_kit::test::ElementSnapshot;
+    use kit::frame::{Chrome, set_chrome};
+
     let me = &mut Person::at(Place::Here, |sb| _ = seed(sb));
     opens(me);
     writes_into(me, "notes.txt", "My ");

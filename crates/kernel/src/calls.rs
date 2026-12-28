@@ -60,9 +60,9 @@ pub use repos::{
 pub use review::{FindingRef, FixAction};
 pub use serve::{serve, serve_local};
 pub use settings::{SettingsEdit, SettingsPage};
-use wire::{BUFFER, Response, payload, response};
+use wire::{BUFFER, payload, response};
 pub use wire::{Call, MAX_FRAME, Pipe};
-pub(crate) use wire::{Reply, Request, closed, decode, encode, invalid, send};
+pub(crate) use wire::{Reply, Request, Response, closed, decode, encode, invalid, send};
 pub(crate) use worksets::WorksetReply;
 pub use worksets::{
     EditSession, InspectWorktrees, ProvisionPreview, RunWorkset, WorksetQuery, WorksetRun,
@@ -245,18 +245,16 @@ impl Scope {
         self.connection().is_ok()
     }
 
-    /// The host's Detached lacks what 0.11.3 brought to the link.
+    /// The host runs a Detached before 0.11.3. What came later is refused call by call, see `known`.
     pub fn is_older(&self) -> bool {
         let connection = self.connection().ok().flatten();
-        // level 1 holds the 0.11.3 baseline; newer calls ask for their own level.
         connection.is_some_and(|c| c.version.level < 1)
     }
 
-    /// Detached's version on this scope's machine, falling back to this build.
+    /// The version of Detached on this scope's machine; this one's while that is not known.
     pub fn app_version(&self) -> detached_core::adapters::Version {
-        self.connection()
-            .ok()
-            .flatten()
+        let connection = self.connection().ok().flatten();
+        connection
             .and_then(|c| c.version.build.parse().ok())
             .unwrap_or_else(detached_core::adapters::app_version)
     }
