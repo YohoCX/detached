@@ -209,6 +209,16 @@ pub fn need_perl() {
     assert!(status.success(), "perl with POSIX is needed for this test");
 }
 
+/// Puts an empty program at `path`.
+pub fn program(path: &Path) {
+    fs::write(path, "").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
 /// Whether `pid` runs, a zombie counting as gone.
 pub fn alive(pid: u32) -> bool {
     if cfg!(windows) {

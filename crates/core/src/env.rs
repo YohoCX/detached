@@ -244,15 +244,13 @@ mod tests {
 
     #[test]
     fn a_program_is_a_file_that_can_run() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let [note, tool] = ["a", "b"].map(|d| dir.path().join(d));
-        for (dir, mode) in [(&note, 0o644), (&tool, 0o755)] {
+        for dir in [&note, &tool] {
             std::fs::create_dir(dir).unwrap();
-            std::fs::write(dir.join("tool"), "").unwrap();
-            let mode = std::fs::Permissions::from_mode(mode);
-            std::fs::set_permissions(dir.join("tool"), mode).unwrap();
         }
+        std::fs::write(note.join("tool"), "").unwrap();
+        crate::testutil::program(&tool.join("tool"));
         let path = std::env::join_paths([&note, &tool]).unwrap();
         assert_eq!(
             which("tool", path.to_str().unwrap()),
