@@ -79,6 +79,7 @@ fn pipeline_failure_fires_once_with_payload_routes_notice_and_inbox_and_logs(
                     stage: "test".into(),
                     status: Status::Failed,
                     log: "running 1 test\nthread 'pty::closes' panicked at src/pty.rs:10\n".into(),
+                    downstream: false,
                 }],
                 source: None,
             }],

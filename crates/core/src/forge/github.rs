@@ -616,6 +616,7 @@ impl Forge for GitHub {
                     playable: false,
                     retryable: done,
                     live_log: false,
+                    downstream: false,
                     web_url: s(&j["html_url"]),
                     steps: arr(&j["steps"])
                         .map(|st| Step {

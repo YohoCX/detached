@@ -739,6 +739,9 @@ pub struct Job {
     pub retryable: bool,
     /// The log can be followed while the job runs (GitLab).
     pub live_log: bool,
+    /// It stands for the pipeline it started, at `web_url`, and has no log.
+    #[serde(default)]
+    pub downstream: bool,
     pub web_url: String,
     /// GitHub's steps; empty on GitLab.
     pub steps: Vec<Step>,

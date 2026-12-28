@@ -419,6 +419,40 @@ fn gitlab_jobs_group_by_stage_with_flags() {
 }
 
 #[test]
+fn gitlab_stages_keep_their_order_after_a_retry_and_hold_the_runs_they_start() {
+    let job = |id: u64, name: &str, stage: &str, status: &str| json!({"id": id, "name": name, "stage": stage, "status": status, "allow_failure": false});
+    let mut child = job(73, "child", "test", "failed");
+    child["downstream_pipeline"] = json!({"id": 9, "web_url": "https://child"});
+    let t = gitlab(vec![
+        get(
+            &format!("{GL}/pipelines/5/jobs"),
+            json!([
+                job(75, "build", "build", "success"),
+                job(72, "unit", "test", "success"),
+                job(71, "build", "build", "failed"),
+            ]),
+        ),
+        get(&format!("{GL}/pipelines/5/bridges"), json!([child])),
+    ]);
+    let stages = pipeline_jobs(&t.sb.state, &t.repo, &t.project("group/app"), 5).unwrap();
+    assert!(
+        t.fake
+            .reqs()
+            .iter()
+            .any(|r| r.path.contains("include_retried=true"))
+    );
+    let ids = stages
+        .iter()
+        .map(|s| s.jobs.iter().map(|j| j.id).collect::<Vec<_>>());
+    assert_eq!(ids.collect::<Vec<_>>(), [vec![75], vec![72, 73]]);
+    use PipelineStatus::*;
+    assert_eq!((&stages[0].status, &stages[1].status), (&Success, &Failed));
+    let child = &stages[1].jobs[1];
+    assert!(child.downstream && !child.retryable && !child.live_log);
+    assert_eq!(child.web_url, "https://child");
+}
+
+#[test]
 fn gitlab_line_comment_positions_and_write_bodies() {
     let mut routes = gl_mr_routes(1);
     for v in ["17.11.2-ee", "16.5.1-ee"] {
@@ -782,7 +816,7 @@ fn branch_pipelines_come_from_the_source_project_and_actions_use_the_pipelines_p
     let routes = vec![get(
         &format!("{fork}/pipelines"),
         json!([{"id": 5, "iid": 1, "project_id": 8, "sha": "bbb", "ref": "feature", "status": "failed",
-                "source": "push", "created_at": T0, "updated_at": T0, "web_url": "{base}/gitlab/me/app/-/pipelines/5"}]),
+                "source": "push", "created_at": T0, "updated_at": "2026-10-01T10:02:00Z", "web_url": "{base}/gitlab/me/app/-/pipelines/5"}]),
     )];
     let t = forked(false, routes);
     let sha = t.sb.git(&t.repo, &["rev-parse", "HEAD"]);
@@ -796,6 +830,10 @@ fn branch_pipelines_come_from_the_source_project_and_actions_use_the_pipelines_p
     assert_eq!(
         (p.status.clone(), p.retryable, p.cancellable, p.created),
         (PipelineStatus::Failed, true, false, T0_SECS)
+    );
+    assert_eq!(
+        p.finished.zip(p.started).map(|(end, from)| end - from),
+        Some(120)
     );
     list_pipelines(&t.sb.state, &t.repo, true).unwrap();
     assert_eq!(
