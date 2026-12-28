@@ -427,6 +427,20 @@ fn an_accepted_write_survives_a_lost_ack_and_reconnect_without_replay(cx: &mut T
 }
 
 #[gpui::test]
+fn a_setting_changed_right_before_the_quit_is_kept(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let core = cx.read(|cx| crate::core(cx).clone());
+    let was = core.get_settings();
+    cx.update(|cx| {
+        let scope = Workspace::get(cx).scope().clone();
+        let edit = settings::SettingsEdit::AgentEnvironments(false);
+        scope.edit_settings(cx, edit).detach();
+        cx.shutdown();
+    });
+    assert!(core.get_settings() != was);
+}
+
+#[gpui::test]
 fn dropping_app_during_in_flight_writes_resolves_to_unknown(cx: &mut TestAppContext) {
     let mut local = cx.new_app();
     let _local_dir = crate::boot(&mut local);
