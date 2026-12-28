@@ -254,19 +254,15 @@ fn prepare_act(core: &AppState, ws: Option<&str>, act: &TrackerAct) -> Result<Pr
                 tracker::get_issue(core, ws, None, key).map_err(|e| e.to_string())?;
             let tr =
                 tracker::resolve_transition(&detail.transitions, to).map_err(|e| e.to_string())?;
-            let target = if info.source.is_jira() {
-                tr.id.clone()
-            } else {
-                tr.to_status.clone()
-            };
+            let to = tracker::transition_target(Some(&info.source), tr);
             Ok(Prepared {
                 info,
                 op: PreparedOp::Transition {
                     key: detail.issue.key,
                     summary: detail.issue.summary,
                     from: detail.issue.status,
-                    to: target,
-                    to_status: tr.to_status.clone(),
+                    to,
+                    to_status: tr.target_status().to_owned(),
                 },
             })
         }

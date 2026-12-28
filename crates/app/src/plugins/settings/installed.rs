@@ -1,6 +1,5 @@
 //! The plugins that are here: on or off, what each adds, its settings and what can be done to it.
 
-use detached_core::adapters;
 use detached_core::plugins::catalog::Entry;
 use detached_core::plugins::{Plugin, Scope, State};
 use gpui_kit::base::TestSupportExt;
@@ -255,7 +254,7 @@ impl Page {
 
     pub(super) fn installed(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let list = self.list.read(cx);
-        let app = adapters::app_version();
+        let app = self.scope.app_version();
         let of = |scope: &Scope| -> Vec<AnyElement> {
             let plugins = list.value.iter().flatten().filter(|p| &p.scope == scope);
             plugins

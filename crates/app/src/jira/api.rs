@@ -1,6 +1,6 @@
 //! What other verticals and tests call on `jira`.
 
-use detached_core::tracker::{Issue, TrackerSource, Transition, branch_name, issue_brief};
+use detached_core::tracker::{Issue, TrackerSource, branch_name, issue_brief};
 use gpui_kit::{App, AppContext, Focusable, SharedString, Window};
 use kernel::activity::{Level, Notice};
 use kernel::calls::{JiraEdit, Scope};
@@ -11,6 +11,7 @@ use crate::pages::{self, Work};
 pub(crate) use super::chip::{JiraKeyCache, issue_chip};
 use super::view::IssueView;
 pub use super::view::JiraView;
+pub(crate) use detached_core::tracker::transition_target;
 
 /// New work on an issue: its text and a branch named after it.
 pub(crate) fn new_work(issue: &Issue) -> Work {
@@ -29,16 +30,6 @@ pub fn open_issue(key: String, source: Option<TrackerSource>, window: &mut Windo
     let focus = view.focus_handle(cx);
     crate::window::sink(window, cx);
     pages::push_over(title, view.into(), Some(focus), window, cx);
-}
-
-pub(crate) fn transition_target(source: Option<&TrackerSource>, tr: &Transition) -> String {
-    if source.is_none_or(TrackerSource::is_jira) {
-        tr.id.clone()
-    } else if !tr.to_status.is_empty() {
-        tr.to_status.clone()
-    } else {
-        tr.name.clone()
-    }
 }
 
 pub(crate) fn apply_transition(

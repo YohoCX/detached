@@ -317,15 +317,15 @@ impl Archive {
             _ => None,
         };
         let count = all.len();
-        let active = Workspace::get(cx).scope().id()
-            == &self.open.as_ref().map_or_else(
-                || Workspace::get(cx).scope().id().clone(),
-                |open| open.scope.clone(),
-            );
+        let scope = self.open.as_ref().map_or_else(
+            || Workspace::get(cx).scope().id().clone(),
+            |open| open.scope.clone(),
+        );
+        let active = Workspace::get(cx).scope().id() == &scope;
         let this = cx.weak_entity();
         let rows = list("archive.chats", count, move |n, _, cx| {
             let past = all[n].clone();
-            chat_row(n, past, active, this.clone(), cx)
+            chat_row(n, past, &scope, active, this.clone(), cx)
         });
         column()
             .size_full()
@@ -355,6 +355,7 @@ impl Archive {
 fn chat_row(
     n: usize,
     past: Past,
+    scope: &ScopeId,
     active: bool,
     this: gpui_kit::WeakEntity<Archive>,
     cx: &App,
@@ -362,7 +363,7 @@ fn chat_row(
     let folder = past.cwd.clone().unwrap_or_default();
     let about = format!(
         "{} · {} · {}",
-        crate::chat::label(&folder, cx),
+        crate::chat::label_in(scope, &folder, cx),
         crate::chat::provider(&past.provider).name,
         crate::util::ago_text((past.modified / 1000) as i64, detached_core::os::now()),
     );

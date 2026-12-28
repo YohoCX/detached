@@ -9,6 +9,7 @@ struct State {
     user: String,
     project_name: String,
     board_name: String,
+    omit_to_status: bool,
     issues: Vec<Value>,
     next_num: u32,
 }
@@ -20,6 +21,7 @@ impl State {
         let mut user = "Alice Dev".to_string();
         let mut project_name = "Engineering".to_string();
         let mut board_name = None;
+        let mut omit_to_status = false;
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -47,6 +49,9 @@ impl State {
                     if let Some(v) = args.next() {
                         board_name = Some(v);
                     }
+                }
+                "--omit-to-status" => {
+                    omit_to_status = true;
                 }
                 _ => {}
             }
@@ -99,17 +104,19 @@ impl State {
             user,
             project_name,
             board_name,
+            omit_to_status,
             issues,
             next_num: 3,
         }
     }
 
-    fn transitions() -> Value {
+    fn transitions(&self) -> Value {
+        let status = |s: &'static str| if self.omit_to_status { "" } else { s };
         json!([
-            {"id": "st_todo", "name": "Todo", "toStatus": "Todo", "toCategory": "todo"},
-            {"id": "st_prog", "name": "In Progress", "toStatus": "In Progress", "toCategory": "inProgress"},
-            {"id": "st_review", "name": "In Review", "toStatus": "In Review", "toCategory": "inProgress"},
-            {"id": "st_done", "name": "Done", "toStatus": "Done", "toCategory": "done"},
+            {"id": "st_todo", "name": "Todo", "toStatus": status("Todo"), "toCategory": "todo"},
+            {"id": "st_prog", "name": "In Progress", "toStatus": status("In Progress"), "toCategory": "inProgress"},
+            {"id": "st_review", "name": "In Review", "toStatus": status("In Review"), "toCategory": "inProgress"},
+            {"id": "st_done", "name": "Done", "toStatus": status("Done"), "toCategory": "done"},
         ])
     }
 
@@ -162,7 +169,7 @@ impl State {
                     .find(|i| i["key"].as_str() == Some(key))
                     .cloned()
                     .ok_or_else(|| format!("Issue {key} not found"))?;
-                Ok(json!({ "issue": issue, "transitions": Self::transitions() }))
+                Ok(json!({ "issue": issue, "transitions": self.transitions() }))
             }
             "tracker/boards" => {
                 let proj = params["project"].as_str();
@@ -197,7 +204,7 @@ impl State {
             "tracker/transition" => {
                 let key = params["key"].as_str().unwrap_or("");
                 let to = params["to"].as_str().unwrap_or("");
-                let trs = Self::transitions();
+                let trs = self.transitions();
                 let target = trs
                     .as_array()
                     .unwrap()
@@ -209,10 +216,15 @@ impl State {
                                 .is_some_and(|n| n.eq_ignore_ascii_case(to))
                             || t["toStatus"]
                                 .as_str()
-                                .is_some_and(|s| s.eq_ignore_ascii_case(to))
+                                .is_some_and(|s| !s.is_empty() && s.eq_ignore_ascii_case(to))
                     })
                     .ok_or_else(|| format!("Unknown transition {to:?}"))?;
-                let status = target["toStatus"].as_str().unwrap().to_string();
+                let status = target["toStatus"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| target["name"].as_str())
+                    .unwrap()
+                    .to_string();
                 let category = target["toCategory"].as_str().unwrap().to_string();
                 let issue = self
                     .issues

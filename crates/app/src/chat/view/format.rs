@@ -59,6 +59,7 @@ pub(crate) fn tool_title_in(
 pub(crate) fn tool_summary_in(
     t: &Tool,
     checkout: Option<&str>,
+    local_home: bool,
     max_chars: Option<usize>,
 ) -> String {
     let k = kind(t);
@@ -74,7 +75,11 @@ pub(crate) fn tool_summary_in(
             };
             m.saturating_sub(overhead).max(12)
         });
-        crate::util::short_text_paths(&first, checkout, budget)
+        if local_home {
+            crate::util::short_text_paths(&first, checkout, budget)
+        } else {
+            crate::util::short_text_paths_with_home(&first, checkout, None, budget)
+        }
     };
     let joined = format!("{k} {target}").trim().to_string();
     match max_chars {

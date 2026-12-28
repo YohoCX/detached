@@ -465,3 +465,39 @@ everywhere!(a_check_that_cannot_run_says_why, |place| {
     me.press("Repository's check");
     me.sees("Unavailable");
 });
+
+everywhere!(a_message_to_a_worker_names_the_worker, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| {
+        let topic = topic(sb, &["api"]);
+        common::mark_trusted(sb, &topic.repos[0]);
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    me.goes_to("Retry payments");
+    me.sees("What should we work on");
+    let repo = topic.trees[0].display().to_string();
+    let act = |action: &str, args| {
+        let act = json!({"action": action, "args": args}).to_string();
+        format!("act {}", act.replace(';', "\\u003b"))
+    };
+    let work = act(
+        "work",
+        json!({"repo": repo, "brief": "Index the files\nfake: wait gate; say Indexed"}),
+    );
+    me.types(&format!("Share it out\nfake: {work}; say Shared"));
+    me.key("enter");
+    me.hears("Shared");
+    me.sees("1 at work");
+    let file = me.sb.state.data_dir.join("messages.json");
+    let worker = me.until("worker dispatch was not saved", |_| {
+        let raw = fs::read_to_string(&file).ok()?;
+        let saved: detached_core::inbox::Saved = serde_json::from_str(&raw).ok()?;
+        saved.dispatches.keys().next().cloned()
+    });
+    let send = act("send", json!({"to": worker, "text": "Check edge cases"}));
+    me.says(&format!("Nudge it\nfake: {send}; say Nudged"));
+    me.hears("Nudged");
+    me.sees("To Worker · Index the files: Check edge cases");
+    fs::write(me.sb.path("claude/gate"), "").unwrap();
+});

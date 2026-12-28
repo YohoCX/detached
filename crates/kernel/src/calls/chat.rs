@@ -190,7 +190,7 @@ pub struct Attachment {
 }
 
 pub const IMAGE_MAX: usize = 5 << 20;
-const TEXT_MAX: usize = 100_000;
+pub const TEXT_MAX: usize = 100_000;
 
 impl Attachment {
     pub fn load(path: &Path, repos: &[String]) -> Result<Self> {
@@ -201,7 +201,7 @@ impl Attachment {
         if !metadata.is_file() {
             return Err(Error::Other("Not a file".into()));
         }
-        let size = metadata.len() as usize;
+        let mut size = metadata.len() as usize;
         let mime = match path
             .extension()
             .and_then(|e| e.to_str())
@@ -234,6 +234,7 @@ impl Attachment {
                 path: path.into(),
                 text: if size <= TEXT_MAX {
                     let data = read(TEXT_MAX)?;
+                    size = size.max(data.len());
                     (data.len() <= TEXT_MAX && !data[..data.len().min(8192)].contains(&0))
                         .then(|| String::from_utf8(data).ok())
                         .flatten()

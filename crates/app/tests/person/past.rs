@@ -420,3 +420,85 @@ fn alerts_an_older_version_had_turned_off_stay_off() {
     me.opens_settings("General", "Alerts");
     me.has_set("Tell me", "When I am needed");
 }
+
+#[test]
+fn past_chats_keep_their_mission_name_and_remote_paths() {
+    let me = &mut crate::work::begins_to(
+        Place::OtherWorkspace,
+        "Retry payments\nfake: say Payments wait",
+        "{}",
+    );
+    me.hears("Payments wait");
+    me.menu_of("Retry payments");
+    me.press("Archive");
+    me.sees("Retry payments is in History");
+    me.key("secondary-o");
+    me.press("Default");
+    me.comes_to("still in Work", |l| l.buttons("Default") > 0);
+    me.goes_to("History");
+    me.press("Retry payments");
+    me.sees("Payments wait");
+    me.sees("Claude Agent · Retry payments");
+
+    let me = &mut crate::work::begins_to(
+        Place::OtherMachine,
+        "Retry payments\nfake: say Payments wait",
+        "{}",
+    );
+    me.hears("Payments wait");
+    me.menu_of("Retry payments");
+    me.press("Archive");
+    me.sees("Retry payments is in History");
+    let remote_file = std::env::home_dir().map(|home| home.join("remote-only").join("config.toml"));
+    if let Some(remote_file) = &remote_file {
+        let projects = me.sb.path("claude/projects");
+        let kept = me.until("transcript file not written", |_| {
+            fs::read_dir(&projects)
+                .ok()?
+                .flatten()
+                .flat_map(|dir| {
+                    fs::read_dir(dir.path())
+                        .ok()
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                })
+                .map(|file| file.path())
+                .find(|path| path.extension().is_some_and(|e| e == "jsonl"))
+        });
+        let mut lines = fs::read_to_string(&kept).unwrap();
+        let last: Value = serde_json::from_str(lines.lines().last().unwrap()).unwrap();
+        let session = last["sessionId"].clone();
+        let mut before = last["uuid"].clone();
+        for (role, uuid, content) in [
+            (
+                "assistant",
+                "read-tool",
+                json!([{"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": remote_file}}]),
+            ),
+            (
+                "user",
+                "read-result",
+                json!([{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]),
+            ),
+        ] {
+            let row = json!({
+                "type": role, "uuid": uuid, "parentUuid": before, "sessionId": session,
+                "message": {"role": role, "content": content}
+            });
+            lines.push_str(&format!("{row}\n"));
+            before = json!(uuid);
+        }
+        fs::write(&kept, lines).unwrap();
+    }
+    me.goes_to("History");
+    me.press("Retry payments");
+    me.sees("Payments wait");
+    me.sees("Claude Agent · Retry payments");
+    if let Some(remote_file) = &remote_file {
+        me.press("Worked");
+        let expected = format!("Read {}", remote_file.display());
+        me.sees(&expected);
+        me.sees_no("~/remote-only");
+    }
+}

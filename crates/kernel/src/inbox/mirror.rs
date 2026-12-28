@@ -1,10 +1,10 @@
 //! The messages of another machine as they come over the link.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use detached_core::error::Result;
-use detached_core::inbox::{Inbox, Saved};
+use detached_core::inbox::{ActiveCouncil, Dispatch, Inbox, Saved, Watched};
 use gpui::{App, Context, Entity};
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +12,46 @@ use super::{Messages, View};
 use crate::calls::{ScopeId, invalid};
 use crate::remote::changes;
 use crate::session::{self, Session};
+use crate::workspace::Workspace;
+
+pub(super) fn dispatches(
+    all: &HashMap<String, Dispatch>,
+    ids: &HashSet<String>,
+) -> HashMap<String, Dispatch> {
+    all.iter()
+        .filter(|(id, d)| ids.contains(*id) || ids.contains(&d.conductor))
+        .map(|(id, d)| (id.clone(), d.clone()))
+        .collect()
+}
+
+pub(super) fn councils(
+    all: &HashMap<String, ActiveCouncil>,
+    scope: &ScopeId,
+    ids: &HashSet<String>,
+) -> HashMap<String, ActiveCouncil> {
+    all.iter()
+        .filter(|(_, c)| {
+            c.workspace == scope.workspace || c.askers.iter().any(|id| ids.contains(id))
+        })
+        .map(|(id, c)| (id.clone(), c.clone()))
+        .collect()
+}
+
+pub(super) fn watches(
+    all: &HashMap<u64, Watched>,
+    scope: &ScopeId,
+    ids: &HashSet<String>,
+    cx: &App,
+) -> HashMap<u64, Watched> {
+    all.iter()
+        .filter(|(_, w)| {
+            ids.contains(&w.watcher)
+                || w.workspace == scope.workspace
+                || Workspace::get(cx).repo_in(scope, &w.repo).is_some()
+        })
+        .map(|(&id, w)| (id, w.clone()))
+        .collect()
+}
 
 /// What moved in a `View`: its inboxes and workers one by one, all else at once.
 #[derive(Default, Serialize, Deserialize)]
@@ -37,6 +77,9 @@ impl View {
         let (new, old) = (&self.saved, &before.saved);
         let rest = self.watches != before.watches
             || self.workers != before.workers
+            || new.dispatches != old.dispatches
+            || new.councils != old.councils
+            || new.watches != old.watches
             || new.groups != old.groups
             || new.wake != old.wake;
         let mut words = BTreeMap::new();
@@ -49,6 +92,9 @@ impl View {
         Patch {
             rest: rest.then(|| View {
                 saved: Saved {
+                    dispatches: new.dispatches.clone(),
+                    councils: new.councils.clone(),
+                    watches: new.watches.clone(),
                     groups: new.groups.clone(),
                     wake: new.wake.clone(),
                     ..Saved::default()

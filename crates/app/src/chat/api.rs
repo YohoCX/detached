@@ -13,7 +13,7 @@ pub(crate) use super::tabs::{
     alert_ended, alert_waiting, attach_external_doc, chat_place, ensure_session_chat, observe_open,
     session_primary, visibility,
 };
-pub use super::tabs::{find, forget, label, live, name_of, open};
+pub use super::tabs::{find, forget, label, label_in, live, name_of, open};
 pub(crate) use super::view::{
     AskPicks, ask_card, doing_now, entry_online, entry_summary, last_words, tool_summary_in,
     tool_title_in,

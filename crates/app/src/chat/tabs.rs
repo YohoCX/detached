@@ -48,16 +48,35 @@ pub(crate) fn visibility(shown: &[(String, u32)], cx: &mut App) {
     }
 }
 
-/// A chat's place by name: the repo's, or the folder's with a slash.
-pub fn label(path: &str, cx: &App) -> String {
-    if let Some(name) = session_place(path, cx) {
+/// A chat's place by name in `scope`: the mission's, the repo's, or the folder's with a slash.
+pub fn label_in(scope: &ScopeId, path: &str, cx: &App) -> String {
+    if let Some(name) = session_place_in(scope, path, cx) {
         return name;
     }
-    Workspace::get(cx)
-        .session_repos()
+    let w = Workspace::get(cx);
+    if scope == w.scope().id()
+        && let Some(r) = w.session_repos().iter().find(|r| r.path == path)
+    {
+        return r.name.clone();
+    }
+    let origin = w
+        .sessions_in(scope)
         .iter()
-        .find(|r| r.path == path)
-        .map_or_else(|| repo_label(path, path, cx), |r| r.name.clone())
+        .flat_map(|s| &s.members)
+        .find(|m| m.path == path)
+        .map_or(path, |m| m.repo.as_str());
+    w.repos_in(scope)
+        .iter()
+        .find(|r| r.path == origin)
+        .map_or_else(
+            || format!("{}/", crate::util::folder_name(path)),
+            |r| r.name.clone(),
+        )
+}
+
+/// A chat's place by name: the repo's, or the folder's with a slash.
+pub fn label(path: &str, cx: &App) -> String {
+    label_in(Workspace::get(cx).scope().id(), path, cx)
 }
 
 pub(super) fn archived(chat: &Entity<Chat>, cx: &App) -> bool {
@@ -302,18 +321,34 @@ pub(super) fn place_in(repo: &str, set: Option<&Workset>, cx: &App) -> String {
 }
 
 fn session_place(repo: &str, cx: &App) -> Option<String> {
-    if !Workspace::get(cx).scope().id().is_local() {
-        return None;
-    }
-    let (ws, id) = sessions::chat_owner(kernel::core(cx), repo)?;
-    Some(session_workset(ws, id, cx).map_or_else(|| "Mission".into(), |s| s.name.clone()))
+    session_place_in(Workspace::get(cx).scope().id(), repo, cx)
 }
 
-fn session_workset<'a>(ws: &str, id: &str, cx: &'a App) -> Option<&'a Workset> {
-    let w = Workspace::get(cx);
-    w.sessions()
+fn session_owner<'a>(scope: &ScopeId, repo: &'a str, cx: &App) -> Option<(ScopeId, &'a str)> {
+    if scope.is_local() {
+        let (ws, id) = sessions::chat_owner(kernel::core(cx), repo)?;
+        Some((ScopeId::local(ws.to_owned()), id))
+    } else {
+        Some((scope.clone(), remote_chat_owner(scope, repo)?))
+    }
+}
+
+fn session_place_in(scope: &ScopeId, repo: &str, cx: &App) -> Option<String> {
+    let (owner, id) = session_owner(scope, repo, cx)?;
+    let name = Workspace::get(cx)
+        .sessions_in(&owner)
         .iter()
-        .find(|s| w.id() == Some(ws) && s.id == id)
+        .find(|s| s.id == id)
+        .map_or("Mission", |s| s.name.as_str());
+    Some(name.to_owned())
+}
+
+fn remote_chat_owner<'a>(scope: &ScopeId, path: &'a str) -> Option<&'a str> {
+    let parts: Vec<_> = path.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+    let [.., "workspaces", ws, "sessions", id, "chats", _] = parts.as_slice() else {
+        return None;
+    };
+    (*ws == scope.workspace && *id != MAIN).then_some(*id)
 }
 
 fn repo_label(repo: &str, path: &str, cx: &App) -> String {
@@ -393,27 +428,36 @@ pub fn name_of(id: &str, cx: &App) -> String {
     if let Some((repo, n, chat)) = chat {
         return named(repo, n, &chat, cx);
     }
-    let worker = kernel::session::all(cx).find(|s| {
-        let s = s.read(cx);
-        s.is_worker() && s.id.as_deref() == Some(id)
-    });
-    match worker {
-        Some(s) => {
-            let items = &s.read(cx).items;
-            let task = items.iter().find_map(kernel::session::Item::asked);
-            let mut lines = task.unwrap_or_default().lines().map(str::trim);
-            // A plan step's brief opens with an "Item" heading over the item's text.
-            let topic = match lines.find(|l| !l.is_empty()) {
-                Some("Item") => lines.find(|l| !l.is_empty()),
-                line => line,
-            };
-            topic.map_or_else(
-                || "Worker".into(),
-                |t| format!("Worker · {}", first_line(t)),
-            )
-        }
-        None => id.chars().take(8).collect(),
+    let scope = Workspace::get(cx).scope().id();
+    let worker = kernel::inbox::workers(scope, cx).find(|s| s.read(cx).id.as_deref() == Some(id));
+    let task = worker
+        .as_ref()
+        .and_then(|s| {
+            s.read(cx)
+                .items
+                .iter()
+                .find_map(kernel::session::Item::asked)
+        })
+        .or_else(|| {
+            kernel::inbox::Messages::in_scope(scope, cx)?
+                .saved
+                .dispatches
+                .get(id)
+                .map(|d| d.brief.as_str())
+        });
+    if worker.is_some() || task.is_some() {
+        let mut lines = task.unwrap_or_default().lines().map(str::trim);
+        // A plan step's brief opens with an "Item" heading over the item's text.
+        let topic = match lines.find(|l| !l.is_empty()) {
+            Some("Item") => lines.find(|l| !l.is_empty()),
+            line => line,
+        };
+        return topic.map_or_else(
+            || "Worker".into(),
+            |t| format!("Worker · {}", first_line(t)),
+        );
     }
+    id.chars().take(8).collect()
 }
 
 pub(crate) fn tab_title(repo: &str, n: u32, cx: &App) -> SharedString {
@@ -425,10 +469,9 @@ pub(crate) fn tab_title(repo: &str, n: u32, cx: &App) -> SharedString {
 }
 
 pub(crate) fn title_with_topic(repo: &str, topic: Option<&str>, cx: &App) -> SharedString {
-    let mission = (Workspace::get(cx).scope().id().is_local())
-        .then(|| sessions::chat_owner(kernel::core(cx), repo))
-        .flatten()
-        .and_then(|(ws, id)| session_workset(ws, id, cx))
+    let w = Workspace::get(cx);
+    let mission = session_owner(w.scope().id(), repo, cx)
+        .and_then(|(owner, id)| w.sessions_in(&owner).iter().find(|s| s.id == id))
         .filter(|set| set.tab_only());
     match (mission, topic) {
         (Some(set), topic) if set.name != sessions::NEW_MISSION || topic.is_none() => {

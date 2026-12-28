@@ -313,3 +313,27 @@ fn trusted_anew(place: Place) {
     me.press("Not now");
     me.sees_no("Hook Stop");
 }
+
+everywhere!(
+    a_waiting_worker_is_named_by_its_brief_in_the_lead_s_chat,
+    |place| {
+        let words = "Retry payments\nfake: say Payments wait";
+        let me = &mut begins_over(place, words, "{}", common::mark_trusted);
+        me.sees("Payments wait");
+        let api = me.tree("feature/mission");
+        let brief = "Clean containers\nfake: bash docker stop foreign-redis; say Clean done";
+        let act = json!({"action": "work", "args": {"repo": api, "brief": brief}});
+        let act = act.to_string().replace(';', "\\u003b");
+        me.says(&format!("Clean\nfake: act {act}; say Clean given"));
+        me.hears("Clean given");
+        me.sees("Stop the container foreign-redis");
+        if me.stands_still().buttons("Hide the panel") > 0 {
+            me.press("Hide the panel");
+        }
+        me.comes_to("the panel stayed open", |l| l.buttons("Show the panel") > 0);
+        let look = me.stands_still();
+        assert!(look.answers("Clean containers"), "{}", look.describe());
+        me.press("Not now");
+        me.sees_no("Not now");
+    }
+);

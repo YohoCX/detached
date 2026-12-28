@@ -1226,6 +1226,20 @@ impl Person {
         self.has_the_line_again();
     }
 
+    /// The other machine tells from now on that its build is `build`.
+    pub fn runs_build_there(&mut self, build: &str) {
+        self.loses_the_line();
+        *self.host.as_ref().unwrap().line.build.borrow_mut() = Some(build.into());
+        self.has_the_line_again();
+        common::wait_until(&mut self.cx, |cx| {
+            cx.read(|cx| {
+                Remote::all(cx)
+                    .into_iter()
+                    .all(|r| r.read(cx).state() == &kernel::remote::LinkState::Online)
+            })
+        });
+    }
+
     /// Opens `files` with the app from outside, as the Finder does.
     pub fn is_handed(&mut self, files: &[PathBuf]) {
         let files = files.to_vec();

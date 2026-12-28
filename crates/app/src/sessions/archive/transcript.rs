@@ -171,7 +171,12 @@ impl Transcript {
                 cx.notify();
             }));
         let step = |(at, tool): (usize, &Tool)| {
-            let title = crate::chat::tool_summary_in(tool, Some(&self.chat.repo), None);
+            let title = crate::chat::tool_summary_in(
+                tool,
+                Some(&self.chat.repo),
+                self.scope.id().is_local(),
+                None,
+            );
             let output = tool.output_text();
             let output = output.lines().take(OUTPUT_LINES).collect::<Vec<_>>();
             column()
@@ -264,7 +269,7 @@ impl Past {
 impl Render for Past {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let agent = self.transcript.read(cx).provider.name;
-        let folder = crate::chat::label(&self.chat.repo, cx);
+        let folder = crate::chat::label_in(self.scope.id(), &self.chat.repo, cx);
         let about = [
             Some(agent.to_owned()),
             Some(folder),

@@ -214,6 +214,29 @@ pub struct JiraTransition {
     pub to_category: StatusCategory,
 }
 
+impl JiraTransition {
+    /// Target status name, falling back to the transition name when a plugin omits it.
+    pub fn target_status(&self) -> &str {
+        if self.to_status.is_empty() {
+            &self.name
+        } else {
+            &self.to_status
+        }
+    }
+}
+
+/// Transition target sent to a tracker: Jira uses the transition id; plugins use status or name.
+pub fn transition_target(
+    source: Option<&crate::tracker::TrackerSource>,
+    tr: &JiraTransition,
+) -> String {
+    if source.is_none_or(crate::tracker::TrackerSource::is_jira) {
+        tr.id.clone()
+    } else {
+        tr.target_status().to_owned()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum JiraBoardType {

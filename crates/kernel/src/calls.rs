@@ -39,7 +39,7 @@ mod worksets;
 
 pub use chat::{
     ArchiveHistory, AskAnswer, Attachment, ChatAction, ChatQuery, ChatRef, EARLIER, Earlier,
-    HistoryEdit, IMAGE_MAX, OpenChat, Start,
+    HistoryEdit, IMAGE_MAX, OpenChat, Start, TEXT_MAX,
 };
 pub use council::{CouncilAction, CouncilRef};
 pub use detached_core::git::diff::TextWrite;
@@ -250,6 +250,15 @@ impl Scope {
         let connection = self.connection().ok().flatten();
         // level 1 holds the 0.11.3 baseline; newer calls ask for their own level.
         connection.is_some_and(|c| c.version.level < 1)
+    }
+
+    /// Detached's version on this scope's machine, falling back to this build.
+    pub fn app_version(&self) -> detached_core::adapters::Version {
+        self.connection()
+            .ok()
+            .flatten()
+            .and_then(|c| c.version.build.parse().ok())
+            .unwrap_or_else(detached_core::adapters::app_version)
     }
 
     pub(crate) fn stamp(&self) -> Option<Option<Ticket>> {

@@ -210,9 +210,9 @@ pub(crate) fn capture(scope: &ScopeId, transcripts: &mut session::Transcripts, c
     View {
         plans: [],
         saved: Saved {
-            dispatches: HashMap::new(),
-            councils: HashMap::new(),
-            watches: HashMap::new(),
+            dispatches: mirror::dispatches(&local.saved.dispatches, &ids),
+            councils: mirror::councils(&local.saved.councils, scope, &ids),
+            watches: mirror::watches(&local.saved.watches, scope, &ids, cx),
             groups: local.saved.groups.clone(),
             inboxes: local
                 .saved

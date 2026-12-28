@@ -497,6 +497,73 @@ fn a_plugin_of_the_catalog_is_updated_after_a_yes() {
 }
 
 #[test]
+fn the_catalog_of_another_machine_uses_its_version() {
+    let catalog = Fixture::new();
+    let entry = |id, name, version, min_app: &str| {
+        let text = format!(
+            "detached = 2\nid = \"{id}\"\nname = \"{name}\"\nversion = \"{version}\"\n\n\
+             [[tabs]]\nid = \"rows\"\ntitle = \"Rows\"\nsource = [\"echo\", \"[]\"]\n"
+        );
+        let mut entry = catalog.entry(
+            id,
+            name,
+            "Shows rows",
+            version,
+            &[("plugin.toml", text.as_bytes())],
+        );
+        entry.min_app = min_app.parse().unwrap();
+        entry
+    };
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    let (url, key) = (catalog.url(), catalog.key.clone());
+    me.over_there(|me| {
+        me.cx
+            .update(|_, cx| cx.set_global(CatalogSource { url, key }));
+    });
+    catalog.publish(1, &[entry("demo", "Demo", "0.1.0", "0.10.0")]);
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.press("Open the Catalog");
+    me.press("Install");
+    me.press("Allow");
+    me.sees_no("Allow Demo");
+    me.sees("On, 0.1.0");
+
+    let local = detached_core::adapters::app_version().to_string();
+    catalog.publish(
+        2,
+        &[
+            entry("compat", "Compat", "0.1.0", "0.10.0"),
+            entry("demo", "Demo", "0.1.0", "0.10.0"),
+            entry("demo", "Demo", "0.2.0", &local),
+            entry("future", "Future", "1.0.0", "9.0.0"),
+        ],
+    );
+    me.runs_build_there("0.10.0");
+    me.goes_to("Catalog");
+    me.press("Refresh");
+    me.sees("Compat");
+    me.sees("0.1.0. Shows rows");
+    me.sees_no("0.2.0. Shows rows");
+    me.sees_no("Update");
+    me.sees_no("Future");
+    me.goes_to("Installed");
+    me.sees("Demo");
+    me.sees_no("0.2.0 is out");
+    me.sees_no("Update");
+
+    me.runs_build_there("9.0.0");
+    me.goes_to("Catalog");
+    me.sees("Future");
+    me.sees("1.0.0. Shows rows");
+    me.sees("0.2.0. Shows rows");
+    me.sees("Update");
+    me.goes_to("Installed");
+    me.sees("0.2.0 is out");
+    me.sees("Update");
+}
+
+#[test]
 fn a_plugin_that_broke_can_still_be_mended_or_removed() {
     let me = &mut Person::at(Place::Here, |sb| {
         common::pushed(sb, "api");

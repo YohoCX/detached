@@ -270,10 +270,18 @@ everywhere!(a_new_request_moves_its_issue_when_one_asks, |place| {
 
 /// Puts in the plugin of a tracker with the issues `ENG-1` and `ENG-2`.
 fn plugin(sb: &Sandbox, id: &str, name: &str, scope: &Scope) -> Plugin {
+    plugin_args(sb, id, name, scope, &[])
+}
+
+fn plugin_args(sb: &Sandbox, id: &str, name: &str, scope: &Scope, args: &[&str]) -> Plugin {
     let dir = sb.path(id);
     let bin = format!("fake_tracker{EXE_SUFFIX}");
+    let run: Vec<_> = std::iter::once(format!("./{bin}"))
+        .chain(args.iter().map(|a| (*a).to_owned()))
+        .collect();
     let is = format!(
-        "detached = 2\nid = \"{id}\"\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[tracker]\nrun = [\"./{bin}\"]\n"
+        "detached = 2\nid = \"{id}\"\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[tracker]\nrun = {}\n",
+        json!(run)
     );
     common::write(&dir, [("plugin.toml", is)]);
     fs::copy(fake_tracker(), dir.join(&bin)).unwrap();
@@ -370,4 +378,29 @@ fn a_board_rolls_one_way_at_a_time() {
     assert_eq!((aside.x < at.x, aside.y), (true, down.y));
     me.press("More columns");
     me.sees("Extra 4");
+}
+
+#[test]
+fn an_agent_moves_an_issue_whose_tracker_omits_target_status() {
+    let words = r#"Close it
+fake: act {"action": "tracker", "args": {"op": "transition", "key": "ENG-1", "to": "Done"}}; say Moved"#;
+    let me = &mut begins_over(Place::Here, words, "{}", |sb, _| {
+        common::step_by_step(sb);
+        let p = plugin_args(
+            sb,
+            "linear",
+            "Linear",
+            &Scope::Global,
+            &["--omit-to-status"],
+        );
+        plugins::set_on(&sb.state, &p, true).unwrap();
+    });
+    me.sees("Move ENG-1 from In Progress to Done");
+    me.press("Update");
+    me.hears("Moved");
+    me.goes_to("More");
+    me.goes_to("Issues");
+    me.sees("Fix PTY leak");
+    me.press("Board");
+    me.sees("PTY leak (Done)");
 }
