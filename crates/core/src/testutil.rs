@@ -331,7 +331,7 @@ pub fn scaled(limit: Duration) -> Duration {
 }
 
 /// Polls `done` until it holds, failing with `what` after a scaled 15 s.
-pub fn eventually(what: &str, done: impl Fn() -> bool) {
+pub fn eventually(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + scaled(Duration::from_secs(15));
     while !done() {
         assert!(Instant::now() < deadline, "{what}");

@@ -204,29 +204,33 @@ mod tests {
         );
     }
 
-    /// A shell in `dir` that runs `script`, once it has written a line; the line.
-    fn shell(dir: &std::path::Path, script: &str) -> (pty::Spawned, Session, String) {
+    /// A shell in `dir` that runs `script`, once it has written a line; the line. All else it
+    /// writes is read too: macOS keeps a program that exits until its terminal is empty.
+    fn shell(
+        dir: &std::path::Path,
+        script: &str,
+    ) -> (pty::Pty, Box<dyn pty::Child + Send + Sync>, Session, String) {
         use std::io::{BufRead, BufReader};
         let mut command = CommandBuilder::new("/bin/sh");
         command.cwd(dir);
         command.args(["-c", script]);
-        let mut run = pty::spawn(command, PtySize::default()).unwrap();
+        let run = pty::spawn(command, PtySize::default()).unwrap();
+        let mut reader = BufReader::new(run.reader);
         let mut line = String::new();
-        BufReader::new(&mut run.reader)
-            .read_line(&mut line)
-            .unwrap();
+        reader.read_line(&mut line).unwrap();
+        std::thread::spawn(move || std::io::copy(&mut reader, &mut std::io::sink()));
         let session = Session::new(run.child.process_id().unwrap());
-        (run, session, line.trim().into())
+        (run.pty, run.child, session, line.trim().into())
     }
 
     #[test]
     fn a_program_whose_terminal_closes_has_time_to_end_its_work() {
         let dir = tempfile::tempdir().unwrap();
         let script = "trap 'sleep 0.4; printf saved > result; exit 0' HUP; \
-            echo ready; while :; do sleep 0.05; done";
-        let (mut run, session, _) = shell(dir.path(), script);
+            sleep 60 & echo ready; wait; sleep 60";
+        let (_pty, mut child, session, _) = shell(dir.path(), script);
         session.terminate(crate::proc::GRACE);
-        assert!(run.child.wait().unwrap().success());
+        crate::testutil::eventually("the shell ends", || child.try_wait().unwrap().is_some());
         let saved = std::fs::read_to_string(dir.path().join("result"));
         assert_eq!(saved.unwrap(), "saved");
     }
@@ -236,10 +240,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let script = "(trap '' HUP; touch ready; exec sleep 60) >/dev/null 2>&1 & \
             until [ -e ready ]; do :; done; echo $!";
-        let (mut run, session, pid) = shell(dir.path(), script);
+        let (_pty, mut child, session, pid) = shell(dir.path(), script);
         let pid = pid.parse().unwrap();
         session.before_reap();
-        run.child.wait().unwrap();
+        crate::testutil::eventually("the shell ends", || child.try_wait().unwrap().is_some());
         assert!(crate::testutil::alive(pid));
         // SAFETY: the test's own process.
         unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
