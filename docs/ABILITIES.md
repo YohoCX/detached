@@ -334,6 +334,7 @@ of [the screens](SCREENS.md).
 - A plugin acts and answers in the search: `person::plugins::a_plugin_acts_and_answers_in_the_search`
 - The values a process or a terminal gets are kept: `person::processes::a_process_gets_the_values_of_its_environment`
 - What went wrong in the app is read, copied and cleared: `person::around::what_went_wrong_is_in_the_log`
+- The file with the log of the app is found, on the machine that wrote it: `person::around::the_log_file_is_found_on_the_machine_that_wrote_it`
 - The version of git that Detached runs is seen: `person::updates::an_update_comes_when_one_says_so_and_tells_what_it_ends`
 - A restart for an update names first what it ends: `person::updates::an_update_comes_when_one_says_so_and_tells_what_it_ends`
 - An update is installed by the restart: `person::updates::an_update_comes_when_one_says_so_and_tells_what_it_ends`

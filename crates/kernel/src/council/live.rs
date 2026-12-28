@@ -12,7 +12,7 @@ use detached_core::adapters::Provider;
 use detached_core::council::marks;
 use detached_core::council::mode::Stage;
 use detached_core::council::record::{self, Ending, Event, State};
-use detached_core::council::run::{Prepared, Start};
+use detached_core::council::run::{Over, Prepared, Start};
 use detached_core::error::Result;
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
@@ -492,7 +492,13 @@ impl Council {
             (_, Some(_)) if !agent_asked => (Level::Info, format!("ended. {}", ended(&self.state))),
             _ => return,
         };
-        let text = format!("{} {how}", self.title());
+        // The log is written to a file, and a question is a prompt.
+        let over = match &self.start.over {
+            Over::Question(_) => &Over::Branch,
+            over => over,
+        };
+        let title = summary::title_parts(&self.start.mode, &self.start.branch, over);
+        let text = format!("{title} {how}");
         Activity::global(cx).update(cx, |a, cx| a.record(level, text, cx));
     }
 

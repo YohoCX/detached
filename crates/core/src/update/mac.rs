@@ -139,7 +139,10 @@ fn recover(app: &Path) -> Result<bool> {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => {
-            eprintln!("Could not clean up the previous update: {e}");
+            crate::logger::again(
+                "update",
+                format!("Could not clean up the previous update: {e}"),
+            );
             return Ok(restored);
         }
     }

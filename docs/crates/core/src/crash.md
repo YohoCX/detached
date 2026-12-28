@@ -13,7 +13,7 @@ Records Rust panics and native crashes in `<config>/crashes/` so the next start 
 
 ## Public API
 
-- `save(config_dir, info)` writes a panic report with a backtrace; it never panics.
+- `save(config_dir, info)` writes a panic report with a backtrace, and a line to the log file; it never panics.
 - `newest(config_dir)` returns the newest report (names are UTC times).
 - `install(config_dir)`, Linux and macOS: recovers a native marker, installs fatal signal handlers.
 - `kernel::crash::check(cx)` notifies once per new report.

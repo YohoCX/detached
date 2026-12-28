@@ -95,12 +95,9 @@ fn install_inner(service: bool, cx: &mut App) {
                 .try_global::<Transport>()
                 .and_then(|t| {
                     t.host.try_lock().and_then(|g| {
-                        g.as_ref().map(|link| {
-                            (
-                                Some(link.id().to_string()),
-                                net_endpoint(link.network_report()),
-                            )
-                        })
+                        let link = g.as_ref()?;
+                        let id = link.id().to_string();
+                        Some((Some(id), net_endpoint(link.network_report())))
                     })
                 })
                 .unwrap_or_default();
@@ -109,6 +106,7 @@ fn install_inner(service: bool, cx: &mut App) {
                 version: Version::current().build,
                 service_active: service,
                 network,
+                ..HostInfo::default()
             }
         },
         cx,
@@ -341,7 +339,8 @@ fn no_relays() -> Relays {
 }
 
 fn other(error: impl std::fmt::Display) -> Error {
-    Error::Other(error.to_string())
+    // With what it came from, which `anyhow` leaves out otherwise.
+    Error::Other(format!("{error:#}"))
 }
 
 fn report(error: &Error, cx: &mut App) {

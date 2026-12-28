@@ -119,7 +119,9 @@ mod combined {
                 match self.keys.read(&account) {
                     Ok(Some(token)) => drop(all.insert(account, token)),
                     Ok(None) => {}
-                    Err(e) => eprintln!("Keychain: skipped {account}: {e}"),
+                    Err(e) => {
+                        crate::logger::again("app", format!("Keychain: skipped {account}: {e}"))
+                    }
                 }
             }
             if !all.is_empty() {
@@ -169,7 +171,7 @@ mod combined {
             if load_error.is_none()
                 && let Err(e) = self.change(|items| drop(items.insert(id.into(), token.clone())))
             {
-                eprintln!("Keychain: {e}");
+                crate::logger::again("app", format!("Keychain: {e}"));
             }
             Ok(Some(token))
         }

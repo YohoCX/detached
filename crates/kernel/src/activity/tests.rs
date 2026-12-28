@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
+use detached_core::logger;
 use gpui::TestAppContext;
 
 use super::*;
@@ -330,6 +331,18 @@ fn actionable_info_notice_is_logged_while_plain_info_is_not(cx: &mut TestAppCont
             },
             cx,
         );
+        let back = ToastAction::BringBack {
+            scope: ScopeId::local("w".into()),
+            id: "m".into(),
+        };
+        a.notify(
+            Notice {
+                title: "Words of a prompt is in History".into(),
+                action: Some(("Undo".into(), back)),
+                ..Notice::default()
+            },
+            cx,
+        );
         a.notify(
             Notice {
                 level: Level::Info,
@@ -415,21 +428,24 @@ fn notices_cap_at_50_dropping_the_oldest(cx: &mut TestAppContext) {
 #[gpui::test]
 fn log_persists_last_200_with_secrets_redacted_across_restart(cx: &mut TestAppContext) {
     let (_dir, activity) = boot(cx);
-    crate::wait_until(cx, |cx| Activity::global(cx).read(cx).log_saved());
+    crate::wait_until(cx, |cx| Activity::global(cx).read(cx).log_loaded());
     let state = cx.read(|cx| crate::core(cx).clone());
     activity.update(cx, |a, cx| {
         a.say("Auth failed: Bearer super-secret-token-9999", true, cx);
     });
-    crate::wait_until(cx, |cx| Activity::global(cx).read(cx).log_saved());
 
-    let disk = std::fs::read_to_string(app_log::path(&state.data_dir)).unwrap();
+    logger::flush();
+    let disk = std::fs::read_to_string(logger::path(&state.data_dir)).unwrap();
     assert!(!disk.contains("super-secret-token-9999"), "{disk}");
     assert!(disk.contains("Bearer [redacted]"), "{disk}");
 
+    // The next start reads what was said in a millisecond before its own.
+    let said = os::now_ms();
+    crate::wait_until(cx, |_| os::now_ms() > said);
     cx.update(|cx| crate::init(state, cx));
     crate::wait_until(cx, |cx| {
         let a = Activity::global(cx).read(cx);
-        a.log_saved() && !a.log.is_empty()
+        a.log_loaded() && !a.log.is_empty()
     });
     let entries = cx.read(|cx| Activity::global(cx).read(cx).log.clone());
     assert_eq!(entries.len(), 1);

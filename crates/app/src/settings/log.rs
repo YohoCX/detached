@@ -116,18 +116,17 @@ impl LogSheet {
 
 impl Render for LogSheet {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let entries: Vec<Logged> = Activity::global(cx)
-            .read(cx)
-            .log
-            .iter()
-            .rev()
-            .take(LIMIT)
-            .cloned()
-            .collect();
+        let activity = Activity::global(cx).read(cx);
+        let loaded = activity.log_loaded();
+        let entries: Vec<Logged> = activity.log.iter().rev().take(LIMIT).cloned().collect();
         let close = self.close.clone();
         let modal = sheet("settings.log.sheet", "Log", move |w, cx| close(w, cx)).wide();
         let modal = if entries.is_empty() {
-            modal.child(empty("Nothing has gone wrong."))
+            modal.child(empty(if loaded {
+                "Nothing has gone wrong."
+            } else {
+                "Loading…"
+            }))
         } else {
             let now = crate::util::now();
             let rows: Vec<_> = entries

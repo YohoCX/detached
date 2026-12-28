@@ -30,6 +30,7 @@ pub mod knowledge;
 pub mod launchd;
 pub mod limits;
 pub mod links;
+pub mod logger;
 pub mod os;
 pub mod owner;
 pub mod paths;

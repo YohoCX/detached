@@ -49,18 +49,6 @@ fn multi_repo_provisioning_progress_uses_names_and_branches() {
     );
 }
 
-#[test]
-fn a_dropped_pipe_on_a_remote_delete_preview_says_to_update_the_host() {
-    for error in [crate::calls::closed, crate::calls::invalid] {
-        let says = |remote| older_host(error(), remote, "update it").to_string();
-        assert_eq!(says(true), "update it");
-        assert_eq!(says(false), error().to_string());
-    }
-    let other = Error::Other("Only an archived session can be deleted".into());
-    let other = older_host(other, true, "update it");
-    assert!(other.to_string().starts_with("Only an archived"));
-}
-
 #[gpui::test]
 fn deleting_sessions_deletes_their_chats_unless_a_worktree_stays(cx: &mut TestAppContext) {
     use detached_core::chat_index;

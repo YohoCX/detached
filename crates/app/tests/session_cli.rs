@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 
 use detached_core::adapters::{BLOCK, CLAUDE, Config};
 use detached_core::git::testutil::Sandbox;
+use detached_core::logger;
 
 const USAGE: &str =
     "usage: detached --session <repo> [prompt] [--past | --resume <id> | --delete <id>]
@@ -171,4 +172,26 @@ fn a_missing_id_a_mistyped_flag_or_two_actions_print_the_usage_and_open_nothing(
         let (out, code) = session(&sb, args, "");
         assert_eq!((out.trim(), code), (USAGE, 2), "{args:?}");
     }
+}
+
+#[test]
+fn the_log_file_tells_the_day_without_a_word_of_the_chat() {
+    let sb = sandbox();
+    let (out, _) = session(&sb, &["say tulips"], "");
+    let id = out.split("[session] ").nth(1).unwrap().get(..8).unwrap();
+    let log = std::fs::read_to_string(logger::path(&sb.state.data_dir)).unwrap();
+    let mut rest = log.as_str();
+    for part in [
+        "info  app     Detached ",
+        " starts as one session of the console on ",
+        "info  agent   Started ",
+        &format!(" chat {id} in repo: works"),
+        &format!(" chat {id} in repo: ended"),
+        "info  app     The session ends with code 0",
+    ] {
+        let at = rest.find(part);
+        let at = at.unwrap_or_else(|| panic!("{part:?} is not next in {log}"));
+        rest = &rest[at + part.len()..];
+    }
+    assert!(!log.contains("tulips"), "{log}");
 }

@@ -202,8 +202,12 @@ impl Scope {
         name.clone_into(&mut self.name.borrow_mut());
     }
 
+    pub(crate) fn called(&self) -> String {
+        self.name.borrow().clone()
+    }
+
     pub(crate) fn away(&self) -> Error {
-        Error::Other(format!("{} cannot be reached now", self.name.borrow()))
+        Error::Other(format!("{} cannot be reached now", self.called()))
     }
 
     pub(crate) fn with_gate(mut self, gate: Gate) -> Self {

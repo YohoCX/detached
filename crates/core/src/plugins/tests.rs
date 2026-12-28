@@ -1424,6 +1424,25 @@ run = ["fake-hook", "sleep"]
         vec!["line 1", "line 2"]
     );
 
+    let said = crate::testutil::logged();
+    for duration_ms in [41, 42] {
+        let run = HookRun {
+            event: "pipeline.failed",
+            hook: "slow",
+            exit: Some(2),
+            duration_ms,
+            detail: Some("no such\nwebhook"),
+        };
+        log_hook_run(&sb.state, &Scope::Global, "hooker", run).unwrap();
+    }
+    let own = read_log(&sb.state, &Scope::Global, "hooker").unwrap();
+    assert!(
+        own.len() == 4 && own[3].ends_with("  42ms  no such webhook"),
+        "{own:?}"
+    );
+    let told = "plugin  hooker: pipeline.failed slow exit 2: no such | webhook\n";
+    assert_eq!(said().matches(told).count(), 1, "{}", said());
+
     let example = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../docs/plugins/slack-ci")
         .canonicalize()

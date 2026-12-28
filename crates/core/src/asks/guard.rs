@@ -186,7 +186,7 @@ impl Guard {
         };
         for (kind, name) in self.scene().made(begun, succeeded) {
             if let Err(e) = self.made.add(kind, name) {
-                eprintln!("what the mission made: {e}");
+                crate::logger::again("mission", format!("what the mission made: {e}"));
             }
         }
     }

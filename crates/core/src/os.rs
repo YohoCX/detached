@@ -17,6 +17,7 @@ mod sigterm;
 mod sleep;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod terminal_session;
+mod version;
 #[cfg(unix)]
 pub use dirs::ensure_private_dir;
 pub use dirs::{cache_dir, config_dir, data_dir, data_local_dir, home_dir};
@@ -29,6 +30,7 @@ pub use process::{ProcessSampler, ProcessSnapshot, ProcessTree, ProcessUsage};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use sigterm::Sigterm;
 pub use sleep::{IdleSleepInhibitor, KeepAwake};
+pub use version::version;
 
 /// Starts the child in its own process group, so `kill` takes its children too; on Windows also
 /// without a console window.

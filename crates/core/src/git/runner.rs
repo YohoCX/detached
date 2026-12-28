@@ -15,6 +15,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::story::{shown, tell};
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::os::{self, ProcessTree};
@@ -138,15 +139,17 @@ fn start_write_stop(group: u32, progress: Option<&(dyn Fn(&str) + Sync)>) -> Vec
 
 /// Runs git, and again where it died of a worktree that another git is just making.
 pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Result<Output> {
+    let start = Instant::now();
+    let early = |e: &str| e.contains("failed to read") && e.contains("/commondir: ");
+    let mut done = once(env, repo, args, kind, &opts);
     for _ in 0..10 {
-        let done = once(env, repo, args, kind, &opts)?;
-        let early = done.stderr.contains("failed to read") && done.stderr.contains("/commondir: ");
-        if done.code == 0 || !early {
-            return Ok(done);
+        if !matches!(&done, Ok(o) if o.code != 0 && early(&o.stderr)) {
+            break;
         }
         thread::sleep(TICK);
+        done = once(env, repo, args, kind, &opts);
     }
-    once(env, repo, args, kind, &opts)
+    tell(repo, args, kind, start.elapsed(), done)
 }
 
 fn command(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: &Opts) -> Command {
@@ -307,13 +310,12 @@ fn once(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: &Opts) -> Resul
         let error = match kind {
             _ if cancelled => Error::Cancelled,
             Kind::Read if start.elapsed() > READ_LIMIT => {
-                Error::Other(format!("git {} timed out after 30 s", args.join(" ")))
+                Error::Other(format!("git {} timed out after 30 s", shown(args)))
             }
-            Kind::Network if heard.elapsed() > silence => Error::Other(format!(
-                "git {} stopped: no response for {} s",
-                args.join(" "),
-                silence.as_secs()
-            )),
+            Kind::Network if heard.elapsed() > silence => {
+                let (git, secs) = (shown(args), silence.as_secs());
+                Error::Other(format!("git {git} stopped: no response for {secs} s"))
+            }
             _ => continue,
         };
         drop(rx);
