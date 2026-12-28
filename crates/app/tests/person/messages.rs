@@ -496,3 +496,45 @@ fn of_two_alike_the_one_that_is_changed_is_changed() {
     me.sees("Not sent");
     me.sees_over("You: Refunds too", "You: Refunds too and fees");
 }
+
+#[test]
+fn a_message_the_agent_has_is_not_sent_again_after_its_machine_restarts() {
+    let me = &mut begins_to(Place::OtherMachine, TALK, "{}");
+    me.sees("Payments wait");
+    me.news_is_late();
+    me.goes_to("Retry payments");
+    me.answers_are_lost(true);
+    me.types("Refunds too\nfake: say They go; first heard say ok");
+    me.key("enter");
+    me.sees("It may not have arrived");
+    me.agent_makes("heard");
+    me.answers_are_lost(false);
+    me.starts_anew_there();
+    me.goes_to("Retry payments");
+    let once = me.stands_still().times("They go");
+    me.press("Try again");
+    me.sees_no("It may not have arrived");
+    me.sees_no("Sending…");
+    assert_eq!(me.stands_still().times("They go"), once);
+    me.says("fake: say Next");
+    me.hears("Next");
+}
+
+#[test]
+fn a_message_after_one_that_did_not_arrive_stays_in_the_box() {
+    let words = "Retry payments\nfake: say Payments wait; wait gate; say They go";
+    let me = &mut begins_to(Place::OtherMachine, words, "{}");
+    me.sees("Payments wait");
+    me.calls_are_lost(true);
+    me.says("Refunds too");
+    me.sees("Sending…");
+    me.says("Then this");
+    me.waits(13);
+    me.sees("It may not have arrived");
+    me.calls_are_lost(false);
+    std::fs::write(me.sb.path("claude/gate"), "").unwrap();
+    me.hears("They go");
+    me.stands_still();
+    me.finds_written("Then this");
+    me.sees_no("You: Then this");
+}

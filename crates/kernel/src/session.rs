@@ -542,6 +542,12 @@ impl Session {
         self.prompt_states.get(receipt).copied()
     }
 
+    /// Receipts of the messages that the agent has.
+    pub(crate) fn heard(&self) -> impl Iterator<Item = &String> {
+        let sent = |(_, state): &(_, &PromptState)| **state == PromptState::Sent;
+        self.prompt_states.iter().filter(sent).map(|(id, _)| id)
+    }
+
     pub fn prompt_state_at(&self, item: usize) -> Option<PromptState> {
         self.prompt_state(self.prompt_rows.get(&item)?)
     }

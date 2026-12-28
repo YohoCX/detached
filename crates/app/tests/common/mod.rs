@@ -67,6 +67,20 @@ pub fn open_test_pipe(tx: &UnboundedSender<Pipe>) -> detached_core::error::Resul
         .map_err(|_| detached_core::error::Error::Other("Test host closed".into()))
 }
 
+/// The pulse of the link in the place of a frame that brings news.
+fn without_news(frame: Vec<u8>) -> Vec<u8> {
+    // Its length stands before a frame.
+    let Ok(mut said) = serde_json::from_slice::<serde_json::Value>(&frame[4..]) else {
+        return frame;
+    };
+    if !said["body"]["Update"].is_object() {
+        return frame;
+    }
+    said["body"] = "Pulse".into();
+    let said = said.to_string().into_bytes();
+    [&(said.len() as u32).to_be_bytes()[..], &said].concat()
+}
+
 /// The line from a client to `host`, which a test cuts and mends.
 pub struct Line {
     up: Rc<Cell<bool>>,
@@ -74,6 +88,10 @@ pub struct Line {
     pub older: Rc<Cell<bool>>,
     /// The host does not answer who asks for a shell's screen.
     pub mute: Rc<Cell<bool>>,
+    /// A link made now tells what there is, and then no news.
+    pub late: Rc<Cell<bool>>,
+    /// What the host is asked does not reach it, and nobody is told.
+    pub deaf: Rc<Cell<bool>>,
     /// The host does what it is asked, and its answers are lost on the way.
     pub one_way: Rc<Cell<bool>>,
     served: Rc<RefCell<Vec<Task<detached_core::error::Result<()>>>>>,
@@ -87,6 +105,8 @@ impl Line {
             up: Rc::new(Cell::new(true)),
             older: Rc::default(),
             mute: Rc::default(),
+            late: Rc::default(),
+            deaf: Rc::default(),
             one_way: Rc::default(),
             served: Rc::default(),
             tx: Rc::new(RefCell::new(futures::channel::mpsc::unbounded().0)),
@@ -101,10 +121,19 @@ impl Line {
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Pipe>();
         *self.tx.borrow_mut() = tx;
         let (all, old, silent) = (self.served.clone(), self.older.clone(), self.mute.clone());
-        let one_way = self.one_way.clone();
+        let (deaf, one_way) = (self.deaf.clone(), self.one_way.clone());
+        let late = self.late.clone();
         self.accept = host.update(|cx| {
             kernel::spawn(cx, async move |cx| {
                 while let Some(mut pipe) = rx.next().await {
+                    if deaf.get() {
+                        let held = cx.spawn(async move |_| {
+                            let _pipe = pipe;
+                            std::future::pending().await
+                        });
+                        all.borrow_mut().push(held);
+                        continue;
+                    }
                     if silent.get() {
                         let Some(first) = pipe.rx.next().await else {
                             continue;
@@ -118,6 +147,16 @@ impl Line {
                         cx.spawn(async move |_| {
                             _ = tx.send(first).await;
                             _ = rest.map(Ok).forward(tx).await;
+                        })
+                        .detach();
+                    }
+                    if late.get() {
+                        let (tx, mut said) = futures::channel::mpsc::channel::<Vec<u8>>(8);
+                        let mut out = std::mem::replace(&mut pipe.tx, tx);
+                        cx.spawn(async move |_| {
+                            while let Some(frame) = said.next().await {
+                                _ = out.send(without_news(frame)).await;
+                            }
                         })
                         .detach();
                     }

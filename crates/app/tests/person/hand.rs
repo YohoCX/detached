@@ -479,6 +479,27 @@ impl Person {
         self.host.as_ref().unwrap().line.mute.set(silent);
     }
 
+    /// The other machine answers, and tells nothing of itself until `news_comes`.
+    pub fn news_is_late(&mut self) {
+        self.links_again(true);
+    }
+
+    pub fn news_comes(&mut self) {
+        self.links_again(false);
+    }
+
+    fn links_again(&mut self, late: bool) {
+        self.loses_the_line();
+        self.host.as_ref().unwrap().line.late.set(late);
+        self.has_the_line_again();
+        self.sees_no("Home is unreachable");
+    }
+
+    /// Whether the other machine gets nothing of what it is asked.
+    pub fn calls_are_lost(&self, lost: bool) {
+        self.host.as_ref().unwrap().line.deaf.set(lost);
+    }
+
     /// Whether what the other machine answers is lost, though it does what it is asked.
     pub fn answers_are_lost(&self, lost: bool) {
         self.host.as_ref().unwrap().line.one_way.set(lost);
@@ -1227,6 +1248,7 @@ impl Person {
         self.loses_the_line();
         self.over_there(Self::restarts);
         let host = self.host.as_mut().unwrap();
+        host.line.late.set(false);
         host.line.leads_to(&mut host.app);
         self.has_the_line_again();
     }

@@ -21,6 +21,8 @@ use crate::chat::{connected, route};
 
 struct Delivery {
     receipt: String,
+    /// It does not wait for the end of the turn.
+    now: bool,
     outcome: Option<WriteOutcome<()>>,
     checked: Option<PromptState>,
     checking: bool,
@@ -90,6 +92,7 @@ impl Outgoing {
             },
             delivery: sent.receipt.map(|receipt| Delivery {
                 receipt,
+                now: sent.now,
                 outcome: Some(WriteOutcome::Unknown),
                 checked: None,
                 checking: false,
@@ -110,6 +113,7 @@ impl Outgoing {
         Some(Sent {
             files: files.filter_map(|a| keep_copy(a, cx)).collect(),
             receipt: self.delivery.as_ref().map(|d| d.receipt.clone()),
+            now: self.delivery.as_ref().is_some_and(|d| d.now),
             text: self.draft.text.text().to_string(),
             pasted: self.draft.pasted.clone(),
         })
@@ -136,7 +140,8 @@ impl Outgoing {
         }
         if let Some(state) = delivery.checked {
             return match state {
-                PromptState::Sent | PromptState::Queued => Status::Accepted,
+                PromptState::Queued => Status::Accepted,
+                PromptState::Sent => Status::Sent,
                 PromptState::Returned => Status::Returned,
                 PromptState::Unconfirmed => Status::Unconfirmed,
             };
@@ -239,7 +244,8 @@ impl ChatView {
         let chat = self.session.read(cx);
         let on_way = self.outgoing.iter().filter(|entry| {
             let entry = entry.read(cx);
-            !entry.in_transcript(chat, cx) && entry.status(chat, cx) != Status::Queued
+            !entry.in_transcript(chat, cx)
+                && !matches!(entry.status(chat, cx), Status::Queued | Status::Sent)
         });
         on_way.cloned().collect()
     }
@@ -257,6 +263,9 @@ impl ChatView {
         let Prompt { text, parts, .. } = prompt;
         let parts = parts.into_iter().map(Attached::restored);
         self.attached.extend(parts);
+        if text.is_empty() {
+            return self.composer_changed(cx);
+        }
         self.input.update(cx, |s, cx| {
             let input = s.value();
             if input.is_empty() {
@@ -340,10 +349,19 @@ impl ChatView {
     }
 
     pub(super) fn send_unsent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.session.read(cx).agent_missing(cx)
-            && let Some(now) = self.unsent.take()
-        {
-            self.send(now, window, cx);
+        let chat = self.session.read(cx);
+        let Some(now) = self.unsent.filter(|_| !chat.agent_missing(cx)) else {
+            return;
+        };
+        let before = self.outgoing.last().map(|sent| sent.read(cx));
+        match before.map(|before| before.status(chat, cx)) {
+            None | Some(Status::Queued | Status::Sent) => {
+                self.unsent = None;
+                self.send(now, window, cx);
+            }
+            Some(Status::Sending | Status::Accepted | Status::Checking) if connected(chat, cx) => {}
+            // It stays in the box: alone it would be read without what was said before it.
+            Some(_) => self.unsent = None,
         }
     }
 
@@ -377,6 +395,7 @@ impl ChatView {
             draft,
             delivery: Some(Delivery {
                 receipt: detached_core::backend::random(),
+                now,
                 outcome: None,
                 checked: None,
                 checking: false,
@@ -385,7 +404,7 @@ impl ChatView {
         Self::observe_outgoing(&entry, cx);
         self.outgoing.push(entry.clone());
         self.transcript = None;
-        Self::write_prompt(scope, chat, entry, prompt, !now, cx);
+        Self::write_prompt(scope, chat, entry, prompt, cx);
     }
 
     fn write_prompt(
@@ -393,16 +412,17 @@ impl ChatView {
         chat: String,
         entry: Entity<Outgoing>,
         prompt: Prompt,
-        waits: bool,
         cx: &mut App,
     ) {
-        let receipt = entry.update(cx, |p, cx| {
+        let sent = entry.update(cx, |p, cx| {
             let d = p.delivery.as_mut()?;
             d.outcome = None;
             cx.notify();
-            Some(d.receipt.clone())
+            Some((d.receipt.clone(), !d.now))
         });
-        let Some(receipt) = receipt else { return };
+        let Some((receipt, waits)) = sent else {
+            return;
+        };
         let done = scope.chat_action(
             cx,
             chat,
@@ -447,7 +467,7 @@ impl ChatView {
                 let Some(delivery) = &p.delivery else { return };
                 let id = chat.id().to_owned();
                 if !matches!(delivery.outcome, Some(WriteOutcome::Unknown)) {
-                    return Self::write_prompt(scope, id, entry, prompt, true, cx);
+                    return Self::write_prompt(scope, id, entry, prompt, cx);
                 }
                 let chat = self.session.clone();
                 let check = scope.prompt_receipt(cx, id.clone(), delivery.receipt.clone());
@@ -476,7 +496,7 @@ impl ChatView {
                                     && connected(chat, cx)
                                     && entry.read(cx).can_retry(chat, cx) =>
                             {
-                                Self::write_prompt(scope, id, entry, prompt, true, cx);
+                                Self::write_prompt(scope, id, entry, prompt, cx);
                             }
                             Ok(_) => {}
                             Err(reason) => {
