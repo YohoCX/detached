@@ -598,12 +598,12 @@ everywhere!(what_an_agent_does_runs_the_hooks_of_a_plugin, |place| {
         of = Some(topic);
     });
     let topic = of.unwrap();
-    let told = |me: &mut Person, event: &str| {
-        me.until(&format!("no hook of {event}"), |_| {
+    let told = |me: &mut Person, event: &str, times: usize| {
+        me.until(&format!("no {times} hooks of {event}"), |_| {
             let all = fs::read_to_string(&log).ok()?;
             let all = all.lines().map(|l| serde_json::from_str(l).unwrap());
             let of: Vec<Value> = all.filter(|e: &Value| e["event"] == event).collect();
-            (!of.is_empty()).then_some(of)
+            (of.len() >= times).then_some(of)
         })
     };
     let act =
@@ -620,9 +620,9 @@ everywhere!(what_an_agent_does_runs_the_hooks_of_a_plugin, |place| {
     let does = format!("{open}; {}; say Opened", act("tracker", to));
     me.says(&format!("Open it\nfake: {does}"));
     me.hears("Opened");
-    assert_eq!(told(me, "mr.opened")[0]["mr"]["title"], "Web waits");
+    assert_eq!(told(me, "mr.opened", 1)[0]["mr"]["title"], "Web waits");
     assert_eq!(
-        told(me, "issue.transitioned")[0]["issue"]["accountId"],
+        told(me, "issue.transitioned", 1)[0]["issue"]["accountId"],
         account
     );
 
@@ -631,13 +631,7 @@ everywhere!(what_an_agent_does_runs_the_hooks_of_a_plugin, |place| {
     me.types("Payments wait longer");
     me.press("Create");
     me.sees_no("New merge requests");
-    me.comes_to("the person's own request told", |_| {
-        fs::read_to_string(&log)
-            .unwrap()
-            .matches("mr.opened")
-            .count()
-            == 2
-    });
+    told(me, "mr.opened", 2);
 
     let merge = act("forge", json!({"op": "merge", "repo": web, "mr": 1}));
     let end = json!({"force": true, "goal": "Wait longer", "result": "It waits"});
@@ -647,9 +641,9 @@ everywhere!(what_an_agent_does_runs_the_hooks_of_a_plugin, |place| {
     me.press_field("Message");
     me.says(&format!("End it\nfake: {merge}; {end}"));
     me.press("Merge");
-    assert_eq!(told(me, "mr.merged")[0]["mr"]["title"], "Web waits");
+    assert_eq!(told(me, "mr.merged", 1)[0]["mr"]["title"], "Web waits");
     me.press("Finish");
-    let ended = &told(me, "session.finished")[0]["session"]["summary"];
+    let ended = &told(me, "session.finished", 1)[0]["session"]["summary"];
     assert_eq!(
         (&ended["goal"], &ended["outcome"]),
         (&json!("Wait longer"), &json!("It waits"))
@@ -659,6 +653,6 @@ everywhere!(what_an_agent_does_runs_the_hooks_of_a_plugin, |place| {
         ("mr.merged", 1),
         ("issue.transitioned", 1),
     ] {
-        assert_eq!(told(me, event).len(), n, "{event}");
+        assert_eq!(told(me, event, n).len(), n, "{event}");
     }
 });
