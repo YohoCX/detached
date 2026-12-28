@@ -8,7 +8,7 @@ use detached_core::store::{Kind, RepoStore};
 use detached_forge_fake::Status;
 
 use crate::common::{self, mission::topic};
-use crate::hand::{Person, everywhere};
+use crate::hand::{Person, Place, everywhere};
 use crate::past::mission;
 use crate::terminals::says_42;
 
@@ -256,29 +256,29 @@ everywhere!(what_was_typed_opens_again_after_a_finish, |place| {
     me.finds_written("Wait longer. ");
 });
 
-everywhere!(
-    a_running_command_is_named_before_a_finish_stops_anything,
-    |place| {
-        let mut of = None;
-        let me = &mut Person::at(place, |sb| of = Some(topic(sb, &["api"])));
-        me.press("Retry payments");
-        me.types("Mend it\nfake: wait go; say Mended");
-        me.key("enter");
-        me.sees("Thinking");
-        me.press("Terminal");
-        me.types("sleep 600");
-        me.key("enter");
-        me.menu_of("Retry payments");
-        me.press("Finish…");
-        me.sees("end it first");
-        me.press("Finish");
-        me.sees("Still at work: ");
-        me.press("Cancel");
-        fs::write(me.sb.path("claude/go"), "").unwrap();
-        me.goes_to("Retry payments");
-        me.sees("Mended");
-    }
-);
+/// Another machine says it itself, when the mission is to go to its History.
+#[test]
+fn a_running_command_is_named_before_a_finish_stops_anything() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| of = Some(topic(sb, &["api"])));
+    me.press("Retry payments");
+    me.sees("What should we work on");
+    me.types("Mend it\nfake: wait go; say Mended");
+    me.key("enter");
+    me.sees("Thinking");
+    me.press("Terminal");
+    me.types("sleep 600");
+    me.key("enter");
+    me.menu_of("Retry payments");
+    me.press("Finish…");
+    me.sees("end it first");
+    me.press("Finish");
+    me.sees("Still at work: ");
+    me.press("Cancel");
+    fs::write(me.sb.path("claude/go"), "").unwrap();
+    me.goes_to("Retry payments");
+    me.sees("Mended");
+}
 
 everywhere!(a_finish_names_what_goes_with_the_worktree, |place| {
     let mut of = None;

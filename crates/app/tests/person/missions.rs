@@ -169,6 +169,9 @@ everywhere!(
         me.press("Add a repository…");
         me.press("web");
         me.press("Add web");
+        me.sees("Running ");
+        // What changes elsewhere has the missions read again.
+        common::pushed(&me.sb, "docs");
         me.sees("web: making the worktree");
         me.sees_no("install incomplete");
         fs::write(&ready, "").unwrap();

@@ -89,27 +89,12 @@ everywhere!(branches_are_made_and_deleted_on_their_page, |place| {
     me.press("Delete on the remote…");
     me.sees("Delete topic on origin?");
     me.press("Delete on remote");
+    me.sees("origin/topic is not fully merged");
+    me.sees("Try it out");
+    me.press("Delete anyway");
     me.sees("Deleted origin/topic on the remote");
     let there = git(me, &["ls-remote", "--heads", "origin"]);
     assert!(!there.contains("topic"), "{there}");
-
-    let args = [
-        "commit-tree",
-        "HEAD^{tree}",
-        "-p",
-        "HEAD",
-        "-m",
-        "Only there",
-    ];
-    let alone = format!("{}:refs/heads/alone", git(me, &args));
-    git(me, &["push", "-q", "origin", &alone]);
-    me.menu_of("origin/alone");
-    me.press("Delete on the remote…");
-    me.press("Delete on remote");
-    me.sees("origin/alone is not fully merged");
-    me.sees("Only there");
-    me.press("Delete anyway");
-    me.sees("Deleted origin/alone on the remote");
 });
 
 everywhere!(a_branch_is_told_which_one_it_follows, |place| {

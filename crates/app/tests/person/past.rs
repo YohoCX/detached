@@ -254,6 +254,7 @@ everywhere!(
             of = Some(topic);
         });
         me.press("Retry payments");
+        me.sees("What should we work on");
         me.types("Mend it\nfake: wait never");
         me.key("enter");
         me.sees("Thinking");
@@ -264,6 +265,7 @@ everywhere!(
         me.press("Delete…");
         me.sees("web: stays with its branch");
         me.press("Delete");
+        me.sees("Nothing needs you");
         me.goes_to("History");
         me.press("Retry payments");
         me.press("Bring back");

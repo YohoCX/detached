@@ -51,16 +51,17 @@ everywhere!(
         me.sees("1 file");
         me.comes_to_rest();
         let tree = me.tree("feature/mission");
-        fs::remove_file(tree.join(".git")).unwrap();
-        fs::write(tree.join("draft.txt"), "wip").unwrap();
+        fs::remove_dir_all(&tree).unwrap();
         me.sees("api: worktree removed");
+        fs::create_dir_all(&tree).unwrap();
+        fs::write(tree.join("draft.txt"), "wip").unwrap();
         me.press("Make it again");
-        me.sees_no("api: worktree removed");
+        me.comes_to("the worktree is not made", |_| tree.join(".git").exists());
         let mut left = tree.clone().into_os_string();
         left.push(".left");
         let left = std::path::PathBuf::from(left);
         assert_eq!(fs::read_to_string(left.join("draft.txt")).unwrap(), "wip");
-        assert!(tree.join(".git").exists() && !tree.join("draft.txt").exists());
+        assert!(!tree.join("draft.txt").exists());
     }
 );
 
@@ -70,18 +71,22 @@ everywhere!(
         let mut of = None;
         let me = &mut Person::at(place, |sb| {
             let topic = topic(sb, &["api", "web"]);
-            sb.git(&topic.trees[1], &["switch", "-qc", "elsewhere"]);
             fs::remove_dir_all(&topic.trees[0]).unwrap();
+            let kept = sb.state.data_dir.join("workspaces").join(&topic.ws);
+            let kept = kept.join("sessions").join(&topic.set.id);
+            let mut set = serde_json::to_value(&topic.set).unwrap();
+            set["members"][1]["stage"] = "install".into();
+            fs::write(kept.join("manifest.json"), set.to_string()).unwrap();
             of = Some(topic);
         });
         me.press("Retry payments");
         me.shows_the_panel();
         me.sees("api: worktree removed");
-        me.sees("web: ");
+        me.sees("web: install incomplete");
         me.sees("Repair…");
         me.press("Go on without it");
         me.sees_no("api: worktree removed");
-        me.sees("web: ");
+        me.sees("web: install incomplete");
         assert!(of.unwrap().trees[1].exists());
     }
 );
