@@ -439,6 +439,15 @@ fn unbusy<T>(mut spawn: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     spawn()
 }
 
+/// `code` as a program's own exit code: a failure that ends in a zero byte, as Windows has them,
+/// stays a failure.
+pub fn exit_byte(code: i32) -> u8 {
+    match code as u8 {
+        0 if code != 0 => 1,
+        byte => byte,
+    }
+}
+
 /// A status for a wait that failed, which only an invariant breach causes.
 fn failed() -> ExitStatus {
     #[cfg(unix)]
@@ -612,6 +621,12 @@ pub(crate) mod job {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failure_never_ends_well() {
+        let codes = [0, 3, 256, 0xC000_0100_u32 as i32];
+        assert_eq!(codes.map(exit_byte), [0, 3, 1, 1]);
+    }
 
     #[test]
     fn a_temporary_directory_stays_until_the_child_exits() {
