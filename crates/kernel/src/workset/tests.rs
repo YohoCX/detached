@@ -400,3 +400,110 @@ fn a_short_absence_reads_the_mission_on_screen_and_what_no_watch_sees(cx: &mut T
     two.settle(cx);
     assert_eq!(two.read.take().len(), 3);
 }
+
+#[gpui::test]
+fn a_held_plan_reloads_when_sharing_or_worktrees_change(cx: &mut TestAppContext) {
+    use crate::calls::{WorktreeEdit, WriteOutcome};
+    use crate::sharing::{RepoEdit, SharingEdit};
+
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    let repo_str = repo.display().to_string();
+    let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+    sb.state.add_folder(Some(ws), repo_str.clone()).unwrap();
+    let recipe_dir = repo.join(".detached/recipes");
+    fs::create_dir_all(&recipe_dir).unwrap();
+    fs::write(recipe_dir.join(RECIPE), "base = 'main'\n").unwrap();
+    let side_wt = sb.path("side-wt").display().to_string();
+    let Sandbox { dir: _dir, state } = sb;
+    let env = state.env();
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+    wait_until(cx, |cx| !invalidate::rescanning(cx));
+
+    let scope = cx.read(|cx| Workspace::get(cx).scope().clone());
+    let start = Beginning {
+        repos: vec![repo_str.clone()],
+        branch: Some("topic".into()),
+        name: "Topic".into(),
+        bases: Default::default(),
+    };
+    let (plan, _held) = cx.update(|cx| {
+        let plan = planned(cx, scope.clone(), &start);
+        (plan.clone(), Interest::new(plan, cx))
+    });
+    let from = |cx: &App| -> Option<std::result::Result<Option<String>, String>> {
+        let r = plan.read(cx);
+        (!r.loading()).then(|| r.value.as_ref()?.from.first().cloned())?
+    };
+    wait_until(
+        cx,
+        |cx| matches!(from(cx), Some(Err(why)) if why.contains("Accept the worktree recipe")),
+    );
+
+    let sharing = cx.update(|cx| scope.read_sharing(cx, repo_str.clone()));
+    let item = cx
+        .foreground_executor()
+        .block_test(sharing)
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|i| i.name == RECIPE)
+        .unwrap();
+    let share = |cx: &mut TestAppContext, edit: SharingEdit| {
+        let task = cx.update(|cx| scope.edit_sharing(cx, edit));
+        cx.foreground_executor().block_test(task).unwrap();
+        cx.run_until_parked();
+    };
+    let accept = || SharingEdit::Repo {
+        repo: repo_str.clone(),
+        edit: RepoEdit::Accept(item.clone()),
+    };
+
+    share(cx, accept());
+    assert!(
+        cx.read(|cx| {
+            let r = plan.read(cx);
+            r.loading() || r.value.as_ref().is_some_and(|p| p.from[0].is_ok())
+        }),
+        "accepting the worktree recipe did not reload the held plan"
+    );
+    wait_until(cx, |cx| matches!(from(cx), Some(Ok(_))));
+
+    share(cx, SharingEdit::Revoke(item.path.display().to_string()));
+    wait_until(
+        cx,
+        |cx| matches!(from(cx), Some(Err(why)) if why.contains("Accept the worktree recipe")),
+    );
+
+    share(cx, accept());
+    wait_until(cx, |cx| matches!(from(cx), Some(Ok(_))));
+
+    out(
+        &env,
+        &repo,
+        &["worktree", "add", "-qb", "topic", &side_wt],
+        Kind::Write,
+    )
+    .unwrap();
+    cx.update(|cx| invalidate::refs(cx, scope.id(), &repo_str));
+    wait_until(
+        cx,
+        |cx| matches!(from(cx), Some(Err(why)) if why.contains("already checked out")),
+    );
+
+    let remove = cx.update(|cx| {
+        scope.edit_worktree(
+            cx,
+            repo_str.clone(),
+            WorktreeEdit::Remove {
+                path: side_wt,
+                force: false,
+            },
+        )
+    });
+    assert!(matches!(
+        cx.foreground_executor().block_test(remove),
+        WriteOutcome::Confirmed(_)
+    ));
+    wait_until(cx, |cx| matches!(from(cx), Some(Ok(_))));
+}

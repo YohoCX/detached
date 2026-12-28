@@ -2,7 +2,7 @@
 
 use gpui_kit::{App, Entity};
 use kernel::calls::{CommitComparison, Scope, ScopeId};
-use kernel::council::owner::run_mission;
+use kernel::council::owner::{council_owner, run_mission};
 use kernel::doc::{DiffDoc, Doc};
 pub(crate) use kernel::waiting::asks_in;
 use kernel::waiting::{Entry, Kind, Waiting, council_doc, owning_chat};
@@ -131,6 +131,11 @@ pub(crate) fn owner(entry: &Entry, cx: &App) -> Option<(String, String)> {
         if let Some(mission) = run_mission(id, cx) {
             return Some(mission);
         }
+    }
+    if let Kind::Council { task, round, .. } = &entry.kind
+        && let Some(mission) = council_owner(&entry.repo, task, round, cx)
+    {
+        return Some(mission);
     }
     let w = Workspace::get(cx);
     let places = Waiting::get(cx).places(&entry.repo);
@@ -267,4 +272,105 @@ pub(crate) fn open(entry: &Entry, cx: &mut App) {
         }
     };
     show_doc(entry, doc, cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use detached_core::council::record::{End, Event, Record, SCHEMA, Started, Subject};
+    use detached_core::council::run;
+    use detached_core::git::testutil::Sandbox;
+    use detached_core::host::{Class, Finding, Severity};
+    use detached_core::sessions;
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+
+    #[gpui_kit::test]
+    fn local_council_owner_uses_round_mission(cx: &mut TestAppContext) {
+        let sb = Sandbox::new();
+        let repo_path = sb.clone_pair("api");
+        let repo = repo_path.display().to_string();
+        let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+        sb.state.add_folder(Some(ws.clone()), repo.clone()).unwrap();
+        let wt = sb.path("retry").display().to_string();
+        sb.git(&repo_path, &["worktree", "add", "-qb", "retry", &wt]);
+        let set = sessions::adopt(&sb.state, &ws, "Retry", &[wt]).unwrap();
+        let sha = sb.git(&repo_path, &["rev-parse", "HEAD"]);
+        let dir = run::dir(&sb.state, &repo_path, "t1", "r1").unwrap();
+        let rec = Record::create(&dir).unwrap();
+        let started = Started {
+            subject: Subject {
+                repo: repo.clone(),
+                branch: "retry".into(),
+                remote: false,
+                base: "main".into(),
+                base_sha: sha.clone(),
+                head_sha: sha,
+                of: Default::default(),
+            },
+            mode: "review".into(),
+            trusted: true,
+            seats: vec![],
+            prompts: BTreeMap::new(),
+            cli: None,
+            schema: SCHEMA,
+            limits: vec![],
+            priors: vec![],
+            untrusted: false,
+            budget: None,
+            codex: false,
+            ask: None,
+            depth: Default::default(),
+            lenses: vec![],
+            session: Some(set.id.clone()),
+            who: Default::default(),
+        };
+        rec.append(1, &Event::RunStarted(Box::new(started)))
+            .unwrap();
+        rec.append(
+            2,
+            &Event::Finding {
+                participant: "f1".into(),
+                id: "f1".into(),
+                finding: Finding {
+                    severity: Severity::Major,
+                    class: Class::Correctness,
+                    title: "Bug".into(),
+                    body: "Details".into(),
+                    fix: None,
+                    file: "README.md".into(),
+                    line: 1,
+                    end_line: None,
+                    quote: "hello".into(),
+                    lenses: vec!["bugs".into()],
+                },
+                unverified: None,
+            },
+        )
+        .unwrap();
+        rec.append(3, &Event::RunEnded(End::Done { gate: None }))
+            .unwrap();
+        let Sandbox { dir: _dir, state } = sb;
+
+        cx.update(|cx| kernel::init(Arc::new(state), cx));
+        kernel::wait_until(cx, |cx| {
+            Waiting::get(cx).entries().any(|e| {
+                matches!(&e.kind, Kind::Council { task, round, .. } if task == "t1" && round == "r1")
+            })
+        });
+        let got = cx.read(|cx| {
+            let entry = Waiting::get(cx)
+                .entries()
+                .find(|e| {
+                    matches!(&e.kind, Kind::Council { task, round, .. } if task == "t1" && round == "r1")
+                })
+                .unwrap();
+            owner(entry, cx)
+        });
+        assert_eq!(got, Some((ws, set.id)));
+        cx.update(kernel::end);
+    }
 }

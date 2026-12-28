@@ -243,9 +243,14 @@ fn subject_and_finding<'a>(
     s: &'a State,
     id: &FindingRef,
 ) -> Result<(&'a record::Subject, &'a detached_core::host::Finding)> {
+    let same = |repo: &str| {
+        repo == id.repo
+            || detached_core::os::real(Path::new(repo))
+                == detached_core::os::real(Path::new(&id.repo))
+    };
     s.started
         .as_ref()
-        .filter(|s| s.subject.repo == id.repo)
+        .filter(|s| same(&s.subject.repo))
         .zip(s.found(&id.finding).filter(|f| record::verified(f)))
         .map(|(s, f)| (&s.subject, &f.finding))
         .ok_or_else(|| Error::Other("The verified finding is unavailable".into()))
@@ -641,12 +646,6 @@ pub(crate) fn action(
                     crate::waiting::fix_changed(cx, &id.repo);
                 } else {
                     super::refresh_in(cx, &scope, &id.repo);
-                    let places = crate::waiting::Waiting::get(cx).places(&id.repo).to_vec();
-                    for (workspace, _) in places {
-                        if workspace != scope.workspace {
-                            super::refresh_in(cx, &ScopeId::local(workspace), &id.repo);
-                        }
-                    }
                 }
             });
             result

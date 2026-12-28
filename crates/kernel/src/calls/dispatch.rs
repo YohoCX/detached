@@ -86,23 +86,7 @@ pub(super) fn dispatch_write(
             let done = proc::edit(cx, scope, repo, edit);
             cx.spawn(async move |_| done.await.map(|()| Reply::Written))
         }
-        Call::EditSharing(edit) => {
-            let repo = edit.repo().map(str::to_owned);
-            let core = crate::core(cx).clone();
-            let done = blocking::run(cx, move || crate::sharing::edit(&core, edit));
-            let scope = scope.clone();
-            crate::spawn_or(
-                cx,
-                || Err(crate::app_closed()),
-                async move |cx| {
-                    let result = done.await;
-                    if let Some(repo) = repo {
-                        cx.update(|cx| crate::invalidate::status_in(cx, &scope, &repo).detach());
-                    }
-                    result.map(|()| Reply::Written)
-                },
-            )
-        }
+        Call::EditSharing(edit) => edit_sharing(edit, scope, cx),
         Call::EditWorkspace(edit) => repos::edit_workspace(edit, scope, cx),
         Call::EditBranch { repo, edit } => repos::edit_branch(repo, edit, scope, cx),
         Call::Sync { repo, op } => git::sync(repo, op, scope, cx),
@@ -166,6 +150,43 @@ pub(super) fn dispatch_write(
         }
         _ => unreachable!("a write call was checked before dispatch"),
     }
+}
+
+fn edit_sharing(
+    edit: crate::sharing::SharingEdit,
+    scope: &ScopeId,
+    cx: &mut App,
+) -> Task<Result<Reply>> {
+    let repo = edit.repo().map(str::to_owned);
+    let revoke = matches!(edit, crate::sharing::SharingEdit::Revoke(_));
+    let core = crate::core(cx).clone();
+    let done = blocking::run(cx, move || crate::sharing::edit(&core, edit));
+    let scope = scope.clone();
+    crate::spawn_or(
+        cx,
+        || Err(crate::app_closed()),
+        async move |cx| {
+            let result = done.await;
+            cx.update(|cx| {
+                if let Some(repo) = repo {
+                    crate::invalidate::status_in(cx, &scope, &repo).detach();
+                    if result.is_ok() {
+                        crate::invalidate::process_definitions_changed(cx, &scope, &repo);
+                    }
+                } else if revoke && result.is_ok() {
+                    let repos: Vec<String> = Workspace::get(cx)
+                        .repos_in(&scope)
+                        .iter()
+                        .map(|r| r.path.clone())
+                        .collect();
+                    for repo in repos {
+                        crate::invalidate::process_definitions_changed(cx, &scope, &repo);
+                    }
+                }
+            });
+            result.map(|()| Reply::Written)
+        },
+    )
 }
 
 fn stop_finish_agent(scope: &ScopeId, workset: &str, entry: &str, cx: &mut App) {

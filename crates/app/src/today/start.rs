@@ -574,19 +574,35 @@ impl Render for Field {
             ),
             false => place.children(self.repo_buttons(&takes, cx)),
         };
-        let wrong = self.wrong(cx).map(str::to_owned);
+        let wrong = self
+            .wrong(cx)
+            .map(|(why, trust)| (why.to_owned(), trust.map(str::to_owned)));
         let place = place
             .when(!none, |d| d.child(self.branch_line(starting, cx)))
             .children(self.machine_button(cx))
             .child(div().flex_1())
             .children(self.issue_button(cx));
-        let place = column()
-            .gap(space::XS)
-            .child(place)
-            .children(wrong.clone().map(|why| said("today.wrong", why, Tone::Bad)));
+        let notice = wrong.as_ref().map(|(why, trust)| {
+            let trust = trust.clone().map(|repo| {
+                button("today.trust", "Trust…")
+                    .disabled(starting)
+                    .on_click(move |_, window, cx| settings::show_sharing(&repo, window, cx))
+            });
+            row()
+                .gap(space::SM)
+                .items_center()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(said("today.wrong", why.clone(), Tone::Bad)),
+                )
+                .children(trust)
+        });
+        let place = column().gap(space::XS).child(place).children(notice);
         let why = match bare {
             true => Some("It starts once an agent is set up".into()),
-            false => wrong,
+            false => wrong.map(|(why, _)| why),
         };
         let who = match bare {
             true => self.agent_help(cx),

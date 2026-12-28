@@ -26,7 +26,7 @@ use kernel::blocking::QueryId;
 use kernel::calls::{CommitComparison, Scope, ScopeId};
 use kernel::doc::Doc;
 use kernel::repo::Repo;
-use kernel::resource::{self, Interest, Policy};
+use kernel::resource::{self, Interest, On, Policy, Resource};
 use kernel::workspace::{Event, Workspace};
 use kit::controls::{FieldEvent, FieldState, Spot};
 
@@ -103,18 +103,23 @@ pub struct Log {
     _subscriptions: Vec<Subscription>,
 }
 
-/// Tells `Log` that a lost line to its machine is back: rows that stream in are no resource.
-fn line(scope: &Scope, cx: &mut Context<Log>) -> Interest<()> {
+/// Tells `Log` when a lost line is back or a ref of `repo` moved: rows that stream in are no resource.
+fn line(scope: &Scope, repo: Option<&str>, cx: &mut Context<Log>) -> Interest<()> {
     let policy = Policy {
         fresh_for: None,
         poll: None,
     };
+    let (key, on) = match repo {
+        Some(repo) => {
+            let path = Workspace::get(cx).path_key_in(scope.id(), repo).to_owned();
+            (format!("log.line\0{path}"), vec![On::Refs(path)])
+        }
+        None => ("log.line".into(), vec![]),
+    };
     let ready = |_: &Scope, _: &App| Task::ready(Ok(()));
-    let line =
-        resource::named_for_view(cx, scope.clone(), "log.line".into(), policy, vec![], ready);
+    let line = resource::named_for_view(cx, scope.clone(), key, policy, on, ready);
     let back = |log: &mut Log, cx: &mut Context<Log>| {
-        let line = log.line.read(cx);
-        if line.loading() && line.at.is_some() {
+        if log.line.loaded(cx).is_some_and(Resource::loading) {
             log.refresh(cx);
         }
     };
@@ -167,7 +172,7 @@ impl Log {
         };
         let scope = workspace.read(cx).view(cx).scope().clone();
         let mut log = Log {
-            line: line(&scope, cx),
+            line: line(&scope, repo.as_deref(), cx),
             scope,
             rows: vec![],
             lanes: 0,
@@ -232,7 +237,6 @@ impl Log {
         let switched = self.own.is_none() && self.scope.id() != active.id();
         if switched {
             self.scope = active.clone();
-            self.line = line(&self.scope, cx);
             self.timers = Default::default();
         }
         let repo = match &self.own {
@@ -273,6 +277,7 @@ impl Log {
             }
         }
         if f.repo != self.filters.repo || switched {
+            self.line = line(&self.scope, f.repo.as_deref(), cx);
             self.rows.clear();
             self.sel.clear();
             self.details = None;

@@ -429,3 +429,223 @@ fn a_repo_is_read_once_it_is_watched_though_more_is_wanted_by_then(cx: &mut Test
                 .is_some_and(|l| l.0.contains_key(&read))
     });
 }
+
+fn write_council_finding(
+    core: &detached_core::state::AppState,
+    repo: &std::path::Path,
+    subject_repo: &str,
+    task: &str,
+    round: &str,
+    session: Option<&str>,
+) {
+    use detached_core::council::record::{End, Event, Record, SCHEMA, Started, Subject};
+    use detached_core::council::run;
+    use detached_core::git::runner::{Kind, out};
+    use detached_core::host::{Class, Finding, Severity};
+
+    let sha = out(&core.env(), repo, &["rev-parse", "HEAD"], Kind::Read)
+        .unwrap()
+        .trim()
+        .to_owned();
+    let dir = run::dir(core, repo, task, round).unwrap();
+    let rec = Record::create(&dir).unwrap();
+    let started = Started {
+        subject: Subject {
+            repo: subject_repo.into(),
+            branch: "retry".into(),
+            remote: false,
+            base: "main".into(),
+            base_sha: sha.clone(),
+            head_sha: sha,
+            of: Default::default(),
+        },
+        mode: "review".into(),
+        trusted: true,
+        seats: vec![],
+        prompts: std::collections::BTreeMap::new(),
+        cli: None,
+        schema: SCHEMA,
+        limits: vec![],
+        priors: vec![],
+        untrusted: false,
+        budget: None,
+        codex: false,
+        ask: None,
+        depth: Default::default(),
+        lenses: vec![],
+        session: session.map(str::to_owned),
+        who: Default::default(),
+    };
+    rec.append(1, &Event::RunStarted(Box::new(started)))
+        .unwrap();
+    rec.append(
+        2,
+        &Event::Finding {
+            participant: "f1".into(),
+            id: "f1".into(),
+            finding: Finding {
+                severity: Severity::Major,
+                class: Class::Correctness,
+                title: "Bug".into(),
+                body: "Details".into(),
+                fix: None,
+                file: "f".into(),
+                line: 1,
+                end_line: None,
+                quote: "base".into(),
+                lenses: vec!["bugs".into()],
+            },
+            unverified: None,
+        },
+    )
+    .unwrap();
+    rec.append(3, &Event::RunEnded(End::Done { gate: None }))
+        .unwrap();
+}
+
+#[gpui::test]
+fn shared_repo_council_refreshes_across_workspaces_and_keeps_mission_owner(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::git::testutil::Sandbox;
+    use detached_core::sessions;
+
+    let sb = Sandbox::new();
+    let repo_path = sb.clone_pair("api");
+    let repo = repo_path.display().to_string();
+    let ws_a = sb.state.save_workspace("Alpha".into(), None).unwrap();
+    let ws_b = sb.state.save_workspace("Beta".into(), None).unwrap();
+    for ws in [&ws_a, &ws_b] {
+        sb.state.add_folder(Some(ws.clone()), repo.clone()).unwrap();
+    }
+    let (first_ws, second_ws) = if ws_a < ws_b {
+        (ws_a, ws_b)
+    } else {
+        (ws_b, ws_a)
+    };
+    let wt = sb.path("retry").display().to_string();
+    sb.git(&repo_path, &["worktree", "add", "-qb", "retry", &wt]);
+    let set = sessions::adopt(&sb.state, &second_ws, "Retry", &[wt]).unwrap();
+    let Sandbox { dir: _dir, state } = sb;
+    let core = Arc::new(state);
+
+    cx.update(|cx| crate::init(core.clone(), cx));
+    wait_until(cx, |cx| {
+        crate::settings::loaded(cx)
+            && !rescanning(cx)
+            && waiting::Waiting::get(cx).rounds(&repo, cx).is_some()
+    });
+    cx.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.switch(second_ws.clone(), cx)));
+    wait_until(cx, |cx| {
+        Workspace::get(cx).id() == Some(&second_ws) && !rescanning(cx)
+    });
+
+    write_council_finding(&core, &repo_path, &repo, "t1", "r1", Some(&set.id));
+    let first_rounds = cx.update(|cx| {
+        crate::council::refresh(cx, &repo);
+        crate::council::rounds_in(
+            cx,
+            crate::calls::Scope::local(first_ws.clone()),
+            &repo,
+            false,
+        )
+    });
+    assert!(
+        cx.read(|cx| first_rounds.read(cx).loading()),
+        "refresh in the second workspace did not invalidate Waiting's rounds"
+    );
+
+    let second_scope = ScopeId::local(second_ws.clone());
+    wait_until(cx, |cx| {
+        waiting::Waiting::get(cx).has_council(&second_scope, &repo, "t1", "r1")
+    });
+    let counts = cx.read(|cx| waiting::session_wait_counts(&second_scope, cx));
+    assert_eq!(counts.get(&set.id).copied(), Some(1));
+
+    let remote_scope = ScopeId {
+        machine: crate::calls::Machine::Host("h".into()),
+        workspace: second_ws,
+    };
+    cx.update(|cx| {
+        let mut transcripts = crate::session::Transcripts::default();
+        let snap = waiting::capture(&second_scope, &mut transcripts, cx);
+        waiting::project(&remote_scope, snap, cx).unwrap();
+    });
+    let mirrored: Vec<Vec<String>> = cx.read(|cx| {
+        waiting::Waiting::get(cx)
+            .entries()
+            .filter(|e| {
+                e.scope.as_ref() == Some(&remote_scope)
+                    && matches!(&e.kind, waiting::Kind::Council { task, round, .. } if task == "t1" && round == "r1")
+            })
+            .map(|e| e.worksets.clone())
+            .collect()
+    });
+    assert_eq!(
+        mirrored,
+        vec![vec![set.id.clone()]],
+        "waiting::capture attributed mission Council to the wrong workset"
+    );
+    assert_eq!(
+        cx.read(|cx| waiting::session_wait_counts(&remote_scope, cx)),
+        counts
+    );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn council_owner_findings_and_has_council_match_alias_across_workspaces(cx: &mut TestAppContext) {
+    use detached_core::git::testutil::Sandbox;
+
+    let sb = Sandbox::new();
+    sb.git(sb.dir.path(), &["init", "-q", "real"]);
+    let real_path = sb.path("real");
+    sb.commit(&real_path, "f", "base\n", "initial");
+    let canonical = std::fs::canonicalize(&real_path)
+        .unwrap()
+        .display()
+        .to_string();
+    let alias_path = sb.path("alias");
+    std::os::unix::fs::symlink(&real_path, &alias_path).unwrap();
+    let alias = alias_path.display().to_string();
+
+    let ws1 = sb.state.save_workspace("First".into(), None).unwrap();
+    sb.state
+        .add_folder(Some(ws1.clone()), alias.clone())
+        .unwrap();
+    let ws2 = sb.state.save_workspace("Other".into(), None).unwrap();
+    write_council_finding(&sb.state, &real_path, &canonical, "t1", "r1", None);
+    let Sandbox { dir: _dir, state } = sb;
+
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+    wait_until(cx, |cx| {
+        crate::settings::loaded(cx)
+            && !rescanning(cx)
+            && waiting::Waiting::get(cx).rounds(&alias, cx).is_some()
+    });
+    cx.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.switch(ws2.clone(), cx)));
+    wait_until(cx, |cx| {
+        Workspace::get(cx).id() == Some(&ws2) && !rescanning(cx)
+    });
+
+    let ws1_scope = ScopeId::local(ws1);
+    let rounds = cx.update(|cx| {
+        refs(cx, &ws1_scope, &alias);
+        crate::council::rounds_in(
+            cx,
+            crate::calls::Scope::local(ws1_scope.workspace.clone()),
+            &alias,
+            false,
+        )
+    });
+    wait_until(cx, |cx| !rounds.read(cx).loading());
+    cx.run_until_parked();
+    assert!(
+        cx.read(|cx| waiting::Waiting::get(cx).has_council(&ws1_scope, &alias, "t1", "r1")),
+        "owner_findings missed symlink alias while another workspace was active"
+    );
+    assert!(
+        cx.read(|cx| waiting::Waiting::get(cx).has_council(&ws1_scope, &canonical, "t1", "r1")),
+        "has_council failed to match canonical path for symlink checkout"
+    );
+}

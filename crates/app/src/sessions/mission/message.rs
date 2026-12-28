@@ -17,12 +17,37 @@ impl Mission {
             return;
         };
         let scope = Workspace::get(cx).scope().clone();
-        let facts = self.facts.read(cx);
-        for row in facts.repos.iter().filter_map(|r| facts.row(&r.path, cx)) {
-            if let (Ok(Some(staged)), Some(selection)) = (&row.staged, row.selection()) {
-                let done = scope.draft_commit_message(cx, id.clone(), selection, staged.clone());
-                super::acts::report(done, cx);
-            }
+        let targets: Vec<_> = {
+            let facts = self.facts.read(cx);
+            facts
+                .repos
+                .iter()
+                .filter_map(|r| facts.row(&r.path, cx))
+                .filter_map(|row| match (&row.staged, row.selection()) {
+                    (Ok(Some(staged)), Some(selection)) => {
+                        Some((row.checkout.clone(), selection, staged.clone()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        for (checkout, selection, staged) in targets {
+            self.drafting.insert(checkout.clone());
+            let done = scope.draft_commit_message(cx, id.clone(), selection, staged);
+            let done = kernel::spawn_entity_or(
+                cx,
+                || Err(kernel::app_closed()),
+                async move |this, cx| {
+                    let result = done.await;
+                    _ = this.update(cx, |this, cx| {
+                        if this.drafting.remove(&checkout) {
+                            cx.notify();
+                        }
+                    });
+                    result
+                },
+            );
+            super::acts::report(done, cx);
         }
         self.message = true;
         cx.notify();
@@ -33,11 +58,10 @@ impl Mission {
         let run = acceptance::peek(cx, w.scope().id(), w.session_id());
         let mut bodies: Vec<AnyElement> = Vec::new();
         for repo in &self.facts.read(cx).repos {
-            let Some(draft) = run.and_then(|run| run.drafts.get(&repo.path)) else {
-                continue;
-            };
+            let draft = run.and_then(|run| run.drafts.get(&repo.path));
+            let pending = self.drafting.contains(&repo.path);
             let body = match draft {
-                Draft::Running(op) => {
+                Some(Draft::Running(op)) => {
                     let (path, op) = (repo.path.clone(), *op);
                     let stop = button(("message.stop", op as usize), "Stop").on_click(
                         move |_, _, cx: &mut App| {
@@ -51,7 +75,7 @@ impl Mission {
                         .child(small("Reading the staged files…").dim())
                         .child(div().child(stop))
                 }
-                Draft::Ready(message) => {
+                Some(Draft::Ready(message)) if !pending => {
                     let words = message.text.clone();
                     let copy =
                         button("message.copy", "Copy").on_click(move |_, _, cx: &mut App| {
@@ -65,6 +89,8 @@ impl Mission {
                         .children(old)
                         .child(div().child(copy))
                 }
+                None if !pending => continue,
+                _ => column().child(small("Reading the staged files…").dim()),
             };
             let named = column()
                 .child(small(repo.name.clone()).strong())

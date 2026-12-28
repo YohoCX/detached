@@ -145,6 +145,7 @@ pub(super) fn edit_worktree(
     let main = info.worktree_of.as_ref().unwrap_or(&info.path);
     let folder = repos.iter().find(|r| &r.path == main).unwrap_or(info);
     let (main, folder) = (main.clone(), folder.folder.clone());
+    let main_repo = main.clone();
     let path = repo.clone();
     let done = Activity::global(cx).update(cx, |a, cx| {
         a.run_op_in(
@@ -180,6 +181,9 @@ pub(super) fn edit_worktree(
                 if let Ok((_, Some(root))) = &result {
                     crate::chat::close_under(&scope, vec![root.clone()], cx);
                     crate::session::history_changed(cx);
+                }
+                if result.is_ok() {
+                    invalidate::process_definitions_changed(cx, &scope, &main_repo);
                 }
                 invalidate::rescan(cx);
             });

@@ -94,7 +94,12 @@ pub(crate) fn round_mission(
     if let Some(council) = live::find_in(scope, cx, repo, task, run) {
         return Some(council_mission(scope, council.read(cx), cx));
     }
-    let rounds = super::loaded_rounds_in(cx, scope, repo)?;
+    let rounds = super::loaded_rounds_in(cx, scope, repo).or_else(|| {
+        scope
+            .is_local()
+            .then(|| crate::waiting::Waiting::get(cx).rounds(repo, cx))
+            .flatten()
+    })?;
     let state = rounds.records.get(&(task.to_owned(), run.to_owned()))?;
     let mut askers = state.askers.iter();
     let id = askers
@@ -118,4 +123,27 @@ pub fn run_mission(id: EntityId, cx: &App) -> Option<(String, String)> {
     };
     let (scope, (session, _)) = council.or_else(fix)?;
     Some((scope.workspace.clone(), session))
+}
+
+/// The workspace and mission that own a local waiting Council entry, when recorded.
+pub fn council_owner(repo: &str, task: &str, round: &str, cx: &App) -> Option<(String, String)> {
+    let w = Workspace::get(cx);
+    let places = crate::waiting::Waiting::get(cx).places(repo);
+    let mut workspaces: Vec<&str> = places.iter().map(|(ws, _)| ws.as_str()).collect();
+    workspaces.sort_unstable();
+    workspaces.dedup();
+    let mut fallback = None;
+    for ws in workspaces {
+        let scope = ScopeId::local(ws.into());
+        let Some((id, _)) = round_mission(&scope, repo, task, round, cx) else {
+            continue;
+        };
+        if id != MAIN && w.sessions_in(&scope).iter().any(|s| s.id == id) {
+            return Some((ws.into(), id));
+        }
+        if fallback.is_none() || w.id() == Some(ws) {
+            fallback = Some((ws.into(), id));
+        }
+    }
+    fallback
 }

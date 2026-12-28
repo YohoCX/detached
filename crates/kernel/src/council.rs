@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -75,9 +75,12 @@ pub struct Check {
 impl Rounds {
     pub(crate) fn ready_fixes<'a>(
         &'a self,
+        scope: &'a ScopeId,
         repo: &'a str,
         cx: &'a App,
     ) -> impl Iterator<Item = (&'a str, &'a str, &'a str, &'a str, FixReview)> + 'a {
+        let w = Workspace::get(cx);
+        let want = w.path_key_in(scope, repo);
         self.tasks.iter().flat_map(move |(task, entry)| {
             entry.track.iter().flat_map(move |track| {
                 track
@@ -91,7 +94,10 @@ impl Rounds {
                                 let state = self.records.get(&(task.clone(), round.clone()))?;
                                 let fix = state.fixes.get(finding)?;
                                 let subject = &state.started.as_ref()?.subject;
-                                if fix.merged || fix.discarded || subject.repo != repo {
+                                if fix.merged
+                                    || fix.discarded
+                                    || w.path_key_in(scope, &subject.repo) != want
+                                {
                                     return None;
                                 }
                                 let status = entry.fixing.get(&(round.clone(), finding.into()))?;
@@ -129,11 +135,12 @@ impl Rounds {
     /// Open findings of the last round of each finished Council that the person started.
     pub(crate) fn owner_findings<'a>(
         &'a self,
+        scope: &'a ScopeId,
         repo: &'a str,
         cx: &'a App,
     ) -> impl Iterator<Item = (&'a str, &'a str, usize, &'a str)> + 'a {
         let w = Workspace::get(cx);
-        let want = w.path_key(repo);
+        let want = w.path_key_in(scope, repo);
         self.tasks.iter().filter_map(move |(task, entry)| {
             let track = entry.track.as_ref().filter(|t| !t.running)?;
             let round = track.rounds.last()?;
@@ -141,7 +148,7 @@ impl Rounds {
             let started = state.started.as_ref()?;
             if !state.askers.is_empty()
                 || started.ask.is_some()
-                || w.path_key(&started.subject.repo) != want
+                || w.path_key_in(scope, &started.subject.repo) != want
             {
                 return None;
             }
@@ -402,12 +409,19 @@ pub fn refresh(cx: &mut App, repo: &str) {
 }
 
 fn refresh_in(cx: &mut App, scope: &ScopeId, repo: &str) {
-    let path = Workspace::get(cx).path_key_in(scope, repo).to_owned();
-    live::history_changed(cx, scope, &path);
-    resource::input(
-        cx,
-        Input::Scoped(scope, &BTreeSet::from([On::CouncilHistory(path)])),
-    );
+    let mut scopes = HashSet::from([scope.clone()]);
+    if scope.is_local() {
+        let workspaces = crate::waiting::Waiting::get(cx).workspaces_of(scope, repo, cx);
+        scopes.extend(workspaces.into_iter().map(ScopeId::local));
+    }
+    for scope in scopes {
+        let path = Workspace::get(cx).path_key_in(&scope, repo).to_owned();
+        live::history_changed(cx, &scope, &path);
+        resource::input(
+            cx,
+            Input::Scoped(&scope, &BTreeSet::from([On::CouncilHistory(path)])),
+        );
+    }
 }
 
 mod by_pair {
