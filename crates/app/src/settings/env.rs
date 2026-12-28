@@ -555,7 +555,7 @@ impl Page {
             }));
         Some(
             setting("env.agents.row", "Agents set environments")
-                .about("They make them and set values, and never read one")
+                .about("They make them, set values and give them to processes, and never read one")
                 .control(set),
         )
     }

@@ -11,6 +11,8 @@
   environment, sets and takes out values, deletes one, gives it to a process and restarts the process.
 - An agent's values are kept as a person's: encrypted, and hidden in logs, answers and the card. The provider's own
   record of the conversation still has what the agent wrote in its call; Detached has no hand in that file.
-- It is routine work, so nobody is asked. A person closes it with one switch on the page of environments.
+- It is routine work, so nobody is asked, also when an agent gives an environment to a process it defines
+  itself. A person closes it with one switch on the page of environments; then such a process asks.
+  Replaces what 2026-12-03-agents-in-auto-mode.md says of a `profile`.
 
 Rejected: a migration of the two old levels; a value in an answer to an agent, even its own.

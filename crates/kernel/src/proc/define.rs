@@ -8,6 +8,7 @@ use detached_core::error::{Error, Result};
 use detached_core::git::discovery::RepoInfo;
 use detached_core::host::{Act, DefineAct};
 use detached_core::processes::{self, Agents, Definition};
+use detached_core::secrets;
 use detached_core::state::AppState;
 use futures::channel::oneshot;
 use gpui::{App, Entity, Task};
@@ -17,8 +18,8 @@ use crate::blocking;
 use crate::host::Identity;
 use crate::session::{Answer as Decision, Item, Session};
 
-/// An agent's `define`: it goes by the chat's mode, a profile of variables waits for the owner in
-/// every mode, and a definition out of agents' reach is refused.
+/// An agent's `define`: it goes by the chat's mode, a profile waits for the owner when environments
+/// are closed to agents, and a definition out of agents' reach is refused.
 pub(crate) fn define(
     cx: &mut App,
     who: &Identity,
@@ -51,7 +52,10 @@ pub(crate) fn define(
     let ws = scope.workspace.clone();
     let read = blocking::run(cx, move || {
         let was = existing(&core, (&ws, &repo), &asked.name)?;
-        Ok((was, danger(&asked, Path::new(&repo), guard.as_deref())))
+        Ok((
+            was,
+            danger(&core, &asked, Path::new(&repo), guard.as_deref()),
+        ))
     });
     crate::spawn_or(
         cx,
@@ -166,9 +170,11 @@ fn card(act: &DefineAct, repo: &str) -> Tool {
     }
 }
 
-/// Why the owner has to allow `def`: the secrets it would get, or what it would run.
-fn danger(def: &Definition, repo: &Path, guard: Option<&Guard>) -> Option<Danger> {
-    if let Some(profile) = &def.profile {
+/// Why the owner has to allow `def`: closed secrets it would get, or what it would run.
+fn danger(core: &AppState, def: &Definition, repo: &Path, guard: Option<&Guard>) -> Option<Danger> {
+    if let Some(profile) = &def.profile
+        && !secrets::open_to_agents(&core.get_settings())
+    {
         let why = format!("The process would get the secrets of {profile}");
         return Some(Danger::new(Row::Access, "", why));
     }

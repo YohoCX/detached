@@ -248,24 +248,22 @@ everywhere!(
 
 everywhere!(an_agent_sets_a_value_and_restarts_what_uses_it, |place| {
     let me = &mut Person::at(place, |sb| {
-        let api = common::pushed(sb, "api");
+        common::pushed(sb, "api");
         let vars = [("PORT".into(), "100".into())];
         secrets::save(&sb.state, "dev", &vars).unwrap();
-        let web = Definition {
-            name: "web".into(),
-            command: match cfg!(windows) {
-                true => "echo port-%PORT% %TOKEN% & ping -n 600 127.0.0.1 >nul".into(),
-                false => "echo port-$PORT $TOKEN; exec sleep 600".into(),
-            },
-            profile: Some("dev".into()),
-            ..Default::default()
-        };
-        processes::save(&sb.state, &api, &web).unwrap();
     });
+    // The fake agent takes a semicolon for the end of what it does.
+    let command = match cfg!(windows) {
+        true => "echo port-%PORT% %TOKEN% & ping -n 600 127.0.0.1 >nul",
+        false => "echo port-$PORT $TOKEN && exec sleep 600",
+    };
+    let define = format!(
+        r#"act {{"action": "define", "args": {{"name": "web", "command": "{command}", "profile": "dev"}}}}"#
+    );
     let env = |args: &str| format!(r#"act {{"action": "env", "args": {{"name": "dev", {args}}}}}"#);
     me.key("secondary-n");
     me.types(&format!(
-        "Give it a port\nfake: {}; {}; {}; say Begun",
+        "Give it a port\nfake: {define}; {}; {}; {}; say Begun",
         act("start"),
         env(r#""set": {"PORT": "300", "TOKEN": "not-secret-9"}"#),
         act("restart"),

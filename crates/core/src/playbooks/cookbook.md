@@ -148,7 +148,8 @@ Detached, so it outlives a restart of your chat: run servers and long builds thi
 Creates or replaces the definition `name`; `folder` (relative to the repo) and `profile` (an env
 profile) are optional. `proc` starts a new one next, unless the repo shares
 its processes and the owner has to accept it first. The owner confirms it unless you are in Auto or
-Full mode; a `profile` waits for the owner in every mode, as it gives the process secrets.
+Full mode; a `profile` needs no more than that, unless the owner closed environments to agents:
+then it waits for the owner in every mode.
 One its owner closed (`agents` READ or CLOSED) is refused.
 
 ### Set an environment and run a process with it

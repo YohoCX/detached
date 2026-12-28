@@ -152,6 +152,8 @@ fn an_act_that_always_asks_refuses_always(cx: &mut TestAppContext) {
     let s = chat(&f, Mode::Full, cx);
     let act = json!({"action": "define", "args":
         {"repo": f.repo, "name": "dev", "command": "true", "profile": "qa"}});
+    assert!(turn(&s, &act_prompt(&act), cx).contains("Saved"));
+    detached_core::secrets::set_open_to_agents(&f.core, false).unwrap();
     let (id, danger) = waits(&s, &act_prompt(&act), cx);
     assert_eq!((danger.row, danger.always), (Row::Access, None));
     let refused = s.update(cx, |s, cx| s.answer(&id, Answer::Always, cx));

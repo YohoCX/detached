@@ -30,8 +30,9 @@ the session room and the right rail show the runs of the workspace they display,
    `invalidate::process_definitions_changed` for the repository's checkouts.
 4. Remote: the host's `capture` sends each run's state, readiness and log revision for the scope's
    paths; the client's `project` updates passive entities and refreshes `log_in` on a new revision.
-5. `define` validates with `processes::check` and refuses a definition that its owner closed. A brand-new one without a `profile` and not named `check` (the gate) goes through
-   `Session::ask_action` (allowed at once in Auto or Full); anything else asks the owner in every mode.
+5. `define` validates with `processes::check` and refuses a definition that its owner closed. It goes
+   through `Session::ask_action` (allowed at once in Auto or Full). The owner is asked in every mode for
+   a command on the short list, and for a `profile` while environments are closed to agents.
 6. It saves with `agents = start` only in the same turn and if the definition did not change
    meanwhile; the reply says when the owner must accept a shared one in the repository's Sharing.
 
@@ -49,7 +50,7 @@ the session room and the right rail show the runs of the workspace they display,
 ## Tests
 - `crates/kernel/src/proc.rs`: start and stop races, a definition closed meanwhile, and
   `the_host_process_keeps_its_run_and_log_through_a_dropped_subscription` over loopback.
-- `crates/kernel/src/session/tests.rs`: `define_goes_by_the_mode_only_for_a_new_plain_process`.
+- `crates/kernel/src/session/tests.rs`: `define_goes_by_the_mode_and_a_closed_environment_waits_for_the_owner`.
 - `crates/app/tests/person/processes.rs`: run to ready, stop, exit and error; edits, controls and logs on
   the selected host.
 - Run: `cargo test -p detached-kernel proc::` and `cargo test --workspace --test person -- processes::`.
