@@ -328,7 +328,7 @@ fn settings_writes_do_not_block_on_sessions_lock() {
         let writer = s.spawn(move || {
             state.change_text_size(|_| 120).unwrap();
             state
-                .write_keymap_override(&Keymap::default(), "file.goto", Some("Ctrl+P"))
+                .write_keymap_overrides(&Keymap::default(), &[("file.goto", Some("Ctrl+P"))])
                 .unwrap();
             done_tx.send(()).unwrap();
         });

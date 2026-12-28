@@ -39,10 +39,11 @@ pub(crate) fn move_chords(core: &AppState) -> Result<bool> {
         let Some(chord) = keymap.overrides.get(old).cloned() else {
             continue;
         };
+        let mut edits = vec![(old, None)];
         if !chord.is_empty() && !keymap.overrides.contains_key(new) {
-            keymap = core.write_keymap_override(&keymap, new, Some(&chord))?;
+            edits.push((new, Some(chord.as_str())));
         }
-        keymap = core.write_keymap_override(&keymap, old, None)?;
+        keymap = core.write_keymap_overrides(&keymap, &edits)?;
         changed = true;
     }
     Ok(changed)

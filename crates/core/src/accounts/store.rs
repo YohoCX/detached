@@ -9,6 +9,23 @@ pub trait TokenStore: Send + Sync {
     fn delete(&self, id: &str) -> Result<()>;
 }
 
+/// Sets the token of `id`, or deletes it without one, together with what `write` saves: when that
+/// fails the old token is back.
+pub(crate) fn with_token<T>(
+    tokens: &dyn TokenStore,
+    id: &str,
+    token: Option<&str>,
+    write: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let old = tokens.get(id)?;
+    let put = |token: Option<&str>| match token {
+        Some(token) => tokens.set(id, token),
+        None => tokens.delete(id),
+    };
+    put(token)?;
+    write().inspect_err(|_| _ = put(old.as_deref()))
+}
+
 /// The system's credential store by account id: Keychain, Credential Manager or Secret Service.
 /// Reads are cached for the session: each may prompt the user, and fetch-all would read the same
 /// token once per repo.

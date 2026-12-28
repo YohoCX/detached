@@ -42,7 +42,7 @@ pub fn add_folder_in(
     workspace: Option<String>,
     path: String,
 ) -> Result<(String, Vec<RepoInfo>)> {
-    s.add_folder_in(workspace, path)
+    s.add_folder_in(workspace, path, false)
 }
 
 pub fn add_folder_with_mode(
@@ -81,7 +81,7 @@ pub fn clone_repo(
             return Ok((id.clone(), repos));
         }
     }
-    s.add_folder_in(workspace, path)
+    s.add_folder_in(workspace, path, false)
 }
 
 pub fn set_repo_read_only(

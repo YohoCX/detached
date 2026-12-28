@@ -13,8 +13,8 @@ use super::record::{Of, Subject};
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::runner::{self, Kind, Opts, out};
-use crate::settings::Workspace;
 use crate::settings::repo_defaults::{self, ExceptionEdit, TrustSetting};
+use crate::settings::{Settings, Workspace};
 use crate::state::AppState;
 
 /// The settings block.
@@ -160,14 +160,15 @@ pub fn load(core: &AppState) -> Council {
 
 /// Changes the marks and limits in settings.json.
 pub fn change(core: &AppState, f: impl FnOnce(&mut Council)) -> Result<()> {
-    core.update(|s| {
-        let mut block: Council = s.block(BLOCK).unwrap_or_default();
-        upgrade(&s.workspaces, &mut block);
-        f(&mut block);
-        s.other.insert(BLOCK.into(), serde_json::to_value(block)?);
-        Ok(())
-    })
-    .map(drop)
+    core.update(|s| change_in(s, f)).map(drop)
+}
+
+pub(crate) fn change_in(s: &mut Settings, f: impl FnOnce(&mut Council)) -> Result<()> {
+    let mut block: Council = s.block(BLOCK).unwrap_or_default();
+    upgrade(&s.workspaces, &mut block);
+    f(&mut block);
+    s.other.insert(BLOCK.into(), serde_json::to_value(block)?);
+    Ok(())
 }
 
 /// Marks `repo` trusted as a whole unless a repo or workspace mark already covers it, whose remote
