@@ -397,6 +397,30 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_of_the_same_size_in_the_second_of_the_last_commit_is_seen() {
+        let sb = Sandbox::new();
+        let r = repo(&sb);
+        // Else the time of the change of the file's record gives the edit away.
+        sb.git(&r, &["config", "core.trustctime", "false"]);
+        let at = |f: &Path| {
+            let file = fs::File::options().write(true).open(f).unwrap();
+            file.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+        };
+        let file = r.join("a.txt");
+        fs::write(&file, "old\n").unwrap();
+        at(&file).unwrap();
+        sb.git(&r, &["add", "a.txt"]);
+        at(&r.join(".git/index")).unwrap();
+        fs::write(&file, "new\n").unwrap();
+        at(&file).unwrap();
+        let tree = snapshot(&sb.state, &r).unwrap();
+        assert_eq!(
+            sb.git(&r, &["show", &format!("{tree}:a.txt")]).trim(),
+            "new"
+        );
+    }
+
+    #[test]
     fn a_user_edit_after_the_turn_is_flagged_and_a_changed_new_file_kept() {
         let sb = Sandbox::new();
         let r = repo(&sb);
