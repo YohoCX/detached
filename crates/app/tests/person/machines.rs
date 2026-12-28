@@ -198,7 +198,7 @@ fn an_older_machine_says_what_it_cannot_do() {
     me.sees("Restarted on ");
     me.says("fake: say Again; wait never");
     me.sees("Again");
-    me.is_older_there(true);
+    me.is_older_there(Some(0));
     me.stands_still();
     me.press_by("/", "More");
     me.sees("once it is done");
@@ -214,9 +214,21 @@ fn an_older_machine_says_what_it_cannot_do() {
     me.cannot("Ask");
     me.loses_the_line();
     me.sees("It is not connected, so nothing changes here until it is back");
-    me.is_older_there(false);
+    me.is_older_there(None);
     me.sees_no("nothing changes here");
     me.sees_no("Detached there is older");
+}
+
+#[test]
+fn a_machine_on_0_11_3_lacks_only_what_came_later() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    me.is_older_there(Some(1));
+    me.key("secondary-,");
+    me.press("Agents");
+    me.sees_no("Detached there is older");
+    me.opens_settings("Connections", "Environments");
+    me.press("Agents set environments");
+    me.sees("Detached on that machine is older and cannot do this. Update it there.");
 }
 
 #[test]
@@ -537,7 +549,7 @@ fn an_older_machine_removes_only_a_worktree_without_changes() {
         }
         common::write(&sb.path("draft"), [("notes.txt", "wip")]);
     });
-    me.is_older_there(true);
+    me.is_older_there(Some(0));
     me.goes_to("Repositories");
     me.press("api");
     me.press_tab("Worktrees");

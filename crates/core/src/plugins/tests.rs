@@ -2027,7 +2027,7 @@ fn execute_kills_command_past_timeout() {
         Cmd::Source("slow"),
         sb.dir.path(),
         None,
-        crate::testutil::scaled(Duration::from_millis(500)),
+        crate::testutil::scaled(Duration::from_secs(2)),
         &Cancel::default(),
     )
     .unwrap_err();

@@ -19,11 +19,6 @@ fn cli() -> PathBuf {
 /// The app with its socket answering every `q` with `{"stub": 42}`, the queries it got, and a
 /// shell in the Terminal app; the env profile `dev` has `GREETING`.
 fn open(cx: &mut TestAppContext) -> (TestApp, Arc<Mutex<Vec<String>>>) {
-    #[cfg(unix)]
-    // SAFETY: every test of this file sets the same value before any shell starts.
-    unsafe {
-        std::env::set_var("SHELL", "/bin/sh")
-    };
     let mut app = open_app_with(cx, |sb| {
         repo(sb, "api");
         let vars = [("GREETING".into(), "hello".into())];
@@ -373,6 +368,7 @@ const SETSID: &str = "perl -MPOSIX -e 'fork ? wait : (POSIX::setsid(), exec @ARG
 #[cfg(unix)]
 #[gpui_kit::test]
 fn q_refuses_a_double_fork_or_setsid_outside_and_setsid_inside_a_tab(cx: &mut TestAppContext) {
+    detached_core::testutil::need_perl();
     let (mut app, seen) = open(cx);
     let sh = |script: String| {
         let mut c = Command::new("sh");
@@ -487,6 +483,8 @@ fn env_run_asks_the_owner_once_per_profile_in_each_tab(cx: &mut TestAppContext) 
 
 #[gpui_kit::test]
 fn env_run_is_refused_outside_a_tab_with_no_prompt(cx: &mut TestAppContext) {
+    #[cfg(unix)]
+    detached_core::testutil::need_perl();
     let (mut app, _) = open(cx);
     let mut run = Command::new(cli());
     run.args(["env", "run", "dev", "--", "true"]);

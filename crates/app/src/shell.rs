@@ -640,9 +640,9 @@ mod tests {
                 |core, id, progress| {
                     progress("Receiving objects");
                     core.op(id, |cancel| {
-                        while !cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                            std::hint::spin_loop();
-                        }
+                        detached_core::testutil::eventually("the stop comes", || {
+                            cancel.load(std::sync::atomic::Ordering::Relaxed)
+                        });
                     })
                 },
                 cx,

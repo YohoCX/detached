@@ -1623,11 +1623,17 @@ fn the_state_check_holds_the_run_until_it_is_in(cx: &mut TestAppContext) {
     role(&f, "verifier", &write);
     let p = start(&f, "gate", cx);
     cx.executor().allow_parking();
+    let deadline = std::time::Instant::now() + detached_core::testutil::scaled(LONG);
     // A tick may come at any time, the check's included.
     while !matches!(
         p.read_with(cx, |p, _| p.phase.clone()),
         Phase::Ended | Phase::Failed(_)
     ) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "council did not finish: {:?}",
+            p.read_with(cx, |p, _| p.phase.clone())
+        );
         p.update(cx, |p, cx| p.schedule(cx));
         let t = cx.executor().timer(Duration::from_millis(5));
         cx.foreground_executor().block_test(t);
