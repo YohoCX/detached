@@ -6,6 +6,7 @@ use gpui_kit::{
     Subscription, Task, Window, div,
 };
 use kernel::calls::WriteOutcome;
+use kernel::remote::LinkState;
 use kernel::remote::devices::{self, Command, Devices, Knock, Reply};
 use kit::Tone;
 use kit::basis::{column, small};
@@ -30,7 +31,7 @@ pub(super) struct ConfirmSheet {
     knock: Knock,
     deadline: Instant,
     status: Status,
-    _action_task: Option<Task<()>>,
+    busy: bool,
     _tick_task: Option<Task<()>>,
     _watch: Subscription,
 }
@@ -67,7 +68,7 @@ impl ConfirmSheet {
             knock,
             deadline,
             status: Status::Asks,
-            _action_task: None,
+            busy: false,
             _tick_task: None,
             _watch: watch,
         };
@@ -109,10 +110,19 @@ impl ConfirmSheet {
 
     /// What became of the request, here or on another device.
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.status, Status::Asks | Status::Said) || self._action_task.is_some() {
+        if !matches!(self.status, Status::Asks | Status::Said) || self.busy {
             return;
         }
         let Some(devices) = self.devices(cx) else {
+            if let InviteTarget::Remote { remote, name, .. } = &self.target
+                && matches!(
+                    remote.read(cx).state(),
+                    LinkState::Refused(_) | LinkState::Down
+                )
+            {
+                self.status = Status::Error(format!("{name} is not connected"));
+                cx.notify();
+            }
             return;
         };
         if devices.pending.iter().any(|k| k.id == self.knock.id) {
@@ -140,11 +150,11 @@ impl ConfirmSheet {
         };
         kernel::activity::say(line, false, cx);
         self.status = Status::Over("");
-        window::sink(window, cx);
+        window::sink_it(cx.entity_id(), window, cx);
     }
 
     pub(super) fn decide(&mut self, same: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.status, Status::Asks) || self._action_task.is_some() {
+        if !matches!(self.status, Status::Asks) || self.busy {
             return;
         }
         let knock = self.knock.id.clone();
@@ -163,21 +173,26 @@ impl ConfirmSheet {
                 })
             }
         };
-        self._action_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let sent = sent.await;
-            _ = this.update_in(cx, |this, window, cx| {
-                this._action_task = None;
-                match sent {
-                    Ok(_) if !same || this.knock.host.is_none() => this.done(same, window, cx),
-                    Ok(_) => {
-                        this.status = Status::Said;
-                        this.follow(window, cx);
+        self.busy = true;
+        crate::spawn_entity_in(window, cx, async move |this, cx| match sent.await {
+            Ok(_) => {
+                _ = this.update_in(cx, |this, window, cx| {
+                    this.busy = false;
+                    if !same || this.knock.host.is_none() {
+                        return this.done(same, window, cx);
                     }
-                    Err(e) => this.status = Status::Error(e.to_string()),
-                }
+                    this.status = Status::Said;
+                    this.follow(window, cx);
+                    cx.notify();
+                });
+            }
+            Err(e) => crate::tell(&this, cx, e.to_string(), |this, why, cx| {
+                (this.busy, this.status) = (false, Status::Error(why.to_owned()));
                 cx.notify();
-            });
-        }));
+                window::in_sight(cx.entity_id(), cx)
+            }),
+        })
+        .detach();
         cx.notify();
     }
 
@@ -227,7 +242,7 @@ impl Render for ConfirmSheet {
                     .map(|e| said("remote.confirm.error", e, Tone::Bad)),
             )
             .child(gets);
-        let busy = self._action_task.is_some();
+        let busy = self.busy;
         let say = |id: &'static str, label: &'static str, same: bool| {
             button(id, label)
                 .busy(busy)

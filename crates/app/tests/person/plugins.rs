@@ -463,6 +463,34 @@ fn a_plugin_of_git_is_updated_after_a_yes() {
 }
 
 #[test]
+fn a_plugin_that_comes_once_settings_are_closed_is_told_of() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        let from = sb.path("demo");
+        fs::create_dir(&from).unwrap();
+        sb.git(&from, &["init", "-q", "-b", "main"]);
+        sb.commit(&from, "plugin.toml", &demo("0.1.0", "[]"), "First");
+    });
+    let from = me.sb.path("demo");
+    for (rev, says) in [("nowhere", "nowhere"), ("main", "Demo waits for your yes")] {
+        me.opens_settings("Plugins", "Plugins");
+        me.press("Open the Catalog");
+        me.press("From Git");
+        me.press_field("Address");
+        me.types(from.to_str().unwrap());
+        me.press_field("Tag, branch or commit");
+        me.types(rev);
+        me.press_and_at_once("Continue", &["escape", "escape"]);
+        me.sees(says);
+        if rev == "nowhere" {
+            me.press("Dismiss");
+        }
+    }
+    me.press("Look");
+    me.sees("Waits for you");
+}
+
+#[test]
 fn a_plugin_of_the_catalog_is_updated_after_a_yes() {
     let catalog = Fixture::new();
     let entry = |version| {

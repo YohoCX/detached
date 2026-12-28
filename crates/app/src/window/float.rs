@@ -362,6 +362,15 @@ pub(crate) fn afloat(window: &Window, cx: &App) -> Option<&'static str> {
     Some(of(window, cx)?.read(cx).shown.as_ref()?.0)
 }
 
+/// Whether the sheet `name` stands in some window.
+pub(crate) fn is_afloat(name: &str, cx: &App) -> bool {
+    let mut floats = cx
+        .windows()
+        .into_iter()
+        .filter_map(|w| of_id(w.window_id(), cx));
+    floats.any(|float| float.read(cx).shown.as_ref().is_some_and(|s| s.0 == name))
+}
+
 fn is_covered(cx: &App) -> bool {
     let floats = cx.try_global::<Floats>();
     let window = kernel::workspace::window(cx);
