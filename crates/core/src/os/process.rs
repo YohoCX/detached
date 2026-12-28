@@ -306,6 +306,8 @@ fn owns_peer(pid: u32, session: Option<i32>, group: Option<i32>) -> bool {
 
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub(crate) use windows::environment;
 
 #[cfg(target_os = "linux")]
 mod linux {

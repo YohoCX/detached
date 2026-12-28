@@ -1,7 +1,62 @@
-use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+use std::ffi::c_void;
+use std::ptr::null_mut;
+
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ,
+};
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtQueryInformationProcess(
+        process: HANDLE,
+        class: i32,
+        info: *mut c_void,
+        size: u32,
+        written: *mut u32,
+    ) -> i32;
+}
+
+/// The variables of the program `pid`, each ended by a zero.
+pub(crate) fn environment(pid: u32) -> Option<String> {
+    // SAFETY: the handle is closed once, and each buffer is as long as told.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let env = read_environment(process);
+        CloseHandle(process);
+        env
+    }
+}
+
+unsafe fn read_environment(process: HANDLE) -> Option<String> {
+    let read = |at: usize, into: *mut c_void, size: usize| {
+        let ok = unsafe { ReadProcessMemory(process, at as _, into, size, null_mut()) };
+        (ok != 0).then_some(())
+    };
+    let word = |at: usize| {
+        let mut word = 0_usize;
+        read(at, (&raw mut word).cast(), size_of::<usize>())?;
+        Some(word)
+    };
+    let mut basic = [0_usize; 6];
+    let (info, size) = ((&raw mut basic).cast(), size_of_val(&basic) as u32);
+    if unsafe { NtQueryInformationProcess(process, 0, info, size, null_mut()) } < 0 {
+        return None;
+    }
+    // Where 64-bit Windows keeps the start parameters, their variables and the size of those.
+    let parameters = word(basic[1] + 0x20)?;
+    let (at, size) = (word(parameters + 0x80)?, word(parameters + 0x3f0)?);
+    let mut text = vec![0_u16; size.min(1 << 20) / 2];
+    read(at, text.as_mut_ptr().cast(), text.len() * 2)?;
+    Some(String::from_utf16_lossy(&text))
+}
 
 /// Each process with its parent.
 pub(super) struct Snapshot(Vec<(u32, u32)>);

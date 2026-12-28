@@ -26,6 +26,8 @@ pub use memory::{Memory, memory};
 pub use open::open_path;
 #[cfg(target_os = "macos")]
 pub(crate) use process::child_pids;
+#[cfg(windows)]
+pub(crate) use process::environment;
 pub use process::{ProcessSampler, ProcessSnapshot, ProcessTree, ProcessUsage};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use sigterm::Sigterm;
