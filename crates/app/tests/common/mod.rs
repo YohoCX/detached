@@ -84,8 +84,8 @@ fn without_news(frame: Vec<u8>) -> Vec<u8> {
 /// The line from a client to `host`, which a test cuts and mends.
 pub struct Line {
     up: Rc<Cell<bool>>,
-    /// The host names the level of its version as an older one does.
-    pub older: Rc<Cell<bool>>,
+    /// The level of its version that the host names, when it is not its own.
+    pub older: Rc<Cell<Option<u32>>>,
     /// The host does not answer who asks for a shell's screen.
     pub mute: Rc<Cell<bool>>,
     /// A link made now tells what there is, and then no news.
@@ -169,7 +169,7 @@ impl Line {
                         })
                         .detach();
                     }
-                    if old.get() {
+                    if let Some(level) = old.get() {
                         let (tx, mut said) = futures::channel::mpsc::channel::<Vec<u8>>(8);
                         let mut out = std::mem::replace(&mut pipe.tx, tx);
                         cx.spawn(async move |_| {
@@ -178,7 +178,10 @@ impl Line {
                             };
                             // The first frame of a feed is the host's version, of a call its answer.
                             if let Ok(welcome) = str::from_utf8(&first) {
-                                first = welcome.replace(r#""level":1"#, r#""level":0"#).into();
+                                let own = kernel::remote::Version::current().level;
+                                let level = format!(r#""level":{level}"#);
+                                first =
+                                    welcome.replace(&format!(r#""level":{own}"#), &level).into();
                             }
                             _ = out.send(first).await;
                             _ = said.map(Ok).forward(out).await;
@@ -841,6 +844,8 @@ pub fn launch(
     sb: &Sandbox,
     before: impl FnOnce(&mut App),
 ) -> VisualTestContext {
+    #[cfg(unix)]
+    detached_core::os::pin_shell("/bin/sh");
     let s = &sb.state;
     let dir = s.config_dir.clone();
     let core = AppState::new(dir.clone(), Settings::load(&dir), s.env(), s.tokens.clone());
@@ -925,6 +930,8 @@ pub fn boot_app(cx: &mut TestAppContext, sb: &Sandbox) -> VisualTestContext {
 /// The app over `sb` in a headless window that draws, for pictures (macOS); `ui` runs once the UI
 /// state is in. Returns once the workspace has listed the repos and loaded their statuses.
 pub fn headless(sb: &Sandbox, ui: impl FnOnce(&mut App)) -> (HeadlessAppContext, AnyWindowHandle) {
+    #[cfg(unix)]
+    detached_core::os::pin_shell("/bin/sh");
     let dir = sb.state.config_dir.clone();
     let s = &sb.state;
     let core = AppState::new(dir.clone(), Settings::load(&dir), s.env(), s.tokens.clone());

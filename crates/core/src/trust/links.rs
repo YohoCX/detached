@@ -656,7 +656,8 @@ mod tests {
             crate::store::atomic(&dir.join(FILE), br#"{"repo-a":"a file\n"}"#).unwrap();
             assert!(done_rx.try_recv().is_err());
             drop(held);
-            done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let limit = crate::testutil::scaled(Duration::from_secs(5));
+            done_rx.recv_timeout(limit).unwrap();
             t.join().unwrap();
         });
 

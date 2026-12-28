@@ -138,7 +138,7 @@ impl Session {
     fn push_ask(&mut self, id: String, ask: Ask, answer: Answer) {
         self.push_item(Item::Ask {
             id,
-            tool: ask.tool,
+            tool: ask.tool.hidden(),
             answer,
             always: ask.always,
             questions: ask.questions,
@@ -157,8 +157,13 @@ impl Session {
         if !self.free() || self.cancelled {
             return self.ask_user(tool, always, reply, cx);
         }
-        self.push_ask(backend::random(), Ask::action(tool, None), Answer::Auto);
+        self.did(tool, cx);
         reply.send(backend::Answer::Allow);
+    }
+
+    /// Keeps the card of an action that waited for nobody.
+    pub(crate) fn did(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        self.push_ask(backend::random(), Ask::action(tool, None), Answer::Auto);
         cx.notify();
     }
 

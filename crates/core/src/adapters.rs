@@ -578,7 +578,6 @@ pub fn resume_command(core: &AppState, provider: &Provider, id: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
-    use std::process::Command;
     use std::time::{Duration, Instant};
 
     use super::testutil::{self, Fixture};
@@ -612,19 +611,11 @@ mod tests {
     #[test]
     fn version_checks_use_the_provider_environment() {
         const CHILD: &str = "DETACHED_TEST_VERSION_ENV";
-        let path = "adapters::tests::version_checks_use_the_provider_environment";
         if std::env::var_os(CHILD).is_none() {
-            let out = Command::new(std::env::current_exe().unwrap())
-                .args([path, "--exact", "--nocapture"])
-                .env(CHILD, "1")
-                .env("GITHUB_TOKEN", "inherited-test-value")
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "{}",
-                String::from_utf8_lossy(&out.stdout)
-            );
+            crate::testutil::again(|cmd| {
+                cmd.env(CHILD, "1")
+                    .env("GITHUB_TOKEN", "inherited-test-value");
+            });
             return;
         }
 
@@ -641,7 +632,7 @@ mod tests {
             ],
             ..Env::default()
         };
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + crate::testutil::scaled(Duration::from_secs(10));
         assert_eq!(
             cli_version_until(&CLAUDE, &cli, &env, Some(until)).unwrap(),
             v("2.1.401")
@@ -1000,10 +991,16 @@ mod tests {
 
     #[test]
     fn cli_discovery_skips_relative_path_entries() {
-        let relative = tempfile::tempdir_in(".").unwrap();
-        let absolute = data();
+        const CHILD: &str = "DETACHED_TEST_RELATIVE_PATH";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = data();
+            return crate::testutil::again(|cmd| {
+                cmd.current_dir(dir.path()).env(CHILD, "1");
+            });
+        }
+        let (relative, absolute) = (Path::new("relative"), data());
         let bin = cli_file(&CLAUDE);
-        let relative = Path::new(relative.path().file_name().unwrap());
+        fs::create_dir(relative).unwrap();
         fs::write(relative.join(&bin), "").unwrap();
         let installed = absolute.path().join(&bin);
         fs::write(&installed, "").unwrap();
@@ -1044,23 +1041,12 @@ mod tests {
 
     /// Whether `login_flow` passed, with its output when it did not.
     fn run_login_flow(home: &Path) -> std::result::Result<(), String> {
-        let out = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "adapters::tests::login_flow",
-                "--exact",
-                "--ignored",
-                "--quiet",
-            ])
-            .env("HOME", home)
-            .env("USERPROFILE", home)
-            .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
-            .env("CODEX_HOME", home.join(".codex"))
-            .output()
-            .unwrap();
-        match out.status.success() {
-            true => Ok(()),
-            false => Err(String::from_utf8_lossy(&out.stdout).into()),
-        }
+        crate::testutil::alone("adapters::tests::login_flow", |cmd| {
+            cmd.env("HOME", home)
+                .env("USERPROFILE", home)
+                .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
+                .env("CODEX_HOME", home.join(".codex"));
+        })
     }
 
     /// A writer blocked on each login FIFO wakes only when a reader opens it.
@@ -1141,7 +1127,7 @@ mod tests {
         put(d.path(), &one).unwrap();
         let lock_path = d.path().join("adapters").join(format!(".{name}.lock"));
         let path = d.path();
-        let wait = std::time::Duration::from_secs(5);
+        let wait = crate::testutil::scaled(std::time::Duration::from_secs(5));
         let assert_locked = || {
             let probe = File::options()
                 .read(true)

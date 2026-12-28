@@ -60,7 +60,6 @@ impl Sheet {
                 let sheet = cx.entity();
                 move |on, _, cx| sheet.update(cx, |s, cx| s.pick(i, on, cx))
             });
-        let failed = f.failures.get(&of.repo.path);
         column()
             .gap(space::XS)
             .child(
@@ -71,10 +70,7 @@ impl Sheet {
                         d.child(self.customize(i, of.customize, cx))
                     }),
             )
-            .when(of.checked, |d| {
-                let failed = failed.map(|e| warning(("sessions.creationError", i), e.clone()));
-                d.child(self.chosen(f, of, &request, cx).children(failed))
-            })
+            .when(of.checked, |d| d.child(self.chosen(f, of, &request, cx)))
     }
 
     /// One repository is added at a time.

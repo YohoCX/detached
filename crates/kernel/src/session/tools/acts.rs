@@ -1,6 +1,5 @@
 //! What each call of an agent does, answered on the main thread.
 
-use std::path::Path;
 use std::sync::mpsc::Sender;
 
 use detached_core::error::Error;
@@ -56,6 +55,10 @@ pub(super) fn job(
         }),
         Act::Define(d) => run(me, said, move |cx, me| {
             let done = crate::proc::define(cx, &who, me, d);
+            cx.spawn(async move |_| done.await.map(Into::into))
+        }),
+        Act::Env(act) => run(me, said, move |cx, me| {
+            let done = crate::proc::set_environment(cx, &who, me, act);
             cx.spawn(async move |_| done.await.map(Into::into))
         }),
         Act::Forge(act) => run(me, said, move |cx, me| {
@@ -166,7 +169,8 @@ fn run_gate(
     let id = op.id;
     me.update(cx, |s, _| s.gate_op = Some(op));
     let (core, run_repo) = (crate::core(cx).clone(), repo.clone());
-    let done = blocking::run(cx, move || gate::run(&core, Path::new(&run_repo), id));
+    let ws = scope.workspace.clone();
+    let done = blocking::run(cx, move || gate::run(&core, (&*ws, &run_repo), id));
     let me = me.downgrade();
     crate::spawn_or(cx, closed, async move |cx| {
         let done = done.await;
@@ -196,7 +200,7 @@ fn run_gate(
 fn conduct(
     (ws, id): (String, String),
     me: Entity<Session>,
-    act: Act,
+    mut act: Act,
     cx: &mut App,
 ) -> Task<Result<Value, String>> {
     let read = matches!(&act, Act::Track(e) if e.is_read());
@@ -224,6 +228,10 @@ fn conduct(
         }
         _ => unreachable!("a lead's act"),
     };
+    // The row in the chat goes to other computers, and 0.11.3 cannot read a name with a branch.
+    if let Act::Name(name) = &mut act {
+        name.branch = None;
+    }
     crate::spawn_or(cx, closed, async move |cx| {
         let done = done.await;
         if done.is_ok() && !read {

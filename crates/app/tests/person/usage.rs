@@ -8,6 +8,7 @@ use detached_core::git::testutil::Sandbox;
 use detached_core::limits;
 use detached_core::os::now_ms;
 use detached_core::run_record::Store;
+use detached_core::sessions;
 
 use crate::common::{self, seed_turn};
 use crate::hand::{Person, Place, everywhere};
@@ -129,6 +130,29 @@ fn usage_of_all_machines_is_one_sum() {
     me.has_the_line_again();
     me.sees("$1.35");
     me.sees_no("Home: as of ");
+}
+
+#[test]
+fn a_mission_of_another_machine_is_read_from_what_it_used() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| drop(common::pushed(sb, "api")));
+    let here = me.cx.update(|_, cx| kernel::core(cx).clone());
+    let own = Sandbox::new();
+    let docs = common::pushed(&own, "docs");
+    let tree = own.path("tree").display().to_string();
+    own.git(&docs, &["worktree", "add", "-qb", "topic-docs", &tree]);
+    here.add_folder(None, docs.display().to_string()).unwrap();
+    let ws = here.get_settings().workspaces[0].id.clone();
+    let set = sessions::adopt(&here, &ws, "docs work", &[tree]).unwrap();
+    sessions::archive(&here, &ws, &set.id).unwrap();
+    let mut turn = seed_turn("docs", "claude", now_ms() as i64, 1_000, 200, Some(0.10));
+    turn.mission = Some(set.id);
+    let store = Store::open_global(&here).unwrap();
+    store.save_turn(&turn).unwrap();
+    me.goes_to("Usage");
+    me.press_words("Missions");
+    me.press("docs work");
+    me.sees("It has no saved chats.");
+    me.sees(" · docs");
 }
 
 everywhere!(the_menu_says_what_is_left_for_the_model_in_use, |place| {

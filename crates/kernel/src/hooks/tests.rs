@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use detached_core::api;
 use detached_core::backend::Mode;
-use detached_core::capped::CapMap;
 use detached_core::git::testutil::Sandbox;
 use detached_core::plugins::{self, Plugin, Scope as PluginScope};
 use detached_core::types::{AccountInput, MergeRequest, MrFilter, MrState, Provider};
@@ -673,20 +672,6 @@ fn concurrency_cap_limits_running_hooks_to_four_and_queues_rest(cx: &mut TestApp
             && hooks.active.is_empty()
             && hooks.queue.is_empty()
     });
-}
-
-#[test]
-fn dedup_cap_map_evicts_oldest_entries() {
-    let mut map: CapMap<usize, (), DEDUP_CAP> = CapMap::default();
-    for i in 0..(DEDUP_CAP + 25) {
-        assert!(map.insert(i, ()).is_none());
-    }
-    assert_eq!(map.len(), DEDUP_CAP);
-    assert!(!map.contains_key(&0));
-    assert!(!map.contains_key(&24));
-    assert!(map.contains_key(&25));
-    assert!(map.insert(DEDUP_CAP + 24, ()).is_some());
-    assert_eq!(map.len(), DEDUP_CAP);
 }
 
 #[gpui::test]

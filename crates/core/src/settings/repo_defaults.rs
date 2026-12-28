@@ -48,15 +48,54 @@ impl<T> Resolved<T> {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(from = "SavedCheck", into = "SavedCheck")]
 pub struct CheckSpec {
     pub command: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub folder: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
-    #[serde(default)]
     pub agents: Agents,
+}
+
+/// A check as Settings have it: without `closed`, "off" is what nobody chose up to 0.11.3.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct SavedCheck {
+    command: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    folder: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile: Option<String>,
+    agents: Agents,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    closed: bool,
+}
+
+impl From<SavedCheck> for CheckSpec {
+    fn from(saved: SavedCheck) -> Self {
+        let unset = saved.agents == Agents::Closed && !saved.closed;
+        Self {
+            command: saved.command,
+            folder: saved.folder,
+            profile: saved.profile,
+            agents: if unset {
+                Agents::default()
+            } else {
+                saved.agents
+            },
+        }
+    }
+}
+
+impl From<CheckSpec> for SavedCheck {
+    fn from(spec: CheckSpec) -> Self {
+        Self {
+            command: spec.command,
+            folder: spec.folder,
+            profile: spec.profile,
+            agents: spec.agents,
+            closed: spec.agents == Agents::Closed,
+        }
+    }
 }
 
 impl CheckSpec {
@@ -221,9 +260,17 @@ pub struct RepoException {
     pub skills: Option<SkillsSetting>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environments: Option<Profiles>,
+    /// Takes no environments of its workspace.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub alone: bool,
 }
 
 impl RepoException {
+    fn is_alone(&self) -> bool {
+        // 0.11.3 kept an empty list for it.
+        self.alone || self.environments.as_ref().is_some_and(BTreeMap::is_empty)
+    }
+
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
@@ -381,6 +428,31 @@ pub enum ExceptionEdit {
     ResetAll,
 }
 
+/// A path as one looks at it from a workspace; without one, from the first that has it.
+#[derive(Clone, Copy)]
+pub struct At<'a> {
+    pub workspace: Option<&'a str>,
+    pub path: &'a Path,
+}
+
+impl<'a, P: AsRef<Path> + ?Sized> From<&'a P> for At<'a> {
+    fn from(path: &'a P) -> Self {
+        Self {
+            workspace: None,
+            path: path.as_ref(),
+        }
+    }
+}
+
+impl<'a, P: AsRef<Path> + ?Sized> From<(&'a str, &'a P)> for At<'a> {
+    fn from((workspace, path): (&'a str, &'a P)) -> Self {
+        Self {
+            workspace: Some(workspace),
+            path: path.as_ref(),
+        }
+    }
+}
+
 fn covers(entry: &Path, target: &Path) -> bool {
     target.starts_with(entry)
 }
@@ -425,15 +497,50 @@ pub fn places<'a>(
     })
 }
 
-pub(crate) fn place(settings: &Settings, path: &Path) -> Option<(String, String)> {
-    let (w, repo) = places(settings, path).next()?;
-    Some((w.id.clone(), repo))
+pub(crate) fn place<'a>(settings: &Settings, at: impl Into<At<'a>>) -> Option<(String, String)> {
+    let at = at.into();
+    let mut found: Vec<_> = places(settings, at.path)
+        .map(|(w, repo)| (w.id.clone(), repo))
+        .collect();
+    let mine = found.iter().position(|(ws, _)| at.workspace == Some(ws));
+    (!found.is_empty()).then(|| found.swap_remove(mine.unwrap_or(0)))
 }
 
-/// `effective` for a caller that knows a path alone; None outside of every workspace.
-pub(crate) fn effective_at(settings: &Settings, path: &Path) -> Option<Effective> {
-    let (workspace, repo) = place(settings, path)?;
+/// `effective` for a caller that knows a path; None outside of every workspace.
+pub(crate) fn effective_at<'a>(settings: &Settings, at: impl Into<At<'a>>) -> Option<Effective> {
+    let (workspace, repo) = place(settings, at)?;
     Some(effective(settings, &workspace, &repo))
+}
+
+/// Whether `repo` takes no environments of `workspace`.
+pub(crate) fn is_alone(settings: &Settings, workspace: &str, repo: &str) -> bool {
+    let block: Block = settings.block(BLOCK).unwrap_or_default();
+    let own = |w: &WorkspaceDefaults| w.exceptions.get(repo).is_some_and(RepoException::is_alone);
+    block.workspaces.get(workspace).is_some_and(own)
+}
+
+/// Names the environments that `workspace` shares, or that `repo` has of its own there.
+pub(crate) fn set_environments(
+    settings: &mut Settings,
+    workspace: &str,
+    repo: Option<&str>,
+    names: Profiles,
+) {
+    let mut block: Block = settings.block(BLOCK).unwrap_or_default();
+    let ws = block.workspaces.entry(workspace.to_owned()).or_default();
+    let names = (!names.is_empty()).then_some(names);
+    if let Some(repo) = repo {
+        let own = ws.exceptions.entry(repo.to_owned()).or_default();
+        own.alone = own.is_alone();
+        // An empty one says so to 0.11.3.
+        own.environments = names.or_else(|| own.alone.then(Profiles::new));
+        if own.is_empty() {
+            ws.exceptions.remove(repo);
+        }
+    } else {
+        ws.defaults.environments = names;
+    }
+    put(settings, &block);
 }
 
 fn workspace_trust(settings: &Settings, council: &Council, id: &str) -> Option<TrustSetting> {
@@ -482,6 +589,7 @@ impl Resolver {
 
     pub fn of(&self, repo: &str) -> Effective {
         let own = self.exceptions.get(repo).cloned().unwrap_or_default();
+        let envs = (own.environments.clone()).or_else(|| own.alone.then(Profiles::new));
         let base = self.defaults.clone();
         let mark = self.council.repos.iter().find(|m| m.name == repo);
         Effective {
@@ -496,7 +604,7 @@ impl Resolver {
                 base.trust,
             ),
             skills: resolve(own.skills, base.skills),
-            environments: resolve(own.environments, base.environments),
+            environments: resolve(envs, base.environments),
         }
     }
 }
@@ -552,14 +660,14 @@ fn stored_checks(core: &AppState, repo: &Path) -> Result<Vec<Item>> {
 }
 
 /// `found` and the check of the settings when the store has none.
-pub(crate) fn with_check(core: &AppState, repo: &Path, mut found: Vec<Entry>) -> Vec<Entry> {
+pub(crate) fn with_check(core: &AppState, repo: At, mut found: Vec<Entry>) -> Vec<Entry> {
     if !found.iter().any(|e| e.name == gate::NAME) {
         found.extend(check_entry(core, repo));
     }
     found
 }
 
-fn check_entry(core: &AppState, repo: &Path) -> Option<Entry> {
+fn check_entry(core: &AppState, repo: At) -> Option<Entry> {
     let spec = effective_at(&core.get_settings(), repo)?.check.value?;
     Some(Entry {
         name: gate::NAME.into(),

@@ -171,6 +171,7 @@ mod tests {
             "part_1.rs",
             "B.rs",
             "a.rs",
+            "a.spec.rs",
             "x01",
             "x1",
         ];
@@ -179,6 +180,7 @@ mod tests {
             names,
             [
                 "a.rs",
+                "a.spec.rs",
                 "B.rs",
                 "part_1.rs",
                 "part_2.rs",

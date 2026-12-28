@@ -42,7 +42,7 @@ pub fn add_folder_in(
     workspace: Option<String>,
     path: String,
 ) -> Result<(String, Vec<RepoInfo>)> {
-    s.add_folder_in(workspace, path)
+    s.add_folder_in(workspace, path, false)
 }
 
 pub fn add_folder_with_mode(
@@ -81,7 +81,7 @@ pub fn clone_repo(
             return Ok((id.clone(), repos));
         }
     }
-    s.add_folder_in(workspace, path)
+    s.add_folder_in(workspace, path, false)
 }
 
 pub fn set_repo_read_only(
@@ -210,14 +210,8 @@ pub fn checkout(s: &AppState, repo: &str, target: &CheckoutTarget) -> Result<Che
     smart::checkout(s, Path::new(repo), target)
 }
 
-pub fn create_branch(
-    s: &AppState,
-    repo: &str,
-    name: &str,
-    start: &str,
-    checkout: bool,
-) -> Result<()> {
-    branches::create(s, Path::new(repo), name, start, checkout)
+pub fn create_branch(s: &AppState, repo: &str, name: &str, start: &str) -> Result<()> {
+    branches::create(s, Path::new(repo), name, start)
 }
 
 pub fn set_upstream(s: &AppState, repo: &str, branch: &str, upstream: Option<&str>) -> Result<()> {

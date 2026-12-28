@@ -781,7 +781,7 @@ pub(super) fn record(
         (Update::Tool(t), _) => match tools.get(&t.id).and_then(|&i| items.get_mut(i)) {
             Some(Item::Tool(was)) => {
                 let was_denied = was.status.as_deref() == Some("denied");
-                was.update(*t);
+                was.update(t.hidden());
                 if was_denied != (was.status.as_deref() == Some("denied")) {
                     ItemChange::Structural
                 } else {
@@ -790,7 +790,7 @@ pub(super) fn record(
             }
             _ => {
                 tools.insert(t.id.clone(), items.len());
-                items.push(Item::Tool(*t));
+                items.push(Item::Tool(t.hidden()));
                 ItemChange::Structural
             }
         },

@@ -5,7 +5,6 @@ use std::path::Path;
 pub use own::{own_commit_subjects, own_commit_subjects_for_branches};
 
 use crate::error::{Error, Result};
-use crate::git::checkout::checkout;
 use crate::git::remotes::network;
 use crate::git::runner::{Kind, Opts, out, run};
 use crate::git::status::{commits, parse_commit};
@@ -77,7 +76,7 @@ pub fn list(state: &AppState, repo: &Path) -> Result<Branches> {
     Ok(b)
 }
 
-pub fn create(state: &AppState, repo: &Path, name: &str, start: &str, switch: bool) -> Result<()> {
+pub fn create(state: &AppState, repo: &Path, name: &str, start: &str) -> Result<()> {
     crate::knowledge::require_writable(state, repo)?;
     let env = state.env();
     let valid = ["check-ref-format", "--branch", arg(name)?];
@@ -88,20 +87,7 @@ pub fn create(state: &AppState, repo: &Path, name: &str, start: &str, switch: bo
     locked(state, repo, || {
         out(&env, repo, &["branch", name, start], Kind::Write)
     })?;
-    if !switch {
-        return Ok(());
-    }
-    match checkout(state, repo, &CheckoutTarget::Local { name: name.into() })? {
-        CheckoutResult::Switched { .. } | CheckoutResult::Carried { .. } => Ok(()),
-        CheckoutResult::Refused { error } => Err(Error::Other(error)),
-        CheckoutResult::StashKept {
-            stash_message,
-            error,
-            ..
-        } => Err(Error::Other(format!(
-            "{error}\nYour changes are kept in the stash \"{stash_message}\"."
-        ))),
-    }
+    Ok(())
 }
 
 pub fn set_upstream(
@@ -245,8 +231,12 @@ mod tests {
     fn create_checkout_and_tracking() {
         let sb = Sandbox::new();
         let work = sb.clone_pair("work");
-        create(&sb.state, &work, "topic", "origin/main", false).unwrap();
-        create(&sb.state, &work, "plain", "main", true).unwrap();
+        create(&sb.state, &work, "topic", "origin/main").unwrap();
+        create(&sb.state, &work, "plain", "main").unwrap();
+        let plain = CheckoutTarget::Local {
+            name: "plain".into(),
+        };
+        crate::git::checkout::checkout(&sb.state, &work, &plain).unwrap();
         let b = list(&sb.state, &work).unwrap();
         let get = |n: &str| b.local.iter().find(|l| l.name == n).unwrap().clone();
         assert_eq!(get("topic").upstream.as_deref(), Some("origin/main"));
@@ -268,7 +258,7 @@ mod tests {
             (get("plain").as_deref(), get("topic")),
             (Some("origin/main"), None)
         );
-        assert!(create(&sb.state, &work, "plain", "main", false).is_err());
+        assert!(create(&sb.state, &work, "plain", "main").is_err());
     }
 
     #[test]
@@ -358,8 +348,8 @@ mod tests {
         let sb = Sandbox::new();
         let work = sb.clone_pair("work");
         sb.git(&work, &["branch", "feature"]);
-        assert!(create(&sb.state, &work, "-D", "feature", false).is_err());
-        assert!(create(&sb.state, &work, "a..b", "main", false).is_err());
+        assert!(create(&sb.state, &work, "-D", "feature").is_err());
+        assert!(create(&sb.state, &work, "a..b", "main").is_err());
         assert!(delete(&sb.state, &work, "-f", false).is_err());
         assert!(set_upstream(&sb.state, &work, "feature", Some("--unset-upstream")).is_err());
         assert!(

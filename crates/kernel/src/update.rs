@@ -395,17 +395,6 @@ impl Update {
             },
         )
     }
-
-    /// Installs the ready package and quits, for the new version to start.
-    pub fn restart(&mut self, cx: &mut Context<Self>) {
-        let applied = self.apply_ready(cx);
-        crate::spawn(cx, async move |cx| {
-            if applied.await {
-                cx.update(|cx| cx.quit());
-            }
-        })
-        .detach();
-    }
 }
 
 #[cfg(test)]

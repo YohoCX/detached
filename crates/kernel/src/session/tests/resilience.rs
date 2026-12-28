@@ -393,12 +393,12 @@ fn an_auto_chat_waits_for_a_saved_limit_reset_then_goes_on(cx: &mut TestAppConte
     send(&chat, "say hi", cx);
     wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
     let s = current(&chat, cx);
-    let now = council_record::now() as u64;
-    let window = |resets| Limit {
+    let now = cx.read(crate::clock::now);
+    let window = |read_at, resets| Limit {
         name: "5h".into(),
         used: 100.,
         resets: Some(resets),
-        read_at: now,
+        read_at,
         of: vec![],
         disabled: false,
     };
@@ -407,17 +407,19 @@ fn an_auto_chat_waits_for_a_saved_limit_reset_then_goes_on(cx: &mut TestAppConte
         &f.core,
         f.provider.id,
         account.as_ref(),
-        &[window(now + 5000)],
+        &[window(now, now + 600_000)],
     )
     .unwrap();
     send(&chat, "fail rate limit exceeded", cx);
     wait_until(cx, |cx| s.read(cx).resume_at.is_some());
     assert_eq!(chat_state(&chat, cx), ChatState::Working);
     assert!(cx.read(crate::keep_awake::requested));
-    assert_eq!(s.read_with(cx, |s, _| s.limited_until()), Some(now + 5000));
+    assert_eq!(
+        s.read_with(cx, |s, _| s.limited_until()),
+        Some(now + 600_000)
+    );
     send(&chat, "say after reset", cx);
-    wait_until(cx, |_| council_record::now() as u64 >= now + 5000);
-    cx.executor().advance_clock(Duration::from_secs(5));
+    crate::clock::pass(cx, Duration::from_secs(600));
     wait_until(cx, |cx| {
         s.read(cx)
             .items
@@ -426,11 +428,12 @@ fn an_auto_chat_waits_for_a_saved_limit_reset_then_goes_on(cx: &mut TestAppConte
             && chat.read(cx).state(cx) == ChatState::Done
     });
 
+    let now = cx.read(crate::clock::now);
     quota::record(
         &f.core,
         f.provider.id,
         account.as_ref(),
-        &[window(now + 600_000)],
+        &[window(now, now + 600_000)],
     )
     .unwrap();
     send(&chat, "fail rate limit exceeded", cx);

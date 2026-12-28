@@ -198,6 +198,7 @@ pub fn new_mission(core: &AppState, workspace: Option<&str>) -> Result<(String, 
     Ok((ws, set))
 }
 
+/// Begins a mission with its repositories, as the phone app asks for one.
 pub fn begin(
     core: &AppState,
     ws: &str,
@@ -245,6 +246,7 @@ pub(super) fn told(set: &Workset) -> String {
     format!("Mission {} [{}]", set.id, repos.join(", "))
 }
 
+/// Forgets a mission of which nothing was made; false when something was, or is being made.
 pub fn discard_draft(core: &AppState, ws: &str, id: &str) -> Result<bool> {
     let _guard = lock(core)?;
     let manifest = path(core, ws, id)?;
@@ -260,7 +262,6 @@ pub fn discard_draft(core: &AppState, ws: &str, id: &str) -> Result<bool> {
     if let Some(dir) = manifest.parent() {
         let _ = fs::remove_dir(dir);
     }
-    logger::info("mission", format!("{} is dropped as a draft", told(&set)));
     Ok(true)
 }
 

@@ -42,7 +42,7 @@ resolves the commands their tabs and worktree recipes run. The UI side is
   disk-cached `tools/list` under `cache_dir/plugin-mcp` keyed by scope, id and plugin hash
   (`cached_tools` reads caches without spawning), 36-char `<prefix>__<tool>` cap.
 - `PluginFilter` — per-session exclude set or per-worker allowlist narrowing what a session exposes.
-- `ext_docs` — `DocsProvider` contract (`docs/search {query, limit}`, `docs/get {id}`), kept apart
+- `ext_docs` — what a docs plugin answers (`docs/search {query, limit}`, `docs/get {id}`), kept apart
   from git-backed `core::docs`, backing palette search, read-only tabs, prompt chips and `detached_read`.
 - `plugins::check` — headless authoring tools used by `detached-cli` without a window or config dir:
   - `scaffold(parent, id, template)` (`detached-cli plugin new <id> --template <mcp|table>`): writes

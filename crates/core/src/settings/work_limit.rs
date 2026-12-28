@@ -26,17 +26,18 @@ impl WorkLimit {
     }
 
     pub fn save(self, core: &AppState) -> Result<()> {
-        if self != Self::None {
-            let most = match self {
-                Self::Most(n) => Some(n),
-                _ => None,
-            };
-            marks::change(core, |council| council.cap = most)?;
-        }
-        core.change_block(adapters::BLOCK, |agents: &mut adapters::Config| {
+        core.update(|s| {
+            let mut agents: adapters::Config = s.block(adapters::BLOCK).unwrap_or_default();
             agents.council = match self {
                 Self::None => CouncilStart::Never,
                 _ => CouncilStart::Free,
+            };
+            let agents = serde_json::to_value(agents)?;
+            s.other.insert(adapters::BLOCK.into(), agents);
+            match self {
+                Self::None => Ok(()),
+                Self::NoLimit => marks::change_in(s, |council| council.cap = None),
+                Self::Most(n) => marks::change_in(s, |council| council.cap = Some(n)),
             }
         })
         .map(drop)

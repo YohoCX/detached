@@ -185,7 +185,15 @@ mod tests {
         sb.commit(&other, "g", "1\n", "remote 1");
         sb.commit(&other, "g", "2\n", "remote 2");
         sb.git(&other, &["push", "-q"]);
-        let head = sb.commit(&work, "h", "x\n", "local work");
+        std::fs::write(work.join("h"), "x\n").unwrap();
+        sb.git(&work, &["add", "h"]);
+        let mut dated = sb.state.env();
+        dated.vars.extend([
+            ("GIT_AUTHOR_DATE".into(), "1700000000 +0000".into()),
+            ("GIT_COMMITTER_DATE".into(), "1700000000 +0000".into()),
+        ]);
+        out(&dated, &work, &["commit", "-qm", "local work"], Kind::Write).unwrap();
+        let head = sb.git(&work, &["rev-parse", "HEAD"]);
         sb.git(&work, &["fetch", "-q"]);
         sb.git(&work, &["config", "status.aheadBehind", "false"]);
 
@@ -201,7 +209,7 @@ mod tests {
             (last.sha, last.subject.as_str(), last.author.as_str()),
             (head, "local work", "Test")
         );
-        assert!(last.time > 1_700_000_000);
+        assert_eq!(last.time, 1_700_000_000);
         assert_eq!(st.in_progress, None);
 
         sb.git(&work, &["update-ref", "-d", "refs/remotes/origin/main"]);

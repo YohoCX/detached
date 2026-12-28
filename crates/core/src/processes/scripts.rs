@@ -10,6 +10,7 @@ use serde_json::Value;
 use super::{Agents, Definition, create, entry, gate};
 use crate::error::{Error, Result};
 use crate::git;
+use crate::settings::repo_defaults::At;
 use crate::state::AppState;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,8 +104,13 @@ pub fn candidates(repo: &Path) -> Result<Vec<Candidate>> {
     Ok(found)
 }
 
-pub fn create_check(state: &AppState, repo: &Path, preview: Candidate) -> Result<()> {
-    if !candidates(repo)?.contains(&preview) {
+pub fn create_check<'a>(
+    state: &AppState,
+    repo: impl Into<At<'a>>,
+    preview: Candidate,
+) -> Result<()> {
+    let repo = repo.into();
+    if !candidates(repo.path)?.contains(&preview) {
         return Err(Error::Other(
             "The package script changed. Preview it again.".into(),
         ));

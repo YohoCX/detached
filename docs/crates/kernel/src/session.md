@@ -45,7 +45,7 @@ wakes, and `remote`, which mirrors sessions to clients. Callees: `core::backend`
 - `append_transcript`, `discard_replayed`: rows added after a terminal handoff; drop replayed history.
 - `reserve_terminal(id)`, `release_terminal(id)`: hold a conversation for a CLI tab.
 - `all(cx)`: live sessions. `State`, `End`, `Answer`, `Back`, `Item`, `PromptState`, `Seat`.
-- History: `past(spec)`, `past_of`, `archive_past`, `scoped_past` (resources on
+- History: `past(spec)`, `past_of`, `scoped_past` (resources on
   `On::ChatHistory`, `history_policy` fresh for 60 s), `transcript`, `owned`, `archive`, `delete`.
 - `probe::start(cx)` at launch, `probe::start_provider` from the Agents page.
 

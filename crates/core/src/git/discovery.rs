@@ -28,6 +28,17 @@ pub struct RepoInfo {
 }
 
 impl RepoInfo {
+    /// Itself, unless its workspace only reads it.
+    pub fn writable(self) -> Result<Self, String> {
+        match self.read_only {
+            true => Err(format!(
+                "{} is a read-only knowledge base repository.",
+                self.name
+            )),
+            false => Ok(self),
+        }
+    }
+
     /// The checkout at `path`, named by its folder.
     pub fn at(path: &str) -> Self {
         Self {

@@ -762,17 +762,19 @@ fn a_refused_setting_fails_the_open_and_closes_its_session() {
     assert_eq!(said(&rx), "1");
 }
 
-/// Every process's command line.
+/// Every process's number and command line.
 fn argvs() -> String {
     let out = match cfg!(windows) {
         true => Command::new("powershell")
             .args([
                 "-NoProfile",
                 "-Command",
-                "Get-CimInstance Win32_Process | % CommandLine",
+                r#"Get-CimInstance Win32_Process | % { "$($_.ProcessId) $($_.CommandLine)" }"#,
             ])
             .output(),
-        false => Command::new("ps").args(["-axww", "-o", "args="]).output(),
+        false => Command::new("ps")
+            .args(["-axww", "-o", "pid=,args="])
+            .output(),
     };
     String::from_utf8_lossy(&out.unwrap().stdout).into_owned()
 }
@@ -780,10 +782,15 @@ fn argvs() -> String {
 #[test]
 fn no_argv_holds_the_host_tools_secret() {
     let (acp, sb) = (Acp::default(), sandbox());
-    let (_open, _rx, url, _calls) = with_tools(&acp, &sb);
+    let (open, _rx, url, _calls) = with_tools(&acp, &sb);
     let secret = url.rsplit('/').next().unwrap();
     let all = argvs();
-    assert!(all.contains("fake_acp") || all.contains("1.0.0"), "{all}");
+    let adapter = format!("{} ", open.live.adapter.proc.pid());
+    let mut lines = all.lines().filter_map(|l| l.trim().strip_prefix(&adapter));
+    assert!(
+        lines.next().is_some_and(|args| !args.trim().is_empty()),
+        "{all}"
+    );
     assert!(!all.contains(secret));
 }
 
@@ -1209,14 +1216,18 @@ fn antigravity_host_mcp_handles_server_discover_and_auto_allows_mcp_prefix() {
     .unwrap();
     let mut text = String::new();
     let mut asked = false;
-    while let Ok(e) = rx.recv_timeout(Duration::from_secs(10)) {
-        match e {
-            backend::Event::Update(Update::Text(t)) => text.push_str(&t),
-            backend::Event::Ask(..) => asked = true,
-            backend::Event::Ended(..) => break,
-            _ => {}
+    until(&rx, |e| match e {
+        backend::Event::Update(Update::Text(t)) => {
+            text.push_str(&t);
+            None
         }
-    }
+        backend::Event::Ask(..) => {
+            asked = true;
+            None
+        }
+        backend::Event::Ended(..) => Some(()),
+        _ => None,
+    });
     assert!(!asked, "host MCP tool calls are auto-allowed");
     assert!(text.contains("Recorded."), "{text}");
     assert_eq!(text.matches("picked allow_once").count(), 2, "{text}");
@@ -1233,17 +1244,19 @@ fn antigravity_host_mcp_handles_server_discover_and_auto_allows_mcp_prefix() {
         open.prompt(&step.into()).unwrap();
         let mut asked_step = false;
         let mut said_step = String::new();
-        while let Ok(e) = rx.recv_timeout(Duration::from_secs(10)) {
-            match e {
-                backend::Event::Ask(_, reply) => {
-                    asked_step = true;
-                    reply.send(Answer::Reject);
-                }
-                backend::Event::Update(Update::Text(t)) => said_step.push_str(&t),
-                backend::Event::Ended(..) => break,
-                _ => {}
+        until(&rx, |e| match e {
+            backend::Event::Ask(_, reply) => {
+                asked_step = true;
+                reply.send(Answer::Reject);
+                None
             }
-        }
+            backend::Event::Update(Update::Text(t)) => {
+                said_step.push_str(&t);
+                None
+            }
+            backend::Event::Ended(..) => Some(()),
+            _ => None,
+        });
         assert!(asked_step, "{step} must not be auto-allowed");
         assert!(
             said_step.contains("picked reject_once"),
@@ -1354,13 +1367,14 @@ fn acp_diff_content_reports_added_and_removed_lines() {
         .unwrap();
     open.prompt(&"diff".into()).unwrap();
     let mut lines = None;
-    while let Ok(e) = rx.recv_timeout(Duration::from_secs(10)) {
-        match e {
-            backend::Event::Update(Update::Tool(t)) if t.lines.is_some() => lines = t.lines,
-            backend::Event::Ended(..) => break,
-            _ => {}
+    until(&rx, |e| match e {
+        backend::Event::Update(Update::Tool(t)) if t.lines.is_some() => {
+            lines = t.lines;
+            None
         }
-    }
+        backend::Event::Ended(..) => Some(()),
+        _ => None,
+    });
     assert_eq!(lines, Some((4, 2)));
 }
 

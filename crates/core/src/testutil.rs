@@ -13,6 +13,10 @@ use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use crate::error::Result;
+use crate::sessions::{self, Request, Workset};
+use crate::state::AppState;
+
 #[cfg(feature = "testutil")]
 struct FileRead {
     repo: String,
@@ -195,6 +199,16 @@ pub fn fake_files() -> PathBuf {
         .clone()
 }
 
+/// Fails clearly when `perl` (with `POSIX`) is not on PATH.
+#[cfg(unix)]
+pub fn need_perl() {
+    let status = Command::new("perl")
+        .args(["-MPOSIX", "-e", ""])
+        .status()
+        .expect("perl is needed for this test");
+    assert!(status.success(), "perl with POSIX is needed for this test");
+}
+
 /// Whether `pid` runs, a zombie counting as gone.
 pub fn alive(pid: u32) -> bool {
     if cfg!(windows) {
@@ -367,5 +381,48 @@ pub fn logged() -> impl Fn() -> String {
     move || {
         crate::logger::flush();
         fs::read_to_string(crate::logger::path(dir)).unwrap_or_default()
+    }
+}
+
+/// A mission called `name` whose worktrees are still to be made.
+pub fn mission(core: &AppState, ws: &str, name: &str, requests: &[Request]) -> Result<Workset> {
+    let (_, mut set) = sessions::new_mission(core, Some(ws))?;
+    sessions::rename(core, ws, &set.id, name)?;
+    for request in requests {
+        set = sessions::begin_add(core, ws, &set.id, request)?;
+    }
+    Ok(set)
+}
+
+/// Runs the current test once more in a process of its own, as `setup` prepares it.
+pub fn again(setup: impl FnOnce(&mut Command)) {
+    let name = std::thread::current().name().unwrap().to_owned();
+    alone(&name, setup).unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// Runs the test `name`, an ignored one too, in a process of its own; its output when it fails.
+pub fn alone(name: &str, setup: impl FnOnce(&mut Command)) -> std::result::Result<(), String> {
+    let mut cmd = Command::new(std::env::current_exe().unwrap());
+    setup(cmd.args(["--exact", name, "--include-ignored"]));
+    let out = cmd.output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    // A name that no test has ends well too.
+    match out.status.success() && said.contains(" 1 passed;") {
+        true => Ok(()),
+        false => Err(format!("{said}{}", String::from_utf8_lossy(&out.stderr))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_test_alone_fails_when_it_is_missing_or_fails() {
+        const CHILD: &str = "DETACHED_TEST_FAILS";
+        assert!(std::env::var_os(CHILD).is_none(), "on purpose");
+        let missing = super::alone("no_such_test", |_| {}).unwrap_err();
+        assert!(missing.contains(" 0 passed"), "{missing}");
+        let name = "testutil::tests::a_test_alone_fails_when_it_is_missing_or_fails";
+        let failed = super::alone(name, |c| _ = c.env(CHILD, "1")).unwrap_err();
+        assert!(failed.contains("on purpose"), "{failed}");
     }
 }

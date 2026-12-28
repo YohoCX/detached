@@ -107,11 +107,6 @@ impl Group {
     ) -> Vec<f32> {
         (0..labels.len())
             .map(|ix| {
-                if super::rename::active_input(labels[ix].doc.as_ref(), cx).is_some() {
-                    return (width::tag() + space::TAB * 2. + ICON_SMALL + space::ICON * 2.)
-                        .as_f32()
-                        + height::letter().as_f32();
-                }
                 let inline_close = meta.can_close[ix] && (active == ix || labels[ix].unsaved);
                 let key = (
                     meta.ids[ix],
@@ -164,19 +159,12 @@ impl Group {
         let cache_key = (id, l.title.clone(), inline_close, l.unsaved);
         let (pressed, menu_select, menu_closed) = (select.clone(), select.clone(), closed.clone());
         let kept = l.doc.clone();
-        let renaming = super::rename::active_input(l.doc.as_ref(), cx);
-        let is_renaming = renaming.is_some();
-        let rename_doc = l
-            .doc
-            .clone()
-            .filter(|d| super::rename::is_terminal_tab(d, cx));
         let tool = l
             .doc
             .as_ref()
             .and_then(|tab| addable(&tab.read(cx).doc, cx));
         let ring = colors(cx).run;
         let icon = tab_icon(l, badge.is_some(), icon_only, cx);
-        let max_w = max_w.filter(|_| !is_renaming);
         let look = TabLook {
             on,
             inline_close,
@@ -187,26 +175,19 @@ impl Group {
 
         let face = tab_shell(l, strip, look, cx)
             .track_focus(&tab_focus)
-            .when(!is_renaming, |d| {
-                d
-                    // On press: a click that slips past GPUI's 2px drag threshold is never a click.
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| pressed(window, cx))
-                    .on_click(move |e, window, cx| {
-                        // A tab click may not move focus, so it ends a rename on another tab here.
-                        super::rename::commit(window, cx);
-                        select(window, cx);
-                        if let (2, Some(d)) = (e.click_count(), &kept) {
-                            if super::rename::is_terminal_tab(d, cx) {
-                                super::rename::start(d.clone(), window, cx);
-                            } else {
-                                d.update(cx, |d, cx| d.keep(cx));
-                            }
-                        }
-                    })
-                    .on_drag(panes::Drag { id, node }, move |_, _, _, cx| {
-                        drag_fit.drop.set(None);
-                        cx.new(|_| Preview(drag_title.clone()))
-                    })
+            // On press: a click that slips past GPUI's 2px drag threshold is never a click.
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| pressed(window, cx))
+            .on_click(move |e, window, cx| {
+                // A tab click may not move focus, so it ends a terminal's rename here.
+                super::rename::commit(window, cx);
+                select(window, cx);
+                if let (2, Some(d)) = (e.click_count(), &kept) {
+                    d.update(cx, |d, cx| d.keep(cx));
+                }
+            })
+            .on_drag(panes::Drag { id, node }, move |_, _, _, cx| {
+                drag_fit.drop.set(None);
+                cx.new(|_| Preview(drag_title.clone()))
             })
             .when(closable, |d| {
                 d.on_mouse_down(MouseButton::Middle, move |_, window, cx| closed(window, cx))
@@ -218,32 +199,26 @@ impl Group {
             .children(badge)
             .children(icon.map(|icon| div().flex_none().child(icon.size(ICON_SMALL))))
             .when(!icon_only, |d| {
-                d.child(match renaming {
-                    Some(input) => super::rename::render_input(&input),
-                    None => div()
+                d.child(
+                    div()
                         .min_w_0()
                         .when(max_w.is_some(), |d| d.flex_1().overflow_hidden())
                         .max_w(width::tag())
-                        .child(small(l.title.clone()).strong())
-                        .into_any_element(),
-                })
+                        .child(small(l.title.clone()).strong()),
+                )
             })
             .children(tab_says(says, icon_only))
             .when(!closable && l.unsaved, |d| d.child(dirty(cx)))
             .children(trailing)
-            .when(
-                !strip.sole && !is_renaming && !icon_only && max_w.is_none(),
-                |d| {
-                    d.on_prepaint(move |b, window, _| {
-                        measured(&fit.tabs, cache_key.clone(), b.size.width, window);
-                    })
-                },
-            );
+            .when(!strip.sole && !icon_only && max_w.is_none(), |d| {
+                d.on_prepaint(move |b, window, _| {
+                    measured(&fit.tabs, cache_key.clone(), b.size.width, window);
+                })
+            });
         let make = move |cx: &mut App| {
             tab_context_menu(
                 &targets,
                 copy_path.as_deref(),
-                rename_doc.clone(),
                 tool,
                 &menu_select,
                 &menu_closed,
@@ -477,21 +452,11 @@ fn addable(doc: &kernel::doc::Doc, cx: &App) -> Option<&'static str> {
 fn tab_context_menu(
     targets: &CloseTargets,
     copy_path: Option<&str>,
-    rename_doc: Option<Entity<DocTab>>,
     tool: Option<&'static str>,
     select: &TabAction,
     closed: &TabAction,
     cx: &App,
 ) -> Menu {
-    let mut all = menu();
-    if let Some(tab) = rename_doc {
-        let select = select.clone();
-        let rename = item("tab.rename", "Rename").on_click(move |w, cx| {
-            select(w, cx);
-            super::rename::start(tab.clone(), w, cx);
-        });
-        all = all.item(rename).line();
-    }
     let closed = closed.clone();
     let close = item("tab.close", "Close");
     let close = close.grey((!targets.closable).then_some("it stays"));
@@ -506,7 +471,7 @@ fn tab_context_menu(
         select(w, cx);
         actions::dispatch(w, cx, "pane.splitDown");
     });
-    all = all
+    let mut all = menu()
         .item(close.on_click(move |w, cx| closed(w, cx)))
         .item(many("tab.closeOthers", "Close the others", &targets.others))
         .item(many(

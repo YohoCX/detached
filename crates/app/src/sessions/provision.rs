@@ -136,7 +136,6 @@ fn form(set: Workset, window: &mut Window, cx: &mut App) {
                 set,
                 rows,
                 existing: vec![],
-                failures: HashMap::new(),
             }));
             let task = scope.worktree_candidates(cx);
             s.candidates = Some(cx.spawn(async move |this, cx| {
@@ -270,7 +269,6 @@ struct Form {
     set: Workset,
     rows: Vec<Row>,
     existing: Vec<Candidate>,
-    failures: HashMap<String, String>,
 }
 
 struct Row {
@@ -505,9 +503,9 @@ impl Sheet {
                 s.busy = false;
                 let WorksetRun {
                     set,
-                    discarded,
                     stopped,
                     error,
+                    ..
                 } = match outcome {
                     Ok(outcome) => outcome,
                     Err(e) => {
@@ -515,20 +513,6 @@ impl Sheet {
                         return;
                     }
                 };
-                if discarded && let Some(Dialog::Form(form)) = &mut s.dialog {
-                    form.failures = set
-                        .members
-                        .into_iter()
-                        .filter_map(|m| m.error.map(|error| (m.repo, error)))
-                        .collect();
-                    s.preview(cx);
-                    if stopped {
-                        s.error = Some("Cancelled before creating a worktree.".into());
-                    } else if let Some(e) = error {
-                        s.fail(e, cx);
-                    }
-                    return;
-                }
                 let resumes = |m: &Management| matches!(m.mode, Manage::Resume(_));
                 if matches!(&s.dialog, Some(Dialog::Form(_)))
                     || matches!(&s.dialog, Some(Dialog::Manage(m)) if resumes(m))

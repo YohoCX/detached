@@ -112,10 +112,8 @@ pub(crate) fn wide_mode(cx: &App) -> bool {
         return false;
     };
     let area = area.read(cx);
-    let zoomed = area.zoomed_group();
     panes::groups(area)
         .into_iter()
-        .filter(|(node, ..)| zoomed.is_none_or(|z| z == *node))
         .filter_map(|(_, tabs, selected)| {
             tabs.get(selected)
                 .and_then(|id| area.panel(*id))

@@ -15,7 +15,7 @@ use detached_core::sessions::{
     self, Assembly, Beginning, Candidate, Job, Member, Overlap, Plan, Planned, Request, Workset,
 };
 use detached_core::state::{AppState, Cancel};
-use detached_core::types::RepoInfo;
+use detached_core::types::{CommitSummary, RepoInfo};
 use detached_core::usage::{Period, Report};
 use gpui::{App, Task};
 use serde::{Deserialize, Serialize};
@@ -54,6 +54,11 @@ pub enum WorksetQuery {
         repos: Vec<String>,
     },
     Compare(Box<Member>),
+    /// The phone app sends it: the commits of a checkout over `base`.
+    Commits {
+        repo: String,
+        base: String,
+    },
     AssemblyRepositories,
     PreviewAssembly {
         id: String,
@@ -106,6 +111,7 @@ pub enum EditSession {
 
 #[derive(Serialize, Deserialize)]
 pub enum RunWorkset {
+    /// The phone app sends it, for a mission with repositories chosen by hand.
     Create {
         name: String,
         branch: String,
@@ -140,6 +146,7 @@ pub(crate) enum WorksetReply {
     Deletions(Vec<Plan>),
     Overlaps(Vec<Overlap>),
     Compared(SessionBase),
+    Commits(Vec<CommitSummary>),
     AssemblyRepositories(Vec<RepoInfo>),
     AssemblyPreview(Assembly),
     Saved(Option<Workset>),
@@ -403,6 +410,9 @@ pub(super) fn query(core: &AppState, ws: &str, query: WorksetQuery) -> Result<Re
         }
         WorksetQuery::Compare(member) => {
             WorksetReply::Compared(api::compare_session_base(core, &member)?)
+        }
+        WorksetQuery::Commits { repo, base } => {
+            WorksetReply::Commits(api::range_log(core, &repo, &base, "HEAD")?)
         }
         WorksetQuery::AssemblyRepositories => {
             WorksetReply::AssemblyRepositories(sessions::assembly_repositories(core, ws)?)

@@ -302,6 +302,7 @@ of [the screens](SCREENS.md).
 - Words are found in a terminal: `person::shells::what_a_shell_wrote_is_found_and_copied`
 - A terminal of another machine goes on where the line broke: `person::shells::a_shell_of_a_machine_goes_on_where_the_line_broke`
 - A process is started, watched and stopped: `person::processes::a_process_is_defined_run_and_deleted`
+- Agents run and read every process until a person closes it to them: `person::processes::an_agent_runs_every_process_a_person_did_not_close`
 - What the agents used is read by period and saved as a table: `person::usage::what_agents_used_is_counted_for_a_time_and_saved`
 - The prices the use is counted by are set: `person::usage::usage_is_counted_by_the_prices_one_sets`
 - The docs of a repository are listed and searched: `person::knowledge::docs_are_read_by_their_sections`
@@ -319,6 +320,7 @@ of [the screens](SCREENS.md).
 - A repository is only read until that is taken off: `person::settings::a_repository_is_only_read_until_it_is_taken_off`
 - A repository has an account of its own: `person::settings::a_repository_may_have_an_account_of_its_own`
 - An environment is made for all repositories or for one: `person::settings::an_environment_is_made_for_all_or_for_one_repository`
+- An environment is made for the repositories of a workspace, and each variable says where it comes from: `person::settings::an_environment_says_where_its_variables_come_from`
 - What is hidden from the tree of files is shown again: `person::settings::what_is_hidden_is_not_in_the_tree_until_it_is_shown_again`
 - A broken file of settings is told of and kept: `person::settings::a_broken_file_of_settings_is_told_of_and_kept`
 - An account of a forge is added and checked: `person::accounts::an_account_is_added_once_its_token_works`
@@ -333,6 +335,7 @@ of [the screens](SCREENS.md).
 - A plugin is added and updated: `person::plugins::a_plugin_is_added_works_and_is_turned_off`, `person::plugins::a_plugin_of_git_is_updated_after_a_yes`
 - A plugin acts and answers in the search: `person::plugins::a_plugin_acts_and_answers_in_the_search`
 - The values a process or a terminal gets are kept: `person::processes::a_process_gets_the_values_of_its_environment`
+- An agent makes an environment, sets a value it never reads back and restarts the process that uses it, until a person closes it: `person::processes::an_agent_sets_a_value_and_restarts_what_uses_it`
 - What went wrong in the app is read, copied and cleared: `person::around::what_went_wrong_is_in_the_log`
 - The file with the log of the app is found, on the machine that wrote it: `person::around::the_log_file_is_found_on_the_machine_that_wrote_it`
 - The version of git that Detached runs is seen: `person::updates::an_update_comes_when_one_says_so_and_tells_what_it_ends`

@@ -196,15 +196,20 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use detached_core::git::{
-        pull::{set_auto_fetch_seconds, set_auto_fetches},
-        testutil::Sandbox,
-    };
+    use detached_core::error::Result;
+    use detached_core::git::testutil::Sandbox;
+    use detached_core::settings;
+    use detached_core::settings::repo_defaults::{self, ExceptionEdit};
+    use detached_core::state::AppState;
     use gpui::TestAppContext;
 
     use super::*;
     use crate::resource::{self, Interest, On, Policy};
     use crate::wait_until;
+
+    fn set_seconds(core: &AppState, seconds: u32) -> Result<settings::Settings> {
+        core.set_block("git", serde_json::json!({"autoFetchSeconds": seconds}))
+    }
 
     fn advance(cx: &TestAppContext, seconds: u64) {
         cx.executor().advance_clock(Duration::from_secs(seconds));
@@ -345,8 +350,10 @@ mod tests {
             sb.state.add_folder(None, path.clone()).unwrap();
             path
         });
-        set_auto_fetch_seconds(&sb.state, 0).unwrap();
-        set_auto_fetches(&sb.state, on.clone(), true).unwrap();
+        set_seconds(&sb.state, 0).unwrap();
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let edit = ExceptionEdit::Fetch(Some(true));
+        repo_defaults::edit_exception(&sb.state, &ws, &on, edit).unwrap();
         let Sandbox { dir: _dir, state } = sb;
         cx.update(|cx| crate::init(Arc::new(state), cx));
         wait_until(cx, |cx| {
@@ -366,7 +373,7 @@ mod tests {
         let work = sb.clone_pair("work");
         let path = work.display().to_string();
         sb.state.add_folder(None, path.clone()).unwrap();
-        set_auto_fetch_seconds(&sb.state, 0).unwrap();
+        set_seconds(&sb.state, 0).unwrap();
         let missing = sb.path("missing.git");
         sb.git(
             &work,
@@ -381,7 +388,7 @@ mod tests {
         let failed = |cx: &App| Repo::get(cx, &path).is_some_and(|r| r.auto_fetch_error.is_some());
         advance(cx, 600);
         assert!(!cx.read(failed));
-        let save = cx.update(|cx| blocking::run(cx, move || set_auto_fetch_seconds(&state, 2)));
+        let save = cx.update(|cx| blocking::run(cx, move || set_seconds(&state, 2)));
         cx.foreground_executor().block_test(save).unwrap();
         wait_until(cx, |cx| cx.global::<AutoFetch>().seconds == 2);
         advance(cx, 2);
@@ -442,7 +449,7 @@ mod tests {
 
         advance(cx, 300);
         wait_until(cx, |_| conn2.load(Ordering::SeqCst));
-        let save = cx.update(|cx| blocking::run(cx, move || set_auto_fetch_seconds(&state, 0)));
+        let save = cx.update(|cx| blocking::run(cx, move || set_seconds(&state, 0)));
         cx.foreground_executor().block_test(save).unwrap();
         wait_until(cx, |cx| cx.global::<AutoFetch>().seconds == 0);
         assert!(cx.read(|cx| cx.global::<AutoFetch>().batches.is_empty()));

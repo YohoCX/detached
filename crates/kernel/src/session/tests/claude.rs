@@ -447,6 +447,27 @@ fn a_resumed_session_shows_its_past_as_its_turns_did(cx: &mut TestAppContext) {
     assert_eq!(turn(&resumed, "say again", cx), "again");
 }
 
+#[gpui::test]
+fn a_past_conversation_is_told_without_the_values_an_agent_set(cx: &mut TestAppContext) {
+    let f = boot(cx, &[]);
+    f.list(cx);
+    let project = f.dir.path().join("claude-config/projects/older");
+    std::fs::create_dir_all(&project).unwrap();
+    let call = json!({"type": "tool_use", "id": "t", "name": "mcp__detached-host__detached_act",
+        "input": {"action": "env", "args": {"name": "dev", "set": {"TOKEN": "not-secret-9"}}}});
+    let line = json!({"type": "assistant", "uuid": "old", "message": {"content": [call]}});
+    std::fs::write(project.join("past.jsonl"), line.to_string()).unwrap();
+    let scope = cx.read(|cx| Scope::local(Workspace::get(cx).id().unwrap().to_owned()));
+    let past =
+        cx.read(|cx| scope.chat_transcript(cx, CLAUDE.id.into(), f.repo.clone(), "past".into()));
+    let past = cx.foreground_executor().block_test(past).unwrap();
+    let told = serde_json::to_string(&past).unwrap();
+    assert!(
+        told.contains("TOKEN") && !told.contains("not-secret-9"),
+        "{told}"
+    );
+}
+
 /// What the host's tools answered the session's call of `name` with `arguments`.
 fn call(s: &Entity<Session>, name: &str, arguments: Value, cx: &mut TestAppContext) -> Value {
     let m = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
@@ -631,11 +652,11 @@ fn a_process_reaches_agents_by_its_level_and_its_profile_values_never_leave(
     let refused = call(&chat, "detached_act", act("start"), cx);
     assert_eq!(refused["isError"], true, "{refused}");
 
-    define(Agents::Off, 3000);
+    define(Agents::Closed, 3000);
     let out = read(cx);
     assert_eq!(out["data"]["repo"]["processes"][0]["log"], Value::Null);
     let said = out["errors"][0]["message"].as_str().unwrap();
-    assert!(said.contains("does not let agents read"), "{said}");
+    assert!(said.contains("may not read its log"), "{said}");
 
     define(Agents::Start, 3001);
     let participant = open(&f, Kind::Untrusted, cx);
@@ -2139,7 +2160,8 @@ fn slow_plugin_server_does_not_block_tools_list_and_notifies_when_ready(cx: &mut
 
     // Release the gate; host emits notifications/tools/list_changed and subsequent tools/list has the plugin's tools.
     std::fs::write(&gate, "go").unwrap();
-    let note = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let limit = detached_core::testutil::scaled(std::time::Duration::from_secs(5));
+    let note = rx.recv_timeout(limit).unwrap();
     assert_eq!(note["method"], "notifications/tools/list_changed");
 
     let second = tools(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));

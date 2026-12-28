@@ -158,7 +158,7 @@ fn old_records_without_cache_or_kind_fields_load() {
     let sb = Sandbox::new();
     let dir = sb.state.data_dir.join("runs/turns");
     fs::create_dir_all(&dir).unwrap();
-    let legacy = serde_json::json!({
+    let mut legacy = serde_json::json!({
         "id": "legacy-1",
         "session": "s-old",
         "provider": "claude",
@@ -182,6 +182,12 @@ fn old_records_without_cache_or_kind_fields_load() {
     assert_eq!(rep.totals.cache_write_tokens, 0);
     assert_eq!(rep.by_kind[0].key, "chat");
     assert_eq!(rep.by_repo[0].label, "Global");
+    assert_eq!(rep.totals.unknown_cost_turns, 0);
+
+    (legacy["id"], legacy["cost"]) = ("legacy-2".into(), serde_json::Value::Null);
+    fs::write(dir.join("run-legacy-2.json"), legacy.to_string()).unwrap();
+    let rep = report_at(&sb.state, Period::All, 1_765_000_000_000).unwrap();
+    assert_eq!(rep.totals.unknown_cost_turns, 1);
 }
 
 #[test]

@@ -1331,7 +1331,7 @@ fn a_failed_wake_retries_an_unread_report_under_the_group_cap(cx: &mut TestAppCo
 #[gpui::test]
 fn a_limited_wake_waits_for_reset_before_retrying_the_unread_report(cx: &mut TestAppContext) {
     let f = boot(cx);
-    let reset = detached_core::council::record::now() / 1000 + 8;
+    let reset = cx.read(clock::now) / 1000 + 600;
     let first = format!(
         "fake: say ready\nfake-wake: first limited limited-until {reset}; query {{ inbox {{ text }} }}"
     );
@@ -1344,10 +1344,7 @@ fn a_limited_wake_waits_for_reset_before_retrying_the_unread_report(cx: &mut Tes
     });
     assert_eq!(cx.read(|cx| woken(&s, cx)), 1);
     assert!(!inbox_of(&id, cx)[0].read);
-    wait_until(cx, |_| {
-        detached_core::council::record::now() >= reset * 1000
-    });
-    cx.executor().advance_clock(Duration::from_secs(8));
+    clock::pass(cx, Duration::from_secs(600));
     wait_until(cx, |cx| {
         Messages::get(cx).inbox(&id).first().is_some_and(|m| m.read)
     });

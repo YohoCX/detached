@@ -264,6 +264,23 @@ everywhere!(a_repository_leaves_the_list_and_comes_back, |place| {
     me.sees("Pick a file");
 });
 
+everywhere!(a_repository_off_the_list_is_put_back_in_settings, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        common::pushed(sb, "web");
+    });
+    me.goes_to("Repositories");
+    me.menu_of("api");
+    me.press("Remove from the list");
+    me.opens_settings("Repositories", "Workspaces");
+    me.press("Put back");
+    me.sees_no("Taken off the list");
+    me.key("escape");
+    me.goes_to("Repositories");
+    me.press("api");
+    me.sees("Pick a file");
+});
+
 everywhere!(the_menu_of_a_row_stays_when_one_over_it_goes, |place| {
     let me = &mut begins_to(place, WORK, "{}");
     me.sees("1 file");

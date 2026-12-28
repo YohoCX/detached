@@ -330,7 +330,6 @@ pub(crate) fn start(
                                     level: Level::Error,
                                     title,
                                     body: Some(detached_core::git::error_summary(e)),
-                                    repo: Some(row.checkout.clone()),
                                     ..Notice::default()
                                 },
                                 Some(e.clone()),

@@ -39,10 +39,11 @@ pub(crate) fn move_chords(core: &AppState) -> Result<bool> {
         let Some(chord) = keymap.overrides.get(old).cloned() else {
             continue;
         };
+        let mut edits = vec![(old, None)];
         if !chord.is_empty() && !keymap.overrides.contains_key(new) {
-            keymap = core.write_keymap_override(&keymap, new, Some(&chord))?;
+            edits.push((new, Some(chord.as_str())));
         }
-        keymap = core.write_keymap_override(&keymap, old, None)?;
+        keymap = core.write_keymap_overrides(&keymap, &edits)?;
         changed = true;
     }
     Ok(changed)
@@ -56,7 +57,7 @@ mod tests {
     use crate::adapters::{CLAUDE, CODEX};
     use crate::chat_index;
     use crate::chat_settings::{Preset, Works};
-    use crate::git::pull::{auto_fetch_period, auto_fetches, set_auto_fetches};
+    use crate::git::pull::auto_fetch_period;
     use crate::git::testutil::Sandbox;
     use crate::sessions::{self, tasks::State};
     use crate::settings::{Settings, WorkLimit};
@@ -81,23 +82,21 @@ mod tests {
     }
 
     #[test]
-    fn fetch_that_was_off_is_off_for_every_repository_until_one_turns_it_on() {
-        let (sb, s) = started(json!({"git": {"autoFetchSeconds": 0}}));
-        assert_eq!(auto_fetch_period(&s), 0);
-        assert!(!auto_fetches(&s, "/a"));
-        let s = set_auto_fetches(&sb.state, "/a".into(), true).unwrap();
-        assert!(auto_fetches(&s, "/a") && !auto_fetches(&s, "/b"));
-        assert_eq!(auto_fetch_period(&s), 300);
-    }
-
-    #[test]
-    fn fetch_with_a_period_is_on_with_the_same_period() {
-        let (sb, s) = started(json!({"git": {"autoFetchSeconds": 90}}));
-        assert_eq!(auto_fetch_period(&s), 90);
-        assert!(auto_fetches(&s, "/a"));
-        let s = set_auto_fetches(&sb.state, "/a".into(), false).unwrap();
-        assert!(!auto_fetches(&s, "/a") && auto_fetches(&s, "/b"));
-        assert_eq!(auto_fetch_period(&s), 90);
+    fn fetch_keeps_its_period_and_the_repositories_that_differ() {
+        for (git, period) in [
+            (json!({"autoFetchSeconds": 0}), 0),
+            (
+                json!({"autoFetchSeconds": 0, "autoFetchRepos": {"/a": true}}),
+                300,
+            ),
+            (
+                json!({"autoFetchSeconds": 90, "autoFetchRepos": {"/a": false}}),
+                90,
+            ),
+        ] {
+            let (_sb, s) = started(json!({"git": git}));
+            assert_eq!(auto_fetch_period(&s), period, "{git}");
+        }
     }
 
     #[test]

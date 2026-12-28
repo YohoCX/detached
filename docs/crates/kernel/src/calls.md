@@ -17,7 +17,7 @@ local workspace, over a byte pipe for a host. Both sides share one dispatcher on
 
 - `Scope::local(workspace)`, `remote(machine, workspace, open)`, `loopback(machine, workspace, host)`
   — the route; `Remote::scope()` adds the subscription gate. `ScopeId`/`Machine` name it; `ScopeId::ui_key` persists it.
-- Git and history queries: `status`, `working_line_counts`, `folders`, `branches`, `commit_details`,
+- Git and history queries: `status`, `compare_line_counts`, `folders`, `branches`, `commit_details`,
   `branches_containing`, `commit_url`, `quick_open`, `available_files`, `sessions_for_mr`.
 - File queries: `file_tree`, `read_file`, `inline_image`, `file_patch`, `compare_files`,
   `preview_docs`, `resolve_files` (in `calls/files.rs`).
