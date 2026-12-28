@@ -345,6 +345,16 @@ fn a_cli_gone_mid_turn_ends_its_own_session_and_no_other() {
     assert_eq!(turn(&b, "say still here").0, "still here");
 }
 
+/// Elsewhere the leash holds the output open for as long as the CLI lives.
+#[cfg(windows)]
+#[test]
+fn a_cli_that_lives_on_without_its_output_is_ended() {
+    let run = boot();
+    let s = open(&run, &chat(&run)).unwrap();
+    s.0.prompt(&"mute;hang".into()).unwrap();
+    until(&s.1, |_, e| matches!(e, Event::Exited(_)));
+}
+
 #[test]
 fn a_model_the_cli_does_not_offer_is_refused() {
     let run = boot();
