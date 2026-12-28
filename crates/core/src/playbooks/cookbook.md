@@ -151,6 +151,18 @@ its processes and the owner has to accept it first. The owner confirms it unless
 Full mode; a `profile` waits for the owner in every mode, as it gives the process secrets.
 One its owner closed (`agents` READ or CLOSED) is refused.
 
+### Set an environment and run a process with it
+```graphql
+{ repo(path: "<repo path>") { environments { name variables { name from } } } }
+```
+```json
+{"action": "env", "args": {"repo": "<repo path>", "name": "dev", "set": {"PORT": "4001"}, "unset": ["HOST"]}}
+```
+Makes `dev` or changes it for this repo; `"level": "workspace"` sets it for all repos of the workspace, and
+`"delete": true` alone deletes it. A repo gets what is set everywhere, in its workspace and for itself, the
+nearest wins. No read, answer or log has a value. A process gets it as its `profile`; the answer names those
+that still run with the old values, for `proc` `restart`. Refused when the owner closed it.
+
 ### Read a process's log
 ```graphql
 { repo(path: "<repo path>") { processes { name state log(last: 200) } } }

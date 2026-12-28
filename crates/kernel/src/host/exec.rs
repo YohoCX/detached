@@ -8,6 +8,7 @@ use detached_core::docs::{Doc, Section};
 use detached_core::env::Env;
 use detached_core::playbooks;
 use detached_core::processes::{Agents, gate};
+use detached_core::secrets;
 use detached_core::skills::{self, Skill, Source};
 use detached_core::types::{FileChange, MergeRequest, RepoInfo, RepoStatus};
 use serde::Serialize;
@@ -383,6 +384,20 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     }),
     ("Repo", "docs", |c, n, a| c.docs(n.repo(), text(a, "query"))),
     ("Repo", "processes", |c, n, _| c.processes(n.repo())),
+    ("Repo", "environments", |c, n, _| {
+        let core = c.snap.core.as_deref().filter(|_| c.snap.gate_logs);
+        let core = core.ok_or("This session cannot read environments.")?;
+        let ws = c.snap.workspace.as_deref().unwrap_or_default();
+        let all = secrets::listed(core, (ws, n.repo().info.path.as_str()));
+        let all = all.map_err(|e| e.to_string())?.into_iter();
+        let rows = all.map(|(name, vars)| {
+            let vars = vars.into_iter().map(
+                |(name, from)| json!({"name": name, "from": format!("{from:?}").to_uppercase()}),
+            );
+            json!({"name": name, "variables": vars.collect::<Vec<_>>()})
+        });
+        Ok(Out::Rows(rows.collect()))
+    }),
     ("Repo", "gateLog", |c, n, a| {
         if !c.snap.gate_logs {
             return Err("This session cannot read check logs.".into());

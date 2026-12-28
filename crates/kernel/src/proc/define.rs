@@ -5,6 +5,7 @@ use std::path::Path;
 use detached_core::asks::{self, Danger, Guard, Row};
 use detached_core::backend::{self, Answer, Mode, Reply, Tool};
 use detached_core::error::{Error, Result};
+use detached_core::git::discovery::RepoInfo;
 use detached_core::host::{Act, DefineAct};
 use detached_core::processes::{self, Agents, Definition};
 use detached_core::state::AppState;
@@ -27,13 +28,8 @@ pub(crate) fn define(
     let s = me.read(cx);
     let (scope, defaults, at) = (s.workspace().clone(), s.repos(cx), s.turn_at());
     let guard = s.spec.guard.clone();
-    let resolved = match who.resolve_repo(&scope, Some(&defaults), act.repo.as_deref(), cx) {
-        Ok(r) if r.read_only => {
-            return Task::ready(Err(format!(
-                "{} is a read-only knowledge base repository.",
-                r.name
-            )));
-        }
+    let resolved = who.resolve_repo(&scope, Some(&defaults), act.repo.as_deref(), cx);
+    let resolved = match resolved.and_then(RepoInfo::writable) {
         Ok(r) => r,
         Err(e) => return Task::ready(Err(e)),
     };

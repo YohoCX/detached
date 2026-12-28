@@ -93,6 +93,7 @@ pub(super) fn drive(
         job,
     };
     Ok(Run {
+        given: None,
         pty,
         stopper,
         #[cfg(windows)]

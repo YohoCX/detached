@@ -295,9 +295,30 @@ pub enum Output {
 pub struct Run {
     pty: Arc<Mutex<Option<Pty>>>,
     stopper: Stopper,
+    given: Option<Given>,
     /// The batch file cmd reads the command from while it runs.
     #[cfg(windows)]
     _script: tempfile::TempPath,
+}
+
+/// The values a run got from its environment.
+#[derive(Clone)]
+pub struct Given {
+    pub profile: String,
+    values: Arc<Vec<(String, String)>>,
+    workspace: Option<String>,
+    repo: PathBuf,
+}
+
+impl Given {
+    /// Whether a run started now would get other values.
+    pub fn is_old(&self, state: &AppState) -> bool {
+        let at = At {
+            workspace: self.workspace.as_deref(),
+            path: &self.repo,
+        };
+        secrets::values_for(state, &self.profile, at).ok().as_ref() != Some(&*self.values)
+    }
 }
 
 /// What stops a run, from any thread, while the run stays where it is.
@@ -412,18 +433,29 @@ fn start_run(
         redact: redactions(values.iter().map(|(_, v)| v.as_str())),
         ready,
     };
-    run::drive(
+    let mut run = run::drive(
         spawned,
         lines,
         out,
         #[cfg(windows)]
         script,
-    )
+    )?;
+    run.given = def.profile.clone().map(|profile| Given {
+        profile,
+        values: Arc::new(values),
+        workspace: repo.workspace.map(Into::into),
+        repo: repo.path.into(),
+    });
+    Ok(run)
 }
 
 impl Run {
     pub fn stopper(&self) -> Stopper {
         self.stopper.clone()
+    }
+
+    pub fn given(&self) -> Option<Given> {
+        self.given.clone()
     }
 }
 

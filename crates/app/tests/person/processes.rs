@@ -3,6 +3,7 @@
 use std::fs;
 
 use detached_core::processes::{self, Definition};
+use detached_core::secrets;
 use detached_core::store::{Kind, RepoStore, Scope};
 
 use crate::common;
@@ -244,3 +245,54 @@ everywhere!(
         me.sees("The owner closed web to agents");
     }
 );
+
+everywhere!(an_agent_sets_a_value_and_restarts_what_uses_it, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let api = common::pushed(sb, "api");
+        let vars = [("PORT".into(), "100".into())];
+        secrets::save(&sb.state, "dev", &vars).unwrap();
+        let web = Definition {
+            name: "web".into(),
+            command: match cfg!(windows) {
+                true => "echo port-%PORT% %TOKEN% & ping -n 600 127.0.0.1 >nul".into(),
+                false => "echo port-$PORT $TOKEN; exec sleep 600".into(),
+            },
+            profile: Some("dev".into()),
+            ..Default::default()
+        };
+        processes::save(&sb.state, &api, &web).unwrap();
+    });
+    let env = |args: &str| format!(r#"act {{"action": "env", "args": {{"name": "dev", {args}}}}}"#);
+    me.key("secondary-n");
+    me.types(&format!(
+        "Give it a port\nfake: {}; {}; {}; say Begun",
+        act("start"),
+        env(r#""set": {"PORT": "300", "TOKEN": "not-secret-9"}"#),
+        act("restart"),
+    ));
+    me.key("enter");
+    me.hears("Begun");
+    me.sees("Set PORT, TOKEN in the environment dev of api");
+    me.sees("Still running with the old values: web");
+    assert_eq!(me.stands_still().times("not-secret-9"), 0);
+    me.press_field("Message");
+    me.says(&format!("Read it\nfake: {READS}; say Read"));
+    me.hears("Read");
+    me.sees(r#""log":"port-300 [redacted]"#);
+    let names = "query { workspace { repos { environments { name variables { name from } } } } }";
+    me.says(&format!("Name them\nfake: {names}; say Named"));
+    me.hears("Named");
+    me.sees(r#"{"name":"TOKEN","from":"REPOSITORY"}"#);
+    me.opens_settings("Connections", "Environments");
+    me.press("This repository");
+    me.sees("PORT, TOKEN");
+    me.press("Agents set environments");
+    me.press("Back");
+    me.goes_to("Give it a port");
+    me.says(&format!(
+        "Again\nfake: {}; say Tried",
+        env(r#""unset": ["TOKEN"]"#)
+    ));
+    me.hears("Tried");
+    me.sees("The owner closed environments to agents");
+});

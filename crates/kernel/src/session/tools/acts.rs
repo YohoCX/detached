@@ -57,6 +57,10 @@ pub(super) fn job(
             let done = crate::proc::define(cx, &who, me, d);
             cx.spawn(async move |_| done.await.map(Into::into))
         }),
+        Act::Env(act) => run(me, said, move |cx, me| {
+            let done = crate::proc::set_environment(cx, &who, me, act);
+            cx.spawn(async move |_| done.await.map(Into::into))
+        }),
         Act::Forge(act) => run(me, said, move |cx, me| {
             crate::forge::act(cx, &who, me, *act)
         }),

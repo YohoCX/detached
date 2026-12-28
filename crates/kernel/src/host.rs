@@ -119,7 +119,7 @@ impl Identity {
         match kind {
             Kind::Chat => Identity {
                 can: &[
-                    "proc", "define", "gate", "send", "watch", "council", "title", "jira",
+                    "proc", "define", "env", "gate", "send", "watch", "council", "title", "jira",
                     "tracker", "forge",
                 ],
                 repo: (!repo.is_empty()).then(|| repo.into()),
@@ -138,7 +138,7 @@ impl Identity {
     /// A Fix's agent: a chat's, without a Council of its own.
     pub fn fix() -> Identity {
         Identity {
-            can: &["proc", "define", "gate", "send", "watch", "title"],
+            can: &["proc", "define", "env", "gate", "send", "watch", "title"],
             ..Identity::owner()
         }
     }
@@ -241,6 +241,7 @@ impl Identity {
             (Act::ReportOutcome(o), _) => o.check(),
             (Act::ReportSynthesis(s), _) => s.check(),
             (Act::ReportRank(r), _) => r.check(),
+            (Act::Env(e), _) => e.check(),
             _ => Ok(()),
         }
     }

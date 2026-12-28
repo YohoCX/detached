@@ -14,6 +14,7 @@ pub(super) fn act_text(act: &Act, cx: &App) -> String {
             d.name,
             d.repo.as_deref().unwrap_or_default()
         ),
+        Act::Env(e) => e.says(e.repo.as_deref().unwrap_or("this workspace")),
         Act::Gate(g) => format!("Checked {}", g.repo.as_deref().unwrap_or_default()),
         Act::Work(work) => {
             format!(

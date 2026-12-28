@@ -4,6 +4,7 @@ covers:
   - crates/core/src/secrets.rs
   - crates/core/src/secrets
   - crates/kernel/src/secrets.rs
+  - crates/kernel/src/proc/environment.rs
   - crates/app/src/settings/env.rs
 ---
 # Environments
@@ -24,6 +25,8 @@ encrypted (ChaCha20-Poly1305).
 - `values_for(state, profile, at)` — the values of all levels, the nearest wins.
 - `At` (`settings::repo_defaults`) — a path seen from a workspace; without one, from the first that
   has it.
+- An agent's `env` (`EnvAct`) goes through `proc/environment.rs` to `change` or `remove`, at the level of a
+  workspace or a repository; `processes::Given::is_old` tells which runs still have the old values.
 - Kernel: `EnvEdit` and `overrides_in(cx, scope, checkout)` run on the serving host.
 
 ## Flow
@@ -50,6 +53,10 @@ encrypted (ChaCha20-Poly1305).
   What was set for a repository in all workspaces or for one checkout is not read.
 - Profile names are letters, digits, `.`, `_`, `-`; variable names are shell identifiers; values
   may not contain NUL.
+- An agent's value is a `Hidden`: it is read from the call and prints and serializes as `[redacted]`.
+  `Tool::hidden` blanks it in the provider's own record of the call before the chat keeps it. The provider's
+  transcript on disk still has it.
+- `envClosed` in Settings refuses an agent's `env`; reading the names stays.
 - Errors never carry keyring or decrypted text: a locked credential store asks to unlock it; a
   wrong key or corrupt file says the key does not open it.
 - `env-store.key` must be a private 32-byte regular file. A lost key cannot be replaced over an
@@ -65,7 +72,9 @@ encrypted (ChaCha20-Poly1305).
   `an_invalid_store_does_not_disclose_its_plaintext`, and on Linux
   `the_host_env_key_survives_restart_without_the_keyring`,
   `a_host_can_save_a_new_profile_without_a_keyring_but_cannot_replace_a_lost_key`.
+- `crates/core/src/backend/tool/own.rs`: `a_value_an_agent_sets_is_nowhere_in_its_call`.
 - Kernel: `env_edits_and_override_reads_resolve_on_the_host` (`crates/kernel/src/secrets.rs`).
+- Agents: `an_agent_sets_a_value_and_restarts_what_uses_it` (`crates/app/tests/person/processes.rs`).
 - UI: `an_environment_is_made_for_all_or_for_one_repository`,
   `an_environment_says_where_its_variables_come_from` (`crates/app/tests/person/settings.rs`); provider overrides
   in `mission_assembly_uses_the_approved_provider_and_keeps_it_for_removal` (`crates/core/src/sessions/tests.rs`).

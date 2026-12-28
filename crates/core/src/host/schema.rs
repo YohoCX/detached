@@ -40,6 +40,10 @@ const WORKER_ACTS: &str = "`proc` starts, stops or restarts a defined process; \
      `watch` notifies `inbox` when ready or done; \
      `title` titles this chat.";
 
+const ENV_ACT: &str = " `env` makes, changes or deletes an environment of variables for a repo or, at `level` \
+     workspace, for all (`repo { environments }` names them, a value is never read); a process gets it as \
+     `profile` of `define`; `restart` those the answer names. Refused if the owner closed it to agents.";
+
 const STEP_ACTS: &str = "Manage a defined process with proc, report the committed SHA and a summary with report_step, or put a question to the lead of the mission with ask_lead.";
 
 const PARTICIPANT_ACTS: &str = "Reports to Detached: a finding, a verdict on a finding, a group of duplicate findings or ideas, a triage's outcome, a dialectic's synthesis, an idea, an idea's rank, or `done` at the end of the work.";
@@ -109,28 +113,34 @@ fn step() -> Value {
 }
 
 fn worker() -> Value {
-    let actions = ["proc", "define", "gate", "send", "watch", "title"];
+    let actions = ["proc", "define", "env", "gate", "send", "watch", "title"];
     let args = vec![
         args::proc(),
         args::define(),
+        args::env(),
         args::gate(),
         args::send(),
         args::watch(),
         args::title(),
     ];
-    listed(READS, WORKER_ACTS, args::act(&actions, args))
+    listed(
+        READS,
+        &[WORKER_ACTS, ENV_ACT].concat(),
+        args::act(&actions, args),
+    )
 }
 
 fn chat(role: Role) -> Value {
     let mut actions = REPORTS.to_vec();
     actions.extend([
-        "proc", "define", "gate", "send", "watch", "council", "assemble", "title", "tracker",
-        "jira", "forge",
+        "proc", "define", "env", "gate", "send", "watch", "council", "assemble", "title",
+        "tracker", "jira", "forge",
     ]);
     let mut args = reports();
     args.extend([
         args::proc(),
         args::define(),
+        args::env(),
         args::gate(),
         args::send(),
         args::watch(),
@@ -142,7 +152,7 @@ fn chat(role: Role) -> Value {
         args::forge(),
     ]);
     let mut reads = READS.to_owned();
-    let mut acts = [CHAT_ACTS, FORGE_ACTIONS].concat();
+    let mut acts = [CHAT_ACTS, ENV_ACT, FORGE_ACTIONS].concat();
     if matches!(role, Role::Session | Role::Mission) {
         actions.extend(["answer", "finish_session"]);
         args.extend([args::answer(), args::finish_session()]);

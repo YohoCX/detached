@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::backend::AgentChoice;
+use crate::redact::REDACTED;
 use crate::run_record::Scope;
 use crate::sessions::tasks::Edit;
 use crate::sessions::tasks::StepReport;
@@ -27,6 +28,7 @@ pub enum Act {
     Done(Done),
     Proc(ProcAct),
     Define(DefineAct),
+    Env(EnvAct),
     Gate(GateAct),
     Send(SendAct),
     Watch(WatchAct),
@@ -68,6 +70,7 @@ impl Act {
             Act::Done(_) => "done",
             Act::Proc(_) => "proc",
             Act::Define(_) => "define",
+            Act::Env(_) => "env",
             Act::Gate(_) => "gate",
             Act::Send(_) => "send",
             Act::Watch(_) => "watch",
@@ -278,6 +281,74 @@ pub struct DefineAct {
     pub ready: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+}
+
+/// Makes, changes or deletes an environment that processes run with.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnvAct {
+    pub name: String,
+    #[serde(default)]
+    pub level: EnvLevel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub set: BTreeMap<String, Hidden>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unset: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delete: bool,
+}
+
+/// Who gets what an `env` sets: the repositories of the workspace, or one of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvLevel {
+    Workspace,
+    #[default]
+    Repository,
+}
+
+/// A value that is read from a call and never written or printed again.
+#[derive(Clone, PartialEq, Deserialize)]
+pub struct Hidden(pub String);
+
+impl Serialize for Hidden {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(REDACTED)
+    }
+}
+
+impl std::fmt::Debug for Hidden {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(REDACTED)
+    }
+}
+
+impl EnvAct {
+    pub fn check(&self) -> Result<(), String> {
+        let changes = !self.set.is_empty() || !self.unset.is_empty();
+        match self.delete != changes {
+            true => Ok(()),
+            false => Err("Give variables to `set` or `unset`, or `delete` alone.".into()),
+        }
+    }
+
+    /// What it does, without a value: `Set PORT in the environment dev of api`.
+    pub fn says(&self, of: &str) -> String {
+        let set: Vec<_> = self.set.keys().map(String::as_str).collect();
+        let does = match (self.delete, set.is_empty(), self.unset.is_empty()) {
+            (true, ..) => return format!("Delete the environment {} of {of}", self.name),
+            (_, false, true) => format!("Set {}", set.join(", ")),
+            (_, true, _) => format!("Take out {}", self.unset.join(", ")),
+            _ => format!(
+                "Set {} and take out {}",
+                set.join(", "),
+                self.unset.join(", ")
+            ),
+        };
+        format!("{does} in the environment {} of {of}", self.name)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

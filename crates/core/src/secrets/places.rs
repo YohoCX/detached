@@ -144,6 +144,17 @@ pub fn environments(settings: &Settings, workspace: &str, repo: Option<&str>) ->
     found
 }
 
+/// Settings' block that says a person closed environments to agents.
+const CLOSED: &str = "envClosed";
+
+pub fn open_to_agents(settings: &Settings) -> bool {
+    settings.block(CLOSED) != Some(true)
+}
+
+pub fn set_open_to_agents(state: &AppState, open: bool) -> Result<()> {
+    (state.change_block(CLOSED, |closed: &mut bool| *closed = !open)).map(drop)
+}
+
 /// Drops the values of `workspace` that Settings no longer name.
 pub(crate) fn prune(state: &AppState, workspace: &str) -> Result<()> {
     let _settings = crate::settings::lock(state)?;

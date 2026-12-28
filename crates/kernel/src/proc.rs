@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use detached_core::error::{Error, Result};
+use detached_core::git::discovery::RepoInfo;
 use detached_core::host::{Op, ProcAct};
 use detached_core::processes::scripts::{self, Candidate};
 use detached_core::processes::{self, Agents, Definition, Entry, Output, Run};
@@ -22,7 +23,9 @@ use crate::resource::{self, On, Policy, Resource};
 use crate::workspace::{View, Workspace};
 
 mod define;
+mod environment;
 pub(crate) use define::define;
+pub(crate) use environment::set as set_environment;
 
 /// The `kind` of the ask that an agent's `define` shows.
 pub const DEFINE: &str = "define";
@@ -840,13 +843,8 @@ pub(crate) fn act_in(
     defaults: Option<&[String]>,
     act: &mut ProcAct,
 ) -> Task<Result<String>> {
-    let repo = match who.resolve_repo(scope, defaults, act.repo.as_deref(), cx) {
-        Ok(r) if r.read_only => {
-            return Task::ready(Err(Error::Other(format!(
-                "{} is a read-only knowledge base repository.",
-                r.name
-            ))));
-        }
+    let repo = who.resolve_repo(scope, defaults, act.repo.as_deref(), cx);
+    let repo = match repo.and_then(RepoInfo::writable) {
         Ok(r) => r,
         Err(e) => return Task::ready(Err(Error::Other(e))),
     };

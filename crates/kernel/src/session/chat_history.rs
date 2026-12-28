@@ -186,11 +186,11 @@ pub fn messages(updates: Vec<Update>) -> Vec<Item> {
             Update::Tool(tool) => {
                 if let Some(&i) = tools.get(&tool.id) {
                     if let Item::Tool(was) = &mut out[i] {
-                        was.update(*tool);
+                        was.update(tool.hidden());
                     }
                 } else {
                     tools.insert(tool.id.clone(), out.len());
-                    out.push(Item::Tool(*tool));
+                    out.push(Item::Tool(tool.hidden()));
                 }
             }
             Update::User(text) => match (out.last_mut(), without_news(&text)) {

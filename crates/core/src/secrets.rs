@@ -13,7 +13,9 @@ use crate::settings::repo_defaults::{self, At};
 use crate::state::AppState;
 
 mod places;
-pub use places::{Environments, Level, Place, environments, places};
+pub use places::{
+    Environments, Level, Place, environments, open_to_agents, places, set_open_to_agents,
+};
 pub(crate) use places::{adopt, prune};
 
 /// Settings' block: profile -> its variables' names.

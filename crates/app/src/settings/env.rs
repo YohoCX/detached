@@ -13,7 +13,7 @@ use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{column, row, small};
-use kit::controls::{Button, FieldState, button, field, segmented};
+use kit::controls::{Button, FieldState, button, field, segmented, toggle};
 use kit::patterns::{Empty, Setting, banner, empty, said, setting, settings, settings_page};
 use kit::tokens::{space, width};
 
@@ -546,6 +546,20 @@ impl Page {
         )
     }
 
+    fn agents(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let saved = Settings::in_scope(cx, &self.target.0).filter(|_| !self.fixed)?;
+        let set = toggle("env.agents", "Agents set environments")
+            .on(secrets::open_to_agents(saved))
+            .on_change(cx.processor(|page, on, _, cx| {
+                super::save(&page.route, SettingsEdit::AgentEnvironments(on), cx);
+            }));
+        Some(
+            setting("env.agents.row", "Agents set environments")
+                .about("They make them and set values, and never read one")
+                .control(set),
+        )
+    }
+
     /// Turns off, for this repository, what its workspace shares.
     fn off(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let (id, repo) = (&self.target.0, self.target.1.clone()?);
@@ -623,6 +637,7 @@ impl Render for Page {
             .children(actions)
             .children(created.map(|f| self.editor(f, cx)))
             .child(list)
+            .children(self.agents(cx))
             .child(small(note).faint().wraps());
         match head {
             Some(page) => page

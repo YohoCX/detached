@@ -335,6 +335,7 @@ of [the screens](SCREENS.md).
 - A plugin is added and updated: `person::plugins::a_plugin_is_added_works_and_is_turned_off`, `person::plugins::a_plugin_of_git_is_updated_after_a_yes`
 - A plugin acts and answers in the search: `person::plugins::a_plugin_acts_and_answers_in_the_search`
 - The values a process or a terminal gets are kept: `person::processes::a_process_gets_the_values_of_its_environment`
+- An agent makes an environment, sets a value it never reads back and restarts the process that uses it, until a person closes it: `person::processes::an_agent_sets_a_value_and_restarts_what_uses_it`
 - What went wrong in the app is read, copied and cleared: `person::around::what_went_wrong_is_in_the_log`
 - The version of git that Detached runs is seen: `person::updates::an_update_comes_when_one_says_so_and_tells_what_it_ends`
 - A restart for an update names first what it ends: `person::updates::an_update_comes_when_one_says_so_and_tells_what_it_ends`
