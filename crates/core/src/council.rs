@@ -181,8 +181,12 @@ pub fn import(path: &Path) -> Result<Run> {
         if run.participants.is_empty() {
             run.participants = m.agents;
         }
-        run.duration_ms = m.duration_ms;
-        run.tokens = m.tokens;
+        if m.duration_ms != 0 {
+            run.duration_ms = m.duration_ms;
+        }
+        if m.tokens != 0 {
+            run.tokens = m.tokens;
+        }
     }
     // Interrupted rounds may have only events, even with a populated manifest.
     if !has_report && let Some(events) = optional(&path.join("events.jsonl"))? {
@@ -459,6 +463,16 @@ mod tests {
         ] {
             assert_eq!(fix_range(scope), None);
         }
+    }
+
+    #[test]
+    fn numbers_a_manifest_lacks_are_those_of_the_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = r#"{"sources": {}, "findings": [], "stats": {"duration_ms": 9, "tokens": 7}}"#;
+        fs::write(dir.path().join("report.json"), report).unwrap();
+        fs::write(dir.path().join("manifest.json"), r#"{"tokens": 8}"#).unwrap();
+        let run = import(dir.path()).unwrap();
+        assert_eq!((run.duration_ms, run.tokens), (9, 8));
     }
 
     #[test]
