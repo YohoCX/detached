@@ -234,7 +234,7 @@ impl ChatView {
             .drag_over::<ExternalPaths>(move |d, _, _, _| taken(d))
             .drag_over::<DragFile>(move |d, _, _, _| taken(d))
             .capture_action(cx.listener(|this, e: &Enter, window, cx| {
-                // The field of a queued message stands in the box too.
+                eprintln!("DBG enter focused={} shift={} mod={:?} suggest={}", this.input_focus(cx).is_focused(window), e.shift, window.modifiers(), this.suggest.is_some());
                 if !this.input_focus(cx).is_focused(window) {
                     return;
                 }

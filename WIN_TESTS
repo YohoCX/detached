@@ -1,0 +1,3 @@
+check --workspace --test person -- accounts:: agents:: answers:: around:: asks:: branches::
+check --workspace --test person -- accounts:: agents:: answers:: around:: asks:: branches::
+check --workspace --test person -- accounts:: agents:: answers:: around:: asks:: branches::

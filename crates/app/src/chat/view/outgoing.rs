@@ -218,6 +218,7 @@ impl ChatView {
     /// Puts a message that did not go back into the box, over what is written there.
     pub(super) fn put_back(&mut self, prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) {
         let Prompt { text, parts, .. } = prompt;
+        eprintln!("DBG put_back {text:?}");
         let parts = parts.into_iter().map(Attached::restored);
         self.attached.extend(parts);
         self.input.update(cx, |s, cx| {
@@ -258,6 +259,7 @@ impl ChatView {
     /// Sends what is written; while the agent works it waits for its next turn, or goes `now`.
     pub(super) fn send(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
         let chat = self.session.read(cx);
+        eprintln!("DBG send now={now} terminal={} paused={} missing={} mirror={} live={} value={:?}", chat.terminal, self.send_paused(cx), chat.agent_missing(cx), chat.is_mirror(), chat.live(cx).is_some(), self.input.read(cx).value());
         if chat.terminal {
             return;
         }
@@ -292,6 +294,7 @@ impl ChatView {
                 true => s.send(prompt, cx),
                 false => s.queue(prompt, cx),
             });
+            eprintln!("DBG sent={sent}");
             if sent {
                 self.clear_composer(window, cx);
             }

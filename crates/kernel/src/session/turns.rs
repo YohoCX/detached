@@ -310,6 +310,7 @@ impl Session {
             self.retract(&submission);
             return self.wake_cancelled(cx);
         }
+        eprintln!("DBG kernel send ready={} ending={} woken={} cancelled={}", ready.is_some(), self.ending.is_some(), self.woken, self.cancelled);
         let end = match (ready, self.ending.take()) {
             (None, _) => Some(End::Trust),
             (Some(_), Some(end)) => Some(end),
@@ -523,6 +524,7 @@ impl Session {
     }
 
     fn return_submissions(&mut self, queued: VecDeque<Submission>) {
+        if !queued.is_empty() { eprintln!("DBG return_submissions {}\n{}", queued.len(), std::backtrace::Backtrace::force_capture()); }
         let all: Vec<_> = queued
             .into_iter()
             .filter_map(|p| self.return_prompt(p))
