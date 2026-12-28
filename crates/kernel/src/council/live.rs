@@ -693,12 +693,12 @@ pub fn limits(cx: &App) -> marks::Council {
         .unwrap_or_default()
 }
 
-/// Lets every other council take the room a finished participant left.
-fn poke(cx: &mut App, me: gpui::EntityId) {
+/// Lets every council but `me` take the room that is free now.
+pub(crate) fn poke(cx: &mut App, me: Option<gpui::EntityId>) {
     for p in owners(cx)
         .to_vec()
         .into_iter()
-        .filter(|p| p.entity_id() != me)
+        .filter(|p| Some(p.entity_id()) != me)
     {
         p.update(cx, |p, cx| p.schedule(cx));
     }
