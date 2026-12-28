@@ -324,6 +324,15 @@ pub(crate) fn sink(window: &Window, cx: &mut App) {
     set(None, window, cx);
 }
 
+/// Takes the sheet `view` away; false when it is not there any more.
+pub(crate) fn sink_it(view: EntityId, window: &Window, cx: &mut App) -> bool {
+    let there = sheets(window.window_handle().window_id(), cx).first() == Some(&view);
+    if there {
+        sink(window, cx);
+    }
+    there
+}
+
 /// Shows `view` over the sheet that asks for it, which stays as it is.
 pub(crate) fn float_over(view: impl Into<AnyView>, window: &mut Window, cx: &mut App) {
     close_others(cx);
