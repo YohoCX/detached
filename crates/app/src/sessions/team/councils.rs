@@ -123,8 +123,7 @@ fn plus(facts: &Facts, cx: &App) -> Button {
         let target = facts
             .row(&r.path, cx)
             .and_then(|row| row.target.clone().ok());
-        let base = target.unwrap_or_else(|| "main".into());
-        (r.path.clone(), Prefill::Branch(base))
+        (r.path.clone(), target.map(Prefill::Branch))
     });
     let label = match at {
         Some(_) => "Start a Council",
@@ -134,7 +133,7 @@ fn plus(facts: &Facts, cx: &App) -> Button {
         .disabled(at.is_none())
         .on_click(move |_, w, cx| {
             if let Some((repo, over)) = at.clone() {
-                council::open_form(scope.clone(), repo, Some(over), w, cx);
+                council::open_form(scope.clone(), repo, over, w, cx);
             }
         })
 }

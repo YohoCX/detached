@@ -60,7 +60,9 @@ pub fn open_form(
     cx: &mut App,
 ) {
     let of = window.window_handle().window_id();
-    let key = (of, scope.id().clone(), repo.clone(), prefill.clone());
+    // The base may be read only after the form was first opened.
+    let item = prefill.clone().filter(|p| !matches!(p, Prefill::Branch(_)));
+    let key = (of, scope.id().clone(), repo.clone(), item);
     let mut left = std::mem::take(&mut cx.default_global::<Left>().0);
     left.retain(|_, form| form.read(cx).typed);
     let form = left
@@ -84,7 +86,9 @@ struct Form {
     kind: usize,
     mode: &'static str,
     branch: String,
+    /// Empty until one is chosen; the default branch then.
     base: String,
+    main: Interest<Option<String>>,
     /// An MR's or an issue's number, a document's path or the question.
     item: Entity<FieldState>,
     budget: Entity<FieldState>,
@@ -120,7 +124,7 @@ impl Form {
         let branch = repo_branch(cx, scope.id(), &repo);
         let base = match &prefill {
             Some(Prefill::Branch(base)) => base.clone(),
-            _ => "main".into(),
+            _ => String::new(),
         };
         let (kind, item_val) = match prefill {
             None | Some(Prefill::Branch(_)) => (0, String::new()),
@@ -176,6 +180,7 @@ impl Form {
             item,
             budget,
             rounds: Interest::view(kernel::council::rounds(cx, &repo), cx),
+            main: Self::main_of(&scope, &repo, cx),
             repo,
             scope,
             kind,
@@ -198,6 +203,31 @@ impl Form {
         f.recall(cx);
         f.check(cx);
         f
+    }
+
+    fn main_of(scope: &Scope, repo: &str, cx: &mut Context<Self>) -> Interest<Option<String>> {
+        let main = kernel::forge::default_branch(cx, scope.clone(), repo);
+        let landed = |f: &mut Self, cx: &mut Context<Self>| {
+            if !f.checked && f.against(cx).is_some() {
+                f.check(cx);
+            }
+        };
+        Interest::observe_view(main, false, landed, cx)
+    }
+
+    /// What the branch is compared with; none until the default one is known.
+    pub(super) fn against(&self, cx: &App) -> Option<String> {
+        if !self.base.is_empty() {
+            return Some(self.base.clone());
+        }
+        let main = self.main.read(cx);
+        let known = main.value.is_some() || main.error.is_some();
+        known.then(|| {
+            main.value
+                .clone()
+                .flatten()
+                .unwrap_or_else(|| "main".into())
+        })
     }
 
     /// Another way for the same subject, with who was chosen for it the last time.
@@ -226,7 +256,7 @@ impl Form {
         let start = Start {
             repo: self.repo.clone(),
             base: match self.kind {
-                0 => self.base.clone(),
+                0 => self.against(cx).unwrap_or_default(),
                 _ => branch.clone(),
             },
             branch,
@@ -263,7 +293,8 @@ impl Form {
         (self.typing, self.checked) = (None, false);
         self.generation += 1;
         let generation = self.generation;
-        if self.kind != 1 && self.branch.is_empty() && self._repo.is_some() {
+        let unknown = self.kind == 0 && self.against(cx).is_none();
+        if unknown || self.kind != 1 && self.branch.is_empty() && self._repo.is_some() {
             self.preview = None;
             return cx.notify();
         }
@@ -324,6 +355,7 @@ impl Form {
         self._repo = None;
         self.repo = repo;
         self.rounds = Interest::view(kernel::council::rounds(cx, &self.repo), cx);
+        self.main = Self::main_of(&self.scope, &self.repo, cx);
         self.branch = repo_branch(cx, self.scope.id(), &self.repo);
         self.check(cx);
     }
@@ -331,8 +363,8 @@ impl Form {
     /// Asks for the branch the run is over, or for the one it is compared with.
     fn choose_branch(&self, base: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (title, now) = match base {
-            true => ("Compare with", &self.base),
-            false => ("Branch", &self.branch),
+            true => ("Compare with", self.against(cx).unwrap_or_default()),
+            false => ("Branch", self.branch.clone()),
         };
         let form = cx.entity();
         let on_pick = move |to: Chosen, _: &mut Window, cx: &mut App| {
@@ -343,8 +375,8 @@ impl Form {
                 f.check(cx);
             });
         };
-        let pick = branch_pick(title, &self.scope, Some(&self.repo), all_names)
-            .here(Chosen::Branch(now.clone()));
+        let pick =
+            branch_pick(title, &self.scope, Some(&self.repo), all_names).here(Chosen::Branch(now));
         let pick = match base {
             true => pick.other("Find a branch, or write a tag or a commit"),
             false => pick,
