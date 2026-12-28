@@ -741,7 +741,7 @@ fn an_edit_this_version_does_not_know_is_refused_in_words(cx: &mut TestAppContex
     });
     assert_eq!(answer.id, 7);
     assert!(matches!(answer.reply, Reply::Refused(why) if why.contains("does not do that")));
-    assert!(said().contains(" warn  call    Refused an unknown call"));
+    assert!(said().contains(" warn  call    Refused EditSharing of this machine: "));
 }
 
 #[gpui::test]

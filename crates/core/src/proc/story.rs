@@ -6,8 +6,6 @@ use std::{path, thread};
 use super::{Proc, Spec};
 use crate::logger::{self, Level};
 
-/// Lines of its stderr that an agent which failed leaves in the log.
-const LAST: usize = 5;
 /// The rest of stderr may come after the exit.
 const DRAIN: Duration = Duration::from_millis(300);
 
@@ -28,9 +26,7 @@ pub(super) fn follow(spec: &Spec, proc: &Proc) {
         let failed = status.code().is_some_and(|code| code != 0);
         if failed {
             thread::sleep(DRAIN);
-            let stderr = String::from_utf8_lossy(&stderr.lock().unwrap()).into_owned();
-            let lines: Vec<_> = stderr.trim().lines().collect();
-            let last = lines[lines.len().saturating_sub(LAST)..].join("\n");
+            let last = logger::last(&String::from_utf8_lossy(&stderr.lock().unwrap()));
             if !last.is_empty() {
                 said = format!("{said}. It said last: {last}");
             }

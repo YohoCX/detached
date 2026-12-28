@@ -60,15 +60,7 @@ fn main() {
     } else {
         files::cli_paths(&args)
     };
-    let bound = if !smoke && !session {
-        match claim(headless, service, &paths) {
-            Some(bound) => Some(bound),
-            None => return,
-        }
-    } else {
-        None
-    };
-    start_log(if smoke {
+    let kind = if smoke {
         "a trial start"
     } else if session {
         "one session of the console"
@@ -78,7 +70,15 @@ fn main() {
         "a host without a window"
     } else {
         "the app with its windows"
-    });
+    };
+    let bound = if smoke || session {
+        start_log(kind);
+        None
+    } else if let Some(bound) = claim(kind, headless, service, &paths) {
+        Some(bound)
+    } else {
+        return;
+    };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if bound.is_some()
         && let Ok(dir) = detached_core::paths::config_dir()
@@ -201,7 +201,7 @@ fn main() {
 }
 
 /// Takes the data directory before boot migrations, atomically. Another launch hands off to its owner, and gets None.
-fn claim(headless: bool, service: bool, paths: &[PathBuf]) -> Option<Bound> {
+fn claim(kind: &str, headless: bool, service: bool, paths: &[PathBuf]) -> Option<Bound> {
     #[cfg(not(target_os = "linux"))]
     let _ = service;
     let tiers = Tiers::detect().unwrap_or_else(|e| fail(e));
@@ -214,10 +214,12 @@ fn claim(headless: bool, service: bool, paths: &[PathBuf]) -> Option<Bound> {
         }
         Err(e) => fail(e),
     };
+    start_log(kind);
     #[cfg(target_os = "macos")]
     if let Some(exe) = detached_core::update::recover_running_app().unwrap_or_else(|e| fail(e)) {
         use std::os::unix::process::CommandExt;
         drop(bound);
+        logger::end("The update was not finished: the version before it starts");
         fail(
             std::process::Command::new(exe)
                 .args(std::env::args_os().skip(1))
@@ -353,6 +355,7 @@ fn no_display() -> bool {
 
 fn fail(e: impl std::fmt::Display) -> ! {
     eprintln!("detached: {e}");
+    start_log("a start that failed");
     logger::end(&format!("Detached cannot go on: {e}"));
     std::process::exit(1);
 }

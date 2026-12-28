@@ -15,7 +15,7 @@ use crate::{os, redact, utc};
 const FILE: &str = "detached.log";
 /// Past this it becomes `detached.1.log`, that one `detached.2.log`, up to `OLD`.
 const FULL: u64 = 5 << 20;
-const OLD: usize = 5;
+pub(crate) const OLD: usize = 5;
 /// Lines that wait at most, as when the disk hangs.
 const WAITING: usize = 10_000;
 const LONGEST: usize = 10_000;
@@ -232,12 +232,10 @@ fn append(file: &Path, text: &[u8], full: u64) -> io::Result<()> {
     let turn = open.open(file.with_extension("lock"))?;
     turn.lock()?;
     let len = fs::metadata(file).map_or(0, |m| m.len());
-    if len > 0 && len + text.len() as u64 > full {
+    // First aside: on Windows a file that another program holds cannot move, and the old ones stay then.
+    if len > 0 && len + text.len() as u64 > full && fs::rename(file, old(file, 0)).is_ok() {
         for n in (0..OLD).rev() {
-            match fs::rename(old(file, n), old(file, n + 1)) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                _ => {}
-            }
+            let _ = fs::rename(old(file, n), old(file, n + 1));
         }
     }
     open.append(true).open(file)?.write_all(text)
@@ -245,10 +243,13 @@ fn append(file: &Path, text: &[u8], full: u64) -> io::Result<()> {
 
 /// The file that was turned over `n` times.
 pub(crate) fn old(file: &Path, n: usize) -> PathBuf {
-    match n {
-        0 => file.into(),
-        n => file.with_extension(format!("{n}.log")),
-    }
+    file.with_extension(format!("{n}.log"))
+}
+
+/// The last words of a program that failed.
+pub(crate) fn last(said: &str) -> String {
+    let lines: Vec<_> = said.trim().lines().collect();
+    lines[lines.len().saturating_sub(5)..].join("\n")
 }
 
 /// How long it was, in words.
@@ -355,6 +356,18 @@ mod tests {
         }
         let last = fs::read_to_string(&file).unwrap();
         assert!(last.contains("line 099"), "{last}");
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_turned_over_takes_the_next_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = path(dir.path());
+        for n in 0..=OLD {
+            fs::create_dir_all(file.with_extension(format!("{n}.log")).join("held")).unwrap();
+        }
+        append(&file, b"one\n", 5).unwrap();
+        append(&file, b"two\n", 5).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "one\ntwo\n");
     }
 
     #[test]

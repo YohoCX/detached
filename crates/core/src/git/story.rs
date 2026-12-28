@@ -33,15 +33,11 @@ pub(super) fn tell(
         Ok(_) if kind == Kind::Read && args.iter().any(|a| ASKS.contains(a)) => None,
         // The folder is gone, and what reads it finds that out.
         Ok(done) if kind == Kind::Read && done.stderr.contains("cannot change to") => None,
-        Ok(done) => {
-            let last: Vec<_> = done.stderr.trim().lines().rev().take(5).collect();
-            let last: Vec<_> = last.into_iter().rev().collect();
-            Some(format!(
-                "exited with code {}: {}",
-                done.code,
-                last.join("\n")
-            ))
-        }
+        Ok(done) => Some(format!(
+            "exited with code {}: {}",
+            done.code,
+            logger::last(&done.stderr)
+        )),
         Err(Error::Cancelled | Error::OutputLimit { .. }) => None,
         Err(e) => Some(format!("failed: {e}")),
     };
@@ -64,7 +60,7 @@ pub(super) fn tell(
 }
 
 /// Without the words a person wrote, which come after these.
-fn shown(args: &[&str]) -> String {
+pub(super) fn shown(args: &[&str]) -> String {
     let own =
         |a: &&&str| !matches!(**a, "-m" | "-F" | "-e" | "-S" | "-G") && !a.starts_with("--grep");
     let mut shown = args.iter().take_while(own).copied().collect::<Vec<_>>();

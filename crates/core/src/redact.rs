@@ -9,11 +9,13 @@ const REDACT_FROM: usize = 4;
 pub const REDACTED: &str = "[redacted]";
 
 static PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
-    const RULES: [(&str, &str); 6] = [
+    const RULES: [(&str, &str); 7] = [
         (
-            r"([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)",
-            "${1}[redacted]${3}",
+            r"([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)[^/\s]+@",
+            "${1}[redacted]@",
         ),
+        // A name alone may be a token.
+        (r"(?i)(https?://)[^/\s:@]+@", "${1}[redacted]@"),
         (
             r"(?i)\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}",
             "$1 [redacted]",
@@ -23,7 +25,7 @@ static PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
             "$1: [redacted]",
         ),
         (
-            r##"(?i)([?&](?:token|access_token|private_token|api_key|apikey|secret|password|key)=)([^&\s'"#]+)"##,
+            r##"(?i)([?&][\w.-]*(?:token|secret|password|key|sig|signature)=)([^&\s'"#]+)"##,
             "${1}[redacted]",
         ),
         (
@@ -94,6 +96,14 @@ mod tests {
         assert_eq!(
             text("GET https://api.example/v1?token=abc123&page=2"),
             "GET https://api.example/v1?token=[redacted]&page=2"
+        );
+        assert_eq!(
+            text("https://blob.example/log?se=1&sig=a%2Fb&client_secret=x: refused"),
+            "https://blob.example/log?se=1&sig=[redacted]&client_secret=[redacted] refused"
+        );
+        assert_eq!(
+            text("'https://0123456789abcdef@git.example/x' https://ann:p@ss@git.example/x"),
+            "'https://[redacted]@git.example/x' https://ann:[redacted]@git.example/x"
         );
         assert_eq!(
             text("key glpat-abcdefghijkl1234 and ghp_1234567890abcdef1234"),

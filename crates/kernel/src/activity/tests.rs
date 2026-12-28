@@ -331,6 +331,18 @@ fn actionable_info_notice_is_logged_while_plain_info_is_not(cx: &mut TestAppCont
             },
             cx,
         );
+        let back = ToastAction::BringBack {
+            scope: ScopeId::local("w".into()),
+            id: "m".into(),
+        };
+        a.notify(
+            Notice {
+                title: "Words of a prompt is in History".into(),
+                action: Some(("Undo".into(), back)),
+                ..Notice::default()
+            },
+            cx,
+        );
         a.notify(
             Notice {
                 level: Level::Info,
@@ -427,6 +439,9 @@ fn log_persists_last_200_with_secrets_redacted_across_restart(cx: &mut TestAppCo
     assert!(!disk.contains("super-secret-token-9999"), "{disk}");
     assert!(disk.contains("Bearer [redacted]"), "{disk}");
 
+    // The next start reads what was said in a millisecond before its own.
+    let said = os::now_ms();
+    crate::wait_until(cx, |_| os::now_ms() > said);
     cx.update(|cx| crate::init(state, cx));
     crate::wait_until(cx, |cx| {
         let a = Activity::global(cx).read(cx);

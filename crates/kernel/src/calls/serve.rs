@@ -4,6 +4,7 @@ use futures::channel::{mpsc, oneshot};
 use futures::future::{Either, select};
 use futures::{SinkExt, StreamExt, pin_mut};
 use gpui::{App, AsyncApp, Task};
+use serde_json::Value;
 
 use super::council;
 use super::dispatch::{dispatch, dispatch_write};
@@ -34,7 +35,7 @@ fn serve_peer(cx: &App, pipe: Pipe, peer: Option<String>) -> Task<Result<()>> {
 }
 
 /// What a call begins with; one that this version does not know is refused in words.
-async fn opening(cx: &AsyncApp, pipe: &mut Pipe) -> Result<Option<Request>> {
+async fn opening(cx: &AsyncApp, pipe: &mut Pipe, peer: Option<&str>) -> Result<Option<Request>> {
     let frame = within(cx, OPEN_TIMEOUT, async {
         pipe.rx.next().await.ok_or_else(closed)
     })
@@ -43,26 +44,26 @@ async fn opening(cx: &AsyncApp, pipe: &mut Pipe) -> Result<Option<Request>> {
         Ok(first) => return Ok(Some(first)),
         Err(error) => error,
     };
-    let id = started(&frame).ok_or(error)?;
+    let start = &decode::<Value>(&frame).unwrap_or_default()["start"];
+    let id = start["id"].as_u64().ok_or(error)?;
     let said = "This version of Detached does not do that.";
-    logger::again("call", format!("Refused an unknown call: {said}"));
-    let reply = Reply::Refused(said.into());
+    let reply = refuse(&start["call"], peer, said.into());
     within(cx, OPEN_TIMEOUT, pipe.send(&Response { id, reply })).await?;
     Ok(None)
 }
 
-fn refuse(call: &Call, peer: Option<&str>, message: String) -> Reply {
-    let call = serde_json::to_value(call).unwrap_or_default();
-    let name = call
-        .as_str()
-        .or(call.as_object().and_then(|c| c.keys().next().map(|k| &**k)));
-    let (name, peer) = (name.unwrap_or_default(), peer.unwrap_or("this machine"));
+fn refuse(call: &Value, peer: Option<&str>, message: String) -> Reply {
+    let key = || call.as_object()?.keys().next().map(String::as_str);
+    let name = call.as_str().or_else(key).unwrap_or("a call");
+    // Who asks may be a stranger, and so may the name.
+    let name: String = name.chars().take(40).collect();
+    let peer = peer.unwrap_or("this machine");
     logger::again("call", format!("Refused {name} of {peer}: {message}"));
     Reply::Refused(message)
 }
 
 async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> Result<()> {
-    let first = match opening(cx, &mut pipe).await? {
+    let first = match opening(cx, &mut pipe, peer.as_deref()).await? {
         None => return Ok(()),
         Some(Request::Knock {
             version,
@@ -147,7 +148,7 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
         Ok(()) => refused(&call, &scope, local, bound, cx),
     };
     if let Some(message) = refusal {
-        let reply = refuse(&call, peer.as_deref(), message);
+        let reply = refuse(&serde_json::to_value(&call)?, peer.as_deref(), message);
         return within(cx, OPEN_TIMEOUT, pipe.send(&Response { id, reply })).await;
     }
     let Pipe { mut tx, mut rx } = pipe;
@@ -199,11 +200,6 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
     pin_mut!(control, send);
     let run = async { select(control, send).await.factor_first().0 };
     until_disconnect(connection.as_ref(), run).await?
-}
-
-/// The id of a call this version does not know.
-fn started(frame: &[u8]) -> Option<u64> {
-    decode::<serde_json::Value>(frame).ok()?["start"]["id"].as_u64()
 }
 
 /// Why `call` is refused of a caller let in: a `local` one needs no subscription to read.

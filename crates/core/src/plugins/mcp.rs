@@ -426,11 +426,7 @@ pub fn call_tool_with_host(
             &[],
         ),
         Err(e) if !matches!(e, Error::Cancelled) => {
-            log_error(
-                state,
-                plugin,
-                &format!("mcp call {tool} -> error ({ms}ms): {e}"),
-            );
+            log_error(state, plugin, &format!("mcp call {tool} -> error: {e}"));
         }
         Err(_) => {}
     }

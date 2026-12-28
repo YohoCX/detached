@@ -49,7 +49,8 @@ pub fn load(data_dir: &Path, now: u64) -> Vec<Entry> {
     logger::flush();
     let file = logger::path(data_dir);
     let mut entries: Vec<Entry> = Vec::new();
-    for file in [logger::old(&file, 1), file] {
+    let old = (1..=logger::OLD).rev().map(|n| logger::old(&file, n));
+    for file in old.chain([file.clone()]) {
         let text = fs::read(file).unwrap_or_default();
         for (ms, mut entry) in String::from_utf8_lossy(&text).lines().filter_map(read) {
             if entry.text == CLEARED {
@@ -60,10 +61,13 @@ pub fn load(data_dir: &Path, now: u64) -> Vec<Entry> {
                     entry.count += entries.remove(before).count;
                 }
                 entries.push(entry);
+                if entries.len() > MAX_ENTRIES {
+                    entries.remove(0);
+                }
             }
         }
     }
-    entries.split_off(entries.len().saturating_sub(MAX_ENTRIES))
+    entries
 }
 
 fn read(line: &str) -> Option<(i64, Entry)> {
@@ -115,6 +119,9 @@ mod tests {
         assert_eq!((last.text.lines().next(), last.count), (Some("err 50"), 2));
         assert!((os::now() - last.at).abs() < 60, "{last:?}");
         assert!(load(dir, 0).is_empty(), "what this run said is not old");
+        let file = logger::path(dir);
+        fs::rename(&file, logger::old(&file, 5)).unwrap();
+        assert!(load(dir, later()) == loaded, "a turned file still counts");
 
         clear(dir);
         keep(dir, Level::Warn, "after");

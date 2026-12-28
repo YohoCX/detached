@@ -274,8 +274,7 @@ impl Activity {
         self.keep(level, text.into(), level != Level::Info, cx);
     }
 
-    #[cfg(test)]
-    fn log_loaded(&self) -> bool {
+    pub fn log_loaded(&self) -> bool {
         self.loaded
     }
 
@@ -305,6 +304,7 @@ impl Activity {
     }
 
     fn merge_loaded(&mut self, loaded: Vec<app_log::Entry>, cx: &mut Context<Self>) {
+        cx.notify();
         // Cleared meanwhile.
         if mem::replace(&mut self.loaded, true) || loaded.is_empty() {
             return;
@@ -334,7 +334,6 @@ impl Activity {
             self.log.drain(..extra);
         }
         self.unread = self.log.iter().filter(|e| e.unread).count();
-        cx.notify();
     }
 
     pub fn clear_log(&mut self, cx: &mut Context<Self>) {
@@ -423,7 +422,13 @@ impl Activity {
         let id = self.last_notice;
         n.id = id;
         n.window = workspace::window(cx);
-        let actionable = n.action.is_some() || n.open.is_some() || n.reveal.is_some();
+        // What can be brought back is told by its name, which may be the words of a prompt.
+        let acts = |(_, action): &(String, ToastAction)| {
+            use ToastAction::{BringBack, BringBackChat};
+            !matches!(action, BringBack { .. } | BringBackChat { .. })
+        };
+        let actionable =
+            n.action.as_ref().is_some_and(acts) || n.open.is_some() || n.reveal.is_some();
         if n.level != Level::Info || actionable {
             let text = std::iter::once(n.title.as_str())
                 .chain(n.body.as_deref())

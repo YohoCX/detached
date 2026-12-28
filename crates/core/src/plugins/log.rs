@@ -81,6 +81,11 @@ pub(crate) fn line(state: &AppState, scope: &Scope, id: &str, text: &str, redact
 /// A failure, which goes to the log file of the app too.
 pub(crate) fn failed(state: &AppState, scope: &Scope, id: &str, text: &str, redact: &[String]) {
     line(state, scope, id, text, redact);
+    tell(id, text, redact);
+}
+
+/// To the log file of the app alone. Without times, or a repeat is not known as one.
+pub(crate) fn tell(id: &str, text: &str, redact: &[String]) {
     let clean = crate::processes::redact_str(text, redact);
     logger::again("plugin", format!("{id}: {clean}"));
 }

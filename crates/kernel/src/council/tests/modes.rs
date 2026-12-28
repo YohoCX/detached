@@ -121,6 +121,9 @@ fn a_judge_done_without_a_synthesis_and_a_side_done_without_a_rebuttal_fail(
     role(&f, "rebuttal", &format!("fake: {}", done()));
     role(&f, "judge", &format!("fake: {}", done()));
     let s = ended(&ask(&f, "dialectic", cx), cx);
+    let log = cx.read(|cx| crate::activity::Activity::global(cx).read(cx).log.clone());
+    let last = &log.last().unwrap().text;
+    assert!(last.starts_with("Dialectic `feat` ended. "), "{last}");
     assert_failed(&s, "rebut-thesis", "It called `done` without a rebuttal.");
     assert_failed(&s, "synthesize", "It called `done` without a synthesis.");
     assert_eq!(s.synthesis, None);

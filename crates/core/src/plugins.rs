@@ -554,22 +554,17 @@ pub fn log_hook_run(
         Some(code) => format!("exit {code}"),
         None => "failed".into(),
     };
-    let line = match run.detail.map(str::trim).filter(|d| !d.is_empty()) {
-        Some(d) => format!(
-            "{ts}  {}  {}  {status}  {}ms  {d}",
-            run.event, run.hook, run.duration_ms
-        ),
-        None => format!(
-            "{ts}  {}  {}  {status}  {}ms",
-            run.event, run.hook, run.duration_ms
-        ),
-    };
+    let (event, hook, detail) = (run.event, run.hook, run.detail.unwrap_or_default().trim());
     if run.exit != Some(0) {
         let redact = log::redactions(state, scope, plugin_id);
-        log::failed(state, scope, plugin_id, &line, &redact);
-        return Ok(());
+        let text = format!("{event} {hook} {status}: {}", crate::logger::last(detail));
+        log::tell(plugin_id, &text, &redact);
     }
-    append_log(state, scope, plugin_id, &line)
+    let line = format!(
+        "{ts}  {event}  {hook}  {status}  {}ms  {detail}",
+        run.duration_ms
+    );
+    append_log(state, scope, plugin_id, line.trim_end())
 }
 
 pub fn append_log(state: &AppState, scope: &Scope, plugin_id: &str, line: &str) -> Result<()> {

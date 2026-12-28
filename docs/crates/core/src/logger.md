@@ -30,7 +30,9 @@ docs/decisions/2026-12-28-a-log-file.md.
 
 ## Gotchas
 
-- Never hand over the words of a chat, a mission's name, or arguments with a message: `redact` knows secrets only.
+- Never hand over the words of a chat, a mission's name, a question or arguments with a message: `redact` knows secrets
+  only.
+- `again` knows a repeat by its words: leave times and counts out of them.
 - iroh speaks through `tracing`, which is not caught; `crates/remote/src/link.rs` tells why a line ended.
 - Mirrors of another machine's sessions are not told here: that machine tells them.
 

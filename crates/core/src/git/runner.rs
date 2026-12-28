@@ -15,6 +15,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::story::{shown, tell};
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::os::{self, ProcessTree};
@@ -148,7 +149,7 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
         thread::sleep(TICK);
         done = once(env, repo, args, kind, &opts);
     }
-    super::story::tell(repo, args, kind, start.elapsed(), done)
+    tell(repo, args, kind, start.elapsed(), done)
 }
 
 fn command(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: &Opts) -> Command {
@@ -309,13 +310,12 @@ fn once(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: &Opts) -> Resul
         let error = match kind {
             _ if cancelled => Error::Cancelled,
             Kind::Read if start.elapsed() > READ_LIMIT => {
-                Error::Other(format!("git {} timed out after 30 s", args.join(" ")))
+                Error::Other(format!("git {} timed out after 30 s", shown(args)))
             }
-            Kind::Network if heard.elapsed() > silence => Error::Other(format!(
-                "git {} stopped: no response for {} s",
-                args.join(" "),
-                silence.as_secs()
-            )),
+            Kind::Network if heard.elapsed() > silence => {
+                let (git, secs) = (shown(args), silence.as_secs());
+                Error::Other(format!("git {git} stopped: no response for {secs} s"))
+            }
             _ => continue,
         };
         drop(rx);
