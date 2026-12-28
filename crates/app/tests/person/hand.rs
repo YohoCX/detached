@@ -474,7 +474,7 @@ impl Person {
         self.own = own;
     }
 
-    /// Whether a shell of the other machine keeps silent when it is asked for its screen.
+    /// All threads of the app are at work until what it gives is dropped.
     pub fn has_no_free_thread(&mut self) -> impl Sized + use<> {
         let (go, gate) = std::sync::mpsc::channel::<()>();
         let gate = std::sync::Arc::new(std::sync::Mutex::new(gate));
@@ -487,6 +487,7 @@ impl Person {
         go
     }
 
+    /// Whether a shell of the other machine keeps silent when it is asked for its screen.
     pub fn shells_keep_silent(&self, silent: bool) {
         self.host.as_ref().unwrap().line.mute.set(silent);
     }
