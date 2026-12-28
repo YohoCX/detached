@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use detached_core::error::Result;
+use detached_core::store;
 use futures::channel::{mpsc, oneshot};
 use futures::{FutureExt, SinkExt, StreamExt};
 use gpui::App;
@@ -160,8 +161,10 @@ impl Broker {
     pub(super) fn rename(&self, id: Id, name: Option<String>) -> Result<()> {
         let mut info = self.metadata(id).ok_or_else(super::missing)?;
         info.place.name = name;
-        fs::write(self.path(id).join("info.json"), serde_json::to_vec(&info)?)?;
-        Ok(())
+        store::atomic(
+            &self.path(id).join("info.json"),
+            &serde_json::to_vec(&info)?,
+        )
     }
 
     pub(super) fn entries(&self) -> impl Iterator<Item = (Id, Metadata)> + '_ {
@@ -578,7 +581,7 @@ pub(super) fn run(dir: PathBuf, cx: &mut App, palette: impl Fn(&[u8]) + 'static)
     let workspace = info.place.workspace.clone();
     let ready = (|| -> Result<()> {
         let data = serde_json::to_vec(&info)?;
-        fs::write(dir.join("info.json"), data)?;
+        store::atomic(&dir.join("info.json"), &data)?;
         {
             let mut stdout = io::stdout().lock();
             stdout.write_all(&calls::encode(&Ok::<_, String>(info))?)?;

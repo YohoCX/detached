@@ -26,7 +26,7 @@ Reads Antigravity chat listings and transcripts from its log files, without star
 ## Gotchas
 
 - Any other record type ends the batch; a missing result leaves its call completed without output.
-- Invalid JSON lines are skipped; a record over 8 MiB ends the read with an error.
+- Invalid JSON lines are skipped, and so is a line longer than an agent may write (`proc::MAX_LINE`).
 
 ## Tests
 

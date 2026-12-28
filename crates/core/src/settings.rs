@@ -3,12 +3,14 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::de::{DeserializeOwned, IgnoredAny};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::discovery;
+use crate::sessions::finish::HISTORY;
 use crate::state::AppState;
 use crate::types::{EnvInfo, RepoInfo};
 
@@ -131,12 +133,28 @@ pub fn read_json<T: DeserializeOwned>(
     })
 }
 
+/// Moves aside the app's files that hold no JSON, as a power cut leaves them, so that their stores begin anew.
+pub fn set_aside_broken(core: &AppState) -> Vec<FileProblem> {
+    let inside = |dir: &Path| {
+        let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        entries.map(|entry| entry.path())
+    };
+    let histories = inside(&core.data_dir.join("workspaces")).map(|dir| dir.join(HISTORY));
+    inside(&core.data_dir)
+        .filter(|file| file.extension().is_some_and(|ext| ext == "json"))
+        .chain(histories)
+        .chain([core.config_dir.join(crate::trust::FILE)])
+        .filter_map(|file| read_json::<IgnoredAny>(&file, true).err())
+        .filter(|problem| problem.backup.is_some())
+        .collect()
+}
+
 fn backup_bad(file: &Path) -> std::io::Result<PathBuf> {
     for i in 0.. {
-        let backup = file.with_extension(if i == 0 {
-            "json.bad".into()
+        let backup = file.with_added_extension(if i == 0 {
+            "bad".into()
         } else {
-            format!("json.bad.{i}")
+            format!("bad.{i}")
         });
         // Creating the link fails if the backup name already exists.
         match std::fs::hard_link(file, &backup) {
@@ -211,6 +229,7 @@ impl Settings {
                 }
             };
         }
+        check!(APPEARANCE, serde_json::Map<String, Value>);
         check!(adapters::BLOCK, adapters::Config);
         check!(crate::asks::BLOCK, crate::asks::Rules);
         check!(chat_settings::BLOCK, chat_settings::Preset);
@@ -298,6 +317,23 @@ impl AppState {
 
     pub(crate) fn settings_changed(&self) {
         self.revision.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Moves `file`, which nobody can open again, to `.bad` and tells of it.
+    pub(crate) fn set_aside(&self, file: &Path, error: String) -> Result<()> {
+        let backup = Some(backup_bad(file)?);
+        self.set_aside.lock().unwrap().push(FileProblem {
+            file: file.into(),
+            backup,
+            error,
+        });
+        self.settings_changed();
+        Ok(())
+    }
+
+    /// What was set aside since this was last asked.
+    pub fn take_set_aside(&self) -> Vec<FileProblem> {
+        std::mem::take(&mut self.set_aside.lock().unwrap())
     }
 
     /// Bumped by each saved change.

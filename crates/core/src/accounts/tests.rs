@@ -456,6 +456,16 @@ fn remove_prunes_forge_accounts_and_save_takes_loopback_http_in_tests() {
     assert_eq!(left["/r1"].get("h2").map(String::as_str), Some("b"));
 }
 
+#[test]
+fn an_account_whose_token_cannot_be_removed_stays() {
+    let (_d, mut state) = state(&[acc("a", "https://a.example"), acc("b", "https://b.example")]);
+    state.tokens = Arc::new(crate::accounts::store::Locked::default());
+    set_override(&state, "/r1", "a");
+    assert!(remove(&state, "a").is_err());
+    assert_eq!(load(&state.config_dir).unwrap().len(), 2);
+    assert_eq!(state.get_settings().repo_accounts["/r1"], "a");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_token_stays_when_its_account_cannot_be_saved() {

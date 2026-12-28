@@ -10,7 +10,7 @@ crates/core/src/plugins/mcp.rs src 1217
 crates/core/src/proc.rs src 838
 crates/core/src/sessions/acceptance.rs src 891
 crates/core/src/skills.rs src 1060
-crates/core/src/store.rs src 1297
+crates/core/src/store.rs src 1293
 crates/core/src/tracker.rs src 1077
 crates/core/src/trust.rs src 921
 crates/kernel/src/inbox.rs src 850
@@ -18,4 +18,4 @@ crates/kernel/src/jira.rs src 813
 crates/kernel/src/plugins.rs src 1491
 crates/kernel/src/proc.rs src 895
 crates/kernel/src/pty.rs src 1258
-crates/kernel/src/remote/devices.rs src 961
+crates/kernel/src/remote/devices.rs src 959
