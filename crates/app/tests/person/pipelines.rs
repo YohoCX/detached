@@ -19,6 +19,7 @@ fn runs(seed: &mut Seed) {
         stage: name.into(),
         status,
         log,
+        downstream: false,
     };
     for (project, of) in seed.projects.iter_mut().zip(["gitlab", "github"]) {
         let sha = project.pipelines[0].sha.clone();
@@ -85,6 +86,26 @@ everywhere!(a_run_is_stopped_and_started_again, |place| {
     });
 });
 
+everywhere!(a_run_that_failed_in_another_one_leads_to_it, |place| {
+    let (mut me, _forge, _) = reviews::servers(place, |seed| {
+        runs(seed);
+        let run = &mut seed.projects[0].pipelines[0];
+        let mut child = run.jobs[0].clone();
+        (child.id, child.status, child.downstream) = (113, Status::Failed, true);
+        (child.name, child.stage) = ("child".into(), "child".into());
+        run.status = Status::Failed;
+        run.jobs.push(child);
+    });
+    me.goes_to("More");
+    me.goes_to("Pipelines");
+    picks(&mut me, "github", "gitlab");
+    me.sees("child failed");
+    me.press("child");
+    let child = "/gitlab/group/app/-/pipelines/113";
+    me.comes_to("the other run was not opened", |_| true);
+    assert!(me.cx.opened_url().unwrap().ends_with(child));
+});
+
 everywhere!(a_new_run_goes_out_as_the_form_says, |place| {
     let (me, forge) = &mut servers(place);
     me.press("Run…");
@@ -123,10 +144,18 @@ everywhere!(a_new_run_goes_out_as_the_form_says, |place| {
     me.types("level");
     me.goes_into("Value");
     me.types("9");
+    me.cannot_as("Run", "Choose a workflow first");
+    me.press("Workflow");
+    me.press("CI");
     me.press("Run");
     me.sees_no("Run pipeline");
     let run = json!({ "ref": "feature", "inputs": { "level": "9" } });
     assert_eq!(sent(forge, "/dispatches"), [run]);
+    me.press("Run…");
+    me.press("Repository");
+    me.press("github");
+    me.sees("Inputs");
+    me.sees("CI");
 });
 
 everywhere!(a_log_is_followed_to_its_end, |place| {

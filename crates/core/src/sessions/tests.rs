@@ -264,7 +264,7 @@ fn assembly_previews_without_writes_and_keeps_ready_worktrees_on_cancel() {
     assert_eq!(
         partial.members[1].base_ref(),
         ComparisonBase::Selected {
-            reference: "HEAD".into(),
+            reference: "main".into(),
             sha: Ok(sb.git(&web, &["rev-parse", "HEAD"])),
         }
     );
@@ -322,6 +322,62 @@ fn an_adopted_member_keeps_its_base_after_origin_moves() {
     assert_eq!(base.reference, "origin/HEAD");
     let cmp = base.comparison.unwrap();
     assert_eq!((cmp.ahead, cmp.behind), (1, 1));
+}
+
+/// A mission on a new branch that goes from `base`, with one commit, before its acceptance.
+fn worked(sb: &Sandbox, ws: &str, repo: &Path, branch: &str, base: Option<&str>) -> Workset {
+    let set = begin(
+        &sb.state,
+        ws,
+        branch,
+        branch,
+        &[request(repo, branch, base)],
+    )
+    .unwrap();
+    let cancel = crate::state::Cancel::default();
+    let of = &set.members[0].repo;
+    let set = provision(&sb.state, job(ws, &set.id, of, &cancel), None).unwrap();
+    sb.commit(Path::new(&set.members[0].path), branch, "one", "work");
+    set
+}
+
+#[test]
+fn work_begun_from_the_main_checkout_goes_to_the_branch_that_was_there() {
+    let (sb, ws, repo, _) = setup();
+    sb.git(&repo, &["switch", "-qc", "develop"]);
+    let set = worked(&sb, &ws, &repo, "fix", Some("HEAD"));
+    sb.git(&repo, &["switch", "-qc", "another"]);
+    let row = &acceptance::review(&sb.state, &ws, &set)[0];
+    assert_eq!(row.target.as_deref(), Ok("develop"));
+    assert!(row.can_merge(), "{row:?}");
+}
+
+#[test]
+fn work_begun_from_no_branch_goes_to_the_default_one() {
+    let (sb, ws, repo, _) = setup();
+    let sha = sb.git(&repo, &["rev-parse", "HEAD"]);
+    sb.git(&repo, &["tag", "v1"]);
+    sb.git(&repo, &["switch", "-q", "--detach"]);
+    for (branch, base) in [("tag", "v1"), ("commit", &sha[..9]), ("checkout", "HEAD")] {
+        let set = worked(&sb, &ws, &repo, branch, Some(base));
+        let row = &acceptance::review(&sb.state, &ws, &set)[0];
+        assert_eq!(row.target.as_deref(), Ok("main"), "{base}");
+        assert!(row.can_merge() && row.can_publish(), "{base}: {row:?}");
+    }
+}
+
+#[test]
+fn a_mission_knows_what_its_work_left_where_the_server_names_no_default_branch() {
+    let (sb, ws, repo, _) = setup();
+    sb.git(&repo, &["remote", "remove", "origin"]);
+    sb.git(&repo, &["branch", "-qM", "trunk"]);
+    let sha = sb.git(&repo, &["rev-parse", "HEAD"]);
+    let set = worked(&sb, &ws, &repo, "fix", None);
+    let base = ComparisonBase::Selected {
+        reference: "trunk".into(),
+        sha: Ok(sha),
+    };
+    assert_eq!(set.members[0].base_ref(), base);
 }
 
 #[test]

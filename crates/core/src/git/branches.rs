@@ -15,7 +15,7 @@ use crate::types::*;
 const FORMAT: &str = "--format=%(refname)%1f%(upstream:short)%1f%(upstream:track,nobracket)%1f%(HEAD)%1f\
                       %(objectname)%1f%(subject)%1f%(authorname)%1f%(committerdate:unix)";
 
-fn split_remote<'a>(full: &'a str, remotes: &[&'a str]) -> Option<(&'a str, &'a str)> {
+pub(super) fn split_remote<'a>(full: &'a str, remotes: &[&'a str]) -> Option<(&'a str, &'a str)> {
     // Remote names may contain `/`: take the longest that prefixes the ref.
     remotes
         .iter()
