@@ -352,6 +352,10 @@ impl MrPage {
         }
     }
 
+    pub(super) fn is_busy(&self) -> bool {
+        self.busy
+    }
+
     pub(super) fn act(&mut self, a: MrAction, cx: &mut Context<Self>) -> Task<bool> {
         if self.read_only || self.busy {
             return Task::ready(false);

@@ -107,6 +107,22 @@ everywhere!(words_under_a_line_are_answered_and_settled, |place| {
     assert_eq!(last, &json!({ "body": "All in all, good" }));
 });
 
+everywhere!(words_wait_while_a_request_is_changed, |place| {
+    let (me, forge, _) = &mut servers(place, |_| ());
+    lists(me);
+    me.press("gitlab · !1");
+    me.goes_into("The comment");
+    me.types("All in all, good");
+    forge.delay(700);
+    me.press("Approve");
+    me.cannot("Comment");
+    forge.delay(0);
+    me.press("Comment");
+    me.comes_to("the comment does not stand", |look| {
+        look.answers("All in all, good")
+    });
+});
+
 everywhere!(comments_on_lines_wait_to_go_as_one_review, |place| {
     let (me, forge, _) = &mut servers(place, |_| ());
     lists(me);
@@ -148,6 +164,36 @@ everywhere!(comments_on_lines_wait_to_go_as_one_review, |place| {
     );
     assert_eq!(on(0), (json!("Name it well"), json!(3), json!("RIGHT")));
     assert_eq!(on(1), (json!("And this"), json!(6), json!("LEFT")));
+});
+
+everywhere!(a_review_that_did_not_go_is_sent_again, |place| {
+    let (me, forge, _) = &mut servers(place, |_| ());
+    lists(me);
+    me.press("github · #1");
+    let comments = |me: &mut Person, line: &str, words: &str| {
+        me.press("Changes");
+        me.press("README.md");
+        me.press(&format!("Select {line}"));
+        me.types(words);
+        me.press("Add to review");
+        me.press("Overview");
+    };
+    comments(me, "new line 3", "Name it well");
+    me.goes_into("Review summary");
+    me.types("Two things");
+    forge.breaks(true);
+    me.press("Submit review");
+    me.sees("502");
+    me.sees("It may have arrived");
+    forge.breaks(false);
+    comments(me, "old line 6", "And this");
+    me.sees("Inline comments in this review (2)");
+    me.press("Send again");
+    me.sees_no("Inline comments in this review");
+    let reviews = sent(forge, "/reviews");
+    assert_eq!(reviews.len(), 1);
+    assert_eq!(reviews[0]["body"], "Two things");
+    assert_eq!(reviews[0]["comments"].as_array().unwrap().len(), 2);
 });
 
 everywhere!(a_request_closed_by_another_is_opened_again, |place| {
