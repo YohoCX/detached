@@ -117,14 +117,6 @@ fn archive_scans_both_folders_and_reports_bad_rollouts_once() {
     std::fs::write(rollout(2, "jsonl.zst"), second).unwrap();
     let corrupt = rollout(3, "jsonl.zst");
     std::fs::write(&corrupt, "bad frame").unwrap();
-    let oversize = rollout(4, "jsonl.zst");
-    let oversized_record = meta(&folders[0]) + &"x".repeat(9 * 1024 * 1024);
-    std::fs::write(
-        &oversize,
-        zstd::encode_all(oversized_record.as_bytes(), 1).unwrap(),
-    )
-    .unwrap();
-
     let codex = backend();
     let history = codex.archive_past(&sb.state, &CODEX, &folders);
     assert_eq!(history.chats.len(), 2);
@@ -136,16 +128,8 @@ fn archive_scans_both_folders_and_reports_bad_rollouts_once() {
                 .any(|chat| chat.cwd.as_ref() == Some(folder))
         );
     }
-    assert_eq!(history.errors.len(), 2);
-    assert!(
-        history
-            .errors
-            .iter()
-            .any(|err| err.contains(corrupt.file_name().unwrap().to_str().unwrap()))
-    );
-    assert!(history.errors.iter().any(|err| {
-        err.contains(oversize.file_name().unwrap().to_str().unwrap()) && err.contains("8 MB")
-    }));
+    assert_eq!(history.errors.len(), 1);
+    assert!(history.errors[0].contains(corrupt.file_name().unwrap().to_str().unwrap()));
 }
 
 #[test]
@@ -232,7 +216,7 @@ fn codex_past_reports_failed_scans_and_keeps_partial_results() {
 }
 
 #[test]
-fn codex_past_keeps_a_chat_when_title_lookup_hits_the_record_limit() {
+fn a_message_too_long_to_read_hides_neither_its_chat_nor_the_rest_of_it() {
     let (sb, home) = history_home();
     let repo = sb.dir.path().display().to_string();
     let spec = Spec::new(&CODEX, &repo, Kind::Chat);
@@ -242,31 +226,33 @@ fn codex_past_keeps_a_chat_when_title_lookup_hits_the_record_limit() {
     let dir = home.join("sessions");
     std::fs::create_dir_all(&dir).unwrap();
     let meta = json!({"type": "session_meta", "payload": {"cwd": repo}});
-    let event = json!({"type": "event_msg", "payload": {"type": "user_message",
-        "message": "x".repeat(8 * 1024 * 1024)}});
+    let answer = |text| {
+        json!({"type": "response_item", "payload": {"type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": text}]}})
+    };
+    let long = "x".repeat(crate::proc::MAX_LINE + 1);
     std::fs::write(
         dir.join(format!("rollout-2026-11-23T12-00-00-{id}.jsonl")),
-        format!("{meta}\n{event}\n"),
+        format!(
+            "{meta}\n{}\n{long}\n{}\n",
+            answer("Before"),
+            answer("After")
+        ),
     )
     .unwrap();
 
-    let chats = codex.past(&sb.state, &spec).unwrap();
-    assert_eq!(chats.len(), 1);
-    assert_eq!(
-        (chats[0].id.as_str(), chats[0].title.as_str()),
-        (id, "Untitled")
-    );
     let archived = codex.archive_past(&sb.state, &CODEX, &[repo]);
-    assert!(archived.chats.is_empty());
-    assert_eq!(archived.errors.len(), 1);
-    assert!(archived.errors[0].contains("8 MB"));
-    assert!(
-        codex
-            .transcript(&sb.state, &spec, id)
-            .unwrap_err()
-            .to_string()
-            .contains("8 MB")
-    );
+    assert!(archived.errors.is_empty(), "{:?}", archived.errors);
+    for chats in [codex.past(&sb.state, &spec).unwrap(), archived.chats] {
+        assert_eq!(chats.len(), 1);
+        assert_eq!((&*chats[0].id, &*chats[0].title), (id, "Untitled"));
+    }
+    let shown = codex.transcript(&sb.state, &spec, id).unwrap();
+    let said = shown.iter().filter_map(|update| match update {
+        Update::Text(text) => Some(&**text),
+        _ => None,
+    });
+    assert_eq!(said.collect::<Vec<_>>(), ["Before", "After"]);
 }
 
 fn setup() -> (Sandbox, PathBuf, Spec) {
