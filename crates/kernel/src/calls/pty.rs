@@ -26,10 +26,9 @@ pub(super) fn serve(workspace: &str, call: Call, cx: &App) -> Task<Result<Reply>
                 Ok(Reply::PtyOpened(id))
             })
         }
-        Call::NamePty { pty, name } => {
-            let named = ptys.rename(&workspace, pty, name);
-            Task::ready(named.map(|()| Reply::Written))
-        }
+        Call::NamePty { pty, name } => blocking::save(cx, move || {
+            ptys.rename(&workspace, pty, name).map(|()| Reply::Written)
+        }),
         Call::ClosePty { pty } => blocking::run(cx, move || {
             ptys.close(&workspace, pty).map(|()| Reply::Written)
         }),
