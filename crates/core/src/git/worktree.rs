@@ -64,17 +64,13 @@ pub fn linked(env: &Env, repo: &Path) -> Result<Vec<Linked>> {
 }
 
 pub(crate) fn all_linked(env: &Env, repo: &Path) -> Result<Vec<Linked>> {
-    let text = out(
-        env,
-        repo,
-        &["worktree", "list", "--porcelain", "-z"],
-        Kind::Read,
-    )?;
+    // Without `-z`, which git before 2.36 does not know.
+    let text = out(env, repo, &["worktree", "list", "--porcelain"], Kind::Read)?;
     Ok(text
-        .split("\0\0")
+        .split("\n\n")
         .filter_map(|entry| {
             let mut tree = Linked::default();
-            for field in entry.split('\0') {
+            for field in entry.lines() {
                 let (key, value) = field.split_once(' ').unwrap_or((field, ""));
                 match key {
                     "worktree" => tree.path = Path::new(value).components().collect(),

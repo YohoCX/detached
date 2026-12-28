@@ -30,11 +30,7 @@
 # fish gets both from here.
 
 set -l __detached_dirs (string split : -- "$XDG_DATA_DIRS")
-set -l __detached_own (path dirname (path dirname (path dirname (status current-filename))) 2>/dev/null)
-if test -z "$__detached_own"
-    # `path` came with fish 3.5.
-    set __detached_own (string replace -r '/fish/vendor_conf\.d/[^/]*$' '' -- (status current-filename))
-end
+set -l __detached_own (string replace -r '/fish/vendor_conf\.d/[^/]*$' '' -- (status current-filename))
 if test "$__detached_dirs[1]" = "$__detached_own"
     set -e __detached_dirs[1]
     set -l __detached_rest (string join : -- $__detached_dirs)
@@ -46,32 +42,33 @@ if test "$__detached_dirs[1]" = "$__detached_own"
     end
 end
 
-status is-interactive; or return
-set -q __detached_integrated; and return
-set -g __detached_integrated 1
+# No `return` here: fish before 3.4 refuses it outside a function.
+if status is-interactive; and not set -q __detached_integrated
+    set -g __detached_integrated 1
 
-set -l __detached_major (string match -r '^\d+' -- $version)
-set -q __detached_major[1]; or set __detached_major 0
+    set -l __detached_major (string match -r '^\d+' -- $version)
+    set -q __detached_major[1]; or set __detached_major 0
 
-# 0 - on, 1 - off, 2 - this fish has no such feature: fish 4 before it marked
-# prompts with no way to turn that off.
-status test-feature mark-prompt 2>/dev/null
-if test $status -eq 1; or test $__detached_major -lt 4
-    function __detached_prompt --on-event fish_prompt
-        printf '\e]133;A\a' 2>/dev/null >/dev/tty
+    # 0 - on, 1 - off, 2 - this fish has no such feature: fish 4 before it marked
+    # prompts with no way to turn that off.
+    status test-feature mark-prompt 2>/dev/null
+    if test $status -eq 1; or test $__detached_major -lt 4
+        function __detached_prompt --on-event fish_prompt
+            printf '\e]133;A\a' 2>/dev/null >/dev/tty
+        end
+
+        function __detached_preexec --on-event fish_preexec
+            printf '\e]133;C\a' 2>/dev/null >/dev/tty
+        end
+
+        function __detached_postexec --on-event fish_postexec
+            printf '\e]133;D;%s\a' $status 2>/dev/null >/dev/tty
+        end
     end
 
-    function __detached_preexec --on-event fish_preexec
-        printf '\e]133;C\a' 2>/dev/null >/dev/tty
-    end
-
-    function __detached_postexec --on-event fish_postexec
-        printf '\e]133;D;%s\a' $status 2>/dev/null >/dev/tty
-    end
-end
-
-if test $__detached_major -lt 4
-    function __detached_cwd --on-event fish_prompt
-        printf '\e]7;file://%s%s\a' $hostname (string escape --style=url -- $PWD) 2>/dev/null >/dev/tty
+    if test $__detached_major -lt 4
+        function __detached_cwd --on-event fish_prompt
+            printf '\e]7;file://%s%s\a' $hostname (string escape --style=url -- $PWD) 2>/dev/null >/dev/tty
+        end
     end
 end
