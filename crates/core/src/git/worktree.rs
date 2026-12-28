@@ -21,9 +21,11 @@ use crate::state::{AppState, Cancel};
 use crate::store::{self, RepoStore};
 use crate::{os, plugins, secrets};
 
+mod gone;
 mod place;
 mod preview;
 mod remove;
+pub(crate) use gone::{forget, gone_holder, put_aside};
 pub use place::{place, root};
 use preview::NEW;
 pub(crate) use preview::preview_at;
@@ -57,6 +59,13 @@ pub struct Linked {
     pub branch: Option<String>,
     pub locked: Option<String>,
     pub prunable: Option<String>,
+}
+
+impl Linked {
+    /// Its folder is not there, and nobody locked it against that.
+    fn is_gone(&self) -> bool {
+        self.prunable.is_some() && self.locked.is_none()
+    }
 }
 
 pub fn linked(env: &Env, repo: &Path) -> Result<Vec<Linked>> {
@@ -391,7 +400,7 @@ pub(crate) struct Steps<'a> {
 }
 
 impl Steps<'_> {
-    fn report(&self, line: &str) -> Result<()> {
+    pub fn report(&self, line: &str) -> Result<()> {
         (self.record)(line)?;
         (self.progress)(line);
         Ok(())

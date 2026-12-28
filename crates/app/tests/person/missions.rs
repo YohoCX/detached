@@ -4,6 +4,7 @@ use std::fs;
 
 use detached_core::git::worktree::RECIPE;
 use detached_core::sessions::tasks::State;
+use detached_core::store::{Kind, RepoStore};
 use detached_core::{api, sessions};
 
 use crate::common;
@@ -140,6 +141,40 @@ everywhere!(a_mission_takes_one_more_repository, |place| {
     me.sees("made.txt");
     me.sees("2 repositories");
 });
+
+everywhere!(
+    a_worktree_that_is_being_made_is_not_told_as_a_fault,
+    |place| {
+        let mut of = None;
+        let mut ready = std::path::PathBuf::new();
+        let me = &mut Person::at(place, |sb| {
+            of = Some(topic(sb, &["api"]));
+            let web = common::pushed(sb, "web");
+            ready = sb.path("ready");
+            let at = ready.display();
+            let wait = match cfg!(windows) {
+                true => format!("powershell -c \"while (!(Test-Path '{at}')) {{ sleep 1 }}\""),
+                false => format!("until [ -e \"{at}\" ]; do sleep 0.1; done"),
+            };
+            let recipe = format!("install = '''{wait}'''\n").into_bytes();
+            let files = [(std::path::PathBuf::new(), recipe)].into();
+            let store = RepoStore::open(&sb.state, &web).unwrap();
+            store
+                .write(&sb.state, Kind::Recipes, RECIPE, &files)
+                .unwrap();
+        });
+        me.press("Retry payments");
+        me.shows_the_panel();
+        me.menu_of("Retry payments");
+        me.press("Add a repository…");
+        me.press("web");
+        me.press("Add web");
+        me.sees("web: making the worktree");
+        me.sees_no("install incomplete");
+        fs::write(&ready, "").unwrap();
+        me.sees_no("making the worktree");
+    }
+);
 
 everywhere!(a_mission_put_away_comes_back_as_it_was, |place| {
     let mut of = None;
