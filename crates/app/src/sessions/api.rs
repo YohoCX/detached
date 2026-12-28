@@ -26,7 +26,7 @@ pub(crate) fn usage_view(window: &mut Window, cx: &mut App) -> AnyView {
 }
 
 pub(crate) fn open_archive(window: &mut Window, cx: &mut App) {
-    super::archive::open(false, window, cx);
+    super::archive::open(window, cx);
 }
 
 pub(crate) fn open_usage(window: &mut Window, cx: &mut App) {

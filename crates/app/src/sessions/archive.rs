@@ -24,7 +24,6 @@ use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::basis::{column, row, title};
 use kit::controls::{FieldEvent, FieldState};
-use kit::patterns::{tab, tabs};
 use kit::tokens::{space, width};
 
 use crate::dock::DocKind;
@@ -98,26 +97,13 @@ struct Shelf {
     record: Interest<Record>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab {
-    Missions,
-    Usage,
-}
-
-const TABS: [(Tab, &str, &str); 2] = [
-    (Tab::Missions, "history.missions", "Missions"),
-    (Tab::Usage, "history.usage", "Usage"),
-];
-
 pub(super) struct Archive {
-    tab: Tab,
     shelves: Vec<Shelf>,
     words: Entity<FieldState>,
     filter: missions::Filter,
     open: Option<reader::Open>,
     /// The missions of the active workspace as last seen; a change reads the lines again.
     seen: Vec<(String, String, Option<i64>)>,
-    usage: Option<(Entity<UsageView>, Subscription)>,
     _subs: [Subscription; 4],
 }
 
@@ -126,7 +112,6 @@ impl Archive {
         let words = cx.new(|cx| FieldState::new(window, cx).placeholder("Find a mission"));
         let hosts = crate::remote::Hosts::global(cx);
         let mut view = Self {
-            tab: Tab::Missions,
             shelves: vec![],
             _subs: [
                 Workspace::observe(cx, Self::sync),
@@ -142,7 +127,6 @@ impl Archive {
             filter: missions::Filter::default(),
             open: None,
             seen: vec![],
-            usage: None,
         };
         view.sync(cx);
         view
@@ -174,11 +158,6 @@ impl Archive {
                     }
                 })
                 .collect();
-            if let Some((usage, _)) = &self.usage {
-                usage.update(cx, |u, cx| u.set_machines(machines, cx));
-            }
-        } else if let Some((usage, _)) = &self.usage {
-            usage.update(cx, |u, cx| u.sync_links(cx));
         }
         let sets = Workspace::get(cx).sessions().iter();
         let seen: Vec<_> = sets
@@ -213,45 +192,12 @@ impl Archive {
         }
     }
 
-    fn show(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
-        self.tab = tab;
-        if tab == Tab::Usage && self.usage.is_none() {
-            let machines = self.machines();
-            let usage = cx.new(|cx| UsageView::new(machines, window, cx));
-            let picked =
-                cx.subscribe_in(&usage, window, |this, _, picked, window, cx| match picked {
-                    Picked::Chat(scope, row) => this.read_spent(scope, row, cx),
-                    Picked::Mission(scope, id) => this.find(scope, id, window, cx),
-                });
-            self.usage = Some((usage, picked));
-        }
-        cx.notify();
-    }
-
-    /// Reads the chat of a row of Usage.
-    fn read_spent(&mut self, scope: &Scope, row: &SessionRow, cx: &mut Context<Self>) {
-        if !PROVIDERS.iter().any(|p| p.id == row.provider) {
-            return kernel::activity::say(format!("Unknown agent {}", row.provider), true, cx);
-        }
-        let chat = Earlier {
-            provider: row.provider.clone(),
-            repo: row.cwd.clone().unwrap_or_default(),
-            id: row.id.clone(),
-            title: row.title.clone(),
-        };
-        self.tab = Tab::Missions;
-        self.read_chat(scope.clone(), chat, Some(row.last_at_ms / 1000), cx);
-    }
-
     /// Opens the mission `id` of a machine wherever it stands.
     fn find(&mut self, scope: &Scope, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let entry = self
-            .entries(cx)
-            .into_iter()
-            .find(|e| e.scope.machine == scope.id().machine && e.line.id == id);
-        if let Some(entry) = entry {
-            self.tab = Tab::Missions;
-            self.pick(entry, window, cx);
+        let of = |e: &missions::Entry| e.scope.machine == scope.id().machine && e.line.id == id;
+        match self.entries(cx).into_iter().find(of) {
+            Some(entry) => self.pick(entry, window, cx),
+            None => self.read_mission(scope.clone(), id, cx),
         }
     }
 }
@@ -362,8 +308,7 @@ fn open_usage_chat(scope: &Scope, row: &SessionRow, window: &mut Window, cx: &mu
     }
     let scope = scope.clone();
     with(window, cx, |this, _, cx| {
-        this.tab = Tab::Missions;
-        this.read_chat(scope, chat, at, cx);
+        this.read_chat(scope, chat, at, cx)
     });
 }
 
@@ -376,25 +321,17 @@ fn open_usage_mission(scope: &Scope, id: &str, window: &mut Window, cx: &mut App
         super::resume(id, window, cx);
         return;
     }
-    open_session(id, window, cx);
-}
-
-/// Opens History, on Usage when `usage`.
-pub(super) fn open(usage: bool, window: &mut Window, cx: &mut App) {
     with(window, cx, |this, window, cx| {
-        this.show(if usage { Tab::Usage } else { Tab::Missions }, window, cx);
-        if !usage {
-            this.open = None;
-            this.words.update(cx, |words, cx| words.focus(window, cx));
-        }
+        this.find(scope, id, window, cx)
     });
 }
 
-pub(super) fn open_session(id: &str, window: &mut Window, cx: &mut App) {
-    let scope = Workspace::get(cx).scope().clone();
-    with(window, cx, |this, _, cx| {
-        this.tab = Tab::Missions;
-        this.read_mission(scope, id, cx);
+/// Opens History on its list.
+pub(super) fn open(window: &mut Window, cx: &mut App) {
+    with(window, cx, |this, window, cx| {
+        this.open = None;
+        this.words.update(cx, |words, cx| words.focus(window, cx));
+        cx.notify();
     });
 }
 
@@ -422,31 +359,16 @@ impl Render for Archive {
             .min_h_0()
             .gap(space::MD)
             .pt(space::XL);
-        if self.tab == Tab::Missions && self.open.is_some() {
+        if self.open.is_some() {
             return page.child(middle(self.reader(cx)).flex_1().min_h_0().pb(space::XL));
         }
-        let this = cx.weak_entity();
-        let picked = TABS.iter().position(|(tab, ..)| *tab == self.tab);
-        let tabs = tabs("history.tabs", TABS.map(|(_, id, name)| tab(id, name)))
-            .picked(picked.unwrap_or(0))
-            .on_pick(move |n, window, cx| {
-                _ = this.update(cx, |this, cx| this.show(TABS[n].0, window, cx));
-            });
-        let head = column().gap(space::MD).child(title("History")).child(tabs);
-        let body = match (self.tab, &self.usage) {
-            (Tab::Usage, Some((usage, _))) => usage.clone().into_any_element(),
-            _ => div()
-                .size_full()
-                .px(space::XL)
-                .pb(space::XL)
-                .child(self.missions(window, cx))
-                .into_any_element(),
-        };
-        let head = match self.tab {
-            Tab::Usage => middle(head),
-            Tab::Missions => div().px(space::XL).child(head),
-        };
-        page.child(head.flex_none())
-            .child(div().flex_1().min_h_0().child(body))
+        let head = div().flex_none().px(space::XL).child(title("History"));
+        let list = div().size_full().px(space::XL).pb(space::XL);
+        page.child(head).child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(list.child(self.missions(window, cx))),
+        )
     }
 }
