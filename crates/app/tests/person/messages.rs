@@ -402,3 +402,50 @@ everywhere!(a_notice_covers_no_button_of_the_chat, |place| {
     me.press("Try now");
     me.sees_no("Try now");
 });
+
+everywhere!(what_is_written_while_a_mission_is_prepared_waits, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        std::fs::write(sb.path("repos/api/.git/worktrees"), "").unwrap();
+    });
+    me.press("api");
+    me.key("secondary-n");
+    me.types("Look around\nfake: say Looked");
+    me.key("enter");
+    me.sees("Could not prepare api: ");
+    me.pastes_a_picture();
+    me.sees_no("Reading");
+    me.types("At this");
+    me.key("enter");
+    me.sees("You: At this\nImage 1");
+    me.types("Then this\nfake: say Seen");
+    me.key("enter");
+    me.sees("You: Then this");
+    std::fs::remove_file(me.sb.path("repos/api/.git/worktrees")).unwrap();
+    me.press("Try again");
+    me.hears("Seen");
+});
+
+#[test]
+fn of_two_alike_the_one_that_is_changed_is_changed() {
+    let words = "Retry payments\nfake: say Payments wait; wait gate";
+    let me = &mut begins_to(Place::OtherMachine, words, "{}");
+    me.sees("Payments wait");
+    for n in ["1", "2"] {
+        me.types("Refunds too");
+        me.key("enter");
+        me.sees(n);
+    }
+    me.sees_no("Sending…");
+    me.press_by("2", "Refunds too");
+    me.types(" and fees");
+    me.press("Save");
+    me.sees("Refunds too and fees");
+    me.stands_still();
+    me.restarts();
+    me.goes_to("Retry payments");
+    me.sees("Send now");
+    me.press("Stop");
+    me.sees("Not sent");
+    me.sees_over("You: Refunds too", "You: Refunds too and fees");
+}

@@ -434,9 +434,7 @@ impl ChatView {
         if chat.is_mirror() {
             self.outgoing
                 .retain(|entry| !entry.read(cx).in_transcript(chat, cx));
-            let on_way =
-                |entry: &&Entity<Outgoing>| entry.read(cx).status(chat, cx) != Status::Queued;
-            let on_way = self.outgoing.iter().filter(on_way).cloned().enumerate();
+            let on_way = self.on_way(cx).into_iter().enumerate();
             out.extend(on_way.map(|(i, entry)| Row::Outgoing(feed.len() + i, entry)));
         }
         let transcript = Rc::new(Transcript {

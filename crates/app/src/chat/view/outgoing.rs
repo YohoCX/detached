@@ -1,13 +1,13 @@
 use detached_core::backend::{Part, Prompt};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    AnyElement, App, AppContext, Context, ElementId, Entity, InteractiveElement, IntoElement,
+    ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use kernel::agents::Edit;
 use kernel::calls::{ChatAction, Scope as HostScope, WriteOutcome};
 use kernel::chat::Chat;
-use kernel::session::PromptState;
+use kernel::session::{self, PromptState};
 use kit::Tone;
 use kit::basis::{column, row, small, tiny};
 use kit::controls::{button, fill};
@@ -206,7 +206,32 @@ impl Draft {
     }
 }
 
+/// A message that is not in the chat yet, and the names of its files.
+pub(super) fn on_its_way(
+    id: impl Into<ElementId>,
+    text: String,
+    files: String,
+) -> impl IntoElement {
+    let said = [text.as_str(), files.as_str()];
+    let said: Vec<_> = said.into_iter().filter(|s| !s.is_empty()).collect();
+    bubble(id, format!("You: {}", said.join("\n")))
+        .when(!text.is_empty(), |b| {
+            b.child(div().w_full().whitespace_normal().child(text))
+        })
+        .when(!files.is_empty(), |b| b.child(small(files).dim().wraps()))
+}
+
 impl ChatView {
+    /// The messages that do not stand in the queue or the chat.
+    pub(super) fn on_way(&self, cx: &App) -> Vec<Entity<Outgoing>> {
+        let chat = self.session.read(cx);
+        let on_way = self.outgoing.iter().filter(|entry| {
+            let entry = entry.read(cx);
+            !entry.in_transcript(chat, cx) && entry.status(chat, cx) != Status::Queued
+        });
+        on_way.cloned().collect()
+    }
+
     pub(super) fn take_draft(&mut self, cx: &App) -> Draft {
         Draft {
             text: self.input.read(cx).content(),
@@ -484,22 +509,29 @@ impl ChatView {
         self.composer_changed(cx);
     }
 
-    /// The one sent from here that says `text` and waits on its machine.
-    pub(super) fn waiting_there(&self, text: &str, cx: &App) -> Option<usize> {
+    /// The one sent from here that waits on its machine as `queued`.
+    pub(super) fn waiting_there(&self, queued: &session::Queued, cx: &App) -> Option<usize> {
         let chat = self.session.read(cx);
         self.outgoing.iter().position(|entry| {
             let entry = entry.read(cx);
             let draft = &entry.draft;
-            entry.status(chat, cx) == Status::Queued
-                && prompt_text(draft.text.text(), &draft.pasted) == text
+            match (&queued.receipt, &entry.delivery) {
+                (Some(receipt), Some(delivery)) => *receipt == delivery.receipt,
+                (Some(_), None) => false,
+                (None, _) => {
+                    entry.status(chat, cx) == Status::Queued
+                        && prompt_text(draft.text.text(), &draft.pasted) == queued.text
+                }
+            }
         })
     }
 
-    pub(super) fn rewrite_outgoing(&self, was: &str, text: String, cx: &mut App) {
+    pub(super) fn rewrite_outgoing(&self, was: &session::Queued, text: String, cx: &mut App) {
         if let Some(at) = self.waiting_there(was, cx) {
-            self.outgoing[at].update(cx, |entry, _| {
+            self.outgoing[at].update(cx, |entry, cx| {
                 entry.draft.text = text.into();
                 entry.draft.pasted.clear();
+                cx.notify();
             });
         }
     }
@@ -550,13 +582,7 @@ impl ChatView {
             .map(|a| a.part.chip().name)
             .collect();
         let files = files.join(", ");
-        let said = [text.as_str(), files.as_str()];
-        let said: Vec<_> = said.into_iter().filter(|s| !s.is_empty()).collect();
-        let bubble = bubble(("chat.item", i), format!("You: {}", said.join("\n")))
-            .when(!text.is_empty(), |b| {
-                b.child(div().w_full().whitespace_normal().child(text))
-            })
-            .when(!files.is_empty(), |b| b.child(small(files).dim().wraps()));
+        let bubble = on_its_way(("chat.item", i), text, files);
         let reason = reason.map(|reason| {
             div()
                 .id(("chat.delivery.reason", i))

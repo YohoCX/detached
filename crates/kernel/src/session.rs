@@ -263,7 +263,7 @@ pub struct Session {
     mirrored_revision: u64,
     mirrored_queue: Vec<(String, Vec<Chip>)>,
     /// None from a machine that gives no keys.
-    mirrored_keys: Option<Vec<u64>>,
+    mirrored_keys: Option<Vec<(u64, Option<String>)>>,
     mirrored_worker: bool,
     mirrored_turn_began_ms: Option<i64>,
     mirrored_metrics: Option<Metrics>,

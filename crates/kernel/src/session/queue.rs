@@ -51,6 +51,10 @@ impl Submission {
         self
     }
 
+    pub(super) fn receipt_shown(&self) -> String {
+        self.receipt.clone().unwrap_or_default()
+    }
+
     /// How often its words are in `rows`; the agent may have more text behind them.
     pub(super) fn times_in(&self, rows: &[Item]) -> usize {
         let text = &self.prompt.text;
@@ -87,6 +91,8 @@ impl From<Prompt> for Submission {
 #[derive(Clone)]
 pub struct Queued {
     pub key: Option<u64>,
+    /// Empty for one that was not sent from a window elsewhere; an older machine gives none.
+    pub receipt: Option<String>,
     pub text: String,
     pub chips: Vec<Chip>,
 }
@@ -115,13 +121,24 @@ impl Session {
         let mut all = self.queued();
         let going = usize::from(self.is_steering());
         let keys: Vec<_> = match &self.mirrored_keys {
-            _ if !self.is_mirror() => self.queue.iter().map(|s| Some(s.queue_key)).collect(),
-            Some(keys) => keys.iter().copied().map(Some).collect(),
-            None => vec![None; all.len()],
+            _ if !self.is_mirror() => (self.queue.iter())
+                .map(|s| (Some(s.queue_key), Some(s.receipt_shown())))
+                .collect(),
+            Some(keys) => keys
+                .iter()
+                .cloned()
+                .map(|(key, r)| (Some(key), r))
+                .collect(),
+            None => vec![(None, None); all.len()],
         };
         let shown = all.drain(going..).zip(keys);
         shown
-            .map(|((text, chips), key)| Queued { key, text, chips })
+            .map(|((text, chips), (key, receipt))| Queued {
+                key,
+                receipt,
+                text,
+                chips,
+            })
             .collect()
     }
 

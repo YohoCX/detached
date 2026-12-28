@@ -26,7 +26,7 @@ pub(super) struct Summary {
 
 impl Chat {
     pub fn prompt_state(&self, receipt: &str, cx: &App) -> Option<PromptState> {
-        let held = self.start.iter().flat_map(|s| &s.held);
+        let held = self.preparing.iter().flat_map(|p| &p.messages);
         if held
             .into_iter()
             .any(|s| s.receipt.as_deref() == Some(receipt))

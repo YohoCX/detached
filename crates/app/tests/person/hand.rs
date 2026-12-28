@@ -901,7 +901,14 @@ impl Person {
     #[track_caller]
     pub fn sees_over(&mut self, first: &str, second: &str) {
         self.comes_to(&format!("{first:?} is not over {second:?}"), |look| {
-            let top = |name| Some(look.called(name).first()?.bounds().top());
+            let said = |name| {
+                let mut things = look.things.iter();
+                things.find(|e| e.visible() && e.label() == Some(name))
+            };
+            let top = |name| {
+                let found = look.called(name).first().copied().or_else(|| said(name));
+                Some(found?.bounds().top())
+            };
             top(first).zip(top(second)).is_some_and(|(a, b)| a < b)
         });
     }

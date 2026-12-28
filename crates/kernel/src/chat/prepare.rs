@@ -1,6 +1,6 @@
 //! A mission's worktrees are made while its chat is already open; what is written meanwhile waits.
 
-use detached_core::backend::{Chip, Prompt};
+use detached_core::backend::Chip;
 use detached_core::sessions::{self, Beginning};
 use gpui::Context;
 use serde::{Deserialize, Serialize};
@@ -25,13 +25,17 @@ pub struct Preparing {
 pub struct Held {
     pub text: String,
     pub chips: Vec<Chip>,
+    /// By what the window that sent it knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<String>,
 }
 
-impl From<&Prompt> for Held {
-    fn from(prompt: &Prompt) -> Self {
+impl From<&Submission> for Held {
+    fn from(submission: &Submission) -> Self {
         Self {
-            text: prompt.text.clone(),
-            chips: prompt.chips(),
+            text: submission.prompt.text.clone(),
+            chips: submission.prompt.chips(),
+            receipt: submission.receipt.clone(),
         }
     }
 }
@@ -82,7 +86,7 @@ impl Chat {
         self.topic = Some(begin.name.clone());
         self.preparing = Some(Preparing {
             repos: begin.repos.iter().map(name).collect(),
-            messages: held.iter().map(|s| (&s.prompt).into()).collect(),
+            messages: held.iter().map(Held::from).collect(),
             error: Some(String::new()),
         });
         self.start = Some(Start { begin, held });
@@ -151,7 +155,7 @@ impl Chat {
         let (Some(preparing), Some(start)) = (&mut self.preparing, &mut self.start) else {
             return Some(submission);
         };
-        preparing.messages.push((&submission.prompt).into());
+        preparing.messages.push((&submission).into());
         start.held.push(submission);
         None
     }
