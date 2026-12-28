@@ -59,20 +59,12 @@ pub fn parse_osc7(raw: &[u8], hostname: &str) -> Result<String, PwdRejected> {
     if decoded.contains(&0) {
         return Err(PwdRejected::Nul);
     }
-    let path = String::from_utf8(decoded).map_err(|_| PwdRejected::NotUtf8)?;
-    #[cfg(windows)]
-    if strip_drive_slash(&path).len() != path.len() {
-        return Ok(path[1..].to_owned());
-    }
-    Ok(path)
-}
-
-#[cfg(any(windows, test))]
-fn strip_drive_slash(path: &str) -> &str {
-    match path.as_bytes() {
-        [b'/', drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic() => &path[1..],
-        _ => path,
-    }
+    // The slash of `/C:/dir` is the URI's, not the path's.
+    let decoded = match &decoded[..] {
+        [b'/', drive, b':', ..] if cfg!(windows) && drive.is_ascii_alphabetic() => &decoded[1..],
+        all => all,
+    };
+    String::from_utf8(decoded.to_vec()).map_err(|_| PwdRejected::NotUtf8)
 }
 
 fn percent_decode(bytes: &[u8]) -> Result<Vec<u8>, PwdRejected> {
@@ -223,23 +215,8 @@ mod tests {
     }
 
     #[test]
-    fn windows_drive_paths_lose_their_leading_slash() {
-        assert_eq!(strip_drive_slash("/C:/Users/me"), "C:/Users/me");
-        assert_eq!(strip_drive_slash("/c:/"), "c:/");
-        assert_eq!(strip_drive_slash(r"/D:\work\repo"), r"D:\work\repo");
-        assert_eq!(strip_drive_slash("/Users/me"), "/Users/me");
-        assert_eq!(strip_drive_slash("/"), "/");
-        assert_eq!(strip_drive_slash("/1:/bad"), "/1:/bad");
-        #[cfg(windows)]
-        {
-            assert_eq!(
-                parse_osc7(b"file:///C:/Users/me", "MYPC").as_deref(),
-                Ok("C:/Users/me")
-            );
-            assert_eq!(
-                parse_osc7(b"file://MYPC/C%3A/Users/me", "MYPC").as_deref(),
-                Ok("C:/Users/me")
-            );
-        }
+    fn a_drive_of_windows_stands_without_the_slash_of_the_uri() {
+        let want = if cfg!(windows) { "C:/me" } else { "/C:/me" };
+        assert_eq!(parse_osc7(b"file:///C%3A/me", "pc").as_deref(), Ok(want));
     }
 }

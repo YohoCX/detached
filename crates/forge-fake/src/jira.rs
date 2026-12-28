@@ -910,42 +910,16 @@ pub(crate) fn route_agile(
                 }),
             )
         }
-        ("GET", ["board", board_id, "sprint", sprint_id, "issue"]) => {
-            let Some(board) = board_id
-                .parse::<u64>()
-                .ok()
-                .and_then(|id| seed.boards.iter().find(|b| b.id == id))
-            else {
-                return Reply::json(404, json!({ "errorMessages": ["Board not found"] }));
-            };
-            let Some(sprint) = sprint_id
-                .parse::<u64>()
-                .ok()
-                .and_then(|id| board.sprints.iter().find(|s| s.id == id))
-            else {
-                return Reply::json(404, json!({ "errorMessages": ["Sprint not found"] }));
-            };
-            let issues: Vec<&JiraIssueSeed> = issues_by_keys(seed, &sprint.issue_keys)
-                .into_iter()
-                .filter(|i| {
-                    board
-                        .project_key
-                        .as_deref()
-                        .is_none_or(|p| i.project.eq_ignore_ascii_case(p))
-                })
-                .collect();
-            paged_issues(seed, origin, cloud, req, &issues)
-        }
-        ("GET", ["sprint", id, "issue"]) => {
-            let Some(sprint) = id.parse::<u64>().ok().and_then(|id| {
-                seed.boards
-                    .iter()
-                    .flat_map(|b| &b.sprints)
-                    .find(|s| s.id == id)
+        ("GET", ["board", board, "sprint", id, "issue"]) => {
+            let board = seed.boards.iter().find(|b| b.id.to_string() == *board);
+            let Some((board, sprint)) = board.and_then(|b| {
+                let sprint = b.sprints.iter().find(|s| s.id.to_string() == *id)?;
+                Some((b, sprint))
             }) else {
                 return Reply::json(404, json!({ "errorMessages": ["Sprint not found"] }));
             };
-            let issues = issues_by_keys(seed, &sprint.issue_keys);
+            let mut issues = issues_by_keys(seed, &sprint.issue_keys);
+            issues.retain(|i| board.project_key.as_ref().is_none_or(|p| *p == i.project));
             paged_issues(seed, origin, cloud, req, &issues)
         }
         ("GET", ["board", id, "issue"]) => {

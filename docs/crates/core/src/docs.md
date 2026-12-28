@@ -11,10 +11,10 @@ Reads a repo's docs in the layout of docs/decisions/2026-11-12-docs-mechanism.md
 tool's `docs`, the Docs app and a turn's "docs may need" item. It only reads: agents write docs.
 
 ## Public API
-- `Docs::read(repo)`: `index` (whether `docs/INDEX.md` exists), `unread_index_lines` (index lines
-  in another form) and `all`: index docs in order (`Kind::Module`), `docs/plans/*.md`
-  (`Kind::Plan`), `docs/decisions/` newest first, the three contracts, and other `.md` files under
-  `docs/` (`Kind::Unindexed`).
+- `Docs::read(repo)`: `index` (whether `docs/INDEX.md` exists), `unread` (its lines that name a
+  doc in another form) and `all`: index docs in order (`Kind::Module`), `docs/plans/*.md`
+  (`Kind::Plan`), `docs/decisions/` newest first, the three contracts, then the `docs/*.md` no
+  line names (`Kind::Unindexed`).
 - `Docs::load(env, repo)`: `read`, plus `newer` (covered commits after the doc's own) per doc.
 - `Docs::find(query)`: up to two hits, each with its best section or the whole doc.
 - `Docs::may_need(changed)`: a `Need` per module doc covering a changed file, with the section to
@@ -23,8 +23,8 @@ tool's `docs`, the Docs app and a turn's "docs may need" item. It only reads: ag
   `prompt(repo, needs)` and `WRITE_INDEX` are the texts the chat's buttons send.
 
 ## Flow
-1. An index line is `- <doc> — <covers> — read when <trigger>.`; unparsed index lines are counted
-   in `unread_index_lines`, and remaining `docs/**/*.md` files are listed as `Kind::Unindexed`.
+1. An index line is `- <doc> — <covers> — read when <trigger>.`; other lines that name a
+   doc are counted in `unread`.
 2. Front matter sits between two `---` lines; `covers:` is a `- path` list or inline `a, b`, else
    the index line's covers apply. Sections are `## ` headings outside code fences.
 3. `find` cuts the query to words (three letters or more, first five letters, no stop words). A
@@ -50,8 +50,8 @@ tool's `docs`, the Docs app and a turn's "docs may need" item. It only reads: ag
   lacks the five sections, exceeds 150 lines or covers a missing path.
 
 ## Tests
-- `crates/core/src/docs/tests.rs`: reading, routing, text search, staleness, denied paths, literal
-  pathspecs, `may_need`, unindexed docs and unread index lines, and this repo's layout.
+- `crates/core/src/docs.rs`: reading, routing, text search, staleness, denied paths, literal
+  pathspecs, `may_need`, and this repo's layout.
 - `crates/kernel/src/host/tests.rs`: `docs_route_by_read_when_to_one_section_flag_a_stale_doc_and_write_nothing`,
   `docs_search_plans_and_decisions_in_a_repo_without_an_index`.
 - `a_turn_that_changed_a_covered_file_says_which_doc_may_need_an_update` (kernel session tests),

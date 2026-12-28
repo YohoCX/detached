@@ -385,20 +385,17 @@ impl DocsApp {
         };
         if !docs.index {
             items.push(self.no_index(&repo, docs.all.is_empty(), cx));
-        } else if docs.unread_index_lines > 0 {
-            let lines = kit::fmt::count(
-                docs.unread_index_lines,
-                "line of docs/INDEX.md was",
-                "lines of docs/INDEX.md were",
-            );
+        } else if docs.unread > 0 {
+            let one = "line of docs/INDEX.md was";
+            let lines = kit::fmt::count(docs.unread, one, "lines of docs/INDEX.md were");
             items.push(
-                banner("docs.unread-index", format!("{lines} not understood."))
+                banner("docs.unread", format!("{lines} not understood."))
                     .tone(Tone::Waits)
                     .into_any_element(),
             );
         }
         if docs.all.is_empty() {
-            if docs.index && docs.unread_index_lines == 0 {
+            if docs.index && docs.unread == 0 {
                 items.push(empty("No docs yet.").id("docs.empty").into_any_element());
             }
             return column().gap(space::LG).children(items);

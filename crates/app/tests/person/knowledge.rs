@@ -64,18 +64,14 @@ everywhere!(an_index_of_docs_is_asked_of_an_agent, |place| {
     me.sees("said This repo has no docs/INDEX.md.");
 });
 
-everywhere!(unindexed_docs_and_unread_index_lines_are_shown, |place| {
+everywhere!(docs_the_index_does_not_name_are_listed, |place| {
     let me = &mut Person::at(place, |sb| {
         let api = common::pushed(sb, "api");
         common::write(
             &api,
             [
-                (
-                    "docs/INDEX.md",
-                    "# Docs\n\n- [Architecture](arch.md)\n- [Deploy](deploy.md)\n",
-                ),
-                ("docs/arch.md", "# Architecture\n\n## Overview\nLayers.\n"),
-                ("docs/deploy.md", "# Deployment\n\nSteps.\n"),
+                ("docs/INDEX.md", "- [Layers](a.md)\n- [Deploy](deploy.md)\n"),
+                ("docs/deploy.md", "# Deployment\n"),
             ],
         );
     });
@@ -84,9 +80,7 @@ everywhere!(unindexed_docs_and_unread_index_lines_are_shown, |place| {
     me.press_tab("Docs");
     me.sees("2 lines of docs/INDEX.md were not understood.");
     me.sees("Not in the index");
-    me.sees("Architecture");
     me.sees("Deployment");
-    me.sees_no("No docs yet.");
 });
 
 fn skill(dir: &Path, text: &str) {

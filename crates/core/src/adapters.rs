@@ -1,5 +1,6 @@
-//! Agent adapters from the signed catalog `adapters.json` (`data/adapters/<name>/<version>/`,
-//! keeping the previous version for rollback) and CLI version checks.
+//! Agent adapters from the signed catalog `adapters.json`, installed under
+//! `data/adapters/<name>/<version>/` with the version before kept for rollback, and the check of the
+//! user's own CLI they run.
 
 use std::collections::{BTreeMap, HashMap};
 use std::env::consts::EXE_SUFFIX;
@@ -41,7 +42,8 @@ pub use providers::{
 /// The asset of the rolling `adapters` release that adapters.yml publishes.
 pub const CATALOG_URL: &str =
     "https://github.com/YohoCX/detached/releases/download/adapters/adapters.json";
-/// The catalog key's public half printed by `make adapters-sign` (not the update key).
+/// The catalog key's public half, which `make adapters-sign` prints when it makes the key; not the
+/// update key.
 pub const CATALOG_KEY: &str = "RWT9xIvsiSrasBAM7IXWjh5ZEzilkKJ6Hq8BtB6hhAL3Zze7BJF9rs95";
 /// Days after its `published` date before a version installs on its own.
 pub const COOL_DOWN: u64 = 3;
@@ -232,7 +234,8 @@ pub fn target() -> String {
     }
 }
 
-/// Fetches, verifies, and stores the catalog at `url` if its serial is not older.
+/// The catalog at `url` once its signature by `key` holds and its serial is not below the last one
+/// accepted, which it then replaces in `data`.
 pub fn fetch(url: &str, key: &str, data: &Path) -> Result<Catalog> {
     if key.is_empty() {
         return Err(Error::Other(

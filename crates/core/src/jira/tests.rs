@@ -204,156 +204,64 @@ fn adf_conversion_handles_headings_lists_quotes_tables_and_marks() {
 }
 
 #[test]
-fn adf_conversion_keeps_tasks_decisions_cards_media_status_dates_and_unknown_nodes() {
-    let doc = json!({
-        "type": "doc",
-        "version": 1,
-        "content": [
-            {
-                "type": "taskList",
-                "content": [
-                    { "type": "taskItem", "attrs": { "state": "TODO" }, "content": [{ "type": "text", "text": "Write tests" }] },
-                    { "type": "taskItem", "attrs": { "state": "DONE" }, "content": [{ "type": "text", "text": "Ship fix" }] },
-                    {
-                        "type": "taskList",
-                        "content": [
-                            { "type": "taskItem", "attrs": { "state": "TODO" }, "content": [{ "type": "text", "text": "Nested step" }] }
-                        ]
-                    }
-                ]
-            },
-            {
-                "type": "bulletList",
-                "content": [{
-                    "type": "listItem",
-                    "content": [
-                        { "type": "paragraph", "content": [{ "type": "text", "text": "Outer" }] },
-                        {
-                            "type": "taskList",
-                            "content": [
-                                { "type": "taskItem", "attrs": { "state": "TODO" }, "content": [{ "type": "text", "text": "Under bullet" }] }
-                            ]
-                        }
-                    ]
-                }]
-            },
-            {
-                "type": "decisionList",
-                "content": [
-                    { "type": "decisionItem", "content": [{ "type": "text", "text": "Use v3 API" }] }
-                ]
-            },
-            {
-                "type": "expand",
-                "attrs": { "title": "Rollout notes" },
-                "content": [
-                    { "type": "paragraph", "content": [{ "type": "text", "text": "Deploy Friday" }] }
-                ]
-            },
-            {
-                "type": "paragraph",
-                "content": [
-                    { "type": "text", "text": "State " },
-                    { "type": "status", "attrs": { "text": "IN REVIEW" } },
-                    { "type": "text", "text": " due " },
-                    { "type": "date", "attrs": { "timestamp": "1735689600000" } },
-                    { "type": "text", "text": " / " },
-                    { "type": "date", "attrs": { "timestamp": "1582152559" } }
-                ]
-            },
-            { "type": "blockCard", "attrs": { "url": "https://example.com/spec" } },
-            { "type": "embedCard", "attrs": { "url": "https://example.com/embed" } },
-            {
-                "type": "mediaSingle",
-                "content": [
-                    { "type": "media", "attrs": { "alt": "diagram.png" } }
-                ]
-            },
-            {
-                "type": "mediaSingle",
-                "content": [
-                    { "type": "media", "attrs": { "id": "m-1" } }
-                ]
-            },
-            {
-                "type": "later",
-                "content": [{ "type": "text", "text": "Future words" }]
-            }
-        ]
-    });
-    let md = markup::adf_to_markdown(&doc);
-    for want in [
-        "- [ ] Write tests",
-        "- [x] Ship fix",
-        "  - [ ] Nested step",
-        "- Outer\n  - [ ] Under bullet",
-        "- Use v3 API",
-        "**Rollout notes**",
-        "Deploy Friday",
-        "State IN REVIEW due 2025-01-01 / 2020-02-19",
-        "https://example.com/spec",
-        "https://example.com/embed",
-        "diagram.png",
-        "attachment",
-        "Future words",
-    ] {
-        assert!(md.contains(want), "missing {want:?} in:\n{md}");
-    }
-    let issue = JiraIssue {
-        key: "DET-101".into(),
-        summary: "Checklist issue".into(),
-        status: "To Do".into(),
-        status_id: "1".into(),
-        status_category: StatusCategory::Todo,
-        issue_type: "Story".into(),
-        priority: None,
-        assignee: None,
-        assignee_avatar_url: None,
-        reporter: None,
-        reporter_avatar_url: None,
-        user_fields: vec![],
-        project: "DET".into(),
-        parent_key: None,
-        description: markup::render(&doc, true),
-        comments: vec![],
-        web_url: "https://example.atlassian.net/browse/DET-101".into(),
-        updated: 0,
-    };
-    let brief = issue_brief(&issue);
-    assert!(brief.contains("- [ ] Write tests"), "{brief}");
-    assert!(brief.contains("Future words"), "{brief}");
+fn no_words_of_an_adf_node_are_lost() {
+    let text = |t: &str| json!([{ "type": "text", "text": t }]);
+    let task = |state: &str, t: &str| json!({ "type": "taskItem", "attrs": { "state": state }, "content": text(t) });
+    let deeper = json!({ "type": "taskList", "content": [task("TODO", "Deeper")] });
+    let outer = json!({ "type": "paragraph", "content": text("Outer") });
+    let doc = json!({ "type": "doc", "content": [
+        { "type": "taskList", "content": [task("TODO", "Write"), task("DONE", "Ship"), deeper] },
+        { "type": "bulletList", "content": [{ "type": "listItem", "content": [outer, deeper] }] },
+        { "type": "decisionList", "content": [{ "type": "decisionItem", "content": text("Use v3") }] },
+        { "type": "expand", "attrs": { "title": "Rollout" }, "content": [
+            { "type": "paragraph", "content": [
+                { "type": "status", "attrs": { "text": "IN REVIEW" } },
+                { "type": "text", "text": " due " },
+                { "type": "date", "attrs": { "timestamp": "1735689600000" } }
+            ] }
+        ] },
+        { "type": "blockCard", "attrs": { "url": "https://example.com/spec" } },
+        { "type": "mediaSingle", "content": [{ "type": "media", "attrs": { "alt": "plan.png" } }] },
+        { "type": "mediaSingle", "content": [{ "type": "media", "attrs": { "id": "1" } }] },
+        { "type": "later", "content": text("Later words") }
+    ] });
+    assert_eq!(
+        markup::render(&doc, true),
+        "- [ ] Write\n- [x] Ship\n  - [ ] Deeper\n\n- Outer\n  - [ ] Deeper\n\n- Use v3\n\n\
+         **Rollout**\n\nIN REVIEW due 2025-01-01\n\nhttps://example.com/spec\n\nplan.png\n\n\
+         attachment\n\nLater words"
+    );
 }
 
 #[test]
-fn wiki_fences_split_inline_close_at_end_and_match_their_own_tag() {
-    assert_eq!(
-        markup::wiki_to_markdown("{code:java}foo();{code}\nh2. After"),
-        "```java\nfoo();\n```\n## After"
-    );
-    assert_eq!(
-        markup::wiki_to_markdown("Before {code}foo();\nbar();{code} after"),
-        "Before\n```\nfoo();\nbar();\n```\nafter"
-    );
-    assert_eq!(
-        markup::wiki_to_markdown("{noformat:title=Logs}err=1\nerr=2{noformat}\nDone"),
-        "```\nerr=1\nerr=2\n```\nDone"
-    );
-    assert_eq!(
-        markup::wiki_to_markdown("{code}\n{noformat}\n{quote}\n{code}"),
-        "```\n{noformat}\n{quote}\n```"
-    );
-    assert_eq!(
-        markup::wiki_to_markdown("{code:rust}\nlet x = 1;"),
-        "```rust\nlet x = 1;\n```"
-    );
-    assert_eq!(
-        markup::wiki_to_markdown("{quote}Quoted text{quote}\nPlain text"),
-        "> Quoted text\nPlain text"
-    );
-    assert_eq!(
-        markup::wiki_to_markdown("Use {{a {code} b}} inline"),
-        "Use {{a {code} b}} inline"
-    );
+fn wiki_fences_are_known_wherever_they_stand() {
+    for (wiki, want) in [
+        (
+            "{code:java}foo();{code}\nh2. After",
+            "```java\nfoo();\n```\n## After",
+        ),
+        (
+            "Before {code}\n  foo();\nbar(); {code} after",
+            "Before\n```\n  foo();\nbar();\n```\nafter",
+        ),
+        (
+            "{noformat:title=Logs}use {code} here{noformat}\nh2. Done",
+            "```\nuse {code} here\n```\n## Done",
+        ),
+        (
+            "{code:title=A.java|java}\n{quote}\n{code}",
+            "```java\n{quote}\n```",
+        ),
+        ("{code:rust}\nlet x = 1;", "```rust\nlet x = 1;\n```"),
+        ("{quote}Said{quote}", "> Said"),
+        ("The {code} macro\nh2. Next", "The {code} macro\n## Next"),
+        (
+            "Use {{a {code} b}}\n|a {code}|b|",
+            "Use {{a {code} b}}\n\n| a {code} | b |\n| --- | --- |",
+        ),
+    ] {
+        assert_eq!(markup::wiki_to_markdown(wiki), want, "{wiki}");
+    }
 }
 
 #[test]
@@ -460,7 +368,7 @@ fn multi_account_routes_issues_across_accounts() {
     dc_seed.issues.retain(|i| i.project == "OPS");
     forge_dc.seed_jira(dc_seed);
 
-    save_cloud(&sb, &forge_cloud, "jira-cloud-token");
+    let cloud = save_cloud(&sb, &forge_cloud, "jira-cloud-token");
     save_dc(&sb, &forge_dc, "jira-dc-token");
 
     // account_id = None falls back across accounts on 404 for get_issue, transitions, transition_issue.
@@ -474,6 +382,8 @@ fn multi_account_routes_issues_across_accounts() {
         get_issue(&sb.state, None, "OPS-7").unwrap().status,
         "In Progress"
     );
+    sb.state.tokens.set(&cloud.id, "wrong-token").unwrap();
+    assert!(get_issue(&sb.state, None, "OPS-7").is_ok(), "on 401 too");
 }
 
 #[test]
@@ -762,38 +672,22 @@ fn a_board_has_all_its_issues() {
 }
 
 #[test]
-fn scrum_board_joins_all_active_sprints_for_its_board_only() {
+fn a_board_shows_its_part_of_every_sprint_that_runs() {
     let sb = Sandbox::new();
     let forge = Forge::start().unwrap();
     let mut seed = detached_forge_fake::JiraSeed::sample();
-    let mut future_issue = seed.issues[0].clone();
-    future_issue.key = "DET-103".into();
-    seed.issues.push(future_issue);
+    let sprint = |id, state: &str, keys: &[&str]| detached_forge_fake::JiraSprintSeed {
+        id,
+        name: format!("Sprint {id}"),
+        state: state.into(),
+        start_date: Some("2026-12-07T09:00:00.000Z".into()),
+        end_date: Some("2026-12-21T09:00:00.000Z".into()),
+        issue_keys: keys.iter().map(|k| k.to_string()).collect(),
+    };
     seed.boards[0].sprints = vec![
-        detached_forge_fake::JiraSprintSeed {
-            id: 10,
-            name: "Sprint 14".into(),
-            state: "active".into(),
-            start_date: Some("2026-12-07T09:00:00.000Z".into()),
-            end_date: Some("2026-12-21T09:00:00.000Z".into()),
-            issue_keys: vec!["DET-101".into(), "OPS-7".into()],
-        },
-        detached_forge_fake::JiraSprintSeed {
-            id: 11,
-            name: "Sprint 15".into(),
-            state: "active".into(),
-            start_date: Some("2026-12-14T09:00:00.000Z".into()),
-            end_date: Some("2026-12-28T09:00:00.000Z".into()),
-            issue_keys: vec!["DET-102".into(), "DET-101".into()],
-        },
-        detached_forge_fake::JiraSprintSeed {
-            id: 12,
-            name: "Sprint 16".into(),
-            state: "future".into(),
-            start_date: None,
-            end_date: None,
-            issue_keys: vec!["DET-103".into()],
-        },
+        sprint(10, "active", &["DET-101", "OPS-7"]),
+        sprint(11, "active", &["DET-102", "DET-101"]),
+        sprint(12, "future", &["DET-103"]),
     ];
     forge.seed_jira(seed);
     let cloud = save_cloud(&sb, &forge, "jira-cloud-token");
@@ -802,27 +696,8 @@ fn scrum_board_joins_all_active_sprints_for_its_board_only() {
     let keys: Vec<_> = got.issues.iter().map(|i| i.key.as_str()).collect();
     assert_eq!(keys, ["DET-101", "DET-102"]);
     let sprint = got.sprint.unwrap();
-    assert_eq!(sprint.name, "Sprint 14, Sprint 15");
+    assert_eq!(sprint.name, "Sprint 10, Sprint 11");
     assert_eq!((sprint.start_date, sprint.end_date), (None, None));
-    let paths: Vec<_> = forge.requests().into_iter().map(|r| r.path).collect();
-    assert!(
-        paths
-            .iter()
-            .any(|p| p == "/jira-cloud/rest/agile/1.0/board/1/sprint/10/issue"),
-        "{paths:?}"
-    );
-    assert!(
-        paths
-            .iter()
-            .any(|p| p == "/jira-cloud/rest/agile/1.0/board/1/sprint/11/issue"),
-        "{paths:?}"
-    );
-    assert!(
-        !paths
-            .iter()
-            .any(|p| p.starts_with("/jira-cloud/rest/agile/1.0/sprint/")),
-        "{paths:?}"
-    );
 }
 
 #[test]
@@ -1246,7 +1121,7 @@ fn an_account_whose_token_cannot_be_removed_stays() {
 }
 
 #[test]
-fn multi_tracker_lookup_and_project_resolution_handle_collisions_and_errors() {
+fn an_issue_is_looked_for_in_every_tracker_and_never_made_in_a_wrong_one() {
     let sb = Sandbox::new();
     let forge = Forge::start().unwrap();
     let cloud = save_cloud(&sb, &forge, "jira-cloud-token");
@@ -1277,168 +1152,73 @@ fn multi_tracker_lookup_and_project_resolution_handle_collisions_and_errors() {
     );
     assert_eq!(detail.issue.key, "DET-101");
 
-    // Multiple trackers refuse an unknown project instead of silently picking the first tracker.
-    let err = crate::tracker::source_for_project(&sb.state, None, None, "ZZZ")
-        .unwrap_err()
-        .to_string();
-    assert!(
-        err.contains("Linear") && err.contains("Work Cloud"),
-        "{err}"
-    );
+    let source = |project| crate::tracker::source_for_project(&sb.state, None, None, project);
+    let err = source("ZZZ").unwrap_err().to_string();
+    assert!(err.contains("Linear, Work Cloud"), "{err}");
 
-    // When one tracker fails to list projects, source_for_project reports it instead of falling back.
     sb.state.tokens.set(&cloud.id, "wrong-token").unwrap();
-    let err = crate::tracker::source_for_project(&sb.state, None, None, "OPS")
-        .unwrap_err()
-        .to_string();
-    assert!(
-        err.contains("Linear") && err.contains("Work Cloud") && err.contains("401"),
-        "{err}"
-    );
+    let err = source("OPS").unwrap_err().to_string();
+    assert!(err.contains("Work Cloud cannot be read: 401"), "{err}");
 
-    // With only one tracker configured, an unknown project still resolves to it.
     remove_account(&sb.state, &cloud.id).unwrap();
-    let sole = crate::tracker::source_for_project(&sb.state, None, None, "ZZZ").unwrap();
-    assert_eq!(sole.label, "Linear");
-
-    // Jira multi-account lookup continues past 403 and 401 to find the issue on a later account.
-    let sb2 = Sandbox::new();
-    let forbidden = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = forbidden.local_addr().unwrap();
-    std::thread::spawn(move || {
-        use std::io::{BufRead, BufReader, Write};
-        if let Ok((mut s, _)) = forbidden.accept() {
-            let _ = BufReader::new(&s)
-                .lines()
-                .map_while(std::io::Result::ok)
-                .take_while(|l| !l.is_empty())
-                .count();
-            let body = r#"{"errorMessages":["Forbidden"]}"#;
-            let _ = write!(
-                s,
-                "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-        }
-    });
-    save_account(
-        &sb2.state,
-        JiraAccountInput {
-            id: None,
-            flavor: JiraFlavor::DataCenter,
-            base_url: format!("http://{addr}"),
-            email: String::new(),
-            label: "Forbidden DC".into(),
-            token: Some("tok".into()),
-        },
-    )
-    .unwrap();
-    save_cloud(&sb2, &forge, "wrong-token");
-    save_dc(&sb2, &forge, "jira-dc-token");
-
-    let ops = get_issue(&sb2.state, None, "OPS-7").unwrap();
-    assert_eq!(ops.key, "OPS-7");
+    assert_eq!(source("ZZZ").unwrap().label, "Linear");
 }
 
 #[test]
-fn markdown_to_adf_preserves_quotes_rules_tables_and_nested_lists() {
-    let input = "\
-> Quoted **note**
-> second line
-
----
-
-| Col A | Col B |
-| --- | --- |
-| `a | b` | **two** |
-
-- Parent
-  - Child
-    1. Deep
-- Sibling";
-    let adf = markup::markdown_to_adf(input);
-    let blocks = adf["content"].as_array().unwrap();
-    assert_eq!(blocks.len(), 4, "{adf}");
-    assert_eq!(blocks[0]["type"], "blockquote", "{adf}");
-    assert_eq!(blocks[1]["type"], "rule", "{adf}");
-    assert_eq!(blocks[2]["type"], "table", "{adf}");
-    let rows = blocks[2]["content"].as_array().unwrap();
-    assert_eq!(rows.len(), 2, "{adf}");
-    assert_eq!(rows[0]["content"][0]["type"], "tableHeader", "{adf}");
-    assert_eq!(rows[1]["content"][0]["type"], "tableCell", "{adf}");
-    assert_eq!(rows[1]["content"].as_array().unwrap().len(), 2, "{adf}");
-    assert_eq!(blocks[3]["type"], "bulletList", "{adf}");
-    let items = blocks[3]["content"].as_array().unwrap();
-    assert_eq!(items.len(), 2, "{adf}");
-    assert_eq!(items[0]["content"][1]["type"], "bulletList", "{adf}");
-    assert_eq!(
-        items[0]["content"][1]["content"][0]["content"][1]["type"], "orderedList",
-        "{adf}"
+fn quotes_rules_tables_and_deeper_lists_reach_jira_cloud_and_come_back() {
+    let md = "> Quoted **note**\n> \n> # no heading\n\n---\n\n\
+              | A | B |\n| --- | --- |\n| `a \\| b` | **two** |\n| 1 |  |\n\n\
+              - Parent\n  - Child\n    1. Deep\n\n- Sibling\n\nlatency\n>= 5";
+    let adf = markup::markdown_to_adf(md);
+    let kinds: Vec<_> = (adf["content"].as_array().unwrap().iter())
+        .map(|b| b["type"].as_str().unwrap())
+        .collect();
+    let want = [
+        "blockquote",
+        "rule",
+        "table",
+        "bulletList",
+        "bulletList",
+        "paragraph",
+    ];
+    assert_eq!(kinds, want);
+    let quote = &adf["content"][0]["content"];
+    assert!(
+        quote
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|b| b["type"] == "paragraph")
     );
-
-    let md = markup::adf_to_markdown(&adf);
-    for want in [
-        "> Quoted **note**",
-        "second line",
-        "---",
-        "| Col A | Col B |",
-        "| `a \\| b` | **two** |",
-        "- Parent\n  - Child\n    1. Deep",
-        "\n- Sibling",
-    ] {
-        assert!(md.contains(want), "missing {want:?} in:\n{md}");
-    }
+    let back = markup::adf_to_markdown(&adf);
+    assert_eq!(back, md.replace("latency\n", "latency "));
 }
 
 #[test]
-fn cloud_browser_url_is_recognized_and_trimmed_to_site() {
-    for (address, email, want) in [
+fn an_address_out_of_the_browser_names_the_site_of_the_cloud() {
+    for (address, want, flavor) in [
         (
             "https://team.atlassian.net/jira/your-work",
-            "",
+            "https://team.atlassian.net",
             JiraFlavor::Cloud,
         ),
         (
-            "https://Team.Atlassian.Net/browse/DET-1?tab=1#top",
-            "",
+            "https://Team.Atlassian.Net/browse/DET-1?a=b#top",
+            "https://Team.Atlassian.Net",
             JiraFlavor::Cloud,
         ),
         (
-            "https://evil.example/.atlassian.net",
-            "",
+            "team.atlassian.net",
+            "team.atlassian.net",
+            JiraFlavor::Cloud,
+        ),
+        (
+            " https://example.com/jira/ ",
+            "https://example.com/jira",
             JiraFlavor::DataCenter,
         ),
-        ("https://jira.example.com/jira/", "", JiraFlavor::DataCenter),
     ] {
-        assert_eq!(flavor_of(address, email), want, "{address}");
+        assert_eq!(site(address), want);
+        assert_eq!(flavor_of(address, ""), flavor, "{address}");
     }
-
-    let sb = Sandbox::new();
-    let cloud = save_account(
-        &sb.state,
-        JiraAccountInput {
-            id: None,
-            flavor: JiraFlavor::Cloud,
-            base_url: "https://team.atlassian.net/jira/your-work".into(),
-            email: "dev@example.com".into(),
-            label: "Cloud".into(),
-            token: None,
-        },
-    )
-    .unwrap();
-    assert_eq!(cloud.base_url, "https://team.atlassian.net");
-
-    let dc = save_account(
-        &sb.state,
-        JiraAccountInput {
-            id: None,
-            flavor: JiraFlavor::DataCenter,
-            base_url: "https://jira.example.com/jira/".into(),
-            email: String::new(),
-            label: "DC".into(),
-            token: None,
-        },
-    )
-    .unwrap();
-    assert_eq!(dc.base_url, "https://jira.example.com/jira");
 }

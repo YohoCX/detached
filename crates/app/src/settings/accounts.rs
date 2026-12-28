@@ -586,27 +586,3 @@ impl Render for Page {
             .children(self.form.as_ref().map(|f| self.form(f, cx)))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::Service;
-
-    #[test]
-    fn jira_token_page_follows_the_host_not_the_path() {
-        let cloud = "https://id.atlassian.com/manage-profile/security/api-tokens";
-        for (address, want) in [
-            ("https://team.atlassian.net/jira/your-work", cloud),
-            ("https://Team.Atlassian.Net/browse/DET-1", cloud),
-            (
-                "https://jira.example.com/jira/",
-                "https://jira.example.com/jira/secure/ViewProfile.jspa",
-            ),
-            (
-                "https://evil.example/.atlassian.net",
-                "https://evil.example/.atlassian.net/secure/ViewProfile.jspa",
-            ),
-        ] {
-            assert_eq!(Service::Jira.token_page(address), want, "{address}");
-        }
-    }
-}

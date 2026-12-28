@@ -1,17 +1,27 @@
-//! Encodes markdown as Jira Cloud ADF JSON and parses inline markdown spans.
+//! Writes markdown as Jira Cloud ADF and Data Center wiki markup.
 
 use serde_json::{Value, json};
 
-use super::{is_md_separator, parse_md_bullet, parse_md_heading, parse_md_ordered};
+use super::{is_md_separator, split_wiki_cells};
+
+/// Encodes markdown as ADF (Cloud) or Jira wiki markup string (Data Center).
+pub fn encode(markdown: &str, is_cloud: bool) -> Value {
+    if is_cloud {
+        markdown_to_adf(markdown)
+    } else {
+        Value::String(markdown_to_wiki(markdown))
+    }
+}
 
 /// Converts markdown into an Atlassian Document Format (ADF) JSON document.
 pub fn markdown_to_adf(input: &str) -> Value {
     let normalized = input.replace("\r\n", "\n");
     let lines: Vec<&str> = normalized.lines().collect();
-    json!({ "version": 1, "type": "doc", "content": parse_blocks(&lines, true) })
+    json!({ "version": 1, "type": "doc", "content": adf_blocks(&lines, false) })
 }
 
-fn parse_blocks(lines: &[&str], top_level: bool) -> Vec<Value> {
+/// The blocks of `lines`; ADF takes only paragraphs, lists and code in a quote.
+fn adf_blocks(lines: &[&str], in_quote: bool) -> Vec<Value> {
     let mut blocks = Vec::new();
     let mut i = 0;
     while i < lines.len() {
@@ -41,7 +51,7 @@ fn parse_blocks(lines: &[&str], top_level: bool) -> Vec<Value> {
             blocks.push(node);
             continue;
         }
-        if top_level && let Some((level, rest)) = parse_md_heading(line) {
+        if !in_quote && let Some((level, rest)) = parse_md_heading(line) {
             blocks.push(json!({
                 "type": "heading",
                 "attrs": { "level": level },
@@ -50,31 +60,28 @@ fn parse_blocks(lines: &[&str], top_level: bool) -> Vec<Value> {
             i += 1;
             continue;
         }
-        if top_level && is_md_rule(line) {
+        if !in_quote && is_rule(line) {
             blocks.push(json!({ "type": "rule" }));
             i += 1;
             continue;
         }
-        if top_level && strip_quote(line).is_some() {
-            let mut inner = Vec::new();
-            while i < lines.len()
-                && let Some(rest) = strip_quote(lines[i])
-            {
-                inner.push(rest);
-                i += 1;
-            }
-            let content = parse_blocks(&inner, false);
+        if !in_quote && quoted(line).is_some() {
+            let inner: Vec<&str> = lines[i..].iter().map_while(|l| quoted(l)).collect();
+            i += inner.len();
+            let content = adf_blocks(&inner, true);
             if !content.is_empty() {
                 blocks.push(json!({ "type": "blockquote", "content": content }));
             }
             continue;
         }
-        if top_level && let Some(table) = parse_table(lines, &mut i) {
-            blocks.push(table);
+        if !in_quote && is_table(&lines[i..]) {
+            let rows: Vec<_> = lines[i..].iter().map_while(|l| table_row(l)).collect();
+            i += rows.len();
+            blocks.push(adf_table(rows));
             continue;
         }
-        if let Some((indent, kind, _)) = parse_list_line(line) {
-            blocks.push(parse_list(lines, &mut i, indent, kind));
+        if let Some((depth, kind, _)) = list_item(line) {
+            blocks.push(adf_list(lines, &mut i, depth, kind));
             continue;
         }
         let mut para = Vec::new();
@@ -82,12 +89,12 @@ fn parse_blocks(lines: &[&str], top_level: bool) -> Vec<Value> {
             let l = lines[i];
             if l.trim().is_empty()
                 || l.trim_start().starts_with("```")
-                || parse_list_line(l).is_some()
-                || (top_level
+                || list_item(l).is_some()
+                || !in_quote
                     && (parse_md_heading(l).is_some()
-                        || is_md_rule(l)
-                        || strip_quote(l).is_some()
-                        || table_header(lines, i).is_some()))
+                        || is_rule(l)
+                        || quoted(l).is_some()
+                        || is_table(&lines[i..]))
             {
                 break;
             }
@@ -103,161 +110,146 @@ fn parse_blocks(lines: &[&str], top_level: bool) -> Vec<Value> {
     blocks
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ListKind {
-    Bullet,
-    Ordered,
+fn is_rule(line: &str) -> bool {
+    let l = line.trim().as_bytes();
+    l.len() > 2 && b"-*_".contains(&l[0]) && l.iter().all(|b| *b == l[0])
 }
 
-impl ListKind {
-    fn adf_type(self) -> &'static str {
-        match self {
-            Self::Bullet => "bulletList",
-            Self::Ordered => "orderedList",
-        }
-    }
+fn quoted(line: &str) -> Option<&str> {
+    let line = line.trim_start();
+    line.strip_prefix("> ")
+        .or((line.trim_end() == ">").then_some(""))
 }
 
-fn is_md_rule(line: &str) -> bool {
-    let mut chars = line.trim().chars().filter(|c| !c.is_ascii_whitespace());
-    let Some(ch @ ('-' | '*' | '_')) = chars.next() else {
-        return false;
-    };
-    let mut count = 1usize;
-    for c in chars {
-        if c != ch {
-            return false;
-        }
-        count += 1;
-    }
-    count >= 3
+fn table_row(line: &str) -> Option<Vec<String>> {
+    let inner = line.trim().strip_prefix('|')?.strip_suffix('|')?;
+    let cells = split_wiki_cells(inner, false).into_iter();
+    Some(cells.map(|c| c.trim().replace("\\|", "|")).collect())
 }
 
-fn strip_quote(line: &str) -> Option<&str> {
-    let rest = line.trim_start().strip_prefix('>')?;
-    Some(rest.strip_prefix(' ').unwrap_or(rest))
+fn is_table(lines: &[&str]) -> bool {
+    lines.first().is_some_and(|l| table_row(l).is_some())
+        && (lines.get(1).and_then(|l| table_row(l))).is_some_and(|r| is_md_separator(&r))
 }
 
-fn parse_list_line(line: &str) -> Option<(usize, ListKind, &str)> {
-    if is_md_rule(line) {
-        return None;
-    }
-    if let Some((indent, body)) = parse_md_bullet(line) {
-        return Some((indent, ListKind::Bullet, body));
-    }
-    parse_md_ordered(line).map(|(indent, body)| (indent, ListKind::Ordered, body))
-}
-
-fn parse_list(lines: &[&str], i: &mut usize, base_indent: usize, kind: ListKind) -> Value {
-    let mut items = Vec::new();
-    while *i < lines.len() {
-        let Some((indent, line_kind, body)) = parse_list_line(lines[*i]) else {
-            break;
-        };
-        if indent != base_indent || line_kind != kind {
-            break;
-        }
-        let mut content = vec![json!({ "type": "paragraph", "content": adf_inlines(body) })];
-        *i += 1;
-        while *i < lines.len() {
-            let Some((next_indent, next_kind, _)) = parse_list_line(lines[*i]) else {
-                break;
-            };
-            if next_indent <= base_indent {
-                break;
-            }
-            content.push(parse_list(lines, i, next_indent, next_kind));
-        }
-        items.push(json!({ "type": "listItem", "content": content }));
-    }
-    json!({ "type": kind.adf_type(), "content": items })
-}
-
-fn parse_md_table_row(line: &str) -> Option<Vec<String>> {
-    let trimmed = line.trim();
-    if trimmed == "|" || !trimmed.contains('|') {
-        return None;
-    }
-    let body = trimmed.strip_prefix('|').unwrap_or(trimmed);
-    let even = |s: &&str| {
-        let slashes = s.bytes().rev().take_while(|&b| b == b'\\').count();
-        slashes.is_multiple_of(2)
-    };
-    let body = body.strip_suffix('|').filter(even).unwrap_or(body);
-    let bytes = body.as_bytes();
-    let mut cells = Vec::new();
-    let mut start = 0;
-    let mut i = 0;
-    let mut in_code = false;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' && !in_code && bytes.get(i + 1) == Some(&b'|') {
-            i += 2;
-            continue;
-        }
-        if bytes[i] == b'`' {
-            in_code = !in_code;
-            i += 1;
-            continue;
-        }
-        if bytes[i] == b'|' && !in_code {
-            cells.push(body[start..i].trim().replace("\\|", "|"));
-            i += 1;
-            start = i;
-            continue;
-        }
-        i += 1;
-    }
-    cells.push(body[start..].trim().replace("\\|", "|"));
-    (!cells.is_empty()).then_some(cells)
-}
-
-fn table_header(lines: &[&str], i: usize) -> Option<Vec<String>> {
-    let header = parse_md_table_row(lines.get(i)?)?;
-    let sep = parse_md_table_row(lines.get(i + 1)?)?;
-    is_md_separator(&sep).then_some(header)
-}
-
-fn parse_table(lines: &[&str], i: &mut usize) -> Option<Value> {
-    let header = table_header(lines, *i)?;
-    *i += 2;
-    let mut body = Vec::new();
-    while *i < lines.len() {
-        let l = lines[*i];
-        if l.trim().is_empty()
-            || l.trim_start().starts_with("```")
-            || parse_md_heading(l).is_some()
-            || is_md_rule(l)
-            || strip_quote(l).is_some()
-            || parse_list_line(l).is_some()
-        {
-            break;
-        }
-        let Some(row) = parse_md_table_row(l) else {
-            break;
-        };
-        body.push(row);
-        *i += 1;
-    }
-    let cols = body.iter().map(Vec::len).fold(header.len(), usize::max);
-    let make_row = |mut cells: Vec<String>, kind: &str| {
+/// The table of `rows`, whose second only separates the head.
+fn adf_table(mut rows: Vec<Vec<String>>) -> Value {
+    rows.remove(1);
+    let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let row = |(n, mut cells): (usize, Vec<String>)| {
         cells.resize(cols, String::new());
-        let cells: Vec<Value> = cells
-            .into_iter()
-            .map(|c| {
-                json!({
-                    "type": kind,
-                    "content": [{ "type": "paragraph", "content": adf_inlines(&c) }],
-                })
-            })
-            .collect();
-        json!({ "type": "tableRow", "content": cells })
+        let kind = if n == 0 { "tableHeader" } else { "tableCell" };
+        let cell = |text: &String| {
+            let text = json!({ "type": "paragraph", "content": adf_inlines(text) });
+            json!({ "type": kind, "content": [text] })
+        };
+        json!({ "type": "tableRow", "content": cells.iter().map(cell).collect::<Vec<_>>() })
     };
-    let mut rows = vec![make_row(header, "tableHeader")];
-    rows.extend(body.into_iter().map(|r| make_row(r, "tableCell")));
-    Some(json!({ "type": "table", "content": rows }))
+    let rows: Vec<_> = rows.into_iter().enumerate().map(row).collect();
+    json!({ "type": "table", "content": rows })
 }
 
-pub(super) enum Inline<'a> {
+/// The depth, the ADF list and the text of a list's line.
+fn list_item(line: &str) -> Option<(usize, &'static str, &str)> {
+    let bullet = parse_md_bullet(line).map(|(indent, text)| (indent / 2, "bulletList", text));
+    bullet
+        .or_else(|| parse_md_ordered(line).map(|(indent, text)| (indent / 2, "orderedList", text)))
+}
+
+/// The list that begins at line `i`, the deeper ones inside its items.
+fn adf_list(lines: &[&str], i: &mut usize, depth: usize, kind: &str) -> Value {
+    let mut items: Vec<Value> = Vec::new();
+    while let Some((d, k, text)) = lines.get(*i).and_then(|l| list_item(l)) {
+        if d > depth
+            && let Some(last) = items.last_mut().and_then(|l| l["content"].as_array_mut())
+        {
+            last.push(adf_list(lines, i, d, k));
+        } else if d == depth && k == kind {
+            items.push(json!({
+                "type": "listItem",
+                "content": [{ "type": "paragraph", "content": adf_inlines(text) }],
+            }));
+            *i += 1;
+        } else {
+            break;
+        }
+    }
+    json!({ "type": kind, "content": items })
+}
+
+/// Converts markdown into Jira Data Center / Server wiki markup.
+pub fn markdown_to_wiki(input: &str) -> String {
+    let mut out = Vec::new();
+    let mut in_code = false;
+    for raw in input.replace("\r\n", "\n").lines() {
+        let trimmed = raw.trim();
+        if let Some(fence) = trimmed.strip_prefix("```") {
+            if in_code {
+                in_code = false;
+                out.push("{code}".to_string());
+            } else {
+                in_code = true;
+                let lang = fence.trim();
+                out.push(if lang.is_empty() {
+                    "{code}".to_string()
+                } else {
+                    format!("{{code:{lang}}}")
+                });
+            }
+            continue;
+        }
+        if in_code {
+            out.push(raw.to_string());
+            continue;
+        }
+        if let Some((level, rest)) = parse_md_heading(raw) {
+            out.push(format!("h{level}. {}", wiki_inlines(rest)));
+        } else if let Some((indent, rest)) = parse_md_bullet(raw) {
+            let depth = indent / 2 + 1;
+            out.push(format!("{} {}", "*".repeat(depth), wiki_inlines(rest)));
+        } else if let Some((indent, rest)) = parse_md_ordered(raw) {
+            let depth = indent / 2 + 1;
+            out.push(format!("{} {}", "#".repeat(depth), wiki_inlines(rest)));
+        } else {
+            out.push(wiki_inlines(raw));
+        }
+    }
+    if in_code {
+        out.push("{code}".to_string());
+    }
+    out.join("\n").trim().to_string()
+}
+
+fn parse_md_heading(line: &str) -> Option<(usize, &str)> {
+    let hashes = line.bytes().take_while(|&b| b == b'#').count();
+    if (1..=6).contains(&hashes) && line.as_bytes().get(hashes) == Some(&b' ') {
+        let rest = line[hashes + 1..].trim();
+        if !rest.is_empty() {
+            return Some((hashes, rest));
+        }
+    }
+    None
+}
+
+fn parse_md_bullet(line: &str) -> Option<(usize, &str)> {
+    let indent = line.bytes().take_while(|&b| b == b' ').count();
+    let rest = &line[indent..];
+    rest.strip_prefix("- ")
+        .or_else(|| rest.strip_prefix("* "))
+        .map(|body| (indent, body))
+}
+
+fn parse_md_ordered(line: &str) -> Option<(usize, &str)> {
+    let indent = line.bytes().take_while(|&b| b == b' ').count();
+    let rest = &line[indent..];
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits > 0 && rest.as_bytes().get(digits..digits + 2) == Some(b". ") {
+        return Some((indent, &rest[digits + 2..]));
+    }
+    None
+}
+
+enum Inline<'a> {
     Text(&'a str),
     Code(&'a str),
     Bold(&'a str),
@@ -265,7 +257,7 @@ pub(super) enum Inline<'a> {
     Link(&'a str, &'a str),
 }
 
-pub(super) fn parse_inlines<'a>(text: &'a str) -> Vec<Inline<'a>> {
+fn parse_inlines<'a>(text: &'a str) -> Vec<Inline<'a>> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut plain = 0;
@@ -366,4 +358,36 @@ fn adf_inlines(text: &str) -> Vec<Value> {
             }),
         })
         .collect()
+}
+
+fn wiki_inlines(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for item in parse_inlines(text) {
+        match item {
+            Inline::Text(s) => out.push_str(s),
+            Inline::Code(s) => {
+                out.push_str("{{");
+                out.push_str(s);
+                out.push_str("}}");
+            }
+            Inline::Bold(s) => {
+                out.push('*');
+                out.push_str(s);
+                out.push('*');
+            }
+            Inline::Italic(s) => {
+                out.push('_');
+                out.push_str(s);
+                out.push('_');
+            }
+            Inline::Link(label, href) => {
+                out.push('[');
+                out.push_str(label);
+                out.push('|');
+                out.push_str(href);
+                out.push(']');
+            }
+        }
+    }
+    out
 }

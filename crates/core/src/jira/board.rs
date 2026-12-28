@@ -92,40 +92,13 @@ fn parse_board_columns(v: &Value) -> Vec<JiraBoardColumn> {
         .collect()
 }
 
-fn active_sprints(client: &Client, board_id: u64) -> Result<Vec<JiraSprint>> {
-    let mut out = Vec::new();
-    let mut start_at = 0u32;
-    for _ in 0..MAX_PAGES {
-        let path = format!(
-            "/board/{board_id}/sprint?state=active&startAt={start_at}&maxResults={AGILE_PAGE}"
-        );
-        let (status, sv) = client.agile_call(&path)?;
-        if status >= 400 {
-            return Err(jira_error(status, &sv));
-        }
-        let values = sv["values"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-        for item in values {
-            let Some(id) = item["id"].as_u64() else {
-                continue;
-            };
-            out.push(JiraSprint {
-                id,
-                name: item["name"].as_str().unwrap_or_default().to_string(),
-                start_date: item["startDate"].as_str().map(String::from),
-                end_date: item["endDate"].as_str().map(String::from),
-            });
-        }
-        let is_last = sv["isLast"].as_bool().unwrap_or(false);
-        if is_last || values.is_empty() {
-            break;
-        }
-        start_at = start_at.saturating_add(values.len() as u32);
-    }
-    Ok(out)
-}
-
-fn board_sprint_issues_path(board_id: u64, sprint_id: u64) -> String {
-    format!("/board/{board_id}/sprint/{sprint_id}/issue?fields={AGILE_FIELDS}")
+fn parse_sprint(v: &Value) -> Option<JiraSprint> {
+    Some(JiraSprint {
+        id: v["id"].as_u64()?,
+        name: v["name"].as_str().unwrap_or_default().to_string(),
+        start_date: v["startDate"].as_str().map(String::from),
+        end_date: v["endDate"].as_str().map(String::from),
+    })
 }
 
 pub fn board_issues(
@@ -136,40 +109,30 @@ pub fn board_issues(
     let client = Client::open(state, account_id)?;
     match board.board_type {
         JiraBoardType::Scrum => {
-            let sprints = active_sprints(&client, board.id)?;
-            if sprints.is_empty() {
-                return Ok(JiraBoardIssues {
-                    sprint: None,
-                    issues: Vec::new(),
-                });
+            let (status, sv) =
+                client.agile_call(&format!("/board/{}/sprint?state=active", board.id))?;
+            if status >= 400 {
+                return Err(jira_error(status, &sv));
             }
-            let mut issues = Vec::new();
-            let mut seen = HashSet::new();
+            let active = sv["values"].as_array().into_iter().flatten();
+            let sprints: Vec<_> = active.filter_map(parse_sprint).collect();
+            let mut issues: Vec<JiraIssue> = Vec::new();
             for sprint in &sprints {
-                let path = board_sprint_issues_path(board.id, sprint.id);
-                for issue in paginate_agile_issues(&client, &path)? {
-                    if seen.insert(issue.key.clone()) {
-                        issues.push(issue);
-                    }
-                }
+                // Jira Cloud is to move these addresses to /rest/software/1.0.
+                let path = format!(
+                    "/board/{}/sprint/{}/issue?fields={AGILE_FIELDS}",
+                    board.id, sprint.id
+                );
+                issues.extend(paginate_agile_issues(&client, &path)?);
             }
-            let sprint = if sprints.len() == 1 {
-                sprints.into_iter().next()
-            } else {
-                let id = sprints[0].id;
-                let name = sprints
-                    .iter()
-                    .map(|s| s.name.as_str())
-                    .filter(|n| !n.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                Some(JiraSprint {
-                    id,
-                    name,
-                    start_date: None,
-                    end_date: None,
-                })
-            };
+            let mut seen = HashSet::new();
+            issues.retain(|i| seen.insert(i.key.clone()));
+            let sprint = sprints.into_iter().reduce(|all, next| JiraSprint {
+                name: format!("{}, {}", all.name, next.name),
+                start_date: None,
+                end_date: None,
+                ..all
+            });
             Ok(JiraBoardIssues { sprint, issues })
         }
         JiraBoardType::Kanban => {

@@ -309,7 +309,7 @@ pub fn remember_mr_transition(
 
 /// Creates or updates a Jira account; a `None` token keeps the stored one.
 pub fn save_account(state: &AppState, input: JiraAccountInput) -> Result<JiraAccount> {
-    let base_url = site(&input.base_url);
+    let base_url = site(&input.base_url).to_string();
     if !valid_base_url(&base_url) {
         return Err(Error::Other("Base URL must start with https://".into()));
     }
@@ -355,18 +355,17 @@ pub fn save_account(state: &AppState, input: JiraAccountInput) -> Result<JiraAcc
 
 /// Saves the account once the service takes its token.
 pub fn sign_in(state: &AppState, input: JiraAccountInput) -> Result<JiraAccount> {
-    let base_url = site(&input.base_url);
     let token = match input.token.as_deref().map_or("", str::trim) {
-        "" => stored_token(state, &input, &base_url)?,
+        "" => stored_token(state, &input)?,
         token => Some(token.to_string()),
     };
     if let Some(token) = token
-        && valid_base_url(&base_url)
+        && valid_base_url(&input.base_url)
     {
         let account = JiraAccount {
             id: String::new(),
             flavor: input.flavor,
-            base_url,
+            base_url: site(&input.base_url).into(),
             email: input.email.trim().into(),
             label: String::new(),
         };
@@ -378,44 +377,35 @@ pub fn sign_in(state: &AppState, input: JiraAccountInput) -> Result<JiraAccount>
 }
 
 /// The token `input` keeps, when it is to open another address or belong to another email.
-fn stored_token(
-    state: &AppState,
-    input: &JiraAccountInput,
-    base_url: &str,
-) -> Result<Option<String>> {
+fn stored_token(state: &AppState, input: &JiraAccountInput) -> Result<Option<String>> {
     let accounts = list_accounts(state);
     let Some(was) = accounts.iter().find(|a| Some(&a.id) == input.id.as_ref()) else {
         return Ok(None);
     };
-    if was.base_url == base_url && was.email == input.email.trim() {
+    let same = was.base_url == site(&input.base_url) && was.email == input.email.trim();
+    if same {
         return Ok(None);
     }
     state.tokens.get(&was.id)
 }
 
-fn cloud_host(base_url: &str) -> Option<String> {
-    let rest = base_url.trim().strip_prefix("https://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let host = authority
-        .rsplit('@')
-        .next()?
-        .split(':')
-        .next()?
-        .to_ascii_lowercase();
-    (host.ends_with(".atlassian.net") && host.len() > ".atlassian.net".len()).then_some(host)
+/// The site of the cloud that `address` lies in.
+fn cloud_site(address: &str) -> Option<&str> {
+    let host = address.find("://").map_or(0, |i| i + 3);
+    let end = address[host..].find(['/', '?', '#']);
+    let site = &address[..end.map_or(address.len(), |i| host + i)];
+    (site.to_ascii_lowercase().ends_with(".atlassian.net")).then_some(site)
 }
 
-/// Keeps scheme and host alone for Atlassian Cloud; own servers keep their path.
-pub fn site(base_url: &str) -> String {
-    match cloud_host(base_url) {
-        Some(host) => format!("https://{host}"),
-        None => base_url.trim().trim_end_matches('/').to_string(),
-    }
+/// `address` as Jira answers at: a site of the cloud without a path, an own server with its own.
+fn site(address: &str) -> &str {
+    let address = address.trim();
+    cloud_site(address).unwrap_or_else(|| address.trim_end_matches('/'))
 }
 
 /// The cloud by the address of its sites, or by the email that only it asks for.
 pub fn flavor_of(base_url: &str, email: &str) -> JiraFlavor {
-    match cloud_host(base_url).is_some() || !email.trim().is_empty() {
+    match cloud_site(base_url.trim()).is_some() || !email.trim().is_empty() {
         true => JiraFlavor::Cloud,
         false => JiraFlavor::DataCenter,
     }

@@ -99,14 +99,12 @@ fn session_holds_its_child_and_grandchild_but_not_outside_processes() {
 }
 
 #[test]
-fn shell_preserves_multiple_quoted_arguments() {
-    let dir = tempfile::tempdir().unwrap();
-    let sub = dir.path().join("with space");
-    std::fs::create_dir_all(&sub).unwrap();
-    let exe = sub.join("c.exe");
-    std::fs::copy(std::env::var("COMSPEC").unwrap(), &exe).unwrap();
-    let script = format!("\"{}\" /C echo \"ok\"", exe.display());
+fn a_script_keeps_its_quotes_and_all_its_lines() {
+    let dir = tempfile::Builder::new().prefix("a b").tempdir().unwrap();
+    let bat = dir.path().join("say.cmd");
+    std::fs::write(&bat, "@echo %1\r\n").unwrap();
+    let script = format!("\"{0}\" \"one\"\n\n\"{0}\" \"two\"\n", bat.display());
     let out = super::shell(&script).output().unwrap();
-    assert!(out.status.success(), "{out:?}");
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "\"ok\"");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(said.lines().collect::<Vec<_>>(), ["\"one\"", "\"two\""]);
 }

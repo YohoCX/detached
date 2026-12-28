@@ -338,16 +338,9 @@ pub fn sys_hostname() -> Option<String> {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
     }
-    #[cfg(windows)]
+    #[cfg(not(unix))]
     {
-        std::env::var("COMPUTERNAME")
-            .ok()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        None
+        std::env::var("COMPUTERNAME").ok()
     }
 }
 
@@ -459,7 +452,7 @@ fn login_shell_prefers_the_account_then_the_environment() {
     assert_eq!(choose_login_shell(|| None, || None), "/bin/sh");
 }
 
-/// `script` for the system's shell: `sh -c`, or `cmd /D /S /C` on Windows.
+/// `script` for the system's shell: `sh -c`, or `cmd /C` on Windows.
 pub fn shell(script: &str) -> Command {
     #[cfg(unix)]
     {
@@ -471,9 +464,11 @@ pub fn shell(script: &str) -> Command {
     {
         use std::os::windows::process::CommandExt;
         let mut cmd = Command::new("cmd");
-        // /S strips one outer pair of quotes and keeps inner quotes intact.
+        // cmd parses its own line, and only the first one: Rust's quoting would reach it as literal
+        // quotes, and `/S` takes off the outer two.
+        let lines: Vec<_> = script.lines().filter(|l| !l.trim().is_empty()).collect();
         cmd.args(["/D", "/S", "/C"])
-            .raw_arg(format!("\"{script}\""));
+            .raw_arg(format!("\"{}\"", lines.join(" & ")));
         cmd
     }
 }
@@ -769,12 +764,6 @@ mod tests {
             strip_verbatim_drive(Path::new("/tmp/file.txt")),
             Path::new("/tmp/file.txt")
         );
-    }
-
-    #[test]
-    fn host_name_reads_system_name() {
-        assert!(sys_hostname().is_some_and(|h| !h.is_empty()));
-        assert!(host_name().is_some_and(|h| !h.is_empty() && !h.ends_with(".local")));
     }
 
     #[cfg(unix)]

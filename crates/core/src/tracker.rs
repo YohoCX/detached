@@ -720,27 +720,24 @@ pub fn source_for_project(
         return resolve_source(state, ws, selector);
     }
     let all = active_sources(state, ws)?;
-    if all.len() == 1 {
-        return Ok(all.into_iter().next().unwrap());
+    if let [only] = &all[..] {
+        return Ok(only.clone());
     }
-    let mut failed = Vec::new();
+    let mut unread = String::new();
     for info in &all {
         match open(state, ws, &info.source).and_then(|p| p.projects()) {
             Ok(list) if list.iter().any(|p| p.key.eq_ignore_ascii_case(project)) => {
                 return Ok(info.clone());
             }
             Ok(_) => {}
-            Err(e) => failed.push(format!("{}: {e}", info.label)),
+            Err(e) => unread += &format!(" The projects of {} cannot be read: {e}", info.label),
         }
     }
     let names: Vec<_> = all.iter().map(|i| i.label.as_str()).collect();
-    let names = names.join(", ");
-    let mut msg = format!("Project {project} not found in ({names}); specify the tracker.");
-    if !failed.is_empty() {
-        let why = failed.join("; ");
-        msg.push_str(&format!(" Could not list projects from: {why}."));
-    }
-    Err(Error::Other(msg))
+    Err(Error::Other(format!(
+        "Project {project} is in none of the trackers: {}.{unread}",
+        names.join(", ")
+    )))
 }
 
 fn fallback_label(source: &TrackerSource) -> String {
