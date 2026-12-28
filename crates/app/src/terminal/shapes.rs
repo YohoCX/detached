@@ -45,7 +45,7 @@ impl Fills {
         let bounds = |b: Rect| {
             Bounds::from_corners(at(b.x0 as f32, b.y0 as f32), at(b.x1 as f32, b.y1 as f32))
         };
-        for (b, color) in out.boxes {
+        for (b, color) in out.grounds.into_iter().chain(out.boxes) {
             window.paint_quad(fill(bounds(b), color));
         }
         let stroke = px(grid.stroke() as f32 / scale);
@@ -90,7 +90,7 @@ impl Fills {
         for &(row, from, to, color) in &self.grounds {
             let end = grid.cell(row, to);
             let b = grid.cell(row, from);
-            out.boxes.push((Rect { x1: end.x0, ..b }, color));
+            out.grounds.push((Rect { x1: end.x0, ..b }, color));
         }
         for &(row, col, c, color) in &self.shapes {
             let at = grid.cell(row, col);
@@ -149,6 +149,7 @@ type Quad = [(f32, f32); 4];
 /// What is painted, in device pixels.
 #[derive(Default)]
 struct Layout {
+    grounds: Vec<(Rect, Hsla)>,
     boxes: Vec<(Rect, Hsla)>,
     bends: Vec<(Rect, bool, bool, Hsla)>,
     slants: Vec<(Vec<Quad>, Hsla)>,
@@ -489,7 +490,8 @@ mod tests {
 
     /// How often each pixel is painted; the two lines of a bend without its curve.
     fn painted(out: &Layout, stroke: i32) -> BTreeMap<(i32, i32), u32> {
-        let mut all: Vec<Rect> = out.boxes.iter().map(|(b, _)| *b).collect();
+        let boxes = out.grounds.iter().chain(&out.boxes);
+        let mut all: Vec<Rect> = boxes.map(|(b, _)| *b).collect();
         for &(b, right, down, _) in &out.bends {
             let upright = match right {
                 true => Rect {
@@ -562,6 +564,19 @@ mod tests {
                 assert_eq!(pixels.len() as i32, area);
             }
             assert_eq!(layout(&["████████████"; 5], &grid).boxes.len(), 5);
+        }
+    }
+
+    #[test]
+    fn a_shape_lies_over_the_ground_of_its_cell() {
+        let (done, left) = (white(), white().opacity(0.5));
+        for grid in grids() {
+            let mut fills = Fills::default();
+            fills.ground(0, 0, 1, done);
+            fills.ground(0, 1, 1, left);
+            fills.shape(0, 1, '▌', done);
+            let half = layout(&[" ▌"], &grid).boxes[0].0;
+            assert_eq!(fills.layout(&grid).boxes, [(half, done)]);
         }
     }
 
