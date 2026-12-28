@@ -245,10 +245,10 @@ impl Scope {
         self.connection().is_ok()
     }
 
-    /// The host's Detached lacks what this one brought to the link.
+    /// The host runs a Detached before 0.11.3. What came later is refused call by call, see `known`.
     pub fn is_older(&self) -> bool {
         let connection = self.connection().ok().flatten();
-        connection.is_some_and(|c| c.version.level < Version::current().level)
+        connection.is_some_and(|c| c.version.level < 1)
     }
 
     pub(crate) fn stamp(&self) -> Option<Option<Ticket>> {
