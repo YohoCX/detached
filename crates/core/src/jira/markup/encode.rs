@@ -2,12 +2,16 @@
 
 use serde_json::{Value, json};
 
-use super::{parse_md_bullet, parse_md_heading, parse_md_ordered};
+use super::{is_md_separator, parse_md_bullet, parse_md_heading, parse_md_ordered};
 
 /// Converts markdown into an Atlassian Document Format (ADF) JSON document.
 pub fn markdown_to_adf(input: &str) -> Value {
     let normalized = input.replace("\r\n", "\n");
     let lines: Vec<&str> = normalized.lines().collect();
+    json!({ "version": 1, "type": "doc", "content": parse_blocks(&lines, true) })
+}
+
+fn parse_blocks(lines: &[&str], top_level: bool) -> Vec<Value> {
     let mut blocks = Vec::new();
     let mut i = 0;
     while i < lines.len() {
@@ -37,7 +41,7 @@ pub fn markdown_to_adf(input: &str) -> Value {
             blocks.push(node);
             continue;
         }
-        if let Some((level, rest)) = parse_md_heading(line) {
+        if top_level && let Some((level, rest)) = parse_md_heading(line) {
             blocks.push(json!({
                 "type": "heading",
                 "attrs": { "level": level },
@@ -46,32 +50,31 @@ pub fn markdown_to_adf(input: &str) -> Value {
             i += 1;
             continue;
         }
-        if parse_md_bullet(line).is_some() {
-            let mut items = Vec::new();
-            while i < lines.len()
-                && let Some((_, rest)) = parse_md_bullet(lines[i])
-            {
-                items.push(json!({
-                    "type": "listItem",
-                    "content": [{ "type": "paragraph", "content": adf_inlines(rest) }],
-                }));
-                i += 1;
-            }
-            blocks.push(json!({ "type": "bulletList", "content": items }));
+        if top_level && is_md_rule(line) {
+            blocks.push(json!({ "type": "rule" }));
+            i += 1;
             continue;
         }
-        if parse_md_ordered(line).is_some() {
-            let mut items = Vec::new();
+        if top_level && strip_quote(line).is_some() {
+            let mut inner = Vec::new();
             while i < lines.len()
-                && let Some((_, rest)) = parse_md_ordered(lines[i])
+                && let Some(rest) = strip_quote(lines[i])
             {
-                items.push(json!({
-                    "type": "listItem",
-                    "content": [{ "type": "paragraph", "content": adf_inlines(rest) }],
-                }));
+                inner.push(rest);
                 i += 1;
             }
-            blocks.push(json!({ "type": "orderedList", "content": items }));
+            let content = parse_blocks(&inner, false);
+            if !content.is_empty() {
+                blocks.push(json!({ "type": "blockquote", "content": content }));
+            }
+            continue;
+        }
+        if top_level && let Some(table) = parse_table(lines, &mut i) {
+            blocks.push(table);
+            continue;
+        }
+        if let Some((indent, kind, _)) = parse_list_line(line) {
+            blocks.push(parse_list(lines, &mut i, indent, kind));
             continue;
         }
         let mut para = Vec::new();
@@ -79,9 +82,12 @@ pub fn markdown_to_adf(input: &str) -> Value {
             let l = lines[i];
             if l.trim().is_empty()
                 || l.trim_start().starts_with("```")
-                || parse_md_heading(l).is_some()
-                || parse_md_bullet(l).is_some()
-                || parse_md_ordered(l).is_some()
+                || parse_list_line(l).is_some()
+                || (top_level
+                    && (parse_md_heading(l).is_some()
+                        || is_md_rule(l)
+                        || strip_quote(l).is_some()
+                        || table_header(lines, i).is_some()))
             {
                 break;
             }
@@ -94,7 +100,161 @@ pub fn markdown_to_adf(input: &str) -> Value {
             blocks.push(json!({ "type": "paragraph", "content": content }));
         }
     }
-    json!({ "version": 1, "type": "doc", "content": blocks })
+    blocks
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListKind {
+    Bullet,
+    Ordered,
+}
+
+impl ListKind {
+    fn adf_type(self) -> &'static str {
+        match self {
+            Self::Bullet => "bulletList",
+            Self::Ordered => "orderedList",
+        }
+    }
+}
+
+fn is_md_rule(line: &str) -> bool {
+    let mut chars = line.trim().chars().filter(|c| !c.is_ascii_whitespace());
+    let Some(ch @ ('-' | '*' | '_')) = chars.next() else {
+        return false;
+    };
+    let mut count = 1usize;
+    for c in chars {
+        if c != ch {
+            return false;
+        }
+        count += 1;
+    }
+    count >= 3
+}
+
+fn strip_quote(line: &str) -> Option<&str> {
+    let rest = line.trim_start().strip_prefix('>')?;
+    Some(rest.strip_prefix(' ').unwrap_or(rest))
+}
+
+fn parse_list_line(line: &str) -> Option<(usize, ListKind, &str)> {
+    if is_md_rule(line) {
+        return None;
+    }
+    if let Some((indent, body)) = parse_md_bullet(line) {
+        return Some((indent, ListKind::Bullet, body));
+    }
+    parse_md_ordered(line).map(|(indent, body)| (indent, ListKind::Ordered, body))
+}
+
+fn parse_list(lines: &[&str], i: &mut usize, base_indent: usize, kind: ListKind) -> Value {
+    let mut items = Vec::new();
+    while *i < lines.len() {
+        let Some((indent, line_kind, body)) = parse_list_line(lines[*i]) else {
+            break;
+        };
+        if indent != base_indent || line_kind != kind {
+            break;
+        }
+        let mut content = vec![json!({ "type": "paragraph", "content": adf_inlines(body) })];
+        *i += 1;
+        while *i < lines.len() {
+            let Some((next_indent, next_kind, _)) = parse_list_line(lines[*i]) else {
+                break;
+            };
+            if next_indent <= base_indent {
+                break;
+            }
+            content.push(parse_list(lines, i, next_indent, next_kind));
+        }
+        items.push(json!({ "type": "listItem", "content": content }));
+    }
+    json!({ "type": kind.adf_type(), "content": items })
+}
+
+fn parse_md_table_row(line: &str) -> Option<Vec<String>> {
+    let trimmed = line.trim();
+    if trimmed == "|" || !trimmed.contains('|') {
+        return None;
+    }
+    let body = trimmed.strip_prefix('|').unwrap_or(trimmed);
+    let even = |s: &&str| {
+        let slashes = s.bytes().rev().take_while(|&b| b == b'\\').count();
+        slashes.is_multiple_of(2)
+    };
+    let body = body.strip_suffix('|').filter(even).unwrap_or(body);
+    let bytes = body.as_bytes();
+    let mut cells = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    let mut in_code = false;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && !in_code && bytes.get(i + 1) == Some(&b'|') {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'`' {
+            in_code = !in_code;
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'|' && !in_code {
+            cells.push(body[start..i].trim().replace("\\|", "|"));
+            i += 1;
+            start = i;
+            continue;
+        }
+        i += 1;
+    }
+    cells.push(body[start..].trim().replace("\\|", "|"));
+    (!cells.is_empty()).then_some(cells)
+}
+
+fn table_header(lines: &[&str], i: usize) -> Option<Vec<String>> {
+    let header = parse_md_table_row(lines.get(i)?)?;
+    let sep = parse_md_table_row(lines.get(i + 1)?)?;
+    is_md_separator(&sep).then_some(header)
+}
+
+fn parse_table(lines: &[&str], i: &mut usize) -> Option<Value> {
+    let header = table_header(lines, *i)?;
+    *i += 2;
+    let mut body = Vec::new();
+    while *i < lines.len() {
+        let l = lines[*i];
+        if l.trim().is_empty()
+            || l.trim_start().starts_with("```")
+            || parse_md_heading(l).is_some()
+            || is_md_rule(l)
+            || strip_quote(l).is_some()
+            || parse_list_line(l).is_some()
+        {
+            break;
+        }
+        let Some(row) = parse_md_table_row(l) else {
+            break;
+        };
+        body.push(row);
+        *i += 1;
+    }
+    let cols = body.iter().map(Vec::len).fold(header.len(), usize::max);
+    let make_row = |mut cells: Vec<String>, kind: &str| {
+        cells.resize(cols, String::new());
+        let cells: Vec<Value> = cells
+            .into_iter()
+            .map(|c| {
+                json!({
+                    "type": kind,
+                    "content": [{ "type": "paragraph", "content": adf_inlines(&c) }],
+                })
+            })
+            .collect();
+        json!({ "type": "tableRow", "content": cells })
+    };
+    let mut rows = vec![make_row(header, "tableHeader")];
+    rows.extend(body.into_iter().map(|r| make_row(r, "tableCell")));
+    Some(json!({ "type": "table", "content": rows }))
 }
 
 pub(super) enum Inline<'a> {

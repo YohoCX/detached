@@ -97,7 +97,7 @@ impl Service {
             GitLab | GitLabOwn => format!(
                 "{base}/-/user_settings/personal_access_tokens?name=Detached&scopes=api,write_repository"
             ),
-            Jira if base.ends_with(".atlassian.net") => {
+            Jira if jira::flavor_of(base, "") == JiraFlavor::Cloud => {
                 "https://id.atlassian.com/manage-profile/security/api-tokens".into()
             }
             Jira => format!("{base}/secure/ViewProfile.jspa"),
@@ -584,5 +584,29 @@ impl Render for Page {
             .children(none)
             .child(settings().children(rows))
             .children(self.form.as_ref().map(|f| self.form(f, cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Service;
+
+    #[test]
+    fn jira_token_page_follows_the_host_not_the_path() {
+        let cloud = "https://id.atlassian.com/manage-profile/security/api-tokens";
+        for (address, want) in [
+            ("https://team.atlassian.net/jira/your-work", cloud),
+            ("https://Team.Atlassian.Net/browse/DET-1", cloud),
+            (
+                "https://jira.example.com/jira/",
+                "https://jira.example.com/jira/secure/ViewProfile.jspa",
+            ),
+            (
+                "https://evil.example/.atlassian.net",
+                "https://evil.example/.atlassian.net/secure/ViewProfile.jspa",
+            ),
+        ] {
+            assert_eq!(Service::Jira.token_page(address), want, "{address}");
+        }
     }
 }

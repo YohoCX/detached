@@ -150,10 +150,18 @@ pub(super) fn verify_rollback(
     record: &InstalledRecord,
     version: &Version,
 ) -> Result<()> {
-    let Some(recorded) = record.hashes.get(&version.to_string()) else {
-        return Ok(());
-    };
     let folder = dir.join(version.to_string());
+    let Some(recorded) = record.hashes.get(&version.to_string()) else {
+        let bin = folder.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        let ok = fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir())
+            && fs::symlink_metadata(&bin).is_ok_and(|m| m.is_file());
+        if ok {
+            return Ok(());
+        }
+        return Err(Error::Other(format!(
+            "{name} {version} is missing; reinstall it"
+        )));
+    };
     if !tree_hash(&folder).is_ok_and(|h| h == recorded.tree_sha256) {
         return Err(Error::Other(format!(
             "{name} {version} failed integrity verification; reinstall it"
@@ -234,7 +242,8 @@ mod tests {
 
     use super::super::testutil::{self, Fixture};
     use super::super::{
-        CATALOG_KEY, CODEX, Version, exe, fetch, install, rollback, stored, stored_with_key,
+        CATALOG_KEY, CODEX, Version, exe, fetch, install, installed, rollback, stored,
+        stored_with_key,
     };
     use crate::state::Cancel;
 
@@ -352,5 +361,31 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("symlinks"), "{err}");
+    }
+
+    #[test]
+    fn legacy_rollback_without_hash_requires_version_folder_and_executable() {
+        let d = tempfile::tempdir().unwrap();
+        let name = CODEX.adapter().unwrap();
+        let dir = d.path().join("adapters").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("installed.json"),
+            r#"{"current":"0.2.0","previous":"0.1.0"}"#,
+        )
+        .unwrap();
+
+        let err = rollback(d.path(), name).unwrap_err().to_string();
+        assert!(err.contains("reinstall it"), "{err}");
+        assert_eq!(installed(d.path(), name).current, Some(v("0.2.0")));
+
+        fs::create_dir(dir.join("0.1.0")).unwrap();
+        let err = rollback(d.path(), name).unwrap_err().to_string();
+        assert!(err.contains("reinstall it"), "{err}");
+
+        fs::write(exe(d.path(), name, &v("0.1.0")), b"#!/bin/sh\n").unwrap();
+        let rolled = rollback(d.path(), name).unwrap();
+        assert_eq!(rolled.current, Some(v("0.1.0")));
+        assert_eq!(rolled.previous, Some(v("0.2.0")));
     }
 }

@@ -1244,3 +1244,201 @@ fn an_account_whose_token_cannot_be_removed_stays() {
     assert!(remove_account(&sb.state, &account.id).is_err());
     assert_eq!(list_accounts(&sb.state), [account]);
 }
+
+#[test]
+fn multi_tracker_lookup_and_project_resolution_handle_collisions_and_errors() {
+    let sb = Sandbox::new();
+    let forge = Forge::start().unwrap();
+    let cloud = save_cloud(&sb, &forge, "jira-cloud-token");
+
+    let dir = sb.path("plugin-dup");
+    std::fs::create_dir_all(&dir).unwrap();
+    let bin = format!("fake_tracker{}", std::env::consts::EXE_SUFFIX);
+    std::fs::copy(crate::testutil::fake_tracker(), dir.join(&bin)).unwrap();
+    std::fs::write(
+        dir.join("plugin.toml"),
+        format!(
+            "detached = 2\nid = \"dup\"\nname = \"Linear\"\nversion = \"0.1.0\"\n\n[tracker]\nrun = [\"./{bin}\", \"--prefix\", \"DET\", \"--tag\", \"lin\"]\n"
+        ),
+    )
+    .unwrap();
+    let installed =
+        crate::plugins::install(&sb.state, &dir, &crate::plugins::Scope::Global).unwrap();
+    crate::plugins::set_on(&sb.state, &installed, true).unwrap();
+    crate::plugins::accept(&sb.state, &installed).unwrap();
+
+    // DET is owned by both Linear (DET-1) and Jira (DET-101); lookup falls through on 404.
+    let (info, detail) = crate::tracker::get_issue(&sb.state, None, None, "DET-101").unwrap();
+    assert_eq!(
+        info.source,
+        crate::tracker::TrackerSource::Jira {
+            account_id: cloud.id.clone(),
+        }
+    );
+    assert_eq!(detail.issue.key, "DET-101");
+
+    // Multiple trackers refuse an unknown project instead of silently picking the first tracker.
+    let err = crate::tracker::source_for_project(&sb.state, None, None, "ZZZ")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("Linear") && err.contains("Work Cloud"),
+        "{err}"
+    );
+
+    // When one tracker fails to list projects, source_for_project reports it instead of falling back.
+    sb.state.tokens.set(&cloud.id, "wrong-token").unwrap();
+    let err = crate::tracker::source_for_project(&sb.state, None, None, "OPS")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("Linear") && err.contains("Work Cloud") && err.contains("401"),
+        "{err}"
+    );
+
+    // With only one tracker configured, an unknown project still resolves to it.
+    remove_account(&sb.state, &cloud.id).unwrap();
+    let sole = crate::tracker::source_for_project(&sb.state, None, None, "ZZZ").unwrap();
+    assert_eq!(sole.label, "Linear");
+
+    // Jira multi-account lookup continues past 403 and 401 to find the issue on a later account.
+    let sb2 = Sandbox::new();
+    let forbidden = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = forbidden.local_addr().unwrap();
+    std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader, Write};
+        if let Ok((mut s, _)) = forbidden.accept() {
+            let _ = BufReader::new(&s)
+                .lines()
+                .map_while(std::io::Result::ok)
+                .take_while(|l| !l.is_empty())
+                .count();
+            let body = r#"{"errorMessages":["Forbidden"]}"#;
+            let _ = write!(
+                s,
+                "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    save_account(
+        &sb2.state,
+        JiraAccountInput {
+            id: None,
+            flavor: JiraFlavor::DataCenter,
+            base_url: format!("http://{addr}"),
+            email: String::new(),
+            label: "Forbidden DC".into(),
+            token: Some("tok".into()),
+        },
+    )
+    .unwrap();
+    save_cloud(&sb2, &forge, "wrong-token");
+    save_dc(&sb2, &forge, "jira-dc-token");
+
+    let ops = get_issue(&sb2.state, None, "OPS-7").unwrap();
+    assert_eq!(ops.key, "OPS-7");
+}
+
+#[test]
+fn markdown_to_adf_preserves_quotes_rules_tables_and_nested_lists() {
+    let input = "\
+> Quoted **note**
+> second line
+
+---
+
+| Col A | Col B |
+| --- | --- |
+| `a | b` | **two** |
+
+- Parent
+  - Child
+    1. Deep
+- Sibling";
+    let adf = markup::markdown_to_adf(input);
+    let blocks = adf["content"].as_array().unwrap();
+    assert_eq!(blocks.len(), 4, "{adf}");
+    assert_eq!(blocks[0]["type"], "blockquote", "{adf}");
+    assert_eq!(blocks[1]["type"], "rule", "{adf}");
+    assert_eq!(blocks[2]["type"], "table", "{adf}");
+    let rows = blocks[2]["content"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{adf}");
+    assert_eq!(rows[0]["content"][0]["type"], "tableHeader", "{adf}");
+    assert_eq!(rows[1]["content"][0]["type"], "tableCell", "{adf}");
+    assert_eq!(rows[1]["content"].as_array().unwrap().len(), 2, "{adf}");
+    assert_eq!(blocks[3]["type"], "bulletList", "{adf}");
+    let items = blocks[3]["content"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{adf}");
+    assert_eq!(items[0]["content"][1]["type"], "bulletList", "{adf}");
+    assert_eq!(
+        items[0]["content"][1]["content"][0]["content"][1]["type"], "orderedList",
+        "{adf}"
+    );
+
+    let md = markup::adf_to_markdown(&adf);
+    for want in [
+        "> Quoted **note**",
+        "second line",
+        "---",
+        "| Col A | Col B |",
+        "| `a \\| b` | **two** |",
+        "- Parent\n  - Child\n    1. Deep",
+        "\n- Sibling",
+    ] {
+        assert!(md.contains(want), "missing {want:?} in:\n{md}");
+    }
+}
+
+#[test]
+fn cloud_browser_url_is_recognized_and_trimmed_to_site() {
+    for (address, email, want) in [
+        (
+            "https://team.atlassian.net/jira/your-work",
+            "",
+            JiraFlavor::Cloud,
+        ),
+        (
+            "https://Team.Atlassian.Net/browse/DET-1?tab=1#top",
+            "",
+            JiraFlavor::Cloud,
+        ),
+        (
+            "https://evil.example/.atlassian.net",
+            "",
+            JiraFlavor::DataCenter,
+        ),
+        ("https://jira.example.com/jira/", "", JiraFlavor::DataCenter),
+    ] {
+        assert_eq!(flavor_of(address, email), want, "{address}");
+    }
+
+    let sb = Sandbox::new();
+    let cloud = save_account(
+        &sb.state,
+        JiraAccountInput {
+            id: None,
+            flavor: JiraFlavor::Cloud,
+            base_url: "https://team.atlassian.net/jira/your-work".into(),
+            email: "dev@example.com".into(),
+            label: "Cloud".into(),
+            token: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(cloud.base_url, "https://team.atlassian.net");
+
+    let dc = save_account(
+        &sb.state,
+        JiraAccountInput {
+            id: None,
+            flavor: JiraFlavor::DataCenter,
+            base_url: "https://jira.example.com/jira/".into(),
+            email: String::new(),
+            label: "DC".into(),
+            token: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(dc.base_url, "https://jira.example.com/jira");
+}

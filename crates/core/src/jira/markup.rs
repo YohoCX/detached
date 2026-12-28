@@ -639,7 +639,7 @@ fn escape_table_pipes(s: &str) -> String {
     out
 }
 
-fn is_md_separator(row: &[String]) -> bool {
+pub(super) fn is_md_separator(row: &[String]) -> bool {
     !row.is_empty()
         && row.iter().all(|c| {
             let s = c.trim();
