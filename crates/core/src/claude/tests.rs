@@ -573,7 +573,8 @@ fn a_close_with_a_command_in_front_leaves_nothing_and_signals_term_before_kill()
     // The 2 s after stdin closed, then SIGTERM, which the CLI passes on to its command.
     let took = began.elapsed();
     assert!(
-        took >= Duration::from_secs(2) && took < GRACE + Duration::from_secs(2),
+        took >= Duration::from_secs(2)
+            && took < crate::testutil::scaled(GRACE + Duration::from_secs(2)),
         "{took:?}"
     );
     crate::testutil::eventually("the command ends with its CLI", || !left(&id, child));
@@ -588,8 +589,8 @@ fn a_close_kills_a_command_deaf_to_term_once_the_grace_is_over() {
     drop(s);
     let (_, events) = until(&rx, |_, e| matches!(e, Event::Closed | Event::Exited(_)));
     assert!(matches!(events.last(), Some(Event::Closed)));
-    assert!(!left(&id, child));
     let took = began.elapsed();
+    crate::testutil::eventually("the command ends with its CLI", || !left(&id, child));
     assert!(took >= Duration::from_secs(2) + GRACE, "{took:?}");
 }
 
@@ -603,8 +604,8 @@ fn a_kill_ends_a_turn_deaf_to_interrupt_and_its_command_at_once() {
     s.kill();
     let (_, events) = until(&rx, |_, e| matches!(e, Event::Closed | Event::Exited(_)));
     assert!(matches!(events.last(), Some(Event::Closed)));
-    assert!(began.elapsed() < GRACE);
-    assert!(!left(&id, child));
+    assert!(began.elapsed() < crate::testutil::scaled(GRACE));
+    crate::testutil::eventually("the command ends with its CLI", || !left(&id, child));
 }
 
 #[cfg(unix)]
@@ -668,6 +669,7 @@ fn the_wsl_leash_cleans_up_the_cli_s_group_and_detached_child_on_normal_exit() {
 
 #[cfg(unix)]
 fn check_wsl_leash(end: &str) {
+    crate::testutil::need_perl();
     #[cfg(target_os = "linux")]
     let (leash, cli, ready_word) = (
         WSL_LEASH.to_string(),

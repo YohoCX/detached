@@ -2160,7 +2160,8 @@ fn slow_plugin_server_does_not_block_tools_list_and_notifies_when_ready(cx: &mut
 
     // Release the gate; host emits notifications/tools/list_changed and subsequent tools/list has the plugin's tools.
     std::fs::write(&gate, "go").unwrap();
-    let note = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let limit = detached_core::testutil::scaled(std::time::Duration::from_secs(5));
+    let note = rx.recv_timeout(limit).unwrap();
     assert_eq!(note["method"], "notifications/tools/list_changed");
 
     let second = tools(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));

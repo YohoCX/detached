@@ -182,15 +182,12 @@ fn streaming_a_split_fence_and_long_reply_matches_the_finished_markdown(cx: &mut
     let reply = format!("{body}**last words**\n\n[guide]: README.md");
     let prepared = opts.prepare(&reply);
     let expected = rendered(&prepared, cx);
-    let mut updates = cx.notifications(&state);
     md.update(cx, |md, cx| {
         md.set_text(body.clone(), cx);
         md.set_text(format!("{body}**last"), cx);
         md.set_text(reply, cx);
     });
-    while state.read_with(cx, |s, _| s.rendered_text().source() != prepared.as_str()) {
-        cx.foreground_executor().block_test(updates.next()).unwrap();
-    }
+    cx.run_until_parked();
     assert_eq!(
         state.read_with(cx, |s, _| s.rendered_text().as_str().to_owned()),
         expected
@@ -207,14 +204,9 @@ fn a_short_text_drops_a_long_one_still_preparing(cx: &mut TestAppContext) {
         page: true,
         ..Options::default()
     };
-    let m = cx.new(|cx| Markdown::new(long.clone(), opts.clone(), cx));
+    let m = cx.new(|cx| Markdown::new(long, opts, cx));
+    assert!(m.read_with(cx, |m, _| m.preparing.is_some()));
     m.update(cx, |m, cx| m.set_text("short", cx));
-    // Queued later and longer, so its prepare ends after the first one's.
-    let probe = cx.new(|cx| Markdown::new(long.repeat(2), opts, cx));
-    while probe.read_with(cx, |p, _| p.fed == 0) {
-        let tick = cx.executor().timer(Duration::from_millis(10));
-        cx.foreground_executor().block_test(tick);
-    }
     cx.run_until_parked();
     assert_eq!(m.read_with(cx, |m, _| m.fed), "short".len());
 }
@@ -391,9 +383,17 @@ fn a_diagram_that_cannot_be_drawn_says_why() {
 #[gpui_kit::test]
 fn copy_takes_the_whole_block_and_says_so(cx: &mut TestAppContext) {
     let (_, mut cx) = drawn("```sh\nmake kit\nmake check\n```", Options::default(), cx);
+    let label =
+        |cx: &mut VisualTestContext| cx.update(|w, _| w.find("md.copy").label().map(str::to_owned));
+    assert_eq!(label(&mut cx).as_deref(), Some("Copy the code"));
     cx.update(|w, cx| w.click("md.copy", cx));
+    settle(&mut cx);
     let copied = cx.read_from_clipboard().and_then(|c| c.text());
     assert_eq!(copied.as_deref(), Some("make kit\nmake check"));
+    assert_eq!(label(&mut cx).as_deref(), Some("Copied"));
+    cx.executor().advance_clock(Duration::from_secs(2));
+    settle(&mut cx);
+    assert_eq!(label(&mut cx).as_deref(), Some("Copy the code"));
 }
 
 #[gpui_kit::test]

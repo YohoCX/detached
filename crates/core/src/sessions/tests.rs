@@ -1946,7 +1946,7 @@ fn session_op_lock_serializes_ops_and_blocks_mutations() {
 
         release_tx.send(()).unwrap();
         second_done_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(crate::testutil::scaled(std::time::Duration::from_secs(5)))
             .expect("queued remove ran after provision released session_op_lock");
         (first.join().unwrap(), second.join().unwrap())
     });

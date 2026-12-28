@@ -1568,9 +1568,7 @@ fn a_forge_that_does_not_answer_is_not_read_again_for_a_minute() {
     let read = |n| get_mr(state, &t.repo, n);
     let slow = std::thread::scope(|s| {
         let slow = s.spawn(|| err(read(1)));
-        while t.fake.reqs().is_empty() {
-            std::thread::yield_now();
-        }
+        crate::testutil::eventually("the slow read asks", || !t.fake.reqs().is_empty());
         read(2).unwrap();
         slow.join().unwrap()
     });
