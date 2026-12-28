@@ -254,6 +254,45 @@ fn what_waits_stays_with_a_conversation_in_history_and_goes_with_a_deleted_one(
 }
 
 #[gpui::test]
+fn a_conversation_taken_back_out_of_history_has_its_place_again(cx: &mut TestAppContext) {
+    use crate::calls::{HistoryEdit, OpenChat};
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let scope = cx.read(|cx| Scope::local(Workspace::get(cx).id().unwrap().to_owned()));
+    let chat = chat_in(&f, Mode::Ask, cx);
+    send(&chat, "say first", cx);
+    done(&chat, cx);
+    let id = current(&chat, cx).read_with(cx, |s, _| s.id.clone().unwrap());
+    let n = chat.read_with(cx, |c, _| c.number);
+    let edit = HistoryEdit {
+        provider: "claude".into(),
+        repo: f.repo.clone(),
+        id: id.clone(),
+        archived: Some(true),
+    };
+    let away = cx.read(|cx| scope.edit_chat_history(cx, edit));
+    cx.foreground_executor().block_test(away).unwrap();
+    wait_until(cx, |cx| {
+        chat::placed(&scope.id().workspace, sessions::MAIN, cx).is_empty()
+    });
+    detached_core::chat_index::archive(&f.core, &id, false).unwrap();
+    // The index is read once for each, one after another, and knows of it only after the last.
+    for _ in 0..50 {
+        cx.update(crate::session::history_changed);
+    }
+    let open = OpenChat::Resume {
+        workset: sessions::MAIN.into(),
+        repo: f.repo.clone(),
+        provider: "claude".into(),
+        id,
+    };
+    let opened = cx.read(|cx| scope.open_chat(cx, open));
+    let at = cx.foreground_executor().block_test(opened).unwrap();
+    let back = cx.read(|cx| chat::by_id(scope.id(), &at.id, cx).unwrap());
+    assert_eq!(back.read_with(cx, |c, _| c.number), n);
+}
+
+#[gpui::test]
 fn a_chat_that_waits_for_a_reset_waits_again_and_goes_on(cx: &mut TestAppContext) {
     let f = boot_fake(cx, Fake::Claude);
     f.list(cx);
