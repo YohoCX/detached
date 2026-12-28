@@ -272,6 +272,33 @@ everywhere!(checks_run_where_agents_may_work, |place| {
     me.sees_no("Run all");
 });
 
+everywhere!(a_check_that_may_not_run_says_why, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| {
+        let topic = topic(sb, &["api"]);
+        let check = Definition {
+            name: gate::NAME.into(),
+            command: "true".into(),
+            agents: Agents::Start,
+            ..Definition::default()
+        };
+        let tree = &topic.trees[0];
+        processes::save(&sb.state, tree, &check).unwrap();
+        common::mark_trusted(sb, &topic.repos[0]);
+        let branch = sb.git(tree, &["branch", "--show-current"]);
+        sb.git(tree, &["remote", "add", "fork", "."]);
+        for (of, to) in [("remote", "fork"), ("merge", "refs/heads/main")] {
+            sb.git(tree, &["config", &format!("branch.{branch}.{of}"), to]);
+        }
+        of = Some(topic);
+    });
+    me.sizes(1600., 1000.);
+    me.press("Retry payments");
+    me.sees("Agents may not work here: its upstream is refs/heads/main on fork.");
+    me.sees_no("Run all");
+    me.sees_no("Run it");
+});
+
 everywhere!(work_on_no_branch_waits_until_it_is_somewhere, |place| {
     let mut of = None;
     let me = &mut Person::at(place, |sb| {
