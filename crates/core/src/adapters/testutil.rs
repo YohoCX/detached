@@ -2,10 +2,13 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use flate2::{Compression, write::GzEncoder};
+use semver::Version;
 
-use super::{Artifact, CLAUDE, CliRule, Entry, target};
+use super::{Artifact, CLAUDE, CliRule, Entry, Provider, cli_version_until, target};
+use crate::env::Env;
 use crate::hash::sha256_hex;
 use crate::update::testutil::{Server, keys};
 
@@ -164,4 +167,10 @@ pub fn fake_cli(dir: &Path, version: &str) -> PathBuf {
     #[cfg(unix)]
     std::fs::set_permissions(&cli, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     cli
+}
+
+/// The version `cli` prints; a busy macOS looks at a new script for a while before it runs.
+pub fn version_of(provider: &Provider, cli: &Path, env: &Env) -> Version {
+    let limit = crate::testutil::scaled(Duration::from_secs(60));
+    cli_version_until(provider, cli, env, Some(Instant::now() + limit)).unwrap()
 }
