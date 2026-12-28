@@ -142,6 +142,20 @@ impl Provider {
         self.modes.iter().find(|m| m.mode == want)
     }
 
+    /// The mode it works in when asked for `mode`: that one, else the nearest stricter one it has.
+    /// Any agent never asks in a `trusted` repository.
+    pub fn works_in(&self, mode: &str, trusted: bool) -> backend::Mode {
+        use backend::Mode::{Ask, Auto, Edits, Full, Plan};
+        let asked = self.parse_mode(mode).unwrap_or(Ask);
+        let has =
+            |m: &backend::Mode| self.modes.iter().any(|s| s.mode == *m) || (*m == Full && trusted);
+        [Full, Auto, Edits, Plan, Ask]
+            .into_iter()
+            .skip_while(|m| *m != asked)
+            .find(has)
+            .unwrap_or(Ask)
+    }
+
     pub fn wire_mode(&self, id: &str) -> Option<&'static str> {
         let want = self.parse_mode(id)?;
         if let Some(m) = self.modes.iter().find(|m| m.mode == want) {
@@ -388,6 +402,25 @@ impl Config {
 mod tests {
     use super::*;
     use crate::backend::{Mode, ToolKind};
+
+    #[test]
+    fn an_agent_without_a_mode_takes_the_nearest_stricter_one() {
+        let order = [Mode::Full, Mode::Auto, Mode::Edits, Mode::Plan, Mode::Ask];
+        let at = |mode: Mode| order.iter().position(|m| *m == mode);
+        for (p, trusted) in PROVIDERS.into_iter().flat_map(|p| [(p, true), (p, false)]) {
+            for asked in order {
+                let takes = p.works_in(asked.as_str(), trusted);
+                assert!(at(takes) >= at(asked), "{}: {asked:?} to {takes:?}", p.id);
+                let never_asks = asked == Mode::Full && trusted;
+                if never_asks || p.mode(asked.as_str()).is_some() {
+                    assert_eq!(takes, asked, "{}", p.id);
+                }
+            }
+        }
+        assert_eq!(CODEX.works_in("plan", true), Mode::Ask);
+        assert_eq!(CLAUDE.works_in("full", false), Mode::Auto);
+        assert_eq!(ANTIGRAVITY.works_in("full", false), Mode::Auto);
+    }
 
     #[test]
     fn provider_wire_modes_and_tool_kinds_stay_on_providers() {

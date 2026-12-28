@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use detached_core::adapters::{self, Config, PROVIDERS, Provider, default_provider};
-use detached_core::backend::{Setting, SlashCommand};
+use detached_core::backend::{Mode, Setting, SlashCommand};
 use detached_core::chat_settings::{Choices, Preset};
 use detached_core::error::{Error, Result};
 use detached_core::plugins::PluginFilter;
@@ -13,7 +13,7 @@ use serde_json::Value;
 use super::Chat;
 use crate::blocking;
 use crate::calls::ScopeId;
-use crate::session::{End, Session};
+use crate::session::{End, Session, State};
 use crate::settings::Settings;
 use crate::ui_state;
 use crate::workspace::Workspace;
@@ -72,9 +72,33 @@ impl Chat {
     }
 
     pub fn mode(&self) -> &str {
-        self.mode
-            .as_deref()
-            .unwrap_or(detached_core::backend::Mode::Auto.as_str())
+        self.mode.as_deref().unwrap_or(Mode::Auto.as_str())
+    }
+
+    /// The agent that takes the next message.
+    pub fn agent(&self) -> &'static Provider {
+        self.next.as_ref().map_or(self.provider, |n| n.provider)
+    }
+
+    /// How `agent` works: as its session says while it runs, as a refused switch leaves it.
+    pub fn way(&self, cx: &App) -> Mode {
+        let session = self.current().map(|s| s.read(cx));
+        let runs = session.filter(|s| self.mode.is_none() || !matches!(s.state, State::Ended(_)));
+        let mode = match &self.next {
+            Some(next) => next.choices.mode.as_deref(),
+            None => runs.and_then(|s| s.option("mode")).or(self.mode.as_deref()),
+        };
+        (self.agent()).works_in(mode.unwrap_or(Mode::Auto.as_str()), true)
+    }
+
+    /// The ways `agent` can be told to work: those it offers, and the one the chat came with.
+    pub fn ways(&self, cx: &App) -> Vec<Mode> {
+        let mut ways: Vec<_> = self.agent().modes.iter().map(|m| m.mode).collect();
+        let now = self.way(cx);
+        if !ways.contains(&now) {
+            ways.push(now);
+        }
+        ways
     }
 
     pub fn refresh_defaults(&mut self, cx: &mut Context<Self>) {
@@ -222,6 +246,7 @@ impl Chat {
         }
         self.seen = n;
         let trusted = trusted || self.accepted.as_ref() == Some(&p.key);
+        self.untrusted = !trusted;
         let asked_before = self.dismissed.as_ref() == Some(&p.key);
         self.review = (!trusted && !asked_before).then_some(p);
     }
@@ -269,7 +294,7 @@ impl Chat {
         let repo = self.repo.clone();
         let p = p.clone();
         self.accepted = Some(p.key.clone());
-        self.review = None;
+        (self.review, self.untrusted) = (None, false);
         let saved = blocking::run(cx, move || {
             let current = trust::project(&core.env(), Path::new(&repo))?;
             if current.key != p.key {
@@ -410,8 +435,6 @@ pub(super) fn defaults(cx: &App) -> Option<(&'static Provider, Choices)> {
 
 pub(super) fn choices(preset: &Preset, p: &Provider) -> Choices {
     let mut choices = preset.providers.get(p.id).cloned().unwrap_or_default();
-    choices.mode = choices
-        .mode
-        .and_then(|m| p.mode(&m).map(|s| s.mode.as_str().into()));
+    choices.mode = choices.mode.map(|m| p.works_in(&m, false).as_str().into());
     choices
 }

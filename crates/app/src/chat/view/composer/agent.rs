@@ -2,7 +2,6 @@
 
 use std::rc::Rc;
 
-use detached_core::adapters::ModeSpec;
 use detached_core::backend::{Mode, Setting};
 use detached_core::chat_settings::Preset;
 use gpui_kit::{App, IntoElement, SharedString, WeakEntity, Window};
@@ -27,16 +26,13 @@ fn plain(mode: Mode) -> bool {
     WORKS.iter().any(|(works, ..)| works.mode() == mode)
 }
 
-fn how(mode: Mode) -> (&'static str, &'static str) {
+fn about(mode: Mode) -> &'static str {
     match mode {
-        Mode::Auto => (WORKS[0].1, WORKS[0].2),
-        Mode::Ask => (WORKS[1].1, WORKS[1].2),
-        Mode::Full => ("Never asks", "runs everything without asking"),
-        Mode::Edits => ("Edits by itself", "asks before commands"),
-        Mode::Plan => (
-            "Plans first",
-            "shows a plan, changes nothing until you agree",
-        ),
+        Mode::Auto => WORKS[0].2,
+        Mode::Ask => WORKS[1].2,
+        Mode::Full => "runs everything without asking",
+        Mode::Edits => "asks before commands",
+        Mode::Plan => "shows a plan, changes nothing until you agree",
     }
 }
 
@@ -117,24 +113,6 @@ impl ChatView {
         })
     }
 
-    /// The session's own mode once it says one: a refused switch leaves it as it was.
-    fn mode(&self, cx: &App) -> &'static ModeSpec {
-        let chat = self.session.read(cx);
-        if let Some(next) = chat.next() {
-            let mode = next
-                .choices
-                .mode
-                .as_deref()
-                .and_then(|m| next.provider.mode(m));
-            return mode.unwrap_or(&next.provider.modes[0]);
-        }
-        let s = chat.current().map(|s| s.read(cx));
-        s.and_then(|s| s.option("mode"))
-            .and_then(|m| chat.provider.mode(m))
-            .or_else(|| chat.provider.mode(chat.mode()))
-            .unwrap_or(&chat.provider.modes[0])
-    }
-
     pub(super) fn attach_button(&self, cx: &gpui_kit::Context<Self>) -> impl IntoElement + use<> {
         icon_button("chat.attach", kit::basis::Icon::Plus, "Add files").on_click(cx.listener(
             |_, _, window, cx| {
@@ -159,8 +137,8 @@ impl ChatView {
     }
 
     pub(super) fn how_button(&self, cx: &App) -> impl IntoElement + use<> {
-        let mode = self.mode(cx);
-        let (name, about) = how(mode.mode);
+        let mode = self.session.read(cx).way(cx);
+        let (name, about) = (mode.name(), about(mode));
         let me = self.me.clone();
         pick("chat.mode", name)
             .tip(format!("{name} — {about}"))
@@ -171,20 +149,23 @@ impl ChatView {
     }
 
     fn how_menu(&self, cx: &App) -> Menu {
-        let (provider, mode) = (self.session.read(cx).provider, self.mode(cx));
-        let row = |m: &ModeSpec| {
-            let value = m.mode.as_str();
-            let (name, about) = how(m.mode);
+        let chat = self.session.read(cx);
+        let now = chat.way(cx);
+        let row = |mode: Mode| {
+            let value = mode.as_str();
             let me = self.me.clone();
-            item(SharedString::from(format!("chat.mode.{value}")), name)
-                .about(about)
-                .checked(m.mode == mode.mode)
-                .on_click(move |window, cx| {
-                    let mode = ChatAction::Setting(Setting::Mode(value.into()));
-                    act(&me, mode, window, cx);
-                })
+            item(
+                SharedString::from(format!("chat.mode.{value}")),
+                mode.name(),
+            )
+            .about(about(mode))
+            .checked(mode == now)
+            .on_click(move |window, cx| {
+                let mode = ChatAction::Setting(Setting::Mode(value.into()));
+                act(&me, mode, window, cx);
+            })
         };
-        let (two, finer): (Vec<_>, Vec<_>) = provider.modes.iter().partition(|m| plain(m.mode));
+        let (two, finer): (Vec<_>, Vec<_>) = chat.ways(cx).into_iter().partition(|m| plain(*m));
         let menu = two.into_iter().map(row).fold(menu(), Menu::item);
         match finer.is_empty() {
             true => menu,

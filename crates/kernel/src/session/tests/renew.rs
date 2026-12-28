@@ -1,8 +1,9 @@
 //! A chat moves to a newer agent under the same conversation.
 
-use detached_core::adapters::{Catalog, CliRule, Version};
+use detached_core::adapters::{ANTIGRAVITY, Catalog, CliRule, Provider, Version};
 use detached_core::backend::Setting;
 
+use super::claude::untrust;
 use super::*;
 use crate::agents::{Agents, Edit};
 use crate::calls::Machine;
@@ -296,4 +297,47 @@ fn an_acp_chat_moves_to_the_adapter_installed_since(cx: &mut TestAppContext) {
         new.read_with(cx, |s, _| s.version.clone()).as_deref(),
         Some("1.0.1")
     );
+}
+
+#[gpui::test]
+fn the_next_agent_keeps_the_mode_or_takes_a_stricter_one(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Acp);
+    let on = |c: &mut Config| c.antigravity = true;
+    f.core.change_block(BLOCK, on).unwrap();
+    cx.update(crate::settings::refresh);
+    wait_until(cx, |cx| chat::provider_config(cx).shows(&ANTIGRAVITY));
+    let chat = chat_in(&f, Mode::Full, cx);
+    send(&chat, "say hi", cx);
+    done(&chat, cx);
+    let goes_on = |p: &'static Provider, cx: &mut TestAppContext| {
+        chat.update(cx, |c, cx| {
+            assert!(c.go_on_with(p, cx), "{}", p.id);
+            assert!(c.ways(cx).contains(&c.way(cx)));
+            c.way(cx)
+        })
+    };
+    for p in [&CLAUDE, &ANTIGRAVITY, &CODEX] {
+        assert_eq!(goes_on(p, cx), Mode::Full, "{}", p.id);
+    }
+    untrust(&f);
+    chat.update(cx, |c, cx| c.check_trust(cx));
+    wait_until(cx, |cx| chat.read(cx).review.is_some());
+    for (p, who) in [(&CLAUDE, "Claude"), (&ANTIGRAVITY, "Antigravity")] {
+        assert_eq!(goes_on(p, cx), Mode::Auto);
+        let told = format!("{who} does not offer “Never asks” here. It goes on with “On its own”.");
+        let s = current(&chat, cx);
+        assert!(s.read_with(cx, |s, _| lines(&s.items).contains(&told)));
+        goes_on(&CODEX, cx);
+    }
+}
+
+#[gpui::test]
+fn a_mode_picked_while_the_agent_is_gone_is_shown(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    send(&chat, "die", cx);
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Failed);
+    let plan = Setting::Mode(Mode::Plan.as_str().into());
+    chat.update(cx, |c, cx| c.set(plan, cx)).unwrap();
+    assert_eq!(chat.read_with(cx, |c, cx| c.way(cx)), Mode::Plan);
 }

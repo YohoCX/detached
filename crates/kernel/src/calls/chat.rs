@@ -619,7 +619,7 @@ fn apply(chat: &mut Chat, action: ChatAction, cx: &mut gpui::Context<Chat>) -> R
                 return Err(error("The chat is in a terminal"));
             }
             if let Setting::Mode(mode) = &setting
-                && chat.provider.mode(mode).is_none()
+                && (chat.agent().parse_mode(mode)).is_none_or(|m| !chat.ways(cx).contains(&m))
             {
                 return Err(error("This agent does not support that mode"));
             }

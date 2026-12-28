@@ -86,9 +86,15 @@ impl Chat {
             return false;
         };
         self.next = (p.id != self.provider.id).then(|| {
-            let mode = self.provider.parse_mode(self.mode());
+            let was = self.way(cx);
+            let mode = p.works_in(was.as_str(), !self.untrusted);
+            if mode != was {
+                let (who, was, now) = (p.short_name, was.name(), mode.name());
+                let note = format!("{who} does not offer “{was}” here. It goes on with “{now}”.");
+                s.update(cx, |s, _| s.note(note));
+            }
             let mut choices = choices(&Preset::read(Settings::get(cx)), p);
-            choices.mode = mode.map(|m| m.as_str().into());
+            choices.mode = Some(mode.as_str().into());
             Next {
                 provider: p,
                 choices,

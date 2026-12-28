@@ -407,6 +407,8 @@ pub(super) fn start(
         .or(workspace)
         .or_else(|| knowledge::workspace_of(core, Path::new(&spec.repo)));
     if spec.kind == backend::Kind::Chat {
+        let mode = spec.provider.works_in(&spec.mode, spec.trusted);
+        spec.mode = mode.as_str().into();
         knowledge::require_writable(core, Path::new(&spec.repo))?;
         if let Some(ws) = ws.as_deref() {
             spec.knowledge = knowledge::repos(core, ws)

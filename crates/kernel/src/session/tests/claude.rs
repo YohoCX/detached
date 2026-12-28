@@ -28,7 +28,7 @@ fn flag<'a>(argv: &'a [String], name: &str) -> Option<&'a str> {
 }
 
 /// Makes the repo's settings an item to trust: a hook.
-fn untrust(f: &Fixture) {
+pub(super) fn untrust(f: &Fixture) {
     let hook = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"./x.sh"}]}]}}"#;
     std::fs::create_dir_all(Path::new(&f.repo).join(".claude")).unwrap();
     std::fs::write(Path::new(&f.repo).join(".claude/settings.json"), hook).unwrap();
@@ -95,6 +95,18 @@ fn the_setting_sources_follow_the_kind_and_the_trust_and_no_spawn_goes_without_t
     // The trusted repo's hooks load under project; only its MCP servers do not.
     assert_eq!(sources(Kind::Chat, cx), (some("user,project,local"), true));
     assert!(!f.core.data_dir.join("private").exists());
+}
+
+#[gpui::test]
+fn it_never_runs_without_asking_in_a_repository_not_trusted(cx: &mut TestAppContext) {
+    let f = boot(cx, &[]);
+    untrust(&f);
+    let mut spec = f.spec(Kind::Chat);
+    spec.mode = Mode::Full.as_str().into();
+    let s = open_spec(spec, None, cx);
+    assert_eq!(turn(&s, "model", cx), "default auto");
+    let told = "Asked for Full access, the session runs in Auto.";
+    assert!(s.read_with(cx, |s, _| lines(&s.items).contains(&told.into())));
 }
 
 /// The skills among the commands: the CLI's own three come first.

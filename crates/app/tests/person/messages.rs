@@ -284,6 +284,39 @@ everywhere!(another_agent_goes_on_with_a_chat, |place| {
     me.sees_no("What the mission remembers");
 });
 
+everywhere!(the_way_of_working_goes_with_the_chat, |place| {
+    let me = &mut begins_over(place, TALK, "{}", |sb, _| common::codex(sb));
+    me.sees("Payments wait");
+    me.comes_to_rest();
+    picks_codex(me);
+    me.press("On its own");
+    me.sees_no("Plans first");
+    me.press("Never asks");
+    me.says("Look\nacp: model");
+    me.hears("gpt-5.5 agent-full-access");
+    me.comes_to_rest();
+    me.press("GPT-5.5");
+    me.press("Agent");
+    me.press("Claude Agent");
+    me.sees("Claude goes on from your next message");
+    me.press("Never asks");
+    me.sees("Plans first");
+    me.key("escape");
+    me.says("And now?\nfake: model");
+    me.hears("default bypassPermissions");
+    me.comes_to_rest();
+    me.restarts();
+    me.goes_to("Retry payments");
+    me.press("Never asks");
+    me.press("Plans first");
+    me.sees_no("Never asks");
+    picks_codex(me);
+    me.sees("Codex does not offer “Plans first” here. It goes on with “Step by step”.");
+    me.says("And you?\nacp: model");
+    me.hears("gpt-5.5 read-only");
+    me.sees("Step by step");
+});
+
 everywhere!(what_is_said_while_the_agent_changes_is_kept, |place| {
     let me = &mut begins_over(place, TALK, "{}", |sb, _| common::codex(sb));
     me.sees("Payments wait");

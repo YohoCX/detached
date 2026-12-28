@@ -17,12 +17,12 @@ use crate::who::models_by_use;
 pub(super) const WORKS: [(Works, &str, &str); 2] = [
     (
         Works::OnItsOwn,
-        "On its own",
+        Works::OnItsOwn.mode().name(),
         "asks only before what is dangerous",
     ),
     (
         Works::StepByStep,
-        "Step by step",
+        Works::StepByStep.mode().name(),
         "asks before each change and command",
     ),
 ];

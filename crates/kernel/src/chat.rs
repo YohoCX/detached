@@ -109,6 +109,8 @@ pub struct Chat {
     /// The key of the settings put off or trusted here, whatever their bytes.
     dismissed: Option<String>,
     accepted: Option<String>,
+    /// The repo's own settings were read and are not trusted.
+    untrusted: bool,
     /// Checks begun, and the latest whose answer is shown: an older one may finish later.
     checks: u64,
     seen: u64,
@@ -181,6 +183,7 @@ impl Chat {
             review: None,
             dismissed: None,
             accepted: None,
+            untrusted: false,
             checks: 0,
             seen: 0,
             remembered: None,

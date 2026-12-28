@@ -184,6 +184,7 @@ of [the screens](SCREENS.md).
 - What one types in a mission gone to, or on a machine in reach again, is for its agent: `person::messages::what_is_typed_in_a_mission_gone_to_is_for_its_agent`, `person::machines::one_writes_on_when_the_machine_is_back`
 - What is said stands once in its chat and is answered, whatever happens on the way: `person::walks::what_is_said_is_said_once_and_answered`
 - Another agent goes on with a running chat, and both conversations are there after a restart: `person::messages::another_agent_goes_on_with_a_chat`
+- The way of working goes along to the next agent, or a stricter one that the chat names: `person::messages::the_way_of_working_goes_with_the_chat`
 - Until the next message the agent of a chat takes it back: `person::messages::the_agent_of_a_chat_takes_it_back`
 - The model, an older one too, and the effort are changed: `person::composer::the_choices_of_a_chat_are_kept`, `person::composer::a_way_the_model_does_not_know_is_told_and_comes_back`
 - How full the context is is always seen: `person::composer::the_box_says_how_full_the_agent_is_and_what_is_left`

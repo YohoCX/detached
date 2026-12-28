@@ -62,6 +62,17 @@ impl Mode {
         }
     }
 
+    /// What the screen calls it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Mode::Auto => "On its own",
+            Mode::Edits => "Edits by itself",
+            Mode::Plan => "Plans first",
+            Mode::Ask => "Step by step",
+            Mode::Full => "Never asks",
+        }
+    }
+
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "auto" => Some(Mode::Auto),
