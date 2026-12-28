@@ -140,7 +140,7 @@ fn unconfigured(repo: &Path) -> Error {
     Error::Other(why)
 }
 
-/// Runs the checkout's agent-enabled check and saves its redacted output.
+/// Runs the checkout's check for an agent and saves its redacted output.
 pub fn run(state: &AppState, repo: &Path, op: u64) -> Result<Report> {
     state.op(op, |cancel| {
         run_check(state, repo, cancel, true, None, None)
@@ -200,10 +200,8 @@ fn run_check(
         .ok_or_else(|| unconfigured(repo))?
         .def
         .map_err(|e| Error::Other(format!("{NAME}: {e}")))?;
-    if agent && def.agents != Agents::Start {
-        return Err(Error::Other(
-            "The check process must let agents start it.".into(),
-        ));
+    if agent {
+        def.allows(Agents::Start)?;
     }
     fs::create_dir_all(&dir)?;
     let latest = dir.join("latest.json");
@@ -343,11 +341,7 @@ pub fn log(state: &AppState, repo: &Path, id: &str, offset: u64) -> Result<LogPa
     }) {
         return Err(Error::Other("Invalid check log id.".into()));
     }
-    if get(state, repo, NAME)?.agents < Agents::Read {
-        return Err(Error::Other(
-            "The check process must let agents read its log.".into(),
-        ));
-    }
+    get(state, repo, NAME)?.allows(Agents::Read)?;
     let path = log_dir(state, repo)?.join(id);
     if !path.symlink_metadata()?.is_file() {
         return Err(Error::Other("The check log is not a regular file.".into()));
@@ -578,7 +572,7 @@ mod tests {
             check()
                 .unwrap_err()
                 .to_string()
-                .contains("let agents start")
+                .contains("The owner closed check to agents")
         );
         assert!(!marker.exists());
 
@@ -679,7 +673,7 @@ mod tests {
         }
         assert_eq!(pages, full);
         assert!(log(&sb.state, &repo, "../settings.json", 0).is_err());
-        def.agents = Agents::Off;
+        def.agents = Agents::Closed;
         save(&sb.state, &repo, &def).unwrap();
         assert!(log(&sb.state, &repo, &check.log_id, 0).is_err());
     }

@@ -255,7 +255,7 @@ fn main_of(core: &AppState, run: &Run) -> Result<Option<String>> {
 #[derive(Debug, PartialEq)]
 pub enum Check {
     Passed,
-    /// The repository has no check that agents may start.
+    /// The repository has no check, or one closed to agents.
     None,
     Failed {
         summary: String,
@@ -410,7 +410,7 @@ pub fn deliver(
         match land(core, run, &sha)? {
             Landed::Yes if checked == Check::None => {
                 return Ok(Delivery::Done(format!(
-                    "{summary}\nNot checked: the repository has no check that agents may start."
+                    "{summary}\nNot checked: the repository has no check that agents may run."
                 )));
             }
             Landed::Yes => return Ok(Delivery::Done(summary)),

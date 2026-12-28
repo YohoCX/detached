@@ -142,7 +142,6 @@ everywhere!(a_process_gets_the_values_of_its_environment, |place| {
     me.press("Environment profile");
     me.press("dev");
     me.press("Save");
-    me.press("Start and stop");
     me.sees("outside their sandbox");
     me.sees("dev: PORT, TOKEN");
     me.press("Start");
@@ -202,3 +201,46 @@ fn a_definition_that_goes_or_breaks_takes_no_stop_along() {
     me.press("Retry");
     me.sees("A process is a command this repository runs");
 }
+
+/// What an agent does with the process `web`.
+fn act(op: &str) -> String {
+    format!(r#"act {{"action": "proc", "args": {{"op": "{op}", "name": "web"}}}}"#)
+}
+
+const READS: &str = "query { workspace { repos { processes { name log } } } }";
+
+everywhere!(
+    an_agent_runs_every_process_a_person_did_not_close,
+    |place| {
+        let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+        opens(me);
+        me.press("New process");
+        me.types("web");
+        me.goes_into("Command");
+        me.types(SERVES);
+        me.press_by("Save", "More");
+        me.goes_into("Ready when it prints");
+        me.types("listening");
+        me.press("Save");
+        me.sees("Stopped");
+        me.key("secondary-n");
+        me.types(&format!(
+            "Look at the server\nfake: {}; say Begun",
+            act("start")
+        ));
+        me.key("enter");
+        me.sees("An agent started the process web");
+        me.key("secondary-6");
+        me.sees("ready");
+        me.press_field("Message");
+        me.says(&format!("Read it\nfake: {READS}; say Read"));
+        me.hears("Read");
+        me.sees(r#""log":"listening on 3000"#);
+        opens(me);
+        me.press("Everything");
+        me.goes_to("Look at the server");
+        me.says(&format!("Again\nfake: {}; say Tried", act("restart")));
+        me.hears("Tried");
+        me.sees("The owner closed web to agents");
+    }
+);

@@ -255,7 +255,7 @@ pub struct Done {
     pub note: Option<String>,
 }
 
-/// Starts, stops or restarts a defined process, where its definition lets agents.
+/// Starts, stops or restarts a defined process that its owner did not close to agents.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProcAct {
     pub op: Op,

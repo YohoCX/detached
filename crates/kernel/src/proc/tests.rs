@@ -183,7 +183,7 @@ fn the_host_process_keeps_its_run_and_log_through_a_dropped_subscription(
     assert!(host.read(|cx| get(cx, &repo, "web").is_none()));
 }
 
-/// The kernel on a repo with `slow`, which runs `command` and lets agents start it.
+/// The kernel on a repo with `slow`, which runs `command` which is open to agents.
 #[cfg(unix)]
 fn slow(cx: &mut gpui::TestAppContext, command: &str) -> (tempfile::TempDir, String) {
     let dir = crate::boot(cx);
@@ -342,7 +342,7 @@ fn an_agent_s_restart_does_not_launch_once_its_grant_is_revoked(cx: &mut gpui::T
     def.agents = Agents::Read;
     processes::save(&core, Path::new(&repo), &def).unwrap();
     let refused = done(cx, restarted).unwrap_err().to_string();
-    assert!(refused.contains("does not let agents"), "{refused}");
+    assert!(refused.contains("closed slow to agents"), "{refused}");
     assert!(!alive(marker) && !running(cx, &repo));
 }
 

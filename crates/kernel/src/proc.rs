@@ -547,25 +547,15 @@ pub(crate) fn edit(cx: &mut App, scope: &ScopeId, repo: String, edit: Edit) -> T
     )
 }
 
-/// Whether `name`'s definition lets agents start, stop and restart it.
+/// Whether agents may start, stop and restart `name`.
 fn allowed(cx: &App, repo: &str, name: &str) -> Task<Result<()>> {
     let (core, repo, name) = (crate::core(cx).clone(), repo.to_string(), name.to_string());
     blocking::run(cx, move || {
-        granted(&processes::get(&core, Path::new(&repo), &name)?)
+        processes::get(&core, Path::new(&repo), &name)?.allows(Agents::Start)
     })
 }
 
-fn granted(def: &processes::Definition) -> Result<()> {
-    match def.agents {
-        Agents::Start => Ok(()),
-        _ => Err(Error::Other(format!(
-            "The definition of {} does not let agents start, stop or restart it.",
-            def.name
-        ))),
-    }
-}
-
-/// Starts `name` of `repo` from its definition; `agent` first checks that it lets agents. A stop
+/// Starts `name` of `repo` from its definition; for an `agent` only when nobody closed it. A stop
 /// meanwhile cancels it, and a run that is stopping refuses it.
 pub fn start(cx: &mut App, repo: &str, name: &str, agent: bool) -> Task<Result<()>> {
     start_with(cx, None, repo, name, agent, false)
@@ -678,7 +668,7 @@ fn detached<R: 'static>(
 }
 
 /// Spawns the run, unless a stop came since `since` or a run is still there or stopping. For an
-/// `agent` the definition it launches must still let agents.
+/// `agent` the definition it launches must still be open.
 fn run(
     cx: &mut App,
     p: &Entity<Proc>,
@@ -717,7 +707,7 @@ fn run(
     let started = blocking::run(cx, move || {
         let def = processes::get(&core, Path::new(&repo), &name)?;
         if agent {
-            granted(&def)?;
+            def.allows(Agents::Start)?;
         }
         let output = move |o| {
             if sink.lock().unwrap().push(o) {

@@ -137,8 +137,8 @@ playbooks named `<plugin-id>:<name>`. Add `repo: "<checkout path>"` for the repo
 ```json
 {"action": "watch", "args": {"repo": "<repo path>", "process": "dev"}}
 ```
-Only a process whose `agents` is START can be started, stopped or restarted (`op`: `start`,
-`stop`, `restart`); stopping one that your mission did not start asks the owner. It belongs to
+`op` is `start`, `stop` or `restart`, for every defined process whose `agents` is START, as it is unless
+its owner closed it; stopping one that your mission did not start asks the owner. It belongs to
 Detached, so it outlives a restart of your chat: run servers and long builds this way. `watch` puts one message in your inbox once it is ready, exits or fails.
 
 ### Define a process to run
@@ -146,16 +146,16 @@ Detached, so it outlives a restart of your chat: run servers and long builds thi
 {"action": "define", "args": {"repo": "<repo path>", "name": "dev", "command": "npm run dev", "ready": "listening on"}}
 ```
 Creates or replaces the definition `name`; `folder` (relative to the repo) and `profile` (an env
-profile) are optional. A new one has agents START, so `proc` starts it next, unless the repo shares
+profile) are optional. `proc` starts a new one next, unless the repo shares
 its processes and the owner has to accept it first. The owner confirms it unless you are in Auto or
 Full mode; a `profile` waits for the owner in every mode, as it gives the process secrets.
-A process its owner set to OFF or READ is refused.
+One its owner closed (`agents` READ or CLOSED) is refused.
 
 ### Read a process's log
 ```graphql
 { repo(path: "<repo path>") { processes { name state log(last: 200) } } }
 ```
-`log` is null with an error where `agents` is OFF; 100 lines by default.
+`log` is null with an error where `agents` is CLOSED; 100 lines by default.
 
 ### Run the repo's check and read the failure
 ```json
@@ -166,7 +166,7 @@ Waits for the `check` process and returns `passed`, `exitCode`, `summary` and `l
 ```graphql
 { repo(path: "<checkout path>") { gateLog(id: "<log id>", offset: 0) { text nextOffset } } }
 ```
-Needs a checkout in your scope where the owner lets agents work, a `check` with agents START, and a running turn; one at a time.
+Needs a checkout in your scope where the owner lets agents work, a `check` its owner did not close, and a running turn; one at a time.
 
 ### Hear when CI ends
 ```json

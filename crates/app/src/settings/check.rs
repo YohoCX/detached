@@ -141,8 +141,7 @@ impl Check {
         let spec = CheckSpec {
             command,
             folder,
-            profile: self.current(cx).0.and_then(|s| s.profile),
-            agents: Agents::Start,
+            ..self.current(cx).0.unwrap_or_default()
         };
         let workspace = self.scope.id().workspace.clone();
         let edit = match &self.target {
@@ -279,7 +278,7 @@ impl Render for Check {
                 Tone::Dim,
             ),
             Some(spec) if spec.agents != Agents::Start => (
-                format!("{}, but agents may not start it", spec.command),
+                format!("{}, but you closed it to agents", spec.command),
                 Tone::Waits,
             ),
             Some(spec) => (spec.command.clone(), Tone::Dim),

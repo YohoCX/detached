@@ -1351,7 +1351,7 @@ fn define_in_mode(mode: Mode, cx: &mut TestAppContext) {
     }
     assert!(decide("env", json!({"profile": "qa"}), Answer::Rejected, cx).contains("Declined"));
     assert_eq!(bytes("env"), [None, None]);
-    for (name, agents) in [("db", Agents::Off), ("logs", Agents::Read)] {
+    for (name, agents) in [("db", Agents::Closed), ("logs", Agents::Read)] {
         let def = Definition {
             name: name.into(),
             command: "owner-command".into(),
@@ -1361,7 +1361,7 @@ fn define_in_mode(mode: Mode, cx: &mut TestAppContext) {
         processes::save(&f.core, repo, &def).unwrap();
         let before = bytes(name);
         let from = chat.read_with(cx, |s, _| s.items.len());
-        assert!(turn(&chat, &define(name, json!({})), cx).contains("out of agents' reach"));
+        assert!(turn(&chat, &define(name, json!({})), cx).contains("The owner closed"));
         assert_eq!(bytes(name), before);
         assert!(chat.read_with(cx, |s, _| {
             !s.items[from..]

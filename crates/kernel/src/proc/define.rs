@@ -66,7 +66,7 @@ pub(crate) fn define(
                 && access != Agents::Start
             {
                 return Err(format!(
-                    "{name} in {repo_path} has {access:?} access. Its owner keeps it out of agents' reach."
+                    "The owner closed {name} in {repo_path} to agents, so it stays as it is."
                 ));
             }
             let tool = card(&act, &shown);

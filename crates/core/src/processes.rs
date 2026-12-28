@@ -26,15 +26,16 @@ pub use crate::redact::REDACTED;
 pub(crate) use crate::redact::{redact_str, redactions};
 use lines::Lines;
 
-/// What agents may do with a process.
+/// What is left to agents of a process: all of it until a person closes it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Agents {
-    #[default]
-    Off,
+    Closed,
     /// Read its log.
     Read,
-    /// Also start, stop and restart it.
+    /// Also start, stop and restart it. Up to 0.11.3 "off" stood in every file nobody had set.
+    #[default]
+    #[serde(alias = "off")]
     Start,
 }
 
@@ -53,6 +54,23 @@ pub struct Definition {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ready: Option<String>,
     pub agents: Agents,
+}
+
+impl Definition {
+    /// Refuses agents what a person closed to them.
+    pub fn allows(&self, agents: Agents) -> Result<()> {
+        if self.agents >= agents {
+            return Ok(());
+        }
+        let what = match agents {
+            Agents::Start => "start, stop or restart it",
+            _ => "read its log",
+        };
+        Err(Error::Other(format!(
+            "The owner closed {} to agents: they may not {what}.",
+            self.name
+        )))
+    }
 }
 
 /// Why a definition cannot run. Other machines read it as its words.
@@ -724,6 +742,25 @@ mod tests {
             results => panic!("expected one creation and one name conflict: {results:?}"),
         };
         assert_eq!(get(state, &repo, "dev").unwrap(), winner);
+    }
+
+    #[test]
+    fn a_process_is_open_to_agents_until_a_person_closes_it() {
+        for (line, agents) in [
+            ("", Agents::Start),
+            // What 0.11.3 wrote without being asked.
+            ("agents = \"off\"", Agents::Start),
+            ("agents = \"start\"", Agents::Start),
+            ("agents = \"read\"", Agents::Read),
+            ("agents = \"closed\"", Agents::Closed),
+        ] {
+            let def: Definition = toml::from_str(&format!("command = \"make\"\n{line}")).unwrap();
+            assert_eq!(def.agents, agents, "{line}");
+            let again = toml::from_str::<Definition>(&toml::to_string(&def).unwrap());
+            assert_eq!(again.unwrap(), def, "{line}");
+            assert_eq!(def.allows(Agents::Start).is_ok(), agents == Agents::Start);
+            assert_eq!(def.allows(Agents::Read).is_ok(), agents != Agents::Closed);
+        }
     }
 
     #[test]

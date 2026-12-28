@@ -105,7 +105,7 @@ enum ChangeKind { ADDED MODIFIED DELETED RENAMED CONFLICTED UNTRACKED }
 enum MrState { OPENED MERGED CLOSED }
 enum SessionState { IDLE RUNNING WAITING ENDED }
 enum SkillSource { LOCAL SHARED PROJECT PLUGIN USER AGENTS }
-enum ProcessAccess { OFF READ START }
+enum ProcessAccess { START READ CLOSED }  # START unless its owner closed it
 enum ProcessState { STOPPED STARTING RUNNING EXITED FAILED }
 type PlaybookInfo { name: String!  source: PlaybookSource!  plugin: String  title: String }
 enum PlaybookSource { LOCAL SHARED PLUGIN BUILTIN }

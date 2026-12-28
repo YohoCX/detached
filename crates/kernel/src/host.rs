@@ -113,8 +113,8 @@ impl Identity {
         }
     }
 
-    /// A session's by its kind: the chat reads as the owner, runs processes where their definitions
-    /// let agents, messages its group, watches and starts a Council.
+    /// A session's by its kind: the chat reads as the owner, runs the processes nobody
+    /// closed to agents, messages its group, watches and starts a Council.
     pub fn of(kind: Kind, repo: &str) -> Identity {
         match kind {
             Kind::Chat => Identity {
@@ -746,10 +746,8 @@ fn proc_snap(cx: &App, repo: &str, e: &Entry) -> Option<ProcSnap> {
         state,
         exit,
         ready: run.is_some_and(|p| p.ready),
-        log: (def.agents >= Agents::Read).then(|| match run {
-            Some(p) => p.log.iter().cloned().collect(),
-            None => vec![],
-        }),
+        log: (def.allows(Agents::Read).map_err(|e| e.to_string()))
+            .map(|()| run.map_or(vec![], |p| p.log.iter().cloned().collect())),
     })
 }
 

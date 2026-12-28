@@ -486,7 +486,7 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     ("Process", "command", |_, n, _| val(&n.proc().command)),
     ("Process", "agents", |_, n, _| {
         val(match n.proc().agents {
-            Agents::Off => "OFF",
+            Agents::Closed => "CLOSED",
             Agents::Read => "READ",
             Agents::Start => "START",
         })
@@ -496,10 +496,7 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     ("Process", "ready", |_, n, _| val(n.proc().ready)),
     ("Process", "log", |_, n, a| {
         let p = n.proc();
-        let log = p
-            .log
-            .as_ref()
-            .ok_or_else(|| format!("{}'s definition does not let agents read its log.", p.name))?;
+        let log = p.log.as_ref().map_err(Clone::clone)?;
         let last = int(a, "last").map_or(LOG_LINES, |l| l.max(0) as usize);
         val(log[log.len().saturating_sub(last)..].join("\n"))
     }),

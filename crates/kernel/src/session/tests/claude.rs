@@ -631,11 +631,11 @@ fn a_process_reaches_agents_by_its_level_and_its_profile_values_never_leave(
     let refused = call(&chat, "detached_act", act("start"), cx);
     assert_eq!(refused["isError"], true, "{refused}");
 
-    define(Agents::Off, 3000);
+    define(Agents::Closed, 3000);
     let out = read(cx);
     assert_eq!(out["data"]["repo"]["processes"][0]["log"], Value::Null);
     let said = out["errors"][0]["message"].as_str().unwrap();
-    assert!(said.contains("does not let agents read"), "{said}");
+    assert!(said.contains("may not read its log"), "{said}");
 
     define(Agents::Start, 3001);
     let participant = open(&f, Kind::Untrusted, cx);

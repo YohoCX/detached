@@ -302,6 +302,7 @@ of [the screens](SCREENS.md).
 - Words are found in a terminal: `person::shells::what_a_shell_wrote_is_found_and_copied`
 - A terminal of another machine goes on where the line broke: `person::shells::a_shell_of_a_machine_goes_on_where_the_line_broke`
 - A process is started, watched and stopped: `person::processes::a_process_is_defined_run_and_deleted`
+- Agents run and read every process until a person closes it to them: `person::processes::an_agent_runs_every_process_a_person_did_not_close`
 - What the agents used is read by period and saved as a table: `person::usage::what_agents_used_is_counted_for_a_time_and_saved`
 - The prices the use is counted by are set: `person::usage::usage_is_counted_by_the_prices_one_sets`
 - The docs of a repository are listed and searched: `person::knowledge::docs_are_read_by_their_sections`
