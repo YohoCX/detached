@@ -3,7 +3,7 @@ crates/app/src/council/flow.rs layout 169
 crates/app/src/council/timeline.rs layout 137
 crates/app/src/forge/job_log.rs fetch 127
 crates/app/src/main.rs main 183
-crates/app/src/remote.rs install_inner 143
+crates/app/src/remote.rs install_inner 141
 crates/app/src/remote/ports.rs start_inner 198
 crates/app/src/terminal/view.rs render 135
 crates/core/src/claude.rs ended 121
