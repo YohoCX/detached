@@ -47,8 +47,6 @@ fn landed(this: &mut Patch, cx: &mut Context<Patch>) {
     this.landed(cx);
 }
 
-pub(crate) const ONLY_MODE: &str = "Only its mode changed";
-
 /// The lines of a patch before those of the file.
 fn head(patch: &str) -> impl Iterator<Item = &str> {
     patch.lines().take_while(|line| !line.starts_with("@@"))

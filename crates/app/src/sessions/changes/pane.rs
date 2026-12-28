@@ -18,7 +18,7 @@ use kit::tokens::{height, space};
 
 use super::notes::{self, Anchor};
 use crate::actions::Run;
-use crate::files::{Landed, ONLY_MODE, Patch, Pictures, Shown};
+use crate::files::{Landed, Patch, Pictures, Shown};
 use crate::panel;
 
 struct Draft {
@@ -197,7 +197,7 @@ impl Pane {
                     .tooltip(tip(place.clone()))
                     .child(small(place).dim().elides_middle()),
             )
-            .children(same.then(|| small(ONLY_MODE).faint()))
+            .children(same.then(|| small("Only its mode or line endings changed").faint()))
             .children(edit)
             .child(
                 icon_button("changes.whole", Icon::External, "Open in a tab of its own").on_click(

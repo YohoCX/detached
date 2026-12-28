@@ -227,7 +227,9 @@ everywhere!(a_change_of_no_line_is_said_in_words, |place| {
     me.press("empty.txt");
     me.sees("A new empty file.");
     me.press("run.sh");
-    me.sees("Only its mode changed");
+    me.sees("Only its mode or line endings changed");
+    me.press("Open in a tab of its own");
+    me.sees("No lines changed");
 });
 
 everywhere!(

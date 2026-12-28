@@ -11,7 +11,6 @@ use gpui_kit::{
     Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::Scope;
-use kernel::repo::Repo;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 use kit::Tone;
@@ -25,7 +24,7 @@ use super::api::{Annotation, DiffDoc, DiffOptions, OnAdd, OnClose, Side};
 use super::code::Code;
 use super::goto::{Goto, GotoLine};
 use super::lines::{other_line, starts};
-use super::patch::{Landed, ONLY_MODE, Patch, Shown};
+use super::patch::{Landed, Patch, Shown};
 use super::pictures::Pictures;
 use super::{head, viewer};
 use crate::actions::{self, Registration};
@@ -247,14 +246,6 @@ impl DiffView {
         }
     }
 
-    /// The text is the same, and yet the file is among the changed ones.
-    fn only_mode(&self, cx: &App) -> bool {
-        let (scope, path) = (self.scope.id(), &self.doc.path);
-        let status = Repo::get_in(cx, scope, &self.doc.repo).and_then(Repo::status);
-        let listed = || status.is_some_and(|s| s.changes.iter().any(|f| f.path == *path));
-        self.patch.read(cx).same_text() && (matches!(self.doc.right, Side::Rev { .. }) || listed())
-    }
-
     /// "2 of 5" where the cursor is on a change, else how many there are.
     fn count(&self, cx: &App) -> String {
         let patch = self.patch.read(cx);
@@ -264,8 +255,7 @@ impl DiffView {
         let all = starts(&patch.changes);
         let on = self.at.and_then(|at| all.iter().position(|l| *l == at));
         match (all.len(), on) {
-            (0, _) if self.only_mode(cx) => ONLY_MODE.into(),
-            (0, _) => "No changes".into(),
+            (0, _) => "No lines changed".into(),
             (n, Some(ix)) => format!("{} of {n}", ix + 1),
             (n, None) => kit::fmt::count(n, "change", "changes"),
         }

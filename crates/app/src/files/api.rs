@@ -15,7 +15,7 @@ pub(crate) use super::markdown::{agent_link_menu, first_agent_file_link, reveal_
 pub use super::markdown::{markdown_options, markdown_options_in};
 pub use super::open::{cli_paths, listen, open_paths, url_paths};
 pub(crate) use super::open::{open_file_in, open_link_in};
-pub(crate) use super::patch::{Landed, ONLY_MODE, Patch, Shown};
+pub(crate) use super::patch::{Landed, Patch, Shown};
 pub(crate) use super::pictures::Pictures;
 pub use super::report::open as open_report;
 pub(crate) use super::settings::restore_hidden;
