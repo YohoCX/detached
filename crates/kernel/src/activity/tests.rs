@@ -233,24 +233,18 @@ fn toast_hover_pauses_auto_dismiss_and_failures_stay(cx: &mut TestAppContext) {
 fn the_log_keeps_200_and_drops_the_oldest(cx: &mut TestAppContext) {
     let (_dir, activity) = boot(cx);
     record(LOG + 1, &activity, cx);
-    activity.update(cx, |a, cx| {
+    activity.read_with(cx, |a, _| {
         assert_eq!(a.log.len(), LOG);
-        assert_eq!(a.unread, LOG);
         assert_eq!(a.log[0].text, "1");
         assert_eq!(a.log[LOG - 1].text, LOG.to_string());
-
-        a.read_log(cx);
-        a.record(Level::Error, "new", cx);
-        assert_eq!(a.unread, 1);
     });
 }
 
 #[gpui::test]
-fn reading_by_level_leaves_the_others_and_later_entries_unread(cx: &mut TestAppContext) {
+fn a_warning_outlives_its_toast_and_a_repeat_is_one_row(cx: &mut TestAppContext) {
     let (_dir, activity) = boot(cx);
-    let last = activity.update(cx, |a, cx| {
-        a.say("read error", true, cx);
-        a.read_log(cx);
+    activity.update(cx, |a, cx| {
+        a.say("failed", true, cx);
         a.notify(
             Notice {
                 level: Level::Warn,
@@ -260,61 +254,15 @@ fn reading_by_level_leaves_the_others_and_later_entries_unread(cx: &mut TestAppC
             },
             cx,
         );
-        a.record(Level::Error, "unread error", cx);
-        a.log.last().unwrap().id
     });
     cx.executor().advance_clock(Duration::from_secs(1));
-    activity.update(cx, |a, cx| {
-        assert_eq!(a.notices.len(), 1, "a failure stays");
-        assert_eq!(a.log.len(), 3, "the warning outlives its toast");
-        a.record(Level::Warn, "later warning", cx);
-        a.read_log_through(Some(Level::Warn), last, cx);
-        assert_eq!(a.unread, 2);
-        assert_eq!(
-            a.log
-                .iter()
-                .map(|e| (e.text.as_str(), e.unread))
-                .collect::<Vec<_>>(),
-            [
-                ("read error", false),
-                ("warning", false),
-                ("unread error", true),
-                ("later warning", true)
-            ]
-        );
-        assert!(a.log[3].id > last);
-
-        a.read_log_through(Some(Level::Warn), a.log[3].id, cx);
-        assert_eq!(a.unread, 1);
-        assert!(a.log[2].unread);
-        assert!(!a.log[3].unread);
-    });
-}
-
-#[gpui::test]
-fn unread_counts_until_the_log_is_read(cx: &mut TestAppContext) {
-    let (_dir, activity) = boot(cx);
-    record(2, &activity, cx);
-    activity.update(cx, |a, cx| a.say("failed", true, cx));
-    assert_eq!(activity.read_with(cx, |a, _| a.unread), 3);
-    activity.update(cx, |a, cx| a.read_log(cx));
-    assert_eq!(
-        activity.read_with(cx, |a, _| (a.unread, a.log.len())),
-        (0, 3)
-    );
-    record(1, &activity, cx);
-    let repeated = activity.read_with(cx, |a, _| (a.unread, a.log.len(), a.log[2].count));
-    assert_eq!(
-        repeated,
-        (0, 3, 2),
-        "a repeat of a read event is one read row"
-    );
-    activity.update(cx, |a, cx| a.say("failed again", true, cx));
-    assert_eq!(activity.read_with(cx, |a, _| a.unread), 1);
+    activity.update(cx, |a, cx| a.record(Level::Error, "failed", cx));
     cx.update(|cx| super::background("no one waits", cx));
     activity.read_with(cx, |a, _| {
-        assert_eq!((a.unread, a.log.len()), (1, 5));
-        assert_eq!(a.notices.last().unwrap().title, "failed again");
+        let rows: Vec<_> = a.log.iter().map(|e| (e.text.as_str(), e.count)).collect();
+        assert_eq!(rows, [("warning", 1), ("failed", 2), ("no one waits", 1)]);
+        let titles: Vec<_> = a.notices.iter().map(|n| n.title.as_str()).collect();
+        assert_eq!(titles, ["failed"]);
     });
 }
 

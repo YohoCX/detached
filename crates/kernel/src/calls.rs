@@ -260,10 +260,6 @@ impl Scope {
         })
     }
 
-    pub fn working_line_counts(&self, cx: &App, repo: String) -> Task<Result<WorkingLineCounts>> {
-        self.compare_line_counts(cx, repo, None)
-    }
-
     pub(crate) fn compare_line_counts(
         &self,
         cx: &App,

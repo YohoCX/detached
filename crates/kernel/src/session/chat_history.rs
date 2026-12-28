@@ -127,45 +127,6 @@ pub fn past_of(
     })
 }
 
-fn chat_folders(core: &AppState, workspace: &str) -> Vec<String> {
-    let mut folders: Vec<_> = chat_index::index(core)
-        .into_values()
-        .filter(|e| e.owner.is_some())
-        .filter_map(|e| e.cwd)
-        .filter(|p| sessions::chat_owner(core, p).is_some_and(|(ws, _)| ws == workspace))
-        .collect();
-    folders.sort();
-    folders.dedup();
-    folders
-}
-
-pub fn archive_past(
-    provider: &'static Provider,
-    workspace: String,
-    folders: Vec<String>,
-    cx: &mut App,
-) -> Entity<Resource<backend::History>> {
-    resource::get_for_view(
-        cx,
-        format!("archive:{}:{workspace}:{folders:?}", provider.id),
-        || {
-            Resource::new(history_policy(), move |cx| {
-                let core = crate::core(cx).clone();
-                let (workspace, mut folders) = (workspace.clone(), folders.clone());
-                move || {
-                    folders.extend(chat_folders(&core, &workspace));
-                    folders.sort();
-                    folders.dedup();
-                    let mut history = history(&core, provider, &folders);
-                    history.chats.retain(|p| !p.owned || p.archived());
-                    Ok(history)
-                }
-            })
-            .on(resource::On::ChatHistory)
-        },
-    )
-}
-
 pub(crate) fn history(
     core: &AppState,
     provider: &'static Provider,

@@ -63,6 +63,24 @@ fn set_env(sb: &Sandbox, repo: &Path, profile: &str, pairs: &[(&str, &str)]) {
     secrets::save_override(&sb.state, repo, scope, profile, &vars(pairs)).unwrap();
 }
 
+fn fetches(s: &Settings, path: &str) -> bool {
+    match effective_at(s, Path::new(path)) {
+        Some(own) => own.fetch.value,
+        None => (pull::own(s).get(path).copied()).unwrap_or(pull::auto_fetch_seconds(s) > 0),
+    }
+}
+
+/// Repositories that fetch, or do not, unlike the rest, as earlier versions kept them.
+fn save_fetch(sb: &Sandbox, path: String, on: Option<bool>) {
+    let mut own = pull::own(&sb.state.get_settings());
+    match on {
+        Some(on) => own.insert(path, on),
+        None => own.remove(&path),
+    };
+    let block = json!({"autoFetchRepos": own});
+    sb.state.set_block(pull::BLOCK, block).unwrap();
+}
+
 /// What each repository really gets, asked the way the app's work asks.
 #[derive(Debug, PartialEq)]
 struct InForce {
@@ -78,7 +96,7 @@ fn in_force(sb: &Sandbox, repo: &Path) -> InForce {
     let (s, path) = (sb.state.get_settings(), name(repo));
     let values = |p| secrets::values_for(&sb.state, p, repo).ok();
     InForce {
-        fetch: pull::auto_fetches(&s, &path),
+        fetch: fetches(&s, &path),
         goes: Goes::of(&s, &path),
         check: (processes::entry(&sb.state, repo, gate::NAME).unwrap()).map(|e| e.def),
         trust: trust_for(&sb.state, &marks::load(&sb.state), &path)
@@ -100,7 +118,7 @@ fn file(sb: &Sandbox) -> serde_json::Value {
 /// Everything earlier versions kept for a repository, the same for each.
 fn customize(sb: &Sandbox, repo: &Path) {
     let path = name(repo);
-    pull::set_auto_fetches(&sb.state, path.clone(), false).unwrap();
+    save_fetch(sb, path.clone(), Some(false));
     Goes::Main.set(&sb.state, path.clone()).unwrap();
     let def = Definition {
         folder: "web".into(),
@@ -134,7 +152,7 @@ fn forty_customized_repositories_become_defaults_and_a_few_exceptions() {
     }
     // 3 to 6 differ in one thing each, 37 and 38 have nothing of their own, 39 has a committed check.
     let path = |n: usize| name(&repos[n]);
-    pull::set_auto_fetches(&sb.state, path(3), true).unwrap();
+    save_fetch(&sb, path(3), None);
     processes::save(&sb.state, &repos[4], &check("cargo test")).unwrap();
     marks::change(&sb.state, |c| c.repos.retain(|m| m.name != path(5))).unwrap();
     set_env(&sb, &repos[6], "prod", &[("TOKEN", "own-secret")]);

@@ -199,7 +199,7 @@ pub enum Change {
 }
 
 pub(crate) fn publish(scope: &ScopeId, set: Option<&Workset>, cx: &mut App) {
-    if let Some(set) = set.filter(|s| !s.draft) {
+    if let Some(set) = set {
         Workspace::global(cx).update(cx, |w, cx| {
             w.session_saved(&scope.workspace, set.clone(), false, cx)
         });

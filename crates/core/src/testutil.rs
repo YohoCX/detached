@@ -13,6 +13,10 @@ use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use crate::error::Result;
+use crate::sessions::{self, Request, Workset};
+use crate::state::AppState;
+
 #[cfg(feature = "testutil")]
 struct FileRead {
     repo: String,
@@ -356,4 +360,14 @@ pub fn remove_dir_symlink(link: impl AsRef<Path>) -> std::io::Result<()> {
     {
         fs::remove_dir(link)
     }
+}
+
+/// A mission called `name` whose worktrees are still to be made.
+pub fn mission(core: &AppState, ws: &str, name: &str, requests: &[Request]) -> Result<Workset> {
+    let (_, mut set) = sessions::new_mission(core, Some(ws))?;
+    sessions::rename(core, ws, &set.id, name)?;
+    for request in requests {
+        set = sessions::begin_add(core, ws, &set.id, request)?;
+    }
+    Ok(set)
 }

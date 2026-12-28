@@ -419,7 +419,7 @@ mod tests {
 
     #[gpui::test]
     fn host_account_and_git_edits_revise_only_the_serving_settings(cx: &mut TestAppContext) {
-        use detached_core::git::pull::{auto_fetch_seconds, set_auto_fetch_seconds};
+        use detached_core::git::pull::auto_fetch_seconds;
         use detached_core::said::Denied;
         use detached_core::types::{AccountInput, Provider, VerifyResult};
 
@@ -512,7 +512,12 @@ mod tests {
             let core = core.clone();
             foreground.block_test(host.read(|cx| blocking::run(cx, move || write(&core))));
         };
-        on_host(|core| drop(set_auto_fetch_seconds(core, 0).unwrap()));
+        on_host(|core| {
+            drop(
+                core.set_block("git", serde_json::json!({"autoFetchSeconds": 0}))
+                    .unwrap(),
+            )
+        });
         wait_until(cx, |cx| {
             Settings::in_scope(cx, scope.id()).is_some_and(|s| auto_fetch_seconds(s) == 0)
         });

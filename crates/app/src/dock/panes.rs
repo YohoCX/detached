@@ -136,9 +136,6 @@ fn select(
     w: &mut Window,
     cx: &mut Context<DockArea>,
 ) {
-    if area.zoomed_group().is_some_and(|n| n != node) {
-        area.set_zoomed_out(w, cx);
-    }
     mark(node, cx);
     area.select_panel(id, w, cx);
     if let Some(panel) = area.panel(id) {

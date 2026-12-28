@@ -300,7 +300,7 @@ impl Palette {
             if matches!(self.mode, None | Some(Mode::Action))
                 || matches!(
                     mode,
-                    Some(Mode::Checkout(_, _) | Mode::Session | Mode::Tabs | Mode::Vcs)
+                    Some(Mode::Checkout(_) | Mode::Session | Mode::Tabs | Mode::Vcs)
                 )
             {
                 self.input.update(cx, |s, cx| s.set_value("", window, cx));
@@ -382,7 +382,7 @@ impl Palette {
             (Some(Mode::Vcs), _) => "Find a git action".into(),
             (Some(Mode::Session), _) => "Go to a mission, chat, tab or !123".into(),
             (Some(Mode::Tabs), _) => "Switch to a tab".into(),
-            (Some(Mode::Checkout(title, _)), _) => (*title).into(),
+            (Some(Mode::Checkout(title)), _) => (*title).into(),
             (None, _) => String::new(),
         };
         if *self.input.read(cx).presentation().placeholder() != placeholder {

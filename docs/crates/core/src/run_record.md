@@ -12,7 +12,7 @@ drawn from past turns.
 
 ## Public API
 - `Metrics` — model, `(input, output)` tokens, `duration_ms`, `limit_share`; `total_tokens()`
-  for budgets, `add_turn` to accumulate attempts.
+  for budgets.
 - `LimitShare::between(before, after)` — percentage-point change per quota window.
 - `TurnRecord` — turn id, session, provider, metrics, `TurnOutcome`, cost, effort and the
   worker brief's `Scope`.

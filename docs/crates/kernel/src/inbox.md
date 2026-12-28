@@ -15,7 +15,6 @@ messages through `detached_read`'s `inbox` or `inboxPage`; the wake prompt `WAKE
 ## Public API
 - `Messages::get(cx)` is the local `View`; `Messages::in_scope(scope, cx)` a captured workspace's.
   `View` exposes `saved`, `group(id)`, `inbox(id)`, `watches()`, `fresh_name()`.
-- `join(cx, id, Some(name) | None)` moves into a group (made if new) or out; an empty group goes.
 - `new_group(cx, id)`, `set_wake(cx, id, on)`.
 - `send(cx, from, &SendAct)` saves a message for another member of the sender's group.
 - `report(cx, from, to, text)` saves a worker's final report (id `report:<worker>`) for its

@@ -2,7 +2,6 @@ use std::sync::Mutex;
 
 use detached_core::api;
 use detached_core::error::{Error, Result};
-use detached_core::git::patch::FilePatch;
 use detached_core::state::AppState;
 use detached_core::types::{
     CommitDetails, FileChange, FileMatch, FindEvent, FindQuery, LogEvent, LogQuery, Side,
@@ -21,7 +20,6 @@ pub enum CommitComparison {
     Range,
     Between,
     Worktree,
-    Preview,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -30,7 +28,6 @@ pub struct CommitView {
     pub left: Side,
     pub right: Side,
     pub files: Vec<FileChange>,
-    pub patch: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -179,31 +176,14 @@ pub(super) fn details(
         CommitComparison::Worktree => (rev(&commit.sha), Side::Worktree),
         CommitComparison::Range => (parent(), rev(newest)),
         CommitComparison::Between => (rev(&commit.sha), rev(newest)),
-        CommitComparison::Preview => (parent(), rev(&commit.sha)),
     };
-    let files = api::list_changes(core, repo, &left, &right);
-    let (files, patch) = if comparison == CommitComparison::Preview {
-        let files = files.unwrap_or_default();
-        let patch = files.first().and_then(|f| {
-            match api::file_patch(core, repo, &f.path, f.orig_path.as_deref(), &left, &right) {
-                Ok(FilePatch::Patch(patch)) => {
-                    Some(patch.lines().take(36).collect::<Vec<_>>().join("\n"))
-                }
-                _ => None,
-            }
-        });
-        (files, patch)
-    } else {
-        let mut files = files?;
-        files.sort_by_cached_key(|file| collate(&file.path));
-        (files, None)
-    };
+    let mut files = api::list_changes(core, repo, &left, &right)?;
+    files.sort_by_cached_key(|file| collate(&file.path));
     Ok(Reply::CommitDetails(Box::new(CommitView {
         commit,
         left,
         right,
         files,
-        patch,
     })))
 }
 
@@ -366,20 +346,6 @@ mod tests {
         let details = foreground.block_test(task).unwrap();
         assert_eq!(details.commit.sha, sha);
         assert_eq!(details.files[0].path, "host-needle.txt");
-        let task = cx.read(|cx| {
-            scope.commit_details(
-                cx,
-                repo.clone(),
-                vec![sha.clone()],
-                CommitComparison::Preview,
-            )
-        });
-        let preview = foreground.block_test(task).unwrap();
-        assert!(
-            preview
-                .patch
-                .is_some_and(|patch| patch.contains("+RM7 host needle"))
-        );
         let task = cx.read(|cx| scope.branches_containing(cx, repo.clone(), sha.clone()));
         assert_eq!(foreground.block_test(task).unwrap(), ["main"]);
 

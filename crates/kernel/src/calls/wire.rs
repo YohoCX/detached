@@ -267,7 +267,6 @@ pub enum Call {
         entry: String,
     },
     EditSettings(SettingsEdit),
-    EditSkills(crate::skills::Edit),
     EditPlugin(crate::plugins::Edit),
     SavePluginSecrets {
         scope: detached_core::plugins::Scope,

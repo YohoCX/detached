@@ -113,14 +113,14 @@ fn host_edits_reload_two_clients_and_closing_one_preserves_the_other_watch(
                 poll: None,
             },
             vec![On::File(file.display().to_string())],
-            move |scope, cx| scope.working_line_counts(cx, repo.clone()),
+            move |scope, cx| scope.compare_line_counts(cx, repo.clone(), None),
         );
         Interest::new(r, cx)
     });
     let repo_interest = second.update(|cx| {
         let scope = last.read(cx).scope().id().clone();
         Workspace::global(cx).update(cx, |w, cx| w.switch_scope(&scope, cx));
-        let r = crate::repo::working_line_counts(cx, &repo);
+        let r = crate::repo::compare_line_counts(cx, &repo, None);
         Interest::new(r, cx)
     });
     let repo_watch = WatchPath::Repo(repo.clone());

@@ -1,6 +1,7 @@
 use super::*;
 use crate::council::record::{Event, Record};
 use crate::git::testutil::Sandbox;
+use crate::testutil::mission;
 
 fn setup() -> (Sandbox, String, PathBuf, String) {
     let sb = Sandbox::new();
@@ -334,14 +335,7 @@ fn a_pending_member_keeps_its_override_when_the_remote_ref_and_branch_change() {
         &["update-ref", "refs/remotes/origin/release", &initial],
     );
     let req = request(&repo, "planned", Some("origin/release"));
-    let set = begin(
-        &sb.state,
-        &ws,
-        "Planned",
-        "planned",
-        std::slice::from_ref(&req),
-    )
-    .unwrap();
+    let set = mission(&sb.state, &ws, "Planned", std::slice::from_ref(&req)).unwrap();
     assert_eq!(
         set.members[0].base_ref(),
         ComparisonBase::Selected {
@@ -673,15 +667,7 @@ fn preview_uses_local_refs_and_create_tracks_a_branch_found_during_fetch() {
     let other = sb.commit(&repo, "other", "other\n", "other");
     sb.git(&repo, &["branch", "origin/feature/arriving", &other]);
     assert!(preview(&sb.state, &ws, &request).unwrap().new_branch);
-    let set = begin(
-        &sb.state,
-        &ws,
-        "Arriving",
-        &request.branch.clone(),
-        std::slice::from_ref(&request),
-    )
-    .unwrap();
-    assert!(!set.visible());
+    let set = mission(&sb.state, &ws, "Arriving", std::slice::from_ref(&request)).unwrap();
     let cancel = crate::state::Cancel::default();
     let progress = std::sync::Mutex::new(Vec::new());
     let record = |line: &str| progress.lock().unwrap().push(line.to_owned());
@@ -726,14 +712,7 @@ fn a_worktree_made_while_its_server_is_away_says_that_the_fetch_failed() {
     let (sb, ws, repo, _) = setup();
     sb.git(&repo, &["remote", "set-url", "origin", "gone"]);
     let request = request(&repo, "offline", Some("HEAD"));
-    let set = begin(
-        &sb.state,
-        &ws,
-        "Offline",
-        "offline",
-        std::slice::from_ref(&request),
-    )
-    .unwrap();
+    let set = mission(&sb.state, &ws, "Offline", std::slice::from_ref(&request)).unwrap();
     let cancel = crate::state::Cancel::default();
     let set = provision(&sb.state, job(&ws, &set.id, &request.repo, &cancel), None).unwrap();
     let member = &set.members[0];
@@ -768,14 +747,7 @@ fn session_base_provisions_from_the_remote_recipe_ref() {
             .iter()
             .any(|r| r == "refs/remotes/origin/release")
     );
-    let set = begin(
-        &sb.state,
-        &ws,
-        "Next",
-        "next",
-        std::slice::from_ref(&request),
-    )
-    .unwrap();
+    let set = mission(&sb.state, &ws, "Next", std::slice::from_ref(&request)).unwrap();
     let cancel = crate::state::Cancel::default();
     let set = provision(&sb.state, job(&ws, &set.id, &request.repo, &cancel), None).unwrap();
     assert_eq!(set.members[0].base_sha, release);
@@ -808,14 +780,7 @@ fn retry_install_keeps_earlier_work_and_archive_recreates_only_removed_trees() {
     };
     write_recipe("exit 1");
     let request = request(&repo, "feature/retry", None);
-    let set = begin(
-        &sb.state,
-        &ws,
-        "Retry",
-        &request.branch,
-        std::slice::from_ref(&request),
-    )
-    .unwrap();
+    let set = mission(&sb.state, &ws, "Retry", std::slice::from_ref(&request)).unwrap();
     let id = set.id.clone();
     let cancel = crate::state::Cancel::default();
     let run = || provision(&sb.state, job(&ws, &id, &request.repo, &cancel), None).unwrap();
@@ -932,7 +897,7 @@ fn a_cancelled_member_leaves_created_worktrees_and_pending_requests_in_the_journ
         request(&repo, "feature/keep", None),
         request(&second, "feature/wait", None),
     ];
-    let set = begin(&sb.state, &ws, "Partial", "feature/keep", &requests).unwrap();
+    let set = mission(&sb.state, &ws, "Partial", &requests).unwrap();
     let cancel = crate::state::Cancel::default();
     let first = provision(
         &sb.state,
@@ -1007,14 +972,7 @@ fn ignored_only_members_are_clean_and_removed_without_force() {
     let (sb, ws, repo, _) = setup();
     sb.commit(&repo, ".gitignore", ".env.local\nnode_modules/\n", "ignore");
     let req = request(&repo, "feature/ignored", None);
-    let set = begin(
-        &sb.state,
-        &ws,
-        "Ignored",
-        &req.branch,
-        std::slice::from_ref(&req),
-    )
-    .unwrap();
+    let set = mission(&sb.state, &ws, "Ignored", std::slice::from_ref(&req)).unwrap();
     let cancel = crate::state::Cancel::default();
     let set = provision(&sb.state, job(&ws, &set.id, &req.repo, &cancel), None).unwrap();
     let path = PathBuf::from(&set.members[0].path);
@@ -1052,14 +1010,7 @@ fn an_ignored_nested_repository_keeps_the_worktree_unless_forced() {
     let (sb, ws, repo, _) = setup();
     sb.commit(&repo, ".gitignore", "third_party/lib/\n", "ignore");
     let req = request(&repo, "feature/nested", None);
-    let set = begin(
-        &sb.state,
-        &ws,
-        "Nested",
-        &req.branch,
-        std::slice::from_ref(&req),
-    )
-    .unwrap();
+    let set = mission(&sb.state, &ws, "Nested", std::slice::from_ref(&req)).unwrap();
     let cancel = crate::state::Cancel::default();
     let set = provision(&sb.state, job(&ws, &set.id, &req.repo, &cancel), None).unwrap();
     let path = PathBuf::from(&set.members[0].path);
@@ -1107,13 +1058,11 @@ fn two_instances_cannot_provision_the_same_path_under_different_sessions() {
         .unwrap();
     let req = request(&repo, "feature/claim", None);
     let plan = std::slice::from_ref(&req);
-    let a = begin(&sb.state, &ws, "First", &req.branch, plan).unwrap();
-    let b = begin(&stale, &second, "Second", &req.branch, plan).unwrap();
+    let a = mission(&sb.state, &ws, "First", plan).unwrap();
+    let b = mission(&stale, &second, "Second", plan).unwrap();
     let cancel = crate::state::Cancel::default();
     let a = provision(&sb.state, job(&ws, &a.id, &req.repo, &cancel), None).unwrap();
     let b = provision(&stale, job(&second, &b.id, &req.repo, &cancel), None).unwrap();
-    assert!(a.visible());
-    assert!(!b.visible());
     assert!(
         b.members[0]
             .error
@@ -1263,30 +1212,12 @@ fn a_detached_member_is_never_removed_even_if_its_worktree_is_clean() {
 }
 
 #[test]
-fn cancelled_before_any_checkout_never_appears_as_a_session() {
-    let (sb, ws, repo, _) = setup();
-    let req = request(&repo, "feature/cancel-all", None);
-    let set = begin(
-        &sb.state,
-        &ws,
-        "Cancelled",
-        &req.branch,
-        std::slice::from_ref(&req),
-    )
-    .unwrap();
-    let cancel = crate::state::Cancel::default();
-    cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-    let result = provision(&sb.state, job(&ws, &set.id, &req.repo, &cancel), None).unwrap();
-    assert!(result.members[0].error.is_some());
+fn a_mission_an_older_version_never_made_stays_hidden() {
+    let sb = Sandbox::new();
+    let (ws, mut set) = new_mission(&sb.state, None).unwrap();
+    set.draft = true;
+    provision::save(&provision::path(&sb.state, &ws, &set.id).unwrap(), &set).unwrap();
     assert!(list(&sb.state, &ws).unwrap().sets.is_empty());
-    assert!(discard_draft(&sb.state, &ws, &set.id).unwrap());
-    assert!(
-        !root(&sb.state)
-            .join(&ws)
-            .join("sessions")
-            .join(&set.id)
-            .exists()
-    );
 }
 
 #[test]
@@ -1847,7 +1778,7 @@ fn provision_releases_sessions_lock_during_long_operations() {
         branch: "feat-lock".into(),
         base: None,
     };
-    let set = begin(&sb.state, &ws, "Feature", "feat-lock", &[req]).unwrap();
+    let set = mission(&sb.state, &ws, "Feature", &[req]).unwrap();
     let (stage_tx, stage_rx) = std::sync::mpsc::channel();
     let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
     let (stage_tx, resume_rx) = (
@@ -1919,7 +1850,7 @@ fn session_op_lock_serializes_ops_and_blocks_mutations() {
         branch: "feat-op-lock".into(),
         base: None,
     };
-    let set = begin(&sb.state, &ws, "OpLock", "feat-op-lock", &[req]).unwrap();
+    let set = mission(&sb.state, &ws, "OpLock", &[req]).unwrap();
     let journal = provision::path(&sb.state, &ws, &set.id).unwrap();
     let cancel = crate::state::Cancel::default();
 
@@ -2044,7 +1975,7 @@ fn pre_add_failure_does_not_hijack_existing_worktree_or_use_diverged_base() {
         branch: "feat-race".into(),
         base: None,
     };
-    let set1 = begin(&sb.state, &ws, "Racer", "feat-race", &[req1]).unwrap();
+    let set1 = mission(&sb.state, &ws, "Racer", &[req1]).unwrap();
     let target = set1.members[0].path.clone();
     let (paused_tx, paused_rx) = std::sync::mpsc::channel();
     let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
@@ -2070,7 +2001,6 @@ fn pre_add_failure_does_not_hijack_existing_worktree_or_use_diverged_base() {
             provision(&sb.state, job, None).unwrap()
         });
         paused_rx.recv().unwrap();
-        assert!(!discard_draft(&sb.state, &ws, &set1.id).unwrap());
         sb.git(&repo, &["worktree", "add", "-qb", "feat-race", &target]);
         resume_tx.send(()).unwrap();
         worker.join().unwrap()
@@ -2084,7 +2014,6 @@ fn pre_add_failure_does_not_hijack_existing_worktree_or_use_diverged_base() {
             .unwrap()
             .contains("already exists")
     );
-    assert!(list(&sb.state, &ws).unwrap().sets.is_empty());
 
     let winner = adopt(&sb.state, &ws, "Winner", std::slice::from_ref(&target)).unwrap();
     let mut stale_adding = after1.members[0].clone();
@@ -2099,7 +2028,7 @@ fn pre_add_failure_does_not_hijack_existing_worktree_or_use_diverged_base() {
         branch: "feat-moved".into(),
         base: Some("HEAD".into()),
     };
-    let set2 = begin(&sb.state, &ws, "Moved", "feat-moved", &[req2]).unwrap();
+    let set2 = mission(&sb.state, &ws, "Moved", &[req2]).unwrap();
     let (paused_tx, paused_rx) = std::sync::mpsc::channel();
     let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
     let (paused_tx, resume_rx) = (

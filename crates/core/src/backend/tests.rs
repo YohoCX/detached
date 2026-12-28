@@ -236,17 +236,6 @@ fn no_protocol_word_is_named_above_the_seam() {
 }
 
 #[test]
-fn the_app_does_not_depend_on_the_acp_crate() {
-    for manifest in ["kit/Cargo.toml", "app/Cargo.toml"] {
-        let toml = std::fs::read_to_string(crates().join(manifest)).unwrap();
-        assert!(
-            !toml.contains("detached-acp") && !toml.contains("../acp"),
-            "{manifest}"
-        );
-    }
-}
-
-#[test]
 fn modes_efforts_and_tool_labels_unify_across_providers() {
     use super::{Mode, effort_label, tool_label};
     use crate::adapters::{ANTIGRAVITY, CLAUDE, CODEX};

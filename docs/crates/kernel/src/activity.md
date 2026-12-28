@@ -20,11 +20,11 @@ projection to clients: [kernel::remote](remote.md).
   8 `recent`, optional `tag`), event `OpEnded { scope, repo }`.
 - `notify(n)` returns the notice id; `notify_with_details(n, details)` keeps `details` for Events.
 - `dismiss(id)`, `remaining(id)`, `is_paused(id)`, `set_paused(id, paused)` for hover.
-- `Notice`: `level`, `signal`, `title`, `body`, `repo` and conflicted `files`, `open`, `reveal`,
+- `Notice`: `level`, `signal`, `title`, `body`, conflicted `files`, `open`, `reveal`,
   `action` (a label and a `ToastAction`), `duration_ms`.
 - `say(text, error)`: a notice of one line.
-- `record(level, text)`, `log`, `unread`, `read_log()`.
-- `background(text)`: a failure nobody waits for, a read warning without a notice.
+- `record(level, text)`, `log`.
+- `background(text)`: a failure nobody waits for, a warning without a notice.
 - `config_problem(problem, cx)`: a warning toast for a JSON file moved aside or unreadable.
 
 ## Flow
@@ -39,8 +39,8 @@ projection to clients: [kernel::remote](remote.md).
    signal never dismisses. A 250 ms tick counts down and skips paused ids (`activity.rs:253`).
 6. `say(_, false)` takes the place of the last ordinary message, `say(_, true)` that of the same
    error, which stays until closed and is logged.
-7. The log keeps 500 entries, dropping the oldest; an error or a warning is unread until `read_log`.
-   A repeat of a kept row moves it to the end, raises its `count` and leaves it read if it was.
+7. The log keeps 500 entries, dropping the oldest. A repeat of a kept row moves it to the end
+   and raises its `count`.
 
 ## Gotchas
 - `run_op` always uses the local scope; a call for another scope goes through `run_op_in` or
@@ -55,5 +55,5 @@ projection to clients: [kernel::remote](remote.md).
   `a_cancel_reaches_the_running_op_and_it_stops`, `info_notices_go_after_6_s_and_others_stay`,
   `a_report_keeps_diagnostics_in_one_event_and_shows_the_summary`,
   `toast_hover_pauses_auto_dismiss_and_failures_stay`, `the_log_keeps_500_and_drops_the_oldest`,
-  `unread_counts_and_clears`.
+  `a_warning_outlives_its_toast_and_a_repeat_is_one_row`.
 - Run: `cargo test -p detached-kernel activity::`.

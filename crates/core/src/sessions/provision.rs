@@ -197,34 +197,6 @@ pub fn new_mission(core: &AppState, workspace: Option<&str>) -> Result<(String, 
     Ok((ws, set))
 }
 
-pub fn begin(
-    core: &AppState,
-    ws: &str,
-    label: &str,
-    branch: &str,
-    requests: &[Request],
-) -> Result<Workset> {
-    let _guard = lock(core)?;
-    require_workspace(core, ws)?;
-    if requests.is_empty() {
-        return Err(Error::Other("Select at least one repository".into()));
-    }
-    let mut set = Workset {
-        branch: Some(branch.into()),
-        draft: true,
-        ..Workset::blank(name(label)?)
-    };
-    for request in requests {
-        let member = pending(core, ws, &set, request)?;
-        set.add_member(member);
-    }
-    if !requests.iter().any(|r| r.branch == branch) {
-        worktree::check_branch(core, Path::new(&set.members[0].repo), branch)?;
-    }
-    save_new(core, ws, &set)?;
-    Ok(set)
-}
-
 fn save_new(core: &AppState, ws: &str, set: &Workset) -> Result<()> {
     let path = path(core, ws, &set.id)?;
     let dir = path
@@ -233,24 +205,6 @@ fn save_new(core: &AppState, ws: &str, set: &Workset) -> Result<()> {
     fs::create_dir_all(dir.parent().unwrap_or(dir))?;
     fs::create_dir(dir)?;
     save(&path, set)
-}
-
-pub fn discard_draft(core: &AppState, ws: &str, id: &str) -> Result<bool> {
-    let _guard = lock(core)?;
-    let manifest = path(core, ws, id)?;
-    let set = load(&manifest)?;
-    if !set.draft
-        || set.members.iter().any(|m| {
-            holds_claim(core, &manifest, m) || core.session_op_busy(&manifest, Path::new(&m.repo))
-        })
-    {
-        return Ok(false);
-    }
-    fs::remove_file(&manifest)?;
-    if let Some(dir) = manifest.parent() {
-        let _ = fs::remove_dir(dir);
-    }
-    Ok(true)
 }
 
 fn pending(core: &AppState, ws: &str, set: &Workset, request: &Request) -> Result<Member> {

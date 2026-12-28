@@ -33,7 +33,7 @@ Acceptance and assembly have their own docs
 ## Flow
 1. All resources here are `resource::named` per scope, so a remote client loads them from the
    host through the same calls.
-2. A session write ends in `publish` (crate): the saved set goes to `Workspace` (unless a draft),
+2. A session write ends in `publish` (crate): the saved set goes to `Workspace`,
    then a full `invalidate::rescan`.
 3. `blocker` checks in order: a chat busy or with a background task (owning the session or
    working in a member's path), a running Council on a member, a task at work in the session or on

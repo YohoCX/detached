@@ -24,9 +24,8 @@ use avatar::{avatar_cache_key, resolve_url, sniff_image_mime, under_base};
 pub use board::{board_issues, boards, fallback_board, load_board};
 pub(crate) use issues::add_comment_id;
 pub use issues::{
-    add_comment, all_known_projects, all_projects, assign, create_issue, get_issue, issue_types,
-    myself, projects, resolve_transition, search, transition_issue, transition_issue_to,
-    transitions, verify_account,
+    assign, create_issue, get_issue, issue_types, myself, projects, resolve_transition, search,
+    transition_issue, transition_issue_to, transitions, verify_account,
 };
 
 use crate::accounts::valid_base_url;

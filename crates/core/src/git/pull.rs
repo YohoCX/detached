@@ -12,7 +12,7 @@ use crate::git::locked;
 use crate::git::remotes::{lfs_cred, network};
 use crate::git::runner::{Kind, Opts, out, run};
 use crate::settings::Settings;
-use crate::settings::repo_defaults::{self, ExceptionEdit};
+use crate::settings::repo_defaults;
 use crate::state::{AppState, Cancel};
 use crate::types::PullResult;
 
@@ -73,35 +73,6 @@ pub fn auto_fetch_period(settings: &Settings) -> u32 {
         }
         seconds => seconds,
     }
-}
-
-pub fn auto_fetches(settings: &Settings, repo: &str) -> bool {
-    if let Some(own) = repo_defaults::effective_at(settings, Path::new(repo)) {
-        return own.fetch.value;
-    }
-    let config = settings.block::<Config>(BLOCK).unwrap_or_default();
-    let all = config.auto_fetch_seconds > 0;
-    *config.auto_fetch_repos.get(repo).unwrap_or(&all)
-}
-
-pub fn set_auto_fetches(state: &AppState, repo: String, on: bool) -> Result<Settings> {
-    if let Some((ws, repo)) = repo_defaults::place(&state.get_settings(), Path::new(&repo)) {
-        let edit = ExceptionEdit::Fetch(Some(on));
-        return repo_defaults::edit_exception(state, &ws, &repo, edit);
-    }
-    state.change_block(BLOCK, |config: &mut Config| {
-        if on == (config.auto_fetch_seconds > 0) {
-            config.auto_fetch_repos.remove(&repo);
-        } else {
-            config.auto_fetch_repos.insert(repo, on);
-        }
-    })
-}
-
-pub fn set_auto_fetch_seconds(state: &AppState, seconds: u32) -> Result<Settings> {
-    state.change_block(BLOCK, |config: &mut Config| {
-        config.auto_fetch_seconds = seconds
-    })
 }
 
 pub(crate) fn sync_lock(state: &AppState, repo: &Path) -> Result<Arc<Mutex<()>>> {
@@ -245,6 +216,7 @@ pub fn pull(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
 
     use super::*;
     use crate::git::testutil::Sandbox;
@@ -257,12 +229,12 @@ mod tests {
     fn auto_fetch_settings_default_to_300_and_keep_other_git_settings() {
         let sb = Sandbox::new();
         assert_eq!(auto_fetch_seconds(&sb.state.get_settings()), 300);
-        sb.state
-            .set_block(BLOCK, serde_json::json!({"future": true}))
-            .unwrap();
-        set_auto_fetch_seconds(&sb.state, 0).unwrap();
+        let saved = json!({"future": true, "autoFetchSeconds": 0, "autoFetchRepos": {"/a": true}});
+        sb.state.set_block(BLOCK, saved).unwrap();
+        sb.state.update(|s| forget(s, "/a")).unwrap();
         let settings = Settings::load(&sb.state.config_dir);
         assert_eq!(auto_fetch_seconds(&settings), 0);
+        assert!(own(&settings).is_empty());
         assert_eq!(settings.block::<Value>(BLOCK).unwrap()["future"], true);
     }
 

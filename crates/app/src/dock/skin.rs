@@ -368,15 +368,10 @@ impl TabGroupRenderer for Group {
     fn frame(&self, group: &TabGroupContext, _: &mut Window, _: &mut App) -> Stateful<Div> {
         let node = group.node();
         let id = ("group", node.as_u64() as usize);
-        let zoomed = group.is_zoomed();
         div()
             .id(id)
             .overflow_hidden()
-            .on_prepaint(move |b, _, cx| {
-                if !zoomed {
-                    panes::measure(node, b, cx);
-                }
-            })
+            .on_prepaint(move |b, _, cx| panes::measure(node, b, cx))
             .capture_any_mouse_down(move |_, w, cx| panes::click(node, w, cx))
     }
 
@@ -469,14 +464,6 @@ impl TabGroupRenderer for Group {
             })
             .children(lead)
             .child(strip)
-            .when(group.is_zoomed(), |d| {
-                let hidden = self
-                    .0
-                    .upgrade()
-                    .map_or(0, |a| panes::count(a.read(cx)).saturating_sub(1));
-                let words = small(kit::fmt::count(hidden, "pane hidden", "panes hidden")).dim();
-                d.child(div().flex_none().child(words))
-            })
             .child(panes::new_menu(node))
             .children(trail)
             .when(!sole_pane, |d| d.child(panes::pane_menu(node)))

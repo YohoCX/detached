@@ -298,15 +298,6 @@ fn build_area(key: String, window: &mut Window, cx: &mut App) -> Entity<DockArea
     })
     .detach();
     window.defer(cx, hooks::catch_up_terminals);
-    let mut zoom = area.read(cx).zoomed_group();
-    cx.observe(&area, move |area, cx| {
-        let now = area.read(cx).zoomed_group();
-        if zoom != now {
-            zoom = now;
-            sync_chat_visibility(cx);
-        }
-    })
-    .detach();
     area
 }
 
@@ -397,11 +388,6 @@ pub(crate) fn can_focus_doc_view(view: EntityId, cx: &App) -> bool {
         let tab = tab.read(cx);
         tab.view.as_ref().is_some_and(|v| v.entity_id() == view)
             && &tab.doc == doc
-            && area.zoomed_group().is_none_or(|node| {
-                area.layout(DockPlacement::Center)
-                    .and_then(|t| t.find_panel_node(id))
-                    == Some(node)
-            })
             && active(area).contains(&id)
     })
 }
@@ -585,11 +571,7 @@ fn sync_visible(cx: &mut App) -> Option<(String, u32)> {
             visible_tabs.insert(tab.entity_id());
         }
         let area = area.read(cx);
-        let zoomed = area.zoomed_group();
-        for (node, tabs, selected) in panes::groups(area) {
-            if zoomed.is_some_and(|zoomed| zoomed != node) {
-                continue;
-            }
+        for (_, tabs, selected) in panes::groups(area) {
             if let Some(tab) = tabs
                 .get(selected)
                 .and_then(|id| area.panel(*id))
@@ -759,7 +741,7 @@ pub(crate) fn with_active_repo(
 ) {
     match (!repo_ambiguous(cx)).then(|| active_repo(cx)).flatten() {
         Some(repo) => f(repo, window, cx),
-        None => hooks::choose_checkout(title, false, Box::new(f), window, cx),
+        None => hooks::choose_checkout(title, Box::new(f), window, cx),
     }
 }
 

@@ -13,37 +13,20 @@ pub(crate) fn choose_checkout(
     window: &mut Window,
     cx: &mut App,
 ) {
-    choose_checkout_in(title, false, run, window, cx);
-}
-
-pub(crate) fn choose_checkout_in(
-    title: &'static str,
-    writable: bool,
-    run: impl FnOnce(String, &mut Window, &mut App) + 'static,
-    window: &mut Window,
-    cx: &mut App,
-) {
     let w = Workspace::get(cx);
-    let repos: Vec<_> = w
-        .repos_at_hand()
-        .iter()
-        .filter(|r| !writable || !r.read_only)
-        .collect();
-    match repos.as_slice() {
+    match w.repos_at_hand() {
         [] => return,
         [repo] => return run(repo.path.clone(), window, cx),
         _ => {}
     }
     let owner = (w.id().map(str::to_owned), w.session_id().to_owned());
     let s = own::<Search>(cx);
-    s.mode = Some(Mode::Checkout(title, writable));
+    s.mode = Some(Mode::Checkout(title));
     s.checkout = Some(Box::new(move |repo, window, cx| {
         let w = Workspace::get(cx);
         if w.id() == owner.0.as_deref()
             && w.session_id() == owner.1
-            && w.repos_at_hand()
-                .iter()
-                .any(|r| r.path == repo && (!writable || !r.read_only))
+            && w.repos_at_hand().iter().any(|r| r.path == repo)
         {
             run(repo, window, cx);
         }

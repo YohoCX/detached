@@ -1,8 +1,9 @@
 //! External docs providers backed by plugin JSON-RPC stdio servers (`docs/search`, `docs/get`).
 //! Kept separate from git-backed repo docs in `crate::docs`.
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::error::{Error, Result};
 use crate::plugins::{self, Plugin, State, mcp::Service};
@@ -48,24 +49,6 @@ pub struct ProviderHits {
     pub error: Option<String>,
 }
 
-pub trait DocsProvider {
-    fn id(&self) -> &str;
-    fn name(&self) -> &str;
-    fn search(&self, query: &str, limit: usize, cancel: &Cancel) -> Result<Vec<DocHit>>;
-    fn get(&self, id: &str, cancel: &Cancel) -> Result<ExternalDoc>;
-}
-
-pub struct PluginDocsProvider<'a> {
-    state: &'a AppState,
-    plugin: &'a Plugin,
-}
-
-impl<'a> PluginDocsProvider<'a> {
-    pub fn new(state: &'a AppState, plugin: &'a Plugin) -> Self {
-        Self { state, plugin }
-    }
-}
-
 #[derive(Deserialize)]
 struct WireSearch {
     #[serde(default)]
@@ -108,77 +91,54 @@ fn display_name(plugin: &Plugin) -> &str {
     }
 }
 
-impl DocsProvider for PluginDocsProvider<'_> {
-    fn id(&self) -> &str {
-        &self.plugin.manifest.id
-    }
+fn ask<T: DeserializeOwned>(
+    state: &AppState,
+    plugin: &Plugin,
+    method: &str,
+    params: Value,
+    cancel: &Cancel,
+) -> Result<T> {
+    let value = plugins::mcp::request(state, plugin, Service::Docs, method, params, cancel)?;
+    serde_json::from_value(value).map_err(|e| {
+        let name = display_name(plugin);
+        Error::Other(format!("{name} returned an invalid {method} response: {e}"))
+    })
+}
 
-    fn name(&self) -> &str {
-        display_name(self.plugin)
-    }
+fn hits(
+    state: &AppState,
+    plugin: &Plugin,
+    query: &str,
+    limit: usize,
+    cancel: &Cancel,
+) -> Result<Vec<DocHit>> {
+    let params = json!({"query": query, "limit": limit});
+    let found: WireSearch = ask(state, plugin, "docs/search", params, cancel)?;
+    let hit = |h: WireHit| DocHit {
+        provider: plugin.manifest.id.clone(),
+        provider_name: display_name(plugin).into(),
+        id: h.id,
+        title: h.title,
+        collection: h.collection,
+        url: h.url,
+        snippet: h.snippet,
+        updated: h.updated,
+    };
+    Ok(found.hits.into_iter().take(limit).map(hit).collect())
+}
 
-    fn search(&self, query: &str, limit: usize, cancel: &Cancel) -> Result<Vec<DocHit>> {
-        let params = json!({"query": query, "limit": limit});
-        let value = plugins::mcp::request(
-            self.state,
-            self.plugin,
-            Service::Docs,
-            "docs/search",
-            params,
-            cancel,
-        )?;
-        let parsed: WireSearch = serde_json::from_value(value).map_err(|e| {
-            Error::Other(format!(
-                "{} returned an invalid docs/search response: {e}",
-                self.name()
-            ))
-        })?;
-        let provider = self.id().to_owned();
-        let provider_name = self.name().to_owned();
-        Ok(parsed
-            .hits
-            .into_iter()
-            .take(limit)
-            .map(|h| DocHit {
-                provider: provider.clone(),
-                provider_name: provider_name.clone(),
-                id: h.id,
-                title: h.title,
-                collection: h.collection,
-                url: h.url,
-                snippet: h.snippet,
-                updated: h.updated,
-            })
-            .collect())
-    }
-
-    fn get(&self, id: &str, cancel: &Cancel) -> Result<ExternalDoc> {
-        let params = json!({"id": id});
-        let value = plugins::mcp::request(
-            self.state,
-            self.plugin,
-            Service::Docs,
-            "docs/get",
-            params,
-            cancel,
-        )?;
-        let doc: WireDoc = serde_json::from_value(value).map_err(|e| {
-            Error::Other(format!(
-                "{} returned an invalid docs/get response: {e}",
-                self.name()
-            ))
-        })?;
-        Ok(ExternalDoc {
-            provider: self.id().to_owned(),
-            provider_name: self.name().to_owned(),
-            id: doc.id,
-            title: doc.title,
-            collection: doc.collection,
-            url: doc.url,
-            markdown: doc.markdown,
-            updated: doc.updated,
-        })
-    }
+fn document(state: &AppState, plugin: &Plugin, id: &str, cancel: &Cancel) -> Result<ExternalDoc> {
+    let doc: WireDoc = ask(state, plugin, "docs/get", json!({"id": id}), cancel)?;
+    Ok(ExternalDoc {
+        provider: plugin.manifest.id.clone(),
+        provider_name: display_name(plugin).into(),
+        id: doc.id,
+        title: doc.title,
+        collection: doc.collection,
+        url: doc.url,
+        markdown: doc.markdown,
+        updated: doc.updated,
+    })
 }
 
 /// Active unshadowed plugins declaring `[docs]` in this workspace.
@@ -210,10 +170,9 @@ fn search_one(
     limit: usize,
     cancel: &Cancel,
 ) -> Result<ProviderHits> {
-    let p = PluginDocsProvider::new(state, plugin);
-    let provider = p.id().to_owned();
-    let provider_name = p.name().to_owned();
-    match p.search(query, limit, cancel) {
+    let provider = plugin.manifest.id.clone();
+    let provider_name = display_name(plugin).to_owned();
+    match hits(state, plugin, query, limit, cancel) {
         Ok(hits) => Ok(ProviderHits {
             provider,
             provider_name,
@@ -320,7 +279,7 @@ pub fn get(
     cancel: &Cancel,
 ) -> Result<ExternalDoc> {
     let plugin = find_provider(state, ws, provider)?;
-    PluginDocsProvider::new(state, &plugin).get(id, cancel)
+    document(state, &plugin, id, cancel)
 }
 
 #[cfg(test)]
@@ -537,11 +496,7 @@ run = ["fake-mcp"]
         // Tampering on disk stops the running daemon via ensure_server's slot cleanup.
         let extra = p.dir.join("tamper.txt");
         fs::write(&extra, "changed").unwrap();
-        assert!(
-            PluginDocsProvider::new(&sb.state, &p)
-                .get("pid", &cancel)
-                .is_err()
-        );
+        assert!(document(&sb.state, &p, "pid", &cancel).is_err());
         fs::remove_file(&extra).unwrap();
         let third = get(&sb.state, None, "flaky", "pid", &cancel)
             .unwrap()

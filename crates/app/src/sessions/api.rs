@@ -33,31 +33,7 @@ pub(crate) fn open_usage(window: &mut Window, cx: &mut App) {
     crate::pages::over(crate::pages::Page::new(crate::pages::USAGE), window, cx);
 }
 
-pub(crate) fn expanded(cx: &App) -> Vec<String> {
-    let key = Workspace::get(cx).scope().id().ui_key("sidebar.open", &[]);
-    kernel::ui_state::get::<Vec<String>>(&key, cx).unwrap_or_else(|| {
-        kernel::ui_state::get::<String>(&key, cx)
-            .filter(|id| !id.is_empty())
-            .into_iter()
-            .collect()
-    })
-}
-
-pub(crate) fn set_expanded(id: &str, open: bool, cx: &mut App) {
-    let key = Workspace::get(cx).scope().id().ui_key("sidebar.open", &[]);
-    let mut list = expanded(cx);
-    if open {
-        if !list.iter().any(|s| s == id) {
-            list.push(id.to_owned());
-        }
-    } else {
-        list.retain(|s| s != id);
-    }
-    kernel::ui_state::set(&key, list, cx);
-}
-
 pub(crate) fn select(id: &str, window: &mut Window, cx: &mut App) {
-    set_expanded(id, true, cx);
     crate::window::enter_session(window, cx);
     Workspace::global(cx).update(cx, |w, cx| w.switch_session(id, cx));
 }

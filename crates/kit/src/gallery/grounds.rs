@@ -40,9 +40,9 @@ fn small(kind: Ground, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn picker(now: Background, offer: bool) -> AnyElement {
+fn picker(now: Background) -> AnyElement {
     let tiles = ground_tiles(now, |_, _, _| {}, |_, _| {});
-    ground_picker(tiles).offer(offer).into_any_element()
+    ground_picker(tiles).into_any_element()
 }
 
 pub const SECTIONS: &[Section] = &[
@@ -78,18 +78,15 @@ pub const SECTIONS: &[Section] = &[
                 state: "It moves",
                 draw: |_, _| {
                     let ground = Ground::Snow;
-                    picker(
-                        Background {
-                            ground,
-                            ..Default::default()
-                        },
-                        false,
-                    )
+                    picker(Background {
+                        ground,
+                        ..Default::default()
+                    })
                 },
             },
             Cell {
-                state: "It is still, at New Year",
-                draw: |_, _| picker(Background::default(), true),
+                state: "It is still",
+                draw: |_, _| picker(Background::default()),
             },
         ],
     },
