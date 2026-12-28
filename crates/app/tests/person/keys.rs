@@ -103,6 +103,27 @@ fn a_key_is_taken_from_another_command_and_given_back() {
     me.sees("No recent files");
 }
 
+#[test]
+fn keys_of_commands_that_are_gone_take_no_others_with_them() {
+    let me = &mut with_keys(
+        r#"{"terminal.fontIncrease": "Ctrl+F9", "terminal.fontDecrease": "", "terminal.fontReset": "Cmd+0",
+            "session.archive": "Ctrl+F12", "terminal": {"app": ["terminal.fontReset", "file.recent"]}}"#,
+    );
+    me.key("ctrl-f12");
+    me.sees("Missions show up here once you start one.");
+    me.opens_settings("General", "Keys");
+    me.press("Go to file");
+    me.key("ctrl-f11");
+    me.press("Save");
+    me.sees("Reset");
+    me.restarts();
+    me.key("ctrl-f11");
+    me.sees("No recent files");
+    me.key("escape");
+    me.key("ctrl-f12");
+    me.sees("Missions show up here once you start one.");
+}
+
 everywhere!(a_command_is_for_the_repository_one_looks_at, |place| {
     let me = &mut Person::at(place, |sb| {
         common::pushed(sb, "api");

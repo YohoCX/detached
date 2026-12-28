@@ -176,21 +176,6 @@ pub const ACTIONS: &[Action] = &[
     a("panel.usage", "Usage", Group::View),
     a("extDoc.attach", "Attach document to chat", Group::View),
     a("terminal.selectAll", "Select all in terminal", Group::View),
-    a(
-        "terminal.fontIncrease",
-        "Increase terminal font size",
-        Group::View,
-    ),
-    a(
-        "terminal.fontDecrease",
-        "Decrease terminal font size",
-        Group::View,
-    ),
-    a(
-        "terminal.fontReset",
-        "Reset terminal font size",
-        Group::View,
-    ),
     a("terminal.find", "Find in terminal", Group::Search),
     a("terminal.findNext", "Find next in terminal", Group::Search),
     a(
