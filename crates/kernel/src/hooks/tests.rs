@@ -25,6 +25,8 @@ use crate::{forge, wait_until};
 fn setup_fake_hook(sb: &Sandbox) {
     let bin = sb.path("bin");
     fs::create_dir_all(&bin).unwrap();
+    // The app has it from its start; a hook of no repository runs in it.
+    fs::create_dir_all(&sb.state.data_dir).unwrap();
     fs::copy(
         detached_core::testutil::fake_hook(),
         bin.join(format!("fake-hook{EXE_SUFFIX}")),
