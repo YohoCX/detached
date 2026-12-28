@@ -96,26 +96,6 @@ impl Metrics {
             self.limit_share.push(share);
         }
     }
-
-    pub fn add_turn(&mut self, turn: &Self) {
-        if turn.model.is_some() {
-            self.model.clone_from(&turn.model);
-        }
-        if let Some((i, o)) = turn.tokens {
-            let (input, output) = self.tokens.unwrap_or_default();
-            self.tokens = Some((input.saturating_add(i), output.saturating_add(o)));
-        }
-        if let Some(c) = turn.cache_read {
-            self.cache_read = Some(self.cache_read.unwrap_or(0).saturating_add(c));
-        }
-        if let Some(c) = turn.cache_write {
-            self.cache_write = Some(self.cache_write.unwrap_or(0).saturating_add(c));
-        }
-        self.duration_ms = self.duration_ms.saturating_add(turn.duration_ms);
-        for share in &turn.limit_share {
-            self.add_limit_share(share.clone());
-        }
-    }
 }
 
 #[derive(

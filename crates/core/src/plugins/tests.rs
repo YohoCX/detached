@@ -356,24 +356,6 @@ run = ["pg-dev", "args", "ok"]
     assert!(!any_enabled(&sb.state.get_settings()));
 }
 
-#[test]
-fn parse_notice_reads_optional_json_notices_from_stdout() {
-    let ok = br#"{"notice":{"level":"warn","title":"CI failed","body":"job test","url":"https://ci.example/1"}}"#;
-    assert_eq!(
-        parse_output(ok).notice,
-        Some(PluginNotice {
-            level: NoticeLevel::Warn,
-            title: "CI failed".into(),
-            body: Some("job test".into()),
-            url: Some("https://ci.example/1".into()),
-        })
-    );
-    assert_eq!(parse_output(b"").notice, None);
-    assert_eq!(parse_output(b"plain output\n").notice, None);
-    assert_eq!(parse_output(br#"{"other": 1}"#).notice, None);
-    assert_eq!(parse_output(br#"{"notice":{"title":"   "}}"#).notice, None);
-}
-
 #[cfg(windows)]
 #[test]
 fn on_windows_a_cmd_is_refused_as_a_path_and_not_found_as_a_bare_name() {
@@ -1458,39 +1440,6 @@ run = ["fake-hook", "sleep"]
 }
 
 #[test]
-fn tab_commands_expand_plugin_dir_without_letting_row_values_inject_it() {
-    let sb = sandbox();
-    let dir = folder(
-        &sb,
-        "tbl-dir",
-        "[[tabs]]\nid = \"t\"\ntitle = \"T\"\nsource = [\"pg-dev\", \"{plugin_dir}/items.py\"]\n\
-         [[tabs.actions]]\nid = \"a\"\ntitle = \"A\"\nrun = [\"pg-dev\", \"{plugin_dir}/items.py\", \"--\", \"{name}\"]\n\
-         [[tabs.actions]]\nid = \"b\"\ntitle = \"B\"\nrun = [\"pg-dev\", \"{plugin_dir}/items.py\"]\n",
-    );
-    let p = ready(&sb, &dir);
-    assert!(p.manifest.tabs[0].actions[0].needs_row());
-    assert!(!p.manifest.tabs[0].actions[1].needs_row());
-    let items = OsString::from(format!("{}/items.py", p.dir.display()));
-    let src = spec(&sb.state, &p, Cmd::Source("t"), sb.dir.path()).unwrap();
-    assert_eq!(src.args, std::slice::from_ref(&items));
-    let act = spec(
-        &sb.state,
-        &p,
-        Cmd::Action("t", "a", Some(&row(json!({"name": "{plugin_dir}/secret"})))),
-        sb.dir.path(),
-    )
-    .unwrap();
-    assert_eq!(
-        act.args,
-        [
-            items,
-            OsString::from("--"),
-            OsString::from("{plugin_dir}/secret"),
-        ]
-    );
-}
-
-#[test]
 fn dev_plugin_links_in_memory_without_persisting_and_logs_command_runs() {
     let sb = sandbox();
     // Folder name intentionally differs from manifest id.
@@ -2231,7 +2180,10 @@ fn parse_output_reads_notice_and_inbox() {
         parse_output(br#"{"inbox":{"session":"sess-9","text":"   "}}"#),
         PluginOutput::default()
     );
-    assert_eq!(parse_output(b"plain text"), PluginOutput::default());
+    let untitled = br#"{"notice":{"title":"   "}}"#;
+    for nothing in [&untitled[..], b"plain text", b""] {
+        assert_eq!(parse_output(nothing), PluginOutput::default());
+    }
 }
 
 #[test]

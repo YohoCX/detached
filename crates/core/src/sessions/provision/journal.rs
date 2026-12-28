@@ -65,9 +65,6 @@ impl ProvisionJournal<'_> {
             m.bind(registration)?;
         }
         let next_gen = m.generation.clone();
-        if stage == Stage::Copy {
-            set.draft = false;
-        }
         save(self.path, &set)?;
         *self.expected.borrow_mut() = (stage, next_gen);
         Ok(())

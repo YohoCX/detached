@@ -35,15 +35,9 @@ pub(super) fn is_terminal_tab(tab: &Entity<DocTab>, cx: &App) -> bool {
 }
 
 fn active_terminal_tab(cx: &App) -> Option<Entity<DocTab>> {
-    if let Some(tab) = super::super::terminals::active(cx)
+    super::super::terminals::active(cx)
         .filter(|_| super::super::terminal_open(cx))
         .filter(|t| is_terminal_tab(t, cx))
-    {
-        return Some(tab);
-    }
-    let area = super::super::current_area(cx)?;
-    let tab = panes::focused_tab(area.read(cx), cx)?;
-    is_terminal_tab(&tab, cx).then_some(tab)
 }
 
 fn rename_active(window: &mut Window, cx: &mut App) {

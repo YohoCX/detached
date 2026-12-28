@@ -163,7 +163,7 @@ impl Render for Page {
             .map(|(n, (ws, path))| {
                 let (of, scope) = (ws.id.clone(), scope.clone());
                 let to = path.clone();
-                let back = button("restore", "Bring back").on_click(move |_, _, cx| {
+                let back = button("restore", "Put back").on_click(move |_, _, cx| {
                     let (workspace, path) = (of.clone(), to.clone());
                     edit(&scope, WorkspaceEdit::IncludeRepo { workspace, path }, cx);
                 });

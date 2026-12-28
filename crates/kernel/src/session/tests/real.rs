@@ -544,14 +544,9 @@ fn a_real_claude_continues_after_approved_assembly(cx: &mut TestAppContext) {
         branch: "mission/continue".into(),
         base: None,
     };
-    let set = sessions::begin(
-        &f.core,
-        &ws,
-        "Continue",
-        &request.branch,
-        std::slice::from_ref(&request),
-    )
-    .unwrap();
+    let set =
+        detached_core::testutil::mission(&f.core, &ws, "Continue", std::slice::from_ref(&request))
+            .unwrap();
     let cwd = sessions::chat_root(&f.core, &ws, &set.id)
         .unwrap()
         .join("chat");

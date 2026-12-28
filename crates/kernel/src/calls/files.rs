@@ -278,10 +278,9 @@ pub(super) fn tree(
     dir: Option<&str>,
 ) -> Result<Reply> {
     let repo = absolute(Path::new(repo))?;
-    let settings = Default::default();
     match dir {
-        Some(dir) => files::children(repo, dir, &settings),
-        None => files::tree(&core.env(), repo, rev, &settings),
+        Some(dir) => files::children(repo, dir),
+        None => files::tree(&core.env(), repo, rev),
     }
     .map(Reply::FileTree)
 }

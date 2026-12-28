@@ -292,7 +292,7 @@ fn cloud_410_falls_back_to_search_jql_cursor_pagination() {
 }
 
 #[test]
-fn multi_account_routes_projects_and_issues_across_accounts() {
+fn multi_account_routes_issues_across_accounts() {
     let sb = Sandbox::new();
     let forge_cloud = Forge::start().unwrap();
     let forge_dc = Forge::start().unwrap();
@@ -307,12 +307,8 @@ fn multi_account_routes_projects_and_issues_across_accounts() {
     dc_seed.issues.retain(|i| i.project == "OPS");
     forge_dc.seed_jira(dc_seed);
 
-    let cloud = save_cloud(&sb, &forge_cloud, "jira-cloud-token");
-    let dc = save_dc(&sb, &forge_dc, "jira-dc-token");
-
-    let map = all_known_projects(&sb.state).unwrap();
-    assert_eq!(map.get("DET"), Some(&cloud.id));
-    assert_eq!(map.get("OPS"), Some(&dc.id));
+    save_cloud(&sb, &forge_cloud, "jira-cloud-token");
+    save_dc(&sb, &forge_dc, "jira-dc-token");
 
     // account_id = None falls back across accounts on 404 for get_issue, transitions, transition_issue.
     let ops = get_issue(&sb.state, None, "OPS-7").unwrap();
@@ -364,7 +360,7 @@ fn cloud_and_dc_writes_comments_assign_create_issue_types_and_transitions() {
     let md = "## Update\n\nFixed **timeout** with *retry* in `client.rs` — see [MR !4](https://example.com/mr/4).\n\n- Added backoff\n- Updated tests\n\n1. Build\n2. Verify\n\n```rust\nlet retries = 3;\n```";
 
     // Cloud comment posts ADF and renders back cleanly.
-    add_comment(&sb.state, Some(&cloud.id), "DET-101", md).unwrap();
+    add_comment_id(&sb.state, Some(&cloud.id), "DET-101", md).unwrap();
     let cloud_comment = forge
         .writes()
         .into_iter()
@@ -395,7 +391,7 @@ fn cloud_and_dc_writes_comments_assign_create_issue_types_and_transitions() {
     );
 
     // Data Center comment posts Jira wiki markup.
-    add_comment(&sb.state, Some(&dc.id), "DET-101", md).unwrap();
+    add_comment_id(&sb.state, Some(&dc.id), "DET-101", md).unwrap();
     let dc_comment = forge
         .writes()
         .into_iter()

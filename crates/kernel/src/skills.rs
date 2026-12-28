@@ -3,16 +3,9 @@ use std::time::Duration;
 use detached_core::error::Result;
 use detached_core::skills::Skills;
 use gpui::{App, Entity, Task};
-use serde::{Deserialize, Serialize};
 
-use crate::calls::{Call, Reply, Scope, invalid, written};
+use crate::calls::{Call, Reply, Scope, invalid};
 use crate::resource::{self, On, Policy, Resource};
-
-#[derive(Serialize, Deserialize)]
-pub enum Edit {
-    Agents(bool),
-    Toggle { key: String, on: bool },
-}
 
 impl Scope {
     fn skills(&self, cx: &App, repo: Option<String>) -> Task<Result<Skills>> {
@@ -20,14 +13,6 @@ impl Scope {
             Reply::Skills(skills) => Ok(skills),
             _ => Err(invalid()),
         })
-    }
-
-    pub fn read_agents_skills(&self, cx: &App, agents: bool) -> Task<Result<()>> {
-        self.edit(cx, Call::EditSkills(Edit::Agents(agents)), written)
-    }
-
-    pub fn toggle_skill(&self, cx: &App, key: String, on: bool) -> Task<Result<()>> {
-        self.edit(cx, Call::EditSkills(Edit::Toggle { key, on }), written)
     }
 }
 
@@ -55,10 +40,12 @@ mod tests {
     use std::sync::Arc;
 
     use detached_core::git::testutil::Sandbox;
+    use detached_core::settings::repo_defaults::{DefaultEdit, defaults_of};
     use detached_core::skills::{BLOCK, Config, Source};
     use gpui::TestAppContext;
 
     use super::*;
+    use crate::calls::SettingsEdit;
     use crate::remote::{LinkState, Remote};
     use crate::resource::Interest;
     use crate::workspace::Workspace;
@@ -94,7 +81,11 @@ mod tests {
             assert!(agents.present);
             assert!(skills.all.iter().any(|s| s.name == "host-only"));
         });
-        let save = cx.update(|cx| scope.read_agents_skills(cx, false));
+        let edit = SettingsEdit::RepoDefault {
+            workspace: scope.id().workspace.clone(),
+            edit: DefaultEdit::SkillsAgents(false),
+        };
+        let save = cx.update(|cx| scope.edit_settings(cx, edit));
         cx.foreground_executor().block_test(save).unwrap();
         crate::wait_until(cx, |cx| {
             held.read(cx)
@@ -103,11 +94,8 @@ mod tests {
                 .is_some_and(|skills| skills.all.is_empty())
         });
         assert!(!host.read(|cx| {
-            crate::core(cx)
-                .get_settings()
-                .block::<Config>(BLOCK)
-                .unwrap()
-                .agents
+            let settings = crate::core(cx).get_settings();
+            defaults_of(&settings, &scope.id().workspace).skills.agents
         }));
         assert!(cx.read(|cx| {
             crate::core(cx)

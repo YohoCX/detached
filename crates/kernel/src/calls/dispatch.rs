@@ -38,7 +38,6 @@ pub(super) fn dispatch_write(
         Call::SaveFile { source, text, base } => files::save(source, text, Some(base), scope, cx),
         Call::EditFileSettings(edit) => files::edit_settings(edit, cx),
         Call::EditSettings(edit) => settings::edit(edit, cx),
-        Call::EditSkills(edit) => edit_skills(edit, cx),
         call @ (Call::EditPlugin(_)
         | Call::PluginFileKeep { .. }
         | Call::PluginPrivateNew { .. }
@@ -257,26 +256,6 @@ fn edit_private(
             result
         },
     )
-}
-
-fn edit_skills(edit: crate::skills::Edit, cx: &App) -> Task<Result<Reply>> {
-    let core = crate::core(cx).clone();
-    blocking::run(cx, move || {
-        core.change_block(
-            detached_core::skills::BLOCK,
-            |c: &mut detached_core::skills::Config| match edit {
-                crate::skills::Edit::Agents(agents) => c.agents = agents,
-                crate::skills::Edit::Toggle { key, on } => {
-                    if on {
-                        c.disabled.remove(&key);
-                    } else {
-                        c.disabled.insert(key);
-                    }
-                }
-            },
-        )?;
-        Ok(Reply::Written)
-    })
 }
 
 type Job = Box<dyn FnOnce() -> Result<Reply> + Send>;

@@ -282,7 +282,7 @@ fn what_a_turn_used_is_counted_as_it_ends() {
     me.sees("110 tokens");
     std::fs::write(me.sb.path("claude/gate"), "").unwrap();
     me.sees("220 tokens");
-    me.press_by("All states", "Usage");
+    me.goes_to("Usage");
     me.sees("2 turns");
 }
 

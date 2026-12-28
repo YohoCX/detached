@@ -319,7 +319,7 @@ pub(super) fn edit_branch(
                 start,
                 checkout,
             } => {
-                api::create_branch(&core, &path, &name, &start, false)?;
+                api::create_branch(&core, &path, &name, &start)?;
                 Ok(BranchResult::Created(checkout.then(|| {
                     api::checkout(&core, &path, &CheckoutTarget::Local { name })
                         .map_err(|error| error.to_string())

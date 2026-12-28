@@ -195,7 +195,7 @@ path_dock crates/app/src/shell/missions.rs 1
 path_dock crates/app/src/shell/popups/quick_look.rs 1
 path_dock crates/app/src/shell/popups/quick_look/sections.rs 1
 path_dock crates/app/src/shell/view.rs 1
-path_dock crates/app/src/terminal/api.rs 3
+path_dock crates/app/src/terminal/api.rs 2
 path_dock crates/app/src/terminal/mod.rs 9
 path_dock crates/app/src/terminal/shared.rs 1
 path_dock crates/app/src/today/work.rs 1

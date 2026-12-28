@@ -18,7 +18,7 @@ provisions, archives, resumes and removes members.
 ## Public API
 
 - `MAIN` is the repositories in their own folders, `MAIN_NAME` its name; `NEW_MISSION` the default name of a new mission.
-- `Workset` is the manifest. `visible()`: not archived, not a draft. `tab_only()`: a new mission
+- `Workset` is the manifest. `visible()`: not archived, not one 0.10 began and never made. `tab_only()`: a new mission
   awaiting its first repository. `listed()`: visible with repos, what Review and MR lookup take.
 - `Member` is one repository's checkout and its provisioning journal (`Stage`); `base_ref()`
   returns its saved `ComparisonBase`, or the short `base_sha` for manifests without one.
@@ -30,7 +30,7 @@ provisions, archives, resumes and removes members.
   `NEW_MISSION`, so the owner's name stays.
 - `new_mission(core, workspace)` saves a live empty session; with no workspace it takes the
   active or first one, or creates Default.
-- `begin`/`begin_add` record pending members from a `Request`; `preview` previews one worktree.
+- `begin_add` records a pending member from a `Request`; `preview` previews one worktree.
 - `plan_beginning` says the branch a `Beginning` would make and what it goes from in each repository,
   or why it cannot; `begin_worktrees` makes them.
 - `preview_assembly`/`assemble`: a mission's worktrees from an `AssembleAct`; `assemble` replans
@@ -38,7 +38,7 @@ provisions, archives, resumes and removes members.
 - `provision(core, Job, override_branch)` creates, recreates or finishes one member's checkout.
 - `archive` keeps the worktrees; `resume(.., recreate)` reopens, or marks missing ones Removed.
 - `cleanup_preview` reports what removal would lose; `remove`/`remove_checked` remove a worktree
-  (and optionally the member); `drop_member` forgets a member; `discard_draft` an unowned draft.
+  (and optionally the member); `drop_member` forgets a member.
 - `delete_preview` plans an archived session's deletion (`Plan`: per member `Tree` Gone, Clean or Kept,
   and whether its branch is merged, as `git branch -d` reads it). `delete_checkouts` removes the clean
   worktrees, then the merged branches whose worktree is gone, and returns the plan left; the kernel
@@ -64,7 +64,7 @@ provisions, archives, resumes and removes members.
    install, retries reuse it, and setup and removal recheck consent. A failed provider teardown
    keeps the worktree for retry.
 4. `provision` journals each stage in the manifest (Pending, Adding, Copy, Install, Ready) and
-   up to 20 step lines; a retry resumes from the saved stage. The draft flag drops at Copy.
+   up to 20 step lines; a retry resumes from the saved stage.
 5. Progress names each repo as `Working on <name> · <branch>` and reports `Ready` once saved.
 6. `list` assigns each claimed path to the oldest manifest across all workspaces; a later one
    gets `Conflict`. It checks the worktree's Git registration and generation, so a replacement

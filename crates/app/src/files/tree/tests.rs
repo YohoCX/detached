@@ -3,8 +3,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use detached_core::git::files::TreeSettings;
 use detached_core::types::{FileChange, FileEntry};
 
-use kit::fmt::natural;
-
 use super::model::{NESTING, Row, build_tree, flatten, rules};
 
 fn entry(path: &str, change: Option<char>) -> FileEntry {
@@ -180,34 +178,4 @@ fn a_rule_from_settings_replaces_a_defaults_kids_in_place_or_comes_last() {
     assert_eq!(rules[0], (".ts", vec![".js"]));
     assert_eq!(rules.len(), NESTING.len() + 1);
     assert_eq!(rules.last().unwrap(), &("a.txt", vec!["b.txt"]));
-}
-
-#[test]
-fn orders_names_ignoring_case_with_numbers_by_value() {
-    let mut names = [
-        "b",
-        "A",
-        "file10",
-        "file9",
-        "File1",
-        "a.ts",
-        "a.spec.ts",
-        "x01",
-        "x1",
-    ];
-    names.sort_by(|a, b| natural(a, b));
-    assert_eq!(
-        names,
-        [
-            "A",
-            "a.spec.ts",
-            "a.ts",
-            "b",
-            "File1",
-            "file9",
-            "file10",
-            "x01",
-            "x1"
-        ]
-    );
 }
