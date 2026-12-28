@@ -144,7 +144,7 @@ everywhere!(a_new_run_goes_out_as_the_form_says, |place| {
     me.types("level");
     me.goes_into("Value");
     me.types("9");
-    me.cannot("Run");
+    me.cannot_as("Run", "Choose a workflow first");
     me.press("Workflow");
     me.press("CI");
     me.press("Run");

@@ -280,6 +280,7 @@ impl Pipelines {
     pub(super) fn run_sheet(&self, f: &RunForm, cx: &mut Context<Self>) -> AnyElement {
         let blank = self.run_branch(f, cx).is_empty();
         let can_submit = !self.busy && !blank && (!f.github || f.workflow.is_some());
+        let unchosen = f.workflow.is_none() && !f.workflows.is_empty();
         let close_this = cx.weak_entity();
         let close = move |_: &mut Window, cx: &mut App| {
             close_this
@@ -301,6 +302,7 @@ impl Pipelines {
             .main()
             .busy(self.busy)
             .disabled(!can_submit)
+            .grey(unchosen.then_some("Choose a workflow first"))
             .on_click(cx.listener(|this, _, window, cx| this.start(window, cx)));
         let error = self.note.clone().map(|e| said("run.error", e, Tone::Bad));
         sheet("run.form", "Run pipeline", close)

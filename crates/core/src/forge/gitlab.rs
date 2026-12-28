@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::http::Api;
 use super::log::chunk_reply;
 use super::*;
+use crate::logger;
 use crate::said::Hold;
 
 pub struct GitLab {
@@ -584,7 +585,10 @@ impl Forge for GitLab {
             self.api.list(&path, None, usize::MAX)
         };
         let tries = list("jobs?include_retried=true&")?;
-        let bridges = list("bridges?").unwrap_or_default();
+        let bridges = list("bridges?").unwrap_or_else(|e| {
+            logger::again("forge", format!("Which pipelines it started: {e}"));
+            vec![]
+        });
         let mut jobs: Vec<(&Value, bool)> = tries.iter().map(|j| (j, false)).collect();
         jobs.extend(bridges.iter().map(|j| (j, true)));
         // Jobs are created stage by stage, so the ids of their first tries give the stage order.
