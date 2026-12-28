@@ -1412,7 +1412,7 @@ fn a_secret_to_a_new_address_asks_the_owner_and_the_answer_holds(cx: &mut TestAp
         let start = chat.read_with(cx, |s, _| s.items.len());
         chat.update(cx, |s, cx| s.prompt(format!("mcp {msg}"), cx));
         wait_until(cx, |cx| asked(&chat, start, cx).is_some());
-        let question = format!("Send TOKEN to {place}");
+        let question = format!("Send TOKEN of dev to {place}");
         let files = &f.core.plugin_files;
         assert_eq!(files.question(None, "demo"), Some(question.clone()));
         let (id, _) = cx.read(|cx| asked(&chat, start, cx)).unwrap();
