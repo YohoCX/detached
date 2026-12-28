@@ -316,6 +316,8 @@ impl Render for Repository {
             return page.child(self.head(true, cx)).child(self.repair(why, cx));
         }
         let view = self.view(window, cx);
+        let inside = view.iter().map(AnyView::entity_id).collect();
+        crate::window::shows(cx.entity_id(), inside, cx);
         let all = cx.default_global::<Tabs>().0.clone();
         let at = all.iter().position(|t| t.name == self.at);
         let strip = tabs(

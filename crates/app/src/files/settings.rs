@@ -112,13 +112,14 @@ impl Page {
         if self.busy || scope.id() != &self.scope {
             return;
         }
+        let sent = pattern.clone();
         let done = scope.edit_file_settings(cx, FileSettingsEdit::Hidden { pattern, add });
         self.busy = true;
         crate::spawn_entity_in(window, cx, async move |this, cx| {
             let fault = edit_error(done.await);
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;
-                if add && fault.is_none() {
+                if add && fault.is_none() && this.name.read(cx).value().trim() == sent {
                     this.name.update(cx, |f, cx| f.set_value("", window, cx));
                 }
                 this.fault = fault.map(Into::into);
@@ -158,6 +159,7 @@ impl Render for Page {
             )
             .child(
                 button("files.hidden.add", "Hide")
+                    .busy(self.busy)
                     .grey(
                         self.name
                             .read(cx)

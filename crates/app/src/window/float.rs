@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, FocusHandle, Global, InteractiveElement,
+    AnyView, App, AppContext, Context, Entity, EntityId, FocusHandle, Global, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled, Subscription,
     WeakEntity, Window, WindowId, deferred, div,
 };
@@ -266,6 +266,22 @@ fn push_over(
 
 fn peek_in(id: WindowId, cx: &App) -> Option<Entity<Peek>> {
     of_id(id, cx)?.read(cx).peek.clone()
+}
+
+/// The item looked at over the page.
+pub(super) fn peeked(id: WindowId, cx: &App) -> Option<EntityId> {
+    let peek = peek_in(id, cx)?;
+    Some(peek.read(cx).stack.last()?.view.entity_id())
+}
+
+/// The sheet and what is chosen for it.
+pub(super) fn sheets(id: WindowId, cx: &App) -> Vec<EntityId> {
+    let Some(float) = of_id(id, cx) else {
+        return vec![];
+    };
+    let float = float.read(cx);
+    let shown = float.shown.iter().map(|(_, view)| view);
+    shown.chain(&float.over).map(AnyView::entity_id).collect()
 }
 
 fn pop_over(window: &mut Window, cx: &mut App) -> bool {
