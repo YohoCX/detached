@@ -1,6 +1,9 @@
 //! Merge requests and merges are asked for where git is, not by the panel itself.
 
+use std::path::PathBuf;
+
 use detached_core::git::testutil::Sandbox;
+use detached_forge_fake::Write;
 
 use crate::common::mission::{Topic, topic};
 use crate::hand::{Person, Place, everywhere};
@@ -99,6 +102,31 @@ everywhere!(a_request_goes_into_the_branch_one_chooses, |place| {
         .filter_map(|w| w.body["target_branch"].as_str());
     assert_eq!(into.collect::<Vec<_>>(), ["next"]);
 });
+
+everywhere!(
+    a_request_leaves_the_branch_its_work_follows_alone,
+    |place| {
+        let (me, topic) = &mut changes_with(place, |topic, sb| {
+            for tree in &topic.trees {
+                sb.git(tree, &["push", "-q", "origin", "main:next"]);
+                sb.git(tree, &["branch", "-q", "--set-upstream-to=origin/next"]);
+            }
+        });
+        asks(me);
+        me.types("Payments wait longer");
+        me.press("Create");
+        let opened = |w: &Write| w.body["title"].is_string();
+        me.comes_to("a request of each repository", |_| {
+            topic.forge.writes().iter().filter(|w| opened(w)).count() == 2
+        });
+        let servers = ["api.git", "web.git"].map(|name| me.sb.path(name));
+        for (server, tree) in servers.iter().zip(&topic.trees) {
+            let at = |dir: &PathBuf, branch: &str| me.sb.git(dir, &["rev-parse", branch]);
+            assert_eq!(at(server, "next"), at(server, "main"));
+            assert_eq!(at(server, "retry"), at(tree, "HEAD"));
+        }
+    }
+);
 
 everywhere!(a_request_the_server_refuses_is_sent_again, |place| {
     let (me, topic) = &mut changes(place);

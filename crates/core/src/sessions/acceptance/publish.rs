@@ -59,17 +59,15 @@ fn send(
     Ok(())
 }
 
-/// Sends the local `target` of `repo` to the branch it follows.
+/// Sends the local `target` of `repo` to its branch on the server.
 pub(super) fn push(core: &AppState, repo: &Path, target: &str, job: &Job<'_>) -> Result<Outcome> {
     let env = core.env();
     let local = format!("refs/heads/{target}");
-    let format = "--format=%(upstream:remotename)%00%(upstream:remoteref)";
-    let upstream = out(&env, repo, &["for-each-ref", format, &local], Kind::Read)?;
-    let (remote, branch) = (upstream.trim().split_once('\0'))
-        .and_then(|(remote, branch)| Some((remote, branch.strip_prefix("refs/heads/")?)))
-        .ok_or_else(|| Error::Other(format!("{target} follows no branch on a server.")))?;
+    let to = forge::pushes_to(&env, repo, &local)?
+        .filter(|to| to.sha.is_some())
+        .ok_or_else(|| Error::Other(format!("{target} has no branch of its own on a server.")))?;
     let sha = worktree::sha(&env, repo, &local)?;
-    send(core, repo, &sha, git::arg(remote)?, branch, job)?;
+    send(core, repo, &sha, git::arg(&to.remote)?, &to.branch, job)?;
     Ok(Outcome::Pushed)
 }
 
@@ -124,10 +122,37 @@ pub(super) fn publish(
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
+    use detached_forge_fake::{Forge, Kind, Project, Seed};
+
     use super::super::tests::fixture;
-    use super::super::{Action, Outcome, apply, review};
-    use crate::sessions::Job;
+    use super::super::{Action, Outcome, Selection, apply, review};
+    use crate::api;
+    use crate::git::branches;
+    use crate::git::testutil::Sandbox;
+    use crate::sessions::{self, Job, Request};
     use crate::state::Cancel;
+    use crate::types::{AccountInput, Provider};
+
+    fn send(sb: &Sandbox, ws: &str, id: &str, row: &Selection, action: &Action) -> Outcome {
+        let job = Job {
+            ws,
+            id,
+            repo: &row.repo,
+            cancel: &Cancel::default(),
+            progress: &|_| {},
+        };
+        apply(&sb.state, job, row, action)
+    }
+
+    fn request() -> Action {
+        Action::Publish {
+            title: "Topic".into(),
+            text: String::new(),
+            draft: false,
+        }
+    }
 
     #[test]
     fn only_a_request_may_go_into_another_branch_than_the_reviewed_one() {
@@ -135,22 +160,153 @@ mod tests {
         let mut row = review(&sb.state, &set)[0].selection().unwrap();
         row.target = Some("release".into());
         let changed = |action| {
-            let job = Job {
-                ws: &ws,
-                id: &set.id,
-                repo: &row.repo,
-                cancel: &Cancel::default(),
-                progress: &|_| {},
-            };
-            let went = apply(&sb.state, job, &row, &action);
+            let went = send(&sb, &ws, &set.id, &row, &action);
             matches!(went, Outcome::Failed(e) if e.contains("reviewed checkout or base changed"))
         };
-        let publish = Action::Publish {
-            title: "Topic".into(),
-            text: String::new(),
-            draft: false,
-        };
         assert!(changed(Action::Merge) && changed(Action::Rebase));
-        assert!(!changed(publish));
+        assert!(!changed(request()));
+    }
+
+    /// A clone whose server also has `release`, and a fork of it.
+    fn on_a_server() -> (Sandbox, String, PathBuf, Forge) {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api").canonicalize().unwrap();
+        let forge = Forge::start().unwrap();
+        let project = |(path, bare): (&str, &str)| Project {
+            forge: Kind::Gitlab,
+            path: path.into(),
+            default_branch: "main".into(),
+            mrs: vec![],
+            pipelines: vec![],
+            issues: vec![],
+            git: Some(sb.path(bare).display().to_string()),
+        };
+        let projects = [("group/api", "origin.git"), ("me/api", "fork.git")];
+        forge.reset(Seed {
+            user: "tester".into(),
+            projects: projects.map(project).into(),
+        });
+        let account = AccountInput {
+            id: None,
+            provider: Provider::GitlabSelfHosted,
+            base_url: forge.gitlab(),
+            username: "tester".into(),
+            label: "Fake".into(),
+            token: Some("gitlab-token".into()),
+        };
+        api::save_account(&sb.state, account).unwrap();
+        sb.git(sb.dir.path(), &["init", "-q", "--bare", "fork.git"]);
+        sb.git(&repo, &["push", "-q", "origin", "main:release"]);
+        sb.git(&repo, &["remote", "add", "fork", "none"]);
+        for (remote, (path, bare)) in ["origin", "fork"].into_iter().zip(projects) {
+            let url = format!("{}/{path}.git", forge.gitlab());
+            sb.git(&repo, &["remote", "set-url", remote, &url]);
+            let bare = sb.path(bare).display().to_string();
+            sb.git(&repo, &["remote", "set-url", "--push", remote, &bare]);
+        }
+        let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+        let folder = repo.display().to_string();
+        sb.state.add_folder(Some(ws.clone()), folder).unwrap();
+        (sb, ws, repo, forge)
+    }
+
+    #[test]
+    fn a_request_sends_the_branch_under_its_own_name_whatever_it_follows() {
+        type Begin = fn(&Sandbox, &Path, &str);
+        let terminal: Begin = |sb, repo, tree| {
+            let add = ["worktree", "add", "-qb", "fix", tree, "origin/release"];
+            sb.git(repo, &add);
+        };
+        let window: Begin = |sb, repo, tree| {
+            branches::create(&sb.state, repo, "fix", "origin/release", false).unwrap();
+            sb.git(repo, &["worktree", "add", "-q", tree, "fix"]);
+        };
+        let upstream: Begin = |sb, repo, tree| {
+            sb.git(repo, &["config", "push.default", "upstream"]);
+            let add = ["worktree", "add", "-qb", "fix", tree, "origin/release"];
+            sb.git(repo, &add);
+        };
+        let main: Begin = |sb, repo, tree| {
+            let add = ["worktree", "add", "-qb", "fix", tree, "origin/main"];
+            sb.git(repo, &add);
+        };
+        let local: Begin = |sb, repo, tree| {
+            sb.git(
+                repo,
+                &[
+                    "worktree", "add", "-q", "--track", "-b", "fix", tree, "main",
+                ],
+            );
+        };
+        let nothing: Begin = |sb, repo, tree| {
+            let add = ["worktree", "add", "-q", "--no-track", "-b", "fix", tree];
+            sb.git(repo, &add);
+        };
+        let fork: Begin = |sb, repo, tree| {
+            let add = ["worktree", "add", "-qb", "fix", tree, "origin/release"];
+            sb.git(repo, &add);
+            sb.git(repo, &["config", "branch.fix.pushRemote", "fork"]);
+        };
+        for (how, begin, bare, follows) in [
+            ("in a terminal", terminal, "origin.git", "origin/fix"),
+            ("in the window", window, "origin.git", "origin/fix"),
+            ("push.default", upstream, "origin.git", "origin/fix"),
+            ("from the target", main, "origin.git", "origin/fix"),
+            ("from a local one", local, "origin.git", "origin/fix"),
+            ("following none", nothing, "origin.git", "origin/fix"),
+            ("to a fork", fork, "fork.git", "origin/release"),
+        ] {
+            let (sb, ws, repo, _forge) = on_a_server();
+            let at = |branch: &str| sb.git(&sb.path("origin.git"), &["rev-parse", branch]);
+            let (main, release) = (at("main"), at("release"));
+            let tree = sb.path("fix");
+            let path = tree.display().to_string();
+            begin(&sb, &repo, &path);
+            let set = sessions::adopt(&sb.state, &ws, "Fix", &[path]).unwrap();
+            let sha = sb.commit(&tree, "fix", "one", "Fix it");
+            let mut row = review(&sb.state, &set)[0].selection().unwrap();
+            row.target = Some("main".into());
+            let went = send(&sb, &ws, &set.id, &row, &request());
+            assert_eq!((at("main"), at("release")), (main, release), "{how}");
+            // The fake opens no request from one project into another.
+            let sent = matches!(&went, Outcome::Published(mr) if mr.is_ok() || bare == "fork.git");
+            assert!(sent, "{how}: {went:?}");
+            let server = sb.path(bare);
+            assert_eq!(sb.git(&server, &["rev-parse", "fix"]), sha, "{how}");
+            let upstream = ["rev-parse", "--abbrev-ref", "fix@{upstream}"];
+            assert_eq!(sb.git(&repo, &upstream), follows, "{how}");
+        }
+    }
+
+    #[test]
+    fn a_local_target_is_never_sent_into_another_branch_it_follows() {
+        let (sb, ws, repo, _forge) = on_a_server();
+        let begin = ["checkout", "-qb", "develop", "origin/main"];
+        sb.git(&repo, &begin);
+        let request = Request {
+            repo: repo.display().to_string(),
+            branch: "fix".into(),
+            base: Some("develop".into()),
+        };
+        let set = sessions::begin(&sb.state, &ws, "Fix", "fix", &[request]).unwrap();
+        let job = Job {
+            ws: &ws,
+            id: &set.id,
+            repo: &set.members[0].repo,
+            cancel: &Cancel::default(),
+            progress: &|_| {},
+        };
+        let set = sessions::provision(&sb.state, job, None).unwrap();
+        let tree = Path::new(&set.members[0].path);
+        sb.commit(tree, "fix", "one", "Fix it");
+        let row = || review(&sb.state, &set)[0].selection().unwrap();
+        assert_eq!(row().target.as_deref(), Some("develop"));
+        let merged = send(&sb, &ws, &set.id, &row(), &Action::Merge);
+        assert_eq!(merged, Outcome::Merged);
+        let server = sb.path("origin.git");
+        let main = sb.git(&server, &["rev-parse", "main"]);
+        let went = send(&sb, &ws, &set.id, &row(), &Action::Push);
+        assert!(matches!(went, Outcome::Failed(_)), "{went:?}");
+        assert_eq!(sb.git(&server, &["rev-parse", "main"]), main);
     }
 }

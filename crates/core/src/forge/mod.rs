@@ -20,6 +20,7 @@ use crate::sessions::Workset;
 use crate::state::{AppState, Cancel};
 use crate::types::*;
 use project::Remote;
+pub(crate) use project::pushes_to;
 
 /// GitHub's job log redirect target: https, or a local fake in tests and e2e.
 pub fn blob_allowed(url: &str) -> bool {
@@ -150,11 +151,24 @@ fn forge_for(state: &AppState, repo: &Path, p: &Project) -> Result<Box<dyn Forge
     Ok(open(state, r)?.0)
 }
 
-/// The current branch's source remote and branch; None without an upstream.
-fn source(state: &AppState, repo: &Path) -> Result<Option<(Remote, project::Source)>> {
-    let Some(s) = project::source(&state.env(), repo)? else {
+type Placed = Option<(Remote, project::Source)>;
+
+/// The current branch's remote and branch, to read of it; None without an upstream.
+fn source(state: &AppState, repo: &Path) -> Result<Placed> {
+    on_remote(state, repo, project::source(&state.env(), repo)?)
+}
+
+/// Where the current branch is pushed; None without a remote of its own.
+fn pushed(state: &AppState, repo: &Path) -> Result<Placed> {
+    let env = state.env();
+    let Some(head) = project::head(&env, repo)? else {
         return Ok(None);
     };
+    on_remote(state, repo, pushes_to(&env, repo, &head)?)
+}
+
+fn on_remote(state: &AppState, repo: &Path, at: Option<project::Source>) -> Result<Placed> {
+    let Some(s) = at else { return Ok(None) };
     let r = project::remotes(state, repo)?
         .into_iter()
         .find(|r| r.name == s.remote);
@@ -163,10 +177,10 @@ fn source(state: &AppState, repo: &Path) -> Result<Option<(Remote, project::Sour
 
 type NewFrom = (Box<dyn Forge>, Project, Project, String);
 
-/// The MR project's forge, the MR project, and the current branch's source project and branch.
+/// The MR project's forge, the MR project, and the project and branch the current branch is pushed to.
 fn new_from(state: &AppState, repo: &Path) -> Result<NewFrom> {
     let (f, p) = mr_forge(state, repo)?;
-    let (r, s) = source(state, repo)?
+    let (r, s) = pushed(state, repo)?
         .ok_or_else(|| Error::Other("The current branch has no upstream".into()))?;
     let src = r.project()?;
     if src.host != p.host {
@@ -303,7 +317,7 @@ pub fn check_pushed(state: &AppState, repo: &Path) -> Result<()> {
             "The current branch is not pushed yet. Push it before opening a merge request.".into(),
         )
     };
-    let Some((_, s)) = source(state, repo)? else {
+    let Some((_, s)) = pushed(state, repo)? else {
         return Err(not_pushed());
     };
     let Some(sha) = s.sha else {
@@ -535,6 +549,7 @@ fn create_from(
     f.create(&p, &src, &branch, input)
 }
 
+/// The remote and branch that `branch` is pushed to for a request into `target`, and whether it should follow them.
 pub(crate) fn push_source(
     state: &AppState,
     repo: &Path,
@@ -543,37 +558,21 @@ pub(crate) fn push_source(
 ) -> Result<(String, String, bool)> {
     let remote = project::mr(state, repo)?;
     let (_, project) = open(state, &remote)?;
-    let env = state.env();
-    let (src, name, track) = match project::source(&env, repo)? {
-        Some(s) => {
-            let source = project::remotes(state, repo)?
-                .into_iter()
-                .find(|r| r.name == s.remote)
-                .ok_or_else(|| Error::Other("The push remote is not on a forge.".into()))?;
-            (source, s.branch, false)
-        }
-        None => {
-            let upstream = runner::run(
-                &env,
-                repo,
-                &["config", "--get", &format!("branch.{branch}.remote")],
-                Kind::Read,
-                runner::Opts::default(),
-            )?;
-            if upstream.code != 1 {
-                upstream.ok()?;
-                return Err(Error::Other("The branch has no forge push ref.".into()));
-            }
-            (remote, branch.to_string(), true)
-        }
-    };
+    let [push, follows] = project::places(&state.env(), repo, &format!("refs/heads/{branch}"))?;
+    let at = push.unwrap_or_else(|| (remote.name, branch.into()));
+    let src = project::remotes(state, repo)?
+        .into_iter()
+        .find(|r| r.name == at.0)
+        .ok_or_else(|| Error::Other("The push remote is not on a forge.".into()))?;
     let p = src.project()?;
-    if p.host != project.host || name == target {
+    if p.host != project.host || at.1 == target {
         return Err(Error::Other(
             "Choose a source branch on the MR forge, distinct from its target.".into(),
         ));
     }
-    Ok((src.name, name, track))
+    // One that follows another remote does so on purpose.
+    let track = follows.is_none_or(|f| f != at && f.0 == at.0);
+    Ok((at.0, at.1, track))
 }
 
 pub fn default_branch(state: &AppState, repo: &Path) -> Option<String> {
