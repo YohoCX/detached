@@ -51,7 +51,7 @@ mod drive {
     use gpui_kit::test::{ElementSnapshot, TestEventExt, TestQueryExt, TestWindowExt};
     use gpui_kit::{
         AnyWindowHandle, App, ElementId, HeadlessAppContext, InputEvent, Keystroke, MouseButton,
-        PinchEvent, ScrollDelta, ScrollEvent, Window, point, px, size,
+        PinchEvent, Pixels, ScrollDelta, ScrollEvent, Window, point, px, size,
     };
     use kit::frame::{Chrome, set_chrome};
     use serde_json::{Value, json};
@@ -477,5 +477,44 @@ mod drive {
         assert!(w > 0 && h > 0);
         assert_eq!(png_size(&resized), (1600, 1200));
         assert_eq!(missing, json!({ "error": "no visible nothing.here" }));
+        blocks_in_a_terminal_have_no_gaps();
+    }
+
+    fn blocks_in_a_terminal_have_no_gaps() {
+        let (sb, dir) = (Sandbox::new(), tempfile::tempdir().unwrap());
+        seed(&sb, 1);
+        let (cx, window) = common::headless(&sb, |_| {});
+        let mut d = Driver {
+            cx,
+            window,
+            main: window,
+            dir: dir.path(),
+        };
+        let blocks = "█".repeat(16);
+        for line in [
+            "key secondary-t",
+            "wait terminal",
+            r"type l=$(printf '\342\226\210%.0s' $(seq 16)); clear; echo $l; echo $l; echo $l; echo end-$((6*7))",
+            "key enter",
+            "wait end-42",
+        ] {
+            d.run(line).unwrap();
+        }
+        let picture = |w: &mut Window, _: &mut App| {
+            let rows = w.elements().into_iter();
+            let rows = rows.filter(|e| e.label() == Some(blocks.as_str()));
+            let places: Vec<_> = rows.map(|e| e.bounds()).collect();
+            (places, w.render_to_image().unwrap())
+        };
+        let (rows, image) = d.with(picture).unwrap();
+        assert_eq!(rows.len(), 3);
+        let pixel = |n: Pixels| (f32::from(n) * 2.) as u32;
+        let (left, top) = (pixel(rows[0].left()), pixel(rows[0].top()));
+        let color = image.get_pixel(left, top);
+        for y in top..pixel(rows[2].bottom()) {
+            for x in left..left + 200 {
+                assert_eq!(image.get_pixel(x, y), color, "a gap at {x} {y}");
+            }
+        }
     }
 }

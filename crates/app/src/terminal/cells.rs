@@ -1,41 +1,69 @@
 //! The cells of a screen as styled texts, row by row.
 
 use gpui_kit::{
-    Font, FontStyle, FontWeight, Hsla, StrikethroughStyle, TextRun, UnderlineStyle, rgb,
-    transparent_black,
+    Div, Font, FontStyle, FontWeight, Hsla, ParentElement, Pixels, StrikethroughStyle, Styled,
+    StyledText, TextRun, UnderlineStyle, div, rgb, transparent_black,
 };
 use kit::find::mark;
 use kit::theme::Colors;
 use kit::tokens::HAIR;
 
 use super::ghostty::{Cell, Cursor, MatchSpan, Rgb, Shape, Term};
+use super::shapes::{self, Fills};
 
 #[derive(Clone, Copy, PartialEq)]
-pub(super) struct Style {
+struct Style {
     fg: Hsla,
-    bg: Option<Hsla>,
+    /// A shape is painted in the place of its glyph.
+    shape: bool,
     bold: bool,
     italic: bool,
     underline: bool,
     strike: bool,
 }
 
-/// Cells from a column on, drawn as one text.
-pub(super) struct Piece {
-    pub col: usize,
-    alone: bool,
-    pub text: String,
-    pub runs: Vec<(usize, Style)>,
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Text,
+    /// A cell of its own, so the cells after it keep their columns whatever its font's advance.
+    Alone,
+    /// Words for search, links and screen readers, not drawn.
+    Shapes,
 }
 
-/// Appends a cell to its row. A wide or non-ASCII one gets a piece of its own, so the cells after
-/// it keep their columns whatever its font's advance.
+/// Cells from a column on, drawn as one text.
+pub(super) struct Piece {
+    col: usize,
+    kind: Kind,
+    pub text: String,
+    runs: Vec<(usize, Style)>,
+}
+
+impl Piece {
+    pub fn drawn(self, cell: Pixels, font: &Font) -> Option<Div> {
+        if self.kind == Kind::Shapes {
+            return None;
+        }
+        let runs = self.runs.into_iter().map(|r| run(r, font)).collect();
+        let text = StyledText::new(self.text).with_runs(runs);
+        let left = cell * self.col as f32;
+        Some(div().absolute().left(left).child(text))
+    }
+}
+
+/// Appends a cell to its row.
 fn push(row: &mut Vec<Piece>, col: usize, text: &str, style: Style, wide: bool) {
-    let alone = wide || !text.is_ascii();
-    if alone || row.last().is_none_or(|p| p.alone) {
+    let kind = if style.shape && !style.underline && !style.strike {
+        Kind::Shapes
+    } else if wide || !text.is_ascii() {
+        Kind::Alone
+    } else {
+        Kind::Text
+    };
+    if kind == Kind::Alone || row.last().is_none_or(|p| p.kind != kind) {
         row.push(Piece {
             col,
-            alone,
+            kind,
             text: String::new(),
             runs: Vec::new(),
         });
@@ -70,8 +98,8 @@ fn match_at(matches: &[MatchSpan], row: usize, col: usize) -> MatchKind {
     kind
 }
 
-/// A cell's style; no background is the default one.
-fn style(c: &Cell, focused: bool, hit: MatchKind, t: Colors) -> Style {
+/// A cell's style and ground; no ground is the default one.
+fn style(c: &Cell, focused: bool, hit: MatchKind, t: Colors) -> (Style, Option<Hsla>) {
     let a = c.attrs;
     let (mut fg, mut bg) = (c.fg.map_or(t.t1, hsla), c.bg.map(hsla));
     if a.inverse {
@@ -83,26 +111,33 @@ fn style(c: &Cell, focused: bool, hit: MatchKind, t: Colors) -> Style {
     if a.hidden {
         fg = transparent_black();
     }
-    match hit {
-        MatchKind::None => {}
-        MatchKind::Hit => bg = Some(mark(t.wait, false)),
-        MatchKind::Selected => bg = Some(mark(t.wait, true)),
+    let is_drawn = shapes::drawn(c.text).is_some();
+    let over = match hit {
+        _ if c.selected => Some(t.selection()),
+        MatchKind::None => None,
+        MatchKind::Hit => Some(mark(t.wait, false)),
+        MatchKind::Selected => Some(mark(t.wait, true)),
+    };
+    if let Some(over) = over {
+        bg = Some(over);
+        // A shape may hide the whole ground.
+        if is_drawn {
+            fg = fg.blend(over);
+        }
     }
-    if c.selected {
-        bg = Some(t.selection());
-    }
-    let shape = c.cursor.map(|c| c.shape);
-    if shape == Some(Shape::Block) && focused {
+    let cursor = c.cursor.map(|c| c.shape);
+    if cursor == Some(Shape::Block) && focused {
         (fg, bg) = (bg.unwrap_or(t.bg.blend(t.pane)), Some(t.t1));
     }
-    Style {
+    let style = Style {
         fg,
-        bg,
+        shape: is_drawn,
         bold: a.bold,
         italic: a.italic,
-        underline: a.underline || shape.is_some_and(|s| s == Shape::Underline || !focused),
+        underline: a.underline || cursor.is_some_and(|s| s == Shape::Underline || !focused),
         strike: a.strike,
-    }
+    };
+    (style, bg)
 }
 
 pub(super) fn row_labels(rows: &[Vec<Piece>], active: bool) -> Option<Vec<String>> {
@@ -123,27 +158,29 @@ pub(super) fn rows(
     focused: bool,
     matches: &[MatchSpan],
     t: Colors,
-) -> (Vec<Vec<Piece>>, Option<Cursor>) {
+) -> (Vec<Vec<Piece>>, Fills, Option<Cursor>) {
     let mut cursor = None;
     let mut rows: Vec<Vec<Piece>> = Vec::new();
+    let mut fills = Fills::default();
     term.screen(|c| {
         cursor = cursor.or(c.cursor);
         if rows.len() <= c.row {
             rows.resize_with(c.row + 1, Vec::new);
         }
         let hit = match_at(matches, c.row, c.col);
-        push(
-            &mut rows[c.row],
-            c.col,
-            c.text,
-            style(&c, focused, hit, t),
-            c.wide,
-        );
+        let (style, ground) = style(&c, focused, hit, t);
+        if let Some(ground) = ground {
+            fills.ground(c.row, c.col, 1 + usize::from(c.wide), ground);
+        }
+        if let Some(shape) = shapes::drawn(c.text) {
+            fills.shape(c.row, c.col, shape, style.fg);
+        }
+        push(&mut rows[c.row], c.col, c.text, style, c.wide);
     });
-    (rows, cursor)
+    (rows, fills, cursor)
 }
 
-pub(super) fn run((len, s): (usize, Style), font: &Font) -> TextRun {
+fn run((len, s): (usize, Style), font: &Font) -> TextRun {
     TextRun {
         len,
         font: Font {
@@ -159,8 +196,8 @@ pub(super) fn run((len, s): (usize, Style), font: &Font) -> TextRun {
             },
             ..font.clone()
         },
-        color: s.fg,
-        background_color: s.bg,
+        color: if s.shape { transparent_black() } else { s.fg },
+        background_color: None,
         underline: s.underline.then_some(UnderlineStyle {
             thickness: HAIR,
             color: Some(s.fg),
@@ -181,22 +218,47 @@ fn hsla(c: Rgb) -> Hsla {
 mod tests {
     use super::*;
 
+    const PLAIN: Style = Style {
+        fg: transparent_black(),
+        shape: false,
+        bold: false,
+        italic: false,
+        underline: false,
+        strike: false,
+    };
+
+    #[test]
+    fn shapes_keep_their_words_and_are_drawn_as_text_only_for_a_line_under_them() {
+        let shape = Style {
+            shape: true,
+            ..PLAIN
+        };
+        let lined = Style {
+            underline: true,
+            ..shape
+        };
+        let mut row = Vec::new();
+        for (col, (c, style)) in [("a", PLAIN), ("█", shape), ("─", shape), ("█", lined)]
+            .into_iter()
+            .enumerate()
+        {
+            push(&mut row, col, c, style, false);
+        }
+        let drawn = |p: &Piece| (p.kind != Kind::Shapes, p.text.clone());
+        let got: Vec<_> = row.iter().map(drawn).collect();
+        let want = [(true, "a"), (false, "█─"), (true, "█")];
+        assert_eq!(got, want.map(|(is_drawn, text)| (is_drawn, text.into())));
+        assert_eq!(row_labels(&[row], true), Some(vec!["a█─█".into()]));
+    }
+
     #[test]
     fn a_non_ascii_cell_and_the_one_after_it_start_at_their_columns() {
-        let style = Style {
-            fg: transparent_black(),
-            bg: None,
-            bold: false,
-            italic: false,
-            underline: false,
-            strike: false,
-        };
         let mut row = Vec::new();
         for (col, c) in ["a", "b", "│", "\u{f07b}", "c", "d"]
             .into_iter()
             .enumerate()
         {
-            push(&mut row, col, c, style, false);
+            push(&mut row, col, c, PLAIN, false);
         }
         let got: Vec<_> = row.iter().map(|p| (p.col, p.text.as_str())).collect();
         assert_eq!(got, [(0, "ab"), (2, "│"), (3, "\u{f07b}"), (4, "cd")]);
@@ -204,21 +266,13 @@ mod tests {
 
     #[test]
     fn row_labels_only_build_when_a11y_is_active() {
-        let style = Style {
-            fg: transparent_black(),
-            bg: None,
-            bold: false,
-            italic: false,
-            underline: false,
-            strike: false,
-        };
         let mut r0 = Vec::new();
         for (col, c) in ["h", "i", " ", " "].into_iter().enumerate() {
-            push(&mut r0, col, c, style, false);
+            push(&mut r0, col, c, PLAIN, false);
         }
         let mut r1 = Vec::new();
         for (col, c) in ["o", "k"].into_iter().enumerate() {
-            push(&mut r1, col, c, style, false);
+            push(&mut r1, col, c, PLAIN, false);
         }
         let grid = vec![r0, r1];
         assert!(row_labels(&grid, false).is_none());

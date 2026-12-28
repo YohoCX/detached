@@ -7,7 +7,7 @@ use gpui_kit::{
     App, Bounds, Context, ElementInputHandler, Font, FontFallbacks, Hsla, InteractiveElement,
     IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, Point, Render, Rgba, Role, ScrollEvent, StatefulInteractiveElement,
-    Styled, StyledText, Window, accesskit, canvas, div, font, prelude::FluentBuilder, px, size,
+    Styled, Window, accesskit, canvas, div, font, prelude::FluentBuilder, px, size,
 };
 use kernel::workspace::Workspace;
 use kit::basis::{panel, row, small, tiny};
@@ -15,10 +15,11 @@ use kit::colors;
 use kit::controls::{Button, button};
 use kit::tokens::{height, space, width};
 
-use super::cells::{Piece, row_labels, rows, run};
+use super::cells::{Piece, row_labels, rows};
 use super::ghostty::{self, Cursor, Gesture, Rgb};
 use super::links;
 use super::session::{Grid, Session};
+use super::shapes::Fills;
 use crate::{remote, util};
 
 pub const CONTEXT: &str = "Terminal";
@@ -67,13 +68,14 @@ impl Render for Session {
             ..font(mono.clone())
         };
         let font_size = super::font::size(self.font_offset);
-        let line = px((f32::from(font_size) * 1.35).round());
+        // Whole device pixels, as the layout makes each row.
+        let line = window.pixel_snap(px((f32::from(font_size) * 1.35).round()));
         let id = window.text_system().resolve_font(&font);
         let advance = window.text_system().advance(id, font_size, 'm');
         let cell = size(advance.map_or(font_size * 0.6, |a| a.width), line);
         let c = colors(cx);
         let a11y_active = window.is_a11y_active() || cx.is_test();
-        let (rows, cursor, accessible) = self.frame_data(window, cx, a11y_active);
+        let (rows, fills, cursor, accessible) = self.frame_data(window, cx, a11y_active);
         let caret = self.caret(cursor, cell, window, cx);
         let mut row_labels = row_labels(&rows, a11y_active).map(Vec::into_iter);
         if let Some(hovered) = &self.hovered_link
@@ -102,7 +104,8 @@ impl Render for Session {
         let this = cx.entity();
         let input = this.clone();
         let focus = self.focus.clone();
-        let paint_input = move |bounds: Bounds<Pixels>, (), window: &mut Window, cx: &mut App| {
+        let paint = move |bounds: Bounds<Pixels>, (), window: &mut Window, cx: &mut App| {
+            fills.paint(bounds.origin, cell, window);
             window.handle_input(&focus, ElementInputHandler::new(bounds, input), cx);
         };
         let measure = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
@@ -153,7 +156,7 @@ impl Render for Session {
                     .min_h_0()
                     .w_full()
                     .overflow_hidden()
-                    .child(canvas(measure, paint_input).absolute().size_full())
+                    .child(canvas(measure, paint).absolute().size_full())
                     .children(rows.into_iter().enumerate().map(|(i, pieces)| {
                         let label = row_labels.as_mut().and_then(Iterator::next);
                         div()
@@ -163,13 +166,11 @@ impl Render for Session {
                             .relative()
                             .h(line)
                             .whitespace_nowrap()
-                            .children(pieces.into_iter().map(|p| {
-                                let runs = p.runs.into_iter().map(|r| run(r, &font)).collect();
-                                div()
-                                    .absolute()
-                                    .left(cell.width * p.col as f32)
-                                    .child(StyledText::new(p.text).with_runs(runs))
-                            }))
+                            .children(
+                                pieces
+                                    .into_iter()
+                                    .filter_map(|p| p.drawn(cell.width, &font)),
+                            )
                     }))
                     .children(link_overlays)
                     .child(caret)
@@ -220,12 +221,12 @@ fn attach_a11y<E: StatefulInteractiveElement>(
 }
 
 type A11yOutput = (String, (usize, usize));
-type FrameData = (Vec<Vec<Piece>>, Option<Cursor>, Option<A11yOutput>);
+type FrameData = (Vec<Vec<Piece>>, Fills, Option<Cursor>, Option<A11yOutput>);
 
 impl Session {
     fn frame_data(&mut self, window: &Window, cx: &Context<Self>, a11y_active: bool) -> FrameData {
         let mut a11y_defer = None;
-        let (rows, cursor, find_status, accessible) = {
+        let (rows, fills, cursor, find_status, accessible) = {
             let mut term = super::lock(&self.term);
             let (find_status, matches) = if self.find.is_some() {
                 let status = term.search_refresh();
@@ -236,7 +237,7 @@ impl Session {
             };
             ghostty::Colors::get(cx).apply(&mut term);
             let focused = self.focus.is_focused(window);
-            let (rows, cursor) = rows(&mut term, focused, &matches, colors(cx));
+            let (rows, fills, cursor) = rows(&mut term, focused, &matches, colors(cx));
             let row_texts: Vec<String> = rows
                 .iter()
                 .map(|pieces| pieces.iter().map(|p| p.text.as_str()).collect())
@@ -249,7 +250,7 @@ impl Session {
                 a11y_defer = defer;
                 (snap.text.text().to_owned(), snap.selected_char_range())
             });
-            (rows, cursor, find_status, accessible)
+            (rows, fills, cursor, find_status, accessible)
         };
         match a11y_defer {
             Some(delay) if self.a11y_trailing.is_none() => {
@@ -267,7 +268,7 @@ impl Session {
         if let Some(status) = find_status {
             self.sync_find_count(status);
         }
-        (rows, cursor, accessible)
+        (rows, fills, cursor, accessible)
     }
 
     fn host_banner(&self, cx: &Context<Self>) -> Option<gpui_kit::AnyElement> {

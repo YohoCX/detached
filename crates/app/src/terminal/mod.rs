@@ -17,6 +17,7 @@ mod menu;
 mod place;
 mod resize;
 mod session;
+mod shapes;
 mod shared;
 mod shell;
 mod view;
