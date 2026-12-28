@@ -265,13 +265,19 @@ everywhere!(
         me.press("Delete…");
         me.sees("web: stays with its branch");
         me.press("Delete");
-        me.sees("Nothing needs you");
+        me.sees_no("web: stays with its branch");
+        let trees = of.unwrap().trees;
+        assert!(!trees[0].exists() && trees[1].join("draft.txt").exists());
         me.goes_to("History");
         me.press("Retry payments");
         me.press("Bring back");
-        me.sees("Then wait longer");
-        let topic = of.unwrap();
-        assert!(!topic.trees[0].exists() && topic.trees[1].exists());
+        me.sees("api: its worktree is made again from retry.");
+        me.press_by("Cancel", "Bring back");
+        // The stop gave it back to the box; no one has a box on the other machine.
+        match place {
+            Place::OtherMachine => me.sees("Then wait longer"),
+            _ => me.finds_written("Then wait longer"),
+        }
     }
 );
 

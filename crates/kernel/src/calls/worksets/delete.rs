@@ -48,6 +48,10 @@ async fn stop_session_work(scope: &ScopeId, ws: &str, id: &str, cx: &mut AsyncAp
             .collect();
         for c in &chats {
             closing.extend(c.read(cx).session_ids(cx));
+            // Its tab closes too, so what waits stays with the conversation.
+            if let Some(said) = c.read(cx).conversation(cx).map(str::to_owned) {
+                c.update(cx, |c, cx| c.put_by(&said, cx));
+            }
             chat::close(c, cx);
         }
         (closing, chat::close_under_task(scope, roots.clone(), cx))
