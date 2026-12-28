@@ -52,16 +52,20 @@ impl Cmd {
     }
 }
 
-/// The name of `program` without its folder.
-pub(super) fn name(program: &str) -> &str {
+/// The name of `program` without its folder; Windows knows no case in it.
+pub(super) fn name(program: &str) -> String {
     let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
-    name.trim_end_matches(".exe")
+    let name = match cfg!(windows) {
+        true => name.to_lowercase(),
+        false => name.into(),
+    };
+    name.trim_end_matches(".exe").into()
 }
 
 /// `word` as a path from `dir`.
 pub(super) fn path(dir: &Path, word: &str) -> PathBuf {
     match (word.strip_prefix('~'), crate::os::home_dir()) {
-        (Some(rest), Some(home)) => home.join(rest.trim_start_matches('/')),
+        (Some(rest), Some(home)) => home.join(rest.trim_start_matches(std::path::is_separator)),
         _ => dir.join(word),
     }
 }
@@ -203,6 +207,10 @@ impl Parser {
             '\\' => {
                 let next = self.peek(0);
                 self.at += 1;
+                // `C:\Users`, as no escape there would be written.
+                if cfg!(windows) && (next.is_alphanumeric() || matches!(next, '.' | '_')) {
+                    self.put("\\");
+                }
                 if next != '\n' {
                     self.put(&next.to_string());
                 }
@@ -508,7 +516,7 @@ impl Parser {
             }
             return;
         };
-        *program = name(program).into();
+        *program = name(program);
         match program.as_str() {
             "cd" | "pushd" | "popd" => {
                 if !passed_over {
@@ -528,6 +536,7 @@ impl Parser {
                 }
             }
             shell if SHELLS.contains(&shell) => self.shell(cmd, next),
+            "cmd" | "powershell" | "pwsh" => self.windows_shell(cmd, next),
             _ => self.push(cmd, next),
         }
     }
@@ -552,6 +561,18 @@ impl Parser {
                 self.push(cmd, next);
             }
             None => _ = self.nest_at(&cmd.stdin, next, cmd.via),
+        }
+    }
+
+    /// `cmd /c script` and `powershell -Command script`.
+    fn windows_shell(&mut self, cmd: Cmd, next: Next) {
+        let takes = |word: &String| {
+            let flag = word.trim_start_matches(['/', '-']);
+            flag != word && ["c", "k", "command"].contains(&flag.to_lowercase().as_str())
+        };
+        match cmd.words.iter().position(takes) {
+            Some(at) => _ = self.nest_at(&cmd.words[at + 1..].join(" "), next, cmd.via),
+            None => self.push(cmd, next),
         }
     }
 
@@ -646,6 +667,17 @@ mod tests {
                 ],
             ),
             ("eval \"git push\"", vec!["git push"]),
+            (
+                "cmd /c \"git add . && git push\"",
+                vec!["git add .", "git push"],
+            ),
+            ("cmd.exe //C git push", vec!["git push"]),
+            (
+                "powershell.exe -NoProfile -Command \"git push; ls\"",
+                vec!["git push", "ls"],
+            ),
+            ("pwsh -c 'git push'", vec!["git push"]),
+            ("pwsh build.ps1", vec!["pwsh build.ps1"]),
             ("./deploy.sh prod", vec!["deploy.sh prod"]),
             ("bash scripts/deploy.sh prod", vec!["deploy.sh prod"]),
             ("command -v dropdb", vec!["command -v dropdb"]),
@@ -679,6 +711,25 @@ mod tests {
             ),
         ] {
             assert_eq!(read(script), commands, "{script}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_path_of_windows_is_read_whole() {
+        for (script, commands) in [
+            (
+                r"C:\tools\Git.EXE push origin main",
+                ["git push origin main"],
+            ),
+            (r"type C:\Users\me\.npmrc", [r"type C:\Users\me\.npmrc"]),
+            (r"cat a\ b \$HOME", ["cat a b $HOME"]),
+        ] {
+            assert_eq!(read(script), commands, "{script}");
+        }
+        let home = crate::os::home_dir().unwrap();
+        for word in [r"~\.ssh\id_rsa", "~/.ssh/id_rsa"] {
+            assert_eq!(path(Path::new("/r"), word), home.join(".ssh/id_rsa"));
         }
     }
 

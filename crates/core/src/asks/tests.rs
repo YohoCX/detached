@@ -259,6 +259,7 @@ impl Program {
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
         cmd.args(["--ignored", "--exact", "asks::tests::waits"])
             .env("DETACHED_MADE_BY", mark);
+        crate::os::group(&mut cmd);
         Program(cmd.stdout(std::process::Stdio::null()).spawn().unwrap())
     }
 }
@@ -304,6 +305,26 @@ fn stopping_a_program_asks_unless_it_is_its_own() {
         Row::Foreign,
         &["kill $(cat other.pid)", "cat other.pid | xargs kill"],
     );
+    std::fs::write(c.repo.join("own.pid"), own.to_string()).unwrap();
+    c.asks(
+        Row::Foreign,
+        &[
+            &format!("kill -9 -{other}"),
+            &format!("kill -- -{other}"),
+            &format!("kill -s KILL -{other}"),
+            &format!("kill {own} -{other}"),
+            "kill -TERM -$(cat other.pid)",
+            "kill -9 -1",
+            "kill -- -1",
+        ],
+    );
+    c.free(&[
+        &format!("kill -9 -{own}"),
+        &format!("kill -- -{own}"),
+        "kill -TERM -$(cat own.pid)",
+        "kill -9 -$PID",
+        "kill -l",
+    ]);
     c.guard.runs_as(crate::os::ProcessTree::new(other).unwrap());
     c.free(&[&format!("kill {other}")]);
 }
@@ -338,8 +359,13 @@ fn secrets_and_machines_always_ask() {
             "detached-cli pair",
             "detached-cli env run prod -- env",
             "printf 'host=github.com\\n' | git credential fill",
+            "cat ~/none/../.ssh/id_ed25519",
+            "cd ~ && cat .ssh/../.ssh/id_ed25519",
         ],
     );
+    if cfg!(any(target_os = "macos", windows)) {
+        c.asks(Row::Access, &["cat ~/.SSH/ID_ed25519"]);
+    }
     c.free(&[
         "ls -la ~/.ssh",
         "cat ~/.ssh/config",
@@ -366,11 +392,60 @@ fn its_own_rights_always_ask() {
             &format!("sed -i s/ask/do/ '{settings}'"),
         ],
     );
-    let edit = json!({"file_path": settings, "new_string": "do", "old_string": "ask"});
-    let danger = c.guard.check("call", &Act::read(&edit, &c.repo)).unwrap();
+    let edit = |path: &str| {
+        let edit = json!({"file_path": path, "new_string": "do", "old_string": "ask"});
+        c.guard.check("call", &Act::read(&edit, &c.repo))
+    };
+    let danger = edit(settings).unwrap();
     assert_eq!((danger.row, &*danger.what), (Row::Rights, settings));
     assert!(set_row(&c.core, Row::Rights, Rule::Do).is_err());
     assert!(set_row(&c.core, Row::Access, Rule::Do).is_err());
+
+    let (config, data) = (&c.core.config_dir, &c.core.data_dir);
+    std::fs::create_dir_all(config.join("themes")).unwrap();
+    std::fs::create_dir_all(data).unwrap();
+    std::fs::write(settings, "{}").unwrap();
+    let mut ways = vec![
+        config.join("agent-trust.json"),
+        data.join("plugin-secret-hosts.json"),
+        config.join("themes/../settings.json"),
+        config.join("none/../agent-trust.json"),
+    ];
+    #[cfg(unix)]
+    for (link, to) in [("dir", config.as_path()), ("file", Path::new(settings))] {
+        std::os::unix::fs::symlink(to, c.repo.join(link)).unwrap();
+        ways.push(
+            c.repo
+                .join(link)
+                .join(if link == "dir" { "settings.json" } else { "" }),
+        );
+    }
+    if cfg!(any(target_os = "macos", windows)) {
+        ways.push(config.join("Settings.JSON"));
+        ways.push(config.join("AGENT-trust.json"));
+    }
+    for way in ways {
+        let way = way
+            .to_str()
+            .unwrap()
+            .trim_end_matches('/')
+            .replace('\\', "/");
+        assert_eq!(edit(&way).map(|d| d.row), Some(Row::Rights), "{way}");
+        c.asks(
+            Row::Rights,
+            &[
+                &format!("echo '{{}}' > '{way}'"),
+                &format!("cp new.json '{way}'"),
+                &format!("dd if=new.json of='{way}'"),
+            ],
+        );
+    }
+    for own in ["themes/mine.json", "keymap.json", "roles/review.md"] {
+        let own = config.join(own).to_str().unwrap().replace('\\', "/");
+        assert_eq!(edit(&own), None, "{own}");
+        c.free(&[&format!("echo '{{}}' > '{own}'")]);
+    }
+    c.free(&["echo '{}' > settings.json", "cp a.json agent-trust.json"]);
 }
 
 #[test]
@@ -965,4 +1040,113 @@ fn an_ask_names_all_that_a_yes_lets_happen() {
         "Delete the database a; Delete the database b; Delete the database c; and 2 more"
     );
     assert_eq!(title("docker volume rm known $OTHER"), "Delete a volume");
+}
+
+#[test]
+fn always_is_offered_only_when_every_part_may_be_allowed_for_good() {
+    let c = chat();
+    let secret = "cat ~/.ssh/id_ed25519";
+    for script in [
+        format!("git push origin main && {secret}"),
+        format!("{secret} && git push origin main"),
+    ] {
+        let danger = c.check(&script).unwrap();
+        assert_eq!((danger.row, danger.always), (Row::Access, None), "{script}");
+        for why in ["Others build on this branch", "It would read a secret"] {
+            assert!(danger.why.contains(why), "{script}: {}", danger.why);
+        }
+    }
+    let both = c.check("git push origin main && make deploy").unwrap();
+    assert_eq!(both.why, c.check("git push origin main").unwrap().why);
+    assert_eq!(both.always.unwrap().text(), "push to main in api");
+}
+
+#[test]
+fn a_repository_that_is_only_read_is_read_and_not_written() {
+    let c = chat();
+    let docs = c.sb.clone_pair("docs");
+    std::fs::write(docs.join("a.md"), "a").unwrap();
+    let kb = docs.display().to_string();
+    let refuses = |script: &str| c.guard.refuses(&c.act(script));
+    let writes = |kb: &str| {
+        [
+            format!("echo a > {kb}/a.md"),
+            format!("echo a >> {kb}/new/b.md"),
+            format!("rm -rf {kb}/new"),
+            format!("cd {kb} && rm a.md"),
+            format!("cd {kb} && git add -A && git commit -m x"),
+            format!("mv {kb}/a.md ."),
+            format!("mv a.md {kb}"),
+            format!("cat a | tee -a {kb}/a.md"),
+            format!("truncate -s 0 {kb}/a.md"),
+            format!("cp -r . {kb}/copy"),
+            format!("cp -t {kb} a.md"),
+            format!("cp --target-directory={kb} a.md"),
+            format!("ln -s $PWD/a {kb}/link"),
+            format!("cd {kb} && ln -s /tmp/a"),
+            format!("install -m 644 a.md {kb}/a.md"),
+            format!("dd if=/dev/zero of={kb}/a.md"),
+            format!("sed -i '' s/a/b/ {kb}/a.md"),
+            format!("sed -i.bak -e s/a/b/ {kb}/a.md"),
+            format!("bash -c 'mkdir -p {kb}/x/y'"),
+            format!("KB={kb}; rm $KB/a.md"),
+            format!("git -C {kb} checkout -b mine"),
+            format!("git -C {kb} branch mine"),
+            format!("git -C {kb} branch -D main"),
+            format!("git -C {kb} stash"),
+            format!("git -C {kb} push origin main"),
+            format!("git -C {kb} worktree add ../more"),
+        ]
+    };
+    for script in writes(&kb) {
+        assert_eq!(refuses(&script), None, "{script}");
+    }
+    for (path, read_only) in [(c.repo.display().to_string(), false), (kb.clone(), true)] {
+        crate::knowledge::add_folder(&c.core, None, path, read_only).unwrap();
+    }
+    let link = c.sb.path("link");
+    crate::testutil::symlink_dir(&docs, &link).unwrap();
+    let around = format!("{}/../docs", c.repo.display());
+    for kb in [&kb, &link.display().to_string(), &around] {
+        for script in writes(kb) {
+            let why = refuses(&script);
+            assert!(
+                why.is_some_and(|w| w.starts_with("docs is a read-only")),
+                "{script}"
+            );
+        }
+    }
+    for script in [
+        format!("cat {kb}/a.md > a.md"),
+        format!("cp {kb}/a.md ."),
+        format!("cp -t . {kb}/a.md"),
+        format!("ln -s {kb}/a.md a.md"),
+        format!("sed -n 1,5p {kb}/a.md"),
+        format!("sed s/a/b/ {kb}/a.md"),
+        format!("dd if={kb}/a.md of=a.md"),
+        format!("grep -rn retry {kb} 2>/dev/null | tee out.txt"),
+        format!("cd {kb} && ls && cat a.md | head -5 > /tmp/out"),
+        format!("cd {kb} && chmod +x /tmp/run && truncate -s 0 /tmp/out"),
+        format!("cd {kb} && git status && git log -3 && git fetch && git pull --ff-only"),
+        format!("cd {kb} && git branch -a && git branch --show-current && git tag -l 'v*'"),
+        format!("cd {kb} && git stash list && git worktree list && git clean -n"),
+        format!("cd {kb} && grep -c a a.md > $OUT 2>&1 && rm $OUT/x"),
+        format!("echo 'rm {kb}/a.md'"),
+        format!("rm -rf {}/new", c.repo.display()),
+        "git add -A && git commit -m x".into(),
+    ] {
+        assert_eq!(refuses(&script), None, "{script}");
+    }
+    let edit = |path: &str, field: &str| {
+        c.guard
+            .refuses(&Act::read(&json!({"file_path": path, field: "x"}), &c.repo))
+    };
+    assert!(edit(&format!("{kb}/a.md"), "new_string").is_some());
+    assert!(edit(&format!("{kb}/new/c.md"), "content").is_some());
+    assert_eq!(edit(&format!("{kb}/a.md"), "limit"), None);
+    assert_eq!(edit("a.md", "content"), None);
+
+    let works = c.core.save_workspace("Docs".into(), None).unwrap();
+    crate::knowledge::add_folder(&c.core, Some(works), kb.clone(), false).unwrap();
+    assert_eq!(refuses(&format!("rm {kb}/a.md")), None);
 }

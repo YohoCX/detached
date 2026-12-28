@@ -14,6 +14,9 @@ use crate::os::{ProcessSnapshot, ProcessTree};
 /// agent that started the program.
 pub(super) const MARK: &str = "DETACHED_MADE_BY";
 
+/// `kill -- -1` stops all that it may, and the process 1 keeps all others running.
+pub(super) const EVERYTHING: u32 = 1;
+
 /// Programs that only read, so a substitution of them may run before the owner's answer.
 const READERS: &[&str] = &[
     "lsof", "pgrep", "ps", "cat", "head", "tail", "grep", "sort", "uniq", "tr", "cut", "awk",
@@ -94,17 +97,31 @@ pub(super) fn stopped(env: &Env, cmd: &Cmd) -> Vec<u32> {
     match cmd.words[0].as_str() {
         "kill" if cmd.has(&["-0", "-l", "-L"]) => vec![],
         "kill" => {
-            let mut args = args().peekable();
-            let mut found = vec![];
+            let mut args = args();
+            let (mut found, mut signaled) = (vec![], false);
             while let Some(arg) = args.next() {
-                if arg == "-s" || arg == "-n" {
-                    args.next();
-                } else if let Some(script) =
-                    arg.strip_prefix("$(").and_then(|a| a.strip_suffix(')'))
-                {
-                    found.extend(pids(&reads(env, cmd, script).unwrap_or_default()));
-                } else {
-                    found.extend(pids(arg));
+                let minus = arg.strip_prefix('-');
+                if minus.is_some() && !signaled {
+                    signaled = true;
+                    if arg == "-s" || arg == "-n" {
+                        args.next();
+                    }
+                    continue;
+                }
+                signaled = true;
+                let named = minus.unwrap_or(arg);
+                let script = named.strip_prefix("$(").and_then(|a| a.strip_suffix(')'));
+                let named = match script {
+                    Some(script) => pids(&reads(env, cmd, script).unwrap_or_default()),
+                    None => pids(named),
+                };
+                for pid in named {
+                    found.push(pid);
+                    if minus.is_some() && pid != EVERYTHING {
+                        let members = ["-g", &pid.to_string()];
+                        let members = probe(env, &cmd.dir, "pgrep", &members);
+                        found.extend(pids(&members.unwrap_or_default()));
+                    }
                 }
             }
             found

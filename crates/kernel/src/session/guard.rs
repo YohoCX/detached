@@ -50,7 +50,12 @@ pub(super) fn guarded(spec: &Spec, events: Events) -> Events {
             last = Some(thread::spawn(move || {
                 let input = (ask.tool.input.as_ref())
                     .filter(|_| ask.danger.is_none() && ask.questions.is_empty());
-                let danger = input.and_then(|i| guard.check(&ask.tool.id, &Act::read(i, &dir)));
+                let act = input.map(|i| Act::read(i, &dir));
+                if let Some(why) = act.as_ref().and_then(|act| guard.refuses(act)) {
+                    _ = before.map(JoinHandle::join);
+                    return reply.send(backend::Answer::Refuse(why));
+                }
+                let danger = act.and_then(|act| guard.check(&ask.tool.id, &act));
                 if let Some(danger) = danger {
                     *ask = backend::Ask::of(ask.tool, danger);
                 }

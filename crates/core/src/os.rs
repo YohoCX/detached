@@ -1,6 +1,6 @@
 //! What differs between Unix and Windows: process groups, local and UTC time, opening a path.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use crate::error::Result;
@@ -186,11 +186,24 @@ pub fn real(path: &Path) -> PathBuf {
             return if remainder.as_os_str().is_empty() {
                 real
             } else {
-                real.join(remainder)
+                lexical(&real.join(remainder))
             };
         }
     }
-    path.into()
+    lexical(path)
+}
+
+/// `path` without `.` and `..`, read from its text alone.
+pub(crate) fn lexical(path: &Path) -> PathBuf {
+    let mut clean = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => drop(clean.pop()),
+            Component::CurDir => {}
+            part => clean.push(part),
+        }
+    }
+    clean
 }
 
 /// Makes a rename in `dir` durable; Windows opens no folder as a file and needs no such sync.

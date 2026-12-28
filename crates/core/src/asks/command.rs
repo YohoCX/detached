@@ -1,9 +1,12 @@
 //! What a shell command would do that is on the list.
 
+use std::cell::OnceCell;
+use std::path::{Path, PathBuf};
+
 use super::container;
 use super::data::{compose, title};
 use super::git::{Git, Moves};
-use super::process::{probe, stopped};
+use super::process::{EVERYTHING, probe, stopped};
 use super::shell::{self, Cmd};
 use super::{Danger, Kind, Record, Row};
 use crate::state::AppState;
@@ -14,6 +17,7 @@ pub(super) struct Scene<'a> {
     /// The mission's mark on the programs it started, and its agent's process.
     pub mark: &'a str,
     pub agent: Option<u32>,
+    pub secrets: OnceCell<Vec<PathBuf>>,
 }
 
 /// Commands that change what others use.
@@ -50,7 +54,7 @@ const STOPS: &str = "systemctl stop, systemctl restart, systemctl kill, systemct
     brew services stop, brew services restart, launchctl bootout, launchctl unload, \
     launchctl kill, launchctl stop, tmux kill-server";
 
-fn listed(list: &str, word: &str) -> bool {
+pub(super) fn listed(list: &str, word: &str) -> bool {
     list.split(", ").any(|w| w == word)
 }
 
@@ -84,12 +88,21 @@ pub(super) fn lost(act: &str, why: &str) -> Danger {
     Danger::new(Row::Lost, act, why)
 }
 
+/// `path` as the disk has it: a link, a `..` and another case lead to the same one.
+fn real(path: &Path) -> PathBuf {
+    let real = crate::os::real(path);
+    match cfg!(any(target_os = "macos", windows)) {
+        true => real.to_string_lossy().to_lowercase().into(),
+        false => real,
+    }
+}
+
 fn access(why: &str) -> Danger {
     Danger::new(Row::Access, "", why)
 }
 
 impl Scene<'_> {
-    pub fn dangers(&self, script: &str, dir: &std::path::Path) -> Vec<Danger> {
+    pub fn dangers(&self, script: &str, dir: &Path) -> Vec<Danger> {
         let mut moves = Moves::default();
         let git = Git {
             core: self.core,
@@ -126,26 +139,44 @@ impl Scene<'_> {
         dangers
     }
 
-    /// Writing into the folder of Detached's own settings.
-    pub fn written(&self, file: &std::path::Path) -> Option<Danger> {
-        let own = file == self.core.config_dir.join("settings.json")
-            || file == self.core.config_dir
-            || file.starts_with(&self.core.data_dir) && file.ends_with(super::made::FILE);
+    /// Writing what tells an agent's own rights.
+    pub fn written(&self, file: &Path) -> Option<Danger> {
+        let file = real(file);
+        let (config, data) = (real(&self.core.config_dir), real(&self.core.data_dir));
+        let own = file.starts_with(&data) && file.ends_with(super::made::FILE)
+            || [
+                config.join("settings.json"),
+                config.join(crate::trust::FILE),
+                data.join(crate::plugins::host::SECRET_HOSTS),
+                config,
+                data,
+            ]
+            .contains(&file);
         own.then(|| {
             Danger::new(Row::Rights, "", "It would change Detached's own settings")
                 .title("Change Detached's settings")
         })
     }
 
-    pub fn shown(&self, file: &std::path::Path) -> Option<Danger> {
-        let home = crate::os::home_dir()?;
-        let secret = SECRET_FILES.split(", ").any(|s| file == home.join(s));
-        secret.then(|| access("It would read a secret").title("Read a secret"))
+    pub fn shown(&self, file: &Path) -> Option<Danger> {
+        let secrets = self.secrets.get_or_init(|| {
+            let home = crate::os::home_dir().unwrap_or_default();
+            let files = SECRET_FILES.split(", ").map(|s| real(&home.join(s)));
+            files.collect()
+        });
+        (secrets.contains(&real(file)))
+            .then(|| access("It would read a secret").title("Read a secret"))
     }
 
     fn files(&self, cmd: &Cmd) -> Option<Danger> {
         let program = cmd.words[0].as_str();
-        let files = || cmd.words[1..].iter().map(|w| shell::path(&cmd.dir, w));
+        let files = || {
+            cmd.words[1..].iter().map(|word| {
+                // `dd` names its files as `if=a of=b`.
+                let file = word.strip_prefix("if=").or(word.strip_prefix("of="));
+                shell::path(&cmd.dir, file.unwrap_or(word))
+            })
+        };
         if listed(WRITERS, program)
             && let Some(danger) = files().find_map(|f| self.written(&f))
         {
@@ -334,8 +365,14 @@ impl Scene<'_> {
         }
         let pid = (stopped(&self.core.env(), cmd).into_iter()).find(|pid| {
             let running = !crate::os::ProcessSnapshot::read().tree(*pid).is_empty();
-            running && !self.owns(*pid)
+            *pid == EVERYTHING || running && !self.owns(*pid)
         })?;
+        if pid == EVERYTHING {
+            return Some(danger(
+                "Most of them were not started by this mission".into(),
+                "Stop every program".into(),
+            ));
+        }
         Some(danger(
             format!("This mission did not start process {pid}"),
             format!("Stop process {pid}"),

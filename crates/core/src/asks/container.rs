@@ -64,7 +64,7 @@ fn flags(words: &[String], valued: &[&str]) -> usize {
 /// Takes the way to where the command runs off `words` into `via`, from which another command gets
 /// to the same place. True when that is a container, whose command `words` then is.
 pub(super) fn enter(words: &mut Vec<String>, via: &mut Vec<String>) -> bool {
-    let Some(program) = words.first().map(|w| shell::name(w).to_owned()) else {
+    let Some(program) = words.first().map(|w| shell::name(w)) else {
         return false;
     };
     if !["docker", "podman", "docker-compose"].contains(&&*program) {
