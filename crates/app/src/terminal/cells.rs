@@ -119,8 +119,9 @@ fn style(c: &Cell, focused: bool, hit: MatchKind, t: Colors) -> (Style, Option<H
         MatchKind::Selected => Some(mark(t.wait, true)),
     };
     if let Some(over) = over {
-        bg = Some(over);
-        // A shape may hide the whole ground.
+        // A shape may hide the whole ground, so its cell is tinted, ground and all.
+        let under = bg.filter(|_| is_drawn);
+        bg = Some(under.map_or(over, |bg| bg.blend(over)));
         if is_drawn {
             fg = fg.blend(over);
         }
@@ -216,6 +217,9 @@ fn hsla(c: Rgb) -> Hsla {
 
 #[cfg(test)]
 mod tests {
+    use kit::theme::{colors_of, file};
+
+    use super::super::ghostty::Attrs;
     use super::*;
 
     const PLAIN: Style = Style {
@@ -249,6 +253,30 @@ mod tests {
         let want = [(true, "a"), (false, "█─"), (true, "█")];
         assert_eq!(got, want.map(|(is_drawn, text)| (is_drawn, text.into())));
         assert_eq!(row_labels(&[row], true), Some(vec!["a█─█".into()]));
+    }
+
+    #[test]
+    fn a_selected_shape_stands_out_from_its_ground() {
+        for t in [true, false].map(|dark| colors_of(file::DEFAULT, dark).unwrap()) {
+            let page = t.bg.blend(t.pane);
+            let cell = Cell {
+                row: 0,
+                col: 0,
+                text: "▀",
+                wide: false,
+                fg: None,
+                bg: None,
+                attrs: Attrs {
+                    inverse: true,
+                    ..Attrs::default()
+                },
+                selected: true,
+                cursor: None,
+            };
+            let (style, ground) = style(&cell, true, MatchKind::None, t);
+            let ground = page.blend(ground.unwrap());
+            assert!((style.fg.l - ground.l).abs() > 0.3);
+        }
     }
 
     #[test]
