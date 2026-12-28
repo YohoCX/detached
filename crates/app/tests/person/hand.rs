@@ -303,11 +303,6 @@ impl Look {
 
 /// The app as it runs: it sees what others change on the disk.
 fn starts(cx: &mut TestAppContext, sb: &Sandbox) -> VisualTestContext {
-    #[cfg(unix)]
-    // SAFETY: every start sets the same value before any shell starts.
-    unsafe {
-        std::env::set_var("SHELL", "/bin/sh")
-    };
     let mut cx = common::boot_app(cx, sb);
     cx.update(|_, cx| goes_on(sb, cx));
     cx

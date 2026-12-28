@@ -5,17 +5,7 @@ use detached_app::terminal::{Rgb, Session, Terminals};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Bounds, Pixels, TestAppContext, VisualTestContext, px};
 
-/// A plain shell, so no rc file slows the tests or changes the prompt.
-fn plain_shell() {
-    #[cfg(unix)]
-    // SAFETY: every test of this file sets the same value before any shell starts.
-    unsafe {
-        std::env::set_var("SHELL", "/bin/sh")
-    };
-}
-
 fn open(cx: &mut TestAppContext) -> TestApp {
-    plain_shell();
     let mut app = open_app_with(cx, solo_layout);
     let solo = app.sb.solo().display().to_string();
     app.workspace(|w, cx| w.set_current(Some(solo), cx));
@@ -91,12 +81,13 @@ fn a_terminal_ime_commit_is_typed_without_bracketed_paste(cx: &mut TestAppContex
 #[cfg(unix)]
 #[gpui_kit::test]
 fn a_shell_without_a_locale_still_takes_non_ascii_input(cx: &mut TestAppContext) {
-    // SAFETY: no other test of this file reads the locale.
-    unsafe {
-        for key in ["LANG", "LC_ALL", "LC_CTYPE"] {
-            std::env::remove_var(key)
-        }
-    };
+    const CHILD: &str = "DETACHED_TEST_NO_LOCALE";
+    if std::env::var_os(CHILD).is_none() {
+        return detached_core::testutil::again(|c| {
+            let c = c.env(CHILD, "1").env_remove("LANG");
+            c.env_remove("LC_ALL").env_remove("LC_CTYPE");
+        });
+    }
     let cx = &mut open(cx);
     run(cx, "printf 'got-%s\\n' é; locale charmap");
     wait_for_line(cx, "got-é");
@@ -310,7 +301,6 @@ fn a_wide_character_takes_two_columns(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_local_hosted_terminal_shows_memory_and_pauses_when_hidden(cx: &mut TestAppContext) {
-    plain_shell();
     let cx = &mut open_app_with(cx, solo_layout);
     let solo = cx.sb.solo().display().to_string();
     cx.workspace(|w, cx| w.set_current(Some(solo), cx));
