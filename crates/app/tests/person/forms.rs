@@ -118,6 +118,24 @@ everywhere!(a_mark_runs_and_its_result_opens, |place| {
     result(me, "Demo: new");
 });
 
+everywhere!(a_run_goes_on_while_one_reads_another_file, |place| {
+    let me = &mut Person::at(place, |sb| seed(sb, "run hello\nrun hang\n"));
+    opens(me);
+    me.press("Demo: hang");
+    me.sees("Running…");
+    me.press("README.md");
+    me.sees_no("Running…");
+    me.press_tab("flow.demo");
+    me.sees("Running…");
+    me.press("Demo: hello");
+    me.press_tab("Meta");
+    me.press("Result of");
+    me.key("down");
+    me.key("down");
+    me.key("enter");
+    me.sees("Stopped");
+});
+
 everywhere!(
     a_form_asks_for_what_is_missing_and_runs_what_it_needs,
     |place| {

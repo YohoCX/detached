@@ -68,10 +68,39 @@ impl ChatView {
 
     /// Reads the files off the UI thread and holds them beside the composer.
     pub(super) fn attach(&mut self, paths: Vec<PathBuf>, host_paths: bool, cx: &mut Context<Self>) {
+        let reading = |p: &PathBuf| Attached::reading(p, host_paths);
+        let chips: Vec<_> = paths.iter().map(reading).collect();
+        let ids = chips.iter().map(|a| a.id).collect();
+        self.attached.extend(chips);
+        self.read(ids, paths, host_paths, cx);
+    }
+
+    /// Reads again the files whose reading ended with the view that began it.
+    pub(super) fn read_on(&mut self, cx: &mut Context<Self>) {
+        for there in [true, false] {
+            let unread = self.attached.iter();
+            let unread = unread.filter(|a| a.reading && a.there == there);
+            let (ids, paths): (Vec<_>, Vec<_>) = unread
+                .filter_map(|a| Some((a.id, a.source.clone()?)))
+                .unzip();
+            if !ids.is_empty() {
+                self.read(ids, paths, there, cx);
+            }
+        }
+    }
+
+    fn read(
+        &mut self,
+        ids: Vec<usize>,
+        paths: Vec<PathBuf>,
+        host_paths: bool,
+        cx: &mut Context<Self>,
+    ) {
         let chat = self.session.read(cx);
         let local_upload = chat.is_mirror() && !host_paths;
         let scope = if chat.is_mirror() && host_paths {
             let Some(scope) = crate::chat::route(chat.scope(), cx) else {
+                self.attached.retain(|a| !ids.contains(&a.id));
                 kernel::activity::say("Host workspace is unavailable", true, cx);
                 return;
             };
@@ -80,9 +109,6 @@ impl ChatView {
             None
         };
         let repos = chat_scoped_repos(chat, cx);
-        let chips: Vec<_> = paths.iter().map(|p| Attached::reading(p)).collect();
-        let ids: Vec<_> = chips.iter().map(|a| a.id).collect();
-        self.attached.extend(chips);
         let job = if let Some(scope) = scope {
             scope.chat_attachments(cx, paths, repos)
         } else {

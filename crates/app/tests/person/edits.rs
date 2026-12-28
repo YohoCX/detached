@@ -70,6 +70,17 @@ everywhere!(a_file_is_read_then_written_and_saved, |place| {
     holds(me, "notes.txt", "Now one\n");
 });
 
+everywhere!(what_is_typed_during_a_save_is_saved_by_the_next, |place| {
+    let me = &mut Person::at(place, |sb| _ = seed(sb));
+    opens(me);
+    writes_into(me, "notes.txt", "My ");
+    me.press_and_at_once("Save", &["x", "secondary-s"]);
+    let file = me.sb.path("repos/api/notes.txt");
+    me.comes_to("the last words are not saved", |_| {
+        std::fs::read_to_string(&file).unwrap() == "My xone\n"
+    });
+});
+
 everywhere!(one_writes_where_one_has_read_to, |place| {
     let me = &mut Person::at(place, |sb| {
         let api = seed(sb);

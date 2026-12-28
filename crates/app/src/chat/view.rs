@@ -242,6 +242,7 @@ impl ChatView {
         view.seen = view.transcript(cx).items.len();
         view.read = view.seen;
         view.hold_again(files, cx);
+        view.read_on(cx);
         if let Some(prompt) = super::session::returned(&view.session, cx) {
             view.put_back(prompt, window, cx);
         }

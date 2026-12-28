@@ -90,6 +90,10 @@ pub trait DocKind {
     fn unsaved(&self, _: &AnyView, _: &App) -> bool {
         false
     }
+    /// Whether something the person began runs in the view.
+    fn runs(&self, _: &AnyView, _: &App) -> bool {
+        false
+    }
     /// The unsaved file's path and draft, when the view holds unwritten changes.
     fn draft(&self, _: &AnyView, _: &App) -> Option<(PathBuf, Draft)> {
         None
@@ -282,6 +286,10 @@ impl DocTab {
 
     pub fn unsaved(&self, cx: &App) -> bool {
         !self.archived && self.view.as_ref().is_some_and(|v| self.kind.unsaved(v, cx))
+    }
+
+    pub fn runs(&self, cx: &App) -> bool {
+        self.view.as_ref().is_some_and(|v| self.kind.runs(v, cx))
     }
 
     pub fn draft(&self, cx: &App) -> Option<(Key, Draft)> {

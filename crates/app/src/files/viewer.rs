@@ -228,6 +228,13 @@ impl DocKind for ViewerDocs {
         matches!(&v.read(cx).shown, Some(Shown::File(f)) if f.read(cx).unsaved(cx))
     }
 
+    fn runs(&self, view: &AnyView, cx: &App) -> bool {
+        let Ok(v) = view.clone().downcast::<Viewer>() else {
+            return false;
+        };
+        matches!(&v.read(cx).shown, Some(Shown::File(f)) if f.read(cx).runs(cx))
+    }
+
     fn draft(&self, view: &AnyView, cx: &App) -> Option<(PathBuf, Draft)> {
         let v = view.clone().downcast::<Viewer>().ok()?;
         match &v.read(cx).shown {

@@ -381,12 +381,24 @@ impl PluginFile {
         }
     }
 
-    /// Runs `mark`, or the one at or above the caret.
+    pub(super) fn is_running(&self) -> bool {
+        self.running
+    }
+
+    /// Runs `mark`, or the one at or above the caret. One that runs goes on: what it sends is not
+    /// sent twice.
     fn run(&mut self, mark: Option<MarkId>, cx: &mut Context<Self>) {
         let (Some(file), Some(plugin)) = (self.file.clone(), self.chosen.clone()) else {
             return;
         };
+        if self.running && self.pane.read(cx).mark() == mark.as_ref() {
+            return;
+        }
+        let stopped = self.running;
         self.cancel_run(cx);
+        if stopped {
+            self.pane.update(cx, |p, _| p.keep_stopped());
+        }
         self.running = true;
         self.side.shows_result = true;
         self.pane.update(cx, |p, cx| p.start(mark.clone(), cx));

@@ -30,6 +30,8 @@ pub(super) struct Attached {
     pub(super) outside: bool,
     /// Still being read.
     pub(super) reading: bool,
+    /// The path is one of the chat's machine, not of this computer.
+    pub(super) there: bool,
     /// Why Send refuses it.
     pub(super) note: Option<String>,
 }
@@ -52,6 +54,7 @@ impl Attached {
             size,
             outside: false,
             reading: false,
+            there: false,
             note,
         }
     }
@@ -61,13 +64,14 @@ impl Attached {
     }
 
     /// The chip a file shows while it is read.
-    pub(super) fn reading(path: &Path) -> Self {
+    pub(super) fn reading(path: &Path, there: bool) -> Self {
         let part = Part::File {
             path: path.into(),
             text: None,
         };
         Attached {
             reading: true,
+            there,
             ..Self::restored(part)
         }
     }

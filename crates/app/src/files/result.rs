@@ -148,6 +148,8 @@ pub(super) struct ResultPane {
     now: Now,
     shown: Option<Shown>,
     part: usize,
+    /// The marks whose last run gave way to another.
+    stopped: Vec<MarkId>,
 }
 
 impl EventEmitter<PaneEvent> for ResultPane {}
@@ -160,12 +162,22 @@ impl ResultPane {
             now: Now::Still,
             shown: None,
             part: 0,
+            stopped: vec![],
         }
+    }
+
+    pub(super) fn mark(&self) -> Option<&MarkId> {
+        self.mark.as_ref()
+    }
+
+    pub(super) fn keep_stopped(&mut self) {
+        self.stopped.extend(self.mark.clone());
     }
 
     /// Shows the latest result of `file`, if there is one.
     pub(super) fn open(&mut self, file: FileKey, cx: &mut Context<Self>) -> bool {
         self.file = Some(file);
+        self.stopped.clear();
         self.now = Now::Still;
         let latest = self.results(cx).last().map(|(mark, _)| mark.clone());
         self.show(latest, cx);
@@ -174,6 +186,7 @@ impl ResultPane {
 
     pub(super) fn start(&mut self, mark: Option<MarkId>, cx: &mut Context<Self>) {
         self.now = Now::Runs { waiting: None };
+        self.stopped.retain(|m| Some(m) != mark.as_ref());
         self.show(mark, cx);
     }
 
@@ -240,6 +253,9 @@ impl ResultPane {
         let mut results = self.results(cx).iter();
         let result = results.find(|(other, _)| Some(other) == mark.as_ref());
         self.shown = result.map(|(_, result)| Shown::of(result));
+        if mark.as_ref().is_some_and(|m| self.stopped.contains(m)) {
+            self.shown = None;
+        }
         self.mark = mark;
         self.part = 0;
         cx.notify();
@@ -249,8 +265,10 @@ impl ResultPane {
         let runs = matches!(self.now, Now::Runs { .. });
         let (title, state) = self.state(cx);
         let mut marks: Vec<_> = self.results(cx).iter().map(|(m, _)| m.clone()).collect();
-        if let Some(mark) = self.mark.clone().filter(|mark| !marks.contains(mark)) {
-            marks.push(mark);
+        for mark in self.stopped.iter().chain(&self.mark) {
+            if !marks.contains(mark) {
+                marks.push(mark.clone());
+            }
         }
         let picked = marks.iter().position(|m| Some(m) == self.mark.as_ref());
         let labels: Vec<_> = marks.iter().map(MarkId::label).collect();
@@ -313,6 +331,9 @@ impl ResultPane {
             (Now::Runs { waiting: Some(_) }, _) => spins("Waiting for the owner", Tone::Waits),
             (Now::Runs { waiting: None }, _) => spins("Running…", Tone::Runs),
             (Now::Failed(_), _) => done("Failed".into(), Tone::Bad, "Failed"),
+            (Now::Still, None) if self.mark.iter().any(|m| self.stopped.contains(m)) => {
+                done("Stopped".into(), Tone::Dim, "Stopped")
+            }
             (Now::Still, None) => ("Result".into(), div().into_any_element()),
             (Now::Still, Some(shown)) => {
                 let last = Last::of(shown.state, &shown.title);
