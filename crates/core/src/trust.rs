@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 
+use notify::event::ModifyKind;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 use serde_json::Value;
 
@@ -16,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::runner::{Kind, out};
+use crate::state::AppState;
 
 mod links;
 
@@ -61,7 +63,11 @@ fn has_dir(path: &str, dir: &str) -> bool {
 }
 
 fn is_agent_skill_md(file: &str) -> bool {
-    file.starts_with(".agents/skills/") && file.ends_with(".md")
+    file.starts_with(".agents/skills/") && is_markdown(file)
+}
+
+fn is_markdown(file: &str) -> bool {
+    file.to_ascii_lowercase().ends_with(".md")
 }
 
 impl Project {
@@ -144,7 +150,7 @@ pub fn at(env: &Env, repo: &Path, sha: &str) -> Result<Project> {
             SETTINGS.contains(&p)
                 || p == ".mcp.json"
                 || opaque(p)
-                || (MARKDOWN.iter().any(|d| has_dir(p, d)) && p.ends_with(".md"))
+                || (MARKDOWN.iter().any(|d| has_dir(p, d)) && is_markdown(p))
         };
         let mut files: Vec<links::TreeFile> = all
             .into_iter()
@@ -230,6 +236,23 @@ pub fn trusted(config_dir: &Path, repo: &str, p: &Project) -> bool {
     p.items.is_empty() || load(config_dir).get(repo) == Some(&p.fingerprint)
 }
 
+/// `trusted`, or its main repository is trusted with the same settings.
+pub fn trusted_worktree(core: &AppState, repo: &str, main: Option<&str>, p: &Project) -> bool {
+    trusted(&core.config_dir, repo, p)
+        || same_in(core, main, p).is_some_and(|(main, p)| trusted(&core.config_dir, main, &p))
+}
+
+/// The main repository and its settings, when they are the same as `p`.
+pub fn same_in<'a>(
+    core: &AppState,
+    main: Option<&'a str>,
+    p: &Project,
+) -> Option<(&'a str, Project)> {
+    let main = main?;
+    let own = project(&core.env(), Path::new(main)).ok()?;
+    (own.key == p.key).then_some((main, own))
+}
+
 /// Persists the accepted fingerprint under a cross-process file lock.
 pub fn trust(config_dir: &Path, repo: &str, p: &Project) -> Result<()> {
     let _lock = crate::store::file_lock(&config_dir.join(format!(".{FILE}.lock")))?;
@@ -285,7 +308,7 @@ fn canonical(v: &Value) -> String {
 
 /// The whole front matter: a hook nested under `hooks:` is on lines `front` skips.
 fn front_matter(text: &str) -> String {
-    let mut lines = text.lines();
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
     match lines.next().map(str::trim) {
         Some("---") => lines
             .take_while(|l| l.trim() != "---")
@@ -366,21 +389,33 @@ fn mcp(text: &str, items: &mut Vec<String>) {
 
 /// Keys in a skill's, agent's or command's front matter that run or grant something.
 fn front(file: &str, text: &str, items: &mut Vec<String>) {
-    let mut lines = text.lines();
-    if lines.next().map(str::trim) != Some("---") {
-        return;
-    }
-    for line in lines.take_while(|l| l.trim() != "---") {
-        if let Some((key, value)) = line.split_once(':')
-            && FRONT.contains(&key.trim())
-            && !line.starts_with(char::is_whitespace)
-        {
-            let value = value.trim();
+    let front = front_matter(text);
+    let lines = (front.lines()).filter(|l| !l.trim().is_empty() && !l.trim().starts_with('#'));
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let top = lines.clone().next().map_or(0, indent);
+    let mut odd = false;
+    for line in lines.filter(|l| indent(l) <= top) {
+        let line = line.trim();
+        let Some((key, value)) = line.split_once(':') else {
+            odd |= !line.starts_with(char::is_alphanumeric) && !line.starts_with(['-', '}', ']']);
+            continue;
+        };
+        let key = key.trim();
+        let quoted = ['"', '\'']
+            .iter()
+            .find_map(|q| key.strip_prefix(*q)?.strip_suffix(*q));
+        let (key, value) = (quoted.unwrap_or(key), value.trim());
+        if FRONT.contains(&key) {
             items.push(match value.is_empty() {
-                true => format!("{file}: {}", key.trim()),
-                false => format!("{file}: {}: {value}", key.trim()),
+                true => format!("{file}: {key}"),
+                false => format!("{file}: {key}: {value}"),
             });
         }
+        let plain = |c: char| c.is_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.');
+        odd |= !line.starts_with("- ") && (key.is_empty() || !key.chars().all(plain));
+    }
+    if odd {
+        items.push(format!("{file}: does not parse, so it can't be listed"));
     }
 }
 
@@ -438,7 +473,25 @@ pub fn watch(
                 continue;
             }
             let Some(w) = weak.upgrade() else { return };
-            add(&mut w.lock().unwrap(), &mut watched);
+            let mut w = w.lock().unwrap();
+            // Only macOS watches a path; elsewhere the folder made anew under it is another one.
+            if !cfg!(target_os = "macos")
+                && matches!(
+                    event.kind,
+                    EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
+                )
+            {
+                watched.retain(|dir| {
+                    let path = root.join(dir);
+                    let stays = !event.paths.iter().any(|p| path.starts_with(p));
+                    if !stays {
+                        _ = w.unwatch(&path);
+                    }
+                    stays
+                });
+            }
+            add(&mut w, &mut watched);
+            drop(w);
             changed();
         }
     });

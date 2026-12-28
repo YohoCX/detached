@@ -42,6 +42,49 @@ fn lists_what_would_run_and_skips_what_runs_nothing() {
 }
 
 #[test]
+fn front_matter_is_read_as_the_agent_reads_it() {
+    let sb = Sandbox::new();
+    let env = sb.state.env();
+    let odd = "does not parse, so it can't be listed";
+    for (n, (front, items)) in [
+        ("\"hooks\":\n  Stop: []", vec!["hooks"]),
+        ("'allowed-tools' : Bash", vec!["allowed-tools: Bash"]),
+        ("name: x\nhooks : {}", vec!["hooks: {}"]),
+        (" name: x\n hooks:\n   Stop: []", vec!["hooks"]),
+        (r#""ho\x6fks": {}"#, vec![odd]),
+        ("{hooks: {Stop: []}}", vec![odd]),
+        ("? hooks\n: {}", vec![odd]),
+        ("!!str hooks: {}", vec![odd]),
+        (
+            "# hooks: no\nname: \"hooks: x\"\ndescription: >\n  hooks: no\n\nwhen to use: a: b\n\
+             \"argument-hint\": '[x]'\ntags:\n- hooks: x\nx.y_z-1: 2\ntext that goes on\nmetadata: {\n  a: 1\n}",
+            vec![],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let name = if n % 2 == 0 { "SKILL.md" } else { "SKILL.MD" };
+        for dir in [".claude", ".agents"] {
+            let r = sb.path(&format!("r{n}{dir}"));
+            let file = format!("{dir}/skills/x/{name}");
+            write(&r, &file, &format!("---\n{front}\n---\nhooks: no\n"));
+            sb.git(&r, &["init", "-q"]);
+            let want: Vec<_> = items.iter().map(|i| format!("{file}: {i}")).collect();
+            assert_eq!(project(&env, &r).unwrap().items, want, "{front}");
+            sb.git(&r, &["add", "-A"]);
+            sb.git(&r, &["commit", "-qm", "x"]);
+            let head = sb.git(&r, &["rev-parse", "HEAD"]);
+            assert_eq!(at(&env, &r, &head).unwrap().items, want, "{front}");
+        }
+    }
+    let r = sb.path("marked");
+    write(&r, ".claude/agents/a.md", "\u{feff}---\nhooks: x\n---\n");
+    let items = project(&env, &r).unwrap().items;
+    assert_eq!(items, [".claude/agents/a.md: hooks: x"]);
+}
+
+#[test]
 fn the_key_moves_with_anything_a_setting_can_run_or_grant_and_only_then() {
     let sb = Sandbox::new();
     let long = "x".repeat(130);
@@ -159,6 +202,28 @@ fn the_watch_sees_a_trust_file_in_a_folder_made_after_it_started() {
     while rx.try_recv().is_ok() {}
     write(&r, ".claude/commands/go.md", "---\n---\n");
     wait().expect("a file in it");
+}
+
+#[test]
+fn the_watch_sees_what_changes_in_a_folder_deleted_and_made_again() {
+    let sb = Sandbox::new();
+    let r = sb.path("r");
+    let file = ".claude/settings.json";
+    write(&r, file, "0");
+    let (tx, rx) = mpsc::channel();
+    let at = r.join(file);
+    let changed = move || _ = tx.send(fs::read_to_string(&at).unwrap_or_default());
+    let _watch = watch(&r, crate::adapters::CLAUDE.trust, changed).unwrap();
+    let sees = |text: &str| {
+        let most = crate::testutil::scaled(std::time::Duration::from_secs(60));
+        while rx.recv_timeout(most).expect(text) != text {}
+    };
+    fs::remove_dir_all(r.join(".claude")).unwrap();
+    sees("");
+    write(&r, file, "1");
+    sees("1");
+    fs::write(r.join(file), "2").unwrap();
+    sees("2");
 }
 
 #[test]

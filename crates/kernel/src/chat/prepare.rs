@@ -133,6 +133,7 @@ impl Chat {
             return;
         }
         self.preparing = None;
+        self.check_trust(cx);
         let held = self.start.as_mut().map(|s| std::mem::take(&mut s.held));
         for held in held.into_iter().flatten() {
             self.submit(held, cx);

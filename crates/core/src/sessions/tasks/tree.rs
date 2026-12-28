@@ -100,7 +100,7 @@ fn on_branch(status: &RepoStatus, repo: &str) -> Result<(String, String)> {
 }
 
 /// The checkout a worker opens in; its agent settings count as trusted when they are the ones the
-/// mission's checkout is trusted with.
+/// mission's checkout or its main repository is trusted with.
 pub fn checkout(
     core: &AppState,
     (workspace, session): (&str, &str),
@@ -108,13 +108,10 @@ pub fn checkout(
     tree: &str,
 ) -> Result<(RepoInfo, Project, bool)> {
     let info = worker_checkout(core, workspace, session, home)?;
-    let env = core.env();
-    let (from, own) = (
-        trust::project(&env, Path::new(home))?,
-        trust::project(&env, Path::new(tree))?,
-    );
-    let trusted = trust::trusted(&core.config_dir, tree, &own)
-        || (own.key == from.key && trust::trusted(&core.config_dir, home, &from));
+    let own = trust::project(&core.env(), Path::new(tree))?;
+    let trusted = [Some(home), info.worktree_of.as_deref()]
+        .iter()
+        .any(|main| trust::trusted_worktree(core, tree, *main, &own));
     let info = RepoInfo {
         path: tree.into(),
         ..info

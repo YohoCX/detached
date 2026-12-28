@@ -104,11 +104,13 @@ pub struct Chat {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub disabled_plugins: BTreeSet<String>,
-    /// The repo's own settings, for the user to trust.
+    /// The settings of a repo, for the user to trust.
     pub review: Option<Project>,
-    /// The key of the settings put off or trusted here, whatever their bytes.
-    dismissed: Option<String>,
-    accepted: Option<String>,
+    /// Which repo of the mission `review` is of; none for the chat's own.
+    pub review_of: Option<String>,
+    /// The settings put off or trusted here: their repo and key, whatever their bytes.
+    dismissed: BTreeSet<(String, String)>,
+    accepted: BTreeSet<(String, String)>,
     /// The repo's own settings were read and are not trusted.
     untrusted: bool,
     /// Checks begun, and the latest whose answer is shown: an older one may finish later.
@@ -181,8 +183,9 @@ impl Chat {
             effort: choices.effort,
             disabled_plugins: BTreeSet::new(),
             review: None,
-            dismissed: None,
-            accepted: None,
+            review_of: None,
+            dismissed: BTreeSet::new(),
+            accepted: BTreeSet::new(),
             untrusted: false,
             checks: 0,
             seen: 0,
@@ -618,12 +621,12 @@ impl Chat {
 
     fn changed(&mut self, s: Entity<Session>, cx: &mut Context<Self>) {
         if Some(&s) == self.current() {
-            let run = s.read(cx);
-            if let Some(repos) = run.who.repos.as_ref()
-                && self.checkouts != *repos
-            {
-                self.checkouts = repos.clone();
+            let repos = s.read(cx).who.repos.as_ref();
+            if let Some(repos) = repos.filter(|r| self.checkouts != **r).cloned() {
+                self.checkouts = repos;
+                self.check_trust(cx);
             }
+            let run = s.read(cx);
             if (run.wake_requested() || run.restart_due(cx)) && !self.terminal {
                 self.reopen(cx);
                 return;
