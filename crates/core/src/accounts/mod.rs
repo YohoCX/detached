@@ -108,7 +108,6 @@ pub(crate) fn refused(status: Option<u16>, error: String) -> Error {
 pub fn remove(state: &AppState, id: &str) -> Result<()> {
     let _lock = state.accounts_lock.lock().unwrap();
     let mut accounts = load(&state.config_dir)?;
-    state.tokens.delete(id)?;
     accounts.retain(|a| a.id != id);
     store(&state.config_dir, &accounts)?;
     let result = state.update(|s| {
@@ -122,6 +121,7 @@ pub fn remove(state: &AppState, id: &str) -> Result<()> {
     if result.is_err() {
         state.settings_changed();
     }
+    state.tokens.delete(id)?;
     result.map(drop)
 }
 

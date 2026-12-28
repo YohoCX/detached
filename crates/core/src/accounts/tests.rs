@@ -455,3 +455,23 @@ fn remove_prunes_forge_accounts_and_save_takes_loopback_http_in_tests() {
     assert_eq!(left.len(), 1);
     assert_eq!(left["/r1"].get("h2").map(String::as_str), Some("b"));
 }
+
+#[test]
+fn an_account_that_cannot_be_removed_keeps_its_token() {
+    let (_d, state) = state(&[acc("a", "https://git.example.com")]);
+    state.tokens.set("a", "tok").unwrap();
+    let shut = [state.config_dir.clone(), state.config_dir.join(FILE)];
+    let open = shut.clone().map(|p| {
+        let was = std::fs::metadata(&p).unwrap().permissions();
+        let mut only_read = was.clone();
+        only_read.set_readonly(true);
+        std::fs::set_permissions(&p, only_read).unwrap();
+        (p, was)
+    });
+    assert!(remove(&state, "a").is_err());
+    for (p, was) in open {
+        std::fs::set_permissions(p, was).unwrap();
+    }
+    assert_eq!(load(&state.config_dir).unwrap().len(), 1);
+    assert_eq!(state.tokens.get("a").unwrap().as_deref(), Some("tok"));
+}
