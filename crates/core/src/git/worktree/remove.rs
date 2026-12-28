@@ -98,7 +98,7 @@ pub(crate) fn remove_with_provider(
                 .success()
                 .map(drop)
         } else if let Some(script) = script {
-            shell(&env, path, &script, cancel, progress)
+            shell(state, path, &script, cancel, progress)
         } else {
             Ok(())
         }

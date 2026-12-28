@@ -1,10 +1,14 @@
 use std::sync::{Arc, Mutex};
 
 use detached_core::git::testutil::Sandbox;
+use detached_core::git::worktree::RECIPE;
 use detached_core::host::AssembleRepo;
+use detached_core::store::{Kind, RepoStore};
+use detached_core::testutil::alive;
 use gpui::TestAppContext;
 
 use super::*;
+use crate::blocking;
 use crate::invalidate;
 use crate::remote::{LinkState, Remote};
 use crate::wait_until;
@@ -401,6 +405,48 @@ fn deleting_sessions_stops_open_chats_and_worktree_chats(cx: &mut TestAppContext
             chat::find(scope.id(), sessions::MAIN, &repo_str, 2, cx).is_some_and(|c| c == keep)
         );
     });
+}
+
+#[gpui::test]
+fn a_worktree_in_the_making_stops_with_the_app(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    sb.state
+        .add_folder(None, repo.display().to_string())
+        .unwrap();
+    let ws = sb.state.get_settings().workspaces[0].id.clone();
+    let file = sb.path("pid");
+    let at = file.display();
+    let script = match cfg!(windows) {
+        true => format!("powershell -c \"[IO.File]::WriteAllText('{at}', $PID); sleep 300\""),
+        false => format!("echo $$ > '{at}'; exec sleep 300"),
+    };
+    let recipe = format!("install = '''{script}'''\n");
+    let files = [(std::path::PathBuf::new(), recipe.into_bytes())].into();
+    let store = RepoStore::open(&sb.state, &repo).unwrap();
+    store
+        .write(&sb.state, Kind::Recipes, RECIPE, &files)
+        .unwrap();
+    let state = Arc::new(sb.state);
+    let _dir = sb.dir;
+    cx.update(|cx| crate::init(state.clone(), cx));
+    let create = RunWorkset::Create {
+        name: "Feature".into(),
+        branch: "feature".into(),
+        requests: vec![Request {
+            repo: repo.display().to_string(),
+            branch: "feature".into(),
+            base: None,
+        }],
+    };
+    cx.update(|cx| {
+        let run = move || run_job(&state, &ws, create, &Cancel::default(), &|_| {});
+        blocking::run(cx, run).detach();
+    });
+    let pid = || std::fs::read_to_string(&file).ok()?.trim().parse().ok();
+    wait_until(cx, |_| pid().is_some());
+    cx.update(|cx| cx.shutdown());
+    assert!(!alive(pid().unwrap()), "the preparation outlived the app");
 }
 
 #[gpui::test]

@@ -68,7 +68,8 @@ pinned trees and acceptance. A plugin provider's recipe, its consent and `profil
 - Recipe copies are staged as `detached-copy-*` in the worktree's git dir, or beside the worktree
   when that is on another disk; a git dir inside the worktree refuses the copy.
 - A copy whose parent in the new branch is a file or symlink "leaves the worktree" and is refused.
-- Cancel kills a recipe script's process group; a Write git call is never cut.
+- Cancel, and the quit of the app (`AppState::stop_scripts`), kill a recipe script's process group; a
+  Write git call is never cut.
 - `preview` refuses a branch checked out in another worktree that is there; `add` leaves that check to git.
 - `remove` runs git from the common dir: Windows cannot delete a folder that is git's cwd.
 

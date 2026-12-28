@@ -47,6 +47,9 @@ pub struct AppState {
     pub(crate) plugin_logs: crate::plugins::log::Locks,
     pub plugin_files: crate::plugins::host::FilesState,
     leaving: RwLock<Option<Leaving>>,
+    /// Each running script of a worktree holds it for reading.
+    pub(crate) scripts: RwLock<()>,
+    pub(crate) closing: AtomicBool,
 }
 
 impl AppState {
@@ -81,6 +84,8 @@ impl AppState {
             sync_locks: Default::default(),
             snapshot_locks: Default::default(),
             session_ops: Default::default(),
+            scripts: Default::default(),
+            closing: Default::default(),
             tokens,
             #[cfg(target_os = "linux")]
             host_env_key: false,
@@ -223,6 +228,12 @@ impl AppState {
     pub fn stop_plugins(&self) {
         self.plugin_mcp.stop_all();
         self.plugin_rpc.stop_all();
+    }
+
+    /// Stops the scripts of worktrees, which would outlive the app, and waits until they ended.
+    pub fn stop_scripts(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+        drop(self.scripts.write());
     }
 
     /// Runs `f` as the operation `id`, which `ops.cancel(id)` cancels meanwhile.
