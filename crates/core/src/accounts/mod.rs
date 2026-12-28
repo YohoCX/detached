@@ -107,9 +107,12 @@ pub(crate) fn refused(status: Option<u16>, error: String) -> Error {
 /// Deletes the account, its token and every repo override pointing at it.
 pub fn remove(state: &AppState, id: &str) -> Result<()> {
     let _lock = state.accounts_lock.lock().unwrap();
-    let mut accounts = load(&state.config_dir)?;
-    accounts.retain(|a| a.id != id);
-    store(&state.config_dir, &accounts)?;
+    let all = load(&state.config_dir)?;
+    let left: Vec<_> = all.iter().filter(|a| a.id != id).cloned().collect();
+    store(&state.config_dir, &left)?;
+    // Without the account nobody could remove a token that stayed.
+    let gone = state.tokens.delete(id);
+    gone.inspect_err(|_| _ = store(&state.config_dir, &all))?;
     let result = state.update(|s| {
         s.repo_accounts.retain(|_, a| a != id);
         s.forge_accounts.retain(|_, hosts| {
@@ -121,7 +124,6 @@ pub fn remove(state: &AppState, id: &str) -> Result<()> {
     if result.is_err() {
         state.settings_changed();
     }
-    state.tokens.delete(id)?;
     result.map(drop)
 }
 

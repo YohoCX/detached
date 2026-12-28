@@ -1017,3 +1017,13 @@ fn an_address_changed_without_a_token_is_tried_with_the_one_it_has() {
     edit(forge.jira_dc(), "Renamed").unwrap();
     assert_eq!(list_accounts(&sb.state)[0].label, "Renamed");
 }
+
+#[test]
+fn an_account_whose_token_cannot_be_removed_stays() {
+    let mut sb = Sandbox::new();
+    sb.state.tokens = std::sync::Arc::new(crate::accounts::store::Locked::default());
+    let forge = Forge::start().unwrap();
+    let account = save_dc(&sb, &forge, "jira-dc-token");
+    assert!(remove_account(&sb.state, &account.id).is_err());
+    assert_eq!(list_accounts(&sb.state), [account]);
+}

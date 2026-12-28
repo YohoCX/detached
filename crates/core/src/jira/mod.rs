@@ -395,10 +395,15 @@ pub fn flavor_of(base_url: &str, email: &str) -> JiraFlavor {
 }
 
 pub fn remove_account(state: &AppState, id: &str) -> Result<()> {
+    let mut was = None;
     state.change_block::<Config>(BLOCK, |cfg| {
-        cfg.accounts.retain(|a| a.id != id);
+        let at = cfg.accounts.iter().position(|a| a.id == id);
+        was = at.map(|at| cfg.accounts.remove(at));
     })?;
-    state.tokens.delete(id)
+    // Without the account nobody could remove a token that stayed.
+    state.tokens.delete(id).inspect_err(|_| {
+        _ = state.change_block::<Config>(BLOCK, |cfg| cfg.accounts.extend(was));
+    })
 }
 
 pub fn api_base(flavor: JiraFlavor, base_url: &str) -> String {

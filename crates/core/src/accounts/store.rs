@@ -546,6 +546,26 @@ impl TokenStore for MemoryStore {
     }
 }
 
+/// Lets no token go, as a locked keychain does.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Locked(MemoryStore);
+
+#[cfg(test)]
+impl TokenStore for Locked {
+    fn get(&self, id: &str) -> Result<Option<String>> {
+        self.0.get(id)
+    }
+
+    fn set(&self, id: &str, token: &str) -> Result<()> {
+        self.0.set(id, token)
+    }
+
+    fn delete(&self, _: &str) -> Result<()> {
+        Err(crate::error::Error::Other("The keychain is locked".into()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{HashMap, HashSet};

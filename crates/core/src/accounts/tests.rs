@@ -475,3 +475,13 @@ fn an_account_that_cannot_be_removed_keeps_its_token() {
     assert_eq!(load(&state.config_dir).unwrap().len(), 1);
     assert_eq!(state.tokens.get("a").unwrap().as_deref(), Some("tok"));
 }
+
+#[test]
+fn an_account_whose_token_cannot_be_removed_stays() {
+    let (_d, mut state) = state(&[acc("a", "https://a.example"), acc("b", "https://b.example")]);
+    state.tokens = Arc::new(crate::accounts::store::Locked::default());
+    set_override(&state, "/r1", "a");
+    assert!(remove(&state, "a").is_err());
+    assert_eq!(load(&state.config_dir).unwrap().len(), 2);
+    assert_eq!(state.get_settings().repo_accounts["/r1"], "a");
+}
