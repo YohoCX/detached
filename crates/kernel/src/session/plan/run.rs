@@ -261,7 +261,7 @@ impl Run {
                             .cloned()
                             .map(|task| Open { list, task, run }))
                     }
-                    None => tree::remove(&core, &made).map(|()| None),
+                    None => tree::remove(&core, &made).map(|_| None),
                 }
             })
         });

@@ -240,6 +240,8 @@ struct Seen {
     idle: Option<String>,
     /// What to tell the lead of tasks that wait for a limit now.
     limited: Option<String>,
+    /// The work of closed tasks that did not come in.
+    stays: Vec<String>,
 }
 
 async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
@@ -287,11 +289,17 @@ async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
             let (list, started) = tasks::claim(&core, &ws, &id, hold)?;
             let limited = limit_waits(&before, &list);
             let idle = tasks::idle_news(&core, &ws, &id)?;
-            let gone: Vec<_> = (list.over.iter())
-                .filter(|run| !open.contains(&run.tree))
-                .filter(|run| tasks::tree::remove(&core, run).is_ok())
-                .cloned()
-                .collect();
+            let (mut gone, mut stays) = (vec![], vec![]);
+            for run in list.over.iter().filter(|run| !open.contains(&run.tree)) {
+                let Ok(kept) = tasks::tree::remove(&core, run) else {
+                    continue;
+                };
+                let id = run.branch.rsplit('/').next().and_then(|id| id.parse().ok());
+                let title = id.and_then(|id| Some(list.task(id)?.title.as_str()));
+                let title = title.unwrap_or("A task");
+                stays.extend(kept.iter().map(|branch| tasks::tree::stays(title, branch)));
+                gone.push(run.clone());
+            }
             if !gone.is_empty() {
                 tasks::change(&core, &ws, &id, |list| {
                     list.over.retain(|run| !gone.contains(run));
@@ -305,6 +313,7 @@ async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
                 held: held.get(),
                 idle,
                 limited,
+                stays,
             })
         })
     });
@@ -331,8 +340,12 @@ async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
                 }
             }
         }
+        for text in &seen.stays {
+            crate::activity::say(text.clone(), false, cx);
+        }
         if let Some(lead) = &seen.list.lead {
-            for text in seen.limited.into_iter().chain(seen.idle) {
+            let stays = (!seen.stays.is_empty()).then(|| seen.stays.join("\n"));
+            for text in seen.limited.into_iter().chain(seen.idle).chain(stays) {
                 wake(cx, owner, &lead.id, text);
             }
         }

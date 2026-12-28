@@ -258,6 +258,36 @@ fn the_owner_changes_the_list_while_it_runs(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_task_at_work_holds_a_rebase_and_what_it_leaves_out_is_told(cx: &mut TestAppContext) {
+    use detached_core::sessions::acceptance::{Action, review};
+
+    let m = mission("true", cx);
+    let hang = "write a.txt a; wait never; report-step Never";
+    m.track(json!({"items": [item("Slow", "a.txt", hang)]}), cx);
+    wait_until(cx, |_| {
+        let run = m.task(1).run.filter(|run| !run.tree.is_empty());
+        run.is_some_and(|run| Path::new(&run.tree).join("a.txt").exists())
+    });
+    let (ws, id) = m.owner.clone();
+    let set = sessions::get(&m.f.core, &ws, &id).unwrap();
+    let rows = review(&m.f.core, &ws, &set);
+    let rows = rows.iter().filter_map(|row| row.selection()).collect();
+    let scope = Scope::local(ws);
+    let rebase = cx.read(|cx| scope.accept_session(cx, id, rows, Action::Rebase));
+    let refused = cx.foreground_executor().block_test(rebase).unwrap_err();
+    assert!(
+        refused.to_string().contains("on the task \"Slow\""),
+        "{refused}"
+    );
+
+    m.edit(Edit::set_state(1, TaskState::Done), cx);
+    m.idle(cx);
+    let told = "Slow: its work was not brought in, it is on detached-task/";
+    wait_until(cx, |cx| m.woken(told, cx) == 1);
+    assert!(!m.has("a.txt"));
+}
+
+#[gpui::test]
 fn a_restart_goes_on_with_the_same_worker_and_worktree(cx: &mut TestAppContext) {
     let m = mission("true", cx);
     let mut slow = item("Slow", "a.txt", "");

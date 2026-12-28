@@ -402,7 +402,7 @@ mod tests {
         check_ro(branches::set_upstream(&sb.state, &work, "main", None).unwrap_err());
         check_ro(branches::delete(&sb.state, &work, "topic", false).unwrap_err());
         check_ro(
-            branches::delete_remote(&sb.state, &work, "origin", "main", &cancel, &noop)
+            branches::delete_remote(&sb.state, &work, ("origin", "main"), true, &cancel, &noop)
                 .unwrap_err(),
         );
         check_ro(branches::prune(&sb.state, &work, &cancel, &noop).unwrap_err());

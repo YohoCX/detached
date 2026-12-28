@@ -69,10 +69,14 @@ everywhere!(branches_are_made_and_deleted_on_their_page, |place| {
     me.press("Delete");
     me.sees("Deleted branch outside");
 
+    // Its first commit is on the server too.
+    let args = ["commit-tree", "spike^{tree}", "-p", "spike", "-m", "Go on"];
+    let tip = git(me, &args);
+    git(me, &["branch", "-qf", "spike", &tip]);
+    me.sees("Go on");
     me.menu_of("spike");
     me.press("Delete");
     me.sees("spike is not fully merged");
-    me.sees("Try it out");
     // The keyboard is on Cancel.
     me.key("enter");
     me.sees_no("not fully merged");
@@ -88,6 +92,24 @@ everywhere!(branches_are_made_and_deleted_on_their_page, |place| {
     me.sees("Deleted origin/topic on the remote");
     let there = git(me, &["ls-remote", "--heads", "origin"]);
     assert!(!there.contains("topic"), "{there}");
+
+    let args = [
+        "commit-tree",
+        "HEAD^{tree}",
+        "-p",
+        "HEAD",
+        "-m",
+        "Only there",
+    ];
+    let alone = format!("{}:refs/heads/alone", git(me, &args));
+    git(me, &["push", "-q", "origin", &alone]);
+    me.menu_of("origin/alone");
+    me.press("Delete on the remote…");
+    me.press("Delete on remote");
+    me.sees("origin/alone is not fully merged");
+    me.sees("Only there");
+    me.press("Delete anyway");
+    me.sees("Deleted origin/alone on the remote");
 });
 
 everywhere!(a_branch_is_told_which_one_it_follows, |place| {

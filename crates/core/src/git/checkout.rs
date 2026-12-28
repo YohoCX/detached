@@ -5,6 +5,7 @@ use std::path::Path;
 
 use crate::env::Env;
 use crate::error::Result;
+use crate::git::branches::unheld;
 use crate::git::remotes::lfs_cred;
 use crate::git::runner::{Kind, Opts, Output, out, run};
 use crate::git::{arg, locked};
@@ -47,25 +48,14 @@ fn left_behind(env: &Env, repo: &Path, before: &str) -> Option<String> {
     if before.starts_with("refs/") {
         return None;
     }
-    let args = [
-        "rev-list",
-        "--count",
-        before,
-        "--not",
-        "HEAD",
-        "--branches",
-        "--remotes",
-        "--tags",
-    ];
-    let n = out(env, repo, &args, Kind::Read).ok()?;
-    let (are, it) = match n.trim() {
-        "0" => return None,
-        "1" => ("commit is", "it"),
+    let n = unheld(env, repo, before, "HEAD").ok()?;
+    let (are, it) = match n {
+        0 => return None,
+        1 => ("commit is", "it"),
         _ => ("commits are", "them"),
     };
     Some(format!(
-        "{} {are} on no branch now, the last is {}. Make a branch from it to keep {it}.\n",
-        n.trim(),
+        "{n} {are} on no branch now, the last is {}. Make a branch from it to keep {it}.\n",
         before.get(..10)?
     ))
 }

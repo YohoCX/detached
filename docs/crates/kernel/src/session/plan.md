@@ -48,7 +48,8 @@ are in `core::sessions::tasks`; the screens use `kernel::workset::tasks`.
 ## Gotchas
 - A task without `paths` counts as touching its whole repository.
 - `Start now` passes the memory, limit and step-by-step holds, never the setting that no worker may start.
-- Work that no branch has is committed before its worktree goes, and the task's branch stays.
+- Work that no branch has is committed before its worktree goes, and the task's branch stays; the person
+  and the lead are told once on which branch it is.
 - Lists of 0.10 open as `Later` and `Done`; 0.10 hosts send bare arrays, which `calls::worksets` reads.
 
 ## Tests
