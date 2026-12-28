@@ -1,4 +1,5 @@
 use detached_core::error::{Error, Result};
+use detached_core::logger;
 use futures::channel::{mpsc, oneshot};
 use futures::future::{Either, select};
 use futures::{SinkExt, StreamExt, pin_mut};
@@ -43,9 +44,21 @@ async fn opening(cx: &AsyncApp, pipe: &mut Pipe) -> Result<Option<Request>> {
         Err(error) => error,
     };
     let id = started(&frame).ok_or(error)?;
-    let reply = Reply::Refused("This version of Detached does not do that.".into());
+    let said = "This version of Detached does not do that.";
+    logger::again("call", format!("Refused an unknown call: {said}"));
+    let reply = Reply::Refused(said.into());
     within(cx, OPEN_TIMEOUT, pipe.send(&Response { id, reply })).await?;
     Ok(None)
+}
+
+fn refuse(call: &Call, peer: Option<&str>, message: String) -> Reply {
+    let call = serde_json::to_value(call).unwrap_or_default();
+    let name = call
+        .as_str()
+        .or(call.as_object().and_then(|c| c.keys().next().map(|k| &**k)));
+    let (name, peer) = (name.unwrap_or_default(), peer.unwrap_or("this machine"));
+    logger::again("call", format!("Refused {name} of {peer}: {message}"));
+    Reply::Refused(message)
 }
 
 async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> Result<()> {
@@ -134,7 +147,7 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
         Ok(()) => refused(&call, &scope, local, bound, cx),
     };
     if let Some(message) = refusal {
-        let reply = Reply::Refused(message);
+        let reply = refuse(&call, peer.as_deref(), message);
         return within(cx, OPEN_TIMEOUT, pipe.send(&Response { id, reply })).await;
     }
     let Pipe { mut tx, mut rx } = pipe;

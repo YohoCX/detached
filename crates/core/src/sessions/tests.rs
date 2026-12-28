@@ -1502,6 +1502,7 @@ fn branches(sb: &Sandbox, repo: &Path) -> String {
 
 #[test]
 fn deleting_a_session_removes_clean_trees_merged_branches_and_the_record() {
+    let said = crate::testutil::logged();
     let (sb, ws, api, merged_tree) = setup();
     let web = sb.clone_pair("web");
     sb.state
@@ -1541,6 +1542,17 @@ fn deleting_a_session_removes_clean_trees_merged_branches_and_the_record() {
     assert!(branches(&sb, &web).contains("ahead"));
 
     delete_record(&sb.state, &ws, &set.id).unwrap();
+    let said = said();
+    let told = said.lines().filter(|l| l.contains(&set.id));
+    let told: Vec<_> = told.filter_map(|l| l.split_once(" mission ")).collect();
+    let of = format!("Mission {} [api, web]", set.id);
+    // Its name may be the words of a prompt.
+    assert!(
+        told.iter()
+            .all(|(_, l)| l.starts_with(&of) && !l.contains("Renewal"))
+    );
+    let ends = |end: &str| told.iter().any(|(_, l)| l.ends_with(end));
+    assert!(ends(" is deleted") && ends(" goes to History"), "{told:?}");
     assert!(get(&sb.state, &ws, &set.id).is_err());
     assert!(!chat_root(&sb.state, &ws, &set.id).unwrap().exists());
     assert!(history.exists());

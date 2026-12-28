@@ -721,6 +721,7 @@ fn a_refusal_an_older_host_says_in_words_is_told_apart(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn an_edit_this_version_does_not_know_is_refused_in_words(cx: &mut TestAppContext) {
+    let said = detached_core::testutil::logged();
     let _app = crate::boot(cx);
     let (mut client, host) = Pipe::pair();
     let _served = cx.update(|cx| serve_local(cx, host));
@@ -740,6 +741,7 @@ fn an_edit_this_version_does_not_know_is_refused_in_words(cx: &mut TestAppContex
     });
     assert_eq!(answer.id, 7);
     assert!(matches!(answer.reply, Reply::Refused(why) if why.contains("does not do that")));
+    assert!(said().contains(" warn  call    Refused an unknown call"));
 }
 
 #[gpui::test]

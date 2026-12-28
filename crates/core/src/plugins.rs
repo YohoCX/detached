@@ -564,6 +564,11 @@ pub fn log_hook_run(
             run.event, run.hook, run.duration_ms
         ),
     };
+    if run.exit != Some(0) {
+        let redact = log::redactions(state, scope, plugin_id);
+        log::failed(state, scope, plugin_id, &line, &redact);
+        return Ok(());
+    }
     append_log(state, scope, plugin_id, &line)
 }
 

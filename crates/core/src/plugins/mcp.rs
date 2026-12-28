@@ -358,7 +358,7 @@ pub fn tool_info(
 fn log_error(state: &AppState, plugin: &Plugin, text: &str) {
     let (scope, id) = (&plugin.scope, &plugin.manifest.id);
     let redact = log::redactions(state, scope, id);
-    log::line(state, scope, id, text, &redact);
+    log::failed(state, scope, id, text, &redact);
 }
 
 /// Calls `tool` on `plugin`'s MCP server and returns the raw MCP `tools/call` result.

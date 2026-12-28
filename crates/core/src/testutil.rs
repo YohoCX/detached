@@ -357,3 +357,15 @@ pub fn remove_dir_symlink(link: impl AsRef<Path>) -> std::io::Result<()> {
         fs::remove_dir(link)
     }
 }
+
+/// Begins the log file of this test process, and reads what stands in it. All its tests write there: look for words of
+/// your own.
+pub fn logged() -> impl Fn() -> String {
+    static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+    let dir = DIR.get_or_init(|| tempfile::tempdir().unwrap()).path();
+    crate::logger::start(dir, "a test");
+    move || {
+        crate::logger::flush();
+        fs::read_to_string(crate::logger::path(dir)).unwrap_or_default()
+    }
+}

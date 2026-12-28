@@ -138,15 +138,17 @@ fn start_write_stop(group: u32, progress: Option<&(dyn Fn(&str) + Sync)>) -> Vec
 
 /// Runs git, and again where it died of a worktree that another git is just making.
 pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Result<Output> {
+    let start = Instant::now();
+    let early = |e: &str| e.contains("failed to read") && e.contains("/commondir: ");
+    let mut done = once(env, repo, args, kind, &opts);
     for _ in 0..10 {
-        let done = once(env, repo, args, kind, &opts)?;
-        let early = done.stderr.contains("failed to read") && done.stderr.contains("/commondir: ");
-        if done.code == 0 || !early {
-            return Ok(done);
+        if !matches!(&done, Ok(o) if o.code != 0 && early(&o.stderr)) {
+            break;
         }
         thread::sleep(TICK);
+        done = once(env, repo, args, kind, &opts);
     }
-    once(env, repo, args, kind, &opts)
+    super::story::tell(repo, args, kind, start.elapsed(), done)
 }
 
 fn command(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: &Opts) -> Command {

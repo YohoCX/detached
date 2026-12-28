@@ -104,7 +104,7 @@ pub fn init(cx: &mut App) {
         return;
     }
     if let Err(e) = kit::theme::load_fonts(cx) {
-        eprintln!("detached: the fonts did not load: {e}");
+        detached_core::logger::again("app", format!("the fonts did not load: {e}"));
     }
     let name = chosen(cx);
     let file = file::bundled(&name).cloned().unwrap_or_default();

@@ -341,7 +341,8 @@ fn no_relays() -> Relays {
 }
 
 fn other(error: impl std::fmt::Display) -> Error {
-    Error::Other(error.to_string())
+    // With what it came from, which `anyhow` leaves out otherwise.
+    Error::Other(format!("{error:#}"))
 }
 
 fn report(error: &Error, cx: &mut App) {

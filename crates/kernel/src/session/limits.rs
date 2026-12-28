@@ -4,6 +4,7 @@ use detached_core::adapters::{self, Provider};
 use detached_core::backend::{Cause, Failure, Limit};
 use detached_core::chat_settings::Preset;
 use detached_core::limits::{self, Snapshot};
+use detached_core::logger::Level;
 use gpui::{App, Context, Entity, Task};
 
 use super::{Session, State};
@@ -106,6 +107,8 @@ impl Session {
     /// Says until `at` that the limit is out, in every way of working.
     pub(crate) fn limit_out(&mut self, at: u64, cx: &mut Context<Self>) {
         self.out_until = Some(at);
+        let reset = limits::reset_time(at);
+        self.tell(Level::Warn, &format!("its limit is out until {reset}"));
         self.task(cx, async move |this, cx| {
             clock::until(at, cx).await;
             this.update(cx, |s, cx| {

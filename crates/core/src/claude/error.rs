@@ -13,7 +13,9 @@ const MAX_LOGGED: usize = 256;
 pub(super) fn failure(v: &Value, limit_reset: Option<u64>) -> Failure {
     static SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     let seen = SEEN.get_or_init(Mutex::default);
-    classify(v, limit_reset, seen, |line| eprintln!("{line}"))
+    classify(v, limit_reset, seen, |line| {
+        crate::logger::warn("agent", line)
+    })
 }
 
 fn classify(

@@ -16,6 +16,7 @@ pub mod remotes;
 pub mod runner;
 pub mod snapshot;
 pub mod status;
+mod story;
 #[cfg(any(test, feature = "testutil"))]
 pub mod testutil;
 pub mod worktree;

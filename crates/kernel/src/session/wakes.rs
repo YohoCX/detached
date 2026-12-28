@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use detached_core::backend::{self, Mode, Prompt, Setting};
+use detached_core::logger;
 use futures::channel::oneshot;
 use futures::future::{Either, select};
 use gpui::Context;
@@ -30,7 +31,10 @@ fn wake_label(why: Wake) -> &'static str {
 pub(super) fn log_wake(id: Option<&str>, why: Wake, outcome: &str, reason: &str) {
     let id = id.unwrap_or("<none>");
     let why = wake_label(why);
-    eprintln!("session wake {outcome} ({id}, {why}): {reason}");
+    logger::info(
+        "agent",
+        format!("The wake of {id} by {why} is {outcome}: {reason}"),
+    );
 }
 
 impl Session {

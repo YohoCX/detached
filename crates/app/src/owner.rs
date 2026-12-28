@@ -438,7 +438,7 @@ pub fn go_headless(cx: &mut App) {
             });
             if let Some(switch) = switch {
                 if let Err(e) = switch.await {
-                    eprintln!("detached: {e}");
+                    detached_core::logger::again("app", e.to_string());
                 }
                 cx.update(|cx| sync_display(cx));
             }

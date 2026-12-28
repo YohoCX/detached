@@ -460,7 +460,7 @@ pub(super) fn execute_timed(
         Ok(process) => process,
         Err(e) => {
             if !matches!(e, Error::Cancelled) {
-                log::line(
+                log::failed(
                     state,
                     &p.scope,
                     &p.manifest.id,
@@ -479,7 +479,12 @@ pub(super) fn execute_timed(
             let status = out
                 .code
                 .map_or_else(|| "stopped".into(), |c| format!("exit {c}"));
-            log::line(
+            let tell = if out.code == Some(0) {
+                log::line
+            } else {
+                log::failed
+            };
+            tell(
                 state,
                 &p.scope,
                 &p.manifest.id,
@@ -498,7 +503,7 @@ pub(super) fn execute_timed(
             }
         }
         Err(e) => {
-            log::line(
+            log::failed(
                 state,
                 &p.scope,
                 &p.manifest.id,

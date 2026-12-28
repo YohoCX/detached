@@ -210,7 +210,7 @@ impl Bound {
                                 .spawn(move || answer(conn, tab, &handle));
                         }
                         Err(e) => {
-                            eprintln!("owner socket: {e}");
+                            crate::logger::again("app", format!("owner socket: {e}"));
                             // Out of descriptors lasts a while: no busy loop meanwhile.
                             std::thread::sleep(std::time::Duration::from_millis(100));
                         }

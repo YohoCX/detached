@@ -2,7 +2,7 @@ crates/app/src/chat/open/history.rs chats_of 204
 crates/app/src/council/flow.rs layout 169
 crates/app/src/council/timeline.rs layout 137
 crates/app/src/forge/job_log.rs fetch 127
-crates/app/src/main.rs main 193
+crates/app/src/main.rs main 183
 crates/app/src/remote.rs install_inner 143
 crates/app/src/remote/ports.rs start_inner 198
 crates/app/src/terminal/view.rs render 135
@@ -33,6 +33,6 @@ crates/kernel/src/finish.rs finish_session 130
 crates/kernel/src/plugins.rs change 150
 crates/kernel/src/proc/define.rs define 123
 crates/kernel/src/pty.rs spawn 160
-crates/kernel/src/remote/client.rs follow 190
+crates/kernel/src/remote/client.rs follow 185
 crates/kernel/src/session/open.rs start 124
 crates/kernel/src/session/work.rs start 133

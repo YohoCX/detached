@@ -25,6 +25,7 @@ use crate::workspace::Workspace;
 
 use super::devices::{self, Access, Command, Devices};
 use super::projection::{Body, Control, Frame, apply};
+use super::story::Story;
 use super::{
     Connection, DIAL, Gate, LinkState, SILENCE, Ticket, Version, Welcome, protocol, within,
 };
@@ -242,6 +243,7 @@ async fn follow(
     let mut down_base = None;
     let mut retry = false;
     let mut backoff = RETRY;
+    let mut story = Story::new(scope.clone(), started);
     loop {
         let now = cx.background_executor().now();
         let Ok(mut down_at) = this.update(cx, |remote, cx| {
@@ -323,32 +325,13 @@ async fn follow(
             DIAL.min(remaining)
         };
         let client = Version::current();
-        let welcome = within(cx, deadline, async {
-            let mut pipe = scope.open().await?;
-            pipe.send(&Request::Subscribe {
-                workspace: scope.id().workspace.clone(),
-                version: client.clone(),
-            })
-            .await?;
-            let welcome: Welcome = pipe.recv().await?;
-            let snapshot = match &welcome {
-                Welcome::Version(host) if host.compatible() => {
-                    Some(pipe.rx.next().await.ok_or_else(closed)?)
-                }
-                _ => None,
-            };
-            Ok((pipe, welcome, snapshot))
-        })
-        .await;
-        let Ok((mut pipe, welcome, snapshot)) = welcome else {
-            continue;
-        };
-        let snapshot = match snapshot {
-            Some(first) => match pages::read::<Frame>(first, &mut pipe.rx, cx).await {
-                Ok(frame) => Some(frame),
-                Err(_) => continue,
-            },
-            None => None,
+        let greeted = greet(&scope, &client, deadline, cx).await;
+        let (mut pipe, welcome, snapshot) = match greeted {
+            Ok(greeted) => greeted,
+            Err(error) => {
+                story.failed(&error, cx);
+                continue;
+            }
         };
         let (version, ticket, snapshot) = match (welcome, snapshot) {
             (
@@ -368,6 +351,7 @@ async fn follow(
                 }),
             )
             | (Welcome::Refused { refused: access }, _) => {
+                story.failed(&access.into(), cx);
                 if this
                     .update(cx, |remote, cx| remote.refused(access, cx))
                     .is_err()
@@ -378,6 +362,10 @@ async fn follow(
             }
             (Welcome::Version(host), None) => {
                 drop(pipe);
+                story.failed(
+                    &Error::Other("its Detached is of another version".into()),
+                    cx,
+                );
                 if this
                     .update(cx, |remote, cx| {
                         remote.set_state(LinkState::Incompatible { client, host }, cx);
@@ -393,7 +381,10 @@ async fn follow(
                 retry = false;
                 continue;
             }
-            _ => continue,
+            _ => {
+                story.failed(&protocol(), cx);
+                continue;
+            }
         };
         down_base = None;
         backoff = RETRY;
@@ -409,18 +400,54 @@ async fn follow(
             Ok::<_, Error>(())
         });
         match applied {
-            Ok(Ok(())) => {}
-            Ok(Err(_)) => continue,
+            Ok(Ok(())) => story.connected(cx),
+            Ok(Err(error)) => {
+                story.failed(&error, cx);
+                continue;
+            }
             Err(_) => return,
         }
-        if let Ok(access) = receive(&mut pipe, &this, &scope, &ticket, cx).await
-            && this
-                .update(cx, |remote, cx| remote.refused(access, cx))
-                .is_err()
-        {
-            return;
+        match receive(&mut pipe, &this, &scope, &ticket, cx).await {
+            Ok(access) => {
+                story.failed(&access.into(), cx);
+                if this.update(cx, |r, cx| r.refused(access, cx)).is_err() {
+                    return;
+                }
+            }
+            Err(error) => story.failed(&error, cx),
         }
     }
+}
+
+/// Asks for the workspace: the host's answer, and the first frame where the two understand each other.
+async fn greet(
+    scope: &Scope,
+    client: &Version,
+    deadline: Duration,
+    cx: &mut AsyncApp,
+) -> Result<(Pipe, Welcome, Option<Frame>)> {
+    let (mut pipe, welcome, first) = within(cx, deadline, async {
+        let mut pipe = scope.open().await?;
+        pipe.send(&Request::Subscribe {
+            workspace: scope.id().workspace.clone(),
+            version: client.clone(),
+        })
+        .await?;
+        let welcome: Welcome = pipe.recv().await?;
+        let first = match &welcome {
+            Welcome::Version(host) if host.compatible() => {
+                Some(pipe.rx.next().await.ok_or_else(closed)?)
+            }
+            _ => None,
+        };
+        Ok((pipe, welcome, first))
+    })
+    .await?;
+    let first = match first {
+        Some(first) => Some(pages::read(first, &mut pipe.rx, cx).await?),
+        None => None,
+    };
+    Ok((pipe, welcome, first))
 }
 
 async fn receive(

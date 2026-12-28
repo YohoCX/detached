@@ -64,6 +64,7 @@ pub(crate) use recovery::{Retry, wake_target};
 mod renew;
 pub mod resources;
 mod snapshot;
+mod story;
 pub(crate) use snapshot::Snapshot;
 mod summary;
 pub(crate) use summary::Told;

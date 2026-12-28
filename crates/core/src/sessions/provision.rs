@@ -1,4 +1,5 @@
 use super::*;
+use crate::logger;
 use crate::state::Cancel;
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::Ordering;
@@ -232,7 +233,16 @@ fn save_new(core: &AppState, ws: &str, set: &Workset) -> Result<()> {
         .ok_or_else(|| Error::Other("Invalid session path".into()))?;
     fs::create_dir_all(dir.parent().unwrap_or(dir))?;
     fs::create_dir(dir)?;
-    save(&path, set)
+    save(&path, set)?;
+    logger::info("mission", format!("{} begins", told(set)));
+    Ok(())
+}
+
+/// A mission in the log file, without its name: that may be the words of a prompt.
+pub(super) fn told(set: &Workset) -> String {
+    let repos = set.members.iter().map(|m| Path::new(&m.repo).file_name());
+    let repos: Vec<_> = repos.flatten().map(|r| r.to_string_lossy()).collect();
+    format!("Mission {} [{}]", set.id, repos.join(", "))
 }
 
 pub fn discard_draft(core: &AppState, ws: &str, id: &str) -> Result<bool> {
@@ -250,6 +260,7 @@ pub fn discard_draft(core: &AppState, ws: &str, id: &str) -> Result<bool> {
     if let Some(dir) = manifest.parent() {
         let _ = fs::remove_dir(dir);
     }
+    logger::info("mission", format!("{} is dropped as a draft", told(&set)));
     Ok(true)
 }
 

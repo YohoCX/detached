@@ -9,7 +9,7 @@ const REDACT_FROM: usize = 4;
 pub const REDACTED: &str = "[redacted]";
 
 static PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
-    const RULES: [(&str, &str); 5] = [
+    const RULES: [(&str, &str); 6] = [
         (
             r"([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)",
             "${1}[redacted]${3}",
@@ -29,6 +29,11 @@ static PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (
             r"\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_-]{12,}|gloas-[A-Za-z0-9_-]{12,}|gldt-[A-Za-z0-9_-]{12,}|glrt-[A-Za-z0-9_-]{12,}|sk-ant-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})",
             REDACTED,
+        ),
+        // Variables, as a script prints them.
+        (
+            r#"\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|KEY)[A-Z0-9_]*=)("[^"]*"|'[^']*'|\S+)"#,
+            "${1}[redacted]",
         ),
     ];
     RULES
@@ -97,6 +102,10 @@ mod tests {
         assert_eq!(
             text("anthropic sk-ant-api03-1234567890abcdef"),
             "anthropic [redacted]"
+        );
+        assert_eq!(
+            text("export DB_PASSWORD=\"two words\" API_KEY_2=x DEBUG=1"),
+            "export DB_PASSWORD=[redacted] API_KEY_2=[redacted] DEBUG=1"
         );
         assert_eq!(
             text("Fetch failed: could not resolve host git.example"),

@@ -4,6 +4,7 @@ use detached_core::asks::{Danger, Rules};
 use detached_core::backend::{self, Ask, Mode, Model, Reply, Setting, Tool};
 use detached_core::error::{Error, Result};
 use detached_core::host::Act;
+use detached_core::logger::Level;
 use detached_core::said::Rule;
 use gpui::Context;
 
@@ -336,6 +337,7 @@ impl Session {
     }
 
     pub fn fail(&mut self, text: String) {
+        self.tell(Level::Warn, &text);
         self.push_item(Item::Error(text));
     }
 }

@@ -416,6 +416,7 @@ impl Link {
                         prediction.sampled(host, fresh);
                     }
                     let connection = connection?;
+                    tell(&connection, "to");
                     let prediction = link.0.prediction.clone();
                     let observation = watch::Sender::new(Observation::default());
                     let (conn_task, observed) = (connection.clone(), observation.clone());
@@ -585,6 +586,7 @@ async fn accept(
                     match connection.alpn() {
                         ALPN => {
                             let peer = connection.remote_id();
+                            tell(&connection, "from");
                             let _report = AbortOnDropHandle::new(tokio::spawn({
                                 let connection = connection.clone();
                                 async move { prediction::report(&connection).await }
@@ -603,6 +605,17 @@ async fn accept(
             }
         }
     }
+}
+
+/// Says in the log that the line is there, and why it ended.
+fn tell(connection: &Connection, way: &'static str) {
+    let peer = connection.remote_id().fmt_short();
+    log::info!("Line {way} {peer} is open");
+    let connection = connection.clone();
+    tokio::spawn(async move {
+        let why = connection.closed().await;
+        log::info!("Line {way} {peer} ended: {why}");
+    });
 }
 
 fn bridge(mut send: SendStream, mut recv: RecvStream, max_frame: usize) -> BytePipe {

@@ -297,7 +297,7 @@ pub fn all(core: &AppState, workspace: &str) -> Result<BTreeMap<String, List>> {
                 all.insert(id.to_owned(), list);
             }
             Ok(_) => {}
-            Err(e) => eprintln!("tasks of session {id}: {e}"),
+            Err(e) => crate::logger::again("mission", format!("tasks of session {id}: {e}")),
         }
     }
     Ok(all)

@@ -39,7 +39,8 @@ projection to clients: [kernel::remote](remote.md).
    signal never dismisses. A 250 ms tick counts down and skips paused ids (`activity.rs:253`).
 6. `say(_, false)` takes the place of the last ordinary message, `say(_, true)` that of the same
    error, which stays until closed and is logged.
-7. The log keeps 500 entries, dropping the oldest; an error or a warning is unread until `read_log`.
+7. The log keeps 200 entries, dropping the oldest, and writes each to the log file ([core::logger](../../core/src/logger.md)),
+   from which the next start reads them; an error or a warning is unread until `read_log`.
    A repeat of a kept row moves it to the end, raises its `count` and leaves it read if it was.
 
 ## Gotchas

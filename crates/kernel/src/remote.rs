@@ -3,6 +3,7 @@ pub mod devices;
 mod client;
 mod host;
 mod projection;
+mod story;
 #[cfg(test)]
 mod tests;
 

@@ -695,6 +695,11 @@ pub fn adopt(core: &AppState, workspace: &str, label: &str, paths: &[String]) ->
     let dir = parent.join(&set.id);
     fs::create_dir(&dir)?;
     crate::store::atomic(&dir.join(MANIFEST), &serde_json::to_vec_pretty(&set)?)?;
+    let told = provision::told(&set);
+    crate::logger::info(
+        "mission",
+        format!("{told} begins, of worktrees that were there"),
+    );
     Ok(set)
 }
 

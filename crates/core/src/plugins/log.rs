@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use super::Scope;
 use crate::error::Result;
+use crate::logger;
 use crate::state::AppState;
 
 pub const MAX_BYTES: usize = 256 * 1024;
@@ -75,6 +76,13 @@ pub(crate) fn redactions(state: &AppState, scope: &Scope, id: &str) -> Vec<Strin
 pub(crate) fn line(state: &AppState, scope: &Scope, id: &str, text: &str, redact: &[String]) {
     let clean = crate::processes::redact_str(text, redact);
     write_line(state, &path(state, scope, id), &clean);
+}
+
+/// A failure, which goes to the log file of the app too.
+pub(crate) fn failed(state: &AppState, scope: &Scope, id: &str, text: &str, redact: &[String]) {
+    line(state, scope, id, text, redact);
+    let clean = crate::processes::redact_str(text, redact);
+    logger::again("plugin", format!("{id}: {clean}"));
 }
 
 pub(crate) fn note_once(state: &AppState, key: PathBuf, text: &str) {
@@ -246,6 +254,12 @@ mod tests {
 
         let r_global = redactions(&sb.state, &Scope::Global, "demo");
         let r_ws = redactions(&sb.state, &Scope::Workspace(ws.clone()), "demo");
+        let said = crate::testutil::logged();
+        let text = format!("refused {global_secret}");
+        failed(&sb.state, &Scope::Global, "demo", &text, &r_global);
+        let said = said();
+        assert!(said.contains(" warn  plugin  demo: refused "), "{said}");
+        assert!(!said.contains(global_secret));
         line(
             &sb.state,
             &Scope::Global,

@@ -624,7 +624,7 @@ extern "C" fn write_pty(_: Handle, ud: *mut c_void, data: *const u8, len: usize)
     {
         let bytes = unsafe { std::slice::from_raw_parts(data, len) };
         if let Err(error) = input.reply(bytes.to_vec()) {
-            eprintln!("Terminal reply refused: {error}");
+            detached_core::logger::again("app", format!("Terminal reply refused: {error}"));
         }
     }
 }
