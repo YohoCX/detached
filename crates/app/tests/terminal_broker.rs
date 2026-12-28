@@ -113,7 +113,7 @@ fn a_hosted_shell_survives_its_owner_crash_and_can_be_closed() {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .unwrap();
+        .expect("perl is needed for this test");
     let mut input = owner.stdin.take().unwrap();
     let (ready, startup) = std::sync::mpsc::sync_channel(1);
     let mut stdout = owner.stdout.take().unwrap();
