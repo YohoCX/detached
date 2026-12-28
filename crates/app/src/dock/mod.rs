@@ -20,9 +20,7 @@ pub(crate) use chats::{
     add as add_chat, beside_first, chat, chat_comes, chat_focused, click as click_chat,
     focus as focus_chat, show_first,
 };
-pub(crate) use closing::{
-    close_chat, close_chat_later, close_docs_where, close_window, remove_doc, running,
-};
+pub(crate) use closing::{close_chat, close_chat_later, close_docs_where, remove_doc, running};
 pub use closing::{close_doc, close_docs, confirm_restart, confirm_window_close, quit};
 pub use doc::{DocKind, DocTab, ViewPosition, doc_kind, register_doc};
 pub(crate) use drafts::pending_drafts;
@@ -189,6 +187,7 @@ pub(super) fn new_window(window: &mut Window, cx: &mut App) {
     restore(window, cx);
     set_visible(window.is_visible(), cx);
     window.on_window_should_close(cx, confirm_window_close);
+    kit::frame::set_cross(closing::close_window, cx);
 }
 
 /// The window at hand is gone.
