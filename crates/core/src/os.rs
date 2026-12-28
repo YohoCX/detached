@@ -264,7 +264,7 @@ fn show_in_file_manager(path: &Path) -> bool {
     }
 }
 
-pub fn reveal_path(path: &Path) -> Result<()> {
+pub fn reveal_path(path: &Path, display: Option<&crate::owner::DisplayEnv>) -> Result<()> {
     #[cfg(not(windows))]
     let path = {
         path.symlink_metadata()?;
@@ -286,6 +286,7 @@ pub fn reveal_path(path: &Path) -> Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        let _ = display;
         let path = canonical(path)?;
         Command::new("explorer.exe")
             .raw_arg(format!("/select,\"{}\"", path.display()))
@@ -293,7 +294,7 @@ pub fn reveal_path(path: &Path) -> Result<()> {
         Ok(())
     }
     #[cfg(not(windows))]
-    open_path(path.parent().unwrap_or(&path))
+    open_path(path.parent().unwrap_or(&path), display)
 }
 
 /// The current user's numeric id.

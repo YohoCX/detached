@@ -3,15 +3,17 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::error::Result;
+use crate::owner::DisplayEnv;
 
-/// Opens a file or folder with the system's default app (Finder, Explorer, the file manager).
-pub fn open_path(path: &Path) -> Result<()> {
+/// Opens a file or folder with the system's default app (Finder, Explorer, the file manager), on
+/// `display` where the system has several.
+pub fn open_path(path: &Path, display: Option<&DisplayEnv>) -> Result<()> {
     path.metadata()?;
-    Ok(open_detached(path)?)
+    Ok(open_detached(path, display)?)
 }
 
 #[cfg(target_os = "macos")]
-fn open_detached(path: &Path) -> std::io::Result<()> {
+fn open_detached(path: &Path, _: Option<&DisplayEnv>) -> std::io::Result<()> {
     use std::process::Stdio;
 
     let status = Command::new("/usr/bin/open")
@@ -65,6 +67,7 @@ fn wait_briefly(
 fn run_detached_launchers(
     path: &Path,
     launchers: &[(&str, &[&str])],
+    display: Option<&DisplayEnv>,
     grace: std::time::Duration,
 ) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
@@ -81,6 +84,11 @@ fn run_detached_launchers(
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .process_group(0);
+        for (name, value) in display.iter().flat_map(|d| d.vars()) {
+            if let Some(value) = value {
+                cmd.env(name, value);
+            }
+        }
         let mut child = match cmd.spawn() {
             Ok(child) => child,
             Err(err) => {
@@ -113,18 +121,23 @@ fn run_detached_launchers(
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn open_detached(path: &Path) -> std::io::Result<()> {
+fn open_detached(path: &Path, display: Option<&DisplayEnv>) -> std::io::Result<()> {
     let wsl = std::env::var_os("WSL_DISTRO_NAME").is_some();
     let launchers: &[(&str, &[&str])] = if wsl {
         &[("wslview", &[]), ("xdg-open", &[]), ("gio", &["open"])]
     } else {
         &[("xdg-open", &[]), ("gio", &["open"])]
     };
-    run_detached_launchers(path, launchers, std::time::Duration::from_millis(250))
+    run_detached_launchers(
+        path,
+        launchers,
+        display,
+        std::time::Duration::from_millis(250),
+    )
 }
 
 #[cfg(windows)]
-fn open_detached(path: &Path) -> std::io::Result<()> {
+fn open_detached(path: &Path, _: Option<&DisplayEnv>) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
 
     use windows_sys::Win32::System::Com::{
@@ -168,7 +181,7 @@ fn open_detached(path: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn open_detached(_path: &Path) -> std::io::Result<()> {
+fn open_detached(_path: &Path, _: Option<&DisplayEnv>) -> std::io::Result<()> {
     Err(std::io::Error::other("opening paths is unsupported"))
 }
 
@@ -179,7 +192,7 @@ mod tests {
     #[test]
     fn open_path_reports_missing_file() {
         let dir = tempfile::tempdir().unwrap();
-        let err = open_path(&dir.path().join("missing")).unwrap_err();
+        let err = open_path(&dir.path().join("missing"), None).unwrap_err();
         assert!(matches!(
             err,
             crate::error::Error::Io(e) if e.kind() == std::io::ErrorKind::NotFound
@@ -215,6 +228,7 @@ mod tests {
                 ("sh", &["-c", "exit 1", "sh"]),
                 ("sh", &["-c", "printf opened > \"$1\"", "sh"]),
             ],
+            None,
             grace,
         )
         .unwrap();
@@ -226,15 +240,39 @@ mod tests {
                 ("sh", &["-c", "exit 7", "sh"]),
                 ("__detached_nonexistent_opener__", &[]),
             ],
+            None,
             grace,
         )
         .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::Other);
         assert!(err.to_string().contains("sh failed"), "got: {err}");
 
-        let err =
-            run_detached_launchers(&target, &[("__detached_nonexistent_opener__", &[])], grace)
-                .unwrap_err();
+        let err = run_detached_launchers(
+            &target,
+            &[("__detached_nonexistent_opener__", &[])],
+            None,
+            grace,
+        )
+        .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_opens_on_the_display_the_app_shows_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.txt");
+        let display = DisplayEnv {
+            x11_display: Some(":42".into()),
+            ..Default::default()
+        };
+        run_detached_launchers(
+            &target,
+            &[("sh", &["-c", "printf %s \"$DISPLAY\" > \"$1\"", "sh"])],
+            Some(&display),
+            std::time::Duration::from_secs(2),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), ":42");
     }
 }

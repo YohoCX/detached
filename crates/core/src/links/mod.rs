@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::os;
+use crate::owner::DisplayEnv;
 
 #[cfg(test)]
 mod tests;
@@ -256,14 +257,14 @@ fn resolve_file(path: &Path, kind: LinkKind) -> std::result::Result<PathBuf, Ref
 }
 
 /// Checks `path` under [`LinkKind::Hyperlink`] and opens it with the system default app.
-pub fn open_file(path: &Path) -> Result<()> {
-    open_file_as(path, LinkKind::Hyperlink)
+pub fn open_file(path: &Path, display: Option<&DisplayEnv>) -> Result<()> {
+    open_file_as(path, LinkKind::Hyperlink, display)
 }
 
 /// Checks `path` under `kind` and opens its canonical target with the system default app.
-pub fn open_file_as(path: &Path, kind: LinkKind) -> Result<()> {
+pub fn open_file_as(path: &Path, kind: LinkKind, display: Option<&DisplayEnv>) -> Result<()> {
     let real = resolve_file(path, kind).map_err(|refusal| Error::Other(refusal.reason()))?;
-    os::open_path(&real)
+    os::open_path(&real, display)
 }
 
 fn forbidden(ch: char) -> bool {
