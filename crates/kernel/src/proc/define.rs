@@ -52,8 +52,9 @@ pub(crate) fn define(
     }
     let core = crate::core(cx).clone();
     let (repo, asked) = (repo_path.clone(), def.clone());
+    let ws = scope.workspace.clone();
     let read = blocking::run(cx, move || {
-        let was = existing(&core, &repo, &asked.name)?;
+        let was = existing(&core, (&ws, &repo), &asked.name)?;
         Ok((was, danger(&asked, Path::new(&repo), guard.as_deref())))
     });
     crate::spawn_or(
@@ -71,24 +72,14 @@ pub(crate) fn define(
             }
             let tool = card(&act, &shown);
             let card = tool.id.clone();
-            let (said, answer) = oneshot::channel();
-            let reply = Reply::new(move |a| _ = said.send((a, detached_core::os::now())));
-            let mode = cx.update(|cx| {
-                me.update(cx, |s, cx| {
-                    match danger.filter(|_| s.same_turn(at)) {
-                        Some(danger) => s.ask_owner(tool, danger, reply, cx),
-                        None if s.same_turn(at) => s.ask_action(tool, None, reply, cx),
-                        None => {}
-                    }
-                    s.option("mode").and_then(Mode::parse).map(Mode::label)
-                })
-            });
-            let (answer, when) = answer.await.map_err(|_| "The definition request ended.")?;
-            let mut result = match answer {
+            let asked = cx.update(|cx| ask(cx, &me, at, tool, danger));
+            let (answer, decided) = asked.await.map_err(|_| "The definition request ended.")?;
+            let result = match answer {
                 Answer::Allow if cx.update(|cx| me.read(cx).same_turn(at)) => {
                     let saved = cx.update(|cx| {
                         let (core, repo) = (crate::core(cx).clone(), repo_path.clone());
-                        blocking::run(cx, move || save_definition(&core, &repo, &def, was))
+                        let ws = scope.workspace.clone();
+                        blocking::run(cx, move || save_definition(&core, (&ws, &repo), &def, was))
                     });
                     saved
                         .await
@@ -101,45 +92,72 @@ pub(crate) fn define(
                 if result.is_ok() {
                     crate::invalidate::process_definitions_changed(cx, &scope, &repo_path);
                 }
-                me.update(cx, |s, cx| {
-                    let ask = s
-                        .items
-                        .iter_mut()
-                        .rev()
-                        .find(|item| matches!(item, Item::Ask { tool, .. } if tool.id == card));
-                    if let Some(Item::Ask { tool, answer, .. }) = ask {
-                        let message = match &mut result {
-                            Ok(message) | Err(message) => message,
-                        };
-                        let outcome = if *answer == Decision::Rejected {
-                            "No definition written."
-                        } else {
-                            message.as_str()
-                        };
-                        tool.output = Some(serde_json::json!({
-                            "at": when, "mode": mode, "result": outcome,
-                        }));
-                        let source = match answer {
-                            Decision::Auto => mode,
-                            Decision::Once | Decision::Always | Decision::Rejected => Some("owner"),
-                            _ => None,
-                        };
-                        if let Some(source) = source {
-                            message.push_str(&format!(
-                                " Decision recorded at {when} (Unix seconds, {source})."
-                            ));
-                        }
-                    }
-                    if result.is_ok() {
-                        s.acted(Act::Define(act), cx);
-                    } else {
-                        cx.notify();
-                    }
-                });
-            });
-            result
+                settle(cx, &me, &card, decided, Act::Define(act), result)
+            })
         },
     )
+}
+
+/// When an ask was answered, and the mode the chat was in as it was asked.
+type Decided = (i64, Option<&'static str>);
+
+/// Asks for `tool` as the chat's mode says, or its owner for a `danger`: the answer comes later.
+fn ask(
+    cx: &mut App,
+    me: &Entity<Session>,
+    at: Option<std::time::Instant>,
+    tool: Tool,
+    danger: Option<Danger>,
+) -> oneshot::Receiver<(Answer, Decided)> {
+    let (said, answer) = oneshot::channel();
+    let mode = (me.read(cx).option("mode"))
+        .and_then(Mode::parse)
+        .map(Mode::label);
+    let reply = Reply::new(move |a| _ = said.send((a, (detached_core::os::now(), mode))));
+    me.update(cx, |s, cx| match danger {
+        _ if !s.same_turn(at) => {}
+        Some(danger) => s.ask_owner(tool, danger, reply, cx),
+        None => s.ask_action(tool, None, reply, cx),
+    });
+    answer
+}
+
+/// Writes what came of the asked `act` on its `card`, and says it to the agent.
+fn settle(
+    cx: &mut App,
+    me: &Entity<Session>,
+    card: &str,
+    (when, mode): Decided,
+    act: Act,
+    mut result: std::result::Result<String, String>,
+) -> std::result::Result<String, String> {
+    me.update(cx, |s, cx| {
+        let ask = (s.items.iter_mut().rev())
+            .find(|item| matches!(item, Item::Ask { tool, .. } if tool.id == card));
+        if let Some(Item::Ask { tool, answer, .. }) = ask {
+            let (Ok(message) | Err(message)) = &mut result;
+            let outcome = match answer {
+                Decision::Rejected => "Nothing was written.",
+                _ => message.as_str(),
+            };
+            tool.output = Some(serde_json::json!({"at": when, "mode": mode, "result": outcome}));
+            let source = match answer {
+                Decision::Auto => mode,
+                Decision::Once | Decision::Always | Decision::Rejected => Some("owner"),
+                _ => None,
+            };
+            if let Some(source) = source {
+                message.push_str(&format!(
+                    " Decision recorded at {when} (Unix seconds, {source})."
+                ));
+            }
+        }
+        match result.is_ok() {
+            true => s.acted(act, cx),
+            false => cx.notify(),
+        }
+    });
+    result
 }
 
 fn card(act: &DefineAct, repo: &str) -> Tool {
@@ -164,19 +182,19 @@ fn danger(def: &Definition, repo: &Path, guard: Option<&Guard>) -> Option<Danger
 
 fn save_definition(
     core: &AppState,
-    repo: &str,
+    at: (&str, &str),
     def: &Definition,
     was: Option<Agents>,
 ) -> Result<String> {
-    if existing(core, repo, &def.name)? != was {
+    if existing(core, at, &def.name)? != was {
         return Err(Error::Other(format!("{} changed meanwhile.", def.name)));
     }
     if was.is_none() {
-        processes::create(core, Path::new(repo), def)?;
+        processes::create(core, at, def)?;
     } else {
-        processes::save(core, Path::new(repo), def)?;
+        processes::save(core, at, def)?;
     }
-    let status = match processes::entry(core, Path::new(repo), &def.name) {
+    let status = match processes::entry(core, at, &def.name) {
         Ok(Some(e)) if !e.item.trusted => "Awaiting acceptance in Sharing.".into(),
         Ok(Some(e)) => match e.def {
             Ok(read) if read != *def => {
@@ -192,14 +210,14 @@ fn save_definition(
         Err(why) => format!("Could not verify Sharing status: {why}"),
     };
     Ok(format!(
-        "Saved the process {} in {repo}. {status}",
-        def.name
+        "Saved the process {} in {}. {status}",
+        def.name, at.1
     ))
 }
 
 /// What agents may do with `name`'s definition, `None` when there is none.
-fn existing(core: &AppState, repo: &str, name: &str) -> Result<Option<Agents>> {
-    processes::entry(core, Path::new(repo), name)?
+fn existing(core: &AppState, at: (&str, &str), name: &str) -> Result<Option<Agents>> {
+    processes::entry(core, at, name)?
         .map(|e| {
             e.def
                 .map(|d| d.agents)

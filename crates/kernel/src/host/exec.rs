@@ -392,10 +392,11 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
             .core
             .as_deref()
             .ok_or("The repo's store is unavailable")?;
+        let ws = c.snap.workspace.as_deref().unwrap_or_default();
         let id = text(a, "id").unwrap_or_default();
         let offset = u64::try_from(int(a, "offset").unwrap_or_default())
             .map_err(|_| "The log offset must be nonnegative.")?;
-        let page = gate::log(core, c.path(n), id, offset).map_err(|e| e.to_string())?;
+        let page = gate::log(core, (ws, c.path(n)), id, offset).map_err(|e| e.to_string())?;
         Ok(Out::Row(
             json!({"text": page.text, "nextOffset": page.next_offset}),
         ))

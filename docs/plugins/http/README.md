@@ -50,8 +50,8 @@ made of it is not sent.
 Choose an environment from the selector in the file's header (remembered per repository).
 Environments come from:
 
-- Detached's env store profiles (**Settings › Environments**), including repository and checkout
-  overrides.
+- Detached's env store (**Settings › Environments**): what is set everywhere, for the workspace or
+  for this repository, the nearest wins. A value kept as a secret from a file goes to this repository.
 - `http-client.env.json` and `http-client.private.env.json` beside the file or in folders above it
   up to the repository root.
 - Values filled in for this time, which Detached holds in memory until it closes, as secrets.

@@ -4,7 +4,7 @@ use crate::council::marks::{self, Council, Mark};
 use crate::error::Result;
 use crate::git::pull;
 use crate::processes::{self, Definition, gate};
-use crate::secrets::{self, Profiles};
+use crate::secrets;
 use crate::sessions::tasks::Goes;
 use crate::settings::Settings;
 use crate::skills;
@@ -12,7 +12,7 @@ use crate::state::AppState;
 use crate::store::{Kind, RepoStore, Scope};
 
 use super::{
-    BLOCK, Block, CheckException, CheckSpec, DefaultEdit, ExceptionEdit, RepoException,
+    At, BLOCK, Block, CheckException, CheckSpec, DefaultEdit, ExceptionEdit, RepoException,
     SkillsSetting, TrustSetting, defaults_of, effective, norm, place, put, require_workspace,
     stored_checks,
 };
@@ -121,16 +121,16 @@ pub fn edit_exception(
         && stored.len() > 1
     {
         // Only a file of this machine goes before the committed one.
-        processes::save(core, path, &spec.to_def())?;
+        processes::save(core, (workspace, path), &spec.to_def())?;
         return Ok(core.get_settings());
     }
     let values = matches!(edit, EnvironmentsOff | EnvironmentsDefault | ResetAll);
     edit_own(core, workspace, repo, edit)?;
     if local {
-        processes::remove(core, path, gate::NAME)?;
+        processes::remove(core, (workspace, path), gate::NAME)?;
     }
     if values {
-        secrets::clear_repository(core, path)?;
+        secrets::prune(core, workspace)?;
     }
     Ok(core.get_settings())
 }
@@ -175,9 +175,9 @@ fn edit_own(core: &AppState, workspace: &str, repo: &str, edit: ExceptionEdit) -
                 own.skills = Some(skills().toggled(key, on)).filter(|v| *v != base.skills);
             }
             ExceptionEdit::EnvironmentsOff => {
-                own.environments = (!base.environments.is_empty()).then(Profiles::new);
+                (own.alone, own.environments) = (!base.environments.is_empty(), None);
             }
-            ExceptionEdit::EnvironmentsDefault => own.environments = None,
+            ExceptionEdit::EnvironmentsDefault => (own.alone, own.environments) = (false, None),
             ExceptionEdit::ResetAll => *own = RepoException::default(),
         }
         if own.is_empty() {
@@ -190,12 +190,17 @@ fn edit_own(core: &AppState, workspace: &str, repo: &str, edit: ExceptionEdit) -
 
 /// Keeps a new check in the settings of a repository that a workspace has. False leaves it to the
 /// store: elsewhere, with a readiness pattern, or where new processes are committed.
-pub(crate) fn own_check(core: &AppState, store: &RepoStore, def: &Definition) -> Result<bool> {
+pub(crate) fn own_check(
+    core: &AppState,
+    at: At,
+    store: &RepoStore,
+    def: &Definition,
+) -> Result<bool> {
     let shared = store.defaults()?.get(&Kind::Processes) == Some(&Scope::Shared);
     if def.name != gate::NAME || def.ready.is_some() || shared {
         return Ok(false);
     }
-    let Some((workspace, repo)) = place(&core.get_settings(), &store.repo) else {
+    let Some((workspace, repo)) = place(&core.get_settings(), at) else {
         return Ok(false);
     };
     let check = CheckException::Set(CheckSpec::from_def(def));
@@ -204,9 +209,9 @@ pub(crate) fn own_check(core: &AppState, store: &RepoStore, def: &Definition) ->
 }
 
 /// Turns off the check that the settings give `repo`; false when they give none.
-pub(crate) fn no_check(core: &AppState, repo: &Path) -> Result<bool> {
+pub(crate) fn no_check(core: &AppState, at: At) -> Result<bool> {
     let settings = core.get_settings();
-    let place = place(&settings, repo);
+    let place = place(&settings, at);
     let Some((workspace, repo)) =
         place.filter(|(ws, repo)| effective(&settings, ws, repo).check.value.is_some())
     else {

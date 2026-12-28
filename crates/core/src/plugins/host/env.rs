@@ -1,6 +1,6 @@
 //! Environments for plugins: env store profiles and `http-client[.private].env.json`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -9,6 +9,7 @@ use serde_json::Value;
 use crate::error::{Error, Result};
 use crate::git::git_common_dir;
 use crate::secrets;
+use crate::settings::repo_defaults::At;
 use crate::state::AppState;
 
 pub(super) const PUBLIC_FILE: &str = "http-client.env.json";
@@ -87,7 +88,8 @@ pub(super) fn repo_key(state: &AppState, path: &Path) -> PathBuf {
 
 /// The environments for a file or a folder: the env store's profiles and the env files from the
 /// repository's root down. What a profile or a private file has is a secret.
-pub(super) fn load_all(state: &AppState, path: &Path) -> Result<Vec<EnvData>> {
+pub(super) fn load_all(state: &AppState, at: At) -> Result<Vec<EnvData>> {
+    let path = at.path;
     let start = existing_dir(path);
     let repo = repo_root(path);
     let dirs = env_dirs(repo.as_deref(), start.as_deref());
@@ -99,7 +101,8 @@ pub(super) fn load_all(state: &AppState, path: &Path) -> Result<Vec<EnvData>> {
             merge_file(&dir.join(place), place, &mut envs, &mut shared)?;
         }
     }
-    load_profiles(state, repo.as_deref(), &mut envs)?;
+    let repo = repo.as_deref().map(|path| At { path, ..at });
+    load_profiles(state, repo, &mut envs)?;
     let kept = state.plugin_files.kept(&repo_key(state, path));
     for (name, vars) in kept {
         let env = named(&mut envs, &name);
@@ -122,8 +125,8 @@ pub(super) fn load_all(state: &AppState, path: &Path) -> Result<Vec<EnvData>> {
 }
 
 /// The names of the environments a request in `path` may use.
-pub fn names(state: &AppState, path: &Path) -> Result<Vec<String>> {
-    let all = load_all(state, path)?;
+pub fn names<'a>(state: &AppState, path: impl Into<At<'a>>) -> Result<Vec<String>> {
+    let all = load_all(state, path.into())?;
     let names = all.into_iter().map(|env| env.name);
     Ok(names.filter(|name| !name.is_empty()).collect())
 }
@@ -196,12 +199,11 @@ fn merge_file(
     Ok(())
 }
 
-fn load_profiles(state: &AppState, repo: Option<&Path>, envs: &mut Envs) -> Result<()> {
-    let mut names: BTreeSet<String> = secrets::profiles(state).into_keys().collect();
-    if let Some(repo) = repo {
-        let layers = secrets::overrides(state, repo)?;
-        names.extend(layers.into_iter().flat_map(BTreeMap::into_keys));
-    }
+fn load_profiles(state: &AppState, repo: Option<At>, envs: &mut Envs) -> Result<()> {
+    let names: Vec<String> = match repo {
+        Some(repo) => secrets::listed(state, repo)?.into_keys().collect(),
+        None => secrets::profiles(state).into_keys().collect(),
+    };
     for name in names {
         let vars = match repo {
             Some(repo) => secrets::values_for(state, &name, repo)?,

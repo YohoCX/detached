@@ -289,7 +289,7 @@ A new screen gets its row with the change that brings it. Which shape a thing ta
 | Limits and prices | Agents | no limit, up to, none; prices empty, built in, own, being typed, wrong; another machine, offline, older | page |
 | Accounts | Connections | empty, checking, signed in, dead token, offline, form new and edit per service, fault, busy | page, the form a sheet, removing a confirm |
 | Network | Connections | off, on, others connected, asks before off, own relays, adding one, check, another machine, offline | page |
-| Environments | Connections; Repositories; a repository's page | empty, list, many variables, new, edit, unsaved while switching, behind another checkout, failed read | page or part of one, removing a confirm |
+| Environments | Connections; Repositories; a repository's page | empty, list, many variables, new, edit, unsaved while switching, behind another repository, from farther levels | page or part of one, removing a confirm |
 | Repositories, defaults | Repositories | check unset, being typed, from a file; agents may work with forks and remote, or not; skills and environments unfolded | page |
 | Repositories, exceptions | the same | none, folded, unfolded, by folder; menu to add | rows, menu |
 | Workspaces | Repositories | one, several, new, rename, delete, no repositories, taken off the list | page |

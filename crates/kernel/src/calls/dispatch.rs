@@ -197,10 +197,10 @@ fn edit_plugin(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Task<
             value,
             to,
         } => {
-            let core = crate::core(cx).clone();
+            let (core, ws) = (crate::core(cx).clone(), scope.workspace.clone());
             blocking::run(cx, move || {
                 let variable = (name.as_str(), value.as_str());
-                let path = Path::new(&path);
+                let path = (&*ws, Path::new(&path));
                 crate::plugins::files::keep(&core, path, environment.as_deref(), variable, to)
             })
         }
@@ -550,7 +550,7 @@ fn dispatch_plugin_read(
             crate::plugins::files::complete(core, workspace, &plugin, &input, cancel)
         }
         Call::PluginFileEnvironments { path } => {
-            crate::plugins::files::environments(core, Path::new(&path))
+            crate::plugins::files::environments(core, (workspace, Path::new(&path)))
         }
         Call::PluginFileWaiting { plugin } => {
             Ok(crate::plugins::files::waiting(core, workspace, &plugin))
@@ -580,10 +580,11 @@ fn dispatch_workspace_read(ctx: &ReadCtx, captured: Captured, call: Call) -> Res
             detached_core::skills::Skills::load_in(core, ws, repo.as_deref()).map(Reply::Skills)
         }
         Call::EnvOverrides { checkout } => {
-            detached_core::secrets::overrides(core, checkout.as_ref()).map(Reply::EnvOverrides)
+            crate::secrets::overrides(core, workspace, &checkout).map(Reply::EnvOverrides)
         }
         Call::ProcessDefinitions { repo } => {
-            detached_core::processes::list(core, repo.as_ref()).map(Reply::ProcessDefinitions)
+            detached_core::processes::list(core, (workspace.as_str(), &repo))
+                .map(Reply::ProcessDefinitions)
         }
         Call::CheckScripts { repo } => {
             detached_core::processes::scripts::candidates(repo.as_ref()).map(Reply::CheckScripts)

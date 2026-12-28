@@ -498,7 +498,7 @@ impl AppState {
             crate::knowledge::prune_workspace(s, &id);
             repo_defaults::prune_workspace(s, &id);
         })?;
-        let _ = crate::secrets::set_workspace(self, &id, Default::default());
+        let _ = crate::secrets::prune(self, &id);
         let _ = crate::chat_index::archive_workspace(self, &id, &folders);
         Ok(())
     }
@@ -610,7 +610,7 @@ impl Lock<'_> {
         Ok(id)
     }
 
-    fn update(&self, f: impl FnOnce(&mut Settings) -> Result<()>) -> Result<Settings> {
+    pub(crate) fn update(&self, f: impl FnOnce(&mut Settings) -> Result<()>) -> Result<Settings> {
         AppState::update_locked(self, f, || {})
     }
 }

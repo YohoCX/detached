@@ -12,6 +12,7 @@ use super::{Agents, Definition, Output, Unusable, entry, get, scripts, start_run
 use crate::error::{Error, Result};
 use crate::git::worktree::cancelled;
 use crate::hash::{Sha256, sha256, sha256_hex};
+use crate::settings::repo_defaults::At;
 use crate::state::{AppState, Cancel};
 use crate::store;
 
@@ -65,17 +66,18 @@ fn fingerprint(def: &Definition) -> Result<String> {
     Ok(sha256_hex(input))
 }
 
-pub fn status(
+pub fn status<'a>(
     state: &AppState,
-    repo: &Path,
+    repo: impl Into<At<'a>>,
     branch: &str,
     head: &str,
 ) -> std::result::Result<Status, Unusable> {
+    let repo = repo.into();
     let Some(entry) = entry(state, repo, NAME)? else {
         return Ok(Status::Unconfigured);
     };
     let def = entry.def?;
-    let bytes = match fs::read(log_dir(state, repo)?.join("latest.json")) {
+    let bytes = match fs::read(log_dir(state, repo.path)?.join("latest.json")) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Status::Needed),
         Err(e) => return Err(Error::from(e).into()),
@@ -141,25 +143,25 @@ fn unconfigured(repo: &Path) -> Error {
 }
 
 /// Runs the checkout's check for an agent and saves its redacted output.
-pub fn run(state: &AppState, repo: &Path, op: u64) -> Result<Report> {
+pub fn run<'a>(state: &AppState, repo: impl Into<At<'a>>, op: u64) -> Result<Report> {
     state.op(op, |cancel| {
-        run_check(state, repo, cancel, true, None, None)
+        run_check(state, repo.into(), cancel, true, None, None)
     })
 }
 
-pub fn run_on(
+pub fn run_on<'a>(
     state: &AppState,
-    repo: &Path,
+    repo: impl Into<At<'a>>,
     branch: &str,
     head: &str,
     cancel: &Cancel,
 ) -> Result<Report> {
-    run_check(state, repo, cancel, true, Some((branch, head)), None)
+    run_check(state, repo.into(), cancel, true, Some((branch, head)), None)
 }
 
-pub fn run_once_on(
+pub fn run_once_on<'a>(
     state: &AppState,
-    repo: &Path,
+    repo: impl Into<At<'a>>,
     branch: &str,
     head: &str,
     dispatch: &str,
@@ -170,7 +172,7 @@ pub fn run_once_on(
     }
     run_check(
         state,
-        repo,
+        repo.into(),
         cancel,
         true,
         Some((branch, head)),
@@ -178,25 +180,26 @@ pub fn run_once_on(
     )
 }
 
-pub(crate) fn run_for_review(state: &AppState, repo: &Path, cancel: &Cancel) -> Result<Report> {
+pub(crate) fn run_for_review(state: &AppState, repo: At, cancel: &Cancel) -> Result<Report> {
     run_check(state, repo, cancel, false, None, None)
 }
 
 fn run_check(
     state: &AppState,
-    repo: &Path,
+    at: At,
     cancel: &Cancel,
     agent: bool,
     expected: Option<(&str, &str)>,
     dispatch: Option<&str>,
 ) -> Result<Report> {
     cancelled(cancel)?;
+    let repo = at.path;
     let dir = log_dir(state, repo)?;
     let lock = state.locks.get(&dir);
     let _guard = lock
         .try_lock()
         .map_err(|_| Error::Other("A check is already running in this checkout.".into()))?;
-    let def = entry(state, repo, NAME)?
+    let def = entry(state, at, NAME)?
         .ok_or_else(|| unconfigured(repo))?
         .def
         .map_err(|e| Error::Other(format!("{NAME}: {e}")))?;
@@ -254,7 +257,7 @@ fn run_check(
     let (send, recv) = mpsc::channel();
     let run = start_run(
         state,
-        repo,
+        at,
         &def,
         Some(cancel),
         dispatch.is_some(),
@@ -335,14 +338,20 @@ fn run_check(
 }
 
 /// Reads the log for this checkout from its start or a previous page's next offset.
-pub fn log(state: &AppState, repo: &Path, id: &str, offset: u64) -> Result<LogPage> {
+pub fn log<'a>(
+    state: &AppState,
+    repo: impl Into<At<'a>>,
+    id: &str,
+    offset: u64,
+) -> Result<LogPage> {
     if !id.strip_prefix(PREFIX).is_some_and(|suffix| {
         suffix.len() == ID_LEN && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
     }) {
         return Err(Error::Other("Invalid check log id.".into()));
     }
+    let repo = repo.into();
     get(state, repo, NAME)?.allows(Agents::Read)?;
-    let path = log_dir(state, repo)?.join(id);
+    let path = log_dir(state, repo.path)?.join(id);
     if !path.symlink_metadata()?.is_file() {
         return Err(Error::Other("The check log is not a regular file.".into()));
     }

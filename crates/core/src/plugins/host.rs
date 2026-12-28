@@ -22,6 +22,7 @@ pub(super) use send::Params as SendParams;
 use super::files::{ReadResult, RunResult};
 use super::{Plugin, Scope};
 use crate::error::{Error, Result};
+use crate::settings::repo_defaults::At;
 use crate::state::{AppState, Cancel};
 use crate::store::RepoStore;
 
@@ -49,6 +50,7 @@ pub struct Host<'a> {
     /// Where the environments were asked for; requests are sent from there.
     place: PathBuf,
     caller: Caller<'a>,
+    workspace: Option<&'a str>,
     cancel: &'a Cancel,
     /// What stands for `⟦name⟧` on the person's screen.
     hidden: BTreeMap<String, String>,
@@ -58,50 +60,67 @@ impl<'a> Host<'a> {
     fn new(
         state: &'a AppState,
         plugin: &'a Plugin,
-        base: &Path,
+        at: At<'a>,
         cancel: &'a Cancel,
         caller: Caller<'a>,
     ) -> Self {
         Self {
             state,
             plugin,
-            base: base.to_owned(),
-            place: base.to_owned(),
+            base: at.path.to_owned(),
+            place: at.path.to_owned(),
             caller,
+            workspace: at.workspace,
             cancel,
             hidden: BTreeMap::new(),
+        }
+    }
+
+    fn at(&self) -> At<'_> {
+        At {
+            workspace: self.workspace,
+            path: &self.place,
         }
     }
 
     pub fn reading(
         state: &'a AppState,
         plugin: &'a Plugin,
-        file: &Path,
+        file: impl Into<At<'a>>,
         cancel: &'a Cancel,
     ) -> Self {
-        Self::new(state, plugin, file, cancel, Caller::Reading)
+        Self::new(state, plugin, file.into(), cancel, Caller::Reading)
     }
 
     /// The person runs a mark of `file`.
     pub fn person(
         state: &'a AppState,
         plugin: &'a Plugin,
-        file: &Path,
+        file: impl Into<At<'a>>,
         cancel: &'a Cancel,
     ) -> Self {
-        Self::new(state, plugin, file, cancel, Caller::Person)
+        Self::new(state, plugin, file.into(), cancel, Caller::Person)
     }
 
     pub fn agent(
         state: &'a AppState,
         plugin: &'a Plugin,
-        repo: &Path,
+        repo: &'a Path,
         workspace: Option<&'a str>,
         cancel: &'a Cancel,
         ask: &'a mut AskFn<'a>,
     ) -> Self {
         let caller = Caller::Agent { workspace, ask };
-        Self::new(state, plugin, repo, cancel, caller)
+        Self::new(
+            state,
+            plugin,
+            At {
+                workspace,
+                path: repo,
+            },
+            cancel,
+            caller,
+        )
     }
 
     pub fn handle(&mut self, method: &str, params: Value) -> Result<Value> {
@@ -112,7 +131,7 @@ impl<'a> Host<'a> {
         match method {
             "host/environments" => {
                 self.place = self.place_of(&params)?;
-                let all = env::load_all(self.state, &self.place)?;
+                let all = env::load_all(self.state, self.at())?;
                 let all = all.into_iter().map(|env| {
                     let secrets: Vec<_> = env.secrets.into_keys().collect();
                     json!({"name": env.name, "values": env.values, "secrets": secrets, "places": env.places})

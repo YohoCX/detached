@@ -320,6 +320,7 @@ of [the screens](SCREENS.md).
 - A repository is only read until that is taken off: `person::settings::a_repository_is_only_read_until_it_is_taken_off`
 - A repository has an account of its own: `person::settings::a_repository_may_have_an_account_of_its_own`
 - An environment is made for all repositories or for one: `person::settings::an_environment_is_made_for_all_or_for_one_repository`
+- An environment is made for the repositories of a workspace, and each variable says where it comes from: `person::settings::an_environment_says_where_its_variables_come_from`
 - What is hidden from the tree of files is shown again: `person::settings::what_is_hidden_is_not_in_the_tree_until_it_is_shown_again`
 - A broken file of settings is told of and kept: `person::settings::a_broken_file_of_settings_is_told_of_and_kept`
 - An account of a forge is added and checked: `person::accounts::an_account_is_added_once_its_token_works`

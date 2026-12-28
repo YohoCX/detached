@@ -59,11 +59,8 @@ impl Row {
     }
 
     pub fn can_publish(&self) -> bool {
-        self.target.is_ok()
-            && self
-                .commit
-                .as_ref()
-                .is_ok_and(|c| matches!(c.ahead, Ok(n) if n > 0))
+        let ahead = |c: &Commit| matches!(c.ahead, Ok(n) if n > 0);
+        self.target.is_ok() && self.commit.as_ref().is_ok_and(ahead)
     }
 
     pub fn can_merge(&self) -> bool {
@@ -97,11 +94,12 @@ fn clean(st: &RepoStatus) -> bool {
     st.changes.is_empty() && st.in_progress.is_none()
 }
 
-pub fn review(core: &AppState, set: &Workset) -> Vec<Row> {
-    set.members.iter().map(|member| row(core, member)).collect()
+pub fn review(core: &AppState, workspace: &str, set: &Workset) -> Vec<Row> {
+    let members = set.members.iter();
+    members.map(|m| row(core, workspace, m)).collect()
 }
 
-fn row(core: &AppState, member: &Member) -> Row {
+fn row(core: &AppState, workspace: &str, member: &Member) -> Row {
     let env = core.env();
     let (repo, checkout) = (Path::new(&member.repo), Path::new(&member.path));
     let base = match member.base_here(&env) {
@@ -175,7 +173,7 @@ fn row(core: &AppState, member: &Member) -> Row {
     let loose = (stray.as_ref())
         .is_some_and(|(sha, clean)| !clean || !merged && !stray::on_a_branch(&env, repo, sha));
     let gate = match &commit {
-        Ok(c) => gate::status(core, checkout, &c.branch, &c.sha),
+        Ok(c) => gate::status(core, (workspace, checkout), &c.branch, &c.sha),
         Err(why) => Err(why.clone().into()),
     };
     let merge = match (&commit, &stray) {
@@ -319,7 +317,7 @@ fn apply_row(
     }
     git::locked_pair(core, repo, checkout, || {
         worktree::cancelled(job.cancel)?;
-        let row = row(core, member);
+        let row = row(core, job.ws, member);
         let current = row
             .selection()
             .ok_or_else(|| Error::Other(row.commit.as_ref().err().cloned().unwrap_or_default()))?;
@@ -336,7 +334,7 @@ fn apply_row(
         match action {
             Action::Check if row.can_check() => {
                 drop(sessions);
-                let report = gate::run_for_review(core, checkout, job.cancel)?;
+                let report = gate::run_for_review(core, (job.ws, checkout).into(), job.cancel)?;
                 Ok(Outcome::Checked {
                     passed: report.exit_code == Some(0),
                     summary: report.summary,
@@ -412,7 +410,7 @@ fn accept(
     let apply = || {
         worktree::cancelled(job.cancel)?;
         if *action == Action::Rebase {
-            let reviewed = row(core, member);
+            let reviewed = row(core, job.ws, member);
             if !reviewed.can_rebase() || reviewed.selection().as_ref() != Some(expected) {
                 return Err(Error::Other(
                     "The reviewed checkout or target changed. Review it again.".into(),
@@ -430,12 +428,9 @@ fn accept(
                     &sha,
                 ],
             )?;
-            let rebased = row(core, member);
-            if !rebased
-                .commit
-                .as_ref()
-                .is_ok_and(|c| c.clean && c.sha == sha)
-                || rebased.target.as_deref() != Ok(target)
+            let rebased = row(core, job.ws, member);
+            let there = |c: &Commit| c.clean && c.sha == sha;
+            if !rebased.commit.as_ref().is_ok_and(there) || rebased.target.as_deref() != Ok(target)
             {
                 return Err(Error::Other(
                     "The rebased checkout changed. Review it again.".into(),
@@ -542,6 +537,10 @@ mod tests {
         apply(&sb.state, job, row, &action)
     }
 
+    fn rows(sb: &Sandbox, ws: &str, set: &Workset) -> Vec<Row> {
+        review(&sb.state, ws, set)
+    }
+
     #[test]
     fn without_a_server_work_goes_to_the_local_default_branch() {
         let sb = Sandbox::new();
@@ -571,7 +570,7 @@ mod tests {
                 sha: Err("unknown revision".into()),
             });
 
-            let row = review(&sb.state, &set).pop().unwrap();
+            let row = rows(&sb, &ws, &set).pop().unwrap();
             assert_eq!(row.target.as_deref(), Ok(target));
             assert_eq!(row.commit.as_ref().unwrap().ahead, Ok(1));
             assert!(row.can_merge() && !row.merged, "{row:?}");
@@ -580,17 +579,17 @@ mod tests {
             assert_eq!(merged, Outcome::Merged);
             let sha = sb.git(&tree, &["rev-parse", "HEAD"]);
             assert_eq!(sb.git(&repo, &["rev-parse", target]), sha);
-            assert_eq!(review(&sb.state, &set)[0].merge, Ok(Merge::AlreadyMerged));
+            assert_eq!(rows(&sb, &ws, &set)[0].merge, Ok(Merge::AlreadyMerged));
             std::fs::write(tree.join("notes"), "later").unwrap();
-            assert!(review(&sb.state, &set)[0].merged);
+            assert!(rows(&sb, &ws, &set)[0].merged);
 
-            let row = review(&sb.state, &old).pop().unwrap();
+            let row = rows(&sb, &ws, &old).pop().unwrap();
             assert_eq!(row.target.as_deref(), Ok(target));
             assert!(row.can_rebase(), "{row:?}");
             sb.git(&old_tree, &["rebase", "-q", target]);
             let head = sb.git(&old_tree, &["rev-parse", "HEAD"]);
             sb.git(&repo, &["merge", "-q", "--ff-only", &head]);
-            assert_eq!(review(&sb.state, &old)[0].merge, Ok(Merge::AlreadyMerged));
+            assert_eq!(rows(&sb, &ws, &old)[0].merge, Ok(Merge::AlreadyMerged));
         }
     }
 
@@ -599,7 +598,7 @@ mod tests {
         let (sb, ws, set, repo, tree) = fixture();
         let base = sb.git(&repo, &["rev-parse", "HEAD"]);
         sb.commit(&tree, "first", "one", "first");
-        let preview = review(&sb.state, &set).pop().unwrap();
+        let preview = rows(&sb, &ws, &set).pop().unwrap();
         assert_eq!(base_sha(&preview.base).unwrap(), base);
         assert_eq!(preview.target.as_deref(), Ok("main"));
         assert!(preview.can_merge());
@@ -613,7 +612,7 @@ mod tests {
         assert_eq!(sb.git(&repo, &["rev-parse", "HEAD"]), base);
 
         sb.git(&repo, &["update-ref", "refs/remotes/origin/main", &second]);
-        let preview = review(&sb.state, &set).pop().unwrap();
+        let preview = rows(&sb, &ws, &set).pop().unwrap();
         assert!(preview.merged, "its server has it");
         assert_eq!(preview.commit.as_ref().unwrap().ahead, Ok(2));
         assert!(matches!(
@@ -628,18 +627,18 @@ mod tests {
         ));
         assert_eq!(sb.git(&repo, &["rev-parse", "HEAD"]), second);
         assert_eq!(sb.git(&sb.path("origin.git"), &["rev-parse", "main"]), base);
-        assert_eq!(review(&sb.state, &set)[0].merge, Ok(Merge::AlreadyMerged));
+        assert_eq!(rows(&sb, &ws, &set)[0].merge, Ok(Merge::AlreadyMerged));
     }
 
     #[test]
     fn work_in_the_local_target_goes_to_its_server() {
         let (sb, ws, set, _, tree) = fixture();
         let sha = sb.commit(&tree, "first", "one", "first");
-        let selected = review(&sb.state, &set)[0].selection().unwrap();
+        let selected = rows(&sb, &ws, &set)[0].selection().unwrap();
         let push = |row: &Selection| perform(&sb, &ws, &set.id, row, Action::Push);
         assert!(matches!(push(&selected), Outcome::Failed(_)));
         perform(&sb, &ws, &set.id, &selected, Action::Merge);
-        let selected = review(&sb.state, &set)[0].selection().unwrap();
+        let selected = rows(&sb, &ws, &set)[0].selection().unwrap();
         assert_eq!(push(&selected), Outcome::Pushed);
         assert_eq!(sb.git(&sb.path("origin.git"), &["rev-parse", "main"]), sha);
     }
@@ -648,7 +647,7 @@ mod tests {
     fn ordinary_accept_refuses_dirty_and_diverged_targets() {
         let (sb, ws, set, repo, tree) = fixture();
         sb.commit(&tree, "topic", "topic", "topic");
-        let preview = review(&sb.state, &set).pop().unwrap().selection().unwrap();
+        let preview = rows(&sb, &ws, &set).pop().unwrap().selection().unwrap();
         fs::write(repo.join("draft"), "keep").unwrap();
         assert!(matches!(
             perform(&sb, &ws, &set.id, &preview, Action::Merge),
@@ -657,7 +656,7 @@ mod tests {
         assert_eq!(fs::read_to_string(repo.join("draft")).unwrap(), "keep");
         fs::remove_file(repo.join("draft")).unwrap();
         let diverged = sb.commit(&repo, "main", "main", "main advanced");
-        let preview = review(&sb.state, &set).pop().unwrap();
+        let preview = rows(&sb, &ws, &set).pop().unwrap();
         assert!(!preview.can_merge() && preview.can_rebase());
         assert!(matches!(
             perform(
@@ -683,7 +682,7 @@ mod tests {
             sessions::adopt(&sb.state, &ws, "Second", &[tree.display().to_string()]).unwrap();
         let head = sb.commit(&first_tree, "f", "first session", "first");
         sb.commit(&tree, path, "second session", "second");
-        let preview = review(&sb.state, &first)[0].selection().unwrap();
+        let preview = rows(&sb, &ws, &first)[0].selection().unwrap();
         assert_eq!(
             perform(&sb, &ws, &first.id, &preview, Action::Merge),
             Outcome::Merged
@@ -694,7 +693,7 @@ mod tests {
     #[test]
     fn rebase_accepts_a_second_session_on_the_reviewed_target() {
         let (sb, ws, set, repo, tree, head) = parallel("extra");
-        let row = review(&sb.state, &set).pop().unwrap();
+        let row = rows(&sb, &ws, &set).pop().unwrap();
         assert!(row.can_rebase() && !row.can_merge());
         sb.git(&repo, &["branch", "keep", "second"]);
         sb.git(&repo, &["config", "rebase.updateRefs", "true"]);
@@ -709,7 +708,7 @@ mod tests {
             sb.git(&repo, &["rev-parse", "HEAD"]),
             sb.git(&tree, &["rev-parse", "HEAD"])
         );
-        assert_eq!(review(&sb.state, &set)[0].merge, Ok(Merge::AlreadyMerged));
+        assert_eq!(rows(&sb, &ws, &set)[0].merge, Ok(Merge::AlreadyMerged));
         for checkout in [&tree, &repo] {
             assert_eq!(
                 fs::read_to_string(checkout.join("f")).unwrap(),
@@ -728,7 +727,7 @@ mod tests {
         let (sb, ws, set, repo, tree, head) = parallel("extra");
         sb.git(&repo, &["checkout", "--detach", "-q"]);
         fs::write(repo.join("draft"), "keep").unwrap();
-        let selected = review(&sb.state, &set)[0].selection().unwrap();
+        let selected = rows(&sb, &ws, &set)[0].selection().unwrap();
         assert_eq!(
             perform(&sb, &ws, &set.id, &selected, Action::Rebase),
             Outcome::Merged
@@ -744,7 +743,7 @@ mod tests {
     #[test]
     fn a_conflicting_second_session_leaves_both_checkouts_clean() {
         let (sb, ws, set, repo, tree, head) = parallel("f");
-        let selected = review(&sb.state, &set)[0].selection().unwrap();
+        let selected = rows(&sb, &ws, &set)[0].selection().unwrap();
         let trees = sb.git(&repo, &["worktree", "list", "--porcelain"]);
         assert!(
             matches!(perform(&sb, &ws, &set.id, &selected, Action::Rebase), Outcome::Failed(e) if e.contains("Rebase conflict in f."))
@@ -752,7 +751,7 @@ mod tests {
         assert_eq!(sb.git(&repo, &["worktree", "list", "--porcelain"]), trees);
         assert_eq!(sb.git(&repo, &["rev-parse", "HEAD"]), head);
         assert_eq!(sb.git(&tree, &["rev-parse", "HEAD"]), selected.commit.sha);
-        assert!(review(&sb.state, &set)[0].can_rebase());
+        assert!(rows(&sb, &ws, &set)[0].can_rebase());
         assert_eq!(fs::read_to_string(repo.join("f")).unwrap(), "first session");
         assert_eq!(
             fs::read_to_string(tree.join("f")).unwrap(),
@@ -763,7 +762,7 @@ mod tests {
     #[test]
     fn cancel_and_edits_during_preparation_discard_the_rebase() {
         let (sb, ws, set, repo, tree, head) = parallel("extra");
-        let selected = review(&sb.state, &set)[0].selection().unwrap();
+        let selected = rows(&sb, &ws, &set)[0].selection().unwrap();
         let trees = sb.git(&repo, &["worktree", "list", "--porcelain"]);
         for edit in [None, Some(&tree), Some(&repo)] {
             let cancel = Cancel::default();
@@ -792,7 +791,7 @@ mod tests {
             assert_eq!(sb.git(&tree, &["rev-parse", "HEAD"]), selected.commit.sha);
             assert_eq!(sb.git(&repo, &["rev-parse", "HEAD"]), head);
             if let Some(path) = edit {
-                assert!(!review(&sb.state, &set)[0].can_rebase());
+                assert!(!rows(&sb, &ws, &set)[0].can_rebase());
                 assert_eq!(fs::read_to_string(path.join("draft")).unwrap(), "keep");
                 assert_eq!(sb.git(path, &["show", ":draft"]), "keep");
                 sb.git(path, &["rm", "-f", "--", "draft"]);
@@ -819,7 +818,7 @@ mod tests {
             },
         )
         .unwrap();
-        let row = review(&sb.state, &set).pop().unwrap();
+        let row = rows(&sb, &ws, &set).pop().unwrap();
         assert!(!row.can_rebase());
         let selected = row.selection().unwrap();
         assert!(matches!(
@@ -835,7 +834,7 @@ mod tests {
             Outcome::Rebased { .. }
         ));
         assert_eq!(sb.git(&repo, &["rev-parse", "HEAD"]), head);
-        let row = review(&sb.state, &set).pop().unwrap();
+        let row = rows(&sb, &ws, &set).pop().unwrap();
         assert_eq!(row.gate, Ok(gate::Status::Needed));
         let rebased = row.selection().unwrap();
         assert_ne!(selected.commit.sha, rebased.commit.sha);
@@ -861,7 +860,7 @@ mod tests {
             ..Default::default()
         };
         processes::save(&sb.state, &tree, &def).unwrap();
-        let preview = review(&sb.state, &set).pop().unwrap();
+        let preview = rows(&sb, &ws, &set).pop().unwrap();
         assert_eq!(preview.gate, Ok(gate::Status::Needed));
         assert!(!preview.can_merge());
         let selected = preview.selection().unwrap();
@@ -873,20 +872,20 @@ mod tests {
             perform(&sb, &ws, &set.id, &selected, Action::Check),
             Outcome::Checked { passed: true, .. }
         ));
-        assert!(review(&sb.state, &set)[0].can_merge());
+        assert!(rows(&sb, &ws, &set)[0].can_merge());
 
         def.command = "echo error && exit 1".into();
         processes::save(&sb.state, &tree, &def).unwrap();
-        assert_eq!(review(&sb.state, &set)[0].gate, Ok(gate::Status::Needed));
+        assert_eq!(rows(&sb, &ws, &set)[0].gate, Ok(gate::Status::Needed));
         assert!(matches!(
             perform(&sb, &ws, &set.id, &selected, Action::Check),
             Outcome::Checked { passed: false, .. }
         ));
         assert!(
-            matches!(&review(&sb.state, &set)[0].gate, Ok(gate::Status::Failed(e)) if e.contains("error"))
+            matches!(&rows(&sb, &ws, &set)[0].gate, Ok(gate::Status::Failed(e)) if e.contains("error"))
         );
 
         sb.commit(&tree, "another", "another", "more work");
-        assert_eq!(review(&sb.state, &set)[0].gate, Ok(gate::Status::Needed));
+        assert_eq!(rows(&sb, &ws, &set)[0].gate, Ok(gate::Status::Needed));
     }
 }

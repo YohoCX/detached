@@ -353,7 +353,14 @@ fn hold(cx: &mut App, scope: &ScopeId, who: &Identity, needs: &[Need]) -> Held {
                 held.docs.push((repo.clone(), i));
             }
             Need::Processes(repo) if !held.processes.iter().any(|(r, _)| r == repo) => {
-                let i = Interest::new(crate::proc::definitions(cx, repo), cx);
+                let i = Interest::new(
+                    crate::proc::definitions_in(
+                        cx,
+                        crate::calls::Scope::local(scope.workspace.clone()),
+                        repo,
+                    ),
+                    cx,
+                );
                 held.processes.push((repo.clone(), i));
             }
             Need::Agents if scope.is_local() => {

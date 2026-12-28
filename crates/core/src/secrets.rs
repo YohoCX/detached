@@ -9,12 +9,12 @@ use ring::rand::{SecureRandom, SystemRandom};
 
 use crate::base64;
 use crate::error::{Error, Result};
-use crate::settings::repo_defaults;
+use crate::settings::repo_defaults::{self, At};
 use crate::state::AppState;
 
-mod defaults;
-pub(crate) use defaults::{Layers, clear_repository, names, set_workspace};
-pub use defaults::{save_repository, save_workspace};
+mod places;
+pub use places::{Environments, Level, Place, environments, places};
+pub(crate) use places::{adopt, prune};
 
 /// Settings' block: profile -> its variables' names.
 pub const BLOCK: &str = "envProfiles";
@@ -23,7 +23,8 @@ const FILE: &str = "secrets";
 #[cfg(target_os = "linux")]
 const HOST_KEY: &str = "env-store.key";
 
-pub(crate) type Values = BTreeMap<String, BTreeMap<String, String>>;
+type Vars = BTreeMap<String, String>;
+type Values = BTreeMap<String, Vars>;
 pub type Profiles = BTreeMap<String, Vec<String>>;
 
 /// Each profile's variable names.
@@ -31,54 +32,112 @@ pub fn profiles(state: &AppState) -> Profiles {
     state.get_settings().block(BLOCK).unwrap_or_default()
 }
 
-/// `profile`'s variables with their values, by name.
+/// `profile`'s variables everywhere with their values, by name.
 pub fn values(state: &AppState, profile: &str) -> Result<Vec<(String, String)>> {
     let lock = state.locks.get(&state.data_dir.join(FILE));
     let _guard = lock.lock().unwrap();
-    let names = profiles(state).remove(profile);
-    let names = names.ok_or_else(|| Error::Other(format!("No env profile \"{profile}\".")))?;
-    let mut all = read(state)?;
-    let mut values = all.remove(profile).unwrap_or_default();
-    let take = |n: String| values.remove(&n).map(|v| (n, v));
-    Ok(names.into_iter().filter_map(take).collect())
+    let mut all = Place::Everywhere.values(&state.get_settings(), &read(state)?);
+    let values = all.remove(profile).ok_or_else(|| missing(profile))?;
+    Ok(values.into_iter().collect())
 }
 
-/// Sets `profile` to `vars`; an empty value keeps the one stored under that name.
+fn missing(profile: &str) -> Error {
+    Error::Other(format!("No env profile \"{profile}\"."))
+}
+
+/// Sets `profile` everywhere to `vars`.
 pub fn save(state: &AppState, profile: &str, vars: &[(String, String)]) -> Result<()> {
-    check_profile(profile)?;
-    check_vars(vars)?;
-    let settings = crate::settings::lock(state)?;
-    let path = state.data_dir.join(FILE);
-    let lock = state.locks.get(&path);
-    let _guard = lock.lock().unwrap();
-    let mut all = read(state)?;
-    let old = all.remove(profile).unwrap_or_default();
-    let kept = |(n, v): &(String, String)| match v.is_empty() {
-        true => old.get(n).map(|v| (n.clone(), v.clone())),
-        false => Some((n.clone(), v.clone())),
-    };
-    let values: BTreeMap<_, _> = vars.iter().filter_map(kept).collect();
-    if let Some((n, _)) = vars.iter().find(|(n, _)| !values.contains_key(n)) {
-        return Err(Error::Other(format!("{n} needs a value.")));
-    }
-    let names: Vec<String> = values.keys().cloned().collect();
-    all.insert(profile.into(), values);
-    write(state, &all)?;
-    settings.change_block(BLOCK, |profiles: &mut Profiles| {
-        profiles.insert(profile.into(), names);
-    })?;
-    Ok(())
+    save_in(state, &Place::Everywhere, profile, vars, false)
 }
 
-/// Sets one variable of `profile` and makes the profile when it is not there.
-pub fn set(state: &AppState, profile: &str, name: &str, value: &str) -> Result<()> {
-    let mut vars = match profiles(state).contains_key(profile) {
-        true => values(state, profile)?,
-        false => Vec::new(),
+/// Sets `profile` at `place` to `vars`; an empty value keeps the one stored under that name. A
+/// `new` one replaces none.
+pub fn save_in(
+    state: &AppState,
+    place: &Place,
+    profile: &str,
+    vars: &[(String, String)],
+    new: bool,
+) -> Result<()> {
+    check_vars(vars)?;
+    if vars.is_empty() {
+        return Err(Error::Other(format!("{profile} needs a variable.")));
+    }
+    edit(state, place, profile, |old| {
+        if new && old.is_some() {
+            return Err(Error::Other(format!("{profile} is there already.")));
+        }
+        merged(old.as_ref(), vars)
+    })
+}
+
+/// Sets some variables of `profile` at `place` and takes out others; without any left it goes.
+pub fn change(
+    state: &AppState,
+    place: &Place,
+    profile: &str,
+    set: &[(String, String)],
+    unset: &[String],
+) -> Result<()> {
+    check_vars(set)?;
+    edit(state, place, profile, |old| {
+        let mut values = old.unwrap_or_default();
+        for name in unset {
+            let gone = values.remove(name);
+            gone.ok_or_else(|| Error::Other(format!("{profile} has no {name} there.")))?;
+        }
+        values.extend(set.iter().cloned());
+        Ok(values)
+    })
+}
+
+pub fn remove(state: &AppState, place: &Place, profile: &str) -> Result<()> {
+    edit(state, place, profile, |old| {
+        old.map(|_| Vars::new()).ok_or_else(|| missing(profile))
+    })
+}
+
+/// Gives `profile` at `place` what `change` makes of its values; without any it goes.
+fn edit(
+    state: &AppState,
+    place: &Place,
+    profile: &str,
+    change: impl FnOnce(Option<Vars>) -> Result<Vars>,
+) -> Result<()> {
+    check_profile(profile)?;
+    let settings = crate::settings::lock(state)?;
+    let lock = state.locks.get(&state.data_dir.join(FILE));
+    let _guard = lock.lock().unwrap();
+    let all = read(state)?;
+    let key = place.key(profile);
+    let with = |vars: &Vars| {
+        let mut all = all.clone();
+        match vars.is_empty() {
+            true => all.remove(&key),
+            false => all.insert(key.clone(), vars.clone()),
+        };
+        all
     };
-    vars.retain(|(known, _)| known != name);
-    vars.push((name.into(), value.into()));
-    save(state, profile, &vars)
+    let (mut stored, mut wanted) = (all.clone(), all.clone());
+    let saved = settings.update(|s| {
+        let old = place.values(s, &all).remove(profile);
+        let values = change(old.clone())?;
+        wanted = with(&values);
+        place.name(s, profile, values.keys().cloned().collect())?;
+        // What goes stays until Settings are saved, so no name is ever without its value.
+        let mut both = old.unwrap_or_default();
+        both.extend(values);
+        if with(&both) != all {
+            write(state, &with(&both))?;
+            stored = with(&both);
+        }
+        Ok(())
+    });
+    let last = if saved.is_ok() { wanted } else { all.clone() };
+    if stored != last {
+        write(state, &last)?;
+    }
+    saved.map(drop)
 }
 
 pub(crate) fn check_profile(profile: &str) -> Result<()> {
@@ -103,8 +162,11 @@ pub(crate) fn check_var_name(name: &str) -> Result<()> {
 }
 
 fn check_vars(vars: &[(String, String)]) -> Result<()> {
-    for (name, value) in vars {
+    for (at, (name, value)) in vars.iter().enumerate() {
         check_var_name(name)?;
+        if vars[..at].iter().any(|(other, _)| other == name) {
+            return Err(Error::Other(format!("{name} is there twice.")));
+        }
         if value.contains('\0') {
             return Err(Error::Other(format!("{name} contains a NUL byte.")));
         }
@@ -219,44 +281,68 @@ pub(crate) fn remove_plugin(
     Ok(())
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum Scope {
-    Repository,
-    Worktree,
-}
-
-fn scope_key(path: &Path, scope: Scope) -> Result<String> {
-    let path = path
+/// The key of what the plugin that made the checkout at `canonical` gave it.
+fn checkout_key(canonical: &Path) -> Result<String> {
+    let path = canonical
         .to_str()
         .ok_or_else(|| Error::Other("The checkout path is not UTF-8".into()))?;
-    let prefix = match scope {
-        Scope::Repository => "repo",
-        Scope::Worktree => "tree",
+    Ok(format!("tree:{}:{path}:", path.len()))
+}
+
+/// What the checkout `at` gets, the nearest last.
+fn layers(state: &AppState, at: At) -> Result<Vec<(Level, Values)>> {
+    let lock = state.locks.get(&state.data_dir.join(FILE));
+    let _guard = lock.lock().unwrap();
+    let (settings, all) = (state.get_settings(), read(state)?);
+    let places = match repo_defaults::place(&settings, at) {
+        Some((ws, repo)) => places(&settings, &ws, Some(&repo)),
+        None => vec![Place::Everywhere],
     };
-    Ok(format!("{prefix}:{}:{path}:", path.len()))
-}
-
-fn scope_root(state: &AppState, path: &Path, scope: Scope) -> Result<std::path::PathBuf> {
-    match scope {
-        Scope::Repository => Ok(crate::store::RepoStore::open(state, path)?.local),
-        Scope::Worktree => Ok(path.canonicalize()?),
+    let mut found: Vec<_> = (places.iter())
+        .map(|p| (p.level(), p.values(&settings, &all)))
+        .collect();
+    if let Ok(path) = at.path.canonicalize() {
+        let of = checkout_key(&path)?;
+        let own = all
+            .iter()
+            .filter_map(|(k, vars)| Some((k.strip_prefix(&of)?.to_owned(), vars.clone())));
+        found.push((Level::Checkout, own.collect()));
     }
+    Ok(found)
 }
 
-/// The names a checkout has over those of everywhere: its repository's, shared ones too, and its own.
-pub fn overrides(state: &AppState, path: &Path) -> Result<[Profiles; 2]> {
-    let tree = scope_key(&scope_root(state, path, Scope::Worktree)?, Scope::Worktree)?;
-    let all = read(state)?;
-    let repo = defaults::repository(state, &all, path)?;
-    Ok([repo, names(&defaults::layer(&all, &tree))])
+/// The environments of the checkout `at`, also those of the plugin that made it.
+pub fn listed<'a>(state: &AppState, at: impl Into<At<'a>>) -> Result<Environments> {
+    let mut found = Environments::new();
+    for (level, layer) in layers(state, at.into())? {
+        for (profile, vars) in layer {
+            let vars = vars.into_keys().map(|name| (name, level));
+            found.entry(profile).or_default().extend(vars);
+        }
+    }
+    Ok(found)
+}
+
+/// `vars` of the checkout at `path`, from the plugin that made it.
+pub(crate) fn save_checkout(
+    state: &AppState,
+    path: &Path,
+    profile: &str,
+    vars: Vars,
+) -> Result<()> {
+    check_profile(profile)?;
+    check_vars(&vars.clone().into_iter().collect::<Vec<_>>())?;
+    let key = checkout_key(&path.canonicalize()?)? + profile;
+    let lock = state.locks.get(&state.data_dir.join(FILE));
+    let _guard = lock.lock().unwrap();
+    let mut all = read(state)?;
+    all.insert(key, vars);
+    write(state, &all)
 }
 
 /// `vars` as they are saved over `old`: an empty value keeps the one it has.
-fn merged(
-    old: Option<&BTreeMap<String, String>>,
-    vars: &[(String, String)],
-) -> Result<BTreeMap<String, String>> {
-    let mut values = BTreeMap::new();
+fn merged(old: Option<&Vars>, vars: &[(String, String)]) -> Result<Vars> {
+    let mut values = Vars::new();
     for (name, value) in vars {
         let value = if value.is_empty() {
             old.and_then(|old| old.get(name))
@@ -270,37 +356,8 @@ fn merged(
     Ok(values)
 }
 
-pub fn save_override(
-    state: &AppState,
-    path: &Path,
-    scope: Scope,
-    profile: &str,
-    vars: &[(String, String)],
-) -> Result<()> {
-    if scope == Scope::Repository
-        && let Some((ws, repo)) = repo_defaults::place(&state.get_settings(), path)
-    {
-        return save_repository(state, &ws, &repo, profile, vars);
-    }
-    check_profile(profile)?;
-    check_vars(vars)?;
-    let lock = state.locks.get(&state.data_dir.join(FILE));
-    let _guard = lock.lock().unwrap();
-    let key = scope_key(&scope_root(state, path, scope)?, scope)? + profile;
-    let mut all = read(state)?;
-    let values = merged(all.get(&key), vars)?;
-    if values.is_empty() {
-        if all.remove(&key).is_none() {
-            return Ok(());
-        }
-    } else {
-        all.insert(key, values);
-    }
-    write(state, &all)
-}
-
 pub(crate) fn clear_worktree(state: &AppState, canonical: &Path) -> Result<()> {
-    let key = scope_key(canonical, Scope::Worktree)?;
+    let key = checkout_key(canonical)?;
     let lock = state.locks.get(&state.data_dir.join(FILE));
     let _guard = lock.lock().unwrap();
     let mut all = read(state)?;
@@ -312,51 +369,19 @@ pub(crate) fn clear_worktree(state: &AppState, canonical: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn values_for(state: &AppState, profile: &str, path: &Path) -> Result<Vec<(String, String)>> {
+pub fn values_for<'a>(
+    state: &AppState,
+    profile: &str,
+    at: impl Into<At<'a>>,
+) -> Result<Vec<(String, String)>> {
     check_profile(profile)?;
-    let lock = state.locks.get(&state.data_dir.join(FILE));
-    let _guard = lock.lock().unwrap();
-    let mut all = read(state)?;
-    let names = profiles(state).remove(profile);
-    let mut found = names.is_some();
-    let mut values = BTreeMap::new();
-    if let Some(names) = &names {
-        values.extend(
-            all.remove(profile)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|(k, _)| names.contains(k)),
-        );
+    let layers = layers(state, at.into())?.into_iter();
+    let found: Vec<_> = layers.filter_map(|(_, mut l)| l.remove(profile)).collect();
+    if found.is_empty() {
+        return Err(missing(profile));
     }
-    let mut layers = vec![defaults::shared(state, &all, path).remove(profile)];
-    for scope in [Scope::Repository, Scope::Worktree] {
-        if let Ok(root) = scope_root(state, path, scope) {
-            layers.push(all.remove(&(scope_key(&root, scope)? + profile)));
-        }
-    }
-    for layer in layers.into_iter().flatten() {
-        found = true;
-        values.extend(layer);
-    }
-    if !found {
-        return Err(Error::Other(format!("No env profile \"{profile}\".")));
-    }
+    let values: Vars = found.into_iter().flatten().collect();
     Ok(values.into_iter().collect())
-}
-
-pub fn remove(state: &AppState, profile: &str) -> Result<()> {
-    let settings = crate::settings::lock(state)?;
-    let path = state.data_dir.join(FILE);
-    let lock = state.locks.get(&path);
-    let _guard = lock.lock().unwrap();
-    let mut all = read(state)?;
-    if all.remove(profile).is_some() {
-        write(state, &all)?;
-    }
-    settings.change_block(BLOCK, |profiles: &mut Profiles| {
-        profiles.remove(profile);
-    })?;
-    Ok(())
 }
 
 fn cipher(state: &AppState, create: bool) -> Result<Option<LessSafeKey>> {
@@ -504,290 +529,4 @@ fn write(state: &AppState, all: &Values) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::git::testutil::Sandbox;
-
-    fn vars(v: &[(&str, &str)]) -> Vec<(String, String)> {
-        v.iter()
-            .map(|(n, v)| (n.to_string(), v.to_string()))
-            .collect()
-    }
-
-    #[test]
-    fn values_stay_out_of_settings_and_the_file_and_an_empty_one_keeps_the_old() {
-        let sb = Sandbox::new();
-        let secret = "not-a-real-secret-4711";
-        save(
-            &sb.state,
-            "dev",
-            &vars(&[("API_TOKEN", secret), ("PORT", "3000")]),
-        )
-        .unwrap();
-        assert_eq!(
-            values(&sb.state, "dev").unwrap(),
-            vars(&[("API_TOKEN", secret), ("PORT", "3000")])
-        );
-        let settings = std::fs::read_to_string(sb.state.config_dir.join("settings.json")).unwrap();
-        assert!(
-            settings.contains("API_TOKEN") && !settings.contains(secret),
-            "{settings}"
-        );
-        let file = std::fs::read(sb.state.data_dir.join(FILE)).unwrap();
-        assert!(!String::from_utf8_lossy(&file).contains(secret));
-        save(&sb.state, "dev", &vars(&[("API_TOKEN", ""), ("HOST", "h")])).unwrap();
-        assert_eq!(
-            values(&sb.state, "dev").unwrap(),
-            vars(&[("API_TOKEN", secret), ("HOST", "h")])
-        );
-        assert!(save(&sb.state, "dev", &vars(&[("NEW", "")])).is_err());
-        assert!(save(&sb.state, "dev", &vars(&[("1X", "v")])).is_err());
-        assert!(save(&sb.state, "a b", &vars(&[])).is_err());
-        remove(&sb.state, "dev").unwrap();
-        assert!(values(&sb.state, "dev").is_err());
-        assert!(profiles(&sb.state).is_empty());
-    }
-
-    #[test]
-    fn repository_and_checkout_overrides_merge_in_order() {
-        let sb = Sandbox::new();
-        let repo = sb.clone_pair("api");
-        let tree = sb.path("tree");
-        sb.git(
-            &repo,
-            &["worktree", "add", "-b", "topic", tree.to_str().unwrap()],
-        );
-        save(&sb.state, "dev", &vars(&[("A", "global"), ("B", "global")])).unwrap();
-        save_override(
-            &sb.state,
-            &repo,
-            Scope::Repository,
-            "dev",
-            &vars(&[("B", "repo"), ("C", "repo")]),
-        )
-        .unwrap();
-        save_override(
-            &sb.state,
-            &tree,
-            Scope::Worktree,
-            "dev",
-            &vars(&[("C", "tree")]),
-        )
-        .unwrap();
-        assert_eq!(
-            values_for(&sb.state, "dev", &repo).unwrap(),
-            vars(&[("A", "global"), ("B", "repo"), ("C", "repo")])
-        );
-        assert_eq!(
-            values_for(&sb.state, "dev", &tree).unwrap(),
-            vars(&[("A", "global"), ("B", "repo"), ("C", "tree")])
-        );
-        assert_eq!(
-            values(&sb.state, "dev").unwrap(),
-            vars(&[("A", "global"), ("B", "global")])
-        );
-    }
-
-    #[test]
-    fn without_its_key_the_store_says_so() {
-        let sb = Sandbox::new();
-        save(&sb.state, "dev", &vars(&[("A", "b")])).unwrap();
-        sb.state.tokens.delete(KEY).unwrap();
-        let e = values(&sb.state, "dev").unwrap_err().to_string();
-        assert!(e.contains("key is gone"), "{e}");
-    }
-
-    #[test]
-    fn an_invalid_store_does_not_disclose_its_plaintext() {
-        let sb = Sandbox::new();
-        save(&sb.state, "dev", &vars(&[("TOKEN", "b")])).unwrap();
-        let mut nonce = [0; NONCE_LEN];
-        SystemRandom::new().fill(&mut nonce).unwrap();
-        let mut invalid = br#"{"dev":"sensitive-text"}"#.to_vec();
-        cipher(&sb.state, false)
-            .unwrap()
-            .unwrap()
-            .seal_in_place_append_tag(
-                Nonce::assume_unique_for_key(nonce),
-                Aad::empty(),
-                &mut invalid,
-            )
-            .unwrap();
-        std::fs::write(
-            sb.state.data_dir.join(FILE),
-            [&nonce[..], &invalid].concat(),
-        )
-        .unwrap();
-        let error = values(&sb.state, "dev").unwrap_err().to_string();
-        assert_eq!(error, failed().to_string());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn the_host_env_key_survives_restart_without_the_keyring() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let Sandbox { state, dir: _dir } = Sandbox::new();
-        let expected = vars(&[("A", "b")]);
-        save(&state, "dev", &expected).unwrap();
-        let encrypted = std::fs::read(state.data_dir.join(FILE)).unwrap();
-        let mut host = AppState::new(
-            state.config_dir.clone(),
-            state.get_settings(),
-            state.env(),
-            state.tokens.clone(),
-        );
-        host.use_host_env_key();
-        prepare_host_key(&host).unwrap();
-        assert_eq!(std::fs::read(state.data_dir.join(FILE)).unwrap(), encrypted);
-        let private = std::fs::metadata(state.data_dir.join(HOST_KEY)).unwrap();
-        assert_eq!(private.permissions().mode() & 0o777, 0o600);
-        drop(host);
-        state.tokens.delete(KEY).unwrap();
-        assert_eq!(values(&state, "dev").unwrap(), expected);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_host_can_save_a_new_profile_without_a_keyring_but_cannot_replace_a_lost_key() {
-        let mut sb = Sandbox::new();
-        let expected = vars(&[("A", "b")]);
-        save(&sb.state, "old", &expected).unwrap();
-        sb.state.tokens.delete(KEY).unwrap();
-        sb.state.use_host_env_key();
-        let key = sb.state.data_dir.join(HOST_KEY);
-        assert!(prepare_host_key(&sb.state).is_err());
-        assert!(!key.exists());
-        sb.state.tokens.set(KEY, &base64::encode(&[0; 32])).unwrap();
-        assert!(prepare_host_key(&sb.state).is_err());
-        assert!(!key.exists());
-        sb.state.tokens.delete(KEY).unwrap();
-        std::fs::remove_file(sb.state.data_dir.join(FILE)).unwrap();
-        save(&sb.state, "new", &expected).unwrap();
-        assert!(key.is_file());
-        assert!(sb.state.tokens.get(KEY).unwrap().is_none());
-        assert_eq!(values(&sb.state, "new").unwrap(), expected);
-    }
-
-    #[test]
-    fn plugin_secrets_are_scoped_isolated_from_profiles_and_removable() {
-        use crate::plugins::Scope as PluginScope;
-
-        let sb = Sandbox::new();
-        let global = PluginScope::Global;
-        let ws_a = PluginScope::Workspace("ws-a".into());
-        let ws_b = PluginScope::Workspace("ws-b".into());
-        assert!(save_plugin(&sb.state, &global, "", &[]).is_err());
-        assert!(save_plugin(&sb.state, &global, "bad:id", &[]).is_err());
-        assert!(plugin_names(&sb.state, &global, "bad:id").is_err());
-        assert!(
-            save_plugin(
-                &sb.state,
-                &PluginScope::Workspace("bad:ws".into()),
-                "demo",
-                &[]
-            )
-            .is_err()
-        );
-
-        // No-op save does not write data/secrets or create a keyring key.
-        save_plugin(
-            &sb.state,
-            &global,
-            "demo",
-            &[("API_URL".into(), Some(String::new()))],
-        )
-        .unwrap();
-        assert!(!sb.state.data_dir.join(FILE).exists());
-        assert!(sb.state.tokens.get(KEY).unwrap().is_none());
-
-        // Same plugin id across global and two workspaces stays isolated and never enters profiles.
-        save_plugin(
-            &sb.state,
-            &global,
-            "demo",
-            &[
-                ("API_KEY".into(), Some("global-secret".into())),
-                ("API_URL".into(), Some("https://custom.example".into())),
-            ],
-        )
-        .unwrap();
-        save_plugin(
-            &sb.state,
-            &ws_a,
-            "demo",
-            &[("API_KEY".into(), Some("ws-a-secret".into()))],
-        )
-        .unwrap();
-        save_plugin(
-            &sb.state,
-            &ws_b,
-            "demo",
-            &[("API_KEY".into(), Some("ws-b-secret".into()))],
-        )
-        .unwrap();
-        assert!(profiles(&sb.state).is_empty());
-        assert!(values(&sb.state, "demo").is_err());
-
-        // A user env profile with the same name ("demo") does not collide with plugin secrets.
-        save(&sb.state, "demo", &vars(&[("API_KEY", "profile-secret")])).unwrap();
-        assert_eq!(
-            values(&sb.state, "demo").unwrap(),
-            vars(&[("API_KEY", "profile-secret")])
-        );
-        assert_eq!(
-            plugin_values(&sb.state, &global, "demo")
-                .unwrap()
-                .get("API_KEY")
-                .map(String::as_str),
-            Some("global-secret")
-        );
-        assert_eq!(
-            plugin_values(&sb.state, &ws_a, "demo")
-                .unwrap()
-                .get("API_KEY")
-                .map(String::as_str),
-            Some("ws-a-secret")
-        );
-        assert_eq!(
-            plugin_values(&sb.state, &ws_b, "demo")
-                .unwrap()
-                .get("API_KEY")
-                .map(String::as_str),
-            Some("ws-b-secret")
-        );
-        assert_eq!(
-            plugin_names(&sb.state, &global, "demo").unwrap(),
-            ["API_KEY", "API_URL"]
-        );
-
-        // Clearing an optional secret removes only that key.
-        save_plugin(
-            &sb.state,
-            &global,
-            "demo",
-            &[
-                ("API_KEY".into(), Some(String::new())),
-                ("API_URL".into(), None),
-            ],
-        )
-        .unwrap();
-        assert_eq!(
-            plugin_names(&sb.state, &global, "demo").unwrap(),
-            ["API_KEY"]
-        );
-
-        // Removing a plugin's secrets deletes only that scope.
-        remove_plugin(&sb.state, &ws_a, "demo").unwrap();
-        assert!(plugin_names(&sb.state, &ws_a, "demo").unwrap().is_empty());
-        assert_eq!(plugin_names(&sb.state, &ws_b, "demo").unwrap(), ["API_KEY"]);
-        assert_eq!(
-            plugin_names(&sb.state, &global, "demo").unwrap(),
-            ["API_KEY"]
-        );
-        assert_eq!(
-            values(&sb.state, "demo").unwrap(),
-            vars(&[("API_KEY", "profile-secret")])
-        );
-    }
-}
+mod tests;

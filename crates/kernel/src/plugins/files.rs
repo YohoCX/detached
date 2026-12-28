@@ -242,7 +242,7 @@ pub(crate) fn read(
     cancel: &Cancel,
 ) -> Result<Reply> {
     let plugin = plugins::active(core, workspace_id(workspace), plugin_id)?;
-    let mut host = Host::reading(core, &plugin, file.0, cancel);
+    let mut host = Host::reading(core, &plugin, (workspace, file.0), cancel);
     let mut handle = |method: &str, params: Value| host.handle(method, params);
     plugins::files::read(core, &plugin, file, environment, cancel, Some(&mut handle))
         .map(Reply::PluginFileRead)
@@ -257,7 +257,7 @@ pub(crate) fn run(
     cancel: &Cancel,
 ) -> Result<Reply> {
     let plugin = plugins::active(core, workspace_id(workspace), plugin_id)?;
-    let mut host = Host::person(core, &plugin, input.path, cancel);
+    let mut host = Host::person(core, &plugin, (workspace, input.path), cancel);
     let mut result = {
         let mut handle = |method: &str, params: Value| host.handle(method, params);
         plugins::files::run(core, &plugin, input, cancel, Some(&mut handle))?
@@ -276,24 +276,24 @@ pub(crate) fn complete(
     cancel: &Cancel,
 ) -> Result<Reply> {
     let plugin = plugins::active(core, workspace_id(workspace), plugin_id)?;
-    let mut host = Host::reading(core, &plugin, input.path, cancel);
+    let mut host = Host::reading(core, &plugin, (workspace, input.path), cancel);
     let mut handle = |method: &str, params: Value| host.handle(method, params);
     plugins::files::complete(core, &plugin, input, cancel, Some(&mut handle))
         .map(Reply::PluginFileComplete)
 }
 
-pub(crate) fn environments(core: &AppState, path: &Path) -> Result<Reply> {
-    host::environments(core, path).map(Reply::PluginFileEnvironments)
+pub(crate) fn environments(core: &AppState, at: (&str, &Path)) -> Result<Reply> {
+    host::environments(core, at).map(Reply::PluginFileEnvironments)
 }
 
 pub(crate) fn keep(
     core: &AppState,
-    path: &Path,
+    at: (&str, &Path),
     environment: Option<&str>,
     variable: (&str, &str),
     to: Keep,
 ) -> Result<Reply> {
-    host::keep_variable(core, path, environment, variable, to).map(|()| Reply::PluginFileKept)
+    host::keep_variable(core, at, environment, variable, to).map(|()| Reply::PluginFileKept)
 }
 
 pub(crate) fn waiting(core: &AppState, workspace: &str, plugin_id: &str) -> Reply {

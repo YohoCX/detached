@@ -538,7 +538,7 @@ impl Ptys {
         self.tab_context(id).map(|(_, cwd)| cwd)
     }
 
-    pub(crate) fn tab_context(&self, id: u64) -> Option<(String, PathBuf)> {
+    pub fn tab_context(&self, id: u64) -> Option<(String, PathBuf)> {
         let state = self.0.lock().unwrap();
         #[cfg(unix)]
         if let Some(run) = state.durable.get(&Id(id)) {

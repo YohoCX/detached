@@ -1,7 +1,6 @@
 //! Gives a variable its value: in an env file, in the env store or in memory.
 
 use std::ops::Range;
-use std::path::Path;
 
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::Value;
@@ -10,17 +9,19 @@ use super::env::{self, PUBLIC_FILE};
 use crate::error::{Error, Result};
 use crate::git::diff::{TextWrite, save_text_in, text_version};
 use crate::plugins::files::Keep;
-use crate::secrets;
+use crate::secrets::{self, Place};
+use crate::settings::repo_defaults::{self, At};
 use crate::state::AppState;
 
 /// Gives the variable `name` a value in `environment` for the files beside `path`.
-pub fn keep(
+pub fn keep<'a>(
     state: &AppState,
-    path: &Path,
+    at: impl Into<At<'a>>,
     environment: Option<&str>,
     (name, value): (&str, &str),
     to: Keep,
 ) -> Result<()> {
+    let at = at.into();
     let odd = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '{' | '}');
     if name.is_empty() || name.contains(odd) {
         let why = "A variable's name has no spaces and no braces";
@@ -31,24 +32,26 @@ pub fn keep(
         return Err(Error::Other("Choose an environment first".into()));
     }
     match to {
-        Keep::File => save_to_file(state, path, environment, (name, value))?,
-        Keep::Secret => secrets::set(state, environment, name, value)?,
+        Keep::File => save_to_file(state, at, environment, (name, value))?,
+        Keep::Secret => {
+            let set = [(name.into(), value.into())];
+            // Only a repository of no workspace has no level of its own.
+            let place = repo_defaults::place(&state.get_settings(), at)
+                .map_or(Place::Everywhere, |(ws, repo)| Place::Repository(ws, repo));
+            secrets::change(state, &place, environment, &set, &[])?;
+        }
         Keep::Once => {}
     }
     // A value for this time would stand before the one that is saved.
     let once = (to == Keep::Once).then_some(value);
-    let repo = env::repo_key(state, path);
+    let repo = env::repo_key(state, at.path);
     (state.plugin_files).keep_once(repo, environment, name, once);
     Ok(())
 }
 
-fn save_to_file(
-    state: &AppState,
-    path: &Path,
-    environment: &str,
-    variable: (&str, &str),
-) -> Result<()> {
-    let envs = env::load_all(state, path)?;
+fn save_to_file(state: &AppState, at: At, environment: &str, variable: (&str, &str)) -> Result<()> {
+    let path = at.path;
+    let envs = env::load_all(state, at)?;
     let now = envs.iter().find(|env| env.name == environment);
     if let Some(place) = now.and_then(|env| env.saved_secret(variable.0)) {
         let why = format!("`{}` is a secret already: {place}", variable.0);

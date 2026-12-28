@@ -304,6 +304,31 @@ fn a_variable_is_kept_as_a_secret_or_for_this_time() {
 }
 
 #[test]
+fn a_secret_of_a_request_file_is_of_its_repository_in_this_workspace() {
+    let sb = Sandbox::new();
+    let (repo, other) = (sb.clone_pair("api"), sb.clone_pair("web"));
+    let spaces = ["One", "Two"].map(|name| {
+        let ws = sb.state.save_workspace(name.into(), None).unwrap();
+        for folder in [&repo, &other] {
+            let folder = folder.display().to_string();
+            sb.state.add_folder(Some(ws.clone()), folder).unwrap();
+        }
+        ws
+    });
+    save(&sb, "dev", &[("KEY", "of-all")]);
+    let file = repo.join("x.http");
+    let of = (&*spaces[1], &*file);
+    keep_variable(&sb.state, of, Some("dev"), ("KEY", "own"), Keep::Secret).unwrap();
+    let key = |ws: &str, repo: &Path| {
+        let mut vars = secrets::values_for(&sb.state, "dev", (ws, repo)).unwrap();
+        vars.remove(0).1
+    };
+    assert_eq!(key(&spaces[1], &repo), "own");
+    assert_eq!(key(&spaces[0], &repo), "of-all");
+    assert_eq!(key(&spaces[1], &other), "of-all");
+}
+
+#[test]
 fn a_path_outside_of_the_open_repositories_gives_no_environments() {
     let sb = Sandbox::new();
     let (repo, other) = (sb.clone_pair("api"), sb.clone_pair("other"));
@@ -311,12 +336,12 @@ fn a_path_outside_of_the_open_repositories_gives_no_environments() {
     let cancel = Cancel::default();
     let ask = |method: &str, workspace: Option<&str>, path: &Path| {
         let (mut agent, mut person);
-        let mut ask = never;
+        let (mut ask, file) = (never, repo.join("a.http"));
         let host = if method == "agent" {
             agent = Host::agent(&sb.state, &plugin, &repo, workspace, &cancel, &mut ask);
             &mut agent
         } else {
-            person = Host::person(&sb.state, &plugin, &repo.join("a.http"), &cancel);
+            person = Host::person(&sb.state, &plugin, &file, &cancel);
             &mut person
         };
         host.handle("host/environments", json!({ "path": path }))
@@ -374,7 +399,8 @@ fn no_form_of_a_secret_comes_back_and_the_person_sees_it() {
     });
     let plugin = dummy_plugin(&sb);
     let cancel = Cancel::default();
-    let mut host = Host::person(&sb.state, &plugin, &repo.join("a.http"), &cancel);
+    let file = repo.join("a.http");
+    let mut host = Host::person(&sb.state, &plugin, &file, &cancel);
     let answer = host
         .handle(
             "host/send",
@@ -524,7 +550,8 @@ fn an_address_made_of_a_secret_is_named_nowhere_and_opened_by_the_person_alone()
     assert!(refused.contains("BASE") && !refused.contains("127.0.0.1"));
     assert_eq!((asked.len(), server.count()), (0, 0));
 
-    let mut person = Host::person(&sb.state, &plugin, &repo.join("a.http"), &cancel);
+    let file = repo.join("a.http");
+    let mut person = Host::person(&sb.state, &plugin, &file, &cancel);
     person
         .handle("host/send", get("{{BASE}}/x", json!([])))
         .unwrap();
