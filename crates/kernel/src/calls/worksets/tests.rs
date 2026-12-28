@@ -23,19 +23,23 @@ fn multi_repo_provisioning_progress_uses_names_and_branches() {
     });
     let ws = sb.state.get_settings().workspaces[0].id.clone();
     let status = Mutex::new(Vec::new());
-    let (_, set) = sessions::new_mission(&sb.state, Some(&ws)).unwrap();
-    for request in requests {
-        let run = RunWorkset::Add {
-            id: set.id.clone(),
-            request,
-        };
-        run_job(&sb.state, &ws, run, &Cancel::default(), &|line| {
+    let created = run_job(
+        &sb.state,
+        &ws,
+        RunWorkset::Create {
+            name: "Feature".into(),
+            branch: "feature/api".into(),
+            requests: requests.into(),
+        },
+        &Cancel::default(),
+        &|line| {
             if line.starts_with("Working on ") {
                 status.lock().unwrap().push(line.to_owned());
             }
-        })
-        .unwrap();
-    }
+        },
+    )
+    .unwrap();
+    assert!(!created.discarded);
     assert_eq!(
         status.into_inner().unwrap(),
         [

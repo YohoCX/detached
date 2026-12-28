@@ -490,7 +490,7 @@ impl Sheet {
             || matches!(&self.dialog, Some(Dialog::Result(_, set)) if set.archived.is_some());
         let changed: Vec<_> = match &run {
             RunWorkset::Add { request, .. } => vec![request.repo.clone()],
-            RunWorkset::Resume(_) => vec![],
+            RunWorkset::Create { .. } | RunWorkset::Resume(_) => vec![],
             RunWorkset::Change { repos, .. } => repos.clone(),
         };
         let tag = detached_core::backend::random();
