@@ -470,6 +470,7 @@ impl RepoFacts {
         let to_main = row.is_some_and(|row| goes_to_main(&row.repo, cx));
         match self.files(cx).map_or(0, |files| files.len()) {
             0 if !nothing && row.is_some_and(|row| row.merged) => At::Merged,
+            0 if self.files(cx).is_none() && self.changed.error(cx).is_some() => At::Uncompared,
             0 => At::Unchanged,
             _ if self.unread(cx) && !to_main => At::Unread,
             files => At::Changed {

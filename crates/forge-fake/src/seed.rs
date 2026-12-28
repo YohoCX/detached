@@ -95,6 +95,9 @@ pub struct Job {
     pub stage: String,
     pub status: Status,
     pub log: String,
+    /// It starts another pipeline: GitLab lists it apart from the jobs.
+    #[serde(default)]
+    pub downstream: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]

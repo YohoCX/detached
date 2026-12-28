@@ -20,7 +20,7 @@ use windows_sys::Win32::System::Registry::{
 
 use super::super::{
     Ask, Bound, DisplayEnv, Handler, REFUSED, Tabs, ask, bind, install_path, install_target,
-    is_in_use, open, serve, show, socket,
+    is_in_use, open, show, socket,
 };
 use super::{add_to_reg_path, check, current_user_sid, listen, wide, win};
 use crate::env::Env;
@@ -242,15 +242,16 @@ fn second_instance_hands_off_show_and_open_and_reclaims_after_drop() {
     let path = socket(data);
     let seen = Arc::new(Mutex::new(Vec::new()));
     let capture = seen.clone();
-    let server = serve(
-        &path,
-        Arc::default(),
-        Box::new(move |tab, ask| {
-            capture.lock().unwrap().push((tab, ask));
-            Ok(Value::Null)
-        }),
-    )
-    .unwrap();
+    let server = bind(&path)
+        .unwrap()
+        .serve(
+            Arc::default(),
+            Box::new(move |tab, ask| {
+                capture.lock().unwrap().push((tab, ask));
+                Ok(Value::Null)
+            }),
+        )
+        .unwrap();
 
     let output = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", TEST_NAME])
@@ -336,7 +337,7 @@ fn pipe_accepts_a_job_child_and_grandchild_and_refuses_a_sibling() {
     let path = socket(dir.path());
     let tabs = Arc::new(Tabs::default());
     let handle: Handler = Box::new(|tab, ask| Ok(serde_json::json!({ "tab": tab, "ask": ask })));
-    let _server = serve(&path, tabs.clone(), handle).unwrap();
+    let _server = bind(&path).unwrap().serve(tabs.clone(), handle).unwrap();
 
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", TEST_NAME, "--nocapture"])

@@ -84,8 +84,12 @@ pub(super) fn reading(
         .on_pick(move |n, window, cx| edit(n == 1, window, cx))
 }
 
-pub(super) fn conflicts() -> Banner {
-    banner("viewer.conflict", "This file has merge conflicts.").tone(Tone::Waits)
+pub(super) fn conflicts(deleted: bool) -> Banner {
+    let words = match deleted {
+        true => "One side changed this file and the other deleted it.",
+        false => "This file has merge conflicts.",
+    };
+    banner("viewer.conflict", words).tone(Tone::Waits)
 }
 
 /// Why there is no text to show.

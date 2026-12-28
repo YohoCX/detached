@@ -1034,7 +1034,7 @@ mod tests {
         let cli = testutil::fake_cli(d.path(), "2.1.400");
         let env = Env::default();
         let found = find_cli(&CLAUDE, cli.to_str(), &env).unwrap();
-        let version = cli_version(&CLAUDE, &found, &env).unwrap();
+        let version = testutil::version_of(&CLAUDE, &found, &env);
         assert_eq!(check_own_cli(&CLAUDE, Some(&catalog), &version), Cli::Ok);
         assert!(login(&CLAUDE, &found).ends_with("/login"));
     }

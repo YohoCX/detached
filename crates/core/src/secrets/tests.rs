@@ -1,4 +1,7 @@
+use std::sync::Arc;
+
 use super::*;
+use crate::accounts::store::TokenStore;
 use crate::git::testutil::Sandbox;
 
 fn vars(v: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -207,6 +210,83 @@ fn without_its_key_the_store_says_so() {
     sb.state.tokens.delete(KEY).unwrap();
     let e = values(&sb.state, "dev").unwrap_err().to_string();
     assert!(e.contains("key is gone"), "{e}");
+}
+
+#[test]
+fn a_store_whose_key_is_gone_is_put_aside_at_the_next_change() {
+    let sb = Sandbox::new();
+    for name in ["dev", "old"] {
+        save(&sb.state, name, &vars(&[("A", "b")])).unwrap();
+    }
+    let file = sb.state.data_dir.join(FILE);
+    let was = std::fs::read(&file).unwrap();
+    sb.state.tokens.delete(KEY).unwrap();
+    assert!(values(&sb.state, "dev").is_err());
+    assert!(file.exists() && sb.state.take_set_aside().is_empty());
+
+    remove(&sb.state, &Place::Everywhere, "old").unwrap();
+    let new = vars(&[("A", "c")]);
+    save(&sb.state, "new", &new).unwrap();
+    assert_eq!(values(&sb.state, "new").unwrap(), new);
+    let bad = sb.state.data_dir.join("secrets.bad");
+    let told = sb.state.take_set_aside();
+    assert_eq!(told.len(), 1);
+    assert_eq!(
+        (&told[0].file, told[0].backup.as_ref()),
+        (&file, Some(&bad))
+    );
+    let left = values_for(&sb.state, "dev", sb.dir.path()).unwrap_err();
+    assert!(
+        left.to_string().starts_with("A of dev has no value"),
+        "{left}"
+    );
+
+    sb.state.tokens.delete(KEY).unwrap();
+    save(&sb.state, "new", &new).unwrap();
+    assert_eq!(std::fs::read(&bad).unwrap(), was);
+    assert!(sb.state.data_dir.join("secrets.bad.1").exists());
+}
+
+/// Has no key to give: it `refuses`, or finds none and is not sure.
+struct Shut {
+    refuses: bool,
+}
+
+impl TokenStore for Shut {
+    fn get(&self, _: &str) -> Result<Option<String>> {
+        match self.refuses {
+            true => Err(Error::Other("locked".into())),
+            false => Ok(None),
+        }
+    }
+
+    fn set(&self, _: &str, _: &str) -> Result<()> {
+        Ok(())
+    }
+
+    fn delete(&self, _: &str) -> Result<()> {
+        Ok(())
+    }
+
+    fn is_gone(&self, id: &str) -> bool {
+        self.refuses && matches!(self.get(id), Ok(None))
+    }
+}
+
+#[test]
+fn a_store_stays_while_its_key_may_come_back() {
+    let mut sb = Sandbox::new();
+    let kept = vars(&[("A", "b")]);
+    save(&sb.state, "dev", &kept).unwrap();
+    let keys = sb.state.tokens.clone();
+    for refuses in [true, false] {
+        sb.state.tokens = Arc::new(Shut { refuses });
+        assert!(save(&sb.state, "new", &kept).is_err());
+        assert!(remove(&sb.state, &Place::Everywhere, "dev").is_err());
+    }
+    assert!(sb.state.take_set_aside().is_empty());
+    sb.state.tokens = keys;
+    assert_eq!(values(&sb.state, "dev").unwrap(), kept);
 }
 
 #[test]

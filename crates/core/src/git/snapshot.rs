@@ -169,6 +169,12 @@ fn plan_unlocked(state: &AppState, env: &Env, repo: &Path, to: &str, end: &str) 
         entries(env, repo, end)?,
         entries(env, repo, &undo)?,
     );
+    // On a disk that ignores case, the file `p` under the name it has now.
+    let renamed = |p: &String| {
+        let real = |p: &String| crate::os::canonical(&repo.join(p)).ok();
+        let same = |k: &&String| k.to_lowercase() == p.to_lowercase() && real(k) == real(p);
+        now.keys().find(same)
+    };
     let paths: BTreeSet<&String> = t.keys().chain(now.keys()).collect();
     let changes = paths
         .into_iter()
@@ -185,7 +191,10 @@ fn plan_unlocked(state: &AppState, env: &Env, repo: &Path, to: &str, end: &str) 
             {
                 Some(Skip::Submodule)
             } else if was.is_some() && is.is_none() && repo.join(p).symlink_metadata().is_ok() {
-                Some(Skip::Ignored)
+                match renamed(p) {
+                    Some(k) => (now.get(k) != e.get(k)).then_some(Skip::Edited),
+                    None => Some(Skip::Ignored),
+                }
             } else if was.is_none() && edited {
                 Some(Skip::Edited)
             } else {
@@ -219,26 +228,22 @@ fn apply_unlocked(state: &AppState, env: &Env, repo: &Path, r: &Restore) -> Resu
         return Ok(None);
     }
     let todo = || r.changes.iter().filter(|c| c.skip.is_none());
-    let writes: Vec<&str> = todo()
-        .filter(|c| !c.remove)
-        .map(|c| c.path.as_str())
-        .collect();
-    if !writes.is_empty() {
-        let index = TempIndex::new(env, repo, false)?;
-        index.run(env, repo, &["read-tree", arg(&r.to)?])?;
-        for chunk in writes.chunks(CHUNK) {
-            let args: Vec<&str> = ["checkout-index", "-f", "--"]
-                .into_iter()
-                .chain(chunk.iter().copied())
-                .collect();
-            index.run(env, repo, &args)?;
-        }
-    }
+    let index = TempIndex::new(env, repo, false)?;
+    index.run(env, repo, &["read-tree", arg(&r.to)?])?;
+    // Before the writes, as both may be one file whose name changed its case.
     for c in todo().filter(|c| c.remove) {
         match fs::remove_file(repo.join(&c.path)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
         }
+    }
+    let writes: Vec<&str> = todo()
+        .filter(|c| !c.remove)
+        .map(|c| c.path.as_str())
+        .collect();
+    for chunk in writes.chunks(CHUNK) {
+        let args = [&["checkout-index", "-f", "--"], chunk].concat();
+        index.run(env, repo, &args)?;
     }
     take(state, env, repo).map(Some)
 }
@@ -348,6 +353,66 @@ mod tests {
         apply(&sb.state, &r, &undo).unwrap().unwrap();
         assert_eq!(read(&r, "a.txt").as_deref(), Some("by the agent\n"));
         assert_eq!(read(&r, "src/made.rs").as_deref(), Some("x\n"));
+    }
+
+    #[test]
+    fn a_file_whose_name_changed_only_its_case_gets_its_name_and_text_back() {
+        let sb = Sandbox::new();
+        let r = repo(&sb);
+        let files = || {
+            let names = fs::read_dir(&r).unwrap();
+            let names = names.map(|f| f.unwrap().file_name().into_string().unwrap());
+            names
+                .filter(|name| name.ends_with(".tsx"))
+                .map(|name| (read(&r, &name).unwrap(), name))
+                .collect::<Vec<_>>()
+        };
+        sb.commit(&r, "Button.tsx", "old\n", "a button");
+        let (start, end) = turn(&sb, &r, || {
+            sb.git(&r, &["mv", "Button.tsx", "button.tsx"]);
+            fs::write(r.join("button.tsx"), "new\n").unwrap();
+        });
+        let undone = plan(&sb.state, &r, &start, &end).unwrap();
+        apply(&sb.state, &r, &undone).unwrap().unwrap();
+        assert_eq!(files(), [("old\n".into(), "Button.tsx".into())]);
+    }
+
+    #[test]
+    fn a_later_edit_of_a_file_whose_name_changed_its_case_is_kept() {
+        let sb = Sandbox::new();
+        let r = repo(&sb);
+        sb.commit(&r, "Button.tsx", "old\n", "a button");
+        let (start, end) = turn(&sb, &r, || {
+            sb.git(&r, &["mv", "Button.tsx", "button.tsx"]);
+        });
+        fs::write(r.join("button.tsx"), "mine\n").unwrap();
+        let undone = plan(&sb.state, &r, &start, &end).unwrap();
+        apply(&sb.state, &r, &undone).unwrap().unwrap();
+        assert_eq!(read(&r, "button.tsx").as_deref(), Some("mine\n"));
+    }
+
+    #[test]
+    fn an_edit_of_the_same_size_in_the_second_of_the_last_commit_is_seen() {
+        let sb = Sandbox::new();
+        let r = repo(&sb);
+        // Else the time of the change of the file's record gives the edit away.
+        sb.git(&r, &["config", "core.trustctime", "false"]);
+        let at = |f: &Path| {
+            let file = fs::File::options().write(true).open(f).unwrap();
+            file.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+        };
+        let file = r.join("a.txt");
+        fs::write(&file, "old\n").unwrap();
+        at(&file).unwrap();
+        sb.git(&r, &["add", "a.txt"]);
+        at(&r.join(".git/index")).unwrap();
+        fs::write(&file, "new\n").unwrap();
+        at(&file).unwrap();
+        let tree = snapshot(&sb.state, &r).unwrap();
+        assert_eq!(
+            sb.git(&r, &["show", &format!("{tree}:a.txt")]).trim(),
+            "new"
+        );
     }
 
     #[test]

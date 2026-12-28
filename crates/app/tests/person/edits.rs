@@ -2,12 +2,13 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, mpsc};
 
 use detached_core::git::testutil::Sandbox;
 
-use gpui_kit::test::ElementSnapshot;
 use gpui_kit::{Role, point, px};
-use kit::frame::{Chrome, set_chrome};
+use kernel::blocking;
+use kernel::workspace::Workspace;
 
 use crate::common;
 use crate::hand::{Look, Person, Place, everywhere};
@@ -136,6 +137,82 @@ everywhere!(what_changed_on_the_disk_meanwhile_is_not_lost, |place| {
     holds(me, "notes.txt", "four\n");
 });
 
+everywhere!(a_saved_text_is_not_called_unsaved, |place| {
+    let me = &mut Person::at(place, |sb| _ = seed(sb));
+    opens(me);
+    me.press("notes.txt");
+    me.press("Edit");
+    me.finds_written("one");
+    me.key("secondary-a");
+    me.key("backspace");
+    me.sees("notes.txt, not saved");
+    me.key("secondary-s");
+    me.sees_no("not saved");
+    holds(me, "notes.txt", "");
+    me.press("other.txt");
+    me.press("Edit");
+    me.finds_written("other");
+    me.key("secondary-a");
+    me.types("all");
+    me.key("secondary-s");
+    me.sees_no("not saved");
+    holds(me, "other.txt", "all\n");
+    me.types("X");
+    me.sees("other.txt, not saved");
+    me.key("backspace");
+    me.sees_no("not saved");
+});
+
+#[test]
+fn words_typed_before_a_file_is_read_are_not_taken_for_its_text() {
+    let me = &mut Person::at(Place::Here, |sb| _ = seed(sb));
+    opens(me);
+    me.press("notes.txt");
+    me.press("Edit");
+    me.finds_written("one");
+    let (go, held) = mpsc::channel::<()>();
+    let held = Arc::new(Mutex::new(held));
+    me.cx.update(|_, cx| {
+        for _ in 0..blocking::THREADS {
+            let held = held.clone();
+            blocking::run(cx, move || _ = held.lock().unwrap().recv()).detach();
+        }
+    });
+    me.press("other.txt");
+    me.cx
+        .update(|_, cx| Workspace::global(cx).update(cx, |_, cx| cx.notify()));
+    me.press("Edit");
+    me.types("Early ");
+    drop(go);
+    me.finds_written("other");
+    me.types("My ");
+    me.finds_written("My other");
+    me.sees_no("The file changed on disk while you edited it.");
+    me.key("secondary-s");
+    me.sees_no("not saved");
+    holds(me, "other.txt", "My other\n");
+    holds(me, "notes.txt", "one\n");
+}
+
+everywhere!(a_file_that_went_with_its_folder_is_saved_again, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let api = seed(sb);
+        common::write(&api, [("deep/down.txt", "one\n")]);
+    });
+    opens(me);
+    me.press("deep");
+    me.press("down.txt");
+    me.press("Edit");
+    me.types("My ");
+    me.finds_written("My one");
+    fs::remove_dir_all(me.sb.path("repos/api/deep")).unwrap();
+    me.sees("The file was deleted on disk while you edited it.");
+    me.press("Keep mine");
+    me.key("secondary-s");
+    me.sees_no("not saved");
+    holds(me, "deep/down.txt", "My one\n");
+});
+
 everywhere!(what_is_not_saved_is_asked_about_before_it_goes, |place| {
     let me = &mut Person::at(place, |sb| {
         seed(sb);
@@ -180,6 +257,9 @@ everywhere!(what_is_not_saved_is_asked_about_before_it_goes, |place| {
 #[cfg(not(windows))]
 #[test]
 fn the_cross_the_app_draws_asks_as_the_one_of_the_system() {
+    use gpui_kit::test::ElementSnapshot;
+    use kit::frame::{Chrome, set_chrome};
+
     let me = &mut Person::at(Place::Here, |sb| _ = seed(sb));
     opens(me);
     writes_into(me, "notes.txt", "My ");

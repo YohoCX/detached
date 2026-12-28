@@ -31,22 +31,22 @@ const MOVED: [(&str, &str); 7] = [
 
 /// Own chords go on with what their actions became; true when `keymap.json` changed.
 pub(crate) fn move_chords(core: &AppState) -> Result<bool> {
-    let Ok(mut keymap) = core.read_keymap() else {
+    let Ok(keymap) = core.read_keymap() else {
         return Ok(false);
     };
-    let mut changed = false;
+    let mut changes: Vec<(&str, Option<&str>)> = vec![];
     for (old, new) in MOVED {
-        let Some(chord) = keymap.overrides.get(old).cloned() else {
+        let Some(chord) = keymap.overrides.get(old) else {
             continue;
         };
-        let mut edits = vec![(old, None)];
-        if !chord.is_empty() && !keymap.overrides.contains_key(new) {
-            edits.push((new, Some(chord.as_str())));
+        let taken = keymap.overrides.contains_key(new) || changes.iter().any(|(id, _)| *id == new);
+        if !chord.is_empty() && !taken {
+            changes.push((new, Some(chord)));
         }
-        keymap = core.write_keymap_overrides(&keymap, &edits)?;
-        changed = true;
+        changes.push((old, None));
     }
-    Ok(changed)
+    core.write_keymap_overrides(&keymap, &changes)?;
+    Ok(!changes.is_empty())
 }
 
 #[cfg(test)]

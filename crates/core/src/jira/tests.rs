@@ -982,3 +982,48 @@ fn the_cloud_is_known_by_its_address_or_an_email() {
         assert_eq!(flavor == JiraFlavor::Cloud, cloud, "{address} {email}");
     }
 }
+
+#[test]
+fn an_account_that_cannot_be_removed_keeps_its_token() {
+    let sb = Sandbox::new();
+    let forge = Forge::start().unwrap();
+    let account = save_dc(&sb, &forge, "jira-dc-token");
+    let settings = sb.state.config_dir.join("settings.json");
+    std::fs::remove_file(&settings).unwrap();
+    std::fs::create_dir(&settings).unwrap();
+    assert!(remove_account(&sb.state, &account.id).is_err());
+    let token = sb.state.tokens.get(&account.id).unwrap();
+    assert_eq!(token.as_deref(), Some("jira-dc-token"));
+}
+
+#[test]
+fn an_address_changed_without_a_token_is_tried_with_the_one_it_has() {
+    let sb = Sandbox::new();
+    let forge = Forge::start().unwrap();
+    let account = save_dc(&sb, &forge, "jira-dc-token");
+    let edit = |base_url: String, label: &str| {
+        let input = JiraAccountInput {
+            id: Some(account.id.clone()),
+            flavor: JiraFlavor::DataCenter,
+            base_url,
+            email: String::new(),
+            label: label.into(),
+            token: None,
+        };
+        sign_in(&sb.state, input)
+    };
+    assert!(edit(format!("{}/nowhere", forge.jira_dc()), "").is_err());
+    assert_eq!(list_accounts(&sb.state), std::slice::from_ref(&account));
+    edit(forge.jira_dc(), "Renamed").unwrap();
+    assert_eq!(list_accounts(&sb.state)[0].label, "Renamed");
+}
+
+#[test]
+fn an_account_whose_token_cannot_be_removed_stays() {
+    let mut sb = Sandbox::new();
+    sb.state.tokens = std::sync::Arc::new(crate::accounts::store::Locked::default());
+    let forge = Forge::start().unwrap();
+    let account = save_dc(&sb, &forge, "jira-dc-token");
+    assert!(remove_account(&sb.state, &account.id).is_err());
+    assert_eq!(list_accounts(&sb.state), [account]);
+}

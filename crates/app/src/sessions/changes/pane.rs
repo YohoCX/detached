@@ -96,14 +96,6 @@ impl Pane {
 
     /// Two sides, unless the file is new or gone and one of them would be empty.
     pub fn split(&self, split: bool, cx: &mut App) {
-        let one_side = match &self.patch.read(cx).of {
-            Some(FilePatch::Patch(text)) => {
-                let head = text.lines().take_while(|line| !line.starts_with("@@"));
-                (head.into_iter()).any(|line| line.ends_with("/dev/null"))
-            }
-            _ => false,
-        };
-        let split = split && !one_side;
         (self.patch).update(cx, |patch, cx| patch.split(split, cx));
     }
 
@@ -189,6 +181,7 @@ impl Pane {
                 })
         });
         let whole = doc.clone();
+        let same = self.patch.read(cx).same_text();
         row()
             .flex_none()
             .h(height::code_head())
@@ -204,6 +197,7 @@ impl Pane {
                     .tooltip(tip(place.clone()))
                     .child(small(place).dim().elides_middle()),
             )
+            .children(same.then(|| small("Only its mode or line endings changed").faint()))
             .children(edit)
             .child(
                 icon_button("changes.whole", Icon::External, "Open in a tab of its own").on_click(

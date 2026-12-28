@@ -472,7 +472,7 @@ fn gitlab_lists_pipelines_by_ref_and_sha() {
     assert_eq!(list("?ref=main&sha=b&per_page=20"), [90]);
     let main = json!({
         "id": 90, "iid": 90, "project_id": 1, "sha": "b", "ref": "main", "status": "success",
-        "source": "schedule", "created_at": T, "updated_at": T, "started_at": T, "finished_at": T,
+        "source": "schedule", "created_at": T, "updated_at": T,
         "web_url": format!("{}/gitlab/group/app/-/pipelines/90", f.url()),
     });
     assert_eq!(

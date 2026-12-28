@@ -183,7 +183,11 @@ impl Council {
             let reason = format!("The budget of {b} tokens is reached");
             return self.pause(reason, cx);
         }
-        let mut room = session::room(cx);
+        // A task list that takes places now counted them before this council.
+        let mut room = match session::plan::claiming(cx) {
+            true => 0,
+            false => session::room(cx),
+        };
         let queued: Vec<String> = (self.live.iter())
             .filter(|l| l.status == Status::Queued && l.session.is_none())
             .map(|l| l.name.clone())
@@ -477,7 +481,7 @@ impl Council {
             // Outside the update: the others' scheduling reads this council.
             cx.update(|cx| {
                 prune(cx);
-                poke(cx, this.entity_id());
+                poke(cx, Some(this.entity_id()));
             });
         });
     }

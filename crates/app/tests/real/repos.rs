@@ -283,5 +283,6 @@ fn job(id: usize, j: usize, pipeline: usize) -> Job {
         stage: stages[j / 4].into(),
         status: STATES[(j + pipeline) % STATES.len()],
         log: format!("$ make\n{}", format!("{}\n", words(400)).repeat(60)),
+        downstream: false,
     }
 }

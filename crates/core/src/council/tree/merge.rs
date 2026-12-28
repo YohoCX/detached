@@ -109,16 +109,11 @@ fn merge_with(
 
 /// The worktree that has `branch` checked out.
 fn checkout_of(env: &Env, repo: &Path, branch: &str) -> Result<Option<PathBuf>> {
-    let list = out(env, repo, &["worktree", "list", "--porcelain"], Kind::Read)?;
-    let mut tree = None;
-    for line in list.lines() {
-        if let Some(p) = line.strip_prefix("worktree ") {
-            tree = Some(PathBuf::from(p));
-        } else if line == format!("branch refs/heads/{branch}") {
-            return Ok(tree);
-        }
-    }
-    Ok(None)
+    let trees = crate::git::worktree::all_linked(env, repo)?;
+    let tree = trees
+        .into_iter()
+        .find(|t| t.branch.as_deref() == Some(branch));
+    Ok(tree.map(|t| t.path))
 }
 
 /// Deletes a kept finder branch and its worktree, if it kept one.

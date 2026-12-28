@@ -37,7 +37,9 @@ impl Searched for State {
     fn places((file, mode): &(File, Mode), words: &Regex) -> Vec<Place> {
         let mut places = Vec::new();
         for (row, content) in rows(file, *mode).into_iter().enumerate() {
-            let Row::Code(pair) = content else { continue };
+            let Row::Code(pair, _) = content else {
+                continue;
+            };
             for side in [Side::Old, Side::New] {
                 let Some(ix) = pair.on(side) else { continue };
                 if side == Side::New || pair.changed {

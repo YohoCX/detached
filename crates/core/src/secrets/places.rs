@@ -6,7 +6,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::{BLOCK, FILE, Profiles, Values, read, write};
+use super::{BLOCK, FILE, Profiles, Values, read, read_to_change, write};
 use crate::error::{Error, Result};
 use crate::settings::Settings;
 use crate::settings::repo_defaults::{self, At, Block};
@@ -171,7 +171,7 @@ pub(crate) fn prune(state: &AppState, workspace: &str) -> Result<()> {
     let named: BTreeSet<_> = (places.iter())
         .flat_map(|p| p.names(&settings).into_keys().map(|name| p.key(&name)))
         .collect();
-    let mut all = read(state)?;
+    let mut all = read_to_change(state)?;
     let had = all.len();
     let of = workspace_keys(workspace);
     all.retain(|key, _| named.contains(key) || !of.iter().any(|of| key.starts_with(of)));

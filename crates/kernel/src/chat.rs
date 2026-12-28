@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use detached_core::adapters::{self, Provider};
-use detached_core::backend::{Chip, Kind, Prompt, SlashCommand, Spec, Update, random};
+use detached_core::backend::{Chip, Kind, Part, Prompt, SlashCommand, Spec, Update, random};
 use detached_core::chat_index::Home;
 use detached_core::chat_settings::Choices;
 use detached_core::error::{Error, Result};
@@ -597,20 +597,23 @@ impl Chat {
                 }
             })
             .collect();
-        let copies: Vec<_> = (prompt.parts.iter().cloned())
-            .zip(prompt.chips.iter().filter_map(|c| c.saved.clone()))
-            .collect();
-        let write = blocking::run(cx, move || {
-            (copies.into_iter()).try_for_each(|(part, to)| save_part(part, &to))
-        });
-        crate::spawn(cx, async move |cx| {
-            if let Err(e) = write.await {
-                cx.update(|cx| {
-                    crate::activity::say(format!("Could not save chat attachment: {e}"), true, cx);
-                });
-            }
-        })
-        .detach();
+        let to = prompt.chips.iter().filter_map(|c| c.saved.clone());
+        for (part, to) in prompt.parts.iter().cloned().zip(to) {
+            // A file sent by its path may be of any size, and it stays where it is.
+            let any_size = matches!(part, Part::File { text: None, .. });
+            let copy = move || save_part(part, &to);
+            let copied = match any_size {
+                true => blocking::run(cx, copy),
+                false => blocking::save(cx, copy),
+            };
+            crate::spawn(cx, async move |cx| {
+                if let Err(e) = copied.await {
+                    let e = format!("Could not save chat attachment: {e}");
+                    cx.update(|cx| crate::activity::say(e, true, cx));
+                }
+            })
+            .detach();
+        }
     }
 
     fn changed(&mut self, s: Entity<Session>, cx: &mut Context<Self>) {

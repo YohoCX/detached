@@ -6,7 +6,7 @@ use detached_core::{api, secrets};
 
 use crate::common;
 use crate::hand::{Person, Place, everywhere, own};
-use crate::work::begins_to;
+use crate::work::{begins_over, begins_to};
 
 everywhere!(limits_hold_after_a_restart, |place| {
     let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
@@ -174,6 +174,24 @@ everywhere!(an_environment_says_where_its_variables_come_from, |place| {
     me.press_by("Cancel", "Remove");
     me.sees_no("TOKEN");
 });
+
+#[test]
+fn environments_begin_anew_when_their_key_is_gone() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let vars = [("HOST".into(), "a".into())];
+        secrets::save(&sb.state, "staging", &vars).unwrap();
+        sb.state.tokens.delete("env-store-key").unwrap();
+    });
+    me.opens_settings("Connections", "Environments");
+    me.sees("staging");
+    environment(me, "dev", &[("PORT", "1")]);
+    me.sees("PORT");
+    me.sees("secrets could not be read and was moved aside");
+    assert!(me.sb.state.data_dir.join("secrets.bad").exists());
+    me.press_by("staging", "Remove");
+    me.press_by("Cancel", "Remove");
+    me.sees_no("staging");
+}
 
 everywhere!(a_new_environment_replaces_none_of_its_name, |place| {
     let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
@@ -436,6 +454,31 @@ fn a_broken_file_of_settings_is_told_of_and_kept() {
         let file = me.sb.state.config_dir.join(file);
         assert_eq!(std::fs::read_to_string(file).unwrap(), text);
     }
+}
+
+#[test]
+fn what_a_power_cut_broke_is_told_of_and_the_work_goes_on() {
+    let broken = [("messages.json", ""), ("sessions.json", r#"[{"id"#)];
+    let work = r#"Mend it
+fake: act {"action": "track", "args": {"items": [{"title": "Mend the page", "brief": "fake: write mended.txt ok\u003b commit mended\u003b report-step Mended it"}]}}"#;
+    let me = &mut begins_over(Place::Here, work, "{}", |sb, api| {
+        common::mark_trusted(sb, api);
+        std::fs::create_dir_all(&sb.state.data_dir).unwrap();
+        for (file, text) in broken {
+            std::fs::write(sb.state.data_dir.join(file), text).unwrap();
+        }
+    });
+    for (file, text) in broken {
+        me.sees(&format!("{file} could not be read and was moved aside"));
+        let kept = me.sb.state.data_dir.join(format!("{file}.bad"));
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), text);
+    }
+    me.sees("1 of 1");
+    me.sees("Woken by new messages");
+    me.restarts();
+    me.goes_to("Mend it");
+    me.sees("1 of 1");
+    me.sees("Woken by new messages");
 }
 
 everywhere!(
