@@ -1,6 +1,7 @@
 //! A merge request is read, talked over and merged, on GitLab and on GitHub.
 
 use detached_core::api;
+use detached_core::types::MrAction;
 use detached_forge_fake::{Forge, MrState, Seed};
 use serde_json::{Value, json};
 
@@ -121,6 +122,36 @@ everywhere!(words_wait_while_a_request_is_changed, |place| {
     me.comes_to("the comment does not stand", |look| {
         look.answers("All in all, good")
     });
+});
+
+everywhere!(words_on_a_whole_file_name_the_file_alone, |place| {
+    let (me, _forge, seed) = &mut servers(place, |_| ());
+    for (project, repo) in seed.projects.iter().zip(["gitlab", "github"]) {
+        let mr = &project.mrs[0];
+        let words = MrAction::LineComment {
+            body: "Is this file needed".into(),
+            path: "README.md".into(),
+            old_path: "README.md".into(),
+            old_line: None,
+            new_line: Some(0),
+            base_sha: mr.base_sha.clone(),
+            start_sha: mr.base_sha.clone(),
+            head_sha: mr.head_sha.clone(),
+        };
+        let repo = me.sb.path("repos").join(repo);
+        api::mr_action(&me.sb.state, repo.to_str().unwrap(), 1, &words).unwrap();
+    }
+    lists(me);
+    for request in ["gitlab · !1", "github · #1"] {
+        me.press(request);
+        me.sees("Is this file needed");
+        me.sees("README.md");
+        me.sees_no("README.md:0");
+        me.press("Changes");
+        me.press("README.md");
+        me.sees("Select new line 3");
+        me.goes_to("Merge requests");
+    }
 });
 
 everywhere!(comments_on_lines_wait_to_go_as_one_review, |place| {

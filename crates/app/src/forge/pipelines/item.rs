@@ -117,9 +117,12 @@ impl Pipelines {
         }
         if let Some(j) = &broken {
             let open = self.opens(repo, p, j);
-            let tip = format!("Open the log of {}", j.name);
+            let (icon, tip) = match j.downstream {
+                true => (Icon::External, format!("Open the run of {}", j.name)),
+                false => (Icon::Terminal, format!("Open the log of {}", j.name)),
+            };
             item_row = item_row.action(
-                icon_button("pipeline.log", Icon::Terminal, tip)
+                icon_button("pipeline.log", icon, tip)
                     .on_click(move |_, window, cx| open(window, cx)),
             );
         }
@@ -199,7 +202,7 @@ impl Pipelines {
         item_row
     }
 
-    /// Shows the log of the job `j`.
+    /// Shows the log of the job `j`, or the page of the run that it started.
     pub(super) fn opens(
         &self,
         repo: &str,
@@ -221,7 +224,11 @@ impl Pipelines {
         };
         let title: SharedString = j.name.clone().into();
         let scope = self.scope.id().clone();
+        let page = j.downstream.then(|| j.web_url.clone());
         move |window, cx| {
+            if let Some(page) = &page {
+                return cx.open_url(page);
+            }
             if Workspace::get(cx).scope().id() == &scope {
                 if beside_chat(window, cx) {
                     nav::visit(cx, &loc);

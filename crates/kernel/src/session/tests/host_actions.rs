@@ -438,6 +438,7 @@ fn forge_ops_run_against_the_fake_and_merge_waits_even_in_full_mode(cx: &mut Tes
                     stage: "test".into(),
                     status: FakeStatus::Failed,
                     log: "boom\n".into(),
+                    downstream: false,
                 }],
                 source: Some("push".into()),
             }],

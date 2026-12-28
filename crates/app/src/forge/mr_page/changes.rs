@@ -147,6 +147,7 @@ impl MrPage {
             .iter()
             .filter(|_| !moved)
             .filter_map(|v| v.read(cx).thread().filter(|t| on_file(t, f)).cloned())
+            .filter(|t| t.position.as_ref().is_some_and(|p| p.line > 0))
             .collect();
         let at: Vec<_> = on.iter().filter_map(|t| t.position.clone()).collect();
         self.zones = views(mem::take(&mut self.zones), on, true, &links, cx);

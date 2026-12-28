@@ -61,6 +61,32 @@ everywhere!(
     }
 );
 
+everywhere!(
+    a_council_compares_with_the_main_branch_of_the_repository,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let mut topic = topic(sb, &["api"]);
+            for step in [
+                "branch -qm main trunk",
+                "update-ref refs/remotes/origin/trunk trunk",
+                "remote set-head origin trunk",
+            ] {
+                sb.git(&topic.repos[0], &step.split(' ').collect::<Vec<_>>());
+            }
+            topic.seed.projects[0].default_branch = "trunk".into();
+            topic.forge.reset(topic.seed.clone());
+            of = Some(topic);
+        });
+        me.press("Retry payments");
+        me.press("Add a tool");
+        me.press("Council");
+        me.press("Start");
+        me.comes_to("trunk was not found", |look| look.buttons("trunk") == 1);
+        me.sees_no("Not a valid object name");
+    }
+);
+
 everywhere!(what_a_council_found_waits_at_home, |place| {
     let mut of = None;
     let me = &mut Person::at(place, |sb| {

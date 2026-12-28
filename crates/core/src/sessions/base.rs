@@ -67,6 +67,14 @@ impl Member {
     }
 }
 
+/// The branch that `repo` stands on, or its commit.
+fn head_name(env: &Env, repo: &Path) -> Result<String> {
+    let read = |args: &[&str]| out(env, repo, args, Kind::Read);
+    let name = read(&["symbolic-ref", "-q", "--short", "HEAD"])
+        .or_else(|_| read(&["rev-parse", "HEAD"]))?;
+    Ok(name.trim().into())
+}
+
 pub(super) fn comparison_base(
     core: &AppState,
     repo: &Path,
@@ -91,7 +99,12 @@ pub(super) fn comparison_base(
             None => Ok("refs/remotes/origin/HEAD".into()),
         }),
     };
-    match reference {
+    // The main checkout may stand elsewhere later.
+    let named = reference.and_then(|r| match r.as_str() {
+        "HEAD" => head_name(&env, repo),
+        _ => Ok(r),
+    });
+    match named {
         Ok(reference) => ComparisonBase::Selected {
             sha: worktree::sha(&env, repo, &reference).map_err(|e| e.to_string()),
             reference: reference.trim_start_matches("refs/remotes/").into(),
@@ -100,45 +113,15 @@ pub(super) fn comparison_base(
     }
 }
 
-/// The branch that `base` names, without its server.
+/// The branch that `base` names, without its server; the default one for a tag or a commit.
 pub(super) fn target_branch(env: &Env, repo: &Path, base: &ComparisonBase) -> Result<String> {
     let reference = match base {
         ComparisonBase::Selected { reference, .. } => reference,
         ComparisonBase::Unavailable(e) => return Err(Error::Other(e.clone())),
     };
-    let resolve = |reference: &str| {
-        out(
-            env,
-            repo,
-            &[
-                "rev-parse",
-                "--symbolic-full-name",
-                "--verify",
-                "--end-of-options",
-                reference,
-            ],
-            Kind::Read,
-        )
-    };
-    let resolved = resolve(&format!("refs/remotes/{reference}")).or_else(|_| resolve(reference))?;
-    let full = if resolved.trim_end().ends_with("/HEAD") {
-        out(
-            env,
-            repo,
-            &["symbolic-ref", "-q", resolved.trim()],
-            Kind::Read,
-        )?
-    } else {
-        resolved
-    };
-    let name = full.trim();
-    let branch = name.strip_prefix("refs/heads/").or_else(|| {
-        name.strip_prefix("refs/remotes/")?
-            .split_once('/')
-            .map(|(_, branch)| branch)
-    });
-    branch
-        .filter(|b| !b.is_empty() && *b != "HEAD")
-        .map(String::from)
-        .ok_or_else(|| Error::Other("The saved base does not name a target branch.".into()))
+    match compare::branch_of(env, repo, reference) {
+        Ok(Some(branch)) => Ok(branch),
+        Err(e) if !reference.ends_with("/HEAD") => Err(e),
+        _ => compare::default_branch(env, repo),
+    }
 }

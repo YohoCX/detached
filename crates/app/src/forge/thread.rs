@@ -397,9 +397,12 @@ impl Thread {
     }
 }
 
-/// The file and the line a thread is on.
+/// The file and the line a thread is on, or the file alone.
 fn place(p: &types::Position) -> impl IntoElement + use<> {
-    let at = format!("{}:{}", p.path, p.line);
+    let at = match p.line {
+        0 => p.path.clone(),
+        line => format!("{}:{line}", p.path),
+    };
     let outdated = p.outdated.then(|| {
         div()
             .id("thread.outdated")

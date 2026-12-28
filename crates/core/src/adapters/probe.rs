@@ -481,7 +481,8 @@ mod tests {
             "-File",
             script.to_str().unwrap(),
         ]);
-        assert!(cli_probe(&mut cmd, crate::testutil::scaled(Duration::from_secs(2))).is_err());
+        // PowerShell takes seconds to begin beside other tests.
+        assert!(cli_probe(&mut cmd, crate::testutil::scaled(Duration::from_secs(8))).is_err());
         let pid: u32 = fs::read_to_string(&file).unwrap().trim().parse().unwrap();
         crate::testutil::eventually("probe descendant is still running", || {
             !crate::testutil::alive(pid)

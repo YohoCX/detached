@@ -85,7 +85,7 @@ impl Code {
                     let result = match result {
                         WriteOutcome::Confirmed(TextWrite::Saved(written)) => {
                             let current = c.text(cx);
-                            c.dirty = current != text && current != written;
+                            c.dirty = current != text && format_text(&written, &current) != written;
                             c.disk = Some(written);
                             c.external = None;
                             c.compare = None;

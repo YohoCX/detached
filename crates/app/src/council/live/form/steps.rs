@@ -62,11 +62,12 @@ impl Form {
         };
         let branch = (self.kind != 1).then(|| pick("council.form.branch", &self.branch, false, cx));
         let base = (self.kind == 0).then(|| {
+            let base = self.against(cx).unwrap_or_else(|| "The main branch".into());
             row()
                 .flex_none()
                 .max_w_1_2()
                 .child(small("→").faint())
-                .child(pick("council.form.base", &self.base, true, cx).tip("Compare with"))
+                .child(pick("council.form.base", &base, true, cx).tip("Compare with"))
         });
         let item = (self.kind != 0).then(|| {
             let name = match self.kind {

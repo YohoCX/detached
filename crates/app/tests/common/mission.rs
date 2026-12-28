@@ -118,6 +118,7 @@ impl Topic {
             stage: "test".into(),
             status: *status,
             log: format!("$ {name}\ndone\n"),
+            downstream: false,
         };
         project.pipelines = vec![Pipeline {
             id: number * 10,
