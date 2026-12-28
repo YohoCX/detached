@@ -196,7 +196,7 @@ pub fn real(path: &Path) -> PathBuf {
 /// Makes a rename in `dir` durable; Windows opens no folder as a file and needs no such sync.
 pub fn sync_dir(dir: &Path) -> std::io::Result<()> {
     match cfg!(unix) {
-        true => std::fs::File::open(dir)?.sync_all(),
+        true => crate::store::flush(&std::fs::File::open(dir)?),
         false => Ok(()),
     }
 }

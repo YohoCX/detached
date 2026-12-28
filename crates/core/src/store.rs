@@ -16,7 +16,7 @@ mod tiers;
 mod tracked;
 mod trust;
 pub use disk::atomic;
-pub(crate) use disk::{file_lock, parent_dir, persist_atomic};
+pub(crate) use disk::{file_lock, flush, parent_dir, persist_atomic};
 pub use private::PrivateItem;
 pub use tiers::Tiers;
 pub(crate) use trust::{TRUST, remember};

@@ -51,7 +51,7 @@ pub(crate) fn persist_atomic(mut tmp: tempfile::NamedTempFile, path: &Path) -> R
 }
 
 /// The surest flush the folder knows; one on the network may know none.
-fn flush(file: &fs::File) -> io::Result<()> {
+pub(crate) fn flush(file: &fs::File) -> io::Result<()> {
     let flushed = file.sync_all();
     #[cfg(target_os = "macos")]
     let flushed = flushed.or_else(|_| {
