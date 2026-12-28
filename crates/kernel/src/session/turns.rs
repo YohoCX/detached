@@ -56,6 +56,10 @@ impl Session {
             let _ = self.return_prompt(submission);
             return cx.notify();
         }
+        if self.restores() {
+            self.queue.push_back(submission);
+            return cx.notify();
+        }
         let own = submission.prompt.text.starts_with('/') && !self.renewal.leaves;
         if !own && self.start_fresh(cx) {
             return self.queue.push_front(submission);

@@ -31,7 +31,7 @@ wakes, and `remote`, which mirrors sessions to clients. Callees: `core::backend`
   closes once the cancelled turn has listed its changes.
 - `answer(id, Answer)`, `answer_questions(id, answers)`, `ask_rule(id)`: permission asks.
 - `set(Setting)`: model, effort or mode; deferred while starting or in woken turns.
-- `restore(id, RestoreAction)`: plan, confirm or cancel going back to before a `Changes` item.
+- `restore(id, RestoreAction)`: plan, confirm or cancel going back to before a `Changes` item; prompts wait meanwhile.
 - State reads: `busy`, `is_working`, `quiet`, `is_waiting`, `is_passive`, `is_mirror`,
   `is_worker`, `restart_due`, `wake_requested`, `option`, `configured_mode`, `limits_settled`.
 - `summary` holds what the lists say of an agent, without its words; a list follows it with

@@ -115,10 +115,15 @@ fn main_folder_chat_lists_repos_snapshots_touched_repos_and_skips_non_repo_folde
             .expect("restore preview")
     });
     let apply = s.update(cx, |s, cx| {
-        s.restore(&change_id, RestoreAction::Confirm(preview), cx)
+        let apply = s.restore(&change_id, RestoreAction::Confirm(preview), cx);
+        s.prompt("say went on".into(), cx);
+        assert_eq!(s.state, State::Idle, "it writes while files are put back");
+        apply
     });
     cx.foreground_executor().block_test(apply).unwrap();
     assert!(!api.join("note.txt").exists());
+    let went_on = |i: &Item| matches!(i, Item::Text(t) if t.contains("went on"));
+    wait_until(cx, |cx| s.read(cx).items.iter().any(went_on));
 
     // A non-repo folder with no git repos inside skips snapshots cleanly without errors.
     let plain = f.dir.path().join("plain");
