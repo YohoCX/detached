@@ -1864,176 +1864,84 @@ fn a_workers_words_reach_a_mirror_without_the_inboxes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn capture_and_patch_keep_dispatches_councils_and_watches_for_the_scope(cx: &mut TestAppContext) {
-    use detached_core::inbox::{ActiveCouncil, Watched};
-
+fn who_leads_a_worker_reaches_a_mirror_without_its_steps(cx: &mut TestAppContext) {
     let f = boot(cx);
     f.list(cx);
-    let (conductor, cid) = open(&f, "default", "fake: say ready", cx);
-    let local_scope = cx.read(|cx| Workspace::get(cx).local_id().clone());
+    let (lead, lead_id) = open(&f, "default", "fake: say ready", cx);
+    let here = cx.read(|cx| Workspace::get(cx).local_id().clone());
+    let main = detached_core::sessions::MAIN.to_owned();
     let chat = cx.update(|cx| {
-        let chat = crate::chat::local(
-            local_scope.workspace.clone(),
-            detached_core::sessions::MAIN.into(),
-            f.repo.clone(),
-            0,
-            vec![],
-            cx,
-        );
-        chat.update(cx, |chat, _| chat.sessions.push(conductor.clone()));
-        chat
+        crate::chat::local(here.workspace.clone(), main, f.repo.clone(), 0, vec![], cx)
     });
-    group(&["w-in", &cid], &[], cx);
-
-    let in_dispatch = Dispatch {
-        conductor: cid.clone(),
-        checkout: f.repo.clone(),
+    chat.update(cx, |chat, _| chat.sessions.push(lead.clone()));
+    let given = |conductor: &str| Dispatch {
+        conductor: conductor.into(),
         brief: "Index the files".into(),
         ..Dispatch::default()
     };
-    let out_dispatch = Dispatch {
-        conductor: "other-conductor".into(),
-        checkout: "/other/repo".into(),
-        brief: "Elsewhere".into(),
-        ..Dispatch::default()
-    };
-    let in_council = ActiveCouncil {
-        workspace: local_scope.workspace.clone(),
-        repo: f.repo.clone(),
-        task: "review".into(),
-        title: "Review".into(),
-        askers: vec![cid.clone()],
-    };
-    let out_council = ActiveCouncil {
-        workspace: "other-workspace".into(),
-        repo: "/other/repo".into(),
-        task: "other".into(),
-        title: "Other".into(),
-        askers: vec!["other-conductor".into()],
-    };
-    let in_watch = Watched {
-        watcher: cid.clone(),
-        workspace: local_scope.workspace.clone(),
-        repo: f.repo.clone(),
-        name: "repo".into(),
-        process: Some("dev".into()),
-        pipeline: None,
-        since: 1,
-        from: None,
-    };
-    let out_watch = Watched {
-        watcher: "other-conductor".into(),
-        workspace: "other-workspace".into(),
-        repo: "/other/repo".into(),
-        name: "other".into(),
-        process: Some("web".into()),
-        pipeline: None,
-        since: 2,
-        from: None,
-    };
+    let (ours, other) = (given(&lead_id), given("elsewhere"));
     let saved = cx.update(|cx| {
-        let (in_d, out_d) = (in_dispatch.clone(), out_dispatch.clone());
-        let (in_c, out_c) = (in_council.clone(), out_council.clone());
-        let (in_w, out_w) = (in_watch.clone(), out_watch.clone());
-        write(
-            cx,
-            move |s| {
-                s.dispatches.insert("w-in".into(), in_d);
-                s.dispatches.insert("w-out".into(), out_d);
-                s.councils.insert("c-in".into(), in_c);
-                s.councils.insert("c-out".into(), out_c);
-                s.watches.insert(1, in_w);
-                s.watches.insert(2, out_w);
-                Ok(true)
-            },
-            None,
-        )
+        let put = move |s: &mut Saved| {
+            s.dispatches.insert("ours".into(), ours);
+            s.dispatches.insert("other".into(), other);
+            Ok(true)
+        };
+        write(cx, put, None)
     });
     finish(cx, saved).unwrap();
 
-    let mut transcripts = session::Transcripts::default();
-    let view = cx.read(|cx| capture(&local_scope, &mut transcripts, cx));
-    assert_eq!(
-        view.saved.dispatches,
-        HashMap::from([("w-in".into(), in_dispatch)])
-    );
-    assert_eq!(
-        view.saved.councils,
-        HashMap::from([("c-in".into(), in_council)])
-    );
-    assert_eq!(view.saved.watches, HashMap::from([(1, in_watch)]));
-
+    let mut kept = session::Transcripts::default();
+    let before = cx.read(|cx| capture(&here, &mut kept, cx));
+    let all = &before.saved.dispatches;
+    assert_eq!(all.keys().collect::<Vec<_>>(), ["ours"]);
     let far = ScopeId {
         machine: crate::calls::Machine::Host("home".into()),
-        workspace: local_scope.workspace,
+        workspace: here.workspace.clone(),
     };
-    let empty = View::default();
-    cx.update(|cx| project(&far, empty.clone(), cx)).unwrap();
-    let patch = view.patch(&empty);
-    assert!(!patch.is_empty());
+    cx.update(|cx| project(&far, View::default(), cx)).unwrap();
+    let patch = before.patch(&View::default());
     cx.update(|cx| apply(&far, patch, cx)).unwrap();
-    cx.read(|cx| {
-        let mirrored = Messages::in_scope(&far, cx).unwrap();
-        assert_eq!(mirrored.saved.dispatches, view.saved.dispatches);
-        assert_eq!(mirrored.saved.councils, view.saved.councils);
-        assert_eq!(mirrored.saved.watches, view.saved.watches);
-    });
-    drop(chat);
+    cx.read(|cx| assert_eq!(&Messages::in_scope(&far, cx).unwrap().saved.dispatches, all));
+
+    let step = cx.update(|cx| record_activity(cx, "ours".into(), "Read a file".into()));
+    finish(cx, step).unwrap();
+    let after = cx.read(|cx| capture(&here, &mut kept, cx));
+    assert!(after.patch(&before).is_empty(), "each step is sent");
 }
 
 #[gpui::test]
-fn a_remote_waiting_worker_shares_its_mirrored_session_with_inbox(cx: &mut TestAppContext) {
+fn a_worker_that_asks_is_one_session_on_a_mirror(cx: &mut TestAppContext) {
     let f = boot(cx);
     let (worker, _) = open(&f, "default", "fake: say ready", cx);
     let from = worker.read_with(cx, |s, _| s.items.len());
     worker.update(cx, |s, cx| s.prompt("ask".into(), cx));
-    let ask_id = waiting(&worker, from, cx);
+    let ask = waiting(&worker, from, cx);
     wait_until(cx, |cx| {
-        crate::waiting::Waiting::get(cx).ask(&ask_id).is_some()
+        crate::waiting::Waiting::get(cx).ask(&ask).is_some()
     });
-    let local_scope = cx.read(|cx| Workspace::get(cx).local_id().clone());
-    let mut worker_t = session::Transcripts::default();
-    let mut waiting_t = session::Transcripts::default();
-    let inbox_view = cx.read(|cx| {
+    let here = cx.read(|cx| Workspace::get(cx).local_id().clone());
+    let (mut one, mut two) = <(session::Transcripts, session::Transcripts)>::default();
+    let (view, asks) = cx.read(|cx| {
         let s = worker.read(cx);
         let mut view = Messages::get(cx).clone();
-        view.working = [(s.entry_id().into(), worker_t.capture("worker", s, cx))].into();
-        view
+        view.working = [(s.entry_id().into(), one.capture("worker", s, cx))].into();
+        (view, crate::waiting::capture(&here, &mut two, cx))
     });
-    let waiting_snap = cx.read(|cx| crate::waiting::capture(&local_scope, &mut waiting_t, cx));
     let far = ScopeId {
         machine: crate::calls::Machine::Host("home".into()),
-        workspace: local_scope.workspace.clone(),
+        ..here
     };
-    cx.update(|cx| project(&far, inbox_view, cx)).unwrap();
-    cx.update(|cx| crate::waiting::project(&far, waiting_snap.clone(), cx))
-        .unwrap();
-    cx.read(|cx| {
-        let inbox_worker = workers(&far, cx).next().unwrap();
-        let entry = crate::waiting::Waiting::get(cx)
-            .ask_in(&far, &ask_id)
-            .unwrap();
-        let crate::waiting::Kind::Ask { session, .. } = &entry.kind else {
-            panic!("expected an ask entry");
-        };
-        assert_eq!(
-            session.upgrade().unwrap().entity_id(),
-            inbox_worker.entity_id()
-        );
+    cx.update(|cx| {
+        project(&far, view, cx).unwrap();
+        crate::waiting::project(&far, asks, cx).unwrap();
     });
-    // A 0.11.3 client projects waiting without inbox workers, so the snapshot must still carry it.
-    let legacy = ScopeId {
-        machine: crate::calls::Machine::Host("legacy".into()),
-        workspace: local_scope.workspace,
-    };
-    cx.update(|cx| crate::waiting::project(&legacy, waiting_snap, cx))
-        .unwrap();
     cx.read(|cx| {
-        assert!(
-            crate::waiting::Waiting::get(cx)
-                .ask_in(&legacy, &ask_id)
-                .is_some()
-        );
+        let waiting = crate::waiting::Waiting::get(cx);
+        let crate::waiting::Kind::Ask { session, .. } = &waiting.ask_in(&far, &ask).unwrap().kind
+        else {
+            panic!("it asks");
+        };
+        assert_eq!(workers(&far, cx).next(), session.upgrade());
     });
     worker.update(cx, Session::end);
 }

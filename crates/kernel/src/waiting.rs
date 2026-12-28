@@ -685,15 +685,16 @@ pub(crate) fn project(scope: &ScopeId, snapshot: Snapshot, cx: &mut App) -> Resu
         .chain(crate::inbox::workers(scope, cx))
         .map(|s| (s.read(cx).entry_id().to_owned(), s))
         .collect();
-    let mut standalone = Vec::new();
-    for (id, session) in snapshot.sessions {
-        if sessions.contains_key(&id) {
-            continue;
-        }
-        let s = session.project(scope, old.get(&id), cx)?;
-        sessions.insert(id, s.clone());
-        standalone.push(s);
-    }
+    let mut alone = snapshot.sessions;
+    alone.retain(|id, _| !sessions.contains_key(id));
+    let standalone: Vec<_> = alone
+        .into_iter()
+        .map(|(id, session)| {
+            let s = session.project(scope, old.get(&id), cx)?;
+            sessions.insert(id, s.clone());
+            Ok(s)
+        })
+        .collect::<Result<_>>()?;
     let entries: BTreeMap<_, _> = snapshot
         .entries
         .into_iter()

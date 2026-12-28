@@ -11,6 +11,7 @@ use gpui_kit::{
 use kernel::calls::{Machine, OpenChat, ScopeId};
 use kernel::chat::{self as model, Chat, Chats, State};
 use kernel::doc::Doc;
+use kernel::inbox::Messages;
 use kernel::workspace::Workspace;
 use kit::controls::{State as Mark, mark};
 
@@ -48,35 +49,23 @@ pub(crate) fn visibility(shown: &[(String, u32)], cx: &mut App) {
     }
 }
 
-/// A chat's place by name in `scope`: the mission's, the repo's, or the folder's with a slash.
-pub fn label_in(scope: &ScopeId, path: &str, cx: &App) -> String {
-    if let Some(name) = session_place_in(scope, path, cx) {
+/// A chat's place by name: the mission's, the repo's, or the folder's with a slash.
+pub fn label(path: &str, cx: &App) -> String {
+    label_in(Workspace::get(cx).scope().id(), path, cx)
+}
+
+pub(crate) fn label_in(scope: &ScopeId, path: &str, cx: &App) -> String {
+    if let Some(name) = session_place(scope, path, cx) {
         return name;
     }
     let w = Workspace::get(cx);
-    if scope == w.scope().id()
-        && let Some(r) = w.session_repos().iter().find(|r| r.path == path)
-    {
-        return r.name.clone();
-    }
-    let origin = w
-        .sessions_in(scope)
-        .iter()
-        .flat_map(|s| &s.members)
-        .find(|m| m.path == path)
-        .map_or(path, |m| m.repo.as_str());
-    w.repos_in(scope)
-        .iter()
-        .find(|r| r.path == origin)
+    let here = w.session_repos().iter().filter(|_| w.scope().id() == scope);
+    here.chain(w.repos_in(scope))
+        .find(|r| r.path == path)
         .map_or_else(
             || format!("{}/", crate::util::folder_name(path)),
             |r| r.name.clone(),
         )
-}
-
-/// A chat's place by name: the repo's, or the folder's with a slash.
-pub fn label(path: &str, cx: &App) -> String {
-    label_in(Workspace::get(cx).scope().id(), path, cx)
 }
 
 pub(super) fn archived(chat: &Entity<Chat>, cx: &App) -> bool {
@@ -311,7 +300,7 @@ fn tabs_in(only_session: Option<&str>, cx: &App) -> Vec<Tab> {
 }
 
 pub(super) fn place_in(repo: &str, set: Option<&Workset>, cx: &App) -> String {
-    if let Some(name) = session_place(repo, cx) {
+    if let Some(name) = session_place(Workspace::get(cx).scope().id(), repo, cx) {
         return name;
     }
     let origin = set
@@ -320,35 +309,24 @@ pub(super) fn place_in(repo: &str, set: Option<&Workset>, cx: &App) -> String {
     repo_label(repo, origin, cx)
 }
 
-fn session_place(repo: &str, cx: &App) -> Option<String> {
-    session_place_in(Workspace::get(cx).scope().id(), repo, cx)
+fn session_place(scope: &ScopeId, path: &str, cx: &App) -> Option<String> {
+    let set = mission_at(scope, path, cx).map(|set| set.name.clone());
+    let own = || scope.is_local() && sessions::chat_owner(kernel::core(cx), path).is_some();
+    set.or_else(|| own().then(|| "Mission".into()))
 }
 
-fn session_owner<'a>(scope: &ScopeId, repo: &'a str, cx: &App) -> Option<(ScopeId, &'a str)> {
-    if scope.is_local() {
-        let (ws, id) = sessions::chat_owner(kernel::core(cx), repo)?;
-        Some((ScopeId::local(ws.to_owned()), id))
-    } else {
-        Some((scope.clone(), remote_chat_owner(scope, repo)?))
-    }
-}
-
-fn session_place_in(scope: &ScopeId, repo: &str, cx: &App) -> Option<String> {
-    let (owner, id) = session_owner(scope, repo, cx)?;
-    let name = Workspace::get(cx)
-        .sessions_in(&owner)
-        .iter()
-        .find(|s| s.id == id)
-        .map_or("Mission", |s| s.name.as_str());
-    Some(name.to_owned())
-}
-
-fn remote_chat_owner<'a>(scope: &ScopeId, path: &'a str) -> Option<&'a str> {
-    let parts: Vec<_> = path.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
-    let [.., "workspaces", ws, "sessions", id, "chats", _] = parts.as_slice() else {
+/// The mission whose own folder `path` is: every machine lays them out alike.
+fn mission_at<'a>(scope: &ScopeId, path: &str, cx: &'a App) -> Option<&'a Workset> {
+    let parts: Vec<_> = path.rsplit(['/', '\\']).collect();
+    let [_, "chats", id, "sessions", workspace, ..] = parts[..] else {
         return None;
     };
-    (*ws == scope.workspace && *id != MAIN).then_some(*id)
+    let scope = ScopeId {
+        workspace: workspace.into(),
+        ..scope.clone()
+    };
+    let mut sets = Workspace::get(cx).sessions_in(&scope).iter();
+    sets.find(|s| s.id == id)
 }
 
 fn repo_label(repo: &str, path: &str, cx: &App) -> String {
@@ -364,7 +342,7 @@ fn repo_label(repo: &str, path: &str, cx: &App) -> String {
 
 pub(crate) fn chat_place(chat: &Chat, cx: &App) -> String {
     if !chat.is_mirror()
-        && let Some(name) = session_place(&chat.repo, cx)
+        && let Some(name) = session_place(chat.scope(), &chat.repo, cx)
     {
         return name;
     }
@@ -430,34 +408,25 @@ pub fn name_of(id: &str, cx: &App) -> String {
     }
     let scope = Workspace::get(cx).scope().id();
     let worker = kernel::inbox::workers(scope, cx).find(|s| s.read(cx).id.as_deref() == Some(id));
-    let task = worker
-        .as_ref()
-        .and_then(|s| {
-            s.read(cx)
-                .items
-                .iter()
-                .find_map(kernel::session::Item::asked)
-        })
-        .or_else(|| {
-            kernel::inbox::Messages::in_scope(scope, cx)?
-                .saved
-                .dispatches
-                .get(id)
-                .map(|d| d.brief.as_str())
-        });
-    if worker.is_some() || task.is_some() {
-        let mut lines = task.unwrap_or_default().lines().map(str::trim);
-        // A plan step's brief opens with an "Item" heading over the item's text.
-        let topic = match lines.find(|l| !l.is_empty()) {
-            Some("Item") => lines.find(|l| !l.is_empty()),
-            line => line,
-        };
-        return topic.map_or_else(
-            || "Worker".into(),
-            |t| format!("Worker · {}", first_line(t)),
-        );
+    match worker {
+        Some(s) => {
+            let given = Messages::in_scope(scope, cx).and_then(|m| m.saved.dispatches.get(id));
+            let items = &s.read(cx).items;
+            let task = (given.map(|d| d.brief.as_str()))
+                .or_else(|| items.iter().find_map(kernel::session::Item::asked));
+            let mut lines = task.unwrap_or_default().lines().map(str::trim);
+            // A plan step's brief opens with an "Item" heading over the item's text.
+            let topic = match lines.find(|l| !l.is_empty()) {
+                Some("Item") => lines.find(|l| !l.is_empty()),
+                line => line,
+            };
+            topic.map_or_else(
+                || "Worker".into(),
+                |t| format!("Worker · {}", first_line(t)),
+            )
+        }
+        None => id.chars().take(8).collect(),
     }
-    id.chars().take(8).collect()
 }
 
 pub(crate) fn tab_title(repo: &str, n: u32, cx: &App) -> SharedString {
@@ -469,10 +438,8 @@ pub(crate) fn tab_title(repo: &str, n: u32, cx: &App) -> SharedString {
 }
 
 pub(crate) fn title_with_topic(repo: &str, topic: Option<&str>, cx: &App) -> SharedString {
-    let w = Workspace::get(cx);
-    let mission = session_owner(w.scope().id(), repo, cx)
-        .and_then(|(owner, id)| w.sessions_in(&owner).iter().find(|s| s.id == id))
-        .filter(|set| set.tab_only());
+    let scope = Workspace::get(cx).scope().id();
+    let mission = mission_at(scope, repo, cx).filter(|set| scope.is_local() && set.tab_only());
     match (mission, topic) {
         (Some(set), topic) if set.name != sessions::NEW_MISSION || topic.is_none() => {
             set.name.clone().into()

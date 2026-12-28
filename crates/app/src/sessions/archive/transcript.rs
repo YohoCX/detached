@@ -171,12 +171,7 @@ impl Transcript {
                 cx.notify();
             }));
         let step = |(at, tool): (usize, &Tool)| {
-            let title = crate::chat::tool_summary_in(
-                tool,
-                Some(&self.chat.repo),
-                self.scope.id().is_local(),
-                None,
-            );
+            let title = crate::chat::tool_summary_in(tool, Some(&self.chat.repo), None);
             let output = tool.output_text();
             let output = output.lines().take(OUTPUT_LINES).collect::<Vec<_>>();
             column()
