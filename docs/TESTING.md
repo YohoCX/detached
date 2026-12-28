@@ -53,6 +53,9 @@ with each task done once and no worktree left. A failure prints its steps and th
 `WALK=7` takes the seventh walk again, `SEEN=1` with `--nocapture` prints the talk after each step, `WALKS=100` takes a
 hundred. Many at once find most: a loaded machine puts events into orders that an idle one never does.
 
+**The wire** is held by `crates/kernel/src/remote/tests/older.rs`: messages that the phone app and Detached 0.11.3 send or
+read, as data. A sample changes or goes only when no such phone and no 0.11.3 is left; a new call needs none.
+
 ## The measure
 
 At least thirty faults like those people met are put into the app, one at a time, by someone who does not write the tests.
