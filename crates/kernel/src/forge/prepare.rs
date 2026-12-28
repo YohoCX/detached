@@ -414,6 +414,7 @@ pub(super) fn merge(
     ));
     Ok(Prepared::Merge {
         danger,
+        project: m.target_project,
         mr,
         method,
         delete_source_branch,

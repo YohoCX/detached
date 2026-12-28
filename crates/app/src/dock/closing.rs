@@ -2,6 +2,7 @@
 
 use gpui_kit::base::dock::{Panel, PanelState, PanelView};
 use gpui_kit::{AnyView, AnyWindowHandle, App, Entity, Task, Window};
+use kernel::calls::ScopeId;
 use kernel::doc::Doc;
 use kernel::own::{every, owned};
 use kernel::ui_state;
@@ -223,6 +224,29 @@ pub(crate) fn close_chat(
         cx.default_global::<SavedChats>().0.get_mut().remove(&key);
         ui_state::set(&key, layout, cx);
         cx.refresh_windows();
+    }
+}
+
+/// Closes the tab of the chat `doc` in `scope`, for `owner` or wherever it stands without one.
+pub(crate) fn close_chat_in(
+    scope: &ScopeId,
+    owner: Option<&(String, String)>,
+    doc: &Doc,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if scope.is_local() {
+        return close_chat(owner, doc, window, cx);
+    }
+    let session = owner.map(|(_, id)| id.as_str());
+    for tab in super::tabs_in(scope, cx) {
+        let same = {
+            let t = tab.read(cx);
+            t.doc == *doc && session.is_none_or(|id| t.session.as_deref() == Some(id))
+        };
+        if same {
+            remove_doc(tab, window, cx);
+        }
     }
 }
 

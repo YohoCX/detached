@@ -122,6 +122,9 @@ pub enum Call {
     Skills {
         repo: Option<String>,
     },
+    Docs {
+        repo: String,
+    },
     Plugins,
     PluginCatalog {
         fetch: bool,
@@ -413,6 +416,7 @@ impl Call {
     /// The first level of `Version` that knows the call.
     pub(super) fn level(&self) -> u32 {
         match self {
+            Self::Docs { .. } => 2,
             Self::CouncilAction {
                 action: CouncilAction::Seen,
                 ..
@@ -453,6 +457,7 @@ impl Call {
                 | Self::SessionsForMr { .. }
                 | Self::ReadSettings { .. }
                 | Self::Skills { .. }
+                | Self::Docs { .. }
                 | Self::Plugins
                 | Self::PluginCatalog { .. }
                 | Self::PluginRows(_)
@@ -617,6 +622,7 @@ pub(crate) enum Reply {
     WorktreeRecipe(Option<WorktreeRecipe>),
     SettingsPage(Box<SettingsPage>),
     Skills(detached_core::skills::Skills),
+    Docs(detached_core::docs::Docs),
     Plugins(Vec<detached_core::plugins::Plugin>),
     PluginCatalog(Option<detached_core::plugins::catalog::Catalog>),
     PluginRows(Vec<detached_core::plugins::Row>),

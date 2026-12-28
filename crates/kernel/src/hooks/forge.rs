@@ -78,9 +78,13 @@ pub(crate) fn mr_opened(workspace: &str, repo: &str, mr: &MergeRequest, cx: &mut
         mr.target_project.path.clone(),
         mr.number,
     );
-    hooks
+    if hooks
         .seen_mrs
-        .insert(key, SeenMr::Full(Box::new(mr.clone())));
+        .insert(key, SeenMr::Full(Box::new(mr.clone())))
+        .is_some()
+    {
+        return;
+    }
     let payload = mr_payload("mr.opened", workspace, repo, mr);
     fire(
         workspace,

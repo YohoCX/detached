@@ -185,8 +185,8 @@ impl Repository {
     fn repair(&self, why: String, cx: &App) -> impl IntoElement + use<> {
         let scope = Workspace::get(cx).scope().clone();
         let again = button("repository.again", "Try again").on_click({
-            let path = self.path.clone();
-            move |_, _, cx| kernel::invalidate::status(cx, &path).detach()
+            let (scope, path) = (scope.id().clone(), self.path.clone());
+            move |_, _, cx| kernel::invalidate::status_in(cx, &scope, &path).detach()
         });
         let locate = scope.id().is_local().then(|| {
             let (scope, path) = (scope.clone(), self.path.to_string());

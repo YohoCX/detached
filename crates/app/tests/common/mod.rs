@@ -126,7 +126,11 @@ impl Line {
                             };
                             // The first frame of a feed is the host's version, of a call its answer.
                             if let Ok(welcome) = str::from_utf8(&first) {
-                                first = welcome.replace(r#""level":1"#, r#""level":0"#).into();
+                                let now = format!(
+                                    r#""level":{}"#,
+                                    kernel::remote::Version::current().level
+                                );
+                                first = welcome.replace(&now, r#""level":0"#).into();
                             }
                             _ = out.send(first).await;
                             _ = said.map(Ok).forward(out).await;

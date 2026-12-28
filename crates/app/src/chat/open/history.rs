@@ -113,7 +113,8 @@ impl SessionChat {
                 id: id.into(),
                 archived: Some(true),
             },
-            tab: (!self.past_only && scope.id().is_local()).then(|| self.tab.clone()),
+            owner: self.tab.owner.clone(),
+            tab: (!self.past_only).then(|| self.tab.clone()),
             off: if !scope.is_connected() {
                 Some(AWAY)
             } else if self.worker.is_some() {
@@ -293,6 +294,7 @@ pub(crate) fn history_menu(edit: HistoryEdit, cx: &App) -> Menu {
         renamable: false,
         scope,
         edit,
+        owner: None,
         tab: None,
     }
     .menu()
@@ -302,6 +304,7 @@ pub(crate) fn history_menu(edit: HistoryEdit, cx: &App) -> Menu {
 pub(crate) struct ConversationHistory {
     scope: Scope,
     pub(super) edit: HistoryEdit,
+    owner: Option<(String, String)>,
     tab: Option<Tab>,
     off: Option<&'static str>,
     works: bool,
@@ -321,7 +324,7 @@ impl ConversationHistory {
 
     fn apply(mut self, archived: Option<bool>, window: &mut Window, cx: &mut App) {
         self.edit.archived = archived;
-        edit_history(self.scope, self.edit, self.tab, window, cx);
+        edit_history(self.scope, self.edit, self.owner, self.tab, window, cx);
     }
 
     fn menu(self) -> Menu {
@@ -357,6 +360,7 @@ impl ConversationHistory {
 fn edit_history(
     scope: Scope,
     edit: HistoryEdit,
+    owner: Option<(String, String)>,
     tab: Option<Tab>,
     window: &mut Window,
     cx: &mut App,
@@ -369,7 +373,9 @@ fn edit_history(
                 return kernel::activity::say(error.to_string(), true, cx);
             }
             if edit.archived == Some(true) {
-                let owner = tab.as_ref().and_then(|tab| tab.owner.clone());
+                if let Some(chat) = tab.as_ref().and_then(|t| t.chat.as_ref()) {
+                    chat.update(cx, |chat, cx| chat.put_by(&edit.id, cx));
+                }
                 let title = "The conversation is archived".into();
                 super::ended::told(title, None, scope.id().clone(), owner, edit.clone(), cx);
             }
@@ -379,9 +385,15 @@ fn edit_history(
                 n,
                 ..
             }) = tab
-                && model::find(scope.id(), &session, &repo, n, cx).is_none()
             {
-                dock::close_chat(Some(&(ws, session)), &Doc::Chat { repo, n }, window, cx);
+                if !scope.id().is_local() && edit.archived != Some(false) {
+                    let doc = Doc::Chat { repo, n };
+                    super::ended::close_tab(scope.id(), Some(&(ws, session)), &doc, window, cx);
+                } else if scope.id().is_local()
+                    && model::find(scope.id(), &session, &repo, n, cx).is_none()
+                {
+                    dock::close_chat(Some(&(ws, session)), &Doc::Chat { repo, n }, window, cx);
+                }
             }
             if edit.archived.is_none() {
                 model::forget_conversation(&edit.id, cx);

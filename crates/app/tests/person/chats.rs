@@ -296,3 +296,64 @@ fn a_chat_over_all_repositories_knows_each() {
     me.sees(&own("repos/api"));
     me.sees(&own("repos/web"));
 }
+
+everywhere!(an_empty_chat_stays_closed_when_ended, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    me.goes_to("Home");
+    me.press("New chat");
+    me.sees("What should we work on");
+    me.menu_of("New chat");
+    me.press("End chat");
+    let edge = me.line("menu.edge").at;
+    let look = me.stands_still();
+    assert!(
+        look.called("New chat")
+            .iter()
+            .all(|e| e.bounds().right() > edge.left()),
+        "empty chat stayed in the list{}",
+        look.describe()
+    );
+    assert_eq!(
+        look.times("What should we work on"),
+        0,
+        "empty chat came back{}",
+        look.describe()
+    );
+});
+
+everywhere!(undo_after_archiving_opens_the_archived_chat, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    for name in ["Zebra", "Giraffe"] {
+        chats(me, &format!("{name} question\nfake: say {name} answer"));
+        me.hears(&format!("{name} answer"));
+    }
+    me.stands_still();
+    me.menu_of("Giraffe question");
+    me.press("Archive conversation");
+    me.sees("The conversation is archived");
+    me.sees_no("Giraffe answer");
+    me.press_by("The conversation is archived", "Undo");
+    me.hears("Giraffe answer");
+
+    me.menu_of("Giraffe question");
+    me.press("End chat");
+    me.sees("Giraffe question is in History");
+    me.press("History");
+    me.press_by("Search or run a command", "More");
+    me.press("Chats without a mission");
+    me.stands_still();
+    me.menu_of_words("Giraffe question");
+    me.press("Unarchive conversation");
+    me.sees("Every chat belongs to a mission");
+    me.waits(11);
+    me.goes_to("Zebra question");
+    me.hears("Zebra answer");
+    me.key("secondary-k");
+    me.types("giraffe");
+    me.sees("Giraffe question");
+    me.key("shift-f10");
+    me.press("Archive conversation");
+    me.sees("The conversation is archived");
+    me.press_by("The conversation is archived", "Undo");
+    me.hears("Giraffe answer");
+});

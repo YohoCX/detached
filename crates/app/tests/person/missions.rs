@@ -255,3 +255,43 @@ everywhere!(an_agent_gives_its_mission_a_name, |place| {
     me.goes_to("Faster search");
     me.sees_no("Look around, unread");
 });
+
+everywhere!(mission_panel_services_start_and_stop_on_the_host, |place| {
+    let mut of = None;
+    let mut ready = std::path::PathBuf::new();
+    let me = &mut Person::at(place, |sb| {
+        let topic = topic(sb, &["api"]);
+        ready = sb.path("service-ready");
+        let command = if cfg!(windows) {
+            format!(
+                "if exist \"{}\" (ping -n 60 127.0.0.1 >NUL) else (exit 2)",
+                ready.display()
+            )
+        } else {
+            format!("test -f '{}' && sleep 60 || exit 2", ready.display())
+        };
+        let def = detached_core::processes::Definition {
+            name: "worker".into(),
+            command,
+            ..Default::default()
+        };
+        detached_core::processes::save(&sb.state, &topic.trees[0], &def).unwrap();
+        of = Some(topic);
+    });
+    me.press("Retry payments");
+    me.shows_the_panel();
+    me.press_tab("Mission");
+    me.key("secondary-6");
+    me.press("Start");
+    me.sees("Failed with code 2");
+    me.key("escape");
+    me.sees("Services");
+    me.sees("1 failed");
+    fs::write(&ready, "ok").unwrap();
+    me.points_at("worker");
+    me.press_by("worker", "Start again");
+    me.sees("1 running");
+    me.points_at("worker");
+    me.press_by("worker", "Stop");
+    me.sees_no("1 running");
+});

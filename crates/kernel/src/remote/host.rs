@@ -260,7 +260,8 @@ pub(crate) fn feeds_older(cx: &App) -> bool {
     cx.try_global::<Host>().is_some_and(|host| {
         let subscribers = host.subscribers.borrow();
         let mut versions = subscribers.values().map(|sub| &sub.connection.version);
-        versions.any(|version| version.level < Version::current().level)
+        // level 1 holds the 0.11.3 baseline; newer calls ask for their own level.
+        versions.any(|version| version.level < 1)
     })
 }
 

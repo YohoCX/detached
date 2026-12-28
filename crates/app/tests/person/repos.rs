@@ -467,3 +467,42 @@ fn the_keyboard_walks_the_requests() {
     me.key("enter");
     me.sees("Adds the feature.");
 }
+
+everywhere!(a_broken_repository_recovers_on_try_again, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    me.goes_to("Repositories");
+    me.press("api");
+    me.sees("Pick a file");
+    let set_git = |me: &mut Person, to: PathBuf| {
+        let swap = |me: &mut Person| {
+            me.cx.update(|_, cx| {
+                let mut env = kernel::core(cx).env.write().unwrap();
+                std::mem::replace(&mut env.git, to)
+            })
+        };
+        if place == Place::OtherMachine {
+            let mut was = PathBuf::new();
+            me.over_there(|me| was = swap(me));
+            was
+        } else {
+            swap(me)
+        }
+    };
+    let api = me.sb.path("repos/api").display().to_string();
+    let missing = me.sb.path("no-git");
+    let git = set_git(me, missing);
+    let poke = |me: &mut Person| {
+        me.cx
+            .update(|_, cx| kernel::invalidate::status(cx, &api).detach());
+        common::settle(&me.cx);
+    };
+    if place == Place::OtherMachine {
+        me.over_there(poke);
+    } else {
+        poke(me);
+    }
+    me.sees("Try again");
+    set_git(me, git);
+    me.press("Try again");
+    me.sees("Pick a file");
+});

@@ -245,10 +245,11 @@ impl Scope {
         self.connection().is_ok()
     }
 
-    /// The host's Detached lacks what this one brought to the link.
+    /// The host's Detached lacks what 0.11.3 brought to the link.
     pub fn is_older(&self) -> bool {
         let connection = self.connection().ok().flatten();
-        connection.is_some_and(|c| c.version.level < Version::current().level)
+        // level 1 holds the 0.11.3 baseline; newer calls ask for their own level.
+        connection.is_some_and(|c| c.version.level < 1)
     }
 
     pub(crate) fn stamp(&self) -> Option<Option<Ticket>> {
@@ -260,6 +261,13 @@ impl Scope {
     pub fn status(&self, cx: &App, repo: String) -> Task<Result<RepoStatus>> {
         self.query(cx, Call::Status { repo }, |reply| match reply {
             Reply::Status(status) => Ok(status),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn docs(&self, cx: &App, repo: String) -> Task<Result<detached_core::docs::Docs>> {
+        self.query(cx, Call::Docs { repo }, |reply| match reply {
+            Reply::Docs(docs) => Ok(docs),
             _ => Err(invalid()),
         })
     }

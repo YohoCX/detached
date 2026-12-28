@@ -349,7 +349,8 @@ fn hold(cx: &mut App, scope: &ScopeId, who: &Identity, needs: &[Need]) -> Held {
                 }
             }
             Need::Docs(repo) if !held.docs.iter().any(|(r, _)| r == repo) => {
-                let i = Interest::new(crate::docs::get(cx, repo), cx);
+                let route = crate::calls::Scope::local(scope.workspace.clone());
+                let i = Interest::new(crate::docs::get(cx, route, repo), cx);
                 held.docs.push((repo.clone(), i));
             }
             Need::Processes(repo) if !held.processes.iter().any(|(r, _)| r == repo) => {

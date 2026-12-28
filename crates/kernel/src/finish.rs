@@ -118,7 +118,7 @@ pub(crate) fn finish_session(
                     )
                 }))
             })?;
-            let outcome = match op_task.await {
+            let (outcome, summary) = match op_task.await {
                 Ok(outcome) => outcome,
                 Err(e) => {
                     cx.update(|cx| {
@@ -137,7 +137,7 @@ pub(crate) fn finish_session(
                     session_id.as_deref(),
                     Some(&outcome.set.id),
                     Some("finished"),
-                    None,
+                    Some(&summary),
                     cx,
                 );
                 me.update(cx, |s, cx| s.end_after_turn(cx));
@@ -187,7 +187,7 @@ fn noted(
     id: &str,
     act: &FinishSessionAct,
     finish: impl FnOnce() -> error::Result<FinishOutcome>,
-) -> error::Result<FinishOutcome> {
+) -> error::Result<(FinishOutcome, Summary)> {
     let draft = log::draft(core, ws, id)?;
     let or = |said: &String, draft: String| if said.is_empty() { draft } else { said.clone() };
     let job = Job::Archive {
@@ -195,14 +195,15 @@ fn noted(
         name: sessions::get(core, ws, id)?.name,
     };
     let key = job.key();
+    let summary = Summary {
+        goal: or(&act.goal, draft.goal),
+        outcome: act.result.clone(),
+        checks: act.checks.clone(),
+        remaining: or(&act.remaining, draft.remaining),
+    };
     let begin = Edit::Begin {
         target: Target::Session(id.to_owned()),
-        summary: Summary {
-            goal: or(&act.goal, draft.goal),
-            outcome: act.result.clone(),
-            checks: act.checks.clone(),
-            remaining: or(&act.remaining, draft.remaining),
-        },
+        summary: summary.clone(),
         jobs: vec![job],
     };
     let record = log::edit(core, ws, begin)?.id;
@@ -216,7 +217,7 @@ fn noted(
         Err(_) => Edit::Drop { id: record },
     };
     log::edit(core, ws, edit)?;
-    done
+    done.map(|outcome| (outcome, summary))
 }
 
 fn unsaved() -> Danger {
