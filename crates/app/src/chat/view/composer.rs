@@ -60,10 +60,9 @@ impl ChatView {
         session.is_some_and(|s| s.read(cx).stopping())
     }
 
-    /// Whether the open session's agent is known to take no images; before it opens, it is not.
+    /// Whether the agent taking the next message is known to take no images.
     pub(super) fn takes_no_images(&self, cx: &App) -> bool {
-        let session = self.session.read(cx).current();
-        session.is_some_and(|s| s.read(cx).version.is_some() && !s.read(cx).images)
+        self.session.read(cx).takes_no_images(cx)
     }
 
     /// Reads the files off the UI thread and holds them beside the composer.

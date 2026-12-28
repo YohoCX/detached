@@ -158,10 +158,7 @@ fn recover(request: Recovery, cx: &mut App) -> Task<Result<Value>> {
         Recovery::Invite => {
             use crate::remote::pair::{local_invitation, own_name};
 
-            let workspace = kernel::workspace::Workspace::get(cx)
-                .local_id()
-                .workspace
-                .clone();
+            let workspace = kernel::workspace::Workspace::home(cx).workspace;
             return kernel::spawn_or(
                 cx,
                 || Err(kernel::app_closed()),

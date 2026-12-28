@@ -142,15 +142,26 @@ pub(super) fn open_mr(
     })
 }
 
-pub(super) fn comment(repo_path: &str, act: &ForgeAct) -> Result<Prepared, String> {
+pub(super) fn comment(
+    core: &AppState,
+    path: &Path,
+    repo_path: &str,
+    act: &ForgeAct,
+) -> Result<Prepared, String> {
     let body = need_body(act)?;
     match (act.mr.filter(|&n| n > 0), act.issue.filter(|&n| n > 0)) {
         (Some(mr), None) => {
+            let project = core_forge::mr_project(core, path).map_err(|e| e.to_string())?;
             let card = forge_card(
                 format!("comment on MR #{mr}"),
                 json!({"op": "comment", "repo": repo_path, "mr": format!("#{mr}"), "body": body}),
             );
-            Ok(Prepared::CommentMr { mr, body, card })
+            Ok(Prepared::CommentMr {
+                project,
+                mr,
+                body,
+                card,
+            })
         }
         (None, Some(issue)) => {
             let card = forge_card(
@@ -172,6 +183,7 @@ pub(super) fn reply(
     let mr = need_mr(act)?;
     let thread = need_thread(act)?;
     let body = need_body(act)?;
+    let project = core_forge::mr_project(core, path).map_err(|e| e.to_string())?;
     let threads = core_forge::mr_threads(core, path, mr).map_err(|e| e.to_string())?;
     let found = threads
         .into_iter()
@@ -185,6 +197,7 @@ pub(super) fn reply(
         json!({"op": "reply", "repo": repo_path, "mr": format!("#{mr}"), "thread": found.id, "body": body}),
     );
     Ok(Prepared::Reply {
+        project,
         mr,
         reply_to: found.reply_to,
         body,
@@ -192,9 +205,15 @@ pub(super) fn reply(
     })
 }
 
-pub(super) fn resolve(repo_path: &str, act: &ForgeAct) -> Result<Prepared, String> {
+pub(super) fn resolve(
+    core: &AppState,
+    path: &Path,
+    repo_path: &str,
+    act: &ForgeAct,
+) -> Result<Prepared, String> {
     let mr = need_mr(act)?;
     let thread_id = need_thread(act)?;
+    let project = core_forge::mr_project(core, path).map_err(|e| e.to_string())?;
     let resolved = act.op == ForgeOp::Resolve;
     let verb = if resolved { "resolve" } else { "unresolve" };
     let card = forge_card(
@@ -202,6 +221,7 @@ pub(super) fn resolve(repo_path: &str, act: &ForgeAct) -> Result<Prepared, Strin
         json!({"op": act.op.as_str(), "repo": repo_path, "mr": format!("#{mr}"), "thread": thread_id}),
     );
     Ok(Prepared::Resolve {
+        project,
         mr,
         thread_id,
         resolved,
@@ -361,6 +381,7 @@ pub(super) fn approve(
     );
     Ok(Prepared::Approve {
         danger: danger.repo(&asks::repository(core, path)),
+        project: m.target_project,
         mr,
         head_sha: m.head_sha,
         card,

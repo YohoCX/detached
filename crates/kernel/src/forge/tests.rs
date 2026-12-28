@@ -814,3 +814,107 @@ fn a_branch_stands_by_the_newest_run_of_each_workflow_at_its_newest_commit() {
     assert_eq!(stands(&runs), (vec![9, 8], Some(9)));
     assert_eq!(stands(&[]), (vec![], None));
 }
+
+fn mr_act(op: ForgeOp, thread: Option<String>, body: Option<&str>) -> ForgeAct {
+    ForgeAct {
+        op,
+        repo: None,
+        mr: Some(1),
+        issue: None,
+        thread,
+        pipeline: None,
+        job: None,
+        title: None,
+        description: None,
+        target: None,
+        draft: None,
+        body: body.map(String::from),
+        ref_: None,
+        workflow: None,
+        variables: None,
+    }
+}
+
+#[test]
+fn mr_actions_reject_when_target_project_changes_before_execution() {
+    let sb = Sandbox::new();
+    let forge = Forge::start().unwrap();
+    let repo = sb.path("repos/app");
+    std::fs::create_dir_all(&repo).unwrap();
+    sb.git(&repo, &["init", "-q", "-b", "main"]);
+    sb.commit(&repo, "f", "x\n", "initial");
+    let sha = sb.git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+    for (remote, path) in [("origin", "group/app"), ("other", "other/app")] {
+        let url = format!("{}/{path}.git", forge.gitlab());
+        sb.git(&repo, &["remote", "add", remote, &url]);
+    }
+    let project = |path: &str| Project {
+        forge: Kind::Gitlab,
+        path: path.into(),
+        default_branch: "main".into(),
+        mrs: vec![Mr {
+            number: 1,
+            title: "Fix bug".into(),
+            description: String::new(),
+            author: "someone".into(),
+            state: MrState::Open,
+            draft: false,
+            source_branch: "feature".into(),
+            target_branch: "main".into(),
+            base_sha: sha.clone(),
+            head_sha: sha.clone(),
+            source: None,
+        }],
+        pipelines: vec![],
+        issues: vec![],
+        git: None,
+    };
+    forge.reset(Seed {
+        user: "tester".into(),
+        projects: vec![project("group/app"), project("other/app")],
+    });
+    api::save_account(
+        &sb.state,
+        AccountInput {
+            id: None,
+            provider: Provider::GitlabSelfHosted,
+            base_url: forge.gitlab(),
+            username: "tester".into(),
+            label: "GitLab".into(),
+            token: Some("gitlab-token".into()),
+        },
+    )
+    .unwrap();
+    let path = repo.display().to_string();
+    api::set_mr_remote(&sb.state, path.clone(), Some("origin".into())).unwrap();
+    let seed = MrAction::Comment {
+        body: "seed".into(),
+    };
+    core_forge::mr_action(&sb.state, &repo, 1, &seed).unwrap();
+    let thread = core_forge::mr_threads(&sb.state, &repo, 1).unwrap()[0]
+        .id
+        .clone();
+
+    let prepared: Vec<(&str, Prepared)> = [
+        ("comment", mr_act(ForgeOp::Comment, None, Some("hi"))),
+        (
+            "reply",
+            mr_act(ForgeOp::Reply, Some(thread.clone()), Some("ack")),
+        ),
+        ("resolve", mr_act(ForgeOp::Resolve, Some(thread), None)),
+        ("approve", mr_act(ForgeOp::Approve, None, None)),
+        ("merge", mr_act(ForgeOp::Merge, None, None)),
+    ]
+    .into_iter()
+    .map(|(name, act)| (name, prepare_act(&sb.state, &path, "app", &act).unwrap()))
+    .collect();
+
+    api::set_mr_remote(&sb.state, path.clone(), Some("other".into())).unwrap();
+    let writes_before = forge.writes().len();
+    for (name, prep) in prepared {
+        let err = run_prepared(&sb.state, &path, prep)
+            .expect_err(&format!("{name} should reject after mr_remote changed"));
+        assert!(err.contains("project changed"), "{name}: {err}");
+    }
+    assert_eq!(forge.writes().len(), writes_before);
+}

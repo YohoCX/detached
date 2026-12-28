@@ -422,7 +422,7 @@ impl Processes {
         let scope = self.scope.id().clone();
         let running =
             procs::get_in(cx, &scope, &repo, &name).is_some_and(|proc| proc.read(cx).running());
-        let of = Workspace::get(cx).name_of(&repo).to_owned();
+        let of = Workspace::get(cx).name_of_in(&scope, &repo).to_owned();
         let (action, says) = match running {
             true => (
                 "Stop and delete",

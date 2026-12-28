@@ -1103,3 +1103,26 @@ fn the_last_window_that_closes_leaves_its_workspace_to_the_next(cx: &mut TestApp
         assert_eq!(Workspace::window_of(&two, cx), Some(WindowId::from(3)));
     });
 }
+
+#[gpui::test]
+fn a_window_opened_directly_on_another_machine_keeps_a_local_workspace(cx: &mut TestAppContext) {
+    let (_dir, [_one, two, _], _) = boot_two(cx);
+    let mut host = cx.new_app();
+    let _host_dir = crate::boot(&mut host);
+    let host_ws = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+    let remote = host.read(|host| {
+        cx.update(|cx| crate::remote::Remote::loopback("home".into(), host_ws, host, cx))
+    });
+    wait_until(cx, |cx| {
+        remote.read(cx).state() == &crate::remote::LinkState::Online
+    });
+    let scope = cx.read(|cx| remote.read(cx).scope().clone());
+    cx.update(|cx| {
+        assert_eq!(Workspace::get(cx).local_id(), &two);
+        prepare(free_slot(cx), Some(scope.clone()), cx);
+        attach(WindowId::from(3), cx);
+        let w = Workspace::get(cx);
+        assert_eq!(w.scope_id(), scope.id());
+        assert_eq!(w.local_id(), &two);
+    });
+}

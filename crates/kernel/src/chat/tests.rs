@@ -323,3 +323,132 @@ fn chat_deltas_do_not_wake_chats_global_while_summary_changes_do(cx: &mut TestAp
     assert!(ui_wakes.get() > ui);
     assert!(host_wakes.get() > host);
 }
+
+fn slash_cmd(name: &str) -> SlashCommand {
+    SlashCommand {
+        name: name.into(),
+        description: String::new(),
+        hint: String::new(),
+    }
+}
+
+fn seed_claude_and_codex(cx: &mut TestAppContext) {
+    use detached_core::adapters::{self, CLAUDE, CODEX};
+    cx.read(|cx| {
+        let core = crate::core(cx);
+        let cli = [
+            (CLAUDE.id.into(), "/nowhere/claude".into()),
+            (CODEX.id.into(), "/nowhere/codex".into()),
+        ]
+        .into();
+        let config = adapters::Config {
+            cli,
+            claude: true,
+            codex: true,
+            codex_acp: true,
+            ..adapters::Config::default()
+        };
+        core.set_block(adapters::BLOCK, config).unwrap();
+        Preset::save(core, |p| {
+            p.choices(CLAUDE.id).commands = Some(vec![slash_cmd("review")]);
+            let codex = p.choices(CODEX.id);
+            codex.commands = Some(vec![slash_cmd("compact")]);
+            codex.models = vec![Model {
+                value: "gpt-5.5".into(),
+                efforts: vec!["high".into()],
+                ..Model::default()
+            }];
+        })
+        .unwrap();
+    });
+    cx.update(crate::settings::refresh);
+    wait_until(cx, |cx| {
+        provider_config(cx).shows(&CODEX)
+            && Preset::read(Settings::get(cx))
+                .providers
+                .contains_key(CODEX.id)
+    });
+}
+
+#[gpui::test]
+fn staged_next_agent_governs_commands_images_and_saved_defaults(cx: &mut TestAppContext) {
+    use detached_core::adapters::{CLAUDE, CODEX};
+    use detached_core::backend::Config as BackendConfig;
+
+    use crate::calls::{ChatAction, Scope, WriteOutcome};
+
+    let dir = crate::boot(cx);
+    let repo = dir.path().display().to_string();
+    cx.executor().allow_parking();
+    seed_claude_and_codex(cx);
+
+    let chat = cx.update(|cx| local("ws".into(), MAIN.into(), repo.clone(), 0, vec![], cx));
+    let session = cx.update(|cx| Session::test_session(Spec::new(&CLAUDE, &repo, Kind::Chat), cx));
+    session.update(cx, |s, _| {
+        (s.state, s.id, s.version, s.images) =
+            (Run::Idle, Some("s1".into()), Some("2.1.0".into()), false);
+        s.commands = Some(vec![slash_cmd("review")]);
+        s.config = [("model", "opus"), ("mode", "auto")]
+            .map(|(id, val)| BackendConfig {
+                id: id.into(),
+                value: val.into(),
+                values: vec![val.into()],
+            })
+            .into();
+    });
+    chat.update(cx, |c, cx| c.attach_worker(session, cx));
+
+    let chat_id = chat.read_with(cx, |c, _| c.id().to_owned());
+    let send_image = |cx: &mut TestAppContext, receipt: &str| {
+        let prompt = Prompt {
+            text: "look".into(),
+            parts: vec![Part::Image {
+                mime: "image/png".into(),
+                data: vec![1, 2, 3],
+            }],
+            ..Prompt::default()
+        };
+        let action = ChatAction::Prompt {
+            receipt: receipt.into(),
+            prompt,
+            waits: false,
+        };
+        let task =
+            cx.update(|cx| Scope::local("ws".into()).chat_action(cx, chat_id.clone(), action));
+        cx.foreground_executor().block_test(task)
+    };
+    assert!(
+        matches!(send_image(cx, "r0"), WriteOutcome::Refused(e) if e.to_string().contains("no images"))
+    );
+
+    assert!(chat.update(cx, |c, cx| c.go_on_with(&CODEX, cx)));
+    chat.update(cx, |c, cx| {
+        c.set(Setting::Model("gpt-5.5".into()), cx).unwrap();
+        c.set(Setting::Effort("high".into()), cx).unwrap();
+        c.set(Setting::Mode("ask".into()), cx).unwrap();
+    });
+
+    let commands: Vec<String> = chat
+        .read_with(cx, |c, cx| c.commands(cx))
+        .unwrap()
+        .into_iter()
+        .map(|c| c.name)
+        .collect();
+    assert_eq!(commands, vec!["compact"]);
+
+    let saved = chat.read_with(cx, |c, cx| c.save_defaults(cx));
+    cx.foreground_executor().block_test(saved).unwrap();
+    let preset = cx.read(|cx| Preset::read(&crate::core(cx).get_settings()));
+    assert_eq!(preset.provider, CODEX.id);
+    let codex = preset.providers.get(CODEX.id).unwrap();
+    assert_eq!(codex.model.as_deref(), Some("gpt-5.5"));
+    assert_eq!(codex.effort.as_deref(), Some("high"));
+    assert_eq!(codex.mode.as_deref(), Some("ask"));
+
+    let outcome = send_image(cx, "r1");
+    assert!(
+        matches!(outcome, WriteOutcome::Confirmed(())),
+        "staged agent should accept images: {outcome:?}"
+    );
+    drop(dir);
+}

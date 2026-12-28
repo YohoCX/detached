@@ -661,11 +661,7 @@ fn check(chat: &Chat, prompt: &Prompt, cx: &App) -> Result<()> {
     }) {
         return Err(error("Images must be between 1 byte and 5 MB"));
     }
-    if chat.current().is_some_and(|s| {
-        let s = s.read(cx);
-        s.version.is_some() && !s.images
-    }) && prompt.parts.iter().any(|p| matches!(p, Part::Image { .. }))
-    {
+    if chat.takes_no_images(cx) && prompt.parts.iter().any(|p| matches!(p, Part::Image { .. })) {
         return Err(error("This agent takes no images"));
     }
     Ok(())

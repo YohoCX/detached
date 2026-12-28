@@ -30,6 +30,7 @@ crates/kernel/src/council/launch.rs start 166
 crates/kernel/src/council/live/participant.rs act 121
 crates/kernel/src/council/live/participant.rs watch 122
 crates/kernel/src/finish.rs finish_session 130
+crates/kernel/src/forge.rs run_prepared 121
 crates/kernel/src/plugins.rs change 150
 crates/kernel/src/proc/define.rs define 123
 crates/kernel/src/pty.rs spawn 160

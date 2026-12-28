@@ -484,7 +484,7 @@ fn knock(knock: Knock) -> Line {
         let target = InviteTarget::Local {
             name: LOCAL_NAME.into(),
             host_id: remote::client_id(cx),
-            workspace: Workspace::get(cx).local_id().workspace.clone(),
+            workspace: Workspace::home(cx).workspace,
         };
         remote::pair::open_confirm(target, knock.clone(), window, cx);
     })

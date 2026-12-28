@@ -354,3 +354,34 @@ fn a_window_on_another_machine_comes_back_there() {
     }
     host.quit();
 }
+
+#[test]
+fn a_window_opened_on_another_machine_still_knows_this_computer() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "web"));
+    let home = Sandbox::new();
+    let folder = home.clone_pair("api").display().to_string();
+    let office = home.state.save_workspace("Office".into(), None).unwrap();
+    home.state.add_folder(Some(office.clone()), folder).unwrap();
+    let mut host = common::boot_app(&mut me.cx.new_app(), &home);
+    host.update(|_, cx| goes_on(&home, cx));
+    let line = common::Line::to(&mut host);
+    let addr = EndpointAddr::from(SecretKey::generate().public());
+    me.cx.update(|_, cx| {
+        let dial = line.dial();
+        let open = move || std::future::ready(dial());
+        let remote = Remote::connect(addr.id.to_string(), office.clone(), open, cx);
+        remote::remember_host("Home".into(), addr.clone(), remote, cx);
+    });
+    me.key("secondary-o");
+    me.types("Office");
+    me.menu_of("Office");
+    me.tries("Open in a new window");
+    me.is_taken_to("Office");
+    me.goes_to("Machines");
+    me.sees(detached_app::util::LOCAL_NAME);
+    me.sees_no("Nothing on it yet");
+    me.comes_to("this computer does not list its repository", |look| {
+        look.times("1 repository") == 2
+    });
+    host.quit();
+}

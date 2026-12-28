@@ -357,3 +357,68 @@ everywhere!(undo_after_archiving_opens_the_archived_chat, |place| {
     me.press_by("The conversation is archived", "Undo");
     me.hears("Giraffe answer");
 });
+
+everywhere!(a_chat_whose_folder_is_gone_opens_read_only, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        let extra = sb.path("extra");
+        std::fs::create_dir(&extra).unwrap();
+        let web = common::pushed(sb, "web");
+        std::fs::rename(&web, extra.join("web")).unwrap();
+        let ws = sb
+            .state
+            .get_settings()
+            .workspaces
+            .last()
+            .unwrap()
+            .id
+            .clone();
+        sb.state
+            .add_folder(Some(ws), extra.display().to_string())
+            .unwrap();
+    });
+
+    let file = me.sb.state.data_dir.join("sessions.json");
+    let placed = |skip: Option<&str>| {
+        let bytes = std::fs::read(&file).ok()?;
+        let all: std::collections::BTreeMap<String, detached_core::chat_index::Entry> =
+            serde_json::from_slice(&bytes).ok()?;
+        all.into_values().find_map(|e| {
+            e.home
+                .is_some()
+                .then_some(e.cwd)
+                .flatten()
+                .filter(|cwd| Some(cwd.as_str()) != skip)
+        })
+    };
+
+    begins(me, "api", "Zebra work\nfake: say Zebra answer");
+    me.hears("Zebra answer");
+    let zebra_folder = me.until("no placed chat folder", |_| placed(None));
+    me.goes_to("Home");
+    if place == Place::OtherMachine {
+        std::fs::remove_dir_all(&zebra_folder).unwrap();
+        me.starts_anew_there();
+        me.restarts();
+    } else {
+        let next = me.closes();
+        std::fs::remove_dir_all(&zebra_folder).unwrap();
+        me.opens(next);
+    }
+    me.goes_to("Zebra work");
+    me.hears("Zebra answer");
+    me.sees("Go on in a new mission");
+
+    chats(me, "Giraffe question\nfake: say Giraffe answer");
+    me.hears("Giraffe answer");
+    let giraffe_folder = me.until("no second chat folder", |_| placed(Some(&zebra_folder)));
+    assert_ne!(std::path::Path::new(&giraffe_folder), me.sb.path("repos"));
+    me.menu_of("Giraffe question");
+    me.press("End chat");
+    me.sees("Giraffe question is in History");
+    std::fs::remove_dir_all(&giraffe_folder).unwrap();
+    me.press("Undo");
+    me.hears("Giraffe answer");
+    me.sees("Go on in a new mission");
+    me.sees_no("the Archive");
+});

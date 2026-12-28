@@ -7,27 +7,28 @@ use gpui_kit::{
     App, AppContext, Context, ElementId, Entity, ParentElement, SharedString, Styled, Window, div,
     prelude::FluentBuilder,
 };
-use kernel::calls::SettingsEdit;
+use kernel::calls::{Scope, ScopeId, SettingsEdit};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::controls::{Button, FieldEvent, FieldState, button, field, toggle};
 use kit::patterns::{Setting, setting};
 use kit::tokens::width;
 
-use crate::settings::project_of;
+use crate::settings::project_of_in;
 
 pub(in crate::settings) const NAME: &str = "Agents may work here";
 pub(crate) const ABOUT: &str = "Workers, checks and Councils run here, without a sandbox";
 
-/// What the settings of the workspace say of `repo`; none before they are read.
-fn setting_of(repo: &str, cx: &App) -> Option<TrustSetting> {
-    let scope = Workspace::get(cx).scope().id();
+/// What the settings of `scope` say of `repo`; none before they are read.
+fn setting_of(scope: &ScopeId, repo: &str, cx: &App) -> Option<TrustSetting> {
     let saved = Settings::in_scope(cx, scope)?;
     Some(effective(saved, &scope.workspace, repo).trust.value)
 }
 
 pub(crate) fn agents_may_work(repo: &str, cx: &App) -> bool {
-    setting_of(&project_of(repo.to_owned(), cx), cx).is_none_or(|trust| trust.trusted)
+    let scope = Workspace::get(cx).scope().id();
+    setting_of(scope, &project_of_in(scope, repo.to_owned(), cx), cx)
+        .is_none_or(|trust| trust.trusted)
 }
 
 /// The button that lets agents work in `repo` and then goes on with `then`; none where they may.
@@ -37,11 +38,21 @@ pub(crate) fn let_agents_work(
     then: impl Fn(&mut App) + 'static,
     cx: &App,
 ) -> Option<Button> {
-    let repo = project_of(repo.to_owned(), cx);
-    let trust = setting_of(&repo, cx).filter(|trust| !trust.trusted)?;
+    let_agents_work_in(id, Workspace::get(cx).scope(), repo, then, cx)
+}
+
+pub(crate) fn let_agents_work_in(
+    id: impl Into<ElementId>,
+    scope: &Scope,
+    repo: &str,
+    then: impl Fn(&mut App) + 'static,
+    cx: &App,
+) -> Option<Button> {
+    let repo = project_of_in(scope.id(), repo.to_owned(), cx);
+    let trust = setting_of(scope.id(), &repo, cx).filter(|trust| !trust.trusted)?;
+    let scope = scope.clone();
     let then = Rc::new(then);
     let go = move |_: &_, _: &mut Window, cx: &mut App| {
-        let scope = Workspace::get(cx).scope().clone();
         let trust = TrustSetting {
             trusted: true,
             ..trust.clone()

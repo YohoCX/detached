@@ -23,33 +23,55 @@ pub(super) const COMMANDS: &str = "chat.commands";
 /// A trust check's number, what it read, and whether that is trusted.
 type Check = (u64, Project, bool);
 
+pub(super) fn init(cx: &mut App) {
+    cx.observe(&Settings::global(cx), |_, cx| {
+        let untouched: Vec<_> = super::locals(cx)
+            .filter(|chat| chat.read(cx).untouched(cx))
+            .cloned()
+            .collect();
+        for chat in untouched {
+            chat.update(cx, |chat, cx| chat.refresh_defaults(cx));
+        }
+    })
+    .detach();
+}
+
 impl Chat {
     pub(super) fn command_key(&self) -> String {
         format!("{}\0{}", self.provider.id, self.repo)
     }
 
     pub fn commands(&self, cx: &App) -> Option<Vec<SlashCommand>> {
-        if let Some(commands) = self.current().and_then(|s| s.read(cx).commands.as_ref()) {
+        if self.next.is_none()
+            && let Some(commands) = self.current().and_then(|s| s.read(cx).commands.as_ref())
+        {
             return Some(commands.clone());
         }
+        let agent = self.agent();
+        let preset = |settings| {
+            let choices = Preset::read(settings).providers.remove(agent.id)?;
+            choices.commands.or_else(|| choices.cli.map(|_| Vec::new()))
+        };
         if self.is_mirror() {
-            return None;
+            return preset(Settings::in_scope(cx, &self.scope)?);
         }
         let cached = ui_state::value(COMMANDS, cx);
         let project = |key: &str| Vec::deserialize(cached?.get(key)?).ok();
-        project(&self.command_key())
+        project(&format!("{}\0{}", agent.id, self.repo))
             .or_else(|| {
-                if self.provider.id == default_provider().id {
-                    project(&self.repo)
-                } else {
-                    None
-                }
+                (agent.id == default_provider().id)
+                    .then(|| project(&self.repo))
+                    .flatten()
             })
-            .or_else(|| {
-                let choices = Preset::read(Settings::get(cx))
-                    .providers
-                    .remove(self.provider.id)?;
-                choices.commands.or_else(|| choices.cli.map(|_| Vec::new()))
+            .or_else(|| preset(Settings::get(cx)))
+    }
+
+    /// Whether the agent taking the next message is known to take no images.
+    pub fn takes_no_images(&self, cx: &App) -> bool {
+        self.next.is_none()
+            && self.current().is_some_and(|s| {
+                let s = s.read(cx);
+                s.version.is_some() && !s.images
             })
     }
 
@@ -197,8 +219,19 @@ impl Chat {
     }
 
     pub(crate) fn save_defaults(&self, cx: &App) -> Task<Result<()>> {
-        let p = self.provider.id;
-        let session = self.current().map(|s| s.read(cx));
+        let p = self.agent().id;
+        let (base_model, base_effort, base_mode) = match &self.next {
+            Some(n) => (
+                &n.choices.model,
+                &n.choices.effort,
+                n.choices.mode.as_deref().unwrap_or(Mode::Auto.as_str()),
+            ),
+            None => (&self.model, &self.effort, self.mode()),
+        };
+        let session = self
+            .current()
+            .filter(|_| self.next.is_none())
+            .map(|s| s.read(cx));
         let opened = session.filter(|s| s.version.is_some());
         let choice = |key, fallback: &Option<String>| {
             match opened {
@@ -209,9 +242,9 @@ impl Chat {
         };
         let mode = session
             .and_then(Session::configured_mode)
-            .map_or_else(|| self.mode().to_string(), String::from);
-        let model = choice("model", &self.model).filter(|m| m != "default");
-        let effort = choice("effort", &self.effort);
+            .map_or_else(|| base_mode.to_string(), String::from);
+        let model = choice("model", base_model).filter(|m| m != "default");
+        let effort = choice("effort", base_effort);
         let opened = opened.is_some();
         let core = crate::core(cx).clone();
         blocking::run(cx, move || {

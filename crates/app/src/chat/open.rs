@@ -251,6 +251,12 @@ pub(super) fn opening(
     cx: &mut App,
 ) -> Task<bool> {
     let mission = matches!(open, OpenChat::GoOn(_));
+    let resume_gone = match &open {
+        OpenChat::Resume {
+            repo, provider, id, ..
+        } => Some((repo.clone(), provider.clone(), id.clone())),
+        _ => None,
+    };
     let from = place(cx);
     let done = scope.open_chat(cx, open);
     let open = async move |cx: &mut gpui_kit::AsyncApp| {
@@ -262,7 +268,13 @@ pub(super) fn opening(
             match done {
                 Ok(opened) => Some(opened),
                 Err(e) => {
-                    kernel::activity::say(e.to_string(), true, cx);
+                    if let Some((repo, p, id)) = resume_gone
+                        && e.to_string().starts_with("Folder is gone")
+                    {
+                        open_gone_in_archive(repo, model::provider(&p), id, None, cx);
+                    } else {
+                        kernel::activity::say(e.to_string(), true, cx);
+                    }
                     None
                 }
             }
@@ -548,7 +560,7 @@ pub(super) fn open_gone_in_archive(
         title,
     };
     Workspace::global(cx).update(cx, |w, cx| w.show(doc, cx));
-    kernel::activity::say("Folder is gone; opened read-only from archive.", false, cx);
+    kernel::activity::say("Folder is gone; opened read-only from History.", false, cx);
 }
 
 /// Shows `p`'s past conversation `id`: in the chat that has it, else in a chat on `cwd` with

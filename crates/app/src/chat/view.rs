@@ -257,7 +257,10 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> Vec<Subscription> {
         let mut subscriptions = vec![
-            cx.observe(&Workspace::global(cx), |_, _, cx| cx.notify()),
+            cx.observe(&Workspace::global(cx), |this: &mut ChatView, _, cx| {
+                this.refresh_slash(cx);
+                cx.notify();
+            }),
             cx.observe(&kernel::waiting::Waiting::global(cx), |_, _, cx| {
                 cx.notify()
             }),
@@ -284,9 +287,6 @@ impl ChatView {
                 cx.notify();
             }),
             cx.observe(&Settings::global(cx), |this: &mut ChatView, _, cx| {
-                if this.session.read(cx).untouched(cx) {
-                    this.session.update(cx, |s, cx| s.refresh_defaults(cx));
-                }
                 this.refresh_slash(cx);
                 cx.notify();
             }),
@@ -297,7 +297,10 @@ impl ChatView {
             }),
         ];
         if !local && let Some(settings) = Settings::entity_in(cx, session.read(cx).scope()) {
-            subscriptions.push(cx.observe(&settings, |_, _, cx| cx.notify()));
+            subscriptions.push(cx.observe(&settings, |this: &mut ChatView, _, cx| {
+                this.refresh_slash(cx);
+                cx.notify();
+            }));
         }
         subscriptions
     }

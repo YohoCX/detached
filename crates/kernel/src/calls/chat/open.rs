@@ -55,7 +55,7 @@ pub(in crate::calls) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> T
                 None => {
                     session::history_changed(cx);
                     Err(error(
-                        "Folder is gone; open this chat read-only from the Archive.",
+                        "Folder is gone; open this chat read-only from History.",
                     ))
                 }
             })
@@ -283,8 +283,16 @@ fn tab(scope: ScopeId, workset: String, repo: String, n: u32, cx: &mut App) -> T
             }
             let ws = scope.workspace.clone();
             let past = chat::archived_at_cached(&ws, &workset, &repo, n, cx);
-            if past.is_some_and(|past| past.archived) {
-                return Ok(Reply::Written);
+            if let Some(past) = past {
+                if !Path::new(&repo).is_dir() {
+                    if !past.archived {
+                        session::archive(past.id, true, cx).detach();
+                    }
+                    return Ok(Reply::Written);
+                }
+                if past.archived {
+                    return Ok(Reply::Written);
+                }
             }
             may_open(&workset, &scope, cx)?;
             let checkouts: Vec<_> = Waiting::get(cx).checkouts(&ws, &workset).cloned().collect();

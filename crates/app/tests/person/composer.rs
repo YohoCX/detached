@@ -1,8 +1,11 @@
 //! The box one writes in: what a message carries, and how its agent works.
 
+use detached_core::backend::SlashCommand;
+use detached_core::chat_settings::Preset;
 use gpui_kit::test::TestWindowExt;
 
-use crate::hand::{Place, everywhere};
+use crate::common;
+use crate::hand::{Person, Place, everywhere};
 use crate::work::{begins_over, begins_to};
 
 const WORDS: &str = "Retry payments\nfake: say Payments wait";
@@ -237,3 +240,48 @@ everywhere!(
         me.sees("5-hour, 69% left");
     }
 );
+
+everywhere!(
+    an_open_untouched_chat_follows_new_mission_defaults,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            common::pushed(sb, "api");
+            common::codex(sb);
+        });
+        me.goes_to("Home");
+        me.press("New chat");
+        me.sees("What should we work on");
+        me.sees("On its own");
+        me.key("secondary-,");
+        me.press("Agents");
+        me.press("New missions");
+        me.press("Agent");
+        me.press("Codex");
+        me.press("Step by step");
+        me.has_set("Works", "Step by step");
+        me.press("Back");
+        me.sees("Step by step");
+        me.says("Hello\nacp: say From Codex");
+        me.hears("From Codex");
+    }
+);
+
+everywhere!(commands_suggest_before_the_first_message, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        Preset::save(&sb.state, |p| {
+            p.choices("claude").commands = Some(vec![SlashCommand {
+                name: "security-check".into(),
+                description: "Check security".into(),
+                hint: String::new(),
+            }]);
+        })
+        .unwrap();
+    });
+    me.goes_to("Home");
+    me.press("New chat");
+    me.sees("What should we work on");
+    me.types("/sec");
+    me.sees("/security-check");
+    me.sees_no("Commands show once the agent has started.");
+});

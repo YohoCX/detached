@@ -188,3 +188,81 @@ fn streaming_tail_text_reuses_transcript_and_earlier_markdown_rows(cx: &mut Test
     assert_eq!(counts(cx, (0, 0)).2, 0);
     assert_eq!(counts(cx, (0, 2)).2, 3);
 }
+
+#[gpui_kit::test]
+fn staged_next_agent_does_not_inherit_image_restriction(cx: &mut TestAppContext) {
+    use std::time::{Duration, Instant};
+
+    use detached_core::adapters::{self, CODEX};
+    use kernel::calls::{ChatAction, Scope, WriteOutcome};
+    use kernel::session::State;
+    use kernel::settings::Settings;
+
+    let Sandbox { dir, state } = Sandbox::new();
+    let repo = dir.path().display().to_string();
+    let config = adapters::Config {
+        cli: [
+            (CLAUDE.id.into(), "/nowhere/claude".into()),
+            (CODEX.id.into(), "/nowhere/codex".into()),
+        ]
+        .into(),
+        claude: true,
+        codex: true,
+        codex_acp: true,
+        ..adapters::Config::default()
+    };
+    state.set_block(adapters::BLOCK, config).unwrap();
+    cx.executor().allow_parking();
+    let (_window, view, chat, session) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::actions::init(cx);
+        ui_state::init(dir.path(), cx);
+        crate::keymap::bind(&BTreeMap::new(), cx);
+        kernel::init(Arc::new(state), cx);
+        crate::register(cx);
+        crate::appearance::init(cx);
+        let chat = kernel::chat::local(String::new(), MAIN.into(), repo.clone(), 0, vec![], cx);
+        let session = Session::test_session(Spec::new(&CLAUDE, &repo, Kind::Chat), cx);
+        session.update(cx, |s, _| {
+            s.state = State::Idle;
+            s.id = Some("s1".into());
+            s.version = Some("2.1.0".into());
+            s.images = false;
+        });
+        chat.update(cx, |c, cx| c.attach_worker(session.clone(), cx));
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::centered(size(px(800.), px(600.)), cx)),
+            ..WindowOptions::default()
+        };
+        let (window, view) = gpui_kit::open_window(options, cx, |window, cx| {
+            cx.new(|cx| ChatView::new(chat.clone(), window, cx))
+        })
+        .unwrap();
+        (window, view, chat, session)
+    });
+    let start = Instant::now();
+    while !cx.read(|cx| Settings::ready(cx) && kernel::chat::provider_config(cx).shows(&CODEX)) {
+        assert!(
+            start.elapsed() < detached_core::testutil::scaled(Duration::from_secs(10)),
+            "timed out waiting for settings"
+        );
+        let tick = cx.executor().timer(Duration::from_millis(10));
+        cx.foreground_executor().block_test(tick);
+        cx.run_until_parked();
+    }
+    let _ = &session;
+    assert!(cx.read(|cx| view.read(cx).takes_no_images(cx)));
+
+    let chat_id = chat.read_with(cx, |c, _| c.id().to_owned());
+    let staged = cx.update(|cx| {
+        Scope::local(String::new()).chat_action(cx, chat_id, ChatAction::GoOnWith(CODEX.id.into()))
+    });
+    assert!(matches!(
+        cx.foreground_executor().block_test(staged),
+        WriteOutcome::Confirmed(())
+    ));
+    assert!(chat.read_with(cx, |c, _| c.next().is_some()));
+    assert!(!cx.read(|cx| view.read(cx).takes_no_images(cx)));
+    drop(dir);
+}
