@@ -117,9 +117,8 @@ fn attempt(core: &AppState, cli: (OsString, Version)) -> Result<Probe> {
     });
     spec.temporary_dir = Some(dir);
     let mut vars = env(core, &spec);
-    let names = CLAUDE.env.iter().chain(crate::proc::NETWORK);
-    let gone: Vec<_> = names.filter(|k| !KEPT.contains(k)).collect();
-    vars.retain(|(k, _)| !gone.iter().any(|name| *name == k));
+    let passed = [CLAUDE.env, crate::proc::NETWORK].concat();
+    vars.retain(|(k, _)| !passed.contains(&k.as_str()) || KEPT.contains(&k.as_str()));
     vars.push(("ANTHROPIC_API_KEY".into(), "sk-ant-detached-probe".into()));
     vars.push(("ANTHROPIC_BASE_URL".into(), api.url.clone().into()));
     let (tx, rx) = mpsc::channel();

@@ -36,9 +36,10 @@ runs of defined processes in [kernel::proc](../../kernel/src/proc.md).
 
 ## Flow
 1. `spawn_guarded` builds `<current exe> --detached-agent-leash <program> <env names…> "" <args>`
-   (on Linux by `/proc/self/exe`, which outlives an update) and puts the control pipe's read end on fd 3 (`proc/leash.rs`). A run with private scratch
-   also passes the leash its locked file descriptor. The agent inherits the temp paths through its
-   environment, and the leash retains the lock through descendant reaping.
+   (on Linux by `/proc/self/exe`, which outlives an update) and puts the control pipe's read end on
+   fd 3 (`proc/leash.rs`). A run with private scratch also passes the leash its locked file
+   descriptor. The agent inherits the temp paths through its environment, and the leash retains the
+   lock through descendant reaping.
 2. `Proc::start` clears the env, sets `spec.env`, pipes stdio and spawns, retrying a busy
    executable (`unbusy`); a thread keeps the stderr tail, another waits for the exit (`proc.rs:180`).
 3. `run_agent_leash` returns at once without the flag; with it, `run` clears the env, copies only
@@ -79,10 +80,10 @@ runs of defined processes in [kernel::proc](../../kernel/src/proc.md).
 ## Tests
 - `crates/core/src/proc/vars.rs`: `the_env_holds_only_allowed_names_and_the_extra_ones_that_are_set`,
   `the_parent_takes_path_from_the_login_shell_and_core_vars_first`,
+  `display_env_overrides_display_variables_for_agents`,
   `an_agent_gets_what_only_the_login_shell_sets_and_an_api_key_only_with_its_address`.
 - `crates/core/src/proc/leash.rs`: `an_agent_starts_after_an_update_replaced_the_app` (Linux).
-- `crates/core/src/proc.rs`: `display_env_overrides_display_variables_for_agents`,
-  `a_temporary_directory_stays_until_the_child_exits`,
+- `crates/core/src/proc.rs`: `a_temporary_directory_stays_until_the_child_exits`,
   `a_busy_program_is_spawned_again_and_another_error_is_not`.
 - `crates/core/src/proc/agent_temp.rs`: independent scratch, cleanup on exit and an orphaned
   run whose lease stays held until its supervisor exits.

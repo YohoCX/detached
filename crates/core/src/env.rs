@@ -301,21 +301,21 @@ mod tests {
             start.elapsed()
         );
     }
+}
 
-    #[cfg(windows)]
-    #[test]
-    fn a_command_of_npm_is_found_and_an_exe_goes_first() {
-        let dir = tempfile::tempdir().unwrap();
-        let [first, second] = ["first", "second"].map(|name| dir.path().join(name));
-        for path in [&first, &second] {
-            std::fs::create_dir(path).unwrap();
-        }
-        let path = std::env::join_paths([&first, &second]).unwrap();
-        let find = || which_command("npx", path.to_str().unwrap()).unwrap();
-        std::fs::write(first.join("npx.cmd"), "@echo %1").unwrap();
-        let out = std::process::Command::new(find()).arg("said").output();
-        assert_eq!(out.unwrap().stdout.trim_ascii(), b"said");
-        std::fs::write(second.join("npx.exe"), "").unwrap();
-        assert_eq!(find(), second.join("npx.exe"));
+#[cfg(all(test, windows))]
+#[test]
+fn a_command_of_npm_is_found_and_an_exe_goes_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let [first, second] = ["first", "second"].map(|name| dir.path().join(name));
+    for path in [&first, &second] {
+        std::fs::create_dir(path).unwrap();
     }
+    let path = std::env::join_paths([&first, &second]).unwrap();
+    let find = || which_command("npx", path.to_str().unwrap()).unwrap();
+    std::fs::write(first.join("npx.cmd"), "@echo %1").unwrap();
+    let out = std::process::Command::new(find()).arg("said").output();
+    assert_eq!(out.unwrap().stdout.trim_ascii(), b"said");
+    std::fs::write(second.join("npx.exe"), "").unwrap();
+    assert_eq!(find(), second.join("npx.exe"));
 }

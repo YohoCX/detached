@@ -1156,11 +1156,11 @@ impl Client {
         }
         drop(stdout);
         self.ended.store(true, Ordering::SeqCst);
-        self.out.lock().unwrap().take();
         if let Some(error) = &line_error {
             self.state.lock().unwrap().exit_error = Some(error.clone());
             self.proc.kill();
         }
+        self.out.lock().unwrap().take();
         self.pending.lock().unwrap().clear();
         let steers = std::mem::take(&mut self.state.lock().unwrap().steers);
         steers
