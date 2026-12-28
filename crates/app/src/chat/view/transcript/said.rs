@@ -1,6 +1,6 @@
 //! What was said: a message of mine on the right, and what comes up under an answer.
 
-use detached_core::backend::{Model, StopReason, TurnConfig, effort_label};
+use detached_core::backend::{Chip, Model, StopReason, TurnConfig, effort_label};
 use detached_core::run_record::TurnRecord;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -96,6 +96,33 @@ fn clock(ms: i64) -> String {
     crate::util::at(ms / 1000, crate::util::now())
 }
 
+/// The message of a person at `at`: its words, and its files.
+fn message_at(items: &[Item], at: usize) -> Option<(String, Vec<Chip>)> {
+    let words = |at: Option<usize>| match items.get(at?)? {
+        Item::User(text) => Some(text.clone()),
+        _ => None,
+    };
+    let files = |at: usize| match items.get(at) {
+        Some(Item::Attached(chips)) => chips.clone(),
+        _ => vec![],
+    };
+    match items.get(at)? {
+        Item::User(text) => Some((text.clone(), files(at + 1))),
+        Item::Attached(chips) => {
+            Some((words(at.checked_sub(1)).unwrap_or_default(), chips.clone()))
+        }
+        _ => None,
+    }
+}
+
+/// The message that the turn of `at` answers.
+fn message_before(items: &[Item], at: usize) -> Option<(String, Vec<Chip>)> {
+    let begins = |it: &Item| {
+        it.is_user_turn() || matches!(it, Item::Woken | Item::End { .. } | Item::PastTurn(_))
+    };
+    message_at(items, items[..at].iter().rposition(begins)?)
+}
+
 /// Every text part of the turn containing item `at`, joined for copying.
 pub(super) fn answer_text(s: &Session, at: usize) -> String {
     let boundary =
@@ -123,7 +150,7 @@ impl ChatView {
         let session = &self.session.read(cx).sessions[at.0];
         let key = (session.entity_id(), at.1);
         let time = sent_at(session.read(cx), at.1).map(clock);
-        let (me, mine) = (self.me.clone(), text.clone());
+        let me = self.me.clone();
         let tools = row()
             .flex_none()
             .gap(space::XS / 2.)
@@ -132,8 +159,13 @@ impl ChatView {
             .children(time.map(|t| tiny(t).faint()))
             .child(icon_button(("chat.again", i), Icon::Edit, "Edit").on_click(
                 move |_, window, cx| {
-                    me.update(cx, |this, cx| this.put_in_box(&mine, window, cx))
-                        .ok();
+                    me.update(cx, |this, cx| {
+                        let items = &this.session.read(cx).sessions[at.0].read(cx).items;
+                        if let Some(message) = message_at(items, at.1) {
+                            this.say_again(message, true, window, cx);
+                        }
+                    })
+                    .ok();
                 },
             ))
             .child(copy(
@@ -180,6 +212,30 @@ impl ChatView {
             .into_any_element()
     }
 
+    /// Sends a message of the chat again. One that is to be changed or has lost a file goes to the
+    /// box instead.
+    fn say_again(
+        &mut self,
+        (text, chips): (String, Vec<Chip>),
+        change: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let files = self.read_files(chips, cx);
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
+            let files = files.await;
+            _ = this.update_in(cx, |this, window, cx| {
+                if !change && files.iter().all(|file| file.note.is_none()) {
+                    return this.give(text, files, cx);
+                }
+                this.attached.extend(files);
+                this.put_in_box(&text, window, cx);
+                this.composer_changed(cx);
+            });
+        })
+        .detach();
+    }
+
     /// Puts a message back in the box, over what is written there.
     fn put_in_box(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |s, cx| {
@@ -220,17 +276,14 @@ impl ChatView {
         let quiet = (chat.current().map(|s| s.read(cx)))
             .is_some_and(|s| s.quiet() && s.limited_until().is_none());
         let free = last && quiet && !chat.can_restart(cx) && self.composer_empty(cx);
-        let said = s.items[..at.1].iter().rev().find_map(|it| match it {
-            Item::User(text) => Some(text.clone()),
-            _ => None,
-        });
+        let said = message_before(&s.items, at.1);
         let line = happened(("chat.item", i), text.to_owned()).tone(Tone::Bad);
         let again = said.filter(|_| free).map(|said| {
             let me = self.me.clone();
             let again = button(("chat.retry", i), "Try again").grey(self.out_of_reach(cx));
-            again.on_click(move |_, _, cx| {
+            again.on_click(move |_, window, cx| {
                 me.update(cx, |this, cx| {
-                    this.give(said.clone(), cx);
+                    this.say_again(said.clone(), false, window, cx);
                 })
                 .ok();
             })

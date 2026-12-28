@@ -310,12 +310,17 @@ impl ChatView {
         }
     }
 
-    /// Gives `text` to the agent at once, past what is written in the box.
-    pub(super) fn give(&mut self, text: String, cx: &mut Context<Self>) {
-        let prompt = Prompt::from(text.clone());
+    /// Gives a message to the agent at once, past what is written in the box.
+    pub(super) fn give(&mut self, text: String, attached: Vec<Attached>, cx: &mut Context<Self>) {
+        let prompt = Prompt {
+            text: text.clone(),
+            parts: attached.iter().map(|a| a.part.clone()).collect(),
+            ..Prompt::default()
+        };
         if self.session.read(cx).is_mirror() {
             let draft = Draft {
                 text: text.into(),
+                attached,
                 ..Draft::default()
             };
             self.hand_over(draft, prompt, true, cx);

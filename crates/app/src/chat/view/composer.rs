@@ -6,7 +6,7 @@ mod suggest;
 
 use std::path::PathBuf;
 
-use detached_core::backend::Part;
+use detached_core::backend::{Chip, Part};
 use detached_core::error::Result as CoreResult;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -104,6 +104,26 @@ impl ChatView {
             a
         };
         self.fill(ids, job, held, cx);
+    }
+
+    /// The files of a message that was sent, from the copies its machine kept.
+    pub(super) fn read_files(&self, chips: Vec<Chip>, cx: &mut App) -> Task<Vec<Attached>> {
+        let chat = self.session.read(cx);
+        let paths: Vec<_> = chips.iter().filter_map(|c| c.saved.clone()).collect();
+        let read = match crate::chat::route(chat.scope(), cx) {
+            Some(scope) if !paths.is_empty() => {
+                scope.chat_attachments(cx, paths, chat_scoped_repos(chat, cx))
+            }
+            _ => Task::ready(Ok(vec![])),
+        };
+        cx.spawn(async move |_| {
+            let mut read = read.await.unwrap_or_default().into_iter();
+            let files = chips.into_iter().map(|chip| {
+                let file = chip.saved.as_ref().and_then(|_| read.next());
+                Attached::sent(&chip, file.and_then(Result::ok))
+            });
+            files.collect()
+        })
     }
 
     /// Fills the chips `ids` with what `job` read for them, wherever they are by then.

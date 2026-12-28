@@ -124,6 +124,35 @@ fn a_message_taken_out_comes_to_the_box_when_its_machine_is_away() {
     me.finds_written("Refunds too\nNext");
 }
 
+everywhere!(
+    a_message_that_failed_is_sent_again_with_its_files,
+    |place| {
+        let me = &mut begins_over(place, TALK, "{}", |sb, _| common::step_by_step(sb));
+        me.sees("Payments wait");
+        me.types("Look\nfake: first death die; parts");
+        me.pastes_a_picture();
+        me.sees_no("Reading");
+        me.key("enter");
+        me.press("Restart");
+        me.sees_no("Restart");
+        me.press("Try again");
+        me.hears("text,text,image:image/png");
+    }
+);
+
+everywhere!(a_message_that_was_sent_is_changed_with_its_files, |place| {
+    let me = &mut begins_to(place, TALK, "{}");
+    me.sees("Payments wait");
+    me.types("Look");
+    me.pastes_a_picture();
+    me.sees_no("Reading");
+    me.key("enter");
+    me.sees("Attached: Image 1");
+    me.press_by("Look", "Edit");
+    me.finds_written("Look");
+    me.sees("Image 2");
+});
+
 const TALK: &str = "Retry payments\nfake: say Payments wait";
 
 everywhere!(words_not_sent_yet_are_gone_on_with, |place| {

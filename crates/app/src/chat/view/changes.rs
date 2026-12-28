@@ -118,7 +118,8 @@ impl ChatView {
         let update = button(("chat.docs.ask", i), "Update them")
             .grey(busy.then_some("The agent works now"))
             .on_click(move |_, _, cx| {
-                me.update(cx, |this, cx| this.give(prompt.clone(), cx)).ok();
+                me.update(cx, |this, cx| this.give(prompt.clone(), vec![], cx))
+                    .ok();
             });
         let head = row()
             .child(small("Docs may be out of date").dim())
