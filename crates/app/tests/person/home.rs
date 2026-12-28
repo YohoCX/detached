@@ -488,3 +488,38 @@ everywhere!(
         me.cannot_as("Start", "no commits to start from");
     }
 );
+
+everywhere!(working_now_on_home_shows_elapsed_time, |place| {
+    let me = &mut begins_to(
+        place,
+        "Mend it\nfake: say Working; wait gate; say Done",
+        "{}",
+    );
+    me.hears("Working");
+    me.goes_to("Home");
+    me.sees("Working now");
+    let edge = me.line("menu.edge").at;
+    me.comes_to("working row on Home", |look| {
+        look.called("Mend it")
+            .into_iter()
+            .any(|e| e.bounds().left() > edge.left())
+    });
+    let look = me.stands_still();
+    let row = look
+        .called("Mend it")
+        .into_iter()
+        .find(|e| e.bounds().left() > edge.left())
+        .unwrap();
+    let words = look.words(row);
+    let has_elapsed = words.split_whitespace().any(|w| {
+        w.strip_suffix('s')
+            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+    });
+    assert!(
+        has_elapsed,
+        "no elapsed time in Working now row ({words:?}){}",
+        look.describe()
+    );
+    fs::write(me.sb.path("claude/gate"), "").unwrap();
+    me.sees_no("Working now");
+});

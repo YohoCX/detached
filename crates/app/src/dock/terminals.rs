@@ -514,6 +514,9 @@ pub(super) fn remove(tab: &Entity<DocTab>, window: &mut Window, cx: &mut App) ->
 }
 
 pub(crate) fn terminal_below_in(cwd: Option<String>, w: &mut Window, cx: &mut App) {
+    if !Workspace::get(cx).scope().id().is_local() {
+        return super::hooks::open_current(cwd, w, cx);
+    }
     super::hooks::enter_session(w, cx);
     let Some(cwd) = super::hooks::local_shell_folder(cwd, cx) else {
         return;

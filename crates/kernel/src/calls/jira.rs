@@ -207,16 +207,6 @@ pub(super) fn edit(edit: JiraEdit, scope: &ScopeId, cx: &mut App) -> Task<Result
     let core = crate::core(cx).clone();
     let scope = scope.clone();
     let workspace = scope.workspace.clone();
-    let transitioned = match &edit {
-        JiraEdit::Transition { source, key, to } => {
-            let account_id = match source {
-                Some(TrackerSource::Jira { account_id }) => Some(account_id.clone()),
-                _ => None,
-            };
-            Some((account_id, key.clone(), to.clone()))
-        }
-        _ => None,
-    };
     let invalidations: Vec<On> = match &edit {
         JiraEdit::SaveAccount(_) | JiraEdit::RemoveAccount(_) => vec![On::Jira],
         JiraEdit::Transition { key, .. } => vec![On::Jira, On::JiraIssue(key.clone())],
@@ -226,49 +216,50 @@ pub(super) fn edit(edit: JiraEdit, scope: &ScopeId, cx: &mut App) -> Task<Result
         let ws = (!workspace.is_empty()).then_some(workspace.as_str());
         match edit {
             JiraEdit::SaveAccount(input) => {
-                jira::sign_in(&core, input).map(Reply::JiraAccountSaved)
+                jira::sign_in(&core, input).map(|a| (Reply::JiraAccountSaved(a), None))
             }
             JiraEdit::RemoveAccount(id) => {
-                jira::remove_account(&core, &id).map(|()| Reply::Written)
+                jira::remove_account(&core, &id).map(|()| (Reply::Written, None))
             }
             JiraEdit::Transition { source, key, to } => {
                 let src = match source {
                     Some(s) => s,
                     None => tracker::source_for_key(&core, ws, None, &key)?.source,
                 };
-                tracker::open(&core, ws, &src)?
-                    .transition(&key, &to)
-                    .map(|_| Reply::Written)
+                tracker::open(&core, ws, &src)?.transition(&key, &to)?;
+                let account_id = match src {
+                    TrackerSource::Jira { account_id } => Some(account_id),
+                    _ => None,
+                };
+                Ok((Reply::Written, Some((account_id, key, to))))
             }
             JiraEdit::RememberMrTransition {
                 project,
                 transition_name,
             } => jira::remember_mr_transition(&core, project, transition_name)
-                .map(|()| Reply::Written),
+                .map(|()| (Reply::Written, None)),
         }
     });
     crate::spawn_or(
         cx,
         || Err(crate::app_closed()),
         async move |cx| {
-            let result = done.await;
-            if result.is_ok() {
-                cx.update(|cx| {
-                    if let Some((account_id, key, transition_id)) = transitioned {
-                        crate::hooks::issue_transitioned(
-                            &scope.workspace,
-                            &key,
-                            &transition_id,
-                            account_id.as_deref(),
-                            cx,
-                        );
-                    }
-                    if !invalidations.is_empty() {
-                        invalidate::publish(cx, &scope, invalidations.into_iter().collect());
-                    }
-                });
-            }
-            result
+            let (reply, transitioned) = done.await?;
+            cx.update(|cx| {
+                if let Some((account_id, key, transition_id)) = transitioned {
+                    crate::hooks::issue_transitioned(
+                        &scope.workspace,
+                        &key,
+                        &transition_id,
+                        account_id.as_deref(),
+                        cx,
+                    );
+                }
+                if !invalidations.is_empty() {
+                    invalidate::publish(cx, &scope, invalidations.into_iter().collect());
+                }
+            });
+            Ok(reply)
         },
     )
 }

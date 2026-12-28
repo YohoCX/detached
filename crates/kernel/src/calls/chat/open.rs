@@ -348,6 +348,20 @@ fn show(place: Place, scope: &ScopeId, cx: &mut App) -> Result<Reply> {
     if !belongs(&repo, &workset, &checkouts, scope, cx) {
         return Err(error("The chat folder is outside this workset"));
     }
+    if past.is_none()
+        && prompt.is_none()
+        && let Some(existing) = chat::all(scope, cx)
+            .filter(|c| {
+                let c = c.read(cx);
+                c.owner().map_or(MAIN, |(_, id)| id) == workset
+                    && c.repo == repo
+                    && c.all_repos == main_session
+                    && c.untouched(cx)
+            })
+            .min_by_key(|c| c.read(cx).number)
+    {
+        return Ok(opened(existing, scope, workset, cx));
+    }
     let had = (past.as_ref()).and_then(|(_, id)| chat::number_of(id, scope, &workset, &repo, cx));
     let n = had.unwrap_or_else(|| chat::next_number(scope, &repo, cx));
     let chat = chat::local(

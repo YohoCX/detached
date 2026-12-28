@@ -422,3 +422,26 @@ everywhere!(a_chat_whose_folder_is_gone_opens_read_only, |place| {
     me.sees("Go on in a new mission");
     me.sees_no("the Archive");
 });
+
+everywhere!(opening_a_new_chat_again_reuses_the_empty_one, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    for _ in 0..3 {
+        me.goes_to("Home");
+        me.press_by("Terminal", "New chat");
+        me.sees("What should we work on");
+        me.stands_still();
+    }
+    let edge = me.line("menu.edge").at;
+    let look = me.stands_still();
+    let empty = look
+        .called("New chat")
+        .into_iter()
+        .filter(|e| e.bounds().right() <= edge.left())
+        .count();
+    assert_eq!(
+        empty,
+        1,
+        "expected one empty chat in the list{}",
+        look.describe()
+    );
+});

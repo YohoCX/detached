@@ -102,7 +102,7 @@ fn live_turns(cx: &App) -> Vec<LiveTurn> {
         chats.insert(s.entry_id());
         out.push(LiveTurn {
             mission: c.owner().map_or(MAIN, |(_, id)| id).into(),
-            elapsed: turn_elapsed(s, cx),
+            elapsed: turn_elapsed(s),
             waiting: s.is_waiting(),
             target: TurnTarget::Chat(chat_entity),
         });
@@ -115,7 +115,7 @@ fn live_turns(cx: &App) -> Vec<LiveTurn> {
         }
         out.push(LiveTurn {
             mission: (s.who.workset.as_ref()).map_or(MAIN, |(_, id)| id).into(),
-            elapsed: turn_elapsed(s, cx),
+            elapsed: turn_elapsed(s),
             waiting: s.is_waiting(),
             target: TurnTarget::Worker(worker),
         });
@@ -138,7 +138,7 @@ fn live_turns(cx: &App) -> Vec<LiveTurn> {
                 continue;
             };
             let session = m.session.as_ref().map(|s| s.read(cx));
-            let elapsed = session.and_then(|s| turn_elapsed(s, cx));
+            let elapsed = session.and_then(turn_elapsed);
             let waiting = session.map_or_else(
                 || {
                     Waiting::get(cx).entries().any(|e| {
@@ -160,11 +160,7 @@ fn live_turns(cx: &App) -> Vec<LiveTurn> {
             pushed = true;
         }
         if !pushed {
-            let elapsed = (c.state.at > 0).then(|| {
-                let secs =
-                    (detached_core::council::record::now() - c.state.at).max(0) as u64 / 1000;
-                took(Some(secs))
-            });
+            let elapsed = (c.state.at > 0).then(|| elapsed_since(c.state.at));
             out.push(LiveTurn {
                 mission,
                 elapsed,
@@ -184,7 +180,7 @@ fn live_turns(cx: &App) -> Vec<LiveTurn> {
         let running = session.filter(|s| s.state == RunState::Running && s.workspace() == scope);
         out.push(LiveTurn {
             mission,
-            elapsed: running.and_then(|s| turn_elapsed(s, cx)),
+            elapsed: running.and_then(turn_elapsed),
             waiting: running.is_some_and(Session::is_waiting),
             target: TurnTarget::Fix {
                 repo: f.repo.clone(),
@@ -198,13 +194,16 @@ fn live_turns(cx: &App) -> Vec<LiveTurn> {
     out
 }
 
-fn turn_elapsed(s: &Session, cx: &App) -> Option<String> {
-    let began = s.turn_at()?;
-    let ran = cx
-        .background_executor()
-        .now()
-        .saturating_duration_since(began);
-    Some(took(Some(ran.as_secs())))
+fn elapsed_since(ms: i64) -> String {
+    let secs = (detached_core::os::now_ms() as i64)
+        .saturating_sub(ms)
+        .max(0) as u64
+        / 1000;
+    took(Some(secs))
+}
+
+fn turn_elapsed(s: &Session) -> Option<String> {
+    Some(elapsed_since(s.turn_began_ms()?))
 }
 
 pub(super) fn any_working(cx: &App) -> bool {

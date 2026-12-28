@@ -1135,3 +1135,72 @@ fn agent_tracker_transition_and_finish_session_fire_hooks_with_details(cx: &mut 
     assert_eq!(fin_ev["session"]["summary"]["outcome"], "Added backoff");
     assert_eq!(fin_ev["session"]["summary"]["checks"], "cargo test");
 }
+
+#[gpui::test]
+fn unsourced_jira_transition_fires_hook_with_resolved_account_id(cx: &mut TestAppContext) {
+    use crate::calls::{JiraEdit, JiraRead, JiraView};
+    use detached_core::jira::{self as core_jira, JiraAccountInput, JiraFlavor};
+
+    let sb = Sandbox::new();
+    setup_fake_hook(&sb);
+    let forge = Forge::start().unwrap();
+    let cloud = core_jira::save_account(
+        &sb.state,
+        JiraAccountInput {
+            id: None,
+            flavor: JiraFlavor::Cloud,
+            base_url: forge.jira_cloud(),
+            email: "dev@example.com".into(),
+            label: "Cloud".into(),
+            token: Some("jira-cloud-token".into()),
+        },
+    )
+    .unwrap();
+    let events_file = sb.path("ui-jira-events.jsonl");
+    let _plugin = install_record_hook(&sb, "ui-jira-hook", &["issue.transitioned"], &events_file);
+    let Sandbox { dir: _dir, state } = sb;
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+    wait_until(cx, crate::settings::loaded);
+
+    let scope = cx.read(|cx| Workspace::get(cx).scope().clone());
+    let transitions = cx.read(|cx| {
+        scope.jira_read(
+            cx,
+            JiraRead::Transitions {
+                source: None,
+                key: "DET-101".into(),
+            },
+            |view| match view {
+                JiraView::Transitions(list) => Some(list),
+                _ => None,
+            },
+        )
+    });
+    let transitions = cx.foreground_executor().block_test(transitions).unwrap();
+    let to_review = transitions
+        .iter()
+        .find(|t| t.name == "In Review")
+        .unwrap()
+        .id
+        .clone();
+
+    let done = cx.read(|cx| {
+        scope.edit_jira(
+            cx,
+            JiraEdit::Transition {
+                source: None,
+                key: "DET-101".into(),
+                to: to_review.clone(),
+            },
+        )
+    });
+    cx.foreground_executor().block_test(done).unwrap();
+
+    wait_until(cx, |_| !read_events(&events_file).is_empty());
+    let events = read_events(&events_file);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["event"], "issue.transitioned");
+    assert_eq!(events[0]["issue"]["key"], "DET-101");
+    assert_eq!(events[0]["issue"]["transitionId"], to_review);
+    assert_eq!(events[0]["issue"]["accountId"], cloud.id);
+}

@@ -146,6 +146,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         dock::TerminalBelow {
             local_shell_folder: |cwd, cx| local_shell_folder(cwd, false, cx),
             open_local_below,
+            open_current,
             catch_up: shared::catch_up,
         },
     );

@@ -506,3 +506,35 @@ everywhere!(a_broken_repository_recovers_on_try_again, |place| {
     me.press("Try again");
     me.sees("Pick a file");
 });
+
+everywhere!(a_terminal_opens_in_a_repository_from_its_menu, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        common::pushed(sb, "web");
+    });
+    me.goes_to("Repositories");
+    me.menu_of("web");
+    me.sees("Copy path");
+    assert!(
+        !me.stands_still().called("Open in").is_empty(),
+        "Open in missing from repository menu"
+    );
+    me.press_item("Open in");
+    if place == Place::OtherMachine {
+        for manager in ["Finder", "Explorer", "the file manager"] {
+            me.sees_no(manager);
+        }
+    }
+    me.press_item("Terminal");
+    me.sees("Close web");
+    me.types("echo ok > from-menu.txt");
+    me.key("enter");
+    let marker = me.sb.path("repos/web/from-menu.txt");
+    me.comes_to("the shell did not run in web", |_| marker.exists());
+    if place == Place::OtherMachine {
+        me.over_there(|me| {
+            me.press("Terminal");
+            me.sees("Close web");
+        });
+    }
+});
