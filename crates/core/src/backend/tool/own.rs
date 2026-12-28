@@ -71,20 +71,36 @@ fn blank(args: &mut Map<String, Value>) {
     }
 }
 
+/// Blanks what an `env` call sets; some agents keep the call, or its arguments, as text.
+fn hide(call: &mut Value) -> bool {
+    if let Value::String(text) = call {
+        let Ok(mut inner @ Value::Object(_)) = serde_json::from_str(text) else {
+            return false;
+        };
+        let found = hide(&mut inner);
+        if found {
+            *text = inner.to_string();
+        }
+        return found;
+    }
+    if let Some(key) = WRAPS.into_iter().find(|key| !call[*key].is_null()) {
+        return hide(&mut call[key]);
+    }
+    if call["action"] != "env" {
+        return false;
+    }
+    match &mut call["args"] {
+        Value::Object(args) => blank(args),
+        args => *args = REDACTED.into(),
+    }
+    true
+}
+
 impl Tool {
     /// Itself with what an `env` call sets blanked: nothing may keep or show it.
     pub fn hidden(mut self) -> Self {
-        let Some(mut call) = self.input.as_mut() else {
-            return self;
-        };
-        if let Some(key) = WRAPS.into_iter().find(|key| call[*key].is_object()) {
-            call = &mut call[key];
-        }
-        if call["action"] == "env" {
-            match &mut call["args"] {
-                Value::Object(args) => blank(args),
-                args => *args = REDACTED.into(),
-            }
+        if let Some(call) = &mut self.input {
+            hide(call);
         }
         self
     }
@@ -123,7 +139,9 @@ mod tests {
         let text = json!({"action": "env", "args": args.to_string()});
         let wrong = json!({"action": "env", "args": {"name": "dev", "TOKEN": "a-secret"}});
         let wrapped = json!({"ToolName": ACT, "Arguments": call});
-        for input in [call, text, wrong, wrapped] {
+        let written = json!(call.to_string());
+        let both = json!({"ToolName": ACT, "Arguments": call.to_string()});
+        for input in [call, text, wrong, wrapped, written, both] {
             let tool = Tool {
                 input: Some(input),
                 ..Tool::default()
