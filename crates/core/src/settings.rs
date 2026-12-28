@@ -151,10 +151,10 @@ pub fn set_aside_broken(core: &AppState) -> Vec<FileProblem> {
 
 fn backup_bad(file: &Path) -> std::io::Result<PathBuf> {
     for i in 0.. {
-        let backup = file.with_extension(if i == 0 {
-            "json.bad".into()
+        let backup = file.with_added_extension(if i == 0 {
+            "bad".into()
         } else {
-            format!("json.bad.{i}")
+            format!("bad.{i}")
         });
         // Creating the link fails if the backup name already exists.
         match std::fs::hard_link(file, &backup) {
@@ -317,6 +317,23 @@ impl AppState {
 
     pub(crate) fn settings_changed(&self) {
         self.revision.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Moves `file`, which nobody can open again, to `.bad` and tells of it.
+    pub(crate) fn set_aside(&self, file: &Path, error: String) -> Result<()> {
+        let backup = Some(backup_bad(file)?);
+        self.set_aside.lock().unwrap().push(FileProblem {
+            file: file.into(),
+            backup,
+            error,
+        });
+        self.settings_changed();
+        Ok(())
+    }
+
+    /// What was set aside since this was last asked.
+    pub fn take_set_aside(&self) -> Vec<FileProblem> {
+        std::mem::take(&mut self.set_aside.lock().unwrap())
     }
 
     /// Bumped by each saved change.

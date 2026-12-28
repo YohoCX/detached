@@ -230,16 +230,16 @@ pub(crate) fn refresh(cx: &mut App) {
         let issues: Vec<_> = (value.invalid_blocks().into_iter())
             .map(str::to_string)
             .collect();
-        (revision, value, issues)
+        (revision, value, issues, core.take_set_aside())
     });
     crate::spawn(cx, async move |cx| {
-        let (revision, value, issues) = load.await;
+        let (revision, value, issues, aside) = load.await;
         cx.update(|cx| {
             let was = snapshot.read(cx);
             let problem = value.file_problem().filter(|p| was.file_problem() != Some(p));
             let new = |name: &&String| !was.invalid.contains(name);
             let new: Vec<_> = issues.iter().filter(new).cloned().collect();
-            if let Some(problem) = problem {
+            for problem in aside.iter().chain(problem) {
                 Activity::config_problem(problem, cx);
             }
             let file = crate::core(cx).config_dir.join("settings.json");

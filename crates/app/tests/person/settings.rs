@@ -175,6 +175,24 @@ everywhere!(an_environment_says_where_its_variables_come_from, |place| {
     me.sees_no("TOKEN");
 });
 
+#[test]
+fn environments_begin_anew_when_their_key_is_gone() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let vars = [("HOST".into(), "a".into())];
+        secrets::save(&sb.state, "staging", &vars).unwrap();
+        sb.state.tokens.delete("env-store-key").unwrap();
+    });
+    me.opens_settings("Connections", "Environments");
+    me.sees("staging");
+    environment(me, "dev", &[("PORT", "1")]);
+    me.sees("PORT");
+    me.sees("secrets could not be read and was moved aside");
+    assert!(me.sb.state.data_dir.join("secrets.bad").exists());
+    me.press_by("staging", "Remove");
+    me.press_by("Cancel", "Remove");
+    me.sees_no("staging");
+}
+
 everywhere!(a_new_environment_replaces_none_of_its_name, |place| {
     let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
     me.opens_settings("Connections", "Environments");
@@ -456,6 +474,7 @@ fake: act {"action": "track", "args": {"items": [{"title": "Mend the page", "bri
         assert_eq!(std::fs::read_to_string(kept).unwrap(), text);
     }
     me.sees("1 of 1");
+    me.sees("Woken by new messages");
     me.restarts();
     me.goes_to("Mend it");
     me.sees("1 of 1");

@@ -7,6 +7,11 @@ pub trait TokenStore: Send + Sync {
     fn get(&self, id: &str) -> Result<Option<String>>;
     fn set(&self, id: &str, token: &str) -> Result<()>;
     fn delete(&self, id: &str) -> Result<()>;
+
+    /// Whether `id` is surely not there; no is the answer while the store is locked.
+    fn is_gone(&self, id: &str) -> bool {
+        matches!(self.get(id), Ok(None))
+    }
 }
 
 /// Sets the token of `id`, or deletes it without one, together with what `write` saves: when
@@ -90,6 +95,22 @@ impl TokenStore for SystemStore {
         native::delete(id)?;
         self.0.lock().unwrap().insert(id.into(), None);
         Ok(())
+    }
+
+    fn is_gone(&self, id: &str) -> bool {
+        let mut cache = self.0.lock().unwrap();
+        if cache.get(id).is_some_and(Option::is_some) {
+            return false;
+        }
+        // It may have come back since it was last looked for.
+        cache.remove(id);
+        drop(cache);
+        // Some Linux stores find nothing while they are locked.
+        #[cfg(target_os = "linux")]
+        if keyring_status() != KeyringStatus::Available {
+            return false;
+        }
+        matches!(self.get(id), Ok(None))
     }
 }
 
@@ -590,7 +611,41 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::combined::{ALL, Combined, Keychain};
+    use super::{MemoryStore, TokenStore, with_token};
     use crate::error::{Error, Result};
+
+    /// Keeps a new token and still says that it could not.
+    struct Half(MemoryStore);
+
+    impl TokenStore for Half {
+        fn get(&self, id: &str) -> Result<Option<String>> {
+            self.0.get(id)
+        }
+
+        fn set(&self, id: &str, token: &str) -> Result<()> {
+            self.0.set(id, token)?;
+            match token {
+                "new" => Err(Error::Other("half done".into())),
+                _ => Ok(()),
+            }
+        }
+
+        fn delete(&self, id: &str) -> Result<()> {
+            self.0.delete(id)
+        }
+    }
+
+    #[test]
+    fn a_token_saved_by_half_is_taken_back() {
+        let tokens = Half(MemoryStore::default());
+        for old in [None, Some("old")] {
+            if let Some(old) = old {
+                tokens.set("a", old).unwrap();
+            }
+            assert!(with_token(&tokens, "a", Some("new"), || Ok(())).is_err());
+            assert_eq!(tokens.get("a").unwrap().as_deref(), old);
+        }
+    }
 
     #[derive(Clone, Default)]
     struct Fake {
