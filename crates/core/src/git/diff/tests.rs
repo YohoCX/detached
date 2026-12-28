@@ -532,3 +532,28 @@ fn smudged_blob_exceeding_max_size_is_refused_without_reading_it_whole() {
         None
     );
 }
+
+#[test]
+fn an_emptied_file_stays_empty_and_mixed_endings_stay_as_they_are() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("f");
+    let save = |old: &str, text: &str| {
+        fs::write(&f, old).unwrap();
+        save_text(&f, text, None).unwrap();
+        fs::read_to_string(&f).unwrap()
+    };
+    assert_eq!(save("a\n", ""), "");
+    assert_eq!(save("a\r\nb\nc\n", "a\r\nb\nd\n"), "a\r\nb\nd\n");
+}
+
+#[test]
+fn a_file_that_went_with_its_folder_is_written_again_only_in_a_repository() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("repo");
+    let again = |file: &Path| save_text(file, "mine\n", Some(None));
+    let file = repo.join("src/deep/f.rs");
+    assert!(matches!(again(&file), Ok(TextWrite::Saved(_))));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "mine\n");
+    assert!(again(&sb.path("gone/f.rs")).is_err());
+    assert!(!sb.path("gone").exists());
+}

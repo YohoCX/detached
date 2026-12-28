@@ -384,12 +384,19 @@ pub enum TextWrite {
     Conflict(Option<String>),
 }
 
+/// `text` as a save writes it over `old`: with its line endings, unless they are mixed, and with
+/// its final newline.
 pub fn format_text(old: &str, text: &str) -> String {
-    let mut out = text.replace("\r\n", "\n");
-    if old.ends_with('\n') && !out.ends_with('\n') {
+    let crlf = old.matches("\r\n").count();
+    let mixed = crlf > 0 && crlf < old.matches('\n').count();
+    let mut out = match mixed {
+        true => text.into(),
+        false => text.replace("\r\n", "\n"),
+    };
+    if !out.is_empty() && old.ends_with('\n') && !out.ends_with('\n') {
         out.push('\n');
     }
-    if old.contains("\r\n") {
+    if crlf > 0 && !mixed {
         out = out.replace('\n', "\r\n");
     }
     out
@@ -468,7 +475,13 @@ pub fn save_text(path: &Path, text: &str, base: Option<Option<[u8; 32]>>) -> Res
     match meta {
         // Other names of a hardlinked file must see the change.
         Some(meta) if crate::os::is_hardlinked(&real, &meta) => fs::write(&real, &out)?,
-        meta => write_atomic(&real, out.as_bytes(), meta.map(|m| m.permissions()))?,
+        meta => {
+            // Its folder may have gone with it.
+            if base == Some(None) && real.ancestors().any(|dir| dir.join(".git").exists()) {
+                fs::create_dir_all(crate::store::parent_dir(&real))?;
+            }
+            write_atomic(&real, out.as_bytes(), meta.map(|m| m.permissions()))?
+        }
     }
     Ok(TextWrite::Saved(out))
 }

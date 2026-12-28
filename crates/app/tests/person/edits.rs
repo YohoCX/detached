@@ -136,6 +136,49 @@ everywhere!(what_changed_on_the_disk_meanwhile_is_not_lost, |place| {
     holds(me, "notes.txt", "four\n");
 });
 
+everywhere!(a_saved_text_is_not_called_unsaved, |place| {
+    let me = &mut Person::at(place, |sb| _ = seed(sb));
+    opens(me);
+    me.press("notes.txt");
+    me.press("Edit");
+    me.key("secondary-a");
+    me.key("backspace");
+    me.sees("notes.txt, not saved");
+    me.key("secondary-s");
+    me.sees_no("not saved");
+    holds(me, "notes.txt", "");
+    me.press("other.txt");
+    me.press("Edit");
+    me.key("secondary-a");
+    me.types("all");
+    me.key("secondary-s");
+    me.sees_no("not saved");
+    holds(me, "other.txt", "all\n");
+    me.types("X");
+    me.sees("other.txt, not saved");
+    me.key("backspace");
+    me.sees_no("not saved");
+});
+
+everywhere!(a_file_that_went_with_its_folder_is_saved_again, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let api = seed(sb);
+        common::write(&api, [("deep/down.txt", "one\n")]);
+    });
+    opens(me);
+    me.press("deep");
+    me.press("down.txt");
+    me.press("Edit");
+    me.types("My ");
+    me.finds_written("My one");
+    fs::remove_dir_all(me.sb.path("repos/api/deep")).unwrap();
+    me.sees("The file was deleted on disk while you edited it.");
+    me.press("Keep mine");
+    me.key("secondary-s");
+    me.sees_no("not saved");
+    holds(me, "deep/down.txt", "My one\n");
+});
+
 everywhere!(what_is_not_saved_is_asked_about_before_it_goes, |place| {
     let me = &mut Person::at(place, |sb| {
         seed(sb);
